@@ -53,9 +53,7 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "checkbox"
-      ],
+      "failed": [],
       "score": 52.15,
       "url": "https://docs.python.org/3/tutorial/index.html",
       "usable": false
@@ -72,9 +70,7 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "checkbox"
-      ],
+      "failed": [],
       "score": 56.55,
       "url": "https://docs.python.org/3/tutorial/introduction.html",
       "usable": false
@@ -88,9 +84,7 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "scroll"
-      ],
+      "failed": [],
       "score": 56.32,
       "url": "https://go.dev/blog/",
       "usable": false
@@ -105,9 +99,7 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "scroll"
-      ],
+      "failed": [],
       "score": 60.43,
       "url": "https://go.dev/blog/go1.23",
       "usable": false
@@ -123,12 +115,10 @@
         "paint",
         "title"
       ],
-      "failed": [
-        "checkbox"
-      ],
+      "failed": [],
       "score": 83.93,
       "url": "https://doc.rust-lang.org/book/ch01-00-getting-started.html",
-      "usable": false
+      "usable": true
     },
     "008": {
       "checks": [
@@ -140,12 +130,10 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "checkbox"
-      ],
+      "failed": [],
       "score": 87.26,
       "url": "https://getbootstrap.com/docs/5.3/examples/checkout/",
-      "usable": false
+      "usable": true
     },
     "009": {
       "checks": [
@@ -289,12 +277,10 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "checkbox"
-      ],
+      "failed": [],
       "score": 83.09,
       "url": "https://docs.python.org/3/",
-      "usable": false
+      "usable": true
     },
     "018": {
       "checks": [
@@ -308,9 +294,7 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "checkbox"
-      ],
+      "failed": [],
       "score": 59.41,
       "url": "https://docs.python.org/3/tutorial/controlflow.html",
       "usable": false
@@ -327,9 +311,7 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "checkbox"
-      ],
+      "failed": [],
       "score": 50.81,
       "url": "https://docs.python.org/3/tutorial/datastructures.html",
       "usable": false
@@ -345,12 +327,10 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "checkbox"
-      ],
+      "failed": [],
       "score": 86.46,
       "url": "https://docs.python.org/3/howto/index.html",
-      "usable": false
+      "usable": true
     },
     "021": {
       "checks": [
@@ -364,9 +344,7 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "checkbox"
-      ],
+      "failed": [],
       "score": 60.32,
       "url": "https://docs.python.org/3/faq/general.html",
       "usable": false
@@ -383,9 +361,7 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "checkbox"
-      ],
+      "failed": [],
       "score": 52.6,
       "url": "https://docs.python.org/3/tutorial/errors.html",
       "usable": false
@@ -400,9 +376,7 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "scroll"
-      ],
+      "failed": [],
       "score": 65.6,
       "url": "https://go.dev/blog/go1.22",
       "usable": false
@@ -417,9 +391,7 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "scroll"
-      ],
+      "failed": [],
       "score": 61.44,
       "url": "https://go.dev/blog/go1.21",
       "usable": false
@@ -434,9 +406,7 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "scroll"
-      ],
+      "failed": [],
       "score": 57.85,
       "url": "https://go.dev/blog/go1.24",
       "usable": false
@@ -451,9 +421,7 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "scroll"
-      ],
+      "failed": [],
       "score": 59.02,
       "url": "https://go.dev/doc/",
       "usable": false
@@ -468,9 +436,7 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "scroll"
-      ],
+      "failed": [],
       "score": 75.86,
       "url": "https://go.dev/doc/install",
       "usable": false
@@ -487,9 +453,7 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "checkbox"
-      ],
+      "failed": [],
       "score": 45.28,
       "url": "https://doc.rust-lang.org/book/ch01-01-installation.html",
       "usable": false
@@ -506,9 +470,7 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "checkbox"
-      ],
+      "failed": [],
       "score": 47.01,
       "url": "https://doc.rust-lang.org/book/ch01-02-hello-world.html",
       "usable": false
@@ -524,9 +486,7 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "checkbox"
-      ],
+      "failed": [],
       "score": 46.28,
       "url": "https://doc.rust-lang.org/book/ch03-00-common-programming-concepts.html",
       "usable": false
@@ -541,9 +501,7 @@
         "paint",
         "title"
       ],
-      "failed": [
-        "checkbox"
-      ],
+      "failed": [],
       "score": 78.7,
       "url": "https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html",
       "usable": false
@@ -558,9 +516,7 @@
         "paint",
         "title"
       ],
-      "failed": [
-        "checkbox"
-      ],
+      "failed": [],
       "score": 59.3,
       "url": "https://doc.rust-lang.org/book/ch05-00-structs.html",
       "usable": false
@@ -601,12 +557,10 @@
         "paint",
         "title"
       ],
-      "failed": [
-        "checkbox"
-      ],
+      "failed": [],
       "score": 98.08,
       "url": "https://getbootstrap.com/docs/5.3/examples/sign-in/",
-      "usable": false
+      "usable": true
     },
     "036": {
       "checks": [
@@ -740,12 +694,10 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "scroll"
-      ],
+      "failed": [],
       "score": 93.64,
       "url": "https://startbootstrap.github.io/startbootstrap-modern-business/pricing.html",
-      "usable": false
+      "usable": true
     },
     "046": {
       "checks": [
@@ -1096,9 +1048,7 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "checkbox"
-      ],
+      "failed": [],
       "score": 64.41,
       "url": "https://www.postgresql.org/docs/17/index.html",
       "usable": false
@@ -1115,9 +1065,7 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "checkbox"
-      ],
+      "failed": [],
       "score": 61.45,
       "url": "https://www.postgresql.org/docs/17/tutorial.html",
       "usable": false
@@ -1134,9 +1082,7 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "checkbox"
-      ],
+      "failed": [],
       "score": 72.23,
       "url": "https://www.postgresql.org/docs/17/tutorial-start.html",
       "usable": false
@@ -1153,9 +1099,7 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "checkbox"
-      ],
+      "failed": [],
       "score": 59.6,
       "url": "https://www.postgresql.org/docs/17/tutorial-createdb.html",
       "usable": false
@@ -1172,9 +1116,7 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "checkbox"
-      ],
+      "failed": [],
       "score": 65.02,
       "url": "https://www.postgresql.org/docs/17/tutorial-select.html",
       "usable": false
@@ -1191,9 +1133,7 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "checkbox"
-      ],
+      "failed": [],
       "score": 61.4,
       "url": "https://www.postgresql.org/docs/17/tutorial-transactions.html",
       "usable": false
@@ -1369,9 +1309,7 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "checkbox"
-      ],
+      "failed": [],
       "score": 57.17,
       "url": "https://designsystem.digital.gov/components/checkbox/",
       "usable": false
@@ -1516,9 +1454,7 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "checkbox"
-      ],
+      "failed": [],
       "score": 64.34,
       "url": "https://doc.rust-lang.org/cargo/",
       "usable": false
@@ -1533,12 +1469,10 @@
         "paint",
         "title"
       ],
-      "failed": [
-        "checkbox"
-      ],
+      "failed": [],
       "score": 90.76,
       "url": "https://doc.rust-lang.org/cargo/getting-started/index.html",
-      "usable": false
+      "usable": true
     },
     "095": {
       "checks": [
@@ -1550,9 +1484,7 @@
         "paint",
         "title"
       ],
-      "failed": [
-        "checkbox"
-      ],
+      "failed": [],
       "score": 79.54,
       "url": "https://doc.rust-lang.org/cargo/guide/index.html",
       "usable": false
@@ -1568,12 +1500,10 @@
         "scroll",
         "title"
       ],
-      "failed": [
-        "checkbox"
-      ],
+      "failed": [],
       "score": 80.27,
       "url": "https://doc.rust-lang.org/cargo/reference/index.html",
-      "usable": false
+      "usable": true
     },
     "097": {
       "checks": [
@@ -1639,5 +1569,5 @@
       "usable": false
     }
   },
-  "usable": 15
+  "usable": 23
 }

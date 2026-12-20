@@ -1105,6 +1105,37 @@ fn merged_fragment_keeps_glyph_clusters_consistent() {
 // ---------------------------------------------------------------- tree-level
 
 #[test]
+fn document_height_stops_at_vertical_clips_and_out_of_flow_subtrees() {
+    for (position, overflow_y, expected) in [
+        (Position::Static, Overflow::Visible, 1400.),
+        (Position::Static, Overflow::Clip, 600.),
+        (Position::Static, Overflow::Auto, 600.),
+        (Position::Static, Overflow::Hidden, 600.),
+        (Position::Absolute, Overflow::Visible, 600.),
+        (Position::Fixed, Overflow::Visible, 600.),
+    ] {
+        let mut d = Doc::new();
+        let (html, body) = d.html_body();
+        d.styles.set(html, sized(600.));
+        let section = d.el(
+            body,
+            "section",
+            ComputedStyle {
+                position,
+                overflow_y,
+                ..sized(100.)
+            },
+        );
+        d.el(section, "div", sized(1400.));
+        assert_eq!(
+            d.layout().document_height,
+            expected,
+            "{position:?} {overflow_y:?}"
+        );
+    }
+}
+
+#[test]
 fn document_height_covers_content() {
     let mut d = Doc::new();
     let (_, body) = d.html_body();

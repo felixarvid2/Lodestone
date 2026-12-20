@@ -510,6 +510,9 @@ pub struct InlineBoxFragment {
     /// Border widths on this fragment (left / right are 0 on a fragment without that edge).
     pub border: EdgeSizes,
     pub background_color: Color,
+    /// Shared gradient layers and resolved padding when this inline paints gradients.
+    /// The stop lists are shared across wrapped fragments.
+    pub gradients: Option<(SharedStyle, EdgeSizes)>,
     pub border_color: lode_css::Edges<Color>,
     pub border_style: lode_css::Edges<lode_css::BorderStyle>,
     /// Product of the `opacity` of the element and the inline elements around it, applied to the
@@ -822,16 +825,15 @@ pub(crate) fn layout_images<T: TextSystem>(
             .filter(|c| !c.is_transparent())
             .unwrap_or(Color::WHITE),
     };
-    let content_bottom = root.as_ref().map_or(0.0, |r| {
+    // A definite root height (often 100%) can be shorter than its contents.
+    // Preserve the root margin box as well as visible overflow from normal flow.
+    let (content_right, content_bottom) = root.as_ref().map_or((0., 0.), |r| {
         let m = r.dimensions.margin_box();
-        m.y + m.height
-    });
-    // Horizontal overflow is not limited to the root's margin box (a box's used width fits
-    // its containing block), so the content's right edge is the right edge of the extent of its
-    // descendants (out-of-flow boxes and line fragments included).
-    let content_right = root.as_ref().map_or(0.0, |r| {
-        let own = content_origin(r, Point::default());
-        scroll::content_extent(r, own).map_or(0.0, |(_, _, x1, _)| x1)
+        let bottom = m.y + m.height;
+        scroll::content_extent(r, content_origin(r, Point::default()))
+            .map_or((0., bottom), |edges| {
+                (edges.right, bottom.max(edges.flow_bottom))
+            })
     });
     let document_height = viewport.height.max(non_negative(content_bottom));
     let document_width = viewport.width.max(non_negative(content_right));

@@ -5,8 +5,9 @@
 Last updated: 2026-12-20
 
 - [Site corpus v1](../tests/sites/) (2026-12-20). CI replays 100 pages from 14 hosts
-  with scripting enabled. Initially 65 passed all applicable functional checks, 23 scored
-  at least 80 on visual similarity and 15 met both criteria. See the [per-page
+  with scripting enabled. Fixes for checkbox activation and viewport scrolling raised
+  functional passes from 65 to 100. Pages passing both functional checks and the visual
+  threshold rose from 15 to 23 without changes to the similarity scores. See the [per-page
   results](https://felixarvid2.github.io/Lodestone/#sites) for the latest run on main.
 - Module loading, part 32 (2026-12-19). Five groups passed with Chromium 156.0.8078.79
   and Lodestone using the same files in `tests/compat/modules/`. Run

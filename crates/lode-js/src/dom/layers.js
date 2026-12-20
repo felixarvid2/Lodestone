@@ -221,23 +221,43 @@
         pop(el,action==="show"||action!=="hide"&&!layer(el),button);
         return true;
     }
+    const clicking=new P.WeakMap();
     method(H,"click",function(){
-        if(layer(this,9)||layer(this,4)||!send(this,new ME("click",{__proto__:null,bubbles:true,cancelable:true})))return;
-        if(activate(this))return;
-        const name=local(this);
+        if(layer(this,9)||layer(this,4)||get(clicking,this))return;
+        save(clicking,this,true);
+        try{click(this)}finally{save(clicking,this,false)}
+    });
+    function click(target){
+        const name=local(target);
+        // Legacy pre-activation makes the new checkedness visible to click listeners.
+        const checkbox=name==="input"&&C.inputType(target)==="checkbox";
+        const before=checkbox&&C.checked(target);
+        if(checkbox)C.setChecked(target,!before);
+        if(!send(target,new ME("click",{__proto__:null,bubbles:true,cancelable:true}))){
+            if(checkbox)C.setChecked(target,before);
+            return;
+        }
+        if(activate(target))return;
+        if(checkbox){
+            if(onPage(target)&&C.inputType(target)==="checkbox"){
+                send(target,new E("input",{__proto__:null,bubbles:true,composed:true}));
+                send(target,new E("change",{__proto__:null,bubbles:true}));
+            }
+            return;
+        }
         if(name==="button"||name==="input"){
-            const form=C.owner(this);
+            const form=name==="button"?C.buttonForm(target):C.inputForm(target);
             if(!form)return;
-            const type=name==="button"?C.buttonType(this):C.inputType(this);
-            if(type==="submit"||type==="image")C.request(form,this);
+            const type=name==="button"?C.buttonType(target):C.inputType(target);
+            if(type==="submit"||type==="image")C.request(form,target);
             else if(type==="reset")C.reset(form);
         }else if(name==="summary"){
-            const parent=C.parent(this);
-            if(parent&&local(parent)==="details"&&find(parent,"summary")===this){
+            const parent=C.parent(target);
+            if(parent&&local(parent)==="details"&&find(parent,"summary")===target){
                 if(open(parent))remove(parent,"open");else set(parent,"open","");
             }
         }
-    });
+    }
     function handle(target,e){
         if(e.type==="submit"){
             if(submit(target,e.submitter))return false;

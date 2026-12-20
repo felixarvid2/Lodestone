@@ -307,6 +307,29 @@ const SCROLL_PAGE: &str = r#"<style>body{margin:0;height:1500px}
     </script>"#;
 
 #[test]
+fn viewport_scroll_reaches_visible_overflow_below_a_percentage_height_root() {
+    big_stack(|| {
+        for height in ["min-height", "height"] {
+            let (mut v, _) = load(&format!(
+                "<!doctype html><style>html{{height:100%}}body{{margin:0;display:flex;
+                 flex-direction:column;{height}:100%}}main{{flex:none;height:960px}}</style>
+                 <main></main>"
+            ));
+            assert_eq!(v.document_height(), 960.);
+            assert_eq!(
+                one(
+                    &mut v,
+                    "scrollTo({top:240,behavior:'instant'});console.log([scrollY,
+                     document.documentElement.scrollHeight,document.documentElement.clientHeight].join(','))"
+                ),
+                "240,960,300"
+            );
+            assert_eq!(one(&mut v, "scrollTo(0,2000);console.log(scrollY)"), "660");
+        }
+    });
+}
+
+#[test]
 fn layout_metrics_and_scrolling_elements() {
     big_stack(|| {
         let (mut v, _) = load(SCROLL_PAGE);
@@ -465,6 +488,20 @@ fn scroll_events_are_coalesced_after_layout() {
         assert_eq!(messages(&v.drain_events()), ["view 40", "port 20"]);
         v.pump(std::time::Instant::now());
         assert!(messages(&v.drain_events()).is_empty());
+    });
+}
+
+#[test]
+fn load_handler_sees_parser_scroll_and_its_own_scroll_survives_history_commit() {
+    big_stack(|| {
+        let (mut v, logs) = load(
+            r#"<!doctype html><style>body{margin:0;height:50vh}main{height:200vh}</style>
+            <body onload="console.log(scrollY);window.scroll(0,document.body.offsetHeight)">
+            <main></main><script>scrollTo(0,75)</script>"#,
+        );
+        assert_eq!(logs, ["75"]);
+        assert_eq!(v.scroll_y(), 150.);
+        assert_eq!(one(&mut v, "console.log(scrollY)"), "150");
     });
 }
 
@@ -928,9 +965,12 @@ fn computed_shorthands_follow_layout_but_only_longhands_are_indexed() {
             r#"
           const el=document.getElementById("a"),styles=getComputedStyle(el);
           const props=Array.from({length:styles.length},(_,i)=>styles.item(i));
+          // CSSOM lists standard longhands first and vendor-prefixed ones last.
+          // Require strict lexical order within both groups.
+          const sortKey=name=>(name.startsWith("-")?"1":"0")+name;
           console.log(props.includes("margin"),props.includes("grid-template-columns"),
             props.includes("background-image"),new Set(props).size===props.length,
-            props.every((p,i)=>!i||props[i-1]<p));
+            props.every((p,i)=>!i||sortKey(props[i-1])<sortKey(p)));
           console.log(styles.margin,styles.padding,styles.border,styles.aspectRatio);
           console.log(styles.backgroundImage,styles.getPropertyValue("BACKGROUND-SIZE"),styles.boxShadow);
           console.log(styles.gridTemplateColumns,styles.gridColumn,styles["scroll-margin"],styles.filter);

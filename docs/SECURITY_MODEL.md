@@ -795,7 +795,10 @@ In place or being built:
   (100 000) are created per layout pass (the budget is shared by the whole document and is also
   spent by discarded relayouts). Past it an element paints no background, border or outline on
   further lines; its text still lays out and paints, and hit regions of those boxes are gone.
-  Real pages need a few thousand at most, so this only degrades hostile input.
+  Inline gradient fragments share their computed style. Each display list allows at most
+  65,536 resolved inline gradient stops (`lode_paint::MAX_INLINE_GRADIENT_STOPS`). If a layer
+  exceeds the remaining budget, it and subsequent inline gradient layers are omitted.
+  Text and borders continue to paint.
 
 - Out-of-flow boxes: at most `MAX_ABS_BOXES` (10 000) `position: absolute | fixed` boxes are laid
   out per document (later ones generate no box); each is laid out once, so the work stays linear

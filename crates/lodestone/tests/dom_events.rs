@@ -315,6 +315,65 @@ fn a_canceled_submit_sends_no_request() {
 }
 
 #[test]
+fn script_checkbox_activation_toggles_before_click_and_rolls_back_on_cancel() {
+    big_stack(|| {
+        let (_, events) = load(
+            true,
+            r#"<input type=checkbox checked id=box><fieldset disabled><input type=checkbox></fieldset>
+            <script>
+            const box=document.getElementById("box"), trace=[];
+            for(const type of ["click","input","change"]){
+                document.addEventListener(type,e=>{
+                    trace.push(type+"="+e.target.checked);
+                    if(type==="click")box.click();
+                });
+            }
+            box.click();
+            box.click();
+            box.addEventListener("click",e=>e.preventDefault());
+            box.click();
+            document.querySelector("fieldset input").click();
+            console.log(trace.join(","));
+            console.log(box.checked,box.defaultChecked);
+            </script>"#,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(
+            messages(&events),
+            [
+                "click=false,input=false,change=false,click=true,input=true,change=true,click=false",
+                "true true",
+            ]
+        );
+    });
+}
+
+#[test]
+fn script_input_activation_uses_the_input_form_owner() {
+    big_stack(|| {
+        let (_, events) = load(
+            true,
+            r#"<form id=f><input id=box type=checkbox><input type=reset></form>
+            <input id=go type=submit form=f>
+            <script>
+            const box=document.getElementById("box");
+            document.querySelector("form").onsubmit=e=>{
+                e.preventDefault();
+                console.log(e.submitter.id);
+            };
+            box.click();
+            console.log(box.checked);
+            document.querySelector("input[type=reset]").click();
+            console.log(box.checked);
+            document.getElementById("go").click();
+            </script>"#,
+        );
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(messages(&events), ["true", "false", "go"]);
+    });
+}
+
+#[test]
 fn a_canceled_click_leaves_a_checkbox_unchecked() {
     big_stack(|| {
         let page = "<input type=checkbox id=a><input type=checkbox id=b>\

@@ -305,6 +305,14 @@ fn computed_style_declaration_is_read_only_and_live() {
             "cs.length > 90 && typeof cs.item(0) === 'string' && cs.item(0) !== ''",
             "cs.item(100000) === '' && cs.item(-1) === ''",
             "cs.item(0) === 'accent-color' && cs.item(1) === 'align-content'",
+            r#"(() => {
+                const props = Array.from({length: cs.length}, (_, i) => cs.item(i));
+                const first = props.findIndex(name => name.startsWith('-'));
+                return first > 0 && props[first - 1] === 'zoom'
+                    && props.slice(first).every(name => name.startsWith('-'))
+                    && props.includes('-webkit-text-fill-color')
+                    && new Set(props).size === props.length;
+            })()"#,
             "getComputedStyle(p, null) instanceof CSSStyleDeclaration",
             "getComputedStyle(p, undefined).color === 'rgb(1, 2, 3)'",
             "getComputedStyle(p, '').color === 'rgb(1, 2, 3)'",

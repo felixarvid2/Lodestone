@@ -834,6 +834,8 @@ struct ListBuilder {
     /// Open stacking contexts with a `transform` or `filter` (the box and its descendants are
     /// inside): a `fixed` background layer is a `scroll` one there.
     no_fixed: usize,
+    /// Remaining resolved stops for gradient backgrounds repeated over inline fragments.
+    inline_stops: usize,
     /// Open boxes that stop a `position: fixed` descendant from being fixed to the viewport:
     /// transformed and filtered contexts, and a fixed group itself. (Layout makes only those the
     /// containing block of a fixed box; a fixed box under any other ancestor is a child of the
@@ -1843,6 +1845,7 @@ fn build_lists(
         },
         scrolled: tree.scroll_offsets.clone(),
         no_fixed: 0,
+        inline_stops: MAX_INLINE_GRADIENT_STOPS,
         fixed_blocked: 0,
     };
     let mut stack: Vec<Work> = tree
@@ -3359,6 +3362,64 @@ fn push_inline_outline(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment
     }
 }
 
+/// Maximum resolved stops across inline gradient layers in a display list. A
+/// single long inline can wrap onto thousands of lines sharing the same style.
+pub const MAX_INLINE_GRADIENT_STOPS: usize = 65_536;
+
+fn inline_gradients(
+    out: &mut ListBuilder,
+    f: &lode_layout::InlineBoxFragment,
+    rect: Rect,
+    opacity: f32,
+) {
+    let Some((style, padding)) = &f.gradients else {
+        return;
+    };
+    let inset = |r: Rect, e: EdgeSizes| Rect {
+        x: r.x + e.left,
+        y: r.y + e.top,
+        width: (r.width - e.left - e.right).max(0.),
+        height: (r.height - e.top - e.bottom).max(0.),
+    };
+    let inner = inset(rect, f.border);
+    let boxes = BackgroundBoxes {
+        border: (rect, CornerRadii::ZERO),
+        padding: (inner, CornerRadii::ZERO),
+        content: (inset(inner, *padding), CornerRadii::ZERO),
+    };
+    let layers = style.background_layers.iter().rev().filter(|l| l.has_image);
+    for (layer, gradient) in layers.zip(style.background_image.iter().rev()) {
+        if out.inline_stops == 0 {
+            break;
+        }
+        if layer.clip == lode_css::BackgroundBox::Text {
+            continue;
+        }
+        let fixed = layer.attachment == lode_css::BackgroundAttachment::Fixed && out.no_fixed == 0;
+        let origin = if fixed {
+            out.viewport
+        } else {
+            boxes.get(layer.origin).0
+        };
+        let (clip, radii) = boxes.get(layer.clip);
+        if let Some(mut item) = gradient_layer_item(gradient, layer, origin, clip, radii, fixed)
+            && let DisplayItem::Gradient { stops, .. } = &mut item
+        {
+            if stops.len() > out.inline_stops {
+                out.inline_stops = 0;
+                break;
+            }
+            out.inline_stops -= stops.len();
+            if opacity < 1. {
+                for stop in stops {
+                    stop.color = fade(stop.color, opacity);
+                }
+            }
+            out.push(item, Extent::of_rect(clip));
+        }
+    }
+}
+
 fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment, at: Point) {
     let opacity = sane_opacity(f.opacity);
     let rect = moved(f.rect, at);
@@ -3378,6 +3439,7 @@ fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment, at
             Extent::of_rect(rect),
         );
     }
+    inline_gradients(out, f, rect, opacity);
     let w = f.border;
     let styles = f.border_style;
     let solid = |wd: f32, st: BorderStyle| wd > 0.0 && st.paints();
@@ -11903,6 +11965,7 @@ mod tests {
             rect: r,
             border,
             background_color: bg,
+            gradients: None,
             border_color: Edges::all(BLUE),
             border_style: Edges::all(BorderStyle::Solid),
             opacity: 1.0,
