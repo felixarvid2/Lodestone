@@ -353,7 +353,112 @@ fn fonts_emphasis_and_decorations() {
             ("font", ""),
         ],
     );
+    check(
+        r#"font-variant-east-asian: ruby traditional proportional-width;
+        font-variant-position: super;"#,
+        &[
+            (
+                "font-variant-east-asian",
+                "traditional proportional-width ruby",
+            ),
+            ("font-variant-position", "super"),
+            ("font-variant", "traditional proportional-width ruby super"),
+            ("font", ""),
+        ],
+    );
+    check(
+        "font-variant: super small-caps full-width jis04",
+        &[
+            ("font-variant-caps", "small-caps"),
+            ("font-variant-east-asian", "jis04 full-width"),
+            ("font-variant-position", "super"),
+            ("font-variant", "small-caps jis04 full-width super"),
+            ("font", ""),
+        ],
+    );
+    // The shorthand resets the sub-properties it does not set; later longhands win.
+    check(
+        "font-variant-east-asian: jis78 ruby; font-variant-position: sub; \
+         font-variant: all-small-caps; font-variant-position: inherit",
+        &[
+            ("font-variant-caps", "all-small-caps"),
+            ("font-variant-east-asian", "normal"),
+            ("font-variant-position", "normal"),
+            ("font-variant", "all-small-caps"),
+        ],
+    );
 }
+#[test]
+fn text_stroke_and_fill_serialize() {
+    check(
+        r#"color: blue; -webkit-text-fill-color: transparent; -webkit-text-stroke: 2px red"#,
+        &[
+            ("-webkit-text-fill-color", "rgba(0, 0, 0, 0)"),
+            ("-webkit-text-stroke-width", "2px"),
+            ("-webkit-text-stroke-color", "rgb(255, 0, 0)"),
+            ("-webkit-text-stroke", "2px rgb(255, 0, 0)"),
+        ],
+    );
+    check(
+        r#"color: #0f0; -webkit-text-stroke: thick; -webkit-text-fill-color: currentcolor"#,
+        &[
+            ("-webkit-text-fill-color", "rgb(0, 255, 0)"),
+            ("-webkit-text-stroke-width", "5px"),
+            ("-webkit-text-stroke-color", "rgb(0, 255, 0)"),
+            ("-webkit-text-stroke", "5px rgb(0, 255, 0)"),
+        ],
+    );
+    check(
+        "-webkit-text-stroke-width: 5000px",
+        &[("-webkit-text-stroke-width", "1000px")],
+    );
+}
+#[test]
+fn paint_order_serializes_the_shortest_form() {
+    let order = |decl: &str| {
+        let s = style(decl);
+        computed_property_value(&s, "paint-order", None).unwrap()
+    };
+    assert_eq!(order("paint-order: normal"), "normal");
+    assert_eq!(order("paint-order: fill stroke markers"), "normal");
+    assert_eq!(order("paint-order: stroke fill markers"), "stroke");
+    assert_eq!(order("paint-order: markers fill stroke"), "markers");
+    assert_eq!(order("paint-order: fill markers stroke"), "fill markers");
+    assert_eq!(order("paint-order: markers stroke fill"), "markers stroke");
+    assert_eq!(order("paint-order: stroke markers"), "stroke markers");
+}
+#[test]
+fn font_variant_emoji_values() {
+    check(
+        "font-variant-emoji:emoji",
+        &[
+            ("font-variant-emoji", "emoji"),
+            ("font-variant", "emoji"),
+            ("font", ""),
+        ],
+    );
+    check(
+        "font-variant: text",
+        &[("font-variant-emoji", "text"), ("font-variant", "text")],
+    );
+    check(
+        "font-variant: all-small-caps unicode",
+        &[
+            ("font-variant-caps", "all-small-caps"),
+            ("font-variant-emoji", "unicode"),
+            ("font-variant", "all-small-caps unicode"),
+        ],
+    );
+    check(
+        "font-variant-emoji: text; font-variant: normal",
+        &[("font-variant-emoji", "normal"), ("font-variant", "normal")],
+    );
+    check(
+        "font-variant: emoji; font: 12px serif",
+        &[("font-variant-emoji", "normal"), ("font-variant", "normal")],
+    );
+}
+
 #[test]
 fn generated_content_counters_and_escapes() {
     check(

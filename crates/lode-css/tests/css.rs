@@ -64,7 +64,8 @@ fn bad_declarations_are_dropped_up_to_semicolon() {
 
 #[test]
 fn unknown_at_rules_and_blocks_are_skipped() {
-    let css = "@import url(x.css); @font-feature-values Font One { @styleset { nice-style: 12; } } \
+    // `@font-feature-values` is supported now; an unknown at-rule is still skipped.
+    let css = "@import url(x.css); @unknown-rule Font One { @block { x: 12; } } \
                @font-face { font-family: x; } @charset \"utf-8\"; p { color: blue }";
     let s = author(css);
     assert_eq!(s.rule_count(), 1);

@@ -32,8 +32,8 @@ use unicode_segmentation::UnicodeSegmentation;
 pub const MAX_FALLBACK_RUNS: usize = 64;
 
 /// The most OpenType features [`FontContext::shape_features`] passes to the shaper (the ones past
-/// it are dropped). Style computation caps `font-feature-settings` at 32 and the variants add at
-/// most 14 more.
+/// it are dropped). Style computation caps `font-feature-settings` at 32 and the variants and
+/// alternates add at most 31 more.
 pub const MAX_SHAPE_FEATURES: usize = 64;
 
 /// How fallback faces are ordered, for documentation: the requested face first, then the other
@@ -41,6 +41,8 @@ pub const MAX_SHAPE_FEATURES: usize = 64;
 pub const FALLBACK_ORDER_NOTE: &str =
     "requested face, then sans, sans bold, serif, monospace (skipping the requested one)";
 
+mod emoji;
+pub use emoji::{EmojiVariant, emoji_variation};
 #[cfg(test)]
 mod color_tests;
 mod system;
@@ -1223,6 +1225,34 @@ impl FontContext {
         out
     }
 
+    /// Shapes `text` as [`FontContext::shape_features`] does, with `font-variant-emoji`'s
+    /// `variant` applied first: [`EmojiVariant::Text`] and [`EmojiVariant::Emoji`] append
+    /// U+FE0E (VS15) or U+FE0F (VS16) after every Emoji Presentation Participating Code Point
+    /// that no variation selector already follows ([`emoji_variation`]) before font fallback.
+    /// A face that has the base and the selector is preferred over one that has only the base;
+    /// when no face has both, the selector is ignored and the first face with the base is used.
+    /// A glyph's `cluster` stays a byte offset into `text`, and the work is linear in the
+    /// length of `text` (at most 4 times the input is shaped).
+    pub fn shape_features_emoji(
+        &self,
+        font: FontId,
+        size_px: f32,
+        text: &str,
+        rtl: bool,
+        features: &[([u8; 4], u32)],
+        emoji: EmojiVariant,
+    ) -> ShapedRun {
+        let Some(vs) = emoji.variation() else {
+            return self.shape_features(font, size_px, text, rtl, features);
+        };
+        let Some((expanded, map)) = emoji::expand(text, vs) else {
+            return self.shape_features(font, size_px, text, rtl, features);
+        };
+        let mut run = self.shape_features(font, size_px, &expanded, rtl, features);
+        emoji::remap_clusters(&mut run, &map);
+        run
+    }
+
     /// The id a lookup of `font` ends up using: itself when it names a loaded face, else 0.
     fn resolve(&self, font: FontId) -> FontId {
         if font.0 < FIRST_DYNAMIC_FONT_ID
@@ -1295,7 +1325,15 @@ impl FontContext {
         let mut runs: Vec<(usize, FontId)> = Vec::new();
         let mut current = font;
         for (start, cluster) in text.grapheme_indices(true) {
-            let required = || cluster.chars().filter(|&c| !is_neutral(c));
+            // VS15 / VS16 on an emoji presentation participating base decide the face too: the
+            // face must have the selector as well, else the `or_else` below ignores it.
+            let base = cluster.chars().find(|&c| !is_neutral(c));
+            let vs_decides = base.is_some_and(emoji::is_emoji_presentation_participating);
+            let required = || {
+                cluster.chars().filter(move |&c| {
+                    !is_neutral(c) || (vs_decides && matches!(c, '\u{fe0e}' | '\u{fe0f}'))
+                })
+            };
             let face = if required().next().is_none() {
                 current
             } else {
@@ -1528,6 +1566,13 @@ impl FontContext {
         }
         (!entries.is_empty()).then_some(ColorPalette { entries })
     }
+}
+
+/// Whether `c` is a variation selector (U+FE00..U+FE0F, U+E0100..U+E01EF): these never decide
+/// the face of a cluster except VS15 / VS16 on an emoji presentation participating base, which
+/// `face_runs` requires of the face too.
+fn is_variation_selector(c: char) -> bool {
+    matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
 }
 
 /// Characters that never decide the face of a cluster: white space, controls and invisible

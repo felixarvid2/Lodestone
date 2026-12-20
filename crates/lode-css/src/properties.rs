@@ -25,8 +25,9 @@ use crate::{
     AlignContent, AlignItems, BackgroundAttachment, BackgroundBox, BackgroundRepeat, BlendMode,
     BorderCollapse, BorderStyle, BoxSizing, CaptionSide, Clear, Cursor, Direction, Display,
     EmptyCells, FieldSizing, FlexDirection, FlexWrap, Float, FontFeatureSetting, FontKerning,
-    FontSizeAdjust, FontStyle, FontVariantCaps, FontVariantLigatures, FontVariantNumeric,
-    GenericFamily, GridAutoFlow, GridLine, GridTemplateAreas, Hyphens, JustifyContent, LineBreak,
+    FontSizeAdjust, FontStyle, FontVariantAlternates, FontVariantCaps, FontVariantEastAsian,
+    FontVariantEmoji, FontVariantLigatures, FontVariantNumeric, FontVariantPosition, GenericFamily,
+    GridAutoFlow, GridLine, GridTemplateAreas, Hyphens, JustifyContent, LineBreak,
     ListStylePosition, ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE,
     MAX_GRID_LINE_NAMES, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow,
     OverflowClipBox, OverflowWrap, PointerEvents, Position, ScrollbarGutter, ScrollbarWidth,
@@ -136,8 +137,12 @@ pub(crate) enum Prop {
     TextTransform,
     FontPalette,
     FontVariantCaps,
+    FontVariantAlternates,
     FontVariantLigatures,
     FontVariantNumeric,
+    FontVariantEastAsian,
+    FontVariantPosition,
+    FontVariantEmoji,
     FontFeatureSettings,
     FontKerning,
     FontSizeAdjust,
@@ -281,6 +286,10 @@ pub(crate) enum Prop {
     PositionTryFallbacks,
     PositionTryOrder,
     InterpolateSize,
+    WebkitTextStrokeWidth,
+    WebkitTextStrokeColor,
+    WebkitTextFillColor,
+    PaintOrder,
     Zoom,
 }
 
@@ -375,8 +384,12 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::TextTransform,
     Prop::FontPalette,
     Prop::FontVariantCaps,
+    Prop::FontVariantAlternates,
     Prop::FontVariantLigatures,
     Prop::FontVariantNumeric,
+    Prop::FontVariantEastAsian,
+    Prop::FontVariantPosition,
+    Prop::FontVariantEmoji,
     Prop::FontFeatureSettings,
     Prop::FontKerning,
     Prop::FontSizeAdjust,
@@ -520,6 +533,10 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::PositionTryFallbacks,
     Prop::PositionTryOrder,
     Prop::InterpolateSize,
+    Prop::WebkitTextStrokeWidth,
+    Prop::WebkitTextStrokeColor,
+    Prop::WebkitTextFillColor,
+    Prop::PaintOrder,
     Prop::Zoom,
 ];
 
@@ -619,8 +636,12 @@ impl Prop {
                 | Prop::TextTransform
                 | Prop::FontPalette
                 | Prop::FontVariantCaps
+                | Prop::FontVariantAlternates
                 | Prop::FontVariantLigatures
                 | Prop::FontVariantNumeric
+                | Prop::FontVariantEastAsian
+                | Prop::FontVariantPosition
+                | Prop::FontVariantEmoji
                 | Prop::FontFeatureSettings
                 | Prop::FontKerning
                 | Prop::FontSizeAdjust
@@ -662,6 +683,10 @@ impl Prop {
                 | Prop::CaretColor
                 | Prop::ColorScheme
                 | Prop::InterpolateSize
+                | Prop::WebkitTextStrokeWidth
+                | Prop::WebkitTextStrokeColor
+                | Prop::WebkitTextFillColor
+                | Prop::PaintOrder
         )
     }
 }
@@ -885,6 +910,10 @@ pub(crate) enum Value {
     Spacing(Lp, Lp),
     /// A length; percentages are not allowed.
     BorderWidth(Lp),
+    /// `-webkit-text-stroke-width`: a non-negative length (no percentages).
+    TextStrokeWidth(Lp),
+    /// `paint-order`: the order of fill, stroke and markers.
+    PaintOrder(crate::PaintOrder),
     BorderStyle(BorderStyle),
     FontSize(FontSizeValue),
     FontWeight(FontWeightValue),
@@ -990,8 +1019,12 @@ pub(crate) enum Value {
     Hyphens(Hyphens),
     FontPalette(crate::FontPalette),
     FontVariantCaps(FontVariantCaps),
+    FontVariantAlternates(FontVariantAlternates),
     FontVariantLigatures(FontVariantLigatures),
     FontVariantNumeric(FontVariantNumeric),
+    FontVariantEastAsian(FontVariantEastAsian),
+    FontVariantPosition(FontVariantPosition),
+    FontVariantEmoji(FontVariantEmoji),
     FontFeatureSettings(Vec<FontFeatureSetting>),
     FontKerning(FontKerning),
     FontSizeAdjust(FontSizeAdjust),
@@ -2114,8 +2147,10 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
             Prop::FontFamily,
             Prop::FontPalette,
             Prop::FontVariantCaps,
+            Prop::FontVariantAlternates,
             Prop::FontVariantLigatures,
             Prop::FontVariantNumeric,
+            Prop::FontVariantEmoji,
             Prop::FontFeatureSettings,
             Prop::FontKerning,
             Prop::FontSizeAdjust,
@@ -2131,9 +2166,20 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "font-weight" => vec![Prop::FontWeight],
         "font-style" => vec![Prop::FontStyle],
         "font-palette" => vec![Prop::FontPalette],
-        "font-variant" | "font-variant-caps" => vec![Prop::FontVariantCaps],
+        "font-variant" => vec![
+            Prop::FontVariantCaps,
+            Prop::FontVariantAlternates,
+            Prop::FontVariantEastAsian,
+            Prop::FontVariantPosition,
+            Prop::FontVariantEmoji,
+        ],
+        "font-variant-caps" => vec![Prop::FontVariantCaps],
+        "font-variant-alternates" => vec![Prop::FontVariantAlternates],
+        "font-variant-east-asian" => vec![Prop::FontVariantEastAsian],
+        "font-variant-emoji" => vec![Prop::FontVariantEmoji],
         "font-variant-ligatures" => vec![Prop::FontVariantLigatures],
         "font-variant-numeric" => vec![Prop::FontVariantNumeric],
+        "font-variant-position" => vec![Prop::FontVariantPosition],
         "font-feature-settings" => vec![Prop::FontFeatureSettings],
         "font-kerning" => vec![Prop::FontKerning],
         "font-size-adjust" => vec![Prop::FontSizeAdjust],
@@ -2268,6 +2314,11 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-emphasis-color" => vec![Prop::TextEmphasisColor],
         "text-emphasis-position" => vec![Prop::TextEmphasisPosition],
         "text-emphasis" => vec![Prop::TextEmphasisStyle, Prop::TextEmphasisColor],
+        "-webkit-text-stroke-width" => vec![Prop::WebkitTextStrokeWidth],
+        "-webkit-text-stroke-color" => vec![Prop::WebkitTextStrokeColor],
+        "-webkit-text-stroke" => vec![Prop::WebkitTextStrokeWidth, Prop::WebkitTextStrokeColor],
+        "-webkit-text-fill-color" => vec![Prop::WebkitTextFillColor],
+        "paint-order" => vec![Prop::PaintOrder],
         "opacity" => vec![Prop::Opacity],
         "transform" => vec![Prop::Transform],
         "transform-origin" => vec![Prop::TransformOrigin],
@@ -2959,6 +3010,11 @@ fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
     );
     spec(
         out,
+        Prop::FontVariantAlternates,
+        Value::FontVariantAlternates(FontVariantAlternates::default()),
+    );
+    spec(
+        out,
         Prop::FontVariantLigatures,
         Value::FontVariantLigatures(FontVariantLigatures::default()),
     );
@@ -2966,6 +3022,21 @@ fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
         out,
         Prop::FontVariantNumeric,
         Value::FontVariantNumeric(FontVariantNumeric::default()),
+    );
+    spec(
+        out,
+        Prop::FontVariantEastAsian,
+        Value::FontVariantEastAsian(FontVariantEastAsian::default()),
+    );
+    spec(
+        out,
+        Prop::FontVariantPosition,
+        Value::FontVariantPosition(FontVariantPosition::Normal),
+    );
+    spec(
+        out,
+        Prop::FontVariantEmoji,
+        Value::FontVariantEmoji(FontVariantEmoji::Normal),
     );
     spec(
         out,
@@ -5320,10 +5391,31 @@ fn parse_specified(
             Prop::FontPalette,
             Value::FontPalette(crate::FontPalette::parse(one()?)?),
         ),
-        // `font-variant` only takes the caps keywords the engine implements; its other
-        // sub-properties (ligatures, numerics, ...) are not supported, so every other value
-        // (`none`, `petite-caps`, `unicase`, ...) is invalid.
-        "font-variant" | "font-variant-caps" => {
+        // `font-variant` combines the caps, east-asian, position, alternates and emoji keywords
+        // the engine implements; its other sub-properties (ligatures, numerics) are not in its
+        // syntax here, so every other value (`none`, `petite-caps`, `unicase`, ...) is invalid.
+        "font-variant" => {
+            let (caps, alternates, east_asian, position, emoji) =
+                crate::font_feature_values::parse_font_variant_shorthand(toks)?;
+            spec(out, Prop::FontVariantCaps, Value::FontVariantCaps(caps));
+            spec(
+                out,
+                Prop::FontVariantAlternates,
+                Value::FontVariantAlternates(alternates),
+            );
+            spec(
+                out,
+                Prop::FontVariantEastAsian,
+                Value::FontVariantEastAsian(east_asian),
+            );
+            spec(
+                out,
+                Prop::FontVariantPosition,
+                Value::FontVariantPosition(position),
+            );
+            spec(out, Prop::FontVariantEmoji, Value::FontVariantEmoji(emoji));
+        }
+        "font-variant-caps" => {
             let c = match kw(one()?)?.as_str() {
                 "normal" => FontVariantCaps::Normal,
                 "small-caps" => FontVariantCaps::SmallCaps,
@@ -5332,6 +5424,23 @@ fn parse_specified(
             };
             spec(out, Prop::FontVariantCaps, Value::FontVariantCaps(c));
         }
+        "font-variant-alternates" => spec(
+            out,
+            Prop::FontVariantAlternates,
+            Value::FontVariantAlternates(crate::font_feature_values::parse_variant_alternates(
+                toks,
+            )?),
+        ),
+        "font-variant-east-asian" => spec(
+            out,
+            Prop::FontVariantEastAsian,
+            Value::FontVariantEastAsian(crate::font_features::parse_variant_east_asian(toks)?),
+        ),
+        "font-variant-emoji" => spec(
+            out,
+            Prop::FontVariantEmoji,
+            Value::FontVariantEmoji(crate::font_features::parse_variant_emoji(toks)?),
+        ),
         "font-variant-ligatures" => spec(
             out,
             Prop::FontVariantLigatures,
@@ -5341,6 +5450,11 @@ fn parse_specified(
             out,
             Prop::FontVariantNumeric,
             Value::FontVariantNumeric(crate::font_features::parse_variant_numeric(toks)?),
+        ),
+        "font-variant-position" => spec(
+            out,
+            Prop::FontVariantPosition,
+            Value::FontVariantPosition(crate::font_features::parse_variant_position(toks)?),
         ),
         "font-feature-settings" => spec(
             out,
@@ -6238,6 +6352,35 @@ fn parse_specified(
             );
             spec(out, Prop::TextEmphasisColor, Value::Color(color));
         }
+        "-webkit-text-stroke-width" => spec(
+            out,
+            Prop::WebkitTextStrokeWidth,
+            Value::TextStrokeWidth(crate::text_stroke::parse_width(toks)?),
+        ),
+        "-webkit-text-stroke-color" => spec(
+            out,
+            Prop::WebkitTextStrokeColor,
+            Value::Color(parse_single_color(toks)?),
+        ),
+        "-webkit-text-fill-color" => spec(
+            out,
+            Prop::WebkitTextFillColor,
+            Value::Color(parse_single_color(toks)?),
+        ),
+        "-webkit-text-stroke" => {
+            let (width, color) = crate::text_stroke::parse_shorthand(toks)?;
+            spec(
+                out,
+                Prop::WebkitTextStrokeWidth,
+                Value::TextStrokeWidth(width),
+            );
+            spec(out, Prop::WebkitTextStrokeColor, Value::Color(color));
+        }
+        "paint-order" => spec(
+            out,
+            Prop::PaintOrder,
+            Value::PaintOrder(crate::text_stroke::parse_paint_order(toks)?),
+        ),
         "text-decoration" => {
             let (line, color, style, thickness) = parse_text_decoration(toks)?;
             spec(

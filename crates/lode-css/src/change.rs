@@ -29,8 +29,11 @@ pub enum ChangeKind {
 
 /// The properties [`classify`] treats as paint-only, for documentation and tests. Colours that
 /// are only used as paint: `color`, `background-color`, the border colours, `outline-color`,
-/// `text-decoration-color` and `text-emphasis-color`. Everything else, `opacity` and
-/// `visibility` included (they can create stacking contexts or change what is hit), is layout.
+/// `text-decoration-color`, `text-emphasis-color`, `-webkit-text-fill-color` and the text
+/// stroke properties (`-webkit-text-stroke-*`), which only change painted glyphs, plus
+/// `paint-order`, which only changes the order of the fill and stroke paint. Everything else,
+/// `opacity` and `visibility` included (they can create stacking contexts or change what is
+/// hit), is layout.
 pub const PAINT_ONLY_PROPERTIES: &[&str] = &[
     "color",
     "background-color",
@@ -41,6 +44,10 @@ pub const PAINT_ONLY_PROPERTIES: &[&str] = &[
     "outline-color",
     "text-decoration-color",
     "text-emphasis-color",
+    "-webkit-text-fill-color",
+    "-webkit-text-stroke-color",
+    "-webkit-text-stroke-width",
+    "paint-order",
 ];
 
 /// Whether `style` has a gradient or an image URL among its background layers.
@@ -63,6 +70,10 @@ pub fn classify(old: &ComputedStyle, new: &ComputedStyle) -> ChangeKind {
     same_but_paint.outline_color = new.outline_color;
     same_but_paint.text_decoration_color = new.text_decoration_color;
     same_but_paint.text_emphasis_color = new.text_emphasis_color;
+    same_but_paint.webkit_text_fill_color = new.webkit_text_fill_color;
+    same_but_paint.webkit_text_stroke_color = new.webkit_text_stroke_color;
+    same_but_paint.webkit_text_stroke_width = new.webkit_text_stroke_width;
+    same_but_paint.paint_order = new.paint_order;
     // The `transition-*` properties change nothing that is drawn.
     same_but_paint.transition = new.transition.clone();
     // The `background` shorthand also writes the layer list (one layer without an image where
@@ -115,6 +126,32 @@ mod tests {
         assert_eq!(classify(&base(), &s), ChangeKind::Paint);
         let mut s = base();
         s.border_color.top = red;
+        assert_eq!(classify(&base(), &s), ChangeKind::Paint);
+    }
+
+    #[test]
+    fn text_stroke_properties_are_paint() {
+        let red = Color {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let mut s = base();
+        s.webkit_text_fill_color = Some(red);
+        assert_eq!(classify(&base(), &s), ChangeKind::Paint);
+        let mut s = base();
+        s.webkit_text_stroke_color = Some(red);
+        assert_eq!(classify(&base(), &s), ChangeKind::Paint);
+        let mut s = base();
+        s.webkit_text_stroke_width = 3.0;
+        assert_eq!(classify(&base(), &s), ChangeKind::Paint);
+        let order = crate::text_stroke::parse_paint_order(&[crate::tokenizer::Token::Ident(
+            "stroke".into(),
+        )])
+        .unwrap();
+        let mut s = base();
+        s.paint_order = order;
         assert_eq!(classify(&base(), &s), ChangeKind::Paint);
     }
 

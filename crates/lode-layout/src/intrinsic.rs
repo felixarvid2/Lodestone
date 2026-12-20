@@ -40,7 +40,7 @@ use crate::inline::{
     break_cuts, cluster_widths, edge_widths, hyphen_run, resolve_indent, tabbed_width,
 };
 use crate::text_system::{
-    MAX_COORD, TextSystem, finite, non_negative, select_font, used_font_size,
+    MAX_COORD, TextSystem, emoji_variant, finite, non_negative, select_font, used_font_size,
 };
 use crate::whitespace::{Paragraph, Run, SMALL_CAPS_SCALE, process};
 use lode_css::{
@@ -575,6 +575,7 @@ impl<T: TextSystem> Measure<'_, '_, T> {
                     slice,
                     at,
                     &style.font_features(),
+                    emoji_variant(style),
                 )
             }
             (None, None) => 0.0,
@@ -596,6 +597,7 @@ impl<T: TextSystem> Measure<'_, '_, T> {
                     (style.letter_spacing, style.word_spacing),
                     None,
                     style.font_features(),
+                    emoji_variant(style),
                 )
             };
             cluster_widths(self.engine.text, p, lo..hi, info)

@@ -1,13 +1,20 @@
-//! `font-feature-settings`, `font-variant-ligatures`, `font-variant-numeric`, `font-kerning`
-//! (CSS Fonts 4 §6.3, §6.4, §6.7 and §7.1) and `font-size-adjust` (CSS Fonts 5
-//! §7): parsing, and the OpenType feature list they make together.
+//! `font-feature-settings`, `font-variant-ligatures`, `font-variant-numeric`,
+//! `font-variant-east-asian`, `font-variant-position`, `font-kerning` (CSS Fonts 4 §6.3, §6.4,
+//! §6.6, §6.7, §6.8 and §7.1), `font-variant-emoji` (CSS Fonts 4 §9.3) and `font-size-adjust`
+//! (CSS Fonts 5 §7): parsing, the OpenType feature list they make together and, for emoji, the
+//! variation selector shaping adds (in `lode-text`). `font-variant-alternates` and
+//! `@font-feature-values` (CSS Fonts 4 §6.8–6.9) are in `font_feature_values.rs`; their
+//! resolved features join the list too.
 //!
 //! They are inherited. Layout hands [`ComputedStyle::font_features`] to the shaper, which
 //! applies the features to the whole text of a run. A feature the face lacks has no effect, as
-//! in browsers. `font-size-adjust` scales the used `font-size` (in layout, not here). The
-//! other `font-variant-*` longhands (`-position`, `-east-asian`, `-alternates`, `-emoji`), the
-//! other values of the `font-variant` shorthand and the other `font-size-adjust` aspect ratios
-//! (`ch-height`, `ic-width`, ...) and `from-font` are not supported.
+//! in browsers (so `font-variant-position` never synthesizes a superscript or subscript).
+//! `font-size-adjust` scales the used `font-size` (in layout, not here).
+//! `font-variant-emoji: text | emoji` makes layout append VS15 / VS16 to emoji presentation
+//! participating code points before font fallback. The other values of the `font-variant`
+//! shorthand and the other `font-size-adjust` aspect ratios (`ch-height`, `ic-width`, ...) and
+//! `from-font`
+//! are not supported.
 
 use crate::tokenizer::Token;
 
@@ -37,6 +44,24 @@ pub enum FontSizeAdjust {
     /// The x-height as a fraction of the used size (`<number>` and `ex-height <number>`):
     /// layout scales the specified size so that the face's x-height is this fraction of it.
     ExHeight(f32),
+}
+
+/// `font-variant-emoji` (CSS Fonts 4 §9.3): the default presentation of Emoji Presentation
+/// Participating Code Points (Unicode `emoji-variation-sequences.txt`). Inherited.
+///
+/// `Text` and `Emoji` make layout append U+FE0E (VS15) or U+FE0F (VS16) after every such code
+/// point that no variation selector already follows, before font fallback, so a face with one
+/// presentation is chosen over a face with the other. `Normal` (the initial value, the engine's
+/// choice) and `Unicode` add no selector: the text is rendered in the font's default
+/// presentation, and a variation selector in the text always wins. The value is not an
+/// OpenType feature; see [`ComputedStyle::font_features`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum FontVariantEmoji {
+    #[default]
+    Normal,
+    Text,
+    Emoji,
+    Unicode,
 }
 
 /// Most settings one `font-feature-settings` value may list; more makes the declaration invalid
@@ -98,6 +123,41 @@ pub struct FontVariantNumeric {
     pub slashed_zero: bool,
 }
 
+/// `<east-asian-variant-values>` of `font-variant-east-asian`: at most one.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum EastAsianVariant {
+    Jis78,
+    Jis83,
+    Jis90,
+    Jis04,
+    Simplified,
+    Traditional,
+}
+
+/// `<east-asian-width-values>` of `font-variant-east-asian`: at most one.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum EastAsianWidth {
+    FullWidth,
+    ProportionalWidth,
+}
+
+/// `font-variant-east-asian` (CSS Fonts 4 §6.6); the all-`None`/`false` default is `normal`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub struct FontVariantEastAsian {
+    pub variant: Option<EastAsianVariant>,
+    pub width: Option<EastAsianWidth>,
+    pub ruby: bool,
+}
+
+/// `font-variant-position` (CSS Fonts 4 §6.7): `normal | sub | super`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum FontVariantPosition {
+    #[default]
+    Normal,
+    Sub,
+    Super,
+}
+
 /// Sets `slot` to `v` once; a second keyword of the same group makes the value invalid.
 fn set_once<T>(slot: &mut Option<T>, v: T) -> Option<()> {
     if slot.is_some() {
@@ -154,6 +214,20 @@ pub(crate) fn parse_kerning(toks: &[Token]) -> Option<FontKerning> {
         "auto" => Some(FontKerning::Auto),
         "normal" => Some(FontKerning::Normal),
         "none" => Some(FontKerning::None),
+        _ => None,
+    }
+}
+
+/// `normal | text | emoji | unicode`.
+pub(crate) fn parse_variant_emoji(toks: &[Token]) -> Option<FontVariantEmoji> {
+    let [Token::Ident(k)] = toks else {
+        return None;
+    };
+    match k.to_ascii_lowercase().as_str() {
+        "normal" => Some(FontVariantEmoji::Normal),
+        "text" => Some(FontVariantEmoji::Text),
+        "emoji" => Some(FontVariantEmoji::Emoji),
+        "unicode" => Some(FontVariantEmoji::Unicode),
         _ => None,
     }
 }
@@ -253,11 +327,66 @@ pub(crate) fn parse_variant_numeric(toks: &[Token]) -> Option<FontVariantNumeric
     Some(v)
 }
 
+/// Adds the east-asian keyword `k` to `v`; `None` if `k` is not one of its keywords or repeats
+/// a group.
+pub(crate) fn push_east_asian(v: &mut FontVariantEastAsian, k: &str) -> Option<()> {
+    match k {
+        "jis78" => set_once(&mut v.variant, EastAsianVariant::Jis78)?,
+        "jis83" => set_once(&mut v.variant, EastAsianVariant::Jis83)?,
+        "jis90" => set_once(&mut v.variant, EastAsianVariant::Jis90)?,
+        "jis04" => set_once(&mut v.variant, EastAsianVariant::Jis04)?,
+        "simplified" => set_once(&mut v.variant, EastAsianVariant::Simplified)?,
+        "traditional" => set_once(&mut v.variant, EastAsianVariant::Traditional)?,
+        "full-width" => set_once(&mut v.width, EastAsianWidth::FullWidth)?,
+        "proportional-width" => set_once(&mut v.width, EastAsianWidth::ProportionalWidth)?,
+        "ruby" => {
+            if std::mem::replace(&mut v.ruby, true) {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+/// `normal | [ <east-asian-variant-values> || <east-asian-width-values> || ruby ]`.
+pub(crate) fn parse_variant_east_asian(toks: &[Token]) -> Option<FontVariantEastAsian> {
+    let mut v = FontVariantEastAsian::default();
+    if let [Token::Ident(k)] = toks
+        && k.eq_ignore_ascii_case("normal")
+    {
+        return Some(v);
+    }
+    if toks.is_empty() {
+        return None;
+    }
+    for t in toks {
+        let Token::Ident(k) = t else { return None };
+        push_east_asian(&mut v, &k.to_ascii_lowercase())?;
+    }
+    Some(v)
+}
+
+/// `normal | sub | super`.
+pub(crate) fn parse_variant_position(toks: &[Token]) -> Option<FontVariantPosition> {
+    let [Token::Ident(k)] = toks else {
+        return None;
+    };
+    match k.to_ascii_lowercase().as_str() {
+        "normal" => Some(FontVariantPosition::Normal),
+        "sub" => Some(FontVariantPosition::Sub),
+        "super" => Some(FontVariantPosition::Super),
+        _ => None,
+    }
+}
+
 impl crate::ComputedStyle {
     /// The OpenType features this style asks the shaper for, in the order they apply: `kern`
     /// from `font-kerning`, the `font-variant-ligatures` ones, the `font-variant-numeric`
-    /// ones, then `font-feature-settings` (so it wins over the others for the same tag). Empty
-    /// for the initial values.
+    /// ones, the `font-variant-east-asian` ones, the `font-variant-position` one, the ones
+    /// `font-variant-alternates` resolves to through `@font-feature-values`, then
+    /// `font-feature-settings` (so it wins over the others for the same tag). Empty for the
+    /// initial values.
     pub fn font_features(&self) -> Vec<([u8; 4], u32)> {
         let mut out: Vec<([u8; 4], u32)> = Vec::new();
         let mut push = |tag: &[u8; 4], on: bool| out.push((*tag, u32::from(on)));
@@ -302,6 +431,30 @@ impl crate::ComputedStyle {
         if n.slashed_zero {
             push(b"zero", true);
         }
+        let e = self.font_variant_east_asian;
+        match e.variant {
+            Some(EastAsianVariant::Jis78) => push(b"jp78", true),
+            Some(EastAsianVariant::Jis83) => push(b"jp83", true),
+            Some(EastAsianVariant::Jis90) => push(b"jp90", true),
+            Some(EastAsianVariant::Jis04) => push(b"jp04", true),
+            Some(EastAsianVariant::Simplified) => push(b"smpl", true),
+            Some(EastAsianVariant::Traditional) => push(b"trad", true),
+            None => {}
+        }
+        match e.width {
+            Some(EastAsianWidth::FullWidth) => push(b"fwid", true),
+            Some(EastAsianWidth::ProportionalWidth) => push(b"pwid", true),
+            None => {}
+        }
+        if e.ruby {
+            push(b"ruby", true);
+        }
+        match self.font_variant_position {
+            FontVariantPosition::Normal => {}
+            FontVariantPosition::Sub => push(b"subs", true),
+            FontVariantPosition::Super => push(b"sups", true),
+        }
+        out.extend(self.font_variant_alternates_resolved.iter().copied());
         out.extend(self.font_feature_settings.iter().map(|s| (s.tag, s.value)));
         out
     }

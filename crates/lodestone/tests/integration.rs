@@ -359,6 +359,8 @@ mod text_overflow;
 mod text_processing;
 #[path = "text_shadow.rs"]
 mod text_shadow;
+#[path = "text_stroke.rs"]
+mod text_stroke;
 #[path = "text_underline_offset.rs"]
 mod text_underline_offset;
 #[path = "text_wrap.rs"]

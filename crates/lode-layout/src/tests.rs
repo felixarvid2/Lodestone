@@ -73,6 +73,7 @@ mod table_collapse;
 mod table_minmax;
 mod table_part2;
 mod table_part3;
+mod text_stroke;
 mod vertical;
 mod zoom;
 
