@@ -20,9 +20,9 @@
         "title"
       ],
       "failed": [],
-      "score": 44.24,
+      "score": 92.69,
       "url": "https://sqlite.org/index.html",
-      "usable": false
+      "usable": true
     },
     "002": {
       "checks": [
@@ -37,9 +37,9 @@
         "title"
       ],
       "failed": [],
-      "score": 35.98,
+      "score": 84.37,
       "url": "https://sqlite.org/about.html",
-      "usable": false
+      "usable": true
     },
     "003": {
       "checks": [
@@ -54,9 +54,9 @@
         "title"
       ],
       "failed": [],
-      "score": 52.15,
+      "score": 92.11,
       "url": "https://docs.python.org/3/tutorial/index.html",
-      "usable": false
+      "usable": true
     },
     "004": {
       "checks": [
@@ -71,9 +71,9 @@
         "title"
       ],
       "failed": [],
-      "score": 56.55,
+      "score": 88.4,
       "url": "https://docs.python.org/3/tutorial/introduction.html",
-      "usable": false
+      "usable": true
     },
     "005": {
       "checks": [
@@ -85,9 +85,9 @@
         "title"
       ],
       "failed": [],
-      "score": 56.32,
+      "score": 87.94,
       "url": "https://go.dev/blog/",
-      "usable": false
+      "usable": true
     },
     "006": {
       "checks": [
@@ -100,9 +100,9 @@
         "title"
       ],
       "failed": [],
-      "score": 60.43,
+      "score": 88.9,
       "url": "https://go.dev/blog/go1.23",
-      "usable": false
+      "usable": true
     },
     "007": {
       "checks": [
@@ -116,7 +116,7 @@
         "title"
       ],
       "failed": [],
-      "score": 83.93,
+      "score": 94.82,
       "url": "https://doc.rust-lang.org/book/ch01-00-getting-started.html",
       "usable": true
     },
@@ -176,9 +176,9 @@
         "title"
       ],
       "failed": [],
-      "score": 50.36,
+      "score": 91.85,
       "url": "https://sqlite.org/docs.html",
-      "usable": false
+      "usable": true
     },
     "012": {
       "checks": [
@@ -193,9 +193,9 @@
         "title"
       ],
       "failed": [],
-      "score": 50.45,
+      "score": 92.01,
       "url": "https://sqlite.org/support.html",
-      "usable": false
+      "usable": true
     },
     "013": {
       "checks": [
@@ -210,9 +210,9 @@
         "title"
       ],
       "failed": [],
-      "score": 58.7,
+      "score": 93.52,
       "url": "https://sqlite.org/lang.html",
-      "usable": false
+      "usable": true
     },
     "014": {
       "checks": [
@@ -227,7 +227,7 @@
         "title"
       ],
       "failed": [],
-      "score": 52.9,
+      "score": 54.41,
       "url": "https://sqlite.org/whentouse.html",
       "usable": false
     },
@@ -244,9 +244,9 @@
         "title"
       ],
       "failed": [],
-      "score": 48.34,
+      "score": 86.73,
       "url": "https://sqlite.org/quickstart.html",
-      "usable": false
+      "usable": true
     },
     "016": {
       "checks": [
@@ -261,9 +261,9 @@
         "title"
       ],
       "failed": [],
-      "score": 40.68,
+      "score": 89.92,
       "url": "https://sqlite.org/features.html",
-      "usable": false
+      "usable": true
     },
     "017": {
       "checks": [
@@ -278,7 +278,7 @@
         "title"
       ],
       "failed": [],
-      "score": 83.09,
+      "score": 94.34,
       "url": "https://docs.python.org/3/",
       "usable": true
     },
@@ -295,9 +295,9 @@
         "title"
       ],
       "failed": [],
-      "score": 59.41,
+      "score": 84.22,
       "url": "https://docs.python.org/3/tutorial/controlflow.html",
-      "usable": false
+      "usable": true
     },
     "019": {
       "checks": [
@@ -312,9 +312,9 @@
         "title"
       ],
       "failed": [],
-      "score": 50.81,
+      "score": 89.99,
       "url": "https://docs.python.org/3/tutorial/datastructures.html",
-      "usable": false
+      "usable": true
     },
     "020": {
       "checks": [
@@ -328,7 +328,7 @@
         "title"
       ],
       "failed": [],
-      "score": 86.46,
+      "score": 95.66,
       "url": "https://docs.python.org/3/howto/index.html",
       "usable": true
     },
@@ -345,9 +345,9 @@
         "title"
       ],
       "failed": [],
-      "score": 60.32,
+      "score": 95.12,
       "url": "https://docs.python.org/3/faq/general.html",
-      "usable": false
+      "usable": true
     },
     "022": {
       "checks": [
@@ -362,9 +362,9 @@
         "title"
       ],
       "failed": [],
-      "score": 52.6,
+      "score": 91.44,
       "url": "https://docs.python.org/3/tutorial/errors.html",
-      "usable": false
+      "usable": true
     },
     "023": {
       "checks": [
@@ -377,9 +377,9 @@
         "title"
       ],
       "failed": [],
-      "score": 65.6,
+      "score": 92.5,
       "url": "https://go.dev/blog/go1.22",
-      "usable": false
+      "usable": true
     },
     "024": {
       "checks": [
@@ -392,9 +392,9 @@
         "title"
       ],
       "failed": [],
-      "score": 61.44,
+      "score": 90.24,
       "url": "https://go.dev/blog/go1.21",
-      "usable": false
+      "usable": true
     },
     "025": {
       "checks": [
@@ -407,9 +407,9 @@
         "title"
       ],
       "failed": [],
-      "score": 57.85,
+      "score": 91.13,
       "url": "https://go.dev/blog/go1.24",
-      "usable": false
+      "usable": true
     },
     "026": {
       "checks": [
@@ -422,9 +422,9 @@
         "title"
       ],
       "failed": [],
-      "score": 59.02,
+      "score": 91.38,
       "url": "https://go.dev/doc/",
-      "usable": false
+      "usable": true
     },
     "027": {
       "checks": [
@@ -437,9 +437,9 @@
         "title"
       ],
       "failed": [],
-      "score": 75.86,
+      "score": 94.91,
       "url": "https://go.dev/doc/install",
-      "usable": false
+      "usable": true
     },
     "028": {
       "checks": [
@@ -454,9 +454,9 @@
         "title"
       ],
       "failed": [],
-      "score": 45.28,
+      "score": 91.55,
       "url": "https://doc.rust-lang.org/book/ch01-01-installation.html",
-      "usable": false
+      "usable": true
     },
     "029": {
       "checks": [
@@ -471,9 +471,9 @@
         "title"
       ],
       "failed": [],
-      "score": 47.01,
+      "score": 89.62,
       "url": "https://doc.rust-lang.org/book/ch01-02-hello-world.html",
-      "usable": false
+      "usable": true
     },
     "030": {
       "checks": [
@@ -487,9 +487,9 @@
         "title"
       ],
       "failed": [],
-      "score": 46.28,
+      "score": 88.88,
       "url": "https://doc.rust-lang.org/book/ch03-00-common-programming-concepts.html",
-      "usable": false
+      "usable": true
     },
     "031": {
       "checks": [
@@ -502,9 +502,9 @@
         "title"
       ],
       "failed": [],
-      "score": 78.7,
+      "score": 92.98,
       "url": "https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html",
-      "usable": false
+      "usable": true
     },
     "032": {
       "checks": [
@@ -517,7 +517,7 @@
         "title"
       ],
       "failed": [],
-      "score": 59.3,
+      "score": 75.04,
       "url": "https://doc.rust-lang.org/book/ch05-00-structs.html",
       "usable": false
     },
@@ -710,9 +710,9 @@
         "title"
       ],
       "failed": [],
-      "score": 45.1,
+      "score": 93.2,
       "url": "https://jekyllrb.com/",
-      "usable": false
+      "usable": true
     },
     "047": {
       "checks": [
@@ -725,7 +725,7 @@
         "title"
       ],
       "failed": [],
-      "score": 54.34,
+      "score": 68.93,
       "url": "https://jekyllrb.com/news/",
       "usable": false
     },
@@ -740,9 +740,9 @@
         "title"
       ],
       "failed": [],
-      "score": 68.27,
+      "score": 91.33,
       "url": "https://jekyllrb.com/docs/",
-      "usable": false
+      "usable": true
     },
     "049": {
       "checks": [
@@ -755,9 +755,9 @@
         "title"
       ],
       "failed": [],
-      "score": 67.03,
+      "score": 90.57,
       "url": "https://jekyllrb.com/docs/installation/",
-      "usable": false
+      "usable": true
     },
     "050": {
       "checks": [
@@ -770,9 +770,9 @@
         "title"
       ],
       "failed": [],
-      "score": 58.98,
+      "score": 91.32,
       "url": "https://jekyllrb.com/docs/themes/",
-      "usable": false
+      "usable": true
     },
     "051": {
       "checks": [
@@ -785,9 +785,9 @@
         "title"
       ],
       "failed": [],
-      "score": 60.66,
+      "score": 90.66,
       "url": "https://jekyllrb.com/docs/configuration/",
-      "usable": false
+      "usable": true
     },
     "052": {
       "checks": [
@@ -800,9 +800,9 @@
         "title"
       ],
       "failed": [],
-      "score": 52.46,
+      "score": 90.11,
       "url": "https://jekyllrb.com/docs/plugins/",
-      "usable": false
+      "usable": true
     },
     "053": {
       "checks": [
@@ -815,7 +815,7 @@
         "title"
       ],
       "failed": [],
-      "score": 70.6,
+      "score": 76.02,
       "url": "https://jekyllrb.com/showcase/",
       "usable": false
     },
@@ -830,9 +830,9 @@
         "title"
       ],
       "failed": [],
-      "score": 63.44,
+      "score": 94.4,
       "url": "https://blog.rust-lang.org/",
-      "usable": false
+      "usable": true
     },
     "055": {
       "checks": [
@@ -845,9 +845,9 @@
         "title"
       ],
       "failed": [],
-      "score": 75.94,
+      "score": 86.37,
       "url": "https://blog.rust-lang.org/2025/02/20/Rust-1.85.0/",
-      "usable": false
+      "usable": true
     },
     "056": {
       "checks": [
@@ -860,9 +860,9 @@
         "title"
       ],
       "failed": [],
-      "score": 62.25,
+      "score": 87.86,
       "url": "https://blog.rust-lang.org/2025/04/03/Rust-1.86.0/",
-      "usable": false
+      "usable": true
     },
     "057": {
       "checks": [
@@ -875,9 +875,9 @@
         "title"
       ],
       "failed": [],
-      "score": 76.96,
+      "score": 85.81,
       "url": "https://blog.rust-lang.org/2025/05/15/Rust-1.87.0/",
-      "usable": false
+      "usable": true
     },
     "058": {
       "checks": [
@@ -890,9 +890,9 @@
         "title"
       ],
       "failed": [],
-      "score": 62.18,
+      "score": 87.82,
       "url": "https://blog.rust-lang.org/2025/06/26/Rust-1.88.0/",
-      "usable": false
+      "usable": true
     },
     "059": {
       "checks": [
@@ -905,9 +905,9 @@
         "title"
       ],
       "failed": [],
-      "score": 62.13,
+      "score": 87.83,
       "url": "https://blog.rust-lang.org/2025/08/07/Rust-1.89.0/",
-      "usable": false
+      "usable": true
     },
     "060": {
       "checks": [
@@ -920,9 +920,9 @@
         "title"
       ],
       "failed": [],
-      "score": 62.04,
+      "score": 87.83,
       "url": "https://blog.rust-lang.org/2025/09/18/Rust-1.90.0/",
-      "usable": false
+      "usable": true
     },
     "061": {
       "checks": [
@@ -936,7 +936,7 @@
         "title"
       ],
       "failed": [],
-      "score": 55.22,
+      "score": 66.73,
       "url": "https://www.gov.uk/",
       "usable": false
     },
@@ -952,7 +952,7 @@
         "title"
       ],
       "failed": [],
-      "score": 65.19,
+      "score": 69.52,
       "url": "https://www.gov.uk/browse/benefits",
       "usable": false
     },
@@ -968,7 +968,7 @@
         "title"
       ],
       "failed": [],
-      "score": 70.86,
+      "score": 73.39,
       "url": "https://www.gov.uk/browse/driving",
       "usable": false
     },
@@ -984,7 +984,7 @@
         "title"
       ],
       "failed": [],
-      "score": 68.85,
+      "score": 71.8,
       "url": "https://www.gov.uk/browse/education",
       "usable": false
     },
@@ -1000,7 +1000,7 @@
         "title"
       ],
       "failed": [],
-      "score": 61.0,
+      "score": 66.93,
       "url": "https://www.gov.uk/register-to-vote",
       "usable": false
     },
@@ -1016,7 +1016,7 @@
         "title"
       ],
       "failed": [],
-      "score": 54.04,
+      "score": 58.26,
       "url": "https://www.gov.uk/apply-renew-passport",
       "usable": false
     },
@@ -1032,7 +1032,7 @@
         "title"
       ],
       "failed": [],
-      "score": 57.01,
+      "score": 68.46,
       "url": "https://www.gov.uk/bank-holidays",
       "usable": false
     },
@@ -1049,9 +1049,9 @@
         "title"
       ],
       "failed": [],
-      "score": 64.41,
+      "score": 90.74,
       "url": "https://www.postgresql.org/docs/17/index.html",
-      "usable": false
+      "usable": true
     },
     "069": {
       "checks": [
@@ -1066,9 +1066,9 @@
         "title"
       ],
       "failed": [],
-      "score": 61.45,
+      "score": 88.6,
       "url": "https://www.postgresql.org/docs/17/tutorial.html",
-      "usable": false
+      "usable": true
     },
     "070": {
       "checks": [
@@ -1083,9 +1083,9 @@
         "title"
       ],
       "failed": [],
-      "score": 72.23,
+      "score": 89.66,
       "url": "https://www.postgresql.org/docs/17/tutorial-start.html",
-      "usable": false
+      "usable": true
     },
     "071": {
       "checks": [
@@ -1100,9 +1100,9 @@
         "title"
       ],
       "failed": [],
-      "score": 59.6,
+      "score": 90.96,
       "url": "https://www.postgresql.org/docs/17/tutorial-createdb.html",
-      "usable": false
+      "usable": true
     },
     "072": {
       "checks": [
@@ -1117,9 +1117,9 @@
         "title"
       ],
       "failed": [],
-      "score": 65.02,
+      "score": 90.04,
       "url": "https://www.postgresql.org/docs/17/tutorial-select.html",
-      "usable": false
+      "usable": true
     },
     "073": {
       "checks": [
@@ -1134,9 +1134,9 @@
         "title"
       ],
       "failed": [],
-      "score": 61.4,
+      "score": 89.26,
       "url": "https://www.postgresql.org/docs/17/tutorial-transactions.html",
-      "usable": false
+      "usable": true
     },
     "074": {
       "checks": [
@@ -1150,7 +1150,7 @@
         "title"
       ],
       "failed": [],
-      "score": 89.88,
+      "score": 96.05,
       "url": "https://docs.github.com/en",
       "usable": true
     },
@@ -1166,7 +1166,7 @@
         "title"
       ],
       "failed": [],
-      "score": 87.21,
+      "score": 96.79,
       "url": "https://docs.github.com/en/get-started",
       "usable": true
     },
@@ -1182,7 +1182,7 @@
         "title"
       ],
       "failed": [],
-      "score": 89.22,
+      "score": 95.91,
       "url": "https://docs.github.com/en/issues",
       "usable": true
     },
@@ -1198,9 +1198,9 @@
         "title"
       ],
       "failed": [],
-      "score": 65.51,
+      "score": 94.51,
       "url": "https://docs.github.com/en/actions",
-      "usable": false
+      "usable": true
     },
     "078": {
       "checks": [
@@ -1214,7 +1214,7 @@
         "title"
       ],
       "failed": [],
-      "score": 90.06,
+      "score": 96.13,
       "url": "https://docs.github.com/en/repositories",
       "usable": true
     },
@@ -1230,7 +1230,7 @@
         "title"
       ],
       "failed": [],
-      "score": 87.73,
+      "score": 95.68,
       "url": "https://docs.github.com/en/pull-requests",
       "usable": true
     },
@@ -1246,9 +1246,9 @@
         "title"
       ],
       "failed": [],
-      "score": 65.69,
+      "score": 96.38,
       "url": "https://docs.github.com/en/pages",
-      "usable": false
+      "usable": true
     },
     "081": {
       "checks": [
@@ -1261,9 +1261,9 @@
         "title"
       ],
       "failed": [],
-      "score": 54.74,
+      "score": 95.13,
       "url": "https://designsystem.digital.gov/",
-      "usable": false
+      "usable": true
     },
     "082": {
       "checks": [
@@ -1277,9 +1277,9 @@
         "title"
       ],
       "failed": [],
-      "score": 52.96,
+      "score": 97.11,
       "url": "https://designsystem.digital.gov/components/overview/",
-      "usable": false
+      "usable": true
     },
     "083": {
       "checks": [
@@ -1293,9 +1293,9 @@
         "title"
       ],
       "failed": [],
-      "score": 51.21,
+      "score": 96.06,
       "url": "https://designsystem.digital.gov/components/button/",
-      "usable": false
+      "usable": true
     },
     "084": {
       "checks": [
@@ -1310,9 +1310,9 @@
         "title"
       ],
       "failed": [],
-      "score": 57.17,
+      "score": 92.78,
       "url": "https://designsystem.digital.gov/components/checkbox/",
-      "usable": false
+      "usable": true
     },
     "085": {
       "checks": [
@@ -1326,9 +1326,9 @@
         "title"
       ],
       "failed": [],
-      "score": 53.55,
+      "score": 93.01,
       "url": "https://designsystem.digital.gov/components/radio-buttons/",
-      "usable": false
+      "usable": true
     },
     "086": {
       "checks": [
@@ -1342,9 +1342,9 @@
         "title"
       ],
       "failed": [],
-      "score": 50.55,
+      "score": 95.91,
       "url": "https://designsystem.digital.gov/components/text-input/",
-      "usable": false
+      "usable": true
     },
     "087": {
       "checks": [
@@ -1358,9 +1358,9 @@
         "title"
       ],
       "failed": [],
-      "score": 64.0,
+      "score": 94.0,
       "url": "https://www.nhs.uk/",
-      "usable": false
+      "usable": true
     },
     "088": {
       "checks": [
@@ -1374,9 +1374,9 @@
         "title"
       ],
       "failed": [],
-      "score": 77.09,
+      "score": 94.29,
       "url": "https://www.nhs.uk/nhs-services/",
-      "usable": false
+      "usable": true
     },
     "089": {
       "checks": [
@@ -1390,9 +1390,9 @@
         "title"
       ],
       "failed": [],
-      "score": 76.8,
+      "score": 94.38,
       "url": "https://www.nhs.uk/live-well/",
-      "usable": false
+      "usable": true
     },
     "090": {
       "checks": [
@@ -1406,9 +1406,9 @@
         "title"
       ],
       "failed": [],
-      "score": 75.82,
+      "score": 90.49,
       "url": "https://www.nhs.uk/conditions/",
-      "usable": false
+      "usable": true
     },
     "091": {
       "checks": [
@@ -1422,9 +1422,9 @@
         "title"
       ],
       "failed": [],
-      "score": 76.94,
+      "score": 90.56,
       "url": "https://www.nhs.uk/medicines/",
-      "usable": false
+      "usable": true
     },
     "092": {
       "checks": [
@@ -1438,9 +1438,9 @@
         "title"
       ],
       "failed": [],
-      "score": 77.93,
+      "score": 94.58,
       "url": "https://www.nhs.uk/mental-health/",
-      "usable": false
+      "usable": true
     },
     "093": {
       "checks": [
@@ -1455,9 +1455,9 @@
         "title"
       ],
       "failed": [],
-      "score": 64.34,
+      "score": 90.93,
       "url": "https://doc.rust-lang.org/cargo/",
-      "usable": false
+      "usable": true
     },
     "094": {
       "checks": [
@@ -1470,7 +1470,7 @@
         "title"
       ],
       "failed": [],
-      "score": 90.76,
+      "score": 96.99,
       "url": "https://doc.rust-lang.org/cargo/getting-started/index.html",
       "usable": true
     },
@@ -1485,9 +1485,9 @@
         "title"
       ],
       "failed": [],
-      "score": 79.54,
+      "score": 94.09,
       "url": "https://doc.rust-lang.org/cargo/guide/index.html",
-      "usable": false
+      "usable": true
     },
     "096": {
       "checks": [
@@ -1501,7 +1501,7 @@
         "title"
       ],
       "failed": [],
-      "score": 80.27,
+      "score": 93.16,
       "url": "https://doc.rust-lang.org/cargo/reference/index.html",
       "usable": true
     },
@@ -1569,5 +1569,5 @@
       "usable": false
     }
   },
-  "usable": 23
+  "usable": 82
 }

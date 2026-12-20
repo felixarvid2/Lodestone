@@ -81,9 +81,9 @@ use lode_net::{
 use lode_text::{Family, FontContext, FontQuery, WebFaceDesc, WebFont, WebStyle};
 use url::Url;
 
-/// The `ch` and `ex` of web and system faces for the cascade (CSS Values 4 §6.1.1): the
+/// The `ch` and `ex` of named faces for the cascade (CSS Values 4 §6.1.1): the
 /// x-height and the advance of "0" of the first available face of an element's `font-family`,
-/// as parts of the font size. A family that selects a bundled face answers `None`, so the
+/// as parts of the font size. A generic family answers `None`, so the
 /// constants of [`lode_css::font_unit_ratios`] stay in force; a face without a usable `x` or
 /// `0` glyph gives 0.5 em. Answers are cached per (families, generic, weight, style) for the
 /// life of one style pass, so resolving many lengths measures a face once.
@@ -114,8 +114,8 @@ impl lode_css::FontMetricsSource for FontUnits<'_> {
         weight: u16,
         italic: bool,
     ) -> Option<lode_css::FontUnitRatios> {
-        // Only named families can select a web or system face.
-        if names.is_empty() || (self.ctx.web_faces_loaded() == 0 && !self.ctx.has_system_fonts()) {
+        // A named face can be bundled even with system and web fonts disabled.
+        if names.is_empty() {
             return None;
         }
         let generic = match family {

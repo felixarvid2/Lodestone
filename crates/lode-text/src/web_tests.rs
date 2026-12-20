@@ -76,6 +76,31 @@ fn to_woff(sfnt: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn family_order_precedes_face_source_and_web_faces_win_ties() {
+    let ctx = FontContext::with_bundled_fonts();
+    let query = q(400, false);
+    ctx.add_web_face(
+        desc("Webby", (400, 400), WebStyle::Normal, &[]),
+        &font(SERIF),
+    )
+    .unwrap();
+    let names = ["Arial", "Webby"];
+    assert_eq!(ctx.select_named(&query, &names), LIBERATION_SANS);
+    assert_eq!(
+        ctx.first_available_face(&query, &names),
+        Some(LIBERATION_SANS)
+    );
+    ctx.add_web_face(
+        desc("Arial", (400, 400), WebStyle::Normal, &[]),
+        &font(MONO),
+    )
+    .unwrap();
+    let id = ctx.select_named(&query, &names);
+    assert!(ctx.is_web(id));
+    assert_eq!(ctx.first_available_face(&query, &names), Some(id));
+}
+
+#[test]
 fn a_web_face_wins_over_the_bundled_ones_for_its_family() {
     let ctx = FontContext::with_bundled_fonts();
     let plain = ctx.select_named(&q(400, false), &["Webby"]);

@@ -41,10 +41,10 @@ fn caps_are_what_the_security_model_says() {
 }
 
 #[test]
-fn bundled_only_ignores_names() {
+fn unrecognized_names_keep_the_generic_fallback() {
     let c = FontContext::with_bundled_fonts();
     assert!(!c.has_system_fonts());
-    for names in [&["DejaVu Serif"][..], &["Arial", "Liberation Serif"], &[]] {
+    for names in [&["DejaVu Serif"][..], &["Missing", "Liberation Serif"], &[]] {
         assert_eq!(
             c.select_named(&q(400, false), names),
             c.select(&q(400, false))
@@ -56,8 +56,39 @@ fn bundled_only_ignores_names() {
     }
     assert_eq!(c.system_faces_loaded(), 0);
     // Ids past the bundled faces fall back to face 0 as before.
-    let run = c.shape(FontId(9), 16.0, "a");
-    assert_eq!(run.glyphs[0].font, FontId(9));
+    let run = c.shape(FontId(FIRST_DYNAMIC_FONT_ID), 16.0, "a");
+    assert_eq!(run.glyphs[0].font, FontId(FIRST_DYNAMIC_FONT_ID));
+}
+
+#[test]
+fn bundled_arial_substitutes_use_their_own_metrics_and_outlines() {
+    let c = FontContext::with_bundled_fonts();
+    for (weight, expected) in [(400, LIBERATION_SANS), (700, LIBERATION_SANS_BOLD)] {
+        let query = q(weight, false);
+        for name in ["arial", "HELVETICA", "Liberation Sans"] {
+            let stack = ["Unknown", name];
+            assert_eq!(c.select_named(&query, &stack), expected);
+            assert_eq!(c.first_available_face(&query, &stack), Some(expected));
+        }
+        let open = if weight == 400 {
+            OPEN_SANS
+        } else {
+            OPEN_SANS_BOLD
+        };
+        assert_eq!(c.select_named(&query, &["Open Sans", "Arial"]), open);
+        assert_eq!(c.select_named(&query, &["Arial", "Open Sans"]), expected);
+        let generic = c.select(&query);
+        assert_eq!(c.select_named(&query, &["system-ui", "Arial"]), generic);
+        let sample = "Documentation";
+        let run = c.shape(expected, 16., sample);
+        assert!(run.width < c.shape(generic, 16., sample).width);
+        let glyph = run.glyphs[0].glyph_id;
+        let path = c.glyph_outline(expected, glyph, 16.).unwrap();
+        let other = c.glyph_outline(generic, glyph, 16.).unwrap();
+        assert_ne!(path.commands, other.commands);
+        assert!(c.is_bundled(expected));
+    }
+    assert_eq!(c.system_faces_loaded(), 0);
 }
 
 #[test]

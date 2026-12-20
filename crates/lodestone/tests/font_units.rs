@@ -122,6 +122,46 @@ fn red_height(f: &Frame, x: u32) -> u32 {
 }
 
 #[test]
+fn named_bundled_faces_drive_font_units_without_system_fonts() {
+    let ctx = FontContext::with_bundled_fonts();
+    for family in ["Arial", "Open Sans"] {
+        let q = FontQuery {
+            family: Family::SansSerif,
+            weight: 700,
+            italic: false,
+        };
+        let face = ctx.select_named(&q, &[family]);
+        assert_ne!(face, ctx.select(&q));
+        let frame = render(&format!(
+            "<!DOCTYPE html><style>body{{margin:0;font:700 20px Missing,'{family}',sans-serif}}\
+             div{{width:10ch;height:4ex;background:red}}</style><div></div>"
+        ));
+        assert_eq!(
+            red_width(&frame, 5),
+            (10. * ctx.zero_advance(face, 20.)).round() as u32
+        );
+        assert_eq!(
+            red_height(&frame, 5),
+            (4. * ctx.x_height(face, 20.)).round() as u32
+        );
+    }
+}
+
+#[test]
+fn wrapping_uses_the_named_faces_advance() {
+    let lines = |family: &str| {
+        let frame = render(&format!(
+            "<!DOCTYPE html><style>body{{margin:0}}div{{font:16px/20px {family};\
+             width:84px;background:red}}</style><div>Hello world</div>"
+        ));
+        red_height(&frame, 83)
+    };
+    // The phrase is 79px in Liberation Sans and 90px in DejaVu Sans.
+    assert_eq!(lines("Arial, sans-serif"), 20);
+    assert_eq!(lines("sans-serif"), 40);
+}
+
+#[test]
 fn ex_and_ch_come_from_a_web_font() {
     // Ahem at 20px: 1ex = 16px, 1ch = 20px (the view is 60px high).
     let g = render(&ahem_page(

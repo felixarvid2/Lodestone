@@ -199,6 +199,44 @@ fn presentational_hints_are_honoured() {
 }
 
 #[test]
+fn block_alignment_hints_are_shared_only_when_equivalent() {
+    use crate::TextAlign;
+
+    let (mut d, body) = skeleton();
+    let center = el(&mut d, body, "h2", &[("align", "CenTer")]);
+    let right = el(&mut d, body, "h2", &[("align", "right")]);
+    let invalid = el(&mut d, body, "h2", &[("align", "left;color:red")]);
+    let plain = el(&mut d, body, "h2", &[]);
+    let parent = el(&mut d, body, "div", &[("align", "justify")]);
+    let child = el(&mut d, parent, "span", &[]);
+    let overridden = el(&mut d, parent, "p", &[("align", "center")]);
+    let (st, _) = check(&d, "p { text-align: left }");
+    let align = |n| st.get(n).unwrap().text_align;
+    assert_eq!(align(center), TextAlign::Center);
+    assert_eq!(align(right), TextAlign::Right);
+    assert_eq!(align(child), TextAlign::Justify);
+    assert_eq!(align(overridden), TextAlign::Left);
+    assert_eq!(align(invalid), align(plain));
+    assert_eq!(color(&st, invalid), color(&st, plain));
+}
+
+#[test]
+fn nested_lists_drop_only_the_default_vertical_margins() {
+    let (mut d, body) = skeleton();
+    let outer = el(&mut d, body, "ul", &[]);
+    let li = el(&mut d, outer, "li", &[]);
+    let inner = el(&mut d, li, "ol", &[]);
+    let item = el(&mut d, inner, "li", &[]);
+    let deep = el(&mut d, item, "ul", &[]);
+    let (st, _) = check(&d, "ol { margin-bottom: 1em }");
+    let get = |n| st.get(n).unwrap();
+    assert_ne!(get(outer).margin.top, get(inner).margin.top);
+    assert_eq!(get(outer).margin.bottom, get(inner).margin.bottom);
+    assert_eq!(get(deep).margin.bottom, get(inner).margin.top);
+    assert_eq!(get(deep).padding.left, get(outer).padding.left);
+}
+
+#[test]
 fn cousins_need_the_same_parent_result() {
     let (mut d, body) = skeleton();
     let a = el(&mut d, body, "div", &[("class", "a")]);
