@@ -11,7 +11,7 @@ use std::sync::Arc;
 pub const DEFAULT_TILE_BUDGET: usize = 256;
 
 /// Bytes per instance: the tile's target rectangle (4 × f32) and the target size (2 × f32).
-const INSTANCE_BYTES: u64 = 24;
+const INSTANCE_BYTES: u64 = 52;
 
 /// Counters, for tests and the embedder's statistics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -210,6 +210,16 @@ impl Compositor {
                 format: wgpu::VertexFormat::Float32x2,
                 offset: 16,
                 shader_location: 1,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 24,
+                shader_location: 2,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x3,
+                offset: 40,
+                shader_location: 3,
             },
         ];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -460,7 +470,7 @@ impl Compositor {
     }
 
     /// Lists the tiles of the viewport, marks those held as used and writes their instances.
-    fn prepare(&mut self, vp: Viewport) -> Frame {
+    fn prepare(&mut self, vp: Viewport, at: std::time::Instant) -> Frame {
         self.frame += 1;
         let frame = self.frame;
         let (clear, keys, stale, layers) = match &self.scene {
@@ -473,7 +483,13 @@ impl Compositor {
                     .layers
                     .iter()
                     .enumerate()
-                    .map(|(i, l)| (l.kind, scene.layer_shift(i, vp.scroll_y)))
+                    .map(|(i, l)| {
+                        (
+                            l.kind,
+                            scene.layer_shift(i, vp.scroll_y),
+                            scene.placement(i, at, vp),
+                        )
+                    })
                     .collect::<Vec<_>>(),
             ),
             None => ([255; 4], Vec::new(), false, Vec::new()),
@@ -492,14 +508,14 @@ impl Compositor {
             tile.last_used = frame;
             let (mut x, mut y) = (key.col as i64 * t, key.row as i64 * t);
             match layers.get(key.layer as usize) {
-                Some((LayerKind::Document | LayerKind::Sticky, shift)) => {
+                Some((LayerKind::Document | LayerKind::Sticky, shift, _)) => {
                     x -= vp.scroll_x as i64;
                     y -= vp.scroll_y as i64 - *shift as i64;
                 }
-                Some((LayerKind::Thumb, shift)) => y += *shift as i64,
+                Some((LayerKind::Thumb, shift, _)) => y += *shift as i64,
                 _ => {}
             }
-            // `tiles_for` only lists tiles that overlap the viewport, so this fits in f32.
+            // Ordinary tiles intersect the viewport. Motion surfaces have their own bounded extent.
             let instance = [
                 x as f32,
                 y as f32,
@@ -508,7 +524,7 @@ impl Compositor {
                 vp.width as f32,
                 vp.height as f32,
             ];
-            for v in instance {
+            for v in instance.into_iter().chain(layers[key.layer as usize].2) {
                 bytes.extend_from_slice(&v.to_le_bytes());
             }
             draws.push(key);
@@ -602,7 +618,7 @@ impl Compositor {
             .gpu
             .device
             .push_error_scope(wgpu::ErrorFilter::Validation);
-        let frame = self.prepare(vp);
+        let frame = self.prepare(vp, std::time::Instant::now());
         let mut encoder = self
             .gpu
             .device
@@ -636,6 +652,15 @@ impl Compositor {
         viewport: Viewport,
         format: wgpu::TextureFormat,
     ) -> Result<Composited, GpuError> {
+        self.composite_at(viewport, format, std::time::Instant::now())
+    }
+    /// Composite an explicit document sample without rasterizing new tiles.
+    pub fn composite_at(
+        &mut self,
+        viewport: Viewport,
+        format: wgpu::TextureFormat,
+        at: std::time::Instant,
+    ) -> Result<Composited, GpuError> {
         self.gpu.check_lost()?;
         let vp = self.clamp(viewport);
         let pipeline = self.pipeline(format)?;
@@ -643,7 +668,7 @@ impl Compositor {
             .gpu
             .device
             .push_error_scope(wgpu::ErrorFilter::Validation);
-        let frame = self.prepare(vp);
+        let frame = self.prepare(vp, at);
         self.target(vp.width, vp.height, format);
         let target = self.target.as_ref().expect("made above");
         let mut encoder = self

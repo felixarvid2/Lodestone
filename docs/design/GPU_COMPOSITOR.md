@@ -276,7 +276,24 @@ rotated box differs between a 240 and a 250 pixel tall frame at the same scroll 
 3. **Backdrops across layers**: a `backdrop-filter` or `mix-blend-mode` group above a fixed or
    sticky layer (the last corpus site on the main thread) needs the layers below it at the
    offset drawn: blend on the GPU, or rasterize the group per offset as a layer of its own.
-4. **Layers for transforms and opacity**: transitions of `transform` and `opacity` animate on the
-   compositor without painting (with CSS animations, phase E).
-5. **GPU rasterization** of the display list (the Vello question in COMPETITIVE_ENGINE_PLAN.md),
+4. **GPU rasterization** of the display list (the Vello question in COMPETITIVE_ENGINE_PLAN.md),
    checked against tiny-skia with the same reference frames.
+
+## Transform and opacity animation
+
+The paint snapshot marks complete, isolated groups. The shell passes these to
+`Scene::with_motion`. Each accepted group splits its document layer at paint-order
+boundaries. Rasterization draws the contents without the outer transform and opacity.
+The compositor thread wakes on frame ticks while the copied timeline advances. It
+samples the same easing and property tracks as the view, then sends a matrix and
+premultiplied opacity per tile to the GPU. The transform uses the CSS origin, device
+scale and viewport offset. The thread needs no document access or new commit to move
+or fade those tiles. The view still pumps events, style, layout and hit testing and
+can replace the scene when content changes.
+
+A scene considers up to 32 groups within the existing layer ceiling and spends at
+most 64 tiles on them. Bounds beyond 16,777,216 device pixels, nested or clipped
+groups, fixed or sticky descendants, backdrop effects, script-controlled transitions
+and tracks that also change layout or paint stay on the regular path. The GPU
+composites rasterized surfaces. A transformed surface can sample edges differently
+from a fresh CPU raster. Filter animation and GPU rasterization remain separate work.

@@ -513,13 +513,17 @@ impl State {
         }
         loop {
             // While a glide is under way, wake up for its next step.
-            let first = match self.glide {
-                Some(_) => match rx.recv_timeout(ANIMATION_TICK) {
+            let motion = self
+                .compositor
+                .scene()
+                .is_some_and(|s| s.animating(Instant::now()));
+            let first = match self.glide.is_some() || motion {
+                true => match rx.recv_timeout(ANIMATION_TICK) {
                     Ok(msg) => Some(msg),
                     Err(mpsc::RecvTimeoutError::Timeout) => None,
                     Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 },
-                None => match rx.recv() {
+                false => match rx.recv() {
                     Ok(msg) => Some(msg),
                     Err(_) => return,
                 },
@@ -527,7 +531,7 @@ impl State {
             // Take everything queued, so a burst of wheel events makes one frame.
             let mut batch: Vec<Msg> = first.into_iter().collect();
             batch.extend(rx.try_iter());
-            let mut draw = false;
+            let mut draw = motion;
             for msg in batch {
                 match msg {
                     Msg::Quit => return,

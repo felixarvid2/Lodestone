@@ -214,13 +214,21 @@ pub fn function_matrix(f: &TransformFunction, w: f32, h: f32) -> Matrix {
 /// names in the border box (CSS Transforms 1 §6, `transform-box: border-box`). `None` when the
 /// result is not invertible, not finite or absurdly large; such a box paints nothing.
 pub fn box_matrix(style: &ComputedStyle, border_box: Rect) -> Option<Matrix> {
+    layer_matrix(&style.transform, &style.transform_origin, border_box)
+}
+/// Motion layers and CPU painting use the same local coordinates and pivot.
+pub fn layer_matrix(
+    functions: &[TransformFunction],
+    origin: &lode_css::TransformOrigin,
+    border_box: Rect,
+) -> Option<Matrix> {
     let (w, h) = (border_box.width, border_box.height);
     let mut m = Matrix::IDENTITY;
-    for f in &style.transform {
+    for f in functions {
         m = m.compose(function_matrix(f, w, h));
     }
-    let ox = f64::from(border_box.x) + resolve(&style.transform_origin.x, w);
-    let oy = f64::from(border_box.y) + resolve(&style.transform_origin.y, h);
+    let ox = f64::from(border_box.x) + resolve(&origin.x, w);
+    let oy = f64::from(border_box.y) + resolve(&origin.y, h);
     let full = Matrix::translate(ox, oy)
         .compose(m)
         .compose(Matrix::translate(-ox, -oy));

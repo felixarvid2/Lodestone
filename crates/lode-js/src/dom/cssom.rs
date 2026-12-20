@@ -136,6 +136,12 @@ pub enum LayoutError {
 /// layout up to date with the document. `doc` is the real document (leased into the context for
 /// the run); an implementation that needs it elsewhere swaps it out and back before returning.
 pub trait LayoutHost {
+    fn css_animations(
+        &mut self,
+        _: &mut Document,
+    ) -> Result<Vec<(NodeId, lode_dom::WebAnimation)>, LayoutError> {
+        Ok(Vec::new())
+    }
     /// The partial document's applicable inline faces while parsing.
     /// After commit a flush updates the shared registry directly.
     fn font_rules(&mut self, _: &mut Document) -> Result<Vec<lode_css::FontFaceRule>, LayoutError> {

@@ -8,6 +8,9 @@
     const record = { __proto__: null }, names = base.keys(base);
     for (let i = 0; i < names.length; i++) record[names[i]] = base[names[i]];
     // Made by the event loop, when there is one, before the document is attached.
+    record.raf = globalThis.requestAnimationFrame;
+    record.promiseCtor = Promise;
+    record.containsNode = base.uncurry(Node.prototype.contains);
     record.queueMicrotask = globalThis.queueMicrotask;
     record.Blob = Blob;
     record.blobArrayBuffer = base.uncurry(Blob.prototype.arrayBuffer);
@@ -27,6 +30,7 @@
     record.Document = Document;
     record.page = document;
     record.create = Object.create;
+    record.upper = base.uncurry(String.prototype.toUpperCase);
     record.lower = base.uncurry(String.prototype.toLowerCase);
     record.trim = base.uncurry(String.prototype.trim);
     record.cut = base.uncurry(String.prototype.slice);

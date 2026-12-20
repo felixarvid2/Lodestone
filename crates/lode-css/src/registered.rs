@@ -40,8 +40,6 @@
 //!
 //! # Not supported
 //!
-//! - `CSS.registerProperty` (there is no script) and animation / transition of registered
-//!   properties (there are none).
 //! - Syntax components other than those above, including keywords and `<transform-list>`.
 //! - `calc()` in `<percentage>`, `<angle>` and `<integer>` values, and `calc()` with a
 //!   percentage in `<length-percentage>`: such a value does not match.
@@ -268,6 +266,7 @@ pub(crate) fn parse_property_rule(
 /// The registered properties of a document.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Registry {
+    pub(crate) names: Vec<Arc<str>>,
     map: HashMap<Arc<str>, Registration>,
     /// The names with `inherits: false`.
     non_inheriting: Vec<Arc<str>>,
@@ -301,7 +300,10 @@ impl Registry {
             .map(|(n, _)| n.clone())
             .collect();
         non_inheriting.sort();
+        let mut names: Vec<_> = map.keys().cloned().collect();
+        names.sort();
         Registry {
+            names,
             map,
             non_inheriting,
         }

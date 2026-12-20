@@ -3185,3 +3185,36 @@ fn attribute_writes_preserve_namespaces_and_identity() {
     "###,
     );
 }
+
+#[test]
+fn motion_keyframes_timing_handles_and_limits() {
+    check(
+        r###"
+    ok(d.timeline===d.timeline && d.timeline instanceof DocumentTimeline,"timeline");
+    const e=new KeyframeEffect(a,{opacity:[0,.5,1],marginLeft:['1px','5px']},{duration:200,iterations:2,direction:'alternate'});
+    const k=e.getKeyframes();
+    ok(k.length===3&&k[1].computedOffset===.5&&k[2].marginLeft==='5px',"spacing");
+    k[1].opacity=9;
+    ok(e.getKeyframes()[1].opacity==="0.5","snapshot");
+    let x=new Animation(e);
+    ok(x.currentTime===null&&x.playState==="idle","idle");
+    x.pause();x.currentTime=250;
+    const c=e.getComputedTiming();
+    ok(c.currentIteration===1&&c.progress===.75&&c.endTime===400,"timing");
+    ok(a.getAnimations()[0]===x&&m.getAnimations().length===0&&m.getAnimations({subtree:true})[0]===x,"scope");
+    e.target=b;
+    ok(a.getAnimations().length===0&&b.getAnimations()[0]===x,"retarget");
+    x.finish();
+    const p=x.finished;
+    ok(d.getAnimations().length===0,"non-filling");
+    x.play();ok(x.finished!==p,"fresh finished promise");
+    x.cancel();
+    throws("TypeError",()=>e.updateTiming({duration:-1}));
+    throws("TypeError",()=>a.animate([{offset:.8},{offset:.2}],20));
+    throws("QuotaExceededError",()=>a.animate(Array(129),20));
+    throws("QuotaExceededError",()=>a.animate({"--word":Array(70).fill("a".repeat(1000))},20));
+    throws("InvalidStateError",()=>new Animation(new KeyframeEffect(a,null,{duration:10,iterations:Infinity})).finish());
+    ok(d.getAnimations().length===0,"no leak");
+    "###,
+    );
+}

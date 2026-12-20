@@ -1,6 +1,7 @@
 //! CSS Animations 1, using the same clock, event queue and style overlay as transitions.
 use super::*;
 use crate::animation::Effect;
+use crate::animation::variables;
 
 const MAX_EFFECTS: usize = 1024;
 #[derive(Default, Debug)]
@@ -10,13 +11,14 @@ pub(super) struct Animations {
     pub(super) running: usize,
 }
 
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub(super) struct Stack {
     runs: Vec<Playing>,
+    pub(super) variables: variables::Samples,
     pub(super) values: Vec<(Prop, AnimValue)>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Playing {
     effect: Effect,
     /// Accumulated time from before the last resume.
@@ -35,12 +37,17 @@ enum Phase {
 
 impl Playing {
     fn advancing(&self) -> bool {
-        self.phase != Phase::After && !self.effect.paused
+        !self.effect.paused
+            && if self.effect.rate() < 0. {
+                self.held > 0.
+            } else {
+                self.phase != Phase::After
+            }
     }
     fn local(&self, at: Option<Instant>) -> f64 {
         self.held
             + self.anchor.zip(at).map_or(0., |(t, now)| {
-                now.saturating_duration_since(t).as_secs_f64()
+                now.saturating_duration_since(t).as_secs_f64() * self.effect.rate()
             })
     }
     fn duration(&self) -> f64 {
@@ -57,12 +64,13 @@ impl Playing {
         kind: TransitionEventKind,
         elapsed: f64,
     ) {
-        if events.len() < MAX_QUEUED_EVENTS {
+        if !self.effect.script() && events.len() < MAX_QUEUED_EVENTS {
             events.push(TransitionEvent {
                 node: key.0,
                 pseudo: key.1,
                 kind,
                 animation_name: Some(self.effect.name.clone()),
+                custom_property: None,
                 property: "",
                 elapsed: elapsed.clamp(0., f64::from(f32::MAX)) as f32,
             });
@@ -84,22 +92,35 @@ impl Playing {
         at: Option<Instant>,
         events: &mut Vec<TransitionEvent>,
         values: &mut Vec<(Prop, AnimValue)>,
+        vars: &mut variables::Samples,
     ) {
         use TransitionEventKind::*;
         let e = &self.effect;
         // Align exact millisecond boundaries despite decimal rounding in
         // repeated durations (e.g. 3 * 100ms versus a pump at 300ms).
-        let elapsed = self.local(at) - e.delay;
+        let local = self.local(at);
+        if e.rate() < 0. && local <= 0. && !e.paused {
+            self.anchor = None;
+            self.held = 0.;
+        }
+        let elapsed = if e.rate() < 0. { local.max(0.) } else { local } - e.delay;
         let elapsed = if elapsed.abs() < 1e-12 { 0. } else { elapsed };
         let duration = self.duration();
-        let phase = if elapsed < 0. {
+        let end = (duration + e.delay + e.end_delay).max(0.);
+        let reverse_edge = e.rate() < 0.;
+        let before_bound = e.delay.min(end).max(0.);
+        let after_bound = (e.delay + duration).min(end).max(0.);
+        let phase = if local < before_bound || (reverse_edge && local == before_bound) {
             Phase::Before
-        } else if elapsed >= duration || (duration - elapsed).abs() < 1e-12 {
+        } else if local > after_bound || (!reverse_edge && (after_bound - local).abs() < 1e-12) {
             Phase::After
         } else {
             Phase::Active
         };
         let overall = match phase {
+            Phase::Before if e.duration > 0. => {
+                ((local - e.delay) / e.duration).clamp(0., e.iterations)
+            }
             Phase::Before => 0.,
             Phase::Active => {
                 let t = elapsed / e.duration;
@@ -109,16 +130,23 @@ impl Playing {
                     t
                 }
             }
+            Phase::After if e.duration > 0. && e.end_delay < 0. => {
+                ((local.min(end) - e.delay) / e.duration).clamp(0., e.iterations)
+            }
             Phase::After if e.iterations.is_infinite() => 1.,
             Phase::After => e.iterations,
-        };
+        } + e.iteration_start;
         // At an integral end the boundary belongs to the preceding iteration.
-        let (iteration, fraction) =
-            if phase == Phase::After && overall > 0. && overall.fract() == 0. {
-                (overall - 1., 1.)
-            } else {
-                (overall.floor(), overall.fract())
-            };
+        let (iteration, fraction) = if phase != Phase::Before
+            && e.iterations > 0.
+            && overall > 0.
+            && overall.fract() == 0.
+            && (e.duration == 0. || elapsed >= duration - 1e-12)
+        {
+            (overall - 1., 1.)
+        } else {
+            (overall.floor(), overall.fract())
+        };
         match (self.phase, phase) {
             (Phase::Before, Phase::Active | Phase::After) => {
                 self.emit(key, events, AnimationStart, (-e.delay).clamp(0., duration))
@@ -154,46 +182,42 @@ impl Playing {
             _ => false,
         };
         let progress = if reverse { 1. - fraction } else { fraction } as f32;
+
+        let before = if reverse {
+            phase == Phase::After
+        } else {
+            phase == Phase::Before
+        };
+        let progress = if e.script() {
+            e.timing.apply(progress).clamp(0., 1.)
+        } else {
+            progress
+        };
+        for track in e.variables.iter() {
+            let old = vars.iter_mut().find(|(k, _)| *k == track.prop.0);
+            let (a, b, p, _) = segment(
+                track,
+                old.as_ref().map(|(_, v)| v),
+                progress,
+                before,
+                &e.timing,
+            );
+            let v = variables::sample(track.prop.1, a, b, p);
+            if let Some((_, value)) = old {
+                *value = v;
+            } else {
+                vars.push((track.prop.0.clone(), v));
+            }
+        }
         for track in e.tracks.iter() {
-            let points = &track.points;
-            let i = points
-                .partition_point(|p| p.0 <= progress)
-                .clamp(1, points.len() - 1);
-            let (start, a, easing) = &points[i - 1];
-            let (end, b, _) = &points[i];
-            // The underlying value of an implicit endpoint includes earlier
-            // animations on this property, sampled at the current time.
             let underlying = values
                 .iter()
                 .find(|(p, _)| *p == track.prop)
                 .map(|(_, v)| v);
-            let a = if i == 1 && track.implicit_start {
-                underlying.unwrap_or(a)
-            } else {
-                a
-            };
-            let b = if i == points.len() - 1 && track.implicit_end {
-                underlying.unwrap_or(b)
-            } else {
-                b
-            };
-            let easing = easing.as_ref().unwrap_or(&e.timing);
-            let progress = (progress - start) / (end - start);
-            // During backwards fill a step at the origin has not happened yet.
-            let before = if reverse {
-                phase == Phase::After
-            } else {
-                phase == Phase::Before
-            };
-            let p = match easing {
-                TimingFunction::Steps(n, pos) => steps_at(*n, *pos, progress, before),
-                _ => easing.apply(progress),
-            };
-            let p = if p.is_finite() {
-                p.clamp(-1e6, 1e6)
-            } else {
-                0.
-            };
+            let (a, b, p, i) = segment(track, underlying, progress, before, &e.timing);
+            let start = composition::endpoint(e, track, i - 1, underlying, a);
+            let end = composition::endpoint(e, track, i, underlying, b);
+            let (a, b) = (start.as_ref().unwrap_or(a), end.as_ref().unwrap_or(b));
             let value = if let Some(shown) = shown_between(a, b) {
                 if p <= 0. {
                     a.clone()
@@ -223,12 +247,14 @@ impl Stack {
         events: &mut Vec<TransitionEvent>,
     ) -> bool {
         let mut values = Vec::new();
+        let mut vars = Vec::new();
         for run in &mut self.runs {
-            run.sample(key, at, events, &mut values);
+            run.sample(key, at, events, &mut values, &mut vars);
         }
-        if values == self.values {
+        if values == self.values && vars == self.variables {
             return false;
         }
+        self.variables = vars;
         self.values = values;
         true
     }
@@ -270,18 +296,26 @@ impl Animations {
         let mut old = std::mem::take(&mut stack.runs);
         // CSS Animations §3.10: match repeated names from the end without restarting.
         for effect in effects.iter().take(MAX_EFFECTS - self.count).rev() {
-            let mut run =
-                if !fresh && let Some(i) = old.iter().rposition(|r| r.effect.name == effect.name) {
-                    old.remove(i)
-                } else {
-                    Playing {
-                        effect: effect.clone(),
-                        held: 0.,
-                        anchor: None,
-                        phase: Phase::Before,
-                        iteration: 0.,
-                    }
-                };
+            let mut run = if (!fresh || effect.script())
+                && let Some(i) = old.iter().rposition(|r| {
+                    r.effect.name == effect.name && r.effect.script() == effect.script()
+                }) {
+                old.remove(i)
+            } else {
+                Playing {
+                    effect: effect.clone(),
+                    held: effect.control.as_ref().map_or(0., |c| c.time),
+                    anchor: None,
+                    phase: Phase::Before,
+                    iteration: 0.,
+                }
+            };
+            if let Some(c) = &effect.control
+                && run.effect.control.as_ref() != Some(c)
+            {
+                run.held = c.time;
+                run.anchor = None;
+            }
             if effect.paused {
                 run.held = run.local(at);
                 run.anchor = None;
@@ -330,5 +364,207 @@ impl Animations {
             }
             self.running = self.running - active + stack.running();
         }
+    }
+}
+
+fn segment<'a, P, V>(
+    track: &'a crate::animation::Track<P, V>,
+    underlying: Option<&'a V>,
+    progress: f32,
+    before: bool,
+    timing: &TimingFunction,
+) -> (&'a V, &'a V, f32, usize) {
+    let points = &track.points;
+    let i = points
+        .partition_point(|p| p.0 <= progress)
+        .clamp(1, points.len() - 1);
+    let (start, a, easing) = &points[i - 1];
+    let (end, b, _) = &points[i];
+    // The underlying value of an implicit endpoint includes earlier
+    // animations on this property, sampled at the current time.
+    let a = if i == 1 && track.implicit_start {
+        underlying.unwrap_or(a)
+    } else {
+        a
+    };
+    let b = if i == points.len() - 1 && track.implicit_end {
+        underlying.unwrap_or(b)
+    } else {
+        b
+    };
+    let easing = easing.as_ref().unwrap_or(timing);
+    let progress = (progress - start) / (end - start);
+    // During backwards fill a step at the origin has not happened yet.
+    let p = match easing {
+        TimingFunction::Steps(n, pos) => steps_at(*n, *pos, progress, before),
+        _ => easing.apply(progress),
+    };
+    let p = if p.is_finite() {
+        p.clamp(-1e6, 1e6)
+    } else {
+        0.
+    };
+
+    (a, b, p, i)
+}
+
+impl Transitions {
+    /// Author animations for the Web Animations bindings. Never return stylesheet source.
+    pub fn css_animations(&self) -> Vec<(NodeId, lode_dom::WebAnimation)> {
+        let mut rows = Vec::new();
+        let mut budget = 1_048_576;
+        for (&(node, pseudo), stack) in &self.animations.targets {
+            if pseudo.is_some() {
+                continue;
+            }
+            for run in &stack.runs {
+                let e = &run.effect;
+                if e.script()
+                    || (run.phase == Phase::After && !matches!(e.fill, "forwards" | "both"))
+                {
+                    continue;
+                }
+                if rows.len() >= 256 {
+                    break;
+                }
+                rows.push((
+                    node,
+                    lode_dom::WebAnimation {
+                        id: e.control.as_ref().map_or(0, |c| c.id),
+                        revision: 0,
+                        css: Some((e.name.to_string(), e.slot)),
+                        time: run.local(self.last_frame),
+                        rate: e.rate(),
+                        paused: e.paused,
+                        cancelled: false,
+                        delay: e.delay,
+                        duration: e.duration,
+                        iterations: e.iterations,
+                        iteration_start: e.iteration_start,
+                        direction: e.direction.into(),
+                        fill: e.fill.into(),
+                        easing: e.timing.to_css(),
+                        default_op: 0,
+                        composition: Vec::new(),
+                        frames: Vec::new(),
+                        transition: false,
+                        edited: false,
+                        end_delay: e.end_delay,
+                        computed: super::playback::points(e, &mut budget),
+                    },
+                ));
+            }
+        }
+        self.append_transitions(&mut rows, &mut budget);
+        rows.sort_by_key(|(node, _)| (node.index(), node.generation()));
+        rows
+    }
+}
+
+/// A read-only copy of an isolated stacking context's timing state. It has no
+/// document or JS references and never posts events back to the view.
+#[derive(Clone, Debug)]
+pub struct LayerMotion {
+    node: NodeId,
+    animations: Stack,
+    transitions: Vec<Run>,
+    opacity: f32,
+    transform: Vec<TransformFunction>,
+    pub origin: crate::TransformOrigin,
+}
+impl LayerMotion {
+    pub fn advancing(&self, at: Instant) -> bool {
+        self.transitions.iter().any(|r| r.elapsed(at) < r.duration)
+            || self.animations.runs.iter().any(|r| {
+                r.advancing()
+                    && if r.effect.rate() < 0. {
+                        r.local(Some(at)) > 0.
+                    } else {
+                        r.local(Some(at))
+                            < r.duration() + r.effect.delay + r.effect.end_delay.min(0.)
+                    }
+            })
+    }
+    /// Sample both properties together, with the same ordering as the cascade.
+    pub fn sample(&self, at: Instant) -> (f32, Vec<TransformFunction>) {
+        let mut opacity = self.opacity;
+        let mut transform = self.transform.clone();
+        let mut scratch = self.animations.clone();
+        scratch.sample((self.node, None), Some(at), &mut Vec::new());
+        for (prop, value) in scratch
+            .values
+            .into_iter()
+            .chain(self.transitions.iter().map(|r| {
+                (
+                    r.prop,
+                    if r.elapsed(at) >= r.duration {
+                        r.to.clone()
+                    } else {
+                        r.value(Some(at))
+                    },
+                )
+            }))
+        {
+            match (prop, value) {
+                (Prop::Opacity, AnimValue::Number(n)) => opacity = n.clamp(0., 1.),
+                (Prop::Transform, AnimValue::Transform(t)) => transform = t,
+                _ => {}
+            }
+        }
+        (opacity, transform)
+    }
+}
+impl ComputedStyle {
+    /// Keyframes that need a stacking context even at an identity endpoint.
+    pub fn animated_layer(&self) -> bool {
+        self.animation.as_ref().is_some_and(|a| {
+            a.effects.iter().any(|e| {
+                e.tracks
+                    .iter()
+                    .any(|t| matches!(t.prop, Prop::Transform | Prop::Opacity))
+            })
+        })
+    }
+}
+impl Transitions {
+    pub fn layer_motion(&self, node: NodeId, styles: &StyledDocument) -> Option<LayerMotion> {
+        let key = (node, None);
+        let stack = self.animations.targets.get(&key);
+        let runs = self.records.get(&key).map_or(&[][..], |r| &r.running[..]);
+        let supported = |prop| matches!(prop, Prop::Opacity | Prop::Transform);
+        if self.records.get(&key).is_some_and(|r| !r.custom.is_empty())
+            || runs.iter().any(|r| r.control.is_some())
+        {
+            return None;
+        }
+        if runs.is_empty() && stack.is_none_or(|s| s.running() == 0) {
+            return None;
+        }
+        if runs.iter().any(|r| !supported(r.prop) || r.start.is_none())
+            || stack.is_some_and(|s| {
+                s.runs.iter().any(|r| {
+                    !r.effect.variables.is_empty()
+                        || r.effect.tracks.iter().any(|t| !supported(t.prop))
+                        || (r.advancing() && r.anchor.is_none())
+                })
+            })
+        {
+            return None;
+        }
+        let style = styles.get(node)?;
+        Some(LayerMotion {
+            node,
+            animations: stack.cloned().unwrap_or_default(),
+            transitions: runs.to_vec(),
+            opacity: match styles.anim_base(node, Prop::Opacity) {
+                Some(AnimValue::Number(v)) => *v,
+                _ => style.opacity,
+            },
+            transform: match styles.anim_base(node, Prop::Transform) {
+                Some(AnimValue::Transform(v)) => v.clone(),
+                _ => style.transform.clone(),
+            },
+            origin: style.transform_origin.clone(),
+        })
     }
 }

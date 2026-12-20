@@ -1740,7 +1740,13 @@ impl FrameSet {
                     if let Some(name) = e.animation_name {
                         event.animation = Some((name.to_string(), f64::from(e.elapsed)));
                     } else {
-                        event.transition = Some((e.property.to_string(), f64::from(e.elapsed)));
+                        event.transition = Some((
+                            e.custom_property
+                                .as_deref()
+                                .unwrap_or(e.property)
+                                .to_string(),
+                            f64::from(e.elapsed),
+                        ));
                     }
                     event.pseudo_element = crate::transitions::pseudo_name(e.pseudo).to_owned();
                     if let crate::frame_script::Delivery::Done {

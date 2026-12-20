@@ -1425,6 +1425,7 @@ struct Entry<'a> {
 
 /// Painting work still to do, in reverse order on a stack.
 enum Work<'a> {
+    EndMotion(lode_dom::NodeId, usize, usize, Rect),
     /// A box that paints atomically without being a stacking context (a float, an atomic inline,
     /// a positioned box): its own items, then its block backgrounds, floats
     /// and inline content in that order. The point
@@ -1477,7 +1478,8 @@ enum Work<'a> {
 /// containing blocks for positioned descendants (unlike `filter`, `backdrop-filter` and
 /// `transform`), so layout is unaffected by them.
 fn is_stacking_context(b: &lode_layout::LayoutBox) -> bool {
-    sane_opacity(b.style.opacity) < 1.0
+    b.style.animated_layer()
+        || sane_opacity(b.style.opacity) < 1.0
         || !b.style.transform.is_empty()
         || !b.style.filter.is_empty()
         || !b.style.backdrop_filter.is_empty()
@@ -1888,6 +1890,7 @@ fn build_lists(
     frames: &FrameMap,
     sticky: &HashMap<lode_dom::NodeId, lode_layout::StickyShift>,
 ) -> (DisplayList, Option<HitMap>) {
+    let mut motion = Vec::new();
     let mut out = ListBuilder {
         items: Vec::new(),
         open: Vec::new(),
@@ -1971,7 +1974,7 @@ fn build_lists(
             Work::Context(b, frame) => {
                 let d = lode_layout::placed(b, frame);
                 let opacity = sane_opacity(b.style.opacity);
-                if opacity <= 0.0 {
+                if opacity <= 0.0 && !b.style.animated_layer() {
                     continue;
                 }
                 // A transform that is not invertible (or not finite) paints the box and
@@ -2032,6 +2035,7 @@ fn build_lists(
                     out.fixed_blocked += 1;
                     stack.push(Work::PopFixed);
                 }
+                let outermost = out.no_fixed == 0 && out.fixed_blocked == 0;
                 if !b.style.transform.is_empty() || !b.style.filter.is_empty() || has_backdrop {
                     out.no_fixed += 1;
                     out.fixed_blocked += 1;
@@ -2048,6 +2052,26 @@ fn build_lists(
                     let filters = resolved_filters(&b.style.backdrop_filter, b.style.color);
                     out.push_backdrop_filter(rect, radii, filters, opacity);
                     stack.push(Work::PopBackdropFilter);
+                }
+                // Only complete isolated, unclipped top-level contexts may be
+                // peeled off. Ancestor effects and scroll spaces stay on the CPU.
+                if record_hits
+                    && motion.len() < 32
+                    && out.open.is_empty()
+                    && out.clips.is_empty()
+                    && outermost
+                    && !has_backdrop
+                    && b.style.mix_blend_mode == lode_css::BlendMode::Normal
+                    && !b.style.isolate
+                    && (b.style.animated_layer() || b.style.transition.is_some())
+                    && let Some(node) = b.node
+                {
+                    stack.push(Work::EndMotion(
+                        node,
+                        out.items.len(),
+                        usize::from(opacity < 1.) + usize::from(matrix.is_some()),
+                        d.border_box(),
+                    ));
                 }
                 let mode = b.style.mix_blend_mode;
                 if mode != lode_css::BlendMode::Normal || (b.style.isolate && !grouped) {
@@ -2207,6 +2231,17 @@ fn build_lists(
                 out.pop_group();
                 out.fixed_blocked -= 1;
             }
+            Work::EndMotion(node, start, skip, rect) => {
+                let end = out.items.len();
+                if end > start + skip * 2 && motion.len() < 32 {
+                    motion.push(Candidate {
+                        node,
+                        outer: start..end,
+                        inner: start + skip..end - skip,
+                        rect,
+                    });
+                }
+            }
             Work::PopSticky => out.pop_group(),
             Work::PopLayer
             | Work::PopTransform
@@ -2231,7 +2266,11 @@ fn build_lists(
         background: tree.canvas_background,
         items: out.items,
     };
-    let hits = record_hits.then(|| HitMap::new(out.hits, out.hit_owners));
+    let hits = record_hits.then(|| {
+        let mut map = HitMap::new(out.hits, out.hit_owners);
+        map.motion = motion;
+        map
+    });
     (list, hits)
 }
 
@@ -7076,6 +7115,7 @@ pub struct HitRegion {
 /// outer point. A group whose matrix is not invertible is not hittable.
 #[derive(Clone, Debug)]
 pub struct HitMap {
+    motion: Vec<Candidate>,
     list: DisplayList,
     owners: Vec<Option<lode_dom::NodeId>>,
     index: DisplayIndex,
@@ -7095,6 +7135,7 @@ impl HitMap {
         };
         let index = DisplayIndex::build(&list);
         HitMap {
+            motion: Vec::new(),
             list,
             owners,
             index,
@@ -13189,4 +13230,41 @@ pub fn canvas_conic_pixel(
     position: f32,
 ) -> tiny_skia::PremultipliedColorU8 {
     gradient::conic_pixel(stops, position)
+}
+
+#[derive(Clone, Debug)]
+struct Candidate {
+    node: lode_dom::NodeId,
+    outer: std::ops::Range<usize>,
+    inner: std::ops::Range<usize>,
+    rect: Rect,
+}
+
+/// The full paint group and its contents without the opacity and transform
+/// wrappers. The latter can be rasterized once, then placed at each frame.
+#[derive(Clone, Debug)]
+pub struct MotionLayer {
+    pub outer: std::ops::Range<usize>,
+    pub inner: std::ops::Range<usize>,
+    pub rect: Rect,
+    pub motion: lode_css::LayerMotion,
+}
+impl HitMap {
+    pub fn motion_layers(
+        &self,
+        timeline: &lode_css::Transitions,
+        styles: &lode_css::StyledDocument,
+    ) -> Vec<MotionLayer> {
+        self.motion
+            .iter()
+            .filter_map(|c| {
+                Some(MotionLayer {
+                    outer: c.outer.clone(),
+                    inner: c.inner.clone(),
+                    rect: c.rect,
+                    motion: timeline.layer_motion(c.node, styles)?,
+                })
+            })
+            .collect()
+    }
 }
