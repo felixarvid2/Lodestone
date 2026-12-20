@@ -109,7 +109,12 @@ fn a_web_face_wins_over_the_bundled_ones_for_its_family() {
     SHAPE_BUFFER.with(|b| b.borrow_mut().take());
     ctx.shape(web, 20.0, "Hamburgefonts");
     assert!(SHAPE_BUFFER.with(|b| b.borrow().is_none()));
-    assert!(ctx.glyph_outline(web, g, 20.0).is_some());
+    // A cached bundled glyph with the same numeric id cannot supply a web outline.
+    let sans = ctx.glyph_outline(plain, g, 20.0).unwrap();
+    let downloaded = ctx.glyph_outline(web, g, 20.0).unwrap();
+    assert_ne!(downloaded, sans);
+    assert_eq!(ctx.glyph_outline(serif, g, 20.0), Some(downloaded));
+    assert_eq!(ctx.glyph_outline(plain, g, 20.0), Some(sans));
     // Other names in the list still reach the bundled faces.
     assert_eq!(ctx.select_named(&q(400, false), &["Nope"]), plain);
 }
