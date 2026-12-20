@@ -182,6 +182,17 @@ pub(crate) fn offset_for(start: f32, track_len: f32, thumb_len: f32, inset: f32,
 }
 
 impl Bar {
+    /// How far the thumb moves per px of scrolling (0 when the box cannot scroll).
+    pub(crate) fn travel_ratio(&self) -> f32 {
+        let free =
+            (self.track_len() - 2.0 * inset_of(self.thickness()) - self.thumb_len()).max(0.0);
+        if self.max > 0.0 && self.max.is_finite() {
+            free / self.max
+        } else {
+            0.0
+        }
+    }
+
     fn track_len(&self) -> f32 {
         if self.vertical {
             self.track.height

@@ -27,6 +27,10 @@ pub enum LayerKind {
     /// Viewport content: painted once for the whole viewport and never moved by scrolling
     /// (`position: fixed` groups, and the single layer of a main-thread plan).
     Viewport,
+    /// The page's scrollbar thumb (the list's last items): painted once for the whole
+    /// viewport at the scene's scroll offset and moved vertically by a fraction of the scroll
+    /// (see [`crate::Scene::with_thumb`]).
+    Thumb,
 }
 
 /// One compositor layer: a range of display items painted onto a surface of their own.
@@ -153,13 +157,40 @@ pub fn plan(list: &DisplayList, scroll_dependent: bool) -> Plan {
     if scroll_dependent {
         return main_thread(list, MainThreadReason::ScrollDependentList);
     }
+    plan_prefix(list, list.items.len())
+}
+
+/// [`plan`] for a list whose last `thumb_items` items are the page's scrollbar thumb: the rest
+/// is planned as usual and the thumb becomes a [`LayerKind::Thumb`] layer on top. A page that
+/// must be painted on the main thread is planned whole (its thumb is then painted for the
+/// scene's offset like everything else).
+pub fn plan_with_thumb(list: &DisplayList, thumb_items: usize) -> Plan {
+    let len = list.items.len();
+    let start = len.saturating_sub(thumb_items);
+    // A main-thread plan already covers the whole list.
+    let mut p = plan_prefix(list, start);
+    if p.mode == Mode::Threaded && start < len {
+        if p.layers.len() >= MAX_LAYERS {
+            return main_thread(list, MainThreadReason::TooManyLayers);
+        }
+        p.layers.push(Layer {
+            kind: LayerKind::Thumb,
+            items: start..len,
+            background: false,
+        });
+    }
+    p
+}
+
+/// Plans the first `end` items of `list` (a main-thread fallback still covers the whole list).
+fn plan_prefix(list: &DisplayList, end: usize) -> Plan {
     let mut stack: Vec<Group> = Vec::new();
     let mut layers: Vec<Layer> = Vec::new();
     // Start of the open document segment, and of the open top-level fixed group.
     let mut segment = 0usize;
     let mut fixed_start: Option<usize> = None;
     let mut blend_needs_backdrop = false;
-    for (i, item) in list.items.iter().enumerate() {
+    for (i, item) in list.items[..end].iter().enumerate() {
         if fixed_background(item) {
             return main_thread(list, MainThreadReason::FixedBackground);
         }
@@ -217,10 +248,10 @@ pub fn plan(list: &DisplayList, scroll_dependent: bool) -> Plan {
     if !stack.is_empty() {
         return main_thread(list, MainThreadReason::Unbalanced);
     }
-    if segment < list.items.len() || layers.is_empty() {
+    if segment < end || layers.is_empty() {
         layers.push(Layer {
             kind: LayerKind::Document,
-            items: segment..list.items.len(),
+            items: segment..end,
             background: layers.is_empty(),
         });
     }
@@ -267,6 +298,40 @@ mod tests {
                 height: 5.0,
             },
         }
+    }
+
+    #[test]
+    fn the_thumb_is_a_layer_of_its_own_on_top() {
+        let l = list(vec![
+            rect(),
+            DisplayItem::PushFixed,
+            rect(),
+            DisplayItem::PopFixed,
+            rect(),
+        ]);
+        let p = plan_with_thumb(&l, 1);
+        assert_eq!(p.mode, Mode::Threaded);
+        let kinds: Vec<_> = p.layers.iter().map(|l| (l.kind, l.items.clone())).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                (LayerKind::Document, 0..1),
+                (LayerKind::Viewport, 1..4),
+                (LayerKind::Thumb, 4..5),
+            ]
+        );
+        // A main-thread page keeps its thumb in its single layer.
+        let l = list(vec![
+            clip(),
+            DisplayItem::PushFixed,
+            DisplayItem::PopFixed,
+            DisplayItem::PopClip,
+            rect(),
+        ]);
+        let p = plan_with_thumb(&l, 1);
+        assert_eq!(p.mode, Mode::MainThread(MainThreadReason::NestedFixed));
+        assert_eq!(p.layers.len(), 1);
+        assert_eq!(p.layers[0].items, 0..5);
     }
 
     #[test]

@@ -31,8 +31,29 @@ fn vs(
 
 @group(0) @binding(0) var tile: texture_2d<f32>;
 
+fn texel(in: Out) -> vec4<f32> {
+    return textureLoad(tile, vec2<i32>(floor(in.pos.xy - in.origin)), 0);
+}
+
 @fragment
 fn fs(in: Out) -> @location(0) vec4<f32> {
-    let texel = vec2<i32>(floor(in.pos.xy - in.origin));
-    return textureLoad(tile, texel, 0);
+    return texel(in);
+}
+
+fn to_linear(c: vec3<f32>) -> vec3<f32> {
+    let lo = c / 12.92;
+    let hi = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
+    return select(hi, lo, c <= vec3<f32>(0.04045));
+}
+
+// For an sRGB target, which encodes what the shader writes: the tiles hold sRGB values, so
+// they are decoded first and the stored bytes come out the same (up to rounding). Translucent
+// texels are then blended in linear light, unlike the CPU rasterizer.
+@fragment
+fn fs_srgb(in: Out) -> @location(0) vec4<f32> {
+    let p = texel(in);
+    if p.a <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(to_linear(p.rgb / p.a) * p.a, p.a);
 }

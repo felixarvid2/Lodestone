@@ -39,6 +39,51 @@ pub struct Composited {
     pub stale: bool,
 }
 
+/// What a frame drawn into a target ([`Compositor::draw_to`], a window surface) lacked.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Drawn {
+    /// The tiles the frame needed but did not have, bottom layer first.
+    pub missing: Vec<TileKey>,
+    /// As [`Composited::stale`].
+    pub stale: bool,
+}
+
+/// Whether the compositor can draw into a target of `format`: the 8-bit RGBA and BGRA formats,
+/// plain or sRGB (what window surfaces offer).
+pub fn supports_format(format: wgpu::TextureFormat) -> bool {
+    use wgpu::TextureFormat as F;
+    matches!(
+        format,
+        F::Rgba8Unorm | F::Bgra8Unorm | F::Rgba8UnormSrgb | F::Bgra8UnormSrgb
+    )
+}
+
+/// Whether the target encodes what is written to it as sRGB.
+pub(crate) fn is_srgb(format: wgpu::TextureFormat) -> bool {
+    matches!(
+        format,
+        wgpu::TextureFormat::Rgba8UnormSrgb | wgpu::TextureFormat::Bgra8UnormSrgb
+    )
+}
+
+/// An sRGB-encoded channel in linear light (for clearing an sRGB target).
+fn linear(c: u8) -> f64 {
+    let c = c as f64 / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// One frame's work, before it is encoded.
+struct Frame {
+    clear: [u8; 4],
+    draws: Vec<TileKey>,
+    missing: Vec<TileKey>,
+    stale: bool,
+}
+
 struct GpuTile {
     bind_group: wgpu::BindGroup,
     width: u32,
@@ -51,6 +96,7 @@ struct GpuTile {
 struct Target {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
+    format: wgpu::TextureFormat,
     width: u32,
     height: u32,
     readback: wgpu::Buffer,
@@ -61,7 +107,10 @@ struct Target {
 /// thread while the main thread rasterizes tiles.
 pub struct Compositor {
     gpu: Arc<GpuContext>,
-    pipeline: wgpu::RenderPipeline,
+    module: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
+    /// A pipeline per target format, made when first drawn into.
+    pipelines: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
     layout: wgpu::BindGroupLayout,
     scene: Option<Arc<Scene>>,
     tiles: HashMap<TileKey, GpuTile>,
@@ -115,6 +164,39 @@ impl Compositor {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
+        if let Some(e) = pollster::block_on(scope.pop()) {
+            return Err(GpuError::Validation(e.to_string()));
+        }
+        let mut compositor = Compositor {
+            gpu,
+            module,
+            pipeline_layout,
+            pipelines: Vec::new(),
+            layout,
+            scene: None,
+            tiles: HashMap::new(),
+            target: None,
+            instances: None,
+            frame: 0,
+            budget: DEFAULT_TILE_BUDGET,
+            stats: CompositorStats::default(),
+        };
+        compositor.pipeline(wgpu::TextureFormat::Rgba8Unorm)?;
+        Ok(compositor)
+    }
+
+    /// The pipeline drawing into `format`, made on first use.
+    fn pipeline(&mut self, format: wgpu::TextureFormat) -> Result<usize, GpuError> {
+        if let Some(i) = self.pipelines.iter().position(|(f, _)| *f == format) {
+            return Ok(i);
+        }
+        if !supports_format(format) {
+            return Err(GpuError::Surface(format!(
+                "the compositor cannot draw into {format:?}"
+            )));
+        }
+        let device = &self.gpu.device;
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let attributes = [
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
@@ -129,9 +211,9 @@ impl Compositor {
         ];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("lode-gpu composite"),
-            layout: Some(&pipeline_layout),
+            layout: Some(&self.pipeline_layout),
             vertex: wgpu::VertexState {
-                module: &module,
+                module: &self.module,
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
                 buffers: &[Some(wgpu::VertexBufferLayout {
@@ -144,12 +226,12 @@ impl Compositor {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs"),
+                module: &self.module,
+                entry_point: Some(if is_srgb(format) { "fs_srgb" } else { "fs" }),
                 compilation_options: Default::default(),
                 // Premultiplied source-over, as tiny-skia composites.
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    format,
                     blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -160,18 +242,8 @@ impl Compositor {
         if let Some(e) = pollster::block_on(scope.pop()) {
             return Err(GpuError::Validation(e.to_string()));
         }
-        Ok(Compositor {
-            gpu,
-            pipeline,
-            layout,
-            scene: None,
-            tiles: HashMap::new(),
-            target: None,
-            instances: None,
-            frame: 0,
-            budget: DEFAULT_TILE_BUDGET,
-            stats: CompositorStats::default(),
-        })
+        self.pipelines.push((format, pipeline));
+        Ok(self.pipelines.len() - 1)
     }
 
     /// The device this compositor draws with.
@@ -197,6 +269,12 @@ impl Compositor {
     /// The scene shown.
     pub fn scene(&self) -> Option<&Arc<Scene>> {
         self.scene.as_ref()
+    }
+
+    /// Shows nothing (white) and drops every tile: for a view with no page to show.
+    pub fn clear_scene(&mut self) {
+        self.tiles.clear();
+        self.scene = None;
     }
 
     /// Shows `scene`. The tiles of the previous scene are dropped (a new display list can
@@ -319,11 +397,11 @@ impl Compositor {
         Ok(())
     }
 
-    fn target(&mut self, width: u32, height: u32) -> &Target {
+    fn target(&mut self, width: u32, height: u32, format: wgpu::TextureFormat) -> &Target {
         if self
             .target
             .as_ref()
-            .is_none_or(|t| t.width != width || t.height != height)
+            .is_none_or(|t| t.width != width || t.height != height || t.format != format)
         {
             let device = &self.gpu.device;
             let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -336,7 +414,7 @@ impl Compositor {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
+                format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
@@ -352,6 +430,7 @@ impl Compositor {
             self.target = Some(Target {
                 texture,
                 view,
+                format,
                 width,
                 height,
                 readback,
@@ -361,14 +440,14 @@ impl Compositor {
         self.target.as_ref().expect("target was just made")
     }
 
-    /// Composites the viewport from the tiles held, without rasterizing anything: what a
-    /// compositor thread does on a scroll. Tiles it lacks show the page background and are
-    /// listed in [`Composited::missing`].
-    pub fn composite(&mut self, viewport: Viewport) -> Result<Composited, GpuError> {
-        self.gpu.check_lost()?;
-        let vp = self.clamp(viewport);
+    /// Lists the tiles of the viewport, marks those held as used and writes their instances.
+    fn prepare(&mut self, vp: Viewport) -> Frame {
         self.frame += 1;
         let frame = self.frame;
+        let thumb_shift = self
+            .scene
+            .as_ref()
+            .map_or(0, |s| s.thumb_shift(vp.scroll_y));
         let (clear, keys, stale, layers) = match &self.scene {
             Some(scene) => (
                 scene.checkerboard(),
@@ -385,7 +464,8 @@ impl Compositor {
         };
         // Place the tiles held; note the missing ones.
         let mut missing = Vec::new();
-        let mut draws: Vec<(TileKey, [f32; 6])> = Vec::with_capacity(keys.len());
+        let mut draws = Vec::with_capacity(keys.len());
+        let mut bytes = Vec::with_capacity(keys.len() * INSTANCE_BYTES as usize);
         let t = TILE_SIZE as i64;
         for key in keys {
             if !self.usable(&key, &vp) {
@@ -395,29 +475,29 @@ impl Compositor {
             let tile = self.tiles.get_mut(&key).expect("usable tiles are held");
             tile.last_used = frame;
             let (mut x, mut y) = (key.col as i64 * t, key.row as i64 * t);
-            if layers.get(key.layer as usize) == Some(&LayerKind::Document) {
-                x -= vp.scroll_x as i64;
-                y -= vp.scroll_y as i64;
+            match layers.get(key.layer as usize) {
+                Some(LayerKind::Document) => {
+                    x -= vp.scroll_x as i64;
+                    y -= vp.scroll_y as i64;
+                }
+                Some(LayerKind::Thumb) => y += thumb_shift as i64,
+                _ => {}
             }
             // `tiles_for` only lists tiles that overlap the viewport, so this fits in f32.
-            draws.push((
-                key,
-                [
-                    x as f32,
-                    y as f32,
-                    tile.width as f32,
-                    tile.height as f32,
-                    vp.width as f32,
-                    vp.height as f32,
-                ],
-            ));
+            let instance = [
+                x as f32,
+                y as f32,
+                tile.width as f32,
+                tile.height as f32,
+                vp.width as f32,
+                vp.height as f32,
+            ];
+            for v in instance {
+                bytes.extend_from_slice(&v.to_le_bytes());
+            }
+            draws.push(key);
         }
         self.stats.tiles_missing += missing.len() as u64;
-
-        let scope = self
-            .gpu
-            .device
-            .push_error_scope(wgpu::ErrorFilter::Validation);
         // The instance buffer grows to the largest frame and is reused.
         let need = (draws.len() as u64).max(1) * INSTANCE_BYTES;
         if self.instances.as_ref().is_none_or(|(_, cap)| *cap < need) {
@@ -430,57 +510,133 @@ impl Compositor {
             });
             self.instances = Some((buffer, size));
         }
-        let mut bytes = Vec::with_capacity(draws.len() * INSTANCE_BYTES as usize);
-        for (_, inst) in &draws {
-            for v in inst {
-                bytes.extend_from_slice(&v.to_le_bytes());
-            }
-        }
         if !bytes.is_empty() {
             let (buffer, _) = self.instances.as_ref().expect("made above");
             self.gpu.queue.write_buffer(buffer, 0, &bytes);
         }
-        self.target(vp.width, vp.height);
-        let target = self.target.as_ref().expect("made above");
-        let (buffer, _) = self.instances.as_ref().expect("made above");
+        Frame {
+            clear,
+            draws,
+            missing,
+            stale,
+        }
+    }
+
+    /// Records the frame's render pass into `view`, drawn with pipeline `pipeline`.
+    fn encode(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        pipeline: usize,
+        frame: &Frame,
+    ) {
+        let (format, pipeline) = &self.pipelines[pipeline];
+        let c = |v: u8| {
+            if is_srgb(*format) {
+                linear(v)
+            } else {
+                v as f64 / 255.0
+            }
+        };
+        let clear = frame.clear;
+        let (buffer, _) = self.instances.as_ref().expect("prepare made the buffer");
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("lode-gpu composite"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: c(clear[0]),
+                        g: c(clear[1]),
+                        b: c(clear[2]),
+                        a: 1.0,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_vertex_buffer(0, buffer.slice(..));
+        for (i, key) in frame.draws.iter().enumerate() {
+            pass.set_bind_group(0, &self.tiles[key].bind_group, &[]);
+            let i = i as u32;
+            pass.draw(0..6, i..i + 1);
+        }
+    }
+
+    /// Draws the viewport from the tiles held into `view`, a texture of `format` and of the
+    /// viewport's size (a window surface's texture), and submits the work. Nothing is read
+    /// back: the caller presents the texture.
+    pub fn draw_to(
+        &mut self,
+        view: &wgpu::TextureView,
+        format: wgpu::TextureFormat,
+        viewport: Viewport,
+    ) -> Result<Drawn, GpuError> {
+        self.gpu.check_lost()?;
+        let vp = self.clamp(viewport);
+        let pipeline = self.pipeline(format)?;
+        let scope = self
+            .gpu
+            .device
+            .push_error_scope(wgpu::ErrorFilter::Validation);
+        let frame = self.prepare(vp);
         let mut encoder = self
             .gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("lode-gpu frame"),
             });
-        {
-            let c = |v: u8| v as f64 / 255.0;
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("lode-gpu composite"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target.view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: c(clear[0]),
-                            g: c(clear[1]),
-                            b: c(clear[2]),
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_vertex_buffer(0, buffer.slice(..));
-            for (i, (key, _)) in draws.iter().enumerate() {
-                let tile = &self.tiles[key];
-                pass.set_bind_group(0, &tile.bind_group, &[]);
-                let i = i as u32;
-                pass.draw(0..6, i..i + 1);
-            }
+        self.encode(&mut encoder, view, pipeline, &frame);
+        self.gpu.queue.submit([encoder.finish()]);
+        if let Some(e) = pollster::block_on(scope.pop()) {
+            return Err(GpuError::Validation(e.to_string()));
         }
+        self.evict(self.frame);
+        self.stats.frames += 1;
+        Ok(Drawn {
+            missing: frame.missing,
+            stale: frame.stale,
+        })
+    }
+
+    /// Composites the viewport from the tiles held, without rasterizing anything: what a
+    /// compositor thread does on a scroll. Tiles it lacks show the page background and are
+    /// listed in [`Composited::missing`].
+    pub fn composite(&mut self, viewport: Viewport) -> Result<Composited, GpuError> {
+        self.composite_in(viewport, wgpu::TextureFormat::Rgba8Unorm)
+    }
+
+    /// [`composite`](Self::composite) into a target of `format` (see [`supports_format`]),
+    /// read back as RGBA: what a window surface of that format shows.
+    pub fn composite_in(
+        &mut self,
+        viewport: Viewport,
+        format: wgpu::TextureFormat,
+    ) -> Result<Composited, GpuError> {
+        self.gpu.check_lost()?;
+        let vp = self.clamp(viewport);
+        let pipeline = self.pipeline(format)?;
+        let scope = self
+            .gpu
+            .device
+            .push_error_scope(wgpu::ErrorFilter::Validation);
+        let frame = self.prepare(vp);
+        self.target(vp.width, vp.height, format);
+        let target = self.target.as_ref().expect("made above");
+        let mut encoder = self
+            .gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("lode-gpu frame"),
+            });
+        self.encode(&mut encoder, &target.view, pipeline, &frame);
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture: &target.texture,
@@ -507,12 +663,12 @@ impl Compositor {
             return Err(GpuError::Validation(e.to_string()));
         }
         let image = self.read_back()?;
-        self.evict(frame);
+        self.evict(self.frame);
         self.stats.frames += 1;
         Ok(Composited {
             frame: image,
-            missing,
-            stale,
+            missing: frame.missing,
+            stale: frame.stale,
         })
     }
 
@@ -546,6 +702,14 @@ impl Compositor {
             }
         }
         target.readback.unmap();
+        if matches!(
+            target.format,
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        ) {
+            for px in rgba.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+        }
         self.gpu.check_lost()?;
         Ok(Image {
             width: target.width,

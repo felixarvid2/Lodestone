@@ -18,6 +18,9 @@ Options:
   --scale <f>     Device scale factor (default 1.0)
   --full-page     With --png: use the document height (capped at 16384)
   --window        Open a window (default when --png is not given)
+  --gpu           In a window: composite with the GPU (wgpu, the low-power adapter or a
+                  software one); scrolling moves tiles instead of painting the page again.
+                  Without a usable GPU the window falls back to the CPU frame
   --events        Print view events to stderr
   --allow-network Allow http(s) URLs (built-in HTTP client with TLS certificate
                   verification, redirects, no cookies, in-memory HTTP cache); without it the shell
@@ -64,6 +67,8 @@ pub struct Options {
     pub scale: f32,
     pub full_page: bool,
     pub events: bool,
+    /// `--gpu`: present through the wgpu compositor (window mode only).
+    pub gpu: bool,
     /// `--system-fonts`: also use the operating system's fonts.
     pub system_fonts: bool,
     /// `--enable-javascript`: `EngineConfig::scripting`.
@@ -106,6 +111,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     let (mut width, mut height, mut scale) = (800u32, 600u32, 1.0f32);
     let (mut full_page, mut events, mut window) = (false, false, false);
     let mut system_fonts = false;
+    let mut gpu = false;
     let mut enable_javascript = false;
     let mut wait_ms = None;
     let mut allow_network = false;
@@ -128,6 +134,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             "--full-page" => full_page = true,
             "--window" => window = true,
             "--events" => events = true,
+            "--gpu" => gpu = true,
             "--system-fonts" => system_fonts = true,
             "--enable-javascript" => enable_javascript = true,
             "--wait" => wait_ms = Some(number(value(&mut it, "--wait")?, "--wait")?),
@@ -252,6 +259,12 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     if full_page && png.is_none() {
         return Err("--full-page needs --png".into());
     }
+    if gpu && (png.is_some() || bench.is_some() || timings.is_some()) {
+        return Err(
+            "--gpu is for the window; it cannot be combined with --png, --bench or --timings"
+                .into(),
+        );
+    }
     Ok(Command::Run(Options {
         target,
         png,
@@ -260,6 +273,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         scale,
         full_page,
         events,
+        gpu,
         system_fonts,
         enable_javascript,
         wait_ms,
@@ -302,6 +316,20 @@ mod tests {
         assert_eq!(o.width, 320);
         assert_eq!(o.height, 600);
         assert_eq!(o.png, Some(PathBuf::from("o.png")));
+    }
+
+    #[test]
+    fn gpu_flag_is_opt_in_and_only_for_the_window() {
+        let Command::Run(o) = parse(&args(&["a.html"])).unwrap() else {
+            panic!()
+        };
+        assert!(!o.gpu);
+        let Command::Run(o) = parse(&args(&["--gpu", "--window", "a.html"])).unwrap() else {
+            panic!()
+        };
+        assert!(o.gpu);
+        assert!(parse(&args(&["--gpu", "--png", "o.png", "a.html"])).is_err());
+        assert!(parse(&args(&["--gpu", "--bench"])).is_err());
     }
 
     #[test]
