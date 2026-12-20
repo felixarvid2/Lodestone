@@ -270,9 +270,13 @@ rotated box differs between a 240 and a 250 pixel tall frame at the same scroll 
 
 1. **More off-thread scrolling**: scrollable boxes scrolled on the compositor (a layer per box,
    instead of handing their wheels to the view), and frames scrolled on the compositor.
-2. **The remaining sticky boxes** (nested, in transformed boxes, with a caret) and
-   `content-visibility: auto` on the compositor, and horizontal scrolling there.
-3. **Layers for transforms and opacity**: transitions of `transform` and `opacity` animate on the
+2. **The remaining sticky boxes** (nested, in transformed boxes, with the focused element or an
+   `<iframe>` inside) and `content-visibility: auto` on the compositor, and horizontal scrolling
+   there.
+3. **Backdrops across layers**: a `backdrop-filter` or `mix-blend-mode` group above a fixed or
+   sticky layer (the last corpus site on the main thread) needs the layers below it at the
+   offset drawn: blend on the GPU, or rasterize the group per offset as a layer of its own.
+4. **Layers for transforms and opacity**: transitions of `transform` and `opacity` animate on the
    compositor without painting (with CSS animations, phase E).
-4. **GPU rasterization** of the display list (the Vello question in COMPETITIVE_ENGINE_PLAN.md),
+5. **GPU rasterization** of the display list (the Vello question in COMPETITIVE_ENGINE_PLAN.md),
    checked against tiny-skia with the same reference frames.
