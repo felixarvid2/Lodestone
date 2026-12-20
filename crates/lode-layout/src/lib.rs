@@ -481,6 +481,9 @@ pub struct InlineBoxFragment {
     /// Border widths on this fragment (left / right are 0 on a fragment without that edge).
     pub border: EdgeSizes,
     pub background_color: Color,
+    /// Shared gradient layers and resolved padding when this inline paints gradients.
+    /// The stop lists are shared across wrapped fragments.
+    pub gradients: Option<(SharedStyle, EdgeSizes)>,
     pub border_color: lode_css::Edges<Color>,
     pub border_style: lode_css::Edges<lode_css::BorderStyle>,
     /// Product of the `opacity` of the element and the inline elements around it, applied to the

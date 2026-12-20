@@ -921,7 +921,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   that paints a background or border (`LineBox::inline_boxes`), covering the element's own font
   ascent above to descent below the baseline plus vertical padding and border, painted outer
   first, before the element's text (background, then solid borders with per-side colours; the
-  inline's `opacity` fades both like its text). Vertical padding, border and margin never change the
+  inline's `opacity` fades both like its text). Inline gradients use the fragment's boxes
+  for local positioning and the viewport for fixed attachment outside transformed or filtered
+  groups. They restart on each line. Text clipping and blend modes for these layers remain
+  unsupported. Vertical padding, border and margin never change the
   line height. Deviations: `border-radius` is ignored on inline fragments (rectangular), border
   styles other than `solid` are not drawn, an element's own font and `line-height` do not enlarge
   the line when it has no text, a block inside an inline element ends the element's box (it is not
@@ -2498,7 +2501,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   option in `dppx` (`x`) and its `type()`. The same value is accepted in `content` (a single item,
   the chosen option's density scaling the content image placement) and `list-style-image`. Gradients
   inside `image-set()` are not supported (the declaration is invalid). Not supported: `url()` in
-  `border-image-source` and `mask-image`, background images on inline elements' own fragments. `http(s)` background images load
+  `border-image-source` and `mask-image`, URL background images on inline elements' own fragments. `http(s)` background images load
   asynchronously with relayout on arrival (images part 2b).
   `object-fit`, `object-position`, `image-rendering` and images inserted or changed by DOM mutation
   are done for `<img>` (see Replaced elements).

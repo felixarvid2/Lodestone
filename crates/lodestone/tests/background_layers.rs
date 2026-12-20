@@ -45,6 +45,44 @@ fn frame(style: &str) -> Frame {
     render(&page(style), 160, 90)
 }
 
+#[test]
+fn inline_gradients_follow_the_viewport_or_the_scrolled_fragment() {
+    for attachment in ["fixed", "local"] {
+        let html = format!(
+            "<!doctype html><style>html{{height:100%}}body{{margin:0;color:transparent}}
+            main{{height:200px;font-size:30px;line-height:50px}}
+            span{{background-image:linear-gradient(red 50%,blue 50%);
+                   background-attachment:{attachment}}}</style>
+            <div style='height:150px'></div><main><span>MMMM</span></main>"
+        );
+        let engine = Engine::new(EngineConfig::default());
+        let mut view = engine.create_view(
+            ViewConfig {
+                width: 200,
+                height: 100,
+                scale_factor: 1.0,
+            },
+            Box::new(AllowAll),
+        );
+        view.load_html(&html, Url::parse("https://example.test/").unwrap());
+        view.send_input(lodestone::InputEvent::WheelAt {
+            x: 10.,
+            y: 10.,
+            delta_x: 0.,
+            delta_y: 100.,
+        });
+        assert_eq!(view.scroll_y(), 100.);
+        let image = view.render();
+        assert_eq!(px(&image, 4, 45), WHITE);
+        assert_eq!(
+            px(&image, 4, 67),
+            if attachment == "fixed" { BLUE } else { RED }
+        );
+        assert_eq!(px(&image, 4, 83), BLUE);
+        assert_eq!(px(&image, 190, 83), WHITE);
+    }
+}
+
 /// Number of red runs on row `y` between columns `x0` and `x1`.
 fn red_runs(f: &Frame, y: u32, x0: u32, x1: u32) -> usize {
     let mut n = 0;
