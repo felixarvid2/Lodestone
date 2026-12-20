@@ -1,4 +1,5 @@
-//! `font-feature-settings`, `font-variant-ligatures` and `font-variant-numeric`: parsing,
+//! `font-feature-settings`, `font-variant-ligatures`, `font-variant-numeric`,
+//! `font-variant-east-asian`, `font-variant-position` and the `font-variant` shorthand: parsing,
 //! inheritance, the `font` shorthand reset and the OpenType feature list of a computed style.
 
 use lode_css::*;
@@ -398,4 +399,290 @@ fn kerning_is_inherited_and_reset_by_initial_and_the_font_shorthand() {
     assert_eq!(st.get(reset).unwrap().font_kerning, FontKerning::Auto);
     assert_eq!(st.get(short).unwrap().font_kerning, FontKerning::Auto);
     assert!(st.get(short).unwrap().font_features().is_empty());
+}
+
+#[test]
+fn east_asian_keywords_make_features() {
+    for (kw, tag) in [
+        ("jis78", "jp78"),
+        ("jis83", "jp83"),
+        ("jis90", "jp90"),
+        ("jis04", "jp04"),
+        ("simplified", "smpl"),
+        ("traditional", "trad"),
+        ("full-width", "fwid"),
+        ("proportional-width", "pwid"),
+        ("ruby", "ruby"),
+    ] {
+        assert_eq!(
+            features(&format!("font-variant-east-asian: {kw}")),
+            f(&[(tag, 1)]),
+            "{kw}"
+        );
+    }
+    // One of each group plus `ruby`, in any order; features come in a fixed order.
+    assert_eq!(
+        features("font-variant-east-asian: RUBY Proportional-Width traditional"),
+        f(&[("trad", 1), ("pwid", 1), ("ruby", 1)])
+    );
+    assert!(features("font-variant-east-asian: normal").is_empty());
+    assert!(features("font-variant-east-asian: NORMAL").is_empty());
+}
+
+#[test]
+fn east_asian_invalid_values_are_dropped() {
+    for bad in [
+        "none",
+        "jis78 jis83",
+        "jis04 simplified traditional",
+        "full-width proportional-width",
+        "ruby ruby",
+        "normal ruby",
+        "jis78 normal",
+        "full width",
+        "proportional",
+        "10px",
+        "jis78, ruby",
+        "",
+    ] {
+        assert_eq!(
+            features(&format!(
+                "font-variant-east-asian: ruby; font-variant-east-asian: {bad}"
+            )),
+            f(&[("ruby", 1)]),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn position_keywords_make_features() {
+    assert_eq!(features("font-variant-position: sub"), f(&[("subs", 1)]));
+    assert_eq!(features("font-variant-position: SUPER"), f(&[("sups", 1)]));
+    assert!(features("font-variant-position: normal").is_empty());
+    assert!(features("font-variant-position: Normal").is_empty());
+}
+
+#[test]
+fn position_invalid_values_are_dropped() {
+    for bad in [
+        "sup",
+        "bottom",
+        "sub super",
+        "super sub",
+        "normal sub",
+        "sub normal",
+        "subs",
+        "10px",
+        "",
+    ] {
+        assert_eq!(
+            features(&format!(
+                "font-variant-position: sub; font-variant-position: {bad}"
+            )),
+            f(&[("subs", 1)]),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn east_asian_and_position_come_before_settings() {
+    assert_eq!(
+        features(
+            "font-variant-east-asian: jis78 ruby; font-variant-position: super; \
+             font-feature-settings: 'jp78' 0, 'sups' 0"
+        ),
+        f(&[
+            ("jp78", 1),
+            ("ruby", 1),
+            ("sups", 1),
+            ("jp78", 0),
+            ("sups", 0)
+        ])
+    );
+}
+
+#[test]
+fn font_variant_shorthand_sets_east_asian_and_position() {
+    assert_eq!(
+        features("font-variant: jis78 super"),
+        f(&[("jp78", 1), ("sups", 1)])
+    );
+    assert_eq!(
+        features("font-variant: super small-caps full-width ruby traditional"),
+        f(&[("trad", 1), ("fwid", 1), ("ruby", 1), ("sups", 1)])
+    );
+    let s = one("font-variant: jis78 sub");
+    assert_eq!(s.font_variant_caps, FontVariantCaps::Normal);
+    assert_eq!(s.font_variant_position, FontVariantPosition::Sub);
+    assert_eq!(
+        s.font_variant_east_asian,
+        FontVariantEastAsian {
+            variant: Some(EastAsianVariant::Jis78),
+            width: None,
+            ruby: false
+        }
+    );
+    // `font-variant` resets the sub-properties it does not set.
+    let s = one(
+        "font-variant-east-asian: traditional ruby; font-variant-position: super; \
+         font-variant: all-small-caps",
+    );
+    assert_eq!(s.font_variant_caps, FontVariantCaps::AllSmallCaps);
+    assert_eq!(s.font_variant_east_asian, FontVariantEastAsian::default());
+    assert_eq!(s.font_variant_position, FontVariantPosition::Normal);
+    assert!(s.font_features().is_empty());
+    // `normal` resets all three; invalid values leave the earlier style.
+    let s = one("font-variant: small-caps jis78 sub; font-variant: normal");
+    assert_eq!(s.font_variant_caps, FontVariantCaps::Normal);
+    assert_eq!(s.font_variant_east_asian, FontVariantEastAsian::default());
+    assert_eq!(s.font_variant_position, FontVariantPosition::Normal);
+    assert!(s.font_features().is_empty());
+    for bad in [
+        "jis78 jis83",
+        "sub super",
+        "small-caps all-small-caps",
+        "normal jis78",
+        "jis78 none",
+        "ligatures",
+        "petite-caps",
+        "ruby ruby",
+        "",
+    ] {
+        let s = one(&format!("font-variant: jis78 sub; font-variant: {bad}"));
+        assert_eq!(
+            s.font_variant_east_asian,
+            FontVariantEastAsian {
+                variant: Some(EastAsianVariant::Jis78),
+                width: None,
+                ruby: false
+            },
+            "{bad}"
+        );
+        assert_eq!(s.font_variant_position, FontVariantPosition::Sub, "{bad}");
+    }
+}
+
+#[test]
+fn east_asian_and_position_are_inherited_and_reset_by_initial_and_the_font_shorthand() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[(
+            "style",
+            "font-variant-east-asian: traditional full-width ruby; \
+             font-variant-position: super",
+        )],
+    );
+    let inner = el(&mut d, outer, "p", &[]);
+    let reset = el(
+        &mut d,
+        outer,
+        "p",
+        &[(
+            "style",
+            "font-variant-east-asian: initial; font-variant-position: initial",
+        )],
+    );
+    let short = el(&mut d, outer, "p", &[("style", "font: 16px serif")]);
+    let inherit = el(
+        &mut d,
+        outer,
+        "p",
+        &[(
+            "style",
+            "font-variant-east-asian: inherit; font-variant-position: inherit",
+        )],
+    );
+    let shorthand = el(&mut d, outer, "p", &[("style", "font-variant: initial")]);
+    let st = compute_styles(&d, &[]);
+    let outer = st.get(outer).unwrap();
+    assert_eq!(
+        outer.font_variant_east_asian,
+        FontVariantEastAsian {
+            variant: Some(EastAsianVariant::Traditional),
+            width: Some(EastAsianWidth::FullWidth),
+            ruby: true
+        }
+    );
+    assert_eq!(outer.font_variant_position, FontVariantPosition::Super);
+    let inner = st.get(inner).unwrap();
+    assert_eq!(inner.font_features(), outer.font_features());
+    assert_eq!(
+        st.get(inherit).unwrap().font_variant_position,
+        FontVariantPosition::Super
+    );
+    for id in [reset, short, shorthand] {
+        let s = st.get(id).unwrap();
+        assert_eq!(s.font_variant_east_asian, FontVariantEastAsian::default());
+        assert_eq!(s.font_variant_position, FontVariantPosition::Normal);
+    }
+    assert!(st.get(short).unwrap().font_features().is_empty());
+}
+
+#[test]
+fn huge_east_asian_and_position_values_are_dropped() {
+    // A huge keyword list is invalid: the declaration is dropped and the earlier value stays.
+    let words = "jis78 ".repeat(10_000);
+    let s = one(&format!(
+        "font-variant-east-asian: ruby; font-variant-east-asian: {words}"
+    ));
+    assert_eq!(s.font_features(), vec![(*b"ruby", 1)]);
+    let s = one(&format!(
+        "font-variant-position: sub; font-variant-position: sub {words}"
+    ));
+    assert_eq!(s.font_features(), vec![(*b"subs", 1)]);
+    let s = one(&format!("font-variant: jis78 sub; font-variant: {words}"));
+    assert_eq!(s.font_features(), vec![(*b"jp78", 1), (*b"subs", 1)]);
+    // A very long single identifier and control characters are dropped without a panic.
+    let long = "x".repeat(100_000);
+    let s = one(&format!(
+        "font-variant-east-asian: ruby; font-variant-east-asian: {long}"
+    ));
+    assert_eq!(s.font_features(), vec![(*b"ruby", 1)]);
+    let s = one(&format!(
+        "font-variant-position: sub; font-variant-position: {long}"
+    ));
+    assert_eq!(s.font_features(), vec![(*b"subs", 1)]);
+}
+
+#[test]
+fn supports_reports_east_asian_and_position() {
+    let width = |q: &str| {
+        let mut d = Document::new();
+        let root = d.root();
+        let html = el(&mut d, root, "html", &[]);
+        let body = el(&mut d, html, "body", &[]);
+        let p = el(&mut d, body, "p", &[]);
+        let sheet = parse_stylesheet(
+            &format!("p {{ width: 1px }} @supports {q} {{ p {{ width: 2px }} }}"),
+            Origin::Author,
+        );
+        let st = compute_styles(&d, &[&sheet]);
+        st.get(p).unwrap().width.clone()
+    };
+    for q in [
+        "(font-variant-east-asian: jis78)",
+        "(font-variant-east-asian: normal)",
+        "(font-variant-east-asian: traditional full-width ruby)",
+        "(font-variant-position: sub)",
+        "(font-variant-position: super)",
+        "(font-variant: small-caps jis78 super)",
+    ] {
+        assert_eq!(width(q), LengthPercentageAuto::Px(2.0), "{q}");
+    }
+    for q in [
+        "(font-variant-east-asian: jis78 jis83)",
+        "(font-variant-east-asian: jis80)",
+        "(font-variant-position: baseline)",
+        "(font-variant: petite-caps)",
+    ] {
+        assert_eq!(width(q), LengthPercentageAuto::Px(1.0), "{q}");
+    }
 }

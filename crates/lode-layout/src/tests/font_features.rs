@@ -1,5 +1,6 @@
-//! OpenType features (`font-feature-settings`, `font-variant-ligatures`, `font-variant-numeric`)
-//! reach the text system, change what is shaped, and are part of the shaping cache key.
+//! OpenType features (`font-feature-settings`, `font-variant-ligatures`, `font-variant-numeric`,
+//! `font-variant-east-asian`, `font-variant-position`) reach the text system, change what is
+//! shaped, and are part of the shaping cache key.
 //!
 //! The recording text system makes every character `0.5 * size` wide like the fake one, except
 //! that a run shaped with `tnum` is `0.75 * size` per character; it records the features of every
@@ -9,7 +10,8 @@ use std::cell::RefCell;
 
 use super::*;
 use lode_css::{
-    FontFeatureSetting, FontKerning, FontVariantLigatures, FontVariantNumeric, NumericSpacing,
+    EastAsianVariant, EastAsianWidth, FontFeatureSetting, FontKerning, FontVariantEastAsian,
+    FontVariantLigatures, FontVariantNumeric, FontVariantPosition, NumericSpacing,
 };
 
 type Features = Vec<([u8; 4], u32)>;
@@ -223,4 +225,77 @@ fn features_reach_intrinsic_widths() {
     let t = layout_with(&d.doc, &d.styles, &rec, VIEWPORT, None);
     let inner = &get(&t, p).lines[0].atomics[0].layout;
     assert_eq!(inner.dimensions.content.width, 4.0 * 12.0);
+}
+
+#[test]
+fn east_asian_and_position_features_reach_the_shaper() {
+    let (d, p) = page(|s| {
+        s.font_variant_east_asian = FontVariantEastAsian {
+            variant: Some(EastAsianVariant::Traditional),
+            width: Some(EastAsianWidth::ProportionalWidth),
+            ruby: true,
+        };
+        s.font_variant_position = FontVariantPosition::Super;
+    });
+    let rec = Recorder::new();
+    assert_eq!(first_width(&d, p, &rec), 8.0 * 8.0);
+    assert!(
+        rec.calls
+            .borrow()
+            .iter()
+            .all(|c| { c == &[(*b"trad", 1), (*b"pwid", 1), (*b"ruby", 1), (*b"sups", 1),] })
+    );
+}
+
+#[test]
+fn each_position_keyword_maps_to_its_feature_before_settings() {
+    let last = |f: FontVariantPosition| {
+        let (d, p) = page(|s| {
+            s.font_variant_east_asian = FontVariantEastAsian {
+                variant: Some(EastAsianVariant::Jis04),
+                width: Some(EastAsianWidth::FullWidth),
+                ruby: false,
+            };
+            s.font_variant_position = f;
+            s.font_feature_settings = vec![FontFeatureSetting {
+                tag: *b"subs",
+                value: 0,
+            }];
+        });
+        let rec = Recorder::new();
+        let _ = first_width(&d, p, &rec);
+        rec.calls.borrow().last().cloned()
+    };
+    assert_eq!(
+        last(FontVariantPosition::Sub),
+        Some(vec![
+            (*b"jp04", 1),
+            (*b"fwid", 1),
+            (*b"subs", 1),
+            (*b"subs", 0)
+        ])
+    );
+    assert_eq!(
+        last(FontVariantPosition::Super),
+        Some(vec![
+            (*b"jp04", 1),
+            (*b"fwid", 1),
+            (*b"sups", 1),
+            (*b"subs", 0)
+        ])
+    );
+    // `normal` adds no position feature.
+    assert_eq!(
+        last(FontVariantPosition::Normal),
+        Some(vec![(*b"jp04", 1), (*b"fwid", 1), (*b"subs", 0)])
+    );
+}
+
+#[test]
+fn position_without_the_feature_keeps_the_plain_advances() {
+    // The fake text system has no `sups`/`subs`: width stays the plain one.
+    let (d, p) = page(|s| s.font_variant_position = FontVariantPosition::Super);
+    let rec = Recorder::new();
+    assert_eq!(first_width(&d, p, &rec), 8.0 * 8.0);
+    assert!(rec.calls.borrow().iter().all(|c| c == &[(*b"sups", 1)]));
 }

@@ -686,6 +686,8 @@ const PROPS: &[&str] = &[
     "hyphens",
     "font-variant",
     "font-variant-caps",
+    "font-variant-east-asian",
+    "font-variant-position",
     "text-underline-offset",
     "text-underline-position",
     "text-emphasis",

@@ -33,7 +33,7 @@ pub const MAX_FALLBACK_RUNS: usize = 64;
 
 /// The most OpenType features [`FontContext::shape_features`] passes to the shaper (the ones past
 /// it are dropped). Style computation caps `font-feature-settings` at 32 and the variants add at
-/// most 14 more.
+/// most 15 more.
 pub const MAX_SHAPE_FEATURES: usize = 64;
 
 /// How fallback faces are ordered, for documentation: the requested face first, then the other

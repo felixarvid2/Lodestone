@@ -353,6 +353,40 @@ fn fonts_emphasis_and_decorations() {
             ("font", ""),
         ],
     );
+    check(
+        r#"font-variant-east-asian: ruby traditional proportional-width;
+        font-variant-position: super;"#,
+        &[
+            (
+                "font-variant-east-asian",
+                "traditional proportional-width ruby",
+            ),
+            ("font-variant-position", "super"),
+            ("font-variant", "traditional proportional-width ruby super"),
+            ("font", ""),
+        ],
+    );
+    check(
+        "font-variant: super small-caps full-width jis04",
+        &[
+            ("font-variant-caps", "small-caps"),
+            ("font-variant-east-asian", "jis04 full-width"),
+            ("font-variant-position", "super"),
+            ("font-variant", "small-caps jis04 full-width super"),
+            ("font", ""),
+        ],
+    );
+    // The shorthand resets the sub-properties it does not set; later longhands win.
+    check(
+        "font-variant-east-asian: jis78 ruby; font-variant-position: sub; \
+         font-variant: all-small-caps; font-variant-position: inherit",
+        &[
+            ("font-variant-caps", "all-small-caps"),
+            ("font-variant-east-asian", "normal"),
+            ("font-variant-position", "normal"),
+            ("font-variant", "all-small-caps"),
+        ],
+    );
 }
 #[test]
 fn text_stroke_and_fill_serialize() {

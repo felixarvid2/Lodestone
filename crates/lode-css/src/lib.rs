@@ -113,7 +113,8 @@ pub use font_feature_values::{
     MAX_FEATURE_NAME_BYTES, MAX_FEATURE_NAMES, MAX_FONT_FEATURE_VALUES_RULES,
 };
 pub use font_features::{
-    FontFeatureSetting, FontKerning, FontSizeAdjust, FontVariantLigatures, FontVariantNumeric,
+    EastAsianVariant, EastAsianWidth, FontFeatureSetting, FontKerning, FontSizeAdjust,
+    FontVariantEastAsian, FontVariantLigatures, FontVariantNumeric, FontVariantPosition,
     MAX_FONT_FEATURES, MAX_SIZE_ADJUST, NumericFigure, NumericFraction, NumericSpacing,
 };
 pub use image_set::{ImageSet, ImageSetOption, MAX_IMAGE_SET_OPTIONS, MAX_IMAGE_SET_TYPE_BYTES};
@@ -3089,6 +3090,10 @@ pub struct ComputedStyle {
     pub font_variant_ligatures: FontVariantLigatures,
     /// Inherited. `font-variant-numeric`.
     pub font_variant_numeric: FontVariantNumeric,
+    /// Inherited. `font-variant-east-asian`.
+    pub font_variant_east_asian: FontVariantEastAsian,
+    /// Inherited. `font-variant-position`.
+    pub font_variant_position: FontVariantPosition,
     /// Inherited. `font-feature-settings` (`normal` is the empty list); at most
     /// [`MAX_FONT_FEATURES`] entries.
     pub font_feature_settings: Vec<FontFeatureSetting>,
@@ -3683,6 +3688,8 @@ impl Default for ComputedStyle {
             font_variant_alternates_resolved: Arc::from([]),
             font_variant_ligatures: FontVariantLigatures::default(),
             font_variant_numeric: FontVariantNumeric::default(),
+            font_variant_east_asian: FontVariantEastAsian::default(),
+            font_variant_position: FontVariantPosition::Normal,
             font_feature_settings: Vec::new(),
             font_kerning: FontKerning::Auto,
             font_size_adjust: FontSizeAdjust::None,
@@ -4041,6 +4048,8 @@ impl ComputedStyle {
             font_variant_alternates_resolved: parent.font_variant_alternates_resolved.clone(),
             font_variant_ligatures: parent.font_variant_ligatures,
             font_variant_numeric: parent.font_variant_numeric,
+            font_variant_east_asian: parent.font_variant_east_asian,
+            font_variant_position: parent.font_variant_position,
             font_feature_settings: parent.font_feature_settings.clone(),
             font_kerning: parent.font_kerning,
             font_size_adjust: parent.font_size_adjust,
@@ -4725,6 +4734,10 @@ impl StyledDocument {
                 }
                 Prop::FontVariantLigatures => s.font_variant_ligatures = fl.font_variant_ligatures,
                 Prop::FontVariantNumeric => s.font_variant_numeric = fl.font_variant_numeric,
+                Prop::FontVariantEastAsian => {
+                    s.font_variant_east_asian = fl.font_variant_east_asian
+                }
+                Prop::FontVariantPosition => s.font_variant_position = fl.font_variant_position,
                 Prop::FontFeatureSettings => {
                     s.font_feature_settings = fl.font_feature_settings.clone()
                 }

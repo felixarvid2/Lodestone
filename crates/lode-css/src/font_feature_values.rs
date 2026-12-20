@@ -372,18 +372,34 @@ pub(crate) fn parse_variant_alternates(toks: &[Token]) -> Option<FontVariantAlte
 }
 
 /// The part of the `font-variant` shorthand this crate implements: `normal` (which resets the
-/// longhands), or cap keywords (`small-caps`, `all-small-caps`) and `font-variant-alternates`
-/// components in any order, each at most once. Every other `font-variant` sub-property is
-/// rejected, so the shorthand does not yet accept their keywords.
+/// longhands), or cap keywords (`small-caps`, `all-small-caps`), `font-variant-east-asian`
+/// keywords, `sub` / `super` and `font-variant-alternates` components in any order, each group
+/// at most once. Every other `font-variant` sub-property is rejected, so the shorthand does not
+/// yet accept their keywords.
 pub(crate) fn parse_font_variant_shorthand(
     toks: &[Token],
-) -> Option<(crate::FontVariantCaps, FontVariantAlternates)> {
+) -> Option<(
+    crate::FontVariantCaps,
+    FontVariantAlternates,
+    crate::FontVariantEastAsian,
+    crate::FontVariantPosition,
+)> {
     use crate::FontVariantCaps::{self, AllSmallCaps, Normal, SmallCaps};
+    use crate::FontVariantPosition;
+    let defaults = || {
+        (
+            Normal,
+            FontVariantAlternates::default(),
+            crate::FontVariantEastAsian::default(),
+            FontVariantPosition::Normal,
+        )
+    };
     if let [Token::Ident(k)] = toks {
+        let d = defaults();
         match k.to_ascii_lowercase().as_str() {
-            "normal" => return Some((Normal, FontVariantAlternates::default())),
-            "small-caps" => return Some((SmallCaps, FontVariantAlternates::default())),
-            "all-small-caps" => return Some((AllSmallCaps, FontVariantAlternates::default())),
+            "normal" => return Some(d),
+            "small-caps" => return Some((SmallCaps, d.1, d.2, d.3)),
+            "all-small-caps" => return Some((AllSmallCaps, d.1, d.2, d.3)),
             _ => {}
         }
     }
@@ -392,27 +408,51 @@ pub(crate) fn parse_font_variant_shorthand(
     }
     let mut caps: Option<FontVariantCaps> = None;
     let mut alts = FontVariantAlternates::default();
+    let mut east = crate::FontVariantEastAsian::default();
+    let mut position: Option<FontVariantPosition> = None;
     for part in components(toks)? {
         match part {
-            [Token::Ident(k)] => match k.to_ascii_lowercase().as_str() {
-                "small-caps" | "all-small-caps" => {
-                    let c = if k.eq_ignore_ascii_case("small-caps") {
-                        SmallCaps
-                    } else {
-                        AllSmallCaps
-                    };
-                    if caps.replace(c).is_some() {
-                        return None;
+            [Token::Ident(k)] => {
+                let lower = k.to_ascii_lowercase();
+                match lower.as_str() {
+                    "small-caps" | "all-small-caps" => {
+                        let c = if k.eq_ignore_ascii_case("small-caps") {
+                            SmallCaps
+                        } else {
+                            AllSmallCaps
+                        };
+                        if caps.replace(c).is_some() {
+                            return None;
+                        }
                     }
+                    "sub" | "super" => {
+                        let p = if lower == "sub" {
+                            FontVariantPosition::Sub
+                        } else {
+                            FontVariantPosition::Super
+                        };
+                        if position.replace(p).is_some() {
+                            return None;
+                        }
+                    }
+                    "jis78" | "jis83" | "jis90" | "jis04" | "simplified" | "traditional"
+                    | "full-width" | "proportional-width" | "ruby" => {
+                        crate::font_features::push_east_asian(&mut east, &lower)?;
+                    }
+                    "historical-forms" => parse_alternates_part(part, &mut alts)?,
+                    _ => return None,
                 }
-                "historical-forms" => parse_alternates_part(part, &mut alts)?,
-                _ => return None,
-            },
+            }
             _ => parse_alternates_part(part, &mut alts)?,
         }
     }
     check_refs(&alts)?;
-    Some((caps.unwrap_or(Normal), alts))
+    Some((
+        caps.unwrap_or(Normal),
+        alts,
+        east,
+        position.unwrap_or(FontVariantPosition::Normal),
+    ))
 }
 
 // ---------- parsing `@font-feature-values` ----------

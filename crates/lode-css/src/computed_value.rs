@@ -1273,11 +1273,17 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("font-variant-east-asian", |s, _| {
+        text::east_asian(s.font_variant_east_asian)
+    }),
     ("font-variant-ligatures", |s, _| {
         text::ligatures(s.font_variant_ligatures)
     }),
     ("font-variant-numeric", |s, _| {
         text::numeric(s.font_variant_numeric)
+    }),
+    ("font-variant-position", |s, _| {
+        text::position(s.font_variant_position)
     }),
     ("font-weight", |s, _| s.font_weight.to_string()),
     ("grid-auto-columns", |s, _| {
@@ -2134,8 +2140,10 @@ mod tests {
             ("font-synthesis-weight", "auto"),
             ("font-variant-alternates", "normal"),
             ("font-variant-caps", "normal"),
+            ("font-variant-east-asian", "normal"),
             ("font-variant-ligatures", "normal"),
             ("font-variant-numeric", "normal"),
+            ("font-variant-position", "normal"),
             ("grid-auto-columns", "auto"),
             ("grid-auto-flow", "row"),
             ("grid-auto-rows", "auto"),

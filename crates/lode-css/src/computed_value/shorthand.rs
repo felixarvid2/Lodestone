@@ -43,6 +43,8 @@ fn font(s: &ComputedStyle) -> String {
     if get(s, "font-variant-numeric") != "normal"
         || get(s, "font-variant-ligatures") != "normal"
         || get(s, "font-variant-alternates") != "normal"
+        || get(s, "font-variant-east-asian") != "normal"
+        || get(s, "font-variant-position") != "normal"
         || get(s, "font-variant-caps") == "all-small-caps"
         || get(s, "font-size-adjust") != "none"
         || get(s, "font-kerning") != "auto"
@@ -76,6 +78,8 @@ fn variant(s: &ComputedStyle) -> String {
         "font-variant-caps",
         "font-variant-alternates",
         "font-variant-numeric",
+        "font-variant-east-asian",
+        "font-variant-position",
     ] {
         let v = get(s, name);
         if v != "normal" {

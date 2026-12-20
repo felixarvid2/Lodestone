@@ -25,10 +25,11 @@ use crate::{
     AlignContent, AlignItems, BackgroundAttachment, BackgroundBox, BackgroundRepeat, BlendMode,
     BorderCollapse, BorderStyle, BoxSizing, CaptionSide, Clear, Cursor, Direction, Display,
     EmptyCells, FieldSizing, FlexDirection, FlexWrap, Float, FontFeatureSetting, FontKerning,
-    FontSizeAdjust, FontStyle, FontVariantAlternates, FontVariantCaps, FontVariantLigatures,
-    FontVariantNumeric, GenericFamily, GridAutoFlow, GridLine, GridTemplateAreas, Hyphens,
-    JustifyContent, LineBreak, ListStylePosition, ListStyleType, MAX_GRID_AREAS,
-    MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES, MAX_GRID_SPAN,
+    FontSizeAdjust, FontStyle, FontVariantAlternates, FontVariantCaps, FontVariantEastAsian,
+    FontVariantLigatures, FontVariantNumeric, FontVariantPosition, GenericFamily, GridAutoFlow,
+    GridLine, GridTemplateAreas, Hyphens, JustifyContent, LineBreak, ListStylePosition,
+    ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES,
+    MAX_GRID_SPAN,
     MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowClipBox, OverflowWrap, PointerEvents,
     Position, ScrollbarGutter, ScrollbarWidth, TableLayout, TextAlign, TextAlignLast,
     TextDecorationLine, TextDecorationStyle, TextOrientation, TextOverflow, TextTransform,
@@ -139,6 +140,8 @@ pub(crate) enum Prop {
     FontVariantAlternates,
     FontVariantLigatures,
     FontVariantNumeric,
+    FontVariantEastAsian,
+    FontVariantPosition,
     FontFeatureSettings,
     FontKerning,
     FontSizeAdjust,
@@ -383,6 +386,8 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::FontVariantAlternates,
     Prop::FontVariantLigatures,
     Prop::FontVariantNumeric,
+    Prop::FontVariantEastAsian,
+    Prop::FontVariantPosition,
     Prop::FontFeatureSettings,
     Prop::FontKerning,
     Prop::FontSizeAdjust,
@@ -632,6 +637,8 @@ impl Prop {
                 | Prop::FontVariantAlternates
                 | Prop::FontVariantLigatures
                 | Prop::FontVariantNumeric
+                | Prop::FontVariantEastAsian
+                | Prop::FontVariantPosition
                 | Prop::FontFeatureSettings
                 | Prop::FontKerning
                 | Prop::FontSizeAdjust
@@ -1012,6 +1019,8 @@ pub(crate) enum Value {
     FontVariantAlternates(FontVariantAlternates),
     FontVariantLigatures(FontVariantLigatures),
     FontVariantNumeric(FontVariantNumeric),
+    FontVariantEastAsian(FontVariantEastAsian),
+    FontVariantPosition(FontVariantPosition),
     FontFeatureSettings(Vec<FontFeatureSetting>),
     FontKerning(FontKerning),
     FontSizeAdjust(FontSizeAdjust),
@@ -2152,11 +2161,18 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "font-weight" => vec![Prop::FontWeight],
         "font-style" => vec![Prop::FontStyle],
         "font-palette" => vec![Prop::FontPalette],
-        "font-variant" => vec![Prop::FontVariantCaps, Prop::FontVariantAlternates],
+        "font-variant" => vec![
+            Prop::FontVariantCaps,
+            Prop::FontVariantAlternates,
+            Prop::FontVariantEastAsian,
+            Prop::FontVariantPosition,
+        ],
         "font-variant-caps" => vec![Prop::FontVariantCaps],
         "font-variant-alternates" => vec![Prop::FontVariantAlternates],
+        "font-variant-east-asian" => vec![Prop::FontVariantEastAsian],
         "font-variant-ligatures" => vec![Prop::FontVariantLigatures],
         "font-variant-numeric" => vec![Prop::FontVariantNumeric],
+        "font-variant-position" => vec![Prop::FontVariantPosition],
         "font-feature-settings" => vec![Prop::FontFeatureSettings],
         "font-kerning" => vec![Prop::FontKerning],
         "font-size-adjust" => vec![Prop::FontSizeAdjust],
@@ -2999,6 +3015,16 @@ fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
         out,
         Prop::FontVariantNumeric,
         Value::FontVariantNumeric(FontVariantNumeric::default()),
+    );
+    spec(
+        out,
+        Prop::FontVariantEastAsian,
+        Value::FontVariantEastAsian(FontVariantEastAsian::default()),
+    );
+    spec(
+        out,
+        Prop::FontVariantPosition,
+        Value::FontVariantPosition(FontVariantPosition::Normal),
     );
     spec(
         out,
@@ -5353,18 +5379,28 @@ fn parse_specified(
             Prop::FontPalette,
             Value::FontPalette(crate::FontPalette::parse(one()?)?),
         ),
-        // `font-variant` takes the caps keywords and `font-variant-alternates` components the
-        // engine implements; its other sub-properties (ligatures, numerics, ...) are not in
+        // `font-variant` combines the caps, east-asian, position and alternates keywords the
+        // engine implements; its other sub-properties (ligatures, numerics, emoji) are not in
         // its syntax here, so every other value (`none`, `petite-caps`, `unicase`, ...) is
         // invalid.
         "font-variant" => {
-            let (caps, alternates) =
+            let (caps, alternates, east_asian, position) =
                 crate::font_feature_values::parse_font_variant_shorthand(toks)?;
             spec(out, Prop::FontVariantCaps, Value::FontVariantCaps(caps));
             spec(
                 out,
                 Prop::FontVariantAlternates,
                 Value::FontVariantAlternates(alternates),
+            );
+            spec(
+                out,
+                Prop::FontVariantEastAsian,
+                Value::FontVariantEastAsian(east_asian),
+            );
+            spec(
+                out,
+                Prop::FontVariantPosition,
+                Value::FontVariantPosition(position),
             );
         }
         "font-variant-caps" => {
@@ -5383,6 +5419,11 @@ fn parse_specified(
                 toks,
             )?),
         ),
+        "font-variant-east-asian" => spec(
+            out,
+            Prop::FontVariantEastAsian,
+            Value::FontVariantEastAsian(crate::font_features::parse_variant_east_asian(toks)?),
+        ),
         "font-variant-ligatures" => spec(
             out,
             Prop::FontVariantLigatures,
@@ -5392,6 +5433,11 @@ fn parse_specified(
             out,
             Prop::FontVariantNumeric,
             Value::FontVariantNumeric(crate::font_features::parse_variant_numeric(toks)?),
+        ),
+        "font-variant-position" => spec(
+            out,
+            Prop::FontVariantPosition,
+            Value::FontVariantPosition(crate::font_features::parse_variant_position(toks)?),
         ),
         "font-feature-settings" => spec(
             out,

@@ -1,7 +1,9 @@
-//! End to end: `font-feature-settings`, `font-variant-ligatures` and `font-variant-numeric`
-//! through the HTML parser, the cascade, layout and the real bundled faces. DejaVu Sans ligates
-//! "fi" by default (one glyph), and "st" only with `dlig`; it has no `tnum`, `onum` or `zero`
-//! (its numerals are tabular already), so those are accepted and change nothing.
+//! End to end: `font-feature-settings`, `font-variant-ligatures`, `font-variant-numeric`,
+//! `font-variant-east-asian`, `font-variant-position` and the `font-variant` shorthand through
+//! the HTML parser, the cascade, layout and the real bundled faces. DejaVu Sans ligates "fi" by
+//! default (one glyph), and "st" only with `dlig`; it has no `tnum`, `onum` or `zero` (its
+//! numerals are tabular already), and no east-asian or position features, so those are accepted
+//! and change nothing.
 
 use lode_layout::{LayoutBox, Size};
 use lode_text::FontContext;
@@ -222,5 +224,31 @@ fn numeric_features_are_accepted_and_do_not_break_a_face_without_them() {
             "<p>0123456789 1/2 1st",
         );
         assert_eq!(r, base, "{v}");
+    }
+}
+
+#[test]
+fn east_asian_and_position_features_do_not_break_a_face_without_them() {
+    // DejaVu Sans has no jp78/jp83/jp90/jp04/smpl/trad/fwid/pwid/ruby/subs/sups: the run is
+    // unchanged and no positioning is synthesized.
+    let text = "<p>漢字 1/2 0123 大字";
+    let base = runs("p{margin:0;font-size:30px}", text);
+    for (prop, v) in [
+        ("font-variant-east-asian", "jis78"),
+        ("font-variant-east-asian", "jis83"),
+        ("font-variant-east-asian", "jis90"),
+        ("font-variant-east-asian", "jis04"),
+        ("font-variant-east-asian", "simplified"),
+        ("font-variant-east-asian", "traditional"),
+        ("font-variant-east-asian", "full-width"),
+        ("font-variant-east-asian", "proportional-width"),
+        ("font-variant-east-asian", "ruby"),
+        ("font-variant-east-asian", "traditional full-width ruby"),
+        ("font-variant-position", "sub"),
+        ("font-variant-position", "super"),
+        ("font-variant", "small-caps jis78 proportional-width super"),
+    ] {
+        let r = runs(&format!("p{{margin:0;font-size:30px;{prop}:{v}}}"), text);
+        assert_eq!(r, base, "{prop}: {v}");
     }
 }
