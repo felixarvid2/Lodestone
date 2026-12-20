@@ -46,7 +46,22 @@ pub(in crate::dom) struct AttrNode {
     pub name: Rc<str>,
     element: NodeId,
     start: usize,
-    handle: AttributeHandle,
+    handle: Value,
+}
+
+#[derive(Clone)]
+enum Value {
+    Watched(AttributeHandle),
+    Detached(Rc<str>),
+}
+
+impl Value {
+    fn removed_value(&self) -> Option<&str> {
+        match self {
+            Self::Watched(h) => h.removed_value(),
+            Self::Detached(text) => Some(text),
+        }
+    }
 }
 
 impl AttrNode {
@@ -59,6 +74,45 @@ impl AttrNode {
             .removed_value()
             .is_none()
             .then_some(self.element)
+    }
+
+    /// Script can detach or adopt the attribute during conversion. Its
+    /// identity, rather than a (possibly reused) name, decides where to write.
+    pub fn set_value(
+        &self,
+        this: &JsValue,
+        value: &JsValue,
+        ctx: &mut Context,
+    ) -> JsResult<JsValue> {
+        use crate::dom::node;
+        let text = if let Some(id) = self.element() {
+            node::attribute_value(&self.owner, id, &self.name, value, ctx)?
+        } else {
+            value.to_string(ctx)?.to_std_string_escaped()
+        };
+        let current = Self::from_value(this).ok_or_else(illegal)?;
+        if let Some(id) = current.element() {
+            node::set_named_attribute(&current.owner, id, &current.name, &text)?;
+        } else {
+            node::check_attribute_size(&text)?;
+            let obj = this.as_object().ok_or_else(illegal)?;
+            let mut attr = obj.downcast_mut::<Attr>().ok_or_else(illegal)?;
+            attr.node.handle = Value::Detached(text.into());
+        }
+        Ok(JsValue::undefined())
+    }
+
+    pub fn set_nullable(
+        &self,
+        this: &JsValue,
+        args: &[JsValue],
+        ctx: &mut Context,
+    ) -> JsResult<JsValue> {
+        let v = args.first().filter(|v| !v.is_null_or_undefined());
+        match v {
+            Some(value) => self.set_value(this, value, ctx),
+            None => self.set_value(this, &boa_engine::JsString::default().into(), ctx),
+        }
     }
 
     pub fn local(&self) -> &str {
@@ -112,7 +166,7 @@ impl Watched {
             let Some(handle) = doc.watch_attribute(id, name) else {
                 return false;
             };
-            attr.node.handle = handle;
+            attr.node.handle = Value::Watched(handle);
             attr.node.element = id;
             attr.node.owner = dest.clone();
             true
@@ -175,7 +229,7 @@ pub(super) fn watch(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<
         Attr {
             node: AttrNode {
                 owner,
-                handle,
+                handle: Value::Watched(handle),
                 namespace,
                 serial,
                 element: id,
@@ -214,4 +268,12 @@ pub(super) fn status(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult
         }
         _ => Ok(attr.handle.removed_value().is_some().into()),
     }
+}
+
+pub(super) fn write(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let [this, value, ..] = args else {
+        return Err(illegal());
+    };
+    let attr = AttrNode::from_value(this).ok_or_else(illegal)?;
+    attr.set_value(this, value, ctx)
 }

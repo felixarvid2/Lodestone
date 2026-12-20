@@ -46,6 +46,9 @@ fn too_long(s: &Shared) -> boa_engine::JsError {
 }
 
 fn set_value(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    if let Some(attr) = crate::dom::traversal::AttrNode::from_value(this) {
+        return attr.set_nullable(this, args, ctx);
+    }
     let (id, s) = this_wrapper(this)?;
     if read(&s, id, |d| data(d, id).is_some())? {
         return set_text_content(this, args, ctx);

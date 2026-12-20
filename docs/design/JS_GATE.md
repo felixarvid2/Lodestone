@@ -1174,6 +1174,11 @@ until a slot is freed. Existing objects and ordinary string reads still work.
 A live wrapper owns a removal handle. The arena only stores weak slots,
 at most one per attribute on the element. Removal transfers the final string to that handle, even for host
 changes with mutation recording off. Reusing the name creates a distinct Attr.
+Writes to `Attr.value`, `nodeValue` and `textContent` update that same object. When
+attached, the write uses the same Trusted Types checks and mutation path as
+`setAttribute`. After removal it updates only the detached object. All writes keep
+the 1 MiB attribute value limit. The two nullable Node setters map null and
+undefined to the empty string. `Attr.value` converts them to strings.
 Adoption retargets attached attributes only. Detached attributes retain the
 document they belonged to at removal. A weak table shares identical namespace
 strings between live wrappers. `hasChildNodes` uses the visible child
@@ -1873,7 +1878,7 @@ finish before dispatch. Fetch policy, CORS, forbidden headers and transport stay
 
 Synchronous cross-frame access (`contentDocument`, another window's
 `document` or globals: windows communicate by message passing), `MessageEvent` as an interface
-(a `message` event is an `Event` with its members), indexed `window[0]`, writable `Attr` objects,
+(a `message` event is an `Event` with its members), indexed `window[0]`, `setAttributeNode`,
 string timer handlers (they throw), a full developer console, and any process or sandbox boundary. `features.toml`
 lists JavaScript as "partial" (classic scripts behind an engine flag, off by default).
 
