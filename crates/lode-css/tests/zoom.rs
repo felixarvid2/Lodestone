@@ -2,7 +2,7 @@
 //! serialization (unscaled) and the layout copy (`scaled_for_zoom`).
 
 use lode_css::*;
-use lode_dom::{Attribute, Document, NodeId};
+use lode_dom::{Attribute, Document, Namespace, NodeId};
 
 fn el(doc: &mut Document, parent: NodeId, name: &str, attrs: &[(&str, &str)]) -> NodeId {
     let a = attrs.iter().map(|(k, v)| Attribute::new(*k, *v)).collect();
@@ -231,4 +231,41 @@ fn malformed_and_huge_zoom_values_do_not_panic_or_parse() {
             .scaled_for_zoom(st.get(p).unwrap().effective_zoom);
         assert!(scaled.font_size.is_finite() && scaled.font_size >= 0.0);
     }
+}
+
+#[test]
+fn effective_zoom_resets_to_one_inside_svg() {
+    let (mut d, _, body) = skeleton();
+    let outer = el(&mut d, body, "div", &[("style", "zoom: 2")]);
+    let svg = d.create_element_in(
+        "svg",
+        Namespace::Svg,
+        vec![Attribute::new("style", "zoom: 2")],
+    );
+    d.append_child(outer, svg).unwrap();
+    let group = d.create_element_in(
+        "g",
+        Namespace::Svg,
+        vec![Attribute::new("style", "zoom: 2")],
+    );
+    d.append_child(svg, group).unwrap();
+    let rect = d.create_element_in(
+        "rect",
+        Namespace::Svg,
+        vec![Attribute::new("style", "zoom: 2")],
+    );
+    d.append_child(group, rect).unwrap();
+    let html_child = el(&mut d, svg, "div", &[("style", "zoom: 2")]);
+    let st = styles(&d, "");
+    let get = |n| st.get(n).unwrap();
+    // The outer `<svg>` is laid out as a replaced element in the HTML tree: the ancestor's
+    // zoom applies and multiplies by its own.
+    assert_eq!(get(outer).effective_zoom, 2.0);
+    assert_eq!(get(svg).effective_zoom, 4.0);
+    // Entering SVG content resets the effective zoom to 1, own `zoom` included.
+    assert_eq!(get(group).effective_zoom, 1.0);
+    assert_eq!(get(rect).effective_zoom, 1.0);
+    assert_eq!(get(html_child).effective_zoom, 1.0);
+    // The computed value of `zoom` stays as specified.
+    assert_eq!(get(rect).zoom, Zoom::Factor(2.0));
 }

@@ -225,3 +225,18 @@ fn z_index_on_grid_and_flex_items_decides_the_hit() {
     ));
     assert_eq!(at(&flex, 75.0, 50.0), "a");
 }
+
+#[test]
+fn zoom_scales_the_hit_boxes() {
+    let v = view(
+        "<!DOCTYPE html><style>body{margin:0}</style>\
+         <div id=a style='width:50px;height:40px;background:red;zoom:2'></div>\
+         <div id=b style='width:50px;height:40px;background:blue'></div>",
+    );
+    // #a is 100 x 80 at (0, 0); #b is 50 x 40 below it at y 80.
+    assert_eq!(at(&v, 99.0, 79.0), "a");
+    assert_eq!(at(&v, 100.0, 40.0), "body");
+    assert_eq!(at(&v, 10.0, 80.0), "b");
+    assert_eq!(at(&v, 10.0, 119.0), "b");
+    assert_eq!(at(&v, 10.0, 120.0), "html");
+}

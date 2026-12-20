@@ -869,16 +869,23 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 - Box generation with anonymous blocks: **Implemented** (minimal scope). Block-in-inline hoists
   the block. Boxes deeper than 256 levels are dropped.
-- CSS `zoom` (CSS Viewport 1 §4): **Implemented** (layout; partial). `zoom: normal | reset |
+- CSS `zoom` (CSS Viewport 1 §4): **Implemented** (partial). `zoom: normal | reset |
   <number [0,∞]> | <percentage [0,∞]>` (`normal` and `0` compute to 1, percentages convert to
   a number, `calc()` accepted; legacy `reset` resets the effective zoom to 1; values clamp to
   `MAX_ZOOM`), not inherited. `ComputedStyle::effective_zoom` is the product down the tree (1
-  for `reset`). Layout uses a copy of each element, pseudo-element and first-line style with
+  for `reset` and inside SVG content; the outer `<svg>` keeps its ancestor zoom as a replaced
+  element). Layout uses a copy of each element, pseudo-element and first-line style with
   the used values of lengths pre-multiplied by the effective zoom (`scaled_for_zoom`), leaving
   percentages and `auto` unchanged; replaced elements, background images and border images
-  scale their natural sizes too. Computed values stay unscaled. Tests:
-  `lode-css/tests/zoom.rs`, `lode-layout/src/tests/zoom.rs`,
-  `lodestone/tests/zoom_property.rs`. Not done: script CSSOM geometry and hit testing/SVG.
+  scale their natural sizes too. Computed values stay unscaled. In script `getComputedStyle`
+  reports used values unscaled, `offset*`/`client*`/`scroll*` are unscaled (element scroll
+  offsets are stored scaled; `Element.currentCSSZoom` returns the effective zoom, 1 when not
+  rendered; `offsetParent` breaks at a different effective zoom), while
+  `getBoundingClientRect`/`getClientRects` and `IntersectionObserver` return scaled rects.
+  Hit testing uses the zoomed boxes. Tests: `lode-css/tests/zoom.rs`,
+  `lode-layout/src/tests/zoom.rs`, `lodestone/tests/zoom_property.rs`,
+  `lodestone/tests/hit_test.rs` and `lodestone/tests/cssom.rs`. Not done: per-element zoom
+  inside SVG content (it resets to 1), zoom in nested frames, and SVG text content zoom.
 - CSS 2.1 block layout with margin collapsing: **Implemented** (minimal scope). An
   over-constrained in-flow block width (§10.3.3) gives way on the end side of the containing
   block's `direction`: the right margin for `ltr`, the left one for `rtl` (block flow only; flex,

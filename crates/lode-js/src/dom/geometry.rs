@@ -30,6 +30,7 @@ pub(super) fn metrics(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRes
             g.clips[0].into(),
             g.clips[1].into(),
             g.auto_skipped.into(),
+            f64::from(g.zoom).into(),
         ]);
     Ok(JsArray::from_iter(values, ctx).into())
 }
@@ -179,6 +180,7 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy, element: &JsObject) -> JsR
             (element, "offsetWidth", read),
             (element, "offsetHeight", read),
             (element, "offsetParent", read),
+            (element, "currentCSSZoom", read),
             (element, "checkVisibility", method),
             (&global, "scrollX", read),
             (&global, "scrollY", read),

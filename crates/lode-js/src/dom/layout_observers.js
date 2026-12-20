@@ -167,7 +167,8 @@
         if (node == null || node === document) return data(new Rect(0,0,g[2],g[3]));
         const r = data(rect(node));
         if (!g[17] && !g[18]) return r;
-        return data(new Rect(r.x+g[0],r.y+g[1],g[2],g[3]));
+        const z = g[20];
+        return data(new Rect(r.x+g[0]*z,r.y+g[1]*z,g[2]*z,g[3]*z));
     }
     function bounds(s) {
         const p = port(s.root, metrics(s.root === document ? null : s.root));

@@ -4479,9 +4479,15 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   natural sizes scale by the effective zoom. Tests in `lode-css/tests/zoom.rs`,
   `lode-layout/src/tests/zoom.rs` and `lodestone/tests/zoom_property.rs`. Not done:
   scripts/hit testing/SVG (next task).
-- [ ] (after: zoom) The `zoom` property in scripts, hit testing and SVG
+- [x] (after: zoom) The `zoom` property in scripts, hit testing and SVG
   `getComputedStyle` reports unzoomed values, hit testing uses the zoomed boxes, and `zoom` resets
   to 1 inside SVG. Tests for each.
+  Done: `getComputedStyle` used values, `offset*`/`client*`/`scroll*` and `currentCSSZoom` are
+  unscaled in CSSOM (element scroll offsets stored scaled; `offsetParent` breaks at a different
+  effective zoom), `getBoundingClientRect`/`getClientRects` and `IntersectionObserver` keep the
+  zoomed rects, hit testing uses the zoomed boxes, and `effective_zoom` resets to 1 when entering
+  SVG content (the outer `<svg>` keeps its zoom). Tests in `lode-css/tests/zoom.rs`,
+  `lodestone/tests/hit_test.rs` and `lodestone/tests/cssom.rs`.
 - [ ] `overscroll-behavior` (`auto | contain | none`, the `-x`/`-y`/`-block`/`-inline` longhands):
   when a nested scroll container reaches its end, a wheel or key scroll chains to the nearest
   ancestor scroll container or the page only with `auto`. Tests through the `lodestone` API for the
