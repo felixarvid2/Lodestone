@@ -279,3 +279,17 @@ footer { margin-top: 3rem; padding: 1.8rem 0; justify-content: space-between; bo
   nav { font-size: .78rem }
   .meta { font-size: .68rem }
 }
+
+.mast .chat-link { color: var(--mint); font-weight: 650 }
+.chat-link[aria-current] { box-shadow: inset 0 -2px var(--mint) }
+@media (min-width: 48.01rem) and (max-width: 57rem) {
+  nav { gap: 1rem; font-size: .88rem }
+  .mast .github { padding-inline: .75rem }
+  .github .icon:last-child { display: none }
+}
+@media (max-width: 48rem) {
+  nav { flex-wrap: wrap; column-gap: .5rem }
+}
+@media (max-width: 22rem) {
+  nav { font-size: .75rem; column-gap: .3rem }
+}
