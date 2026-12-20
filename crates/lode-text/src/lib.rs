@@ -1438,22 +1438,10 @@ impl FontContext {
     pub fn glyph_outline(&self, font: FontId, glyph_id: u16, size_px: f32) -> Option<GlyphOutline> {
         let face = self.face(font)?;
         let scale = sanitize_size(size_px) / face.units_per_em;
-        let mut builder = OutlineSink {
-            scale,
-            commands: Vec::new(),
-        };
-        // Unscaled (font unit) outline; OutlineSink scales to px and flips y.
-        let scaler = skrifa::ScalerFont::unhinted(face.font.clone(), None);
-        let outline = scaler.outline(skrifa::GlyphId::new(u32::from(glyph_id)))?;
-        outline
-            .draw(skrifa::DrawMemory::Scratch, &mut builder)
-            .ok()?;
-        if builder.commands.is_empty() {
-            return None;
-        }
-        let outline = GlyphOutline {
-            commands: builder.commands,
-        };
+        let outline = match &face {
+            FaceRef::Bundled(f) => f.bundled_outline(self.face_index(font), glyph_id, scale),
+            FaceRef::System(f) => f.draw_outline(glyph_id, scale),
+        }?;
         if self.synthetic_base(font).is_some() {
             // Grow by half the stroke on every side and move right by it, so the ink stays inside
             // the (widened) advance box.
@@ -1558,6 +1546,75 @@ fn is_neutral(c: char) -> bool {
                 | '\u{feff}'
                 | '\u{e0100}'..='\u{e01ef}'
         )
+}
+
+// These slots are shared only by the four immutable faces in with_bundled_fonts.
+// The first 128 glyphs cover the ASCII repertoire of each bundled face. Cache
+// y-down coordinates in font units so neither size nor synthetic weight adds keys.
+const BUNDLED_GLYPHS: usize = 128;
+const MAX_CACHED_COMMANDS: usize = 64;
+type OutlineSlot = OnceLock<Option<Box<[PathCmd]>>>;
+static OUTLINES: [[OutlineSlot; BUNDLED_GLYPHS]; 4] =
+    [const { [const { OnceLock::new() }; BUNDLED_GLYPHS] }; 4];
+
+impl Face {
+    fn draw_outline(&self, glyph_id: u16, scale: f32) -> Option<GlyphOutline> {
+        let mut builder = OutlineSink {
+            scale,
+            commands: Vec::new(),
+        };
+        let scaler = skrifa::ScalerFont::unhinted(self.font.clone(), None);
+        let outline = scaler.outline(skrifa::GlyphId::new(u32::from(glyph_id)))?;
+        outline
+            .draw(skrifa::DrawMemory::Scratch, &mut builder)
+            .ok()?;
+        (!builder.commands.is_empty()).then_some(GlyphOutline {
+            commands: builder.commands,
+        })
+    }
+
+    fn bundled_outline(&self, index: usize, glyph_id: u16, scale: f32) -> Option<GlyphOutline> {
+        let Some(slot) = OUTLINES
+            .get(index)
+            .and_then(|row| row.get(usize::from(glyph_id)))
+        else {
+            return self.draw_outline(glyph_id, scale);
+        };
+        // An empty slice represents a glyph without ink. None leaves an
+        // oversized outline on the uncached path even on subsequent calls.
+        let Some(path) = slot.get_or_init(|| {
+            let path = self
+                .draw_outline(glyph_id, 1.0)
+                .map(|o| o.commands)
+                .unwrap_or_default();
+            (path.len() <= MAX_CACHED_COMMANDS).then(|| path.into_boxed_slice())
+        }) else {
+            return self.draw_outline(glyph_id, scale);
+        };
+        if path.is_empty() {
+            return None;
+        }
+        let commands = path
+            .iter()
+            .map(|cmd| match *cmd {
+                PathCmd::MoveTo(x, y) => PathCmd::MoveTo(x * scale, y * scale),
+                PathCmd::LineTo(x, y) => PathCmd::LineTo(x * scale, y * scale),
+                PathCmd::QuadTo(a, b, x, y) => {
+                    PathCmd::QuadTo(a * scale, b * scale, x * scale, y * scale)
+                }
+                PathCmd::CurveTo(a, b, c, d, x, y) => PathCmd::CurveTo(
+                    a * scale,
+                    b * scale,
+                    c * scale,
+                    d * scale,
+                    x * scale,
+                    y * scale,
+                ),
+                PathCmd::Close => PathCmd::Close,
+            })
+            .collect();
+        Some(GlyphOutline { commands })
+    }
 }
 
 /// Scales font units to px and flips y (font space is y-up, output is y-down).
@@ -1941,6 +1998,41 @@ mod tests {
         let clusters: Vec<u32> = run.glyphs.iter().map(|g| g.cluster).collect();
         // G r ü(2 bytes) ß(2 bytes) e
         assert_eq!(clusters, vec![0, 1, 2, 4, 6]);
+    }
+
+    #[test]
+    fn bundled_paths_match_direct_drawing_at_every_cached_id_and_the_boundary() {
+        let ctx = FontContext::with_bundled_fonts();
+        for (index, face) in ctx.faces.iter().enumerate() {
+            let id = FontId(index as u16);
+            for glyph in 0..=BUNDLED_GLYPHS as u16 {
+                for size in [11.375, 0.0, 37.125, f32::NAN] {
+                    let direct = face.draw_outline(glyph, sanitize_size(size) / face.units_per_em);
+                    assert_eq!(
+                        ctx.glyph_outline(id, glyph, size),
+                        direct,
+                        "{id:?} {glyph} {size}"
+                    );
+                }
+            }
+            for slot in &OUTLINES[index] {
+                if let Some(path) = slot.get().unwrap() {
+                    assert!(path.len() <= MAX_CACHED_COMMANDS);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn editing_an_outline_does_not_change_subsequent_draws() {
+        let ctx = FontContext::with_bundled_fonts();
+        let id = FontId(2);
+        let glyph = ctx.shape(id, 17.0, "A").glyphs[0].glyph_id;
+        let expected = ctx.glyph_outline(id, glyph, 17.0).unwrap();
+        let mut changed = ctx.glyph_outline(id, glyph, 17.0).unwrap();
+        changed.commands.clear();
+        let fork = ctx.fork();
+        assert_eq!(fork.glyph_outline(id, glyph, 17.0), Some(expected));
     }
 
     #[test]
