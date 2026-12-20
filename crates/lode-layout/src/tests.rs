@@ -63,6 +63,7 @@ mod grid_tests;
 mod multicol;
 mod replaced;
 mod rtl_layout;
+mod scrollbar_gutter;
 mod shape_outside;
 mod size_keywords;
 mod small_caps;

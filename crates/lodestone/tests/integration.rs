@@ -305,6 +305,8 @@ mod scroll_containers;
 mod scroll_margin;
 #[path = "scroll_snap.rs"]
 mod scroll_snap;
+#[path = "scrollbar_gutter.rs"]
+mod scrollbar_gutter;
 #[path = "scrollbars.rs"]
 mod scrollbars;
 #[path = "selection.rs"]

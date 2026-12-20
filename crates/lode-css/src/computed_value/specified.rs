@@ -418,6 +418,12 @@ fn scrolling_columns_and_sizing() {
             ("line-clamp", "3"),
         ],
     );
+    check(
+        "scrollbar-gutter:both-edges stable",
+        &[("scrollbar-gutter", "stable both-edges")],
+    );
+    check("scrollbar-gutter:stable", &[("scrollbar-gutter", "stable")]);
+    check("scrollbar-gutter:auto", &[("scrollbar-gutter", "auto")]);
     check("line-clamp:auto", &[("line-clamp", "auto")]);
     check("line-clamp: 3; line-clamp: auto", &[("line-clamp", "auto")]);
     check("line-clamp: auto; line-clamp: 2", &[("line-clamp", "2")]);

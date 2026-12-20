@@ -841,7 +841,19 @@ fn geometry(
     replaced: bool,
 ) -> Geometry {
     let is_root = !matches!(flow, Flow::Normal);
-    let h = horizontal(style, cb, flow, intr);
+    let mut h = horizontal(style, cb, flow, intr);
+    // `scrollbar-gutter: stable` on a scroll container: the gutter is reserved inside the
+    // content box (the box's border and padding boxes keep their size; the content width
+    // shrinks by the gutter and the padding on those edges grows by it).
+    let (gl, gr) = crate::scroll::container_gutter(style);
+    if gl > 0.0 || gr > 0.0 {
+        let left = gl.min(non_negative(h.width));
+        let right = gr.min(non_negative(finite(h.width - left)));
+        h.content_x = finite(h.content_x + left);
+        h.width = non_negative(finite(h.width - left - right));
+        h.padding.0 = finite(h.padding.0 + left);
+        h.padding.1 = finite(h.padding.1 + right);
+    }
     let cbw = cb.width;
     let pt = resolve_lp(&style.padding.top, cbw);
     let pb = resolve_lp(&style.padding.bottom, cbw);

@@ -2819,6 +2819,134 @@ fn overflow_is_not_inherited_but_inherit_and_initial_work_per_axis() {
     assert_eq!(pair(init), (Hidden, Auto));
 }
 
+#[test]
+fn scrollbar_gutter_values_and_invalid() {
+    use ScrollbarGutter::*;
+    let stable = Stable { both_edges: false };
+    let both = Stable { both_edges: true };
+    assert_eq!(one("color: red").scrollbar_gutter, Auto);
+    assert_eq!(one("scrollbar-gutter: auto").scrollbar_gutter, Auto);
+    assert_eq!(one("scrollbar-gutter: stable").scrollbar_gutter, stable);
+    assert_eq!(
+        one("scrollbar-gutter: stable both-edges").scrollbar_gutter,
+        both
+    );
+    assert_eq!(
+        one("scrollbar-gutter: both-edges stable").scrollbar_gutter,
+        both
+    );
+    assert_eq!(
+        one("scrollbar-gutter: STABLE Both-Edges").scrollbar_gutter,
+        both
+    );
+    for bad in [
+        "bogus",
+        "both-edges",
+        "stable stable",
+        "stable both-edges both-edges",
+        "auto stable",
+        "stable auto",
+        "both-edges both-edges",
+        "10px",
+        "stable, both-edges",
+        "",
+    ] {
+        let css = format!("div {{ scrollbar-gutter: {bad} }}");
+        assert_eq!(
+            one(&format!(
+                "scrollbar-gutter: stable; scrollbar-gutter: {bad}"
+            ))
+            .scrollbar_gutter,
+            stable,
+            "{css}"
+        );
+        assert!(!author(&css).diagnostics().is_empty(), "{css}");
+    }
+}
+
+#[test]
+fn scrollbar_gutter_is_not_inherited_but_inherit_and_initial_work() {
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "scrollbar-gutter: stable")],
+    );
+    let plain = el(&mut d, outer, "p", &[]);
+    let inh = el(
+        &mut d,
+        outer,
+        "p",
+        &[("style", "scrollbar-gutter: inherit")],
+    );
+    let init = el(
+        &mut d,
+        outer,
+        "p",
+        &[("style", "scrollbar-gutter: initial")],
+    );
+    let inner = el(
+        &mut d,
+        outer,
+        "div",
+        &[("style", "scrollbar-gutter: stable both-edges")],
+    );
+    let inner_child = el(&mut d, inner, "p", &[]);
+    let st = styled_only_style(&d);
+    assert_eq!(
+        st.get(outer).unwrap().scrollbar_gutter,
+        ScrollbarGutter::Stable { both_edges: false }
+    );
+    assert_eq!(
+        st.get(plain).unwrap().scrollbar_gutter,
+        ScrollbarGutter::Auto
+    );
+    assert_eq!(
+        st.get(inh).unwrap().scrollbar_gutter,
+        ScrollbarGutter::Stable { both_edges: false }
+    );
+    assert_eq!(
+        st.get(init).unwrap().scrollbar_gutter,
+        ScrollbarGutter::Auto
+    );
+    assert_eq!(
+        st.get(inner).unwrap().scrollbar_gutter,
+        ScrollbarGutter::Stable { both_edges: true }
+    );
+    assert_eq!(
+        st.get(inner_child).unwrap().scrollbar_gutter,
+        ScrollbarGutter::Auto
+    );
+}
+
+#[test]
+fn scrollbar_gutter_is_reported_by_supports() {
+    let v = vp(800.0, 600.0);
+    let red = |q: &str| {
+        p_color(
+            &format!("p {{ color: blue }} @supports {q} {{ p {{ color: red }} }}"),
+            v,
+        ) == RED
+    };
+    for f in [
+        "scrollbar-gutter: auto",
+        "scrollbar-gutter: stable",
+        "scrollbar-gutter: stable both-edges",
+        "scrollbar-gutter: both-edges stable",
+    ] {
+        assert!(red(&format!("({f})")), "{f}");
+    }
+    for f in [
+        "scrollbar-gutter: both-edges",
+        "scrollbar-gutter: stable stable",
+        "scrollbar-gutter: auto stable",
+        "scrollbar-gutter: 10px",
+    ] {
+        assert!(!red(&format!("({f})")), "{f}");
+    }
+}
+
 // ---------- text-transform / letter-spacing / text-indent ----------
 
 #[test]

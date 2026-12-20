@@ -40,7 +40,8 @@
 //!   fragment navigation and scroll-into-view take the nearest position. Limits: programmatic
 //!   scrolling (`set_scroll_offset_of`, CSSOM `scrollTo`), scrollbar dragging, smooth scroll
 //!   animation targets and find's page scroll do not snap; page snapping is vertical only.
-//! - Scrollbars are overlays (no gutter is reserved) and opt-in, see the `scrollbar` module.
+//! - Scrollbars are overlays and opt-in, see the `scrollbar` module; `scrollbar-gutter: stable`
+//!   reserves the gutter in layout (see `lode_layout::scroll`) whether or not a bar is shown.
 //!   Scrolled content is translated inside the container's existing clip; boxes are not followed
 //!   through transforms.
 //! - [`View::scroll_offset_of`] reads an offset and [`View::set_scroll_offset_of`] sets one

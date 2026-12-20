@@ -536,7 +536,17 @@ impl Snapshot<'_> {
         let is_view = node.is_none() || node == self.doc.document_element();
         if is_view {
             let vp = self.layout.viewport;
-            g.client = [0., 0., vp.width, vp.height];
+            // The root element's client width is the viewport's, less the scrollbar gutter
+            // reserved on it (see `lode_layout::scrollbar_gutter`).
+            let (gl, gr) = if node == self.doc.document_element() {
+                self.doc
+                    .document_element()
+                    .and_then(|r| self.styles.get(r))
+                    .map_or((0.0, 0.0), lode_layout::scrollbar_gutter)
+            } else {
+                (0.0, 0.0)
+            };
+            g.client = [0., 0., (vp.width - gl - gr).max(0.0), vp.height];
             g.scroll = [
                 0.,
                 self.scroll_y,
@@ -568,7 +578,15 @@ impl Snapshot<'_> {
             d.content.height,
         ];
         if !is_view {
-            g.client = [d.border.left, d.border.top, port.width, port.height];
+            // Only a scroll container reserves the gutter (the root's is on the viewport,
+            // handled above); `overflow: visible` or `clip` reserves none.
+            let (gl, gr) = lode_layout::container_gutter(style);
+            g.client = [
+                d.border.left,
+                d.border.top,
+                (port.width - gl - gr).max(0.0),
+                port.height,
+            ];
             g.clips = [style.overflow_x.clips(), style.overflow_y.clips()];
             let area =
                 container.map_or_else(|| lode_layout::overflow_area(f.b, f.frame), |c| c.area);
