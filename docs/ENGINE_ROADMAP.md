@@ -1870,7 +1870,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `transform` and `transform-origin` (2D): **Implemented** (not inherited). `matrix()`, `translate()`,
   `translateX/Y()`, `scale()`, `scaleX/Y()`, `rotate()`, `skew()`, `skewX/Y()`; angles in deg, rad, grad
   and turn; percentages in `translate` are of the border box; at most 32 functions per value. The 3D
-  functions, `perspective()` and the individual `translate`/`rotate`/`scale` properties are invalid.
+  functions `translateZ()`, `translate3d()`, `scaleZ()`, `scale3d()`, `rotateX/Y/Z()`, `rotate3d()`
+  and `matrix3d()` (CSS Transforms 2 §13; a zero `rotate3d()` axis is no rotation; a `matrix3d()` with
+  a perspective row is invalid) compute to a 4x4 `matrix3d()` and are composed in 4x4 before the
+  painter projects orthographically (z dropped: no foreshortening); 3D matrices do not interpolate
+  (a transition or animation between them is discrete). `perspective()`, `transform-style:
+  preserve-3d` and the individual `translate`/`rotate`/`scale` properties are unsupported (invalid or
+  ignored). `backface-visibility: visible | hidden` (not inherited): a `hidden` box whose own
+  transform has a negative xy determinant (`rotateY(180deg)`, `rotateX(180deg)`, also `scaleX(-1)`)
+  paints nothing, nor does anything in it; **deviation:** ancestors' transforms do not count (no
+  `preserve-3d`, so each box is flattened), and an edge-on box paints nothing anyway.
   `transform-origin` takes one to three values (keywords, lengths, percentages; the z length is parsed
   and ignored) relative to the border box. Applies to block-level boxes and `inline-block`; non-replaced
   inline boxes ignore it. Painted by compositing an offscreen surface of the box and its descendants

@@ -2358,6 +2358,9 @@ pub enum TransformFunction {
     Rotate(f32),
     /// Degrees (x, y).
     Skew(f32, f32),
+    /// `matrix3d()` (CSS Transforms 2 §13), column-major with the last row `0 0 0 1`. The 3D
+    /// functions (`rotateX()`, `scale3d()`, `translateZ()`, ...) compute to this form.
+    Matrix3d([f32; 16]),
 }
 
 /// The computed `transform-origin` (x, y) relative to the border box's top-left corner. The z
@@ -3493,6 +3496,8 @@ pub struct ComputedStyle {
     pub mix_blend_mode: BlendMode,
     /// `isolation: isolate` (not inherited).
     pub isolate: bool,
+    /// `backface-visibility: hidden` (not inherited).
+    pub backface_hidden: bool,
     /// `container-type` (not inherited).
     pub container_type: ContainerType,
     /// `container-name`: the names of the container; empty for `none` (not inherited).
@@ -3925,6 +3930,7 @@ impl Default for ComputedStyle {
             shape_margin: LengthPercentage::Px(0.0),
             mix_blend_mode: BlendMode::Normal,
             isolate: false,
+            backface_hidden: false,
             container_type: ContainerType::Normal,
             container_name: Vec::new(),
             mask: Vec::new(),

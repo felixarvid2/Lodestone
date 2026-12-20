@@ -4548,9 +4548,20 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   taller than a column is still cut), and a forced break wins over avoid. `page`,
   `avoid-page`, `region`, `avoid-region` and `orphans` / `widows` still have no effect on
   screen. Tests in `lode-layout/src/tests/multicol.rs`.
-- [ ] `backface-visibility: visible | hidden`
+- [x] `backface-visibility: visible | hidden`
   A box whose accumulated 3D transform (with `perspective`) faces away from the viewer is not
   painted under `hidden`. Pixel tests for a card flipped with `rotateY(180deg)` with each value.
+  Split (earlier attempts grew to ~1800 lines): done here are the 3D transform functions
+  (`translateZ`, `translate3d`, `scaleZ`, `scale3d`, `rotateX/Y/Z`, `rotate3d`, `matrix3d` without a
+  perspective row) computed to `Matrix3d`, composed in 4x4 and projected orthographically, and
+  `backface-visibility` (parsed, computed, `@supports`, `getComputedStyle`) hiding a box whose own
+  transform has a negative xy determinant (flat: ancestors do not count). Pixel tests in
+  `lodestone/tests/transforms.rs`, parse tests in `lode-css/tests/css.rs`. Left: the next task.
+- [ ] `perspective()` and the `perspective` property: projective 3D transforms
+  Foreshortening: `perspective(d)` in a transform list and the `perspective` / `perspective-origin`
+  properties on a parent, with the paint stage compositing a box through a homography (bounded,
+  boxes crossing the viewer plane paint nothing or are clipped, documented). `backface-visibility`
+  then uses the projected normal. Pixel tests for a card under `perspective(200px) rotateY(45deg)`.
 - [ ] `transform-style: flat | preserve-3d`
   `preserve-3d` keeps children in the parent's 3D space instead of flattening, without depth
   sorting beyond paint order (documented). Pixel tests for a nested `rotateY` with each value.

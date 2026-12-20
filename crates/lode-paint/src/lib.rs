@@ -2058,6 +2058,12 @@ fn build_lists(
                         None => continue,
                     }
                 };
+                // `backface-visibility: hidden`: a box turned away from the viewer by its own
+                // transform (no `transform-style: preserve-3d`, so ancestors do not count)
+                // paints nothing, nor does anything inside it.
+                if b.style.backface_hidden && transform::faces_away(&b.style) {
+                    continue;
+                }
                 // The blend group is outermost: the faded, transformed and filtered result is
                 // what blends. An `isolate` box that already has a group of its own isolates
                 // its content without another surface.

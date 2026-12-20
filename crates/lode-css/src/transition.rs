@@ -1196,6 +1196,7 @@ fn sanitize(v: &AnimValue) -> AnimValue {
                     F::Scale(x, y) => F::Scale(fin(*x), fin(*y)),
                     F::Rotate(r) => F::Rotate(fin(*r)),
                     F::Skew(x, y) => F::Skew(fin(*x), fin(*y)),
+                    F::Matrix3d(m) => F::Matrix3d(m.map(fin)),
                 })
                 .collect(),
         ),
@@ -1855,6 +1856,9 @@ fn identity_like(f: &TransformFunction) -> TransformFunction {
         TransformFunction::Scale(..) => TransformFunction::Scale(1.0, 1.0),
         TransformFunction::Rotate(_) => TransformFunction::Rotate(0.0),
         TransformFunction::Skew(..) => TransformFunction::Skew(0.0, 0.0),
+        TransformFunction::Matrix3d(_) => TransformFunction::Matrix3d([
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ]),
     }
 }
 
@@ -1928,7 +1932,9 @@ fn to_matrix(list: &[TransformFunction]) -> Option<[f32; 6]> {
             F::Translate(LengthPercentage::Px(x), LengthPercentage::Px(y)) => {
                 [1.0, 0.0, 0.0, 1.0, *x, *y]
             }
-            F::Translate(..) => return None,
+            // Interpolating 3D matrices needs a 4x4 decomposition (not implemented): the
+            // value changes discretely.
+            F::Translate(..) | F::Matrix3d(_) => return None,
             F::Scale(x, y) => [*x, 0.0, 0.0, *y, 0.0, 0.0],
             F::Rotate(d) => {
                 let (s, c) = d.to_radians().sin_cos();

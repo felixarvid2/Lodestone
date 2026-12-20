@@ -3756,6 +3756,10 @@ fn compute_element_into(
                 SpecFn::Scale(x, y) => TransformFunction::Scale(*x, *y),
                 SpecFn::Rotate(a) => TransformFunction::Rotate(*a),
                 SpecFn::Skew(x, y) => TransformFunction::Skew(*x, *y),
+                SpecFn::Matrix3d(m) => TransformFunction::Matrix3d(*m),
+                SpecFn::TranslateZ(z) => TransformFunction::Matrix3d(
+                    crate::transform::translate_z_matrix(clamp_length(z.resolve(&ctx))),
+                ),
             })
             .collect(),
         Act::Initial | Act::Value(_) => Vec::new(),
@@ -3810,6 +3814,11 @@ fn compute_element_into(
     s.isolate = match act(cascaded, Prop::Isolation) {
         Act::Inherit => parent.isolate,
         Act::Value(Value::Isolation(v)) => *v,
+        Act::Initial | Act::Value(_) => false,
+    };
+    s.backface_hidden = match act(cascaded, Prop::BackfaceVisibility) {
+        Act::Inherit => parent.backface_hidden,
+        Act::Value(Value::BackfaceVisibility(v)) => *v,
         Act::Initial | Act::Value(_) => false,
     };
     s.container_type = match act(cascaded, Prop::ContainerType) {
