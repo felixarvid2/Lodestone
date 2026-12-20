@@ -5,20 +5,28 @@
 //! sends it scroll deltas. A delta scrolls the page at once, within the limit the last commit
 //! gave, and the thread reports the new offset ([`CompositorEvent::Scrolled`]) for the view to
 //! adopt. Until a commit says the view has seen every such offset ([`Commit::seen`]), commits
-//! do not move the page back; after that the view leads again, wherever it scrolled. Tiles the frame lacks are rasterized on a raster thread of its own and drawn when
-//! they arrive; until then they show the page background.
+//! do not move the page back; after that the view leads again, wherever it scrolled.
+//!
+//! Tiles the frame lacks are rasterized on raster threads of its own (up to
+//! [`MAX_RASTER_THREADS`], leaving a core for the rest) and drawn when they arrive; until then
+//! they show the page background. The tiles in view go first, then the margin around it, and
+//! tiles a scroll left behind before a raster thread took them are dropped.
 
+use crate::plan::LayerKind;
 use crate::scene::{RasteredTile, Scene, TILE_SIZE, TileKey, Viewport};
 use crate::surface::{Presented, WindowSurface};
 use crate::{Composited, Compositor, Drawn, GpuError};
 use lode_text::FontContext;
-use std::collections::HashSet;
-use std::sync::Arc;
+use std::collections::{HashSet, VecDeque};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
 /// Device pixels of tiles rasterized around the viewport, so a short scroll finds them ready.
 pub const PREFETCH: u32 = TILE_SIZE;
+
+/// Most raster threads a [`CompositorThread`] starts.
+pub const MAX_RASTER_THREADS: usize = 4;
 
 /// Where a compositor thread's frames go.
 #[derive(Debug)]
@@ -113,11 +121,117 @@ enum Msg {
     Quit,
 }
 
-struct RasterJob {
-    scene: Arc<Scene>,
-    fonts: Arc<FontContext>,
-    keys: Vec<TileKey>,
-    viewport: Viewport,
+/// Tiles waiting for a raster thread.
+#[derive(Default)]
+struct RasterQueue {
+    pending: Mutex<Pending>,
+    ready: Condvar,
+}
+
+/// A scene to rasterize, its fonts and the viewport (for viewport layers).
+type Job = (Arc<Scene>, Arc<FontContext>, Viewport);
+
+#[derive(Default)]
+struct Pending {
+    /// The job the units belong to.
+    job: Option<Job>,
+    /// Each unit is rasterized in one go: a document tile, or the tiles of a viewport layer
+    /// (painted once for the whole viewport). The most urgent first.
+    units: VecDeque<Vec<TileKey>>,
+    stop: bool,
+}
+
+impl RasterQueue {
+    fn lock(&self) -> MutexGuard<'_, Pending> {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn stop(&self) {
+        self.lock().stop = true;
+        self.ready.notify_all();
+    }
+
+    /// Queues the tiles of `needed` not in `requested` (and adds them to it), the `visible`
+    /// ones first, and drops the queued tiles `needed` no longer has (from `requested` too).
+    fn update(
+        &self,
+        job: Job,
+        needed: &[TileKey],
+        visible: &HashSet<TileKey>,
+        requested: &mut HashSet<TileKey>,
+    ) {
+        let mut p = self.lock();
+        let generation = job.0.generation();
+        if !p
+            .job
+            .as_ref()
+            .is_some_and(|j| j.0.generation() == generation)
+        {
+            // Units of another scene: the commit that replaced it cleared `requested`.
+            p.units.clear();
+        }
+        let wanted: HashSet<TileKey> = needed.iter().copied().collect();
+        let mut front = Vec::new();
+        let mut back = Vec::new();
+        for unit in p.units.drain(..) {
+            if unit.iter().any(|k| visible.contains(k)) {
+                front.push(unit);
+            } else if unit.iter().any(|k| wanted.contains(k)) {
+                back.push(unit);
+            } else {
+                for k in &unit {
+                    requested.remove(k);
+                }
+            }
+        }
+        let mut viewport_units: Vec<Vec<TileKey>> = Vec::new();
+        for &key in needed {
+            if !requested.insert(key) {
+                continue;
+            }
+            let kind = job.0.plan().layers.get(key.layer as usize).map(|l| l.kind);
+            if kind == Some(LayerKind::Document) {
+                if visible.contains(&key) {
+                    front.push(vec![key]);
+                } else {
+                    back.push(vec![key]);
+                }
+                continue;
+            }
+            match viewport_units.iter_mut().find(|u| u[0].layer == key.layer) {
+                Some(unit) => unit.push(key),
+                None => viewport_units.push(vec![key]),
+            }
+        }
+        // A viewport layer covers the viewport: it is always in view.
+        p.units = viewport_units
+            .into_iter()
+            .chain(front)
+            .chain(back)
+            .collect();
+        p.job = Some(job);
+        let any = !p.units.is_empty();
+        drop(p);
+        if any {
+            self.ready.notify_all();
+        }
+    }
+
+    /// The next unit to rasterize, waiting for one; `None` once stopped.
+    fn take(&self) -> Option<(Job, Vec<TileKey>)> {
+        let mut p = self.lock();
+        loop {
+            if p.stop {
+                return None;
+            }
+            if let Some(job) = p.job.clone()
+                && let Some(keys) = p.units.pop_front()
+            {
+                return Some((job, keys));
+            }
+            p = self.ready.wait(p).unwrap_or_else(|e| e.into_inner());
+        }
+    }
 }
 
 /// A compositor running on a thread of its own, with a raster thread. Dropping it stops both.
@@ -164,23 +278,38 @@ impl CompositorThread {
     ) -> Result<CompositorThread, GpuError> {
         let (tx, rx) = mpsc::channel();
         let (event_tx, events) = mpsc::channel();
-        let (raster_tx, raster_rx) = mpsc::channel::<RasterJob>();
-        let tiles_tx = tx.clone();
-        let raster = std::thread::Builder::new()
-            .name("lode-gpu raster".into())
-            .spawn(move || {
-                while let Ok(mut job) = raster_rx.recv() {
-                    // A newer job for the same scene makes this one's keys part of it anyway.
-                    while let Ok(next) = raster_rx.try_recv() {
-                        job = next;
+        let queue = Arc::new(RasterQueue::default());
+        let count = std::thread::available_parallelism()
+            .map_or(1, |n| n.get().saturating_sub(1))
+            .clamp(1, MAX_RASTER_THREADS);
+        let mut threads = Vec::with_capacity(count + 1);
+        for i in 0..count {
+            let worker_queue = Arc::clone(&queue);
+            let tiles_tx = tx.clone();
+            let spawned = std::thread::Builder::new()
+                .name(format!("lode-gpu raster {i}"))
+                .spawn(move || {
+                    while let Some(((scene, fonts, vp), keys)) = worker_queue.take() {
+                        let tiles = scene.raster(&fonts, &keys, vp);
+                        if tiles_tx.send(Msg::Tiles(tiles)).is_err() {
+                            break;
+                        }
                     }
-                    let tiles = job.scene.raster(&job.fonts, &job.keys, job.viewport);
-                    if tiles_tx.send(Msg::Tiles(tiles)).is_err() {
-                        break;
+                });
+            match spawned {
+                Ok(t) => threads.push(t),
+                Err(e) => {
+                    queue.stop();
+                    for t in threads {
+                        let _ = t.join();
                     }
+                    return Err(GpuError::Device(format!(
+                        "cannot start a raster thread: {e}"
+                    )));
                 }
-            })
-            .map_err(|e| GpuError::Device(format!("cannot start the raster thread: {e}")))?;
+            }
+        }
+        let stop_queue = Arc::clone(&queue);
         let main = std::thread::Builder::new()
             .name("lode-gpu compositor".into())
             .spawn(move || {
@@ -194,18 +323,29 @@ impl CompositorThread {
                     scrolls: 0,
                     fonts: None,
                     requested: HashSet::new(),
-                    raster: raster_tx,
+                    raster: queue,
                     events: event_tx,
                     waker,
                     failed: false,
                 };
                 state.run(rx);
             })
-            .map_err(|e| GpuError::Device(format!("cannot start the compositor thread: {e}")))?;
+            .map_err(|e| GpuError::Device(format!("cannot start the compositor thread: {e}")));
+        let main = match main {
+            Ok(main) => main,
+            Err(e) => {
+                stop_queue.stop();
+                for t in threads {
+                    let _ = t.join();
+                }
+                return Err(e);
+            }
+        };
+        threads.push(main);
         Ok(CompositorThread {
             tx,
             events,
-            threads: vec![main, raster],
+            threads,
         })
     }
 
@@ -274,12 +414,19 @@ struct State {
     /// Scrolls this thread made (the `seq` of the last [`CompositorEvent::Scrolled`]).
     scrolls: u64,
     fonts: Option<Arc<FontContext>>,
-    /// Tiles sent to the raster thread and not back yet.
+    /// Tiles queued for or taken by a raster thread, and not back yet.
     requested: HashSet<TileKey>,
-    raster: Sender<RasterJob>,
+    raster: Arc<RasterQueue>,
     events: Sender<CompositorEvent>,
     waker: Arc<dyn Fn() + Send + Sync>,
     failed: bool,
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        // Also when the thread panics: the raster threads must not wait forever.
+        self.raster.stop();
+    }
 }
 
 impl State {
@@ -310,7 +457,8 @@ impl State {
                     }
                     Msg::Redraw => draw = true,
                     Msg::Tiles(tiles) => {
-                        for t in &tiles {
+                        let generation = self.compositor.scene().map(|s| s.generation());
+                        for t in tiles.iter().filter(|t| Some(t.generation) == generation) {
                             self.requested.remove(&t.key);
                         }
                         if let Err(e) = self.compositor.upload(tiles) {
@@ -408,21 +556,11 @@ impl State {
         }
         // Ask for what the frame and its surroundings lack, once per tile.
         if let (Some(scene), Some(fonts)) = (self.compositor.scene().cloned(), self.fonts.clone()) {
-            let keys: Vec<TileKey> = self
-                .compositor
-                .needed_tiles(vp, PREFETCH)
-                .into_iter()
-                .filter(|k| !self.requested.contains(k))
-                .collect();
-            if !keys.is_empty() {
-                self.requested.extend(keys.iter().copied());
-                let _ = self.raster.send(RasterJob {
-                    scene,
-                    fonts,
-                    keys: self.requested.iter().copied().collect(),
-                    viewport: vp,
-                });
-            }
+            let needed = self.compositor.needed_tiles(vp, PREFETCH);
+            let visible: HashSet<TileKey> =
+                self.compositor.needed_tiles(vp, 0).into_iter().collect();
+            self.raster
+                .update((scene, fonts, vp), &needed, &visible, &mut self.requested);
         }
         let result = match &mut self.output {
             Output::Window(surface) => match surface.present(&mut self.compositor, vp) {
@@ -444,5 +582,53 @@ impl State {
             Ok(None) => {}
             Err(e) => self.fail(e),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lode_paint::DisplayList;
+
+    fn key(col: i32, row: i32) -> TileKey {
+        TileKey { layer: 0, col, row }
+    }
+
+    #[test]
+    fn the_raster_queue_takes_visible_tiles_first_and_drops_tiles_left_behind() {
+        let scene = Arc::new(Scene::new(
+            Arc::new(DisplayList {
+                background: lode_css::Color::WHITE,
+                items: Vec::new(),
+            }),
+            1.0,
+            false,
+            (0, 0),
+        ));
+        let fonts = Arc::new(FontContext::with_bundled_fonts());
+        let vp = Viewport {
+            width: 256,
+            height: 256,
+            scroll_x: 0,
+            scroll_y: 0,
+        };
+        let queue = RasterQueue::default();
+        let mut requested = HashSet::new();
+        let job = || (Arc::clone(&scene), Arc::clone(&fonts), vp);
+        // Row 1 is the margin, row 0 in view: row 0 goes first.
+        let visible: HashSet<TileKey> = [key(0, 0)].into();
+        queue.update(job(), &[key(0, 1), key(0, 0)], &visible, &mut requested);
+        let order: Vec<_> = queue.lock().units.iter().map(|u| u[0]).collect();
+        assert_eq!(order, vec![key(0, 0), key(0, 1)]);
+        // Scrolled on: row 1 is in view, row 2 the margin, row 0 no longer needed.
+        let visible: HashSet<TileKey> = [key(0, 1)].into();
+        queue.update(job(), &[key(0, 1), key(0, 2)], &visible, &mut requested);
+        let order: Vec<_> = queue.lock().units.iter().map(|u| u[0]).collect();
+        assert_eq!(order, vec![key(0, 1), key(0, 2)]);
+        assert_eq!(requested, [key(0, 1), key(0, 2)].into());
+        // A raster thread takes the visible one first; a stopped queue gives nothing.
+        assert_eq!(queue.take().map(|t| t.1), Some(vec![key(0, 1)]));
+        queue.stop();
+        assert!(queue.take().is_none());
     }
 }

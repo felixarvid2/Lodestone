@@ -7,7 +7,7 @@
 //! offset; the overlay scrollbar's thumb is a layer the compositor moves itself), the scene
 //! and its uploaded tiles are kept. A wheel over a page the compositor may
 //! scroll by itself (`PaintSnapshot::scroll_limit`) goes straight to the compositor thread,
-//! which moves the tiles, rasterizes what comes into view on its raster thread and reports the
+//! which moves the tiles, rasterizes what comes into view on its raster threads and reports the
 //! new offset; the view adopts it afterwards. Other wheels go to the view as before.
 
 use std::sync::{Arc, Mutex};

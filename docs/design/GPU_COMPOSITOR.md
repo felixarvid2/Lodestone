@@ -83,11 +83,12 @@ The compositor runs on a thread of its own and scrolls the page there: the off-t
 of M5.
 
 - **`CompositorThread`** owns the `Compositor` and its output (the `WindowSurface`, or frames
-  sent back for tests) and has a raster thread of its own. The window thread sends it commits
+  sent back for tests) and raster threads of its own (one per core but one, at most four). The window thread sends it commits
   (scene, fonts, the view's offset, a scroll limit), resizes and wheel deltas. Messages are taken
   in batches, so a burst of wheel events makes one frame. Missing tiles (plus a tile of margin)
-  go to the raster thread once each and are drawn when they come back; until then they show
-  the background.
+  are queued once each, those in view first, and drawn as each comes back; until then they show
+  the background. A scroll drops the queued tiles it left behind, so a fast scroll does not
+  rasterize the pages it passed.
 - **When the compositor may scroll**: `PaintSnapshot::scroll_limit` is `Some(max)` when a wheel
   outside the page's scrollable boxes can only scroll the page. That means no script listener that
   may cancel `wheel` (see below), no box the user can scroll that the compositor cannot locate
@@ -195,7 +196,7 @@ rotated box differs between a 240 and a 250 pixel tall frame at the same scroll 
 1. **More off-thread scrolling**: scrollable boxes scrolled on the compositor (a layer per box,
    instead of handing their wheels to the view), frames, keyboard and smooth scrolling.
 2. **Compositor-side scrollbars and sticky boxes**, so those pages scroll off the main thread.
-3. **Raster tiles on the worker pool**, and horizontal damage (only the changed tiles of a row).
+3. **Horizontal damage** (only the changed tiles of a row).
 4. **Layers for transforms and opacity**: transitions of `transform` and `opacity` animate on the
    compositor without painting (with CSS animations, phase E).
 5. **GPU rasterization** of the display list (the Vello question in COMPETITIVE_ENGINE_PLAN.md),
