@@ -11,7 +11,8 @@ use std::cell::RefCell;
 use super::*;
 use lode_css::{
     EastAsianVariant, EastAsianWidth, FontFeatureSetting, FontKerning, FontVariantEastAsian,
-    FontVariantEmoji, FontVariantLigatures, FontVariantNumeric, FontVariantPosition, NumericSpacing,
+    FontVariantEmoji, FontVariantLigatures, FontVariantNumeric, FontVariantPosition,
+    NumericSpacing,
 };
 
 type Features = Vec<([u8; 4], u32)>;

@@ -29,12 +29,12 @@ use crate::{
     FontVariantEmoji, FontVariantLigatures, FontVariantNumeric, FontVariantPosition, GenericFamily,
     GridAutoFlow, GridLine, GridTemplateAreas, Hyphens, JustifyContent, LineBreak,
     ListStylePosition, ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE,
-    MAX_GRID_LINE_NAMES, MAX_GRID_SPAN,
-    MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowClipBox, OverflowWrap, PointerEvents,
-    Position, ScrollbarGutter, ScrollbarWidth, TableLayout, TextAlign, TextAlignLast,
-    TextDecorationLine, TextDecorationStyle, TextOrientation, TextOverflow, TextTransform,
-    TextTransformExtra, TextWrapMode, TextWrapStyle, UnicodeBidi, UserSelect, VerticalAlign,
-    Visibility, WhiteSpace, WhiteSpaceCollapse, WordBreak, WritingMode,
+    MAX_GRID_LINE_NAMES, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow,
+    OverflowClipBox, OverflowWrap, PointerEvents, Position, ScrollbarGutter, ScrollbarWidth,
+    TableLayout, TextAlign, TextAlignLast, TextDecorationLine, TextDecorationStyle,
+    TextOrientation, TextOverflow, TextTransform, TextTransformExtra, TextWrapMode, TextWrapStyle,
+    UnicodeBidi, UserSelect, VerticalAlign, Visibility, WhiteSpace, WhiteSpaceCollapse, WordBreak,
+    WritingMode,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -5413,11 +5413,7 @@ fn parse_specified(
                 Prop::FontVariantPosition,
                 Value::FontVariantPosition(position),
             );
-            spec(
-                out,
-                Prop::FontVariantEmoji,
-                Value::FontVariantEmoji(emoji),
-            );
+            spec(out, Prop::FontVariantEmoji, Value::FontVariantEmoji(emoji));
         }
         "font-variant-caps" => {
             let c = match kw(one()?)?.as_str() {
