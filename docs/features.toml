@@ -456,8 +456,14 @@ demo = "tables"
 [[category.feature]]
 name = "`text-align`"
 status = "partial"
-note = "left, right, center, start, end, justify (word spaces only), justify-all, match-parent (ltr only) and text-align-last; no <string> alignment, no inter-character justification"
+note = "left, right, center, start, end, justify, justify-all, match-parent (ltr only) and text-align-last; justification opportunities by `text-justify`; no <string> alignment"
 demo = "paint"
+
+[[category.feature]]
+name = "`text-justify`"
+status = "partial"
+note = "`auto | none | inter-word | inter-character` (inherited; `distribute` maps to `inter-character`); `inter-word` stretches U+0020 and U+00A0 separators, `inter-character` adds space between grapheme clusters (shaper clusters: not inside a cluster or ligature, also across inline elements), `none` leaves justified lines at the start; `auto` acts as `inter-word`"
+demo = "text"
 
 [[category.feature]]
 name = "`white-space`"

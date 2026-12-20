@@ -1234,6 +1234,22 @@ pub enum TextAlign {
     Justify,
 }
 
+/// `text-justify` (CSS Text 3 §6.4): how `text-align: justify` distributes the free space
+/// of a line. Inherited; `distribute` is a legacy alias of `inter-character`. `auto` behaves as
+/// `inter-word` (the engine does not pick a value by script).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextJustify {
+    /// `auto`: the same as `inter-word` here.
+    #[default]
+    Auto,
+    /// Justification is off: `text-align: justify` leaves the line at the start.
+    None,
+    /// Adds the free space to word separators (U+0020 and U+00A0).
+    InterWord,
+    /// Adds the free space between grapheme clusters (not inside a cluster or ligature).
+    InterCharacter,
+}
+
 /// `text-align-last`: the alignment of the last line of a block and of lines before a forced
 /// break. `Auto` follows `text-align` (`justify` then aligns to the start).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -3027,6 +3043,8 @@ pub struct ComputedStyle {
     pub text_align: TextAlign,
     /// Inherited.
     pub text_align_last: TextAlignLast,
+    /// Inherited: how `text-align: justify` distributes free space.
+    pub text_justify: TextJustify,
     /// Inherited.
     pub direction: Direction,
     /// Not inherited.
@@ -3663,6 +3681,7 @@ impl Default for ComputedStyle {
             line_height: LineHeight::Normal,
             text_align: TextAlign::Start,
             text_align_last: TextAlignLast::Auto,
+            text_justify: TextJustify::Auto,
             direction: Direction::Ltr,
             unicode_bidi: UnicodeBidi::Normal,
             writing_mode: WritingMode::HorizontalTb,
@@ -4031,6 +4050,7 @@ impl ComputedStyle {
             line_height: parent.line_height,
             text_align: parent.text_align,
             text_align_last: parent.text_align_last,
+            text_justify: parent.text_justify,
             direction: parent.direction,
             writing_mode: parent.writing_mode,
             text_orientation: parent.text_orientation,

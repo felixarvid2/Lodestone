@@ -31,7 +31,7 @@ use crate::{
     ListStylePosition, ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE,
     MAX_GRID_LINE_NAMES, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow,
     OverflowClipBox, OverflowWrap, PointerEvents, Position, ScrollbarGutter, ScrollbarWidth,
-    TableLayout, TextAlign, TextAlignLast, TextDecorationLine, TextDecorationStyle,
+    TableLayout, TextAlign, TextAlignLast, TextDecorationLine, TextDecorationStyle, TextJustify,
     TextOrientation, TextOverflow, TextTransform, TextTransformExtra, TextWrapMode, TextWrapStyle,
     UnicodeBidi, UserSelect, VerticalAlign, Visibility, WhiteSpace, WhiteSpaceCollapse, WordBreak,
     WritingMode,
@@ -100,6 +100,7 @@ pub(crate) enum Prop {
     LineHeight,
     TextAlign,
     TextAlignLast,
+    TextJustify,
     WhiteSpaceCollapse,
     TextWrapMode,
     TextWrapStyle,
@@ -347,6 +348,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::LineHeight,
     Prop::TextAlign,
     Prop::TextAlignLast,
+    Prop::TextJustify,
     Prop::WhiteSpaceCollapse,
     Prop::TextWrapMode,
     Prop::TextWrapStyle,
@@ -626,6 +628,7 @@ impl Prop {
                 | Prop::LineHeight
                 | Prop::TextAlign
                 | Prop::TextAlignLast
+                | Prop::TextJustify
                 | Prop::Direction
                 | Prop::WritingMode
                 | Prop::TextOrientation
@@ -926,6 +929,7 @@ pub(crate) enum Value {
     /// `text-align: match-parent` (CSS Text 3 §6.1): computes to the parent's computed value.
     TextAlignMatchParent,
     TextAlignLast(TextAlignLast),
+    TextJustify(TextJustify),
     Direction(Direction),
     UnicodeBidi(UnicodeBidi),
     WritingMode(WritingMode),
@@ -2195,6 +2199,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "line-height" => vec![Prop::LineHeight],
         "text-align" => vec![Prop::TextAlign],
         "text-align-last" => vec![Prop::TextAlignLast],
+        "text-justify" => vec![Prop::TextJustify],
         "direction" => vec![Prop::Direction],
         "unicode-bidi" => vec![Prop::UnicodeBidi],
         "writing-mode" => vec![Prop::WritingMode],
@@ -5579,6 +5584,17 @@ fn parse_specified(
                 _ => return None,
             };
             spec(out, Prop::TextAlignLast, Value::TextAlignLast(a));
+        }
+        "text-justify" => {
+            // CSS Text 3 §6.4: `distribute` is the legacy alias of `inter-character`.
+            let j = match kw(one()?)?.as_str() {
+                "auto" => TextJustify::Auto,
+                "none" => TextJustify::None,
+                "inter-word" => TextJustify::InterWord,
+                "inter-character" | "distribute" => TextJustify::InterCharacter,
+                _ => return None,
+            };
+            spec(out, Prop::TextJustify, Value::TextJustify(j));
         }
         "direction" => {
             let d = match kw(one()?)?.as_str() {
