@@ -12,10 +12,14 @@
 //!   inside the container. `break-before` / `break-after` `column`, `always` and `all` force a
 //!   break before / after the box (a candidate marked `forced`; a forced break at the start of
 //!   the content is ignored, and one that needs more columns than `column-count` overflows into
-//!   additional columns, up to [`MAX_COLUMNS`]); `avoid*`, `break-inside`, `orphans` and
-//!   `widows` do not avoid anything yet, so every other line gap is a break. The page break
-//!   keywords (`page`, `left`, `right`, `recto`, `verso`, `avoid-page`) have no effect on
-//!   screen.
+//!   additional columns, up to [`MAX_COLUMNS`]). `break-before` / `break-after` `avoid` and
+//!   `avoid-column`, and `break-inside: avoid` and `avoid-column`, mark break opportunities
+//!   inside the box (or before / after it) as avoided: filling a column picks the latest
+//!   non-avoided fitting opportunity while one exists, so an unbreakable box that does not fit
+//!   in the rest of a column moves whole to the next one; when no non-avoided opportunity fits
+//!   the avoided one is taken (a box taller than a column is still cut). A forced break wins
+//!   over avoid. `orphans`, `widows` and the page break keywords (`page`, `left`, `right`,
+//!   `recto`, `verso`, `avoid-page`) have no effect on screen.
 //! * `column-fill: balance` (and `auto` with an auto height) searches the smallest column height
 //!   that fits the content in `column-count` columns (a bounded bisection over the break
 //!   opportunities). With a definite height (`height`, else `max-height`) the columns are at most
@@ -34,8 +38,8 @@
 use std::collections::BTreeMap;
 
 use lode_css::{
-    BorderRadius, BreakBetween, ColumnFill, ComputedStyle, Display, Float, MAX_COLUMN_COUNT,
-    Overflow, Position,
+    BorderRadius, BreakBetween, BreakInside, ColumnFill, ComputedStyle, Display, Float,
+    MAX_COLUMN_COUNT, Overflow, Position,
 };
 
 use crate::text_system::{finite, non_negative};
@@ -121,12 +125,16 @@ pub(crate) struct Output {
 
 /// A place the column may break: before a block or line at `top`, after content reaching
 /// `prev_bottom`. `forced` makes the break mandatory (a `break-before` / `break-after` of
-/// `column`, `always` or `all` on the box or the one before it).
+/// `column`, `always` or `all` on the box or the one before it). `avoid` asks to avoid the
+/// break (an `avoid` / `avoid-column` break value on the box or the one before it, or
+/// `break-inside: avoid` / `avoid-column` on an ancestor inside the container); it is never
+/// set on a forced candidate.
 #[derive(Copy, Clone, Debug)]
 struct Candidate {
     top: f32,
     prev_bottom: f32,
     forced: bool,
+    avoid: bool,
 }
 
 #[derive(Default)]
@@ -141,16 +149,23 @@ impl Collect {
         self.last_bottom = self.last_bottom.max(finite(bottom));
     }
 
-    fn candidate(&mut self, top: f32, floor: f32, forced: bool) {
+    /// Records a break opportunity at `top`. `floor` is the start of the content. A forced
+    /// break wins over `avoid`.
+    fn candidate(&mut self, top: f32, floor: f32, forced: bool, avoid: bool) {
+        let avoid = avoid && !forced;
         let prev = self.cands.last().map_or(floor, |c| c.top);
         if top <= prev + EPS {
-            // A forced break at the same place as an earlier candidate marks it; one at the
-            // start of the content is ignored.
-            if forced
-                && let Some(c) = self.cands.last_mut()
+            // A forced or avoided break at the same place as an earlier candidate marks it;
+            // one at the start of the content is ignored.
+            if let Some(c) = self.cands.last_mut()
                 && (c.top - top).abs() <= EPS
             {
-                c.forced = true;
+                if forced {
+                    c.forced = true;
+                    c.avoid = false;
+                } else if avoid && !c.forced {
+                    c.avoid = true;
+                }
             }
             return;
         }
@@ -162,6 +177,7 @@ impl Collect {
             top: finite(top),
             prev_bottom,
             forced,
+            avoid,
         });
     }
 
@@ -185,6 +201,18 @@ fn forces_column(v: BreakBetween) -> bool {
         v,
         BreakBetween::Column | BreakBetween::Always | BreakBetween::All
     )
+}
+
+/// Whether `v` asks to avoid a column break: `avoid` and `avoid-column`. `avoid-page` has
+/// no effect on screen.
+fn avoids_column(v: BreakBetween) -> bool {
+    matches!(v, BreakBetween::Avoid | BreakBetween::AvoidColumn)
+}
+
+/// Whether `break-inside` asks to avoid a column break inside the box: `avoid` and
+/// `avoid-column`. `avoid-page` and `avoid-region` have no effect on screen.
+fn avoids_inside(v: BreakInside) -> bool {
+    matches!(v, BreakInside::Avoid | BreakInside::AvoidColumn)
 }
 
 fn out_of_flow(b: &LayoutBox) -> bool {
@@ -216,42 +244,59 @@ fn splittable(b: &LayoutBox, depth: usize) -> bool {
 }
 
 /// Break opportunities among the lines and in-flow children of one box (and below). Returns
-/// whether the content ends with a forced break after it (a `break-after` on the last child, or
-/// in its subtree), so that the next sibling outside the box starts a new column.
+/// whether the content ends with a forced and / or avoided break after it (a `break-after` on
+/// the last child, or in its subtree under its `break-inside`), so that the next sibling
+/// outside the box starts a new column or avoids a break.
 fn collect(
     lines: &[LineBox],
     children: &[LayoutBox],
     depth: usize,
     top: f32,
     acc: &mut Collect,
-) -> bool {
+    avoid_inside: bool,
+) -> (bool, bool) {
     for (i, l) in lines.iter().enumerate() {
         if i > 0 {
-            acc.candidate(l.rect.y, top, false);
+            acc.candidate(l.rect.y, top, false, avoid_inside);
         }
         acc.leaf(l.rect.y + l.rect.height);
     }
     let mut seen = 0usize;
     let mut forced_after = false;
+    let mut avoid_after = false;
     for c in children {
         let bb = c.dimensions.border_box();
         if c.style.float != Float::None || out_of_flow(c) {
             continue;
         }
-        let before = forces_column(c.style.break_before);
-        if seen > 0 || before {
-            acc.candidate(bb.y, top, before || forced_after);
+        let before_forced = forces_column(c.style.break_before);
+        let before_avoid = avoids_column(c.style.break_before);
+        if seen > 0 || before_forced || before_avoid {
+            acc.candidate(
+                bb.y,
+                top,
+                before_forced || forced_after,
+                avoid_inside || before_avoid || avoid_after,
+            );
         }
         seen += 1;
-        let inside_after = if splittable(c, depth + 1) {
-            collect(&c.lines, &c.children, depth + 1, top, acc)
+        let (inside_forced, inside_avoid) = if splittable(c, depth + 1) {
+            collect(
+                &c.lines,
+                &c.children,
+                depth + 1,
+                top,
+                acc,
+                avoid_inside || avoids_inside(c.style.break_inside),
+            )
         } else {
             acc.leaf(bb.y + bb.height);
-            false
+            (false, false)
         };
-        forced_after = forces_column(c.style.break_after) || inside_after;
+        forced_after = forces_column(c.style.break_after) || inside_forced;
+        avoid_after = avoids_column(c.style.break_after) || inside_avoid;
     }
-    forced_after
+    (forced_after, avoid_after)
 }
 
 /// The column starts for columns of at most `height`, filled in order: the first is `top`, each
@@ -264,11 +309,14 @@ struct Fill {
     extent: f32,
     /// Whether every forced break before the end of the content was taken.
     forced_ok: bool,
+    /// Whether no avoided opportunity was taken.
+    avoid_ok: bool,
 }
 
 fn fill(cands: &[Candidate], top: f32, bottom: f32, height: f32, max_cols: usize) -> Fill {
-    // The first forced candidate at or after each index (`cands.len()` when none), built
-    // once so a column step never rescans the remaining candidates.
+    // The first forced candidate at or after each index (`cands.len()` when none) and the
+    // last non-avoided candidate at or before each index (`usize::MAX` when none), built
+    // once so a column step never rescans the candidates.
     let mut next_forced = vec![cands.len(); cands.len() + 1];
     for i in (0..cands.len()).rev() {
         next_forced[i] = if cands[i].forced {
@@ -277,9 +325,18 @@ fn fill(cands: &[Candidate], top: f32, bottom: f32, height: f32, max_cols: usize
             next_forced[i + 1]
         };
     }
+    let mut last_clean = vec![usize::MAX; cands.len()];
+    let mut clean = usize::MAX;
+    for i in 0..cands.len() {
+        if !cands[i].avoid {
+            clean = i;
+        }
+        last_clean[i] = clean;
+    }
     let mut breaks = vec![top];
     let mut extent = 0.0f32;
     let mut forced_ok = true;
+    let mut avoid_ok = true;
     let mut s = top;
     loop {
         let rest = bottom - s;
@@ -305,7 +362,20 @@ fn fill(cands: &[Candidate], top: f32, bottom: f32, height: f32, max_cols: usize
         }
         let last = forced.unwrap_or(cands.len() - 1);
         let fits = cands[next..=last].partition_point(|c| c.prev_bottom <= s + height + EPS);
-        let pick = if fits > 0 { next + fits - 1 } else { next };
+        let pick = if fits == 0 {
+            next
+        } else {
+            let fit_end = next + fits - 1;
+            let last = last_clean[fit_end];
+            // Prefer the latest non-avoided opportunity that fits; break at an avoided
+            // one only when no non-avoided one fits.
+            if last != usize::MAX && last >= next {
+                last
+            } else {
+                fit_end
+            }
+        };
+        avoid_ok &= !cands[pick].avoid;
         extent = extent.max(cands[pick].prev_bottom - s);
         s = cands[pick].top;
         breaks.push(s);
@@ -314,6 +384,7 @@ fn fill(cands: &[Candidate], top: f32, bottom: f32, height: f32, max_cols: usize
         breaks,
         extent: non_negative(finite(extent)),
         forced_ok,
+        avoid_ok,
     }
 }
 
@@ -331,11 +402,11 @@ fn plan(input: &Input, fill_mode: ColumnFill, cands: &[Candidate]) -> (Vec<f32>,
         let f = fill(cands, input.top, input.bottom, h, MAX_COLUMNS);
         return (f.breaks, h);
     }
-    // Balance: the smallest height whose columns fit in `limit` columns without overflowing
-    // and with every forced break taken.
+    // Balance: the smallest height whose columns fit in `limit` columns without overflowing,
+    // with every forced break taken and no avoided break.
     let fits = |h: f32| {
         let f = fill(cands, input.top, input.bottom, h, fill_limit);
-        (f.breaks.len() <= limit && f.forced_ok && f.extent <= h + EPS).then_some(f)
+        (f.breaks.len() <= limit && f.forced_ok && f.avoid_ok && f.extent <= h + EPS).then_some(f)
     };
     let upper = input.height.map_or(total, |h| h.min(total));
     if input.height.is_some() && fits(upper).is_none() {
@@ -543,7 +614,7 @@ pub(crate) fn layout_columns(style: &ComputedStyle, input: Input) -> Output {
         last_bottom: input.top,
         ..Collect::default()
     };
-    collect(&input.lines, &input.children, 0, input.top, &mut acc);
+    collect(&input.lines, &input.children, 0, input.top, &mut acc, false);
     acc.trim_end();
     let (breaks, height) = plan(&input, style.column_fill, &acc.cands);
     let height = non_negative(finite(height));
