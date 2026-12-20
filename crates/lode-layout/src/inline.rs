@@ -259,6 +259,10 @@ fn layout_lines<T: TextSystem>(
             width,
             cb_height,
             indent: resolve_indent(&block_style.text_indent, width),
+            indent_hanging: block_style.text_indent_hanging,
+            indent_each_line: block_style.text_indent_each_line,
+            para_after_break: false,
+            line_first_of_para: true,
             lines: Vec::new(),
             box_budget: &engine.inline_box_budget,
             range: (x, finite(x + width)),
@@ -295,7 +299,7 @@ fn layout_lines<T: TextSystem>(
     }
     let mut cx = make(atomics, false);
     for (i, p) in paragraphs.iter().enumerate() {
-        cx.layout_paragraph(p, i);
+        cx.layout_paragraph(p, i, starts_after_break(&paragraphs, i));
     }
     let last_break = cx.last_break;
     let statics = take_statics(&mut cx);
@@ -402,7 +406,7 @@ fn probe_first_line<'a, T: TextSystem + 'a>(
     let mut cx = make(atomics(), true);
     let mut end = (items.len(), 0);
     for (i, p) in probe.iter().enumerate() {
-        cx.layout_paragraph(p, i);
+        cx.layout_paragraph(p, i, starts_after_break(&probe, i));
         if let Some(cut) = cx.cut {
             end = p.source_after(cut).unwrap_or(end);
             break;
@@ -445,7 +449,7 @@ fn balance_lines<'a, T: TextSystem + 'a>(
         trial.cap = Some(mid);
         trial.abort_after = target;
         for (i, p) in paragraphs.iter().enumerate() {
-            trial.layout_paragraph(p, i);
+            trial.layout_paragraph(p, i, starts_after_break(paragraphs, i));
         }
         if trial.lines.len() == target {
             hi = mid;
@@ -509,7 +513,7 @@ fn pretty_lines<'a, T: TextSystem + 'a>(
         trial.force_break = Some((para, at));
         trial.abort_after = target;
         for (i, p) in paragraphs.iter().enumerate() {
-            trial.layout_paragraph(p, i);
+            trial.layout_paragraph(p, i, starts_after_break(paragraphs, i));
         }
         // The trial must break the block the same way (no line added or lost) and end in a last
         // line of at least a quarter of the width that fits the range there.
@@ -530,6 +534,15 @@ fn pretty_lines<'a, T: TextSystem + 'a>(
         break;
     }
     (best, statics)
+}
+
+/// Whether paragraph `index` starts after a forced break: the previous paragraph ended at a
+/// forced break and not at the end of a `::first-line` styled line.
+fn starts_after_break(paragraphs: &[Paragraph], index: usize) -> bool {
+    index
+        .checked_sub(1)
+        .and_then(|i| paragraphs.get(i))
+        .is_some_and(|prev| prev.forced_end && !prev.soft_end)
 }
 
 /// The index of the item behind `item`, which is `items.len() + index` for the first-line style
@@ -985,8 +998,17 @@ struct InlineContext<'a, T> {
     /// The definite content height of the block, for percentage `top`/`bottom` of a
     /// `position: relative` element (`None`: indefinite, so a percentage counts as `auto`).
     cb_height: Option<f32>,
-    /// `text-indent`: applies to the first line of the context only (px, may be negative).
+    /// `text-indent`: the indent in px, may be negative. Which lines it applies to depends on
+    /// [`Self::indent_hanging`] and [`Self::indent_each_line`].
     indent: f32,
+    /// `text-indent: hanging`: inverts which lines are indented.
+    indent_hanging: bool,
+    /// `text-indent: each-line`: the first line after a forced break is indented too.
+    indent_each_line: bool,
+    /// The paragraph being laid out starts after a forced break.
+    para_after_break: bool,
+    /// The line being built is the first line of its paragraph.
+    line_first_of_para: bool,
     lines: Vec<LineBox>,
     /// Inline box fragments the layout pass may still create ([`MAX_INLINE_BOX_FRAGMENTS`]).
     box_budget: &'a std::cell::Cell<usize>,
@@ -1097,9 +1119,19 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }
     }
 
-    /// The indent of the line being built: `text-indent` on the first line, else 0.
+    /// The indent of the line being built: `text-indent` on the lines it applies to
+    /// (CSS Text 3 §9.1), else 0. Without `hanging` those are the first line of the block
+    /// container and, with `each-line`, the first line after a forced break; `hanging` inverts
+    /// the set.
     fn line_indent(&self) -> f32 {
-        if self.lines.is_empty() {
+        let first = self.lines.is_empty();
+        let after_break = self.line_first_of_para && self.para_after_break;
+        let affected = if self.indent_each_line {
+            first || after_break
+        } else {
+            first
+        };
+        if affected != self.indent_hanging {
             self.indent
         } else {
             0.0
@@ -1435,8 +1467,11 @@ impl<T: TextSystem> InlineContext<'_, T> {
     }
 
     /// Lays out paragraph `index` of the paragraphs of the context (the index picks the paragraph
-    /// of a `pretty` trial's forced break, see [`Self::force_break`]).
-    fn layout_paragraph(&mut self, p: &Paragraph, index: usize) {
+    /// of a `pretty` trial's forced break, see [`Self::force_break`]); `after_break` is true
+    /// when the paragraph starts after a forced break (`text-indent: each-line`).
+    fn layout_paragraph(&mut self, p: &Paragraph, index: usize, after_break: bool) {
+        self.para_after_break = after_break;
+        self.line_first_of_para = true;
         if p.text.is_empty() && !p.forced_end && !p.marks.iter().any(|m| m.open) {
             // Only end edges of elements opened earlier: nothing to show, no line.
             for _ in &p.marks {
@@ -2997,6 +3032,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         if marker_only {
             return carried;
         }
+        self.line_first_of_para = false;
         self.lines.push(LineBox {
             rect: Rect {
                 x: line_x,

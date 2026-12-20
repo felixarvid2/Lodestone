@@ -948,6 +948,8 @@ pub enum AnimValue {
     ZIndex(Option<i32>),
     Lpa(LengthPercentageAuto),
     Lp(LengthPercentage),
+    /// `text-indent`: the length and its `hanging` and `each-line` keywords.
+    TextIndent(LengthPercentage, bool, bool),
     /// A sizing property (`width`, `height`, `min-*`, `max-*`): a length-percentage, a
     /// size keyword or a `calc-size()` (CSS Box Sizing 4 §7).
     Size(AnimSize),
@@ -1054,7 +1056,11 @@ pub(crate) fn read(s: &ComputedStyle, p: Prop) -> Option<AnimValue> {
         Prop::OutlineOffset => V::Number(s.outline_offset),
         Prop::LetterSpacing => V::Number(s.letter_spacing),
         Prop::WordSpacing => V::Number(s.word_spacing),
-        Prop::TextIndent => V::Lp(s.text_indent.clone()),
+        Prop::TextIndent => V::TextIndent(
+            s.text_indent.clone(),
+            s.text_indent_hanging,
+            s.text_indent_each_line,
+        ),
         Prop::FlexGrow => V::Number(s.flex_grow),
         Prop::FlexShrink => V::Number(s.flex_shrink),
         Prop::Order => V::Integer(s.order),
@@ -1157,6 +1163,7 @@ fn sanitize(v: &AnimValue) -> AnimValue {
         V::Number(n) => V::Number(fin(*n)),
         V::Lpa(l) => V::Lpa(fin_lpa(l)),
         V::Lp(l) => V::Lp(fin_lp(l)),
+        V::TextIndent(l, hanging, each_line) => V::TextIndent(fin_lp(l), *hanging, *each_line),
         V::Size(s) => V::Size(fin_size(s)),
         V::Transform(list) => V::Transform(
             list.iter()
@@ -1260,7 +1267,11 @@ pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
         (Prop::OutlineOffset, V::Number(n)) => s.outline_offset = *n,
         (Prop::LetterSpacing, V::Number(n)) => s.letter_spacing = *n,
         (Prop::WordSpacing, V::Number(n)) => s.word_spacing = *n,
-        (Prop::TextIndent, V::Lp(l)) => s.text_indent = l.clone(),
+        (Prop::TextIndent, V::TextIndent(l, hanging, each_line)) => {
+            s.text_indent = l.clone();
+            s.text_indent_hanging = *hanging;
+            s.text_indent_each_line = *each_line;
+        }
         (Prop::FlexGrow, V::Number(n)) => s.flex_grow = non_negative(*n),
         (Prop::FlexShrink, V::Number(n)) => s.flex_shrink = non_negative(*n),
         (Prop::Order, V::Integer(n)) => s.order = *n,
@@ -1476,6 +1487,22 @@ fn interpolate_with(
                 1 => LengthPercentage::Percent(v.percent),
                 _ => LengthPercentage::calc(calc_of(v)),
             })
+        }
+        (V::TextIndent(x, xh, xe), V::TextIndent(y, yh, ye)) => {
+            // The keywords must match to interpolate the length; otherwise it is discrete.
+            if xh != yh || xe != ye {
+                return None;
+            }
+            let (v, kind) = lerp_linear(linear_of_lp(x)?, linear_of_lp(y)?, p);
+            V::TextIndent(
+                match kind {
+                    0 => LengthPercentage::Px(v.px),
+                    1 => LengthPercentage::Percent(v.percent),
+                    _ => LengthPercentage::calc(calc_of(v)),
+                },
+                *xh,
+                *xe,
+            )
         }
         (V::Visibility(x), V::Visibility(y)) => {
             // CSS Values 4 / Web Animations: `visible` wins strictly between the ends.
@@ -3232,6 +3259,43 @@ mod tests {
         assert_eq!(
             interpolate(&a, &c, 0.25),
             Some(AnimValue::Lpa(LengthPercentageAuto::Px(15.0)))
+        );
+    }
+
+    #[test]
+    fn text_indent_interpolates_with_matching_keywords() {
+        let a = AnimValue::TextIndent(LengthPercentage::Px(10.0), false, false);
+        let b = AnimValue::TextIndent(LengthPercentage::Px(30.0), false, false);
+        assert_eq!(
+            interpolate(&a, &b, 0.5),
+            Some(AnimValue::TextIndent(
+                LengthPercentage::Px(20.0),
+                false,
+                false
+            ))
+        );
+        let hang = AnimValue::TextIndent(LengthPercentage::Px(30.0), true, false);
+        assert!(interpolate(&a, &hang, 0.5).is_none());
+        let each = AnimValue::TextIndent(LengthPercentage::Px(30.0), false, true);
+        let each_b = AnimValue::TextIndent(LengthPercentage::Px(50.0), false, true);
+        assert_eq!(
+            interpolate(&each, &each_b, 0.5),
+            Some(AnimValue::TextIndent(
+                LengthPercentage::Px(40.0),
+                false,
+                true
+            ))
+        );
+        let both = AnimValue::TextIndent(LengthPercentage::Px(30.0), true, true);
+        assert!(interpolate(&a, &both, 0.25).is_none());
+        assert!(interpolate(&each, &both, 0.25).is_none());
+        assert!(
+            interpolate(
+                &AnimValue::TextIndent(LengthPercentage::Px(10.0), true, false),
+                &AnimValue::TextIndent(LengthPercentage::Px(10.0), false, false),
+                0.5,
+            )
+            .is_none()
         );
     }
 

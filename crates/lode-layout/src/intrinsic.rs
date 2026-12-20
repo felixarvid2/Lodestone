@@ -248,7 +248,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             // A float takes no space in the flow, so it adds nothing to the widths of its
             // containing block (only the in-flow content does).
             BoxContent::Blocks(children) => self.blocks_intrinsic(children),
-            BoxContent::Inline(items) => self.inline_intrinsic(items, &b.style.text_indent),
+            BoxContent::Inline(items) => self.inline_intrinsic(items, &b.style),
         }
     }
 
@@ -369,7 +369,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// Min-/max-content widths of an inline formatting context. Out of line so
     /// its locals stay off the recursive frames.
     #[inline(never)]
-    fn inline_intrinsic(&self, items: &[InlineItem], indent: &LengthPercentage) -> Intrinsic {
+    fn inline_intrinsic(&self, items: &[InlineItem], style: &ComputedStyle) -> Intrinsic {
         let mut m = Measure {
             engine: self,
             items,
@@ -378,10 +378,23 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             open: Vec::new(),
         };
         let mut out = Intrinsic::default();
-        // `text-indent` widens the first line; a percentage cannot be resolved here and counts 0.
-        let mut indent = resolve_indent(indent, 0.0);
+        // `text-indent` widens the lines it applies to (CSS Text 3 §9.1); a percentage cannot
+        // be resolved here and counts 0.
+        let indent = resolve_indent(&style.text_indent, 0.0);
+        let (hanging, each_line) = (style.text_indent_hanging, style.text_indent_each_line);
+        let mut first_para = true;
+        let mut after_break = false;
         for p in &process(items, self.doc) {
-            let mut line = indent;
+            // The line at the start of the paragraph: affected by the indent when it is the
+            // first line of the block or, with `each-line`, follows a forced break; `hanging`
+            // inverts the set.
+            let base = if each_line {
+                first_para || after_break
+            } else {
+                first_para
+            };
+            let para_indent = if base != hanging { indent } else { 0.0 };
+            let mut line = para_indent;
             let mut first = true;
             let mut start = 0;
             for (end, mandatory) in break_cuts(self.text, p) {
@@ -394,11 +407,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 } else {
                     0.0
                 };
-                let min = if first {
-                    finite(indent + s.body_min + hyphen)
-                } else {
-                    finite(s.body_min + hyphen)
-                };
+                // A segment after the first line of its paragraph is not the first line after
+                // a forced break; `hanging` still inverts whether it is indented.
+                let line_base = first && base;
+                let seg_indent = if line_base != hanging { indent } else { 0.0 };
+                let min = finite(seg_indent + s.body_min + hyphen);
                 // A segment of hanging spaces only extends no line: its width is not counted.
                 if s.body_max > 0.0 || s.full_max <= 0.0 {
                     out = out.union(Intrinsic::new(min, finite(line + s.body_max)));
@@ -409,7 +422,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     line = 0.0;
                 }
             }
-            indent = 0.0;
+            after_break = p.forced_end && !p.soft_end;
+            first_para = false;
         }
         out
     }

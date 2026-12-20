@@ -527,7 +527,7 @@ demo = "typography"
 [[category.feature]]
 name = "`text-transform`, `letter-spacing`, `text-indent`"
 status = "supported"
-note = "`text-transform: none | [capitalize | uppercase | lowercase] || full-width || full-size-kana` (capitalize titlecases ligatures and digraphs; Greek `uppercase` drops the tonos for `lang=el`); no final-sigma rule and no other language rules; `letter-spacing` is also added after the last character of a line (not trimmed); `text-indent` without `hanging` / `each-line`"
+note = "`text-transform: none | [capitalize | uppercase | lowercase] || full-width || full-size-kana` (capitalize titlecases ligatures and digraphs; Greek `uppercase` drops the tonos for `lang=el`); no final-sigma rule and no other language rules; `letter-spacing` is also added after the last character of a line (not trimmed); `text-indent: <length-percentage> && hanging? && each-line?` (`each-line` also indents the first line after a forced break; `hanging` inverts which lines are indented)"
 demo = "text"
 
 [[category.feature]]

@@ -1729,7 +1729,16 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         )
     }),
     ("text-emphasis-style", |s, _| text::emphasis(s)),
-    ("text-indent", |s, _| lp(s.text_indent.clone())),
+    ("text-indent", |s, _| {
+        let mut out = lp(s.text_indent.clone());
+        if s.text_indent_hanging {
+            out.push_str(" hanging");
+        }
+        if s.text_indent_each_line {
+            out.push_str(" each-line");
+        }
+        out
+    }),
     ("text-orientation", |s, _| {
         match s.text_orientation {
             TextOrientation::Mixed => "mixed",
@@ -2255,6 +2264,9 @@ mod tests {
             cursor: Cursor::NotAllowed,
             box_sizing: crate::BoxSizing::BorderBox,
             field_sizing: crate::FieldSizing::Content,
+            text_indent: LengthPercentage::Px(10.0),
+            text_indent_hanging: true,
+            text_indent_each_line: true,
             ..ComputedStyle::default()
         };
         for (name, want) in [
@@ -2286,6 +2298,7 @@ mod tests {
             ("cursor", "not-allowed"),
             ("box-sizing", "border-box"),
             ("field-sizing", "content"),
+            ("text-indent", "10px hanging each-line"),
         ] {
             assert_eq!(get(&s, name), want, "{name}");
         }
