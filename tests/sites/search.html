@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Search the local documentation index</title>
+<form id="search">
+  <label>Topic <input name="topic" required></label>
+  <button>Search</button>
+</form>
+<p role="status" id="status">Enter a topic</p>
+<ul>
+  <li hidden><a href="/011.html">SQLite documentation</a></li>
+  <li hidden><a href="/003.html">Python tutorial</a></li>
+  <li hidden><a href="/093.html">Cargo book</a></li>
+</ul>
+<script>
+document.querySelector("form").addEventListener("submit", event => {
+  event.preventDefault();
+  const topic = new FormData(event.target).get("topic").trim().toLowerCase();
+  let count = 0;
+  for (const row of document.querySelectorAll("li")) {
+    row.hidden = !row.textContent.toLowerCase().includes(topic);
+    if (!row.hidden) count++;
+  }
+  document.getElementById("status").textContent = count + (count === 1 ? " match" : " matches");
+});
+</script>

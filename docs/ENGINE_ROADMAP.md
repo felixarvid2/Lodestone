@@ -232,10 +232,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     (see keyboard input below). `:hover`, `:active` (the element under the pointer or being pressed, and its ancestors; the page
     keeps that state in the document and a change goes through the mutation log like a DOM edit,
     so it restyles through the dirty-tracking path; a document whose author sheets mention neither
-    is not restyled when the pointer moves), `:link` and `:any-link` (`a` / `area` with `href`; no
-    history, so no `:visited`). Each counts `(0,1,0)`. **Implemented**.
-  - Not supported: other
-    pseudo-classes (`:visited`, `:target`, `:checked`, ...) and pseudo-elements besides the two below.
+    is not restyled when the pointer moves), `:link` and `:any-link` (`a` / `area` with `href`).
+    `:visited` parses in selector lists and always matches nothing. Styling and queries never
+    consult history. Each counts `(0,1,0)`. **Implemented**.
   - Pseudo-elements `::before` and `::after` (and the legacy `:before` / `:after`) with
     `content: normal | none | [<string> | counter() | counters() | attr() | open-quote | close-quote |
     no-open-quote | no-close-quote]+` (CSS Pseudo-Elements 4, CSS Generated Content 3).
@@ -762,7 +761,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 - **Implemented** bundled fonts. DejaVu Sans, Sans Bold, Serif and Sans Mono remain the
   generic faces. Named families also include Open Sans and Liberation Sans in regular and bold.
-  Liberation Sans substitutes for Arial, Helvetica and Verdana. These are approximations,
+  Bundled Noto Sans supplies `system-ui`. Liberation Sans substitutes for Arial, Helvetica,
+  Verdana and Roboto. These are approximations,
   particularly for Verdana. Matching follows the CSS list in order. Within each family a web
   face wins, followed by an opt-in system match and then a bundled face. The same choice drives
   line breaks and the `ch` and `ex` units. See [licenses](../crates/lode-text/fonts/README.md).
@@ -772,7 +772,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `font-family` (the entries before the first generic keyword, tried in order) is matched
   case-insensitively against the system collection by weight and style; width is always normal (there is
   no `font-stretch`). Generic families keep their bundled faces, and so does a list with no installed
-  name. Faces load lazily and get new `FontId`s from 10 on. Fallback order: requested face, system faces
+  name. Faces load lazily and get new `FontId`s from 12 on. Fallback order: requested face, system faces
   matched by name, the DejaVu faces, system faces loaded earlier as script fallbacks, then a new lookup
   through the platform's fallback list for a rough script of the character (regular weight, upright).
   Caps: 64 system faces, 32 MiB per file, unparsable files skipped (`docs/SECURITY_MODEL.md`). Not done:
@@ -2283,8 +2283,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   tiles composited on the GPU, scrolling without painting, fixed layers, a main-thread fallback
   for scroll-dependent pages; see [design/GPU_COMPOSITOR.md](design/GPU_COMPOSITOR.md).
   `lode-shell --window --gpu` presents through it (a wgpu surface, no readback) on a compositor
-  thread that scrolls pages without scrollable boxes, frames or non-passive `wheel` listeners by
-  itself.
+  thread that scrolls pages without non-passive `wheel` listeners by itself (a wheel over a
+  scrollable box or a frame goes to the view), for wheels and for scroll keys without focus.
 
 ### Embedding and shell
 
@@ -2801,8 +2801,9 @@ Next, in order (the milestone each item serves in brackets):
    in the shell's window and scrolled on a compositor thread, are done, see
    [design/GPU_COMPOSITOR.md](design/GPU_COMPOSITOR.md)) and CSS animations (M5).
 4. Reach 80 percent usable on the [100 archived pages](../tests/sites/) and deliver inline SVG
-   (M5). The automated proxy reached 82/100 on 2026-12-20. Manual checks of complete
-   workflows remain open. CI checks each page and the progress site reports perceptual differences.
+   (M5). The automated proxy reached 97/100. CI also runs four workflows for local search,
+   form validation and navigation. Manual usability checks remain open. The progress site
+   reports perceptual differences.
 5. The remaining phase 6 gaps: HTTP `Content-Type` charsets, clipboard and download handling in
    the shell.
 6. Ferrite integration (phase 8, D14) as an opt-in engine, once approved (M6).

@@ -843,7 +843,7 @@ Known limits of these controls:
   on coordinates, so huge or non-finite coordinates cannot grow it, and queries with NaN or
   infinite bounds are well-defined. Per frame the cost is `O(log n + k)` plus the number of
   layer and clip push/pop items, which are always visited.
-- The eight fixed bundled faces each have 128 outline cache slots, each limited to
+- The ten fixed bundled faces each have 128 outline cache slots, each limited to
   64 path commands in font units. Size and synthetic weight add no keys. The cache is
   shared across documents and excludes system and web fonts.
 - System fonts (opt-in, `EngineConfig::system_fonts`, `lode-shell --system-fonts`; off by default):

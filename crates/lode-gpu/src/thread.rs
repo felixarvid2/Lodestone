@@ -5,20 +5,35 @@
 //! sends it scroll deltas. A delta scrolls the page at once, within the limit the last commit
 //! gave, and the thread reports the new offset ([`CompositorEvent::Scrolled`]) for the view to
 //! adopt. Until a commit says the view has seen every such offset ([`Commit::seen`]), commits
-//! do not move the page back; after that the view leads again, wherever it scrolled. Tiles the frame lacks are rasterized on a raster thread of its own and drawn when
-//! they arrive; until then they show the page background.
+//! do not move the page back; after that the view leads again, wherever it scrolled.
+//!
+//! Tiles the frame lacks are rasterized on raster threads of its own (up to
+//! [`MAX_RASTER_THREADS`], leaving a core for the rest) and drawn when they arrive; until then
+//! they show the page background. The tiles in view go first, then the margin around it, and
+//! tiles a scroll left behind before a raster thread took them are dropped.
 
+use crate::plan::LayerKind;
 use crate::scene::{RasteredTile, Scene, TILE_SIZE, TileKey, Viewport};
 use crate::surface::{Presented, WindowSurface};
 use crate::{Composited, Compositor, Drawn, GpuError};
 use lode_text::FontContext;
-use std::collections::HashSet;
-use std::sync::Arc;
+use std::collections::{HashSet, VecDeque};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 /// Device pixels of tiles rasterized around the viewport, so a short scroll finds them ready.
 pub const PREFETCH: u32 = TILE_SIZE;
+
+/// How long a [`CompositorThread::smooth_wheel_at`] scroll takes (ease-out).
+pub const SMOOTH_SCROLL: Duration = Duration::from_millis(150);
+
+/// How often an animated scroll steps when no message wakes the thread first.
+const ANIMATION_TICK: Duration = Duration::from_millis(8);
+
+/// Most raster threads a [`CompositorThread`] starts.
+pub const MAX_RASTER_THREADS: usize = 4;
 
 /// Where a compositor thread's frames go.
 #[derive(Debug)]
@@ -45,6 +60,9 @@ pub struct Commit {
     /// The `seq` of the last [`CompositorEvent::Scrolled`] the view had adopted when this was
     /// painted (0 for none). While the thread has scrolled further, it keeps its own offset.
     pub seen: u64,
+    /// Where a wheel goes to the view instead (`PaintSnapshot::wheel_regions`): document
+    /// rectangles in device px, `(x0, y0, x1, y1)`.
+    pub wheel_regions: Vec<(i32, i32, i32, i32)>,
 }
 
 impl std::fmt::Debug for Commit {
@@ -54,6 +72,7 @@ impl std::fmt::Debug for Commit {
             .field("scroll", &self.scroll)
             .field("scroll_limit", &self.scroll_limit)
             .field("seen", &self.seen)
+            .field("wheel_regions", &self.wheel_regions.len())
             .finish()
     }
 }
@@ -69,6 +88,21 @@ pub enum CompositorEvent {
         /// Counts the thread's scrolls from 1: once the view adopted this offset, its commits
         /// carry it as [`Commit::seen`].
         seq: u64,
+    },
+    /// A wheel sent with [`CompositorThread::wheel_at`]: `taken` when the thread scrolled for it
+    /// (or would have, at the end of the page; pass it on to the page's passive listeners),
+    /// otherwise the view must handle it (it is over a [`Commit::wheel_regions`] box, or the
+    /// page no longer lets the thread scroll). Viewport device px, before any `Scrolled` it
+    /// caused.
+    Wheel {
+        /// Where the pointer was.
+        x: i32,
+        /// Where the pointer was.
+        y: i32,
+        /// The vertical delta.
+        dy: i32,
+        /// The thread scrolled for it.
+        taken: bool,
     },
     /// A frame was presented in the window.
     Presented(Drawn),
@@ -87,17 +121,130 @@ pub enum CompositorEvent {
 enum Msg {
     Commit(Box<Commit>),
     ScrollBy(i32),
+    WheelAt {
+        x: i32,
+        y: i32,
+        dy: i32,
+        smooth: bool,
+    },
+    Glide(i32),
     Resize(u32, u32),
     Redraw,
     Tiles(Vec<RasteredTile>),
     Quit,
 }
 
-struct RasterJob {
-    scene: Arc<Scene>,
-    fonts: Arc<FontContext>,
-    keys: Vec<TileKey>,
-    viewport: Viewport,
+/// Tiles waiting for a raster thread.
+#[derive(Default)]
+struct RasterQueue {
+    pending: Mutex<Pending>,
+    ready: Condvar,
+}
+
+/// A scene to rasterize, its fonts and the viewport (for viewport layers).
+type Job = (Arc<Scene>, Arc<FontContext>, Viewport);
+
+#[derive(Default)]
+struct Pending {
+    /// The job the units belong to.
+    job: Option<Job>,
+    /// Each unit is rasterized in one go: a document tile, or the tiles of a viewport layer
+    /// (painted once for the whole viewport). The most urgent first.
+    units: VecDeque<Vec<TileKey>>,
+    stop: bool,
+}
+
+impl RasterQueue {
+    fn lock(&self) -> MutexGuard<'_, Pending> {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn stop(&self) {
+        self.lock().stop = true;
+        self.ready.notify_all();
+    }
+
+    /// Queues the tiles of `needed` not in `requested` (and adds them to it), the `visible`
+    /// ones first, and drops the queued tiles `needed` no longer has (from `requested` too).
+    fn update(
+        &self,
+        job: Job,
+        needed: &[TileKey],
+        visible: &HashSet<TileKey>,
+        requested: &mut HashSet<TileKey>,
+    ) {
+        let mut p = self.lock();
+        let generation = job.0.generation();
+        if !p
+            .job
+            .as_ref()
+            .is_some_and(|j| j.0.generation() == generation)
+        {
+            // Units of another scene: the commit that replaced it cleared `requested`.
+            p.units.clear();
+        }
+        let wanted: HashSet<TileKey> = needed.iter().copied().collect();
+        let mut front = Vec::new();
+        let mut back = Vec::new();
+        for unit in p.units.drain(..) {
+            if unit.iter().any(|k| visible.contains(k)) {
+                front.push(unit);
+            } else if unit.iter().any(|k| wanted.contains(k)) {
+                back.push(unit);
+            } else {
+                for k in &unit {
+                    requested.remove(k);
+                }
+            }
+        }
+        let mut viewport_units: Vec<Vec<TileKey>> = Vec::new();
+        for &key in needed {
+            if !requested.insert(key) {
+                continue;
+            }
+            let kind = job.0.plan().layers.get(key.layer as usize).map(|l| l.kind);
+            if kind == Some(LayerKind::Document) {
+                if visible.contains(&key) {
+                    front.push(vec![key]);
+                } else {
+                    back.push(vec![key]);
+                }
+                continue;
+            }
+            match viewport_units.iter_mut().find(|u| u[0].layer == key.layer) {
+                Some(unit) => unit.push(key),
+                None => viewport_units.push(vec![key]),
+            }
+        }
+        // A viewport layer covers the viewport: it is always in view.
+        p.units = viewport_units
+            .into_iter()
+            .chain(front)
+            .chain(back)
+            .collect();
+        p.job = Some(job);
+        let any = !p.units.is_empty();
+        drop(p);
+        if any {
+            self.ready.notify_all();
+        }
+    }
+
+    /// The next unit to rasterize, waiting for one; `None` once stopped.
+    fn take(&self) -> Option<(Job, Vec<TileKey>)> {
+        let mut p = self.lock();
+        loop {
+            if p.stop {
+                return None;
+            }
+            if let Some(job) = p.job.clone()
+                && let Some(keys) = p.units.pop_front()
+            {
+                return Some((job, keys));
+            }
+            p = self.ready.wait(p).unwrap_or_else(|e| e.into_inner());
+        }
+    }
 }
 
 /// A compositor running on a thread of its own, with a raster thread. Dropping it stops both.
@@ -105,6 +252,26 @@ pub struct CompositorThread {
     tx: Sender<Msg>,
     events: Receiver<CompositorEvent>,
     threads: Vec<JoinHandle<()>>,
+}
+
+/// Commits to a [`CompositorThread`] from another thread (the view's): cheap to clone, and
+/// harmless once the thread has stopped.
+#[derive(Clone)]
+pub struct CompositorHandle {
+    tx: Sender<Msg>,
+}
+
+impl CompositorHandle {
+    /// As [`CompositorThread::commit`].
+    pub fn commit(&self, commit: Commit) {
+        let _ = self.tx.send(Msg::Commit(Box::new(commit)));
+    }
+}
+
+impl std::fmt::Debug for CompositorHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CompositorHandle").finish_non_exhaustive()
+    }
 }
 
 impl std::fmt::Debug for CompositorThread {
@@ -124,23 +291,38 @@ impl CompositorThread {
     ) -> Result<CompositorThread, GpuError> {
         let (tx, rx) = mpsc::channel();
         let (event_tx, events) = mpsc::channel();
-        let (raster_tx, raster_rx) = mpsc::channel::<RasterJob>();
-        let tiles_tx = tx.clone();
-        let raster = std::thread::Builder::new()
-            .name("lode-gpu raster".into())
-            .spawn(move || {
-                while let Ok(mut job) = raster_rx.recv() {
-                    // A newer job for the same scene makes this one's keys part of it anyway.
-                    while let Ok(next) = raster_rx.try_recv() {
-                        job = next;
+        let queue = Arc::new(RasterQueue::default());
+        let count = std::thread::available_parallelism()
+            .map_or(1, |n| n.get().saturating_sub(1))
+            .clamp(1, MAX_RASTER_THREADS);
+        let mut threads = Vec::with_capacity(count + 1);
+        for i in 0..count {
+            let worker_queue = Arc::clone(&queue);
+            let tiles_tx = tx.clone();
+            let spawned = std::thread::Builder::new()
+                .name(format!("lode-gpu raster {i}"))
+                .spawn(move || {
+                    while let Some(((scene, fonts, vp), keys)) = worker_queue.take() {
+                        let tiles = scene.raster(&fonts, &keys, vp);
+                        if tiles_tx.send(Msg::Tiles(tiles)).is_err() {
+                            break;
+                        }
                     }
-                    let tiles = job.scene.raster(&job.fonts, &job.keys, job.viewport);
-                    if tiles_tx.send(Msg::Tiles(tiles)).is_err() {
-                        break;
+                });
+            match spawned {
+                Ok(t) => threads.push(t),
+                Err(e) => {
+                    queue.stop();
+                    for t in threads {
+                        let _ = t.join();
                     }
+                    return Err(GpuError::Device(format!(
+                        "cannot start a raster thread: {e}"
+                    )));
                 }
-            })
-            .map_err(|e| GpuError::Device(format!("cannot start the raster thread: {e}")))?;
+            }
+        }
+        let stop_queue = Arc::clone(&queue);
         let main = std::thread::Builder::new()
             .name("lode-gpu compositor".into())
             .spawn(move || {
@@ -150,22 +332,42 @@ impl CompositorThread {
                     size,
                     scroll: (0, 0),
                     limit: None,
+                    regions: Vec::new(),
                     scrolls: 0,
                     fonts: None,
                     requested: HashSet::new(),
-                    raster: raster_tx,
+                    raster: queue,
                     events: event_tx,
                     waker,
                     failed: false,
+                    glide: None,
                 };
                 state.run(rx);
             })
-            .map_err(|e| GpuError::Device(format!("cannot start the compositor thread: {e}")))?;
+            .map_err(|e| GpuError::Device(format!("cannot start the compositor thread: {e}")));
+        let main = match main {
+            Ok(main) => main,
+            Err(e) => {
+                stop_queue.stop();
+                for t in threads {
+                    let _ = t.join();
+                }
+                return Err(e);
+            }
+        };
+        threads.push(main);
         Ok(CompositorThread {
             tx,
             events,
-            threads: vec![main, raster],
+            threads,
         })
+    }
+
+    /// A handle that commits from another thread.
+    pub fn handle(&self) -> CompositorHandle {
+        CompositorHandle {
+            tx: self.tx.clone(),
+        }
     }
 
     /// Shows `commit` from the next frame on.
@@ -176,6 +378,37 @@ impl CompositorThread {
     /// Scrolls the page by `dy` device px (down is positive), if the last commit allows it.
     pub fn scroll_by(&self, dy: i32) {
         let _ = self.tx.send(Msg::ScrollBy(dy));
+    }
+
+    /// A wheel of `dy` device px at the viewport point `(x, y)` (device px): the thread scrolls
+    /// the page unless the point is over a [`Commit::wheel_regions`] box, and reports what it
+    /// did with [`CompositorEvent::Wheel`].
+    pub fn wheel_at(&self, x: i32, y: i32, dy: i32) {
+        let _ = self.tx.send(Msg::WheelAt {
+            x,
+            y,
+            dy,
+            smooth: false,
+        });
+    }
+
+    /// As [`wheel_at`](Self::wheel_at), but the page glides to its new offset over
+    /// [`SMOOTH_SCROLL`] (for a wheel that moves in lines). Another wheel while it glides adds
+    /// to where it is going.
+    pub fn smooth_wheel_at(&self, x: i32, y: i32, dy: i32) {
+        let _ = self.tx.send(Msg::WheelAt {
+            x,
+            y,
+            dy,
+            smooth: true,
+        });
+    }
+
+    /// Glides the page by `dy` device px over [`SMOOTH_SCROLL`] (from where a glide under way
+    /// is going), if the last commit allows the thread to scroll: a scroll key the view need
+    /// not see.
+    pub fn smooth_scroll_by(&self, dy: i32) {
+        let _ = self.tx.send(Msg::Glide(dy));
     }
 
     /// The output's new size in device px.
@@ -214,15 +447,48 @@ struct State {
     size: (u32, u32),
     scroll: (i32, i32),
     limit: Option<i32>,
+    /// The last commit's [`Commit::wheel_regions`].
+    regions: Vec<(i32, i32, i32, i32)>,
     /// Scrolls this thread made (the `seq` of the last [`CompositorEvent::Scrolled`]).
     scrolls: u64,
     fonts: Option<Arc<FontContext>>,
-    /// Tiles sent to the raster thread and not back yet.
+    /// Tiles queued for or taken by a raster thread, and not back yet.
     requested: HashSet<TileKey>,
-    raster: Sender<RasterJob>,
+    raster: Arc<RasterQueue>,
     events: Sender<CompositorEvent>,
     waker: Arc<dyn Fn() + Send + Sync>,
     failed: bool,
+    /// A smooth wheel scroll under way.
+    glide: Option<Glide>,
+}
+
+/// A scroll from `from` to `to` (device px) over [`SMOOTH_SCROLL`] from `start`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Glide {
+    from: i32,
+    to: i32,
+    start: Instant,
+}
+
+impl Glide {
+    /// The offset at `now` (ease-out cubic), and whether the glide is over.
+    fn at(&self, now: Instant) -> (i32, bool) {
+        let t =
+            now.saturating_duration_since(self.start).as_secs_f32() / SMOOTH_SCROLL.as_secs_f32();
+        if t >= 1.0 {
+            return (self.to, true);
+        }
+        let eased = 1.0 - (1.0 - t).powi(3);
+        let y = self.from as f32 + (self.to - self.from) as f32 * eased;
+        (y.round() as i32, false)
+    }
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        // Also when the thread panics: the raster threads must not wait forever.
+        self.raster.stop();
+    }
 }
 
 impl State {
@@ -230,9 +496,21 @@ impl State {
         if let Output::Window(surface) = &mut self.output {
             surface.resize(&self.compositor, self.size.0, self.size.1);
         }
-        while let Ok(first) = rx.recv() {
+        loop {
+            // While a glide is under way, wake up for its next step.
+            let first = match self.glide {
+                Some(_) => match rx.recv_timeout(ANIMATION_TICK) {
+                    Ok(msg) => Some(msg),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                },
+                None => match rx.recv() {
+                    Ok(msg) => Some(msg),
+                    Err(_) => return,
+                },
+            };
             // Take everything queued, so a burst of wheel events makes one frame.
-            let mut batch = vec![first];
+            let mut batch: Vec<Msg> = first.into_iter().collect();
             batch.extend(rx.try_iter());
             let mut draw = false;
             for msg in batch {
@@ -243,6 +521,8 @@ impl State {
                         draw = true;
                     }
                     Msg::ScrollBy(dy) => draw |= self.scroll_by(dy),
+                    Msg::WheelAt { x, y, dy, smooth } => draw |= self.wheel_at(x, y, dy, smooth),
+                    Msg::Glide(dy) => self.glide_by(dy),
                     Msg::Resize(w, h) => {
                         self.size = (w, h);
                         if let Output::Window(surface) = &mut self.output {
@@ -252,7 +532,8 @@ impl State {
                     }
                     Msg::Redraw => draw = true,
                     Msg::Tiles(tiles) => {
-                        for t in &tiles {
+                        let generation = self.compositor.scene().map(|s| s.generation());
+                        for t in tiles.iter().filter(|t| Some(t.generation) == generation) {
                             self.requested.remove(&t.key);
                         }
                         if let Err(e) = self.compositor.upload(tiles) {
@@ -262,11 +543,24 @@ impl State {
                     }
                 }
             }
+            draw |= self.step(Instant::now());
             if draw && !self.failed {
                 self.frame();
             }
             (self.waker)();
         }
+    }
+
+    /// Moves a glide on to where it is at `now`; whether the offset changed.
+    fn step(&mut self, now: Instant) -> bool {
+        let Some(glide) = self.glide else {
+            return false;
+        };
+        let (y, done) = glide.at(now);
+        if done {
+            self.glide = None;
+        }
+        self.scroll_to(y)
     }
 
     fn commit(&mut self, c: Commit) {
@@ -280,6 +574,7 @@ impl State {
         self.compositor.set_scene(c.scene);
         self.fonts = c.fonts;
         self.limit = c.scroll_limit;
+        self.regions = c.wheel_regions;
         self.scroll.0 = c.scroll.0;
         match self.limit {
             // The view has not adopted this thread's latest offset: keep it, within the new
@@ -288,19 +583,80 @@ impl State {
                 self.scroll.1 = self.scroll.1.clamp(0, max.max(0));
             }
             // The view saw every scroll (or scrolls the page itself): it leads.
-            _ => self.scroll.1 = c.scroll.1,
+            _ => {
+                // A view that moved the page elsewhere stops a glide (a pixel of rounding
+                // between device and CSS px does not).
+                if self.limit.is_none() || (c.scroll.1 - self.scroll.1).abs() > 1 {
+                    self.glide = None;
+                }
+                self.scroll.1 = c.scroll.1;
+            }
         }
     }
 
-    /// Scrolls by `dy` within the limit; whether the offset changed.
-    fn scroll_by(&mut self, dy: i32) -> bool {
+    /// A wheel at the viewport point `(x, y)`: scrolls unless the view must take it; whether
+    /// the offset changed.
+    fn wheel_at(&mut self, x: i32, y: i32, dy: i32, smooth: bool) -> bool {
+        let (px, py) = (
+            x as i64 + self.scroll.0 as i64,
+            y as i64 + self.scroll.1 as i64,
+        );
+        let over_box = self.regions.iter().any(|&(x0, y0, x1, y1)| {
+            (x0 as i64..x1 as i64).contains(&px) && (y0 as i64..y1 as i64).contains(&py)
+        });
+        let taken = !over_box
+            && self.limit.is_some()
+            && self.compositor.scene().is_some_and(|s| s.threaded());
+        let _ = self.events.send(CompositorEvent::Wheel { x, y, dy, taken });
+        if !taken {
+            return false;
+        }
+        if !smooth {
+            return self.scroll_by(dy);
+        }
+        self.glide_by(dy);
+        false
+    }
+
+    /// Starts a glide from here to where the page was going plus `dy`, if the thread may
+    /// scroll.
+    fn glide_by(&mut self, dy: i32) {
         let Some(max) = self.limit else {
+            return;
+        };
+        if !self.compositor.scene().is_some_and(|s| s.threaded()) {
+            return;
+        }
+        let goal = self
+            .glide
+            .map_or(self.scroll.1, |g| g.to)
+            .saturating_add(dy);
+        let to = goal.clamp(0, max.max(0));
+        self.glide = (to != self.scroll.1).then(|| Glide {
+            from: self.scroll.1,
+            to,
+            start: Instant::now(),
+        });
+    }
+
+    /// Scrolls by `dy` within the limit (from where a glide was going, which it ends);
+    /// whether the offset changed.
+    fn scroll_by(&mut self, dy: i32) -> bool {
+        let from = self.glide.take().map_or(self.scroll.1, |g| g.to);
+        self.scroll_to(from.saturating_add(dy))
+    }
+
+    /// Scrolls to `y` within the limit and reports it; whether the offset changed.
+    fn scroll_to(&mut self, y: i32) -> bool {
+        let Some(max) = self.limit else {
+            self.glide = None;
             return false;
         };
         if !self.compositor.scene().is_some_and(|s| s.threaded()) {
+            self.glide = None;
             return false;
         }
-        let y = self.scroll.1.saturating_add(dy).clamp(0, max.max(0));
+        let y = y.clamp(0, max.max(0));
         if y == self.scroll.1 {
             return false;
         }
@@ -332,21 +688,11 @@ impl State {
         }
         // Ask for what the frame and its surroundings lack, once per tile.
         if let (Some(scene), Some(fonts)) = (self.compositor.scene().cloned(), self.fonts.clone()) {
-            let keys: Vec<TileKey> = self
-                .compositor
-                .needed_tiles(vp, PREFETCH)
-                .into_iter()
-                .filter(|k| !self.requested.contains(k))
-                .collect();
-            if !keys.is_empty() {
-                self.requested.extend(keys.iter().copied());
-                let _ = self.raster.send(RasterJob {
-                    scene,
-                    fonts,
-                    keys: self.requested.iter().copied().collect(),
-                    viewport: vp,
-                });
-            }
+            let needed = self.compositor.needed_tiles(vp, PREFETCH);
+            let visible: HashSet<TileKey> =
+                self.compositor.needed_tiles(vp, 0).into_iter().collect();
+            self.raster
+                .update((scene, fonts, vp), &needed, &visible, &mut self.requested);
         }
         let result = match &mut self.output {
             Output::Window(surface) => match surface.present(&mut self.compositor, vp) {
@@ -368,5 +714,77 @@ impl State {
             Ok(None) => {}
             Err(e) => self.fail(e),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lode_paint::DisplayList;
+
+    fn key(col: i32, row: i32) -> TileKey {
+        TileKey { layer: 0, col, row }
+    }
+
+    #[test]
+    fn a_glide_eases_out_to_its_goal() {
+        let start = Instant::now();
+        let g = Glide {
+            from: 100,
+            to: 300,
+            start,
+        };
+        assert_eq!(g.at(start), (100, false));
+        // Ease-out: past the middle of the way at half the time.
+        let (half, done) = g.at(start + SMOOTH_SCROLL / 2);
+        assert!(!done && half > 200 && half < 300, "{half}");
+        assert_eq!(g.at(start + SMOOTH_SCROLL), (300, true));
+        assert_eq!(g.at(start + SMOOTH_SCROLL * 3), (300, true));
+        // Upwards too.
+        let up = Glide {
+            from: 300,
+            to: 100,
+            start,
+        };
+        let (y, _) = up.at(start + SMOOTH_SCROLL / 2);
+        assert!(y < 200 && y > 100, "{y}");
+    }
+
+    #[test]
+    fn the_raster_queue_takes_visible_tiles_first_and_drops_tiles_left_behind() {
+        let scene = Arc::new(Scene::new(
+            Arc::new(DisplayList {
+                background: lode_css::Color::WHITE,
+                items: Vec::new(),
+            }),
+            1.0,
+            false,
+            (0, 0),
+        ));
+        let fonts = Arc::new(FontContext::with_bundled_fonts());
+        let vp = Viewport {
+            width: 256,
+            height: 256,
+            scroll_x: 0,
+            scroll_y: 0,
+        };
+        let queue = RasterQueue::default();
+        let mut requested = HashSet::new();
+        let job = || (Arc::clone(&scene), Arc::clone(&fonts), vp);
+        // Row 1 is the margin, row 0 in view: row 0 goes first.
+        let visible: HashSet<TileKey> = [key(0, 0)].into();
+        queue.update(job(), &[key(0, 1), key(0, 0)], &visible, &mut requested);
+        let order: Vec<_> = queue.lock().units.iter().map(|u| u[0]).collect();
+        assert_eq!(order, vec![key(0, 0), key(0, 1)]);
+        // Scrolled on: row 1 is in view, row 2 the margin, row 0 no longer needed.
+        let visible: HashSet<TileKey> = [key(0, 1)].into();
+        queue.update(job(), &[key(0, 1), key(0, 2)], &visible, &mut requested);
+        let order: Vec<_> = queue.lock().units.iter().map(|u| u[0]).collect();
+        assert_eq!(order, vec![key(0, 1), key(0, 2)]);
+        assert_eq!(requested, [key(0, 1), key(0, 2)].into());
+        // A raster thread takes the visible one first; a stopped queue gives nothing.
+        assert_eq!(queue.take().map(|t| t.1), Some(vec![key(0, 1)]));
+        queue.stop();
+        assert!(queue.take().is_none());
     }
 }

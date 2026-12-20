@@ -1470,6 +1470,18 @@ impl ScriptHost {
     /// (its handler is created lazily). A context that runs nothing (none yet, disabled,
     /// poisoned) cancels nothing.
     pub(crate) fn blocks_wheel(&self, doc: &Document) -> bool {
+        self.blocks(doc, &["wheel", "mousewheel"], &["onwheel"])
+    }
+
+    /// Whether a listener may cancel `keydown` or `keypress` (the events that can stop a key
+    /// from scrolling), as [`blocks_wheel`](Self::blocks_wheel) for `wheel`.
+    pub(crate) fn blocks_keys(&self, doc: &Document) -> bool {
+        self.blocks(doc, &["keydown", "keypress"], &["onkeydown", "onkeypress"])
+    }
+
+    /// A listener of `types` that may cancel the event, or an element with one of the event
+    /// handler content attributes `attrs` (their handlers are created lazily).
+    fn blocks(&self, doc: &Document, types: &[&str], attrs: &[&str]) -> bool {
         let Some(el) = self
             .el
             .as_ref()
@@ -1477,12 +1489,12 @@ impl ScriptHost {
         else {
             return false;
         };
-        el.js().has_blocking_wheel_listener()
+        el.js().has_blocking_listener(types)
             || doc.descendants(doc.root()).any(|n| {
                 doc.element(n).is_some_and(|e| {
-                    e.attrs
-                        .iter()
-                        .any(|a| a.prefix.is_none() && a.name.eq_ignore_ascii_case("onwheel"))
+                    e.attrs.iter().any(|a| {
+                        a.prefix.is_none() && attrs.iter().any(|h| a.name.eq_ignore_ascii_case(h))
+                    })
                 })
             })
     }

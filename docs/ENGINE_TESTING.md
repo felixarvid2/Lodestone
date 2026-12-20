@@ -9,7 +9,10 @@ Last updated: 2026-12-20
   functional passes from 65 to 100. Pages passing both functional checks and the visual
   threshold rose from 15 to 23 without changes to the similarity scores. Named bundled
   fonts, HTML alignment hints, nested list margins and `:empty` then raised that count
-  to **82/100**. Mean similarity went from 68.06 to 87.94, with no page scoring lower.
+  to 82/100. Fixed UI font metrics, link selectors, float clearance and closed disclosure
+  margins raised the score to **97/100**. Mean similarity rose from 87.94 to 92.65. No
+  score fell. Four separate [input workflows](../tests/sites/workflows.py) cover local
+  search, disclosure, validation and cross-page navigation with the same test host.
   The archives, Chromium references, checks and threshold are unchanged. See the [per-page
   results](https://felixarvid2.github.io/Lodestone/#sites) for the latest run on main.
 - Module loading, part 32 (2026-12-19). Five groups passed with Chromium 156.0.8078.79

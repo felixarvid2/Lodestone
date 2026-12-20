@@ -83,17 +83,26 @@ The compositor runs on a thread of its own and scrolls the page there: the off-t
 of M5.
 
 - **`CompositorThread`** owns the `Compositor` and its output (the `WindowSurface`, or frames
-  sent back for tests) and has a raster thread of its own. The window thread sends it commits
+  sent back for tests) and raster threads of its own (one per core but one, at most four). The window thread sends it commits
   (scene, fonts, the view's offset, a scroll limit), resizes and wheel deltas. Messages are taken
   in batches, so a burst of wheel events makes one frame. Missing tiles (plus a tile of margin)
-  go to the raster thread once each and are drawn when they come back; until then they show
-  the background.
+  are queued once each, those in view first, and drawn as each comes back; until then they show
+  the background. A scroll drops the queued tiles it left behind, so a fast scroll does not
+  rasterize the pages it passed.
 - **When the compositor may scroll**: `PaintSnapshot::scroll_limit` is `Some(max)` when a wheel
-  anywhere over the page can only scroll the page. That means no script listener that may cancel
-  `wheel` (see below), no box the user can scroll (`overflow: auto` or `scroll`), no `<iframe>`
-  document (it takes the wheel first), no viewport scroll snapping, and nothing painted for the
+  outside the page's scrollable boxes can only scroll the page. That means no script listener that
+  may cancel `wheel` (see below), no box the user can scroll or `<iframe>` that the compositor
+  cannot locate (see "Scrollable boxes"), no viewport scroll snapping, and nothing painted for the
   current offset except the page's own scrollbar thumb. Otherwise the wheel goes to the view as
   before and the compositor shows the offset the view commits.
+- **Scrollable boxes**: `PaintSnapshot::wheel_regions` lists the visible padding box (document
+  CSS px, clipped by the ancestors) of each box the user can scroll (`overflow: auto` or
+  `scroll`). The thread hit-tests each wheel (`CompositorThread::wheel_at`) against them at its
+  own offset. Over a box it hands the wheel back (`CompositorEvent::Wheel` with `taken: false`)
+  and the shell gives it to the view, after the offset, so the box scrolls or chains to the page
+  as before. An `<iframe>`'s visible border box is a region too: its document takes the wheel
+  first. A box or frame under a transform or in a `position: fixed` box, or more than 256 of
+  them, keep all wheels on the view. Keys go to the view while a frame's document has focus.
 - **Scripts**: a `wheel` or `mousewheel` listener on a node or `window` holds the wheel back unless
   it is passive; event handlers (`onwheel`, also as a content attribute whose handler was not
   created yet) are never passive. Listeners that leave `passive` out on `window`, the document,
@@ -110,21 +119,51 @@ of M5.
   view had adopted when it painted (`Commit::seen`). A commit that has not seen the thread's last
   scroll does not move the page back; once it has, the view leads again, wherever a script or a
   key scrolled it since.
+- **Smooth wheels**: a wheel that moves in lines (`CompositorThread::smooth_wheel_at`) glides to
+  its offset over 150 ms, easing out, one `Scrolled` event per step (the thread wakes every 8 ms
+  while it glides). Another wheel adds to where the glide is going, an instant scroll starts from
+  there, and a commit that moved the page elsewhere stops it. A touchpad's pixel deltas scroll at
+  once.
+- **Scroll keys**: `PaintSnapshot::key_page` is `Some(page)` when the page scrolls on the
+  compositor, nothing has focus, the document is not in design mode and no script listener may
+  cancel `keydown` or `keypress` (as for `wheel`, with the `onkeydown` and `onkeypress`
+  attributes). The shell then sends ArrowUp and ArrowDown (40 px), PageUp, PageDown and Space
+  (`page`, 90% of the viewport), Home and End to the thread as glides
+  (`CompositorThread::smooth_scroll_by`), and the view never sees them. A view on its worker may
+  not have painted the input the window posted last (a click that focused a field): the shell
+  counts the inputs it posts, and the commit carries the count the view had taken, so keys go to
+  the thread only when the two agree.
 - **The scrollbar thumb**: the shell's overlay scrollbars would make every long page depend on
-  the offset. When the page's only bar is the viewport's (unclipped, transparent track),
-  `PaintSnapshot::thumb` names its items and how far it moves per pixel of scroll.
+  the offset. When the viewport's bar (the last one painted) is unclipped and has a transparent
+  track, `PaintSnapshot::thumb` names its items and how far it moves per pixel of scroll. The
+  bars of scrollable boxes do not depend on the page's offset and stay in the document layer.
   `Scene::with_thumb` makes it a `Thumb` layer, painted once at the scene's offset in the
   columns it covers, and drawn moved by `round(ratio * scroll)`. The view still patches its bar
   into a new list when it adopts an offset; `Scene::shows_page` keeps the scene (and its tiles)
   when only the thumb differs, at the cost of comparing the items.
 
+- **The view's worker**: the shell runs the view on a worker thread. The window thread posts
+  operations (input, resizes, history, the adopted offset) to an unbounded queue and never waits
+  for them. The worker takes them in batches, then pumps the view, commits its paint snapshot to
+  the compositor itself (through a `CompositorHandle` and the shell's `Committer`, which keeps
+  the scene, the scroll limit and the scale behind a mutex) and reports the title, view events,
+  the next wakeup and the scale to the window thread. Pointer moves that queue up while a script
+  runs are coalesced to the last one. So a script that runs for most of a second blocks neither
+  the window nor the wheels the compositor scrolls, and the frame it paints afterwards keeps the
+  offset the thread scrolled to meanwhile (`Commit::seen`).
+
 It was checked under Xvfb on lavapipe with wheel events sent through XTest: on a long page with
 the overlay scrollbar, all the scrolling ran on the compositor thread, and on a page with a
 passive `wheel` listener too, the listener logging each wheel with the offset it came at.
 
-Limits: wheel input still arrives on the window thread, which also runs other view calls
-synchronously, so a busy view can delay input that is not a compositor scroll. Keys, scrollbar
-dragging, smooth scrolling and horizontal scrolling go through the view. Each view scroll that
+On a page whose `setTimeout` callback stays busy for 900 ms, wheels sent during it scrolled the
+page on the compositor thread at once, and the background the callback set afterwards appeared
+at the scrolled offset.
+
+Limits: input that is not a compositor scroll (keys, wheels over scrollable boxes, clicks) waits
+for the worker, as it must: it can change what the page shows. Keys with focus or key listeners, scrollbar
+dragging, script-driven smooth scrolling (`scroll-behavior`) and horizontal scrolling go through
+the view. Each view scroll that
 patches the scrollbar copies the display list while the compositor holds it.
 
 ## Damage tracking
@@ -134,25 +173,28 @@ scene. `Compositor::set_scene` keeps the old scene's tiles that the new list pai
 
 - **What changed**: `lode_paint::damage` compares the items of a layer in the old and the new
   list. Lists of the same length are compared item by item. Otherwise the items between the
-  common prefix and suffix count as changed. The damage is the set of vertical spans of the
-  changed items, using the extents the rasterizer culls against (`DisplayIndex`). An item paints
-  nothing outside its extent, so a row outside every span is painted the same in both lists.
+  common prefix and suffix count as changed. The damage is a set of rectangles
+  (`DamageRect`): vertically the extents the rasterizer culls against (`DisplayIndex`),
+  horizontally conservative ones (the rasterizer does not cull on that axis, so text gets a font
+  size on either side beyond its advance). An item paints nothing outside them, so a pixel
+  outside every rectangle is painted the same in both lists. Rectangles that touch merge; past
+  256 they widen to full rows, and past 256 rows everything is damaged.
 - **Groups**: a change inside a transform, filter or fixed group counts as the whole group's
-  extent. A changed group push or pop (an opacity, a clip) counts as everything the group holds.
+  bounds. A changed group push or pop (an opacity, a clip) counts as everything the group holds.
   A list with a backdrop filter, unbalanced groups or an unknown extent damages everything.
-- **Which tiles**: `Scene::damage_from` maps the spans to device rows, with two pixels of slack,
-  for each document layer of two compositor-scrolled scenes. The scenes must have the same scale,
-  page background and layer kinds. Document tiles whose rows miss every span are kept; viewport
+- **Which tiles**: `Scene::damage_from` maps the rectangles to device pixels, with two pixels of
+  slack, for each document layer of two compositor-scrolled scenes. The scenes must have the
+  same scale, page background and layer kinds. Document tiles that miss every rectangle are kept; viewport
   and thumb layers, and main-thread scenes, are painted again. `CompositorStats::tiles_kept`
   counts the kept tiles.
 - **Tests**: a property test in `lode-paint` makes random edits to random lists (the display
-  index test's generator) and checks that no pixel row outside the damage changes. The lode-gpu
-  test recolours one paragraph of a long page from a script: 16 of 18 tiles are kept, and the
-  frame matches the new scene's reference frame exactly.
+  index test's generator) and checks that no pixel outside the damage changes (narrowing the
+  text extents makes it fail). The lode-gpu tests recolour one paragraph of a long page from a
+  script (16 of 18 tiles kept) and a box at the right edge of a row (only its tile is painted
+  again), and the frames match the new scene's reference frame exactly.
 
-Limits: the damage is vertical only, so a change damages full tile rows. A list whose length
-changed and that differs near both ends damages everything between. Tiles are still rasterized
-on one raster thread.
+Limits: a list whose length changed and that differs near both ends damages everything between.
+Text damages a font size beyond its advance on either side.
 
 ## Tests
 
@@ -169,12 +211,10 @@ rotated box differs between a 240 and a 250 pixel tall frame at the same scroll 
 
 ## Next steps
 
-1. **More off-thread scrolling**: inner scroll containers (a compositor-side hit test and
-   a layer per container), keyboard and smooth scrolling, and the view running its own loop so
-   the window thread never waits for it.
+1. **More off-thread scrolling**: scrollable boxes scrolled on the compositor (a layer per box,
+   instead of handing their wheels to the view), and frames scrolled on the compositor.
 2. **Compositor-side scrollbars and sticky boxes**, so those pages scroll off the main thread.
-3. **Raster tiles on the worker pool**, and horizontal damage (only the changed tiles of a row).
-4. **Layers for transforms and opacity**: transitions of `transform` and `opacity` animate on the
+3. **Layers for transforms and opacity**: transitions of `transform` and `opacity` animate on the
    compositor without painting (with CSS animations, phase E).
-5. **GPU rasterization** of the display list (the Vello question in COMPETITIVE_ENGINE_PLAN.md),
+4. **GPU rasterization** of the display list (the Vello question in COMPETITIVE_ENGINE_PLAN.md),
    checked against tiny-skia with the same reference frames.

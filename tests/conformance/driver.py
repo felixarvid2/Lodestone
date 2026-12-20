@@ -179,6 +179,16 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(body.get("url"), str):
                     invalid("expected URL")
                 return session.call("navigate", url=body["url"])
+            if cmd == "lode/click":
+                x, y = body.get("x"), body.get("y")
+                if type(x) is not int or type(y) is not int or not (0 <= x < 800 and 0 <= y < 600):
+                    invalid("expected an integer point inside the viewport")
+                return session.call("click", x=x, y=y)
+            if cmd == "lode/text":
+                text = body.get("text")
+                if not isinstance(text, str) or not text or len(text.encode("utf-8")) > 256:
+                    invalid("expected 1 to 256 bytes of text")
+                return session.call("text", text=text)
             if cmd == "lode/enter":
                 return session.call("enter")
             if cmd in ("execute/sync", "execute/async"):

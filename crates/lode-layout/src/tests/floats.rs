@@ -494,6 +494,32 @@ fn clear_moves_a_block_below_the_left_floats_it_clears() {
 }
 
 #[test]
+fn empty_clearing_block_does_not_repeat_the_preceding_margin() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let before = d.el(
+        body,
+        "div",
+        with(sized(10.0), |s| s.margin = margins(0.0, 15.0)),
+    );
+    let wrapper = d.el(
+        body,
+        "div",
+        with(ComputedStyle::default(), |s| {
+            s.display = Display::Block;
+            s.margin = margins(0.0, 10.0);
+        }),
+    );
+    d.el(wrapper, "div", sized_float(Float::Left, 100.0, 25.0));
+    d.el(wrapper, "div", sized_clear(Clear::Both, 0.0));
+    let after = d.el(body, "div", sized(10.0));
+    let t = d.layout();
+    assert_eq!(rect(get(&t, before)).1, 0.0);
+    assert_eq!(rect(get(&t, wrapper)), (0., 25., 800., 25.));
+    assert_eq!(rect(get(&t, after)).1, 60.);
+}
+
+#[test]
 fn clear_none_leaves_a_block_in_flow_beside_a_float() {
     let mut d = Doc::new();
     let (_, body) = d.html_body();

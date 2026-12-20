@@ -698,10 +698,10 @@ fn default_passive(shared: &Shared, recv: &Recv, ty: &str) -> bool {
 /// that is not passive, or an event handler (handlers are never passive). Handlers of content
 /// attributes not seen yet (`event_handlers::materialize`) are not in the store: the host checks
 /// the document's `onwheel` attributes itself.
-pub(super) fn blocks_wheel(shared: &Shared) -> bool {
+pub(super) fn blocks(shared: &Shared, types: &[&str]) -> bool {
     let m = shared.events.store.map.borrow();
     m.values().flat_map(|t| &t.list).any(|l| {
-        matches!(&*l.ty, "wheel" | "mousewheel")
+        types.contains(&&*l.ty)
             && !l.removed.get()
             && match &l.cb {
                 Cb::Handler(h) => !matches!(&*h.borrow(), HandlerValue::None),

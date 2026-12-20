@@ -137,12 +137,13 @@ pub use fonts::FontStats;
 pub use frame_script::MAX_SCRIPTED_FRAMES;
 pub use frames::FrameHit;
 pub use images::ImageStats;
-pub use keyboard::Key;
+pub use keyboard::{Key, LINE_PX as KEY_LINE_PX};
 pub use lode_html::Encoding;
 pub use lode_js::ConsoleLevel;
 pub use lode_layout::LayoutTimings;
 pub use lode_layout::Rect;
 pub use pointer::{Cursor, Modifiers, OpenDisposition, PointerButton};
+pub use scroll::MAX_WHEEL_REGIONS;
 pub use scrollbar::{MAX_SCROLLBAR_BOXES, MIN_THUMB, ScrollbarInfo, THICKNESS, THIN_THICKNESS};
 pub use stylesheets::StylesheetStats;
 pub use submit::SubmissionBlocked;
@@ -939,12 +940,23 @@ pub struct PaintSnapshot {
     /// `scroll_dependent` is `false`.
     pub thumb: Option<ScrollThumb>,
     /// `Some(max)` when a compositor may scroll the page vertically by itself, within
-    /// `0..=max` CSS px, and tell the view afterwards with [`View::scroll_page_to`]: the list
-    /// does not depend on the offset (but for the [`thumb`](Self::thumb), which the compositor
-    /// moves), and a wheel over any point would scroll only the page
-    /// (no scripts that could listen for `wheel`, no user-scrollable boxes, no `<iframe>`
-    /// documents, no viewport scroll snapping). `None` when wheel input must go to the view.
+    /// `0..=max` CSS px, and tell the view afterwards with [`View::scroll_page_to`] (and
+    /// [`View::wheel_scrolled_at`]): the list does not depend on the offset (but for the
+    /// [`thumb`](Self::thumb), which the compositor moves), and a wheel outside the
+    /// [`wheel_regions`](Self::wheel_regions) would scroll only the page (no script listener
+    /// that may cancel `wheel`, no `<iframe>` documents, no viewport scroll snapping). `None`
+    /// when wheel input must go to the view.
     pub scroll_limit: Option<f32>,
+    /// With a [`scroll_limit`](Self::scroll_limit): the visible padding boxes of the scroll
+    /// containers the user can scroll, in document CSS px (they move with the page). A wheel
+    /// over one goes to the view, which scrolls the box (or chains to the page).
+    pub wheel_regions: Vec<Rect>,
+    /// With a [`scroll_limit`](Self::scroll_limit): `Some(page)` when the scroll keys may
+    /// scroll the page on the compositor too, `page` being the CSS px of PageDown and Space
+    /// (ArrowDown is [`KEY_LINE_PX`], Home and End go to the ends). Nothing has focus, the
+    /// document is not in design mode, and no script listener may cancel `keydown` or
+    /// `keypress`; the view need not see such a key.
+    pub key_page: Option<f32>,
 }
 
 impl fmt::Debug for PaintSnapshot {
@@ -958,6 +970,8 @@ impl fmt::Debug for PaintSnapshot {
             .field("scroll_dependent", &self.scroll_dependent)
             .field("thumb", &self.thumb)
             .field("scroll_limit", &self.scroll_limit)
+            .field("wheel_regions", &self.wheel_regions.len())
+            .field("key_page", &self.key_page)
             .finish()
     }
 }
@@ -1085,6 +1099,8 @@ struct Page {
     bar_items: usize,
     /// Where the scroll containers are in the painted (scrolled) tree, for their scrollbars.
     frames: std::collections::HashMap<lode_dom::NodeId, lode_layout::ScrollFrame>,
+    /// Where each `<iframe>` with a box is (border box), for a compositor's wheel regions.
+    frame_boxes: std::collections::HashMap<lode_dom::NodeId, lode_layout::ScrollFrame>,
     /// The scroll containers in tree order.
     scroll_order: Vec<lode_dom::NodeId>,
     /// The declarative refresh the page asked for at build time, until it fires or is cancelled.
@@ -1237,11 +1253,19 @@ impl Page {
             lode_layout::viewport_for_paint(tree, at)
         });
         let tree = sticky.as_ref().unwrap_or(tree);
-        if self.bar_env.on && !self.scroll_order.is_empty() {
+        // For the bars, and for a compositor's wheel regions (`Page::wheel_regions`).
+        if !self.scroll_order.is_empty()
+            && (self.bar_env.on || self.scrollers.values().any(|c| c.user_x || c.user_y))
+        {
             self.frames = lode_layout::scroll_frames(tree);
         } else {
             self.frames.clear();
         }
+        self.frame_boxes = if self.subframes.is_empty() {
+            Default::default()
+        } else {
+            lode_layout::box_frames(tree, &self.subframes.nodes().collect())
+        };
         let (mut list, hits) = lode_paint::build_display_list_with_frames(
             tree,
             &self.images.backgrounds,
@@ -3054,10 +3078,12 @@ impl View {
                 scroll_y,
                 // Sticky boxes and scrollbars are placed in the list for this scroll offset,
                 // except a thumb the compositor can move.
-                scroll_dependent: page.has_viewport_effects
-                    || (page.bar_items > 0 && page.viewport_thumb().is_none()),
+                scroll_dependent: page.has_viewport_effects || page.viewport_bar_moves(),
                 thumb: page.viewport_thumb(),
                 scroll_limit: page.compositor_scrollable().then_some(max_scroll),
+                wheel_regions: page.wheel_regions().unwrap_or_default(),
+                key_page: (page.compositor_scrollable() && page.compositor_keys())
+                    .then(|| self.key_page_px(&[])),
             });
         self.record_paint_timings();
         snapshot
@@ -4348,6 +4374,7 @@ impl View {
             bars: Vec::new(),
             bar_items: 0,
             frames: Default::default(),
+            frame_boxes: Default::default(),
             scroll_order: Vec::new(),
             refresh: None,
             favicon: None,

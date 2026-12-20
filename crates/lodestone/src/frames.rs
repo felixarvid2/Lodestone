@@ -953,6 +953,11 @@ impl FrameSet {
         self.slots.is_empty()
     }
 
+    /// The `<iframe>` elements of the document.
+    pub(crate) fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.slots.keys().copied()
+    }
+
     /// The focused element of a frame's document (the innermost has it) and the iframes from
     /// the page down to that document.
     pub(crate) fn focused_position(&self) -> Option<(Vec<NodeId>, NodeId)> {

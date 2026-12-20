@@ -313,31 +313,35 @@ fn random_edits_change_pixels_only_inside_the_damage() {
         for edit in 0..3 {
             let edited = random_edit(&list, &mut rng, &fonts);
             let after = rasterize(&edited, &fonts, w, h, 1.0);
-            let spans = match damage(&list.items, &edited.items) {
+            let rects = match damage(&list.items, &edited.items) {
                 Damage::All => continue,
-                Damage::Spans(s) => s,
+                Damage::Rects(r) => r,
             };
             partial += 1;
-            let row = (w * 4) as usize;
             for y in 0..h {
-                let (top, bottom) = (y as f32, y as f32 + 1.0);
-                // One pixel of slack for anti-aliasing at a span's edge.
-                if spans
-                    .iter()
-                    .any(|&(t, b)| top < b + 1.0 && bottom > t - 1.0)
-                {
-                    continue;
+                for x in 0..w {
+                    let (left, top) = (x as f32, y as f32);
+                    // One pixel of slack for anti-aliasing at a rectangle's edge.
+                    if rects.iter().any(|r| {
+                        top < r.bottom + 1.0
+                            && top + 1.0 > r.top - 1.0
+                            && left < r.right + 1.0
+                            && left + 1.0 > r.left - 1.0
+                    }) {
+                        continue;
+                    }
+                    kept += 1;
+                    let at = ((y * w + x) * 4) as usize;
+                    assert!(
+                        before.rgba[at..at + 4] == after.rgba[at..at + 4],
+                        "seed {seed} edit {edit}: pixel ({x}, {y}) changed outside the damage \
+                         {rects:?}"
+                    );
                 }
-                kept += 1;
-                let at = y as usize * row;
-                assert!(
-                    before.rgba[at..at + row] == after.rgba[at..at + row],
-                    "seed {seed} edit {edit}: row {y} changed outside the damage {spans:?}"
-                );
             }
         }
     }
-    eprintln!("damage: {partial} of 15 edits partial, {kept} rows kept");
+    eprintln!("damage: {partial} of 15 edits partial, {kept} pixels kept");
     assert!(
         partial >= 8 && kept > 0,
         "{partial} edits with partial damage"
