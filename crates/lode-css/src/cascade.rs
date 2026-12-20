@@ -3472,18 +3472,35 @@ fn compute_element_into(
         }
         Act::Initial | Act::Value(_) => Vec::new(),
     };
+    let resolve_len = |l: &crate::values::Lp| -> f32 {
+        match resolve_lp(l, &ctx) {
+            LengthPercentage::Px(px) => px,
+            LengthPercentage::Percent(_) => 0.0,
+            LengthPercentage::Calc(c) => clamp_length(c.resolve(0.0)),
+        }
+    };
     s.transform = match act(cascaded, Prop::Transform) {
         Act::Inherit => parent.transform.clone(),
         Act::Value(Value::Transform(list)) => list
             .iter()
             .map(|f| match f {
                 SpecFn::Matrix(m) => TransformFunction::Matrix(*m),
+                SpecFn::Matrix3d(m) => TransformFunction::Matrix3d(*m),
                 SpecFn::Translate(x, y) => {
                     TransformFunction::Translate(resolve_lp(x, &ctx), resolve_lp(y, &ctx))
                 }
+                SpecFn::Translate3d(x, y, z) => TransformFunction::Translate3d(
+                    resolve_lp(x, &ctx),
+                    resolve_lp(y, &ctx),
+                    clamp_length(resolve_len(z)),
+                ),
                 SpecFn::Scale(x, y) => TransformFunction::Scale(*x, *y),
+                SpecFn::Scale3d(x, y, z) => TransformFunction::Scale3d(*x, *y, *z),
                 SpecFn::Rotate(a) => TransformFunction::Rotate(*a),
+                SpecFn::Rotate3d(x, y, z, a) => TransformFunction::Rotate3d(*x, *y, *z, *a),
                 SpecFn::Skew(x, y) => TransformFunction::Skew(*x, *y),
+                // Values below 1 px are clamped to 1 px (CSS Transforms 2 §10).
+                SpecFn::Perspective(d) => TransformFunction::Perspective(resolve_len(d).max(1.0)),
             })
             .collect(),
         Act::Initial | Act::Value(_) => Vec::new(),
@@ -3495,6 +3512,11 @@ fn compute_element_into(
             y: resolve_lp(y, &ctx),
         },
         Act::Initial | Act::Value(_) => TransformOrigin::CENTER,
+    };
+    s.backface_visibility = match act(cascaded, Prop::BackfaceVisibility) {
+        Act::Inherit => parent.backface_visibility,
+        Act::Value(Value::BackfaceVisibility(v)) => *v,
+        Act::Initial | Act::Value(_) => crate::BackfaceVisibility::Visible,
     };
     s.mix_blend_mode = match act(cascaded, Prop::MixBlendMode) {
         Act::Inherit => parent.mix_blend_mode,

@@ -2338,19 +2338,38 @@ pub struct TextDecoration {
 /// never count twice.
 pub const MAX_TEXT_DECORATIONS: usize = 8;
 
-/// One computed 2D transform function (CSS Transforms 1 §10); `translate*()` lengths may still
+/// One computed transform function (CSS Transforms 2 §10); `translate*()` lengths may still
 /// be percentages of the border box, angles are degrees. `translateX()`, `scaleX()`, `skewX()`
-/// and the like compute to the two-axis forms with the other axis neutral.
+/// and the like compute to the two-axis forms with the other axis neutral. `translateZ()`
+/// lengths and `perspective()` distances are px (zoomed with the element).
 #[derive(Clone, Debug, PartialEq)]
 pub enum TransformFunction {
     /// `matrix(a, b, c, d, e, f)`: `x' = a*x + c*y + e`, `y' = b*x + d*y + f`.
     Matrix([f32; 6]),
+    /// `matrix3d(a1, ..., a16)`: the 16 entries in CSS column-major order.
+    Matrix3d([f32; 16]),
     Translate(LengthPercentage, LengthPercentage),
+    /// `translate3d(tx, ty, tz)`: `x` and `y` as [`TransformFunction::Translate`], `z` in px.
+    Translate3d(LengthPercentage, LengthPercentage, f32),
     Scale(f32, f32),
+    Scale3d(f32, f32, f32),
     /// Degrees, clockwise.
     Rotate(f32),
+    /// `rotate3d(x, y, z, angle)`: rotation around the (not normalized) axis `(x, y, z)`,
+    /// which is not the zero vector, by degrees.
+    Rotate3d(f32, f32, f32, f32),
     /// Degrees (x, y).
     Skew(f32, f32),
+    /// `perspective(d)`: viewing distance in px, at least 1 (CSS Transforms 2 §10).
+    Perspective(f32),
+}
+
+/// `backface-visibility` (CSS Transforms 2 §5): whether the back face of a transformed box
+/// is painted.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BackfaceVisibility {
+    Visible,
+    Hidden,
 }
 
 /// The computed `transform-origin` (x, y) relative to the border box's top-left corner. The z
@@ -3463,6 +3482,8 @@ pub struct ComputedStyle {
     pub transition: Option<Arc<TransitionStyle>>,
     /// `transform-origin` (not inherited).
     pub transform_origin: TransformOrigin,
+    /// `backface-visibility` (not inherited).
+    pub backface_visibility: BackfaceVisibility,
     /// `filter` (Filter Effects 1) as a list of functions applied in order; empty for `none`
     /// (not inherited). At most [`MAX_FILTER_FUNCTIONS`] entries.
     pub filter: Vec<FilterFunction>,
@@ -3909,6 +3930,7 @@ impl Default for ComputedStyle {
             transform: Vec::new(),
             transition: None,
             transform_origin: TransformOrigin::CENTER,
+            backface_visibility: BackfaceVisibility::Visible,
             filter: Vec::new(),
             backdrop_filter: Vec::new(),
             clip_path: None,

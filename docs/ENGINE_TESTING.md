@@ -251,6 +251,10 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
 ### Robustness
 
 - Random and malformed input must not panic. Parsers are fed random bytes and strings.
+- 3D transform matrices and projections are hostile input too: `hostile_3d_matrices_do_not_panic`
+  in `crates/lode-paint/src/transform_tests.rs` feeds zero, NaN, infinite and huge 4x4 matrices
+  and an edge-on `rotateY(90deg)` through rendering, the display index and hit mapping;
+  `hostile_matrices_and_bounds_do_not_panic_or_paint` covers the affine path.
 - Deep nesting must not overflow the stack. The DOM iterators are iterative, and CSS block
   parsing is non-recursive.
 - Foreign content is bounded: breakout tags pop until an HTML element or an integration point,

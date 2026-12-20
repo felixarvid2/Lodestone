@@ -822,3 +822,159 @@ fn a_transformed_box_is_one_stacking_context_group_with_its_z_layers() {
     assert!(is(&img, 65, 15, RED_PX, 0));
     assert!(is(&img, 10, 10, WHITE_PX, 0));
 }
+
+// ---------- 3D transforms and backface-visibility ----------
+
+#[test]
+fn matrix4_and_homography_project_the_z_plane() {
+    let id = transform::Matrix4::IDENTITY;
+    assert_eq!(id.normal_z(), 1.0);
+    let flip = transform::Matrix4::rotate3d(0.0, 1.0, 0.0, 180.0);
+    assert!(flip.normal_z() < 0.0);
+    let affine = flip.to_affine().unwrap();
+    assert!((affine.a + 1.0).abs() < 1e-9);
+    assert!((affine.d - 1.0).abs() < 1e-9);
+    // Rotating about y by 90 degrees takes (1, 0, 0) to (0, 0, -1).
+    let p = transform::Matrix4::rotate3d(0.0, 1.0, 0.0, 90.0).apply(1.0, 0.0, 0.0, 1.0);
+    assert!(p[0].abs() < 1e-9 && (p[2] + 1.0).abs() < 1e-9);
+    // perspective(d): w' = 1 - z / d.
+    let persp = transform::Matrix4::perspective(100.0);
+    let q = persp.apply(0.0, 0.0, 50.0, 1.0);
+    assert!((q[3] - 0.5).abs() < 1e-9);
+    // A projective transform: perspective then rotateY(45deg) is not affine.
+    let proj = transform::Matrix4::perspective(100.0)
+        .compose(transform::Matrix4::rotate3d(0.0, 1.0, 0.0, 45.0));
+    assert!(proj.to_affine().is_none());
+    let h = transform::Homography::from_matrix4(&proj);
+    let (x, y) = h.project(10.0, 20.0).unwrap();
+    let inv = h.invert().unwrap();
+    let (rx, ry) = inv.project(x, y).unwrap();
+    assert!((rx - 10.0).abs() < 1e-6 && (ry - 20.0).abs() < 1e-6);
+    // Column-major CSS matrix3d input round-trips to the same transform.
+    let m = transform::Matrix4::from_css([
+        1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0,
+    ]);
+    // CSS matrix3d arguments are column-major: entry 4 (a4) is row 3, column 0.
+    assert_eq!(m.m[12], 4.0);
+    assert_eq!(m.m[3], 13.0);
+}
+
+#[test]
+fn a_box_flipped_with_rotate_y_180_paints_mirrored_when_visible() {
+    // The box spans 20..40; a 180 degree turn about its vertical centre keeps its outline
+    // and mirrors it, so it still fills 20..40 with the red box.
+    let b = with_transform(
+        lbox(r(20.0, 20.0, 20.0, 20.0), RED),
+        vec![TF::Rotate3d(0.0, 1.0, 0.0, 180.0)],
+    );
+    let l = list_of(vec![b], 60);
+    assert!(matches!(
+        l.items.iter().find(|i| matches!(
+            i,
+            DisplayItem::PushTransform { .. } | DisplayItem::PushTransform3d { .. }
+        )),
+        Some(DisplayItem::PushTransform { .. })
+    ));
+    let img = render(&l, 60);
+    assert!(is(&img, 30, 30, RED_PX, 0));
+    assert!(is(&img, 10, 10, WHITE_PX, 0));
+
+    let mut b = with_transform(
+        lbox(r(20.0, 20.0, 20.0, 20.0), RED),
+        vec![TF::Rotate3d(0.0, 1.0, 0.0, 180.0)],
+    );
+    b.style.backface_visibility = lode_css::BackfaceVisibility::Hidden;
+    let img = render(&list_of(vec![b], 60), 60);
+    assert!(is(&img, 30, 30, WHITE_PX, 0));
+}
+
+#[test]
+fn backface_visibility_hidden_uses_the_accumulated_transform() {
+    // A green parent turned around, with a blue child that is not transformed itself: the
+    // child's accumulated transform faces the viewer's back, so hidden hides only the child.
+    let mut parent = with_transform(
+        lbox(r(0.0, 0.0, 80.0, 80.0), Color::rgb(0, 255, 0)),
+        vec![TF::Rotate3d(0.0, 1.0, 0.0, 180.0)],
+    );
+    let mut child = lbox(r(20.0, 20.0, 20.0, 20.0), BLUE);
+    child.style.backface_visibility = lode_css::BackfaceVisibility::Hidden;
+    parent.children = vec![child];
+    let img = render(&list_of(vec![parent], 100), 100);
+    assert!(is(&img, 30, 30, [0, 255, 0, 255], 0));
+    assert!(!is(&img, 30, 30, BLUE_PX, 0));
+    // The child is hidden where it would have landed after its parent's turn.
+    assert!(!is(&img, 50, 30, BLUE_PX, 0));
+
+    // With `visible` the child paints (mirrored with its parent) over the green.
+    let mut parent = with_transform(
+        lbox(r(0.0, 0.0, 80.0, 80.0), Color::rgb(0, 255, 0)),
+        vec![TF::Rotate3d(0.0, 1.0, 0.0, 180.0)],
+    );
+    let child = lbox(r(20.0, 20.0, 20.0, 20.0), BLUE);
+    parent.children = vec![child];
+    let img = render(&list_of(vec![parent], 100), 100);
+    // The parent's turn maps x -> 80 - x, so the child 20..40 lands at 40..60.
+    assert!(is(&img, 50, 30, BLUE_PX, 0));
+    assert!(is(&img, 30, 30, [0, 255, 0, 255], 0));
+}
+
+#[test]
+fn a_3d_perspective_transform_paints_projectively() {
+    // perspective(100px) rotateY(45deg) around the box's centre: the left side is nearer
+    // and looks taller, the right side is farther and shrinks.
+    let b = with_transform(
+        lbox(r(0.0, 0.0, 80.0, 80.0), RED),
+        vec![TF::Perspective(100.0), TF::Rotate3d(0.0, 1.0, 0.0, 45.0)],
+    );
+    let l = list_of(vec![b], 100);
+    assert!(
+        l.items
+            .iter()
+            .any(|i| matches!(i, DisplayItem::PushTransform3d { .. }))
+    );
+    let img = render(&l, 100);
+    // The centre stays put; the left edge reaches past x = 0, the right edge stops early.
+    assert!(is(&img, 40, 40, RED_PX, 0));
+    assert!(is(&img, 3, 40, RED_PX, 0));
+    assert!(is(&img, 75, 40, WHITE_PX, 0));
+    // The widened left side reaches further vertically than the shrunk right side.
+    assert!(is(&img, 5, 5, RED_PX, 0));
+    assert!(is(&img, 68, 5, WHITE_PX, 0));
+    // Indexed rasterization agrees with direct rasterization.
+    let fonts = FontContext::with_bundled_fonts();
+    let direct = rasterize(&l, &fonts, 100, 100, 1.0);
+    let index = DisplayIndex::build(&l);
+    let indexed =
+        rasterize_viewport_indexed(&l, &index, &fonts, 100, 100, 1.0, Point { x: 0.0, y: 0.0 });
+    assert_eq!(direct, indexed);
+}
+
+#[test]
+fn hostile_3d_matrices_do_not_panic() {
+    let rect = r(10.0, 10.0, 20.0, 20.0);
+    let mut mats = [
+        [0.0f32; 16],
+        [f32::NAN; 16],
+        [f32::INFINITY; 16],
+        [1e30; 16],
+    ];
+    mats[0][0] = 1.0;
+    mats[0][15] = 1.0;
+    mats[1][0] = 1.0;
+    for m in mats {
+        let l = raw(vec![
+            DisplayItem::PushTransform3d {
+                bounds: rect,
+                matrix: m,
+            },
+            solid(rect, RED),
+            DisplayItem::PopTransform,
+        ]);
+        let _ = render(&l, 60);
+        let _ = DisplayIndex::build(&l).query(0.0, 60.0);
+    }
+    // A planar transform that collapses to a line (rotateY(90deg)) paints nothing.
+    let b = with_transform(lbox(rect, RED), vec![TF::Rotate3d(0.0, 1.0, 0.0, 90.0)]);
+    let img = render(&list_of(vec![b], 60), 60);
+    assert!(is(&img, 15, 15, WHITE_PX, 0));
+}

@@ -1169,10 +1169,15 @@ fn sanitize(v: &AnimValue) -> AnimValue {
             list.iter()
                 .map(|f| match f {
                     F::Matrix(m) => F::Matrix(m.map(fin)),
+                    F::Matrix3d(m) => F::Matrix3d(m.map(fin)),
                     F::Translate(x, y) => F::Translate(fin_lp(x), fin_lp(y)),
+                    F::Translate3d(x, y, z) => F::Translate3d(fin_lp(x), fin_lp(y), fin(*z)),
                     F::Scale(x, y) => F::Scale(fin(*x), fin(*y)),
+                    F::Scale3d(x, y, z) => F::Scale3d(fin(*x), fin(*y), fin(*z)),
                     F::Rotate(r) => F::Rotate(fin(*r)),
+                    F::Rotate3d(x, y, z, r) => F::Rotate3d(fin(*x), fin(*y), fin(*z), fin(*r)),
                     F::Skew(x, y) => F::Skew(fin(*x), fin(*y)),
+                    F::Perspective(d) => F::Perspective(fin(*d).max(1.0)),
                 })
                 .collect(),
         ),
@@ -1826,13 +1831,39 @@ fn shown_between(a: &AnimValue, b: &AnimValue) -> Option<AnimValue> {
 fn identity_like(f: &TransformFunction) -> TransformFunction {
     match f {
         TransformFunction::Matrix(_) => TransformFunction::Matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+        TransformFunction::Matrix3d(_) => TransformFunction::Matrix3d([
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ]),
         TransformFunction::Translate(..) => {
             TransformFunction::Translate(LengthPercentage::Px(0.0), LengthPercentage::Px(0.0))
         }
+        TransformFunction::Translate3d(..) => TransformFunction::Translate3d(
+            LengthPercentage::Px(0.0),
+            LengthPercentage::Px(0.0),
+            0.0,
+        ),
         TransformFunction::Scale(..) => TransformFunction::Scale(1.0, 1.0),
+        TransformFunction::Scale3d(..) => TransformFunction::Scale3d(1.0, 1.0, 1.0),
         TransformFunction::Rotate(_) => TransformFunction::Rotate(0.0),
+        TransformFunction::Rotate3d(..) => TransformFunction::Rotate3d(0.0, 0.0, 1.0, 0.0),
         TransformFunction::Skew(..) => TransformFunction::Skew(0.0, 0.0),
+        TransformFunction::Perspective(_) => TransformFunction::Perspective(f32::INFINITY),
     }
+}
+
+/// Whether a transform list has a 3D function: such lists do not interpolate (the
+/// transition is discrete, CSS Transforms 2 §9).
+fn is_3d_transform(list: &[TransformFunction]) -> bool {
+    list.iter().any(|f| {
+        matches!(
+            f,
+            TransformFunction::Matrix3d(_)
+                | TransformFunction::Translate3d(..)
+                | TransformFunction::Scale3d(..)
+                | TransformFunction::Rotate3d(..)
+                | TransformFunction::Perspective(_)
+        )
+    })
 }
 
 fn lerp_lp(a: &LengthPercentage, b: &LengthPercentage, p: f32) -> Option<LengthPercentage> {
@@ -1851,6 +1882,9 @@ fn interpolate_transform(
     p: f32,
 ) -> Option<Vec<TransformFunction>> {
     use TransformFunction as F;
+    if is_3d_transform(a) || is_3d_transform(b) {
+        return None;
+    }
     let (a, b): (Vec<F>, Vec<F>) = if a.is_empty() && !b.is_empty() {
         (b.iter().map(identity_like).collect(), b.to_vec())
     } else if b.is_empty() && !a.is_empty() {
@@ -1919,6 +1953,11 @@ fn to_matrix(list: &[TransformFunction]) -> Option<[f32; 6]> {
                 0.0,
                 0.0,
             ],
+            F::Matrix3d(_)
+            | F::Translate3d(..)
+            | F::Scale3d(..)
+            | F::Rotate3d(..)
+            | F::Perspective(_) => return None,
         };
         m = mul(m, n);
     }
