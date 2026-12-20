@@ -934,6 +934,17 @@ pub struct PaintSnapshot {
     /// The list was built for this scroll offset (sticky boxes, scrollbars): scrolling needs a
     /// new snapshot instead of moving the old one.
     pub scroll_dependent: bool,
+    /// The page's scrollbar thumb, when a compositor can move it by itself: the list was then
+    /// built for `scroll_y` only in its last [`ScrollThumb::items`] items, and
+    /// `scroll_dependent` is `false`.
+    pub thumb: Option<ScrollThumb>,
+    /// `Some(max)` when a compositor may scroll the page vertically by itself, within
+    /// `0..=max` CSS px, and tell the view afterwards with [`View::scroll_page_to`]: the list
+    /// does not depend on the offset (but for the [`thumb`](Self::thumb), which the compositor
+    /// moves), and a wheel over any point would scroll only the page
+    /// (no scripts that could listen for `wheel`, no user-scrollable boxes, no `<iframe>`
+    /// documents, no viewport scroll snapping). `None` when wheel input must go to the view.
+    pub scroll_limit: Option<f32>,
 }
 
 impl fmt::Debug for PaintSnapshot {
@@ -945,8 +956,21 @@ impl fmt::Debug for PaintSnapshot {
             .field("scale", &self.scale)
             .field("scroll_y", &self.scroll_y)
             .field("scroll_dependent", &self.scroll_dependent)
+            .field("thumb", &self.thumb)
+            .field("scroll_limit", &self.scroll_limit)
             .finish()
     }
+}
+
+/// The page's overlay scrollbar thumb in a [`PaintSnapshot`]: the last `items` items of the
+/// list, painted for the snapshot's `scroll_y`. Scrolling the page by `d` px moves them by
+/// `d * ratio` px (vertically, in the viewport).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollThumb {
+    /// How many items, at the end of the list.
+    pub items: usize,
+    /// Px the thumb moves per px of page scroll.
+    pub ratio: f32,
 }
 
 /// A loaded page: the full pipeline output.
@@ -2768,6 +2792,26 @@ impl View {
         }
     }
 
+    /// Scrolls the page to `scroll_y` CSS px (clamped to the document; ignored unless finite)
+    /// as a wheel over the page would, without dispatching `wheel`: for a compositor that
+    /// scrolled a page by itself ([`PaintSnapshot::scroll_limit`]). Viewport snapping applies.
+    pub fn scroll_page_to(&mut self, scroll_y: f32) {
+        if !scroll_y.is_finite() {
+            return;
+        }
+        if let Some(p) = self.page.as_mut() {
+            p.smooth.cancel();
+        }
+        let before = self
+            .page
+            .as_ref()
+            .map(|p| p.offsets.clone())
+            .unwrap_or_default();
+        let before_y = self.scroll_y;
+        self.scroll_page_by(scroll_y - self.scroll_y);
+        self.snap_after_scroll(&before, before_y);
+    }
+
     /// Current vertical scroll offset in CSS pixels.
     pub fn scroll_y(&self) -> f32 {
         self.scroll_y
@@ -2984,6 +3028,7 @@ impl View {
         let scale = self.viewport.scale_factor;
         let (width, height) = (self.viewport.width, self.viewport.height);
         let scroll_y = self.scroll_y;
+        let max_scroll = (self.document_height() - self.viewport.css_size().height).max(0.0);
         let snapshot = self
             .page
             .as_ref()
@@ -2996,8 +3041,12 @@ impl View {
                 scale,
                 scroll_x: 0.0,
                 scroll_y,
-                // Sticky boxes and scrollbars are placed in the list for this scroll offset.
-                scroll_dependent: page.has_viewport_effects || page.bar_items > 0,
+                // Sticky boxes and scrollbars are placed in the list for this scroll offset,
+                // except a thumb the compositor can move.
+                scroll_dependent: page.has_viewport_effects
+                    || (page.bar_items > 0 && page.viewport_thumb().is_none()),
+                thumb: page.viewport_thumb(),
+                scroll_limit: page.compositor_scrollable().then_some(max_scroll),
             });
         self.record_paint_timings();
         snapshot

@@ -80,8 +80,14 @@ pub struct Scene {
     index: DisplayIndex,
     scale: f32,
     plan: Plan,
-    /// The scroll offset (device px) a main-thread plan is painted for.
+    /// The scroll offset (device px) the list was built for: what a main-thread plan, and a
+    /// thumb layer, are painted at.
     painted_scroll: (i32, i32),
+    scroll_dependent: bool,
+    /// The scrollbar thumb: the list's last items, and how far it moves per px of scroll.
+    thumb: Option<(usize, f32)>,
+    /// The device-pixel columns the thumb's items cover (its layer's tiles are only these).
+    thumb_columns: Option<(i64, i64)>,
     generation: u64,
 }
 
@@ -108,8 +114,64 @@ impl Scene {
             scale,
             plan,
             painted_scroll: scroll,
+            scroll_dependent,
+            thumb: None,
+            thumb_columns: None,
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
         }
+    }
+
+    /// Makes the list's last `items` items, the page's scrollbar thumb (`PaintSnapshot::thumb`),
+    /// a layer the compositor moves by `ratio` px per px of scroll, so the page still scrolls
+    /// on the compositor. Nothing changes for a scroll-dependent scene, which is painted whole
+    /// for its offset.
+    pub fn with_thumb(mut self, items: usize, ratio: f32) -> Scene {
+        if self.scroll_dependent || items == 0 || !ratio.is_finite() || ratio < 0.0 {
+            return self;
+        }
+        self.plan = plan::plan_with_thumb(&self.list, items);
+        self.thumb = Some((items, ratio));
+        let start = self.list.items.len().saturating_sub(items);
+        let mut span: Option<(f32, f32)> = None;
+        for item in &self.list.items[start..] {
+            let r = match item {
+                lode_paint::DisplayItem::RoundedRect { rect, .. }
+                | lode_paint::DisplayItem::SolidRect { rect, .. } => rect,
+                _ => continue,
+            };
+            let (a, b) = (r.x, r.x + r.width);
+            span = Some(span.map_or((a, b), |(x0, x1)| (x0.min(a), x1.max(b))));
+        }
+        // Two pixels more on each side for the anti-aliased edge.
+        self.thumb_columns = span
+            .filter(|(a, b)| a.is_finite() && b.is_finite())
+            .map(|(a, b)| {
+                (
+                    (a * self.scale).floor() as i64 - 2,
+                    (b * self.scale).ceil() as i64 + 2,
+                )
+            });
+        self
+    }
+
+    /// How far the thumb layer is drawn from where it was painted, for a viewport scrolled to
+    /// `scroll_y` device px.
+    pub fn thumb_shift(&self, scroll_y: i32) -> i32 {
+        let Some((_, ratio)) = self.thumb else {
+            return 0;
+        };
+        let at = |y: i32| (y as f64 * ratio as f64).round() as i64;
+        (at(scroll_y) - at(self.painted_scroll.1)).clamp(i32::MIN as i64, i32::MAX as i64) as i32
+    }
+
+    /// An empty white page: what a view with nothing to show (no page yet, or one waiting for
+    /// its stylesheets) is drawn as.
+    pub fn blank(scale: f32) -> Scene {
+        let list = DisplayList {
+            background: lode_css::Color::WHITE,
+            items: Vec::new(),
+        };
+        Scene::new(Arc::new(list), scale, false, (0, 0))
     }
 
     /// The layers.
@@ -151,6 +213,33 @@ impl Scene {
             && (self.threaded() || self.painted_scroll == scroll)
     }
 
+    /// [`shows`](Self::shows), and also true for another list that differs only in the thumb
+    /// (`thumb` as given to [`with_thumb`](Self::with_thumb)): the view moved its scrollbar for
+    /// a new offset, which this scene's thumb layer already follows. Compares the items, so it
+    /// costs O(items) when the list is not the same one.
+    pub fn shows_page(
+        &self,
+        list: &Arc<DisplayList>,
+        scale: f32,
+        scroll: (i32, i32),
+        thumb: Option<(usize, f32)>,
+    ) -> bool {
+        if self.shows(list, scale, scroll) {
+            return true;
+        }
+        let Some((items, _)) = self.thumb else {
+            return false;
+        };
+        let (len, mine) = (list.items.len(), self.list.items.len());
+        self.threaded()
+            && self.thumb == thumb
+            && self.scale == scale
+            && len == mine
+            && len >= items
+            && list.background == self.list.background
+            && list.items[..len - items] == self.list.items[..len - items]
+    }
+
     /// The colour shown where a tile is still missing: the page background over white, as the
     /// bottom layer paints it. Straight RGBA.
     pub fn checkerboard(&self) -> [u8; 4] {
@@ -178,6 +267,14 @@ impl Scene {
                     )
                 }
                 LayerKind::Viewport => (0, 0, vp.width as i64, vp.height as i64),
+                LayerKind::Thumb => {
+                    let (a, b) = self.thumb_columns.unwrap_or((0, vp.width as i64));
+                    let (a, b) = (a.max(0), b.min(vp.width as i64));
+                    if a >= b {
+                        continue;
+                    }
+                    (a, 0, b, vp.height as i64)
+                }
             };
             let t = TILE_SIZE as i64;
             let (c0, r0) = (x0.div_euclid(t), y0.div_euclid(t));
@@ -296,7 +393,7 @@ impl Scene {
                         image,
                     });
                 }
-                LayerKind::Viewport => {
+                LayerKind::Viewport | LayerKind::Thumb => {
                     match viewport_layers.iter_mut().find(|(l, _)| *l == key.layer) {
                         Some((_, ks)) => ks.push(key),
                         None => viewport_layers.push((key.layer, vec![key])),
@@ -308,9 +405,10 @@ impl Scene {
             let layer = &self.plan.layers[li as usize];
             // A fixed layer is painted at scroll (0, 0): its items are in viewport coordinates.
             // The single layer of a main-thread scene is painted at the scene's scroll offset.
-            let (sx, sy) = match self.plan.mode {
-                Mode::Threaded => (0, 0),
-                Mode::MainThread(_) => self.painted_scroll,
+            // A thumb is painted where the list placed it, at the scene's offset.
+            let (sx, sy) = match (self.plan.mode, layer.kind) {
+                (_, LayerKind::Thumb) | (Mode::MainThread(_), _) => self.painted_scroll,
+                (Mode::Threaded, _) => (0, 0),
             };
             let full = self.raster_region(
                 fonts,

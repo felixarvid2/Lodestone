@@ -1,6 +1,6 @@
 # GPU compositor (`lode-gpu`)
 
-Status: steps 1 and 2 implemented (December 2026). Decision D13; phase E; milestone M5 ("GPU
+Status: steps 1 to 3 implemented (December 2026). Decision D13; phase E; milestone M5 ("GPU
 compositing with off-thread scrolling").
 
 ## What step 1 does
@@ -74,10 +74,46 @@ View::paint_snapshot()  ->  Scene (plan + index)  ->  Scene::raster (CPU, main t
   with `View::render` through softbuffer and says so on stderr. `--events` prints the adapter and,
   on exit, the compositor's counters.
 
-Tiles are still rasterized on the window's thread before the frame is drawn, and a wheel event
-still goes through the view first: the compositor does not yet scroll on its own (item 1 below).
 It was checked under Xvfb on lavapipe with a screenshot of a page with a fixed header, a
 gradient, text and a rotated box.
+
+## What step 3 does
+
+The compositor runs on a thread of its own and scrolls the page there: the off-thread scrolling
+of M5.
+
+- **`CompositorThread`** owns the `Compositor` and its output (the `WindowSurface`, or frames
+  sent back for tests) and has a raster thread of its own. The window thread sends it commits
+  (scene, fonts, the view's offset, a scroll limit), resizes and wheel deltas. Messages are taken
+  in batches, so a burst of wheel events makes one frame. Missing tiles (plus a tile of margin)
+  go to the raster thread once each and are drawn when they come back; until then they show
+  the background.
+- **When the compositor may scroll**: `PaintSnapshot::scroll_limit` is `Some(max)` when a wheel
+  anywhere over the page can only scroll the page. That means no script (it could listen for
+  `wheel` and cancel it), no box the user can scroll (`overflow: auto` or `scroll`), no `<iframe>`
+  document (it takes the wheel first), no viewport scroll snapping, and nothing painted for the
+  current offset except the page's own scrollbar thumb. Otherwise the wheel goes to the view as
+  before and the compositor shows the offset the view commits.
+- **The offset**: the thread scrolls within `0..=max`, reports `CompositorEvent::Scrolled`, and
+  the view adopts it with `View::scroll_page_to` (as a wheel would, without the `wheel` event).
+  The shell posts it without waiting: a view busy on its worker takes it before its next
+  operation. A commit that still carries an older offset does not move the page back; the view
+  leads again once a commit carries the thread's offset.
+- **The scrollbar thumb**: the shell's overlay scrollbars would make every long page depend on
+  the offset. When the page's only bar is the viewport's (unclipped, transparent track),
+  `PaintSnapshot::thumb` names its items and how far it moves per pixel of scroll.
+  `Scene::with_thumb` makes it a `Thumb` layer, painted once at the scene's offset in the
+  columns it covers, and drawn moved by `round(ratio * scroll)`. The view still patches its bar
+  into a new list when it adopts an offset; `Scene::shows_page` keeps the scene (and its tiles)
+  when only the thumb differs, at the cost of comparing the items.
+
+It was checked under Xvfb on lavapipe with wheel events sent through XTest: on a long page with
+the overlay scrollbar, all the scrolling ran on the compositor thread.
+
+Limits: wheel input still arrives on the window thread, which also runs other view calls
+synchronously, so a busy view can delay input that is not a compositor scroll. Keys, scrollbar
+dragging, smooth scrolling and horizontal scrolling go through the view. Each view scroll that
+patches the scrollbar copies the display list while the compositor holds it.
 
 ## Tests
 
@@ -94,10 +130,10 @@ rotated box differs between a 240 and a 250 pixel tall frame at the same scroll 
 
 ## Next steps
 
-1. **Compositor thread**: run the compositor and the surface on their own thread, scroll threaded
-   scenes there as wheel input arrives (the view hears of the offset afterwards), and raster
-   missing tiles on a worker instead of before the frame. Inner scroll containers need a hit test
-   on the compositor side, or stay on the main thread.
+1. **More off-thread scrolling**: pages with scripts (scroll on the compositor unless a
+   non-passive `wheel` listener exists), inner scroll containers (a compositor-side hit test and
+   a layer per container), keyboard and smooth scrolling, and the view running its own loop so
+   the window thread never waits for it.
 2. **Compositor-side scrollbars and sticky boxes**, so those pages scroll off the main thread.
 3. **Damage tracking**: keep the tiles a new display list does not change (the invalidation
    design's dirty regions), and raster tiles on the worker pool.

@@ -15,7 +15,11 @@
 //! - [`GpuContext`] picks an adapter and opens a device. It asks for the low-power adapter by
 //!   default (the integrated GPU on a machine with two): compositing is light work, and the
 //!   discrete GPU would cost battery for nothing.
-//! - [`Compositor`] owns the uploaded tiles and composites a [`Viewport`] into an image.
+//! - [`Compositor`] owns the uploaded tiles and composites a [`Viewport`] into an image, or
+//!   draws it into a [`WindowSurface`].
+//! - [`CompositorThread`] runs a compositor on a thread of its own: it scrolls the page as
+//!   wheel deltas arrive, within the limit the view allows, and rasterizes missing tiles on a
+//!   raster thread, so scrolling never waits for the main thread.
 //!
 //! Every composite is checked against the CPU rasterizer in the tests: for whole-pixel scroll
 //! offsets the bytes are the same as [`lode_paint::rasterize_viewport`] up to the rounding of
@@ -25,6 +29,7 @@ mod compositor;
 pub mod plan;
 mod scene;
 mod surface;
+mod thread;
 
 pub use compositor::{
     Composited, Compositor, CompositorStats, DEFAULT_TILE_BUDGET, Drawn, supports_format,
@@ -32,6 +37,7 @@ pub use compositor::{
 pub use plan::{Layer, LayerKind, MainThreadReason, Mode, Plan};
 pub use scene::{MAX_VIEWPORT, RASTER_MARGIN, RasteredTile, Scene, TILE_SIZE, TileKey, Viewport};
 pub use surface::{Presented, WindowSurface};
+pub use thread::{Commit, CompositorEvent, CompositorThread, Output, PREFETCH};
 /// The wgpu version the compositor is built on, for embedders that draw with it too.
 pub use wgpu;
 

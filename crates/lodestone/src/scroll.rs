@@ -409,6 +409,11 @@ fn snap_axis(
 }
 
 impl SnapData {
+    /// Whether the viewport (the root element's `scroll-snap-type`) snaps.
+    pub(crate) fn snaps_viewport(&self) -> bool {
+        self.groups.contains_key(&None)
+    }
+
     /// The elements that own a snap container (not the viewport).
     pub(crate) fn container_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.groups.keys().filter_map(|k| *k)
@@ -545,6 +550,38 @@ pub(crate) fn viewing_region(styles: &StyledDocument, c: &ScrollContainer) -> Re
 }
 
 impl Page {
+    /// Whether a wheel anywhere over the page can only scroll the page itself, so a compositor
+    /// may scroll it without the view: no script (that could listen for `wheel`), no box the
+    /// user can scroll, no frame document (which takes the wheel first), no viewport snapping
+    /// and nothing painted for the current offset.
+    pub(crate) fn compositor_scrollable(&self) -> bool {
+        self.script.is_none()
+            && !self.has_viewport_effects
+            && (self.bar_items == 0 || self.viewport_thumb().is_some())
+            && self.subframes.is_empty()
+            && !self.snaps.snaps_viewport()
+            && !self.scrollers.values().any(|c| c.user_x || c.user_y)
+    }
+
+    /// The thumb of the page's scrollbar when it is the only bar shown and could move without
+    /// the rest of the list: the viewport's vertical bar, unclipped, with a transparent track.
+    /// A compositor then moves its items (the list's last `bar_items`) itself.
+    pub(crate) fn viewport_thumb(&self) -> Option<crate::ScrollThumb> {
+        let [bar] = self.bars.as_slice() else {
+            return None;
+        };
+        (bar.owner.is_none()
+            && bar.vertical
+            && bar.clip.is_none()
+            && bar.track_color.a == 0
+            && !self.has_viewport_effects
+            && self.bar_items > 0)
+            .then(|| crate::ScrollThumb {
+                items: self.bar_items,
+                ratio: bar.travel_ratio(),
+            })
+    }
+
     /// Recomputes what depends on the layout: sticky flag, scroll containers, snap
     /// positions, and the offsets (re-clamped; unknown boxes and zero offsets are dropped).
     pub(crate) fn refresh_scroll(&mut self) {

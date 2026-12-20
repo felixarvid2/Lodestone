@@ -444,6 +444,10 @@ impl Compositor {
     fn prepare(&mut self, vp: Viewport) -> Frame {
         self.frame += 1;
         let frame = self.frame;
+        let thumb_shift = self
+            .scene
+            .as_ref()
+            .map_or(0, |s| s.thumb_shift(vp.scroll_y));
         let (clear, keys, stale, layers) = match &self.scene {
             Some(scene) => (
                 scene.checkerboard(),
@@ -471,9 +475,13 @@ impl Compositor {
             let tile = self.tiles.get_mut(&key).expect("usable tiles are held");
             tile.last_used = frame;
             let (mut x, mut y) = (key.col as i64 * t, key.row as i64 * t);
-            if layers.get(key.layer as usize) == Some(&LayerKind::Document) {
-                x -= vp.scroll_x as i64;
-                y -= vp.scroll_y as i64;
+            match layers.get(key.layer as usize) {
+                Some(LayerKind::Document) => {
+                    x -= vp.scroll_x as i64;
+                    y -= vp.scroll_y as i64;
+                }
+                Some(LayerKind::Thumb) => y += thumb_shift as i64,
+                _ => {}
             }
             // `tiles_for` only lists tiles that overlap the viewport, so this fits in f32.
             let instance = [

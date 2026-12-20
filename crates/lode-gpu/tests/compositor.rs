@@ -3,8 +3,8 @@
 //! `lode_paint::rasterize_viewport` at the same scroll offset.
 
 use lode_gpu::{
-    AdapterKind, Compositor, GpuContext, GpuOptions, LayerKind, MainThreadReason, Mode,
-    PowerPreference, Scene, TILE_SIZE, Viewport,
+    AdapterKind, Commit, Compositor, CompositorEvent, CompositorThread, GpuContext, GpuOptions,
+    LayerKind, MainThreadReason, Mode, Output, PowerPreference, Scene, TILE_SIZE, Viewport,
 };
 use lode_paint::{DisplayItem, DisplayList, Image};
 use lodestone::{AllowAll, Engine, EngineConfig, InputEvent, Url, View, ViewConfig};
@@ -613,4 +613,304 @@ fn scrolling_a_view_keeps_its_display_list() {
     );
     let third = v.paint_snapshot().expect("a page");
     assert!(!scene.shows(&third.list, third.scale, (0, 0)));
+}
+
+/// A compositor thread drawing offscreen, with the commit for the view as it is now.
+fn thread_for(v: &mut View) -> (CompositorThread, Commit, Viewport) {
+    let s = v.paint_snapshot().expect("a page");
+    let scroll = (
+        (s.scroll_x * s.scale).round() as i32,
+        (s.scroll_y * s.scale).round() as i32,
+    );
+    let commit = Commit {
+        scene: Arc::new(Scene::new(s.list, s.scale, s.scroll_dependent, scroll)),
+        fonts: Some(s.fonts),
+        scroll,
+        scroll_limit: s.scroll_limit.map(|m| (m * s.scale).floor() as i32),
+    };
+    let vp = Viewport {
+        width: s.width,
+        height: s.height,
+        scroll_x: scroll.0,
+        scroll_y: scroll.1,
+    };
+    let t = CompositorThread::spawn(
+        compositor(),
+        Output::Offscreen,
+        (s.width, s.height),
+        Arc::new(|| {}),
+    )
+    .expect("the threads start");
+    (t, commit, vp)
+}
+
+fn next_event(t: &CompositorThread) -> CompositorEvent {
+    t.events()
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the compositor thread answers")
+}
+
+/// Waits for a complete frame (no tile missing) scrolled to `scroll_y`, noting `Scrolled`
+/// events in `scrolled`.
+fn complete_frame(t: &CompositorThread, scroll_y: i32, scrolled: &mut Vec<i32>) -> Image {
+    loop {
+        match next_event(t) {
+            CompositorEvent::Frame {
+                composited,
+                viewport,
+            } if composited.missing.is_empty() && viewport.scroll_y == scroll_y => {
+                return composited.frame;
+            }
+            CompositorEvent::Frame { .. } | CompositorEvent::Presented(_) => {}
+            CompositorEvent::Scrolled { scroll_y } => scrolled.push(scroll_y),
+            CompositorEvent::Failed(e) => panic!("{e}"),
+        }
+    }
+}
+
+#[test]
+fn the_compositor_thread_scrolls_without_the_view() {
+    let mut v = view(320, 240, 1.0, PAGE);
+    let (t, commit, vp) = thread_for(&mut v);
+    let limit = commit
+        .scroll_limit
+        .expect("a plain page scrolls on the compositor");
+    let (scene, fonts) = (commit.scene.clone(), commit.fonts.clone().unwrap());
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    let first = complete_frame(&t, 0, &mut scrolled);
+    assert_exact(&first, &scene, &fonts, vp, 0, "first frame");
+    // The view is not asked for anything: the thread scrolls, rasterizes and draws by itself.
+    t.scroll_by(150);
+    let frame = complete_frame(&t, 150, &mut scrolled);
+    assert_eq!(scrolled, [150]);
+    let at = Viewport {
+        scroll_y: 150,
+        ..vp
+    };
+    assert_exact(&frame, &scene, &fonts, at, 0, "scrolled by the thread");
+    // Past the end it stops at the limit; the view then adopts the offset.
+    t.scroll_by(1 << 20);
+    let _ = complete_frame(&t, limit, &mut scrolled);
+    assert_eq!(scrolled, [150, limit]);
+    v.scroll_page_to(limit as f32);
+    assert_eq!(v.scroll_y(), limit as f32);
+}
+
+#[test]
+fn a_stale_commit_does_not_undo_the_threads_scrolling() {
+    let mut v = view(320, 240, 1.0, PAGE);
+    let (t, commit, vp) = thread_for(&mut v);
+    let (scene, fonts) = (commit.scene.clone(), commit.fonts.clone().unwrap());
+    t.commit(commit.clone());
+    let mut scrolled = Vec::new();
+    complete_frame(&t, 0, &mut scrolled);
+    t.scroll_by(200);
+    complete_frame(&t, 200, &mut scrolled);
+    // The main thread commits again before it has heard of the scroll: the offset stays.
+    t.commit(commit.clone());
+    t.redraw();
+    let frame = complete_frame(&t, 200, &mut scrolled);
+    let at = Viewport {
+        scroll_y: 200,
+        ..vp
+    };
+    assert_exact(&frame, &scene, &fonts, at, 0, "kept the thread's offset");
+    // Once a commit carries the offset, the view leads again.
+    t.commit(Commit {
+        scroll: (0, 200),
+        ..commit.clone()
+    });
+    complete_frame(&t, 200, &mut scrolled);
+    t.commit(Commit {
+        scroll: (0, 40),
+        ..commit
+    });
+    let frame = complete_frame(&t, 40, &mut scrolled);
+    let at = Viewport { scroll_y: 40, ..vp };
+    assert_exact(&frame, &scene, &fonts, at, 0, "the view scrolled itself");
+    assert_eq!(scrolled, [200]);
+}
+
+#[test]
+fn pages_the_view_must_scroll_give_no_scroll_limit() {
+    let long = "<div style='height:2000px'>long</div>";
+    let cases = [
+        ("a plain page", format!("<body>{long}</body>"), true),
+        (
+            "a scrollable box",
+            format!("<div style='overflow:auto;height:50px'>{long}</div>{long}"),
+            false,
+        ),
+        (
+            "a hidden overflow box (not user-scrollable)",
+            format!("<div style='overflow:hidden;height:50px'>{long}</div>{long}"),
+            true,
+        ),
+        (
+            "a sticky box",
+            format!("<div style='position:sticky;top:0'>head</div>{long}"),
+            false,
+        ),
+        (
+            "viewport snapping",
+            format!("<html style='scroll-snap-type:y mandatory'><body>{long}</body></html>"),
+            false,
+        ),
+        (
+            "an iframe",
+            format!("<iframe srcdoc='<p>x'></iframe>{long}"),
+            false,
+        ),
+    ];
+    for (what, html, compositor) in cases {
+        let mut v = view(300, 200, 1.0, &html);
+        let s = v.paint_snapshot().expect("a page");
+        assert_eq!(s.scroll_limit.is_some(), compositor, "{what}: {s:?}");
+        if let Some(max) = s.scroll_limit {
+            assert!(max > 1000.0, "{what}: {max}");
+        }
+    }
+    // A scripted page could listen for `wheel`.
+    let engine = Engine::new(EngineConfig {
+        scripting: true,
+        ..EngineConfig::default()
+    });
+    let mut v = engine.create_view(
+        ViewConfig {
+            width: 300,
+            height: 200,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    v.load_html(
+        "<script>addEventListener('wheel', e => e.preventDefault(), {passive: false})</script>\
+         <div style='height:2000px'></div>",
+        Url::parse("https://gpu.test/").unwrap(),
+    );
+    v.drain_events();
+    assert_eq!(v.paint_snapshot().expect("a page").scroll_limit, None);
+}
+
+#[test]
+fn a_main_thread_scene_ignores_scroll_deltas() {
+    let mut v = view(
+        300,
+        200,
+        1.0,
+        "<div style='position:sticky;top:0'>head</div><div style='height:2000px'></div>",
+    );
+    let (t, commit, _) = thread_for(&mut v);
+    assert_eq!(commit.scroll_limit, None);
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    complete_frame(&t, 0, &mut scrolled);
+    t.scroll_by(100);
+    t.redraw();
+    complete_frame(&t, 0, &mut scrolled);
+    assert!(scrolled.is_empty(), "{scrolled:?}");
+}
+
+/// A view with the overlay scrollbars the shell's window shows.
+fn view_with_bars(width: u32, height: u32, html: &str) -> View {
+    let engine = Engine::new(EngineConfig {
+        show_scrollbars: true,
+        ..EngineConfig::default()
+    });
+    let mut v = engine.create_view(
+        ViewConfig {
+            width,
+            height,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    v.load_html(html, Url::parse("https://gpu.test/").unwrap());
+    v.drain_events();
+    v
+}
+
+/// The commit for the view as it is now, with its scrollbar thumb as a layer of its own.
+fn commit_with_thumb(v: &mut View) -> (Commit, Viewport) {
+    let s = v.paint_snapshot().expect("a page");
+    let thumb = s.thumb.expect("the page's bar is a movable thumb");
+    assert!(!s.scroll_dependent, "{s:?}");
+    let scroll = (0, (s.scroll_y * s.scale).round() as i32);
+    let scene = Scene::new(s.list, s.scale, s.scroll_dependent, scroll)
+        .with_thumb(thumb.items, thumb.ratio);
+    assert!(scene.threaded());
+    assert_eq!(
+        scene.plan().layers.last().map(|l| l.kind),
+        Some(LayerKind::Thumb)
+    );
+    let commit = Commit {
+        scene: Arc::new(scene),
+        fonts: Some(s.fonts),
+        scroll,
+        scroll_limit: s.scroll_limit.map(|m| (m * s.scale).floor() as i32),
+    };
+    let vp = Viewport {
+        width: s.width,
+        height: s.height,
+        scroll_x: 0,
+        scroll_y: scroll.1,
+    };
+    (commit, vp)
+}
+
+#[test]
+fn the_compositor_thread_moves_the_scrollbar_thumb_too() {
+    let mut v = view_with_bars(320, 240, PAGE);
+    let (commit, vp) = commit_with_thumb(&mut v);
+    assert!(
+        commit.scroll_limit.is_some(),
+        "a page with only its own bar"
+    );
+    let t = CompositorThread::spawn(
+        compositor(),
+        Output::Offscreen,
+        (vp.width, vp.height),
+        Arc::new(|| {}),
+    )
+    .expect("the threads start");
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    let first = complete_frame(&t, 0, &mut scrolled);
+    assert_same(&first, &cpu(&mut v), 2, "first frame, thumb at the top");
+    for y in [300, 517] {
+        t.scroll_by(y - scrolled.last().copied().unwrap_or(0));
+        let frame = complete_frame(&t, y, &mut scrolled);
+        // The view, told afterwards, paints the same page with its thumb where the compositor
+        // moved it (up to the thumb's anti-aliased ends: the CPU places it at a fraction).
+        v.scroll_page_to(y as f32);
+        let want = cpu(&mut v);
+        let (bar, page): (Vec<_>, Vec<_>) = differences(&frame, &want, 2, EDGE)
+            .into_iter()
+            .partition(|(x, ..)| *x + 16 >= vp.width);
+        assert!(bar.len() <= 24, "at {y}: the thumb differs: {bar:?}");
+        // Elsewhere as in every comparison with the CPU frame (see `OUTLIERS`).
+        assert!(page.len() <= OUTLIERS, "at {y}: the page differs: {page:?}");
+    }
+}
+
+#[test]
+fn a_scene_survives_the_view_moving_its_thumb() {
+    let mut v = view_with_bars(320, 240, PAGE);
+    let (commit, _) = commit_with_thumb(&mut v);
+    let scene = commit.scene.clone();
+    v.scroll_page_to(200.0);
+    let s = v.paint_snapshot().expect("a page");
+    let thumb = s.thumb.map(|t| (t.items, t.ratio));
+    // The view patched its scrollbar into another list; everything else is the same.
+    assert!(!scene.shows(&s.list, s.scale, (0, 200)));
+    assert!(scene.shows_page(&s.list, s.scale, (0, 200), thumb));
+    assert!(!scene.shows_page(&s.list, 2.0, (0, 200), thumb));
+    v.load_html(
+        &PAGE.replace("The end.", "Another end."),
+        Url::parse("https://gpu.test/b").unwrap(),
+    );
+    let s = v.paint_snapshot().expect("a page");
+    let thumb = s.thumb.map(|t| (t.items, t.ratio));
+    assert!(!scene.shows_page(&s.list, s.scale, (0, 0), thumb));
 }
