@@ -36,8 +36,17 @@ fn off_names_map_to_the_bundled_faces() {
     assert_eq!(render(false, "'No Such Family Zz', sans-serif"), generic);
     assert_eq!(render(false, "'No Such Family Zz'"), generic);
     assert_eq!(render(false, "sans-serif"), generic);
-    // Even a family the machine has is ignored.
-    assert_eq!(render(false, "'Liberation Sans', sans-serif"), generic);
+    // A name outside the bundle is ignored even on systems that have the face.
+    assert_eq!(render(false, "'Noto Sans', sans-serif"), generic);
+}
+
+#[test]
+fn bundled_sans_faces_are_available_without_system_fonts() {
+    let liberation = render(false, "'Liberation Sans', sans-serif");
+    assert_ne!(liberation, render(false, "sans-serif"));
+    assert_eq!(liberation, render(false, "Arial, sans-serif"));
+    assert_eq!(liberation, render(false, "Helvetica, sans-serif"));
+    assert_ne!(liberation, render(false, "'Open Sans', sans-serif"));
 }
 
 #[test]
