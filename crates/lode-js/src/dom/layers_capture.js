@@ -14,7 +14,9 @@
         nodeType:field(node,"nodeType"),local:field(element,"localName"),
         active:field(Document.prototype,"activeElement"),focus:bind(H.focus),
         ends:bind(String.prototype.endsWith),starts:bind(String.prototype.startsWith),
-        owner:field(button,"form"),buttonType:field(button,"type"),inputType:field(input,"type"),
+        checked:field(input,"checked"),setChecked:bind(Object.getOwnPropertyDescriptor(input,"checked").set),
+        inputForm:field(input,"form"),buttonForm:field(button,"form"),
+        buttonType:field(button,"type"),inputType:field(input,"type"),
         submit:bind(F.submit),request:bind(F.requestSubmit),reset:bind(F.reset),
         exit:document.exitFullscreen.bind(document)
     });
