@@ -12,6 +12,9 @@
 //!   [`FontContext::shape`] and [`FALLBACK_ORDER_NOTE`]; characters no bundled face has render
 //!   as the `.notdef` glyph of the selected face. DejaVu covers Latin, Greek, Cyrillic and
 //!   much more, the monospace face less.
+//! - Colour glyphs: COLR v0 glyphs draw their layers with the CPAL palette a text run selects
+//!   ([`FontContext::color_layers`], [`FontContext::color_palette`]; CSS Fonts 4 §7.4); COLR v1,
+//!   SVG and bitmap colour glyphs are not supported and draw with the monochrome outline.
 //! - There is no bundled italic, and no bold for serif/monospace. [`FontContext::select_with`]
 //!   can ask for a synthetic bold of those ([`SYNTHETIC_BOLD_SERIF`], [`SYNTHETIC_BOLD_MONO`]):
 //!   the regular outlines grown by [`synthetic_bold_extra`] and the advances widened by the same
@@ -38,6 +41,8 @@ pub const MAX_SHAPE_FEATURES: usize = 64;
 pub const FALLBACK_ORDER_NOTE: &str =
     "requested face, then sans, sans bold, serif, monospace (skipping the requested one)";
 
+#[cfg(test)]
+mod color_tests;
 mod system;
 #[cfg(test)]
 mod system_tests;
@@ -363,6 +368,104 @@ impl GlyphOutline {
             .collect();
         GlyphOutline { commands }
     }
+}
+
+/// Most layers one COLR v0 colour glyph may have; a glyph with more layers is drawn with its
+/// monochrome outline instead (bounded work on hostile fonts).
+pub const MAX_COLOR_LAYERS: usize = 256;
+
+/// Most palette entries one CPAL palette may have; entries past it are ignored (bounded work on
+/// hostile fonts).
+pub const MAX_COLOR_PALETTE_ENTRIES: usize = 4096;
+
+/// One layer of a COLR v0 colour glyph: a glyph drawn in one CPAL colour.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ColorLayer {
+    /// The layer's glyph id (draw its outline).
+    pub glyph_id: u16,
+    /// The CPAL palette entry of the layer; `0xFFFF` is the text colour (`currentcolor`).
+    pub palette_index: u16,
+}
+
+/// Which CPAL palette of a face a colour glyph uses (CSS Fonts 4 §7.4).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum PaletteBase {
+    /// `normal` (or a named palette with no base): palette 0.
+    #[default]
+    Default,
+    /// `light`: the first palette typed for light backgrounds, else palette 0.
+    Light,
+    /// `dark`: the first palette typed for dark backgrounds, else palette 0.
+    Dark,
+    /// Palette `n`; an index past the last palette is palette 0.
+    Index(u32),
+}
+
+/// The colours of one CPAL palette of a face as straight-alpha RGBA, after `override-colors`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ColorPalette {
+    entries: Vec<[u8; 4]>,
+}
+
+impl ColorPalette {
+    /// The RGBA colour of palette entry `index`; `None` past the last entry or for `0xFFFF`
+    /// (which is the text colour, not a palette entry).
+    pub fn color(&self, index: u16) -> Option<[u8; 4]> {
+        if index == 0xFFFF {
+            return None;
+        }
+        self.entries.get(usize::from(index)).copied()
+    }
+
+    /// The number of palette entries (at most [`MAX_COLOR_PALETTE_ENTRIES`]).
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether the palette has no entries.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// Collects the layer glyphs of a COLR v0 glyph from a paint sink.
+struct LayerSink {
+    layers: Vec<ColorLayer>,
+    /// More layers than [`MAX_COLOR_LAYERS`] (or a layer glyph id out of range): the glyph
+    /// falls back to its monochrome outline.
+    too_many: bool,
+}
+
+impl skrifa::font::glyph::color::PaintSink for LayerSink {
+    fn push_transform(&mut self, _: skrifa::raw::types::Matrix<f32>) {}
+    fn pop_transform(&mut self) {}
+    fn push_clip_glyph(&mut self, _: skrifa::GlyphId) {}
+    fn push_clip_box(&mut self, _: skrifa::raw::types::BoundingBox<f32>) {}
+    fn pop_clip(&mut self) {}
+    fn fill(&mut self, _: skrifa::font::glyph::color::Brush<'_>) {}
+    fn fill_glyph(
+        &mut self,
+        glyph: skrifa::GlyphId,
+        _: Option<skrifa::raw::types::Matrix<f32>>,
+        brush: skrifa::font::glyph::color::Brush<'_>,
+    ) {
+        // COLR v0 glyphs only fill layer glyphs with solid palette colours.
+        let skrifa::font::glyph::color::Brush::Solid { palette_index, .. } = brush else {
+            return;
+        };
+        if self.layers.len() >= MAX_COLOR_LAYERS {
+            self.too_many = true;
+            return;
+        }
+        match u16::try_from(glyph.to_u32()) {
+            Ok(glyph_id) => self.layers.push(ColorLayer {
+                glyph_id,
+                palette_index,
+            }),
+            Err(_) => self.too_many = true,
+        }
+    }
+    fn push_layer(&mut self, _: skrifa::font::glyph::color::CompositeMode) {}
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -1358,6 +1461,84 @@ impl FontContext {
             return Some(outline.emboldened(e).shifted(e));
         }
         Some(outline)
+    }
+
+    /// The COLR v0 layers of `glyph_id` in paint order (at most [`MAX_COLOR_LAYERS`]), or `None`
+    /// when the face has no COLR v0 colour glyph for it (no COLR table, a COLR v1 glyph, a
+    /// malformed table, or more layers than the cap): the glyph is drawn with its monochrome
+    /// outline then.
+    pub fn color_layers(&self, font: FontId, glyph_id: u16) -> Option<Vec<ColorLayer>> {
+        let face = self.face(font)?;
+        let glyph = face.font.color_glyphs().get_with_version(
+            skrifa::GlyphId::new(u32::from(glyph_id)),
+            skrifa::font::glyph::color::ColorVersion::V0,
+        )?;
+        let mut sink = LayerSink {
+            layers: Vec::new(),
+            too_many: false,
+        };
+        glyph.paint(&mut sink).ok()?;
+        if sink.too_many || sink.layers.is_empty() {
+            return None;
+        }
+        Some(sink.layers)
+    }
+
+    /// Resolves the CPAL palette of `font` for a text run: the palette `base` picks (`Default`
+    /// is palette 0; `Light`/`Dark` the first palette typed for light/dark backgrounds, else
+    /// palette 0; `Index(n)` palette `n`, else palette 0), then each `(index, rgba)` override
+    /// replaces the colour of that palette entry (an index past the last entry is ignored).
+    /// `None` when the face has no usable CPAL table, so colour glyphs stay monochrome.
+    pub fn color_palette(
+        &self,
+        font: FontId,
+        base: PaletteBase,
+        overrides: &[(u32, [u8; 4])],
+    ) -> Option<ColorPalette> {
+        let face = self.face(font)?;
+        let palettes = face.font.palettes();
+        if palettes.is_empty() {
+            return None;
+        }
+        let count = palettes.len();
+        let index = match base {
+            PaletteBase::Default => 0,
+            PaletteBase::Index(n) => {
+                if n < count {
+                    n
+                } else {
+                    0
+                }
+            }
+            PaletteBase::Light | PaletteBase::Dark => {
+                use skrifa::font::glyph::color::PaletteType;
+                let flag = match base {
+                    PaletteBase::Light => PaletteType::USABLE_WITH_LIGHT_BACKGROUND,
+                    _ => PaletteType::USABLE_WITH_DARK_BACKGROUND,
+                };
+                (0..count)
+                    .find(|&i| {
+                        palettes
+                            .get(i)
+                            .and_then(|p| p.palette_type())
+                            .is_some_and(|t| t.contains(flag))
+                    })
+                    .unwrap_or(0)
+            }
+        };
+        let palette = palettes.get(index)?;
+        let mut entries: Vec<[u8; 4]> = palette
+            .colors()
+            .iter()
+            .take(MAX_COLOR_PALETTE_ENTRIES)
+            .map(|c| [c.red, c.green, c.blue, c.alpha])
+            .collect();
+        for &(i, rgba) in overrides {
+            if let Some(slot) = usize::try_from(i).ok().and_then(|i| entries.get_mut(i)) {
+                *slot = rgba;
+            }
+        }
+        (!entries.is_empty()).then_some(ColorPalette { entries })
     }
 }
 

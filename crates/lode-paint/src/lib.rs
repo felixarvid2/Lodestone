@@ -508,6 +508,9 @@ pub enum DisplayItem {
         font_size: f32,
         color: Color,
         glyphs: std::sync::Arc<[ShapedGlyph]>,
+        /// The font palette for COLR v0 colour glyphs: `font-palette` resolved against the
+        /// matching `@font-palette-values` rule (CSS Fonts 4 §7.4); the default is `normal`.
+        font_palette: lode_css::ResolvedFontPalette,
         skew: f32,
         /// How the glyphs are painted in a vertical writing mode (`None` for horizontal text):
         /// each glyph upright or rotated 90° clockwise (CSS Writing Modes 4 §5.1).
@@ -3764,6 +3767,7 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
             font_size: f.font_size,
             color: fade(f.color, opacity),
             glyphs: f.glyphs.clone(),
+            font_palette: f.font_palette.clone(),
             skew: f.skew,
             vertical: f.vertical.clone(),
         },
@@ -3812,6 +3816,7 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
                     font_size: m.font_size,
                     color,
                     glyphs,
+                    font_palette: f.font_palette.clone(),
                     skew: 0.0,
                     vertical: vertical_text,
                 },
@@ -6550,6 +6555,28 @@ struct GlyphRun<'a> {
     skew: f32,
     /// A vertical run: per-glyph orientation and the column centre.
     vertical: Option<&'a lode_layout::VerticalText>,
+    /// The font palette for COLR v0 colour glyphs; `None` draws the monochrome outlines only
+    /// (text shadows).
+    palette: Option<&'a lode_css::ResolvedFontPalette>,
+    /// The text colour after the element opacity and fade (`currentColor` layers use it, and a
+    /// transparent tint skips the monochrome glyphs and fades every layer to nothing).
+    tint: Color,
+}
+
+/// The outline of `glyph` at `size` px, sheared by `skew`, from the cache.
+fn cached_glyph_path(
+    cache: &mut GlyphCache,
+    fonts: &lode_text::FontContext,
+    font: FontId,
+    glyph: u16,
+    size: f32,
+    skew: f32,
+) -> Option<Path> {
+    let key = (font, glyph, size.to_bits(), skew.to_bits());
+    cache
+        .entry(key)
+        .or_insert_with(|| glyph_path(fonts, font, glyph, size, skew))
+        .clone()
 }
 
 impl GlyphRun<'_> {
@@ -6561,48 +6588,126 @@ impl GlyphRun<'_> {
         cache: &mut GlyphCache,
         fonts: &lode_text::FontContext,
     ) {
-        let clean = |v: f32| if v.is_finite() { v } else { 0.0 };
         let mut pen = 0.0f32;
+        // Resolved CPAL palettes by font id: a run can mix the requested face and fallback
+        // faces, each with its own palette.
+        let mut palettes: HashMap<FontId, Option<lode_text::ColorPalette>> = HashMap::new();
         for (i, g) in self.glyphs.iter().enumerate() {
-            let key = (g.font, g.glyph_id, self.size.to_bits(), self.skew.to_bits());
-            let path = cache
-                .entry(key)
-                .or_insert_with(|| glyph_path(fonts, g.font, g.glyph_id, self.size, self.skew));
+            // A COLR v0 colour glyph: fill its layer outlines with the palette colours over
+            // each other, in order. A glyph the face has no COLR layers for (or a face with no
+            // CPAL table) is drawn with its monochrome outline below.
+            if let Some(sel) = self.palette {
+                let base = match sel.base {
+                    lode_css::BasePalette::Light => lode_text::PaletteBase::Light,
+                    lode_css::BasePalette::Dark => lode_text::PaletteBase::Dark,
+                    lode_css::BasePalette::Index(0) => lode_text::PaletteBase::Default,
+                    lode_css::BasePalette::Index(n) => lode_text::PaletteBase::Index(n),
+                };
+                let cpal = palettes.entry(g.font).or_insert_with(|| {
+                    let overrides: Vec<(u32, [u8; 4])> = sel
+                        .overrides
+                        .iter()
+                        .map(|&(i, c)| (i, [c.r, c.g, c.b, c.a]))
+                        .collect();
+                    fonts.color_palette(g.font, base, &overrides)
+                });
+                if let Some(cpal) = cpal.as_ref()
+                    && let Some(layers) = fonts.color_layers(g.font, g.glyph_id)
+                {
+                    let tint = self.tint;
+                    for layer in &layers {
+                        let Some(path) = cached_glyph_path(
+                            cache,
+                            fonts,
+                            g.font,
+                            layer.glyph_id,
+                            self.size,
+                            self.skew,
+                        ) else {
+                            continue;
+                        };
+                        let rgba = if layer.palette_index == 0xFFFF {
+                            // `currentColor`: the text colour, already faded.
+                            tint
+                        } else {
+                            let Some([r, g, b, a]) = cpal.color(layer.palette_index) else {
+                                continue;
+                            };
+                            // The element opacity (folded into the tint's alpha) scales the
+                            // palette entry's own alpha.
+                            let a = (u16::from(a) * u16::from(tint.a) + 127) / 255;
+                            Color {
+                                r,
+                                g,
+                                b,
+                                a: a as u8,
+                            }
+                        };
+                        if rgba.a == 0 {
+                            continue;
+                        }
+                        self.fill(target, ts, &path, &paint_for(rgba), g, pen, i, fonts);
+                    }
+                    pen += g.x_advance;
+                    continue;
+                }
+            }
+            let path = cached_glyph_path(cache, fonts, g.font, g.glyph_id, self.size, self.skew);
             let Some(path) = path else {
                 pen += g.x_advance;
                 continue;
             };
-            match self.vertical {
-                None => {
-                    let x = self.origin.x + pen + g.x_offset;
-                    let y = self.origin.y - g.y_offset;
-                    target.fill_path(path, paint, FillRule::Winding, ts.pre_translate(x, y), None);
-                }
-                Some(v) if v.upright.get(i).copied().unwrap_or(false) => {
-                    // Upright: centred in the column and in the glyph's advance slot.
-                    let m = fonts.metrics(g.font, self.size);
-                    let slot = g.x_advance;
-                    let total = m.ascent + m.descent;
-                    let baseline = self.origin.y + pen + 0.5 * (slot - total) + m.ascent;
-                    let x = v.center - 0.5 * g.x_advance + g.x_offset;
-                    let y = baseline - g.y_offset;
-                    target.fill_path(
-                        path,
-                        paint,
-                        FillRule::Winding,
-                        ts.pre_translate(clean(x), clean(y)),
-                        None,
-                    );
-                }
-                Some(_) => {
-                    // Sideways: rotated 90° clockwise, advancing down the column.
-                    let bx = self.origin.x + g.y_offset;
-                    let by = self.origin.y + pen + g.x_offset;
-                    let m = Transform::from_row(0.0, 1.0, -1.0, 0.0, clean(bx), clean(by));
-                    target.fill_path(path, paint, FillRule::Winding, ts.pre_concat(m), None);
-                }
+            if self.tint.a != 0 {
+                self.fill(target, ts, &path, paint, g, pen, i, fonts);
             }
             pen += g.x_advance;
+        }
+    }
+
+    /// Fills `path` at the pen position of glyph `g` (`index` in the run), in a horizontal run,
+    /// an upright glyph of a vertical column, or a sideways glyph rotated 90° clockwise.
+    #[allow(clippy::too_many_arguments)]
+    fn fill(
+        &self,
+        target: &mut Pixmap,
+        ts: Transform,
+        path: &Path,
+        paint: &Paint<'_>,
+        g: &ShapedGlyph,
+        pen: f32,
+        index: usize,
+        fonts: &lode_text::FontContext,
+    ) {
+        let clean = |v: f32| if v.is_finite() { v } else { 0.0 };
+        match self.vertical {
+            None => {
+                let x = self.origin.x + pen + g.x_offset;
+                let y = self.origin.y - g.y_offset;
+                target.fill_path(path, paint, FillRule::Winding, ts.pre_translate(x, y), None);
+            }
+            Some(v) if v.upright.get(index).copied().unwrap_or(false) => {
+                // Upright: centred in the column and in the glyph's advance slot.
+                let m = fonts.metrics(g.font, self.size);
+                let slot = g.x_advance;
+                let total = m.ascent + m.descent;
+                let baseline = self.origin.y + pen + 0.5 * (slot - total) + m.ascent;
+                let x = v.center - 0.5 * g.x_advance + g.x_offset;
+                let y = baseline - g.y_offset;
+                target.fill_path(
+                    path,
+                    paint,
+                    FillRule::Winding,
+                    ts.pre_translate(clean(x), clean(y)),
+                    None,
+                );
+            }
+            Some(_) => {
+                // Sideways: rotated 90° clockwise, advancing down the column.
+                let bx = self.origin.x + g.y_offset;
+                let by = self.origin.y + pen + g.x_offset;
+                let m = Transform::from_row(0.0, 1.0, -1.0, 0.0, clean(bx), clean(by));
+                target.fill_path(path, paint, FillRule::Winding, ts.pre_concat(m), None);
+            }
         }
     }
 }
@@ -7677,6 +7782,8 @@ fn rasterize_inner(
                     glyphs,
                     skew: *skew,
                     vertical: None,
+                    palette: None,
+                    tint: color,
                 };
                 let shadow = TextShadowDraw {
                     run: &run,
@@ -8057,13 +8164,13 @@ fn rasterize_inner(
                 font_size,
                 color,
                 glyphs,
+                font_palette,
                 skew,
                 vertical,
             } => {
                 let color = fade(*color, flat);
-                if color.is_transparent() {
-                    continue;
-                }
+                // A transparent text colour still paints the palette colours of COLR v0
+                // colour glyphs: `GlyphRun::draw` skips the transparent parts.
                 let advance: f32 = glyphs.iter().map(|g| g.x_advance).sum();
                 let lean = skew_reach(*skew, *font_size);
                 let bounds = match vertical {
@@ -8092,6 +8199,8 @@ fn rasterize_inner(
                     glyphs,
                     skew: *skew,
                     vertical: vertical.as_ref(),
+                    palette: Some(font_palette),
+                    tint: color,
                 };
                 // The same generous extent the display list uses.
                 let d = to_dev(bounds.0, bounds.2, bounds.1, bounds.3);
@@ -8276,6 +8385,7 @@ mod tests {
             font: FontId(0),
             font_size: 16.0,
             color: Color::BLACK,
+            font_palette: Default::default(),
             origin: Point { x: 5.0, y: 20.0 },
             glyphs: std::sync::Arc::new([ShapedGlyph {
                 font: FontId(0),
@@ -8846,6 +8956,7 @@ mod tests {
             font_size: 32.0,
             color: Color::BLACK,
             glyphs: run.glyphs.into(),
+            font_palette: Default::default(),
             skew: 0.0,
             vertical: None,
         }]);
@@ -11217,6 +11328,7 @@ mod tests {
             font_size: 40.0,
             color: Color::BLACK,
             glyphs: run.glyphs.into(),
+            font_palette: Default::default(),
             skew: 0.0,
             vertical: None,
         };
@@ -11852,6 +11964,7 @@ mod index_tests {
             font_size: size,
             color: Color::BLACK,
             glyphs: f.shape(font, size, s).glyphs.into(),
+            font_palette: Default::default(),
             skew: 0.0,
             vertical: None,
         }

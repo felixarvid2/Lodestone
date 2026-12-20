@@ -2779,6 +2779,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     f.size
                 },
                 color: style.color,
+                font_palette: style.font_palette_resolved.clone(),
                 origin: Point { x: pen, y: base },
                 glyphs: glyphs.into_shared(),
                 width,

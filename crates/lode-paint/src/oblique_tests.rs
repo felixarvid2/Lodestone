@@ -15,6 +15,7 @@ fn text_item(f: &FontContext, s: &str, skew: f32) -> DisplayItem {
         font_size: 60.0,
         color: Color::BLACK,
         glyphs: f.shape(font, 60.0, s).glyphs.into(),
+        font_palette: Default::default(),
         skew,
         vertical: None,
     }

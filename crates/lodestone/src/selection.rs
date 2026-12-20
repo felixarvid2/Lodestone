@@ -1191,6 +1191,7 @@ mod tests {
             font: lode_text::FontId(0),
             font_size: 16.0,
             color: Color::BLACK,
+            font_palette: Default::default(),
             origin: Point { x: 0.0, y: 0.0 },
             glyphs: glyphs.into(),
             width,
