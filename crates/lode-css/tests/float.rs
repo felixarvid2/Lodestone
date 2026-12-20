@@ -45,13 +45,36 @@ fn float_parses_left_right_and_none() {
 }
 
 #[test]
-fn float_rejects_the_logical_keywords_and_other_values() {
+fn float_parses_the_logical_keywords() {
+    // CSS Logical Properties 1 §2.2: `inline-start` and `inline-end` are flow-relative
+    // keywords, kept as specified and mapped in layout through the containing block.
+    assert_eq!(p_style("float: inline-start").float, Float::InlineStart);
+    assert_eq!(p_style("float: inline-end").float, Float::InlineEnd);
+    assert_eq!(p_style("FLOAT: INLINE-START").float, Float::InlineStart);
+    // They are not inherited, and they blockify the display like `left` and `right`.
+    let (p, span, _) = compute("p { float: inline-end }");
+    assert_eq!(p.float, Float::InlineEnd);
+    assert_eq!(span.float, Float::None);
+    let d = |display, float| p_style(&format!("display: {display}; float: {float}")).display;
+    assert_eq!(d("inline", "inline-start"), Display::Block);
+    assert_eq!(d("inline-block", "inline-end"), Display::Block);
+    assert_eq!(d("inline-flex", "inline-start"), Display::Flex);
+    // `none` on an out-of-flow box.
+    assert_eq!(
+        p_style("position: absolute; float: inline-start").float,
+        Float::None
+    );
+}
+
+#[test]
+fn float_rejects_other_values() {
     for decl in [
-        "float: inline-start",
-        "float: inline-end",
         "float: both",
         "float: left right",
+        "float: start",
+        "float: block-start",
         "float: 1px",
+        "float: inline",
     ] {
         let (p, _, diagnostics) = compute(&format!("p {{ float: left; {decl} }}"));
         assert_eq!(p.float, Float::Left, "{decl} is invalid");
@@ -113,10 +136,12 @@ fn supports_reports_float() {
     };
     assert_eq!(width("(float: left)"), LengthPercentageAuto::Px(2.0));
     assert_eq!(width("(float: none)"), LengthPercentageAuto::Px(2.0));
-    // An unsupported value makes the condition false.
     assert_eq!(
         width("(float: inline-start)"),
-        LengthPercentageAuto::Px(1.0)
+        LengthPercentageAuto::Px(2.0)
     );
+    assert_eq!(width("(float: inline-end)"), LengthPercentageAuto::Px(2.0));
+    // An unsupported value makes the condition false.
+    assert_eq!(width("(float: both)"), LengthPercentageAuto::Px(1.0));
     assert_eq!(width("(float: nope)"), LengthPercentageAuto::Px(1.0));
 }

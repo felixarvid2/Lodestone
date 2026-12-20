@@ -395,13 +395,14 @@ fn unsupported_content_lays_out_horizontally() {
         c,
         "div",
         child(mode, |s| {
-            s.float = lode_css::Float::Left;
+            s.position = lode_css::Position::Absolute;
             s.width = LPA::Px(10.0);
             s.height = LPA::Px(10.0);
         }),
     );
     let t = d.layout();
-    // A float makes the subtree unsupported: the container fills the width as a horizontal box.
+    // An out-of-flow child makes the subtree unsupported: the container fills the width as a
+    // horizontal box.
     assert!(approx(rect(&t, c).width, 800.0));
     assert!(approx(rect(&t, f).width, 10.0));
 }
@@ -834,8 +835,9 @@ fn vertical_lines_use_the_physical_height_for_breaking() {
 
 #[test]
 fn unsupported_inline_content_stays_horizontal() {
-    // An `inline-block` in the subtree is not supported: the container is laid out
-    // horizontally (as wide as the viewport).
+    // An `inline-block` the module does not support (here with `text-overflow: ellipsis`, which
+    // assumes horizontal coordinates) stays horizontal: the container is laid out horizontally
+    // (as wide as the viewport).
     let mode = WritingMode::VerticalLr;
     let mut d = Doc::new();
     let (_, body) = d.html_body();
@@ -846,12 +848,300 @@ fn unsupported_inline_content_stays_horizontal() {
         ComputedStyle {
             display: Display::InlineBlock,
             writing_mode: mode,
+            text_overflow: lode_css::TextOverflow::Ellipsis,
             ..inline()
         },
     );
     d.el(ib, "div", child(mode, |_| {}));
     let t = d.layout();
     assert!(approx(rect(&t, c).width, 800.0));
+}
+
+// ------------------------------------------------------- inline-blocks and floats in vertical flow
+
+/// A vertical container `300 x 200` with `font-size: 16` and a single line of text content.
+fn container_with_text(mode: WritingMode) -> (Doc, NodeId) {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        vertical(mode, |s| {
+            s.width = LPA::Px(300.0);
+            s.height = LPA::Px(200.0);
+            s.font_size = 16.0;
+        }),
+    );
+    d.text(c, "aa");
+    (d, c)
+}
+
+#[test]
+fn an_inline_block_on_a_vertical_line_takes_its_physical_size() {
+    for (mode, x) in [
+        (WritingMode::VerticalLr, 0.0),
+        (WritingMode::VerticalRl, 250.0),
+    ] {
+        let (mut d, c) = container_with_text(mode);
+        let ib = d.el(
+            c,
+            "span",
+            ComputedStyle {
+                display: Display::InlineBlock,
+                writing_mode: mode,
+                width: LPA::Px(50.0),
+                height: LPA::Px(40.0),
+                ..inline()
+            },
+        );
+        d.text(ib, "x");
+        let t = d.layout();
+        // After the two characters (16 px along the line): the box keeps its physical size (50
+        // wide along the block axis, 40 tall along the line), at the block-start side.
+        assert_rect(&t, ib, x, 16.0, 50.0, 40.0);
+        // Its text is set along the vertical line inside the box: a vertical column.
+        let lines = &get_any(&t, ib).lines;
+        assert!(!lines.is_empty() && lines.iter().all(|l| l.vertical));
+    }
+}
+
+#[test]
+fn a_horizontal_inline_block_on_a_vertical_line_keeps_its_own_axes() {
+    for (mode, x) in [
+        (WritingMode::VerticalLr, 0.0),
+        (WritingMode::VerticalRl, 270.0),
+    ] {
+        let (mut d, c) = container_with_text(mode);
+        let ib = d.el(
+            c,
+            "span",
+            ComputedStyle {
+                display: Display::InlineBlock,
+                width: LPA::Px(30.0),
+                height: LPA::Px(20.0),
+                ..inline()
+            },
+        );
+        d.text(ib, "xy");
+        let t = d.layout();
+        // The orthogonal (horizontal) inline-block keeps its physical 30 x 20 box and advances
+        // along the vertical line by its height (20 px) after the two characters (16 px).
+        assert_rect(&t, ib, x, 16.0, 30.0, 20.0);
+        // Its content stays in its own horizontal axes: horizontal lines, text left to right.
+        let b = get_any(&t, ib);
+        assert!(!b.lines.is_empty() && b.lines.iter().all(|l| !l.vertical));
+        let f = &b.lines[0].fragments[0];
+        assert!(approx(f.width, 16.0));
+    }
+}
+
+#[test]
+fn floats_sit_on_the_line_left_or_right_side_of_a_vertical_container() {
+    for (mode, x) in [
+        (WritingMode::VerticalLr, 0.0),
+        (WritingMode::VerticalRl, 250.0),
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            vertical(mode, |s| {
+                s.width = LPA::Px(300.0);
+                s.height = LPA::Px(200.0);
+            }),
+        );
+        let f = d.el(
+            c,
+            "div",
+            child(mode, |s| {
+                s.float = lode_css::Float::Left;
+                s.width = LPA::Px(50.0);
+                s.height = LPA::Px(30.0);
+            }),
+        );
+        let g = d.el(
+            c,
+            "div",
+            child(mode, |s| {
+                s.float = lode_css::Float::Right;
+                s.width = LPA::Px(50.0);
+                s.height = LPA::Px(30.0);
+            }),
+        );
+        let t = d.layout();
+        assert_rect(&t, c, 0.0, 0.0, 300.0, 200.0);
+        // `float: left` is the line-left side (the physical top), `float: right` the line-right
+        // side (the bottom); both sit against the block-start edge (`x` for `vertical-lr`, the
+        // right edge for `vertical-rl`).
+        assert_rect(&t, f, x, 0.0, 50.0, 30.0);
+        assert_rect(&t, g, x, 170.0, 50.0, 30.0);
+    }
+}
+
+#[test]
+fn logical_float_values_follow_the_vertical_containers_axes() {
+    for (mode, x) in [
+        (WritingMode::VerticalLr, 0.0),
+        (WritingMode::VerticalRl, 250.0),
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            vertical(mode, |s| {
+                s.width = LPA::Px(300.0);
+                s.height = LPA::Px(200.0);
+            }),
+        );
+        let start = d.el(
+            c,
+            "div",
+            child(mode, |s| {
+                s.float = lode_css::Float::InlineStart;
+                s.width = LPA::Px(50.0);
+                s.height = LPA::Px(30.0);
+            }),
+        );
+        let end = d.el(
+            c,
+            "div",
+            child(mode, |s| {
+                s.float = lode_css::Float::InlineEnd;
+                s.width = LPA::Px(50.0);
+                s.height = LPA::Px(30.0);
+            }),
+        );
+        let t = d.layout();
+        // In a vertical writing mode (ltr) the inline axis runs top to bottom: `inline-start` is
+        // the top (line-left) side and `inline-end` the bottom (line-right) side.
+        assert_rect(&t, start, x, 0.0, 50.0, 30.0);
+        assert_rect(&t, end, x, 170.0, 50.0, 30.0);
+    }
+}
+
+#[test]
+fn vertical_lines_shorten_beside_a_float() {
+    for (mode, col_x) in [
+        (WritingMode::VerticalLr, 0.0),
+        (WritingMode::VerticalRl, 280.8),
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            vertical(mode, |s| {
+                s.width = LPA::Px(300.0);
+                s.height = LPA::Px(200.0);
+                s.font_size = 16.0;
+            }),
+        );
+        let f = d.el(
+            c,
+            "div",
+            child(mode, |s| {
+                s.float = lode_css::Float::Left;
+                s.width = LPA::Px(60.0);
+                s.height = LPA::Px(40.0);
+            }),
+        );
+        d.text(c, &"aaaa ".repeat(30));
+        let t = d.layout();
+        // The float is 60 wide (three columns and a bit) at the top of the container.
+        let fx = if mode == WritingMode::VerticalLr {
+            0.0
+        } else {
+            240.0
+        };
+        assert_rect(&t, f, fx, 0.0, 60.0, 40.0);
+        // The float is a block-level child: the text is in an anonymous block beside it.
+        let b = get(&t, c);
+        let text = b
+            .children
+            .iter()
+            .find(|x| !x.lines.is_empty())
+            .expect("text block");
+        let lines = &text.lines;
+        // Columns that intersect the float's block range start 40 px down (the float's inline
+        // size) and are 160 px long; columns past it are full 200 px columns at the start.
+        assert!(lines.len() >= 5, "{} lines", lines.len());
+        for (i, line) in lines.iter().enumerate() {
+            if i < 4 {
+                assert!(
+                    approx(line.rect.y, 40.0) && approx(line.rect.height, 160.0),
+                    "line {i}: {:?}",
+                    line.rect
+                );
+            } else {
+                assert!(
+                    approx(line.rect.y, 0.0) && approx(line.rect.height, 200.0),
+                    "line {i}: {:?}",
+                    line.rect
+                );
+            }
+        }
+        // Columns stack from the block-start side (`vertical-lr`: left, `vertical-rl`: right).
+        assert!(approx(lines[0].rect.x, col_x), "{:?}", lines[0].rect);
+    }
+}
+
+#[test]
+fn a_float_inside_a_vertical_inline_block_shortens_its_lines() {
+    for mode in [WritingMode::VerticalLr, WritingMode::VerticalRl] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            vertical(mode, |s| {
+                s.width = LPA::Px(300.0);
+                s.height = LPA::Px(200.0);
+            }),
+        );
+        let ib = d.el(
+            c,
+            "span",
+            ComputedStyle {
+                display: Display::InlineBlock,
+                writing_mode: mode,
+                width: LPA::Px(100.0),
+                height: LPA::Px(120.0),
+                ..inline()
+            },
+        );
+        let f = d.el(
+            ib,
+            "div",
+            child(mode, |s| {
+                s.float = lode_css::Float::Left;
+                s.width = LPA::Px(40.0);
+                s.height = LPA::Px(30.0);
+            }),
+        );
+        d.text(ib, &"aaaa ".repeat(20));
+        let t = d.layout();
+        let r = rect(&t, ib);
+        assert!(approx(r.width, 100.0) && approx(r.height, 120.0), "{r:?}");
+        let fx = if mode == WritingMode::VerticalRl {
+            r.x + 60.0
+        } else {
+            r.x
+        };
+        assert_rect(&t, f, fx, r.y, 40.0, 30.0);
+        let b = get_any(&t, ib);
+        let text = b
+            .children
+            .iter()
+            .find(|x| !x.lines.is_empty())
+            .expect("text block");
+        let l = &text.lines[0];
+        assert!(
+            approx(l.rect.y, r.y + 30.0) && approx(l.rect.height, 90.0),
+            "{mode:?} line {l:?}"
+        );
+    }
 }
 
 #[test]

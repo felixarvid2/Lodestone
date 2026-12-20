@@ -686,13 +686,13 @@ pub(crate) fn edge_widths(style: &ComputedStyle, cbw: f32, flipped: bool) -> (f3
 /// An atomic inline laid out with its margin box's top left corner at (0, 0),
 /// waiting to be placed on a line.
 #[derive(Debug)]
-struct PlacedAtomic {
-    layout: LayoutBox,
+pub(crate) struct PlacedAtomic {
+    pub(crate) layout: LayoutBox,
     /// Margin box width (its advance on the line).
-    advance: f32,
+    pub(crate) advance: f32,
     /// Margin box extent above and below its baseline.
-    above: f32,
-    below: f32,
+    pub(crate) above: f32,
+    pub(crate) below: f32,
 }
 
 /// Sizes and lays out an `inline-block` in a line of width `cbw`. Out of line
@@ -704,6 +704,15 @@ fn layout_atomic<T: TextSystem>(
     cbw: f32,
     cb_height: Option<f32>,
 ) -> Box<PlacedAtomic> {
+    // A horizontal `inline-block` on a line of a vertical block container (marked by the
+    // transposed copy, see `vertical`): laid out in its own horizontal axes.
+    if matches!(
+        a.node.extra.as_deref(),
+        Some(crate::box_gen::BoxExtra::Orthogonal)
+    ) && let Some(placed) = engine.layout_orthogonal_atomic(a, cbw, cb_height)
+    {
+        return placed;
+    }
     let width = atomic_width(engine, a, cbw, cb_height);
     let cb = ContainingBlock {
         x: 0.0,
@@ -726,7 +735,7 @@ fn layout_atomic<T: TextSystem>(
 /// The used content width of an atomic inline in a line of width `cbw`. Out of line so that
 /// its locals stay off the recursive frame of [`layout_atomic`].
 #[inline(never)]
-fn atomic_width<T: TextSystem>(
+pub(crate) fn atomic_width<T: TextSystem>(
     engine: &BlockLayout<'_, T>,
     a: &AtomicItem,
     cbw: f32,
@@ -774,7 +783,7 @@ fn atomic_width<T: TextSystem>(
 
 /// The placed atomic inline for the laid-out box `r`.
 #[inline(never)]
-fn place_atomic(style: &ComputedStyle, r: Box<BlockResult<'_>>) -> Box<PlacedAtomic> {
+pub(crate) fn place_atomic(style: &ComputedStyle, r: Box<BlockResult<'_>>) -> Box<PlacedAtomic> {
     let r = *r;
     let m = r.layout.dimensions.margin_box();
     let height = finite(m.height);

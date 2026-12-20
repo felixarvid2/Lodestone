@@ -282,6 +282,11 @@ impl Floats {
         y: f32,
         (cb_x, cbw): (f32, f32),
     ) -> (f32, f32) {
+        // The caller resolves the logical keywords; only the two physical sides are recorded.
+        let side = match side {
+            Float::Right | Float::InlineEnd => Float::Right,
+            _ => Float::Left,
+        };
         let (w, h) = (non_negative(w), non_negative(h));
         // Rule 5: not above the top of an earlier float (every float of the context precedes
         // this one in the source).
@@ -392,6 +397,31 @@ impl Floats {
             }
         }
         non_negative(finite(lowest - border_edge))
+    }
+}
+
+/// The used physical side of `float` in a containing block whose `direction` is rtl or not
+/// (CSS Logical Properties 1 §2.2: the mapping uses the writing mode and direction of the
+/// containing block; `inline-start` is the line-left side, `left` in `ltr` and `right` in `rtl`,
+/// and `inline-end` the line-right side). The physical keywords stay as they are; the sides a
+/// [`FloatRect`] records are always `Left` or `Right`.
+pub(crate) fn float_side(f: Float, rtl: bool) -> Float {
+    match f {
+        Float::InlineStart => {
+            if rtl {
+                Float::Right
+            } else {
+                Float::Left
+            }
+        }
+        Float::InlineEnd => {
+            if rtl {
+                Float::Left
+            } else {
+                Float::Right
+            }
+        }
+        other => other,
     }
 }
 
@@ -3520,7 +3550,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         );
         let m = r.layout.dimensions.margin_box();
         let (x, top) = self.floats.borrow_mut().place(
-            child.style.float,
+            float_side(child.style.float, cb.rtl),
             (m.width, m.height),
             y,
             (cb.x, cb.width),

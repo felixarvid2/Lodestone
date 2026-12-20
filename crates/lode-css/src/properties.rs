@@ -6137,6 +6137,8 @@ fn parse_specified(
                 "none" => Float::None,
                 "left" => Float::Left,
                 "right" => Float::Right,
+                "inline-start" => Float::InlineStart,
+                "inline-end" => Float::InlineEnd,
                 _ => return None,
             };
             spec(out, Prop::Float, Value::Float(v));

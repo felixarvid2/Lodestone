@@ -56,11 +56,29 @@
 //! inline content, selection and find highlights (which stay horizontal) are not supported in
 //! vertical inline content: the subtree is then laid out horizontally, as before.
 //!
-//! Not supported (the box is then laid out as a horizontal one, as before): floats, tables,
+//! `inline-block` boxes on a vertical line are atomic inlines. One with the container's writing
+//! mode is laid out in the transposed axes like the line (`width` is its block size, `height` its
+//! inline size, its baseline the baseline of its own lines); an orthogonal (horizontal) one is
+//! laid out in its own horizontal axes as a formatting context whose width is shrink-to-fit
+//! against the fallback available width (the vertical container's block size when definite, the
+//! initial containing block's width otherwise) and is placed on the line by its physical height,
+//! width and margins, with its block-end margin edge on the line's baseline (like an inline-block
+//! without lines in a horizontal line).
+//!
+//! Floats (`float: left | right | inline-start | inline-end`) of the same writing mode are laid
+//! out in the transposed axes: the float sides are line-relative (`left` and `inline-start` the
+//! line-left side, the physical top in both vertical modes; `right` and `inline-end` the physical
+//! bottom), the floats shorten the vertical lines they intersect and the lines continue beside
+//! them; `clear` follows the same sides. Floats inside an `inline-block` work the same. An
+//! orthogonal (horizontal) box, a replaced box and the vertical root itself do not float.
+//!
+//! Not supported (the box is then laid out as a horizontal one, as before): tables,
 //! flex, grid, multicol, list items, replaced boxes, out-of-flow, positioned, transformed or
 //! size-contained boxes, intrinsic size keywords, `direction: rtl`, a mixed writing mode in the
-//! subtree, a vertical box laid out as a flex or grid item, float or `inline-block`, a vertical
-//! `<html>` root, a vertical box beside floats, and more than [`MAX_VERTICAL_BOXES`] boxes,
+//! subtree (a vertical box of the other vertical mode included), an orthogonal (horizontal) child
+//! that floats, a vertical box laid out as a flex or grid item, float or `inline-block` in a
+//! horizontal parent, a vertical `<html>` root, a vertical box beside floats, and more than
+//! [`MAX_VERTICAL_BOXES`] boxes,
 //! [`MAX_VERTICAL_ITEMS`] inline items or [`MAX_VERTICAL_TEXT`] bytes of text in one subtree.
 //! A horizontal box inside a vertical one is itself supported only when it has no extra content
 //! (replaced boxes, list markers, collapsed table borders) and no out-of-flow boxes in its
@@ -85,6 +103,7 @@ use crate::block::{
 use crate::box_gen::{
     AtomicItem, BoxContent, BoxExtra, BoxNode, FirstLine, InlineItem, MAX_DEPTH, OpenItem,
 };
+use crate::inline::{PlacedAtomic, atomic_width, place_atomic};
 use crate::text_system::{TextSystem, finite, non_negative};
 use crate::{BoxKind, EdgeSizes, LayoutBox, LineBox, Point, Rect, translate};
 
@@ -153,7 +172,13 @@ fn inline_style_ok(s: &ComputedStyle, mode: WritingMode) -> bool {
 }
 
 /// Whether one inline item can be laid out in the transposed subtree.
-fn eligible_item(item: &InlineItem, mode: WritingMode, doc: &Document, b: &mut Budget) -> bool {
+fn eligible_item(
+    item: &InlineItem,
+    mode: WritingMode,
+    doc: &Document,
+    b: &mut Budget,
+    depth: usize,
+) -> bool {
     b.items = b.items.saturating_add(1);
     if b.items > MAX_VERTICAL_ITEMS {
         return false;
@@ -183,8 +208,78 @@ fn eligible_item(item: &InlineItem, mode: WritingMode, doc: &Document, b: &mut B
             o.abs.is_none() && o.first_line.is_none() && inline_style_ok(&o.style, mode)
         }
         InlineItem::Close | InlineItem::LineBreak => true,
-        // An `inline-block` is not supported in a vertical flow.
-        InlineItem::Atomic(_) => false,
+        InlineItem::Atomic(a) => eligible_atomic(&a.node, mode, doc, b, depth),
+    }
+}
+
+/// Whether an `inline-block` on a line (or in inline content) of the vertical subtree can be
+/// laid out: its own box with the container's writing mode or the horizontal one, no replaced
+/// content, no features that assume horizontal coordinates, and an eligible subtree.
+fn eligible_atomic(
+    b: &BoxNode,
+    mode: WritingMode,
+    doc: &Document,
+    budget: &mut Budget,
+    depth: usize,
+) -> bool {
+    budget.boxes += 1;
+    if budget.boxes > MAX_VERTICAL_BOXES || depth > MAX_DEPTH {
+        return false;
+    }
+    let s = &b.style;
+    let k = &s.size_keywords;
+    let no_keywords = [
+        &k.width,
+        &k.min_width,
+        &k.max_width,
+        &k.height,
+        &k.min_height,
+        &k.max_height,
+    ]
+    .iter()
+    .all(|k| **k == SizeKeyword::None);
+    let plain = b.kind == BoxKind::InlineBlock
+        && s.display == Display::InlineBlock
+        && (s.writing_mode == mode || s.writing_mode == WritingMode::HorizontalTb)
+        && s.direction == Direction::Ltr
+        && s.position == Position::Static
+        && s.float == Float::None
+        && s.column_span == lode_css::ColumnSpan::None
+        && s.transform.is_empty()
+        && s.filter.is_empty()
+        && s.backdrop_filter.is_empty()
+        && s.content_visibility == ContentVisibility::Visible
+        && s.container_type == ContainerType::Normal
+        && crate::block::size_containment(s) == (false, false)
+        && !s.is_multicol()
+        && s.aspect_ratio.is_none()
+        && s.line_clamp.is_none()
+        && !s.line_clamp_auto
+        && s.text_overflow == TextOverflow::Clip
+        && no_keywords
+        && b.extra.is_none()
+        && b.first_line.is_none()
+        && b.inline_relative.is_none()
+        && b.abs.is_empty();
+    if !plain {
+        return false;
+    }
+    let horizontal = s.writing_mode == WritingMode::HorizontalTb;
+    match &b.content {
+        BoxContent::Blocks(children) => children.iter().all(|c| {
+            if horizontal {
+                eligible_orthogonal(c, doc, budget, depth + 1)
+            } else {
+                eligible(c, mode, doc, budget, depth + 1)
+            }
+        }),
+        BoxContent::Inline(items) => items.iter().all(|i| {
+            if horizontal {
+                eligible_orthogonal_item(i, doc, budget, depth)
+            } else {
+                eligible_item(i, mode, doc, budget, depth)
+            }
+        }),
     }
 }
 
@@ -212,12 +307,14 @@ fn eligible(
     ]
     .iter()
     .all(|k| **k == SizeKeyword::None);
+    // An anonymous block keeps the inherited default style, whose `display` is `inline`.
     let plain = matches!(b.kind, BoxKind::Block | BoxKind::AnonymousBlock)
-        && s.display == Display::Block
+        && (s.display == Display::Block
+            || b.kind == BoxKind::AnonymousBlock && s.display == Display::Inline)
         && (s.writing_mode == mode || s.writing_mode == WritingMode::HorizontalTb)
         && s.direction == Direction::Ltr
         && s.position == Position::Static
-        && s.float == Float::None
+        && (s.float == Float::None || s.writing_mode != WritingMode::HorizontalTb)
         && s.column_span == lode_css::ColumnSpan::None
         && s.transform.is_empty()
         && s.filter.is_empty()
@@ -255,7 +352,9 @@ fn eligible(
         BoxContent::Blocks(children) => children
             .iter()
             .all(|c| eligible(c, mode, doc, budget, depth + 1)),
-        BoxContent::Inline(items) => items.iter().all(|i| eligible_item(i, mode, doc, budget)),
+        BoxContent::Inline(items) => items
+            .iter()
+            .all(|i| eligible_item(i, mode, doc, budget, depth)),
     }
 }
 
@@ -405,7 +504,22 @@ fn transpose_item(item: &InlineItem, mode: WritingMode) -> Option<InlineItem> {
         })),
         InlineItem::Close => InlineItem::Close,
         InlineItem::LineBreak => InlineItem::LineBreak,
-        InlineItem::Atomic(_) => return None,
+        InlineItem::Atomic(a) => {
+            let node = if a.node.style.writing_mode == WritingMode::HorizontalTb {
+                // An orthogonal (horizontal) inline-block: it is laid out in its own horizontal
+                // axes and placed into the transposed flow by its physical size (see
+                // `layout_orthogonal_atomic`); the transposed copy keeps the physical subtree
+                // and is marked like an orthogonal block child.
+                clone_physical(&a.node, true)?
+            } else {
+                transpose(&a.node, mode, None)?
+            };
+            InlineItem::Atomic(Box::new(AtomicItem {
+                node,
+                wrap: a.wrap,
+                intrinsic: std::cell::Cell::new(a.intrinsic.get()),
+            }))
+        }
     })
 }
 
@@ -555,11 +669,9 @@ impl Mapper {
     /// Maps a vertical line box and its content (a vertical column) to physical coordinates.
     /// Glyphs are rotated 90° clockwise, so the cross axis of the text is reversed within the
     /// column in both writing modes (in `vertical-rl` this matches the global mapping; in
-    /// `vertical-lr` the column order stays left to right).
+    /// `vertical-lr` the column order stays left to right). The atomic inline boxes on the line
+    /// are mapped separately (see [`Mapper::map`]).
     fn map_line(&self, line: &mut LineBox) -> bool {
-        if !line.atomics.is_empty() {
-            return false;
-        }
         let logical = line.rect;
         let physical = self.map_rect(logical);
         let slot = logical.height;
@@ -682,13 +794,45 @@ impl Mapper {
                         .zip(tchildren)
                         .all(|((child, node), tnode)| self.map(child, node, tnode))
             }
-            BoxContent::Inline(_) => {
-                matches!(tr.content, BoxContent::Inline(_))
-                    && l.children.is_empty()
-                    && l.lines.iter_mut().all(|line| self.map_line(line))
+            BoxContent::Inline(items) => {
+                let BoxContent::Inline(titems) = &tr.content else {
+                    return false;
+                };
+                if !l.children.is_empty() {
+                    return false;
+                }
+                let orig_atomics = atomic_nodes(items);
+                let tr_atomics = atomic_nodes(titems);
+                let mut k = 0;
+                for line in &mut l.lines {
+                    for ai in &mut line.atomics {
+                        let (Some(o), Some(t)) = (orig_atomics.get(k), tr_atomics.get(k)) else {
+                            return false;
+                        };
+                        k += 1;
+                        if !self.map(&mut ai.layout, o, t) {
+                            return false;
+                        }
+                    }
+                    if !self.map_line(line) {
+                        return false;
+                    }
+                }
+                k == orig_atomics.len() && k == tr_atomics.len()
             }
         }
     }
+}
+
+/// The `inline-block` nodes of an inline item list, in item order.
+fn atomic_nodes(items: &[InlineItem]) -> Vec<&BoxNode> {
+    items
+        .iter()
+        .filter_map(|i| match i {
+            InlineItem::Atomic(a) => Some(&a.node),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Most nested orthogonal flows laid out in one another (each level transposes its subtree).
@@ -809,6 +953,120 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         }))
     }
 
+    /// Lays out an orthogonal (horizontal) `inline-block` on a line of a vertical block
+    /// container (see the module comment): in its own horizontal axes as a formatting context
+    /// whose width is shrink-to-fit against the fallback available width (the vertical
+    /// container's block size `cb_height` when definite, the initial containing block's width
+    /// otherwise), and returns its placeholder on the transposed line by its physical height,
+    /// width and margins. The physical layout is kept in `vertical_orthogonal` under the pointer
+    /// of the transposed node `a.node`; the mapper puts it in place of the placeholder.
+    pub(crate) fn layout_orthogonal_atomic(
+        &self,
+        a: &AtomicItem,
+        cbw: f32,
+        cb_height: Option<f32>,
+    ) -> Option<Box<PlacedAtomic>> {
+        let mode = self.vertical_mode.get()?;
+        if self.vertical_depth.get() >= MAX_ORTHOGONAL_DEPTH {
+            return None;
+        }
+        let available = non_negative(cb_height.unwrap_or(self.icb_width));
+        let previous = self.vertical_mode.replace(None);
+        let width = atomic_width(self, a, available, Some(cbw));
+        let phys_cb = ContainingBlock {
+            x: 0.0,
+            width: available,
+            height: Some(non_negative(cbw)),
+            rtl: false,
+            trim_start: false,
+            trim_end: false,
+        };
+        let phys = self.layout_block(
+            &a.node,
+            phys_cb,
+            0.0,
+            CollapsedMargin::default(),
+            Flow::Atomic { width },
+        );
+        self.vertical_mode.set(previous);
+        let phys_layout = phys.layout;
+        let pd = phys_layout.dimensions;
+        // The placeholder in the transposed axes: logical width = physical height, logical
+        // height = physical width, the edges mapped through the writing mode (as for an
+        // orthogonal block child).
+        let mut s = (*a.node.style).clone();
+        s.writing_mode = WritingMode::HorizontalTb;
+        s.direction = Direction::Ltr;
+        s.position = Position::Static;
+        s.float = Float::None;
+        s.column_span = lode_css::ColumnSpan::None;
+        s.display = Display::InlineBlock;
+        s.box_sizing = BoxSizing::ContentBox;
+        s.width = LengthPercentageAuto::Px(non_negative(pd.content.height));
+        s.height = LengthPercentageAuto::Px(non_negative(pd.content.width));
+        s.min_width = LengthPercentageAuto::Auto;
+        s.max_width = LengthPercentageAuto::Auto;
+        s.min_height = LengthPercentageAuto::Auto;
+        s.max_height = LengthPercentageAuto::Auto;
+        s.size_keywords = Default::default();
+        s.aspect_ratio = None;
+        s.line_clamp = None;
+        s.line_clamp_auto = false;
+        s.text_overflow = TextOverflow::Clip;
+        s.content_visibility = ContentVisibility::Visible;
+        s.container_type = ContainerType::Normal;
+        let pad = sizes_to_logical(pd.padding, mode);
+        s.padding = Edges {
+            top: LengthPercentage::Px(pad.top),
+            bottom: LengthPercentage::Px(pad.bottom),
+            left: LengthPercentage::Px(pad.left),
+            right: LengthPercentage::Px(pad.right),
+        };
+        let border = sizes_to_logical(pd.border, mode);
+        s.border_width = Edges {
+            top: non_negative(border.top),
+            bottom: non_negative(border.bottom),
+            left: non_negative(border.left),
+            right: non_negative(border.right),
+        };
+        s.margin = to_logical(&a.node.style.margin, mode);
+        let synthetic = BoxNode {
+            kind: BoxKind::InlineBlock,
+            node: a.node.node,
+            order: a.node.order,
+            style: SharedStyle::new(s),
+            content: BoxContent::Blocks(Vec::new()),
+            extra: None,
+            abs: Vec::new(),
+            inline_relative: None,
+            first_line: None,
+        };
+        let logical_cb = ContainingBlock {
+            x: 0.0,
+            width: cbw,
+            height: cb_height,
+            rtl: false,
+            trim_start: false,
+            trim_end: false,
+        };
+        let placeholder = self.layout_block(
+            &synthetic,
+            logical_cb,
+            0.0,
+            CollapsedMargin::default(),
+            Flow::Atomic {
+                width: non_negative(pd.content.height),
+            },
+        );
+        let placed = place_atomic(&synthetic.style, placeholder);
+        let key = std::ptr::from_ref(&a.node) as usize;
+        let mut stack = self.vertical_orthogonal.borrow_mut();
+        let top = stack.last_mut()?;
+        top.insert(key, phys_layout);
+        drop(stack);
+        Some(placed)
+    }
+
     /// Lays out the vertical block container `b` (see the module comment) in normal flow of a
     /// horizontal parent whose content box is `cb`, after content ending at `y` with `incoming`
     /// margins. `None` when `b` is not supported here; the caller lays it out horizontally.
@@ -820,7 +1078,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         incoming: CollapsedMargin,
     ) -> Option<Box<BlockResult<'b>>> {
         let mode = b.style.writing_mode;
-        if !self.floats.borrow().is_empty() || self.vertical_depth.get() >= MAX_ORTHOGONAL_DEPTH {
+        if b.style.float != Float::None
+            || !self.floats.borrow().is_empty()
+            || self.vertical_depth.get() >= MAX_ORTHOGONAL_DEPTH
+        {
             return None;
         }
         let mut budget = Budget {

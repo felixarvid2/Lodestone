@@ -1205,6 +1205,8 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             Float::None => "none",
             Float::Left => "left",
             Float::Right => "right",
+            Float::InlineStart => "inline-start",
+            Float::InlineEnd => "inline-end",
         }
         .into()
     }),

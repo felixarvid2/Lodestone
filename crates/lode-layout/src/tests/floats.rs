@@ -702,3 +702,73 @@ fn hostile_clearances_stay_finite() {
     );
     assert!(c.width >= 0.0 && c.height >= 0.0, "{c:?}");
 }
+
+#[test]
+fn logical_float_values_follow_the_containing_block_direction() {
+    // CSS Logical Properties 1 §2.2: the mapping uses the containing block's direction.
+    // `inline-start` is the line-left side (`left` in `ltr`, `right` in `rtl`), `inline-end` the
+    // line-right side.
+    for (rtl, side, x) in [
+        (false, Float::InlineStart, 0.0),
+        (true, Float::InlineStart, 700.0),
+        (false, Float::InlineEnd, 700.0),
+        (true, Float::InlineEnd, 0.0),
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            with(block(), |s| {
+                s.direction = if rtl {
+                    lode_css::Direction::Rtl
+                } else {
+                    lode_css::Direction::Ltr
+                };
+            }),
+        );
+        let f = d.el(c, "div", sized_float(side, 100.0, 50.0));
+        let t = d.layout();
+        assert_eq!(
+            rect(get(&t, c)),
+            (0.0, 0.0, 800.0, 0.0),
+            "{side:?} rtl={rtl}"
+        );
+        assert_eq!(
+            rect(get(&t, f)),
+            (x, 0.0, 100.0, 50.0),
+            "{side:?} rtl={rtl}"
+        );
+    }
+}
+
+#[test]
+fn a_logical_float_shortens_the_lines_and_clears_like_a_physical_one() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "div", block());
+    d.el(p, "div", sized_float(Float::InlineStart, 100.0, 20.0));
+    d.text(p, "aaaa aaaa aaaa");
+    let clear = d.el(
+        p,
+        "div",
+        with(block(), |s| {
+            s.clear = Clear::Left;
+            s.height = LPA::Px(10.0);
+        }),
+    );
+    let t = d.layout();
+    // The `inline-start` float sits on the left in ltr: the text starts beside it and the
+    // cleared box goes below it.
+    assert_eq!(rect(get(&t, clear)), (0.0, 20.0, 800.0, 10.0));
+    let children = &get_any(&t, p).children;
+    let text = children
+        .iter()
+        .find(|b| !b.lines.is_empty())
+        .expect("text block");
+    assert!(
+        approx(text.lines[0].rect.x, 100.0),
+        "{:?}",
+        text.lines[0].rect
+    );
+}

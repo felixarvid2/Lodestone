@@ -491,3 +491,12 @@ fn baseline_alignments_serialize() {
         &[("justify-items", "normal"), ("justify-self", "auto")],
     );
 }
+
+#[test]
+fn logical_floats_serialize() {
+    // CSS Logical Properties 1 §2.2: the computed value is the specified keyword.
+    check("float:inline-start", &[("float", "inline-start")]);
+    check("float:inline-end", &[("float", "inline-end")]);
+    check("float:left", &[("float", "left")]);
+    check("float:none", &[("float", "none")]);
+}

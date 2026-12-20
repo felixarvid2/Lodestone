@@ -1309,18 +1309,24 @@ pub enum BoxDecorationBreak {
 }
 
 /// `float` (CSS 2.1 §9.5). Not inherited. A floated box is blockified (§9.7) and computes to
-/// `none` on an absolutely positioned box (§9.7). `inline-start` and `inline-end` are invalid.
+/// `none` on an absolutely positioned box (§9.7). `InlineStart` and `InlineEnd` are the logical
+/// keywords of CSS Logical Properties 1 §2.2; the mapping uses the writing mode and direction of
+/// the containing block: `inline-start` is the line-left side (`left` in `ltr`, `right` in `rtl`),
+/// `inline-end` the line-right side. In a vertical writing mode `left`/`inline-start` is the
+/// line-left side (the physical top) and `right`/`inline-end` the line-right side (the bottom).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum Float {
     #[default]
     None,
     Left,
     Right,
+    InlineStart,
+    InlineEnd,
 }
 
 /// `clear` (CSS 2.1 §9.5.2). Not inherited. It moves a block-level box down so that its top
 /// border edge is below the floats on the given side in the same block formatting context.
-/// `inline-start` and `inline-end` are invalid (there are no vertical writing modes).
+/// `inline-start` and `inline-end` are invalid.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum Clear {
     #[default]
