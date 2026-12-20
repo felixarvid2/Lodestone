@@ -69,6 +69,22 @@ fn backgrounds_keep_layer_order_and_url_quoting() {
     );
 }
 #[test]
+fn url_image_sources_serialize_as_urls() {
+    check(
+        r#"border-image-source: url('pic.png');
+        mask-image: url("m.png"), none, linear-gradient(#000,#fff);
+        mask-size: contain"#,
+        &[
+            ("border-image-source", r#"url("pic.png")"#),
+            (
+                "mask-image",
+                r#"url("m.png"), none, linear-gradient(rgb(0, 0, 0), rgb(255, 255, 255))"#,
+            ),
+            ("mask-size", "contain, contain, contain"),
+        ],
+    );
+}
+#[test]
 fn shadows_and_filter_lists_keep_current_color() {
     check("color:blue;box-shadow:inset 1px 2px 3px -4px, red 5px 6px;text-shadow:1px -2px;
         filter:blur(3px) contrast(75%) brightness(1.5) hue-rotate(.5turn) grayscale(10%) invert(.25) opacity(.5) saturate(2) sepia(1) drop-shadow(4px 5px);
@@ -79,6 +95,42 @@ fn shadows_and_filter_lists_keep_current_color() {
         ("backdrop-filter","blur(3px) contrast(0.75) brightness(1.5) hue-rotate(180deg) grayscale(0.1) invert(0.25) opacity(0.5) saturate(2) sepia(1) drop-shadow(rgb(0, 0, 255) 4px 5px 0px)"),
     ]);
 }
+#[test]
+fn object_view_box_shapes_serialize() {
+    check("object-view-box: none", &[("object-view-box", "none")]);
+    check(
+        "object-view-box: inset(10%)",
+        &[("object-view-box", "inset(10%)")],
+    );
+    check(
+        "object-view-box: inset(10px 20px 30px 40px)",
+        &[("object-view-box", "inset(10px 20px 30px 40px)")],
+    );
+    check(
+        "object-view-box: inset(5px round 3px)",
+        &[("object-view-box", "inset(5px)")],
+    );
+    check(
+        "object-view-box: rect(1px 10% 100px 50%)",
+        &[("object-view-box", "rect(1px 10% 100px 50%)")],
+    );
+    // `auto` computes to 0% (top, left) or 100% (right, bottom).
+    check(
+        "object-view-box: rect(auto 5px auto 10%)",
+        &[("object-view-box", "rect(0% 5px 100% 10%)")],
+    );
+    check(
+        "object-view-box: xywh(1px 10% 100px 50%)",
+        &[("object-view-box", "xywh(1px 10% 100px 50%)")],
+    );
+    // Pure length calc() serializes as px; mixed calc() stays a calc, and equal sides
+    // collapse like a margin.
+    check(
+        "object-view-box: inset(calc(1px + 2px) calc(50% - 10px))",
+        &[("object-view-box", "inset(3px calc(-10px + 50%))")],
+    );
+}
+
 #[test]
 fn clipping_and_mask_geometry() {
     check("clip-path:inset(5px 12% round 3px / 4px) content-box;object-position:25% 80%;
@@ -196,6 +248,18 @@ fn grid_tracks_names_areas_and_auto_placement() {
             ("fit-tolerance", "15%"),
             ("grid", ""),
         ],
+    );
+}
+
+#[test]
+fn underline_position_side_keywords_serialize() {
+    check(
+        "text-underline-position: left",
+        &[("text-underline-position", "left")],
+    );
+    check(
+        "text-underline-position: under; text-underline-position: right",
+        &[("text-underline-position", "right")],
     );
 }
 
@@ -426,4 +490,13 @@ fn baseline_alignments_serialize() {
         "justify-items:last baseline;justify-self:first baseline",
         &[("justify-items", "normal"), ("justify-self", "auto")],
     );
+}
+
+#[test]
+fn logical_floats_serialize() {
+    // CSS Logical Properties 1 §2.2: the computed value is the specified keyword.
+    check("float:inline-start", &[("float", "inline-start")]);
+    check("float:inline-end", &[("float", "inline-end")]);
+    check("float:left", &[("float", "left")]);
+    check("float:none", &[("float", "none")]);
 }

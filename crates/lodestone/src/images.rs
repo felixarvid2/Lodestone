@@ -72,9 +72,10 @@
 //! whole life of the page: the resource map is never emptied, so removing an image or changing
 //! its `src` does not free budget (no eviction).
 //!
-//! `background-image: url()` layers are loaded by [`load_backgrounds`] after the cascade, from
-//! the `url()`s of the boxes of the layout tree, through the same resource map (so the same
-//! limits, the same policy, one load per URL even when an `<img>` uses it too). They are
+//! `background-image: url()` layers, `border-image-source: url()` and `mask-image: url()` layers
+//! are loaded by [`load_backgrounds`] after the cascade, from the `url()`s of the boxes of the
+//! layout tree, through the same resource map (so the same limits, the same policy, one load
+//! per URL even when an `<img>` uses it too). They are
 //! absolute when they come from a style sheet (the sheet parser resolved them against the
 //! sheet's URL, or the document base for `<style>`); only the relative ones of `style`
 //! attributes are resolved here, against the document base URL.

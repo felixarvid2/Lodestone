@@ -618,6 +618,135 @@ fn invalid_object_fit_and_position_are_ignored() {
     assert_px(&f, 5, 5, WHITE);
 }
 
+// ---- object-view-box (CSS Images 5 §5.1) ----
+
+/// The 20 x 10 four-column image in an `<img>` with `display:block` and `style`.
+fn view_page(style: &str) -> Frame {
+    let (_v, f) = render_html(
+        &format!(
+            "<img src=\"{}\" style=\"display:block;{style}\">",
+            columns()
+        ),
+        60,
+        60,
+    );
+    f
+}
+
+#[test]
+fn object_view_box_inset_rect_and_xywh_crop_the_image() {
+    // inset(0 10px 0 0) keeps x 0..10 (red, lime), stretched to the 40 x 40 box.
+    let f = view_page("width:40px;height:40px;object-view-box:inset(0 10px 0 0)");
+    assert_px(&f, 5, 5, RED);
+    assert_px(&f, 15, 35, RED);
+    assert_px(&f, 25, 5, LIME);
+    assert_px(&f, 35, 35, LIME);
+    // rect(0px 15px 10px 5px) is the edge positions: x 5..15 (lime, blue).
+    let f = view_page("width:40px;height:40px;object-view-box:rect(0px 15px 10px 5px)");
+    assert_px(&f, 5, 20, LIME);
+    assert_px(&f, 35, 20, BLUE);
+    // xywh(10px 0px 10px 10px) is the corner and size: x 10..20 (blue, yellow).
+    let f = view_page("width:40px;height:40px;object-view-box:xywh(10px 0px 10px 10px)");
+    assert_px(&f, 5, 20, BLUE);
+    assert_px(&f, 35, 20, YELLOW);
+}
+
+#[test]
+fn object_view_box_auto_and_percentages_are_of_the_natural_size() {
+    // rect(auto auto 10px 5px): top 0, right 20 (100%), bottom 10px, left 5px: x 5..20.
+    let f = view_page("width:40px;height:40px;object-view-box:rect(auto auto 10px 5px)");
+    assert_px(&f, 5, 20, LIME);
+    assert_px(&f, 20, 20, BLUE);
+    assert_px(&f, 35, 20, YELLOW);
+    // 25% of 20 x 10 is 5 px and 2.5 px: x 5..15 (lime, blue), y 2.5..7.5.
+    let f = view_page("width:40px;height:40px;object-view-box:inset(25% 25% 25% 25%)");
+    assert_px(&f, 5, 20, LIME);
+    assert_px(&f, 35, 20, BLUE);
+}
+
+#[test]
+fn object_view_box_changes_the_natural_size() {
+    // No width or height: the box is the view box's 10 x 10 (x 10..20: blue, yellow).
+    let f = view_page("object-view-box:xywh(10px 0px 10px 10px)");
+    assert_px(&f, 2, 5, BLUE);
+    assert_px(&f, 7, 5, YELLOW);
+    assert_px(&f, 2, 9, BLUE);
+    assert_px(&f, 12, 5, WHITE);
+    assert_px(&f, 5, 12, WHITE);
+    // A lone width takes the view box's ratio: 10 x 5 at width 60 is 60 x 30.
+    let f = view_page("width:60px;object-view-box:xywh(10px 0px 10px 5px)");
+    assert_px(&f, 5, 10, BLUE);
+    assert_px(&f, 35, 10, YELLOW);
+    assert_px(&f, 5, 35, WHITE);
+    assert_px(&f, 35, 35, WHITE);
+    // left inset 5px: the box is 15 x 10 (lime, blue, yellow).
+    let f = view_page("object-view-box:inset(0 0 0 5px)");
+    assert_px(&f, 2, 5, LIME);
+    assert_px(&f, 7, 5, BLUE);
+    assert_px(&f, 12, 5, YELLOW);
+    assert_px(&f, 17, 5, WHITE);
+}
+
+#[test]
+fn object_view_box_with_object_fit_and_position() {
+    // cover: view 10 x 10 (blue, yellow) into 40 x 20 scales to 40 x 40, centred at y -10.
+    let f = view_page(
+        "width:40px;height:20px;object-fit:cover;\
+         object-view-box:xywh(10px 0px 10px 10px)",
+    );
+    assert_px(&f, 5, 5, BLUE);
+    assert_px(&f, 35, 5, YELLOW);
+    assert_px(&f, 5, 15, BLUE);
+    assert_px(&f, 35, 15, YELLOW);
+    assert_px(&f, 5, 25, WHITE);
+    // none: the 10 x 10 view box keeps its size, centred in the 40 x 40 box.
+    let f = view_page(
+        "width:40px;height:40px;object-fit:none;\
+         object-view-box:xywh(10px 0px 10px 10px)",
+    );
+    assert_px(&f, 17, 20, BLUE);
+    assert_px(&f, 22, 20, YELLOW);
+    assert_px(&f, 5, 20, WHITE);
+    assert_px(&f, 35, 20, WHITE);
+    // object-position moves the view box: left top puts it at (0, 0).
+    let f = view_page(
+        "width:40px;height:40px;object-fit:none;object-position:left top;\
+         object-view-box:xywh(10px 0px 10px 10px)",
+    );
+    assert_px(&f, 2, 5, BLUE);
+    assert_px(&f, 7, 5, YELLOW);
+    assert_px(&f, 15, 5, WHITE);
+}
+
+#[test]
+fn object_view_box_empty_outside_and_invalid() {
+    // inset offsets that overlap leave an empty view box: nothing paints.
+    let f = view_page("width:40px;height:40px;object-view-box:inset(0 10px 0 10px)");
+    assert_px(&f, 20, 20, WHITE);
+    // A view box that starts 5 px left of the image: only x 0..5 (red) exists and maps to
+    // the right half of the 40 x 20 box; the left half shows the background.
+    let f = view_page("width:40px;height:20px;object-view-box:xywh(-5px 0px 10px 10px)");
+    assert_px(&f, 5, 10, WHITE);
+    assert_px(&f, 18, 10, WHITE);
+    assert_px(&f, 22, 10, RED);
+    assert_px(&f, 35, 10, RED);
+    // Invalid shapes are ignored: the whole image is contained as before.
+    for bad in [
+        "circle(5px)",
+        "inset(1px 2px 3px 4px 5px)",
+        "xywh(0 0 -5px 5px)",
+    ] {
+        let f = view_page(&format!(
+            "width:40px;height:40px;object-fit:contain;object-view-box:{bad}"
+        ));
+        assert_px(&f, 5, 20, RED);
+        assert_px(&f, 15, 12, LIME);
+        assert_px(&f, 25, 28, BLUE);
+        assert_px(&f, 35, 20, YELLOW);
+        assert_px(&f, 5, 5, WHITE);
+    }
+}
+
 #[test]
 fn rounded_corners_still_clip_a_fitted_image() {
     let img = data_url(&solid(10, 10, RED));

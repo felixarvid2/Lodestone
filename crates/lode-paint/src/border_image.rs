@@ -1,12 +1,14 @@
-//! `border-image` painting (CSS Backgrounds 3 §6) for gradient sources.
+//! `border-image` painting (CSS Backgrounds 3 §6) for gradient and `url()` image sources.
 //!
 //! A gradient has no intrinsic size, so it is sized to the border image area (the border box
-//! grown by `border-image-outset`) and then cut into nine slices (§6.2). [`pieces`] lays the
-//! slices out in the area (§6.5, including the repeat modes) and [`BorderImageDraw`] paints
-//! every piece by mapping the gradient's source rectangle onto the piece's destination
-//! rectangle: linear and radial gradients are shaders whose transform does the mapping, a conic
-//! gradient is evaluated per pixel. Nothing is rasterised at the image's size, so the work is
-//! bounded by the surface and by [`MAX_BORDER_IMAGE_TILES`].
+//! grown by `border-image-outset`); a `url()` image keeps its natural (pixel) size. The image
+//! is cut into nine slices (§6.2). [`pieces`] lays the slices out in the area (§6.5,
+//! including the repeat modes) and [`BorderImageDraw`] paints every piece of a gradient by
+//! mapping the gradient's source rectangle onto the piece's destination rectangle: linear and
+//! radial gradients are shaders whose transform does the mapping, a conic gradient is evaluated
+//! per pixel. [`BorderImageImageDraw`] paints every piece of a decoded image the same way, with
+//! a bilinear pattern. Nothing is rasterised at the image's size, so the work is bounded by the
+//! surface and by [`MAX_BORDER_IMAGE_TILES`].
 
 use lode_css::{BorderImage, BorderImageOutset, BorderImageRepeat, BorderImageSlice};
 use lode_css::{BorderImageWidth, LengthPercentage};
@@ -20,11 +22,15 @@ use crate::{ColorStop, fade};
 /// `repeat`, `round` and `space` modes; a region that would need more is stretched instead.
 pub const MAX_BORDER_IMAGE_TILES: usize = 64;
 
-/// The layout of one border image: the border image area, the used slice offsets (image px)
-/// and the used border-image widths (px), both in top, right, bottom, left order.
+/// The layout of one border image: the border image area, the natural size of the source
+/// image (the area's for a gradient; the decoded pixel size for a `url()` image), the used
+/// slice offsets (image px) and the used border-image widths (px), both in top, right, bottom,
+/// left order.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) struct Geometry {
     pub area: Rect,
+    /// The source image's natural width and height (CSS px).
+    pub image: (f32, f32),
     pub slice: [f32; 4],
     pub widths: [f32; 4],
     pub fill: bool,
@@ -50,11 +56,36 @@ fn finite_pos(v: f32) -> f32 {
 }
 
 /// Resolves the computed `border-image-*` of a box with border box `border_box` and used border
-/// widths `border` (§6.3, §6.4). `None` when the area has no size or a value is not finite.
+/// widths `border` (§6.3, §6.4), for a gradient source (sized to the border image area). `None`
+/// when the area has no size or a value is not finite.
 pub(crate) fn geometry(
     style: &BorderImage,
     border_box: Rect,
     border: EdgeSizes,
+) -> Option<Geometry> {
+    geometry_with_source(style, border_box, border, None)
+}
+
+/// [`geometry`] for a `url()` image source with natural size `image` (width, height in CSS
+/// px): `border-image-slice` numbers and percentages are of the image's natural size and
+/// `border-image-width: auto` is the used width of the image slice (§6.3). `None` when the
+/// image's size is not positive and finite.
+pub(crate) fn geometry_with_image(
+    style: &BorderImage,
+    border_box: Rect,
+    border: EdgeSizes,
+    image: (f32, f32),
+) -> Option<Geometry> {
+    geometry_with_source(style, border_box, border, Some(image))
+}
+
+/// [`geometry`] for a gradient (`image_size` is `None`) or an image of natural size
+/// `image_size`.
+pub(crate) fn geometry_with_source(
+    style: &BorderImage,
+    border_box: Rect,
+    border: EdgeSizes,
+    image_size: Option<(f32, f32)>,
 ) -> Option<Geometry> {
     let bw = [border.top, border.right, border.bottom, border.left];
     let outset: [f32; 4] = std::array::from_fn(|i| match style.outset[i] {
@@ -73,8 +104,21 @@ pub(crate) fn geometry(
     if !finite || !(area.width > 0.0 && area.height > 0.0) {
         return None;
     }
-    // The image is the gradient sized to the area; vertical offsets are of its height.
+    // The source image's natural size: the area for a gradient (no intrinsic size), the
+    // decoded size for a `url()` image. Vertical offsets are of the image's height.
+    let (iw, ih) = match image_size {
+        Some((w, h)) if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 => (w, h),
+        Some(_) => return None,
+        None => (area.width, area.height),
+    };
     let dim = |side: usize| {
+        if side == TOP || side == BOTTOM {
+            ih
+        } else {
+            iw
+        }
+    };
+    let area_dim = |side: usize| {
         if side == TOP || side == BOTTOM {
             area.height
         } else {
@@ -92,10 +136,14 @@ pub(crate) fn geometry(
         finite_pos(match &style.width[i] {
             BorderImageWidth::Number(n) => n * bw[i],
             BorderImageWidth::Length(LengthPercentage::Px(p)) => *p,
-            BorderImageWidth::Length(LengthPercentage::Percent(p)) => p / 100.0 * dim(i),
-            BorderImageWidth::Length(LengthPercentage::Calc(c)) => c.resolve(dim(i)),
-            // A gradient has no intrinsic size: `border-width`.
-            BorderImageWidth::Auto => bw[i],
+            BorderImageWidth::Length(LengthPercentage::Percent(p)) => p / 100.0 * area_dim(i),
+            BorderImageWidth::Length(LengthPercentage::Calc(c)) => c.resolve(area_dim(i)),
+            // A gradient has no intrinsic size: `border-width`. An image uses the natural size
+            // of its slice.
+            BorderImageWidth::Auto => match image_size {
+                Some(_) => slice[i],
+                None => bw[i],
+            },
         })
     });
     // §6.4: widths that do not fit are scaled down together.
@@ -115,6 +163,7 @@ pub(crate) fn geometry(
     }
     Some(Geometry {
         area,
+        image: (iw, ih),
         slice,
         widths,
         fill: style.fill,
@@ -194,7 +243,7 @@ fn intersect(a: Rect, b: Rect) -> Option<Rect> {
 /// middle (only with `fill`), per CSS Backgrounds 3 §6.5.
 pub(crate) fn pieces(g: &Geometry) -> Vec<Piece> {
     let a = g.area;
-    let (iw, ih) = (a.width, a.height);
+    let (iw, ih) = g.image;
     let [st, sr, sb, sl] = g.slice;
     let [wt, wr, wb, wl] = g.widths;
     let mut out = Vec::new();
@@ -504,6 +553,83 @@ impl BorderImageDraw<'_> {
             Transform::identity(),
             None,
         );
+    }
+}
+
+/// A border image to paint from a decoded `url()` image: the nine slices of [`Geometry`]
+/// mapped onto the border image area, each piece the part `src` of the image (image px)
+/// scaled onto `dst` (document px) inside `clip`. Bilinear, like a background image.
+pub(crate) struct BorderImageImageDraw<'a> {
+    pub geometry: Geometry,
+    pub image: &'a lode_image::DecodedImage,
+    pub flat: f32,
+}
+
+impl BorderImageImageDraw<'_> {
+    /// Paints the border image; skips anything that is not finite.
+    pub(crate) fn draw(&self, pm: &mut Pixmap, ts: Transform) {
+        let g = &self.geometry;
+        let ok = [
+            g.area.x,
+            g.area.y,
+            g.area.width,
+            g.area.height,
+            g.image.0,
+            g.image.1,
+            self.flat,
+        ]
+        .iter()
+        .chain(&g.slice)
+        .chain(&g.widths)
+        .all(|v| v.is_finite());
+        if !ok || self.flat <= 0.0 || self.image.width() == 0 || self.image.height() == 0 {
+            return;
+        }
+        let Some(src) = tiny_skia::PixmapRef::from_bytes(
+            self.image.rgba(),
+            self.image.width(),
+            self.image.height(),
+        ) else {
+            return;
+        };
+        for piece in pieces(g) {
+            let (fx, fy) = (
+                piece.dst.width / piece.src.width,
+                piece.dst.height / piece.src.height,
+            );
+            if !(fx.is_finite() && fy.is_finite() && fx > 0.0 && fy > 0.0) {
+                continue;
+            }
+            let map = Transform::from_row(
+                fx,
+                0.0,
+                0.0,
+                fy,
+                piece.dst.x - fx * piece.src.x,
+                piece.dst.y - fy * piece.src.y,
+            );
+            let Some(area) = tiny_skia::Rect::from_xywh(
+                piece.clip.x,
+                piece.clip.y,
+                piece.clip.width,
+                piece.clip.height,
+            ) else {
+                continue;
+            };
+            let paint = Paint {
+                shader: tiny_skia::Pattern::new(
+                    src,
+                    tiny_skia::SpreadMode::Pad,
+                    tiny_skia::FilterQuality::Bilinear,
+                    self.flat.min(1.0),
+                    map,
+                ),
+                // Neighbouring pieces meet on pixel boundaries without seams.
+                anti_alias: false,
+                ..Paint::default()
+            };
+            pm.fill_rect(area, &paint, ts, None);
+        }
     }
 }
 

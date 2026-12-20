@@ -48,6 +48,7 @@ impl ImageAnimations {
         for item in items {
             let image = match item {
                 lode_paint::DisplayItem::Image { image, .. }
+                | lode_paint::DisplayItem::ImageView { image, .. }
                 | lode_paint::DisplayItem::BackgroundImage { image, .. } => image,
                 _ => continue,
             };

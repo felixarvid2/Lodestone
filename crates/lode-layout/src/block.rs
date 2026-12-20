@@ -282,6 +282,11 @@ impl Floats {
         y: f32,
         (cb_x, cbw): (f32, f32),
     ) -> (f32, f32) {
+        // The caller resolves the logical keywords; only the two physical sides are recorded.
+        let side = match side {
+            Float::Right | Float::InlineEnd => Float::Right,
+            _ => Float::Left,
+        };
         let (w, h) = (non_negative(w), non_negative(h));
         // Rule 5: not above the top of an earlier float (every float of the context precedes
         // this one in the source).
@@ -392,6 +397,31 @@ impl Floats {
             }
         }
         non_negative(finite(lowest - border_edge))
+    }
+}
+
+/// The used physical side of `float` in a containing block whose `direction` is rtl or not
+/// (CSS Logical Properties 1 §2.2: the mapping uses the writing mode and direction of the
+/// containing block; `inline-start` is the line-left side, `left` in `ltr` and `right` in `rtl`,
+/// and `inline-end` the line-right side). The physical keywords stay as they are; the sides a
+/// [`FloatRect`] records are always `Left` or `Right`.
+pub(crate) fn float_side(f: Float, rtl: bool) -> Float {
+    match f {
+        Float::InlineStart => {
+            if rtl {
+                Float::Right
+            } else {
+                Float::Left
+            }
+        }
+        Float::InlineEnd => {
+            if rtl {
+                Float::Left
+            } else {
+                Float::Right
+            }
+        }
+        other => other,
     }
 }
 
@@ -2477,7 +2507,7 @@ fn float_width<T: TextSystem>(
     );
     // A replaced element's width follows the replaced sizing rules (CSS 2.2 §10.3.2).
     if let Some(r) = child.replaced() {
-        return crate::replaced::used_size(style, r.natural(), Some(cbw), cbh).0;
+        return crate::replaced::used_size(style, r.natural(style), Some(cbw), cbh).0;
     }
     let limits = (sizes.min.unwrap_or(0.0), sizes.max.unwrap_or(MAX_COORD));
     let definite = sizes
@@ -2721,7 +2751,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // A replaced block-level box in normal flow takes its width from the replaced sizing
         // rules (CSS 2.2 §10.3.4) and then the margin rules of §10.3.3, which the table flow
         // runs for a decided width (auto margins centre the box).
-        let replaced = b.replaced().map(|r| r.natural());
+        let replaced = b.replaced().map(|r| r.natural(&self.style_of(b)));
         let flow = match (replaced, flow) {
             (Some(nat), Flow::Normal) => Flow::Table {
                 width: crate::replaced::used_size(
@@ -3414,7 +3444,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let mut min = limits.0;
         if let Some(r) = child.replaced() {
             // A replaced box has its used width from the replaced sizing rules (§10.3.4).
-            let w = crate::replaced::used_size(style, r.natural(), Some(cb.width), cb.height).0;
+            let w =
+                crate::replaced::used_size(style, r.natural(style), Some(cb.width), cb.height).0;
             fixed = Some(w);
         }
         if style.display == Display::Table {
@@ -3522,7 +3553,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         );
         let m = r.layout.dimensions.margin_box();
         let (x, top) = self.floats.borrow_mut().place(
-            child.style.float,
+            float_side(child.style.float, cb.rtl),
             (m.width, m.height),
             y,
             (cb.x, cb.width),
@@ -4612,9 +4643,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             // "semi-replaced" element) and a frame keep the equation of §10.3.7 instead:
             // their `auto` width stretches or shrinks between the offsets, and a control
             // without an intrinsic width would otherwise collapse to nothing.
-            r.image
-                .as_ref()
-                .map(|_| crate::replaced::used_size(style, r.natural(), Some(cbw), Some(cbh)).0)
+            r.image.as_ref().map(|_| {
+                crate::replaced::used_size(style, r.natural(style), Some(cbw), Some(cbh)).0
+            })
         });
         let fit_width = (pa.is_some() && !stretch_h && width_value.is_none())
             .then(|| shrink(cbw - ins_l - ins_r - ml.unwrap_or(0.0) - mr.unwrap_or(0.0) - hedges));

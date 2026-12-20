@@ -11,8 +11,9 @@ use crate::clip_path::{SpecClipPath, parse_clip_path};
 use crate::counter_style::parse_list_style_type_token;
 use crate::custom::{CustomValue, PendingValue};
 use crate::filter::{SpecFilter, parse_backdrop_filter, parse_filter};
-use crate::gradient::{SpecAxis, SpecGradient, SpecPoint, split_commas};
+use crate::gradient::{SpecAxis, SpecPoint, split_commas};
 use crate::mask;
+use crate::object_view_box::{SpecViewBox, parse_view_box};
 use crate::parser::skip_block;
 use crate::tokenizer::Token;
 use crate::transform::{SpecFn, parse_transform, parse_transform_origin};
@@ -244,6 +245,7 @@ pub(crate) enum Prop {
     TextOrientation,
     ObjectFit,
     ObjectPosition,
+    ObjectViewBox,
     ImageRendering,
     ImageOrientation,
     ScrollMarginTop,
@@ -476,6 +478,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::TextOrientation,
     Prop::ObjectFit,
     Prop::ObjectPosition,
+    Prop::ObjectViewBox,
     Prop::ImageRendering,
     Prop::ImageOrientation,
     Prop::ScrollMarginTop,
@@ -935,7 +938,7 @@ pub(crate) enum Value {
     TextEmphasisStyle(crate::TextEmphasisStyle),
     TextEmphasisPosition(crate::TextEmphasisPosition),
     /// `border-image-source`: `None` is `none`.
-    BorderImageSource(Option<SpecGradient>),
+    BorderImageSource(Option<border_image::SpecSource>),
     BorderImageSlice(SpecSlice),
     BorderImageWidth([SpecWidth; 4]),
     BorderImageOutset([SpecOutset; 4]),
@@ -1009,8 +1012,8 @@ pub(crate) enum Value {
     GridLanesDirection(crate::GridLanesDirection),
     FitTolerance(SpecFitTolerance),
     GridLine(GridLine),
-    /// `mask-image` layers, top-most first; `None` is a `none` layer (gradients only).
-    BackgroundImage(Vec<Option<SpecGradient>>),
+    /// `mask-image` layers, top-most first; `None` is a `none` layer.
+    MaskImage(Vec<Option<border_image::SpecSource>>),
     /// `background-image` layers, top-most first; `None` is a `none` layer.
     BgImage(Vec<Option<background::SpecImg>>),
     /// `background-size` layers.
@@ -1057,6 +1060,8 @@ pub(crate) enum Value {
     ObjectFit(crate::ObjectFit),
     /// `object-position`.
     ObjectPosition(SpecPoint),
+    /// `object-view-box`: `None` for `none`.
+    ObjectViewBox(Option<SpecViewBox>),
     /// `image-rendering`.
     ImageRendering(crate::ImageRendering),
     /// `image-orientation`.
@@ -2267,6 +2272,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "aspect-ratio" => vec![Prop::AspectRatio],
         "object-fit" => vec![Prop::ObjectFit],
         "object-position" => vec![Prop::ObjectPosition],
+        "object-view-box" => vec![Prop::ObjectViewBox],
         "image-rendering" => vec![Prop::ImageRendering],
         "image-orientation" => vec![Prop::ImageOrientation],
         "accent-color" => vec![Prop::AccentColor],
@@ -5563,7 +5569,7 @@ fn parse_specified(
         "mask-image" => spec(
             out,
             Prop::MaskImage,
-            Value::BackgroundImage(mask::parse_image(toks)?),
+            Value::MaskImage(mask::parse_image(toks)?),
         ),
         "mask-mode" => spec(
             out,
@@ -5605,7 +5611,7 @@ fn parse_specified(
             spec(
                 out,
                 Prop::MaskImage,
-                Value::BackgroundImage(l.iter().map(|x| x.image.clone()).collect()),
+                Value::MaskImage(l.iter().map(|x| x.image.clone()).collect()),
             );
             spec(
                 out,
@@ -5697,6 +5703,11 @@ fn parse_specified(
             out,
             Prop::ObjectPosition,
             Value::ObjectPosition(crate::gradient::parse_position(toks)?),
+        ),
+        "object-view-box" => spec(
+            out,
+            Prop::ObjectViewBox,
+            Value::ObjectViewBox(parse_view_box(toks)?),
         ),
         "image-rendering" => {
             // `smooth` and `high-quality` are hints for the default smoothing.
@@ -6060,6 +6071,8 @@ fn parse_specified(
             Value::TextUnderlinePosition(match kw(one()?)?.as_str() {
                 "auto" => crate::TextUnderlinePosition::Auto,
                 "under" => crate::TextUnderlinePosition::Under,
+                "left" => crate::TextUnderlinePosition::Left,
+                "right" => crate::TextUnderlinePosition::Right,
                 _ => return None,
             }),
         ),
@@ -6124,6 +6137,8 @@ fn parse_specified(
                 "none" => Float::None,
                 "left" => Float::Left,
                 "right" => Float::Right,
+                "inline-start" => Float::InlineStart,
+                "inline-end" => Float::InlineEnd,
                 _ => return None,
             };
             spec(out, Prop::Float, Value::Float(v));

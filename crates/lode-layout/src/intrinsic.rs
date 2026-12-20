@@ -257,7 +257,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         style: &ComputedStyle,
         r: &crate::replaced::ReplacedContent,
     ) -> Intrinsic {
-        let (w, _) = crate::replaced::used_size(style, r.natural(), None, None);
+        let (w, _) = crate::replaced::used_size(style, r.natural(style), None, None);
         Intrinsic::new(w, w)
     }
 

@@ -8,6 +8,7 @@ use lode_image::DecodedImage;
 
 use super::*;
 use crate::{ControlMark, ImageMap};
+use lode_css::ObjectViewBox;
 
 fn image(w: u32, h: u32) -> Arc<DecodedImage> {
     Arc::new(
@@ -552,4 +553,150 @@ fn out_of_flow_given_width_still_overrides_the_natural_one() {
         s.inset.right = LPA::Px(48.0);
     });
     assert_eq!(size_of(&b), (30.0, 20.0));
+}
+
+// ---- object-view-box (CSS Images 5 §5.1) ----
+
+fn inset(top: f32, right: f32, bottom: f32, left: f32) -> Option<ObjectViewBox> {
+    Some(ObjectViewBox::Inset {
+        top: LP::Px(top),
+        right: LP::Px(right),
+        bottom: LP::Px(bottom),
+        left: LP::Px(left),
+    })
+}
+
+fn pct(v: f32) -> LP {
+    LP::Percent(v)
+}
+
+#[test]
+fn object_view_box_replaces_the_natural_size_and_ratio() {
+    // inset(): the offsets come off the four edges.
+    let b = img_box(Some((40, 20)), |s| {
+        s.object_view_box = inset(5.0, 10.0, 5.0, 0.0);
+    });
+    assert_eq!(size_of(&b), (30.0, 10.0));
+    // rect(): top and bottom are distances from the top edge, right and left from the left.
+    let b = img_box(Some((40, 20)), |s| {
+        s.object_view_box = Some(ObjectViewBox::Rect {
+            top: LP::Px(2.0),
+            right: LP::Px(30.0),
+            bottom: LP::Px(12.0),
+            left: LP::Px(5.0),
+        });
+    });
+    assert_eq!(size_of(&b), (25.0, 10.0));
+    // xywh(): the corner and the size.
+    let xywh = Some(ObjectViewBox::Xywh {
+        x: LP::Px(5.0),
+        y: LP::Px(2.0),
+        width: LP::Px(10.0),
+        height: LP::Px(4.0),
+    });
+    let b = img_box(Some((40, 20)), |s| s.object_view_box = xywh.clone());
+    assert_eq!(size_of(&b), (10.0, 4.0));
+    // A lone width takes the view box's ratio (10 : 4), and a lone height too.
+    let b = img_box(Some((40, 20)), |s| {
+        s.object_view_box = xywh.clone();
+        s.width = LPA::Px(60.0);
+    });
+    assert_eq!(size_of(&b), (60.0, 24.0));
+    let b = img_box(Some((40, 20)), |s| {
+        s.object_view_box = xywh.clone();
+        s.height = LPA::Px(20.0);
+    });
+    assert_eq!(size_of(&b), (50.0, 20.0));
+    // Both given sizes stretch the view box as before.
+    let b = img_box(Some((40, 20)), |s| {
+        s.object_view_box = xywh;
+        s.width = LPA::Px(7.0);
+        s.height = LPA::Px(90.0);
+    });
+    assert_eq!(size_of(&b), (7.0, 90.0));
+}
+
+#[test]
+fn object_view_box_percentages_resolve_against_the_natural_size() {
+    // 80 x 40 natural: inset(10% 20% 30% 40%) -> x 32..64, y 4..28.
+    let b = img_box(Some((80, 40)), |s| {
+        s.object_view_box = Some(ObjectViewBox::Inset {
+            top: pct(10.0),
+            right: pct(20.0),
+            bottom: pct(30.0),
+            left: pct(40.0),
+        });
+    });
+    assert_eq!(size_of(&b), (32.0, 24.0));
+    // rect() with auto on all four sides is the whole natural box.
+    let b = img_box(Some((40, 20)), |s| {
+        s.object_view_box = Some(ObjectViewBox::Rect {
+            top: pct(0.0),
+            right: pct(100.0),
+            bottom: pct(100.0),
+            left: pct(0.0),
+        });
+    });
+    assert_eq!(size_of(&b), (40.0, 20.0));
+    // rect(10% 75% 90% 25%) on 80 x 40: y 4..36, x 20..60.
+    let b = img_box(Some((80, 40)), |s| {
+        s.object_view_box = Some(ObjectViewBox::Rect {
+            top: pct(10.0),
+            right: pct(75.0),
+            bottom: pct(90.0),
+            left: pct(25.0),
+        });
+    });
+    assert_eq!(size_of(&b), (40.0, 32.0));
+}
+
+#[test]
+fn object_view_box_with_density_uses_the_css_natural_size() {
+    // 40 x 20 pixels at density 2 is 20 x 10 CSS px; the view box is cut from that.
+    let img = image(40, 20);
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, Some(400.0));
+    let mut s = inline();
+    s.object_view_box = inset(0.0, 5.0, 0.0, 5.0);
+    let el = d.el(p, "img", s);
+    let mut images = ImageMap::new();
+    images.insert(el, crate::ImageEntry::loaded(img, 2.0));
+    let t = layout_images(&d.doc, &d.styles, &FakeText, VIEWPORT, None, &images);
+    let b = get_any(&t, el);
+    assert_eq!(size_of(b), (10.0, 10.0));
+    // The same pixels at density 1 are 40 x 20 CSS px: the view box is 30 x 20.
+    let img = image(40, 20);
+    let b = image_box(img, |s| s.object_view_box = inset(0.0, 5.0, 0.0, 5.0));
+    assert_eq!(size_of(&b), (30.0, 20.0));
+}
+
+#[test]
+fn object_view_box_empty_outside_and_broken_cases() {
+    // An empty view box (offsets that overlap) has no area: a lone width still applies and
+    // the height is the (empty) natural height.
+    let b = img_box(Some((40, 20)), |s| {
+        s.object_view_box = inset(0.0, 60.0, 0.0, 0.0);
+    });
+    assert_eq!(size_of(&b), (0.0, 20.0));
+    let b = img_box(Some((40, 20)), |s| {
+        s.object_view_box = inset(0.0, 60.0, 0.0, 0.0);
+        s.width = LPA::Px(10.0);
+    });
+    assert_eq!(size_of(&b), (10.0, 20.0));
+    // A view box that starts outside the image keeps its own size for layout.
+    let b = img_box(Some((20, 10)), |s| {
+        s.object_view_box = Some(ObjectViewBox::Xywh {
+            x: LP::Px(-5.0),
+            y: LP::Px(0.0),
+            width: LP::Px(10.0),
+            height: LP::Px(10.0),
+        });
+    });
+    assert_eq!(size_of(&b), (10.0, 10.0));
+    // A broken image has no natural size: the property has no effect.
+    let b = img_box(None, |s| {
+        s.object_view_box = inset(0.0, 10.0, 0.0, 0.0);
+    });
+    assert_eq!(size_of(&b), (0.0, 0.0));
 }

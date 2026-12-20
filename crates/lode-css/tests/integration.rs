@@ -81,6 +81,8 @@ mod multicol;
 mod nesting;
 #[path = "node_ids.rs"]
 mod node_ids;
+#[path = "object_view_box.rs"]
+mod object_view_box;
 #[path = "overflow_clip_margin.rs"]
 mod overflow_clip_margin;
 #[path = "page_and_palette.rs"]

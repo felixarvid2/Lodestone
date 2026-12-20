@@ -608,19 +608,33 @@ fn compute_mask(
         }
     }
     let pm = &parent.mask;
-    let images: Vec<Option<Gradient>> = mask_list(
+    // Each layer's image: its gradient, or the URL of an image reference.
+    type MaskImage = (Option<Gradient>, Option<std::sync::Arc<str>>);
+    let images: Vec<MaskImage> = mask_list(
         cascaded,
         Prop::MaskImage,
-        || pm.iter().map(|l| l.image.clone()).collect(),
+        || {
+            pm.iter()
+                .map(|l| (l.image.clone(), l.url.clone()))
+                .collect()
+        },
         |v| match v {
-            Value::BackgroundImage(l) => l
+            Value::MaskImage(l) => l
                 .iter()
-                .map(|g| g.as_ref().map(|g| g.compute(ctx, color, dark)))
+                .map(|s| match s {
+                    None => (None, None),
+                    Some(crate::border_image::SpecSource::Gradient(g)) => {
+                        (Some(g.compute(ctx, color, dark)), None)
+                    }
+                    Some(crate::border_image::SpecSource::Url(u)) => {
+                        (None, Some(std::sync::Arc::from(u.as_str())))
+                    }
+                })
                 .collect(),
             _ => Vec::new(),
         },
     );
-    if images.iter().all(Option::is_none) {
+    if images.iter().all(|(g, u)| g.is_none() && u.is_none()) {
         return Vec::new();
     }
     let modes = mask_list(
@@ -707,8 +721,9 @@ fn compute_mask(
     images
         .into_iter()
         .enumerate()
-        .map(|(i, image)| MaskLayerStyle {
+        .map(|(i, (image, url))| MaskLayerStyle {
             image,
+            url,
             mode: at(&modes, i, MaskMode::MatchSource),
             size: at(
                 &sizes,
@@ -937,10 +952,17 @@ fn compute_border_image(
 ) -> BorderImage {
     let mut b = BorderImage::default();
     match act(cascaded, Prop::BorderImageSource) {
-        Act::Inherit => b.source = parent.border_image.source.clone(),
-        Act::Value(Value::BorderImageSource(g)) => {
-            b.source = g.as_ref().map(|g| g.compute(ctx, color, dark));
+        Act::Inherit => {
+            b.source = parent.border_image.source.clone();
+            b.source_url = parent.border_image.source_url.clone();
         }
+        Act::Value(Value::BorderImageSource(s)) => match s {
+            Some(crate::border_image::SpecSource::Gradient(g)) => {
+                b.source = Some(g.compute(ctx, color, dark));
+            }
+            Some(crate::border_image::SpecSource::Url(u)) => b.source_url = Some(u.as_str().into()),
+            None => {}
+        },
         _ => {}
     }
     match act(cascaded, Prop::BorderImageSlice) {
@@ -1049,6 +1071,55 @@ fn resolve_clip_path(c: &SpecClipPath, ctx: &Ctx) -> crate::ClipPath {
     crate::ClipPath {
         shape,
         geometry_box: c.geometry_box,
+    }
+}
+
+/// The computed `object-view-box` shape (CSS Images 5 §5.1): lengths resolved, `rect()`'s
+/// `auto` as `0%` (top, left) or `100%` (right, bottom), percentages kept for layout and
+/// paint.
+fn resolve_view_box(v: &crate::object_view_box::SpecViewBox, ctx: &Ctx) -> crate::ObjectViewBox {
+    use crate::ObjectViewBox;
+    let l = |p: &Lp| resolve_lp(p, ctx);
+    match v {
+        crate::object_view_box::SpecViewBox::Inset {
+            top,
+            right,
+            bottom,
+            left,
+        } => ObjectViewBox::Inset {
+            top: l(top),
+            right: l(right),
+            bottom: l(bottom),
+            left: l(left),
+        },
+        crate::object_view_box::SpecViewBox::Rect {
+            top,
+            right,
+            bottom,
+            left,
+        } => {
+            let edge = |v: &Option<Lp>, auto: f32| match v {
+                Some(p) => l(p),
+                None => LengthPercentage::Percent(auto),
+            };
+            ObjectViewBox::Rect {
+                top: edge(top, 0.0),
+                right: edge(right, 100.0),
+                bottom: edge(bottom, 100.0),
+                left: edge(left, 0.0),
+            }
+        }
+        crate::object_view_box::SpecViewBox::Xywh {
+            x,
+            y,
+            width,
+            height,
+        } => ObjectViewBox::Xywh {
+            x: l(x),
+            y: l(y),
+            width: l(width),
+            height: l(height),
+        },
     }
 }
 
@@ -3284,6 +3355,11 @@ fn compute_element_into(
             }
         }
         Act::Initial | Act::Value(_) => GradientPoint::CENTER,
+    };
+    s.object_view_box = match act(cascaded, Prop::ObjectViewBox) {
+        Act::Inherit => parent.object_view_box.clone(),
+        Act::Value(Value::ObjectViewBox(Some(v))) => Some(resolve_view_box(v, &ctx)),
+        Act::Initial | Act::Value(_) => None,
     };
     s.image_rendering = match act(cascaded, Prop::ImageRendering) {
         Act::Inherit => parent.image_rendering,

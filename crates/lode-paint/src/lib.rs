@@ -113,7 +113,9 @@ pub use filter::{
     filter_bounds, filter_growth,
 };
 pub use gradient::{ColorStop, GradientShape};
-pub use mask::{MAX_MASK_PIXELS, MAX_MASK_TILES, MAX_MASK_WORK, MaskGradient, MaskLayer};
+pub use mask::{
+    MAX_MASK_PIXELS, MAX_MASK_TILES, MAX_MASK_WORK, MaskGradient, MaskImage, MaskLayer,
+};
 pub use transform::Matrix;
 
 use std::collections::HashMap;
@@ -450,6 +452,20 @@ pub enum DisplayItem {
         gradient_repeat: bool,
         stops: Vec<ColorStop>,
     },
+    /// A `border-image` with a `url()` image source (CSS Backgrounds 3 §6): `rect` is the
+    /// border image area, `slice` the slice offsets in image px and `widths` the used
+    /// border-image widths (px, already scaled to fit); `image` is the decoded image, whose
+    /// natural size is its pixel size. The nine parts are drawn as for
+    /// [`DisplayItem::BorderImage`], with each slice of the image scaled onto its piece.
+    /// Not clipped by `border-radius`.
+    BorderImageUrl {
+        rect: Rect,
+        slice: [f32; 4],
+        widths: [f32; 4],
+        fill: bool,
+        repeat: [lode_css::BorderImageRepeat; 2],
+        image: std::sync::Arc<lode_image::DecodedImage>,
+    },
     /// A replaced element's image (`<img>`), drawn at `dest` and clipped to `rect` (the
     /// element's content box, in document px); `dest` is the image's place inside the box from
     /// `object-fit` and `object-position` (equal to `rect` for `fill`). Drawn with `rendering`
@@ -459,6 +475,19 @@ pub enum DisplayItem {
     Image {
         rect: Rect,
         dest: Rect,
+        rendering: lode_css::ImageRendering,
+        image: std::sync::Arc<lode_image::DecodedImage>,
+        radii: CornerRadii,
+    },
+    /// A replaced element's image with an `object-view-box` (CSS Images 5 §5.1): like
+    /// [`DisplayItem::Image`], but only the part of the image inside `view` (a rectangle in
+    /// image pixels, which may extend past the image; outside the image is transparent) is
+    /// drawn. `dest` places the view box, whose size is the element's natural size for
+    /// `object-fit` and `object-position`. See the `image` module.
+    ImageView {
+        rect: Rect,
+        dest: Rect,
+        view: Rect,
         rendering: lode_css::ImageRendering,
         image: std::sync::Arc<lode_image::DecodedImage>,
         radii: CornerRadii,
@@ -1722,9 +1751,10 @@ pub fn build_display_list_with_hits(tree: &lode_layout::LayoutTree) -> (DisplayL
     build_display_list_with_images(tree, &BackgroundImages::new())
 }
 
-/// The decoded images of `background-image: url()` layers, keyed by the URL string as it is in
-/// [`lode_css::ComputedStyle::background_urls`]. A layer whose URL is not in the map (not
-/// loaded, broken) paints nothing.
+/// The decoded images of `url()` image references (`background-image`, `border-image` and
+/// `mask-image`), keyed by the URL string as it is in [`lode_css::ComputedStyle::background_urls`]
+/// and the other URL lists. A reference whose URL is not in the map (not loaded, broken)
+/// paints nothing.
 pub type BackgroundImages = HashMap<std::sync::Arc<str>, std::sync::Arc<lode_image::DecodedImage>>;
 
 /// The painted nested document of an `<iframe>` (a replaced box with
@@ -1888,7 +1918,7 @@ fn build_lists(
                 let mask = if b.style.mask.is_empty() {
                     None
                 } else {
-                    match mask_layers(b, &d) {
+                    match mask_layers(b, &d, images) {
                         Some(m) => Some(m),
                         None => continue,
                     }
@@ -2174,15 +2204,18 @@ fn paint_head<'a>(
     let w = b.style.border_width;
     let styles = b.style.border_style;
     let solid = |wd: f32, st: BorderStyle| wd > 0.0 && st.paints();
-    // A gradient border image replaces the border styles' painting (the widths still lay out).
+    // A `border-image` (gradient or loaded `url()` image) replaces the border styles' painting
+    // (the widths still lay out).
     let border_image = if has_area {
-        border_image_item(b, rect)
+        border_image_item(b, rect, images)
     } else {
         None
     };
     if let Some(item) = border_image {
         let extent = match &item {
-            DisplayItem::BorderImage { rect, .. } => Extent::of_rect(*rect),
+            DisplayItem::BorderImage { rect, .. } | DisplayItem::BorderImageUrl { rect, .. } => {
+                Extent::of_rect(*rect)
+            }
             _ => None,
         };
         out.push(item, extent);
@@ -2231,25 +2264,64 @@ fn paint_head<'a>(
                 .inset(dims.border)
                 .inset(dims.padding)
                 .scaled_to_fit(content.width, content.height);
-            out.push(
-                DisplayItem::Image {
+            // The density of the image: the chosen `srcset` source's for a replaced element
+            // (the same clamp as layout), else the `content: image-set()` resolution.
+            let d = match b.replaced.as_ref() {
+                Some(r) if r.image.is_some() => {
+                    if r.density.is_finite() && r.density > 0.0 {
+                        r.density
+                            .clamp(lode_layout::MIN_DENSITY, lode_layout::MAX_DENSITY)
+                    } else {
+                        1.0
+                    }
+                }
+                _ => b.style.content_image_density(),
+            };
+            let d = if d.is_finite() && d > 0.0 { d } else { 1.0 };
+            let (nw, nh) = (image.width() as f32 / d, image.height() as f32 / d);
+            // `object-view-box`: the view box in image pixels; it replaces the natural size
+            // used for `object-fit` / `object-position`.
+            let view = b.style.object_view_box.as_ref().map(|vb| {
+                let (x, y, w, h) = vb.view_rect((nw, nh));
+                Rect {
+                    x: x * d,
+                    y: y * d,
+                    width: w * d,
+                    height: h * d,
+                }
+            });
+            let item = match view {
+                Some(v) if v.width > 0.0 && v.height > 0.0 => Some(DisplayItem::ImageView {
                     rect: content,
-                    dest: {
-                        let d = b.style.content_image_density();
-                        let d = if d.is_finite() && d > 0.0 { d } else { 1.0 };
-                        image::placement(
-                            content,
-                            (image.width() as f32 / d, image.height() as f32 / d),
-                            b.style.object_fit,
-                            b.style.object_position,
-                        )
-                    },
+                    dest: image::placement(
+                        content,
+                        (v.width / d, v.height / d),
+                        b.style.object_fit,
+                        b.style.object_position,
+                    ),
+                    view: v,
                     rendering: b.style.image_rendering,
                     image: std::sync::Arc::clone(image),
                     radii,
-                },
-                Extent::of_rect(content),
-            );
+                }),
+                // An empty view box shows nothing.
+                Some(_) => None,
+                None => Some(DisplayItem::Image {
+                    rect: content,
+                    dest: image::placement(
+                        content,
+                        (nw, nh),
+                        b.style.object_fit,
+                        b.style.object_position,
+                    ),
+                    rendering: b.style.image_rendering,
+                    image: std::sync::Arc::clone(image),
+                    radii,
+                }),
+            };
+            if let Some(item) = item {
+                out.push(item, Extent::of_rect(content));
+            }
         }
     }
     // The nested document of an `<iframe>` fills its content box.
@@ -2947,6 +3019,7 @@ fn image_layer_item(
 fn mask_layers(
     b: &lode_layout::LayoutBox,
     d: &lode_layout::Dimensions,
+    images: &BackgroundImages,
 ) -> Option<(Option<Rect>, Vec<MaskLayer>)> {
     let rect = d.border_box();
     let radii = CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height);
@@ -2954,29 +3027,43 @@ fn mask_layers(
     let mut area: Option<Extent> = None;
     let mut unbounded = false;
     let mut any = false;
+    // Unions the painting area of one layer with the ones before it; `false` when the
+    // clipping box has no area (the layer paints nowhere).
+    let mut bound = |clip: Option<Rect>| -> bool {
+        match clip.and_then(Extent::of_rect) {
+            Some(e) => {
+                area = Some(area.map_or(e, |a| a.union(e)));
+                true
+            }
+            None if clip.is_none() => {
+                unbounded = true;
+                true
+            }
+            None => false,
+        }
+    };
     let layers: Vec<MaskLayer> = b
         .style
         .mask
         .iter()
         .map(|l| {
+            let (origin, _) = boxes.get(l.origin);
+            let (clip, clip_radii) = match l.clip {
+                Some(c) => {
+                    let (r, ra) = boxes.get(c);
+                    (Some(r), ra)
+                }
+                None => (None, CornerRadii::ZERO),
+            };
+            let visible_box = !clip.is_some_and(|c| !(c.width > 0.0 && c.height > 0.0));
             let gradient = l.image.as_ref().and_then(|g| {
-                let (origin, _) = boxes.get(l.origin);
-                let (clip, clip_radii) = match l.clip {
-                    Some(c) => {
-                        let (r, ra) = boxes.get(c);
-                        (Some(r), ra)
-                    }
-                    None => (None, CornerRadii::ZERO),
-                };
-                if clip.is_some_and(|c| !(c.width > 0.0 && c.height > 0.0)) {
+                if !visible_box {
                     return None;
                 }
                 let p = background::place(l.size, l.position, l.repeat, origin)?;
                 let r = gradient::resolve(g, p.tile.width, p.tile.height)?;
-                match clip.and_then(Extent::of_rect) {
-                    Some(e) => area = Some(area.map_or(e, |a| a.union(e))),
-                    None if clip.is_none() => unbounded = true,
-                    None => return None,
+                if !bound(clip) {
+                    return None;
                 }
                 any = true;
                 Some(MaskGradient {
@@ -2989,10 +3076,39 @@ fn mask_layers(
                     stops: r.stops,
                 })
             });
+            // A `url()` layer exists even before its image has arrived (or when it failed): it
+            // then paints as a transparent black layer, it does not leave the box unmasked.
+            let image = if gradient.is_none() && visible_box {
+                l.url.as_ref().and_then(|url| {
+                    if !bound(clip) {
+                        return None;
+                    }
+                    any = true;
+                    let img = images.get(url)?;
+                    let intrinsic = (img.width() as f32, img.height() as f32);
+                    let p = background::place_image(
+                        l.size,
+                        l.position,
+                        l.repeat,
+                        origin,
+                        Some(intrinsic),
+                    )?;
+                    Some(MaskImage {
+                        rect: clip,
+                        radii: clip_radii,
+                        tile: p.tile,
+                        tiling: p.tiling,
+                        image: std::sync::Arc::clone(img),
+                    })
+                })
+            } else {
+                None
+            };
             MaskLayer {
                 luminance: l.mode == lode_css::MaskMode::Luminance,
                 composite: l.composite,
                 gradient,
+                image,
             }
         })
         .collect();
@@ -3009,10 +3125,33 @@ fn mask_layers(
     ))
 }
 
-/// The [`DisplayItem::BorderImage`] of a box with border box `rect`, if its `border-image-source`
-/// is a gradient that has a size. It ignores `border-radius`.
-fn border_image_item(b: &lode_layout::LayoutBox, rect: Rect) -> Option<DisplayItem> {
+/// The [`DisplayItem::BorderImage`] (gradient) or [`DisplayItem::BorderImageUrl`] (loaded
+/// `url()` image) of a box with border box `rect`, when its `border-image-source` has a size.
+/// A `url()` whose image has not loaded (or failed) gives `None`, so the border styles paint
+/// as for `border-image-source: none`. It ignores `border-radius`.
+fn border_image_item(
+    b: &lode_layout::LayoutBox,
+    rect: Rect,
+    images: &BackgroundImages,
+) -> Option<DisplayItem> {
     let style = &b.style.border_image;
+    if let Some(url) = &style.source_url {
+        let image = images.get(url)?;
+        let g = border_image::geometry_with_image(
+            style,
+            rect,
+            b.dimensions.border,
+            (image.width() as f32, image.height() as f32),
+        )?;
+        return Some(DisplayItem::BorderImageUrl {
+            rect: g.area,
+            slice: g.slice,
+            widths: g.widths,
+            fill: g.fill,
+            repeat: g.repeat,
+            image: std::sync::Arc::clone(image),
+        });
+    }
     let source = style.source.as_ref()?;
     let g = border_image::geometry(style, rect, b.dimensions.border)?;
     let (shape, gradient_repeat, stops) = border_image::resolve_source(source, &g)?;
@@ -3295,6 +3434,69 @@ fn decoration_strokes(
     }
 }
 
+/// The rectangles that draw one vertical decoration line of width `t`, running from `y` to
+/// `y + length` with its left edge at `x`, for `style`: the column-wise counterpart of
+/// [`decoration_strokes`] (solid one rectangle, double two `t` apart, dotted/dashed/wavy along
+/// the line, at most [`MAX_DECORATION_SEGMENTS`] rectangles).
+fn decoration_strokes_vertical(
+    x: f32,
+    y: f32,
+    length: f32,
+    t: f32,
+    style: lode_css::TextDecorationStyle,
+) -> Vec<Rect> {
+    use lode_css::TextDecorationStyle as S;
+    let rect = |y0: f32, h: f32, x0: f32| Rect {
+        x: x0,
+        y: y0,
+        width: t,
+        height: h,
+    };
+    let end = y + length;
+    let scale = |period: f32| {
+        let n = (length / period).ceil();
+        if n > MAX_DECORATION_SEGMENTS as f32 {
+            n / MAX_DECORATION_SEGMENTS as f32
+        } else {
+            1.0
+        }
+    };
+    match style {
+        S::Solid => vec![rect(y, length, x)],
+        S::Double => vec![rect(y, length, x), rect(y, length, x + 2.0 * t)],
+        S::Dotted | S::Dashed => {
+            let (piece, period) = if style == S::Dotted {
+                (t, 2.0 * t)
+            } else {
+                (3.0 * t, 4.0 * t)
+            };
+            let k = scale(period);
+            let (piece, period) = (piece * k, period * k);
+            let mut out = Vec::new();
+            let mut sy = y;
+            while sy < end && out.len() < MAX_DECORATION_SEGMENTS {
+                out.push(rect(sy, piece.min(end - sy), x));
+                sy += period;
+            }
+            out
+        }
+        S::Wavy => {
+            let step = t * scale(t);
+            let h = (t / 2.0).round().max(1.0);
+            let mut out = Vec::new();
+            let mut sy = y;
+            let mut i = 0usize;
+            while sy < end && out.len() < MAX_DECORATION_SEGMENTS {
+                let phase = [0.0, 1.0, 2.0, 1.0][i % 4];
+                out.push(rect(sy, step.min(end - sy), x + phase * h));
+                sy += step;
+                i += 1;
+            }
+            out
+        }
+    }
+}
+
 /// A fragment with a selected span (see [`lode_layout::TextSelection`]): the highlight fills the
 /// span's interval over the line's height, behind everything the fragment paints; with a
 /// highlight text colour, the glyphs inside the interval are painted with it and the rest of the
@@ -3460,14 +3662,22 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
         x: at.x + f.origin.x,
         y: at.y + f.origin.y,
     };
+    let vertical = f.vertical.is_some();
     let decoration = |out: &mut ListBuilder, d: &lode_layout::DecorationLine| {
         let color = fade(d.color, opacity);
         let positive = |v: f32| v.is_finite() && v > 0.0;
         if color.is_transparent() || !positive(f.width) || !positive(d.thickness) {
             return;
         }
-        let left = origin.x + d.x;
-        for rect in decoration_strokes(left, d.width, at.y + d.y, d.thickness, d.style) {
+        let rects = if vertical {
+            // A vertical column: `d.y` is the physical x of the line's left edge (relative to
+            // `at`), `d.x` the start along the line from the fragment's origin, `d.width` the
+            // length and `d.thickness` the width.
+            decoration_strokes_vertical(at.x + d.y, origin.y + d.x, d.width, d.thickness, d.style)
+        } else {
+            decoration_strokes(origin.x + d.x, d.width, at.y + d.y, d.thickness, d.style)
+        };
+        for rect in rects {
             out.push(
                 DisplayItem::Decoration {
                     kind: d.kind,
@@ -3478,7 +3688,6 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
             );
         }
     };
-    let vertical = f.vertical.is_some();
     if !f.shadows.is_empty() && !vertical {
         let lines: Vec<Rect> = f
             .decorations
@@ -3524,7 +3733,7 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
     for d in f
         .decorations
         .iter()
-        .filter(|d| d.kind != DecorationKind::LineThrough && !vertical)
+        .filter(|d| d.kind != DecorationKind::LineThrough)
     {
         decoration(out, d);
     }
@@ -3560,7 +3769,8 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
         },
         extent,
     );
-    // `text-emphasis` marks: one more text item (no shadow, no skew).
+    // `text-emphasis` marks: one more text item (no shadow, no skew). In a vertical column the
+    // marks are upright glyphs advancing down the column beside the characters.
     if let Some(m) = &f.emphasis {
         let color = fade(m.color, opacity);
         let m_origin = Point {
@@ -3568,36 +3778,53 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
             y: at.y + m.origin.y,
         };
         if !color.is_transparent() && !m.glyphs.is_empty() {
+            let glyphs: std::sync::Arc<[lode_text::ShapedGlyph]> = m.glyphs.as_slice().into();
+            let (vertical_text, extent) = if vertical {
+                let advance: f32 = m.glyphs.iter().map(|g| g.x_advance).sum();
+                (
+                    Some(lode_layout::VerticalText {
+                        upright: vec![true; m.glyphs.len()].into(),
+                        center: m_origin.x,
+                    }),
+                    Extent::of(
+                        m_origin.x - 2.0 * m.font_size,
+                        m_origin.y - 1.5 * m.font_size,
+                        m_origin.x + 2.0 * m.font_size,
+                        m_origin.y + advance + 1.5 * m.font_size,
+                    ),
+                )
+            } else {
+                let advance: f32 = m.glyphs.iter().map(|g| g.x_advance).sum();
+                (
+                    None,
+                    Extent::of(
+                        m_origin.x - 0.5 * m.font_size,
+                        m_origin.y - 1.5 * m.font_size,
+                        m_origin.x + advance + 0.5 * m.font_size,
+                        m_origin.y + 0.75 * m.font_size,
+                    ),
+                )
+            };
             out.push_lazy(
                 DisplayItem::Text {
                     origin: m_origin,
                     font: m.font,
                     font_size: m.font_size,
                     color,
-                    glyphs: m.glyphs.as_slice().into(),
+                    glyphs,
                     skew: 0.0,
-                    vertical: None,
+                    vertical: vertical_text,
                 },
-                || {
-                    let advance: f32 = m.glyphs.iter().map(|g| g.x_advance).sum();
-                    Extent::of(
-                        m_origin.x - 0.5 * m.font_size,
-                        m_origin.y - 1.5 * m.font_size,
-                        m_origin.x + advance + 0.5 * m.font_size,
-                        m_origin.y + 0.75 * m.font_size,
-                    )
-                },
+                || extent,
             );
         }
     }
-    if !vertical {
-        for d in f
-            .decorations
-            .iter()
-            .filter(|d| d.kind == DecorationKind::LineThrough)
-        {
-            decoration(out, d);
-        }
+    for d in f
+        .decorations
+        .iter()
+        .filter(|d| d.kind == DecorationKind::LineThrough)
+    {
+        decoration(out, d);
     }
 }
 
@@ -6734,8 +6961,10 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
         | DisplayItem::RoundedBorder { rect, .. }
         | DisplayItem::Gradient { rect, .. }
         | DisplayItem::BorderImage { rect, .. }
+        | DisplayItem::BorderImageUrl { rect, .. }
         | DisplayItem::BackgroundImage { rect, .. }
         | DisplayItem::Image { rect, .. }
+        | DisplayItem::ImageView { rect, .. }
         | DisplayItem::Bullet { rect, .. } => Some((rect.y, rect.y + rect.height)),
         DisplayItem::BoxShadow {
             rect,
@@ -7528,10 +7757,56 @@ fn rasterize_inner(
                 match place(clip, d, surface) {
                     Place::Skip => {}
                     Place::Direct => {
-                        image::draw(target, ts, (*rect, *dest), image, radii, *rendering, flat);
+                        image::draw(
+                            target,
+                            ts,
+                            (*rect, *dest, None),
+                            image,
+                            radii,
+                            *rendering,
+                            flat,
+                        );
                     }
                     Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
-                        image::draw(pm, ts, (*rect, *dest), image, radii, *rendering, flat);
+                        image::draw(pm, ts, (*rect, *dest, None), image, radii, *rendering, flat);
+                    }),
+                }
+            }
+            DisplayItem::ImageView {
+                rect,
+                dest,
+                view,
+                rendering,
+                image,
+                radii,
+            } => {
+                if !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
+                    || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
+                {
+                    continue;
+                }
+                let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                match place(clip, d, surface) {
+                    Place::Skip => {}
+                    Place::Direct => image::draw(
+                        target,
+                        ts,
+                        (*rect, *dest, Some(*view)),
+                        image,
+                        radii,
+                        *rendering,
+                        flat,
+                    ),
+                    Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
+                        image::draw(
+                            pm,
+                            ts,
+                            (*rect, *dest, Some(*view)),
+                            image,
+                            radii,
+                            *rendering,
+                            flat,
+                        );
                     }),
                 }
             }
@@ -7686,13 +7961,15 @@ fn rasterize_inner(
                 {
                     continue;
                 }
+                // The border image area is the border box grown by the outset: a box edge, so
+                // it snaps like the border ring inside it, and so do the widths of its pieces
+                // (they are the border widths). The slices keep their places in the image,
+                // which for a gradient is sized to the area.
+                let area = snap.rect(*rect);
                 let g = border_image::BorderImageDraw {
                     geometry: border_image::Geometry {
-                        // The border image area is the border box grown by the outset: a box
-                        // edge, so it snaps like the border ring inside it, and so do the
-                        // widths of its pieces (they are the border widths). The slices keep
-                        // their places in the image.
-                        area: snap.rect(*rect),
+                        area,
+                        image: (area.width, area.height),
                         slice: *slice,
                         widths: snap.sides(*widths),
                         fill: *fill,
@@ -7701,6 +7978,41 @@ fn rasterize_inner(
                     shape: *shape,
                     repeat: *gradient_repeat,
                     stops,
+                    flat,
+                };
+                let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                match place(clip, d, surface) {
+                    Place::Skip => {}
+                    Place::Direct => g.draw(target, ts),
+                    Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
+                        g.draw(pm, ts);
+                    }),
+                }
+            }
+            DisplayItem::BorderImageUrl {
+                rect,
+                slice,
+                widths,
+                fill,
+                repeat,
+                image,
+            } => {
+                if !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
+                    || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
+                {
+                    continue;
+                }
+                let g = border_image::BorderImageImageDraw {
+                    geometry: border_image::Geometry {
+                        // As for the gradient arm: the area and the piece widths snap.
+                        area: snap.rect(*rect),
+                        image: (image.width() as f32, image.height() as f32),
+                        slice: *slice,
+                        widths: snap.sides(*widths),
+                        fill: *fill,
+                        repeat: *repeat,
+                    },
+                    image,
                     flat,
                 };
                 let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
@@ -8032,6 +8344,7 @@ mod tests {
                 DisplayItem::BoxShadow { .. } => "shadow".into(),
                 DisplayItem::Gradient { .. } => "gradient".into(),
                 DisplayItem::BorderImage { .. } => "border-image".into(),
+                DisplayItem::BorderImageUrl { .. } => "border-image-url".into(),
                 DisplayItem::PushTransform { .. } => "pushtransform".into(),
                 DisplayItem::PopTransform => "poptransform".into(),
                 DisplayItem::PushFixed => "pushfixed".into(),
@@ -8049,6 +8362,7 @@ mod tests {
                 DisplayItem::PushMask { .. } => "pushmask".into(),
                 DisplayItem::PopMask => "popmask".into(),
                 DisplayItem::Image { .. } => "image".into(),
+                DisplayItem::ImageView { .. } => "image-view".into(),
                 DisplayItem::BackgroundImage { .. } => "bgimage".into(),
             })
             .collect();

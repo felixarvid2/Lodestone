@@ -372,3 +372,224 @@ fn base64(bytes: &[u8]) -> String {
     }
     out
 }
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const PI_GREEN: &str = "data:text/css,div%7Bwidth:10px;height:10px;background:green%7D";
+const PI_RED: &str = "data:text/css,div%7Bwidth:10px;height:10px;background:red%7D";
+
+/// A `xml-stylesheet` processing instruction with the pseudo-attributes `attrs`.
+fn pi(attrs: &str) -> String {
+    format!("<?xml-stylesheet {attrs}?>")
+}
+
+/// An XHTML document with the processing instructions `pis` before the root element, `head`
+/// inside `<head>` and `<div/>` in the body.
+fn pi_page(pis: &[String], head: &str) -> String {
+    let mut page = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    for item in pis {
+        page.push_str(item);
+        page.push('\n');
+    }
+    page.push_str(&format!(
+        "<html {NS}><head><title>pi</title>{head}</head><body><div/></body></html>"
+    ));
+    page
+}
+
+#[test]
+fn an_xml_stylesheet_pi_styles_an_xhtml_file() {
+    let page = pi_page(&[pi(&format!("type=\"text/css\" href=\"{PI_GREEN}\""))], "");
+    let (mut v, events) = load_file("xhtml", page.as_bytes());
+    assert!(!failed(&events));
+    let frame = v.render();
+    assert_eq!(pixel(&frame, 10, 10), GREEN);
+    assert_eq!(pixel(&frame, 50, 50), WHITE);
+    let s = v.stylesheet_stats();
+    assert_eq!((s.links, s.applied, s.failed), (0, 1, 0));
+    // The same page through an HTTP response loads the sheet from the view's fetcher.
+    let mock = Arc::new(MockFetcher::new());
+    mock.respond(
+        "http://a.test/s.css",
+        200,
+        &[("Content-Type", "text/css")],
+        b"div{width:10px;height:10px;background:green}",
+    );
+    let page = pi_page(&[pi("type=\"text/css\" href=\"s.css\"")], "");
+    mock.respond(
+        "http://a.test/p",
+        200,
+        &[("Content-Type", "application/xhtml+xml")],
+        page.as_bytes(),
+    );
+    let mut v = mock_view(&mock);
+    v.load_url("http://a.test/p");
+    assert_eq!(pixel(&v.render(), 10, 10), GREEN);
+    assert_eq!(v.stylesheet_stats().applied, 1);
+}
+
+#[test]
+fn xml_stylesheet_pi_media_gates_the_sheet() {
+    let page = pi_page(&[pi(&format!("href=\"{PI_GREEN}\" media=\"print\""))], "");
+    let (mut v, _) = load_file("xhtml", page.as_bytes());
+    assert_eq!(pixel(&v.render(), 10, 10), WHITE);
+    assert_eq!(v.stylesheet_stats().applied, 1);
+    let page = pi_page(
+        &[pi(&format!(
+            "href=\"{PI_GREEN}\" media=\"(min-width: 100px)\""
+        ))],
+        "",
+    );
+    let (mut v, _) = load_file("xhtml", page.as_bytes());
+    assert_eq!(pixel(&v.render(), 10, 10), GREEN);
+    let page = pi_page(
+        &[pi(&format!(
+            "href=\"{PI_GREEN}\" media=\"(min-width: 400px)\""
+        ))],
+        "",
+    );
+    let (mut v, _) = load_file("xhtml", page.as_bytes());
+    assert_eq!(pixel(&v.render(), 10, 10), WHITE);
+}
+
+#[test]
+fn xml_stylesheet_pi_alternate_is_not_applied() {
+    for attrs in [
+        format!("href=\"{PI_GREEN}\" alternate=\"yes\" title=\"Alt\""),
+        format!("type=\"text/css\" href=\"{PI_GREEN}\" alternate=\"yes\""),
+    ] {
+        let page = pi_page(&[pi(&attrs)], "");
+        let (mut v, _) = load_file("xhtml", page.as_bytes());
+        assert_eq!(pixel(&v.render(), 10, 10), WHITE, "{attrs}");
+        assert_eq!(v.stylesheet_stats().applied, 0, "{attrs}");
+    }
+    // `alternate="yes"` is a case-sensitive match; another value and a title are applied.
+    for attrs in [
+        format!("href=\"{PI_GREEN}\" alternate=\"no\" title=\"T\""),
+        format!("href=\"{PI_GREEN}\" alternate=\"YES\""),
+        format!("href=\"{PI_GREEN}\" title=\"Preferred\""),
+    ] {
+        let page = pi_page(&[pi(&attrs)], "");
+        let (mut v, _) = load_file("xhtml", page.as_bytes());
+        assert_eq!(pixel(&v.render(), 10, 10), GREEN, "{attrs}");
+    }
+}
+
+#[test]
+fn xml_stylesheet_pis_come_in_document_order_before_links_and_styles() {
+    // Two instructions: the second sheet wins.
+    let page = pi_page(
+        &[
+            pi(&format!("type=\"text/css\" href=\"{PI_GREEN}\"")),
+            pi(&format!("type=\"text/css\" href=\"{PI_RED}\"")),
+        ],
+        "",
+    );
+    let (mut v, _) = load_file("xhtml", page.as_bytes());
+    assert_eq!(pixel(&v.render(), 10, 10), RED);
+    assert_eq!(v.stylesheet_stats().applied, 2);
+    // A `<style>` element comes after the instructions and wins over them.
+    let page = pi_page(
+        &[pi(&format!("type=\"text/css\" href=\"{PI_GREEN}\""))],
+        "<style>div{width:10px;height:10px;background:red}</style>",
+    );
+    let (mut v, _) = load_file("xhtml", page.as_bytes());
+    assert_eq!(pixel(&v.render(), 10, 10), RED);
+}
+
+#[test]
+fn xml_stylesheet_pis_that_do_not_apply() {
+    let ignored = [
+        pi(
+            "type=\"text/xsl\" href=\"data:text/css,div%7Bwidth:10px;height:10px;background:green%7D\"",
+        ),
+        pi("type=\"text/css\""),
+        pi("href=\"\""),
+        pi("href=unquoted.css"),
+        format!("<?xml-stylesheet href=\"{PI_GREEN}\" href=\"{PI_RED}\"?>"),
+        format!("<?xml-stylesheet promise href=\"{PI_GREEN}\"?>"),
+        format!("<?xml-stylesheet href=\"{PI_GREEN}\" junk?>"),
+        format!("<?xml-stylesheet href=\"{PI_GREEN}\" junk=\"x\"=\"y\"?>"),
+    ];
+    for item in &ignored {
+        let page = pi_page(std::slice::from_ref(item), "");
+        let (mut v, _) = load_file("xhtml", page.as_bytes());
+        assert_eq!(pixel(&v.render(), 10, 10), WHITE, "{item}");
+        assert_eq!(v.stylesheet_stats().applied, 0, "{item}");
+    }
+    // After the root element, inside an element, and the old `xml:stylesheet` target: no sheet.
+    let after = format!(
+        "<html {NS}><head><title>t</title></head><body><div/></body></html>\
+         <?xml-stylesheet href=\"{PI_GREEN}\"?>"
+    );
+    let (mut v, _) = load_file("xhtml", after.as_bytes());
+    assert_eq!(pixel(&v.render(), 10, 10), WHITE);
+    let inside = format!(
+        "<html {NS}><head><title>t</title><?xml-stylesheet href=\"{PI_GREEN}\"?></head>\
+         <body><div/></body></html>"
+    );
+    let (mut v, _) = load_file("xhtml", inside.as_bytes());
+    assert_eq!(pixel(&v.render(), 10, 10), WHITE);
+    let old = format!(
+        "<?xml:stylesheet href=\"{PI_GREEN}\"?>\
+         <html {NS}><head><title>t</title></head><body><div/></body></html>"
+    );
+    let (mut v, _) = load_file("xhtml", old.as_bytes());
+    assert_eq!(pixel(&v.render(), 10, 10), WHITE);
+    // `type` is advisory: absent, empty or another case of `text/css` are all CSS.
+    for ty in [
+        String::new(),
+        " type=\"\"".to_string(),
+        " type=\"TEXT/CSS\"".to_string(),
+    ] {
+        let page = pi_page(&[pi(&format!("{ty} href=\"{PI_GREEN}\""))], "");
+        let (mut v, _) = load_file("xhtml", page.as_bytes());
+        assert_eq!(pixel(&v.render(), 10, 10), GREEN, "{ty:?}");
+    }
+    // Huge or malformed instruction data never panics and never loads a sheet.
+    let junk = "x".repeat(1 << 16);
+    for item in [
+        format!("<?xml-stylesheet href=\"{PI_GREEN}\" {junk}?>"),
+        format!("<?xml-stylesheet {junk}=\"x\" {junk}=\"y\"?>"),
+        format!("<?xml-stylesheet href=\"data:text/css,{junk}\" junk"),
+    ] {
+        let page = pi_page(std::slice::from_ref(&item), "");
+        let (v, _) = load_file("xhtml", page.as_bytes());
+        assert_eq!(v.stylesheet_stats().applied, 0, "{item:.40}");
+    }
+}
+
+#[test]
+fn xml_stylesheet_pi_charset_is_the_sheet_encoding() {
+    // A windows-1252 sheet: `é` is the single byte 0xE9. With `charset="windows-1252"` the
+    // class selector decodes to `café` and matches the UTF-8 class name of the page.
+    let sheet: &[u8] = b"div.caf\xe9{width:10px;height:10px;background:green}";
+    let page = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <?xml-stylesheet type=\"text/css\" href=\"s.css\" charset=\"windows-1252\"?>\n\
+         <html {NS}><head><title>t</title></head>\
+         <body><div class=\"caf\u{e9}\"/></body></html>"
+    );
+    let load = |html: String| {
+        let mock = Arc::new(MockFetcher::new());
+        mock.respond(
+            "http://a.test/s.css",
+            200,
+            &[("Content-Type", "text/css")],
+            sheet,
+        );
+        mock.respond(
+            "http://a.test/p",
+            200,
+            &[("Content-Type", "application/xhtml+xml")],
+            html.as_bytes(),
+        );
+        let mut v = mock_view(&mock);
+        v.load_url("http://a.test/p");
+        v.render()
+    };
+    assert_eq!(pixel(&load(page.clone()), 10, 10), GREEN);
+    // Without the charset pseudo-attribute the environment encoding is the document's (UTF-8):
+    // the selector has a replacement character and matches nothing.
+    let without = page.replace(" charset=\"windows-1252\"", "");
+    assert_eq!(pixel(&load(without), 10, 10), WHITE);
+}

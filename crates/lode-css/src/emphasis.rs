@@ -1,10 +1,11 @@
 //! `text-emphasis-style`, `text-emphasis-color`, `text-emphasis-position` and the `text-emphasis`
 //! shorthand (CSS Text Decoration 3 §4): the types and the parsers.
 //!
-//! All four are inherited. Layout draws the marks (see `lode-layout`'s `emphasis` module).
-//! Deviations: only horizontal text exists, so the `left` / `right` part of the position is
-//! parsed and kept but does not change where marks go; a missing shape with `filled` / `open` is
-//! `circle` (the horizontal-text default), and `sesame` is drawn with U+FE45 / U+FE46 as given.
+//! All four are inherited. Layout draws the marks (see `lode-layout`'s `emphasis` module): in
+//! horizontal text the `over` / `under` part of the position picks the side and `left` / `right`
+//! is ignored; in vertical text `left` / `right` picks the side (right by default) and `over` /
+//! `under` is ignored. Deviations: a missing shape with `filled` / `open` is `circle` (the
+//! horizontal-text default), and `sesame` is drawn with U+FE45 / U+FE46 as given.
 
 use crate::tokenizer::Token;
 use crate::values::{ColorValue, parse_color};
@@ -68,8 +69,8 @@ impl TextEmphasisStyle {
 pub struct TextEmphasisPosition {
     /// `under`: marks go below the text (`over`, the initial value, above it).
     pub under: bool,
-    /// `left` (the initial value is `right`). Only matters for vertical text, which is not
-    /// supported, so layout ignores it.
+    /// `left` (the initial value is `right`): in vertical text the marks go on the left of the
+    /// characters instead of the right; horizontal text ignores it.
     pub left: bool,
 }
 

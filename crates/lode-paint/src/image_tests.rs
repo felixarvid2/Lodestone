@@ -256,3 +256,176 @@ fn border_radius_rounds_the_content_edge() {
     };
     assert!(!radii.is_zero());
 }
+
+// ---- object-view-box (DisplayItem::ImageView) ----
+
+const GREEN: [u8; 4] = [0, 255, 0, 255];
+const YELLOW: [u8; 4] = [255, 255, 0, 255];
+
+/// A 1-pixel-high strip with the given pixel colours.
+fn strip(px: [[u8; 4]; 4]) -> Arc<DecodedImage> {
+    let data = px.iter().flat_map(|p| p.iter().copied()).collect();
+    Arc::new(DecodedImage::from_premultiplied(px.len() as u32, 1, data).unwrap())
+}
+
+fn view_item(
+    rect: Rect,
+    dest: Rect,
+    view: Rect,
+    image: Arc<DecodedImage>,
+    radii: CornerRadii,
+) -> DisplayItem {
+    DisplayItem::ImageView {
+        rect,
+        dest,
+        view,
+        rendering: lode_css::ImageRendering::Auto,
+        image,
+        radii,
+    }
+}
+
+#[test]
+fn object_view_box_draws_only_the_source_rectangle() {
+    // Four 1 px columns; the view box takes the middle two and stretches them to 2 x 2.
+    let im = strip([RED, GREEN, BLUE, YELLOW]);
+    let img = paint(
+        vec![view_item(
+            r(0.0, 0.0, 2.0, 2.0),
+            r(0.0, 0.0, 2.0, 2.0),
+            r(1.0, 0.0, 2.0, 1.0),
+            Arc::clone(&im),
+            CornerRadii::ZERO,
+        )],
+        2,
+        2,
+    );
+    assert_eq!(img.pixel(0, 0), GREEN);
+    assert_eq!(img.pixel(0, 1), GREEN);
+    assert_eq!(img.pixel(1, 0), BLUE);
+    assert_eq!(img.pixel(1, 1), BLUE);
+    // At 1:1 the view box shows exactly its pixels.
+    let img = paint(
+        vec![view_item(
+            r(0.0, 0.0, 2.0, 1.0),
+            r(0.0, 0.0, 2.0, 1.0),
+            r(2.0, 0.0, 2.0, 1.0),
+            im,
+            CornerRadii::ZERO,
+        )],
+        2,
+        1,
+    );
+    assert_eq!(img.pixel(0, 0), BLUE);
+    assert_eq!(img.pixel(1, 0), YELLOW);
+}
+
+#[test]
+fn object_view_box_outside_the_image_is_transparent() {
+    // 4 x 2 halves (red, blue); the view box starts 2 px left of the image: the first 2 px of
+    // `dest` show nothing, the rest shows red then blue.
+    let im = halves(4, 2, RED, BLUE);
+    let img = paint(
+        vec![view_item(
+            r(0.0, 0.0, 6.0, 2.0),
+            r(0.0, 0.0, 6.0, 2.0),
+            r(-2.0, 0.0, 6.0, 2.0),
+            im,
+            CornerRadii::ZERO,
+        )],
+        6,
+        2,
+    );
+    assert_eq!(img.pixel(0, 1), WHITE);
+    assert_eq!(img.pixel(1, 1), WHITE);
+    assert_eq!(img.pixel(2, 1), RED);
+    assert_eq!(img.pixel(3, 1), RED);
+    assert_eq!(img.pixel(4, 1), BLUE);
+    assert_eq!(img.pixel(5, 1), BLUE);
+}
+
+#[test]
+fn object_view_box_dest_smaller_than_the_box_and_empty_cases() {
+    // `dest` 4 x 4 inside an 8 x 8 content box: only `dest` shows the view box (blue).
+    let im = halves(4, 2, RED, BLUE);
+    let img = paint(
+        vec![view_item(
+            r(0.0, 0.0, 8.0, 8.0),
+            r(2.0, 2.0, 4.0, 4.0),
+            r(2.0, 0.0, 2.0, 2.0),
+            Arc::clone(&im),
+            CornerRadii::ZERO,
+        )],
+        8,
+        8,
+    );
+    assert_eq!(img.pixel(3, 3), BLUE);
+    assert_eq!(img.pixel(5, 5), BLUE);
+    assert_eq!(img.pixel(1, 3), WHITE);
+    assert_eq!(img.pixel(6, 6), WHITE);
+    assert_eq!(img.pixel(0, 0), WHITE);
+    // A zero-area or missing view box, and a non-finite one, draw nothing.
+    for view in [
+        r(0.0, 0.0, 0.0, 2.0),
+        r(0.0, 0.0, 2.0, 0.0),
+        r(10.0, 0.0, 2.0, 2.0),
+        r(0.0, 0.0, f32::NAN, 2.0),
+        r(0.0, 0.0, f32::INFINITY, 2.0),
+        r(0.0, 0.0, -2.0, 2.0),
+    ] {
+        let img = paint(
+            vec![view_item(
+                r(0.0, 0.0, 4.0, 4.0),
+                r(0.0, 0.0, 4.0, 4.0),
+                view,
+                Arc::clone(&im),
+                CornerRadii::ZERO,
+            )],
+            4,
+            4,
+        );
+        assert_eq!(img.pixel(1, 1), WHITE, "{view:?}");
+    }
+}
+
+#[test]
+fn object_view_box_emits_an_image_view_at_the_changed_natural_size() {
+    use lode_css::{LengthPercentage as LP, ObjectViewBox};
+    let mut b = replaced_box(r(0.0, 0.0, 20.0, 20.0), Some(halves(4, 2, RED, BLUE)));
+    // inset(0 2px 0 2px) on 4 x 2: a 2 x 2 view box at x 0.
+    b.style.object_view_box = Some(ObjectViewBox::Inset {
+        top: LP::Px(0.0),
+        right: LP::Px(2.0),
+        bottom: LP::Px(0.0),
+        left: LP::Px(0.0),
+    });
+    let list = build_display_list(&tree(b));
+    let Some(DisplayItem::ImageView { view, .. }) = list.items.last() else {
+        panic!("{:?}", list.items);
+    };
+    assert_eq!(*view, r(0.0, 0.0, 2.0, 2.0));
+    // Density 2: the 4 x 2 image is 2 x 1 CSS px; inset(0 1px 0 0) leaves a 1 x 1 view box,
+    // which is 2 x 2 image pixels.
+    let mut b = replaced_box(r(0.0, 0.0, 20.0, 20.0), Some(halves(4, 2, RED, BLUE)));
+    b.replaced.as_mut().unwrap().density = 2.0;
+    b.style.object_view_box = Some(ObjectViewBox::Inset {
+        top: LP::Px(0.0),
+        right: LP::Px(1.0),
+        bottom: LP::Px(0.0),
+        left: LP::Px(0.0),
+    });
+    let list = build_display_list(&tree(b));
+    let Some(DisplayItem::ImageView { view, .. }) = list.items.last() else {
+        panic!("{:?}", list.items);
+    };
+    assert_eq!(*view, r(0.0, 0.0, 2.0, 2.0));
+    // An empty view box emits no image item at all.
+    let mut b = replaced_box(r(0.0, 0.0, 20.0, 20.0), Some(halves(4, 2, RED, BLUE)));
+    b.style.object_view_box = Some(ObjectViewBox::Inset {
+        top: LP::Px(0.0),
+        right: LP::Px(3.0),
+        bottom: LP::Px(0.0),
+        left: LP::Px(3.0),
+    });
+    assert!(build_display_list(&tree(b)).items.is_empty());
+}

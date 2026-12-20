@@ -42,6 +42,7 @@ mod image_set;
 mod logical;
 mod mask;
 mod media;
+mod object_view_box;
 mod parser;
 mod properties;
 mod query;
@@ -1308,18 +1309,24 @@ pub enum BoxDecorationBreak {
 }
 
 /// `float` (CSS 2.1 §9.5). Not inherited. A floated box is blockified (§9.7) and computes to
-/// `none` on an absolutely positioned box (§9.7). `inline-start` and `inline-end` are invalid.
+/// `none` on an absolutely positioned box (§9.7). `InlineStart` and `InlineEnd` are the logical
+/// keywords of CSS Logical Properties 1 §2.2; the mapping uses the writing mode and direction of
+/// the containing block: `inline-start` is the line-left side (`left` in `ltr`, `right` in `rtl`),
+/// `inline-end` the line-right side. In a vertical writing mode `left`/`inline-start` is the
+/// line-left side (the physical top) and `right`/`inline-end` the line-right side (the bottom).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum Float {
     #[default]
     None,
     Left,
     Right,
+    InlineStart,
+    InlineEnd,
 }
 
 /// `clear` (CSS 2.1 §9.5.2). Not inherited. It moves a block-level box down so that its top
 /// border edge is below the floats on the given side in the same block formatting context.
-/// `inline-start` and `inline-end` are invalid (there are no vertical writing modes).
+/// `inline-start` and `inline-end` are invalid.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum Clear {
     #[default]
@@ -2160,14 +2167,20 @@ pub enum TextUnderlineOffset {
     Em(f32),
 }
 
-/// A computed `text-underline-position` (`auto | under`; `from-font`, `left` and `right` are not
-/// supported).
+/// A computed `text-underline-position` (`auto | under | left | right`; `from-font` and the two
+/// keyword combinations such as `under left` are not supported).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum TextUnderlinePosition {
     #[default]
     Auto,
     /// Below the font's descent (the lowest point the text can reach) plus the offset.
     Under,
+    /// In vertical writing modes, the underline is aligned on the left side of the text as for
+    /// `under`; in horizontal writing modes the value acts as `auto`.
+    Left,
+    /// In vertical writing modes, the underline is aligned on the right side of the text as for
+    /// `under`; in horizontal writing modes the value acts as `auto`.
+    Right,
 }
 
 /// One decoration set by an element, with its colour resolved (`currentcolor` is the colour of
@@ -2281,6 +2294,116 @@ pub struct ClipPath {
     pub shape: Option<BasicShape>,
     /// The reference box; `border-box` when not given.
     pub geometry_box: GeometryBox,
+}
+
+/// A computed `<basic-shape-rect>` of `object-view-box` (CSS Images 5 §5.1): the rectangle of
+/// the replaced element's content that is shown, in the element's natural coordinate system.
+/// Percentages are of the natural width (`x`, `left`, `right`) or height (`y`, `top`,
+/// `bottom`) and resolve at layout and paint time; lengths are in px. The optional `round`
+/// radius of the shape functions has no effect on the view box and is not stored.
+///
+/// No view box is represented by `None`: `none`, and also an element without a natural width
+/// and height (the value has no effect there).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ObjectViewBox {
+    /// `inset()`: the offsets from the natural box's top, right, bottom and left edges.
+    Inset {
+        top: LengthPercentage,
+        right: LengthPercentage,
+        bottom: LengthPercentage,
+        left: LengthPercentage,
+    },
+    /// `rect()`: distances from the top edge (top, bottom) and from the left edge (right,
+    /// left). `auto` is `0%` for top and left and `100%` for bottom and right.
+    Rect {
+        top: LengthPercentage,
+        right: LengthPercentage,
+        bottom: LengthPercentage,
+        left: LengthPercentage,
+    },
+    /// `xywh()`: the top-left corner and the size.
+    Xywh {
+        x: LengthPercentage,
+        y: LengthPercentage,
+        width: LengthPercentage,
+        height: LengthPercentage,
+    },
+}
+
+/// Largest coordinate of a resolved view box, in px; keeps any input finite.
+pub const MAX_VIEW_BOX_COORD: f32 = 1e7;
+
+impl ObjectViewBox {
+    /// The view rectangle `(x, y, width, height)` in natural px for a natural size of
+    /// `(width, height)` (CSS px).
+    ///
+    /// `inset()` subtracts its offsets from the edges; `rect()` values are edge positions
+    /// (its right edge is clamped up to its left edge and its bottom edge up to its top edge);
+    /// `xywh()` gives the corner and the size (a negative resolved size is 0). An empty view
+    /// box has a zero width or height. Percentages resolve against the natural width or
+    /// height. Coordinates and sizes are clamped to [`MAX_VIEW_BOX_COORD`]; a non-finite value
+    /// counts as 0.
+    pub fn view_rect(&self, natural: (f32, f32)) -> (f32, f32, f32, f32) {
+        let basis = |v: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, MAX_VIEW_BOX_COORD)
+            } else {
+                0.0
+            }
+        };
+        let (nw, nh) = (basis(natural.0), basis(natural.1));
+        let coord = |v: f32| {
+            if v.is_finite() {
+                v.clamp(-MAX_VIEW_BOX_COORD, MAX_VIEW_BOX_COORD)
+            } else {
+                0.0
+            }
+        };
+        let len = |p: &LengthPercentage, b: f32| -> f32 {
+            let raw = match *p {
+                LengthPercentage::Px(v) => v,
+                LengthPercentage::Percent(v) => v / 100.0 * b,
+                LengthPercentage::Calc(ref c) => c.resolve(b),
+            };
+            coord(raw)
+        };
+        let size = |v: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, MAX_VIEW_BOX_COORD)
+            } else {
+                0.0
+            }
+        };
+        let (x, y, w, h) = match self {
+            ObjectViewBox::Inset {
+                top,
+                right,
+                bottom,
+                left,
+            } => {
+                let (l, t) = (len(left, nw), len(top, nh));
+                let (r, b) = (len(right, nw), len(bottom, nh));
+                (l, t, nw - l - r, nh - t - b)
+            }
+            ObjectViewBox::Rect {
+                top,
+                right,
+                bottom,
+                left,
+            } => {
+                let (l, t) = (len(left, nw), len(top, nh));
+                let (r, b) = (len(right, nw), len(bottom, nh));
+                (l, t, r - l, b - t)
+            }
+            ObjectViewBox::Xywh {
+                x,
+                y,
+                width,
+                height,
+            } => (len(x, nw), len(y, nh), len(width, nw), len(height, nh)),
+        };
+        (coord(x), coord(y), size(w), size(h))
+    }
 }
 
 /// One computed `filter` function (Filter Effects 1 §5). Amounts are already validated and
@@ -2461,8 +2584,13 @@ pub enum BorderImageRepeat {
 /// bottom, left order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BorderImage {
-    /// `border-image-source`; `None` is `none`. Gradients are the only image type.
+    /// `border-image-source`: the gradient, if the source is a gradient. `None` is `none` or a
+    /// `url()` (see [`BorderImage::source_url`]).
     pub source: Option<Gradient>,
+    /// `border-image-source`: the `url()` when the source is an image reference (the URL as
+    /// written, resolved against the sheet's base URL when it had one). Never set together
+    /// with [`BorderImage::source`].
+    pub source_url: Option<std::sync::Arc<str>>,
     pub slice: [BorderImageSlice; 4],
     /// The `fill` keyword of `border-image-slice`.
     pub fill: bool,
@@ -2475,6 +2603,7 @@ pub struct BorderImage {
 /// The initial `border-image`: `none 100% / 1 / 0 stretch`.
 static INITIAL_BORDER_IMAGE: BorderImage = BorderImage {
     source: None,
+    source_url: None,
     slice: [BorderImageSlice::Percent(100.0); 4],
     fill: false,
     width: [const { BorderImageWidth::Number(1.0) }; 4],
@@ -2572,12 +2701,16 @@ pub enum MaskComposite {
     Exclude,
 }
 
-/// One computed mask layer (CSS Masking 1 §6). Lodestone has no image sources, so the image is
-/// a gradient or `none` (a transparent black layer). The position is `percent * (area - image)
-/// + px` as for backgrounds.
+/// One computed mask layer (CSS Masking 1 §6). The image is a gradient, a `url()` image
+/// reference or `none` (a transparent black layer); at most one of `image` and `url` is set,
+/// and neither is a `none` layer. The position is `percent * (area - image) + px` as for
+/// backgrounds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaskLayerStyle {
     pub image: Option<Gradient>,
+    /// The `url()` of a layer whose image is an image reference (the URL as written, resolved
+    /// against the sheet's base URL when it had one); `None` for a gradient or `none`.
+    pub url: Option<std::sync::Arc<str>>,
     pub mode: MaskMode,
     pub size: BackgroundSize,
     pub position: GradientPoint,
@@ -3157,6 +3290,9 @@ pub struct ComputedStyle {
     /// `object-position` (not inherited): where the image sits in the content box, as
     /// `percent * (box - image) + px` per axis. Initial `50% 50%`.
     pub object_position: GradientPoint,
+    /// `object-view-box` (not inherited): the view box of an image (CSS Images 5 §5.1),
+    /// which replaces its natural size and ratio; `None` is `none`.
+    pub object_view_box: Option<ObjectViewBox>,
     /// `image-rendering` (inherited).
     pub image_rendering: ImageRendering,
     /// `image-orientation` (inherited): whether a content image's EXIF orientation is applied;
@@ -3559,6 +3695,7 @@ impl Default for ComputedStyle {
             aspect_ratio_terms: [0.0, 1.0],
             object_fit: ObjectFit::Fill,
             object_position: GradientPoint::CENTER,
+            object_view_box: None,
             image_rendering: ImageRendering::Auto,
             image_orientation: ImageOrientation::FromImage,
             content: None,

@@ -241,10 +241,6 @@ fn the_mask_does_not_affect_hit_testing() {
 #[test]
 fn invalid_values_leave_the_box_unmasked() {
     for bad in [
-        "mask-image:url(m.png)",
-        "mask-image:url(#m)",
-        "mask:url(m.svg#mask)",
-        "mask-image:linear-gradient(#000,#000),url(x.png)",
         "mask-composite:xor",
         "mask-composite:add subtract",
         "mask-mode:luminance alpha",

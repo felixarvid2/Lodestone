@@ -1,11 +1,11 @@
 //! `border-image-source`, `-slice`, `-width`, `-outset`, `-repeat` and the `border-image`
 //! shorthand (CSS Backgrounds 3 §6).
 //!
-//! Tokens are whitespace-free. The source is `none` or a gradient: Lodestone loads no images, so
-//! `url()` (and every other image function) makes the declaration invalid. `calc()` is accepted
-//! for the lengths and percentages of width and outset but not for the plain numbers of the
-//! slice, width and outset values.
+//! Tokens are whitespace-free. The source is `none`, a gradient or a `url()`; every other image
+//! function makes the declaration invalid. `calc()` is accepted for the lengths and percentages
+//! of width and outset but not for the plain numbers of the slice, width and outset values.
 
+use crate::background::url_at;
 use crate::gradient::{SpecGradient, parse_gradient_call};
 use crate::tokenizer::Token;
 use crate::values::{Length, Lp, components, finite, parse_calc_lp, parse_length, parse_lp};
@@ -35,10 +35,19 @@ pub(crate) struct SpecSlice {
     pub(crate) fill: bool,
 }
 
+/// A specified `border-image-source` image that is not `none`: a gradient or a `url()`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SpecSource {
+    Gradient(SpecGradient),
+    /// The URL as written (escapes resolved; the sheet parser resolved it against the sheet's
+    /// base URL when it had one).
+    Url(String),
+}
+
 /// The longhands of one `border-image` value.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Parsed {
-    pub(crate) source: Option<SpecGradient>,
+    pub(crate) source: Option<SpecSource>,
     pub(crate) slice: SpecSlice,
     pub(crate) width: [SpecWidth; 4],
     pub(crate) outset: [SpecOutset; 4],
@@ -121,13 +130,16 @@ fn repeat_keyword(part: &[Token]) -> Option<BorderImageRepeat> {
     }
 }
 
-/// `none | <gradient>`; `url()` and other image functions are invalid.
-pub(crate) fn parse_source(toks: &[Token]) -> Option<Option<SpecGradient>> {
+/// `none | <gradient> | <url>`; other image functions are invalid.
+pub(crate) fn parse_source(toks: &[Token]) -> Option<Option<SpecSource>> {
     if let [Token::Ident(i)] = toks {
         return i.eq_ignore_ascii_case("none").then_some(None);
     }
+    if let Some((u, end)) = url_at(toks, 0) {
+        return (end == toks.len()).then_some(Some(SpecSource::Url(u)));
+    }
     let (g, end) = parse_gradient_call(toks, 0)?;
-    (end == toks.len()).then_some(Some(g))
+    (end == toks.len()).then_some(Some(SpecSource::Gradient(g)))
 }
 
 /// The slice values of `parts`: 1..=4 numbers or percentages with `fill` before or after.
@@ -193,7 +205,7 @@ pub(crate) fn parse_repeat(toks: &[Token]) -> Option<[BorderImageRepeat; 2]> {
 /// parts take their initial value.
 pub(crate) fn parse_shorthand(toks: &[Token]) -> Option<Parsed> {
     let parts = components(toks)?;
-    let mut source: Option<Option<SpecGradient>> = None;
+    let mut source: Option<Option<SpecSource>> = None;
     let mut slice = None;
     let mut repeat = None;
     let mut width: Option<[SpecWidth; 4]> = None;

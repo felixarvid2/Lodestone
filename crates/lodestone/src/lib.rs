@@ -2899,6 +2899,7 @@ impl View {
                     matches!(
                         d,
                         lode_paint::DisplayItem::Image { .. }
+                            | lode_paint::DisplayItem::ImageView { .. }
                             | lode_paint::DisplayItem::Text { .. }
                     )
                 })

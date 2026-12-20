@@ -819,8 +819,10 @@ pub fn container_sizes(tree: &LayoutTree) -> Vec<(NodeId, f32, f32)> {
 }
 
 /// The distinct `background-image: url()` strings of the boxes of `tree` (as written in the
-/// styles, see [`lode_css::ComputedStyle::background_urls`]), in tree order. At most `max`
-/// are returned (the rest is dropped). Iterative.
+/// styles, see [`lode_css::ComputedStyle::background_urls`]), the source of `border-image`
+/// (see [`lode_css::BorderImage::source_url`]) and the images of `mask-image` (see
+/// [`lode_css::MaskLayerStyle::url`]), in tree order. At most `max` are returned (the rest is
+/// dropped). Iterative.
 pub fn background_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<str>> {
     let mut out: Vec<std::sync::Arc<str>> = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -834,6 +836,8 @@ pub fn background_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<str>
             .flatten()
             .chain(marker)
             .chain(b.style.content_image())
+            .chain(b.style.border_image.source_url.iter())
+            .chain(b.style.mask.iter().filter_map(|l| l.url.as_ref()))
         {
             if out.len() < max && seen.insert(std::sync::Arc::clone(url)) {
                 out.push(std::sync::Arc::clone(url));
