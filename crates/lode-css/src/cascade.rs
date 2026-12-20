@@ -45,9 +45,9 @@ use crate::{
     GridLanesDirection, GridLine, GridPlacement, Hyphens, ImageOrientation, ImageRendering,
     JustifyContent, LengthPercentage, LengthPercentageAuto, LineBreak, LineHeight, Linear,
     MaskComposite, MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin, Overflow, OverflowClipBox,
-    OverflowWrap, PointerEvents, Position, PositionTryTactic, PseudoElement, ScrollbarColor,
-    ScrollbarGutter, ScrollbarWidth, SelectionStyle, SizeKeyword, StyledDocument, Stylesheet,
-    TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine,
+    OverflowWrap, OverscrollBehavior, PointerEvents, Position, PositionTryTactic, PseudoElement,
+    ScrollbarColor, ScrollbarGutter, ScrollbarWidth, SelectionStyle, SizeKeyword, StyledDocument,
+    Stylesheet, TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine,
     TextDecorationSkipInk, TextDecorationStyle, TextDecorationThickness, TextEmphasisPosition,
     TextEmphasisStyle, TextOrientation, TextOverflow, TextShadow, TextTransform,
     TextTransformExtra, TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle,
@@ -2250,6 +2250,18 @@ fn compute_element_into(
         Act::Initial => crate::ScrollSnapStop::Normal,
         Act::Value(Value::ScrollSnapStop(v)) => *v,
         Act::Value(_) => crate::ScrollSnapStop::Normal,
+    };
+    s.overscroll_x = match act(cascaded, Prop::OverscrollBehaviorX) {
+        Act::Inherit => parent.overscroll_x,
+        Act::Initial => OverscrollBehavior::Auto,
+        Act::Value(Value::Overscroll(v)) => *v,
+        Act::Value(_) => OverscrollBehavior::Auto,
+    };
+    s.overscroll_y = match act(cascaded, Prop::OverscrollBehaviorY) {
+        Act::Inherit => parent.overscroll_y,
+        Act::Initial => OverscrollBehavior::Auto,
+        Act::Value(Value::Overscroll(v)) => *v,
+        Act::Value(_) => OverscrollBehavior::Auto,
     };
     s.anchor_name = match act(cascaded, Prop::AnchorName) {
         Act::Inherit => parent.anchor_name.clone(),

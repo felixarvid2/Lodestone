@@ -4488,10 +4488,16 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   zoomed rects, hit testing uses the zoomed boxes, and `effective_zoom` resets to 1 when entering
   SVG content (the outer `<svg>` keeps its zoom). Tests in `lode-css/tests/zoom.rs`,
   `lodestone/tests/hit_test.rs` and `lodestone/tests/cssom.rs`.
-- [ ] `overscroll-behavior` (`auto | contain | none`, the `-x`/`-y`/`-block`/`-inline` longhands):
+- [x] `overscroll-behavior` (`auto | contain | none`, the `-x`/`-y`/`-block`/`-inline` longhands):
   when a nested scroll container reaches its end, a wheel or key scroll chains to the nearest
   ancestor scroll container or the page only with `auto`. Tests through the `lodestone` API for the
   page offset after scrolling past the end of an inner container with each value.
+  Done: `overscroll-behavior-x` / `-y` and the shorthand (one or two keywords, x then y) parse,
+  cascade, compute and serialize, and `overscroll-behavior-block` / `-inline` map through the
+  writing mode. Wheel and key scroll chaining (page and frame documents) stops at a user-scrollable
+  box at its end with `contain` or `none` and no longer reaches its ancestors or the page; no
+  bounce or glow exists, so `contain` and `none` behave alike. Tests in
+  `lode-css/tests/overscroll_behavior.rs` and `lodestone/tests/overscroll_behavior.rs`.
 - [ ] `text-indent` with `hanging` and `each-line`: `hanging` inverts which lines are indented,
   `each-line` also indents the first line after a forced break (`<br>`, preserved newline), both
   in any order with the length. Remove them from the invalid list. Layout tests for line offsets

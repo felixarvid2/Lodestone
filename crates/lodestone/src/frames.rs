@@ -226,7 +226,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use lode_css::{Edges, Stylesheet};
+use lode_css::{Edges, OverscrollBehavior, Stylesheet};
 use lode_dom::{Document, NodeId};
 use lode_layout::{ControlMark, LayoutTree, Point, Rect, ScrollContainer, ScrollFrame, Size};
 use lode_net::policy::{self, Initiator, Verdict};
@@ -3144,12 +3144,18 @@ impl FrameDoc {
                 continue;
             };
             let (ox, oy) = self.offset(n);
-            if rest != 0.0 && c.user_y && crate::scroll::moves(oy, c.max_y(), rest) {
-                let to = c.clamp((ox, oy + rest));
-                if to != (ox, oy) {
-                    self.set_offset(n, to);
+            if rest != 0.0 && c.user_y {
+                if crate::scroll::moves(oy, c.max_y(), rest) {
+                    let to = c.clamp((ox, oy + rest));
+                    if to != (ox, oy) {
+                        self.set_offset(n, to);
+                        rest = 0.0;
+                        changed = true;
+                    }
+                } else if crate::scroll::overscroll_of(&self.styles, n).1
+                    != OverscrollBehavior::Auto
+                {
                     rest = 0.0;
-                    changed = true;
                 }
             }
             if rest == 0.0 {
@@ -3197,12 +3203,18 @@ impl FrameDoc {
                 continue;
             };
             let (ox, oy) = self.offset(n);
-            if rest != 0.0 && c.user_x && crate::scroll::moves(ox, c.max_x(), rest) {
-                let to = c.clamp((ox + rest, oy));
-                if to != (ox, oy) {
-                    self.set_offset(n, to);
+            if rest != 0.0 && c.user_x {
+                if crate::scroll::moves(ox, c.max_x(), rest) {
+                    let to = c.clamp((ox + rest, oy));
+                    if to != (ox, oy) {
+                        self.set_offset(n, to);
+                        rest = 0.0;
+                        changed = true;
+                    }
+                } else if crate::scroll::overscroll_of(&self.styles, n).0
+                    != OverscrollBehavior::Auto
+                {
                     rest = 0.0;
-                    changed = true;
                 }
             }
             if rest == 0.0 {
@@ -4772,14 +4784,23 @@ impl FrameDoc {
                 continue;
             };
             let (ox, oy) = self.offset(n);
+            let (obs_x, obs_y) = scroll::overscroll_of(&self.styles, n);
             let mut to = (ox, oy);
-            if rest_x != 0.0 && c.user_x && scroll::moves(ox, c.max_x(), rest_x) {
-                to.0 = ox + rest_x;
-                rest_x = 0.0;
+            if rest_x != 0.0 && c.user_x {
+                if scroll::moves(ox, c.max_x(), rest_x) {
+                    to.0 = ox + rest_x;
+                    rest_x = 0.0;
+                } else if obs_x != OverscrollBehavior::Auto {
+                    rest_x = 0.0;
+                }
             }
-            if rest_y != 0.0 && c.user_y && scroll::moves(oy, c.max_y(), rest_y) {
-                to.1 = oy + rest_y;
-                rest_y = 0.0;
+            if rest_y != 0.0 && c.user_y {
+                if scroll::moves(oy, c.max_y(), rest_y) {
+                    to.1 = oy + rest_y;
+                    rest_y = 0.0;
+                } else if obs_y != OverscrollBehavior::Auto {
+                    rest_y = 0.0;
+                }
             }
             if to != (ox, oy) {
                 let to = c.clamp(to);

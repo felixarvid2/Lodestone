@@ -1411,6 +1411,21 @@ pub enum ScrollbarGutter {
     Stable { both_edges: bool },
 }
 
+/// `overscroll-behavior-x` / `overscroll-behavior-y` (CSS Overscroll 1 §3): whether scrolling past the end of
+/// a scroll container chains to its ancestors and the page. Not inherited; the initial value
+/// is `auto`. `contain` and `none` both stop scroll chaining; `none` also disables the
+/// overscroll affordance (no bounce or glow exists here, so the two behave alike).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum OverscrollBehavior {
+    /// Chain to the nearest ancestor scroll container and the page.
+    #[default]
+    Auto,
+    /// Do not chain, but keep any overscroll effect.
+    Contain,
+    /// Do not chain and suppress the overscroll effect.
+    None,
+}
+
 /// `scrollbar-color` (CSS Scrollbars 1 §2.2). Inherited.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum ScrollbarColor {
@@ -3148,6 +3163,11 @@ pub struct ComputedStyle {
     pub scroll_snap_align: ScrollSnapAlign,
     /// `scroll-snap-stop` (CSS Scroll Snap 1 §2.2; not inherited).
     pub scroll_snap_stop: ScrollSnapStop,
+    /// `overscroll-behavior-x` (CSS Overscroll 1 §3; not inherited): whether scrolling
+    /// past the end of a scroll container chains horizontally to its ancestors and the page.
+    pub overscroll_x: OverscrollBehavior,
+    /// `overscroll-behavior-y` (CSS Overscroll 1 §3; not inherited).
+    pub overscroll_y: OverscrollBehavior,
     /// px; already 0 where the side's style is `none`.
     pub border_width: Edges<f32>,
     pub border_style: Edges<BorderStyle>,
@@ -3666,6 +3686,8 @@ impl Default for ComputedStyle {
             scroll_snap_type: ScrollSnapType::None,
             scroll_snap_align: ScrollSnapAlign::default(),
             scroll_snap_stop: ScrollSnapStop::Normal,
+            overscroll_x: OverscrollBehavior::Auto,
+            overscroll_y: OverscrollBehavior::Auto,
             border_width: Edges::all(0.0),
             border_style: Edges::all(BorderStyle::None),
             border_color: Edges::all(Color::BLACK),

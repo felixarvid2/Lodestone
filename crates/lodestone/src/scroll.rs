@@ -11,16 +11,19 @@
 //! - **Wheel** ([`crate::InputEvent::WheelAt`]): per axis, the innermost user-scrollable
 //!   container (`overflow` of `auto` or `scroll`) among the ancestors-or-self of the element
 //!   under the pointer that can still move in the direction of the delta takes the whole delta
-//!   (clamped); if none can, the page scrolls (vertically). `overflow: hidden` boxes are never
-//!   scrolled by the user. Inside an `<iframe>` the same applies to the frame's document first
+//!   (clamped); if none can, the page scrolls (vertically). A box at its end with
+//!   `overscroll-behavior` `contain` or `none` keeps the delta instead of chaining to its
+//!   ancestors or the page (CSS Overscroll 1 §3; no bounce or glow exists, so the two behave
+//!   alike). `overflow: hidden` boxes are never scrolled by the user. Inside an `<iframe>` the
+//!   same applies to the frame's document first
 //!   (its own containers, then its own vertical scroll), and what nobody there takes comes back
 //!   here (see the `frames` module). The DOM ancestor chain stands in for the containing-block chain, so
 //!   an absolutely positioned box that escapes its DOM parent's clip still chains through that
 //!   parent.
 //! - **Keys**: ArrowUp/Down, PageUp/Down and Space scroll the innermost user-scrollable
 //!   container that contains the focused element (page size = 90% of its height) and chain like
-//!   the wheel; Home and End jump that container (no chaining). Without focus, or without such a
-//!   container, the page scrolls.
+//!   the wheel (including `overscroll-behavior` at a container's end); Home and End jump that
+//!   container (no chaining). Without focus, or without such a container, the page scrolls.
 //! - **Into view**: Tab focus scrolls the element into view with the least movement through all
 //!   its scroll-container ancestors (hidden ones too, as `scrollIntoView` does) and then the
 //!   page; a fragment navigation aligns the target to the top edge of each. The target's
@@ -50,8 +53,8 @@
 use std::collections::{HashMap, HashSet};
 
 use lode_css::{
-    Direction, Edges, LengthPercentageAuto, ScrollSnapAlign, ScrollSnapStop, ScrollSnapStrictness,
-    ScrollSnapType, SnapAlign, StyledDocument,
+    Direction, Edges, LengthPercentageAuto, OverscrollBehavior, ScrollSnapAlign, ScrollSnapStop,
+    ScrollSnapStrictness, ScrollSnapType, SnapAlign, StyledDocument,
 };
 use lode_dom::{Document, NodeId};
 use lode_layout::{LayoutBox, LayoutTree, Point, Rect, ScrollContainer};
@@ -626,6 +629,19 @@ pub(crate) fn moves(off: f32, max: f32, delta: f32) -> bool {
     (delta > 0.0 && off < max) || (delta < 0.0 && off > 0.0)
 }
 
+/// The `overscroll-behavior-x` / `-y` of `node` (CSS Overscroll 1 §3): whether scrolling
+/// past its end chains to its ancestors. A node without a style does not block chaining.
+pub(crate) fn overscroll_of(
+    styles: &StyledDocument,
+    node: NodeId,
+) -> (OverscrollBehavior, OverscrollBehavior) {
+    styles
+        .get(node)
+        .map_or((OverscrollBehavior::Auto, OverscrollBehavior::Auto), |s| {
+            (s.overscroll_x, s.overscroll_y)
+        })
+}
+
 impl View {
     /// Rebuilds painting after offsets changed and asks for a frame.
     pub(crate) fn offsets_changed(&mut self) {
@@ -651,14 +667,24 @@ impl View {
                 continue;
             };
             let (ox, oy) = page.offset(n);
+            let (obs_x, obs_y) = overscroll_of(&page.styles, n);
             let mut to = (ox, oy);
-            if rest_x != 0.0 && c.user_x && moves(ox, c.max_x(), rest_x) {
-                to.0 = ox + rest_x;
-                rest_x = 0.0;
+            if rest_x != 0.0 && c.user_x {
+                if moves(ox, c.max_x(), rest_x) {
+                    to.0 = ox + rest_x;
+                    rest_x = 0.0;
+                } else if obs_x != OverscrollBehavior::Auto {
+                    // `contain` / `none`: the container at its end keeps the delta.
+                    rest_x = 0.0;
+                }
             }
-            if rest_y != 0.0 && c.user_y && moves(oy, c.max_y(), rest_y) {
-                to.1 = oy + rest_y;
-                rest_y = 0.0;
+            if rest_y != 0.0 && c.user_y {
+                if moves(oy, c.max_y(), rest_y) {
+                    to.1 = oy + rest_y;
+                    rest_y = 0.0;
+                } else if obs_y != OverscrollBehavior::Auto {
+                    rest_y = 0.0;
+                }
             }
             if to != (ox, oy) {
                 page.set_offset(n, to);
