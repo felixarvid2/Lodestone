@@ -173,25 +173,28 @@ scene. `Compositor::set_scene` keeps the old scene's tiles that the new list pai
 
 - **What changed**: `lode_paint::damage` compares the items of a layer in the old and the new
   list. Lists of the same length are compared item by item. Otherwise the items between the
-  common prefix and suffix count as changed. The damage is the set of vertical spans of the
-  changed items, using the extents the rasterizer culls against (`DisplayIndex`). An item paints
-  nothing outside its extent, so a row outside every span is painted the same in both lists.
+  common prefix and suffix count as changed. The damage is a set of rectangles
+  (`DamageRect`): vertically the extents the rasterizer culls against (`DisplayIndex`),
+  horizontally conservative ones (the rasterizer does not cull on that axis, so text gets a font
+  size on either side beyond its advance). An item paints nothing outside them, so a pixel
+  outside every rectangle is painted the same in both lists. Rectangles that touch merge; past
+  256 they widen to full rows, and past 256 rows everything is damaged.
 - **Groups**: a change inside a transform, filter or fixed group counts as the whole group's
-  extent. A changed group push or pop (an opacity, a clip) counts as everything the group holds.
+  bounds. A changed group push or pop (an opacity, a clip) counts as everything the group holds.
   A list with a backdrop filter, unbalanced groups or an unknown extent damages everything.
-- **Which tiles**: `Scene::damage_from` maps the spans to device rows, with two pixels of slack,
-  for each document layer of two compositor-scrolled scenes. The scenes must have the same scale,
-  page background and layer kinds. Document tiles whose rows miss every span are kept; viewport
+- **Which tiles**: `Scene::damage_from` maps the rectangles to device pixels, with two pixels of
+  slack, for each document layer of two compositor-scrolled scenes. The scenes must have the
+  same scale, page background and layer kinds. Document tiles that miss every rectangle are kept; viewport
   and thumb layers, and main-thread scenes, are painted again. `CompositorStats::tiles_kept`
   counts the kept tiles.
 - **Tests**: a property test in `lode-paint` makes random edits to random lists (the display
-  index test's generator) and checks that no pixel row outside the damage changes. The lode-gpu
-  test recolours one paragraph of a long page from a script: 16 of 18 tiles are kept, and the
-  frame matches the new scene's reference frame exactly.
+  index test's generator) and checks that no pixel outside the damage changes (narrowing the
+  text extents makes it fail). The lode-gpu tests recolour one paragraph of a long page from a
+  script (16 of 18 tiles kept) and a box at the right edge of a row (only its tile is painted
+  again), and the frames match the new scene's reference frame exactly.
 
-Limits: the damage is vertical only, so a change damages full tile rows. A list whose length
-changed and that differs near both ends damages everything between. Tiles are still rasterized
-on one raster thread.
+Limits: a list whose length changed and that differs near both ends damages everything between.
+Text damages a font size beyond its advance on either side.
 
 ## Tests
 
@@ -211,8 +214,7 @@ rotated box differs between a 240 and a 250 pixel tall frame at the same scroll 
 1. **More off-thread scrolling**: scrollable boxes scrolled on the compositor (a layer per box,
    instead of handing their wheels to the view), and frames scrolled on the compositor.
 2. **Compositor-side scrollbars and sticky boxes**, so those pages scroll off the main thread.
-3. **Horizontal damage** (only the changed tiles of a row).
-4. **Layers for transforms and opacity**: transitions of `transform` and `opacity` animate on the
+3. **Layers for transforms and opacity**: transitions of `transform` and `opacity` animate on the
    compositor without painting (with CSS animations, phase E).
-5. **GPU rasterization** of the display list (the Vello question in COMPETITIVE_ENGINE_PLAN.md),
+4. **GPU rasterization** of the display list (the Vello question in COMPETITIVE_ENGINE_PLAN.md),
    checked against tiny-skia with the same reference frames.

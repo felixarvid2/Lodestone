@@ -468,6 +468,35 @@ fn a_new_display_list_keeps_the_tiles_it_does_not_change() {
 }
 
 #[test]
+fn a_change_drops_only_the_tiles_it_touches_in_a_row() {
+    // Two tile columns (300 px); a box at the right edge of the first tile row.
+    let mut v = scripted_view(
+        "<body style='margin:0'><div id=r style='position:absolute;left:270px;top:20px;\
+         width:20px;height:20px;background:blue'></div><p>Text in the first column.</p>\
+         <div style='height:2000px'></div></body>",
+    );
+    let (scene, vp, fonts) = scene_of(&mut v);
+    let mut c = compositor();
+    c.set_scene(scene);
+    let page = Viewport { height: 600, ..vp };
+    c.render(&fonts, page, 0).unwrap();
+    v.evaluate_script("document.getElementById('r').style.background = 'red'");
+    v.drain_events();
+    let (changed, _, _) = scene_of(&mut v);
+    c.set_scene(changed.clone());
+    // Only the tile under the box is painted again.
+    let needed: Vec<_> = c
+        .needed_tiles(page, 0)
+        .iter()
+        .map(|k| (k.col, k.row))
+        .collect();
+    assert_eq!(needed, [(1, 0)]);
+    let out = c.render(&fonts, page, 0).unwrap();
+    assert!(out.missing.is_empty());
+    assert_exact(&out.frame, &changed, &fonts, page, 0, "the box recoloured");
+}
+
+#[test]
 fn a_resized_viewport_repaints_viewport_layers_only() {
     let html = r#"<!doctype html><style>body{margin:0}
       nav{position:fixed;bottom:0;left:0;width:100%;height:20px;background:#a33}

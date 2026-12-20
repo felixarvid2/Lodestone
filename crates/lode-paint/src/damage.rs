@@ -1,29 +1,56 @@
-//! What changed between two versions of a display list: the vertical spans whose pixels may
+//! What changed between two versions of a display list: the rectangles whose pixels may
 //! differ, so a compositor can keep the tiles outside them.
 //!
-//! The spans are built from the extents the rasterizer culls against (see [`DisplayIndex`]): an
-//! item paints nothing outside its extent, so a pixel row outside every span of the changed items
-//! is painted the same in both lists. A change inside a transform, filter or fixed group counts
-//! as the whole group's extent (the extent the index gives the group), and a changed group push
-//! or pop as everything the group holds. Backdrop filters read pixels around them, so any change
-//! in a list that has one damages everything.
+//! The rectangles are built from the extents the rasterizer culls against vertically (see
+//! [`DisplayIndex`]) and from conservative horizontal extents: an item paints nothing outside
+//! them, so a pixel outside every rectangle of the changed items is painted the same in both
+//! lists. A change inside a transform, filter or fixed group counts as the whole group's bounds
+//! (as the index gives them), and a changed group push or pop as everything the group holds.
+//! Backdrop filters read pixels around them, so any change in a list that has one damages
+//! everything.
 //!
 //! [`DisplayIndex`]: crate::DisplayIndex
 
-use crate::{DisplayItem, transform_groups, vertical_extent};
+use crate::{DisplayItem, horizontal_extent, transform_groups, vertical_extent};
 
-/// The pixel rows of a layer that may differ between two lists.
+/// An area of a layer that may differ, in CSS px of the list's coordinate space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DamageRect {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl DamageRect {
+    /// Whether the two share an area or an edge.
+    fn touches(&self, o: &DamageRect) -> bool {
+        self.left <= o.right && o.left <= self.right && self.top <= o.bottom && o.top <= self.bottom
+    }
+
+    fn union(&self, o: &DamageRect) -> DamageRect {
+        DamageRect {
+            left: self.left.min(o.left),
+            top: self.top.min(o.top),
+            right: self.right.max(o.right),
+            bottom: self.bottom.max(o.bottom),
+        }
+    }
+}
+
+/// The pixels of a layer that may differ between two lists.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Damage {
-    /// The `[top, bottom]` spans (CSS px of the list's coordinate space), sorted and merged.
-    /// Empty when nothing changed.
-    Spans(Vec<(f32, f32)>),
+    /// The rectangles, sorted by top edge; rectangles that touch are merged. Empty when nothing
+    /// changed. Past [`MAX_RECTS`] they are widened to full rows (`left` and `right` infinite).
+    Rects(Vec<DamageRect>),
     /// Anything may differ.
     All,
 }
 
-/// Most spans kept before the damage counts as [`Damage::All`].
-const MAX_SPANS: usize = 256;
+/// Most rectangles kept before they are widened to rows, and most rows before the damage
+/// counts as [`Damage::All`].
+const MAX_RECTS: usize = 256;
 
 /// The damage between `old` and `new`, two versions of the same layer's items (balanced runs of
 /// a display list, as a compositor layer is). Lists of the same length are compared item by
@@ -32,7 +59,7 @@ pub fn damage(old: &[DisplayItem], new: &[DisplayItem]) -> Damage {
     if old.len() == new.len() {
         // Same length: most likely the same structure with some items changed in place.
         let changed: Vec<usize> = (0..old.len()).filter(|&i| old[i] != new[i]).collect();
-        return union(spans_at(old, &changed), spans_at(new, &changed));
+        return union(rects_at(old, &changed), rects_at(new, &changed));
     }
     let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
     let rest = old.len().min(new.len()) - prefix;
@@ -45,14 +72,14 @@ pub fn damage(old: &[DisplayItem], new: &[DisplayItem]) -> Damage {
         .count();
     let changed = |len: usize| (prefix..len - suffix).collect::<Vec<_>>();
     union(
-        spans_at(old, &changed(old.len())),
-        spans_at(new, &changed(new.len())),
+        rects_at(old, &changed(old.len())),
+        rects_at(new, &changed(new.len())),
     )
 }
 
 fn union(a: Damage, b: Damage) -> Damage {
     match (a, b) {
-        (Damage::Spans(mut a), Damage::Spans(b)) => {
+        (Damage::Rects(mut a), Damage::Rects(b)) => {
             a.extend(b);
             merged(a)
         }
@@ -60,27 +87,59 @@ fn union(a: Damage, b: Damage) -> Damage {
     }
 }
 
-/// Sorts and merges `spans`; [`Damage::All`] past [`MAX_SPANS`].
-fn merged(mut spans: Vec<(f32, f32)>) -> Damage {
-    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut out: Vec<(f32, f32)> = Vec::new();
-    for (top, bottom) in spans {
-        match out.last_mut() {
-            Some(last) if top <= last.1 => last.1 = last.1.max(bottom),
-            _ => out.push((top, bottom)),
+/// Merges the rectangles of `rects` that touch until none do, sorted by top edge; past
+/// [`MAX_RECTS`], full rows; [`Damage::All`] past that many rows.
+fn merged(rects: Vec<DamageRect>) -> Damage {
+    let mut out = merge_touching(rects.clone());
+    if out.len() > MAX_RECTS {
+        let rows = rects
+            .into_iter()
+            .map(|r| DamageRect {
+                left: f32::NEG_INFINITY,
+                right: f32::INFINITY,
+                ..r
+            })
+            .collect();
+        out = merge_touching(rows);
+        if out.len() > MAX_RECTS {
+            return Damage::All;
         }
     }
-    if out.len() > MAX_SPANS {
-        Damage::All
-    } else {
-        Damage::Spans(out)
+    Damage::Rects(out)
+}
+
+fn merge_touching(mut rects: Vec<DamageRect>) -> Vec<DamageRect> {
+    // Too many to merge pairwise: leave them to the caller's row fallback.
+    if rects.len() > 16 * MAX_RECTS {
+        rects.sort_by(|a, b| a.top.total_cmp(&b.top));
+        return rects;
+    }
+    loop {
+        rects.sort_by(|a, b| a.top.total_cmp(&b.top));
+        let mut out: Vec<DamageRect> = Vec::with_capacity(rects.len());
+        let mut changed = false;
+        'next: for r in rects {
+            // Sorted by top: only rectangles still reaching down to `r.top` can touch it.
+            for o in out.iter_mut().rev() {
+                if o.touches(&r) {
+                    *o = o.union(&r);
+                    changed = true;
+                    continue 'next;
+                }
+            }
+            out.push(r);
+        }
+        if !changed {
+            return out;
+        }
+        rects = out;
     }
 }
 
 /// The damage of the items at `changed` (ascending indices into `items`).
-fn spans_at(items: &[DisplayItem], changed: &[usize]) -> Damage {
+fn rects_at(items: &[DisplayItem], changed: &[usize]) -> Damage {
     if changed.is_empty() {
-        return Damage::Spans(Vec::new());
+        return Damage::Rects(Vec::new());
     }
     if items
         .iter()
@@ -91,7 +150,7 @@ fn spans_at(items: &[DisplayItem], changed: &[usize]) -> Damage {
     let Some(partner) = partners(items) else {
         return Damage::All;
     };
-    // The outermost transform, filter and fixed groups: a change inside one is its extent.
+    // The outermost transform, filter and fixed groups: a change inside one is its bounds.
     // They are in order and do not overlap.
     let groups = transform_groups(items);
     let group_of = |i: usize| {
@@ -101,11 +160,29 @@ fn spans_at(items: &[DisplayItem], changed: &[usize]) -> Damage {
             .map(|k| &groups[k])
             .filter(|g| i <= g.end)
     };
-    // A NaN extent (unknown) damages everything.
-    let mut out: Vec<(f32, f32)> = Vec::new();
-    let mut add = |(top, bottom): (f32, f32)| {
-        out.push((top, bottom));
-        !(top.is_nan() || bottom.is_nan())
+    // A NaN bound (unknown) damages everything.
+    let mut out: Vec<DamageRect> = Vec::new();
+    let mut add = |r: DamageRect| {
+        out.push(r);
+        ![r.left, r.top, r.right, r.bottom]
+            .iter()
+            .any(|v| v.is_nan())
+    };
+    let extent = |item: &DisplayItem| {
+        let (top, bottom) = vertical_extent(item)?;
+        let (left, right) = horizontal_extent(item)?;
+        Some(DamageRect {
+            left,
+            top,
+            right,
+            bottom,
+        })
+    };
+    let group_rect = |g: &crate::TransformGroup| DamageRect {
+        left: g.left,
+        top: g.top,
+        right: g.right,
+        bottom: g.bottom,
     };
     // Each changed index stands for a run of items: itself, or a whole group. Runs are visited
     // once, so this is linear in the list.
@@ -115,7 +192,7 @@ fn spans_at(items: &[DisplayItem], changed: &[usize]) -> Damage {
             continue;
         }
         if let Some(g) = group_of(i) {
-            if !add((g.top, g.bottom)) {
+            if !add(group_rect(g)) {
                 return Damage::All;
             }
             last_end = Some(g.end);
@@ -127,15 +204,14 @@ fn spans_at(items: &[DisplayItem], changed: &[usize]) -> Damage {
         };
         let mut j = from;
         while j <= to {
-            let extent = match group_of(j) {
+            let rect = match group_of(j) {
                 Some(g) => {
-                    let e = (g.top, g.bottom);
                     j = g.end;
-                    Some(e)
+                    Some(group_rect(g))
                 }
-                None => vertical_extent(&items[j]),
+                None => extent(&items[j]),
             };
-            if extent.is_some_and(|e| !add(e)) {
+            if rect.is_some_and(|r| !add(r)) {
                 return Damage::All;
             }
             j += 1;
@@ -207,6 +283,15 @@ mod tests {
         }
     }
 
+    fn r(left: f32, top: f32, right: f32, bottom: f32) -> DamageRect {
+        DamageRect {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
     fn solid(y: f32, color: Color) -> DisplayItem {
         DisplayItem::SolidRect {
             rect: rect(y, 10.0),
@@ -217,7 +302,7 @@ mod tests {
     #[test]
     fn equal_lists_have_no_damage() {
         let a = vec![solid(0.0, Color::BLACK), solid(100.0, Color::WHITE)];
-        assert_eq!(damage(&a, &a.clone()), Damage::Spans(Vec::new()));
+        assert_eq!(damage(&a, &a.clone()), Damage::Rects(Vec::new()));
     }
 
     #[test]
@@ -227,12 +312,15 @@ mod tests {
         b[1] = solid(300.0, Color::BLACK);
         assert_eq!(
             damage(&a, &b),
-            Damage::Spans(vec![(100.0, 110.0), (300.0, 310.0)])
+            Damage::Rects(vec![r(0.0, 100.0, 50.0, 110.0), r(0.0, 300.0, 50.0, 310.0)])
         );
         // An insertion is found between the common prefix and suffix.
         let mut c = a.clone();
         c.insert(1, solid(50.0, Color::WHITE));
-        assert_eq!(damage(&a, &c), Damage::Spans(vec![(50.0, 60.0)]));
+        assert_eq!(
+            damage(&a, &c),
+            Damage::Rects(vec![r(0.0, 50.0, 50.0, 60.0)])
+        );
     }
 
     #[test]
@@ -251,7 +339,7 @@ mod tests {
         };
         assert_eq!(
             damage(&group(0.5), &group(0.6)),
-            Damage::Spans(vec![(200.0, 210.0), (400.0, 410.0)])
+            Damage::Rects(vec![r(0.0, 200.0, 50.0, 210.0), r(0.0, 400.0, 50.0, 410.0)])
         );
         // Inside a transform, the group's transformed bounds count.
         let moved = |y| {
@@ -266,8 +354,50 @@ mod tests {
         };
         assert_eq!(
             damage(&moved(100.0), &moved(120.0)),
-            Damage::Spans(vec![(150.0, 250.0)])
+            Damage::Rects(vec![r(0.0, 150.0, 50.0, 250.0)])
         );
+    }
+
+    #[test]
+    fn a_change_damages_only_its_columns_and_touching_rects_merge() {
+        let at = |x: f32, y: f32, color| DisplayItem::SolidRect {
+            rect: Rect {
+                x,
+                y,
+                width: 10.0,
+                height: 10.0,
+            },
+            color,
+        };
+        let a = vec![at(0.0, 0.0, Color::BLACK), at(500.0, 0.0, Color::BLACK)];
+        let mut b = a.clone();
+        b[1] = at(500.0, 0.0, Color::WHITE);
+        assert_eq!(
+            damage(&a, &b),
+            Damage::Rects(vec![r(500.0, 0.0, 510.0, 10.0)])
+        );
+        // Two changes that overlap become one rectangle around both.
+        b[0] = at(505.0, 5.0, Color::WHITE);
+        assert_eq!(
+            damage(&a, &b),
+            Damage::Rects(vec![r(0.0, 0.0, 10.0, 10.0), r(500.0, 0.0, 515.0, 15.0)])
+        );
+        // Past the cap they widen to rows.
+        let many = |color| {
+            (0..300)
+                .map(|i| at(i as f32 * 20.0, (i / 2) as f32 * 20.0, color))
+                .collect::<Vec<_>>()
+        };
+        match damage(&many(Color::BLACK), &many(Color::WHITE)) {
+            Damage::Rects(rs) => {
+                assert_eq!(rs.len(), 150);
+                assert!(
+                    rs.iter()
+                        .all(|r| r.left == f32::NEG_INFINITY && r.right == f32::INFINITY)
+                );
+            }
+            Damage::All => panic!("150 rows fit"),
+        }
     }
 
     #[test]
