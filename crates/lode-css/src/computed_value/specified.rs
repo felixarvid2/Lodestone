@@ -179,6 +179,20 @@ fn clipping_and_mask_geometry() {
         )],
     );
     check(
+        "shape-outside:polygon(nonzero, 0 0, 50% 20%, 0 40%) border-box",
+        &[(
+            "shape-outside",
+            "polygon(0px 0px, 50% 20%, 0px 40%) border-box",
+        )],
+    );
+    check(
+        "shape-outside:polygon(evenodd, 0 0, 50% 20%, 0 40%)",
+        &[(
+            "shape-outside",
+            "polygon(evenodd, 0px 0px, 50% 20%, 0px 40%)",
+        )],
+    );
+    check(
         "shape-outside:margin-box",
         &[("shape-outside", "margin-box")],
     );

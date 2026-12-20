@@ -4443,9 +4443,15 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   height keep the margin box). `polygon()` and `url()` are invalid for now; tests in
   `lode-css/tests/css.rs`, `computed_value/specified.rs`, `lode-layout/src/tests/shape_outside.rs`
   and `lodestone/tests/shape_outside.rs`.
-- [ ] (after: shape-outside) `shape-outside: polygon()` on floats
+- [x] (after: shape-outside) `shape-outside: polygon()` on floats
   `polygon()` with both fill rules and `shape-margin`, with a cap on the number of points. Layout
   tests for line offsets beside a triangle and a concave polygon.
+  Done: `polygon()` on floats (nonzero or evenodd, at most 1024 vertices) parses, cascades,
+  computes and serializes for `shape-outside`; line boxes wrap around its outer horizontal
+  edge over their vertical extent, and `shape-margin` dilates an unclipped polygon exactly
+  (rounded joins) with clipped shapes grown by the margin; tests in
+  `lode-css/tests/css.rs`, `computed_value/specified.rs`, `lode-layout/src/tests/shape_outside.rs`
+  and `lodestone/tests/shape_outside.rs`.
 - [ ] `scrollbar-gutter: auto | stable | stable both-edges` on scroll containers and the root: the
   gutter is reserved whether or not the content overflows (on both sides with `both-edges`), so
   content does not move when a scrollbar appears. Layout tests for the content width with and

@@ -1,10 +1,11 @@
 //! `clip-path` (CSS Masking 1 §5, CSS Shapes 1 §3): parsing of the specified value. The
 //! computed form ([`crate::ClipPath`]) lives in the crate root; the geometry is in `lode-paint`.
 //!
-//! Supported: `none`, and `<basic-shape> || <geometry-box>` with `inset()` (with an optional
-//! `round <border-radius>`), `circle()`, `ellipse()` and `polygon()`, and a `<geometry-box>`
-//! (`border-box`, `padding-box`, `content-box`, `margin-box`) before or after the shape. A
-//! `<position>` after `at` takes one or two values (keywords or length-percentages); the
+//! Shared with `shape-outside` (CSS Shapes 1 §3): `none` and `<basic-shape> || <shape-box>`
+//! with `inset()` (with an optional `round <border-radius>`), `circle()`, `ellipse()` and
+//! `polygon()`, and a box (`border-box`, `padding-box`, `content-box`, `margin-box`) before
+//! or after the shape. `clip-path` defaults to `border-box`, `shape-outside` to `margin-box`.
+//! A `<position>` after `at` takes one or two values (keywords or length-percentages); the
 //! three- and four-value edge-offset forms are invalid. Deliberate limits: `url()`, `path()`,
 //! the SVG boxes (`fill-box`, `stroke-box`, `view-box`) and the other shape functions are
 //! invalid, and a polygon with more than [`MAX_CLIP_PATH_POINTS`] vertices is invalid.
@@ -165,10 +166,10 @@ fn parse_polygon(inner: &[Token]) -> Option<SpecShape> {
     Some(SpecShape::Polygon { evenodd, points })
 }
 
-fn parse_shape_allowing(name: &str, inner: &[Token], allow_polygon: bool) -> Option<SpecShape> {
+fn parse_shape(name: &str, inner: &[Token]) -> Option<SpecShape> {
     match name {
         "inset" => parse_inset(inner),
-        "polygon" if allow_polygon => parse_polygon(inner),
+        "polygon" => parse_polygon(inner),
         "circle" => {
             let (mut r, at) = radii_and_position(&components(inner)?, 1)?;
             Some(SpecShape::Circle {
@@ -207,11 +208,7 @@ pub(crate) fn parse_clip_path(toks: &[Token]) -> Option<Option<SpecClipPath>> {
             if shape.is_some() {
                 return None;
             }
-            shape = Some(parse_shape_allowing(
-                &name.to_ascii_lowercase(),
-                inner,
-                true,
-            )?);
+            shape = Some(parse_shape(&name.to_ascii_lowercase(), inner)?);
         } else {
             if gbox.is_some() {
                 return None;
@@ -226,8 +223,8 @@ pub(crate) fn parse_clip_path(toks: &[Token]) -> Option<Option<SpecClipPath>> {
 }
 
 /// `shape-outside: none | [<basic-shape> || <shape-box>]`. The reference box defaults to
-/// `margin-box`. `polygon()` is not accepted yet (the next task); `url()` images are not
-/// supported and make the value invalid.
+/// `margin-box`. `polygon()` is capped at [`MAX_CLIP_PATH_POINTS`] vertices; `url()` images
+/// are not supported and make the value invalid.
 pub(crate) fn parse_shape_outside(toks: &[Token]) -> Option<Option<SpecShapeOutside>> {
     if let [Token::Ident(i)] = toks
         && i.eq_ignore_ascii_case("none")
@@ -244,11 +241,7 @@ pub(crate) fn parse_shape_outside(toks: &[Token]) -> Option<Option<SpecShapeOuts
             if shape.is_some() {
                 return None;
             }
-            shape = Some(parse_shape_allowing(
-                &name.to_ascii_lowercase(),
-                inner,
-                false,
-            )?);
+            shape = Some(parse_shape(&name.to_ascii_lowercase(), inner)?);
         } else {
             if gbox.is_some() {
                 return None;
@@ -462,5 +455,39 @@ mod tests {
             let _ = parse(v);
         }
         assert!(parse("circle(1e999px)").is_some());
+    }
+
+    #[test]
+    fn shape_outside_polygon_fill_rules_and_cap() {
+        let pts = |n: usize| vec!["1px 1px"; n].join(",");
+        let parse = |s: &str| parse_shape_outside(&toks(s));
+        let p = parse(&format!("polygon(evenodd, {})", pts(MAX_CLIP_PATH_POINTS)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.reference_box, GeometryBox::MarginBox);
+        let Some(SpecShape::Polygon { evenodd, points }) = p.shape else {
+            panic!("no polygon");
+        };
+        assert!(evenodd);
+        assert_eq!(points.len(), MAX_CLIP_PATH_POINTS);
+        assert_eq!(
+            parse(&format!("polygon({})", pts(MAX_CLIP_PATH_POINTS + 1))),
+            None
+        );
+        let p = parse("polygon(nonzero, 0 0, 10px 0, 5px 10px) content-box")
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.reference_box, GeometryBox::ContentBox);
+        let Some(SpecShape::Polygon { evenodd, points }) = p.shape else {
+            panic!("no polygon");
+        };
+        assert!(!evenodd);
+        assert_eq!(points.len(), 3);
+        assert_eq!(points[1], (px(10.0), px(0.0)));
+        assert!(parse("polygon(200% -10%, 0 0, 50% 100%)").is_some());
+        // Malformed polygons and image shapes are still invalid for shape-outside.
+        for v in ["polygon()", "polygon(0 0, 1px)", "url(#a)"] {
+            assert_eq!(parse(v), None, "{v}");
+        }
     }
 }

@@ -67,3 +67,28 @@ fn text_wraps_around_a_circle_shape_and_stays_out_of_it() {
     // Below the float the lines return to the left edge.
     assert!(has_ink(&f, (0, 100), (100, 140)), "text below the float");
 }
+
+#[test]
+fn text_wraps_around_a_polygon_shape_and_stays_out_of_it() {
+    // A 200 x 100 float; a triangle (0,0) (200,50) (0,100) reaches x = 200 at y = 50.
+    let html = format!(
+        "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+         p{{margin:0;font-size:16px;line-height:20px}}\
+         .f{{float:left;width:200px;height:100px;\
+         shape-outside:polygon(0 0, 200px 50px, 0 100px)}}</style>\
+         <div class=f></div><p>{TEXT}</p>"
+    );
+    let f = render(&html);
+    // No ink inside the triangle around its widest part.
+    assert!(
+        solid_white(&f, (0, 100), (40, 60)),
+        "ink inside the triangle"
+    );
+    // Ink sits in the float's margin box beside the triangle (x 100 .. 200 at y 0 .. 20).
+    assert!(
+        has_ink(&f, (100, 200), (0, 20)),
+        "text did not use the space beside the triangle"
+    );
+    // Below the float the lines return to the left edge.
+    assert!(has_ink(&f, (0, 100), (100, 140)), "text below the float");
+}
