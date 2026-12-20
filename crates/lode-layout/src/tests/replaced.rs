@@ -400,15 +400,65 @@ fn broken_image_with_alt_lays_out_the_text() {
     d.doc.set_attribute(img, "alt", "  abc  ");
     let t = d.layout();
     let b = get_any(&t, img);
-    // Not a replaced box: the box holds the text, 3 characters of 8px.
+    // The box holds the fallback icon and three characters of 8px.
     assert!(b.replaced.is_none());
-    assert_eq!(b.dimensions.content.width, 24.0);
+    assert_eq!(b.dimensions.content.width, 16.0 + 24.0);
     assert!(b.dimensions.content.height > 0.0);
 }
 
 #[test]
-fn broken_image_with_alt_keeps_specified_size() {
+fn broken_inline_image_in_standards_mode_uses_its_label_width() {
+    for (width, height) in [
+        (LPA::Px(404.), LPA::Auto),
+        (LPA::Auto, LPA::Px(253.)),
+        (LPA::Px(404.), LPA::Px(253.)),
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = para(&mut d, body, Some(315.0));
+        let img = d.el(
+            p,
+            "img",
+            ComputedStyle {
+                width,
+                height,
+                ..inline()
+            },
+        );
+        d.doc.set_attribute(img, "alt", "abc");
+        let t = d.layout();
+        let (w, h) = size_of(get_any(&t, img));
+        assert_eq!(w, 16.0 + 24.0);
+        assert!((16.0..253.0).contains(&h));
+    }
+}
+
+#[test]
+fn narrow_inline_block_wraps_label_below_the_icon() {
     let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, Some(400.0));
+    let img = d.el(
+        p,
+        "img",
+        ComputedStyle {
+            display: Display::InlineBlock,
+            width: LPA::Px(24.0),
+            ..inline()
+        },
+    );
+    d.doc.set_attribute(img, "alt", "abc");
+    let t = d.layout();
+    let b = get_any(&t, img);
+    assert_eq!(size_of(b), (24., 16. + 19.2));
+    assert!(approx(get(&t, p).lines[0].rect.height, 16. + 19.2));
+    assert!(b.replaced.is_none());
+}
+
+#[test]
+fn broken_image_with_alt_keeps_specified_size_in_quirks_mode() {
+    let mut d = Doc::new();
+    d.doc.set_quirks_mode(true);
     let (_, body) = d.html_body();
     let p = para(&mut d, body, Some(400.0));
     let mut s = inline();
@@ -444,7 +494,7 @@ fn alt_text_is_capped() {
     d.doc.set_attribute(img, "alt", "a".repeat(5000));
     let t = d.layout();
     let w = get_any(&t, img).dimensions.content.width;
-    assert_eq!(w, 8.0 * crate::MAX_ALT_CHARS as f32);
+    assert_eq!(w, 16.0 + 8.0 * crate::MAX_ALT_CHARS as f32);
 }
 
 /// The box of an `<iframe>` (inline unless `f` changes the style) in a `<p>`, in a 400 px page.

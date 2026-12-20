@@ -772,7 +772,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `font-family` (the entries before the first generic keyword, tried in order) is matched
   case-insensitively against the system collection by weight and style; width is always normal (there is
   no `font-stretch`). Generic families keep their bundled faces, and so does a list with no installed
-  name. Faces load lazily and get new `FontId`s from 12 on. Fallback order: requested face, system faces
+  name. Faces load lazily and get new `FontId`s from 14 on. Fallback order: requested face, system faces
   matched by name, the DejaVu faces, system faces loaded earlier as script fallbacks, then a new lookup
   through the platform's fallback list for a rough script of the character (regular weight, upright).
   Caps: 64 system faces, 32 MiB per file, unparsable files skipped (`docs/SECURITY_MODEL.md`). Not done:
@@ -808,11 +808,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Shaping (harfrust), metrics and outlines (skrifa): **Implemented** (minimal scope)
 - Line-break opportunities (UAX #14, unicode-linebreak): **Implemented** (minimal scope). Kerning
   is lost across break points.
-- `font-style: italic | oblique [<angle>]`: **Implemented** as a synthetic oblique: the glyph outlines
+- `font-style: italic | oblique [<angle>]`: **Implemented**. Bundled Open Sans uses italic
+  and bold italic faces, with their own advances and outlines. Other bundled faces use
+  a synthetic oblique. Their glyph outlines
   are sheared about the baseline at paint time (14deg for `italic` and bare `oblique`, the given angle
   for `oblique <angle>` outside +-90deg is invalid, and clamped to +-30deg for synthesis); advances,
-  shaping and layout are those of the upright text, decorations stay unskewed. There is no real italic
-  face (no italic glyph shapes).
+  shaping and layout are those of the upright text, decorations stay unskewed.
 - Font fallback (CSS Fonts 4 §5, bundled faces; with system fonts on, see the order above): when the requested face has no glyph for a
   character, `FontContext::shape` takes it from the first face with one in a fixed order:
   requested face, then sans, sans bold, serif, monospace. The unit is the grapheme cluster, so a
@@ -1472,12 +1473,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     proportions when `width` and `height` are both `auto`) and `box-sizing`. The `width` and
     `height` attributes are presentational hints (author level, specificity 0, below every author
     rule; numbers and percentages, no `border`, `align`, `hspace` or `vspace`).
-  - A broken image (no `src`, blocked, not loadable, undecodable) paints nothing and has no
-    natural size. With a non-empty `alt` it generates the alt text as the content of its own box
-    (an atomic inline for `display: inline`, so `width` / `height` still apply and the text wraps
-    in them; a block for `display: block`; at most 1024 characters, no broken-image icon; an
-    image that is still loading shows nothing). With an empty or missing `alt` it keeps a
-    specified `width` / `height` and is otherwise 0 x 0.
+  - A broken image (no `src`, blocked, not loadable, undecodable) has no natural size.
+    With a nonempty `alt` it shows a 16 CSS pixel icon and up to 1024 characters of text.
+    In standards mode the inline fallback sizes to the label. Blocks, inline blocks and
+    quirks-mode images keep explicit dimensions. The text wraps below the icon when space
+    is tight. An empty or missing `alt` keeps specified dimensions and paints nothing.
+    Images still loading do not show the fallback.
   - Responsive images (`lodestone::responsive`, `lode_css::source_size`): `srcset` is parsed with
     the specification's tokenizer (commas inside URLs, trailing commas, `w`, `x` and an ignored
     `h` descriptor; a candidate with an invalid or repeated descriptor is dropped; `0w` and `0x`
@@ -2787,7 +2788,7 @@ Next, in order (the milestone each item serves in brackets):
    in the shell's window and scrolled on a compositor thread, are done, see
    [design/GPU_COMPOSITOR.md](design/GPU_COMPOSITOR.md)) and CSS animations (M5).
 4. Reach 80 percent usable on the [100 archived pages](../tests/sites/) and deliver inline SVG
-   (M5). The automated proxy reached 97/100. CI also runs four workflows for local search,
+   (M5). The automated proxy reached 100/100. CI also runs four workflows for local search,
    form validation and navigation. Manual usability checks remain open. The progress site
    reports perceptual differences.
 5. The remaining phase 6 gaps: HTTP `Content-Type` charsets, clipboard and download handling in

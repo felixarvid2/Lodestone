@@ -183,8 +183,8 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - Subresources: `<img>` images (BMP, PNG, JPEG, GIF first frame, WebP) load from `data:` URLs and, next to a
   `file:` document, from `file:` URLs, and are decoded under size limits; `http(s)` images load
   asynchronously through the embedder `Fetcher` on the worker pool (broken until they arrive), `<link rel=stylesheet>` and `@import` load from `data:`, `file:` and an embedder
-  `Fetcher` (on the worker pool in deferred mode: the first paint waits at most 2 s for the sheets pending at the build, later arrivals restyle the page; inline with a 2 s budget in the default immediate mode), and a broken image shows its `alt` text (no
-  broken-image icon). The JPEG EXIF orientation is applied (`image-orientation: from-image`, the
+  `Fetcher` (on the worker pool in deferred mode: the first paint waits at most 2 s for the sheets pending at the build, later arrivals restyle the page; inline with a 2 s budget in the default immediate mode), and a broken image with nonempty `alt` shows a small
+  icon and its alternative text. The JPEG EXIF orientation is applied (`image-orientation: from-image`, the
   initial value); `image-orientation: none` shows the pixels and the intrinsic size as stored in
   the file (so a 90° or 270° orientation gives the transposed natural size).
   `<base href>` is honoured for links, images and sheets, and `url()` in a sheet is relative to the sheet. `srcset`, `sizes` and `<picture>` choose the source (re-chosen on resize and zoom). `image-set()` (and `-webkit-image-set()`) in `background-image`, `content` and `list-style-image` picks the candidate for the device pixel ratio (and a supported `type()`), scales the intrinsic size by its resolution and is re-chosen when the pixel ratio changes. Not supported: animated GIFs
@@ -257,7 +257,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - Fonts: the bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono), Liberation Sans,
   Open Sans and a fixed Noto Sans for `system-ui` (regular and bold), plus opt-in system fonts
   (`EngineConfig::system_fonts`, `lode-shell --system-fonts`; named `font-family` entries only, no
-  `font-stretch`); `@font-face` loads TrueType, OpenType, WOFF 1.0 and WOFF2 faces (no collections, no `local()`); italics are a synthetic oblique of the upright faces and bold serif and monospace are synthesized (`font-synthesis` controls both); `font-kerning` (the `kern` feature) and
+  `font-stretch`); `@font-face` loads TrueType, OpenType, WOFF 1.0 and WOFF2 faces (no collections, no `local()`); Open Sans includes italic and bold italic faces, other bundled italics use a synthetic oblique and bold serif and monospace are synthesized (`font-synthesis` controls both); `font-kerning` (the `kern` feature) and
   `font-size-adjust` (an ex-height ratio, scaling the used font size; the other aspect ratios and
   `from-font` are not supported). Bidirectional text (`direction`, `unicode-bidi`, `dir`, `<bdo>`, `<bdi>`, UAX #9 reordering) works in block, inline, flex, grid and table layout (`text-overflow: ellipsis` included). `writing-mode: vertical-rl | vertical-lr` lays out block-level boxes with block-level children or inline content in vertical columns, lays out a horizontal box inside a vertical one in its own axes (nested orthogonal boxes up to 8 deep), and paints text rotated 90° clockwise or upright per character (`text-orientation`), with a small Unicode Vertical_Orientation table; logical properties resolve their axes through the writing mode and direction; inline-block, floats, tables, flex and grid in vertical modes, text decorations, emphasis, shadows, ellipsis and bidi in vertical text are not supported.
 - Floats accept `shape-outside` (`inset()` with round, `circle()`, `ellipse()`, `polygon()`

@@ -10,8 +10,9 @@ Last updated: 2026-12-20
   threshold rose from 15 to 23 without changes to the similarity scores. Named bundled
   fonts, HTML alignment hints, nested list margins and `:empty` then raised that count
   to 82/100. Fixed UI font metrics, link selectors, float clearance and closed disclosure
-  margins raised the score to **97/100**. Mean similarity rose from 87.94 to 92.65. No
-  score fell. Four separate [input workflows](../tests/sites/workflows.py) cover local
+  margins raised the score to 97/100. Open Sans italics and broken-image layout
+  brought the combined result to **100/100**. Mean similarity rose from 92.65 to 93.66.
+  No score fell. Four separate [input workflows](../tests/sites/workflows.py) cover local
   search, disclosure, validation and cross-page navigation with the same test host.
   The archives, Chromium references, checks and threshold are unchanged. See the [per-page
   results](https://felixarvid2.github.io/Lodestone/#sites) for the latest run on main.

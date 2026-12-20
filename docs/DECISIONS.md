@@ -99,7 +99,7 @@ skrifa and harfrust share one read-fonts. winit uses `wayland-csd-adwaita-notitl
 ab_glyph/ttf-parser stay out of the tree.
 
 **Consequences.** Tests produce the same glyphs on every machine. Pages that name other fonts fall
-back to the bundled faces. There is no italic face (`font-style` is a synthetic oblique of the upright faces, no synthesized bold). Characters a face lacks
+back to the bundled faces. Open Sans now includes italic and bold italic faces. Other bundled families use synthetic obliques. Characters a face lacks
 fall back to the other bundled faces (see ENGINE_ROADMAP, Text). System font discovery is needed later for real use.
 
 ## D6: Small workspace

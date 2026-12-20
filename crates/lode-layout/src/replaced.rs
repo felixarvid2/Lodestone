@@ -25,10 +25,9 @@
 //!   the minimum); only the neither-given case uses the proportion-preserving table.
 //!
 //! A broken image (no entry in the [`ImageMap`]: no `src`, or the load failed or was blocked)
-//! with a non-empty `alt` is not a replaced box: it generates the alt text as inline content of
-//! the element's own box (an atomic inline for `display: inline`, so `width`/`height` still
-//! apply and the text wraps inside; a block for `display: block`), at most [`MAX_ALT_CHARS`]
-//! characters. There is no broken-image icon. A broken image with an empty or missing `alt`
+//! with a non-empty `alt` generates an icon and at most [`MAX_ALT_CHARS`] characters of
+//! text. In standards mode an inline fallback sizes to its contents. Other display modes
+//! and quirks mode retain specified dimensions. A broken image with an empty or missing `alt`
 //! keeps the replaced-box sizing above and paints nothing; an image that is still loading
 //! shows neither.
 //!
@@ -75,6 +74,32 @@ pub struct ImageEntry {
     /// 1 for a plain `src`): the natural size is the pixel size divided by it. Used when it is
     /// finite and positive, clamped to [`MIN_DENSITY`, `MAX_DENSITY`]; otherwise it counts as 1.
     pub density: f32,
+}
+
+/// One shared fallback bitmap, independent of the failed request. The empty
+/// frame and mountain silhouette occupy one 16 CSS pixel square at 1x.
+pub(crate) fn missing_image_icon() -> Arc<DecodedImage> {
+    static ICON: std::sync::OnceLock<Arc<DecodedImage>> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| {
+        let mut pixels = vec![0; 16 * 16 * 4];
+        for y in 1..15 {
+            for x in 1usize..15 {
+                let color = if matches!(x, 1 | 14) || matches!(y, 1 | 14) {
+                    [128, 138, 148, 255]
+                } else if y >= 7 + x.abs_diff(5) || y >= 9 + x.abs_diff(11) {
+                    [70, 145, 90, 255]
+                } else if (9..12).contains(&x) && (4..7).contains(&y) {
+                    [85, 153, 213, 255]
+                } else {
+                    [230, 239, 248, 255]
+                };
+                let start = (16 * y + x) * 4;
+                pixels[start..start + 4].copy_from_slice(&color);
+            }
+        }
+        Arc::new(DecodedImage::from_premultiplied(16, 16, pixels).expect("fixed 16x16 icon"))
+    })
+    .clone()
 }
 
 /// Longest alt text that is rendered, in characters; the rest is dropped.

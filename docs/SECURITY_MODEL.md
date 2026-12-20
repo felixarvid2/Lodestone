@@ -837,7 +837,7 @@ Known limits of these controls:
   on coordinates, so huge or non-finite coordinates cannot grow it, and queries with NaN or
   infinite bounds are well-defined. Per frame the cost is `O(log n + k)` plus the number of
   layer and clip push/pop items, which are always visited.
-- The ten fixed bundled faces each have 128 outline cache slots, each limited to
+- The twelve fixed bundled faces each have 128 outline cache slots, each limited to
   64 path commands in font units. Size and synthetic weight add no keys. The cache is
   shared across documents and excludes system and web fonts.
 - System fonts (opt-in, `EngineConfig::system_fonts`, `lode-shell --system-fonts`; off by default):
@@ -1871,7 +1871,8 @@ See "Host devices and pickers" for limits and multipart handling.
   (`lode_css::MAX_SIZES_ENTRIES`, each under the `@media` condition caps and the calc term caps),
   and only the chosen URL is looked up, so the per-page URL / byte / pixel caps count one URL per
   element. A density is clamped to 0.01 .. 100 in layout. The alt text of a broken image is cut to
-  1024 characters (`lode_layout::MAX_ALT_CHARS`). A resize runs the selection once per `<img>`
+  1024 characters (`lode_layout::MAX_ALT_CHARS`). All labels share one fixed 16 × 16 RGBA
+  icon (1024 pixel bytes). It is generated locally and never enters the loader. A resize runs the selection once per `<img>`
   (linear in the document) and never from layout or from a fetch result, so a choice cannot loop.
 - At most 1024 scroll containers per document get scrollbars (`MAX_SCROLLBAR_BOXES`, tree order); each
   adds at most two bars of at most five display items. The bars are recomputed from the layout on

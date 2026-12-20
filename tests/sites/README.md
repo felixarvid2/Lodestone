@@ -58,11 +58,19 @@ passed the applicable functional checks and 23 met the visual threshold as well.
 Bundled Liberation Sans and Open Sans, corrected list margins and alignment,
 and support for `:empty` raised the combined result to 82 of 100. Bundled
 `system-ui` metrics, a Roboto substitute, support for mixed `:link, :visited`
-lists, float clearance and closed disclosure margins raised it to **97 of 100**.
-All 100 still pass the functional checks. On identical inputs mean similarity
-went from 87.94 to 92.65. Scores rose on 47 pages and held steady on 53.
-The Rust Book chapter on structs (032) and Jekyll news and showcase (047, 053)
-remain below 80. Manual usability remains unmeasured.
+lists, float clearance and closed disclosure margins raised it to 97 of 100.
+
+**All 100 pages now pass both checks.** Real Open Sans italics fixed the extra
+line in the Rust Book. On Jekyll the fallback icon and alternative text now
+wrap within the avatar box and the showcase grid fits two columns. With
+identical inputs mean similarity rose from 92.65 to 93.66. Scores improved on
+24 pages and held steady on 76. Manual usability remains unmeasured.
+
+| Page | Previous | Current |
+| --- | ---: | ---: |
+| 032 · The Rust Programming Language, structs | 76.70 | 92.47 |
+| 047 · Jekyll News | 68.93 | 95.40 |
+| 053 · Jekyll Showcase | 76.02 | 97.41 |
 
 | Check | Baseline pass count | What is exercised |
 | --- | ---: | --- |

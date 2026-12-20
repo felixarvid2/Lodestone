@@ -245,8 +245,6 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             BoxContent::Blocks(children) if b.style.is_grid_layout() => {
                 self.grid_intrinsic(b, children)
             }
-            // A float takes no space in the flow, so it adds nothing to the widths of its
-            // containing block (only the in-flow content does).
             BoxContent::Blocks(children) => self.blocks_intrinsic(children),
             BoxContent::Inline(items) => self.inline_intrinsic(items, &b.style),
         }
@@ -352,8 +350,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let mut row = 0.0f32;
         for c in children {
             if c.style.float == lode_css::Float::None {
+                let mut contribution = outer(&c.style, || self.content_intrinsic(c));
+                // Anonymous inline content can share a line with preceding
+                // floats. At min-content it can move below them instead.
+                if c.kind == crate::BoxKind::AnonymousBlock {
+                    contribution.max = finite(row + contribution.max);
+                }
                 row = 0.0;
-                acc = acc.union(outer(&c.style, || self.content_intrinsic(c)));
+                acc = acc.union(contribution);
                 continue;
             }
             if c.style.clear != lode_css::Clear::None {

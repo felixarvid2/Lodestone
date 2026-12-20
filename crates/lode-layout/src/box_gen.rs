@@ -661,7 +661,36 @@ impl Builder<'_> {
         ))
     }
 
-    /// The box of a broken `<img>` with alt text: an ordinary box whose only content is the text.
+    /// The fallback icon belongs to the layout tree only. It never enters
+    /// the element's decoded image state or the resource loader.
+    #[inline(never)]
+    fn alt_icon(&self, el: NodeId, style: &SharedStyle) -> Child {
+        let mut icon = boxed_inherit(style);
+        // A label which cannot fit beside the icon starts immediately below
+        // it, without an extra line-height strut.
+        icon.display = Display::Block;
+        icon.float = lode_css::Float::InlineStart;
+        icon.width = LengthPercentageAuto::Px(16.0);
+        icon.height = LengthPercentageAuto::Px(16.0);
+        Child::Block(BoxNode {
+            kind: BoxKind::Block,
+            node: None,
+            order: self.order(el),
+            style: icon,
+            content: BoxContent::Blocks(Vec::new()),
+            extra: Some(Box::new(BoxExtra::Replaced(ReplacedContent {
+                image: Some(crate::replaced::missing_image_icon()),
+                canvas_size: None,
+                control: None,
+                density: 1.0,
+            }))),
+            abs: Vec::new(),
+            first_line: None,
+            inline_relative: None,
+        })
+    }
+
+    /// The box of a broken image with nonempty alternative text.
     #[inline(never)]
     fn alt_box(&self, kind: BoxKind, el: NodeId, style: &SharedStyle, alt: Arc<str>) -> BoxNode {
         let text = Child::Inline(InlineItem::Text {
@@ -671,12 +700,32 @@ impl Builder<'_> {
             first_line: None,
             option_selected: false,
         });
-        let (content, abs) = group(vec![text], style, self.doc);
+        let mut fallback = boxed_clone(style);
+        // Standards-mode inline fallback represents text. Even a pair of
+        // dimensions on the unavailable image must not size that text.
+        if style.display == Display::Inline && !self.doc.quirks_mode() {
+            fallback.width = LengthPercentageAuto::Auto;
+            fallback.height = LengthPercentageAuto::Auto;
+        }
+        // Clip the label to a constrained box without changing the baseline
+        // or overriding an author's scroll container.
+        if fallback.width != LengthPercentageAuto::Auto
+            && !fallback.overflow_x.is_scrollable()
+            && !fallback.overflow_y.is_scrollable()
+        {
+            fallback.overflow_x = lode_css::Overflow::Clip;
+            fallback.overflow_y = lode_css::Overflow::Clip;
+        }
+        let (content, abs) = group(
+            vec![self.alt_icon(el, &fallback), text],
+            &fallback,
+            self.doc,
+        );
         BoxNode {
             kind,
             node: Some(el),
             order: self.order(el),
-            style: boxed_clone(style),
+            style: fallback,
             content,
             extra: None,
             abs,
