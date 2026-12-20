@@ -36,8 +36,7 @@
 //! # Deviations from the DOM Standard
 //!
 //! - No shadow trees, no `composed` retargeting (`composedPath()` is the whole path), no
-//!   activation behaviour hooks (the host implements default actions), no `signal` option
-//!   for listener removal.
+//!   activation behaviour hooks (the host implements default actions).
 //!
 //! # Listener exceptions
 //!
@@ -66,7 +65,7 @@ use boa_engine::{
     Context, JsData, JsError as BoaError, JsNativeError, JsObject, JsResult, JsString, JsValue,
     NativeFunction, Script, Source,
 };
-use boa_gc::{Finalize, Gc, GcRefCell, Trace};
+use boa_gc::{Finalize, Gc, GcRefCell, Trace, WeakGc};
 use lode_dom::{NodeData, NodeId};
 
 use super::event_handlers::{self, HandlerValue};
@@ -102,7 +101,7 @@ pub(super) enum Tk {
 }
 
 /// A listener list's owner: a [`Tk`] key, or a standalone `EventTarget` object.
-#[derive(Clone)]
+#[derive(Clone, Trace, Finalize)]
 pub(super) enum Recv {
     Key(Tk),
     Obj(JsObject),
@@ -151,6 +150,7 @@ pub(super) struct Listener {
     /// Set when the listener was removed, so an in-flight dispatch skips it.
     #[unsafe_ignore_trace]
     pub removed: Rc<Cell<bool>>,
+    pub registration: Option<Gc<AbortRegistration>>,
     /// The script location at `addEventListener` (event handlers keep theirs with the value).
     /// Errors follow the origin of the callback's code; this stands in when it cannot be told.
     pub origin: Origin,
@@ -173,6 +173,7 @@ pub(super) struct EventTargetData {
     #[unsafe_ignore_trace]
     pub(super) media: std::cell::OnceCell<super::media::Query>,
     listeners: GcRefCell<TargetListeners>,
+    abort_steps: GcRefCell<Vec<WeakGc<AbortRegistration>>>,
     /// Listeners counted in the context's total (given back when this object is collected).
     #[unsafe_ignore_trace]
     count: Cell<usize>,
@@ -575,22 +576,101 @@ impl Finalize for EventTargetData {
 
 // ---- EventTarget methods ----
 
-/// `{capture, once, passive}` of the `options` argument of `addEventListener`.
-fn add_options(v: Option<&JsValue>, ctx: &mut Context) -> JsResult<(bool, bool, bool)> {
-    let Some(v) = v else {
-        return Ok((false, false, false));
+/// The listener owns the registration. The signal has only a weak link, so
+/// retaining a controller cannot pin standalone targets or their callbacks.
+/// A removed listener in a dispatch snapshot is already inactive.
+#[derive(Trace, Finalize)]
+pub(super) struct AbortRegistration {
+    target: Recv,
+    #[unsafe_ignore_trace]
+    removed: Rc<Cell<bool>>,
+}
+
+fn arm(
+    shared: &Shared,
+    signal: &JsObject,
+    recv: &Recv,
+    flag: &Rc<Cell<bool>>,
+) -> JsResult<Gc<AbortRegistration>> {
+    let step = Gc::new(AbortRegistration {
+        target: recv.clone(),
+        removed: flag.clone(),
+    });
+    let weak = WeakGc::new(&step);
+    let data = signal
+        .downcast_ref::<EventTargetData>()
+        .ok_or_else(illegal)?;
+    let mut steps = data.abort_steps.borrow_mut();
+    if steps.len() >= MAX_LISTENERS_PER_TARGET {
+        steps.retain(|w| w.upgrade().is_some_and(|r| !r.removed.get()));
+        if steps.len() >= MAX_LISTENERS_PER_TARGET {
+            drop(steps);
+            drop(data);
+            return Err(quota(shared, "too many listeners for this signal"));
+        }
+    }
+    steps.push(weak);
+    Ok(step)
+}
+
+/// Called by the private abort algorithm. Dispatching an event named
+/// "abort" cannot run this hook, and stopImmediatePropagation cannot hide it.
+pub(super) fn abort_listeners(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let signal = args
+        .first()
+        .and_then(JsValue::as_object)
+        .ok_or_else(illegal)?;
+    let steps = {
+        let data = signal
+            .downcast_ref::<EventTargetData>()
+            .ok_or_else(illegal)?;
+        std::mem::take(&mut *data.abort_steps.borrow_mut())
     };
-    if let Some(o) = v.as_object() {
-        // The signal option for addEventListener is not wired up yet.
-        let capture = o.get(boa_engine::js_string!("capture"), ctx)?.to_boolean();
-        let once = o.get(boa_engine::js_string!("once"), ctx)?.to_boolean();
-        let passive = o.get(boa_engine::js_string!("passive"), ctx)?.to_boolean();
-        return Ok((capture, once, passive));
+    if !steps.is_empty() {
+        let shared = shared_of(ctx)?;
+        for weak in steps {
+            if let Some(step) = weak.upgrade()
+                && !step.removed.get()
+            {
+                remove_listener(&shared, &step.target, &step.removed);
+            }
+        }
     }
-    if v.is_null_or_undefined() {
-        return Ok((false, false, false));
+    Ok(JsValue::undefined())
+}
+
+#[derive(Default)]
+struct AddOptions {
+    capture: bool,
+    once: bool,
+    passive: bool,
+    signal: Option<JsObject>,
+}
+
+fn add_options(v: Option<&JsValue>, ctx: &mut Context) -> JsResult<Option<AddOptions>> {
+    let Some(o) = v.and_then(JsValue::as_object) else {
+        return Ok(Some(AddOptions {
+            capture: v.is_some_and(JsValue::to_boolean),
+            ..Default::default()
+        }));
+    };
+    let capture = o.get(boa_engine::js_string!("capture"), ctx)?.to_boolean();
+    let once = o.get(boa_engine::js_string!("once"), ctx)?.to_boolean();
+    let passive = o.get(boa_engine::js_string!("passive"), ctx)?.to_boolean();
+    let signal = o.get(boa_engine::js_string!("signal"), ctx)?;
+    if !signal.is_undefined() && !super::fetch::listener_signal(&signal, ctx)? {
+        return Ok(None);
     }
-    Ok((v.to_boolean(), false, false))
+    Ok(Some(AddOptions {
+        capture,
+        once,
+        passive,
+        signal: signal.as_object(),
+    }))
 }
 
 fn remove_options(v: Option<&JsValue>, ctx: &mut Context) -> JsResult<bool> {
@@ -626,10 +706,19 @@ fn add_event_listener(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> Js
         return Err(too_few("addEventListener", 2, args.len()));
     }
     let ty = arg_string(args, 0, ctx)?;
-    let Some(cb) = callback_arg(&args[1], "addEventListener")? else {
+    let callback = callback_arg(&args[1], "addEventListener")?;
+    let (
+        Some(cb),
+        Some(AddOptions {
+            capture,
+            once,
+            passive,
+            signal,
+        }),
+    ) = (callback, add_options(args.get(2), ctx)?)
+    else {
         return Ok(JsValue::undefined());
     };
-    let (capture, once, passive) = add_options(args.get(2), ctx)?;
     if ty.len() > MAX_EVENT_TYPE_BYTES {
         return Err(quota(&shared, "the event type is too long"));
     }
@@ -654,6 +743,10 @@ fn add_event_listener(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> Js
     } else {
         Cb::Object(cb)
     };
+    let removed = Rc::new(Cell::new(false));
+    let registration = signal
+        .map(|s| arm(&shared, &s, &recv, &removed))
+        .transpose()?;
     push_listener(
         &shared,
         &recv,
@@ -663,11 +756,13 @@ fn add_event_listener(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> Js
             capture,
             once,
             passive,
-            removed: Rc::new(Cell::new(false)),
+            removed: removed.clone(),
+            registration,
             // The calling frame's code, not just the task's location (see `crate::origin`).
             origin: Origin(crate::origin::registration(ctx)),
         },
-    )?;
+    )
+    .inspect_err(|_| removed.set(true))?;
     Ok(JsValue::undefined())
 }
 
@@ -728,6 +823,7 @@ impl EventTargetData {
         Self {
             media: Default::default(),
             listeners: GcRefCell::new(TargetListeners::default()),
+            abort_steps: GcRefCell::default(),
             count: Cell::new(0),
             total,
         }

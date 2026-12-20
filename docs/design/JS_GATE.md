@@ -910,9 +910,14 @@ samples before running callbacks and defers the next sample until a later pump.
 ### Events (J3)
 
 `EventTarget` sits above `Node.prototype` (and is the prototype of `window`); it is constructible.
-`addEventListener` takes `capture`, `once` and `passive` (`signal` is ignored: there is no
-`AbortSignal`), ignores duplicates (same type, callback and capture) and accepts `handleEvent`
-objects; `removeEventListener` and `dispatchEvent` follow the DOM standard: capture from `window`
+`addEventListener` takes `capture`, `once`, `passive` and `signal`, ignores duplicates
+(same type, callback and capture) and accepts `handleEvent` objects. An already aborted
+signal skips registration. An abort removes only the registrations attached to that
+signal before its own abort event. Dependent signals run their steps after the source event.
+Manual removal and once delivery release the slot. Signals keep at most 1,024 weak
+registrations each. Synthetic events cannot trigger removal. See
+`tests/compat/event-signals.js` for the shared Chromium test.
+`removeEventListener` and `dispatchEvent` follow the DOM standard: capture from `window`
 down, at target, bubble up (`window` is on the path of any attached node and of `document`,
 except `load`), the listener list is cloned per target so removals during dispatch take effect
 and additions do not, `once` listeners are removed before they run, `stopPropagation`,
@@ -1868,8 +1873,7 @@ finish before dispatch. Fetch policy, CORS, forbidden headers and transport stay
 
 Synchronous cross-frame access (`contentDocument`, another window's
 `document` or globals: windows communicate by message passing), `MessageEvent` as an interface
-(a `message` event is an `Event` with its members), indexed `window[0]`, the `signal`
-option of `addEventListener`, writable `Attr` objects,
+(a `message` event is an `Event` with its members), indexed `window[0]`, writable `Attr` objects,
 string timer handlers (they throw), a full developer console, and any process or sandbox boundary. `features.toml`
 lists JavaScript as "partial" (classic scripts behind an engine flag, off by default).
 
