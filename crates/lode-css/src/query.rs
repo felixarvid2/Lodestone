@@ -331,6 +331,25 @@ mod tests {
     }
 
     #[test]
+    fn empty_ignores_comments_and_zero_length_text_but_counts_whitespace() {
+        let mut d = doc();
+        let p = by_id(&d, "p2");
+        let comment = d.create_comment("ignored");
+        let text = d.create_text("");
+        d.append_child(p, comment).unwrap();
+        d.append_child(p, text).unwrap();
+        assert_eq!(q(&d, d.root(), "p:EMPTY"), ["p2"]);
+        assert_eq!(q(&d, d.root(), "div:has(> p:empty)"), ["m"]);
+        assert!(d.set_text(text, " "));
+        assert!(q(&d, d.root(), "p:empty").is_empty());
+        assert!(d.set_text(text, ""));
+        let child = d.create_element("i", vec![]);
+        d.append_child(p, child).unwrap();
+        assert!(q(&d, d.root(), "p:empty").is_empty());
+        assert!(SelectorList::parse(":empty()").is_err());
+    }
+
+    #[test]
     fn simple_and_combinator_selectors() {
         let d = doc();
         let r = d.root();

@@ -3967,6 +3967,21 @@ fn presentational_hint_css(
                 }
             }
         }
+        "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if html => {
+            // HTML rendering hints have lower priority than author declarations.
+            // Only emit fixed CSS strings, never the attribute itself.
+            if let Some(align) = data.attr("align") {
+                if align.eq_ignore_ascii_case("center") || align.eq_ignore_ascii_case("middle") {
+                    css.push_str("text-align:center;");
+                } else if align.eq_ignore_ascii_case("left") {
+                    css.push_str("text-align:left;");
+                } else if align.eq_ignore_ascii_case("right") {
+                    css.push_str("text-align:right;");
+                } else if align.eq_ignore_ascii_case("justify") {
+                    css.push_str("text-align:justify;");
+                }
+            }
+        }
         "table" | "td" | "th" | "col" if html => {
             let name = data.name.as_str();
             let dims: &[&str] = match name {

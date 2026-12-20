@@ -45,6 +45,7 @@ p, dl, figure, ul, ol, pre { margin-top: 1em; margin-bottom: 1em }
 blockquote { margin: 1em 40px }
 dd { margin-left: 40px }
 ul, ol { padding-inline-start: 40px }
+ul ul, ul ol, ol ul, ol ol { margin-top: 0; margin-bottom: 0 }
 
 ul { list-style-type: disc }
 ol { list-style-type: decimal }

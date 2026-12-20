@@ -66,6 +66,36 @@ fn apply(v: &mut View, id: &str, name: &str, value: &str) {
 }
 
 #[test]
+fn empty_restyles_after_text_and_child_changes() {
+    let e = engine();
+    for selector in ["aside:empty + main", "section:has(aside:empty) main"] {
+        let start = format!(
+            "<style>body{{margin:0}}aside{{display:none}}main{{height:20px;background:red}}\
+             {selector}{{background:blue}}</style><section><aside id=a>x</aside><main></main></section>"
+        );
+        let mut v = loaded(&e, &start);
+        let red = [255, 0, 0, 255];
+        let blue = [0, 0, 255, 255];
+        assert_eq!(pixel(&v.render(), 2, 2), red);
+        for (value, expected) in [("", blue), (" ", red), ("", blue)] {
+            v.mutate(|d| {
+                let a = d.element_by_id("a").unwrap();
+                assert!(d.set_text(d.children(a)[0], value));
+            });
+            v.pump(Instant::now());
+            assert_eq!(pixel(&v.render(), 2, 2), expected, "{selector} {value:?}");
+        }
+        v.mutate(|d| {
+            let a = d.element_by_id("a").unwrap();
+            let child = d.create_element("i");
+            d.append_child(a, child);
+        });
+        v.pump(Instant::now());
+        assert_eq!(pixel(&v.render(), 2, 2), red);
+    }
+}
+
+#[test]
 fn a_background_colour_change_is_paint_only_and_equals_a_fresh_load() {
     let e = engine();
     let mut v = loaded(&e, PAGE);
