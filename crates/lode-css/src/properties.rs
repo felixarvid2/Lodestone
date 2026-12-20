@@ -29,10 +29,11 @@ use crate::{
     GenericFamily, GridAutoFlow, GridLine, GridTemplateAreas, Hyphens, JustifyContent, LineBreak,
     ListStylePosition, ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE,
     MAX_GRID_LINE_NAMES, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow,
-    OverflowClipBox, OverflowWrap, PointerEvents, Position, ScrollbarWidth, TableLayout, TextAlign,
-    TextAlignLast, TextDecorationLine, TextDecorationStyle, TextOrientation, TextOverflow,
-    TextTransform, TextTransformExtra, TextWrapMode, TextWrapStyle, UnicodeBidi, UserSelect,
-    VerticalAlign, Visibility, WhiteSpace, WhiteSpaceCollapse, WordBreak, WritingMode,
+    OverflowClipBox, OverflowWrap, PointerEvents, Position, ScrollbarGutter, ScrollbarWidth,
+    TableLayout, TextAlign, TextAlignLast, TextDecorationLine, TextDecorationStyle,
+    TextOrientation, TextOverflow, TextTransform, TextTransformExtra, TextWrapMode, TextWrapStyle,
+    UnicodeBidi, UserSelect, VerticalAlign, Visibility, WhiteSpace, WhiteSpaceCollapse, WordBreak,
+    WritingMode,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -191,6 +192,7 @@ pub(crate) enum Prop {
     TransformOrigin,
     TextOverflow,
     ScrollbarWidth,
+    ScrollbarGutter,
     ScrollbarColor,
     TextShadow,
     BorderSpacing,
@@ -426,6 +428,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::TransformOrigin,
     Prop::TextOverflow,
     Prop::ScrollbarWidth,
+    Prop::ScrollbarGutter,
     Prop::ScrollbarColor,
     Prop::TextShadow,
     Prop::BorderSpacing,
@@ -928,6 +931,7 @@ pub(crate) enum Value {
     BoxDecorationBreak(crate::BoxDecorationBreak),
     TextOverflow(TextOverflow),
     ScrollbarWidth(ScrollbarWidth),
+    ScrollbarGutter(ScrollbarGutter),
     /// `None` is `auto`.
     ScrollbarColor(Option<(ColorValue, ColorValue)>),
     TextDecorationLine(TextDecorationLine),
@@ -1982,6 +1986,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "quotes" => vec![Prop::Quotes],
         "text-overflow" => vec![Prop::TextOverflow],
         "scrollbar-width" => vec![Prop::ScrollbarWidth],
+        "scrollbar-gutter" => vec![Prop::ScrollbarGutter],
         "scrollbar-color" => vec![Prop::ScrollbarColor],
         "background-image" => vec![Prop::BackgroundImage],
         "background-size" => vec![Prop::BackgroundSize],
@@ -6465,6 +6470,41 @@ fn parse_specified(
                 _ => return None,
             };
             spec(out, Prop::ScrollbarWidth, Value::ScrollbarWidth(v));
+        }
+        "scrollbar-gutter" => {
+            // `auto | stable && both-edges?`: `stable` is required and each keyword at most
+            // once, in either order.
+            let mut stable = false;
+            let mut both_edges = false;
+            if let [t] = toks
+                && kw(t).as_deref() == Some("auto")
+            {
+                spec(
+                    out,
+                    Prop::ScrollbarGutter,
+                    Value::ScrollbarGutter(ScrollbarGutter::Auto),
+                );
+                return Some(());
+            }
+            if toks.is_empty() || toks.len() > 2 {
+                return None;
+            }
+            for t in toks {
+                match kw(t).as_deref() {
+                    Some("stable") if !stable => stable = true,
+                    Some("both-edges") if !both_edges => both_edges = true,
+                    _ => return None,
+                }
+            }
+            if !stable {
+                return None;
+            }
+            let v = if both_edges {
+                ScrollbarGutter::Stable { both_edges: true }
+            } else {
+                ScrollbarGutter::Stable { both_edges: false }
+            };
+            spec(out, Prop::ScrollbarGutter, Value::ScrollbarGutter(v));
         }
         "scrollbar-color" => {
             // `auto` or exactly two colours: thumb, then track.

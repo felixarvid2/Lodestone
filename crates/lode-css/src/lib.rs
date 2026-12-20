@@ -1375,6 +1375,17 @@ pub enum ScrollbarWidth {
     None,
 }
 
+/// `scrollbar-gutter` (CSS Overflow 3 §scrollbar-gutter). Not inherited; the initial value is
+/// `auto`. The gutter is reserved on the physical right edge (both edges for `both-edges`), in
+/// horizontal writing modes.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum ScrollbarGutter {
+    #[default]
+    Auto,
+    /// A gutter is reserved whether or not the box overflows; on both edges when `both_edges`.
+    Stable { both_edges: bool },
+}
+
 /// `scrollbar-color` (CSS Scrollbars 1 §2.2). Inherited.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum ScrollbarColor {
@@ -3345,6 +3356,9 @@ pub struct ComputedStyle {
     pub text_overflow: TextOverflow,
     /// `scrollbar-width` (not inherited).
     pub scrollbar_width: ScrollbarWidth,
+    /// `scrollbar-gutter` (not inherited): the gutter reserved on a scroll container (and, on
+    /// the root element, the viewport) even when it does not overflow.
+    pub scrollbar_gutter: ScrollbarGutter,
     /// `scrollbar-color` (inherited).
     pub scrollbar_color: ScrollbarColor,
     /// `accent-color` (inherited): the colour of the accent parts of form controls. `None` is
@@ -3729,6 +3743,7 @@ impl Default for ComputedStyle {
             quotes: Quotes::Auto,
             text_overflow: TextOverflow::Clip,
             scrollbar_width: ScrollbarWidth::Auto,
+            scrollbar_gutter: ScrollbarGutter::Auto,
             scrollbar_color: ScrollbarColor::Auto,
             accent_color: None,
             caret_color: None,

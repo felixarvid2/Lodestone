@@ -47,9 +47,13 @@
 //! to the padding box on each clipping axis (see lode-paint); a box with `overflow` other than
 //! `visible` or `clip` establishes a block formatting context (its margins do not collapse with
 //! its children's, see [`block`]) but is otherwise laid out as before. The root's and (for an
-//! HTML root) the `<body>`'s values are reset to `visible` as they belong to the viewport. There are no
-//! gutter: scrollbars are overlays painted by the embedding engine; `scroll` and `auto` lay out
-//! like `hidden` (see [`scroll`]).
+//! HTML root) the `<body>`'s values are reset to `visible` as they belong to the viewport.
+//! `scrollbar-gutter: stable` reserves the gutter of a scrollbar (the width of `scrollbar-width`)
+//! on the physical right edge, or on both edges for `both-edges`, of a scroll container and of
+//! the root's viewport, whether or not the content overflows; the padding box keeps its size,
+//! the content width shrinks and the scrollport excludes the gutter. Scrollbars themselves are
+//! overlays painted by the embedding engine; `scroll` and `auto` lay out like `hidden` (see
+//! [`scroll`]).
 //!
 //! Replaced elements: `<img>` is a replaced element (see [`replaced`]): atomic inline by default,
 //! or a block when `display: block`, sized from the decoded image (passed in as an [`ImageMap`]
@@ -115,8 +119,9 @@ pub use replaced::{
     MIN_DENSITY, ReplacedContent,
 };
 pub use scroll::{
-    ScrollContainer, ScrollFrame, apply_scroll, overflow_area, scroll_containers, scroll_frames,
-    scrollable_area,
+    SCROLLBAR_GUTTER, ScrollContainer, ScrollFrame, THIN_SCROLLBAR_GUTTER, apply_scroll,
+    container_gutter, overflow_area, scroll_containers, scroll_frames, scrollable_area,
+    scrollbar_gutter,
 };
 pub use sticky::{
     apply_sticky, has_sticky, has_viewport_effects, skips_auto_contents, viewport_for_paint,
@@ -664,6 +669,16 @@ pub(crate) fn layout_images<T: TextSystem>(
         width: non_negative(viewport.width),
         height: non_negative(viewport.height),
     };
+    // `scrollbar-gutter: stable` on the root element reserves its gutter in the viewport
+    // (the initial containing block and the root's containing block): the viewport's content
+    // and positioned boxes start after the left gutter and end before the right one.
+    let (gl, gr) = doc
+        .document_element()
+        .and_then(|r| styles.get(r))
+        .map_or((0.0, 0.0), scroll::scrollbar_gutter);
+    let gutter_left = gl.min(viewport.width);
+    let gutter_right = gr.min(non_negative(viewport.width - gutter_left));
+    let inner_width = non_negative(viewport.width - gutter_left - gutter_right);
     let built = {
         let _t = timing::scope(timing::Stage::BoxGen);
         box_gen::build_root(
@@ -677,8 +692,8 @@ pub(crate) fn layout_images<T: TextSystem>(
     let mut root = built.and_then(|(mut root_box, layers)| {
         propagate_overflow_boxes(doc, styles, &mut root_box);
         let cb = ContainingBlock {
-            x: 0.0,
-            width: viewport.width,
+            x: gutter_left,
+            width: inner_width,
             height: Some(viewport.height),
             rtl: false,
             trim_start: false,
@@ -707,7 +722,7 @@ pub(crate) fn layout_images<T: TextSystem>(
             grid_track_budget: std::cell::Cell::new(grid::MAX_GRID_TRACK_BUDGET),
             subgrid: Default::default(),
             icb_height: viewport.height,
-            icb_width: viewport.width,
+            icb_width: inner_width,
             vertical_depth: std::cell::Cell::new(0),
             vertical_mode: std::cell::Cell::new(None),
             vertical_orthogonal: Default::default(),
@@ -715,9 +730,9 @@ pub(crate) fn layout_images<T: TextSystem>(
         // Out-of-flow boxes without a positioned ancestor, and every `fixed` one, use the
         // initial containing block (the viewport at the canvas origin).
         let icb = Rect {
-            x: 0.0,
+            x: gutter_left,
             y: 0.0,
-            width: viewport.width,
+            width: inner_width,
             height: viewport.height,
         };
         let (mut laid_out, pending) = if box_gen::is_out_of_flow(&root_box.style) {

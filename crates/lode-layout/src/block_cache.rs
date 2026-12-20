@@ -994,7 +994,8 @@ fn lays_out_visible(s: &ComputedStyle) -> bool {
 /// `overflow` treats the three alike: a formatting context, no ratio growth of an automatic
 /// height, the baseline of an inline-block at its bottom margin edge, `text-overflow` (the
 /// style is in the key either way). Layout is done for scroll offset zero: scrollbars are
-/// overlays painted by the embedder, so no gutter is reserved (`scroll` and `auto` lay out like
+/// overlays painted by the embedder; a `scrollbar-gutter: stable` gutter is in the box's style
+/// and its layout (`scroll` and `auto` lay out like
 /// `hidden`, see the crate docs), and the scrollport, the scrollable overflow area, whether a
 /// scrollbar shows (`scroll`, or `auto` when the content overflows) and every scroll offset,
 /// set by script or by the user and clamped to the area, are computed from the laid-out tree

@@ -347,6 +347,60 @@ fn layout_metrics_and_scrolling_elements() {
 }
 
 #[test]
+fn scrollbar_gutter_widths_and_computed_style() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<body style='margin:0'>             <div id=a style='width:100px;padding:10px;overflow:auto;scrollbar-gutter:stable'></div>             <div id=b style='width:100px;overflow:hidden;scrollbar-gutter:stable both-edges'></div>             <div id=c style='width:100px;overflow:hidden;scrollbar-gutter:auto'></div>",
+        );
+        let m = one(
+            &mut v,
+            r#"var a=document.getElementById('a'),b=document.getElementById('b'),
+              c=document.getElementById('c'),rb=b.getBoundingClientRect();
+              console.log([a.clientWidth,a.offsetWidth,getComputedStyle(a).scrollbarGutter,
+              b.clientWidth,rb.x,rb.width,c.clientWidth,
+              getComputedStyle(c).scrollbarGutter].join(','))"#,
+        );
+        assert_eq!(m, "112,120,stable,84,0,100,100,auto");
+    });
+}
+
+#[test]
+fn scrollbar_gutter_on_a_non_scrolling_box_reserves_nothing() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<body style='margin:0'>             <div id=v style='width:100px;overflow:visible;scrollbar-gutter:stable'></div>             <div id=c style='width:100px;overflow:clip;scrollbar-gutter:stable both-edges'></div>             <div id=h style='width:100px;overflow:hidden;scrollbar-gutter:stable'></div>",
+        );
+        let m = one(
+            &mut v,
+            r#"var v=document.getElementById('v'),c=document.getElementById('c'),
+              h=document.getElementById('h');
+              console.log([v.clientWidth,v.offsetWidth,c.clientWidth,c.offsetWidth,
+              h.clientWidth,h.offsetWidth].join(','))"#,
+        );
+        assert_eq!(m, "100,100,100,100,92,100");
+    });
+}
+
+#[test]
+fn root_scrollbar_gutter_narrows_the_root_client_width() {
+    big_stack(|| {
+        let (mut v, _) =
+            load("<html style='scrollbar-gutter:stable'><body style='margin:0'></body></html>");
+        assert_eq!(
+            one(&mut v, "console.log(document.documentElement.clientWidth)"),
+            "392"
+        );
+        let (mut v, _) = load(
+            "<html style='scrollbar-gutter:stable both-edges'><body style='margin:0'></body></html>",
+        );
+        assert_eq!(
+            one(&mut v, "console.log(document.documentElement.clientWidth)"),
+            "384"
+        );
+    });
+}
+
+#[test]
 fn scroll_events_are_coalesced_after_layout() {
     big_stack(|| {
         let (mut v, _) = load(SCROLL_PAGE);

@@ -1474,8 +1474,10 @@ so it is taken with its floats as a `flow-root` root is (`hidden_root`, `bfc_roo
 done for scroll offset zero and the scrollport, scrollable overflow area and script scroll
 offsets are computed from the laid-out tree after layout (`lode_layout::scroll`), so a stored
 result gives them as a fresh one. `auto` and `scroll` stay refused: their layout is the same
-function (overlay scrollbars, no gutter, see `lode_layout` docs), but the check of user scroll
-state and scrollbars against a fresh pass is not done. A clipping paragraph beside floats in a
+function (overlay scrollbars; the gutter reserved by `scrollbar-gutter` is part of the box's
+style and of the containing block the root's content is laid out in, both compared by the
+entry's key, see `lode_layout` docs), but the check of user scroll state and
+scrollbars against a fresh pass is not done. A clipping paragraph beside floats in a
 formatting context is still refused (it avoids floats, which can take from the pass's budget of
 float relayouts).
 
@@ -1541,7 +1543,9 @@ renumbers its items or a `::marker` rule changes. Marker images and `list-style-
 refused. Generated text items (`::before`, `::after`, inside markers) are keyed by element, text
 and style by value (`ItemKey::Generated`), so text from a changed counter or attribute fails the
 lookup too. Roots with `overflow: auto` or `scroll` are taken as `hidden` roots are
-(`scroll_root`): the three lay out the same (overlay scrollbars, no gutter), the layout is done
+(`scroll_root`): the three lay out the same (overlay scrollbars; a root's `scrollbar-gutter`
+is in the containing block its content is laid out in and a nested one is in the box's style,
+both compared by the entry's key), the layout is done
 for scroll offset zero and the scroll state (scrollport, scrollable overflow, clamped offsets,
 scrollbars) is computed from the finished tree. `View::debug_check_incremental_layout` now
 checks that each kept scroll offset is one a fresh layout allows and compares the display list
