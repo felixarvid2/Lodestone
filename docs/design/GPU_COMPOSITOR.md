@@ -203,8 +203,10 @@ thread for every offset. Now the rasterizer places most of them, and the composi
   `RasterScope::opens`). Fixed groups inside clips are layers the same way.
 
 On a corpus of 100 pages saved from popular sites, 66 scrolled on the compositor before this (all
-34 others were held back by sticky boxes or `content-visibility: auto`), and 98 do now. Most
-of the gain after the first sticky layers came from one change: a box that neither it nor a box
+34 others were held back by sticky boxes or `content-visibility: auto`), and 93 do now. Of
+the other 7, 5 (one site) have a `backdrop-filter` above a fixed layer
+(`MainThreadReason::BlendAcrossLayers`) and 2 a scrollable box that overflows inside a sticky
+header. Most of the gain after the first sticky layers came from one change: a box that neither it nor a box
 around it can scroll vertically (a navigation bar that fits, a strip that scrolls sideways) is
 not a wheel region, since the view passes a vertical wheel over it on to the page, so it no
 longer holds back a fixed header or a sticky box around it.
