@@ -479,3 +479,26 @@ fn a_bar_in_a_sticky_header_moves_and_is_hit_with_it() {
     assert_eq!(v.scroll_offset_of(s).unwrap().1, 100.0);
     assert_eq!(v.scroll_y(), 300.0);
 }
+
+#[test]
+fn a_bar_in_a_fixed_box_stays_in_the_viewport() {
+    // The box's bar is painted in a fixed group of its own: it stays with the box when the page
+    // scrolls, and a press finds it there.
+    let html = "<!DOCTYPE html><style>body{margin:0}\
+        #s{width:100px;height:100px;overflow:auto}</style>\
+        <div style='position:fixed;top:0;left:0;background:#fff'>\
+        <div id=s><div style='height:300px'></div></div></div>\
+        <div style='height:2000px'></div>";
+    let mut v = view(html);
+    let s = handle(&mut v, "s");
+    v.send_input(InputEvent::Wheel { delta_y: 300.0 });
+    assert_eq!(v.scroll_y(), 300.0);
+    let b = bar_of(&v, Some(s), true).unwrap();
+    assert_eq!((b.track.x, b.track.y), (92.0, 0.0), "{b:?}");
+    let f = v.render();
+    let (cx, cy) = center(b.thumb);
+    assert!(px(&f, cx as u32, cy as u32)[0] < 200);
+    click(&mut v, 96.0, 95.0);
+    assert_eq!(v.scroll_offset_of(s).unwrap().1, 100.0);
+    assert_eq!(v.scroll_y(), 300.0);
+}

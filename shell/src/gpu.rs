@@ -100,6 +100,7 @@ impl Committer {
                 seen,
                 wheel_regions: Vec::new(),
                 sticky_wheel_regions: Vec::new(),
+                viewport_wheel_regions: Vec::new(),
             });
             return;
         };
@@ -134,6 +135,11 @@ impl Committer {
             // Grown to whole device pixels: a wheel on a box's edge goes to the view.
             wheel_regions: s
                 .wheel_regions
+                .iter()
+                .map(|&r| device_rect(r, s.scale))
+                .collect(),
+            viewport_wheel_regions: s
+                .viewport_wheel_regions
                 .iter()
                 .map(|&r| device_rect(r, s.scale))
                 .collect(),

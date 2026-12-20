@@ -108,8 +108,13 @@ of M5.
   and the shell gives it to the view, after the offset, so the box scrolls or chains to the page
   as before. An `<iframe>`'s visible border box is a region too: its document takes the wheel
   first. A box in a sticky box the rasterizer places is lower by that box's shift (see "Sticky
-  boxes"). A box or frame under a transform or in a `position: fixed` box, or more than 256 of
-  them, keep all wheels on the view. Keys go to the view while a frame's document has focus.
+  boxes"). One in a `position: fixed` box is a viewport region
+  (`PaintSnapshot::viewport_wheel_regions`), which stays where it is when the page scrolls, and
+  one under a transform is given by the bounds of its transformed padding box (`paint_spaces`,
+  without the clips around it, which can only give the view more wheels; a drawer moved out of
+  view with `translateX(-100%)` then takes none). Its bars, painted after the page, are drawn
+  in a fixed group of their own. A transform that cannot be painted, or more than 256 regions,
+  keep all wheels on the view. Keys go to the view while a frame's document has focus.
 - **Scripts**: a `wheel` or `mousewheel` listener on a node or `window` holds the wheel back unless
   it is passive; event handlers (`onwheel`, also as a content attribute whose handler was not
   created yet) are never passive. Listeners that leave `passive` out on `window`, the document,

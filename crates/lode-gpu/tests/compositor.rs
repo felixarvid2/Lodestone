@@ -360,6 +360,21 @@ fn a_scrollable_box_in_a_sticky_header_moves_with_it_on_the_compositor() {
     let (r, _) = s.sticky_wheel_regions[0];
     assert_eq!((r.x, r.y, r.width, r.height), (4.0, 4.0, 150.0, 60.0));
     sticky_page_scrolls_on_the_compositor(v, 2);
+    // In a fixed box, the bar is in a fixed group of its own, a viewport layer.
+    let html = html.replace("position:sticky", "position:fixed;width:200px");
+    let mut v = engine.create_view(
+        ViewConfig {
+            width: 300,
+            height: 200,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    v.load_html(&html, Url::parse("https://gpu.test/").unwrap());
+    v.drain_events();
+    let s = v.paint_snapshot().expect("a page");
+    assert_eq!(s.viewport_wheel_regions.len(), 1, "{s:?}");
+    sticky_page_scrolls_on_the_compositor(v, 0);
 }
 
 /// Scrolls a page with `sticky` sticky layers through its offsets on the compositor, checking
@@ -819,6 +834,7 @@ fn thread_for(v: &mut View) -> (CompositorThread, Commit, Viewport) {
         seen: 0,
         wheel_regions: Vec::new(),
         sticky_wheel_regions: Vec::new(),
+        viewport_wheel_regions: Vec::new(),
     };
     let vp = Viewport {
         width: s.width,
@@ -991,6 +1007,52 @@ fn a_wheel_over_a_scrollable_box_in_a_sticky_header_goes_back_to_the_view() {
 }
 
 #[test]
+fn a_wheel_over_a_scrollable_box_in_a_fixed_box_goes_back_to_the_view() {
+    let long = "<div style='height:2000px'></div>";
+    let mut v = view(
+        320,
+        240,
+        1.0,
+        &format!(
+            "<body style='margin:0'><div style='position:fixed;top:100px;left:0;width:200px'>\
+             <div style='overflow:auto;height:50px'>{long}</div></div>{long}</body>"
+        ),
+    );
+    let s = v.paint_snapshot().expect("a page");
+    let (t, commit, _) = thread_for(&mut v);
+    let r = s.viewport_wheel_regions[0];
+    let commit = Commit {
+        viewport_wheel_regions: vec![(
+            r.x as i32,
+            r.y as i32,
+            (r.x + r.width) as i32,
+            (r.y + r.height) as i32,
+        )],
+        ..commit
+    };
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    complete_frame(&t, 0, &mut scrolled);
+    let wheel = |t: &CompositorThread| loop {
+        if let CompositorEvent::Wheel { taken, .. } = next_event(t) {
+            return taken;
+        }
+    };
+    t.wheel_at(10, 120, 40);
+    assert!(!wheel(&t), "the box takes the wheel");
+    t.wheel_at(10, 50, 300);
+    assert!(wheel(&t));
+    complete_frame(&t, 300, &mut scrolled);
+    // The box stayed in the viewport while the page moved.
+    t.wheel_at(10, 120, 40);
+    assert!(!wheel(&t), "the box still takes the wheel");
+    t.wheel_at(250, 120, 40);
+    assert!(wheel(&t));
+    complete_frame(&t, 340, &mut scrolled);
+    assert_eq!(scrolled, [300, 340]);
+}
+
+#[test]
 fn a_smooth_wheel_glides_to_its_offset_and_a_second_one_adds_to_it() {
     let mut v = view(320, 240, 1.0, PAGE);
     let (t, commit, vp) = thread_for(&mut v);
@@ -1063,17 +1125,25 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
             true,
         ),
         (
-            "a scrollable box under a transform",
+            "a scrollable box under a transform (its bounds are the region)",
             format!(
                 "<div style='transform:rotate(3deg)'>\
                  <div style='overflow:auto;height:50px'>{long}</div></div>{long}"
             ),
-            false,
+            true,
         ),
         (
-            "a scrollable box in a fixed box",
+            "a scrollable box in a fixed box (a viewport region)",
             format!(
                 "<div style='position:fixed;top:0'>\
+                 <div style='overflow:auto;height:50px'>{long}</div></div>{long}"
+            ),
+            true,
+        ),
+        (
+            "a scrollable box under a transform that cannot be painted",
+            format!(
+                "<div style='transform:scale(0)'>\
                  <div style='overflow:auto;height:50px'>{long}</div></div>{long}"
             ),
             false,
@@ -1096,12 +1166,12 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
             true,
         ),
         (
-            "a box in a fixed box that fits but keeps the wheel",
+            "a box in a fixed box that fits but keeps the wheel (a viewport region)",
             "<div style='position:fixed;top:0'>\
              <div style='overflow:auto;overscroll-behavior:contain;height:50px'>short</div></div>\
              <div style='height:2000px'></div>"
                 .to_string(),
-            false,
+            true,
         ),
         (
             "a hidden overflow box (not user-scrollable)",
@@ -1167,11 +1237,11 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
             true,
         ),
         (
-            "an iframe under a transform",
+            "an iframe under a transform (its bounds are the region)",
             format!(
                 "<div style='transform:scale(0.5)'><iframe srcdoc='<p>x'></iframe></div>{long}"
             ),
-            false,
+            true,
         ),
     ];
     for (what, html, compositor) in cases {
@@ -1196,6 +1266,30 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
     assert_eq!(s.wheel_regions.len(), 1, "{s:?}");
     let r = s.wheel_regions[0];
     assert_eq!((r.x, r.y, r.width, r.height), (0.0, 30.0, 300.0, 50.0));
+    // A box in a fixed box is a viewport region; under a transform, its transformed bounds
+    // (here a drawer moved out of view to the left).
+    let mut v = view(
+        300,
+        200,
+        1.0,
+        &format!(
+            "<body style='margin:0'><div style='position:fixed;top:30px;left:0;width:120px'>\
+             <div style='overflow:auto;height:50px'>{long}</div></div>\
+             <div style='position:fixed;top:0;left:0;width:100px;height:200px;\
+             transform:translateX(-100%);overflow:auto'>{long}</div>{long}</body>"
+        ),
+    );
+    v.send_input(InputEvent::Wheel { delta_y: 500.0 });
+    let s = v.paint_snapshot().expect("a page");
+    assert!(s.scroll_limit.is_some(), "{s:?}");
+    assert!(s.wheel_regions.is_empty(), "{s:?}");
+    let mut r: Vec<_> = s
+        .viewport_wheel_regions
+        .iter()
+        .map(|r| (r.x, r.y, r.width, r.height))
+        .collect();
+    r.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert_eq!(r, [(-100.0, 0.0, 100.0, 200.0), (0.0, 30.0, 120.0, 50.0)]);
     // So is an iframe's border box (its document takes the wheel first), clipped by the box
     // around it.
     let mut v = view(
@@ -1384,6 +1478,7 @@ fn commit_with_thumb(v: &mut View) -> (Commit, Viewport) {
         seen: 0,
         wheel_regions: Vec::new(),
         sticky_wheel_regions: Vec::new(),
+        viewport_wheel_regions: Vec::new(),
     };
     let vp = Viewport {
         width: s.width,

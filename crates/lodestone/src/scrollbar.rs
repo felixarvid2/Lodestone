@@ -99,11 +99,18 @@ pub(crate) struct Bar {
     /// The shift of the sticky box the bar's box is in, when the rasterizer places that box
     /// (`Page::sticky_of`): the bar is painted in a sticky group of its own and hit lower by it.
     pub sticky: Option<lode_layout::StickyShift>,
+    /// The bar's box is in a `position: fixed` box (`Page::in_fixed`): its coordinates are the
+    /// viewport's, and the bar is painted in a fixed group of its own.
+    pub fixed: bool,
 }
 
 impl Bar {
-    /// How far down the bar is painted for the viewport scrolled to `scroll_y` (CSS px).
+    /// How far down the bar is painted, in the document, from where its coordinates say, for
+    /// the viewport scrolled to `scroll_y` (CSS px).
     pub(crate) fn shift(&self, scroll_y: f32) -> f32 {
+        if self.fixed {
+            return scroll_y;
+        }
         self.sticky.map_or(0.0, |s| s.at(scroll_y))
     }
 }
@@ -265,7 +272,9 @@ impl Bar {
         {
             return;
         }
-        if let Some(shift) = self.sticky {
+        if self.fixed {
+            out.push(DisplayItem::PushFixed);
+        } else if let Some(shift) = self.sticky {
             out.push(DisplayItem::PushSticky { shift });
         }
         if let Some(c) = self.clip {
@@ -292,7 +301,9 @@ impl Bar {
         if self.clip.is_some() {
             out.push(DisplayItem::PopClip);
         }
-        if self.sticky.is_some() {
+        if self.fixed {
+            out.push(DisplayItem::PopFixed);
+        } else if self.sticky.is_some() {
             out.push(DisplayItem::PopSticky);
         }
     }
@@ -383,6 +394,7 @@ pub(crate) fn make_bar(
         thumb_color: at.colors.0,
         track_color: at.colors.1,
         sticky: None,
+        fixed: false,
     })
 }
 
@@ -433,8 +445,8 @@ impl Page {
                 thickness,
                 colors: colors(style.scrollbar_color),
             };
-            let sticky = self.sticky_of(*node);
-            let with = |b: Bar| Bar { sticky, ..b };
+            let (sticky, fixed) = (self.sticky_of(*node), self.in_fixed(*node));
+            let with = |b: Bar| Bar { sticky, fixed, ..b };
             if show_y {
                 bars.extend(make_bar(&at, true, show_x, oy, c.max_y()).map(with));
             }

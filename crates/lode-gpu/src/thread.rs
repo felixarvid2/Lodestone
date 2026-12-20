@@ -67,6 +67,9 @@ pub struct Commit {
     /// lower by its shift at the thread's offset, the shift's values in device px like the
     /// rectangle's.
     pub sticky_wheel_regions: Vec<((i32, i32, i32, i32), lode_layout::StickyShift)>,
+    /// Regions in a fixed box (`PaintSnapshot::viewport_wheel_regions`): viewport rectangles
+    /// in device px, which do not move with the offset.
+    pub viewport_wheel_regions: Vec<(i32, i32, i32, i32)>,
 }
 
 impl std::fmt::Debug for Commit {
@@ -78,6 +81,7 @@ impl std::fmt::Debug for Commit {
             .field("seen", &self.seen)
             .field("wheel_regions", &self.wheel_regions.len())
             .field("sticky_wheel_regions", &self.sticky_wheel_regions.len())
+            .field("viewport_wheel_regions", &self.viewport_wheel_regions.len())
             .finish()
     }
 }
@@ -339,6 +343,7 @@ impl CompositorThread {
                     limit: None,
                     regions: Vec::new(),
                     sticky_regions: Vec::new(),
+                    viewport_regions: Vec::new(),
                     scrolls: 0,
                     fonts: None,
                     requested: HashSet::new(),
@@ -457,6 +462,8 @@ struct State {
     regions: Vec<(i32, i32, i32, i32)>,
     /// The last commit's [`Commit::sticky_wheel_regions`].
     sticky_regions: Vec<((i32, i32, i32, i32), lode_layout::StickyShift)>,
+    /// The last commit's [`Commit::viewport_wheel_regions`].
+    viewport_regions: Vec<(i32, i32, i32, i32)>,
     /// Scrolls this thread made (the `seq` of the last [`CompositorEvent::Scrolled`]).
     scrolls: u64,
     fonts: Option<Arc<FontContext>>,
@@ -584,6 +591,7 @@ impl State {
         self.limit = c.scroll_limit;
         self.regions = c.wheel_regions;
         self.sticky_regions = c.sticky_wheel_regions;
+        self.viewport_regions = c.viewport_wheel_regions;
         self.scroll.0 = c.scroll.0;
         match self.limit {
             // The view has not adopted this thread's latest offset: keep it, within the new
@@ -614,6 +622,10 @@ impl State {
             (x0 as i64..x1 as i64).contains(&px) && (y0 as i64 + dy..y1 as i64 + dy).contains(&py)
         };
         let over_box = self.regions.iter().any(|&r| inside(r, 0))
+            // A viewport region is where it is whatever the offset.
+            || self.viewport_regions.iter().any(|&(x0, y0, x1, y1)| {
+                (x0..x1).contains(&x) && (y0..y1).contains(&y)
+            })
             || self.sticky_regions.iter().any(|&(r, shift)| {
                 // Rounded as the rasterizer rounds the box's shift.
                 inside(r, shift.at(self.scroll.1 as f32).round() as i64)

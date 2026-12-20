@@ -956,6 +956,10 @@ pub struct PaintSnapshot {
     /// rasterizer places: each is lower by the shift for the offset the page is at
     /// ([`StickyShift::at`]).
     pub sticky_wheel_regions: Vec<(Rect, StickyShift)>,
+    /// Like [`wheel_regions`](Self::wheel_regions), for boxes in a `position: fixed` box, in
+    /// viewport CSS px (they stay where they are when the page scrolls). A box under a transform
+    /// is given by the bounds of its transformed padding box.
+    pub viewport_wheel_regions: Vec<Rect>,
     /// With a [`scroll_limit`](Self::scroll_limit): `Some(page)` when the scroll keys may
     /// scroll the page on the compositor too, `page` being the CSS px of PageDown and Space
     /// (ArrowDown is [`KEY_LINE_PX`], Home and End go to the ends). Nothing has focus, the
@@ -977,6 +981,7 @@ impl fmt::Debug for PaintSnapshot {
             .field("scroll_limit", &self.scroll_limit)
             .field("wheel_regions", &self.wheel_regions.len())
             .field("sticky_wheel_regions", &self.sticky_wheel_regions.len())
+            .field("viewport_wheel_regions", &self.viewport_wheel_regions.len())
             .field("key_page", &self.key_page)
             .finish()
     }
@@ -1062,6 +1067,9 @@ struct Page {
     /// The shifts of the sticky boxes the rasterizer places (empty unless
     /// `sticky_on_raster`), by element.
     sticky_shifts: std::collections::HashMap<lode_dom::NodeId, lode_layout::StickyShift>,
+    /// For the scroll containers and `<iframe>` boxes under a transform or in a fixed box:
+    /// where they are painted ([`scroll::paint_spaces`]).
+    region_spaces: std::collections::HashMap<lode_dom::NodeId, Option<scroll::PaintSpace>>,
     /// The scroll containers of `layout` by element, see [`scroll`].
     smooth: smooth::Scrolls,
     scrollers: std::collections::HashMap<lode_dom::NodeId, lode_layout::ScrollContainer>,
@@ -1301,6 +1309,19 @@ impl Page {
             Default::default()
         } else {
             lode_layout::box_frames(tree, &self.subframes.nodes().collect())
+        };
+        // Where the transformed and fixed boxes among them are painted.
+        let moved: std::collections::HashSet<lode_dom::NodeId> = self
+            .frames
+            .iter()
+            .chain(&self.frame_boxes)
+            .filter(|&(n, f)| f.transformed || self.in_fixed(*n))
+            .map(|(n, _)| *n)
+            .collect();
+        self.region_spaces = if moved.is_empty() {
+            Default::default()
+        } else {
+            scroll::paint_spaces(tree, &moved)
         };
         let (mut list, hits) = lode_paint::build_display_list_with_sticky(
             tree,
@@ -3136,10 +3157,21 @@ impl View {
                 scroll_limit: page.compositor_scrollable().then_some(max_scroll),
                 wheel_regions: regions
                     .iter()
-                    .filter(|(_, s)| s.is_none())
+                    .filter(|(_, s)| *s == scroll::RegionSpace::Document)
                     .map(|&(r, _)| r)
                     .collect(),
-                sticky_wheel_regions: regions.iter().filter_map(|&(r, s)| Some((r, s?))).collect(),
+                sticky_wheel_regions: regions
+                    .iter()
+                    .filter_map(|&(r, s)| match s {
+                        scroll::RegionSpace::Sticky(shift) => Some((r, shift)),
+                        _ => None,
+                    })
+                    .collect(),
+                viewport_wheel_regions: regions
+                    .iter()
+                    .filter(|(_, s)| *s == scroll::RegionSpace::Viewport)
+                    .map(|&(r, _)| r)
+                    .collect(),
                 key_page: (page.compositor_scrollable() && page.compositor_keys())
                     .then(|| self.key_page_px(&[])),
             });
@@ -4405,6 +4437,7 @@ impl View {
             has_viewport_effects,
             sticky_on_raster: false,
             sticky_shifts: std::collections::HashMap::new(),
+            region_spaces: std::collections::HashMap::new(),
             scrollers: Default::default(),
             snaps: Default::default(),
             smooth: Default::default(),
