@@ -118,8 +118,8 @@ Milestone **M4, scripted basics**: TodoMVC-style applications work.
 
 Status: CSS transitions are done (partial, CPU only); the wgpu compositor has its first three steps
 (`lode-gpu`: CPU-rastered tiles composited on the GPU, presented in `lode-shell --window --gpu`,
-and scrolled on a compositor thread for pages without scrollable boxes or non-passive `wheel`
-listeners; see
+and scrolled on a compositor thread for pages without frames or non-passive `wheel` listeners;
+see
 [design/GPU_COMPOSITOR.md](design/GPU_COMPOSITOR.md)); CSS animations and Web Animations are not
 started.
 

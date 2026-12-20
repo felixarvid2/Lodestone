@@ -45,6 +45,9 @@ pub struct Commit {
     /// The `seq` of the last [`CompositorEvent::Scrolled`] the view had adopted when this was
     /// painted (0 for none). While the thread has scrolled further, it keeps its own offset.
     pub seen: u64,
+    /// Where a wheel goes to the view instead (`PaintSnapshot::wheel_regions`): document
+    /// rectangles in device px, `(x0, y0, x1, y1)`.
+    pub wheel_regions: Vec<(i32, i32, i32, i32)>,
 }
 
 impl std::fmt::Debug for Commit {
@@ -54,6 +57,7 @@ impl std::fmt::Debug for Commit {
             .field("scroll", &self.scroll)
             .field("scroll_limit", &self.scroll_limit)
             .field("seen", &self.seen)
+            .field("wheel_regions", &self.wheel_regions.len())
             .finish()
     }
 }
@@ -69,6 +73,21 @@ pub enum CompositorEvent {
         /// Counts the thread's scrolls from 1: once the view adopted this offset, its commits
         /// carry it as [`Commit::seen`].
         seq: u64,
+    },
+    /// A wheel sent with [`CompositorThread::wheel_at`]: `taken` when the thread scrolled for it
+    /// (or would have, at the end of the page; pass it on to the page's passive listeners),
+    /// otherwise the view must handle it (it is over a [`Commit::wheel_regions`] box, or the
+    /// page no longer lets the thread scroll). Viewport device px, before any `Scrolled` it
+    /// caused.
+    Wheel {
+        /// Where the pointer was.
+        x: i32,
+        /// Where the pointer was.
+        y: i32,
+        /// The vertical delta.
+        dy: i32,
+        /// The thread scrolled for it.
+        taken: bool,
     },
     /// A frame was presented in the window.
     Presented(Drawn),
@@ -87,6 +106,7 @@ pub enum CompositorEvent {
 enum Msg {
     Commit(Box<Commit>),
     ScrollBy(i32),
+    WheelAt(i32, i32, i32),
     Resize(u32, u32),
     Redraw,
     Tiles(Vec<RasteredTile>),
@@ -150,6 +170,7 @@ impl CompositorThread {
                     size,
                     scroll: (0, 0),
                     limit: None,
+                    regions: Vec::new(),
                     scrolls: 0,
                     fonts: None,
                     requested: HashSet::new(),
@@ -176,6 +197,13 @@ impl CompositorThread {
     /// Scrolls the page by `dy` device px (down is positive), if the last commit allows it.
     pub fn scroll_by(&self, dy: i32) {
         let _ = self.tx.send(Msg::ScrollBy(dy));
+    }
+
+    /// A wheel of `dy` device px at the viewport point `(x, y)` (device px): the thread scrolls
+    /// the page unless the point is over a [`Commit::wheel_regions`] box, and reports what it
+    /// did with [`CompositorEvent::Wheel`].
+    pub fn wheel_at(&self, x: i32, y: i32, dy: i32) {
+        let _ = self.tx.send(Msg::WheelAt(x, y, dy));
     }
 
     /// The output's new size in device px.
@@ -214,6 +242,8 @@ struct State {
     size: (u32, u32),
     scroll: (i32, i32),
     limit: Option<i32>,
+    /// The last commit's [`Commit::wheel_regions`].
+    regions: Vec<(i32, i32, i32, i32)>,
     /// Scrolls this thread made (the `seq` of the last [`CompositorEvent::Scrolled`]).
     scrolls: u64,
     fonts: Option<Arc<FontContext>>,
@@ -243,6 +273,7 @@ impl State {
                         draw = true;
                     }
                     Msg::ScrollBy(dy) => draw |= self.scroll_by(dy),
+                    Msg::WheelAt(x, y, dy) => draw |= self.wheel_at(x, y, dy),
                     Msg::Resize(w, h) => {
                         self.size = (w, h);
                         if let Output::Window(surface) = &mut self.output {
@@ -280,6 +311,7 @@ impl State {
         self.compositor.set_scene(c.scene);
         self.fonts = c.fonts;
         self.limit = c.scroll_limit;
+        self.regions = c.wheel_regions;
         self.scroll.0 = c.scroll.0;
         match self.limit {
             // The view has not adopted this thread's latest offset: keep it, within the new
@@ -290,6 +322,23 @@ impl State {
             // The view saw every scroll (or scrolls the page itself): it leads.
             _ => self.scroll.1 = c.scroll.1,
         }
+    }
+
+    /// A wheel at the viewport point `(x, y)`: scrolls unless the view must take it; whether
+    /// the offset changed.
+    fn wheel_at(&mut self, x: i32, y: i32, dy: i32) -> bool {
+        let (px, py) = (
+            x as i64 + self.scroll.0 as i64,
+            y as i64 + self.scroll.1 as i64,
+        );
+        let over_box = self.regions.iter().any(|&(x0, y0, x1, y1)| {
+            (x0 as i64..x1 as i64).contains(&px) && (y0 as i64..y1 as i64).contains(&py)
+        });
+        let taken = !over_box
+            && self.limit.is_some()
+            && self.compositor.scene().is_some_and(|s| s.threaded());
+        let _ = self.events.send(CompositorEvent::Wheel { x, y, dy, taken });
+        taken && self.scroll_by(dy)
     }
 
     /// Scrolls by `dy` within the limit; whether the offset changed.

@@ -675,6 +675,7 @@ fn thread_for(v: &mut View) -> (CompositorThread, Commit, Viewport) {
         scroll,
         scroll_limit: s.scroll_limit.map(|m| (m * s.scale).floor() as i32),
         seen: 0,
+        wheel_regions: Vec::new(),
     };
     let vp = Viewport {
         width: s.width,
@@ -709,7 +710,9 @@ fn complete_frame(t: &CompositorThread, scroll_y: i32, scrolled: &mut Vec<i32>) 
             } if composited.missing.is_empty() && viewport.scroll_y == scroll_y => {
                 return composited.frame;
             }
-            CompositorEvent::Frame { .. } | CompositorEvent::Presented(_) => {}
+            CompositorEvent::Frame { .. }
+            | CompositorEvent::Presented(_)
+            | CompositorEvent::Wheel { .. } => {}
             CompositorEvent::Scrolled { scroll_y, .. } => scrolled.push(scroll_y),
             CompositorEvent::Failed(e) => panic!("{e}"),
         }
@@ -743,6 +746,52 @@ fn the_compositor_thread_scrolls_without_the_view() {
     assert_eq!(scrolled, [150, limit]);
     v.scroll_page_to(limit as f32);
     assert_eq!(v.scroll_y(), limit as f32);
+}
+
+#[test]
+fn a_wheel_over_a_scrollable_box_goes_back_to_the_view() {
+    let long = "<div style='height:2000px'></div>";
+    let mut v = view(
+        320,
+        240,
+        1.0,
+        &format!(
+            "<body style='margin:0'><div style='overflow:auto;height:100px;margin-top:200px'>\
+             {long}</div>{long}</body>"
+        ),
+    );
+    let s = v.paint_snapshot().expect("a page");
+    let (t, commit, _) = thread_for(&mut v);
+    let r = s.wheel_regions[0];
+    let commit = Commit {
+        wheel_regions: vec![(
+            r.x as i32,
+            r.y as i32,
+            (r.x + r.width) as i32,
+            (r.y + r.height) as i32,
+        )],
+        ..commit
+    };
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    complete_frame(&t, 0, &mut scrolled);
+    let wheel = |t: &CompositorThread| loop {
+        if let CompositorEvent::Wheel { taken, .. } = next_event(t) {
+            return taken;
+        }
+    };
+    // Above the box: the thread scrolls the page.
+    t.wheel_at(10, 100, 120);
+    assert!(wheel(&t));
+    complete_frame(&t, 120, &mut scrolled);
+    // The box moved up with the page: at y 100 of the viewport it is now under the pointer.
+    t.wheel_at(10, 100, 40);
+    assert!(!wheel(&t), "the box takes the wheel");
+    // Below it again, the page.
+    t.wheel_at(10, 230, 40);
+    assert!(wheel(&t));
+    complete_frame(&t, 160, &mut scrolled);
+    assert_eq!(scrolled, [120, 160]);
 }
 
 #[test]
@@ -783,8 +832,24 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
     let cases = [
         ("a plain page", format!("<body>{long}</body>"), true),
         (
-            "a scrollable box",
+            "a scrollable box (a wheel region)",
             format!("<div style='overflow:auto;height:50px'>{long}</div>{long}"),
+            true,
+        ),
+        (
+            "a scrollable box under a transform",
+            format!(
+                "<div style='transform:rotate(3deg)'>\
+                 <div style='overflow:auto;height:50px'>{long}</div></div>{long}"
+            ),
+            false,
+        ),
+        (
+            "a scrollable box in a fixed box",
+            format!(
+                "<div style='position:fixed;top:0'>\
+                 <div style='overflow:auto;height:50px'>{long}</div></div>{long}"
+            ),
             false,
         ),
         (
@@ -816,6 +881,20 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
             assert!(max > 1000.0, "{what}: {max}");
         }
     }
+    // The box's visible padding box is where a wheel goes to the view.
+    let mut v = view(
+        300,
+        200,
+        1.0,
+        &format!(
+            "<body style='margin:0'><div style='overflow:auto;height:50px;margin-top:30px'>\
+             {long}</div>{long}</body>"
+        ),
+    );
+    let s = v.paint_snapshot().expect("a page");
+    assert_eq!(s.wheel_regions.len(), 1, "{s:?}");
+    let r = s.wheel_regions[0];
+    assert_eq!((r.x, r.y, r.width, r.height), (0.0, 30.0, 300.0, 50.0));
     // A script listener that may cancel `wheel` keeps the scrolling on the view; passive ones
     // see the wheel afterwards.
     let scripted = [
@@ -954,6 +1033,7 @@ fn commit_with_thumb(v: &mut View) -> (Commit, Viewport) {
         scroll,
         scroll_limit: s.scroll_limit.map(|m| (m * s.scale).floor() as i32),
         seen: 0,
+        wheel_regions: Vec::new(),
     };
     let vp = Viewport {
         width: s.width,
@@ -995,6 +1075,52 @@ fn the_compositor_thread_moves_the_scrollbar_thumb_too() {
             .partition(|(x, ..)| *x + 16 >= vp.width);
         assert!(bar.len() <= 24, "at {y}: the thumb differs: {bar:?}");
         // Elsewhere as in every comparison with the CPU frame (see `OUTLIERS`).
+        assert!(page.len() <= OUTLIERS, "at {y}: the page differs: {page:?}");
+    }
+}
+
+#[test]
+fn a_scrollable_box_keeps_its_bar_while_the_thread_moves_the_thumb() {
+    let rows: String = (0..30).map(|i| format!("<p>Row {i}</p>")).collect();
+    let html = format!(
+        "<body style='margin:0;font:14px sans-serif'><p>Above the box</p>\
+         <div style='overflow:auto;height:120px;margin:0 20px;background:#eef'>{rows}</div>\
+         <div style='height:1500px'>The rest of the page</div></body>"
+    );
+    let mut v = view_with_bars(320, 240, &html);
+    let bars = v.scrollbars();
+    assert_eq!(bars.len(), 2, "the box's bar and the page's: {bars:?}");
+    let (commit, vp) = commit_with_thumb(&mut v);
+    let s = v.paint_snapshot().expect("a page");
+    assert_eq!(s.wheel_regions.len(), 1);
+    let thumb = s.thumb.expect("a thumb");
+    let all_bar_items = commit.scene.plan().layers.last().map(|l| l.items.len());
+    assert_eq!(
+        all_bar_items,
+        Some(thumb.items),
+        "only the page's bar moves"
+    );
+    assert!(commit.scroll_limit.is_some());
+    let t = CompositorThread::spawn(
+        compositor(),
+        Output::Offscreen,
+        (vp.width, vp.height),
+        Arc::new(|| {}),
+    )
+    .expect("the threads start");
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    let first = complete_frame(&t, 0, &mut scrolled);
+    assert_same(&first, &cpu(&mut v), 2, "first frame");
+    for y in [40, 333] {
+        t.scroll_by(y - scrolled.last().copied().unwrap_or(0));
+        let frame = complete_frame(&t, y, &mut scrolled);
+        v.scroll_page_to(y as f32);
+        let want = cpu(&mut v);
+        let (bar, page): (Vec<_>, Vec<_>) = differences(&frame, &want, 2, EDGE)
+            .into_iter()
+            .partition(|(x, ..)| *x + 16 >= vp.width);
+        assert!(bar.len() <= 24, "at {y}: the thumb differs: {bar:?}");
         assert!(page.len() <= OUTLIERS, "at {y}: the page differs: {page:?}");
     }
 }

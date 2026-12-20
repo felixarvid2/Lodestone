@@ -25,6 +25,19 @@ pub struct News {
     pub scrolled_to: Option<f32>,
     /// It failed: carry on with the CPU frame.
     pub failed: Option<GpuError>,
+    /// The wheels it was sent, in order.
+    pub wheels: Vec<Wheel>,
+}
+
+/// A wheel the compositor thread was sent, in viewport CSS px.
+#[derive(Debug, Clone, Copy)]
+pub struct Wheel {
+    pub x: f32,
+    pub y: f32,
+    pub dy: f32,
+    /// It scrolled the page: the page's passive listeners still see the wheel. Otherwise the
+    /// view handles the wheel (a scrollable box under the pointer).
+    pub taken: bool,
 }
 
 /// Frames and tiles the compositor thread reported, for `--events`.
@@ -33,6 +46,8 @@ pub struct Counts {
     pub frames: u64,
     pub frames_missing_tiles: u64,
     pub scrolls: u64,
+    /// Wheels the thread handed back (over a scrollable box).
+    pub wheels_declined: u64,
 }
 
 pub struct GpuPresenter {
@@ -109,6 +124,7 @@ impl GpuPresenter {
                 scroll: (0, 0),
                 scroll_limit: None,
                 seen: self.seen,
+                wheel_regions: Vec::new(),
             });
             return;
         };
@@ -139,18 +155,33 @@ impl GpuPresenter {
             // Whole device pixels at or below the view's limit.
             scroll_limit: s.scroll_limit.map(|m| (m * s.scale).floor() as i32),
             seen: self.seen,
+            // Grown to whole device pixels: a wheel on a box's edge goes to the view.
+            wheel_regions: s
+                .wheel_regions
+                .iter()
+                .map(|r| {
+                    let px = |v: f32, round: fn(f32) -> f32| round(v * s.scale) as i32;
+                    (
+                        px(r.x, f32::floor),
+                        px(r.y, f32::floor),
+                        px(r.x + r.width, f32::ceil),
+                        px(r.y + r.height, f32::ceil),
+                    )
+                })
+                .collect(),
         });
     }
 
-    /// Scrolls the page by `dy` CSS px on the compositor thread if the page allows it; `false`
-    /// sends the wheel to the view instead.
-    pub fn wheel(&mut self, dy: f32) -> bool {
-        if self.limit.is_none() || !dy.is_finite() {
+    /// Sends a wheel of `dy` CSS px at the viewport point `(x, y)` (CSS px) to the compositor
+    /// thread if the page lets it scroll; `false` sends the wheel to the view instead. The
+    /// thread may still hand it back ([`News::wheels`]).
+    pub fn wheel(&mut self, x: f32, y: f32, dy: f32) -> bool {
+        if self.limit.is_none() || ![x, y, dy].iter().all(|v| v.is_finite()) {
             return false;
         }
-        let device = (dy * self.scale).round() as i32;
-        if device != 0 {
-            self.thread.scroll_by(device);
+        let device = |v: f32| (v * self.scale).round() as i32;
+        if device(dy) != 0 {
+            self.thread.wheel_at(device(x), device(y), device(dy));
         }
         true
     }
@@ -176,6 +207,16 @@ impl GpuPresenter {
                     if !drawn.missing.is_empty() {
                         self.counts.frames_missing_tiles += 1;
                     }
+                }
+                CompositorEvent::Wheel { x, y, dy, taken } => {
+                    self.counts.wheels_declined += u64::from(!taken);
+                    let css = |v: i32| v as f32 / self.scale;
+                    news.wheels.push(Wheel {
+                        x: css(x),
+                        y: css(y),
+                        dy: css(dy),
+                        taken,
+                    });
                 }
                 CompositorEvent::Frame { .. } => {}
                 CompositorEvent::Failed(e) => news.failed = Some(e),

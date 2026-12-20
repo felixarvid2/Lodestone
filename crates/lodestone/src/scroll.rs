@@ -549,41 +549,100 @@ pub(crate) fn viewing_region(styles: &StyledDocument, c: &ScrollContainer) -> Re
     }
 }
 
+/// Most scroll containers a [`crate::PaintSnapshot`] lists as wheel regions; a page with more
+/// scrolls through the view.
+pub const MAX_WHEEL_REGIONS: usize = 256;
+
+fn intersect_rect(a: lode_layout::Rect, b: lode_layout::Rect) -> lode_layout::Rect {
+    let (x0, y0) = (a.x.max(b.x), a.y.max(b.y));
+    let (x1, y1) = (
+        (a.x + a.width).min(b.x + b.width),
+        (a.y + a.height).min(b.y + b.height),
+    );
+    lode_layout::Rect {
+        x: x0,
+        y: y0,
+        width: (x1 - x0).max(0.0),
+        height: (y1 - y0).max(0.0),
+    }
+}
+
 impl Page {
-    /// Whether a wheel anywhere over the page can only scroll the page itself, so a compositor
-    /// may scroll it without the view: no script listener that may cancel `wheel` (passive ones
-    /// see the wheel afterwards, through [`crate::View::wheel_scrolled_at`]), no box the
-    /// user can scroll, no frame document (which takes the wheel first), no viewport snapping
-    /// and nothing painted for the current offset.
+    /// Whether a compositor may scroll the page by itself for a wheel outside
+    /// [`wheel_regions`](Self::wheel_regions): no script listener that may cancel `wheel`
+    /// (passive ones see the wheel afterwards, through [`crate::View::wheel_scrolled_at`]), no
+    /// box the user can scroll that the regions cannot follow, no frame document (which takes
+    /// the wheel first), no viewport snapping and nothing painted for the current offset.
     pub(crate) fn compositor_scrollable(&self) -> bool {
         !self
             .script
             .as_ref()
             .is_some_and(|s| s.blocks_wheel(&self.document))
             && !self.has_viewport_effects
-            && (self.bar_items == 0 || self.viewport_thumb().is_some())
+            && (self.bar_items == 0 || !self.viewport_bar_moves())
             && self.subframes.is_empty()
             && !self.snaps.snaps_viewport()
-            && !self.scrollers.values().any(|c| c.user_x || c.user_y)
+            && self.wheel_regions().is_some()
     }
 
-    /// The thumb of the page's scrollbar when it is the only bar shown and could move without
-    /// the rest of the list: the viewport's vertical bar, unclipped, with a transparent track.
-    /// A compositor then moves its items (the list's last `bar_items`) itself.
+    /// Where a wheel goes to a box rather than the page: the visible padding box (document CSS
+    /// px) of each scroll container the user can scroll. `None` when one is placed where a
+    /// compositor cannot tell (under a transform or in a `position: fixed` box), or past
+    /// [`MAX_WHEEL_REGIONS`].
+    pub(crate) fn wheel_regions(&self) -> Option<Vec<lode_layout::Rect>> {
+        let mut out = Vec::new();
+        for (node, c) in &self.scrollers {
+            if !(c.user_x || c.user_y) {
+                continue;
+            }
+            let f = self.frames.get(node)?;
+            let fixed = std::iter::once(*node)
+                .chain(self.document.ancestors(*node))
+                .any(|n| {
+                    self.styles
+                        .get(n)
+                        .is_some_and(|s| s.position == lode_css::Position::Fixed)
+                });
+            if f.transformed || fixed || out.len() == MAX_WHEEL_REGIONS {
+                return None;
+            }
+            let r = match f.clip {
+                Some(clip) => intersect_rect(f.port, clip),
+                None => f.port,
+            };
+            if r.width > 0.0 && r.height > 0.0 {
+                out.push(r);
+            }
+        }
+        Some(out)
+    }
+
+    /// The viewport's scrollbar is painted for the current offset and a compositor cannot move
+    /// it by itself ([`viewport_thumb`](Self::viewport_thumb)).
+    pub(crate) fn viewport_bar_moves(&self) -> bool {
+        self.bars.last().is_some_and(|b| b.owner.is_none()) && self.viewport_thumb().is_none()
+    }
+
+    /// The thumb of the page's scrollbar when it could move without the rest of the list: the
+    /// viewport's vertical bar (the last one painted), unclipped, with a transparent track. A
+    /// compositor then moves its items (the last [`crate::ScrollThumb::items`] of the list)
+    /// itself; container bars do not depend on the page's offset.
     pub(crate) fn viewport_thumb(&self) -> Option<crate::ScrollThumb> {
-        let [bar] = self.bars.as_slice() else {
-            return None;
-        };
-        (bar.owner.is_none()
-            && bar.vertical
+        let bar = self.bars.last().filter(|b| b.owner.is_none())?;
+        if !(bar.vertical
             && bar.clip.is_none()
             && bar.track_color.a == 0
             && !self.has_viewport_effects
             && self.bar_items > 0)
-            .then(|| crate::ScrollThumb {
-                items: self.bar_items,
-                ratio: bar.travel_ratio(),
-            })
+        {
+            return None;
+        }
+        let mut items = Vec::new();
+        bar.items(&mut items);
+        (items.len() <= self.bar_items).then(|| crate::ScrollThumb {
+            items: items.len(),
+            ratio: bar.travel_ratio(),
+        })
     }
 
     /// Recomputes what depends on the layout: sticky flag, scroll containers, snap

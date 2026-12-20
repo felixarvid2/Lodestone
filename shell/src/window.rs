@@ -452,12 +452,8 @@ impl App {
                 (-(p.x as f32) / scale, -(p.y as f32) / scale)
             }
         };
-        if dx != 0.0 || !gpu.wheel(dy) {
-            return false;
-        }
         let (x, y) = self.pointer;
-        self.view.post_wheel(x, y, dx, dy);
-        true
+        dx == 0.0 && gpu.wheel(x, y, dy)
     }
 
     /// Reads the compositor thread's news: the view adopts the offset it scrolled to, and a
@@ -471,10 +467,32 @@ impl App {
             return;
         };
         let news = gpu.news();
+        for w in &news.wheels {
+            if w.taken {
+                self.view.post_wheel(w.x, w.y, 0.0, w.dy);
+            }
+        }
         if let Some(y) = news.scrolled_to {
             self.view.post_scroll(y);
         }
+        // Wheels over a scrollable box go to the view, after the offset the thread scrolled
+        // to, as they would have without a compositor.
+        let declined: Vec<_> = news.wheels.iter().filter(|w| !w.taken).copied().collect();
         self.fall_back(news.failed);
+        for w in &declined {
+            let (x, y, dy) = (w.x, w.y, w.dy);
+            self.view.call(move |v| {
+                v.send_input(InputEvent::WheelAt {
+                    x,
+                    y,
+                    delta_x: 0.0,
+                    delta_y: dy,
+                })
+            });
+        }
+        if !declined.is_empty() {
+            self.sync_events();
+        }
     }
 
     fn reload(&mut self) {
@@ -580,8 +598,8 @@ impl ApplicationHandler<Wake> for App {
             let c = gpu.counts();
             eprintln!(
                 "lode-shell: GPU compositor: {} frames ({} with tiles still missing), \
-                 {} scrolls on the compositor thread",
-                c.frames, c.frames_missing_tiles, c.scrolls
+                 {} scrolls on the compositor thread, {} wheels handed to the view",
+                c.frames, c.frames_missing_tiles, c.scrolls, c.wheels_declined
             );
         }
     }

@@ -89,11 +89,19 @@ of M5.
   go to the raster thread once each and are drawn when they come back; until then they show
   the background.
 - **When the compositor may scroll**: `PaintSnapshot::scroll_limit` is `Some(max)` when a wheel
-  anywhere over the page can only scroll the page. That means no script listener that may cancel
-  `wheel` (see below), no box the user can scroll (`overflow: auto` or `scroll`), no `<iframe>`
+  outside the page's scrollable boxes can only scroll the page. That means no script listener that
+  may cancel `wheel` (see below), no box the user can scroll that the compositor cannot locate
+  (see "Scrollable boxes"), no `<iframe>`
   document (it takes the wheel first), no viewport scroll snapping, and nothing painted for the
   current offset except the page's own scrollbar thumb. Otherwise the wheel goes to the view as
   before and the compositor shows the offset the view commits.
+- **Scrollable boxes**: `PaintSnapshot::wheel_regions` lists the visible padding box (document
+  CSS px, clipped by the ancestors) of each box the user can scroll (`overflow: auto` or
+  `scroll`). The thread hit-tests each wheel (`CompositorThread::wheel_at`) against them at its
+  own offset. Over a box it hands the wheel back (`CompositorEvent::Wheel` with `taken: false`)
+  and the shell gives it to the view, after the offset, so the box scrolls or chains to the page
+  as before. A box under a transform or in a `position: fixed` box, or more than 256 boxes, keep
+  all wheels on the view.
 - **Scripts**: a `wheel` or `mousewheel` listener on a node or `window` holds the wheel back unless
   it is passive; event handlers (`onwheel`, also as a content attribute whose handler was not
   created yet) are never passive. Listeners that leave `passive` out on `window`, the document,
@@ -111,8 +119,9 @@ of M5.
   scroll does not move the page back; once it has, the view leads again, wherever a script or a
   key scrolled it since.
 - **The scrollbar thumb**: the shell's overlay scrollbars would make every long page depend on
-  the offset. When the page's only bar is the viewport's (unclipped, transparent track),
-  `PaintSnapshot::thumb` names its items and how far it moves per pixel of scroll.
+  the offset. When the viewport's bar (the last one painted) is unclipped and has a transparent
+  track, `PaintSnapshot::thumb` names its items and how far it moves per pixel of scroll. The
+  bars of scrollable boxes do not depend on the page's offset and stay in the document layer.
   `Scene::with_thumb` makes it a `Thumb` layer, painted once at the scene's offset in the
   columns it covers, and drawn moved by `round(ratio * scroll)`. The view still patches its bar
   into a new list when it adopts an offset; `Scene::shows_page` keeps the scene (and its tiles)
@@ -169,8 +178,8 @@ rotated box differs between a 240 and a 250 pixel tall frame at the same scroll 
 
 ## Next steps
 
-1. **More off-thread scrolling**: inner scroll containers (a compositor-side hit test and
-   a layer per container), keyboard and smooth scrolling, and the view running its own loop so
+1. **More off-thread scrolling**: scrollable boxes scrolled on the compositor (a layer per box,
+   instead of handing their wheels to the view), frames, keyboard and smooth scrolling, and the view running its own loop so
    the window thread never waits for it.
 2. **Compositor-side scrollbars and sticky boxes**, so those pages scroll off the main thread.
 3. **Raster tiles on the worker pool**, and horizontal damage (only the changed tiles of a row).

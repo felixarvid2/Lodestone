@@ -47,7 +47,7 @@ Last updated: 2026-12-20
 | `lode-net` | URL policy, origins, fetch types, limits, `data:` and `file:` loading, opt-in cookie jar (no transport of its own) | **Implemented** (minimal scope; 250 tests) |
 | `lode-js` | Boa evaluation gate (D11): bounded context, limits, benchmarks; phase 7 groundwork (event loop, DOM wrappers, core DOM bindings: interfaces, lookup, selectors, tree mutation, `DOMException`, D17). Wired into `lodestone` behind the opt-in `EngineConfig::scripting` (off by default, D16): classic scripts | **Partial** (648 tests; inline and external scripts, core DOM, timers, events, navigation, storage, Fetch and CSSOM basics) (see [docs/design/JS_GATE.md](docs/design/JS_GATE.md)) |
 | `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 427 tests) |
-| `lode-gpu` | wgpu compositor: CPU-rastered tiles composited on the GPU on a thread of its own, scrolling without painting, tiles kept across display lists (D13, steps 1–3) | **Partial** (38 tests; used by `lode-shell --window --gpu`) |
+| `lode-gpu` | wgpu compositor: CPU-rastered tiles composited on the GPU on a thread of its own, scrolling without painting, tiles kept across display lists (D13, steps 1–3) | **Partial** (40 tests; used by `lode-shell --window --gpu`) |
 | `lodestone` | Public embedding API | **Implemented** (minimal scope; 2393 tests) |
 | `lode-shell` | Test host (render a file to PNG, or show it in a window) | **Implemented** (minimal scope; 35 tests) |
 | `lode-fuzz` | Fuzzing entry points, generators and a stable-toolchain fuzz driver | **Implemented** (45 tests) |
@@ -91,8 +91,9 @@ cargo run -p lode-shell -- tests/fixtures/hello.html --png out.png
 
 `--window` shows the page in a window (winit and softbuffer). It was checked to start under Xvfb
 with a screenshot of the rendered page. `--window --gpu` presents through the wgpu compositor
-instead (`lode-gpu`), which runs on a thread of its own: on pages without scrollable boxes,
-frames or script listeners that may cancel the wheel, the wheel scrolls there, moving tiles rather than painting the page again.
+instead (`lode-gpu`), which runs on a thread of its own: on pages without frames or script
+listeners that may cancel the wheel, a wheel that is not over a scrollable box scrolls there,
+moving tiles rather than painting the page again.
 Without a usable GPU it falls back to the CPU frame. It was checked the same way on lavapipe,
 with wheel input sent through XTest. Wheel handling in the window has not been
 exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
