@@ -24,10 +24,16 @@
 mod compositor;
 pub mod plan;
 mod scene;
+mod surface;
 
-pub use compositor::{Composited, Compositor, CompositorStats, DEFAULT_TILE_BUDGET};
+pub use compositor::{
+    Composited, Compositor, CompositorStats, DEFAULT_TILE_BUDGET, Drawn, supports_format,
+};
 pub use plan::{Layer, LayerKind, MainThreadReason, Mode, Plan};
 pub use scene::{MAX_VIEWPORT, RASTER_MARGIN, RasteredTile, Scene, TILE_SIZE, TileKey, Viewport};
+pub use surface::{Presented, WindowSurface};
+/// The wgpu version the compositor is built on, for embedders that draw with it too.
+pub use wgpu;
 
 use std::fmt;
 use std::sync::Arc;
@@ -102,6 +108,8 @@ pub enum GpuError {
     Validation(String),
     /// The frame could not be read back.
     Readback(String),
+    /// The window surface could not be made, configured or drawn into.
+    Surface(String),
 }
 
 impl fmt::Display for GpuError {
@@ -112,6 +120,7 @@ impl fmt::Display for GpuError {
             GpuError::DeviceLost => write!(f, "the GPU device was lost"),
             GpuError::Validation(m) => write!(f, "GPU validation error: {m}"),
             GpuError::Readback(m) => write!(f, "GPU readback failed: {m}"),
+            GpuError::Surface(m) => write!(f, "window surface: {m}"),
         }
     }
 }
@@ -142,6 +151,41 @@ impl GpuContext {
     pub fn new(options: GpuOptions) -> Result<GpuContext, GpuError> {
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        Self::open(&instance, None, options).map(|(gpu, _)| gpu)
+    }
+
+    /// Opens the GPU for a window and makes its surface: the adapter is one that can present
+    /// to the window. Size the surface with [`WindowSurface::resize`] before drawing.
+    pub fn for_window<W>(
+        options: GpuOptions,
+        window: W,
+    ) -> Result<(GpuContext, WindowSurface), GpuError>
+    where
+        W: wgpu::rwh::HasWindowHandle
+            + wgpu::rwh::HasDisplayHandle
+            + fmt::Debug
+            + Clone
+            + Send
+            + Sync
+            + 'static,
+    {
+        // GL on X11 and Wayland needs the display when the instance is made.
+        let instance = wgpu::Instance::new(
+            wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(window.clone())),
+        );
+        let surface = instance
+            .create_surface(window)
+            .map_err(|e| GpuError::Surface(e.to_string()))?;
+        let (gpu, adapter) = Self::open(&instance, Some(&surface), options)?;
+        let surface = WindowSurface::new(surface, &adapter)?;
+        Ok((gpu, surface))
+    }
+
+    fn open(
+        instance: &wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+        options: GpuOptions,
+    ) -> Result<(GpuContext, wgpu::Adapter), GpuError> {
         let power_preference = match options.power {
             PowerPreference::LowPower => wgpu::PowerPreference::LowPower,
             PowerPreference::HighPerformance => wgpu::PowerPreference::HighPerformance,
@@ -150,7 +194,7 @@ impl GpuContext {
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference,
                 force_fallback_adapter,
-                compatible_surface: None,
+                compatible_surface: surface,
                 ..Default::default()
             }))
         };
@@ -197,7 +241,7 @@ impl GpuContext {
             .copied()
             .collect::<Vec<_>>()
             .join(" ");
-        Ok(GpuContext {
+        let gpu = GpuContext {
             device,
             queue,
             adapter: AdapterSummary {
@@ -208,12 +252,23 @@ impl GpuContext {
             },
             max_texture: supported.max_texture_dimension_2d.min(MAX_VIEWPORT),
             lost,
-        })
+        };
+        Ok((gpu, adapter))
     }
 
     /// The adapter in use.
     pub fn adapter(&self) -> &AdapterSummary {
         &self.adapter
+    }
+
+    /// The device, for embedders that make their own textures to [`Compositor::draw_to`].
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    /// The device's queue.
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
     }
 
     /// The largest texture side the device takes (and so the largest viewport side).

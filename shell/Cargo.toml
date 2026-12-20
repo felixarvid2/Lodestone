@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 lodestone.workspace = true
+lode-gpu.workspace = true
 # The built-in HTTP(S) fetcher is compiled into the shell binary, but only used with
 # `--allow-network`. The `lodestone` library itself has no network code of its own.
 lode-net = { workspace = true, features = ["http-client"] }

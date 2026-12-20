@@ -142,6 +142,15 @@ impl Scene {
         &self.list
     }
 
+    /// Whether this scene still shows `list` at `scale` scrolled to `scroll` (device px): the
+    /// same list (not an equal one), and for a main-thread scene the same offset. An embedder
+    /// keeps the scene, and its tiles, while this holds.
+    pub fn shows(&self, list: &Arc<DisplayList>, scale: f32, scroll: (i32, i32)) -> bool {
+        Arc::ptr_eq(&self.list, list)
+            && self.scale == scale
+            && (self.threaded() || self.painted_scroll == scroll)
+    }
+
     /// The colour shown where a tile is still missing: the page background over white, as the
     /// bottom layer paints it. Straight RGBA.
     pub fn checkerboard(&self) -> [u8; 4] {

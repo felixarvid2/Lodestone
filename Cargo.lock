@@ -1613,6 +1613,7 @@ dependencies = [
 name = "lode-shell"
 version = "0.1.0"
 dependencies = [
+ "lode-gpu",
  "lode-net",
  "lodestone",
  "softbuffer",

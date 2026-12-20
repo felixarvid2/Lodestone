@@ -513,3 +513,104 @@ fn no_scene_is_a_white_frame_and_huge_viewports_are_clamped() {
     );
     assert_eq!(needed.len() as u32, max.div_ceil(TILE_SIZE));
 }
+
+#[test]
+fn window_formats_show_the_same_frame() {
+    use lode_gpu::wgpu::TextureFormat as F;
+    let mut v = view(
+        300,
+        260,
+        1.0,
+        "<body style='margin:0;background:#fafafa'>\
+         <h1 style='color:#235'>Formats</h1>\
+         <div style='width:120px;height:80px;background:rgb(200,40,90)'></div>\
+         <p style='color:#444'>Text in every target format.</p></body>",
+    );
+    let (scene, vp, fonts) = scene_of(&mut v);
+    let mut c = compositor();
+    c.set_scene(scene);
+    let rgba = c.render(&fonts, vp, 0).expect("composites").frame;
+    assert!(lode_gpu::supports_format(F::Bgra8Unorm));
+    assert!(!lode_gpu::supports_format(F::Rgba16Float));
+    // BGRA stores the same bytes in another order.
+    let bgra = c.composite_in(vp, F::Bgra8Unorm).expect("composites").frame;
+    compare(&bgra, &rgba, 0, 0, "Bgra8Unorm");
+    // sRGB targets decode the tiles and encode them again: the same up to rounding on an opaque
+    // page (anti-aliased glyph edges are blended in linear light, so a few levels apart).
+    for format in [F::Rgba8UnormSrgb, F::Bgra8UnormSrgb] {
+        let frame = c.composite_in(vp, format).expect("composites").frame;
+        compare(&frame, &rgba, 1, 0, &format!("{format:?}"));
+    }
+    assert!(c.composite_in(vp, F::Rgba16Float).is_err());
+}
+
+#[test]
+fn draw_to_fills_a_texture_without_reading_it_back() {
+    use lode_gpu::wgpu;
+    let mut v = view(
+        200,
+        150,
+        1.0,
+        "<body style='margin:0;background:rgb(10,120,200)'></body>",
+    );
+    let (scene, vp, fonts) = scene_of(&mut v);
+    let mut c = compositor();
+    c.set_scene(scene.clone());
+    let keys = c.needed_tiles(vp, 0);
+    c.upload(scene.raster(&fonts, &keys, vp)).expect("uploads");
+    // The embedder's own texture, as a window surface would give it.
+    let texture = gpu_device_texture(&c, vp.width, vp.height);
+    let view = texture.create_view(&Default::default());
+    let drawn = c
+        .draw_to(&view, wgpu::TextureFormat::Bgra8Unorm, vp)
+        .expect("draws");
+    assert!(drawn.missing.is_empty() && !drawn.stale, "{drawn:?}");
+    assert_eq!(c.stats().frames, 1);
+}
+
+fn gpu_device_texture(c: &Compositor, width: u32, height: u32) -> lode_gpu::wgpu::Texture {
+    use lode_gpu::wgpu;
+    c.gpu().device().create_texture(&wgpu::TextureDescriptor {
+        label: Some("test target"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Bgra8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+#[test]
+fn scrolling_a_view_keeps_its_display_list() {
+    let body: String = (0..60)
+        .map(|i| format!("<p>Paragraph {i} of a long page.</p>"))
+        .collect();
+    let mut v = view(300, 200, 1.0, &format!("<body>{body}</body>"));
+    let first = v.paint_snapshot().expect("a page");
+    let scene = Scene::new(
+        first.list.clone(),
+        first.scale,
+        first.scroll_dependent,
+        (0, 0),
+    );
+    assert!(scene.threaded());
+    v.send_input(InputEvent::Wheel { delta_y: 120.0 });
+    let second = v.paint_snapshot().expect("a page");
+    assert!(second.scroll_y > 0.0, "the wheel scrolled");
+    // The shell keeps the scene, and its tiles, across the scroll.
+    assert!(scene.shows(&second.list, second.scale, (0, 120)));
+    assert!(!scene.shows(&second.list, 2.0, (0, 120)));
+    v.load_html(
+        "<p>Another page</p>",
+        Url::parse("https://gpu.test/b").unwrap(),
+    );
+    let third = v.paint_snapshot().expect("a page");
+    assert!(!scene.shows(&third.list, third.scale, (0, 0)));
+}
