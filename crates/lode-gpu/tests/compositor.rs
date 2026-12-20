@@ -401,7 +401,7 @@ fn the_tile_budget_evicts_old_tiles_but_never_visible_ones() {
 }
 
 #[test]
-fn a_new_scene_drops_the_old_tiles() {
+fn another_page_drops_the_old_tiles() {
     let mut v = view(300, 200, 1.0, PAGE);
     let (scene, vp, fonts) = scene_of(&mut v);
     let mut c = compositor();
@@ -411,6 +411,12 @@ fn a_new_scene_drops_the_old_tiles() {
     // The same scene again keeps them.
     c.set_scene(scene.clone());
     assert!(c.needed_tiles(vp, 0).is_empty());
+    // Another page drops them.
+    v.load_html(
+        "<p>Another page</p>",
+        Url::parse("https://gpu.test/b").unwrap(),
+    );
+    v.drain_events();
     let (other, _, _) = scene_of(&mut v);
     c.set_scene(other.clone());
     assert_eq!(c.tile_count(), 0);
@@ -418,6 +424,47 @@ fn a_new_scene_drops_the_old_tiles() {
     let stale = scene.raster(&fonts, &scene.tiles_for(vp, 0), vp);
     c.upload(stale).unwrap();
     assert_eq!(c.tile_count(), 0);
+}
+
+#[test]
+fn a_new_display_list_keeps_the_tiles_it_does_not_change() {
+    let body: String = (0..60)
+        .map(|i| format!("<p id=p{i}>Paragraph {i} of a long page.</p>"))
+        .collect();
+    let mut v = scripted_view(&format!("<body style='margin:0'>{body}</body>"));
+    let (scene, vp, fonts) = scene_of(&mut v);
+    let mut c = compositor();
+    c.set_scene(scene);
+    // Every tile of the page: a viewport as tall as the page.
+    let page = Viewport { height: 2200, ..vp };
+    c.render(&fonts, page, 0).unwrap();
+    let painted = c.tile_count();
+    assert!(painted >= 6, "{painted} tiles");
+    // A script recolours one paragraph far down the page.
+    v.evaluate_script("document.getElementById('p40').style.color = 'red'");
+    v.drain_events();
+    let (changed, _, _) = scene_of(&mut v);
+    c.set_scene(changed.clone());
+    let kept = c.stats().tiles_kept;
+    let needed = c.needed_tiles(page, 0);
+    assert_eq!(kept as usize, c.tile_count());
+    assert!(
+        kept > 0 && !needed.is_empty() && needed.len() < painted,
+        "kept {kept}, needed {needed:?} of {painted}"
+    );
+    // The kept and the new tiles make the new page.
+    let y = (40.0 * 34.0) as i32;
+    let at = Viewport { scroll_y: y, ..vp };
+    let out = c.render(&fonts, at, 0).unwrap();
+    assert!(out.missing.is_empty());
+    assert_exact(&out.frame, &changed, &fonts, at, 0, "after the script");
+    let top = c.render(&fonts, vp, 0).unwrap();
+    assert_exact(&top.frame, &changed, &fonts, vp, 0, "the top, kept");
+    // An unchanged list keeps every tile.
+    let (same, _, _) = scene_of(&mut v);
+    let before = c.tile_count();
+    c.set_scene(same);
+    assert_eq!(c.tile_count(), before);
 }
 
 #[test]

@@ -22,6 +22,9 @@ pub struct CompositorStats {
     pub tiles_uploaded: u64,
     /// Tiles dropped to stay within the budget.
     pub tiles_evicted: u64,
+    /// Tiles a new scene took over from the one before, its display list not having changed
+    /// them ([`Scene::damage_from`]).
+    pub tiles_kept: u64,
     /// Tiles a frame needed but did not have (shown as the background).
     pub tiles_missing: u64,
 }
@@ -277,17 +280,30 @@ impl Compositor {
         self.scene = None;
     }
 
-    /// Shows `scene`. The tiles of the previous scene are dropped (a new display list can
-    /// change any pixel; keeping tiles across lists needs damage tracking, a later step).
+    /// Shows `scene`. Tiles of the previous scene that the new display list does not change
+    /// are kept ([`Scene::damage_from`]); the others are dropped.
     pub fn set_scene(&mut self, scene: Arc<Scene>) {
-        if self
-            .scene
-            .as_ref()
-            .is_some_and(|s| s.generation() == scene.generation())
-        {
+        let Some(old) = self.scene.take() else {
+            self.tiles.clear();
+            self.scene = Some(scene);
+            return;
+        };
+        if old.generation() == scene.generation() {
+            self.scene = Some(old);
             return;
         }
-        self.tiles.clear();
+        let damage = scene.damage_from(&old);
+        let t = TILE_SIZE as i64;
+        self.tiles.retain(|key, _| {
+            damage
+                .get(key.layer as usize)
+                .and_then(Option::as_ref)
+                .is_some_and(|rows| {
+                    let (top, bottom) = (key.row as i64 * t, (key.row as i64 + 1) * t);
+                    !rows.iter().any(|&(a, b)| a < bottom && b > top)
+                })
+        });
+        self.stats.tiles_kept += self.tiles.len() as u64;
         self.scene = Some(scene);
     }
 

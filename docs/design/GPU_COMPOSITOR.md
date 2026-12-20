@@ -44,8 +44,8 @@ View::paint_snapshot()  ->  Scene (plan + index)  ->  Scene::raster (CPU, main t
   in `Composited::missing`, for the main thread to rasterize (checkerboarding).
   `Compositor::render` runs the whole pipeline on one thread.
 - **Memory**: at most 256 tiles (64 MiB) by default (`set_tile_budget`). The least recently used
-  tiles are evicted, never those of the frame shown. A new scene drops all tiles; keeping tiles
-  across display lists needs damage tracking (next steps, item 3).
+  tiles are evicted, never those of the frame shown. A new scene keeps the tiles its display
+  list does not change (see "Damage tracking").
 - **Adapter**: low power by default, which is the integrated GPU on a machine with two.
   Compositing is light work and the discrete GPU would cost battery for nothing.
   `HighPerformance` is an option, and software adapters are accepted. Device limits are the WebGL
@@ -127,6 +127,33 @@ synchronously, so a busy view can delay input that is not a compositor scroll. K
 dragging, smooth scrolling and horizontal scrolling go through the view. Each view scroll that
 patches the scrollbar copies the display list while the compositor holds it.
 
+## Damage tracking
+
+A new display list (a script changed the DOM, an image loaded, a `:hover` style) makes a new
+scene. `Compositor::set_scene` keeps the old scene's tiles that the new list paints the same.
+
+- **What changed**: `lode_paint::damage` compares the items of a layer in the old and the new
+  list. Lists of the same length are compared item by item. Otherwise the items between the
+  common prefix and suffix count as changed. The damage is the set of vertical spans of the
+  changed items, using the extents the rasterizer culls against (`DisplayIndex`). An item paints
+  nothing outside its extent, so a row outside every span is painted the same in both lists.
+- **Groups**: a change inside a transform, filter or fixed group counts as the whole group's
+  extent. A changed group push or pop (an opacity, a clip) counts as everything the group holds.
+  A list with a backdrop filter, unbalanced groups or an unknown extent damages everything.
+- **Which tiles**: `Scene::damage_from` maps the spans to device rows, with two pixels of slack,
+  for each document layer of two compositor-scrolled scenes. The scenes must have the same scale,
+  page background and layer kinds. Document tiles whose rows miss every span are kept; viewport
+  and thumb layers, and main-thread scenes, are painted again. `CompositorStats::tiles_kept`
+  counts the kept tiles.
+- **Tests**: a property test in `lode-paint` makes random edits to random lists (the display
+  index test's generator) and checks that no pixel row outside the damage changes. The lode-gpu
+  test recolours one paragraph of a long page from a script: 16 of 18 tiles are kept, and the
+  frame matches the new scene's reference frame exactly.
+
+Limits: the damage is vertical only, so a change damages full tile rows. A list whose length
+changed and that differs near both ends damages everything between. Tiles are still rasterized
+on one raster thread.
+
 ## Tests
 
 `crates/lode-gpu/tests/compositor.rs` runs on whatever adapter the machine has. CI has no GPU and
@@ -146,8 +173,7 @@ rotated box differs between a 240 and a 250 pixel tall frame at the same scroll 
    a layer per container), keyboard and smooth scrolling, and the view running its own loop so
    the window thread never waits for it.
 2. **Compositor-side scrollbars and sticky boxes**, so those pages scroll off the main thread.
-3. **Damage tracking**: keep the tiles a new display list does not change (the invalidation
-   design's dirty regions), and raster tiles on the worker pool.
+3. **Raster tiles on the worker pool**, and horizontal damage (only the changed tiles of a row).
 4. **Layers for transforms and opacity**: transitions of `transform` and `opacity` animate on the
    compositor without painting (with CSS animations, phase E).
 5. **GPU rasterization** of the display list (the Vello question in COMPETITIVE_ENGINE_PLAN.md),
