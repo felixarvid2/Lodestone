@@ -5,7 +5,10 @@
 Last updated: 2026-12-20
 
 - Current state: **not safe for general web browsing**.
-- Single process, no sandbox: **Implemented** (by design today)
+- The default engine runs in the host process. The Linux shell has an opt-in
+  [isolated renderer](design/RENDERER_ISOLATION.md) with separate HTTP service, an origin
+  lock, mandatory seccomp and optional Landlock. Cross-origin network subframes are blocked.
+  The service and broker are trusted. A compromised renderer retains same-origin GET access.
 - No network access (opt-in), no JavaScript by default: **Implemented** (by design today). Scripting is an
   opt-in engine flag (`EngineConfig::scripting`, off) and is **not a security boundary**, see
   "Scripting in `lodestone`" below
@@ -2943,10 +2946,10 @@ on the documents that scripts can create and modify.
 passed to the parser and `<noscript>` is parsed as markup. An embedder that turns it on takes on
 these facts:
 
-- **Not a security boundary.** Boa runs in the embedder's process (see the gate section above): a
+- **Not a security boundary.** By default Boa runs in the embedder's process (see the gate section above): a
   script can abort the process by allocation failure (`s += s`), hang in one long native call
   (`new Array(2**32-1).fill(0)`, a catastrophic regular expression, a huge `sort`) and overflow
-  the native stack. Enable it only for trusted pages until the sandboxed renderer (D12, phase F).
+  the native stack. Use trusted pages only, including during testing of the D12 prototype.
   The view must run on a thread with a **64 MiB or larger stack** (`lode-shell
   --enable-javascript` reserves 256 MiB for the view thread in both window and PNG modes).
 - **Engine panics stay inside the page.** Boa 0.22 has bugs a page can reach that panic in

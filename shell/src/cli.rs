@@ -17,6 +17,8 @@ Options:
   --height <px>   Viewport height in device pixels (default 600)
   --scale <f>     Device scale factor (default 1.0)
   --full-page     With --png: use the document height (capped at 16384)
+  --isolated      Linux sandboxed renderer, one origin per process. CPU display,
+                  local UTF-8 HTML or same-origin GET with --allow-network
   --window        Open a window (default when --png is not given)
   --gpu           In a window: composite with the GPU (wgpu, the low-power adapter or a
                   software one); scrolling moves tiles instead of painting the page again.
@@ -54,12 +56,13 @@ Options:
   -h, --help      Show this help
   --version       Show the version
 
-Window keys: Alt+Left/Right back/forward, F5 or Ctrl+R reload, arrows,
+Window keys: Alt+Left/Right back/forward (single-process mode), F5 or Ctrl+R reload, arrows,
 Home/End/PageUp/PageDown scroll, Escape or Ctrl+Q quit.
 ";
 
 #[derive(Debug, PartialEq)]
 pub struct Options {
+    pub isolated: bool,
     pub target: String,
     pub png: Option<PathBuf>,
     pub width: u32,
@@ -111,6 +114,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     let (mut width, mut height, mut scale) = (800u32, 600u32, 1.0f32);
     let (mut full_page, mut events, mut window) = (false, false, false);
     let mut system_fonts = false;
+    let mut isolated = false;
     let mut gpu = false;
     let mut enable_javascript = false;
     let mut wait_ms = None;
@@ -134,6 +138,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             "--full-page" => full_page = true,
             "--window" => window = true,
             "--events" => events = true,
+            "--isolated" => isolated = true,
             "--gpu" => gpu = true,
             "--system-fonts" => system_fonts = true,
             "--enable-javascript" => enable_javascript = true,
@@ -265,7 +270,14 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                 .into(),
         );
     }
+    if isolated && (gpu || cookies || system_fonts || bench.is_some() || timings.is_some()) {
+        return Err(
+            "--isolated does not support --gpu, --cookies, --system-fonts, --bench or --timings"
+                .into(),
+        );
+    }
     Ok(Command::Run(Options {
+        isolated,
         target,
         png,
         width,

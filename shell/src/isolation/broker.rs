@@ -1,0 +1,290 @@
+//! Process ownership, request routing and bounded crash recovery.
+#[path = "process.rs"]
+mod process;
+use super::network;
+use lode_ipc::{Input, Message, Size};
+use lodestone::{Frame, Url};
+use process::Process;
+use std::io::{self, ErrorKind};
+use std::time::{Duration, Instant};
+#[derive(Clone)]
+pub(super) struct Source {
+    pub(super) url: Url,
+    pub(super) local: Option<Vec<u8>>,
+}
+impl Source {
+    pub(super) fn remote(url: Url, allow: bool) -> io::Result<Self> {
+        if !allow {
+            return Err(io::Error::other(
+                "network access is off; pass --allow-network",
+            ));
+        }
+        if !network::allowed(&url) {
+            return Err(io::Error::other("URL denied by isolated network policy"));
+        }
+        Ok(Self { url, local: None })
+    }
+}
+pub(super) struct Settings {
+    pub(super) executable: std::path::PathBuf,
+    pub(super) size: Size,
+    pub(super) scripts: bool,
+    pub(super) events: bool,
+    pub(super) full: bool,
+    pub(super) window: bool,
+    pub(super) network: bool,
+}
+type Packet = (Message, Vec<u8>);
+struct Site {
+    renderer: Process,
+    service: Option<Process>,
+    requests: usize,
+}
+impl Site {
+    fn start(source: &Source, settings: &Settings) -> io::Result<Self> {
+        settings.size.bytes()?;
+        let service = if source.local.is_none() {
+            if !settings.network || !network::allowed(&source.url) {
+                return Err(io::Error::other("network denied"));
+            }
+            Some(Process::spawn(
+                &settings.executable,
+                &[
+                    "--network-service",
+                    "--allow-network",
+                    &source.url.origin().ascii_serialization(),
+                ],
+            )?)
+        } else {
+            None
+        };
+        let renderer = Process::spawn(&settings.executable, &["--renderer-process"])?;
+        if settings.events {
+            eprintln!(
+                "renderer sandbox: seccomp active, Landlock {}",
+                if renderer.landlock {
+                    "active"
+                } else {
+                    "unavailable"
+                }
+            );
+        }
+        Ok(Self {
+            renderer,
+            service,
+            requests: 0,
+        })
+    }
+    fn request(&mut self, root: &Url, mut packet: Packet) -> io::Result<Packet> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let (msg, bytes) = self.renderer.exchange(packet, deadline)?;
+            match msg {
+                Message::Fetch { ref url, kind } => {
+                    self.requests += 1;
+                    if self.requests > 1024 {
+                        return Err(io::Error::other("renderer request limit"));
+                    }
+                    packet = if let Some(net) = &mut self.service
+                        && network::authorize(root, url, kind).is_some()
+                    {
+                        let reply = net.exchange((msg, vec![]), deadline)?;
+                        if !matches!(reply.0, Message::Response { .. } | Message::Refused) {
+                            return Err(invalid());
+                        }
+                        reply
+                    } else {
+                        (Message::Refused, vec![])
+                    };
+                }
+                Message::Failure(error) => return Err(io::Error::other(clean(&error))),
+                _ => return Ok((msg, bytes)),
+            }
+        }
+    }
+}
+fn clean(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).collect()
+}
+fn invalid() -> io::Error {
+    io::Error::new(ErrorKind::InvalidData, "unexpected renderer response")
+}
+fn crashed(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        ErrorKind::BrokenPipe
+            | ErrorKind::TimedOut
+            | ErrorKind::UnexpectedEof
+            | ErrorKind::ConnectionReset
+    )
+}
+
+pub(super) struct Session {
+    site: Option<Site>,
+    source: Source,
+    settings: Settings,
+    recovered: bool,
+    pub(super) title: String,
+    pub(super) next: Option<Duration>,
+}
+impl Session {
+    pub(super) fn new(source: Source, settings: Settings) -> io::Result<Self> {
+        let mut s = Self {
+            site: None,
+            source,
+            settings,
+            recovered: false,
+            title: String::new(),
+            next: None,
+        };
+        if let Err(e) = s.start() {
+            s.recover(e)?;
+        }
+        Ok(s)
+    }
+    pub(super) fn renderer_id(&self) -> Option<u32> {
+        self.site.as_ref().map(|s| s.renderer.id())
+    }
+    pub(super) fn start(&mut self) -> io::Result<()> {
+        self.site = None;
+        let mut site = Site::start(&self.source, &self.settings)?;
+        let Settings {
+            size,
+            scripts,
+            full,
+            events,
+            window,
+            ..
+        } = self.settings;
+        let msg = Message::Open {
+            url: self.source.url.to_string(),
+            size,
+            scripts,
+            full,
+            events,
+            window,
+            local: self.source.local.is_some(),
+        };
+        let (reply, _) = site.request(
+            &self.source.url,
+            (msg, self.source.local.clone().unwrap_or_default()),
+        )?;
+        self.site = Some(site);
+        if events && let Some(id) = self.renderer_id() {
+            eprintln!("renderer pid: {id}");
+        }
+        self.update(reply, false)
+    }
+    fn recover(&mut self, e: io::Error) -> io::Result<()> {
+        self.site = None;
+        if self.recovered || !crashed(&e) {
+            return Err(e);
+        }
+        self.recovered = true;
+        eprintln!("renderer exited or timed out, restarting once in a new sandbox");
+        self.start()
+    }
+    fn request(&mut self, cmd: Message) -> io::Result<Packet> {
+        self.site
+            .as_mut()
+            .ok_or_else(invalid)?
+            .request(&self.source.url, (cmd, vec![]))
+    }
+    fn update(&mut self, reply: Message, user_click: bool) -> io::Result<()> {
+        let Message::Update {
+            title,
+            events,
+            next_ms,
+            link,
+            url,
+        } = reply
+        else {
+            return Err(invalid());
+        };
+        let current = Url::parse(&url).map_err(|_| invalid())?;
+        if self.source.local.is_some() {
+            if self.source.url != current {
+                return Err(invalid());
+            }
+        } else if !network::allowed(&current) || current.origin() != self.source.url.origin() {
+            return Err(invalid());
+        }
+        if user_click
+            && let Some(link) = link
+            && let Ok(url) = Url::parse(&link)
+            && network::can_navigate(&current, &url)
+            && let Ok(target) = Source::remote(url, self.settings.network)
+        {
+            self.source = target;
+            self.recovered = false;
+            return self.start();
+        }
+        self.source.url = current;
+        let title = clean(&title);
+        if self.title != title && !title.is_empty() {
+            eprintln!("title: {title}");
+        }
+        self.title = title;
+        for line in events.lines() {
+            eprintln!("{}", clean(line));
+        }
+        self.next = next_ms.map(|n| Duration::from_millis(n.clamp(1, 60000).into()));
+        if self.source.local.is_none() {
+            self.next = Some(
+                self.next
+                    .unwrap_or(Duration::MAX)
+                    .min(Duration::from_millis(50)),
+            );
+        }
+        Ok(())
+    }
+    pub(super) fn step(&mut self, cmd: Message) -> io::Result<()> {
+        if let Message::Resize(size) = cmd {
+            size.bytes()?;
+            self.settings.size = size;
+        }
+        let user_click = matches!(
+            &cmd,
+            Message::Input(Input::Button {
+                down: false,
+                button: 0,
+                ..
+            })
+        ) || matches!(&cmd,Message::Input(Input::Key{key,pressed:true,..}) if key=="Enter");
+        // Never replay an input after a crash. Only reopen the committed GET
+        // or the immutable local page supplied by the caller.
+        if let Err(e) = self
+            .request(cmd)
+            .and_then(|(msg, _)| self.update(msg, user_click))
+        {
+            self.recover(e)?;
+        }
+        Ok(())
+    }
+    pub(super) fn frame(&mut self) -> io::Result<Frame> {
+        let packet = match self.request(Message::Render) {
+            Ok(p) => p,
+            Err(e) => {
+                self.recover(e)?;
+                self.request(Message::Render)?
+            }
+        };
+        let (Message::Frame(size), rgba) = packet else {
+            return Err(invalid());
+        };
+        let want = self.settings.size;
+        if size.width != want.width
+            || size.scale != want.scale
+            || size.height < want.height
+            || (!self.settings.full && size.height != want.height)
+            || rgba.len() != size.bytes()?
+        {
+            return Err(invalid());
+        }
+        Ok(Frame {
+            width: size.width,
+            height: size.height,
+            rgba,
+        })
+    }
+}

@@ -1,0 +1,85 @@
+//! Opt-in multiprocess shell. One fresh renderer per top-level navigation
+//! across origins. The broker owns all navigation, paths and process handles.
+mod broker;
+mod network;
+mod renderer;
+mod service;
+mod window;
+use crate::cli::{self, Options};
+use broker::{Session, Settings, Source};
+use lode_ipc::{MAX_BODY, Message, Size};
+use lodestone::Url;
+use std::io::{self, Read};
+use std::time::{Duration, Instant};
+
+pub(super) fn child(args: &[String]) -> Option<io::Result<()>> {
+    match args {
+        [op] if op == "--renderer-process" => Some(renderer::serve()),
+        [op, allow, origin] if op == "--network-service" && allow == "--allow-network" => {
+            Some(service::serve(origin))
+        }
+        _ => None,
+    }
+}
+impl Source {
+    fn resolve(options: &Options) -> io::Result<Self> {
+        let url = cli::resolve_target(&options.target).map_err(io::Error::other)?;
+        if url.scheme() == "file" {
+            let path = url
+                .to_file_path()
+                .map_err(|_| io::Error::other("invalid local file"))?;
+            let file = std::fs::File::open(path)?;
+            if !file.metadata()?.is_file() {
+                return Err(io::Error::other("expected regular HTML file"));
+            }
+            let mut data = Vec::new();
+            file.take(MAX_BODY as u64 + 1).read_to_end(&mut data)?;
+            if data.len() > MAX_BODY {
+                return Err(io::Error::other("local HTML exceeds 16 MiB"));
+            }
+            // No directory capability and no disclosure of the host path.
+            return Ok(Self {
+                url: Url::parse("file:///document.html").unwrap(),
+                local: Some(data),
+            });
+        }
+        Self::remote(url, options.allow_network)
+    }
+}
+impl Settings {
+    fn from_options(o: &Options) -> io::Result<Self> {
+        Ok(Self {
+            executable: std::env::current_exe()?,
+            size: Size {
+                width: o.width,
+                height: o.height,
+                scale: o.scale,
+            },
+            scripts: o.enable_javascript,
+            events: o.events,
+            full: o.full_page,
+            window: o.png.is_none(),
+            network: o.allow_network,
+        })
+    }
+}
+pub(super) fn run(options: &Options) -> Result<(), String> {
+    let source = Source::resolve(options).map_err(|e| e.to_string())?;
+    let settings = Settings::from_options(options).map_err(|e| e.to_string())?;
+    if let Some(path) = &options.png {
+        let mut s = Session::new(source, settings).map_err(|e| e.to_string())?;
+        let deadline = Instant::now() + Duration::from_millis(options.wait_ms.unwrap_or(0).into());
+        while Instant::now() < deadline
+            && let Some(delay) = s.next
+        {
+            std::thread::sleep(delay.min(deadline.saturating_duration_since(Instant::now())));
+            s.step(Message::Tick).map_err(|e| e.to_string())?;
+        }
+        // Only a checked raw frame crosses IPC. Encoding and choosing the
+        // output file are exclusively the broker's operations.
+        let frame = s.frame().map_err(|e| e.to_string())?;
+        std::fs::write(path, frame.to_png()).map_err(|e| e.to_string())
+    } else {
+        window::run(source, settings)
+    }
+}

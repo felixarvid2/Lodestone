@@ -118,7 +118,7 @@ first version of this table, from 2026-12-07, is in the git history).
 | Animation | CSS transitions and `@keyframes`, registered variables, `requestAnimationFrame`, Web Animations effects, compositor transform and opacity layers | |
 | SVG, MathML, canvas, media | SVG as images (bounded, `lode-svg`); canvas 2D; MathML parsed only; no audio or video | |
 | GPU | None | D13 accepted, not started |
-| Process model | Single process, no sandbox | D12 accepted, not started |
+| Process model | Linux shell opt-in renderer and HTTP service, seccomp and optional Landlock, one network origin per renderer | [D12 prototype](design/RENDERER_ISOLATION.md) |
 | Accessibility, developer tools, automation, printing | None | |
 | Platforms | Linux in CI; a winit and softbuffer test shell | `lode-shell` |
 | Tests | 6280 passing, 13 ignored; fuzzers for the parsers and network code | ENGINE_TESTING |

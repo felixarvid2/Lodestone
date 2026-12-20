@@ -1,0 +1,231 @@
+//! The native window never owns a View. Bound both the input queue and the
+//! number of pending bitmaps, keeping slow IPC off the native event loop.
+use super::{Session, Settings, Source};
+use lode_ipc::{Input, Message, Size};
+use lodestone::Frame;
+use std::sync::{Arc, Mutex, mpsc};
+use winit::{
+    application::ApplicationHandler,
+    dpi::PhysicalSize,
+    event::{MouseButton, MouseScrollDelta, WindowEvent},
+    event_loop::{ActiveEventLoop, EventLoop},
+    keyboard::{Key, ModifiersState, NamedKey},
+    window::{Window, WindowId},
+};
+
+type Buffer = softbuffer::Surface<Arc<Window>, Arc<Window>>;
+type Latest = Arc<Mutex<Option<(String, Frame)>>>;
+enum Command {
+    Send(Message),
+    Reload,
+}
+struct App {
+    gfx: Option<(Arc<Window>, Buffer)>,
+    size: Size,
+    cursor: (f32, f32),
+    modifiers: ModifiersState,
+    tx: mpsc::SyncSender<Command>,
+    latest: Latest,
+    frame: Option<Frame>,
+    error: Option<String>,
+}
+impl App {
+    fn create(&mut self, el: &ActiveEventLoop) -> Result<(), String> {
+        let attrs = Window::default_attributes()
+            .with_title("Lodestone (isolated)")
+            .with_inner_size(PhysicalSize::new(self.size.width, self.size.height));
+        let win = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
+        let ctx = softbuffer::Context::new(win.clone()).map_err(|e| e.to_string())?;
+        let surface = softbuffer::Surface::new(&ctx, win.clone()).map_err(|e| e.to_string())?;
+        self.gfx = Some((win, surface));
+        Ok(())
+    }
+    fn input(&self, e: Input) {
+        let _ = self.tx.try_send(Command::Send(Message::Input(e)));
+    }
+    fn mods(&self) -> u8 {
+        u8::from(self.modifiers.control_key())
+            | u8::from(self.modifiers.shift_key()) << 1
+            | u8::from(self.modifiers.alt_key()) << 2
+            | u8::from(self.modifiers.super_key()) << 3
+    }
+}
+impl ApplicationHandler<Result<(), String>> for App {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.gfx.is_none()
+            && let Err(e) = self.create(el)
+        {
+            self.error = Some(e);
+            el.exit();
+        }
+    }
+    fn user_event(&mut self, el: &ActiveEventLoop, event: Result<(), String>) {
+        if let Err(e) = event {
+            self.error = Some(e);
+            el.exit();
+            return;
+        }
+        if let Some((title, frame)) = self.latest.lock().unwrap().take() {
+            self.frame = Some(frame);
+            if let Some((w, _)) = &self.gfx {
+                w.set_title(&format!("Lodestone (isolated) — {title}"));
+                w.request_redraw();
+            }
+        }
+    }
+    fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        let (x, y) = self.cursor;
+        let modifiers = self.mods();
+        let scale = self.size.scale;
+        match event {
+            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::RedrawRequested => {
+                if let (Some((win, surface)), Some(frame)) = (&mut self.gfx, &self.frame) {
+                    crate::window::blit(surface, win.inner_size(), frame);
+                }
+            }
+            WindowEvent::Resized(p) => {
+                let size = Size {
+                    width: p.width,
+                    height: p.height,
+                    scale,
+                };
+                if size.bytes().is_ok()
+                    && self
+                        .tx
+                        .try_send(Command::Send(Message::Resize(size)))
+                        .is_ok()
+                {
+                    self.size = size;
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = (position.x as f32 / scale, position.y as f32 / scale);
+                self.input(Input::Move(self.cursor.0, self.cursor.1));
+            }
+            WindowEvent::CursorLeft { .. } => self.input(Input::Leave),
+            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::MouseInput { button, state, .. } => {
+                let button = match button {
+                    MouseButton::Left => 0,
+                    MouseButton::Middle => 1,
+                    MouseButton::Right => 2,
+                    _ => return,
+                };
+                self.input(Input::Button {
+                    x,
+                    y,
+                    down: state.is_pressed(),
+                    button,
+                    modifiers,
+                });
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let (dx, dy) = match delta {
+                    MouseScrollDelta::LineDelta(dx, dy) => (-dx * 40., -dy * 40.),
+                    MouseScrollDelta::PixelDelta(p) => (-p.x as f32 / scale, -p.y as f32 / scale),
+                };
+                self.input(Input::Wheel(x, y, dx, dy));
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                let pressed = event.state.is_pressed();
+                let key = match event.logical_key {
+                    Key::Named(NamedKey::Escape) => {
+                        el.exit();
+                        return;
+                    }
+                    Key::Named(NamedKey::F5) if pressed => {
+                        let _ = self.tx.try_send(Command::Reload);
+                        return;
+                    }
+                    Key::Named(k) => format!("{k:?}"),
+                    Key::Character(s) => s.to_string(),
+                    _ => return,
+                };
+                if modifiers == 1 && pressed {
+                    if key.eq_ignore_ascii_case("q") {
+                        el.exit();
+                        return;
+                    }
+                    if key.eq_ignore_ascii_case("r") {
+                        let _ = self.tx.try_send(Command::Reload);
+                        return;
+                    }
+                }
+                self.input(Input::Key {
+                    key,
+                    modifiers,
+                    pressed,
+                });
+                if pressed
+                    && modifiers & 13 == 0
+                    && let Some(s) = event.text
+                    && !s.chars().any(|c| c.is_control() || c == ' ')
+                {
+                    self.input(Input::Text(s.to_string()));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(super) fn run(source: Source, settings: Settings) -> Result<(), String> {
+    let events = EventLoop::<Result<(), String>>::with_user_event()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let wake = events.create_proxy();
+    let (tx, rx) = mpsc::sync_channel(64);
+    let latest = Latest::default();
+    let mut app = App {
+        gfx: None,
+        size: settings.size,
+        cursor: (0., 0.),
+        modifiers: ModifiersState::default(),
+        tx,
+        latest: latest.clone(),
+        frame: None,
+        error: None,
+    };
+    let worker = std::thread::Builder::new()
+        .name("lode-broker".into())
+        .spawn(move || {
+            let drive = || -> std::io::Result<()> {
+                let mut session = Session::new(source, settings)?;
+                loop {
+                    let frame = session.frame()?;
+                    if latest
+                        .lock()
+                        .unwrap()
+                        .replace((session.title.clone(), frame))
+                        .is_none()
+                        && wake.send_event(Ok(())).is_err()
+                    {
+                        break;
+                    }
+                    let wait = session
+                        .next
+                        .unwrap_or(std::time::Duration::from_secs(1))
+                        .max(std::time::Duration::from_millis(16));
+                    let cmd = match rx.recv_timeout(wait) {
+                        Ok(c) => c,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(mpsc::RecvTimeoutError::Timeout) => Command::Send(Message::Tick),
+                    };
+                    match cmd {
+                        Command::Reload => session.start()?,
+                        Command::Send(msg) => session.step(msg)?,
+                    }
+                }
+                Ok(())
+            };
+            if let Err(e) = drive() {
+                let _ = wake.send_event(Err(e.to_string()));
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    let result = events.run_app(&mut app).map_err(|e| e.to_string());
+    drop(app.tx);
+    worker.join().map_err(|_| "renderer broker stopped")?;
+    result.and(app.error.map_or(Ok(()), Err))
+}
