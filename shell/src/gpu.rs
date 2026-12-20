@@ -99,6 +99,7 @@ impl Committer {
                 scroll_limit: None,
                 seen,
                 wheel_regions: Vec::new(),
+                sticky_wheel_regions: Vec::new(),
             });
             return;
         };
@@ -134,14 +135,21 @@ impl Committer {
             wheel_regions: s
                 .wheel_regions
                 .iter()
-                .map(|r| {
-                    let px = |v: f32, round: fn(f32) -> f32| round(v * s.scale) as i32;
-                    (
-                        px(r.x, f32::floor),
-                        px(r.y, f32::floor),
-                        px(r.x + r.width, f32::ceil),
-                        px(r.y + r.height, f32::ceil),
-                    )
+                .map(|&r| device_rect(r, s.scale))
+                .collect(),
+            // The shifts in device px too.
+            sticky_wheel_regions: s
+                .sticky_wheel_regions
+                .iter()
+                .map(|&(r, shift)| {
+                    let k = s.scale;
+                    let shift = lodestone::StickyShift {
+                        top: shift.top.map(|v| v * k),
+                        bottom: shift.bottom.map(|v| v * k),
+                        lo: shift.lo * k,
+                        hi: shift.hi * k,
+                    };
+                    (device_rect(r, k), shift)
                 })
                 .collect(),
         });
@@ -321,4 +329,15 @@ impl GpuPresenter {
         }
         news
     }
+}
+
+/// `r` (document CSS px) as whole device pixels `(x0, y0, x1, y1)` covering it.
+fn device_rect(r: lodestone::Rect, scale: f32) -> (i32, i32, i32, i32) {
+    let px = |v: f32, round: fn(f32) -> f32| round(v * scale) as i32;
+    (
+        px(r.x, f32::floor),
+        px(r.y, f32::floor),
+        px(r.x + r.width, f32::ceil),
+        px(r.y + r.height, f32::ceil),
+    )
 }

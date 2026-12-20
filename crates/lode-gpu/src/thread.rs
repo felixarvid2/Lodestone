@@ -63,6 +63,10 @@ pub struct Commit {
     /// Where a wheel goes to the view instead (`PaintSnapshot::wheel_regions`): document
     /// rectangles in device px, `(x0, y0, x1, y1)`.
     pub wheel_regions: Vec<(i32, i32, i32, i32)>,
+    /// Regions that move with a sticky box (`PaintSnapshot::sticky_wheel_regions`): each is
+    /// lower by its shift at the thread's offset, the shift's values in device px like the
+    /// rectangle's.
+    pub sticky_wheel_regions: Vec<((i32, i32, i32, i32), lode_layout::StickyShift)>,
 }
 
 impl std::fmt::Debug for Commit {
@@ -73,6 +77,7 @@ impl std::fmt::Debug for Commit {
             .field("scroll_limit", &self.scroll_limit)
             .field("seen", &self.seen)
             .field("wheel_regions", &self.wheel_regions.len())
+            .field("sticky_wheel_regions", &self.sticky_wheel_regions.len())
             .finish()
     }
 }
@@ -333,6 +338,7 @@ impl CompositorThread {
                     scroll: (0, 0),
                     limit: None,
                     regions: Vec::new(),
+                    sticky_regions: Vec::new(),
                     scrolls: 0,
                     fonts: None,
                     requested: HashSet::new(),
@@ -449,6 +455,8 @@ struct State {
     limit: Option<i32>,
     /// The last commit's [`Commit::wheel_regions`].
     regions: Vec<(i32, i32, i32, i32)>,
+    /// The last commit's [`Commit::sticky_wheel_regions`].
+    sticky_regions: Vec<((i32, i32, i32, i32), lode_layout::StickyShift)>,
     /// Scrolls this thread made (the `seq` of the last [`CompositorEvent::Scrolled`]).
     scrolls: u64,
     fonts: Option<Arc<FontContext>>,
@@ -575,6 +583,7 @@ impl State {
         self.fonts = c.fonts;
         self.limit = c.scroll_limit;
         self.regions = c.wheel_regions;
+        self.sticky_regions = c.sticky_wheel_regions;
         self.scroll.0 = c.scroll.0;
         match self.limit {
             // The view has not adopted this thread's latest offset: keep it, within the new
@@ -601,9 +610,14 @@ impl State {
             x as i64 + self.scroll.0 as i64,
             y as i64 + self.scroll.1 as i64,
         );
-        let over_box = self.regions.iter().any(|&(x0, y0, x1, y1)| {
-            (x0 as i64..x1 as i64).contains(&px) && (y0 as i64..y1 as i64).contains(&py)
-        });
+        let inside = |(x0, y0, x1, y1): (i32, i32, i32, i32), dy: i64| {
+            (x0 as i64..x1 as i64).contains(&px) && (y0 as i64 + dy..y1 as i64 + dy).contains(&py)
+        };
+        let over_box = self.regions.iter().any(|&r| inside(r, 0))
+            || self.sticky_regions.iter().any(|&(r, shift)| {
+                // Rounded as the rasterizer rounds the box's shift.
+                inside(r, shift.at(self.scroll.1 as f32).round() as i64)
+            });
         let taken = !over_box
             && self.limit.is_some()
             && self.compositor.scene().is_some_and(|s| s.threaded());

@@ -102,11 +102,13 @@ of M5.
   CSS px, clipped by the ancestors) of each box the user can scroll (`overflow: auto` or
   `scroll`) where a vertical wheel can stop: the box, or a box around it, can scroll vertically
   or keeps the wheel with `overscroll-behavior-y`. Over any other box the view passes a vertical
-  wheel on to the page, and the compositor only takes vertical wheels. The thread hit-tests each wheel (`CompositorThread::wheel_at`) against them at its
-  own offset. Over a box it hands the wheel back (`CompositorEvent::Wheel` with `taken: false`)
+  wheel on to the page, and the compositor only takes vertical wheels. The thread hit-tests
+  each wheel (`CompositorThread::wheel_at`) against them at its own offset. Over a box it
+  hands the wheel back (`CompositorEvent::Wheel` with `taken: false`)
   and the shell gives it to the view, after the offset, so the box scrolls or chains to the page
   as before. An `<iframe>`'s visible border box is a region too: its document takes the wheel
-  first. A box or frame under a transform or in a `position: fixed` box, or more than 256 of
+  first. A box in a sticky box the rasterizer places is lower by that box's shift (see "Sticky
+  boxes"). A box or frame under a transform or in a `position: fixed` box, or more than 256 of
   them, keep all wheels on the view. Keys go to the view while a frame's document has focus.
 - **Scripts**: a `wheel` or `mousewheel` listener on a node or `window` holds the wheel back unless
   it is passive; event handlers (`onwheel`, also as a content attribute whose handler was not
@@ -185,8 +187,11 @@ thread for every offset. Now the rasterizer places most of them, and the composi
   this way: not for a sticky box inside another one or inside a transformed, filtered or fixed
   box, the root, an element with several boxes, or a page with `content-visibility: auto`. Nor
   for a box holding something the embedder places by the tree apart from the box's paint, which
-  it names to the layout (`Page::placed_by_tree`): an `<iframe>`, a scrollbar, or a scrollable
-  box that is a wheel region.
+  it names to the layout (`Page::placed_by_tree`): an `<iframe>` or the focused element. A
+  scrollable box inside one moves with it: its bars are painted in a sticky group of their own
+  with the box's shift and hit lower by it, and its wheel region comes with the shift
+  (`PaintSnapshot::sticky_wheel_regions`, `Commit::sticky_wheel_regions`), which the
+  compositor thread applies at its own offset.
 - **Paint**: `lode_paint::build_display_list_with_sticky` wraps each such box in
   `PushSticky { shift }` / `PopSticky`. The rasterizer draws the group lower by the shift for the
   viewport's offset, rounded to whole device pixels (`sticky_shift_px`), and the hit map moves the
@@ -204,11 +209,12 @@ thread for every offset. Now the rasterizer places most of them, and the composi
   `RasterScope::opens`). Fixed groups inside clips are layers the same way.
 
 On a corpus of 100 pages saved from popular sites, 66 scrolled on the compositor before this (all
-34 others were held back by sticky boxes or `content-visibility: auto`), and 93 do now. Of
-the other 7, 5 (one site) have a `backdrop-filter` above a fixed layer
-(`MainThreadReason::BlendAcrossLayers`) and 2 a scrollable box that overflows inside a sticky
-header. Most of the gain after the first sticky layers came from one change: a box that neither it nor a box
-around it can scroll vertically (a navigation bar that fits, a strip that scrolls sideways) is
+34 others were held back by sticky boxes or `content-visibility: auto`), and 94 do now. The
+other 6 are one site whose buttons have a `backdrop-filter` above its sticky header
+(`MainThreadReason::BlendAcrossLayers`): the header passes under them as the page scrolls, so
+what they blur depends on the offset. Much of the gain after the first sticky layers came from
+one change: a box that neither it nor a box around it can scroll vertically (a navigation bar
+that fits, a strip that scrolls sideways) is
 not a wheel region, since the view passes a vertical wheel over it on to the page, so it no
 longer holds back a fixed header or a sticky box around it.
 

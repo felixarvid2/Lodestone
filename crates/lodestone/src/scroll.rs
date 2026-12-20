@@ -606,8 +606,11 @@ impl Page {
     /// [`MAX_WHEEL_REGIONS`]. A container is left out when neither it nor a container around
     /// it can take a vertical wheel ([`takes_vertical_wheel`](Self::takes_vertical_wheel)):
     /// the view would pass such a wheel on to the page, and a compositor only takes vertical
-    /// wheels.
-    pub(crate) fn wheel_regions(&self) -> Option<Vec<lode_layout::Rect>> {
+    /// wheels. A box in a sticky box the rasterizer places comes with that box's shift
+    /// ([`sticky_of`](Self::sticky_of)): it is that much lower.
+    pub(crate) fn wheel_regions(
+        &self,
+    ) -> Option<Vec<(lode_layout::Rect, Option<lode_layout::StickyShift>)>> {
         let mut out = Vec::new();
         let boxes = self
             .scrollers
@@ -638,10 +641,22 @@ impl Page {
                 None => f.port,
             };
             if r.width > 0.0 && r.height > 0.0 {
-                out.push(r);
+                out.push((r, self.sticky_of(*node)));
             }
         }
         Some(out)
+    }
+
+    /// The shift of the sticky box around `node` (or `node` itself) when the rasterizer places
+    /// it ([`lode_layout::viewport_for_compositor`]): what it paints is that much lower than
+    /// the tree has it.
+    pub(crate) fn sticky_of(&self, node: NodeId) -> Option<lode_layout::StickyShift> {
+        if self.sticky_shifts.is_empty() {
+            return None;
+        }
+        std::iter::once(node)
+            .chain(self.document.ancestors(node))
+            .find_map(|n| self.sticky_shifts.get(&n).copied())
     }
 
     /// Whether a vertical wheel over scroll container `node` can stop there rather than chain on
@@ -657,24 +672,11 @@ impl Page {
 
     /// Whether the embedder places something for `node` by the tree apart from its paint, so a
     /// sticky box around it must be placed by the paint
-    /// ([`lode_layout::viewport_for_compositor`]): an `<iframe>`, a scroll container that is
-    /// a wheel region ([`wheel_regions`](Self::wheel_regions)) or shows a scrollbar, or the
-    /// focused element (a text field's caret).
+    /// ([`lode_layout::viewport_for_compositor`]): an `<iframe>` (its document, bars and wheel
+    /// region) or the focused element (a text field's caret). Scroll containers are not: their
+    /// bars and wheel regions move with the sticky box ([`sticky_of`](Self::sticky_of)).
     pub(crate) fn placed_by_tree(&self, frames: &HashSet<NodeId>, node: NodeId) -> bool {
-        if frames.contains(&node) || self.document.focus() == Some(node) {
-            return true;
-        }
-        let Some(c) = self.scrollers.get(&node) else {
-            return false;
-        };
-        let bars = self.bar_env.on
-            && ((c.user_y && (c.always_y || c.max_y() > 0.0))
-                || (c.user_x && (c.always_x || c.max_x() > 0.0)));
-        bars || ((c.user_x || c.user_y)
-            && self
-                .container_chain(node, false)
-                .into_iter()
-                .any(|n| self.takes_vertical_wheel(n)))
+        frames.contains(&node) || self.document.focus() == Some(node)
     }
 
     /// Whether the display list depends on the vertical scroll offset, so a scroll paints again:

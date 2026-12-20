@@ -142,6 +142,7 @@ pub use lode_html::Encoding;
 pub use lode_js::ConsoleLevel;
 pub use lode_layout::LayoutTimings;
 pub use lode_layout::Rect;
+pub use lode_layout::StickyShift;
 pub use pointer::{Cursor, Modifiers, OpenDisposition, PointerButton};
 pub use scroll::MAX_WHEEL_REGIONS;
 pub use scrollbar::{MAX_SCROLLBAR_BOXES, MIN_THUMB, ScrollbarInfo, THICKNESS, THIN_THICKNESS};
@@ -951,6 +952,10 @@ pub struct PaintSnapshot {
     /// containers the user can scroll, in document CSS px (they move with the page). A wheel
     /// over one goes to the view, which scrolls the box (or chains to the page).
     pub wheel_regions: Vec<Rect>,
+    /// Like [`wheel_regions`](Self::wheel_regions), for boxes inside a sticky box the
+    /// rasterizer places: each is lower by the shift for the offset the page is at
+    /// ([`StickyShift::at`]).
+    pub sticky_wheel_regions: Vec<(Rect, StickyShift)>,
     /// With a [`scroll_limit`](Self::scroll_limit): `Some(page)` when the scroll keys may
     /// scroll the page on the compositor too, `page` being the CSS px of PageDown and Space
     /// (ArrowDown is [`KEY_LINE_PX`], Home and End go to the ends). Nothing has focus, the
@@ -971,6 +976,7 @@ impl fmt::Debug for PaintSnapshot {
             .field("thumb", &self.thumb)
             .field("scroll_limit", &self.scroll_limit)
             .field("wheel_regions", &self.wheel_regions.len())
+            .field("sticky_wheel_regions", &self.sticky_wheel_regions.len())
             .field("key_page", &self.key_page)
             .finish()
     }
@@ -1053,6 +1059,9 @@ struct Page {
     /// ([`lode_layout::viewport_for_compositor`]): the display list, its index and the hit map
     /// are right at any vertical scroll offset, and a scroll does not paint again.
     sticky_on_raster: bool,
+    /// The shifts of the sticky boxes the rasterizer places (empty unless
+    /// `sticky_on_raster`), by element.
+    sticky_shifts: std::collections::HashMap<lode_dom::NodeId, lode_layout::StickyShift>,
     /// The scroll containers of `layout` by element, see [`scroll`].
     smooth: smooth::Scrolls,
     scrollers: std::collections::HashMap<lode_dom::NodeId, lode_layout::ScrollContainer>,
@@ -1278,6 +1287,7 @@ impl Page {
             }
         });
         self.sticky_on_raster = shifts.is_some();
+        self.sticky_shifts = shifts.unwrap_or_default();
         let tree = sticky.as_ref().unwrap_or(tree);
         // For the bars, and for a compositor's wheel regions (`Page::wheel_regions`).
         if !self.scroll_order.is_empty()
@@ -1296,7 +1306,7 @@ impl Page {
             tree,
             &self.images.backgrounds,
             &self.subframes.paint_map(),
-            &shifts.unwrap_or_default(),
+            &self.sticky_shifts,
         );
         if let Some(item) = forms::caret_item(&self.document, &self.styles, tree)
             .or_else(|| interaction::edit_caret(&self.document, &self.styles, tree))
@@ -3110,7 +3120,8 @@ impl View {
             .page
             .as_ref()
             .filter(|p| p.render_block.is_none())
-            .map(|page| PaintSnapshot {
+            .map(|page| (page, page.wheel_regions().unwrap_or_default()))
+            .map(|(page, regions)| PaintSnapshot {
                 list: page.display_list.clone(),
                 fonts: page.fonts.ctx.clone(),
                 width,
@@ -3123,7 +3134,12 @@ impl View {
                 scroll_dependent: page.paint_follows_scroll() || page.viewport_bar_moves(),
                 thumb: page.viewport_thumb(),
                 scroll_limit: page.compositor_scrollable().then_some(max_scroll),
-                wheel_regions: page.wheel_regions().unwrap_or_default(),
+                wheel_regions: regions
+                    .iter()
+                    .filter(|(_, s)| s.is_none())
+                    .map(|&(r, _)| r)
+                    .collect(),
+                sticky_wheel_regions: regions.iter().filter_map(|&(r, s)| Some((r, s?))).collect(),
                 key_page: (page.compositor_scrollable() && page.compositor_keys())
                     .then(|| self.key_page_px(&[])),
             });
@@ -4388,6 +4404,7 @@ impl View {
             hit_map: lode_paint::HitMap::default(),
             has_viewport_effects,
             sticky_on_raster: false,
+            sticky_shifts: std::collections::HashMap::new(),
             scrollers: Default::default(),
             snaps: Default::default(),
             smooth: Default::default(),
