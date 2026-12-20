@@ -9,6 +9,7 @@ Usage: build.py [--repo DIR] [--data DIR] [--out DIR] [--features PATH] [--demo 
   --demo DIR holds the demo pages (default <repo>/.github/pages/demo); the CI renders each to
   <out>/demo/<name>.png before this script runs, and existing files in --out are never deleted.
   --data DIR holds the optional files written by the workflow:
+    sites/results.json site corpus report from tests/sites/run.py
     cargo-test.txt     full output of `cargo test --workspace --no-fail-fast -- --nocapture`
     prs-merged.json    closed PRs (REST list, newest first; unmerged ones are ignored)
     prs-open.json      open PRs (REST list)
@@ -624,6 +625,39 @@ def render_gallery(demos, sha):
     return "".join(h)
 
 
+def render_sites(report):
+    if not isinstance(report, dict) or not isinstance(report.get("pages"), dict):
+        return ""
+    pages = report["pages"]
+    if (set(pages) != {f"{i:03}" for i in range(1, 101)}
+            or not isinstance(report.get("chromium"), str)):
+        return unknown("Site corpus")
+    rows = []
+    passed = 0
+    for key, page in sorted(pages.items()):
+        if (not isinstance(page, dict) or not isinstance(page.get("url"), str)
+                or type(page.get("score")) not in (int, float) or not 0 <= page["score"] <= 100
+                or not isinstance(page.get("usable"), bool)
+                or not isinstance(page.get("failed"), list)
+                or not all(isinstance(item, str) for item in page["failed"])):
+            return unknown("Site corpus")
+        url, score = page["url"], page["score"]
+        passed += page["usable"]
+        rows.append('<tr><td>%s</td><td>%s</td><td>%s</td><td class="num">%.2f</td>'
+                    '<td class="num">%.2f</td><td>%s</td></tr>' % (
+                        key, link(url, E(url)), E(", ".join(page["failed"]) or "None"),
+                        score, 100 - score, "Yes" if page["usable"] else "No"))
+    return (
+        '<section id="sites"><h2>Archived pages</h2>'
+        '<details><summary>%d of 100 pass the automated checks and visual threshold</summary>'
+        '<p>Reduced snapshots at 800 × 600 compared with Chromium %s. Similarity is a two-scale '
+        'SSIM score out of 100. Difference is 100 minus similarity. Passing requires a score of '
+        'at least 80 and all applicable checks. This is a proxy for usability. '
+        '<a href="https://github.com/felixarvid2/Lodestone/tree/main/tests/sites">Method and sources</a></p>'
+        '%s</details></section>' % (passed, E(report["chromium"]),
+            table(["ID", "Source", "Failed checks", "Similarity", "Difference", "Pass"], rows)))
+
+
 def render(d):
     h = [header(d), render_progress(d["backlog"])]
     t = d["tests"]
@@ -635,6 +669,8 @@ def render(d):
 
     h.append(render_gallery(d["demos"], d["commit"]["sha"]))
     h.append(render_features(d["features"], {x["name"] for x in d["demos"] if x["rendered"]}))
+
+    h.append(render_sites(d.get("sites")))
 
     b = d["backlog"]
     h.append('<section id="activity"><h2>Project activity</h2>')
@@ -782,6 +818,7 @@ def build(repo, data_dir, out_dir, now=None, features_path=None, demo_dir=None):
         "description": first_sentence(read_text(os.path.join(repo, "README.md"))),
         "backlog": backlog,
         "phases": parse_phases(read_text(os.path.join(repo, "docs/ENGINE_ROADMAP.md"))),
+        "sites": read_json(os.path.join(data_dir, "sites/results.json")),
         "tests": parse_cargo_test(read_text(os.path.join(data_dir, "cargo-test.txt")), test_index(repo)),
         "agent_runs": parse_runs(read_json(os.path.join(data_dir, "runs.json"))),
         "prs": parse_prs(read_json(os.path.join(data_dir, "prs-merged.json")),

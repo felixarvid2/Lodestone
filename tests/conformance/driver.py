@@ -179,6 +179,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(body.get("url"), str):
                     invalid("expected URL")
                 return session.call("navigate", url=body["url"])
+            if cmd == "lode/enter":
+                return session.call("enter")
             if cmd in ("execute/sync", "execute/async"):
                 return session.execute(body, cmd.endswith("/async"))
         raise Error(404, "unknown command", "unsupported Classic command")

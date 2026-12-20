@@ -2758,7 +2758,8 @@ Next, in order (the milestone each item serves in brackets):
    incremental relayout for nested subtrees and moved boxes beyond plain containers and text (M5).
 3. Process split and a Linux sandbox for the renderer (phase F, D12), then the wgpu compositor
    with off-thread scrolling (phase E, D13) and CSS animations (M5).
-4. A site corpus of 100 pages with a usability measure, and inline SVG (M5).
+4. Reach 80 percent usable on the [100 archived pages](../tests/sites/) and deliver inline SVG
+   (M5). CI checks each page and the progress site reports perceptual differences.
 5. The remaining phase 6 gaps: HTTP `Content-Type` charsets, clipboard and download handling in
    the shell.
 6. Ferrite integration (phase 8, D14) as an opt-in engine, once approved (M6).

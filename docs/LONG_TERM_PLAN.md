@@ -201,7 +201,8 @@ What the slope does not carry over to:
 - Lines and tests measure volume, not quality, and the conformance slope has flattened.
 - Some exit tests depend on people and machines outside the agents: the owner's approval for the
   Ferrite integration (D14), an external security audit (M9), Windows and macOS build machines
-  (M8), and a real-site corpus that does not exist yet (M5).
+  (M8). The [100-page corpus](../tests/sites/) now runs in CI. Its automated checks are
+  a proxy for the M5 usability target.
 - Capacity grew during these twelve days. The estimates assume it stays at the current level.
 
 ### Timeline from 2026-12-17

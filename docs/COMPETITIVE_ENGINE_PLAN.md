@@ -850,7 +850,8 @@ tasks; items marked (decision) need a DECISIONS.md entry first.
 5. **Widen the script-free reftest run** from 1000 vendored tests to every eligible CSS reftest,
    with per-directory floors, run in a separate CI job (it will not fit in `cargo test`).
 6. **Site corpus version 1** (W1 stage 4): 100 archived pages, reference screenshots, a perceptual
-   diff score per page on the progress page.
+   diff score per page on the progress page. Implemented in [tests/sites](../tests/sites/).
+   The usability target remains open.
 7. **Frame clock and transitions** (W8 stage 2, W6 stage 1): a frame-driven `pump`, CSS
    transitions and `@keyframes` animations on the main thread.
 8. **Display list trees** (W8 stage 1) on the CPU backend, which also completes viewport-fixed

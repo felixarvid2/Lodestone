@@ -106,6 +106,21 @@ class CargoOutput(unittest.TestCase):
 
 
 class Rendering(unittest.TestCase):
+    def test_sites(self):
+        row = dict(url="https://example.org/<tag>", failed=["<form>"], score=71.5, usable=False)
+        pages = {f"{n:03}": row for n in range(1, 101)}
+        data = {"pages": pages, "chromium": "123"}
+        html = build.render_sites(data)
+        self.assertIn("0 of 100", html)
+        self.assertEqual(html.count("28.50"), 100)
+        self.assertIn("&lt;form&gt;", html)
+        self.assertNotIn("<tag>", html)
+        pages["099"] = {}
+        self.assertIn("unknown", build.render_sites(data))
+        del pages["099"]
+        self.assertIn("unknown", build.render_sites(data))
+        self.assertEqual(build.render_sites(None), "")
+
     def build(self, data):
         with tempfile.TemporaryDirectory() as out:
             d = build.build(REPO, data, out)

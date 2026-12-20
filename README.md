@@ -18,6 +18,8 @@ Last updated: 2026-12-20
   **M3 (interactive static web)** is implemented; **M4 (scripted basics)** passes both
   application tests with scripting enabled. CI measures [Test262 and selected upstream WPT
   pages](tests/conformance/README.md) through the script host and WebDriver Classic.
+  The [100-page site corpus](tests/sites/) measures rendering against Chromium and checks
+  interactions on local snapshots.
   Timeline: M5 from February to April 2027 and M6 (Ferrite beta) from April to June 2027,
   estimated from the pace so far ([LONG_TERM_PLAN.md](docs/LONG_TERM_PLAN.md#pace-and-timeline)).
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
