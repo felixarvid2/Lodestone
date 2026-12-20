@@ -100,6 +100,27 @@ fn bundled_arial_substitutes_use_their_own_metrics_and_outlines() {
 }
 
 #[test]
+fn open_sans_italics_shape_with_their_own_advances() {
+    let c = FontContext::with_bundled_fonts();
+    for (weight, italic) in [(400, OPEN_SANS_ITALIC), (700, OPEN_SANS_BOLD_ITALIC)] {
+        let faces = ["Open Sans", "Arial"];
+        let upright = c.select_named(&q(weight, false), &faces);
+        assert_eq!(c.select_named(&q(weight, true), &faces), italic);
+        assert_eq!(
+            c.first_available_face(&q(weight, true), &faces),
+            Some(italic)
+        );
+        assert!(italic.is_bundled_italic());
+        assert!(!upright.is_bundled_italic());
+        let regular = c.shape(upright, 16., "structure");
+        let run = c.shape(italic, 16., "structure");
+        assert!(run.glyphs.iter().all(|g| g.font == italic));
+        assert_ne!(regular.width, run.width);
+    }
+    assert_eq!(c.system_faces_loaded(), 0);
+}
+
+#[test]
 fn a_named_family_is_matched_by_name_weight_and_style() {
     let dir = font_dir("named");
     let c = ctx(&dir, 64, MAX_FONT_FILE_BYTES);

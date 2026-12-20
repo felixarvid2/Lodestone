@@ -40,6 +40,32 @@ fn span(img: &Image, y: u32) -> Option<(u32, u32)> {
 }
 
 #[test]
+fn bundled_italic_outlines_are_not_slanted_twice() {
+    let f = FontContext::with_bundled_fonts();
+    let font = f.select_named(
+        &FontQuery {
+            family: Family::SansSerif,
+            weight: 400,
+            italic: true,
+        },
+        &["Open Sans"],
+    );
+    let item = |skew| DisplayItem::Text {
+        origin: Point { x: 20.0, y: 70.0 },
+        font,
+        font_size: 60.0,
+        color: Color::BLACK,
+        glyphs: f.shape(font, 60.0, "A").glyphs.into(),
+        font_palette: Default::default(),
+        skew,
+        vertical: None,
+    };
+    let upright = render(vec![item(0.0)], &f);
+    assert!((0..upright.height).any(|y| span(&upright, y).is_some()));
+    assert_eq!(upright, render(vec![item(0.25)], &f));
+}
+
+#[test]
 fn skewed_text_leans_right_above_the_baseline_and_is_fixed_on_it() {
     let f = FontContext::with_bundled_fonts();
     let up = render(vec![text_item(&f, "I", 0.0)], &f);

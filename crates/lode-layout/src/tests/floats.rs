@@ -140,24 +140,26 @@ fn float_margins_do_not_collapse_nor_move_the_flow() {
 
 #[test]
 fn a_float_counts_in_the_intrinsic_widths_of_its_parent() {
-    let mut d = Doc::new();
-    let (_, body) = d.html_body();
-    let p = d.el(body, "p", block());
-    d.text(p, "x ");
-    let ib = d.el(
-        p,
-        "div",
-        with(inline(), |s| {
-            s.display = Display::InlineBlock;
-            s.size_keywords.width = K::MaxContent;
-        }),
-    );
-    d.el(ib, "div", sized_float(Float::Left, 500.0, 10.0));
-    d.text(ib, "aa");
-    let t = d.layout();
-    // The float is 500px wide: a box that shrinks to fit its content is as wide as the float
-    // (browsers do the same), not only as wide as the text "aa" (16px).
-    assert_eq!(get_any(&t, ib).dimensions.content.width, 500.0);
+    // At max-content both letters (16px) share the row with the float.
+    // At min-content they can move below it.
+    for (width, expected) in [(K::MaxContent, 516.0), (K::MinContent, 500.0)] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", block());
+        d.text(p, "x ");
+        let ib = d.el(
+            p,
+            "div",
+            with(inline(), |s| {
+                s.display = Display::InlineBlock;
+                s.size_keywords.width = width;
+            }),
+        );
+        d.el(ib, "div", sized_float(Float::Left, 500.0, 10.0));
+        d.text(ib, "aa");
+        let t = d.layout();
+        assert_eq!(get_any(&t, ib).dimensions.content.width, expected);
+    }
 }
 
 #[test]

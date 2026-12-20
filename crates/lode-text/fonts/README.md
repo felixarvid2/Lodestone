@@ -10,7 +10,7 @@ Liberation Sans 2.1.5 from Debian `fonts-liberation` (1:2.1.5-3):
 
 Open Sans 1.11 from Debian `fonts-open-sans` (1.11-2):
 
-- `OpenSans-Regular.ttf`, `OpenSans-Bold.ttf`
+- `OpenSans-Regular.ttf`, `OpenSans-Bold.ttf`, `OpenSans-Italic.ttf`, `OpenSans-BoldItalic.ttf`
 
 Noto Sans from Debian `fonts-noto-core` (20201225-2):
 
@@ -20,7 +20,8 @@ These files are unmodified. Liberation Sans supplies Arial-compatible advances
 and approximates Helvetica, Verdana and Roboto. Open Sans matches its own
 family name. The two Noto Sans faces provide a fixed `system-ui` across hosts.
 They are private to this keyword. An explicit "Noto Sans" still needs a web
-font or opt-in system fonts. All three families use synthetic obliques.
+font or opt-in system fonts. Open Sans uses real italics at both weights.
+The other bundled families use synthetic obliques.
 Serif, sans-serif, monospace and missing-glyph fallback still use DejaVu.
 
 `ColrV0Test.ttf` is a small test font made for this repository (960 bytes, no

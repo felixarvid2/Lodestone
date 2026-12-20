@@ -117,8 +117,8 @@
 use std::ops::Range;
 
 use lode_css::{
-    ComputedStyle, Direction, LengthPercentage, LineBreak, LineHeight, MAX_FONT_SIZE, Overflow,
-    OverflowWrap, TabSize, TextAlign, TextAlignLast, TextDecoration, TextDecorationSkipInk,
+    ComputedStyle, Direction, LengthPercentage, LineBreak, LineHeight, MAX_FONT_SIZE, OverflowWrap,
+    TabSize, TextAlign, TextAlignLast, TextDecoration, TextDecorationSkipInk,
     TextDecorationThickness, TextJustify, TextUnderlineOffset, TextUnderlinePosition,
     VerticalAlign, WordBreak,
 };
@@ -807,11 +807,10 @@ pub(crate) fn place_atomic(style: &ComputedStyle, r: Box<BlockResult<'_>>) -> Bo
     let r = *r;
     let m = r.layout.dimensions.margin_box();
     let height = finite(m.height);
-    // CSS 2.1 §10.8.1: with `overflow` other than `visible` the baseline is the bottom margin edge.
+    // Scroll containers use the bottom margin edge. Overflow: clip suppresses
+    // painting outside the box without making it a scroll container.
     let above = match r.baseline {
-        Some(b)
-            if style.overflow_x == Overflow::Visible && style.overflow_y == Overflow::Visible =>
-        {
+        Some(b) if !style.overflow_x.is_scrollable() && !style.overflow_y.is_scrollable() => {
             finite(b - m.y)
         }
         _ => height,

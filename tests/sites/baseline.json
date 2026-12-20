@@ -471,7 +471,7 @@
         "title"
       ],
       "failed": [],
-      "score": 90.87,
+      "score": 91.83,
       "url": "https://doc.rust-lang.org/book/ch01-02-hello-world.html",
       "usable": true
     },
@@ -487,7 +487,7 @@
         "title"
       ],
       "failed": [],
-      "score": 90.6,
+      "score": 91.63,
       "url": "https://doc.rust-lang.org/book/ch03-00-common-programming-concepts.html",
       "usable": true
     },
@@ -517,9 +517,9 @@
         "title"
       ],
       "failed": [],
-      "score": 76.7,
+      "score": 92.47,
       "url": "https://doc.rust-lang.org/book/ch05-00-structs.html",
-      "usable": false
+      "usable": true
     },
     "033": {
       "checks": [
@@ -710,7 +710,7 @@
         "title"
       ],
       "failed": [],
-      "score": 93.2,
+      "score": 97.49,
       "url": "https://jekyllrb.com/",
       "usable": true
     },
@@ -725,9 +725,9 @@
         "title"
       ],
       "failed": [],
-      "score": 68.93,
+      "score": 95.4,
       "url": "https://jekyllrb.com/news/",
-      "usable": false
+      "usable": true
     },
     "048": {
       "checks": [
@@ -740,7 +740,7 @@
         "title"
       ],
       "failed": [],
-      "score": 91.33,
+      "score": 95.42,
       "url": "https://jekyllrb.com/docs/",
       "usable": true
     },
@@ -755,7 +755,7 @@
         "title"
       ],
       "failed": [],
-      "score": 90.57,
+      "score": 94.66,
       "url": "https://jekyllrb.com/docs/installation/",
       "usable": true
     },
@@ -770,7 +770,7 @@
         "title"
       ],
       "failed": [],
-      "score": 91.32,
+      "score": 95.41,
       "url": "https://jekyllrb.com/docs/themes/",
       "usable": true
     },
@@ -785,7 +785,7 @@
         "title"
       ],
       "failed": [],
-      "score": 90.66,
+      "score": 94.75,
       "url": "https://jekyllrb.com/docs/configuration/",
       "usable": true
     },
@@ -800,7 +800,7 @@
         "title"
       ],
       "failed": [],
-      "score": 90.11,
+      "score": 94.2,
       "url": "https://jekyllrb.com/docs/plugins/",
       "usable": true
     },
@@ -815,9 +815,9 @@
         "title"
       ],
       "failed": [],
-      "score": 76.02,
+      "score": 97.41,
       "url": "https://jekyllrb.com/showcase/",
-      "usable": false
+      "usable": true
     },
     "054": {
       "checks": [
@@ -875,7 +875,7 @@
         "title"
       ],
       "failed": [],
-      "score": 85.81,
+      "score": 86.75,
       "url": "https://blog.rust-lang.org/2025/05/15/Rust-1.87.0/",
       "usable": true
     },
@@ -1049,7 +1049,7 @@
         "title"
       ],
       "failed": [],
-      "score": 90.74,
+      "score": 90.94,
       "url": "https://www.postgresql.org/docs/17/index.html",
       "usable": true
     },
@@ -1066,7 +1066,7 @@
         "title"
       ],
       "failed": [],
-      "score": 88.6,
+      "score": 88.8,
       "url": "https://www.postgresql.org/docs/17/tutorial.html",
       "usable": true
     },
@@ -1083,7 +1083,7 @@
         "title"
       ],
       "failed": [],
-      "score": 89.66,
+      "score": 89.86,
       "url": "https://www.postgresql.org/docs/17/tutorial-start.html",
       "usable": true
     },
@@ -1100,7 +1100,7 @@
         "title"
       ],
       "failed": [],
-      "score": 90.96,
+      "score": 91.16,
       "url": "https://www.postgresql.org/docs/17/tutorial-createdb.html",
       "usable": true
     },
@@ -1117,7 +1117,7 @@
         "title"
       ],
       "failed": [],
-      "score": 90.04,
+      "score": 91.0,
       "url": "https://www.postgresql.org/docs/17/tutorial-select.html",
       "usable": true
     },
@@ -1134,7 +1134,7 @@
         "title"
       ],
       "failed": [],
-      "score": 89.26,
+      "score": 90.74,
       "url": "https://www.postgresql.org/docs/17/tutorial-transactions.html",
       "usable": true
     },
@@ -1455,7 +1455,7 @@
         "title"
       ],
       "failed": [],
-      "score": 92.85,
+      "score": 95.09,
       "url": "https://doc.rust-lang.org/cargo/",
       "usable": true
     },
@@ -1470,7 +1470,7 @@
         "title"
       ],
       "failed": [],
-      "score": 98.03,
+      "score": 98.09,
       "url": "https://doc.rust-lang.org/cargo/getting-started/index.html",
       "usable": true
     },
@@ -1516,7 +1516,7 @@
         "title"
       ],
       "failed": [],
-      "score": 95.28,
+      "score": 96.11,
       "url": "https://www.djangoproject.com/weblog/",
       "usable": true
     },
@@ -1532,7 +1532,7 @@
         "title"
       ],
       "failed": [],
-      "score": 94.94,
+      "score": 95.77,
       "url": "https://www.djangoproject.com/weblog/2025/apr/02/django-52-released/",
       "usable": true
     },
@@ -1548,7 +1548,7 @@
         "title"
       ],
       "failed": [],
-      "score": 92.61,
+      "score": 93.44,
       "url": "https://www.djangoproject.com/weblog/2024/aug/07/django-51-released/",
       "usable": true
     },
@@ -1564,10 +1564,10 @@
         "title"
       ],
       "failed": [],
-      "score": 94.96,
+      "score": 95.79,
       "url": "https://www.djangoproject.com/weblog/2023/dec/04/django-50-released/",
       "usable": true
     }
   },
-  "usable": 97
+  "usable": 100
 }

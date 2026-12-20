@@ -272,14 +272,16 @@ fn transparent_pixels_show_the_background() {
 }
 
 #[test]
-fn broken_image_paints_nothing_and_keeps_its_size() {
+fn broken_block_image_paints_its_fallback_and_keeps_its_size() {
     let (v, f) = render_html(
         "<img src=\"data:image/png;base64,AAAA\" alt=\"logo\" width=\"30\" height=\"20\" \
          style=\"display:block\"><div style=\"height:5px;background:#f00\"></div>",
         60,
         60,
     );
-    assert_px(&f, 5, 5, WHITE);
+    // The shared fallback icon is confined to the first 16px square.
+    assert_px(&f, 5, 5, [230, 239, 248, 255]);
+    assert_px(&f, 5, 10, [70, 145, 90, 255]);
     assert_px(&f, 29, 19, WHITE);
     // The red bar starts under the 20 px the image keeps.
     assert_px(&f, 5, 21, RED);

@@ -15,7 +15,7 @@
 //! - Colour glyphs: COLR v0 glyphs draw their layers with the CPAL palette a text run selects
 //!   ([`FontContext::color_layers`], [`FontContext::color_palette`]; CSS Fonts 4 §7.4); COLR v1,
 //!   SVG and bitmap colour glyphs are not supported and draw with the monochrome outline.
-//! - There is no bundled italic, and no bold for serif/monospace. [`FontContext::select_with`]
+//! - Open Sans includes italics. Serif and monospace lack bold faces. [`FontContext::select_with`]
 //!   can ask for a synthetic bold of those ([`SYNTHETIC_BOLD_SERIF`], [`SYNTHETIC_BOLD_MONO`]):
 //!   the regular outlines grown by [`synthetic_bold_extra`] and the advances widened by the same
 //!   amount. [`FontContext::select`] never synthesizes, it returns the regular face. A synthetic
@@ -95,11 +95,21 @@ const OPEN_SANS: FontId = FontId(8);
 const OPEN_SANS_BOLD: FontId = FontId(9);
 const NOTO_SANS: FontId = FontId(10);
 const NOTO_SANS_BOLD: FontId = FontId(11);
+const OPEN_SANS_ITALIC: FontId = FontId(12);
+const OPEN_SANS_BOLD_ITALIC: FontId = FontId(13);
+
+impl FontId {
+    /// These bundled outlines already lean. Check each glyph, as upright
+    /// fallback glyphs in the same run may still need a synthetic oblique.
+    pub fn is_bundled_italic(self) -> bool {
+        matches!(self, OPEN_SANS_ITALIC | OPEN_SANS_BOLD_ITALIC)
+    }
+}
 
 /// The first [`FontId`] that is not built in. Ids below it are the bundled faces and the
 /// synthetic bolds; system faces are allocated from here on, in load order. The only place that
 /// knows how many built-in ids exist.
-pub(crate) const FIRST_DYNAMIC_FONT_ID: u16 = NOTO_SANS_BOLD.0 + 1;
+pub(crate) const FIRST_DYNAMIC_FONT_ID: u16 = OPEN_SANS_BOLD_ITALIC.0 + 1;
 
 /// How much a synthetic bold widens each glyph at `size_px`, in px: the total stroke width, as
 /// Skia's fake bold uses it (`size / 24` up to 9 px text, `size / 32` from 36 px on, interpolated
@@ -492,7 +502,7 @@ const MONO: &[u8] = include_bytes!("../fonts/DejaVuSansMono.ttf");
 
 // Slots 0..4 are also the generic fallback chain. The remaining faces are
 // selected only by name. Public ids 4 and 5 belong to synthetic bolds.
-const BUNDLED: [(FontId, &[u8]); 10] = [
+const BUNDLED: [(FontId, &[u8]); 12] = [
     (FontId(0), SANS),
     (FontId(1), SANS_BOLD),
     (FontId(2), SERIF),
@@ -509,6 +519,14 @@ const BUNDLED: [(FontId, &[u8]); 10] = [
     (OPEN_SANS_BOLD, include_bytes!("../fonts/OpenSans-Bold.ttf")),
     (NOTO_SANS, include_bytes!("../fonts/NotoSans-Regular.ttf")),
     (NOTO_SANS_BOLD, include_bytes!("../fonts/NotoSans-Bold.ttf")),
+    (
+        OPEN_SANS_ITALIC,
+        include_bytes!("../fonts/OpenSans-Italic.ttf"),
+    ),
+    (
+        OPEN_SANS_BOLD_ITALIC,
+        include_bytes!("../fonts/OpenSans-BoldItalic.ttf"),
+    ),
 ];
 
 struct Face {
@@ -1021,7 +1039,11 @@ impl FontContext {
             let (regular, bold) = if name.eq_ignore_ascii_case("system-ui") {
                 (NOTO_SANS, NOTO_SANS_BOLD)
             } else if name.eq_ignore_ascii_case("Open Sans") {
-                (OPEN_SANS, OPEN_SANS_BOLD)
+                if query.italic {
+                    (OPEN_SANS_ITALIC, OPEN_SANS_BOLD_ITALIC)
+                } else {
+                    (OPEN_SANS, OPEN_SANS_BOLD)
+                }
             } else if ["Arial", "Helvetica", "Liberation Sans", "Verdana", "Roboto"]
                 .iter()
                 .any(|alias| name.eq_ignore_ascii_case(alias))

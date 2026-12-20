@@ -3325,6 +3325,38 @@ fn several_inline_blocks_share_a_line_and_wrap() {
 }
 
 #[test]
+fn inline_block_clip_keeps_the_line_baseline_but_hidden_scrolls() {
+    use lode_css::Overflow;
+    for overflow in [
+        Overflow::Visible,
+        Overflow::Clip,
+        Overflow::Hidden,
+        Overflow::Auto,
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = para(&mut d, body, None);
+        let b = d.el(
+            p,
+            "span",
+            ib_with(|s| {
+                s.overflow_x = overflow;
+                s.overflow_y = overflow;
+            }),
+        );
+        d.text(b, "label");
+        let t = d.layout();
+        let line = &get(&t, p).lines[0];
+        let inner = &line.atomics[0].layout;
+        let expected = match overflow {
+            Overflow::Visible | Overflow::Clip => inner.lines[0].baseline,
+            _ => inner.dimensions.margin_box().y + inner.dimensions.margin_box().height,
+        };
+        assert!(approx(line.baseline, expected), "{overflow:?}");
+    }
+}
+
+#[test]
 fn inline_block_baseline_is_its_last_line() {
     let mut d = Doc::new();
     let (_, body) = d.html_body();
