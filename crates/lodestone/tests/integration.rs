@@ -307,6 +307,8 @@ mod scroll_snap;
 mod scrollbars;
 #[path = "selection.rs"]
 mod selection;
+#[path = "shape_outside.rs"]
+mod shape_outside;
 #[path = "size_keywords.rs"]
 mod size_keywords;
 #[path = "small_caps.rs"]

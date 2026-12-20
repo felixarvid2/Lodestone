@@ -427,6 +427,15 @@ In place or being built:
     live-pixel budget (shared with the other groups) plus a coverage mask of one byte per surface
     pixel while it closes; a group that does not fit paints nothing (never unclipped content), so
     hostile nesting or sibling counts stay bounded. Painting and hit testing are iterative.
+  - `shape-outside` / `shape-margin`: only `inset()`, `circle()`, `ellipse()` and reference boxes
+    are accepted (`polygon()`, `url()` and other shapes make the declaration invalid), so a shape
+    has constant size (no point list). Resolved coordinates, radii and the margin are clamped to
+    ±1e7 px and non-finite values to 0. A line-box query scans at most `MAX_FLOATS` (128) floats,
+    and each shape's edge over the line's vertical extent evaluates a constant number of candidate
+    rows (the line endpoints, a midpoint, the ellipse centre or the rounded rect's corner
+    breakpoints), so hostile values cannot make layout loops unbounded. Baseline sharing in row
+    lanes is linear in the items (one pass over them per group), and a grid container's first
+    and last baselines take the maximum over its items in one pass.
   - `mask-image` and the other mask properties: `none` or gradients only (`url()`, including a
     reference to an SVG `<mask>`, and other image functions invalidate the declaration), at most 16
     layers (`MAX_BACKGROUND_LAYERS`, more is invalid). A mask group is one offscreen surface of at

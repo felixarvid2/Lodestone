@@ -545,6 +545,63 @@ pub(super) fn border_source(s: &ComputedStyle) -> String {
         .map(gradient)
         .unwrap_or_else(|| "none".into())
 }
+
+pub(super) fn shape_outside(s: &ComputedStyle) -> String {
+    let Some(shape) = &s.shape_outside else {
+        return "none".into();
+    };
+    let bounds = match shape.reference_box {
+        GeometryBox::BorderBox => "border-box",
+        GeometryBox::ContentBox => "content-box",
+        GeometryBox::PaddingBox => "padding-box",
+        GeometryBox::MarginBox => "margin-box",
+    };
+    let Some(basic) = &shape.shape else {
+        return bounds.into();
+    };
+    let at = |x: &crate::LengthPercentage, y: &crate::LengthPercentage| {
+        format!("at {} {}", lp(x.clone()), lp(y.clone()))
+    };
+    let value = match basic {
+        BasicShape::Circle { radius, x, y } => {
+            format!("circle({} {})", shape_radius(radius), at(x, y))
+        }
+        BasicShape::Ellipse { rx, ry, x, y } => format!(
+            "ellipse({} {} {})",
+            shape_radius(rx),
+            shape_radius(ry),
+            at(x, y)
+        ),
+        BasicShape::Inset {
+            top,
+            right,
+            bottom,
+            left,
+            radius,
+        } => {
+            let edges = quad([top, right, bottom, left].map(|p| lp(p.clone())));
+            let round = radii(radius, None);
+            if round == "0px" {
+                format!("inset({edges})")
+            } else {
+                format!("inset({edges} round {round})")
+            }
+        }
+        BasicShape::Polygon { evenodd, points } => {
+            let list = points
+                .iter()
+                .map(|(x, y)| format!("{} {}", lp(x.clone()), lp(y.clone())))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("polygon({}{list})", if *evenodd { "evenodd, " } else { "" })
+        }
+    };
+    if bounds == "margin-box" {
+        value
+    } else {
+        format!("{value} {bounds}")
+    }
+}
 pub(super) fn border_slice(s: &ComputedStyle) -> String {
     let image = &s.border_image;
     let mut value = quad(image.slice.map(|x| match x {

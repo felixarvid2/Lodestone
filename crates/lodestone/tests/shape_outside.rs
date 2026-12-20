@@ -1,0 +1,69 @@
+//! End to end: text wraps around a `shape-outside: circle()` float (CSS Shapes 1 §3), checked
+//! on painted pixels: ink stays out of the circle and can sit inside the float's margin box
+//! outside the circle, and the text returns to the left edge below the float.
+
+use lodestone::{AllowAll, Engine, EngineConfig, Frame, Url, View, ViewConfig};
+
+fn render(html: &str) -> Frame {
+    let engine = Engine::new(EngineConfig::default());
+    let mut view: View = engine.create_view(
+        ViewConfig {
+            width: 300,
+            height: 160,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    view.load_html(html, Url::parse("https://example.test/").unwrap());
+    view.render()
+}
+
+fn px(f: &Frame, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * f.width + x) * 4) as usize;
+    [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2], f.rgba[i + 3]]
+}
+
+const WHITE: [u8; 4] = [255, 255, 255, 255];
+
+fn has_ink(f: &Frame, (x0, x1): (u32, u32), (y0, y1): (u32, u32)) -> bool {
+    (y0..y1).any(|y| (x0..x1).any(|x| px(f, x, y) != WHITE))
+}
+
+fn solid_white(f: &Frame, (x0, x1): (u32, u32), (y0, y1): (u32, u32)) -> bool {
+    (y0..y1).all(|y| (x0..x1).all(|x| px(f, x, y) == WHITE))
+}
+
+const TEXT: &str = "HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH \
+                    HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH \
+                    HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH \
+                    HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH \
+                    HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH \
+                    HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH HH";
+
+#[test]
+fn text_wraps_around_a_circle_shape_and_stays_out_of_it() {
+    // A 200 x 100 float; a 50px-radius circle centred at (100, 50). The circle reaches x = 150
+    // at y = 50, so lines beside the middle of the float start at 150, inside the float's
+    // 200px margin box.
+    let html = format!(
+        "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+         p{{margin:0;font-size:16px;line-height:20px}}\
+         .f{{float:left;width:200px;height:100px;\
+         shape-outside:circle(50px at 100px 50px)}}</style>\
+         <div class=f></div><p>{TEXT}</p>"
+    );
+    let f = render(&html);
+    // No ink inside the circle (and to its left): lines start at its right edge.
+    assert!(solid_white(&f, (0, 55), (0, 100)), "ink left of the circle");
+    assert!(
+        solid_white(&f, (55, 139), (0, 100)),
+        "ink inside the circle"
+    );
+    // Ink sits in the float's margin box outside the circle (x 150 .. 200 at y 20 .. 60).
+    assert!(
+        has_ink(&f, (150, 200), (20, 60)),
+        "text did not use the space beside the circle"
+    );
+    // Below the float the lines return to the left edge.
+    assert!(has_ink(&f, (0, 100), (100, 140)), "text below the float");
+}

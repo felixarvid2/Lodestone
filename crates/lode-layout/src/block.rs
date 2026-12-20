@@ -175,6 +175,8 @@ pub(crate) struct FloatRect {
     width: f32,
     top: f32,
     bottom: f32,
+    /// The float area shape (`shape-outside`), absolute px; `None` is the margin box.
+    shape: Option<crate::shape::FloatShape>,
 }
 
 impl FloatRect {
@@ -189,6 +191,24 @@ impl FloatRect {
             self.bottom > y && self.top < y + h.max(FIT_EPSILON)
         } else {
             self.top > y && self.top < y + h
+        }
+    }
+
+    /// Whether the float area (the shape when it has one) intersects the vertical extent
+    /// `y .. y + h`.
+    fn area_intersects(&self, y: f32, h: f32) -> bool {
+        match &self.shape {
+            Some(s) => s.intersects(y, h),
+            None => self.intersects(y, h),
+        }
+    }
+
+    /// The bottom an in-flow line that does not fit beside the float moves to: the bottom
+    /// of the float area shape, or the margin box's bottom.
+    fn area_bottom(&self) -> f32 {
+        match &self.shape {
+            Some(s) => s.bottom(),
+            None => self.bottom,
         }
     }
 }
@@ -219,6 +239,15 @@ impl Floats {
     pub(crate) fn range(&self, y: f32, h: f32, left: f32, right: f32) -> (f32, f32) {
         let (mut l, mut r) = (finite(left), finite(right));
         for f in &self.rects {
+            if let Some(shape) = &f.shape {
+                if let Some(edge) = shape.edge(f.side, y, h) {
+                    match f.side {
+                        Float::Right => r = r.min(edge),
+                        _ => l = l.max(edge),
+                    }
+                }
+                continue;
+            }
             if !f.intersects(y, h) {
                 continue;
             }
@@ -235,8 +264,8 @@ impl Floats {
     pub(crate) fn next_bottom(&self, y: f32, h: f32) -> Option<f32> {
         self.rects
             .iter()
-            .filter(|f| f.intersects(y, h))
-            .map(|f| f.bottom)
+            .filter(|f| f.area_intersects(y, h))
+            .map(|f| f.area_bottom())
             .reduce(f32::min)
     }
 
@@ -256,6 +285,7 @@ impl Floats {
             width: w,
             top: y,
             bottom: finite(y + non_negative(finite(h))),
+            shape: None,
         });
     }
 
@@ -281,6 +311,7 @@ impl Floats {
         (w, h): (f32, f32),
         y: f32,
         (cb_x, cbw): (f32, f32),
+        shape: Option<crate::shape::FloatShape>,
     ) -> (f32, f32) {
         // The caller resolves the logical keywords; only the two physical sides are recorded.
         let side = match side {
@@ -328,14 +359,14 @@ impl Floats {
             }
             let Some(bottom) = lowest else {
                 // Nothing beside it: it goes against its edge, overflowing if it is wider.
-                return self.record(side, w, h, top, (cb_x, cbw));
+                return self.record(side, w, h, top, (cb_x, cbw), shape);
             };
             if w <= right - left + FIT_EPSILON {
                 let x = match side {
                     Float::Right => finite(right - w),
                     _ => left,
                 };
-                return self.record_at(side, x, w, h, top);
+                return self.record_at(side, x, w, h, top, shape);
             }
             if bottom <= top {
                 break;
@@ -343,7 +374,7 @@ impl Floats {
             top = bottom;
         }
         // No room beside the floats: it overflows on its side.
-        self.record(side, w, h, top, (cb_x, cbw))
+        self.record(side, w, h, top, (cb_x, cbw), shape)
     }
 
     /// Records a float of margin box width `w` and height `h` at y `top`, against its edge.
@@ -354,22 +385,36 @@ impl Floats {
         h: f32,
         top: f32,
         (cb_x, cbw): (f32, f32),
+        shape: Option<crate::shape::FloatShape>,
     ) -> (f32, f32) {
         let x = match side {
             Float::Right => finite(finite(cb_x + cbw) - w),
             _ => finite(cb_x),
         };
-        self.record_at(side, x, w, h, top)
+        self.record_at(side, x, w, h, top, shape)
     }
 
-    /// Records a float of margin box width `w` and height `h` at `x` and `top`.
-    fn record_at(&mut self, side: Float, x: f32, w: f32, h: f32, top: f32) -> (f32, f32) {
+    /// Records a float of margin box width `w` and height `h` at `x` and `top`. A`Shape` is
+    /// relative to the margin box's top-left corner; it is moved to its absolute position.
+    fn record_at(
+        &mut self,
+        side: Float,
+        x: f32,
+        w: f32,
+        h: f32,
+        top: f32,
+        mut shape: Option<crate::shape::FloatShape>,
+    ) -> (f32, f32) {
+        if let Some(s) = &mut shape {
+            s.shift(finite(x), finite(top));
+        }
         self.rects.push(FloatRect {
             side,
             x,
             width: w,
             top,
             bottom: finite(top + h),
+            shape,
         });
         (x, top)
     }
@@ -426,7 +471,7 @@ pub(crate) fn float_side(f: Float, rtl: bool) -> Float {
 }
 
 /// Tolerance when testing whether a float fits beside the floats laid out so far.
-const FIT_EPSILON: f32 = 1e-3;
+pub(crate) const FIT_EPSILON: f32 = 1e-3;
 
 /// An out-of-flow box waiting for its containing block, with its static position (the margin
 /// box's top-left corner where it would have been in flow, absolute px).
@@ -3552,11 +3597,23 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             Flow::Float { width },
         );
         let m = r.layout.dimensions.margin_box();
+        let style = self.style_of(child);
+        // The float area (CSS Shapes 1 §3): the shape resolved against its reference box and
+        // grown by `shape-margin`, moved to be relative to the margin box's top-left corner
+        // (where `place` records it).
+        let shape = style.shape_outside.as_deref().map(|outside| {
+            let margin = crate::shape::resolve_margin(&style.shape_margin, cb.width);
+            let mut s = crate::shape::resolve(outside, margin, &r.layout.dimensions)
+                .unwrap_or_else(crate::shape::FloatShape::empty);
+            s.shift(-m.x, -m.y);
+            s
+        });
         let (x, top) = self.floats.borrow_mut().place(
             float_side(child.style.float, cb.rtl),
             (m.width, m.height),
             y,
             (cb.x, cb.width),
+            shape,
         );
         let (dx, dy) = (finite(x - m.x), finite(top - m.y));
         if dx != 0.0 || dy != 0.0 {
