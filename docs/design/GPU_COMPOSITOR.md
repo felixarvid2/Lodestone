@@ -255,19 +255,22 @@ the compositor thread scrolls most of them itself.
   unless a fixed or sticky layer above it paints there) scrolls the box within its range at
   once and reports `CompositorEvent::BoxScrolled` (same `seq` count as page scrolls). The box
   keeps that offset (`Compositor::set_box_scroll`) until a commit says the view has seen it.
-  At its end the wheel goes on as if there were no layer: the box is still a wheel region, so
+  A wheel that moves in lines glides the box as it glides the page (over `SMOOTH_SCROLL`, a
+  `BoxScrolled` for each step; another wheel adds to where it is going, an instant one starts
+  from there, a wheel over another box ends the glide at its goal, and a commit that shows the
+  view moved the box elsewhere stops it). At its end the wheel goes on as if there were no layer: the box is still a wheel region, so
   the view takes it and chains it on (or keeps it for `overscroll-behavior`). The shell
   adopts the offset with `View::scroll_layer_to`, which paints again: the box's bar moves, and
   the layer's tiles stay.
 - **Checks**: lode-gpu tests scroll a box on the thread and compare the frame with the view's
-  after it adopted the offset (exactly), keep the layer's tiles through three offsets, and
+  after it adopted the offset (exactly), glide a box step by step, keep the layer's tiles through three offsets, and
   plan scroll groups. A lodestone test checks the frame and hits of a box painted this way
   (a solid colour and a gradient, which the rasterizer places in two ways) and the boxes that
   stay scrolled by the tree. The 100 corpus pages have no box that overflows when they load,
   so their frames are unchanged. Under Xvfb a box of a page in `lode-shell --window --gpu`
   scrolled on the thread with no wheel handed to the view, and its bar followed.
 
-Limits: the thread scrolls a box vertically only, without gliding, and does not snap; a box
+Limits: the thread scrolls a box vertically only, and does not snap; a box
 inside a scroll layer, or under a rounded clip, still hands its wheels to the view; document
 content painted over a scroll layer does not stop a wheel from scrolling it.
 

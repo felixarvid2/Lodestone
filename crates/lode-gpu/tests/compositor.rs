@@ -967,6 +967,44 @@ fn a_scrollable_box_is_a_layer_the_compositor_scrolls() {
 }
 
 #[test]
+fn a_smooth_wheel_over_a_scroll_layer_glides_the_box() {
+    let mut v = view(320, 240, 1.0, BOX_PAGE);
+    let (t, commit, _) = thread_for(&mut v);
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    complete_frame(&t, 0, &mut scrolled);
+    t.smooth_wheel_at(100, 100, 60);
+    t.smooth_wheel_at(100, 100, 30);
+    // Every step goes down, one sequence number after another, to where both wheels lead.
+    let mut steps = Vec::new();
+    let node = loop {
+        let (node, y, seq) = box_scrolled(&t);
+        steps.push((y, seq));
+        if y == 90 {
+            break node;
+        }
+    };
+    assert!(steps.len() > 1, "{steps:?}");
+    assert!(
+        steps.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1),
+        "{steps:?}"
+    );
+    t.redraw();
+    let frame = complete_frame(&t, 0, &mut scrolled);
+    assert!(scrolled.is_empty(), "the page stays: {scrolled:?}");
+    v.scroll_layer_to(node, 90.0);
+    assert_same(&frame, &cpu(&mut v), 0, "after the box's glide");
+    // An instant wheel during a glide starts from where the glide was going.
+    t.smooth_wheel_at(100, 100, 100);
+    t.wheel_at(100, 100, -50);
+    let mut last = 0;
+    while last != 140 {
+        last = box_scrolled(&t).1;
+        assert!(last <= 190, "{last}");
+    }
+}
+
+#[test]
 fn a_scroll_layer_keeps_its_tiles_when_the_view_scrolls_the_box() {
     let mut v = view(320, 240, 1.0, BOX_PAGE);
     let (scene, vp, fonts) = scene_of(&mut v);
