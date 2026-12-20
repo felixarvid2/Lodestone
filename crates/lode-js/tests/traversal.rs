@@ -13,7 +13,7 @@ fn check(src: &'static str, expected: &'static str) {
 }
 
 #[test]
-fn attributes_are_live_ordered_and_read_only() {
+fn attributes_are_live_and_ordered() {
     check(
         r#"
         const attrs=m.attributes,id=attrs.id;

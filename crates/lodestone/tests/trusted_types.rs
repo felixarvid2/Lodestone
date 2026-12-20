@@ -481,9 +481,12 @@ fn event_handler_and_srcdoc_attributes_need_trusted_values() {
             d.click();
             console.log(err(() => i.setAttribute('srcdoc', p.createHTML('<p>y'))), i.getAttribute('srcdoc'));
             console.log(err(() => d.setAttribute('onclick', p.createScript('console.log("trusted handler ran")'))));
-            // Attr nodes are read-only: no write reaches the handler.
             const a = d.getAttributeNode('onclick'), bad = 'console.log("attr write ran")';
-            a.value = bad; a.nodeValue = bad; a.textContent = bad; d.attributes.getNamedItem('onclick').value = bad;
+            console.log([
+                err(() => a.value = bad), err(() => a.nodeValue = bad),
+                err(() => a.textContent = bad), err(() => d.attributes.getNamedItem('onclick').value = bad),
+                err(() => i.attributes.srcdoc.value = '<p>raw'),
+            ].join(), i.getAttribute('srcdoc'));
             console.log(d.getAttribute('onclick') === a.value, a.value.includes('trusted'));
             d.click();
             </script>"#
@@ -499,6 +502,7 @@ fn event_handler_and_srcdoc_attributes_need_trusted_values() {
                 "TypeError,TypeError,TypeError,TypeError,none,none false false",
                 "none <p>y",
                 "none",
+                "TypeError,TypeError,TypeError,TypeError,TypeError <p>y",
                 "true true",
                 "trusted handler ran"
             ]
@@ -518,8 +522,9 @@ fn event_handler_and_srcdoc_attributes_need_trusted_values() {
                 "upper handler ran",
                 "none <p>y",
                 "none",
-                "true true",
-                "trusted handler ran"
+                "none,none,none,none,none <p>raw",
+                "true false",
+                "attr write ran"
             ]
         );
     });
@@ -552,6 +557,35 @@ fn the_default_policy_converts_attribute_values_with_the_sink_name() {
                 "TrustedHTML HTMLIFrameElement srcdoc",
                 "TypeError"
             ]
+        );
+    });
+}
+
+#[test]
+fn attr_writes_apply_the_default_policy_and_recheck_identity_after_it_runs() {
+    big_stack(|| {
+        let html = r#"<div id=d onclick="original"></div><script>
+            const d = document.getElementById('d'), attr = d.attributes.onclick;
+            trustedTypes.createPolicy('default', {
+                createScript(s, type, sink) {
+                    console.log(type, sink);
+                    d.removeAttribute('onclick');
+                    return 'converted';
+                }
+            });
+            attr.value = "input";
+            console.log(attr.value, attr.ownerElement === null, d.hasAttribute("onclick"));
+            </script>"#;
+        let (lines, _) = run(
+            html,
+            &[(
+                "Content-Security-Policy",
+                "script-src 'self' 'unsafe-inline'; require-trusted-types-for 'script'",
+            )],
+        );
+        assert_eq!(
+            lines,
+            ["TrustedScript Element onclick", "converted true false"]
         );
     });
 }

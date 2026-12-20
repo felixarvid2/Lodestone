@@ -1,4 +1,4 @@
-"""Run the same probes as part_30_against_chromium and listener_signal_matches_chromium.
+"""Run shared part 30, event listener and attribute probes.
 
 Requires Playwright for Python and a local chromium or google-chrome.
 The page and all its data live only in a fresh browser context.
@@ -25,6 +25,14 @@ def main():
         if trace != (
             "root,dependent,source,dependent,any,object,during,"
             "TypeError,TypeError,TypeError,TypeError,capture,once,passive,signal"
+        ):
+            raise SystemExit(1)
+        attrs = Path(__file__).with_name("attr-values.js").read_text(encoding="utf-8")
+        trace = page.evaluate("() => " + attrs)
+        print("attr-values", trace)
+        if trace != (
+            "null|[]|7|true|old|true|new|private|new|5|"
+            "[first][null][][7][null]|true|true|moved|moved"
         ):
             raise SystemExit(1)
         output = []

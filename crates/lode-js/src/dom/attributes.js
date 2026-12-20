@@ -1,6 +1,6 @@
 // Lazily installed attribute wrappers. The original methods and cache
 // are captured when the node interfaces are created.
-(function(P,share,K,lookup,watch,status,remove){
+(function(P,share,K,lookup,watch,status,remove,write){
     "use strict";
     const {Node,E,create,has,names,read,attrs}=K;
     const get=P.weakMapGet,set=P.weakMapSet,maps=new P.WeakMap();
@@ -47,8 +47,7 @@
         get parentNode(){state(attrs,this);return null}
         get parentElement(){state(attrs,this);return null}
         get value(){return attrValue(this)}
-        get nodeValue(){return attrValue(this)}
-        get textContent(){return attrValue(this)}
+        set value(v){write(this,v)}
     }
     function item(s,name) {
         if (name==null) return null;
