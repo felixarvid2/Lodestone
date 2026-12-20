@@ -2,7 +2,7 @@
 
 ## Status
 
-Last updated: 2026-12-19
+Last updated: 2026-12-20
 
 - Current state: **not safe for general web browsing**.
 - Single process, no sandbox: **Implemented** (by design today)
@@ -14,6 +14,17 @@ Last updated: 2026-12-19
 - Controls listed under "Controls" below: status per item, see that section
 - Security review checklist: **Planned**; the network and input surface had its review in M3.12 (section "M3.12 review")
 - Fuzzing: **Implemented** (stable driver and cargo-fuzz targets; see ENGINE_TESTING)
+
+## Conformance tools
+
+The [M4 test services](../tests/conformance/README.md) execute code from pinned
+upstream checkouts. Run them in a disposable environment without credentials.
+The Test262 worker has no fetcher. The WebDriver listener binds to loopback and
+executes commands from local clients. Its transport only contacts the configured
+local HTTP fixture port, including for redirects and page subresources. The WPT
+server itself can execute upstream Python handlers. The command limits, process
+budgets and origin checks do not isolate the host from untrusted test code.
+The shell and embedding library never start these services.
 
 ## Scope today
 

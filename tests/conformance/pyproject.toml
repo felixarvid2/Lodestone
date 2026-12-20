@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lodestone-wpt"
+version = "0.1.0"
+
+[project.entry-points."wptrunner.products"]
+lodestone = "lodestone_wpt:product"
+
+[tool.setuptools]
+packages = ["lodestone_wpt"]
+
+[tool.setuptools.package-data]
+lodestone_wpt = ["report.js"]

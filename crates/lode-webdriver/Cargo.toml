@@ -1,0 +1,19 @@
+[package]
+name = "lode-webdriver"
+description = "Lodestone test-only WebDriver page host for local WPT servers."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+lodestone.workspace = true
+lode-net = { workspace = true, features = ["http-client"] }
+serde_json.workspace = true
+base64.workspace = true
+png.workspace = true

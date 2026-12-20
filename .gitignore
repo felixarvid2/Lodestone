@@ -7,3 +7,5 @@ tests/reftests/*.actual.png
 /_site
 /_data
 __pycache__/
+/test262-results.jsonl
+/wpt-results.json
