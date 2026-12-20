@@ -1487,6 +1487,22 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     }),
     ("overflow-x", |s, _| overflow(s.overflow_x).into()),
     ("overflow-y", |s, _| overflow(s.overflow_y).into()),
+    ("overscroll-behavior-x", |s, _| {
+        match s.overscroll_x {
+            crate::OverscrollBehavior::Auto => "auto",
+            crate::OverscrollBehavior::Contain => "contain",
+            crate::OverscrollBehavior::None => "none",
+        }
+        .into()
+    }),
+    ("overscroll-behavior-y", |s, _| {
+        match s.overscroll_y {
+            crate::OverscrollBehavior::Auto => "auto",
+            crate::OverscrollBehavior::Contain => "contain",
+            crate::OverscrollBehavior::None => "none",
+        }
+        .into()
+    }),
     ("padding-bottom", |s, u| padding(s, u, 2)),
     ("padding-left", |s, u| padding(s, u, 3)),
     ("padding-right", |s, u| padding(s, u, 1)),
@@ -2178,6 +2194,8 @@ mod tests {
             ("zoom", "1"),
             ("overflow-x", "visible"),
             ("overflow-y", "visible"),
+            ("overscroll-behavior-x", "auto"),
+            ("overscroll-behavior-y", "auto"),
             ("font-size", "16px"),
             ("font-weight", "400"),
             ("font-style", "normal"),

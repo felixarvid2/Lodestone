@@ -272,6 +272,8 @@ pub(crate) enum Prop {
     ScrollSnapType,
     ScrollSnapAlign,
     ScrollSnapStop,
+    OverscrollBehaviorX,
+    OverscrollBehaviorY,
     AnchorName,
     PositionAnchor,
     AnchorScope,
@@ -509,6 +511,8 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::ScrollSnapType,
     Prop::ScrollSnapAlign,
     Prop::ScrollSnapStop,
+    Prop::OverscrollBehaviorX,
+    Prop::OverscrollBehaviorY,
     Prop::AnchorName,
     Prop::PositionAnchor,
     Prop::AnchorScope,
@@ -912,6 +916,7 @@ pub(crate) enum Value {
     ScrollSnapType(crate::ScrollSnapType),
     ScrollSnapAlign(crate::ScrollSnapAlign),
     ScrollSnapStop(crate::ScrollSnapStop),
+    Overscroll(crate::OverscrollBehavior),
     /// `anchor-name`: empty for `none` (CSS Anchor Positioning 1 §3.1).
     AnchorName(Vec<Arc<str>>),
     /// `position-anchor`: `None` for `auto` (CSS Anchor Positioning 1 §3.2).
@@ -2032,6 +2037,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "scroll-snap-type" => vec![Prop::ScrollSnapType],
         "scroll-snap-align" => vec![Prop::ScrollSnapAlign],
         "scroll-snap-stop" => vec![Prop::ScrollSnapStop],
+        "overscroll-behavior" => vec![Prop::OverscrollBehaviorX, Prop::OverscrollBehaviorY],
+        "overscroll-behavior-x" => vec![Prop::OverscrollBehaviorX],
+        "overscroll-behavior-y" => vec![Prop::OverscrollBehaviorY],
         "anchor-name" => vec![Prop::AnchorName],
         "position-anchor" => vec![Prop::PositionAnchor],
         "anchor-scope" => vec![Prop::AnchorScope],
@@ -2400,6 +2408,16 @@ fn snap_type_axis(k: &str, strict: crate::ScrollSnapStrictness) -> Option<crate:
         "y" | "block" => Y(strict),
         "inline" => X(strict),
         "both" => Both(strict),
+        _ => return None,
+    })
+}
+
+/// One keyword of `overscroll-behavior-x` / `-y`: `auto`, `contain` or `none`.
+fn parse_overscroll(toks: &[Token]) -> Option<crate::OverscrollBehavior> {
+    Some(match kw1(toks)?.as_str() {
+        "auto" => crate::OverscrollBehavior::Auto,
+        "contain" => crate::OverscrollBehavior::Contain,
+        "none" => crate::OverscrollBehavior::None,
         _ => return None,
     })
 }
@@ -4922,6 +4940,23 @@ fn parse_specified(
                 _ => return None,
             };
             spec(out, Prop::ScrollSnapStop, Value::ScrollSnapStop(v));
+        }
+        "overscroll-behavior-x" | "overscroll-behavior-y" => {
+            let p = longhands_of(name)?[0];
+            spec(out, p, Value::Overscroll(parse_overscroll(toks)?));
+        }
+        "overscroll-behavior" => {
+            let parts = components(toks)?;
+            let (x, y) = match parts.as_slice() {
+                [a] => {
+                    let v = parse_overscroll(a)?;
+                    (v, v)
+                }
+                [a, b] => (parse_overscroll(a)?, parse_overscroll(b)?),
+                _ => return None,
+            };
+            spec(out, Prop::OverscrollBehaviorX, Value::Overscroll(x));
+            spec(out, Prop::OverscrollBehaviorY, Value::Overscroll(y));
         }
         "anchor-name" => spec(
             out,

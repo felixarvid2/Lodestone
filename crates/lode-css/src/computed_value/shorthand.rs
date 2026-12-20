@@ -304,6 +304,12 @@ pub(super) static SHORTHANDS: &[(&str, Serialize)] = &[
     ("overflow", |s, _| {
         pair(get(s, "overflow-x"), get(s, "overflow-y"))
     }),
+    ("overscroll-behavior", |s, _| {
+        pair(
+            get(s, "overscroll-behavior-x"),
+            get(s, "overscroll-behavior-y"),
+        )
+    }),
     ("scroll-padding", |s, _| {
         quad(
             ["top", "right", "bottom", "left"]

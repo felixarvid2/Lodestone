@@ -166,13 +166,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - CSS Logical Properties 1 (`lode-css`, `logical.rs`): **Implemented** for `margin-`, `padding-`,
   `inset-` and `border-` `{inline,block}[-start|-end][-width|-style|-color]`,
   `border-{start,end}-{start,end}-radius`, `overflow-{inline,block}`,
-  `{,min-,max-}{inline,block}-size`, `contain-intrinsic-{inline,block}-size` and the `inset`
-  shorthand. Both axes map through the element's computed `writing-mode` and `direction`: in
+  `overscroll-behavior-{inline,block}`, `{,min-,max-}{inline,block}-size`,
+  `contain-intrinsic-{inline,block}-size` and the `inset` shorthand. Both axes map through the element's computed `writing-mode` and `direction`: in
   `horizontal-tb` block-start/-end are top/bottom and inline-start/-end are left/right under
   `ltr` (reversed under `rtl`); in `vertical-rl` block-start/-end are right/left; in
   `vertical-lr` they are left/right; in both vertical modes inline-start/-end are top/bottom
   under `ltr` and bottom/top under `rtl`; `inline-size` / `block-size` and
-  `overflow-inline` / `overflow-block` map to the matching physical axes. The parser keeps one
+  `overflow-inline` / `overflow-block` and `overscroll-behavior-inline` / `-block` map to the
+  matching physical axes. The parser keeps one
   physical reading per `(writing-mode, direction)` flow (`DeclKind::Logical`) and the cascade
   picks one per element in cascade order, so a later physical declaration beats an earlier
   logical one and vice versa, with origin, layer, specificity and `!important` as for any
@@ -2119,7 +2120,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   scrollport width/height) and the root element's insets the viewport's; Tab focus and fragment
   navigation align the snap area to that region (least movement, or the top edge for fragments) with the
   usual clamping, and both have their logical forms (`scroll-{margin,padding}-{inline,block}[-start|-end]`)
-  and the one-to-four-value physical shorthands. `scrollbar-gutter` (`auto | stable && both-edges?`,
+  and the one-to-four-value physical shorthands. `overscroll-behavior` (`auto | contain | none`,
+  the `-x`/`-y` longhands, the `overscroll-behavior` shorthand with one or two keywords, x then y,
+  and `overscroll-behavior-block` / `-inline` mapped through the writing mode; not inherited) is
+  parsed, computed and serialized; wheel and key scroll chaining (also in frame documents) stops at
+  a user-scrollable box at its end with `contain` or `none` instead of chaining to its ancestor
+  scroll containers or the page (no bounce or glow exists, so `contain` and `none` behave alike).
+  `scrollbar-gutter` (`auto | stable && both-edges?`,
   not inherited) is parsed, computed and serialized; on scroll containers and the root element's
   viewport `stable` reserves the gutter whether or not the content overflows (8 px with
   `scrollbar-width: auto`, 4 px with `thin`, none with `none`) on the physical right edge
@@ -2157,7 +2164,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   ancestor opacity, filters and clip paths do not affect them), 1024 boxes at most; none for containers inside
   transforms. Not supported: classic gutter scrollbars (a reserved gutter is blank without a bar), arrow buttons, hover feedback, auto-hide
   timers, a light variant for dark backgrounds, RTL placement (the bars stay at the right), the root's `overflow`
-  (`hidden` on `<html>` still shows a viewport bar). Not supported: `scroll-behavior`, `overscroll-behavior`,
+  (`hidden` on `<html>` still shows a viewport bar). Not supported: `scroll-behavior`,
   `overflow-anchor`, horizontal scrolling of the page. `position: sticky` inside a
   container uses its scrolled padding box as scrollport; the viewport-level sticky offset is unchanged.
 - `text-wrap-mode: wrap | nowrap`, `text-wrap-style: auto | balance | pretty | stable` and the

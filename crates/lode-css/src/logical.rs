@@ -20,7 +20,8 @@
 //!
 //! Handled: `margin-*`, `padding-*`, `inset-*`, `scroll-{margin,padding}-*`,
 //! `border-{inline,block}[-start|-end][-width|-style|-color]`,
-//! `border-{start,end}-{start,end}-radius`, `overflow-{inline,block}` and
+//! `border-{start,end}-{start,end}-radius`, `overflow-{inline,block}`,
+//! `overscroll-behavior-{inline,block}` and
 //! `[min-|max-]{inline,block}-size` and `contain-intrinsic-{inline,block}-size`. A two-value
 //! shorthand (`margin-inline: 1px 2px`) is split into its components before `var()`
 //! substitution, so a `var()` that expands to two values inside such a shorthand is invalid at
@@ -31,7 +32,7 @@
 //! Its value (the horizontal and the vertical radius of the corner) is physical either way and is
 //! kept as written. `overflow-inline` / `overflow-block` name the axes, so they map to
 //! `overflow-x` / `overflow-y` under horizontal writing modes and the reverse under vertical
-//! ones.
+//! ones; the same holds for `overscroll-behavior-inline` / `overscroll-behavior-block`.
 
 use crate::tokenizer::Token;
 use crate::values::components;
@@ -164,6 +165,27 @@ pub(crate) fn expand(name: &str, toks: &[Token]) -> Option<Result<Vec<Sub>, Stri
                     "y"
                 };
                 format!("overflow-{axis}")
+            },
+            toks,
+            None,
+        )]));
+    }
+    // `overscroll-behavior-inline` / `overscroll-behavior-block` name the axes like
+    // `overflow-inline` / `overflow-block`.
+    let physical_overscroll = match name {
+        "overscroll-behavior-inline" => Some(true),
+        "overscroll-behavior-block" => Some(false),
+        _ => None,
+    };
+    if let Some(inline) = physical_overscroll {
+        return Some(Ok(vec![map(
+            |mode, _| {
+                let axis = if inline != mode.is_vertical() {
+                    "x"
+                } else {
+                    "y"
+                };
+                format!("overscroll-behavior-{axis}")
             },
             toks,
             None,

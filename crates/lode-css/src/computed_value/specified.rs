@@ -424,6 +424,22 @@ fn scrolling_columns_and_sizing() {
     );
     check("scrollbar-gutter:stable", &[("scrollbar-gutter", "stable")]);
     check("scrollbar-gutter:auto", &[("scrollbar-gutter", "auto")]);
+    check(
+        "overscroll-behavior:contain none",
+        &[
+            ("overscroll-behavior-x", "contain"),
+            ("overscroll-behavior-y", "none"),
+            ("overscroll-behavior", "contain none"),
+        ],
+    );
+    check(
+        "overscroll-behavior:contain",
+        &[
+            ("overscroll-behavior-x", "contain"),
+            ("overscroll-behavior-y", "contain"),
+            ("overscroll-behavior", "contain"),
+        ],
+    );
     check("line-clamp:auto", &[("line-clamp", "auto")]);
     check("line-clamp: 3; line-clamp: auto", &[("line-clamp", "auto")]);
     check("line-clamp: auto; line-clamp: 2", &[("line-clamp", "2")]);

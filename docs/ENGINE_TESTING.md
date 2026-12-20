@@ -158,7 +158,11 @@ Run `cargo test -p lodestone --test integration keyboard::` for scrolling keys, 
 order, `:focus` / `:focus-visible` / `:focus-within`, the UA focus ring, autofocus after load
 (including a dialog shown later), access keys and Enter on links. Scripted cases run on a thread
 with a 256 MiB stack. `cargo test -p lodestone --test integration iframes_keyboard::` covers keys and focus
-inside frames.
+inside frames. `crates/lodestone/tests/overscroll_behavior.rs` checks `overscroll-behavior` on
+scroll containers: wheel and key chaining past a box's end with `auto`, `contain` and `none`,
+axis independence, nested containers and boxes without overflow;
+`crates/lode-css/tests/overscroll_behavior.rs` covers its parsing, cascade, logical longhands,
+serialization and `@supports`.
 
 ### CSS transitions and time
 
