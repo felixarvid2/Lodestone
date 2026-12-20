@@ -12,6 +12,7 @@ members = [
     "crates/lode-svg",
     "crates/lode-js",
     "crates/lode-paint",
+    "crates/lode-gpu",
     "crates/lodestone",
     "crates/lode-fuzz",
     "crates/lode-webdriver",
@@ -36,6 +37,7 @@ lode-image = { path = "crates/lode-image" }
 lode-svg = { path = "crates/lode-svg" }
 lode-js = { path = "crates/lode-js" }
 lode-paint = { path = "crates/lode-paint" }
+lode-gpu = { path = "crates/lode-gpu" }
 lodestone = { path = "crates/lodestone" }
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 png = "0.18"

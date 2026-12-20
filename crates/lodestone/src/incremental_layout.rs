@@ -2706,7 +2706,7 @@ fn check_against_full(view: &View) -> Result<(), String> {
     let full = layout(&fresh);
     if page.layout == full {
         let list = lode_paint::build_display_list(&full);
-        if page.display_list != list {
+        if *page.display_list != list {
             return Err(format!(
                 "display list differs from a full one at {}",
                 first_difference(&page.display_list, &list)

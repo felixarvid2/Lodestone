@@ -287,6 +287,13 @@ display list. tiny-skia stays as the CPU fallback and as the reference for refte
 **Consequences.** A large dependency and GPU-specific bugs. Reftests compare both backends
 within a tolerance.
 
+**Update 2026-12-20.** Step 1 is `lode-gpu` (see
+[design/GPU_COMPOSITOR.md](design/GPU_COMPOSITOR.md)): tiny-skia still paints, in tiles, and wgpu
+composites them. It asks for the low-power adapter by default and uses the WebGL 2 limits, so
+integrated GPUs and GL drivers work. CI has no GPU and runs its tests on Mesa's lavapipe.
+`lodestone` itself does not depend on wgpu; it hands out its display list
+(`View::paint_snapshot`).
+
 ## D14: Ferrite integration
 
 Date: 2026-12-06

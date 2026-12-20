@@ -442,12 +442,16 @@ impl Page {
     /// `scroll_y`. The culling index is not rebuilt.
     pub(crate) fn set_bars(&mut self, scroll_y: f32) {
         let keep = self.display_list.items.len().saturating_sub(self.bar_items);
-        self.display_list.items.truncate(keep);
         self.bars = self.compute_bars(scroll_y);
-        for b in &self.bars {
-            b.items(&mut self.display_list.items);
+        if self.bar_items == 0 && self.bars.is_empty() {
+            return;
         }
-        self.bar_items = self.display_list.items.len() - keep;
+        let list = std::sync::Arc::make_mut(&mut self.display_list);
+        list.items.truncate(keep);
+        for b in &self.bars {
+            b.items(&mut list.items);
+        }
+        self.bar_items = list.items.len() - keep;
     }
 
     /// The viewport scrolled: moves the viewport bar (a no-op without scrollbars).

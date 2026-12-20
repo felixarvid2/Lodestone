@@ -116,8 +116,10 @@ Milestone **M4, scripted basics**: TodoMVC-style applications work.
 
 ### E. GPU rendering and animation (about 3 to 6 weeks at the measured pace)
 
-Status: CSS transitions are done (partial, CPU only); CSS animations, Web Animations and the wgpu
-backend are not started.
+Status: CSS transitions are done (partial, CPU only); the wgpu compositor has its first step
+(`lode-gpu`: CPU-rastered tiles composited on the GPU, scrolling without painting; see
+[design/GPU_COMPOSITOR.md](design/GPU_COMPOSITOR.md)); CSS animations and Web Animations are not
+started.
 
 - wgpu backend (D13): layers, compositing, tiling, scrolling without repaint.
 - CSS transitions and animations, transforms on the compositor, `requestAnimationFrame`.

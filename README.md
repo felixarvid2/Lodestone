@@ -47,6 +47,7 @@ Last updated: 2026-12-20
 | `lode-net` | URL policy, origins, fetch types, limits, `data:` and `file:` loading, opt-in cookie jar (no transport of its own) | **Implemented** (minimal scope; 250 tests) |
 | `lode-js` | Boa evaluation gate (D11): bounded context, limits, benchmarks; phase 7 groundwork (event loop, DOM wrappers, core DOM bindings: interfaces, lookup, selectors, tree mutation, `DOMException`, D17). Wired into `lodestone` behind the opt-in `EngineConfig::scripting` (off by default, D16): classic scripts | **Partial** (648 tests; inline and external scripts, core DOM, timers, events, navigation, storage, Fetch and CSSOM basics) (see [docs/design/JS_GATE.md](docs/design/JS_GATE.md)) |
 | `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 427 tests) |
+| `lode-gpu` | wgpu compositor: CPU-rastered tiles composited on the GPU, scrolling without painting (D13, step 1) | **Partial** (26 tests; not used by the shell yet) |
 | `lodestone` | Public embedding API | **Implemented** (minimal scope; 2393 tests) |
 | `lode-shell` | Test host (render a file to PNG, or show it in a window) | **Implemented** (minimal scope; 35 tests) |
 | `lode-fuzz` | Fuzzing entry points, generators and a stable-toolchain fuzz driver | **Implemented** (45 tests) |
