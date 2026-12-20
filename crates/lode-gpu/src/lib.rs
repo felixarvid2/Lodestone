@@ -37,7 +37,7 @@ pub use compositor::{
 pub use plan::{Layer, LayerKind, MainThreadReason, Mode, Plan};
 pub use scene::{MAX_VIEWPORT, RASTER_MARGIN, RasteredTile, Scene, TILE_SIZE, TileKey, Viewport};
 pub use surface::{Presented, WindowSurface};
-pub use thread::{Commit, CompositorEvent, CompositorThread, Output, PREFETCH};
+pub use thread::{Commit, CompositorEvent, CompositorHandle, CompositorThread, Output, PREFETCH};
 /// The wgpu version the compositor is built on, for embedders that draw with it too.
 pub use wgpu;
 

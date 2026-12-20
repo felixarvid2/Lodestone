@@ -127,12 +127,26 @@ of M5.
   into a new list when it adopts an offset; `Scene::shows_page` keeps the scene (and its tiles)
   when only the thumb differs, at the cost of comparing the items.
 
+- **The view's worker**: the shell runs the view on a worker thread. The window thread posts
+  operations (input, resizes, history, the adopted offset) to an unbounded queue and never waits
+  for them. The worker takes them in batches, then pumps the view, commits its paint snapshot to
+  the compositor itself (through a `CompositorHandle` and the shell's `Committer`, which keeps
+  the scene, the scroll limit and the scale behind a mutex) and reports the title, view events,
+  the next wakeup and the scale to the window thread. Pointer moves that queue up while a script
+  runs are coalesced to the last one. So a script that runs for most of a second blocks neither
+  the window nor the wheels the compositor scrolls, and the frame it paints afterwards keeps the
+  offset the thread scrolled to meanwhile (`Commit::seen`).
+
 It was checked under Xvfb on lavapipe with wheel events sent through XTest: on a long page with
 the overlay scrollbar, all the scrolling ran on the compositor thread, and on a page with a
 passive `wheel` listener too, the listener logging each wheel with the offset it came at.
 
-Limits: wheel input still arrives on the window thread, which also runs other view calls
-synchronously, so a busy view can delay input that is not a compositor scroll. Keys, scrollbar
+On a page whose `setTimeout` callback stays busy for 900 ms, wheels sent during it scrolled the
+page on the compositor thread at once, and the background the callback set afterwards appeared
+at the scrolled offset.
+
+Limits: input that is not a compositor scroll (keys, wheels over scrollable boxes, clicks) waits
+for the worker, as it must: it can change what the page shows. Keys, scrollbar
 dragging, smooth scrolling and horizontal scrolling go through the view. Each view scroll that
 patches the scrollbar copies the display list while the compositor holds it.
 
@@ -179,8 +193,7 @@ rotated box differs between a 240 and a 250 pixel tall frame at the same scroll 
 ## Next steps
 
 1. **More off-thread scrolling**: scrollable boxes scrolled on the compositor (a layer per box,
-   instead of handing their wheels to the view), frames, keyboard and smooth scrolling, and the view running its own loop so
-   the window thread never waits for it.
+   instead of handing their wheels to the view), frames, keyboard and smooth scrolling.
 2. **Compositor-side scrollbars and sticky boxes**, so those pages scroll off the main thread.
 3. **Raster tiles on the worker pool**, and horizontal damage (only the changed tiles of a row).
 4. **Layers for transforms and opacity**: transitions of `transform` and `opacity` animate on the

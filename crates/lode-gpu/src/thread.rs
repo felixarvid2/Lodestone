@@ -127,6 +127,26 @@ pub struct CompositorThread {
     threads: Vec<JoinHandle<()>>,
 }
 
+/// Commits to a [`CompositorThread`] from another thread (the view's): cheap to clone, and
+/// harmless once the thread has stopped.
+#[derive(Clone)]
+pub struct CompositorHandle {
+    tx: Sender<Msg>,
+}
+
+impl CompositorHandle {
+    /// As [`CompositorThread::commit`].
+    pub fn commit(&self, commit: Commit) {
+        let _ = self.tx.send(Msg::Commit(Box::new(commit)));
+    }
+}
+
+impl std::fmt::Debug for CompositorHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CompositorHandle").finish_non_exhaustive()
+    }
+}
+
 impl std::fmt::Debug for CompositorThread {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CompositorThread").finish_non_exhaustive()
@@ -187,6 +207,13 @@ impl CompositorThread {
             events,
             threads: vec![main, raster],
         })
+    }
+
+    /// A handle that commits from another thread.
+    pub fn handle(&self) -> CompositorHandle {
+        CompositorHandle {
+            tx: self.tx.clone(),
+        }
     }
 
     /// Shows `commit` from the next frame on.

@@ -22,19 +22,64 @@ enum Wake {
     View,
     /// The compositor thread has news (a scroll offset, a failure).
     Compositor,
+    /// The view's worker reported after a batch of operations.
+    Report,
 }
 
 /// Pixels scrolled per mouse-wheel line (CSS px); keys scroll in the engine.
 const LINE_PX: f32 = 40.0;
 
 // A View contains a thread-local JS heap. Only owned inputs, events and
-// rendered frames cross the boundary, with at most one call outstanding.
+// rendered frames cross the boundary.
 type Operation = Box<dyn FnOnce(&mut View) + Send>;
 enum WindowView {
     Local(Box<View>),
-    /// The view on its worker, and what the compositor thread did for it to take up before its
-    /// next operation, so posting that never waits for a busy script.
-    Worker(mpsc::SyncSender<Operation>, Arc<Mutex<Posted>>),
+    /// The view on its worker thread. The window posts operations without waiting and reads
+    /// what the worker reports after each batch, so a busy script never holds up the window
+    /// (and its wheels for the compositor thread).
+    Worker(Worker),
+}
+
+struct Worker {
+    tx: mpsc::Sender<Operation>,
+    shared: Arc<Mutex<Shared>>,
+    reports: mpsc::Receiver<Report>,
+    /// The pointer move posted last, while nothing was posted after it: later moves replace
+    /// it until the worker takes it, so a busy worker sees only the latest.
+    last_move: Option<Arc<Mutex<Option<InputEvent>>>>,
+}
+
+/// What the window and the view's worker share.
+#[derive(Default)]
+struct Shared {
+    posted: Posted,
+    /// While the GPU presents: the worker commits the page after each batch.
+    committer: Option<crate::gpu::SharedCommitter>,
+    /// Wakes the window when a report is ready.
+    notify: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Operations posted and not started.
+    queued: usize,
+}
+
+/// What the view had to say after a batch of operations (what `sync_events` reads).
+struct Report {
+    next_wakeup: Option<Instant>,
+    title: String,
+    events: Vec<ViewEvent>,
+    /// `View::effective_scale`, for wheel deltas in pixels.
+    scale: f32,
+}
+
+impl Report {
+    fn of(view: &mut View) -> Report {
+        let status = view.pump(Instant::now());
+        Report {
+            next_wakeup: status.next_wakeup,
+            title: view.title().unwrap_or_default(),
+            events: view.drain_events(),
+            scale: view.effective_scale(),
+        }
+    }
 }
 
 /// What the compositor thread did that the view has not seen yet.
@@ -43,8 +88,8 @@ struct Posted {
     /// The wheel it scrolled for, coalesced: the last pointer position and the summed deltas
     /// (CSS px). The page's listeners still see it, though none of them may cancel it.
     wheel: Option<(f32, f32, f32, f32)>,
-    /// The page offset it scrolled to.
-    scroll_y: Option<f32>,
+    /// The page offset it scrolled to, and the scroll's `seq`.
+    scroll_y: Option<(f32, u64)>,
 }
 
 impl Posted {
@@ -53,41 +98,85 @@ impl Posted {
         self.wheel = Some((x, y, sx + dx, sy + dy));
     }
 
-    /// Has `view` take this up: the wheel event first, then the offset.
-    fn apply(self, view: &mut View) {
+    /// Has `view` take this up: the wheel event first, then the offset. The `seq` of the
+    /// offset it adopted, if any.
+    fn apply(self, view: &mut View) -> Option<u64> {
         if let Some((x, y, dx, dy)) = self.wheel {
             view.wheel_scrolled_at(x, y, dx, dy);
         }
-        if let Some(y) = self.scroll_y {
-            view.scroll_page_to(y);
-        }
+        let (y, seq) = self.scroll_y?;
+        view.scroll_page_to(y);
+        Some(seq)
     }
 }
 
 impl WindowView {
+    /// Runs `f` on the view and waits for its result.
     fn call<R: Send + 'static>(&mut self, f: impl FnOnce(&mut View) -> R + Send + 'static) -> R {
         match self {
             Self::Local(view) => f(view),
-            Self::Worker(tx, _) => {
-                let (reply, result) = mpsc::sync_channel(0);
-                tx.send(Box::new(move |view| {
+            Self::Worker(w) => {
+                let (reply, result) = mpsc::sync_channel(1);
+                w.send(Box::new(move |view| {
                     let _ = reply.send(f(view));
-                }))
-                .expect("view worker stopped");
+                }));
                 result.recv().expect("view worker stopped")
             }
         }
     }
 
-    /// Has the view adopt the page offset `scroll_y` (CSS px) the compositor scrolled to,
-    /// without waiting for it: a busy worker adopts it before its next operation.
-    fn post_scroll(&mut self, scroll_y: f32) {
+    /// Runs `f` on the view without waiting (at once for a local view).
+    fn post(&mut self, f: impl FnOnce(&mut View) + Send + 'static) {
+        match self {
+            Self::Local(view) => f(view),
+            Self::Worker(w) => w.send(Box::new(f)),
+        }
+    }
+
+    /// Sends input to the view without waiting; consecutive pointer moves are coalesced.
+    fn post_input(&mut self, event: InputEvent) {
+        let Self::Worker(w) = self else {
+            return self.post(move |v| v.send_input(event));
+        };
+        if matches!(event, InputEvent::PointerMove { .. }) {
+            if let Some(slot) = &w.last_move {
+                let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+                if slot.is_some() {
+                    *slot = Some(event);
+                    return;
+                }
+            }
+            let slot = Arc::new(Mutex::new(Some(event)));
+            let taken = Arc::clone(&slot);
+            w.send(Box::new(move |v| {
+                let event = taken.lock().unwrap_or_else(|e| e.into_inner()).take();
+                if let Some(event) = event {
+                    v.send_input(event);
+                }
+            }));
+            w.last_move = Some(slot);
+            return;
+        }
+        w.send(Box::new(move |v| v.send_input(event)));
+    }
+
+    /// Has the worker run a batch (and report) if nothing is queued; nothing for a local view.
+    fn nudge(&mut self) {
+        if let Self::Worker(w) = self
+            && w.lock().queued == 0
+        {
+            w.send(Box::new(|_| {}));
+        }
+    }
+
+    /// Has the view adopt the page offset `scroll_y` (CSS px) the compositor scrolled to
+    /// (`seq`), without waiting for it: a busy worker adopts it before its next operation.
+    fn post_scroll(&mut self, scroll_y: f32, seq: u64) {
         match self {
             Self::Local(view) => view.scroll_page_to(scroll_y),
-            Self::Worker(tx, pending) => {
-                pending.lock().unwrap_or_else(|e| e.into_inner()).scroll_y = Some(scroll_y);
-                // An idle worker takes this at once; a busy one finds the offset later.
-                let _ = tx.try_send(Box::new(|_| {}));
+            Self::Worker(w) => {
+                w.lock().posted.scroll_y = Some((scroll_y, seq));
+                self.nudge();
             }
         }
     }
@@ -97,13 +186,77 @@ impl WindowView {
     fn post_wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32) {
         match self {
             Self::Local(view) => view.wheel_scrolled_at(x, y, dx, dy),
-            Self::Worker(tx, pending) => {
-                pending
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .wheel(x, y, dx, dy);
-                let _ = tx.try_send(Box::new(|_| {}));
+            Self::Worker(w) => {
+                w.lock().posted.wheel(x, y, dx, dy);
+                self.nudge();
             }
+        }
+    }
+
+    /// Lets the worker commit to the compositor (`None`: the CPU presents). A local view is
+    /// committed by the window.
+    fn set_committer(&mut self, committer: Option<crate::gpu::SharedCommitter>) {
+        if let Self::Worker(w) = self {
+            w.lock().committer = committer;
+            self.nudge();
+        }
+    }
+
+    fn is_worker(&self) -> bool {
+        matches!(self, Self::Worker(_))
+    }
+}
+
+impl Worker {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Shared> {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn send(&mut self, op: Operation) {
+        self.last_move = None;
+        self.lock().queued += 1;
+        self.tx.send(op).expect("view worker stopped");
+    }
+}
+
+/// The worker's loop: runs the operations queued, then reports (and commits) once per batch.
+fn work(
+    mut view: View,
+    commands: mpsc::Receiver<Operation>,
+    shared: &Mutex<Shared>,
+    reports: &mpsc::Sender<Report>,
+) {
+    let lock = || shared.lock().unwrap_or_else(|e| e.into_inner());
+    // The `seq` of the last compositor offset the view adopted.
+    let mut adopted = 0;
+    while let Ok(first) = commands.recv() {
+        let mut next = Some(first);
+        while let Some(op) = next.take() {
+            let posted = {
+                let mut s = lock();
+                s.queued = s.queued.saturating_sub(1);
+                std::mem::take(&mut s.posted)
+            };
+            adopted = posted.apply(&mut view).unwrap_or(adopted);
+            op(&mut view);
+            next = commands.try_recv().ok();
+        }
+        let report = Report::of(&mut view);
+        let (committer, notify) = {
+            let s = lock();
+            (s.committer.clone(), s.notify.clone())
+        };
+        if let Some(c) = committer {
+            let snapshot = view.paint_snapshot();
+            c.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .commit(snapshot, adopted);
+        }
+        if reports.send(report).is_err() {
+            break;
+        }
+        if let Some(notify) = notify {
+            notify();
         }
     }
 }
@@ -115,15 +268,16 @@ pub fn run(options: &crate::Options) -> Result<(), String> {
             options,
         );
     }
-    let (send, commands) = mpsc::sync_channel::<Operation>(0);
-    let pending = Arc::new(Mutex::new(Posted::default()));
-    let scroll_slot = Arc::clone(&pending);
+    let (send, commands) = mpsc::channel::<Operation>();
+    let (report_tx, reports) = mpsc::channel::<Report>();
+    let shared = Arc::new(Mutex::new(Shared::default()));
+    let worker_shared = Arc::clone(&shared);
     let (ready, started) = mpsc::sync_channel(0);
     std::thread::scope(|scope| {
         let worker = std::thread::Builder::new()
             .stack_size(crate::SCRIPT_STACK_BYTES)
             .spawn_scoped(scope, move || {
-                let mut view = match crate::load_view(options) {
+                let view = match crate::load_view(options) {
                     Ok(view) => view,
                     Err(error) => {
                         let _ = ready.send(Err(error));
@@ -133,18 +287,19 @@ pub fn run(options: &crate::Options) -> Result<(), String> {
                 if ready.send(Ok(())).is_err() {
                     return;
                 }
-                for command in commands {
-                    let posted =
-                        std::mem::take(&mut *scroll_slot.lock().unwrap_or_else(|e| e.into_inner()));
-                    posted.apply(&mut view);
-                    command(&mut view);
-                }
+                work(view, commands, &worker_shared, &report_tx);
             })
             .map_err(|e| format!("cannot start script thread: {e}"))?;
         started
             .recv()
             .map_err(|_| "view worker failed to start")??;
-        let result = show(WindowView::Worker(send, pending), options);
+        let view = WindowView::Worker(Worker {
+            tx: send,
+            shared,
+            reports,
+            last_move: None,
+        });
+        let result = show(view, options);
         worker.join().map_err(|_| "view worker panicked")?;
         result
     })
@@ -155,6 +310,12 @@ fn show(mut view: WindowView, options: &crate::Options) -> Result<(), String> {
         .build()
         .map_err(|e| format!("cannot create event loop: {e}"))?;
     let proxy = event_loop.create_proxy();
+    if let WindowView::Worker(w) = &view {
+        let proxy = event_loop.create_proxy();
+        w.lock().notify = Some(Arc::new(move || {
+            let _ = proxy.send_event(Wake::Report);
+        }));
+    }
     view.call(move |v| {
         v.set_waker(Arc::new(move || {
             let _ = proxy.send_event(Wake::View);
@@ -170,6 +331,7 @@ fn show(mut view: WindowView, options: &crate::Options) -> Result<(), String> {
         pointer: (0.0, 0.0),
         error: None,
         next_wakeup: None,
+        scale: 1.0,
     };
     event_loop
         .run_app(&mut app)
@@ -207,6 +369,8 @@ struct App {
     /// The last pointer position in CSS px (a button event carries none).
     pointer: (f32, f32),
     error: Option<String>,
+    /// The view's effective scale as last reported (device px per CSS px, with the zoom).
+    scale: f32,
 }
 
 /// The window cursor for a `cursor` value the engine reports.
@@ -240,16 +404,26 @@ fn icon(cursor: Cursor) -> CursorIcon {
 }
 
 impl App {
+    /// Has the view run its event loop and report: at once for a local view, else the worker
+    /// runs a batch (unless one is queued anyway) and its report arrives as [`Wake::Report`].
     fn sync_events(&mut self) {
-        let (next, title, events) = self.view.call(|view| {
-            let status = view.pump(Instant::now());
-            (
-                status.next_wakeup,
-                view.title().unwrap_or_default(),
-                view.drain_events(),
-            )
-        });
-        self.next_wakeup = next;
+        if self.view.is_worker() {
+            self.view.nudge();
+            return;
+        }
+        let report = self.view.call(Report::of);
+        self.apply_report(report);
+    }
+
+    fn apply_report(&mut self, report: Report) {
+        let Report {
+            next_wakeup,
+            title,
+            events,
+            scale,
+        } = report;
+        self.next_wakeup = next_wakeup;
+        self.scale = scale;
         for event in &events {
             match event {
                 ViewEvent::CursorChanged { cursor } => {
@@ -275,7 +449,12 @@ impl App {
         }
         if let Some(gfx) = &self.gfx {
             gfx.window.set_title(&format!("{title} \u{2014} Lodestone"));
-            gfx.window.request_redraw();
+            // A worker commits to the compositor by itself after each batch.
+            let worker_commits =
+                self.view.is_worker() && matches!(gfx.presenter, Presenter::Gpu(_));
+            if !worker_commits {
+                gfx.window.request_redraw();
+            }
         }
     }
 
@@ -287,7 +466,7 @@ impl App {
             .gfx
             .as_ref()
             .map_or(1.0, |g| g.window.scale_factor() as f32);
-        self.view.call(move |v| {
+        self.view.post(move |v| {
             v.resize(ViewConfig {
                 width: size.width,
                 height: size.height,
@@ -299,13 +478,11 @@ impl App {
 
     fn scroll(&mut self, dx: f32, dy: f32) {
         let (x, y) = self.pointer;
-        self.view.call(move |v| {
-            v.send_input(InputEvent::WheelAt {
-                x,
-                y,
-                delta_x: dx,
-                delta_y: dy,
-            })
+        self.view.post_input(InputEvent::WheelAt {
+            x,
+            y,
+            delta_x: dx,
+            delta_y: dy,
         });
         self.sync_events();
     }
@@ -320,7 +497,7 @@ impl App {
     }
 
     fn pointer_input(&mut self, event: InputEvent) {
-        self.view.call(move |v| v.send_input(event));
+        self.view.post_input(event);
         self.sync_events();
     }
 
@@ -337,9 +514,14 @@ impl App {
                 None
             }
             Presenter::Gpu(gpu) => {
-                // The compositor thread draws; this only hands it the page as it is now.
+                // The compositor thread draws; this only hands it the page as it is now (a
+                // worker commits by itself after a batch).
                 gpu.resize(size.width, size.height);
-                gpu.commit(self.view.call(View::paint_snapshot));
+                if self.view.is_worker() {
+                    self.view.nudge();
+                } else {
+                    gpu.commit(self.view.call(View::paint_snapshot));
+                }
                 None
             }
         };
@@ -352,6 +534,7 @@ impl App {
         if let Some(e) = failed {
             // A lost device or surface: carry on with the CPU frame.
             eprintln!("lode-shell: GPU compositor stopped ({e}); using the CPU frame");
+            self.view.set_committer(None);
             match cpu_presenter(&gfx.window) {
                 Ok(p) => {
                     gfx.presenter = p;
@@ -374,13 +557,13 @@ impl App {
             // Page zoom; handled here and never sent to the engine as text or `Char`.
             Key::Character(c) if zoom_command(c, ctrl, alt).is_some() => {
                 if let Some(cmd) = zoom_command(c, ctrl, alt) {
-                    self.view.call(move |v| v.set_zoom(cmd.apply(v.zoom())));
+                    self.view.post(move |v| v.set_zoom(cmd.apply(v.zoom())));
                     self.sync_events();
                 }
             }
             Key::Named(named) if history_command(*named, ctrl, alt, shift).is_some() => {
                 let cmd = history_command(*named, ctrl, alt, shift);
-                self.view.call(move |v| match cmd {
+                self.view.post(move |v| match cmd {
                     Some(HistoryCommand::Back) => {
                         v.go_back();
                     }
@@ -472,22 +655,19 @@ impl App {
                 self.view.post_wheel(w.x, w.y, 0.0, w.dy);
             }
         }
-        if let Some(y) = news.scrolled_to {
-            self.view.post_scroll(y);
+        if let Some((y, seq)) = news.scrolled_to {
+            self.view.post_scroll(y, seq);
         }
         // Wheels over a scrollable box go to the view, after the offset the thread scrolled
         // to, as they would have without a compositor.
         let declined: Vec<_> = news.wheels.iter().filter(|w| !w.taken).copied().collect();
         self.fall_back(news.failed);
         for w in &declined {
-            let (x, y, dy) = (w.x, w.y, w.dy);
-            self.view.call(move |v| {
-                v.send_input(InputEvent::WheelAt {
-                    x,
-                    y,
-                    delta_x: 0.0,
-                    delta_y: dy,
-                })
+            self.view.post_input(InputEvent::WheelAt {
+                x: w.x,
+                y: w.y,
+                delta_x: 0.0,
+                delta_y: w.dy,
             });
         }
         if !declined.is_empty() {
@@ -496,7 +676,9 @@ impl App {
     }
 
     fn reload(&mut self) {
-        self.view.call(View::reload);
+        self.view.post(|v| {
+            v.reload();
+        });
         self.sync_events();
     }
 }
@@ -618,11 +800,19 @@ impl ApplicationHandler<Wake> for App {
     }
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, wake: Wake) {
-        if wake == Wake::Compositor {
-            self.compositor_news();
-            return;
+        match wake {
+            Wake::Compositor => self.compositor_news(),
+            Wake::Report => {
+                let reports: Vec<Report> = match &self.view {
+                    WindowView::Worker(w) => w.reports.try_iter().collect(),
+                    WindowView::Local(_) => Vec::new(),
+                };
+                for report in reports {
+                    self.apply_report(report);
+                }
+            }
+            Wake::View => self.sync_events(),
         }
-        self.sync_events();
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -672,6 +862,9 @@ impl ApplicationHandler<Wake> for App {
         match setup {
             Ok(gfx) => {
                 let size = gfx.window.inner_size();
+                if let Presenter::Gpu(gpu) = &gfx.presenter {
+                    self.view.set_committer(Some(gpu.committer()));
+                }
                 self.gfx = Some(gfx);
                 self.resize(size);
             }
@@ -698,7 +891,7 @@ impl ApplicationHandler<Wake> for App {
                     return;
                 }
                 // The engine's coordinates are CSS px of the zoomed layout.
-                let scale = self.view.call(|v| v.effective_scale());
+                let scale = self.scale;
                 let (dx, dy) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => (-x * LINE_PX, -y * LINE_PX),
                     MouseScrollDelta::PixelDelta(p) => {
@@ -708,7 +901,7 @@ impl ApplicationHandler<Wake> for App {
                 self.scroll(dx, dy);
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let scale = self.view.call(|v| v.effective_scale());
+                let scale = self.scale;
                 let (x, y) = (position.x as f32 / scale, position.y as f32 / scale);
                 self.pointer = (x, y);
                 self.pointer_input(InputEvent::PointerMove { x, y });
@@ -749,6 +942,64 @@ impl ApplicationHandler<Wake> for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A worker running a tall page, as `run` starts it.
+    fn worker() -> (WindowView, std::thread::JoinHandle<()>) {
+        let (tx, commands) = mpsc::channel::<Operation>();
+        let (report_tx, reports) = mpsc::channel::<Report>();
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let worker_shared = Arc::clone(&shared);
+        let thread = std::thread::spawn(move || {
+            let engine = lodestone::Engine::new(lodestone::EngineConfig::default());
+            let mut view = engine.create_view_with(
+                ViewConfig {
+                    width: 200,
+                    height: 100,
+                    scale_factor: 1.0,
+                },
+                lodestone::ViewServices::new(Box::new(lodestone::AllowAll)),
+            );
+            view.load_html(
+                "<body style='margin:0'><div style='height:2000px'></div>",
+                lodestone::Url::parse("about:blank").unwrap(),
+            );
+            work(view, commands, &worker_shared, &report_tx);
+        });
+        let view = WindowView::Worker(Worker {
+            tx,
+            shared,
+            reports,
+            last_move: None,
+        });
+        (view, thread)
+    }
+
+    #[test]
+    fn a_busy_worker_coalesces_pointer_moves_and_adopts_the_offset_first() {
+        let (mut view, thread) = worker();
+        let (release, gate) = mpsc::channel::<()>();
+        view.post(move |_| {
+            let _ = gate.recv();
+        });
+        for i in 0..50 {
+            view.post_input(InputEvent::PointerMove {
+                x: i as f32,
+                y: 10.0,
+            });
+        }
+        view.post_scroll(300.0, 1);
+        let WindowView::Worker(w) = &view else {
+            unreachable!()
+        };
+        // The busy operation (or the one it is still waiting to start) and one move.
+        assert!(w.lock().queued <= 2, "queued {}", w.lock().queued);
+        assert_eq!(w.lock().posted.scroll_y, Some((300.0, 1)));
+        release.send(()).unwrap();
+        // The offset is adopted before the next operation runs.
+        assert_eq!(view.call(|v| v.scroll_y()), 300.0);
+        drop(view);
+        thread.join().unwrap();
+    }
 
     #[test]
     fn zoom_keys() {
