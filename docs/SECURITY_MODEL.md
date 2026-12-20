@@ -218,9 +218,11 @@ In place or being built:
     a container lays out at most 1000 columns in all (`MAX_COLUMNS`), overflow columns of a fixed
     height included (`column-fill: auto`, or a `balance` that does not fit): content past the
     last column stays in it and is clipped by its column box. The balancing search is 40
-    bisection steps over the break opportunities (each step linear in the columns it tries, at
-    most `column-count + 1`); the single-column layout, the break collection and the cutting are
-    each linear in the boxes and lines of the container. Boxes nested more than 64 deep inside a
+    bisection steps over the break opportunities (each step is one pass over the break
+    opportunities to index the next forced break, then linear in the columns it tries, at
+    most `max(column-count, forced column breaks + 1)`, capped at 1000 columns); the
+    single-column layout, the break collection (the forced break count included) and the cutting
+    are each linear in the boxes and lines of the container. Boxes nested more than 64 deep inside a
     container are not cut (they move whole), so a deep chain cannot make a cut cost more than
     64 fragments per column per chain. A multicol container is laid out once (not per column). `column-span: all` children split a
     container into segments, each cut and balanced on its own: at most 64 spanners per container

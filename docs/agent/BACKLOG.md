@@ -4522,11 +4522,20 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   justified lines at the start, and `inter-word` is unchanged. Tests in
   `lode-css/tests/text_justify.rs` and `lode-layout/src/tests.rs` (every value, ideographs,
   combining clusters, ligatures, inline elements, shared cached glyphs, last line).
-- [ ] (tag: col-breaks) Forced column breaks in multi-column layout
+- [x] (tag: col-breaks) Forced column breaks in multi-column layout
   Parse `break-before` / `break-after` (`auto`, `avoid`, `column`, `avoid-column`, the `page`
   family treated as `auto` on screen), `break-inside` and the legacy `page-break-*` aliases;
   honour `column` as a forced break when columns are filled and balanced. Layout tests for which
   column a box starts in.
+  Done: `BreakBetween` and `BreakInside` in lode-css parse every CSS Fragmentation 3 value
+  (plus the legacy `page-break-before` / `-after` / `-inside` aliases), cascade and serialize;
+  `page`, `left`, `right`, `recto`, `verso`, `avoid-page`, `region` and `avoid-region` have no
+  effect on screen, and `avoid`, `avoid-column` and `break-inside` are not applied yet. Multicol
+  layout honours `column`, `always` and `all` as forced breaks (also in nested blocks) in both
+  balanced and `column-fill: auto` filling, overflowing past `column-count` up to 1000 columns;
+  a forced break at the start or end is ignored. Tests in `lode-css/tests/multicol.rs`,
+  `lode-css/src/computed_value.rs`, `lode-layout/src/tests/multicol.rs` and
+  `lodestone/tests/multicol.rs`.
 - [ ] (after: col-breaks) Avoiding column breaks: `avoid`, `avoid-column` and `break-inside`
   `break-before` / `break-after: avoid | avoid-column` and `break-inside: avoid | avoid-column`
   are honoured when columns are filled and balanced. Layout tests for an unbreakable box moved to

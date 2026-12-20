@@ -204,6 +204,26 @@ fn lp(v: LengthPercentage) -> String {
     }
 }
 
+fn break_between(v: crate::BreakBetween) -> &'static str {
+    use crate::BreakBetween as B;
+    match v {
+        B::Auto => "auto",
+        B::Avoid => "avoid",
+        B::Always => "always",
+        B::All => "all",
+        B::AvoidPage => "avoid-page",
+        B::Page => "page",
+        B::Left => "left",
+        B::Right => "right",
+        B::Recto => "recto",
+        B::Verso => "verso",
+        B::AvoidColumn => "avoid-column",
+        B::Column => "column",
+        B::AvoidRegion => "avoid-region",
+        B::Region => "region",
+    }
+}
+
 fn anchor_side(s: crate::AnchorSide) -> String {
     match s {
         crate::AnchorSide::Top => "top".into(),
@@ -1060,6 +1080,18 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         match s.box_sizing {
             crate::BoxSizing::ContentBox => "content-box",
             crate::BoxSizing::BorderBox => "border-box",
+        }
+        .into()
+    }),
+    ("break-after", |s, _| break_between(s.break_after).into()),
+    ("break-before", |s, _| break_between(s.break_before).into()),
+    ("break-inside", |s, _| {
+        match s.break_inside {
+            crate::BreakInside::Auto => "auto",
+            crate::BreakInside::Avoid => "avoid",
+            crate::BreakInside::AvoidPage => "avoid-page",
+            crate::BreakInside::AvoidColumn => "avoid-column",
+            crate::BreakInside::AvoidRegion => "avoid-region",
         }
         .into()
     }),
@@ -2131,6 +2163,9 @@ mod tests {
             ("border-image-width", "1"),
             ("box-decoration-break", "slice"),
             ("box-shadow", "none"),
+            ("break-after", "auto"),
+            ("break-before", "auto"),
+            ("break-inside", "auto"),
             ("caret-color", "rgb(0, 0, 0)"),
             ("clip-path", "none"),
             ("color-scheme", "normal"),
