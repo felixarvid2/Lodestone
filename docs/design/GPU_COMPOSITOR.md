@@ -291,15 +291,31 @@ scene. `Compositor::set_scene` keeps the old scene's tiles that the new list pai
   bounds. A changed group push or pop (an opacity, a clip) counts as everything the group holds.
   A list with a backdrop filter, unbalanced groups or an unknown extent damages everything.
 - **Which tiles**: `Scene::damage_from` maps the rectangles to device pixels, with two pixels of
-  slack, for each document layer of two compositor-scrolled scenes. The scenes must have the
-  same scale, page background and layer kinds. Document tiles that miss every rectangle are kept; viewport
-  and thumb layers, and main-thread scenes, are painted again. `CompositorStats::tiles_kept`
-  counts the kept tiles.
+  slack, for each document, sticky and scroll layer of two compositor-scrolled scenes. The
+  scenes must have the same scale, page background and layer kinds. A layer is compared as
+  whole groups: the clips it starts inside go before its items and a `PopClip` after them for
+  each clip it leaves open (the layers next to a scroll or sticky layer start and end inside
+  the clips around it; cut there, every change damaged the whole layer). Tiles that miss every
+  rectangle are kept. A fixed layer or the thumb, painted whole for the viewport, keeps its
+  tiles only when nothing about it changed; main-thread scenes are painted again.
+  `CompositorStats::tiles_kept` counts the kept tiles.
+- **Tiles under way**: a tile still being rasterized for an earlier scene when a new one came
+  is uploaded if none of the changes since touched it (`Compositor::upload` keeps the damage of
+  the last eight scenes; `CompositorStats::tiles_carried`).
+- **Stand-ins**: a changed tile of a layer that is still there is kept aside and drawn where the
+  new scene does not have its tile yet, until that arrives (`CompositorStats::tiles_stale`;
+  `Drawn::holes` counts the tiles a frame left empty). A box's bar that moves with every step of
+  a glide shows a frame late instead of disappearing. Under Xvfb, gliding a box in
+  `lode-shell --window --gpu` left a hole in 1 of 121 frames (the first), where it had left
+  one in 65 of 105.
 - **Tests**: a property test in `lode-paint` makes random edits to random lists (the display
   index test's generator) and checks that no pixel outside the damage changes (narrowing the
   text extents makes it fail). The lode-gpu tests recolour one paragraph of a long page from a
   script (16 of 18 tiles kept) and a box at the right edge of a row (only its tile is painted
-  again), and the frames match the new scene's reference frame exactly.
+  again), and the frames match the new scene's reference frame exactly. They also upload tiles
+  rasterized two lists back (those neither change touched are taken), draw the old tiles until
+  the new ones arrive, and plan the damage of layers inside a scroll layer's clips and of fixed
+  layers.
 
 Limits: a list whose length changed and that differs near both ends damages everything between.
 Text damages a font size beyond its advance on either side.
@@ -320,7 +336,7 @@ rotated box differs between a 240 and a 250 pixel tall frame at the same scroll 
 ## Next steps
 
 1. **More off-thread scrolling**: the scrollable boxes that still go to the view (nested ones,
-   ones under rounded clips, horizontal wheels, smooth wheels in boxes), and frames scrolled
+   ones under rounded clips, horizontal wheels), and frames scrolled
    on the compositor.
 2. **The remaining sticky boxes** (nested, in transformed boxes, with the focused element or an
    `<iframe>` inside) and `content-visibility: auto` on the compositor, and horizontal scrolling

@@ -596,6 +596,101 @@ fn a_new_display_list_keeps_the_tiles_it_does_not_change() {
 }
 
 #[test]
+fn tiles_rasterized_for_an_earlier_list_are_taken_where_it_did_not_change() {
+    let body: String = (0..60)
+        .map(|i| format!("<p id=p{i}>Paragraph {i} of a long page.</p>"))
+        .collect();
+    let mut v = scripted_view(&format!("<body style='margin:0'>{body}</body>"));
+    let (first, vp, fonts) = scene_of(&mut v);
+    let mut c = compositor();
+    c.set_scene(first.clone());
+    let page = Viewport { height: 2200, ..vp };
+    // The tiles are still being rasterized for the first list when two more arrive.
+    let in_flight = first.raster(&fonts, &first.tiles_for(page, 0), page);
+    v.evaluate_script("document.getElementById('p40').style.color = 'red'");
+    v.drain_events();
+    let (second, _, _) = scene_of(&mut v);
+    c.set_scene(second);
+    v.evaluate_script("document.getElementById('p2').style.color = 'blue'");
+    v.drain_events();
+    let (third, _, _) = scene_of(&mut v);
+    c.set_scene(third.clone());
+    let count = in_flight.len();
+    c.upload(in_flight).unwrap();
+    // Those neither change touched are taken; the two changed rows are painted again.
+    let carried = c.stats().tiles_carried as usize;
+    let needed = c.needed_tiles(page, 0);
+    assert_eq!(carried, c.tile_count());
+    assert!(
+        carried > 0 && needed.len() >= 2 && carried + needed.len() == count,
+        "carried {carried}, needed {needed:?} of {count}"
+    );
+    for at in [
+        vp,
+        Viewport {
+            scroll_y: 1360,
+            ..vp
+        },
+    ] {
+        let out = c.render(&fonts, at, 0).unwrap();
+        assert!(out.missing.is_empty());
+        assert_exact(&out.frame, &third, &fonts, at, 0, "carried and new tiles");
+    }
+    // Another page takes only what it paints the same.
+    let stale = third.raster(&fonts, &third.tiles_for(page, 0), page);
+    v.load_html(
+        "<p>Another page</p>",
+        Url::parse("https://gpu.test/b").unwrap(),
+    );
+    v.drain_events();
+    let (other, vp, _) = scene_of(&mut v);
+    c.set_scene(other.clone());
+    c.upload(stale).unwrap();
+    let out = c.render(&fonts, vp, 0).unwrap();
+    assert_exact(&out.frame, &other, &fonts, vp, 0, "another page");
+}
+
+#[test]
+fn a_changed_tile_shows_until_its_successor_arrives() {
+    let body: String = (0..60)
+        .map(|i| format!("<p id=p{i}>Paragraph {i} of a long page.</p>"))
+        .collect();
+    let mut v = scripted_view(&format!("<body style='margin:0'>{body}</body>"));
+    let (first, vp, fonts) = scene_of(&mut v);
+    let at = Viewport {
+        scroll_y: 1360,
+        ..vp
+    };
+    let mut c = compositor();
+    c.set_scene(first.clone());
+    c.render(&fonts, at, 0).unwrap();
+    v.evaluate_script("document.getElementById('p40').style.color = 'red'");
+    v.drain_events();
+    let (changed, _, _) = scene_of(&mut v);
+    c.set_scene(changed.clone());
+    // The new tiles are not there yet: the old ones stand in, not the background.
+    let out = c.composite(at).unwrap();
+    assert!(!out.missing.is_empty());
+    assert!(c.stats().tiles_stale > 0);
+    assert_exact(&out.frame, &first, &fonts, at, 0, "the old tiles");
+    // Then the new tiles replace them.
+    let out = c.render(&fonts, at, 0).unwrap();
+    assert!(out.missing.is_empty());
+    assert_exact(&out.frame, &changed, &fonts, at, 0, "the new tiles");
+    // Another page has none of them.
+    let stale = c.stats().tiles_stale;
+    v.load_html(
+        "<body style='background:#cfc'><p>Another page</p></body>",
+        Url::parse("https://gpu.test/b").unwrap(),
+    );
+    v.drain_events();
+    let (other, _, _) = scene_of(&mut v);
+    c.set_scene(other);
+    c.composite(at).unwrap();
+    assert_eq!(c.stats().tiles_stale, stale);
+}
+
+#[test]
 fn a_change_drops_only_the_tiles_it_touches_in_a_row() {
     // Two tile columns (300 px); a box at the right edge of the first tile row.
     let mut v = scripted_view(

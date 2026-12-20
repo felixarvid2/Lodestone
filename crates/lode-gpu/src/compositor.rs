@@ -1,10 +1,10 @@
 //! Uploading tiles and compositing them.
 
-use crate::scene::BoxScroll;
+use crate::scene::{BoxScroll, DeviceRect};
 use crate::scene::{RasteredTile, Scene, TILE_SIZE, TileKey, Viewport};
 use crate::{GpuContext, GpuError, LayerKind};
 use lode_paint::Image;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 /// How many tiles a compositor keeps by default (256 KiB each, 64 MiB in all). Tiles of the
@@ -28,6 +28,34 @@ pub struct CompositorStats {
     pub tiles_kept: u64,
     /// Tiles a frame needed but did not have (shown as the background).
     pub tiles_missing: u64,
+    /// Tiles rasterized for an earlier scene that the scenes since have not changed, uploaded
+    /// for the one shown.
+    pub tiles_carried: u64,
+    /// Times a frame drew a tile a new display list changed in place of the new one, which it
+    /// did not have yet.
+    pub tiles_stale: u64,
+}
+
+/// How many scenes back a tile rasterized for an earlier scene may come from.
+const HISTORY: usize = 8;
+
+/// What a scene's display list changed of the scene before it, by layer
+/// ([`Scene::damage_from`]).
+type Damage = Vec<Option<Vec<DeviceRect>>>;
+
+/// Whether `damage` leaves tile `key` as it was.
+fn keeps(damage: &Damage, key: &TileKey) -> bool {
+    let t = TILE_SIZE as i64;
+    damage
+        .get(key.layer as usize)
+        .and_then(Option::as_ref)
+        .is_some_and(|rects| {
+            let (left, right) = (key.col as i64 * t, (key.col as i64 + 1) * t);
+            let (top, bottom) = (key.row as i64 * t, (key.row as i64 + 1) * t);
+            !rects
+                .iter()
+                .any(|&(x0, y0, x1, y1)| x0 < right && x1 > left && y0 < bottom && y1 > top)
+        })
 }
 
 /// A composited frame.
@@ -48,6 +76,8 @@ pub struct Composited {
 pub struct Drawn {
     /// The tiles the frame needed but did not have, bottom layer first.
     pub missing: Vec<TileKey>,
+    /// How many of them it left empty: no tile of an earlier display list stood in.
+    pub holes: usize,
     /// As [`Composited::stale`].
     pub stale: bool,
 }
@@ -84,11 +114,13 @@ fn linear(c: u8) -> f64 {
 struct Frame {
     clear: [u8; 4],
     /// The tiles drawn, each with the viewport rectangle `(x, y, width, height)` it is cut to
-    /// (a scroll layer's clip), if any.
-    draws: Vec<(TileKey, Option<[u32; 4]>)>,
+    /// (a scroll layer's clip), if any, and whether it is the stale one.
+    draws: Vec<(TileKey, Option<[u32; 4]>, bool)>,
     /// The viewport size, for the scissor of the other draws.
     size: (u32, u32),
     missing: Vec<TileKey>,
+    /// The missing tiles no stale tile stood in for.
+    holes: usize,
     stale: bool,
 }
 
@@ -129,6 +161,14 @@ pub struct Compositor {
     stats: CompositorStats,
     /// Where scroll layers are scrolled to instead of their painted offsets.
     boxes: BoxScroll,
+    /// The scenes shown before this one, oldest first, each with what the scene after it
+    /// changed: a tile still being rasterized for one of them when the next came is good for
+    /// the current scene if none of the changes since touched it.
+    history: VecDeque<(u64, Damage)>,
+    /// Tiles of earlier scenes that a change made out of date, drawn where the scene shown
+    /// does not have its own tile yet (an old frame of a small change, such as a moved bar,
+    /// rather than a hole), until it has.
+    stale: HashMap<TileKey, GpuTile>,
 }
 
 impl std::fmt::Debug for Compositor {
@@ -191,6 +231,8 @@ impl Compositor {
             budget: DEFAULT_TILE_BUDGET,
             stats: CompositorStats::default(),
             boxes: BoxScroll::new(),
+            history: VecDeque::new(),
+            stale: HashMap::new(),
         };
         compositor.pipeline(wgpu::TextureFormat::Rgba8Unorm)?;
         Ok(compositor)
@@ -285,6 +327,8 @@ impl Compositor {
     /// Shows nothing (white) and drops every tile: for a view with no page to show.
     pub fn clear_scene(&mut self) {
         self.tiles.clear();
+        self.history.clear();
+        self.stale.clear();
         self.scene = None;
     }
 
@@ -293,6 +337,8 @@ impl Compositor {
     pub fn set_scene(&mut self, scene: Arc<Scene>) {
         let Some(old) = self.scene.take() else {
             self.tiles.clear();
+            self.history.clear();
+            self.stale.clear();
             self.scene = Some(scene);
             return;
         };
@@ -301,20 +347,22 @@ impl Compositor {
             return;
         }
         let damage = scene.damage_from(&old);
-        let t = TILE_SIZE as i64;
-        self.tiles.retain(|key, _| {
-            damage
-                .get(key.layer as usize)
-                .and_then(Option::as_ref)
-                .is_some_and(|rects| {
-                    let (left, right) = (key.col as i64 * t, (key.col as i64 + 1) * t);
-                    let (top, bottom) = (key.row as i64 * t, (key.row as i64 + 1) * t);
-                    !rects
-                        .iter()
-                        .any(|&(x0, y0, x1, y1)| x0 < right && x1 > left && y0 < bottom && y1 > top)
-                })
-        });
+        // A changed tile of a layer that is still there stays as a stand-in; the tiles of a
+        // layer that is not are dropped.
+        let fits = |key: &TileKey| matches!(damage.get(key.layer as usize), Some(Some(_)));
+        self.stale.retain(|key, _| fits(key));
+        for (key, tile) in std::mem::take(&mut self.tiles) {
+            if keeps(&damage, &key) {
+                self.tiles.insert(key, tile);
+            } else if fits(&key) {
+                self.stale.insert(key, tile);
+            }
+        }
         self.stats.tiles_kept += self.tiles.len() as u64;
+        if self.history.len() == HISTORY {
+            self.history.pop_front();
+        }
+        self.history.push_back((old.generation(), damage));
         self.scene = Some(scene);
     }
 
@@ -358,18 +406,40 @@ impl Compositor {
             .collect()
     }
 
-    /// Uploads rasterized tiles. Tiles of another scene than the one shown are dropped.
+    /// Whether `tile` shows what scene `generation` (the one shown) paints there: it was
+    /// rasterized for it, or for a recent scene whose successors have not changed it.
+    fn current(&mut self, tile: &RasteredTile, generation: u64) -> bool {
+        if tile.generation == generation {
+            return true;
+        }
+        let Some(from) = self.history.iter().position(|(g, _)| *g == tile.generation) else {
+            return false;
+        };
+        let kept = self
+            .history
+            .range(from..)
+            .all(|(_, damage)| keeps(damage, &tile.key));
+        self.stats.tiles_carried += u64::from(kept);
+        kept
+    }
+
+    /// Uploads rasterized tiles. Tiles of a scene shown before are kept when the scenes since
+    /// have not changed them ([`Scene::damage_from`]); other tiles of another scene are dropped.
     pub fn upload(&mut self, tiles: Vec<RasteredTile>) -> Result<(), GpuError> {
         self.gpu.check_lost()?;
         let Some(generation) = self.scene.as_ref().map(|s| s.generation()) else {
             return Ok(());
         };
-        let device = &self.gpu.device;
+        let tiles: Vec<RasteredTile> = tiles
+            .into_iter()
+            .filter(|t| self.current(t, generation))
+            .collect();
+        let gpu = Arc::clone(&self.gpu);
+        let device = &gpu.device;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         for tile in tiles {
             let (w, h) = (tile.image.width, tile.image.height);
-            if tile.generation != generation
-                || w == 0
+            if w == 0
                 || h == 0
                 || w > TILE_SIZE
                 || h > TILE_SIZE
@@ -427,6 +497,7 @@ impl Compositor {
                     last_used: self.frame,
                 },
             );
+            self.stale.remove(&tile.key);
             self.stats.tiles_uploaded += 1;
         }
         if let Some(e) = pollster::block_on(scope.pop()) {
@@ -514,15 +585,28 @@ impl Compositor {
         };
         // Place the tiles held; note the missing ones.
         let mut missing = Vec::new();
+        let mut holes = 0;
         let mut draws = Vec::with_capacity(keys.len());
         let mut bytes = Vec::with_capacity(keys.len() * INSTANCE_BYTES as usize);
         let t = TILE_SIZE as i64;
         for key in keys {
-            if !self.usable(&key, &vp) {
+            let fresh = self.usable(&key, &vp);
+            if !fresh {
                 missing.push(key);
-                continue;
             }
-            let tile = self.tiles.get_mut(&key).expect("usable tiles are held");
+            let tile = match fresh {
+                true => self.tiles.get_mut(&key).expect("usable tiles are held"),
+                false => match self.stale.get_mut(&key) {
+                    Some(t) if t.viewport.is_none_or(|s| s == (vp.width, vp.height)) => {
+                        self.stats.tiles_stale += 1;
+                        t
+                    }
+                    _ => {
+                        holes += 1;
+                        continue;
+                    }
+                },
+            };
             tile.last_used = frame;
             let (mut x, mut y) = (key.col as i64 * t, key.row as i64 * t);
             let mut clip = None;
@@ -554,7 +638,7 @@ impl Compositor {
             for v in instance {
                 bytes.extend_from_slice(&v.to_le_bytes());
             }
-            draws.push((key, clip));
+            draws.push((key, clip, !fresh));
         }
         self.stats.tiles_missing += missing.len() as u64;
         // The instance buffer grows to the largest frame and is reused.
@@ -578,6 +662,7 @@ impl Compositor {
             draws,
             size: (vp.width, vp.height),
             missing,
+            holes,
             stale,
         }
     }
@@ -624,13 +709,17 @@ impl Compositor {
         pass.set_pipeline(pipeline);
         pass.set_vertex_buffer(0, buffer.slice(..));
         let mut cut = None;
-        for (i, (key, clip)) in frame.draws.iter().enumerate() {
+        for (i, (key, clip, stale)) in frame.draws.iter().enumerate() {
             if *clip != cut {
                 let [x, y, w, h] = clip.unwrap_or([0, 0, frame.size.0, frame.size.1]);
                 pass.set_scissor_rect(x, y, w, h);
                 cut = *clip;
             }
-            pass.set_bind_group(0, &self.tiles[key].bind_group, &[]);
+            let tile = match stale {
+                true => &self.stale[key],
+                false => &self.tiles[key],
+            };
+            pass.set_bind_group(0, &tile.bind_group, &[]);
             let i = i as u32;
             pass.draw(0..6, i..i + 1);
         }
@@ -668,6 +757,7 @@ impl Compositor {
         self.stats.frames += 1;
         Ok(Drawn {
             missing: frame.missing,
+            holes: frame.holes,
             stale: frame.stale,
         })
     }

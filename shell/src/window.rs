@@ -873,9 +873,9 @@ impl ApplicationHandler<Wake> for App {
         {
             let c = gpu.counts();
             eprintln!(
-                "lode-shell: GPU compositor: {} frames ({} with tiles still missing), \
-                 {} scrolls on the compositor thread, {} wheels handed to the view",
-                c.frames, c.frames_missing_tiles, c.scrolls, c.wheels_declined
+                "lode-shell: GPU compositor: {} frames ({} with tiles still missing, {} of them \
+                 with holes), {} scrolls on the compositor thread, {} wheels handed to the view",
+                c.frames, c.frames_missing_tiles, c.frames_with_holes, c.scrolls, c.wheels_declined
             );
         }
     }

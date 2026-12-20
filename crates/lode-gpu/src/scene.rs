@@ -453,10 +453,9 @@ impl Scene {
     /// What tiles of `old` this scene can show: for each of its layers, `None` when none of the
     /// old layer's tiles fit, else the device-pixel rectangles `(x0, y0, x1, y1)` (half-open) of
     /// the layer's surface whose tiles may differ (from [`lode_paint::damage`] of the two
-    /// layers' items). Only
-    /// document layers of two compositor-scrolled scenes at the same scale and background, with
-    /// layers of the same kinds, keep tiles: viewport and thumb layers are small and are painted
-    /// again.
+    /// layers' items). Only layers of two compositor-scrolled scenes at the same scale and
+    /// background, with layers of the same kinds, keep tiles; a fixed layer or the thumb (painted
+    /// whole for the viewport) keeps them only when it did not change at all.
     pub fn damage_from(&self, old: &Scene) -> Vec<Option<Vec<DeviceRect>>> {
         let fits = self.threaded()
             && old.threaded()
@@ -474,12 +473,26 @@ impl Scene {
                         LayerKind::Document | LayerKind::Sticky | LayerKind::Scroll
                     )
                 };
-                if !fits
-                    || !tiled(new.kind)
-                    || new.kind != was.kind
-                    || new.background != was.background
-                {
+                if !fits || new.kind != was.kind || new.background != was.background {
                     return None;
+                }
+                let opens = |scene: &Scene, l: &Layer| {
+                    l.opens
+                        .iter()
+                        .map(|&i| scene.list.items.get(i).cloned())
+                        .collect::<Vec<_>>()
+                };
+                // A fixed layer or the thumb is painted whole for the viewport: its tiles fit
+                // only when nothing about it changed (the thumb is painted at the scene's
+                // offset).
+                if !tiled(new.kind) {
+                    let same = opens(self, new) == opens(old, was)
+                        && self.list.items.get(new.items.clone())
+                            == old.list.items.get(was.items.clone())
+                        && (new.kind != LayerKind::Thumb
+                            || (self.painted_scroll == old.painted_scroll
+                                && self.thumb == old.thumb));
+                    return same.then(Vec::new);
                 }
                 // A sticky layer keeps its tiles only while its group moves the same way.
                 if new.kind == LayerKind::Sticky
@@ -509,22 +522,13 @@ impl Scene {
                     }
                 }
                 // Nor while the clips it is drawn in differ.
-                let opens = |scene: &Scene, l: &Layer| {
-                    l.opens
-                        .iter()
-                        .map(|&i| scene.list.items.get(i).cloned())
-                        .collect::<Vec<_>>()
-                };
                 if opens(self, new) != opens(old, was) {
                     return None;
                 }
-                let (Some(a), Some(b)) = (
-                    old.list.items.get(was.items.clone()),
-                    self.list.items.get(new.items.clone()),
-                ) else {
+                let (Some(a), Some(b)) = (old.whole_items(was), self.whole_items(new)) else {
                     return None;
                 };
-                match lode_paint::damage(a, b) {
+                match lode_paint::damage(&a, &b) {
                     lode_paint::Damage::All => None,
                     lode_paint::Damage::Rects(rects) => {
                         Some(rects.into_iter().map(|r| self.device_rect(r)).collect())
@@ -534,6 +538,30 @@ impl Scene {
             .chain(std::iter::repeat(None))
             .take(self.plan.layers.len())
             .collect()
+    }
+
+    /// Layer `l`'s items as a list of whole groups, for [`lode_paint::damage`]: the clips it
+    /// starts inside, its items, and a `PopClip` for each clip it leaves open (a layer next to a
+    /// sticky or scroll layer starts or ends inside the clips around that layer). `None` when
+    /// its items are not in the list or close more clips than are open.
+    fn whole_items(&self, l: &Layer) -> Option<Vec<lode_paint::DisplayItem>> {
+        use lode_paint::DisplayItem as D;
+        let mut out = l
+            .opens
+            .iter()
+            .map(|&i| self.list.items.get(i).cloned())
+            .collect::<Option<Vec<_>>>()?;
+        let mut open = out.len();
+        for item in self.list.items.get(l.items.clone())? {
+            match item {
+                D::PushClip { .. } => open += 1,
+                D::PopClip => open = open.checked_sub(1)?,
+                _ => {}
+            }
+            out.push(item.clone());
+        }
+        out.extend(std::iter::repeat_n(D::PopClip, open));
+        Some(out)
     }
 
     /// The colour shown where a tile is still missing: the page background over white, as the
@@ -900,6 +928,125 @@ mod tests {
         };
         let keys = s.tiles_for(vp, 16384);
         assert!(!keys.is_empty());
+    }
+
+    #[test]
+    fn a_layer_inside_the_clips_around_a_scroll_layer_keeps_the_tiles_a_change_misses() {
+        use lode_paint::DisplayItem as D;
+        let r = |x: f32, y: f32, c: u8| D::SolidRect {
+            rect: lode_layout::Rect {
+                x,
+                y,
+                width: 20.0,
+                height: 20.0,
+            },
+            color: lode_css::Color {
+                r: c,
+                g: 0,
+                b: 0,
+                a: 255,
+            },
+        };
+        let items = |bar: f32| {
+            vec![
+                // Recoloured with the bar: the layer below changes too.
+                r(0.0, 0.0, bar as u8),
+                D::PushClip {
+                    rect: lode_layout::Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 600.0,
+                        height: 600.0,
+                    },
+                },
+                D::PushScroll {
+                    scroll: lode_paint::ScrollLayer {
+                        node: lode_dom::Document::new().root(),
+                        offset: lode_layout::Point { x: 0.0, y: 0.0 },
+                        port: lode_layout::Rect {
+                            x: 0.0,
+                            y: 0.0,
+                            width: 600.0,
+                            height: 600.0,
+                        },
+                        max_y: 100.0,
+                        chain: true,
+                    },
+                },
+                r(0.0, 0.0, 2),
+                D::PopScroll,
+                D::PopClip,
+                // The box's bar, after its clip: it moves.
+                r(580.0, bar, 3),
+                r(0.0, 900.0, 4),
+            ]
+        };
+        let old = scene(items(0.0));
+        let new = scene(items(200.0));
+        let kinds: Vec<_> = new.plan().layers.iter().map(|l| l.kind).collect();
+        assert_eq!(
+            kinds,
+            [LayerKind::Document, LayerKind::Scroll, LayerKind::Document]
+        );
+        let damage = new.damage_from(&old);
+        // Each layer is whole with the clips it starts in and leaves open.
+        assert!(
+            damage[0].as_ref().is_some_and(|r| !r.is_empty()),
+            "{damage:?}"
+        );
+        assert_eq!(damage[1], Some(Vec::new()));
+        // Only where the bar was and is, not the whole layer.
+        let rects = damage[2].as_ref().expect("the layer keeps tiles");
+        assert!(!rects.is_empty());
+        assert!(
+            rects.iter().all(|&(x0, _, x1, _)| x0 >= 570 && x1 <= 610),
+            "{rects:?}"
+        );
+    }
+
+    #[test]
+    fn a_fixed_layer_keeps_its_tiles_only_while_it_does_not_change() {
+        use lode_paint::DisplayItem as D;
+        let r = |y: f32, c: u8| D::SolidRect {
+            rect: lode_layout::Rect {
+                x: 0.0,
+                y,
+                width: 20.0,
+                height: 20.0,
+            },
+            color: lode_css::Color {
+                r: c,
+                g: 0,
+                b: 0,
+                a: 255,
+            },
+        };
+        let items = |page: u8, fixed: u8| {
+            vec![
+                r(0.0, page),
+                D::PushFixed,
+                r(10.0, fixed),
+                D::PopFixed,
+                r(900.0, 1),
+            ]
+        };
+        let old = scene(items(1, 1));
+        let kinds: Vec<_> = old.plan().layers.iter().map(|l| l.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                LayerKind::Document,
+                LayerKind::Viewport,
+                LayerKind::Document
+            ]
+        );
+        // The page changed under the fixed box: the fixed layer's tiles fit.
+        let damage = scene(items(2, 1)).damage_from(&old);
+        assert!(damage[0].as_ref().is_some_and(|r| !r.is_empty()));
+        assert_eq!(damage[1], Some(Vec::new()));
+        // The fixed box changed: it is painted again.
+        let damage = scene(items(1, 2)).damage_from(&old);
+        assert_eq!(damage[1], None);
     }
 
     #[test]

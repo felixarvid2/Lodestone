@@ -48,6 +48,8 @@ pub struct Wheel {
 pub struct Counts {
     pub frames: u64,
     pub frames_missing_tiles: u64,
+    /// Of those, frames that showed the background for a tile (no older tile stood in).
+    pub frames_with_holes: u64,
     pub scrolls: u64,
     /// Wheels the thread handed back (over a scrollable box).
     pub wheels_declined: u64,
@@ -326,6 +328,9 @@ impl GpuPresenter {
                 }
                 CompositorEvent::Presented(drawn) => {
                     self.counts.frames += 1;
+                    if drawn.holes > 0 {
+                        self.counts.frames_with_holes += 1;
+                    }
                     if !drawn.missing.is_empty() {
                         self.counts.frames_missing_tiles += 1;
                     }
