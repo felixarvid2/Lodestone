@@ -3234,21 +3234,133 @@ fn text_indent_values() {
         one("text-indent: calc(10px + 5px)").text_indent,
         LengthPercentage::Px(15.0)
     );
-    // `hanging` / `each-line` are not supported: invalid.
+    assert!(!one("color: red").text_indent_hanging);
+    assert!(!one("color: red").text_indent_each_line);
+    for (css, hanging, each_line) in [
+        ("text-indent: 12px hanging", true, false),
+        ("text-indent: 12px each-line", false, true),
+        ("text-indent: 12px hanging each-line", true, true),
+        ("text-indent: 12px each-line hanging", true, true),
+        ("text-indent: hanging 12px", true, false),
+        ("text-indent: each-line 12px", false, true),
+        ("text-indent: each-line 12px hanging", true, true),
+        ("text-indent: 25% HANGING Each-Line", true, true),
+    ] {
+        let s = one(css);
+        assert_eq!(s.text_indent_hanging, hanging, "{css}");
+        assert_eq!(s.text_indent_each_line, each_line, "{css}");
+        let want = if css.contains("25%") {
+            LengthPercentage::Percent(25.0)
+        } else {
+            LengthPercentage::Px(12.0)
+        };
+        assert_eq!(s.text_indent, want, "{css}");
+    }
+    // A percentage or `calc()` with the keywords, in either order.
+    let s = one("text-indent: -10% hanging");
+    assert_eq!(s.text_indent, LengthPercentage::Percent(-10.0));
+    assert!(s.text_indent_hanging && !s.text_indent_each_line);
+    let s = one("text-indent: each-line calc(10px + 5%)");
+    assert!(matches!(s.text_indent, LengthPercentage::Calc(_)));
+    assert!(s.text_indent_each_line && !s.text_indent_hanging);
+    // The length is required; each keyword at most once; other values are invalid.
     for bad in [
         "hanging",
-        "10px hanging",
-        "10px each-line",
-        "10px each-line hanging",
         "each-line",
+        "hanging each-line",
+        "10px 10px",
+        "10px hanging hanging",
+        "10px each-line each-line",
+        "10px each-line hanging hanging",
+        "10px hanging each-line each-line",
         "auto",
         "3",
+        "10px, hanging",
     ] {
-        assert_eq!(
-            one(&format!("text-indent: 7px; text-indent: {bad}")).text_indent,
-            LengthPercentage::Px(7.0),
-            "{bad}"
-        );
+        let s = one(&format!("text-indent: 7px hanging; text-indent: {bad}"));
+        assert_eq!(s.text_indent, LengthPercentage::Px(7.0), "{bad}");
+        assert!(s.text_indent_hanging && !s.text_indent_each_line, "{bad}");
+    }
+}
+
+#[test]
+fn text_indent_robustness() {
+    // Malformed and hostile values parse (or not) without panicking, and leave the previous
+    // value in place.
+    for bad in [
+        "hanging(",
+        "10px hanging (",
+        "10px each-line calc(",
+        "10px hanging each-line calc(1px +",
+        "10px hanging\u{0}",
+        "(10px",
+        "10px hanging each-line hanging",
+    ] {
+        let s = one(&format!("text-indent: 7px each-line; text-indent: {bad}"));
+        assert_eq!(s.text_indent, LengthPercentage::Px(7.0), "{bad:?}");
+        assert!(!s.text_indent_hanging && s.text_indent_each_line, "{bad:?}");
+    }
+    // Deeply nested `calc()` is bounded, not a stack overflow.
+    let deep = format!(
+        "text-indent: 7px each-line; text-indent: hanging {}1px{}",
+        "calc(".repeat(10_000),
+        ")".repeat(10_000)
+    );
+    let s = one(&deep);
+    assert!(
+        (s.text_indent_hanging
+            && matches!(s.text_indent, LengthPercentage::Px(x) if x.is_finite()))
+            || (s.text_indent == LengthPercentage::Px(7.0)
+                && !s.text_indent_hanging
+                && s.text_indent_each_line)
+    );
+}
+
+#[test]
+fn text_indent_flags_inherit_and_supports() {
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "text-indent: 10px hanging each-line")],
+    );
+    let inner = el(&mut d, outer, "p", &[]);
+    let reset = el(&mut d, outer, "p", &[("style", "text-indent: initial")]);
+    let inherit = el(&mut d, outer, "p", &[("style", "text-indent: inherit")]);
+    let st = styled_only_style(&d);
+    let i = st.get(inner).unwrap();
+    assert_eq!(i.text_indent, LengthPercentage::Px(10.0));
+    assert!(i.text_indent_hanging && i.text_indent_each_line);
+    let r = st.get(reset).unwrap();
+    assert_eq!(r.text_indent, LengthPercentage::Px(0.0));
+    assert!(!r.text_indent_hanging && !r.text_indent_each_line);
+    let h = st.get(inherit).unwrap();
+    assert_eq!(h.text_indent, LengthPercentage::Px(10.0));
+    assert!(h.text_indent_hanging && h.text_indent_each_line);
+    let v = vp(800.0, 600.0);
+    let red = |q: &str| {
+        p_color(
+            &format!("p {{ color: blue }} @supports {q} {{ p {{ color: red }} }}"),
+            v,
+        ) == RED
+    };
+    for f in [
+        "text-indent: 10px",
+        "text-indent: 10px hanging",
+        "text-indent: 10px each-line",
+        "text-indent: 10px hanging each-line",
+        "text-indent: hanging 10px each-line",
+        "text-indent: each-line 10% hanging",
+    ] {
+        assert!(red(&format!("({f})")), "{f}");
+    }
+    for f in [
+        "text-indent: hanging",
+        "text-indent: 10px hanging hanging",
+        "text-indent: 10px each-line hanging hanging",
+    ] {
+        assert!(!red(&format!("({f})")), "{f}");
     }
 }
 

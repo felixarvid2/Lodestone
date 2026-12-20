@@ -4489,6 +4489,191 @@ fn text_indent_does_not_apply_after_a_forced_break() {
 }
 
 #[test]
+fn text_indent_hanging_indents_every_line_but_the_first() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(
+        body,
+        "p",
+        text_block(80.0, |s| {
+            s.text_indent = LP::Px(16.0);
+            s.text_indent_hanging = true;
+        }),
+    );
+    d.text(p, "abcd efgh ijkl");
+    let t = d.layout();
+    let pb = get(&t, p);
+    assert_eq!(line_texts(pb), ["abcd efgh", "ijkl"]);
+    assert_eq!(pb.lines[0].fragments[0].origin.x, 0.0);
+    assert_eq!(pb.lines[0].rect.width, 80.0);
+    assert_eq!(pb.lines[1].fragments[0].origin.x, 16.0);
+    assert_eq!(pb.lines[1].rect.width, 64.0);
+}
+
+#[test]
+fn text_indent_each_line_indents_the_first_line_after_a_forced_break() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(
+        body,
+        "p",
+        text_block(80.0, |s| {
+            s.text_indent = LP::Px(16.0);
+            s.text_indent_each_line = true;
+        }),
+    );
+    d.text(p, "abcd efgh ijkl");
+    d.el(p, "br", inline());
+    d.text(p, "mnop");
+    let t = d.layout();
+    let pb = get(&t, p);
+    // Soft-wrapped lines are not indented; the line after the forced break is.
+    assert_eq!(line_texts(pb), ["abcd", "efgh ijkl", "mnop"]);
+    assert_eq!(pb.lines[0].fragments[0].origin.x, 16.0);
+    assert_eq!(pb.lines[0].rect.width, 64.0);
+    assert_eq!(pb.lines[1].fragments[0].origin.x, 0.0);
+    assert_eq!(pb.lines[1].rect.width, 80.0);
+    assert_eq!(pb.lines[2].fragments[0].origin.x, 16.0);
+    assert_eq!(pb.lines[2].rect.width, 64.0);
+}
+
+#[test]
+fn text_indent_each_line_indents_after_a_preserved_newline() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(
+        body,
+        "p",
+        text_block(200.0, |s| {
+            s.text_indent = LP::Px(20.0);
+            s.text_indent_each_line = true;
+            s.white_space_collapse = WhiteSpace::PreLine.collapse();
+        }),
+    );
+    d.text(p, "one\ntwo\nthree");
+    let t = d.layout();
+    let pb = get(&t, p);
+    assert_eq!(line_texts(pb), ["one", "two", "three"]);
+    for line in &pb.lines {
+        assert_eq!(line.fragments[0].origin.x, 20.0);
+        assert_eq!(line.rect.width, 180.0);
+    }
+}
+
+#[test]
+fn text_indent_hanging_and_each_line_together() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(
+        body,
+        "p",
+        text_block(80.0, |s| {
+            s.text_indent = LP::Px(16.0);
+            s.text_indent_hanging = true;
+            s.text_indent_each_line = true;
+        }),
+    );
+    d.text(p, "one two three");
+    d.el(p, "br", inline());
+    d.text(p, "four five six");
+    let t = d.layout();
+    let pb = get(&t, p);
+    // The first line of the block and of the paragraph after the break are not indented;
+    // lines after a soft wrap (even after a forced break) are.
+    assert_eq!(line_texts(pb), ["one two", "three", "four five", "six"]);
+    assert_eq!(pb.lines[0].fragments[0].origin.x, 0.0);
+    assert_eq!(pb.lines[0].rect.width, 80.0);
+    assert_eq!(pb.lines[1].fragments[0].origin.x, 16.0);
+    assert_eq!(pb.lines[1].rect.width, 64.0);
+    assert_eq!(pb.lines[2].fragments[0].origin.x, 0.0);
+    assert_eq!(pb.lines[2].rect.width, 80.0);
+    assert_eq!(pb.lines[3].fragments[0].origin.x, 16.0);
+    assert_eq!(pb.lines[3].rect.width, 64.0);
+}
+
+#[test]
+fn text_indent_hanging_and_each_line_with_percentages() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    // 25% of 80 is 20.
+    let hang = d.el(
+        body,
+        "p",
+        text_block(80.0, |s| {
+            s.text_indent = LP::Percent(25.0);
+            s.text_indent_hanging = true;
+        }),
+    );
+    d.text(hang, "abcd efgh ijkl");
+    let each = d.el(
+        body,
+        "p",
+        text_block(80.0, |s| {
+            s.text_indent = LP::Percent(25.0);
+            s.text_indent_each_line = true;
+        }),
+    );
+    d.text(each, "one");
+    d.el(each, "br", inline());
+    d.text(each, "two");
+    let both = d.el(
+        body,
+        "p",
+        text_block(80.0, |s| {
+            s.text_indent = LP::Percent(25.0);
+            s.text_indent_hanging = true;
+            s.text_indent_each_line = true;
+        }),
+    );
+    d.text(both, "one");
+    d.el(both, "br", inline());
+    d.text(both, "two");
+    let t = d.layout();
+    let hb = get(&t, hang);
+    assert_eq!(line_texts(hb), ["abcd efgh", "ijkl"]);
+    assert_eq!(hb.lines[0].fragments[0].origin.x, 0.0);
+    assert_eq!(hb.lines[1].fragments[0].origin.x, 20.0);
+    assert_eq!(hb.lines[1].rect.width, 60.0);
+    let eb = get(&t, each);
+    assert_eq!(eb.lines[0].fragments[0].origin.x, 20.0);
+    assert_eq!(eb.lines[1].fragments[0].origin.x, 20.0);
+    let bb = get(&t, both);
+    assert_eq!(bb.lines[0].fragments[0].origin.x, 0.0);
+    assert_eq!(bb.lines[1].fragments[0].origin.x, 0.0);
+}
+
+#[test]
+fn text_indent_hanging_and_each_line_in_intrinsic_width() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let wrap = d.el(body, "p", block());
+    let ib = |d: &mut Doc, wrap: NodeId, hanging: bool, each_line: bool| {
+        let span = d.el(
+            wrap,
+            "span",
+            ib_with(|s| {
+                s.text_indent = LP::Px(10.0);
+                s.text_indent_hanging = hanging;
+                s.text_indent_each_line = each_line;
+            }),
+        );
+        d.text(span, "abcd");
+        span
+    };
+    let plain = ib(&mut d, wrap, false, false);
+    let hang = ib(&mut d, wrap, true, false);
+    let each = ib(&mut d, wrap, false, true);
+    let both = ib(&mut d, wrap, true, true);
+    let t = d.layout();
+    let w = |n| find_any(get(&t, wrap), n).unwrap().dimensions.content.width;
+    // 4 characters = 32px; only the flags that indent the first line widen it to 42px.
+    assert_eq!(w(plain), 42.0);
+    assert_eq!(w(hang), 32.0);
+    assert_eq!(w(each), 42.0);
+    assert_eq!(w(both), 32.0);
+}
+
+#[test]
 fn text_indent_negative_and_percentage() {
     let mut d = Doc::new();
     let (_, body) = d.html_body();

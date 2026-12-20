@@ -152,7 +152,8 @@ Networking, the JavaScript foundation, Ferrite integration and public API breaks
   already delivered by part 1b (`clear_sees_the_floats_of_an_ancestors_flow`). 7 new layout
   tests, and the nested-float test now expects the outer float to contain the inner one.
 - [x] `text-indent` and `letter-spacing`. Done: first-line indent (length, percentage, calc, negative)
-  and per-cluster spacing in layout widths and painted advances; `hanging` and `each-line` are invalid.
+  and per-cluster spacing in layout widths and painted advances; `hanging` and `each-line` were
+  invalid then (implemented in a later task below).
 
 ## Paint
 
@@ -4498,10 +4499,18 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   box at its end with `contain` or `none` and no longer reaches its ancestors or the page; no
   bounce or glow exists, so `contain` and `none` behave alike. Tests in
   `lode-css/tests/overscroll_behavior.rs` and `lodestone/tests/overscroll_behavior.rs`.
-- [ ] `text-indent` with `hanging` and `each-line`: `hanging` inverts which lines are indented,
+- [x] `text-indent` with `hanging` and `each-line`: `hanging` inverts which lines are indented,
   `each-line` also indents the first line after a forced break (`<br>`, preserved newline), both
   in any order with the length. Remove them from the invalid list. Layout tests for line offsets
   with each combination and percentages.
+  Done: `text-indent: <length-percentage> && hanging? && each-line?` is parsed (each keyword at
+  most once, in any order), cascaded, inherited, serialized (length, then `hanging`, then
+  `each-line`) and reported by `@supports`; the length transitions with matching keywords and is
+  discrete otherwise. Layout applies the indent to the affected lines (`hanging` inverts the set,
+  `each-line` adds the first line after a forced break, not a `::first-line` split) in line
+  offsets, alignment, justification, tab stops, intrinsic widths and shrink-to-fit. Tests in
+  `lode-css/tests/css.rs`, `lode-css/src/computed_value.rs`, `lode-css/src/transition.rs` and
+  `lode-layout/src/tests.rs` (every combination, percentages, preserved newline, intrinsic width).
 - [ ] `text-justify: auto | none | inter-word | inter-character` (inherited, `distribute` as a legacy
   alias): `inter-character` spreads the extra space between grapheme clusters (not inside a
   cluster or ligature), `none` turns justification off, `inter-word` keeps today's behaviour.

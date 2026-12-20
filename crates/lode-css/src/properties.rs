@@ -877,6 +877,8 @@ pub(crate) enum Value {
     /// `zoom` (CSS Viewport 1 §4).
     Zoom(crate::Zoom),
     Lp(Lp),
+    /// `text-indent`: the length-percentage and the `hanging` and `each-line` keywords.
+    TextIndent(Lp, bool, bool),
     /// Horizontal and vertical radius of one corner.
     Radius(Lp, Lp),
     /// Horizontal and vertical `border-spacing`; lengths only, never negative.
@@ -6096,7 +6098,27 @@ fn parse_specified(
             };
             spec(out, Prop::Hyphens, Value::Hyphens(h));
         }
-        "text-indent" => spec(out, Prop::TextIndent, Value::Lp(lp_one(true)?)),
+        "text-indent" => {
+            // `<length-percentage> && hanging? && each-line?` (CSS Text 3 §9.1): the length is
+            // required, each keyword at most once, in any order.
+            let parts = components(toks)?;
+            let mut lp = None;
+            let mut hanging = false;
+            let mut each_line = false;
+            for part in parts {
+                match part {
+                    [t] if kw(t).as_deref() == Some("hanging") && !hanging => hanging = true,
+                    [t] if kw(t).as_deref() == Some("each-line") && !each_line => each_line = true,
+                    _ if lp.is_none() => lp = Some(parse_lp(part, true)?),
+                    _ => return None,
+                }
+            }
+            spec(
+                out,
+                Prop::TextIndent,
+                Value::TextIndent(lp?, hanging, each_line),
+            );
+        }
         "vertical-align" => {
             let v = match toks {
                 [t] if ident(t).is_some() => Value::VerticalAlign(match kw(t)?.as_str() {

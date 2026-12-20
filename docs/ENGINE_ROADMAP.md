@@ -710,11 +710,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   breaking, intrinsic widths and painted glyph advances, also for preserved spaces in `pre`;
   collapsed-away spaces get none. `text-align: justify` adds on top. Percentages are invalid
   (not implemented).
-- `text-indent`: **Implemented** (inherited). A length or percentage (of the block container's
-  content width), also in `calc()`; negative values are allowed. It indents the first line of each
-  block container's inline formatting context only (not lines after a forced break), and is
-  included in the shrink-to-fit width of `inline-block`s (percentages count as 0 there).
-  `hanging` and `each-line` are invalid.
+- `text-indent`: **Implemented** (inherited). `[ <length-percentage> ] && hanging? && each-line?`,
+  in any order; a length or percentage (of the block container's content width), also in `calc()`,
+  and negative values are allowed. Without the keywords it indents the first line of each block
+  container's inline formatting context only; `each-line` also indents the first line after a
+  forced break (`<br>`, a preserved newline), and `hanging` inverts which lines are indented
+  (together with `each-line`: every line after a soft wrap). It is included in the
+  shrink-to-fit width of `inline-block`s for the lines it indents (percentages count as 0 there).
 - Not supported: `env()`, `attr()`, `url()` in `border-image-source` and `mask-image`, `@import ... layer()` / `supports()`.
 - External stylesheets (phase 6 M3.6): **Implemented** (partial, see the deviations). `<link rel=stylesheet href>` (`rel`
   token matching is ASCII case-insensitive; `alternate`, `disabled` and a `type` other than empty or `text/css` are

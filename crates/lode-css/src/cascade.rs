@@ -2480,8 +2480,14 @@ fn compute_element_into(
     s.text_indent = match act(cascaded, Prop::TextIndent) {
         Act::Inherit => parent.text_indent.clone(),
         Act::Initial => LengthPercentage::Px(0.0),
-        Act::Value(Value::Lp(v)) => resolve_lp(v, &ctx),
+        Act::Value(Value::TextIndent(v, _, _)) => resolve_lp(v, &ctx),
         Act::Value(_) => parent.text_indent.clone(),
+    };
+    (s.text_indent_hanging, s.text_indent_each_line) = match act(cascaded, Prop::TextIndent) {
+        Act::Inherit => (parent.text_indent_hanging, parent.text_indent_each_line),
+        Act::Value(Value::TextIndent(_, hanging, each_line)) => (*hanging, *each_line),
+        Act::Initial => (false, false),
+        Act::Value(_) => (parent.text_indent_hanging, parent.text_indent_each_line),
     };
     s.vertical_align = match act(cascaded, Prop::VerticalAlign) {
         Act::Inherit => parent.vertical_align.clone(),

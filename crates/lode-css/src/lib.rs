@@ -3117,8 +3117,13 @@ pub struct ComputedStyle {
     /// Inherited; applies to table cells.
     pub empty_cells: EmptyCells,
     /// First-line indent of a block container; percentages are of its content width. May be
-    /// negative.
+    /// negative. Inherited.
     pub text_indent: LengthPercentage,
+    /// `text-indent: hanging`: inverts which lines `text_indent` indents (inherited).
+    pub text_indent_hanging: bool,
+    /// `text-indent: each-line`: `text_indent` also indents the first line after a forced
+    /// break (inherited).
+    pub text_indent_each_line: bool,
     /// `vertical-align` (not inherited).
     pub vertical_align: VerticalAlign,
     pub list_style_type: ListStyleType,
@@ -3668,6 +3673,8 @@ impl Default for ComputedStyle {
             contain_intrinsic_height: ContainIntrinsic::default(),
             empty_cells: EmptyCells::Show,
             text_indent: LengthPercentage::Px(0.0),
+            text_indent_hanging: false,
+            text_indent_each_line: false,
             vertical_align: VerticalAlign::Baseline,
             list_style_type: ListStyleType::Disc,
             list_style_image: None,
@@ -3998,6 +4005,8 @@ impl ComputedStyle {
             caption_side: parent.caption_side,
             empty_cells: parent.empty_cells,
             text_indent: parent.text_indent.clone(),
+            text_indent_hanging: parent.text_indent_hanging,
+            text_indent_each_line: parent.text_indent_each_line,
             list_style_type: parent.list_style_type.clone(),
             list_style_image: parent.list_style_image.clone(),
             list_style_image_set: parent.list_style_image_set.clone(),
