@@ -16,8 +16,9 @@ Last updated: 2026-12-20
 
 - Milestones: **M1 (minimal pipeline)** is functionally complete; most of **M2 (static web)** and
   **M3 (interactive static web)** is implemented; **M4 (scripted basics)** passes both
-  application tests with scripting enabled, while test262 and WPT through WebDriver are not yet in
-  CI. Timeline: M5 from February to April 2027 and M6 (Ferrite beta) from April to June 2027,
+  application tests with scripting enabled. CI measures [Test262 and selected upstream WPT
+  pages](tests/conformance/README.md) through the script host and WebDriver Classic.
+  Timeline: M5 from February to April 2027 and M6 (Ferrite beta) from April to June 2027,
   estimated from the pace so far ([LONG_TERM_PLAN.md](docs/LONG_TERM_PLAN.md#pace-and-timeline)).
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).

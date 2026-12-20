@@ -171,3 +171,65 @@ jobs:
         with:
           name: fuzz-libfuzzer-artifacts-${{ strategy.job-index }}
           path: fuzz/artifacts
+
+  test262:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      TZ: UTC
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: tc39/test262
+          ref: 2d7b22ad527737bf5017469aacffb5fa7ba19c60
+          path: upstream/test262
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: Swatinem/rust-cache@v2
+      - run: python -m pip install PyYAML==6.0.2
+      - run: cargo build --locked --release -p lode-js --example test262
+      - name: Check host semantics and regression detection
+        run: python tests/conformance/test_runner.py target/release/examples/test262
+      - name: Check the entire Test262 baseline
+        run: python tests/conformance/test262.py upstream/test262 target/release/examples/test262 --jobs 3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test262-results
+          path: test262-results.jsonl
+
+  wpt-webdriver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: web-platform-tests/wpt
+          ref: f85d2804f3a5e92a65afdb3f8d6db6d9eaf3c0c3
+          path: upstream/wpt
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          python -m pip install -r upstream/wpt/tools/wptrunner/requirements.txt \
+            -r upstream/wpt/tools/serve/requirements.txt -e tests/conformance
+      - run: cargo build --locked --release -p lode-webdriver
+      - name: Check Classic commands and isolation
+        run: python tests/conformance/test_driver.py target/release/lode-webdriver
+      - name: Run upstream WPT and check the recorded baseline
+        run: python tests/conformance/run_wpt.py upstream/wpt target/release/lode-webdriver --processes 2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wpt-results
+          path: wpt-results.json

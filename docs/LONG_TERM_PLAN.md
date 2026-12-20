@@ -50,7 +50,7 @@ Status on 2026-12-17 (6280 tests pass, 13 ignored; details in [ENGINE_ROADMAP.md
   contexts per iframe, the core DOM and events, timers, `fetch` and `XMLHttpRequest`, storage,
   `MutationObserver`, `ResizeObserver` and `IntersectionObserver`, autonomous custom elements,
   canvas 2D, an in-memory IndexedDB and many smaller APIs (backlog parts 17 to 27).
-- Missing: test262 and WPT through WebDriver in CI, workers, WebSocket, shadow DOM,
+- Missing: workers, WebSocket, shadow DOM,
   WebAssembly, CSS animations, GPU rendering, process isolation, Ferrite integration.
 
 ## Phases
@@ -101,8 +101,8 @@ Ferrite integration (D14).
 ### D. JavaScript (estimated at 2 to 3 months, phase 7; the M4 application tests took about a week)
 
 Status: the Boa gate and both M4 application tests pass. Scripting is opt-in. The View drives
-DOM events, timers, animation frames and post-layout observers. Open for the M4 exit test:
-test262 and WPT through WebDriver in CI. The remaining platform gaps are tracked in
+DOM events, timers, animation frames and post-layout observers. CI checks the M4
+[Test262 and WebDriver baselines](../tests/conformance/README.md). The remaining platform gaps are tracked in
 [JS_GATE.md](design/JS_GATE.md).
 
 - The Boa evaluation gate (D11): startup, DOM micro-benchmark, memory per wrapper, interrupts.
@@ -139,7 +139,8 @@ scripts, in a sandboxed renderer. Estimated February to April 2027 (see
 ### G. Conformance (continuous)
 
 Status: html5lib parsing (1877 pass) and a 1000-test WPT CSS reftest subset (871 pass, floor
-869) run in CI with pass-count floors; no other WPT suites and no test262 yet.
+869) run in CI with pass-count floors. The M4 jobs also run Test262 and an upstream WPT
+selection including scripted DOM, Fetch and HTML tests. Whole-suite WPT measurement remains open.
 
 - Run the relevant web-platform-tests directories (CSS, DOM, HTML parsing, fetch) in CI and
   track pass rates per area.
@@ -207,7 +208,7 @@ What the slope does not carry over to:
 
 | Milestone | What remains for its exit test (COMPETITIVE_ENGINE_PLAN section 8) | Estimate | Estimate of 2026-12-07/08 |
 |---|---|---|---|
-| M4 Scripted basics | test262 in CI with a baseline; WPT run through WebDriver with a recorded baseline | January 2027 | within M4 to M6 |
+| M4 Scripted basics | Test262 in CI and a WebDriver baseline for selected WPT pages | December 2026 | within M4 to M6 |
 | M5 Modern sites | incremental relayout (step 7); a renderer process with a Linux sandbox; a wgpu compositor with off-thread scrolling; CSS animations; inline SVG; a 100-page site corpus at 80 percent usable | February to April 2027 | July to September 2027 |
 | M6 Ferrite beta | the opt-in engine in Ferrite (D14, needs the owner's approval) | April to June 2027 | September to December 2027 |
 | M7 Application web | workers, service workers, WebSocket, shadow DOM, editing; an async network service with HTTP/2; WPT at 75 percent of all subtests; test262 at 90 percent; a 1000-page corpus at 85 percent | late 2027 to early 2028 | 2 to 3 years |

@@ -2,7 +2,7 @@
 
 ## Status
 
-Last updated: 2026-12-19
+Last updated: 2026-12-20
 
 - Module loading, part 32 (2026-12-19). Five groups passed with Chromium 156.0.8078.79
   and Lodestone using the same files in `tests/compat/modules/`. Run
@@ -387,6 +387,14 @@ Findings of the first runs: `sniff` (seed 1, iteration 53) found that `mime_esse
 `only_http_whitespace_is_trimmed_around_the_type` and `sniff_target_hostile_declared_types`. The `url_policy` and
 `redirects` runs found no engine bug (the failures were three wrong expectations in the checks: `blob:` URLs take the
 origin of their inner URL, and an `http` to `https` upgrade maps the default ports 80 and 443 to each other).
+
+### M4 conformance checks
+
+The [reproduction guide](../tests/conformance/README.md) covers the pinned Test262
+checkout, local WebDriver service, upstream wptrunner product and both CI jobs. Each job
+publishes the raw results even on a regression. The WPT job measures scripted pages and
+reference pairs separately from the vendored CSS tests below. Counts from the two
+runners can overlap and should never be added together.
 
 ### WPT CSS reftests
 

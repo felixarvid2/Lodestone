@@ -1468,6 +1468,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "lode-webdriver"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "lode-net",
+ "lodestone",
+ "png",
+ "serde_json",
+]
+
+[[package]]
 name = "lodestone"
 version = "0.1.0"
 dependencies = [
