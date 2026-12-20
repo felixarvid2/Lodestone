@@ -127,6 +127,7 @@ enum Msg {
         dy: i32,
         smooth: bool,
     },
+    Glide(i32),
     Resize(u32, u32),
     Redraw,
     Tiles(Vec<RasteredTile>),
@@ -403,6 +404,13 @@ impl CompositorThread {
         });
     }
 
+    /// Glides the page by `dy` device px over [`SMOOTH_SCROLL`] (from where a glide under way
+    /// is going), if the last commit allows the thread to scroll: a scroll key the view need
+    /// not see.
+    pub fn smooth_scroll_by(&self, dy: i32) {
+        let _ = self.tx.send(Msg::Glide(dy));
+    }
+
     /// The output's new size in device px.
     pub fn resize(&self, width: u32, height: u32) {
         let _ = self.tx.send(Msg::Resize(width, height));
@@ -514,6 +522,7 @@ impl State {
                     }
                     Msg::ScrollBy(dy) => draw |= self.scroll_by(dy),
                     Msg::WheelAt { x, y, dy, smooth } => draw |= self.wheel_at(x, y, dy, smooth),
+                    Msg::Glide(dy) => self.glide_by(dy),
                     Msg::Resize(w, h) => {
                         self.size = (w, h);
                         if let Output::Window(surface) = &mut self.output {
@@ -605,18 +614,29 @@ impl State {
         if !smooth {
             return self.scroll_by(dy);
         }
-        // Glide from here to where the page was going plus `dy`.
+        self.glide_by(dy);
+        false
+    }
+
+    /// Starts a glide from here to where the page was going plus `dy`, if the thread may
+    /// scroll.
+    fn glide_by(&mut self, dy: i32) {
+        let Some(max) = self.limit else {
+            return;
+        };
+        if !self.compositor.scene().is_some_and(|s| s.threaded()) {
+            return;
+        }
         let goal = self
             .glide
             .map_or(self.scroll.1, |g| g.to)
             .saturating_add(dy);
-        let to = goal.clamp(0, self.limit.unwrap_or(0).max(0));
+        let to = goal.clamp(0, max.max(0));
         self.glide = (to != self.scroll.1).then(|| Glide {
             from: self.scroll.1,
             to,
             start: Instant::now(),
         });
-        false
     }
 
     /// Scrolls by `dy` within the limit (from where a glide was going, which it ends);

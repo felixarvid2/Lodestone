@@ -60,6 +60,22 @@ pub struct Committer {
     /// `scroll_limit` and scale of the last commit: whether a wheel may go to the thread.
     limit: Option<f32>,
     scale: f32,
+    /// The last commit's `key_page`: whether scroll keys may go to the thread.
+    key_page: Option<f32>,
+    /// The input the view had taken when the last commit was painted (see
+    /// [`GpuPresenter::key_scroll`]).
+    epoch: u64,
+}
+
+/// A scroll key the compositor thread may take ([`GpuPresenter::key_scroll`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum KeyScroll {
+    /// Lines of [`lodestone::KEY_LINE_PX`] (ArrowDown is 1, ArrowUp -1).
+    Lines(f32),
+    /// Pages (PageDown and Space are 1, PageUp and Shift + Space -1).
+    Pages(f32),
+    /// To the end (End) or the start (Home).
+    Edge { end: bool },
 }
 
 /// A [`Committer`] shared between the window and the view's thread.
@@ -68,12 +84,14 @@ pub type SharedCommitter = Arc<Mutex<Committer>>;
 impl Committer {
     /// Shows `snapshot` (white without one) from the next frame on.
     /// `seen` is the `seq` of the last compositor scroll the view adopted before `snapshot`
-    /// was taken.
-    pub fn commit(&mut self, snapshot: Option<PaintSnapshot>, seen: u64) {
+    /// was taken, `epoch` the input it had taken.
+    pub fn commit(&mut self, snapshot: Option<PaintSnapshot>, seen: u64, epoch: u64) {
+        self.epoch = epoch;
         let Some(s) = snapshot else {
             let scene = Arc::new(Scene::blank(self.scale));
             self.scene = Some(scene.clone());
             self.limit = None;
+            self.key_page = None;
             self.handle.commit(Commit {
                 scene,
                 fonts: None,
@@ -103,6 +121,7 @@ impl Committer {
         };
         self.scene = Some(scene.clone());
         self.limit = s.scroll_limit;
+        self.key_page = s.key_page;
         self.scale = s.scale;
         self.handle.commit(Commit {
             scene,
@@ -168,6 +187,8 @@ impl GpuPresenter {
             scene: None,
             limit: None,
             scale: 1.0,
+            key_page: None,
+            epoch: 0,
         }));
         Ok(GpuPresenter {
             thread,
@@ -204,7 +225,38 @@ impl GpuPresenter {
     /// each offset [`Self::news`] reports at once.
     pub fn commit(&mut self, snapshot: Option<PaintSnapshot>) {
         let seen = self.seen;
-        self.lock().commit(snapshot, seen);
+        self.lock().commit(snapshot, seen, 0);
+    }
+
+    /// Sends a scroll key to the compositor thread, which glides the page, if the last commit
+    /// allows it (`PaintSnapshot::key_page`) and was painted after the view took the input
+    /// `epoch` the window has posted so far (a click since may have focused a field); `false`
+    /// sends the key to the view instead.
+    pub fn key_scroll(&mut self, key: KeyScroll, epoch: u64) -> bool {
+        let (page, scale, at) = {
+            let c = self.lock();
+            (c.key_page.filter(|_| c.limit.is_some()), c.scale, c.epoch)
+        };
+        let Some(page) = page.filter(|p| p.is_finite() && at == epoch) else {
+            return false;
+        };
+        let css = match key {
+            KeyScroll::Lines(n) => n * lodestone::KEY_LINE_PX,
+            KeyScroll::Pages(n) => n * page,
+            // Past either end: the thread stops at the limit.
+            KeyScroll::Edge { end } => {
+                if end {
+                    1.0e7
+                } else {
+                    -1.0e7
+                }
+            }
+        };
+        let dy = (css * scale).round();
+        if dy.is_finite() && dy != 0.0 {
+            self.thread.smooth_scroll_by(dy as i32);
+        }
+        true
     }
 
     /// Sends a wheel of `dy` CSS px at the viewport point `(x, y)` (CSS px) to the compositor

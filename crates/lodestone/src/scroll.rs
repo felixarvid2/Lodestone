@@ -571,8 +571,8 @@ impl Page {
     /// Whether a compositor may scroll the page by itself for a wheel outside
     /// [`wheel_regions`](Self::wheel_regions): no script listener that may cancel `wheel`
     /// (passive ones see the wheel afterwards, through [`crate::View::wheel_scrolled_at`]), no
-    /// box the user can scroll that the regions cannot follow, no frame document (which takes
-    /// the wheel first), no viewport snapping and nothing painted for the current offset.
+    /// box the user can scroll or `<iframe>` (whose document takes the wheel first) that the
+    /// regions cannot follow, no viewport snapping and nothing painted for the current offset.
     pub(crate) fn compositor_scrollable(&self) -> bool {
         !self
             .script
@@ -580,22 +580,41 @@ impl Page {
             .is_some_and(|s| s.blocks_wheel(&self.document))
             && !self.has_viewport_effects
             && (self.bar_items == 0 || !self.viewport_bar_moves())
-            && self.subframes.is_empty()
             && !self.snaps.snaps_viewport()
             && self.wheel_regions().is_some()
     }
 
+    /// Whether the scroll keys may scroll the page on a compositor that may scroll it for
+    /// wheels: nothing has focus (the keys then scroll only the page), the document is not in
+    /// design mode (they would move its caret) and no script listener may cancel `keydown` or
+    /// `keypress`.
+    pub(crate) fn compositor_keys(&self) -> bool {
+        self.document.focus().is_none()
+            && self.focused_frame.is_none()
+            && !self.subframes.has_focus()
+            && !self.document.design_mode()
+            && !self
+                .script
+                .as_ref()
+                .is_some_and(|s| s.blocks_keys(&self.document))
+    }
+
     /// Where a wheel goes to a box rather than the page: the visible padding box (document CSS
-    /// px) of each scroll container the user can scroll. `None` when one is placed where a
+    /// px) of each scroll container the user can scroll, and the visible border box of each
+    /// `<iframe>` (its document takes the wheel first). `None` when one is placed where a
     /// compositor cannot tell (under a transform or in a `position: fixed` box), or past
     /// [`MAX_WHEEL_REGIONS`].
     pub(crate) fn wheel_regions(&self) -> Option<Vec<lode_layout::Rect>> {
         let mut out = Vec::new();
-        for (node, c) in &self.scrollers {
-            if !(c.user_x || c.user_y) {
-                continue;
-            }
-            let f = self.frames.get(node)?;
+        let boxes = self
+            .scrollers
+            .iter()
+            .filter(|(_, c)| c.user_x || c.user_y)
+            .map(|(node, _)| (node, self.frames.get(node)));
+        // An iframe without a box takes no wheel.
+        let frames = self.frame_boxes.iter().map(|(node, f)| (node, Some(f)));
+        for (node, f) in boxes.chain(frames) {
+            let f = f?;
             let fixed = std::iter::once(*node)
                 .chain(self.document.ancestors(*node))
                 .any(|n| {

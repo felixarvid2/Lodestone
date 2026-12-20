@@ -818,6 +818,10 @@ fn a_smooth_wheel_glides_to_its_offset_and_a_second_one_adds_to_it() {
     t.scroll_by(-50);
     complete_frame(&t, 250, &mut scrolled);
     assert_eq!(scrolled.last(), Some(&250));
+    // A scroll key (Home) glides too, and stops at the start.
+    t.smooth_scroll_by(-10_000);
+    complete_frame(&t, 0, &mut scrolled);
+    assert_eq!(scrolled.last(), Some(&0));
 }
 
 #[test]
@@ -894,8 +898,15 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
             false,
         ),
         (
-            "an iframe",
+            "an iframe (a wheel region)",
             format!("<iframe srcdoc='<p>x'></iframe>{long}"),
+            true,
+        ),
+        (
+            "an iframe under a transform",
+            format!(
+                "<div style='transform:scale(0.5)'><iframe srcdoc='<p>x'></iframe></div>{long}"
+            ),
             false,
         ),
     ];
@@ -921,6 +932,21 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
     assert_eq!(s.wheel_regions.len(), 1, "{s:?}");
     let r = s.wheel_regions[0];
     assert_eq!((r.x, r.y, r.width, r.height), (0.0, 30.0, 300.0, 50.0));
+    // So is an iframe's border box (its document takes the wheel first), clipped by the box
+    // around it.
+    let mut v = view(
+        300,
+        200,
+        1.0,
+        &format!(
+            "<body style='margin:0'><div style='margin-top:40px;height:60px;overflow:hidden'>             <iframe srcdoc='<p>x' style='display:block;width:100px;height:100px;border:2px solid'>             </iframe></div>{long}</body>"
+        ),
+    );
+    let s = v.paint_snapshot().expect("a page");
+    assert!(s.scroll_limit.is_some(), "{s:?}");
+    assert_eq!(s.wheel_regions.len(), 1, "{s:?}");
+    let r = s.wheel_regions[0];
+    assert_eq!((r.x, r.y, r.width, r.height), (0.0, 40.0, 104.0, 60.0));
     // A script listener that may cancel `wheel` keeps the scrolling on the view; passive ones
     // see the wheel afterwards.
     let scripted = [

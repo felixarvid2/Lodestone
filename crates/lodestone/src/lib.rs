@@ -137,7 +137,7 @@ pub use fonts::FontStats;
 pub use frame_script::MAX_SCRIPTED_FRAMES;
 pub use frames::FrameHit;
 pub use images::ImageStats;
-pub use keyboard::Key;
+pub use keyboard::{Key, LINE_PX as KEY_LINE_PX};
 pub use lode_html::Encoding;
 pub use lode_js::ConsoleLevel;
 pub use lode_layout::LayoutTimings;
@@ -951,6 +951,12 @@ pub struct PaintSnapshot {
     /// containers the user can scroll, in document CSS px (they move with the page). A wheel
     /// over one goes to the view, which scrolls the box (or chains to the page).
     pub wheel_regions: Vec<Rect>,
+    /// With a [`scroll_limit`](Self::scroll_limit): `Some(page)` when the scroll keys may
+    /// scroll the page on the compositor too, `page` being the CSS px of PageDown and Space
+    /// (ArrowDown is [`KEY_LINE_PX`], Home and End go to the ends). Nothing has focus, the
+    /// document is not in design mode, and no script listener may cancel `keydown` or
+    /// `keypress`; the view need not see such a key.
+    pub key_page: Option<f32>,
 }
 
 impl fmt::Debug for PaintSnapshot {
@@ -965,6 +971,7 @@ impl fmt::Debug for PaintSnapshot {
             .field("thumb", &self.thumb)
             .field("scroll_limit", &self.scroll_limit)
             .field("wheel_regions", &self.wheel_regions.len())
+            .field("key_page", &self.key_page)
             .finish()
     }
 }
@@ -1092,6 +1099,8 @@ struct Page {
     bar_items: usize,
     /// Where the scroll containers are in the painted (scrolled) tree, for their scrollbars.
     frames: std::collections::HashMap<lode_dom::NodeId, lode_layout::ScrollFrame>,
+    /// Where each `<iframe>` with a box is (border box), for a compositor's wheel regions.
+    frame_boxes: std::collections::HashMap<lode_dom::NodeId, lode_layout::ScrollFrame>,
     /// The scroll containers in tree order.
     scroll_order: Vec<lode_dom::NodeId>,
     /// The declarative refresh the page asked for at build time, until it fires or is cancelled.
@@ -1252,6 +1261,11 @@ impl Page {
         } else {
             self.frames.clear();
         }
+        self.frame_boxes = if self.subframes.is_empty() {
+            Default::default()
+        } else {
+            lode_layout::box_frames(tree, &self.subframes.nodes().collect())
+        };
         let (mut list, hits) = lode_paint::build_display_list_with_frames(
             tree,
             &self.images.backgrounds,
@@ -3068,6 +3082,8 @@ impl View {
                 thumb: page.viewport_thumb(),
                 scroll_limit: page.compositor_scrollable().then_some(max_scroll),
                 wheel_regions: page.wheel_regions().unwrap_or_default(),
+                key_page: (page.compositor_scrollable() && page.compositor_keys())
+                    .then(|| self.key_page_px(&[])),
             });
         self.record_paint_timings();
         snapshot
@@ -4358,6 +4374,7 @@ impl View {
             bars: Vec::new(),
             bar_items: 0,
             frames: Default::default(),
+            frame_boxes: Default::default(),
             scroll_order: Vec::new(),
             refresh: None,
             favicon: None,

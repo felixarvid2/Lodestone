@@ -91,9 +91,8 @@ of M5.
   rasterize the pages it passed.
 - **When the compositor may scroll**: `PaintSnapshot::scroll_limit` is `Some(max)` when a wheel
   outside the page's scrollable boxes can only scroll the page. That means no script listener that
-  may cancel `wheel` (see below), no box the user can scroll that the compositor cannot locate
-  (see "Scrollable boxes"), no `<iframe>`
-  document (it takes the wheel first), no viewport scroll snapping, and nothing painted for the
+  may cancel `wheel` (see below), no box the user can scroll or `<iframe>` that the compositor
+  cannot locate (see "Scrollable boxes"), no viewport scroll snapping, and nothing painted for the
   current offset except the page's own scrollbar thumb. Otherwise the wheel goes to the view as
   before and the compositor shows the offset the view commits.
 - **Scrollable boxes**: `PaintSnapshot::wheel_regions` lists the visible padding box (document
@@ -101,8 +100,9 @@ of M5.
   `scroll`). The thread hit-tests each wheel (`CompositorThread::wheel_at`) against them at its
   own offset. Over a box it hands the wheel back (`CompositorEvent::Wheel` with `taken: false`)
   and the shell gives it to the view, after the offset, so the box scrolls or chains to the page
-  as before. A box under a transform or in a `position: fixed` box, or more than 256 boxes, keep
-  all wheels on the view.
+  as before. An `<iframe>`'s visible border box is a region too: its document takes the wheel
+  first. A box or frame under a transform or in a `position: fixed` box, or more than 256 of
+  them, keep all wheels on the view. Keys go to the view while a frame's document has focus.
 - **Scripts**: a `wheel` or `mousewheel` listener on a node or `window` holds the wheel back unless
   it is passive; event handlers (`onwheel`, also as a content attribute whose handler was not
   created yet) are never passive. Listeners that leave `passive` out on `window`, the document,
@@ -124,6 +124,15 @@ of M5.
   while it glides). Another wheel adds to where the glide is going, an instant scroll starts from
   there, and a commit that moved the page elsewhere stops it. A touchpad's pixel deltas scroll at
   once.
+- **Scroll keys**: `PaintSnapshot::key_page` is `Some(page)` when the page scrolls on the
+  compositor, nothing has focus, the document is not in design mode and no script listener may
+  cancel `keydown` or `keypress` (as for `wheel`, with the `onkeydown` and `onkeypress`
+  attributes). The shell then sends ArrowUp and ArrowDown (40 px), PageUp, PageDown and Space
+  (`page`, 90% of the viewport), Home and End to the thread as glides
+  (`CompositorThread::smooth_scroll_by`), and the view never sees them. A view on its worker may
+  not have painted the input the window posted last (a click that focused a field): the shell
+  counts the inputs it posts, and the commit carries the count the view had taken, so keys go to
+  the thread only when the two agree.
 - **The scrollbar thumb**: the shell's overlay scrollbars would make every long page depend on
   the offset. When the viewport's bar (the last one painted) is unclipped and has a transparent
   track, `PaintSnapshot::thumb` names its items and how far it moves per pixel of scroll. The
@@ -152,7 +161,7 @@ page on the compositor thread at once, and the background the callback set after
 at the scrolled offset.
 
 Limits: input that is not a compositor scroll (keys, wheels over scrollable boxes, clicks) waits
-for the worker, as it must: it can change what the page shows. Keys, scrollbar
+for the worker, as it must: it can change what the page shows. Keys with focus or key listeners, scrollbar
 dragging, script-driven smooth scrolling (`scroll-behavior`) and horizontal scrolling go through
 the view. Each view scroll that
 patches the scrollbar copies the display list while the compositor holds it.
@@ -200,7 +209,7 @@ rotated box differs between a 240 and a 250 pixel tall frame at the same scroll 
 ## Next steps
 
 1. **More off-thread scrolling**: scrollable boxes scrolled on the compositor (a layer per box,
-   instead of handing their wheels to the view), frames and keyboard scrolling.
+   instead of handing their wheels to the view), and frames scrolled on the compositor.
 2. **Compositor-side scrollbars and sticky boxes**, so those pages scroll off the main thread.
 3. **Horizontal damage** (only the changed tiles of a row).
 4. **Layers for transforms and opacity**: transitions of `transform` and `opacity` animate on the

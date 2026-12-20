@@ -1,6 +1,7 @@
 //! Window mode: a winit window showing `View::render()` through softbuffer, or with `--gpu`
 //! the view's paint snapshot through the wgpu compositor (see the `gpu` module).
 
+use crate::gpu::KeyScroll;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
@@ -47,6 +48,9 @@ struct Worker {
     /// The pointer move posted last, while nothing was posted after it: later moves replace
     /// it until the worker takes it, so a busy worker sees only the latest.
     last_move: Option<Arc<Mutex<Option<InputEvent>>>>,
+    /// Inputs and commands posted that may change what keys do (all but pointer moves and
+    /// the compositor's wheels and offsets), counted.
+    epoch: u64,
 }
 
 /// What the window and the view's worker share.
@@ -59,6 +63,8 @@ struct Shared {
     notify: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Operations posted and not started.
     queued: usize,
+    /// The [`Worker::epoch`] of the last such input the view has taken.
+    done_epoch: u64,
 }
 
 /// What the view had to say after a batch of operations (what `sync_events` reads).
@@ -129,7 +135,17 @@ impl WindowView {
     fn post(&mut self, f: impl FnOnce(&mut View) + Send + 'static) {
         match self {
             Self::Local(view) => f(view),
-            Self::Worker(w) => w.send(Box::new(f)),
+            Self::Worker(w) => w.send_marked(Box::new(f)),
+        }
+    }
+
+    /// The inputs posted so far that may change what keys do; a commit painted after the view
+    /// took them all carries the same count. Always 0 for a local view, which takes each at
+    /// once.
+    fn epoch(&self) -> u64 {
+        match self {
+            Self::Local(_) => 0,
+            Self::Worker(w) => w.epoch,
         }
     }
 
@@ -157,7 +173,7 @@ impl WindowView {
             w.last_move = Some(slot);
             return;
         }
-        w.send(Box::new(move |v| v.send_input(event)));
+        w.send_marked(Box::new(move |v| v.send_input(event)));
     }
 
     /// Has the worker run a batch (and report) if nothing is queued; nothing for a local view.
@@ -217,6 +233,17 @@ impl Worker {
         self.lock().queued += 1;
         self.tx.send(op).expect("view worker stopped");
     }
+
+    /// Sends `op` as a new [`epoch`](Self::epoch).
+    fn send_marked(&mut self, op: Operation) {
+        self.epoch += 1;
+        let epoch = self.epoch;
+        let shared = Arc::clone(&self.shared);
+        self.send(Box::new(move |v| {
+            op(v);
+            shared.lock().unwrap_or_else(|e| e.into_inner()).done_epoch = epoch;
+        }));
+    }
 }
 
 /// The worker's loop: runs the operations queued, then reports (and commits) once per batch.
@@ -242,15 +269,15 @@ fn work(
             next = commands.try_recv().ok();
         }
         let report = Report::of(&mut view);
-        let (committer, notify) = {
+        let (committer, notify, epoch) = {
             let s = lock();
-            (s.committer.clone(), s.notify.clone())
+            (s.committer.clone(), s.notify.clone(), s.done_epoch)
         };
         if let Some(c) = committer {
             let snapshot = view.paint_snapshot();
             c.lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .commit(snapshot, adopted);
+                .commit(snapshot, adopted, epoch);
         }
         if reports.send(report).is_err() {
             break;
@@ -298,6 +325,7 @@ pub fn run(options: &crate::Options) -> Result<(), String> {
             shared,
             reports,
             last_move: None,
+            epoch: 0,
         });
         let result = show(view, options);
         worker.join().map_err(|_| "view worker panicked")?;
@@ -590,6 +618,7 @@ impl App {
                     text: c.to_string(),
                 });
             }
+            Key::Named(named) if self.compositor_key(*named) => {}
             Key::Named(named) => {
                 let key = match named {
                     NamedKey::Backspace => EngineKey::Backspace,
@@ -642,6 +671,34 @@ impl App {
 
     /// Reads the compositor thread's news: the view adopts the offset it scrolled to, and a
     /// failure falls back to the CPU frame.
+    /// Sends a scroll key to the compositor thread if the page lets it take keys; whether it
+    /// did (the view does not see the key).
+    fn compositor_key(&mut self, key: NamedKey) -> bool {
+        let shift = self.modifiers.shift_key();
+        if self.modifiers.control_key() || self.modifiers.alt_key() || self.modifiers.super_key() {
+            return false;
+        }
+        let scroll = match key {
+            NamedKey::ArrowDown if !shift => KeyScroll::Lines(1.0),
+            NamedKey::ArrowUp if !shift => KeyScroll::Lines(-1.0),
+            NamedKey::PageDown if !shift => KeyScroll::Pages(1.0),
+            NamedKey::PageUp if !shift => KeyScroll::Pages(-1.0),
+            NamedKey::Space => KeyScroll::Pages(if shift { -1.0 } else { 1.0 }),
+            NamedKey::Home if !shift => KeyScroll::Edge { end: false },
+            NamedKey::End if !shift => KeyScroll::Edge { end: true },
+            _ => return false,
+        };
+        let epoch = self.view.epoch();
+        let Some(Gfx {
+            presenter: Presenter::Gpu(gpu),
+            ..
+        }) = &mut self.gfx
+        else {
+            return false;
+        };
+        gpu.key_scroll(scroll, epoch)
+    }
+
     fn compositor_news(&mut self) {
         let Some(Gfx {
             presenter: Presenter::Gpu(gpu),
@@ -971,6 +1028,7 @@ mod tests {
             shared,
             reports,
             last_move: None,
+            epoch: 0,
         });
         (view, thread)
     }

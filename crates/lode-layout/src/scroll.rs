@@ -243,6 +243,30 @@ fn intersect(a: Option<Rect>, b: Rect) -> Rect {
 /// `visible`) on the respective axis; `overflow-clip-margin`, `border-radius` and `clip-path` of
 /// the ancestors are not taken into account.
 pub fn scroll_frames(tree: &LayoutTree) -> HashMap<NodeId, ScrollFrame> {
+    frames_where(tree, |b, frame| {
+        container_of(b, frame).map(|c| (c.node, placed(b, frame).padding_box()))
+    })
+}
+
+/// Where the boxes of the elements `nodes` are in `tree`, as for [`scroll_frames`] but with the
+/// border box as the `port` (for an element with several boxes, the last in tree order).
+pub fn box_frames(
+    tree: &LayoutTree,
+    nodes: &std::collections::HashSet<NodeId>,
+) -> HashMap<NodeId, ScrollFrame> {
+    frames_where(tree, |b, frame| {
+        b.node
+            .filter(|n| nodes.contains(n))
+            .map(|n| (n, placed(b, frame).border_box()))
+    })
+}
+
+/// A [`ScrollFrame`] for each box `pick` names (an element and a rectangle, given the box and
+/// the document position of its parent's content-box origin).
+fn frames_where(
+    tree: &LayoutTree,
+    pick: impl Fn(&LayoutBox, Point) -> Option<(NodeId, Rect)>,
+) -> HashMap<NodeId, ScrollFrame> {
     const BIG: f32 = 1.0e9;
     let mut out = HashMap::new();
     // (box, clip, transformed, document position of its parent's content-box origin)
@@ -253,11 +277,11 @@ pub fn scroll_frames(tree: &LayoutTree) -> HashMap<NodeId, ScrollFrame> {
         .collect();
     while let Some((b, clip, transformed, frame)) = stack.pop() {
         let transformed = transformed || !b.style.transform.is_empty();
-        if let Some(c) = container_of(b, frame) {
+        if let Some((node, port)) = pick(b, frame) {
             out.insert(
-                c.node,
+                node,
                 ScrollFrame {
-                    port: placed(b, frame).padding_box(),
+                    port,
                     clip,
                     transformed,
                 },
