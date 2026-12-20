@@ -469,9 +469,18 @@ impl ComputedStyle {
         }
         s.overflow_clip_margin = scale_len(s.overflow_clip_margin, zoom);
         for f in &mut s.transform {
-            if let TransformFunction::Translate(x, y) = f {
-                scale_lp(x, zoom);
-                scale_lp(y, zoom);
+            match f {
+                TransformFunction::Translate(x, y) => {
+                    scale_lp(x, zoom);
+                    scale_lp(y, zoom);
+                }
+                TransformFunction::Translate3d(x, y, z) => {
+                    scale_lp(x, zoom);
+                    scale_lp(y, zoom);
+                    *z = scale_len(*z, zoom);
+                }
+                TransformFunction::Perspective(d) => *d = scale_len(*d, zoom).max(1.0),
+                _ => {}
             }
         }
         scale_lp(&mut s.transform_origin.x, zoom);

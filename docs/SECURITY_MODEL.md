@@ -394,7 +394,13 @@ In place or being built:
   - `transform`: at most 32 functions per value (more makes the declaration invalid); a transform
     group's offscreen surface is limited to 2^25 pixels (larger groups paint nothing) and counts
     against the layer depth and pixel budget; matrices that are not finite, not invertible or have
-    entries beyond 1e7 (translation 1e9) paint nothing for the box.
+    entries beyond 1e7 (translation 1e9) paint nothing for the box. 3D functions use a 4x4
+    matrix with the same entry bounds and a 4x4 inverse (Gaussian elimination with pivoting); a
+    projective group samples one destination pixel per pixel of the parent pixmap (bounded by
+    the viewport), with a 3x3 homography that must be invertible; when the projection crosses
+    the horizon the source surface falls back to the box bounds. The accumulated 3D transform
+    for `backface-visibility` is one iterative walk of the layout tree, recording one matrix per
+    visited box in a map (O(boxes) memory). 3D transform lists transition discretely.
   - `overflow-clip-margin`: the computed length is clamped to 1e7 px (non-negative, NaN is 0), so the
     grown clip rectangle and corner radii stay finite; no loops or allocation.
   - `word-spacing` (like `letter-spacing`): the computed length is clamped to +-1e9 px

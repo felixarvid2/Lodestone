@@ -584,8 +584,17 @@ pub enum DisplayItem {
         bounds: Rect,
         matrix: [f32; 6],
     },
-    /// Ends the innermost open [`DisplayItem::PushTransform`] (or layer: groups share one
-    /// stack, and lists built by [`build_display_list`] nest them properly).
+    /// Starts a 3D transform group: like [`DisplayItem::PushTransform`], but `matrix` is a
+    /// 4x4 matrix in row-major order in document coordinates (`transform-origin` folded in;
+    /// the z = 0 plane is projected through the matrix's 3D transformation and perspective).
+    /// A matrix whose z = 0 projection is affine is emitted as `PushTransform` instead.
+    PushTransform3d {
+        bounds: Rect,
+        matrix: [f32; 16],
+    },
+    /// Ends the innermost open [`DisplayItem::PushTransform`] or
+    /// [`DisplayItem::PushTransform3d`] (or layer: groups share one stack, and lists built
+    /// by [`build_display_list`] nest them properly).
     PopTransform,
     /// Starts a `position: fixed` group: everything painted until the matching
     /// [`DisplayItem::PopFixed`] is positioned relative to the viewport, not the page (CSS
@@ -1080,6 +1089,24 @@ impl ListBuilder {
         });
     }
 
+    /// Opens a 3D transform group (see [`DisplayItem::PushTransform3d`]).
+    fn push_transform3d(&mut self, matrix: [f32; 16]) {
+        self.saved_clips.push(std::mem::take(&mut self.clips));
+        if self.record_hits {
+            self.hit_open.push((self.hits.len(), None));
+            self.hits.push(DisplayItem::PushTransform3d {
+                bounds: Rect::default(),
+                matrix,
+            });
+            self.hit_owners.push(None);
+        }
+        self.open.push((self.items.len(), None));
+        self.items.push(DisplayItem::PushTransform3d {
+            bounds: Rect::default(),
+            matrix,
+        });
+    }
+
     /// Opens a fixed group (see [`DisplayItem::PushFixed`]). The outer clips do not apply to
     /// it, in the hit list either.
     fn push_fixed(&mut self) {
@@ -1175,6 +1202,32 @@ impl ListBuilder {
         }
     }
 
+    /// [`ListBuilder::close_hit_group`] for a 3D transform group.
+    fn close_hit_group3d(&mut self, group: Option<(usize, Option<Extent>)>, matrix: [f32; 16]) {
+        let Some((start, extent)) = group else {
+            return;
+        };
+        let matrix = transform::Matrix4 {
+            m: matrix.map(f64::from),
+        };
+        let moved = extent.and_then(|e| {
+            let r = matrix.bounds_rect(e.rect())?;
+            Some((e.rect(), Extent::of_rect(r)?))
+        });
+        let Some((local, moved)) = moved else {
+            self.drop_hit_group(group);
+            return;
+        };
+        if let Some(DisplayItem::PushTransform3d { bounds, .. }) = self.hits.get_mut(start) {
+            *bounds = local;
+        }
+        self.hits.push(DisplayItem::PopTransform);
+        self.hit_owners.push(None);
+        if let Some(parent) = self.hit_open.last_mut() {
+            parent.1 = Some(parent.1.map_or(moved, |t| t.union(moved)));
+        }
+    }
+
     /// Closes the innermost layer or transform group; one that painted nothing (or, for a
     /// transform, whose transformed extent is wholly outside the open clips) is removed.
     fn pop_group(&mut self) {
@@ -1217,7 +1270,14 @@ impl ListBuilder {
             }
             return;
         }
-        let transform = matches!(self.items.get(idx), Some(DisplayItem::PushTransform { .. }));
+        let transform = matches!(
+            self.items.get(idx),
+            Some(DisplayItem::PushTransform { .. } | DisplayItem::PushTransform3d { .. })
+        );
+        let transform3d = matches!(
+            self.items.get(idx),
+            Some(DisplayItem::PushTransform3d { .. })
+        );
         let filter = matches!(self.items.get(idx), Some(DisplayItem::PushFilter { .. }));
         let backdrop = matches!(
             self.items.get(idx),
@@ -1338,14 +1398,23 @@ impl ListBuilder {
             return;
         }
         // The extent the group adds to the parent scope.
+        enum Added {
+            Layer,
+            Transform([f32; 6]),
+            Transform3d([f32; 16]),
+        }
         let matrix = match self.items.get_mut(idx) {
             Some(DisplayItem::PushLayer { bounds, .. }) => {
                 *bounds = e.rect();
-                None
+                Added::Layer
             }
             Some(DisplayItem::PushTransform { bounds, matrix }) => {
                 *bounds = e.rect();
-                Some(*matrix)
+                Added::Transform(*matrix)
+            }
+            Some(DisplayItem::PushTransform3d { bounds, matrix }) => {
+                *bounds = e.rect();
+                Added::Transform3d(*matrix)
             }
             Some(DisplayItem::PushBlend { bounds, .. }) => {
                 *bounds = e.rect();
@@ -1366,11 +1435,11 @@ impl ListBuilder {
             _ => return,
         };
         let outer = match matrix {
-            None => {
+            Added::Layer => {
                 self.items.push(DisplayItem::PopLayer);
                 Some(e)
             }
-            Some(matrix) => {
+            Added::Transform(matrix) => {
                 let moved = transform::Matrix::from_f32(matrix)
                     .bounds_rect(e.rect())
                     .and_then(Extent::of_rect);
@@ -1381,6 +1450,27 @@ impl ListBuilder {
                 if visible.is_some() {
                     self.items.push(DisplayItem::PopTransform);
                     self.close_hit_group(hit_group, matrix);
+                } else {
+                    self.items.truncate(idx);
+                    self.drop_hit_group(hit_group);
+                }
+                visible
+            }
+            Added::Transform3d(matrix) => {
+                let moved = transform::Matrix4 {
+                    m: matrix.map(f64::from),
+                }
+                .bounds_rect(e.rect())
+                .and_then(Extent::of_rect);
+                let visible = match (moved, self.clips.last()) {
+                    (Some(m), Some(&(_, clip))) => m.intersect(clip),
+                    (m, _) => m,
+                };
+                if visible.is_some() {
+                    self.items.push(DisplayItem::PopTransform);
+                    if transform3d {
+                        self.close_hit_group3d(hit_group, matrix);
+                    }
                 } else {
                     self.items.truncate(idx);
                     self.drop_hit_group(hit_group);
@@ -1881,6 +1971,78 @@ pub fn build_display_list_with_sticky(
     (list, hits.unwrap_or_default())
 }
 
+/// Whether any box in `tree` has a 3D `transform` or `backface-visibility: hidden`: only
+/// then is the accumulated 3D transform of boxes needed while painting.
+fn needs_accumulated_3d(tree: &lode_layout::LayoutTree) -> bool {
+    let Some(root) = tree.root.as_ref() else {
+        return false;
+    };
+    let mut stack = vec![root];
+    while let Some(b) = stack.pop() {
+        if transform::has_3d_transform(&b.style)
+            || b.style.backface_visibility == lode_css::BackfaceVisibility::Hidden
+        {
+            return true;
+        }
+        stack.extend(b.children.iter());
+        for line in &b.lines {
+            stack.extend(line.atomics.iter().map(|a| &a.layout));
+        }
+    }
+    false
+}
+
+/// The accumulated 3D transform (parent composed with own, `transform-origin` folded in) of
+/// every box of `tree`, by box address. `None` when no box needs it.
+type Accumulated = HashMap<usize, transform::Matrix4>;
+
+fn accumulated_transforms(tree: &lode_layout::LayoutTree) -> Option<Accumulated> {
+    if !needs_accumulated_3d(tree) {
+        return None;
+    }
+    let root = tree.root.as_ref()?;
+    let mut out = Accumulated::new();
+    let mut stack = vec![(root, Point::default(), transform::Matrix4::IDENTITY)];
+    while let Some((b, frame, parent)) = stack.pop() {
+        let own = if b.style.transform.is_empty() {
+            transform::Matrix4::IDENTITY
+        } else if transform::has_3d_transform(&b.style) {
+            let d = lode_layout::placed(b, frame);
+            transform::box_matrix4(&b.style, d.border_box()).unwrap_or(transform::Matrix4::IDENTITY)
+        } else {
+            let d = lode_layout::placed(b, frame);
+            transform::box_matrix(&b.style, d.border_box())
+                .map(transform::Matrix4::from_affine)
+                .unwrap_or(transform::Matrix4::IDENTITY)
+        };
+        let acc = parent.compose(own);
+        out.insert(b as *const _ as usize, acc);
+        let own_frame = lode_layout::content_origin(b, frame);
+        for c in b.children.iter().rev() {
+            stack.push((c, own_frame, acc));
+        }
+        for line in &b.lines {
+            for a in line.atomics.iter().rev() {
+                stack.push((&a.layout, own_frame, acc));
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Whether `b` faces away from the viewer under its accumulated 3D transform and is
+/// `backface-visibility: hidden`.
+fn backface_hidden(b: &lode_layout::LayoutBox, acc_map: &Option<Accumulated>) -> bool {
+    if b.style.backface_visibility != lode_css::BackfaceVisibility::Hidden {
+        return false;
+    }
+    let acc = acc_map
+        .as_ref()
+        .and_then(|m| m.get(&(b as *const _ as usize)).copied())
+        .unwrap_or(transform::Matrix4::IDENTITY);
+    acc.normal_z() < 0.0
+}
+
 fn build_lists(
     tree: &lode_layout::LayoutTree,
     record_hits: bool,
@@ -1910,6 +2072,7 @@ fn build_lists(
         fixed_blocked: 0,
         sticky: sticky.clone(),
     };
+    let acc_map = accumulated_transforms(tree);
     let mut stack: Vec<Work> = tree
         .root
         .iter()
@@ -1932,6 +2095,9 @@ fn build_lists(
     while let Some(work) = stack.pop() {
         match work {
             Work::Pseudo(b, frame) => {
+                if backface_hidden(b, &acc_map) {
+                    continue;
+                }
                 paint_head(
                     &mut out,
                     &mut stack,
@@ -1945,6 +2111,9 @@ fn build_lists(
                 push_flow(&mut stack, b, frame, floats);
             }
             Work::Block(b, frame) => {
+                if backface_hidden(b, &acc_map) {
+                    continue;
+                }
                 paint_head(
                     &mut out,
                     &mut stack,
@@ -1957,6 +2126,9 @@ fn build_lists(
                 push_content(&mut stack, b, frame, Phase::Block);
             }
             Work::Inline(b, frame) => {
+                if backface_hidden(b, &acc_map) {
+                    continue;
+                }
                 paint_head(
                     &mut out,
                     &mut stack,
@@ -1974,13 +2146,38 @@ fn build_lists(
                 if opacity <= 0.0 {
                     continue;
                 }
+                // A box whose accumulated 3D transform faces away from the viewer is not
+                // painted under `backface-visibility: hidden` (CSS Transforms 2 §5); the
+                // transform includes the box's own.
+                if backface_hidden(b, &acc_map) {
+                    continue;
+                }
                 // A transform that is not invertible (or not finite) paints the box and
-                // everything inside it as nothing; the identity needs no group.
+                // everything inside it as nothing; the identity needs no group. A 3D
+                // transform whose z = 0 plane projects to an affine transform is emitted as
+                // a 2D transform group.
+                enum BoxMatrix {
+                    Affine(transform::Matrix),
+                    Projective([f32; 16]),
+                }
                 let matrix = if b.style.transform.is_empty() {
                     None
+                } else if transform::has_3d_transform(&b.style) {
+                    match transform::box_matrix4(&b.style, d.border_box()) {
+                        Some(m) => match m.to_affine() {
+                            Some(a) => {
+                                if !a.is_paintable() {
+                                    continue;
+                                }
+                                (!a.is_identity()).then_some(BoxMatrix::Affine(a))
+                            }
+                            None => Some(BoxMatrix::Projective(m.m.map(|v| v as f32))),
+                        },
+                        None => continue,
+                    }
                 } else {
                     match transform::box_matrix(&b.style, d.border_box()) {
-                        Some(m) => (!m.is_identity()).then_some(m),
+                        Some(m) => (!m.is_identity()).then_some(BoxMatrix::Affine(m)),
                         None => continue,
                     }
                 };
@@ -2061,7 +2258,10 @@ fn build_lists(
                 // The group wraps the whole stacking context: its own items, the negative and
                 // positive z layers and the in-flow content.
                 if let Some(m) = matrix {
-                    out.push_transform(m.to_f32());
+                    match m {
+                        BoxMatrix::Affine(m) => out.push_transform(m.to_f32()),
+                        BoxMatrix::Projective(m) => out.push_transform3d(m),
+                    }
                     stack.push(Work::PopTransform);
                 }
                 // The mask applies to the clipped, filtered result (Masking 1 §6.1).
@@ -5049,15 +5249,27 @@ struct Surface {
 }
 
 /// How the surface of a transform group is composited onto the one below.
-struct Composite {
-    /// Surface device px (main-frame, untransformed) to main-frame device px.
-    matrix: transform::Matrix,
-    /// Whether the matrix maps pixels onto pixels, so no filtering is needed.
-    aligned: bool,
-    /// The clip that was open outside the group, applied to the composited result.
-    clip: Option<IRect>,
-    /// The visible region (document px) to restore when the group closes.
-    view: [f32; 4],
+enum Composite {
+    /// An affine transform (2D, or a 3D transform that stays in the z = 0 plane).
+    Affine {
+        /// Surface device px (main-frame, untransformed) to main-frame device px.
+        matrix: transform::Matrix,
+        /// Whether the matrix maps pixels onto pixels, so no filtering is needed.
+        aligned: bool,
+        /// The clip that was open outside the group, applied to the composited result.
+        clip: Option<IRect>,
+        /// The visible region (document px) to restore when the group closes.
+        view: [f32; 4],
+    },
+    /// A projective transform.
+    Projective {
+        /// Surface device px (main-frame, untransformed) to main-frame device px.
+        homography: transform::Homography,
+        /// The clip that was open outside the group, applied to the composited result.
+        clip: Option<IRect>,
+        /// The visible region (document px) to restore when the group closes.
+        view: [f32; 4],
+    },
 }
 
 enum Group {
@@ -5607,9 +5819,126 @@ impl LayerStack {
             ox: rect.x0,
             oy: rect.y0,
             opacity: 1.0,
-            composite: Some(Composite {
+            composite: Some(Composite::Affine {
                 matrix: device,
                 aligned,
+                clip,
+                view,
+            }),
+            filter: None,
+            blend: tiny_skia::BlendMode::SourceOver,
+            clip_path: None,
+            mask: None,
+        });
+        self.groups.push(Group::Layer);
+        Some(rect)
+    }
+
+    /// Opens a 3D transform group: allocates its untransformed surface (the part of the
+    /// box's bounds that can reach the visible region once projected) and returns the
+    /// surface's device rectangle, or `None` when the group paints nothing (and opens a
+    /// skipping group). `matrix` is the row-major 4x4 transform in document coordinates.
+    /// `view` is the visible region to restore on close.
+    #[allow(clippy::too_many_arguments)]
+    fn push_transform3d(
+        &mut self,
+        main: &Pixmap,
+        bounds: Rect,
+        matrix: [f32; 16],
+        scale: f32,
+        scroll: (f32, f32),
+        clip: Option<IRect>,
+        view: [f32; 4],
+    ) -> Option<IRect> {
+        if self.skipping > 0 {
+            return self.skip();
+        }
+        let k = f64::from(scale);
+        let (sx, sy) = (f64::from(scroll.0), f64::from(scroll.1));
+        let m = transform::Matrix4 {
+            m: matrix.map(f64::from),
+        };
+        // Source main-frame device px -> document -> transformed document -> transformed
+        // main-frame device px.
+        let h_doc = transform::Homography::from_matrix4(&m);
+        let to_doc = transform::Homography::from_affine(1.0 / k, 0.0, 0.0, 1.0 / k, sx, sy);
+        let to_dev = transform::Homography::from_affine(k, 0.0, 0.0, k, -k * sx, -k * sy);
+        let hom = to_dev.compose(h_doc).compose(to_doc);
+        let Some(inv) = hom.invert() else {
+            return self.skip();
+        };
+        let (px0, py0, px1, py1) = match self.surfaces.last() {
+            Some(s) => (
+                s.ox,
+                s.oy,
+                s.ox.saturating_add(s.pm.width() as i32),
+                s.oy.saturating_add(s.pm.height() as i32),
+            ),
+            None => (0, 0, main.width() as i32, main.height() as i32),
+        };
+        let (px0, py0, px1, py1) = match clip {
+            Some(c) => (px0.max(c.x0), py0.max(c.y0), px1.min(c.x1), py1.min(c.y1)),
+            None => (px0, py0, px1, py1),
+        };
+        if px1 <= px0 || py1 <= py0 {
+            return self.skip();
+        }
+        let snap = |v: f64| v.clamp(-1e9, 1e9) as i32;
+        let dx = |v: f32| (f64::from(v) - sx) * k;
+        let dy = |v: f32| (f64::from(v) - sy) * k;
+        let finite = [bounds.x, bounds.y, bounds.width, bounds.height]
+            .iter()
+            .all(|v| v.is_finite());
+        if !finite {
+            return self.skip();
+        }
+        let (bx0, by0, bx1, by1) = (
+            snap(dx(bounds.x).floor()),
+            snap(dy(bounds.y).floor()),
+            snap(dx(bounds.x + bounds.width).ceil()),
+            snap(dy(bounds.y + bounds.height).ceil()),
+        );
+        // The part of the untransformed plane that lands in the visible region. When the
+        // projection crosses the horizon, use the whole box bounds (bounded work).
+        let (lx0, ly0, lx1, ly1) = match inv.bounds_of(
+            f64::from(px0),
+            f64::from(py0),
+            f64::from(px1),
+            f64::from(py1),
+        ) {
+            Some(b) => b,
+            None => (
+                f64::from(bx0),
+                f64::from(by0),
+                f64::from(bx1),
+                f64::from(by1),
+            ),
+        };
+        let rect = IRect {
+            x0: bx0.max(snap(lx0.floor() - 1.0)),
+            y0: by0.max(snap(ly0.floor() - 1.0)),
+            x1: bx1.min(snap(lx1.ceil() + 1.0)),
+            y1: by1.min(snap(ly1.ceil() + 1.0)),
+        };
+        if rect.is_empty() {
+            return self.skip();
+        }
+        let (w, h) = ((rect.x1 - rect.x0) as u32, (rect.y1 - rect.y0) as u32);
+        let pixels = u64::from(w) * u64::from(h);
+        let fits = self.surfaces.len() < MAX_LAYER_DEPTH
+            && pixels <= MAX_TRANSFORM_PIXELS
+            && self.live_pixels.saturating_add(pixels) <= MAX_LAYER_PIXELS;
+        let Some(pm) = fits.then(|| Pixmap::new(w, h)).flatten() else {
+            return self.skip();
+        };
+        self.live_pixels += pixels;
+        self.surfaces.push(Surface {
+            pm,
+            ox: rect.x0,
+            oy: rect.y0,
+            opacity: 1.0,
+            composite: Some(Composite::Projective {
+                homography: hom,
                 clip,
                 view,
             }),
@@ -5696,7 +6025,7 @@ impl LayerStack {
             ox: rect.x0,
             oy: rect.y0,
             opacity: 1.0,
-            composite: Some(Composite {
+            composite: Some(Composite::Affine {
                 matrix: transform::Matrix::scale(1.0, 1.0),
                 aligned: true,
                 clip,
@@ -5895,10 +6224,11 @@ impl LayerStack {
     /// group that has a surface.
     fn view_to_restore(&self) -> Option<[f32; 4]> {
         match self.groups.last() {
-            Some(Group::Layer) => self
-                .surfaces
-                .last()
-                .and_then(|s| s.composite.as_ref().map(|c| c.view)),
+            Some(Group::Layer) => self.surfaces.last().and_then(|s| {
+                s.composite.as_ref().map(|c| match c {
+                    Composite::Affine { view, .. } | Composite::Projective { view, .. } => *view,
+                })
+            }),
             _ => None,
         }
     }
@@ -5949,7 +6279,26 @@ impl LayerStack {
                         .saturating_sub(u64::from(layer.pm.width()) * u64::from(layer.pm.height()));
                     let (parent, pox, poy) = self.target(main);
                     if let Some(c) = &layer.composite {
-                        composite_transformed(parent, (pox, poy), &layer, c);
+                        match c {
+                            Composite::Affine {
+                                matrix,
+                                aligned,
+                                clip,
+                                ..
+                            } => composite_transformed(
+                                parent,
+                                (pox, poy),
+                                &layer,
+                                *matrix,
+                                *aligned,
+                                *clip,
+                            ),
+                            Composite::Projective {
+                                homography, clip, ..
+                            } => {
+                                composite_projective(parent, (pox, poy), &layer, *homography, *clip)
+                            }
+                        }
                         return true;
                     }
                     let paint = tiny_skia::PixmapPaint {
@@ -5998,13 +6347,19 @@ fn blend_mode(m: lode_css::BlendMode) -> tiny_skia::BlendMode {
 
 /// Draws the surface of a transform group onto `parent` (whose origin is `origin` in main-frame
 /// device px) through the group's matrix, limited to the clip that was open outside the group.
-fn composite_transformed(parent: &mut Pixmap, origin: (i32, i32), layer: &Surface, c: &Composite) {
-    let m = c.matrix;
+fn composite_transformed(
+    parent: &mut Pixmap,
+    origin: (i32, i32),
+    layer: &Surface,
+    m: transform::Matrix,
+    aligned: bool,
+    clip: Option<IRect>,
+) {
     let ts = Transform::from_row(
         m.a as f32, m.b as f32, m.c as f32, m.d as f32, m.e as f32, m.f as f32,
     )
     .post_translate(-(origin.0 as f32), -(origin.1 as f32));
-    let mask = match c.clip {
+    let mask = match clip {
         None => None,
         Some(clip) => {
             let Some(r) = tiny_skia::Rect::from_ltrb(
@@ -6030,7 +6385,7 @@ fn composite_transformed(parent: &mut Pixmap, origin: (i32, i32), layer: &Surfac
     let paint = tiny_skia::PixmapPaint {
         opacity: 1.0,
         blend_mode: tiny_skia::BlendMode::SourceOver,
-        quality: if c.aligned {
+        quality: if aligned {
             tiny_skia::FilterQuality::Nearest
         } else {
             tiny_skia::FilterQuality::Bilinear
@@ -6044,6 +6399,130 @@ fn composite_transformed(parent: &mut Pixmap, origin: (i32, i32), layer: &Surfac
         ts,
         mask.as_ref(),
     );
+}
+
+/// Draws the surface of a 3D transform group onto `parent` (whose origin is `origin` in
+/// main-frame device px) through its projection, limited to the clip that was open outside
+/// the group. Pixels are sampled bilinearly from the untransformed surface and composited
+/// source-over; work is bounded by the destination rectangle (the parent pixmap).
+fn composite_projective(
+    parent: &mut Pixmap,
+    origin: (i32, i32),
+    layer: &Surface,
+    homography: transform::Homography,
+    clip: Option<IRect>,
+) {
+    let (pw, ph) = (parent.width() as i32, parent.height() as i32);
+    if pw <= 0 || ph <= 0 || layer.pm.width() == 0 || layer.pm.height() == 0 {
+        return;
+    }
+    let (sw, sh) = (layer.pm.width() as f64, layer.pm.height() as f64);
+    // Source surface local px -> main-frame device px (surface is at layer.ox, layer.oy)
+    // -> parent local px (minus origin).
+    let h = transform::Homography::translate(-f64::from(origin.0), -f64::from(origin.1))
+        .compose(homography)
+        .compose(transform::Homography::translate(
+            f64::from(layer.ox),
+            f64::from(layer.oy),
+        ));
+    let Some(inv) = h.invert() else {
+        return;
+    };
+    let (mut x0, mut y0, mut x1, mut y1) = match h.bounds_of(0.0, 0.0, sw, sh) {
+        Some(b) => b,
+        None => (0.0, 0.0, f64::from(pw), f64::from(ph)),
+    };
+    if let Some(c) = clip {
+        x0 = x0.max(f64::from(c.x0 - origin.0));
+        y0 = y0.max(f64::from(c.y0 - origin.1));
+        x1 = x1.min(f64::from(c.x1 - origin.0));
+        y1 = y1.min(f64::from(c.y1 - origin.1));
+    }
+    x0 = x0.max(0.0);
+    y0 = y0.max(0.0);
+    x1 = x1.min(f64::from(pw));
+    y1 = y1.min(f64::from(ph));
+    if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite())
+        || x1 <= x0
+        || y1 <= y0
+    {
+        return;
+    }
+    let (ix0, iy0) = (x0.floor().max(0.0) as i32, y0.floor().max(0.0) as i32);
+    let (ix1, iy1) = (
+        x1.ceil().min(f64::from(pw)) as i32,
+        y1.ceil().min(f64::from(ph)) as i32,
+    );
+    let (iw, ih) = (layer.pm.width() as i32, layer.pm.height() as i32);
+    let src = layer.pm.pixels();
+    let dst = parent.pixels_mut();
+    if dst.len() < (pw as usize) * (ph as usize)
+        || src.len() < (layer.pm.width() as usize) * (layer.pm.height() as usize)
+    {
+        return;
+    }
+    let sample = |u: f64, v: f64| -> [f32; 4] {
+        // `u` and `v` are continuous source coordinates (pixel `i` spans `i..i + 1`); the
+        // bilinear sample indexes pixels by their centres at integer positions.
+        let x = (u - 0.5).clamp(0.0, f64::from(iw - 1));
+        let y = (v - 0.5).clamp(0.0, f64::from(ih - 1));
+        let (fx, fy) = (x.floor(), y.floor());
+        let (tx, ty) = ((x - fx) as f32, (y - fy) as f32);
+        let (x0, y0) = (fx as usize, fy as usize);
+        let (x1, y1) = ((x0 + 1).min(iw as usize - 1), (y0 + 1).min(ih as usize - 1));
+        let p = |px: usize, py: usize| {
+            let c = src[py * iw as usize + px];
+            [
+                f32::from(c.red()),
+                f32::from(c.green()),
+                f32::from(c.blue()),
+                f32::from(c.alpha()),
+            ]
+        };
+        let (a, b, c, d) = (p(x0, y0), p(x1, y0), p(x0, y1), p(x1, y1));
+        let mut out = [0.0f32; 4];
+        for i in 0..4 {
+            let top = a[i] + (b[i] - a[i]) * tx;
+            let bot = c[i] + (d[i] - c[i]) * tx;
+            out[i] = top + (bot - top) * ty;
+        }
+        out
+    };
+    for py in iy0..iy1 {
+        let dy = f64::from(py) + 0.5;
+        for px in ix0..ix1 {
+            let dx = f64::from(px) + 0.5;
+            let Some((u, v)) = inv.project(dx, dy) else {
+                continue;
+            };
+            if !(u >= -1.0 && u <= sw + 1.0 && v >= -1.0 && v <= sh + 1.0) {
+                continue;
+            }
+            let s = sample(u, v);
+            if s[3] <= 0.0 {
+                continue;
+            }
+            let idx = (py as usize) * (pw as usize) + (px as usize);
+            let d = dst[idx];
+            let da = f32::from(d.alpha());
+            let oa = s[3] + da * (1.0 - s[3] / 255.0);
+            if oa <= 0.0 {
+                continue;
+            }
+            let ch = |sv: f32, dv: u8| -> u8 {
+                (sv + f32::from(dv) * (1.0 - s[3] / 255.0))
+                    .clamp(0.0, oa)
+                    .round() as u8
+            };
+            let (r, g, b) = (ch(s[0], d.red()), ch(s[1], d.green()), ch(s[2], d.blue()));
+            let a = oa.round().clamp(0.0, 255.0) as u8;
+            if let Some(c) =
+                tiny_skia::PremultipliedColorU8::from_rgba(r.min(a), g.min(a), b.min(a), a)
+            {
+                dst[idx] = c;
+            }
+        }
+    }
 }
 
 /// How to paint an item with device bounds `d` under an optional clip.
@@ -7193,6 +7672,19 @@ impl HitMap {
                     });
                     points.push(local);
                 }
+                DisplayItem::PushTransform3d { matrix, .. } => {
+                    let local = point.filter(|_| out == 0).and_then(|(px, py)| {
+                        let m = transform::Matrix4 {
+                            m: matrix.map(f64::from),
+                        };
+                        let h = transform::Homography::from_matrix4(&m);
+                        let inv = h.invert()?;
+                        let (lx, ly) = inv.project(f64::from(px), f64::from(py))?;
+                        let (lx, ly) = (lx as f32, ly as f32);
+                        (lx.is_finite() && ly.is_finite()).then_some((lx, ly))
+                    });
+                    points.push(local);
+                }
                 DisplayItem::PushSticky { shift } => {
                     let dy = shift.at(sy);
                     points.push(point.map(|(px, py)| (px, py - dy)));
@@ -7324,6 +7816,7 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
         DisplayItem::PushLayer { .. }
         | DisplayItem::PopLayer
         | DisplayItem::PushTransform { .. }
+        | DisplayItem::PushTransform3d { .. }
         | DisplayItem::PopTransform
         | DisplayItem::PushFixed
         | DisplayItem::PopFixed
@@ -7550,6 +8043,19 @@ fn transform_groups(items: &[DisplayItem]) -> Vec<TransformGroup> {
                     start = i;
                     extent = match Matrix::from_f32(*matrix).bounds_rect(*bounds) {
                         Some(r) => of(r),
+                        None => UNKNOWN,
+                    };
+                }
+                depth += 1;
+            }
+            DisplayItem::PushTransform3d { bounds, matrix } => {
+                if depth == 0 {
+                    start = i;
+                    let m = transform::Matrix4 {
+                        m: matrix.map(f64::from),
+                    };
+                    extent = match m.bounds_rect(*bounds) {
+                        Some(r) => (r.y, r.y + r.height, r.x, r.x + r.width),
                         None => UNKNOWN,
                     };
                 }
@@ -8121,6 +8627,19 @@ fn rasterize_inner(
                 }
                 continue;
             }
+            DisplayItem::PushTransform3d { bounds, matrix } => {
+                let clip = clips.current(layers.surfaces.len());
+                let view = [vx0, vy0, vx1, vy1];
+                if let Some(r) =
+                    layers.push_transform3d(&pm, *bounds, *matrix, scale, (sx, sy), clip, view)
+                {
+                    vx0 = r.x0 as f32 / scale + sx;
+                    vy0 = r.y0 as f32 / scale + sy;
+                    vx1 = r.x1 as f32 / scale + sx;
+                    vy1 = r.y1 as f32 / scale + sy;
+                }
+                continue;
+            }
             DisplayItem::PushBackdropFilter {
                 bounds,
                 rect,
@@ -8201,6 +8720,7 @@ fn rasterize_inner(
             DisplayItem::PushLayer { .. }
             | DisplayItem::PopLayer
             | DisplayItem::PushTransform { .. }
+            | DisplayItem::PushTransform3d { .. }
             | DisplayItem::PopTransform
             | DisplayItem::PushFixed
             | DisplayItem::PopFixed
@@ -9099,6 +9619,7 @@ mod tests {
                 DisplayItem::BorderImage { .. } => "border-image".into(),
                 DisplayItem::BorderImageUrl { .. } => "border-image-url".into(),
                 DisplayItem::PushTransform { .. } => "pushtransform".into(),
+                DisplayItem::PushTransform3d { .. } => "pushtransform3d".into(),
                 DisplayItem::PopTransform => "poptransform".into(),
                 DisplayItem::PushFixed => "pushfixed".into(),
                 DisplayItem::PopFixed => "popfixed".into(),

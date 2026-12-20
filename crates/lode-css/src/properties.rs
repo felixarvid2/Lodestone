@@ -199,6 +199,7 @@ pub(crate) enum Prop {
     JustifySelf,
     Transform,
     TransformOrigin,
+    BackfaceVisibility,
     TextOverflow,
     ScrollbarWidth,
     ScrollbarGutter,
@@ -450,6 +451,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::JustifySelf,
     Prop::Transform,
     Prop::TransformOrigin,
+    Prop::BackfaceVisibility,
     Prop::TextOverflow,
     Prop::ScrollbarWidth,
     Prop::ScrollbarGutter,
@@ -1104,6 +1106,8 @@ pub(crate) enum Value {
     Transform(Vec<SpecFn>),
     /// `transform-origin` (x, y).
     TransformOrigin(Lp, Lp),
+    /// `backface-visibility`.
+    BackfaceVisibility(crate::BackfaceVisibility),
     /// `filter` / `backdrop-filter`: empty for `none`.
     Filter(Vec<SpecFilter>),
     /// `mask-mode` layers.
@@ -2341,6 +2345,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "opacity" => vec![Prop::Opacity],
         "transform" => vec![Prop::Transform],
         "transform-origin" => vec![Prop::TransformOrigin],
+        "backface-visibility" => vec![Prop::BackfaceVisibility],
         "filter" => vec![Prop::Filter],
         "backdrop-filter" => vec![Prop::BackdropFilter],
         "clip-path" => vec![Prop::ClipPath],
@@ -6063,6 +6068,14 @@ fn parse_specified(
         "transform-origin" => {
             let (x, y) = parse_transform_origin(toks)?;
             spec(out, Prop::TransformOrigin, Value::TransformOrigin(x, y));
+        }
+        "backface-visibility" => {
+            let v = match kw(one()?)?.as_str() {
+                "visible" => crate::BackfaceVisibility::Visible,
+                "hidden" => crate::BackfaceVisibility::Hidden,
+                _ => return None,
+            };
+            spec(out, Prop::BackfaceVisibility, Value::BackfaceVisibility(v));
         }
         "box-shadow" => spec(
             out,

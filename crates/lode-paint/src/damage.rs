@@ -264,6 +264,7 @@ fn group_side(item: &DisplayItem) -> Option<bool> {
     match item {
         D::PushLayer { .. }
         | D::PushTransform { .. }
+        | D::PushTransform3d { .. }
         | D::PushFixed
         | D::PushSticky { .. }
         | D::PushFilter { .. }

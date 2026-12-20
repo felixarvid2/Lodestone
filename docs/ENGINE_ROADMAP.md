@@ -1842,19 +1842,33 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   deeper layers are flattened by multiplying alpha. Layer budget 2^27 pixels. Documented deviation:
   opacity on inline elements is applied per text fragment (a block hoisted out of one is an
   opacity group of its own, so the group around the element's text and its block content differs).
-- `transform` and `transform-origin` (2D): **Implemented** (not inherited). `matrix()`, `translate()`,
-  `translateX/Y()`, `scale()`, `scaleX/Y()`, `rotate()`, `skew()`, `skewX/Y()`; angles in deg, rad, grad
-  and turn; percentages in `translate` are of the border box; at most 32 functions per value. The 3D
-  functions, `perspective()` and the individual `translate`/`rotate`/`scale` properties are invalid.
-  `transform-origin` takes one to three values (keywords, lengths, percentages; the z length is parsed
-  and ignored) relative to the border box. Applies to block-level boxes and `inline-block`; non-replaced
-  inline boxes ignore it. Painted by compositing an offscreen surface of the box and its descendants
-  through the matrix (bilinear, exact when pixel-aligned), so layout, hit areas and scrollable overflow
-  are unaffected. A transformed box is a stacking context (like `opacity < 1`; at layer 0 unless it is
-  positioned, then its `z-index`): the whole context, negative and positive z layers included, paints
-  inside one transform group. It is also the containing block of `absolute` and `fixed` descendants. A non-invertible, non-finite or absurd matrix (also `skewX(90deg)`) paints nothing for the
-  box. **Deviations:** upscaling resamples the 1x surface (blurry rather than re-rasterized); a surface
-  over 2^25 pixels paints nothing; groups nest at most 32 deep together with opacity layers.
+- `transform` and `transform-origin`: **Implemented** (not inherited). 2D `matrix()`, `translate()`,
+  `translateX/Y()`, `scale()`, `scaleX/Y()`, `rotate()`, `skew()`, `skewX/Y()` and 3D `matrix3d()`,
+  `translateZ()`, `translate3d()`, `scaleZ()`, `scale3d()`, `rotateX/Y/Z()`, `rotate3d()` and the
+  `perspective()` function (lengths at least 1 px); angles in deg, rad, grad and turn;
+  percentages in `translate` are of the border box; at most 32 functions per value. The individual
+  `translate`/`rotate`/`scale` properties are invalid. `transform-origin` takes one to three
+  values (keywords, lengths, percentages; the z length is parsed and ignored) relative to the
+  border box. Applies to block-level boxes and `inline-block`; non-replaced inline boxes ignore
+  it. Painted by compositing an offscreen surface of the box and its descendants through the
+  matrix (bilinear, exact when pixel-aligned for affine matrices; a 3D matrix whose z = 0 plane
+  does not project affinely is sampled through its homography, per destination pixel within the
+  parent pixmap), so layout, hit areas and scrollable overflow are unaffected. A transformed box is
+  a stacking context (like `opacity < 1`; at layer 0 unless it is positioned, then its `z-index`):
+  the whole context, negative and positive z layers included, paints inside one transform group.
+  It is also the containing block of `absolute` and `fixed` descendants. A non-invertible,
+  non-finite or absurd matrix (also `skewX(90deg)`) paints nothing for the box.
+  **Deviations:** upscaling resamples the 1x surface (blurry rather than re-rasterized); a surface
+  over 2^25 pixels paints nothing; groups nest at most 32 deep together with opacity layers;
+  `transform-origin`'s z is ignored; transform lists with a 3D function do not interpolate
+  (discrete); the `perspective` property and `transform-style: preserve-3d` are not supported.
+- `backface-visibility`: **Implemented** (not inherited, initial `visible`). A box whose
+  accumulated 3D transform (the composition of its ancestors' and its own transforms, folded
+  around `transform-origin`) turns the normal `(0, 0, 1)` away from the viewer (negative z) is not
+  painted under `hidden`, nor are its descendants; `visible` paints it as usual. The accumulated
+  transform is computed by one iterative walk of the layout tree when the document has a 3D
+  transform or `backface-visibility: hidden`. Tests for a card flipped with `rotateY(180deg)` and
+  a perspectival `rotateY(45deg)` in `lode-paint/src/transform_tests.rs`.
 - `filter` (Filter Effects 1): **Implemented** (not inherited). `none | <filter-function>+` with
   `blur()`, `brightness()`, `contrast()`, `grayscale()`, `hue-rotate()`, `invert()`, `opacity()`,
   `saturate()`, `sepia()` and `drop-shadow()`; at most 32 functions per value (more is invalid). Numbers

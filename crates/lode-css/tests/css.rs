@@ -4409,13 +4409,137 @@ fn transform_functions_parse() {
 }
 
 #[test]
+fn transform_3d_functions_parse() {
+    assert_eq!(
+        one("transform: translate3d(10px, 20%, 30px)").transform,
+        vec![TF::Translate3d(px_lp(10.0), pct_lp(20.0), 30.0)]
+    );
+    assert_eq!(
+        one("transform: translateZ(5px)").transform,
+        vec![TF::Translate3d(px_lp(0.0), px_lp(0.0), 5.0)]
+    );
+    assert_eq!(
+        one("transform: translatez(2em)").transform,
+        vec![TF::Translate3d(px_lp(0.0), px_lp(0.0), 32.0)]
+    );
+    assert_eq!(
+        one("transform: scale3d(2, 3, 4)").transform,
+        vec![TF::Scale3d(2.0, 3.0, 4.0)]
+    );
+    assert_eq!(
+        one("transform: scaleZ(5)").transform,
+        vec![TF::Scale3d(1.0, 1.0, 5.0)]
+    );
+    assert_eq!(
+        one("transform: rotateX(30deg)").transform,
+        vec![TF::Rotate3d(1.0, 0.0, 0.0, 30.0)]
+    );
+    assert_eq!(
+        one("transform: rotateY(0.5turn)").transform,
+        vec![TF::Rotate3d(0.0, 1.0, 0.0, 180.0)]
+    );
+    assert_eq!(
+        one("transform: rotateZ(90deg)").transform,
+        vec![TF::Rotate3d(0.0, 0.0, 1.0, 90.0)]
+    );
+    assert_eq!(
+        one("transform: rotate3d(1, 2, 3, 45deg)").transform,
+        vec![TF::Rotate3d(1.0, 2.0, 3.0, 45.0)]
+    );
+    assert_eq!(
+        one("transform: perspective(500px)").transform,
+        vec![TF::Perspective(500.0)]
+    );
+    // Values below 1px clamp to 1px (CSS Transforms 2 §10).
+    assert_eq!(
+        one("transform: perspective(0)").transform,
+        vec![TF::Perspective(1.0)]
+    );
+    assert_eq!(
+        one("transform: perspective(calc(100px + 50px))").transform,
+        vec![TF::Perspective(150.0)]
+    );
+    let m: [f32; 16] = std::array::from_fn(|i| i as f32);
+    assert_eq!(
+        one("transform: matrix3d(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15)").transform,
+        vec![TF::Matrix3d(m)]
+    );
+    // 3D functions mix with 2D ones; computed values stay unscaled by `zoom`.
+    let z = one("zoom: 2; transform: translate3d(10px, 20%, 30px) rotateY(90deg)");
+    assert_eq!(
+        z.transform,
+        vec![
+            TF::Translate3d(px_lp(10.0), pct_lp(20.0), 30.0),
+            TF::Rotate3d(0.0, 1.0, 0.0, 90.0)
+        ]
+    );
+    assert_eq!(
+        one("zoom: 2; transform: perspective(100px)").transform,
+        vec![TF::Perspective(100.0)]
+    );
+}
+
+#[test]
+fn backface_visibility_parses_and_is_not_inherited() {
+    use BackfaceVisibility as B;
+    assert_eq!(one("color: red").backface_visibility, B::Visible);
+    assert_eq!(
+        one("backface-visibility: visible").backface_visibility,
+        B::Visible
+    );
+    assert_eq!(
+        one("backface-visibility: HIDDEN").backface_visibility,
+        B::Hidden
+    );
+    for bad in ["auto", "hidden visible", "5", "", "none"] {
+        let decl = format!("backface-visibility: hidden; backface-visibility: {bad}");
+        assert_eq!(one(&decl).backface_visibility, B::Hidden, "{bad}");
+    }
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "backface-visibility: hidden")],
+    );
+    let inner = el(&mut d, outer, "p", &[]);
+    let reset = el(
+        &mut d,
+        outer,
+        "p",
+        &[("style", "backface-visibility: initial")],
+    );
+    let inh = el(
+        &mut d,
+        outer,
+        "p",
+        &[("style", "backface-visibility: inherit")],
+    );
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(outer).unwrap().backface_visibility, B::Hidden);
+    assert_eq!(st.get(inner).unwrap().backface_visibility, B::Visible);
+    assert_eq!(st.get(reset).unwrap().backface_visibility, B::Visible);
+    assert_eq!(st.get(inh).unwrap().backface_visibility, B::Hidden);
+    assert_eq!(
+        ComputedStyle::inherit_from(st.get(outer).unwrap()).backface_visibility,
+        B::Visible
+    );
+    let v = vp(800.0, 600.0);
+    let red = |q: &str| {
+        p_color(
+            &format!("p {{ color: blue }} @supports {q} {{ p {{ color: red }} }}"),
+            v,
+        ) == RED
+    };
+    assert!(red("(backface-visibility: hidden)"));
+    assert!(red("(backface-visibility: visible)"));
+    assert!(!red("(backface-visibility: preserve-3d)"));
+}
+
+#[test]
 fn transform_invalid_values_are_dropped() {
     // An invalid declaration leaves the earlier valid one.
     for bad in [
-        "translate3d(1px, 2px, 3px)",
-        "rotateX(10deg)",
-        "perspective(10px)",
-        "matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1)",
         "translate()",
         "translate(1px, 2px, 3px)",
         "translate(10)",
@@ -4426,6 +4550,20 @@ fn transform_invalid_values_are_dropped() {
         "rotate(10)",
         "rotate(10px)",
         "rotate()",
+        "translate3d(1px, 2px)",
+        "translate3d(1px, 2px, 3px, 4px)",
+        "translateZ(10%)",
+        "translateZ(1px, 2px)",
+        "scale3d(1, 2)",
+        "rotate3d(1, 2, 3)",
+        "rotate3d(0, 0, 0, 10deg)",
+        "rotateX()",
+        "perspective()",
+        "perspective(50%)",
+        "perspective(-10px)",
+        "perspective(1px, 2px)",
+        "matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0)",
+        "matrix3d(1,0,0)",
         "skew(1deg, 2deg, 3deg)",
         "matrix(1, 2, 3, 4, 5)",
         "matrix(1 2 3 4 5 6)",

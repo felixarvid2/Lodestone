@@ -4548,9 +4548,20 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   taller than a column is still cut), and a forced break wins over avoid. `page`,
   `avoid-page`, `region`, `avoid-region` and `orphans` / `widows` still have no effect on
   screen. Tests in `lode-layout/src/tests/multicol.rs`.
-- [ ] `backface-visibility: visible | hidden`
+- [x] `backface-visibility: visible | hidden`
   A box whose accumulated 3D transform (with `perspective`) faces away from the viewer is not
   painted under `hidden`. Pixel tests for a card flipped with `rotateY(180deg)` with each value.
+  Done: the 3D `transform` functions (`matrix3d()`, `translateZ()`, `translate3d()`, `scaleZ()`,
+  `scale3d()`, `rotateX/Y/Z()`, `rotate3d()` and the `perspective()` function) parse, cascade,
+  compute (lengths scaled by zoom) and serialize as `matrix3d()`; `lode-paint` composes them in
+  4x4 matrices, projects the z = 0 plane as a homography (projective sampling, affine groups
+  keep the 2D path) and accumulates parent transforms down the tree. `backface-visibility`
+  (not inherited) hides a box and its subtree when the accumulated normal's z is negative.
+  Tests in `lode-css/tests/css.rs`, `lode-css/src/computed_value.rs` and
+  `lode-paint/src/transform_tests.rs`. Still not supported: the `perspective` property
+  (only the `perspective()` function), `transform-style: preserve-3d`, the z of
+  `transform-origin`, 3D transform interpolation (discrete) and the individual
+  `translate`/`rotate`/`scale` properties.
 - [ ] `transform-style: flat | preserve-3d`
   `preserve-3d` keeps children in the parent's 3D space instead of flattening, without depth
   sorting beyond paint order (documented). Pixel tests for a nested `rotateY` with each value.

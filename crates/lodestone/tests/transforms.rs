@@ -217,18 +217,53 @@ fn degenerate_and_invalid_transforms() {
     // skewX(90deg) has an infinite tangent: nothing paints either.
     let f = render(&page("transform:skewX(90deg)"));
     assert_eq!(count(&f, RED), 0);
-    // 3D functions and malformed lists are invalid: the declaration is dropped.
-    for bad in [
-        "translate3d(10px, 0, 0)",
-        "rotateX(45deg)",
-        "scale(1,2,3)",
-        "rotate(10)",
-    ] {
+    // Malformed lists are invalid: the declaration is dropped.
+    for bad in ["scale(1,2,3)", "rotate(10)"] {
         let f = render(&page(&format!("transform:{bad}")));
         assert_eq!(px(&f, 70, 70), RED, "{bad}");
         assert_eq!(px(&f, 49, 70), WHITE, "{bad}");
         assert_eq!(px(&f, 91, 70), WHITE, "{bad}");
     }
+    // 3D functions without depth: `translate3d` moves the box in the plane; a rotation
+    // about x without perspective leaves the projected box where it was.
+    let f = render(&page("transform:translate3d(10px, 0, 0)"));
+    assert_eq!(px(&f, 75, 70), RED);
+    assert_eq!(px(&f, 55, 70), WHITE);
+    let f = render(&page("transform:rotateX(45deg)"));
+    assert_eq!(px(&f, 70, 70), RED);
+    assert_eq!(px(&f, 49, 70), WHITE);
+}
+
+#[test]
+fn backface_visibility_paints_a_flipped_card_only_when_visible() {
+    // A card turned 180 degrees about its vertical centre: visible paints it (mirrored, same
+    // outline), hidden paints nothing.
+    let visible = render(&page(
+        "transform:rotateY(180deg);backface-visibility:visible",
+    ));
+    assert_eq!(px(&visible, 70, 70), RED);
+    let hidden = render(&page(
+        "transform:rotateY(180deg);backface-visibility:hidden",
+    ));
+    // The outer box and the child text are hidden.
+    assert_eq!(px(&hidden, 70, 70), WHITE);
+    assert_eq!(count(&hidden, RED), 0);
+    // A rotation about x with hidden also faces away; with a perspective() function too.
+    let hidden = render(&page(
+        "transform:perspective(100px) rotateX(180deg);backface-visibility:hidden",
+    ));
+    assert_eq!(count(&hidden, RED), 0);
+    let visible = render(&page(
+        "transform:perspective(100px) rotateX(180deg);backface-visibility:visible",
+    ));
+    assert!(count(&visible, RED) > 0);
+    // `backface-visibility` is not inherited, and a child of a flipped parent with hidden
+    // is hidden by the accumulated transform.
+    let html = "<!DOCTYPE html><style>body{margin:0;background:#fff}                #p{position:relative;left:50px;top:50px;width:40px;height:40px;background:red;                transform:rotateY(180deg)}                #c{width:20px;height:20px;background:blue;backface-visibility:hidden}                </style><div id=p><div id=c></div></div>";
+    let f = render(html);
+    assert_eq!(count(&f, RED), 1600);
+    // The blue child ends at x = 70..90 after the parent's turn; it is hidden.
+    assert_eq!(count(&f, BLUE), 0);
 }
 
 #[test]

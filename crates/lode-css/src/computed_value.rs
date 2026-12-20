@@ -635,31 +635,141 @@ fn transform(s: &ComputedStyle, used: Option<&UsedValues>) -> String {
             m[1] * o[4] + m[3] * o[5] + m[5],
         ]
     };
-    let mut m = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-    for f in &s.transform {
-        let g = match *f {
-            TransformFunction::Matrix(v) => v.map(f64::from),
-            TransformFunction::Translate(ref x, ref y) => {
-                [1.0, 0.0, 0.0, 1.0, resolve(x, w), resolve(y, h)]
+    // Whether the list has a 3D function: then it serializes as `matrix3d()`.
+    let is_3d = s.transform.iter().any(|f| {
+        matches!(
+            f,
+            TransformFunction::Matrix3d(_)
+                | TransformFunction::Translate3d(..)
+                | TransformFunction::Scale3d(..)
+                | TransformFunction::Rotate3d(..)
+                | TransformFunction::Perspective(_)
+        )
+    });
+    if !is_3d {
+        let mut m = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        for f in &s.transform {
+            let g = match *f {
+                TransformFunction::Matrix(v) => v.map(f64::from),
+                TransformFunction::Translate(ref x, ref y) => {
+                    [1.0, 0.0, 0.0, 1.0, resolve(x, w), resolve(y, h)]
+                }
+                TransformFunction::Scale(x, y) => [f64::from(x), 0.0, 0.0, f64::from(y), 0.0, 0.0],
+                TransformFunction::Rotate(deg) => {
+                    let (sin, cos) = f64::from(deg).rem_euclid(360.0).to_radians().sin_cos();
+                    [cos, sin, -sin, cos, 0.0, 0.0]
+                }
+                TransformFunction::Skew(x, y) => [
+                    1.0,
+                    f64::from(y).rem_euclid(360.0).to_radians().tan(),
+                    f64::from(x).rem_euclid(360.0).to_radians().tan(),
+                    1.0,
+                    0.0,
+                    0.0,
+                ],
+                _ => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            };
+            m = mul(m, g);
+        }
+        let parts: Vec<String> = m.iter().map(|v| number(*v)).collect();
+        return format!("matrix({})", parts.join(", "));
+    }
+    // 4x4 matrices in CSS column-major order (`m[col * 4 + row]`).
+    let id = || {
+        let mut m = [0.0f64; 16];
+        m[0] = 1.0;
+        m[5] = 1.0;
+        m[10] = 1.0;
+        m[15] = 1.0;
+        m
+    };
+    let mul4 = |m: [f64; 16], n: [f64; 16]| -> [f64; 16] {
+        let mut out = [0.0f64; 16];
+        for col in 0..4 {
+            for row in 0..4 {
+                let mut v = 0.0;
+                for k in 0..4 {
+                    v += m[k * 4 + row] * n[col * 4 + k];
+                }
+                out[col * 4 + row] = v;
             }
-            TransformFunction::Scale(x, y) => [f64::from(x), 0.0, 0.0, f64::from(y), 0.0, 0.0],
+        }
+        out
+    };
+    let mut m = id();
+    for f in &s.transform {
+        let mut g = id();
+        match *f {
+            TransformFunction::Matrix(v) => {
+                g[0] = f64::from(v[0]);
+                g[1] = f64::from(v[1]);
+                g[4] = f64::from(v[2]);
+                g[5] = f64::from(v[3]);
+                g[12] = f64::from(v[4]);
+                g[13] = f64::from(v[5]);
+            }
+            TransformFunction::Matrix3d(v) => {
+                for (i, x) in v.iter().enumerate() {
+                    g[i] = f64::from(*x);
+                }
+            }
+            TransformFunction::Translate(ref x, ref y) => {
+                g[12] = resolve(x, w);
+                g[13] = resolve(y, h);
+            }
+            TransformFunction::Translate3d(ref x, ref y, z) => {
+                g[12] = resolve(x, w);
+                g[13] = resolve(y, h);
+                g[14] = f64::from(z);
+            }
+            TransformFunction::Scale(x, y) => {
+                g[0] = f64::from(x);
+                g[5] = f64::from(y);
+            }
+            TransformFunction::Scale3d(x, y, z) => {
+                g[0] = f64::from(x);
+                g[5] = f64::from(y);
+                g[10] = f64::from(z);
+            }
             TransformFunction::Rotate(deg) => {
                 let (sin, cos) = f64::from(deg).rem_euclid(360.0).to_radians().sin_cos();
-                [cos, sin, -sin, cos, 0.0, 0.0]
+                g[0] = cos;
+                g[1] = sin;
+                g[4] = -sin;
+                g[5] = cos;
             }
-            TransformFunction::Skew(x, y) => [
-                1.0,
-                f64::from(y).rem_euclid(360.0).to_radians().tan(),
-                f64::from(x).rem_euclid(360.0).to_radians().tan(),
-                1.0,
-                0.0,
-                0.0,
-            ],
-        };
-        m = mul(m, g);
+            TransformFunction::Rotate3d(x, y, z, deg) => {
+                let n = (f64::from(x).powi(2) + f64::from(y).powi(2) + f64::from(z).powi(2)).sqrt();
+                if n > 0.0 && n.is_finite() {
+                    let (x, y, z) = (f64::from(x) / n, f64::from(y) / n, f64::from(z) / n);
+                    let (sin, cos) = f64::from(deg).rem_euclid(360.0).to_radians().sin_cos();
+                    let t = 1.0 - cos;
+                    let r = [
+                        [cos + x * x * t, x * y * t - z * sin, x * z * t + y * sin],
+                        [y * x * t + z * sin, cos + y * y * t, y * z * t - x * sin],
+                        [z * x * t - y * sin, z * y * t + x * sin, cos + z * z * t],
+                    ];
+                    for row in 0..3 {
+                        for col in 0..3 {
+                            g[col * 4 + row] = r[row][col];
+                        }
+                    }
+                }
+            }
+            TransformFunction::Skew(x, y) => {
+                g[1] = f64::from(y).rem_euclid(360.0).to_radians().tan();
+                g[4] = f64::from(x).rem_euclid(360.0).to_radians().tan();
+            }
+            TransformFunction::Perspective(d) => {
+                if d > 0.0 {
+                    g[11] = -1.0 / f64::from(d);
+                }
+            }
+        }
+        m = mul4(m, g);
     }
     let parts: Vec<String> = m.iter().map(|v| number(*v)).collect();
-    format!("matrix({})", parts.join(", "))
+    format!("matrix3d({})", parts.join(", "))
 }
 
 fn transform_origin(s: &ComputedStyle, used: Option<&UsedValues>) -> String {
@@ -989,6 +1099,10 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     }),
     ("aspect-ratio", |s, _| text::ratio(s)),
     ("backdrop-filter", |s, _| images::backdrops(s)),
+    ("backface-visibility", |s, _| match s.backface_visibility {
+        crate::BackfaceVisibility::Visible => "visible".into(),
+        crate::BackfaceVisibility::Hidden => "hidden".into(),
+    }),
     ("background-attachment", |s, _| {
         images::background(s, images::Layer::Attachment)
     }),
@@ -2290,6 +2404,7 @@ mod tests {
             ("line-height", "normal"),
             ("text-align", "start"),
             ("transform", "none"),
+            ("backface-visibility", "visible"),
             ("transition-property", "all"),
             ("transition-duration", "0s"),
             ("transition-timing-function", "ease"),
@@ -2443,6 +2558,39 @@ mod tests {
             ..ComputedStyle::default()
         };
         assert_eq!(get(&r, "transform"), "matrix(0, 1, -1, 0, 0, 0)");
+        // A 3D function serializes the whole matrix as matrix3d() in column-major order.
+        let t3 = ComputedStyle {
+            transform: vec![TransformFunction::Translate3d(
+                LengthPercentage::Percent(50.0),
+                LengthPercentage::Px(5.0),
+                20.0,
+            )],
+            ..ComputedStyle::default()
+        };
+        assert_eq!(
+            computed_property_value(&t3, "transform", Some(&u)).unwrap(),
+            "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 50, 5, 20, 1)"
+        );
+        let p = ComputedStyle {
+            transform: vec![TransformFunction::Perspective(100.0)],
+            ..ComputedStyle::default()
+        };
+        assert_eq!(
+            get(&p, "transform"),
+            "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -0.01, 0, 0, 0, 1)"
+        );
+        assert_eq!(
+            computed_property_value(
+                &ComputedStyle {
+                    backface_visibility: crate::BackfaceVisibility::Hidden,
+                    ..ComputedStyle::default()
+                },
+                "backface-visibility",
+                None
+            )
+            .as_deref(),
+            Some("hidden")
+        );
     }
 
     #[test]

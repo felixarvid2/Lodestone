@@ -644,9 +644,15 @@ note = "Offscreen layers (32 deep, 2^27 px); on an inline element it is applied 
 demo = "effects"
 
 [[category.feature]]
-name = "2D transforms (`transform`, `transform-origin`)"
+name = "`transform` and `transform-origin` (2D and 3D)"
 status = "supported"
-note = "matrix, translate, scale, rotate, skew; painted through an offscreen surface; creates a stacking context and a containing block for absolute/fixed boxes; no 3D, upscaled content is resampled"
+note = "2D matrix, translate, scale, rotate, skew and 3D matrix3d, translate3d/Z, scale3d/Z, rotateX/Y/Z, rotate3d and perspective() (lengths at least 1 px); painted through an offscreen surface, affine or through the z = 0 plane's homography; creates a stacking context and a containing block for absolute/fixed boxes; no perspective property, transform-style: preserve-3d, transform-origin z or 3D interpolation, upscaled content is resampled"
+demo = "layout"
+
+[[category.feature]]
+name = "`backface-visibility`"
+status = "supported"
+note = "visible (initial) | hidden; a box whose accumulated 3D transform (with perspective()) faces away from the viewer is not painted with hidden, nor are its descendants; not inherited; flat only (no preserve-3d)"
 demo = "layout"
 
 [[category.feature]]

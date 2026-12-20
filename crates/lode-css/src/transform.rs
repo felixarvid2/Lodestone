@@ -1,11 +1,10 @@
-//! `transform` and `transform-origin` (CSS Transforms 1, 2D subset): parsing of the specified
-//! values. The computed forms ([`crate::TransformFunction`], [`crate::TransformOrigin`]) live
-//! in the crate root; the matrix maths is in `lode-paint`.
+//! `transform` and `transform-origin` (CSS Transforms 2): parsing of the specified values.
+//! The computed forms ([`crate::TransformFunction`], [`crate::TransformOrigin`]) live in the
+//! crate root; the matrix maths is in `lode-paint`.
 //!
-//! Deliberate limits: the 3D functions (`translate3d()`, `rotateX()`, `perspective()`,
-//! `matrix3d()`, ...) and the individual `translate`/`rotate`/`scale` properties are not
-//! supported (the declaration is invalid); `transform-origin` accepts a third value (a length,
-//! the z offset) and ignores it, since there is no third dimension.
+//! Deliberate limits: the individual `translate`/`rotate`/`scale` properties are not supported
+//! (the declaration is invalid); `transform-origin` accepts a third value (a length, the z
+//! offset) and ignores it, so 3D transforms are rotated around the z = 0 plane.
 
 use crate::gradient::{parse_angle, split_commas};
 use crate::tokenizer::Token;
@@ -20,12 +19,20 @@ pub const MAX_TRANSFORM_FUNCTIONS: usize = 32;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SpecFn {
     Matrix([f32; 6]),
+    Matrix3d([f32; 16]),
     Translate(Lp, Lp),
+    /// x, y, and z (a length, not a percentage).
+    Translate3d(Lp, Lp, Lp),
     Scale(f32, f32),
+    Scale3d(f32, f32, f32),
     /// Degrees.
     Rotate(f32),
+    /// Axis (x, y, z) and degrees.
+    Rotate3d(f32, f32, f32, f32),
     /// Degrees (x, y).
     Skew(f32, f32),
+    /// Viewing distance (a non-negative length, not a percentage).
+    Perspective(Lp),
 }
 
 fn number(arg: &[Token]) -> Option<f32> {
@@ -47,24 +54,72 @@ fn zero() -> Lp {
     Lp::Len(Length::Px(0.0))
 }
 
+/// A length (not a percentage), as `translateZ()`, `translate3d()`'s z and `perspective()`
+/// take it.
+fn length(arg: &[Token]) -> Option<Lp> {
+    if let [t] = arg
+        && let Some(l) = parse_length(t)
+    {
+        return Some(Lp::Len(l));
+    }
+    match parse_calc_lp(arg, false)? {
+        Lp::Percent(_) => None,
+        l => Some(l),
+    }
+}
+
+/// A non-negative length: a negative px value is invalid.
+fn non_negative(arg: &[Token]) -> Option<Lp> {
+    let l = length(arg)?;
+    if let Lp::Len(Length::Px(v)) = l
+        && v < 0.0
+    {
+        return None;
+    }
+    Some(l)
+}
+
 /// One `<transform-function>` from its lowercased name and comma-separated arguments.
 fn parse_function(name: &str, args: &[&[Token]]) -> Option<SpecFn> {
     let n = |i: usize| args.get(i).and_then(|a| number(a));
     let a = |i: usize| args.get(i).and_then(|a| angle(a));
     let l = |i: usize| args.get(i).and_then(|a| parse_lp(a, true));
+    let z = |i: usize| args.get(i).and_then(|a| length(a));
     Some(match (name, args.len()) {
         ("matrix", 6) => SpecFn::Matrix([n(0)?, n(1)?, n(2)?, n(3)?, n(4)?, n(5)?]),
+        ("matrix3d", 16) => {
+            let mut m = [0.0f32; 16];
+            for (i, v) in m.iter_mut().enumerate() {
+                *v = n(i)?;
+            }
+            SpecFn::Matrix3d(m)
+        }
         ("translate", 1) | ("translatex", 1) => SpecFn::Translate(l(0)?, zero()),
         ("translate", 2) => SpecFn::Translate(l(0)?, l(1)?),
         ("translatey", 1) => SpecFn::Translate(zero(), l(0)?),
+        ("translatez", 1) => SpecFn::Translate3d(zero(), zero(), z(0)?),
+        ("translate3d", 3) => SpecFn::Translate3d(l(0)?, l(1)?, z(2)?),
         ("scale", 1) => SpecFn::Scale(n(0)?, n(0)?),
         ("scale", 2) => SpecFn::Scale(n(0)?, n(1)?),
         ("scalex", 1) => SpecFn::Scale(n(0)?, 1.0),
         ("scaley", 1) => SpecFn::Scale(1.0, n(0)?),
+        ("scalez", 1) => SpecFn::Scale3d(1.0, 1.0, n(0)?),
+        ("scale3d", 3) => SpecFn::Scale3d(n(0)?, n(1)?, n(2)?),
         ("rotate", 1) => SpecFn::Rotate(a(0)?),
+        ("rotatex", 1) => SpecFn::Rotate3d(1.0, 0.0, 0.0, a(0)?),
+        ("rotatey", 1) => SpecFn::Rotate3d(0.0, 1.0, 0.0, a(0)?),
+        ("rotatez", 1) => SpecFn::Rotate3d(0.0, 0.0, 1.0, a(0)?),
+        ("rotate3d", 4) => {
+            let (x, y, z, a) = (n(0)?, n(1)?, n(2)?, a(3)?);
+            if x == 0.0 && y == 0.0 && z == 0.0 {
+                return None;
+            }
+            SpecFn::Rotate3d(x, y, z, a)
+        }
         ("skew", 1) | ("skewx", 1) => SpecFn::Skew(a(0)?, 0.0),
         ("skew", 2) => SpecFn::Skew(a(0)?, a(1)?),
         ("skewy", 1) => SpecFn::Skew(0.0, a(0)?),
+        ("perspective", 1) => SpecFn::Perspective(non_negative(args[0])?),
         _ => return None,
     })
 }
