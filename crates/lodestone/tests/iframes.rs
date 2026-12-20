@@ -818,11 +818,13 @@ fn resizing_the_page_resizes_percentage_frames_and_reevaluates_media() {
     assert_px(&f, 150, 10, WHITE);
 }
 
+// Keep the link's line inside its 10px box so wheel chaining has a fixed
+// endpoint independent of the default font metrics.
 const SCROLL_DOC: &str = "<body style='margin:0'>\
     <div id=top style='height:100px;background:red'></div>\
     <div id=mid style='height:100px;background:#0f0'></div>\
     <div id=bottom style='height:100px;background:blue'></div>\
-    <a id=l href='https://x.test/next' style='display:block;height:10px'>l</a>";
+    <a id=l href='https://x.test/next' style='display:block;height:10px;font-size:8px;line-height:10px'>l</a>";
 
 fn scroll_page() -> View {
     let html = html_doc(&format!(
@@ -830,6 +832,23 @@ fn scroll_page() -> View {
          <div style='height:1000px'></div>"
     ));
     page(&html, 200, 200)
+}
+
+#[test]
+fn a_visible_line_can_extend_the_frame_scroll_range_past_its_block() {
+    let html = html_doc(
+        r#"<iframe style="border:0;width:100px;height:100px;display:block"
+        srcdoc="<body style='margin:0'><div style='height:300px'></div>
+        <div style='height:10px;line-height:30px'>x</div>"></iframe>"#,
+    );
+    let mut v = page(&html, 200, 200);
+    v.send_input(InputEvent::WheelAt {
+        x: 10.,
+        y: 10.,
+        delta_x: 0.,
+        delta_y: 500.,
+    });
+    assert_eq!(frame_of(&v, 10., 10.).unwrap().scroll_y, 230.);
 }
 
 #[test]

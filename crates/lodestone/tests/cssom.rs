@@ -492,6 +492,20 @@ fn scroll_events_are_coalesced_after_layout() {
 }
 
 #[test]
+fn load_handler_sees_parser_scroll_and_its_own_scroll_survives_history_commit() {
+    big_stack(|| {
+        let (mut v, logs) = load(
+            r#"<!doctype html><style>body{margin:0;height:50vh}main{height:200vh}</style>
+            <body onload="console.log(scrollY);window.scroll(0,document.body.offsetHeight)">
+            <main></main><script>scrollTo(0,75)</script>"#,
+        );
+        assert_eq!(logs, ["75"]);
+        assert_eq!(v.scroll_y(), 150.);
+        assert_eq!(one(&mut v, "console.log(scrollY)"), "150");
+    });
+}
+
+#[test]
 fn parser_scroll_carries_into_the_committed_page() {
     big_stack(|| {
         let html = format!("{SCROLL_PAGE}<script>port.scrollTop=40;scrollTo(0,100)</script>");
