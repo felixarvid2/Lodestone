@@ -2262,7 +2262,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   tiles composited on the GPU, scrolling without painting, fixed layers, a main-thread fallback
   for scroll-dependent pages; see [design/GPU_COMPOSITOR.md](design/GPU_COMPOSITOR.md).
   `lode-shell --window --gpu` presents through it (a wgpu surface, no readback) on a compositor
-  thread that scrolls pages without scripts, scrollable boxes or frames by itself.
+  thread that scrolls pages without scrollable boxes, frames or non-passive `wheel` listeners by
+  itself.
 
 ### Embedding and shell
 

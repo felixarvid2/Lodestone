@@ -89,16 +89,27 @@ of M5.
   go to the raster thread once each and are drawn when they come back; until then they show
   the background.
 - **When the compositor may scroll**: `PaintSnapshot::scroll_limit` is `Some(max)` when a wheel
-  anywhere over the page can only scroll the page. That means no script (it could listen for
-  `wheel` and cancel it), no box the user can scroll (`overflow: auto` or `scroll`), no `<iframe>`
+  anywhere over the page can only scroll the page. That means no script listener that may cancel
+  `wheel` (see below), no box the user can scroll (`overflow: auto` or `scroll`), no `<iframe>`
   document (it takes the wheel first), no viewport scroll snapping, and nothing painted for the
   current offset except the page's own scrollbar thumb. Otherwise the wheel goes to the view as
   before and the compositor shows the offset the view commits.
+- **Scripts**: a `wheel` or `mousewheel` listener on a node or `window` holds the wheel back unless
+  it is passive; event handlers (`onwheel`, also as a content attribute whose handler was not
+  created yet) are never passive. Listeners that leave `passive` out on `window`, the document,
+  its root element or its body are passive, the DOM Standard's default passive value (also for
+  `touchstart` and `touchmove`). `JsContext::has_blocking_wheel_listener` answers for the
+  listener store, and the page checks the document for `onwheel` attributes. Passive listeners
+  still see the wheel: the shell posts it to the view after the compositor scrolled
+  (`View::wheel_scrolled_at`, coalesced while the worker is busy), then the offset, so `scroll`
+  events follow as for a wheel the view handled.
 - **The offset**: the thread scrolls within `0..=max`, reports `CompositorEvent::Scrolled`, and
   the view adopts it with `View::scroll_page_to` (as a wheel would, without the `wheel` event).
   The shell posts it without waiting: a view busy on its worker takes it before its next
-  operation. A commit that still carries an older offset does not move the page back; the view
-  leads again once a commit carries the thread's offset.
+  operation. Each `Scrolled` event has a sequence number, and a commit carries the last one the
+  view had adopted when it painted (`Commit::seen`). A commit that has not seen the thread's last
+  scroll does not move the page back; once it has, the view leads again, wherever a script or a
+  key scrolled it since.
 - **The scrollbar thumb**: the shell's overlay scrollbars would make every long page depend on
   the offset. When the page's only bar is the viewport's (unclipped, transparent track),
   `PaintSnapshot::thumb` names its items and how far it moves per pixel of scroll.
@@ -108,7 +119,8 @@ of M5.
   when only the thumb differs, at the cost of comparing the items.
 
 It was checked under Xvfb on lavapipe with wheel events sent through XTest: on a long page with
-the overlay scrollbar, all the scrolling ran on the compositor thread.
+the overlay scrollbar, all the scrolling ran on the compositor thread, and on a page with a
+passive `wheel` listener too, the listener logging each wheel with the offset it came at.
 
 Limits: wheel input still arrives on the window thread, which also runs other view calls
 synchronously, so a busy view can delay input that is not a compositor scroll. Keys, scrollbar
@@ -130,8 +142,7 @@ rotated box differs between a 240 and a 250 pixel tall frame at the same scroll 
 
 ## Next steps
 
-1. **More off-thread scrolling**: pages with scripts (scroll on the compositor unless a
-   non-passive `wheel` listener exists), inner scroll containers (a compositor-side hit test and
+1. **More off-thread scrolling**: inner scroll containers (a compositor-side hit test and
    a layer per container), keyboard and smooth scrolling, and the view running its own loop so
    the window thread never waits for it.
 2. **Compositor-side scrollbars and sticky boxes**, so those pages scroll off the main thread.

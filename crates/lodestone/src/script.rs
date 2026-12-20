@@ -1464,6 +1464,29 @@ impl ScriptHost {
     /// script. Like timers and frames, listeners do not count against the parse-time budget
     /// [`MAX_PAGE_SCRIPT_TIME`]: each runs under the context's deadline, and a long-lived page
     /// must not lose scripting to the sum of many short listeners.
+    /// Whether a page listener may cancel a `wheel` event over `doc`, the page's document: a
+    /// listener the context reports
+    /// ([`lode_js::JsContext::has_blocking_wheel_listener`]), or an `onwheel` content attribute
+    /// (its handler is created lazily). A context that runs nothing (none yet, disabled,
+    /// poisoned) cancels nothing.
+    pub(crate) fn blocks_wheel(&self, doc: &Document) -> bool {
+        let Some(el) = self
+            .el
+            .as_ref()
+            .filter(|el| !self.disabled && !el.is_poisoned())
+        else {
+            return false;
+        };
+        el.js().has_blocking_wheel_listener()
+            || doc.descendants(doc.root()).any(|n| {
+                doc.element(n).is_some_and(|e| {
+                    e.attrs
+                        .iter()
+                        .any(|a| a.prefix.is_none() && a.name.eq_ignore_ascii_case("onwheel"))
+                })
+            })
+    }
+
     pub(crate) fn dispatch(
         &mut self,
         doc: &mut Document,

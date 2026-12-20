@@ -627,6 +627,7 @@ fn thread_for(v: &mut View) -> (CompositorThread, Commit, Viewport) {
         fonts: Some(s.fonts),
         scroll,
         scroll_limit: s.scroll_limit.map(|m| (m * s.scale).floor() as i32),
+        seen: 0,
     };
     let vp = Viewport {
         width: s.width,
@@ -662,7 +663,7 @@ fn complete_frame(t: &CompositorThread, scroll_y: i32, scrolled: &mut Vec<i32>) 
                 return composited.frame;
             }
             CompositorEvent::Frame { .. } | CompositorEvent::Presented(_) => {}
-            CompositorEvent::Scrolled { scroll_y } => scrolled.push(scroll_y),
+            CompositorEvent::Scrolled { scroll_y, .. } => scrolled.push(scroll_y),
             CompositorEvent::Failed(e) => panic!("{e}"),
         }
     }
@@ -716,14 +717,11 @@ fn a_stale_commit_does_not_undo_the_threads_scrolling() {
         ..vp
     };
     assert_exact(&frame, &scene, &fonts, at, 0, "kept the thread's offset");
-    // Once a commit carries the offset, the view leads again.
-    t.commit(Commit {
-        scroll: (0, 200),
-        ..commit.clone()
-    });
-    complete_frame(&t, 200, &mut scrolled);
+    // Once the view has seen the scroll, it leads again, even to another offset (a script
+    // or a key scrolled it after it adopted the thread's).
     t.commit(Commit {
         scroll: (0, 40),
+        seen: 1,
         ..commit
     });
     let frame = complete_frame(&t, 40, &mut scrolled);
@@ -771,7 +769,70 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
             assert!(max > 1000.0, "{what}: {max}");
         }
     }
-    // A scripted page could listen for `wheel`.
+    // A script listener that may cancel `wheel` keeps the scrolling on the view; passive ones
+    // see the wheel afterwards.
+    let scripted = [
+        (
+            "no wheel listener",
+            "addEventListener('scroll', () => {})",
+            true,
+        ),
+        (
+            "a passive listener",
+            "document.getElementById('d').addEventListener('wheel', () => {}, {passive: true})",
+            true,
+        ),
+        (
+            "window's default passive value",
+            "addEventListener('wheel', e => e.preventDefault())",
+            true,
+        ),
+        (
+            "the body's default passive value",
+            "document.body.addEventListener('mousewheel', () => {}, {})",
+            true,
+        ),
+        (
+            "an explicitly blocking window listener",
+            "addEventListener('wheel', e => e.preventDefault(), {passive: false})",
+            false,
+        ),
+        (
+            "a listener on an element",
+            "document.getElementById('d').addEventListener('wheel', () => {})",
+            false,
+        ),
+        (
+            "a removed listener",
+            "const f = () => {}; const d = document.getElementById('d');\
+             d.addEventListener('wheel', f); d.removeEventListener('wheel', f)",
+            true,
+        ),
+        (
+            "an onwheel property",
+            "document.body.onwheel = () => {}",
+            false,
+        ),
+        (
+            "a cleared onwheel property",
+            "document.body.onwheel = () => {}; document.body.onwheel = null",
+            true,
+        ),
+    ];
+    for (what, script, compositor) in scripted {
+        let mut v = scripted_view(&format!(
+            "<body><div id=d style='height:2000px'></div><script>{script}</script></body>"
+        ));
+        let s = v.paint_snapshot().expect("a page");
+        assert_eq!(s.scroll_limit.is_some(), compositor, "{what}: {s:?}");
+    }
+    // A handler content attribute counts before its handler exists.
+    let mut v =
+        scripted_view("<div onwheel='return false' style='height:2000px'></div><script>1</script>");
+    assert_eq!(v.paint_snapshot().expect("a page").scroll_limit, None);
+}
+
+fn scripted_view(html: &str) -> View {
     let engine = Engine::new(EngineConfig {
         scripting: true,
         ..EngineConfig::default()
@@ -784,13 +845,9 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
         },
         Box::new(AllowAll),
     );
-    v.load_html(
-        "<script>addEventListener('wheel', e => e.preventDefault(), {passive: false})</script>\
-         <div style='height:2000px'></div>",
-        Url::parse("https://gpu.test/").unwrap(),
-    );
+    v.load_html(html, Url::parse("https://gpu.test/").unwrap());
     v.drain_events();
-    assert_eq!(v.paint_snapshot().expect("a page").scroll_limit, None);
+    v
 }
 
 #[test]
@@ -849,6 +906,7 @@ fn commit_with_thumb(v: &mut View) -> (Commit, Viewport) {
         fonts: Some(s.fonts),
         scroll,
         scroll_limit: s.scroll_limit.map(|m| (m * s.scale).floor() as i32),
+        seen: 0,
     };
     let vp = Viewport {
         width: s.width,
