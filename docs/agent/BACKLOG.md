@@ -1170,7 +1170,7 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   painted last and clipped by ancestor clips), `scrollbar-width` and `scrollbar-color` in lode-css,
   thumb drag and track paging that never reach links, focus or selection, `View::scrollbars()`,
   opt-in `EngineConfig::show_scrollbars` (the shell turns it on for windows), cap of 1024 boxes.
-  Not done: gutter scrollbars, `scrollbar-gutter`, arrow buttons, hover, auto-hide, RTL placement,
+  Not done: gutter scrollbars, arrow buttons, hover, auto-hide, RTL placement,
   bars for containers inside transforms, the root's `overflow` for the viewport bar.
 - [x] M3.12: security review of networking and resource loading, fuzz targets for
   the sniffer, redirects and URL policy, findings fixed and recorded.
@@ -4452,10 +4452,22 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   (rounded joins) with clipped shapes grown by the margin; tests in
   `lode-css/tests/css.rs`, `computed_value/specified.rs`, `lode-layout/src/tests/shape_outside.rs`
   and `lodestone/tests/shape_outside.rs`.
-- [ ] `scrollbar-gutter: auto | stable | stable both-edges` on scroll containers and the root: the
+- [x] `scrollbar-gutter: auto | stable | stable both-edges` on scroll containers and the root: the
   gutter is reserved whether or not the content overflows (on both sides with `both-edges`), so
   content does not move when a scrollbar appears. Layout tests for the content width with and
   without overflow, and with `overflow: hidden` (gutter reserved only for `stable`).
+  Done: `scrollbar-gutter` (not inherited; `auto | stable && both-edges?`, both keywords in
+  either order, `stable` required) parses, cascades, computes and serializes, reported by
+  `@supports`. On scroll containers (`overflow` of `hidden`, `scroll` or `auto`) and the root
+  element's viewport, `stable` reserves the gutter (8 px with `scrollbar-width: auto`, 4 px with
+  `thin`, none with `none`) on the physical right edge (`both-edges`: both edges) whether or
+  not the content overflows, keeping the border and padding boxes: the content width shrinks by
+  the gutter, the scrollport excludes it and the overlay scrollbar paints in it; `auto` reserves
+  none and `overflow: hidden` reserves only for `stable`. Tests in
+  `lode-css/tests/css.rs`, `lode-css/src/computed_value/specified.rs`,
+  `lode-layout/src/tests/scrollbar_gutter.rs`, `lodestone/tests/scrollbar_gutter.rs` and
+  `lodestone/tests/cssom.rs`. Not done: vertical writing modes (the gutter stays on the
+  physical right), RTL gutter placement, horizontal scrollbar gutters.
 - [ ] (tag: zoom) The `zoom` property in layout
   `zoom` (`normal`, numbers, percentages, `reset`; not inherited but multiplied down the tree)
   scales the used values of lengths as the CSS Viewport spec now defines it. Layout tests for a

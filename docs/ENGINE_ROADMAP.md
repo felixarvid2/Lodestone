@@ -2076,7 +2076,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   unbounded) with a clip stack in the display list (a rounded padding edge is clipped through a clip-path group, see `border-radius`). Nested clips intersect; at
   most 256 nested clip entries (`MAX_CLIP_DEPTH`), deeper clips are folded into the innermost entry.
   Scrolling: a box with `hidden`, `scroll` or `auto` on an axis is a scroll container (see "Scroll containers"
-  below); overlay scrollbars are painted by the engine on request (see "Scroll containers"), no gutter is reserved. Deviations: `overflow` other than
+  below); overlay scrollbars are painted by the engine on request; `scrollbar-gutter: stable` still
+  reserves the gutter on a scroll container and the root's viewport whether or not it overflows (see
+  "Scroll containers"). Deviations: `overflow` other than
   `visible` and `clip` establishes a block formatting context (children's margins stay inside and its
   floats stay inside and grow its auto height), so `hidden` and `clip` also differ there;
   `overflow-clip-margin: <visual-box> || <length [0,inf)>` (default `padding-box`; not inherited) is
@@ -2100,7 +2102,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   scrollport width/height) and the root element's insets the viewport's; Tab focus and fragment
   navigation align the snap area to that region (least movement, or the top edge for fragments) with the
   usual clamping, and both have their logical forms (`scroll-{margin,padding}-{inline,block}[-start|-end]`)
-  and the one-to-four-value physical shorthands. Scroll snapping (CSS Scroll Snap 1 §2, §6):
+  and the one-to-four-value physical shorthands. `scrollbar-gutter` (`auto | stable && both-edges?`,
+  not inherited) is parsed, computed and serialized; on scroll containers and the root element's
+  viewport `stable` reserves the gutter whether or not the content overflows (8 px with
+  `scrollbar-width: auto`, 4 px with `thin`, none with `none`) on the physical right edge
+  (`both-edges`: both edges), keeping the border and padding boxes: the content width shrinks by the
+  gutter, the scrollport excludes it and an overlay scrollbar paints in it; `auto` reserves none and
+  `overflow: hidden` reserves only for `stable`. Writing modes and RTL placement do not move the
+  gutter. Scroll snapping (CSS Scroll Snap 1 §2, §6):
   **Partial**. `scroll-snap-type` (`none | [ x | y | block | inline | both ] [ mandatory |
   proximity ]?`, not inherited; `block`/`inline` map to `y`/`x`, the strictness defaults to
   `proximity`), `scroll-snap-align` (`[ none | start | end | center ]{1,2}`, block then inline,
@@ -2129,7 +2138,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   focuses, selects or activates the content under it. `View::scrollbars()` reports the geometry. Bars are added to the
   display list last (above everything, clipped by the ancestors' padding boxes; a later overlapping sibling,
   ancestor opacity, filters and clip paths do not affect them), 1024 boxes at most; none for containers inside
-  transforms. Not supported: classic gutter scrollbars, `scrollbar-gutter`, arrow buttons, hover feedback, auto-hide
+  transforms. Not supported: classic gutter scrollbars (a reserved gutter is blank without a bar), arrow buttons, hover feedback, auto-hide
   timers, a light variant for dark backgrounds, RTL placement (the bars stay at the right), the root's `overflow`
   (`hidden` on `<html>` still shows a viewport bar). Not supported: `scroll-behavior`, `overscroll-behavior`,
   `overflow-anchor`, horizontal scrolling of the page. `position: sticky` inside a

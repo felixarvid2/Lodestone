@@ -1577,6 +1577,14 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             format!("{} {}", color(thumb), color(track))
         }
     }),
+    ("scrollbar-gutter", |s, _| {
+        match s.scrollbar_gutter {
+            crate::ScrollbarGutter::Auto => "auto",
+            crate::ScrollbarGutter::Stable { both_edges: false } => "stable",
+            crate::ScrollbarGutter::Stable { both_edges: true } => "stable both-edges",
+        }
+        .into()
+    }),
     ("scrollbar-width", |s, _| {
         match s.scrollbar_width {
             crate::ScrollbarWidth::Auto => "auto",
@@ -2129,6 +2137,7 @@ mod tests {
             ("scroll-snap-stop", "normal"),
             ("scroll-snap-type", "none"),
             ("scrollbar-color", "auto"),
+            ("scrollbar-gutter", "auto"),
             ("scrollbar-width", "auto"),
             ("shape-margin", "0px"),
             ("shape-outside", "none"),

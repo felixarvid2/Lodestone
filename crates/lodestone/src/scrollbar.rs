@@ -1,12 +1,12 @@
-//! Overlay scrollbars (CSS Scrollbars 1, without `scrollbar-gutter`): painting, hit testing and
-//! dragging.
+//! Overlay scrollbars (CSS Scrollbars 1): painting, hit testing and dragging.
 //!
 //! **Design.** Scrollbars are overlays, as on macOS, Android and GTK: they take no layout space
-//! (the scrollport is the whole padding box, the viewport the whole window) and are drawn over the
-//! content at the box's inline-end (right) and block-end (bottom) edges. Classic gutter
-//! scrollbars, `scrollbar-gutter`, arrow buttons, auto-hide timers, hover feedback and a light
-//! variant for dark backgrounds are not implemented. The bars sit at the right and bottom edges
-//! also for `direction: rtl` (RTL placement is not implemented). They are off unless
+//! and are drawn over the content at the box's inline-end (right) and block-end (bottom) edges.
+//! `scrollbar-gutter: stable` still reserves the gutter in layout (the scrollport excludes it and
+//! the bar paints in it, see `lode_layout::scroll`), whether or not a bar is shown. Classic
+//! gutter scrollbars, arrow buttons, auto-hide timers, hover feedback and a light variant for
+//! dark backgrounds are not implemented. The bars sit at the right and bottom edges also for
+//! `direction: rtl` (RTL placement is not implemented). They are off unless
 //! [`crate::EngineConfig::show_scrollbars`] is set.
 //!
 //! **Which boxes.** The viewport gets a vertical bar when the document is taller than the

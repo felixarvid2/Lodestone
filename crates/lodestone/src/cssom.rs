@@ -568,7 +568,13 @@ impl Snapshot<'_> {
             d.content.height,
         ];
         if !is_view {
-            g.client = [d.border.left, d.border.top, port.width, port.height];
+            let (gl, gr) = lode_layout::scrollbar_gutter(style);
+            g.client = [
+                d.border.left,
+                d.border.top,
+                (port.width - gl - gr).max(0.0),
+                port.height,
+            ];
             g.clips = [style.overflow_x.clips(), style.overflow_y.clips()];
             let area =
                 container.map_or_else(|| lode_layout::overflow_area(f.b, f.frame), |c| c.area);

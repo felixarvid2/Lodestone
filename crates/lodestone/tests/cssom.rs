@@ -347,6 +347,24 @@ fn layout_metrics_and_scrolling_elements() {
 }
 
 #[test]
+fn scrollbar_gutter_widths_and_computed_style() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<body style='margin:0'>             <div id=a style='width:100px;padding:10px;overflow:auto;scrollbar-gutter:stable'></div>             <div id=b style='width:100px;overflow:hidden;scrollbar-gutter:stable both-edges'></div>             <div id=c style='width:100px;overflow:hidden;scrollbar-gutter:auto'></div>",
+        );
+        let m = one(
+            &mut v,
+            r#"var a=document.getElementById('a'),b=document.getElementById('b'),
+              c=document.getElementById('c'),rb=b.getBoundingClientRect();
+              console.log([a.clientWidth,a.offsetWidth,getComputedStyle(a).scrollbarGutter,
+              b.clientWidth,rb.x,rb.width,c.clientWidth,
+              getComputedStyle(c).scrollbarGutter].join(','))"#,
+        );
+        assert_eq!(m, "112,120,stable,84,0,100,100,auto");
+    });
+}
+
+#[test]
 fn scroll_events_are_coalesced_after_layout() {
     big_stack(|| {
         let (mut v, _) = load(SCROLL_PAGE);

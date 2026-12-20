@@ -3,11 +3,16 @@
 //!
 //! A box is a scroll container when `overflow-x` or `overflow-y` is `hidden`, `scroll` or `auto`
 //! (`clip` and `visible` are not). Layout is done for scroll offset zero; [`scroll_containers`]
-//! reports, per container, the padding box (the scrollport) and the scrollable overflow area,
-//! and [`apply_scroll`] returns a copy of the tree with the content of each scrolled container
-//! moved by its offset, so painting (inside the container's existing clip) and hit testing work
-//! on ordinary geometry, like [`crate::apply_sticky`]. Scrollbars are overlays, so no gutter is
-//! reserved and the scrollport is the whole padding box.
+//! reports, per container, the scrollport (the padding box reduced by the reserved scrollbar
+//! gutter) and the scrollable overflow area, and [`apply_scroll`] returns a copy of the tree with
+//! the content of each scrolled container moved by its offset, so painting (inside the
+//! container's existing clip) and hit testing work on ordinary geometry, like
+//! [`crate::apply_sticky`]. Scrollbars are overlays; `scrollbar-gutter: stable` reserves a
+//! gutter of the bar's width on the physical right edge (`both-edges`: both edges) of a scroll
+//! container, and on the root element's viewport, whether or not the content overflows. The
+//! gutter is reserved inside the padding box: the box keeps its border box, its content width
+//! shrinks by the gutter, and the scrollport excludes it. A `scrollbar-width: none` box reserves
+//! none. Writing modes do not move the gutter (always the physical right, or both sides).
 //!
 //! The scrollable overflow area is the padding box united with the border boxes of the
 //! descendants (text lines through their fragments and inline boxes), extended at the end edges
@@ -19,19 +24,55 @@
 
 use std::collections::HashMap;
 
-use lode_css::Overflow;
+use lode_css::{ComputedStyle, Overflow, ScrollbarGutter, ScrollbarWidth};
 use lode_dom::NodeId;
 
 use crate::coords::{shift_children, shift_own_content};
-use crate::text_system::finite;
+use crate::text_system::{finite, non_negative};
 use crate::{LayoutBox, LayoutTree, Point, Rect, content_origin, placed};
+
+/// Width of a reserved scrollbar gutter with `scrollbar-width: auto`, in CSS px (the width
+/// of an overlay scrollbar track in the embedding engine).
+pub const SCROLLBAR_GUTTER: f32 = 8.0;
+/// Width of a reserved scrollbar gutter with `scrollbar-width: thin`, in CSS px.
+pub const THIN_SCROLLBAR_GUTTER: f32 = 4.0;
+
+/// The scrollbar gutter reserved on the physical left and right edges of a box styled by
+/// `style`: `(left, right)` in CSS px. `stable` reserves the gutter whether or not the box
+/// overflows (`both-edges`: on both sides); `auto` reserves none, and `scrollbar-width: none`
+/// reserves none. The caller only applies it to a scroll container (or, on the root element,
+/// the viewport).
+pub fn scrollbar_gutter(style: &ComputedStyle) -> (f32, f32) {
+    let ScrollbarGutter::Stable { both_edges } = style.scrollbar_gutter else {
+        return (0.0, 0.0);
+    };
+    let thickness = match style.scrollbar_width {
+        ScrollbarWidth::Auto => SCROLLBAR_GUTTER,
+        ScrollbarWidth::Thin => THIN_SCROLLBAR_GUTTER,
+        ScrollbarWidth::None => return (0.0, 0.0),
+    };
+    if both_edges {
+        (thickness, thickness)
+    } else {
+        (0.0, thickness)
+    }
+}
+
+/// [`scrollbar_gutter`] for a box that reserves one only when it is a scroll container.
+pub(crate) fn container_gutter(style: &ComputedStyle) -> (f32, f32) {
+    if !scrolls(style.overflow_x) && !scrolls(style.overflow_y) {
+        return (0.0, 0.0);
+    }
+    scrollbar_gutter(style)
+}
 
 /// A box that scrolls (or could be scrolled by script): its geometry for scroll offset zero.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ScrollContainer {
     /// The generating element.
     pub node: NodeId,
-    /// The padding box, in document px (the visible window onto the content).
+    /// The scrollport, in document px (the padding box reduced by the reserved scrollbar
+    /// gutter: the visible window onto the content).
     pub port: Rect,
     /// The scrollable overflow area, in document px; it contains `port`.
     pub area: Rect,
@@ -204,7 +245,7 @@ pub fn scroll_frames(tree: &LayoutTree) -> HashMap<NodeId, ScrollFrame> {
             out.insert(
                 c.node,
                 ScrollFrame {
-                    port: c.port,
+                    port: placed(b, frame).padding_box(),
                     clip,
                     transformed,
                 },
@@ -283,9 +324,17 @@ fn container_of_shifted(
     if !is_container(b) {
         return None;
     }
+    let p = placed(b, frame).padding_box();
+    let (gl, gr) = container_gutter(&b.style);
+    let port = Rect {
+        x: finite(p.x + gl),
+        y: p.y,
+        width: non_negative(finite(p.width - gl - gr)),
+        height: p.height,
+    };
     Some(ScrollContainer {
         node,
-        port: placed(b, frame).padding_box(),
+        port,
         area: shifted_area(b, frame, offset),
         scrolls_x: scrolls(b.style.overflow_x),
         scrolls_y: scrolls(b.style.overflow_y),
@@ -304,11 +353,14 @@ pub fn overflow_area(b: &LayoutBox, frame: Point) -> Rect {
 
 fn shifted_area(b: &LayoutBox, frame: Point, offset: (f32, f32)) -> Rect {
     let d = placed(b, frame);
-    let port = d.padding_box();
-    let (x0, y0) = (port.x, port.y);
-    let (mut x1, mut y1) = (port.x + port.width, port.y + port.height);
+    let p = d.padding_box();
+    let (gl, gr) = container_gutter(&b.style);
+    let (x0, y0) = (finite(p.x + gl), p.y);
+    let (mut x1, mut y1) = (non_negative(finite(p.width - gl - gr)) + x0, p.y + p.height);
     if let Some((_, _, cx1, cy1)) = content_extent(b, content_origin(b, frame)) {
-        x1 = x1.max(cx1 + offset.0 + d.padding.right);
+        // The gutter is not end padding: only the padding right of the content extends it.
+        let pr = non_negative(finite(d.padding.right - gr));
+        x1 = x1.max(cx1 + offset.0 + pr);
         y1 = y1.max(cy1 + offset.1 + d.padding.bottom);
     }
 

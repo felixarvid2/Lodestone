@@ -46,13 +46,13 @@ use crate::{
     JustifyContent, LengthPercentage, LengthPercentageAuto, LineBreak, LineHeight, Linear,
     MaskComposite, MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin, Overflow, OverflowClipBox,
     OverflowWrap, PointerEvents, Position, PositionTryTactic, PseudoElement, ScrollbarColor,
-    ScrollbarWidth, SelectionStyle, SizeKeyword, StyledDocument, Stylesheet, TabSize, TableLayout,
-    TemplateExtra, TextAlign, TextDecoration, TextDecorationLine, TextDecorationSkipInk,
-    TextDecorationStyle, TextDecorationThickness, TextEmphasisPosition, TextEmphasisStyle,
-    TextOrientation, TextOverflow, TextShadow, TextTransform, TextTransformExtra,
-    TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle, TrackBreadth,
-    TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, UserSelect, VerticalAlign,
-    Viewport, Visibility, WhiteSpaceCollapse, WordBreak, accumulate_decorations,
+    ScrollbarGutter, ScrollbarWidth, SelectionStyle, SizeKeyword, StyledDocument, Stylesheet,
+    TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine,
+    TextDecorationSkipInk, TextDecorationStyle, TextDecorationThickness, TextEmphasisPosition,
+    TextEmphasisStyle, TextOrientation, TextOverflow, TextShadow, TextTransform,
+    TextTransformExtra, TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle,
+    TrackBreadth, TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, UserSelect,
+    VerticalAlign, Viewport, Visibility, WhiteSpaceCollapse, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -3506,6 +3506,11 @@ fn compute_element_into(
         Act::Inherit => parent.scrollbar_width,
         Act::Value(Value::ScrollbarWidth(v)) => *v,
         Act::Initial | Act::Value(_) => ScrollbarWidth::Auto,
+    };
+    s.scrollbar_gutter = match act(cascaded, Prop::ScrollbarGutter) {
+        Act::Inherit => parent.scrollbar_gutter,
+        Act::Value(Value::ScrollbarGutter(v)) => *v,
+        Act::Initial | Act::Value(_) => ScrollbarGutter::Auto,
     };
     s.scrollbar_color = match act(cascaded, Prop::ScrollbarColor) {
         Act::Inherit => parent.scrollbar_color,
