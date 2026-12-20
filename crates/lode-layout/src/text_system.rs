@@ -1,10 +1,12 @@
 //! The text services layout needs, behind a small trait so that unit tests can
 //! use deterministic fake metrics. Production code uses [`FontContext`].
 
-use lode_css::{ComputedStyle, FontSizeAdjust, FontStyle, GenericFamily, MAX_FONT_SIZE};
+use lode_css::{
+    ComputedStyle, FontSizeAdjust, FontStyle, FontVariantEmoji, GenericFamily, MAX_FONT_SIZE,
+};
 use lode_text::{
-    BreakOpportunity, DecorationMetrics, Family, FontContext, FontId, FontMetrics, FontQuery,
-    ShapedRun,
+    BreakOpportunity, DecorationMetrics, EmojiVariant, Family, FontContext, FontId, FontMetrics,
+    FontQuery, ShapedRun,
 };
 
 /// The ink box of one glyph at a size (see [`TextSystem::glyph_ink`]), in px relative to the
@@ -81,6 +83,20 @@ pub(crate) trait TextSystem {
         let _ = features;
         self.shape_dir(font, size_px, text, rtl)
     }
+    /// As `shape_features`, with `font-variant-emoji`'s `emoji` applied before font fallback.
+    /// The default (test text systems) ignores it.
+    fn shape_features_emoji(
+        &self,
+        font: FontId,
+        size_px: f32,
+        text: &str,
+        rtl: bool,
+        features: &[([u8; 4], u32)],
+        emoji: EmojiVariant,
+    ) -> ShapedRun {
+        let _ = emoji;
+        self.shape_features(font, size_px, text, rtl, features)
+    }
     fn break_opportunities(&self, text: &str) -> Vec<BreakOpportunity>;
     /// Opportunities under `word-break: break-all` (letters and digits break like ideographs).
     fn break_opportunities_break_all(&self, text: &str) -> Vec<BreakOpportunity> {
@@ -153,8 +169,39 @@ impl TextSystem for FontContext {
     ) -> ShapedRun {
         FontContext::shape_features(self, font, size_px, text, rtl, features)
     }
+    fn shape_features_emoji(
+        &self,
+        font: FontId,
+        size_px: f32,
+        text: &str,
+        rtl: bool,
+        features: &[([u8; 4], u32)],
+        emoji: EmojiVariant,
+    ) -> ShapedRun {
+        FontContext::shape_features_emoji(self, font, size_px, text, rtl, features, emoji)
+    }
     fn break_opportunities(&self, text: &str) -> Vec<BreakOpportunity> {
         lode_text::break_opportunities(text)
+    }
+}
+
+/// The `font-variant-emoji` variant of `style` for the text system.
+pub(crate) fn emoji_variant(style: &ComputedStyle) -> EmojiVariant {
+    match style.font_variant_emoji {
+        FontVariantEmoji::Normal => EmojiVariant::Normal,
+        FontVariantEmoji::Text => EmojiVariant::Text,
+        FontVariantEmoji::Emoji => EmojiVariant::Emoji,
+        FontVariantEmoji::Unicode => EmojiVariant::Unicode,
+    }
+}
+
+/// A byte that tells the `font-variant-emoji` variants apart in the shaping cache key.
+pub(crate) fn emoji_code(emoji: EmojiVariant) -> u8 {
+    match emoji {
+        EmojiVariant::Normal => 0,
+        EmojiVariant::Text => 1,
+        EmojiVariant::Emoji => 2,
+        EmojiVariant::Unicode => 3,
     }
 }
 
@@ -253,6 +300,7 @@ pub(crate) fn is_spacing_separator(c: char) -> bool {
 /// after the last character of a run too, as browsers do. `spacing` is `(letter, word)`: the
 /// `word-spacing` px are added on top to the cluster of every word separator. `features` are
 /// the OpenType features of the style (`ComputedStyle::font_features`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn shape_spaced<T: TextSystem>(
     text: &T,
     font: FontId,
@@ -261,13 +309,14 @@ pub(crate) fn shape_spaced<T: TextSystem>(
     spacing: (f32, f32),
     rtl: bool,
     features: &[([u8; 4], u32)],
+    emoji: EmojiVariant,
 ) -> ShapedRun {
     let mut run = {
         let _t = crate::timing::scope(crate::timing::Stage::Shaping);
-        if features.is_empty() {
+        if features.is_empty() && !matches!(emoji, EmojiVariant::Text | EmojiVariant::Emoji) {
             text.shape_dir(font, size_px, s, rtl)
         } else {
-            text.shape_features(font, size_px, s, rtl, features)
+            text.shape_features_emoji(font, size_px, s, rtl, features, emoji)
         }
     };
     let (spacing, word) = (finite(spacing.0), finite(spacing.1));

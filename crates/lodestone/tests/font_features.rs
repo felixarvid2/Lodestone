@@ -1,7 +1,9 @@
-//! End to end: `font-feature-settings`, `font-variant-ligatures` and `font-variant-numeric`
-//! through the HTML parser, the cascade, layout and the real bundled faces. DejaVu Sans ligates
-//! "fi" by default (one glyph), and "st" only with `dlig`; it has no `tnum`, `onum` or `zero`
-//! (its numerals are tabular already), so those are accepted and change nothing.
+//! End to end: `font-feature-settings`, `font-variant-ligatures`, `font-variant-numeric`,
+//! `font-variant-east-asian`, `font-variant-position` and the `font-variant` shorthand through
+//! the HTML parser, the cascade, layout and the real bundled faces. DejaVu Sans ligates "fi" by
+//! default (one glyph), and "st" only with `dlig`; it has no `tnum`, `onum` or `zero` (its
+//! numerals are tabular already), and no east-asian or position features, so those are accepted
+//! and change nothing.
 
 use lode_layout::{LayoutBox, Size};
 use lode_text::FontContext;
@@ -141,6 +143,67 @@ fn ligatures_change_measured_width_too() {
     assert!(split > plain + 0.5, "{plain} {split}");
 }
 
+/// The glyph ids of every text fragment, in tree order.
+fn glyph_ids(css: &str, body: &str) -> Vec<Vec<u16>> {
+    fn walk(b: &LayoutBox, out: &mut Vec<Vec<u16>>) {
+        for l in &b.lines {
+            for f in &l.fragments {
+                out.push(f.glyphs.iter().map(|g| g.glyph_id).collect());
+            }
+        }
+        for c in &b.children {
+            walk(c, out);
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(r) = &layout_tree(css, body).root {
+        walk(r, &mut out);
+    }
+    out
+}
+
+#[test]
+fn stylistic_alternates_resolve_for_a_bundled_font_with_salt() {
+    // DejaVu Sans has `salt`: 'a' is drawn with another glyph while the feature is on. The
+    // @font-feature-values rule gives that index the name `alt-a`.
+    let css = "@font-feature-values \"DejaVu Sans\" { @stylistic { alt-a: 1; } }\n\
+               p { margin: 0; font-size: 30px; font-family: \"DejaVu Sans\"; }";
+    let plain = glyph_ids(css, "<p>a");
+    assert_eq!(plain.len(), 1);
+    let styled = glyph_ids(
+        &format!("{css} p {{ font-variant-alternates: stylistic(alt-a); }}"),
+        "<p>a",
+    );
+    assert_eq!(styled.len(), 1);
+    assert_ne!(styled[0], plain[0]);
+    // The same through the `font-variant` shorthand.
+    let short = glyph_ids(
+        &format!("{css} p {{ font-variant: stylistic(alt-a); }}"),
+        "<p>a",
+    );
+    assert_eq!(short, styled);
+    // A name that is not defined for the family adds no feature.
+    let missing = glyph_ids(
+        &format!("{css} p {{ font-variant-alternates: swash(nope) styleset(nope); }}"),
+        "<p>a",
+    );
+    assert_eq!(missing, plain);
+    // A generic family never matches the named family's rule.
+    let generic = glyph_ids(
+        &format!("{css} p {{ font-family: serif; font-variant-alternates: stylistic(alt-a); }}"),
+        "<p>a",
+    );
+    assert_ne!(generic, styled);
+    // `font-feature-settings` applies after the property and can turn `salt` off.
+    let off = glyph_ids(
+        &format!(
+            "{css} p {{ font-variant-alternates: stylistic(alt-a); font-feature-settings: 'salt' 0; }}"
+        ),
+        "<p>a",
+    );
+    assert_eq!(off, plain);
+}
+
 #[test]
 fn numeric_features_are_accepted_and_do_not_break_a_face_without_them() {
     // DejaVu Sans has no tnum/onum/lnum/pnum/frac/afrc/ordn/zero: the run is unchanged.
@@ -162,4 +225,100 @@ fn numeric_features_are_accepted_and_do_not_break_a_face_without_them() {
         );
         assert_eq!(r, base, "{v}");
     }
+}
+
+#[test]
+fn east_asian_and_position_features_do_not_break_a_face_without_them() {
+    // DejaVu Sans has no jp78/jp83/jp90/jp04/smpl/trad/fwid/pwid/ruby/subs/sups: the run is
+    // unchanged and no positioning is synthesized.
+    let text = "<p>漢字 1/2 0123 大字";
+    let base = runs("p{margin:0;font-size:30px}", text);
+    for (prop, v) in [
+        ("font-variant-east-asian", "jis78"),
+        ("font-variant-east-asian", "jis83"),
+        ("font-variant-east-asian", "jis90"),
+        ("font-variant-east-asian", "jis04"),
+        ("font-variant-east-asian", "simplified"),
+        ("font-variant-east-asian", "traditional"),
+        ("font-variant-east-asian", "full-width"),
+        ("font-variant-east-asian", "proportional-width"),
+        ("font-variant-east-asian", "ruby"),
+        ("font-variant-east-asian", "traditional full-width ruby"),
+        ("font-variant-position", "sub"),
+        ("font-variant-position", "super"),
+        ("font-variant", "small-caps jis78 proportional-width super"),
+    ] {
+        let r = runs(&format!("p{{margin:0;font-size:30px;{prop}:{v}}}"), text);
+        assert_eq!(r, base, "{prop}: {v}");
+    }
+}
+
+/// `(font, glyph id)` of every glyph in every text fragment, in tree order.
+fn glyphs_with_fonts(css: &str, body: &str) -> Vec<(lode_text::FontId, u16)> {
+    fn walk(b: &LayoutBox, out: &mut Vec<(lode_text::FontId, u16)>) {
+        for l in &b.lines {
+            for f in &l.fragments {
+                for g in f.glyphs.iter() {
+                    out.push((g.font, g.glyph_id));
+                }
+            }
+        }
+        for c in &b.children {
+            walk(c, out);
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(r) = &layout_tree(css, body).root {
+        walk(r, &mut out);
+    }
+    out
+}
+
+#[test]
+fn font_variant_emoji_picks_the_face_for_u2764() {
+    use lode_text::FontId;
+    // DejaVu Sans Mono (FontId(3)) has U+2764 but no variation selector; DejaVu Sans
+    // (FontId(0)) has the base and both selectors, so `text` and `emoji` leave monospace.
+    let fonts = |variant: &str, text: &str| -> Vec<FontId> {
+        let css = format!(
+            "p{{margin:0;font-size:30px;font-family:monospace;font-variant-emoji:{variant}}}"
+        );
+        glyphs_with_fonts(&css, &format!("<p>{text}"))
+            .into_iter()
+            .map(|(font, _)| font)
+            .collect()
+    };
+    for variant in ["normal", "unicode"] {
+        assert_eq!(fonts(variant, "\u{2764}"), [FontId(3)], "{variant}");
+    }
+    for variant in ["text", "emoji"] {
+        let chosen = fonts(variant, "\u{2764}");
+        assert!(!chosen.is_empty(), "{variant}");
+        assert!(
+            chosen.iter().all(|&f| f == FontId(0)),
+            "{variant}: {chosen:?}"
+        );
+    }
+    // An explicit selector in the text wins: `emoji` does not change the shaping then.
+    let base = "p{margin:0;font-size:30px;font-family:monospace";
+    assert_eq!(
+        glyphs_with_fonts(
+            &format!("{base};font-variant-emoji:emoji}}"),
+            "<p>\u{2764}\u{fe0e}"
+        ),
+        glyphs_with_fonts(
+            &format!("{base};font-variant-emoji:normal}}"),
+            "<p>\u{2764}\u{fe0e}"
+        )
+    );
+    // The property inherits.
+    let inherited = glyphs_with_fonts(
+        "div{font-family:monospace;font-variant-emoji:emoji}p{margin:0;font-size:30px}",
+        "<div><p>\u{2764}",
+    );
+    assert!(!inherited.is_empty());
+    assert!(
+        inherited.iter().all(|&(font, _)| font == FontId(0)),
+        "{inherited:?}"
+    );
 }

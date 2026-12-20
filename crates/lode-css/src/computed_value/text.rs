@@ -1,8 +1,10 @@
 //! Font features, emphasis, generated content and counters.
 use super::{ident, list_style_type, scalar, string, url};
 use crate::{
-    ComputedStyle, ContentItem, CounterOp, EmphasisShape, FontVariantLigatures, FontVariantNumeric,
-    ListStyleType, NumericFigure, NumericFraction, NumericSpacing, Quotes, TextEmphasisStyle,
+    ComputedStyle, ContentItem, CounterOp, EastAsianVariant, EastAsianWidth, EmphasisShape,
+    FontVariantAlternates, FontVariantEastAsian, FontVariantLigatures, FontVariantNumeric,
+    FontVariantPosition, ListStyleType, NumericFigure, NumericFraction, NumericSpacing, Quotes,
+    TextEmphasisStyle,
 };
 
 fn normal(parts: &[&str]) -> String {
@@ -65,6 +67,73 @@ pub(super) fn numeric(n: FontVariantNumeric) -> String {
         parts.push("slashed-zero")
     }
     normal(&parts)
+}
+/// `font-variant-alternates` in canonical order: `stylistic()`, `historical-forms`,
+/// `styleset()`, `character-variant()`, `swash()`, `ornaments()`, `annotation()`.
+pub(super) fn alternates(a: &FontVariantAlternates) -> String {
+    let names =
+        |list: &[std::sync::Arc<str>]| list.iter().map(|n| ident(n)).collect::<Vec<_>>().join(", ");
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(n) = &a.stylistic {
+        parts.push(format!("stylistic({})", ident(n)));
+    }
+    if a.historical_forms {
+        parts.push("historical-forms".into());
+    }
+    if !a.styleset.is_empty() {
+        parts.push(format!("styleset({})", names(&a.styleset)));
+    }
+    if !a.character_variant.is_empty() {
+        parts.push(format!(
+            "character-variant({})",
+            names(&a.character_variant)
+        ));
+    }
+    if let Some(n) = &a.swash {
+        parts.push(format!("swash({})", ident(n)));
+    }
+    if let Some(n) = &a.ornaments {
+        parts.push(format!("ornaments({})", ident(n)));
+    }
+    if let Some(n) = &a.annotation {
+        parts.push(format!("annotation({})", ident(n)));
+    }
+    if parts.is_empty() {
+        "normal".into()
+    } else {
+        parts.join(" ")
+    }
+}
+pub(super) fn east_asian(e: FontVariantEastAsian) -> String {
+    let mut parts = Vec::new();
+    if let Some(v) = e.variant {
+        parts.push(match v {
+            EastAsianVariant::Jis78 => "jis78",
+            EastAsianVariant::Jis83 => "jis83",
+            EastAsianVariant::Jis90 => "jis90",
+            EastAsianVariant::Jis04 => "jis04",
+            EastAsianVariant::Simplified => "simplified",
+            EastAsianVariant::Traditional => "traditional",
+        })
+    }
+    if let Some(w) = e.width {
+        parts.push(match w {
+            EastAsianWidth::FullWidth => "full-width",
+            EastAsianWidth::ProportionalWidth => "proportional-width",
+        })
+    }
+    if e.ruby {
+        parts.push("ruby")
+    }
+    normal(&parts)
+}
+pub(super) fn position(p: FontVariantPosition) -> String {
+    match p {
+        FontVariantPosition::Normal => "normal",
+        FontVariantPosition::Sub => "sub",
+        FontVariantPosition::Super => "super",
+    }
+    .into()
 }
 pub(super) fn features(s: &ComputedStyle) -> String {
     if s.font_feature_settings.is_empty() {

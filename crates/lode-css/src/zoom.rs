@@ -396,6 +396,7 @@ impl ComputedStyle {
         }
         s.outline_width = scale_len(s.outline_width, zoom);
         s.outline_offset = scale_len(s.outline_offset, zoom);
+        s.webkit_text_stroke_width = scale_len(s.webkit_text_stroke_width, zoom);
         for sh in &mut s.box_shadow {
             sh.offset_x = scale_len(sh.offset_x, zoom);
             sh.offset_y = scale_len(sh.offset_y, zoom);

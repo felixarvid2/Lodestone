@@ -42,7 +42,11 @@ fn font(s: &ComputedStyle) -> String {
     let mut fields = Vec::new();
     if get(s, "font-variant-numeric") != "normal"
         || get(s, "font-variant-ligatures") != "normal"
+        || get(s, "font-variant-alternates") != "normal"
+        || get(s, "font-variant-east-asian") != "normal"
+        || get(s, "font-variant-position") != "normal"
         || get(s, "font-variant-caps") == "all-small-caps"
+        || get(s, "font-variant-emoji") != "normal"
         || get(s, "font-size-adjust") != "none"
         || get(s, "font-kerning") != "auto"
         || get(s, "font-feature-settings") != "normal"
@@ -73,7 +77,11 @@ fn variant(s: &ComputedStyle) -> String {
     for name in [
         "font-variant-ligatures",
         "font-variant-caps",
+        "font-variant-alternates",
         "font-variant-numeric",
+        "font-variant-east-asian",
+        "font-variant-position",
+        "font-variant-emoji",
     ] {
         let v = get(s, name);
         if v != "normal" {
@@ -258,6 +266,12 @@ pub(super) static SHORTHANDS: &[(&str, Serialize)] = &[
     ("font-variant", |s, _| variant(s)),
     ("text-emphasis", |s, _| {
         parts(s, &["text-emphasis-style", "text-emphasis-color"])
+    }),
+    ("-webkit-text-stroke", |s, _| {
+        parts(
+            s,
+            &["-webkit-text-stroke-width", "-webkit-text-stroke-color"],
+        )
     }),
     ("text-decoration", |s, _| {
         parts(
