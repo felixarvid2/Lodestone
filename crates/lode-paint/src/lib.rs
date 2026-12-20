@@ -363,9 +363,11 @@ pub struct ScrollLayer {
     pub offset: Point,
     /// The container's overflow clip rectangle (its padding box), in document px.
     pub port: Rect,
-    /// The greatest vertical offset, in CSS px.
+    /// The greatest horizontal offset, in CSS px (0 when the user cannot scroll it sideways).
+    pub max_x: f32,
+    /// The greatest vertical offset, in CSS px (0 when the user cannot scroll it up and down).
     pub max_y: f32,
-    /// A wheel that cannot move the container further scrolls the page
+    /// A vertical wheel that cannot move the container further scrolls the page
     /// (`overscroll-behavior-y: auto`).
     pub chain: bool,
 }

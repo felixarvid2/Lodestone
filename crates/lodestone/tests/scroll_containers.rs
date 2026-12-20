@@ -411,12 +411,47 @@ fn a_scrollable_box_is_painted_unscrolled_for_the_rasterizer_to_move() {
             _ => None,
         })
         .unwrap();
-    v.scroll_layer_to(node, 30.0);
+    v.scroll_layer_to(node, 0.0, 30.0);
     assert_eq!(offset(&mut v, "b"), Some((0.0, 30.0)));
     let f = v.render();
     assert_eq!(px(&f, 150, 10), RED);
     assert_eq!(px(&f, 150, 80), BLUE);
     assert_eq!(hit(&v, 150.0, 80.0), "blue");
+}
+
+/// A box that scrolls only sideways (a carousel) is painted unscrolled too, with its
+/// horizontal range: a compositor can move it along that axis.
+#[test]
+fn a_box_that_scrolls_sideways_is_painted_unscrolled_too() {
+    let mut v = view(
+        "<body style='margin:0'><div id=b style='overflow-x:auto;overflow-y:hidden;width:200px;\
+         height:100px;white-space:nowrap;font-size:0'>\
+         <div id=red style='display:inline-block;width:150px;height:100px;background:#f00'></div>\
+         <div id=blue style='display:inline-block;width:400px;height:100px;\
+         background:linear-gradient(#00f,#00f)'></div></div></body>",
+    );
+    let layer = |v: &mut View| {
+        let s = v.paint_snapshot().expect("a page");
+        s.list.items.iter().find_map(|i| match i {
+            lode_paint::DisplayItem::PushScroll { scroll } => Some(*scroll),
+            _ => None,
+        })
+    };
+    let scroll = layer(&mut v).expect("a scroll group");
+    assert_eq!((scroll.max_x, scroll.max_y), (350.0, 0.0));
+    wheel(&mut v, 50.0, 50.0, 120.0, 0.0);
+    assert_eq!(offset(&mut v, "b"), Some((120.0, 0.0)));
+    assert_eq!(layer(&mut v).expect("a scroll group").offset.x, 120.0);
+    let f = v.render();
+    assert_eq!(px(&f, 10, 50), RED);
+    assert_eq!(px(&f, 40, 50), BLUE);
+    assert_eq!(hit(&v, 40.0, 50.0), "blue");
+    // A compositor's offset is adopted; a non-finite axis stays where it is.
+    v.scroll_layer_to(scroll.node, 300.0, f32::NAN);
+    assert_eq!(offset(&mut v, "b"), Some((300.0, 0.0)));
+    let f = v.render();
+    assert_eq!(px(&f, 10, 50), BLUE);
+    assert_eq!(hit(&v, 10.0, 50.0), "blue");
 }
 
 /// Boxes whose content the tree places apart from the paint (a scrollable box, an iframe, the
@@ -430,6 +465,21 @@ fn some_boxes_stay_scrolled_by_the_tree() {
             format!(
                 "<div id=b style='overflow:auto;height:100px'>\
                  <div style='overflow:auto;height:50px'>{inner}</div>{inner}</div>"
+            ),
+        ),
+        (
+            "a box inside that always shows its bar",
+            format!(
+                "<div id=b style='overflow:auto;height:100px'>\
+                 <div style='overflow-y:scroll;height:50px'>x</div>{inner}</div>"
+            ),
+        ),
+        (
+            "a box inside that keeps the wheel",
+            format!(
+                "<div id=b style='overflow:auto;height:100px'>\
+                 <div style='overflow:auto;overscroll-behavior:contain;height:50px'>x</div>\
+                 {inner}</div>"
             ),
         ),
         (
@@ -469,6 +519,22 @@ fn some_boxes_stay_scrolled_by_the_tree() {
         let groups = scroll_groups(&mut v);
         assert!(groups.iter().all(|&(n, _)| n != b), "{what}: {groups:?}");
     }
+    // A box inside with nothing to scroll (a code block that fits) is content like any other;
+    // once it overflows, the tree places it again.
+    let mut v = view(&format!(
+        "<body style='margin:0'><div id=b style='overflow:auto;height:100px'>\
+         <pre id=code style='overflow:auto;margin:0;height:40px'>fits</pre>{inner}</div></body>"
+    ));
+    let b = handle(&mut v, "b").index();
+    assert!(scroll_groups(&mut v).iter().any(|&(n, _)| n == b));
+    wheel(&mut v, 50.0, 80.0, 0.0, 60.0);
+    assert_eq!(offset(&mut v, "b"), Some((0.0, 60.0)));
+    assert_eq!(px(&v.render(), 150, 10), BLUE);
+    v.mutate(|e| {
+        let code = e.element_by_id("code").unwrap();
+        e.set_attribute(code, "style", "overflow:auto;margin:0;height:10px");
+    });
+    assert!(scroll_groups(&mut v).iter().all(|&(n, _)| n != b));
     // The focused field: its caret is placed by the tree.
     let mut v = view(&format!(
         "<body style='margin:0'><div id=b style='overflow:auto;height:100px'>\

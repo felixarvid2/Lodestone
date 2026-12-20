@@ -1003,6 +1003,7 @@ fn box_scrolled(t: &CompositorThread) -> (lode_gpu::NodeId, i32, u64) {
                 node,
                 scroll_y,
                 seq,
+                ..
             } => return (node, scroll_y, seq),
             CompositorEvent::Wheel { taken, .. } => assert!(taken),
             CompositorEvent::Failed(e) => panic!("{e}"),
@@ -1041,7 +1042,7 @@ fn a_scrollable_box_is_a_layer_the_compositor_scrolls() {
     let frame = complete_frame(&t, 0, &mut scrolled);
     assert!(scrolled.is_empty(), "{scrolled:?}");
     // What the view shows once it has adopted the offset.
-    v.scroll_layer_to(node, 90.0);
+    v.scroll_layer_to(node, 0.0, 90.0);
     let reference = cpu(&mut v);
     assert_same(&frame, &reference, 0, "the box scrolled by the thread");
     // A commit painted before the view adopted it keeps the thread's offset.
@@ -1070,6 +1071,131 @@ fn a_scrollable_box_is_a_layer_the_compositor_scrolls() {
     complete_frame(&t, 50, &mut scrolled);
     assert_eq!(scrolled, [50]);
     let _ = vp;
+}
+
+/// A carousel: a box that scrolls only sideways (red, a gradient with text, blue) above a long
+/// block.
+const CAROUSEL_PAGE: &str = "<!doctype html><body style='margin:0'>\
+    <div style='overflow-x:auto;overflow-y:hidden;width:240px;height:100px;margin:20px;\
+    white-space:nowrap;font-size:0'>\
+    <div style='display:inline-block;vertical-align:top;width:150px;height:100px;\
+    background:#c33'></div>\
+    <div style='display:inline-block;vertical-align:top;width:600px;height:100px;\
+    font-size:16px;background:linear-gradient(90deg,#fc3,#36c)'>one two three four five</div>\
+    <div style='display:inline-block;vertical-align:top;width:150px;height:100px;\
+    background:#33c'></div></div>\
+    <div style='height:2000px;background:linear-gradient(#cfc,#99f)'></div></body>";
+
+/// The next box scroll's container and offset `(x, y)`; a `Wheel` is checked to be taken.
+fn box_scrolled_to(t: &CompositorThread) -> (lode_gpu::NodeId, (i32, i32)) {
+    loop {
+        match next_event(t) {
+            CompositorEvent::BoxScrolled {
+                node,
+                scroll_x,
+                scroll_y,
+                ..
+            } => return (node, (scroll_x, scroll_y)),
+            CompositorEvent::Wheel { taken, .. } => assert!(taken),
+            CompositorEvent::Failed(e) => panic!("{e}"),
+            _ => {}
+        }
+    }
+}
+
+/// The next wheel event's `(dx, dy)` and whether the thread took it.
+fn next_wheel(t: &CompositorThread) -> ((i32, i32), bool) {
+    loop {
+        match next_event(t) {
+            CompositorEvent::Wheel { dx, dy, taken, .. } => return ((dx, dy), taken),
+            CompositorEvent::Failed(e) => panic!("{e}"),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_sideways_wheel_scrolls_a_carousel_on_the_compositor() {
+    let mut v = view(320, 240, 1.0, CAROUSEL_PAGE);
+    let (t, commit, _) = thread_for(&mut v);
+    let kinds: Vec<_> = commit.scene.plan().layers.iter().map(|l| l.kind).collect();
+    assert_eq!(commit.scene.plan().mode, Mode::Threaded, "{kinds:?}");
+    assert!(kinds.contains(&LayerKind::Scroll), "{kinds:?}");
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    complete_frame(&t, 0, &mut scrolled);
+    // Over the box, a sideways wheel scrolls it on the thread.
+    t.wheel(100, 60, 130, 0, false);
+    let (node, at) = box_scrolled_to(&t);
+    assert_eq!(at, (130, 0));
+    t.redraw();
+    let frame = complete_frame(&t, 0, &mut scrolled);
+    v.scroll_layer_to(node, 130.0, 0.0);
+    assert_same(
+        &frame,
+        &cpu(&mut v),
+        1,
+        "the carousel scrolled by the thread",
+    );
+    // A smooth one glides there, past the tiles the first frame needed.
+    t.wheel(100, 60, 400, 0, true);
+    let end = loop {
+        let (_, at) = box_scrolled_to(&t);
+        assert!((130..=660).contains(&at.0) && at.1 == 0, "{at:?}");
+        if at.0 == 530 {
+            break at;
+        }
+    };
+    t.redraw();
+    let frame = complete_frame(&t, 0, &mut scrolled);
+    v.scroll_layer_to(node, end.0 as f32, 0.0);
+    assert_same(&frame, &cpu(&mut v), 1, "the carousel glided by the thread");
+    // A diagonal wheel: the box takes the sideways part, the page the vertical one.
+    t.wheel(100, 60, 20, 40, false);
+    assert_eq!(box_scrolled_to(&t).1, (550, 0));
+    complete_frame(&t, 40, &mut scrolled);
+    assert_eq!(scrolled, [40]);
+    // At its end the box hands a sideways wheel to the view, which may scroll the page.
+    t.wheel(100, 60, 5000, 0, false);
+    assert_eq!(box_scrolled_to(&t).1, (660, 0));
+    t.wheel(100, 60, 10, 0, false);
+    assert_eq!(next_wheel(&t), ((10, 0), false));
+    // A vertical wheel over it goes on to the page, which the thread scrolls.
+    t.wheel(100, 60, 0, 50, false);
+    assert_eq!(next_wheel(&t), ((0, 50), true));
+    complete_frame(&t, 90, &mut scrolled);
+    assert_eq!(scrolled, [40, 90]);
+    // Beside it, a sideways wheel goes to the view: the page does not scroll sideways here.
+    t.wheel(300, 200, 30, 0, false);
+    assert_eq!(next_wheel(&t), ((30, 0), false));
+}
+
+#[test]
+fn a_carousel_the_view_scrolled_keeps_its_tiles() {
+    let mut v = view(320, 240, 1.0, CAROUSEL_PAGE);
+    let (scene, vp, fonts) = scene_of(&mut v);
+    let layer = (0..scene.plan().layers.len())
+        .find(|&i| scene.plan().layers[i].kind == LayerKind::Scroll)
+        .expect("a scroll layer");
+    let node = scene.scroll_layer(layer).expect("its container").node;
+    let mut c = compositor();
+    c.set_scene(scene);
+    assert!(c.render(&fonts, vp, 0).unwrap().missing.is_empty());
+    let painted = c.tile_count();
+    // The view scrolls the box sideways and paints again: the box's tiles (of its unscrolled
+    // content) stay, and so do those of the page around it.
+    v.scroll_layer_to(node, 130.0, 0.0);
+    let (moved, _, _) = scene_of(&mut v);
+    c.set_scene(moved.clone());
+    let kept = c.stats().tiles_kept;
+    assert!(kept as usize * 2 > painted, "kept {kept} of {painted}");
+    assert!(
+        c.tile_count() > 0 && c.tile_count() == kept as usize,
+        "{} tiles",
+        c.tile_count()
+    );
+    let out = c.render(&fonts, vp, 0).unwrap();
+    assert_exact(&out.frame, &moved, &fonts, vp, 1, "the carousel at 130");
 }
 
 #[test]
@@ -1144,7 +1270,7 @@ fn a_rounded_box_is_a_scroll_layer_drawn_through_its_mask() {
     assert_eq!(box_scrolled(&t).1, 90);
     t.redraw();
     let frame = complete_frame(&t, 0, &mut scrolled);
-    v.scroll_layer_to(node, 90.0);
+    v.scroll_layer_to(node, 0.0, 90.0);
     assert_same(&frame, &cpu(&mut v), 1, "the rounded box scrolled");
     // The same mask serves the next list.
     let (next, _, _) = scene_of(&mut v);
@@ -1179,7 +1305,7 @@ fn a_smooth_wheel_over_a_scroll_layer_glides_the_box() {
     t.redraw();
     let frame = complete_frame(&t, 0, &mut scrolled);
     assert!(scrolled.is_empty(), "the page stays: {scrolled:?}");
-    v.scroll_layer_to(node, 90.0);
+    v.scroll_layer_to(node, 0.0, 90.0);
     assert_same(&frame, &cpu(&mut v), 0, "after the box's glide");
     // An instant wheel during a glide starts from where the glide was going.
     t.smooth_wheel_at(100, 100, 100);
@@ -1203,7 +1329,7 @@ fn a_scroll_layer_keeps_its_tiles_when_the_view_scrolls_the_box() {
     c.render(&fonts, vp, TILE_SIZE).unwrap();
     let uploaded = c.stats().tiles_uploaded;
     for y in [30.0, 75.0, 140.0] {
-        v.scroll_layer_to(node, y);
+        v.scroll_layer_to(node, 0.0, y);
         let reference = cpu(&mut v);
         let (scene, _, _) = scene_of(&mut v);
         c.set_scene(scene);

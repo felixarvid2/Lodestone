@@ -26,7 +26,7 @@ pub type DeviceRect = (i64, i64, i64, i64);
 
 /// Vertical offsets (device px) that a compositor scrolled scroll layers to, by container
 /// element, in place of the offsets the list was painted with.
-pub type BoxScroll = std::collections::HashMap<lode_dom::NodeId, i32>;
+pub type BoxScroll = std::collections::HashMap<lode_dom::NodeId, (i32, i32)>;
 
 /// A tile of one layer. For a [`LayerKind::Document`] layer `col` and `row` count
 /// [`TILE_SIZE`] steps from the document origin in device pixels; for a
@@ -105,8 +105,9 @@ pub struct Scene {
     clips: Vec<Option<DeviceRect>>,
     /// For each scroll layer, the device rectangles (document px) in its clip where a document
     /// layer above it may paint: a wheel there is not the layer's. `None` when that is not
-    /// known (anywhere).
-    covers: Vec<Option<Vec<DeviceRect>>>,
+    /// known (anywhere). Measured on the first wheel over a scroll layer (on the compositor
+    /// thread).
+    covers: std::sync::OnceLock<Vec<Option<Vec<DeviceRect>>>>,
     generation: u64,
 }
 
@@ -189,7 +190,7 @@ impl Scene {
             self.bounds = self.layer_bounds();
             // Scroll layers after the new ones moved up the plan.
             self.clips = self.layer_clips();
-            self.covers = self.layer_covers();
+            self.covers = std::sync::OnceLock::new();
             for (c, bounds) in accepted {
                 if let Some(i) = self.plan.layers.iter().position(|l| l.items == c.inner) {
                     self.bounds[i] = Some(bounds);
@@ -266,41 +267,66 @@ impl Scene {
             thumb_columns: None,
             bounds: Vec::new(),
             clips: Vec::new(),
-            covers: Vec::new(),
+            covers: std::sync::OnceLock::new(),
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
         };
         scene.bounds = scene.layer_bounds();
         scene.clips = scene.layer_clips();
-        scene.covers = scene.layer_covers();
         scene
     }
 
-    /// See [`Scene::covers`].
+    /// See [`Scene::covers`]. Each document layer's items are measured once, against the
+    /// clips of the scroll layers below it: O(items) for the scene, plus the rectangles found.
     fn layer_covers(&self) -> Vec<Option<Vec<DeviceRect>>> {
-        (0..self.plan.layers.len())
-            .map(|i| {
-                let Some((x0, y0, x1, y1)) = self.scroll_clip(i) else {
-                    return Some(Vec::new());
-                };
-                let s = self.scale;
-                let area = lode_paint::DamageRect {
-                    left: x0 as f32 / s,
-                    top: y0 as f32 / s,
-                    right: x1 as f32 / s,
-                    bottom: y1 as f32 / s,
-                };
-                let mut out = Vec::new();
-                for l in self.plan.layers.iter().skip(i + 1) {
-                    if l.kind != LayerKind::Document {
-                        continue;
+        let n = self.plan.layers.len();
+        let mut covers: Vec<Option<Vec<DeviceRect>>> = vec![Some(Vec::new()); n];
+        let clips: Vec<(usize, DeviceRect)> = (0..n)
+            .filter_map(|i| Some((i, self.scroll_clip(i)?)))
+            .collect();
+        if clips.is_empty() {
+            return covers;
+        }
+        let meet = |a: DeviceRect, b: DeviceRect| a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3;
+        for (j, l) in self.plan.layers.iter().enumerate() {
+            let below: Vec<(usize, DeviceRect)> =
+                clips.iter().copied().filter(|&(i, _)| i < j).collect();
+            if l.kind != LayerKind::Document || below.is_empty() {
+                continue;
+            }
+            let s = self.scale;
+            let area = below.iter().fold(
+                lode_paint::DamageRect {
+                    left: f32::INFINITY,
+                    top: f32::INFINITY,
+                    right: f32::NEG_INFINITY,
+                    bottom: f32::NEG_INFINITY,
+                },
+                |a, &(_, (x0, y0, x1, y1))| lode_paint::DamageRect {
+                    left: a.left.min(x0 as f32 / s),
+                    top: a.top.min(y0 as f32 / s),
+                    right: a.right.max(x1 as f32 / s),
+                    bottom: a.bottom.max(y1 as f32 / s),
+                },
+            );
+            let rects = self
+                .whole_items(l)
+                .and_then(|items| lode_paint::paint_rects_in(&items, area));
+            for &(i, clip) in &below {
+                covers[i] = match (covers[i].take(), &rects) {
+                    (Some(mut out), Some(rects)) => {
+                        out.extend(
+                            rects
+                                .iter()
+                                .map(|&r| self.device_rect(r))
+                                .filter(|&r| meet(r, clip)),
+                        );
+                        Some(out)
                     }
-                    let items = self.whole_items(l)?;
-                    let rects = lode_paint::paint_rects_in(&items, area)?;
-                    out.extend(rects.into_iter().map(|r| self.device_rect(r)));
-                }
-                Some(out)
-            })
-            .collect()
+                    _ => None,
+                };
+            }
+        }
+        covers
     }
 
     /// See [`Scene::bounds`]: sticky and scroll layers are usually a small part of the page.
@@ -387,7 +413,8 @@ impl Scene {
                     if self.scroll_clip(i).is_some_and(|c| inside(c, px, py)) {
                         // Document content painted over the box (a menu, its bar) takes the
                         // wheel as if there were no layer.
-                        let covered = match self.covers.get(i) {
+                        let covers = self.covers.get_or_init(|| self.layer_covers());
+                        let covered = match covers.get(i) {
                             Some(Some(rects)) => rects.iter().any(|&r| inside(r, px, py)),
                             _ => true,
                         };
@@ -431,22 +458,30 @@ impl Scene {
         self.clips.get(layer).copied().flatten()
     }
 
-    /// The vertical offset (device px) scroll layer `layer` is drawn at: what `boxes` has for
-    /// its container, else what the list was painted with. 0 for another layer.
-    pub fn box_offset(&self, layer: usize, boxes: &BoxScroll) -> i32 {
+    /// The offset `(x, y)` (device px) scroll layer `layer` is drawn at: what `boxes` has for
+    /// its container, else what the list was painted with. `(0, 0)` for another layer.
+    pub fn box_offset(&self, layer: usize, boxes: &BoxScroll) -> (i32, i32) {
         let Some(scroll) = self.scroll_layer(layer) else {
-            return 0;
+            return (0, 0);
         };
         match boxes.get(&scroll.node) {
-            Some(&y) => y,
-            None => self.device_px(lode_paint::scroll_offset(scroll).1),
+            Some(&at) => at,
+            None => {
+                let (x, y) = lode_paint::scroll_offset(scroll);
+                (self.device_px(x), self.device_px(y))
+            }
         }
     }
 
-    /// The greatest vertical offset (device px) of scroll layer `layer`'s container.
-    pub fn box_max(&self, layer: usize) -> i32 {
-        self.scroll_layer(layer)
-            .map_or(0, |s| self.device_px(s.max_y).max(0))
+    /// The greatest offset `(x, y)` (device px) of scroll layer `layer`'s container; `(0, 0)`
+    /// for another layer.
+    pub fn box_max(&self, layer: usize) -> (i32, i32) {
+        self.scroll_layer(layer).map_or((0, 0), |s| {
+            (
+                self.device_px(s.max_x).max(0),
+                self.device_px(s.max_y).max(0),
+            )
+        })
     }
 
     /// CSS px in whole device pixels, as the rasterizer rounds a scroll group's offset.
@@ -463,10 +498,10 @@ impl Scene {
     /// its container's offset.
     pub fn layer_offset(&self, layer: usize, scroll_y: i32, boxes: &BoxScroll) -> (i32, i32) {
         match self.scroll_layer(layer) {
-            Some(scroll) => (
-                -self.device_px(lode_paint::scroll_offset(scroll).0),
-                -self.box_offset(layer, boxes),
-            ),
+            Some(_) => {
+                let (x, y) = self.box_offset(layer, boxes);
+                (-x, -y)
+            }
             None => (0, self.layer_shift(layer, scroll_y)),
         }
     }
@@ -491,7 +526,7 @@ impl Scene {
         self.plan = plan::plan_with_thumb_at(&self.list, items, self.scale);
         self.bounds = self.layer_bounds();
         self.clips = self.layer_clips();
-        self.covers = self.layer_covers();
+        self.covers = std::sync::OnceLock::new();
         self.thumb = Some((items, ratio));
         let start = self.list.items.len().saturating_sub(items);
         let mut span: Option<(f32, f32)> = None;
@@ -690,11 +725,7 @@ impl Scene {
                         (
                             Some(lode_paint::DisplayItem::PushScroll { scroll: a }),
                             Some(lode_paint::DisplayItem::PushScroll { scroll: b }),
-                        ) => {
-                            a.node == b.node
-                                && a.port == b.port
-                                && self.device_px(a.offset.x) == old.device_px(b.offset.x)
-                        }
+                        ) => a.node == b.node && a.port == b.port,
                         _ => false,
                     };
                     if !same {
@@ -724,19 +755,20 @@ impl Scene {
     /// starts inside, its items, and a `PopClip` for each clip it leaves open (a layer next to a
     /// sticky or scroll layer starts or ends inside the clips around that layer). `None` when
     /// its items are not in the list or close more clips than are open.
-    fn whole_items(&self, l: &Layer) -> Option<Vec<lode_paint::DisplayItem>> {
+    fn whole_items(&self, l: &Layer) -> Option<std::borrow::Cow<'_, [lode_paint::DisplayItem]>> {
         use lode_paint::DisplayItem as D;
-        let mut out = l
+        let items = self.list.items.get(l.items.clone())?;
+        let opens = l
             .opens
             .iter()
-            .map(|&i| self.list.items.get(i).cloned())
+            .map(|&i| self.list.items.get(i))
             .collect::<Option<Vec<_>>>()?;
         // Whether each open clip is a clip path.
-        let mut open: Vec<bool> = out
+        let mut open: Vec<bool> = opens
             .iter()
             .map(|i| matches!(i, D::PushClipPath { .. }))
             .collect();
-        for item in self.list.items.get(l.items.clone())? {
+        for item in items {
             match item {
                 D::PushClip { .. } => open.push(false),
                 D::PushClipPath { .. } => open.push(true),
@@ -748,13 +780,18 @@ impl Scene {
                 }
                 _ => {}
             }
-            out.push(item.clone());
         }
+        // Whole already (most layers): no copy.
+        if opens.is_empty() && open.is_empty() {
+            return Some(std::borrow::Cow::Borrowed(items));
+        }
+        let mut out: Vec<D> = opens.into_iter().cloned().collect();
+        out.extend_from_slice(items);
         out.extend(open.into_iter().rev().map(|path| match path {
             true => D::PopClipPath,
             false => D::PopClip,
         }));
-        Some(out)
+        Some(std::borrow::Cow::Owned(out))
     }
 
     /// Whether scroll layer `layer` is inside clip paths (a box with rounded corners), so that
@@ -887,11 +924,13 @@ impl Scene {
                     }
                     let (dx, dy) = self.layer_offset(i, vp.scroll_y, boxes);
                     let m = margin.min(MAX_VIEWPORT) as i64;
+                    // The margin goes sideways too for a box that scrolls sideways.
+                    let (mx, my) = (if self.box_max(i).0 > 0 { m } else { 0 }, m);
                     let r = (
-                        v.0 - dx as i64,
-                        v.1 - dy as i64 - m,
-                        v.2 - dx as i64,
-                        v.3 - dy as i64 + m,
+                        v.0 - dx as i64 - mx,
+                        v.1 - dy as i64 - my,
+                        v.2 - dx as i64 + mx,
+                        v.3 - dy as i64 + my,
                     );
                     match self.bounds.get(i).copied().flatten() {
                         Some((bx0, by0, bx1, by1)) => {
@@ -1248,6 +1287,7 @@ mod tests {
                             width: 600.0,
                             height: 600.0,
                         },
+                        max_x: 0.0,
                         max_y: 100.0,
                         chain: true,
                     },

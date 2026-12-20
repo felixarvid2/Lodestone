@@ -30,6 +30,20 @@ enum Wake {
 /// Pixels scrolled per mouse-wheel line (CSS px); keys scroll in the engine.
 const LINE_PX: f32 = 40.0;
 
+/// A wheel whose sideways part is at most this share of its vertical part scrolls vertically
+/// only: a touchpad's fingers never move quite straight (a scroll rail, as browsers lock a
+/// gesture to its main axis).
+const RAIL: f32 = 0.25;
+
+/// The deltas a wheel scrolls by: `(dx, dy)`, with `dx` dropped when it is within [`RAIL`] of
+/// a vertical wheel.
+fn railed(dx: f32, dy: f32) -> (f32, f32) {
+    match dx.abs() <= dy.abs() * RAIL {
+        true => (0.0, dy),
+        false => (dx, dy),
+    }
+}
+
 // A View contains a thread-local JS heap. Only owned inputs, events and
 // rendered frames cross the boundary.
 type Operation = Box<dyn FnOnce(&mut View) + Send>;
@@ -96,8 +110,8 @@ struct Posted {
     wheel: Option<(f32, f32, f32, f32)>,
     /// The page offset it scrolled to, and the scroll's `seq`.
     scroll_y: Option<(f32, u64)>,
-    /// The offsets it scrolled boxes to (the last for each box), and the latest `seq`.
-    boxes: Vec<(lode_gpu::NodeId, f32)>,
+    /// The offsets `(x, y)` it scrolled boxes to (the last for each box), and the latest `seq`.
+    boxes: Vec<(lode_gpu::NodeId, (f32, f32))>,
     box_seq: Option<u64>,
 }
 
@@ -113,8 +127,8 @@ impl Posted {
         if let Some((x, y, dx, dy)) = self.wheel {
             view.wheel_scrolled_at(x, y, dx, dy);
         }
-        for (node, y) in self.boxes {
-            view.scroll_layer_to(node, y);
+        for (node, (x, y)) in self.boxes {
+            view.scroll_layer_to(node, x, y);
         }
         if let Some((y, _)) = self.scroll_y {
             view.scroll_page_to(y);
@@ -125,10 +139,10 @@ impl Posted {
         }
     }
 
-    fn scrolled_box(&mut self, node: lode_gpu::NodeId, y: f32, seq: u64) {
+    fn scrolled_box(&mut self, node: lode_gpu::NodeId, to: (f32, f32), seq: u64) {
         match self.boxes.iter_mut().find(|(n, _)| *n == node) {
-            Some(slot) => slot.1 = y,
-            None => self.boxes.push((node, y)),
+            Some(slot) => slot.1 = to,
+            None => self.boxes.push((node, to)),
         }
         self.box_seq = Some(seq);
     }
@@ -217,11 +231,11 @@ impl WindowView {
 
     /// Has the view adopt the offset `y` (CSS px) the compositor scrolled box `node` to
     /// (`seq`), without waiting for it, as [`post_scroll`](Self::post_scroll) does.
-    fn post_box_scroll(&mut self, node: lode_gpu::NodeId, y: f32, seq: u64) {
+    fn post_box_scroll(&mut self, node: lode_gpu::NodeId, (x, y): (f32, f32), seq: u64) {
         match self {
-            Self::Local(view) => view.scroll_layer_to(node, y),
+            Self::Local(view) => view.scroll_layer_to(node, x, y),
             Self::Worker(w) => {
-                w.lock().posted.scrolled_box(node, y, seq);
+                w.lock().posted.scrolled_box(node, (x, y), seq);
                 self.nudge();
             }
         }
@@ -695,8 +709,9 @@ impl App {
                 (-(p.x as f32) / scale, -(p.y as f32) / scale, false)
             }
         };
+        let (dx, dy) = railed(dx, dy);
         let (x, y) = self.pointer;
-        dx == 0.0 && gpu.wheel(x, y, dy, smooth)
+        gpu.wheel(x, y, dx, dy, smooth)
     }
 
     /// Reads the compositor thread's news: the view adopts the offset it scrolled to, and a
@@ -740,12 +755,12 @@ impl App {
         let news = gpu.news();
         for w in &news.wheels {
             if w.taken {
-                self.view.post_wheel(w.x, w.y, 0.0, w.dy);
+                self.view.post_wheel(w.x, w.y, w.dx, w.dy);
             }
         }
         let boxes = news.boxes;
-        for &(node, y, seq) in &boxes {
-            self.view.post_box_scroll(node, y, seq);
+        for &(node, to, seq) in &boxes {
+            self.view.post_box_scroll(node, to, seq);
         }
         if let Some((y, seq)) = news.scrolled_to {
             self.view.post_scroll(y, seq);
@@ -758,7 +773,7 @@ impl App {
             self.view.post_input(InputEvent::WheelAt {
                 x: w.x,
                 y: w.y,
-                delta_x: 0.0,
+                delta_x: w.dx,
                 delta_y: w.dy,
             });
         }
@@ -1036,6 +1051,16 @@ impl ApplicationHandler<Wake> for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_nearly_vertical_wheel_scrolls_vertically() {
+        assert_eq!(railed(3.0, -40.0), (0.0, -40.0));
+        assert_eq!(railed(-10.0, 40.0), (0.0, 40.0));
+        // Sideways enough: both stay (the view scrolls on both axes).
+        assert_eq!(railed(11.0, 40.0), (11.0, 40.0));
+        assert_eq!(railed(5.0, 0.0), (5.0, 0.0));
+        assert_eq!(railed(0.0, 0.0), (0.0, 0.0));
+    }
 
     /// A worker running a tall page, as `run` starts it.
     fn worker() -> (WindowView, std::thread::JoinHandle<()>) {

@@ -135,7 +135,12 @@ of M5.
   its offset over 150 ms, easing out, one `Scrolled` event per step (the thread wakes every 8 ms
   while it glides). Another wheel adds to where the glide is going, an instant scroll starts from
   there, and a commit that moved the page elsewhere stops it. A touchpad's pixel deltas scroll at
-  once.
+  once. The shell locks a nearly vertical wheel to its axis (a sideways part of at most a quarter
+  of the vertical one is dropped, as browsers rail a gesture), so a touchpad's slightly crooked
+  strokes still scroll on the compositor. A more sideways wheel goes to the thread too
+  (`CompositorThread::wheel`, with `dx`): it scrolls a scroll layer under the pointer (see
+  "Scrollable boxes") and hands every other one to the view, since the page does not scroll
+  sideways on the compositor.
 - **Scroll keys**: `PaintSnapshot::key_page` is `Some(page)` when the page scrolls on the
   compositor, nothing has focus, the document is not in design mode and no script listener may
   cancel `keydown` or `keypress` (as for `wheel`, with the `onkeydown` and `onkeypress`
@@ -229,17 +234,19 @@ A box the user scrolls (`overflow: auto` or `scroll`) used to hand every wheel o
 view: the view moved the box's content, painted the page again and committed a new list. Now
 the compositor thread scrolls most of them itself.
 
-- **Which boxes** (`Page::scroll_layers`): a box the user can scroll vertically that can move,
-  without scroll snapping or a `background-attachment: local` layer, and with nothing inside that
-  is placed by the tree apart from its paint: another box the user can scroll (its bar and wheel
-  region), an `<iframe>`, the focused element (its caret), or a sticky or
-  `content-visibility: auto` box (placed for the box's offset). Not while an editing host has
-  focus or in design mode. Others are painted scrolled, as before.
+- **Which boxes** (`Page::scroll_layers`): a box the user can scroll vertically or sideways (a
+  carousel) that can move, without scroll snapping or a `background-attachment: local` layer, and
+  with nothing inside that is placed by the tree apart from its paint: another box the user can
+  scroll, or that shows a bar or keeps the wheel (`overscroll-behavior`) (one with nothing to
+  scroll, such as a code block that fits, is content like any other), an `<iframe>`, the focused
+  element (its caret), or a sticky or `content-visibility: auto` box (placed for the box's offset).
+  Not while an editing host has focus or in design mode. Others are painted scrolled, as before.
 - **Paint**: the tree leaves these boxes unscrolled (`lode_layout::apply_scroll` without them)
   and `lode_paint::build_display_list_with_layers` puts each run of their content (the block
   backgrounds, the inline content, each positioned descendant) in a `PushScroll` / `PopScroll`
   group right inside the box's overflow clip. The group carries a `ScrollLayer`: the element,
-  its offset, its scrollport, its range and whether a wheel at its end chains to the page. The
+  its offset, its scrollport, its range on each axis the user can scroll (`max_x`, `max_y`) and
+  whether a vertical wheel at its end chains to the page. The
   rasterizer moves the group up by the offset (whole device pixels) and the hit map moves the
   point down by it, so the CPU frame and hit testing are unchanged. Its damage is the
   scrollport; `DisplayIndex` visits its items always (a compositor paints them outside the
@@ -258,31 +265,37 @@ the compositor thread scrolls most of them itself.
   1 x 1 opaque one for the others): the shader multiplies the texel by the mask's alpha at the
   pixel. The clip path is an offscreen group on the CPU too (the content flattened, then
   multiplied by the coverage), so the frames agree within one level.
-  A new list for another offset keeps the layer's tiles (`Scene::damage_from` compares the
-  groups without their offsets).
+  A new list for another offset, on either axis, keeps the layer's tiles (`Scene::damage_from`
+  compares the groups without their offsets).
 - **The thread**: a wheel over a scroll layer's clip (`Scene::scroll_layer_at`: the topmost,
   unless a fixed or sticky layer above it paints there, or document content painted over the
   box does: `Scene::covers`, from `lode_paint::paint_rects_in` of the document layers above,
-  such as a menu or the box's own bar) scrolls the box within its range at
-  once and reports `CompositorEvent::BoxScrolled` (same `seq` count as page scrolls). The box
+  such as a menu or the box's own bar) scrolls the box within its range on both axes at
+  once and reports `CompositorEvent::BoxScrolled` with both offsets (same `seq` count as page
+  scrolls). Tiles are fetched ahead sideways too for a box that scrolls sideways. The box
   keeps that offset (`Compositor::set_box_scroll`) until a commit says the view has seen it.
   A wheel that moves in lines glides the box as it glides the page (over `SMOOTH_SCROLL`, a
   `BoxScrolled` for each step; another wheel adds to where it is going, an instant one starts
   from there, a wheel over another box ends the glide at its goal, and a commit that shows the
-  view moved the box elsewhere stops it). At its end the wheel goes on as if there were no layer: the box is still a wheel region, so
-  the view takes it and chains it on (or keeps it for `overscroll-behavior`). The shell
-  adopts the offset with `View::scroll_layer_to`, which paints again: the box's bar moves, and
-  the layer's tiles stay.
-- **Checks**: lode-gpu tests scroll a box on the thread and compare the frame with the view's
-  after it adopted the offset (exactly), scroll a rounded box through its mask (within one
-  level), glide a box step by step, keep the layer's tiles through three offsets, and
-  plan scroll groups. A lodestone test checks the frame and hits of a box painted this way
-  (a solid colour and a gradient, which the rasterizer places in two ways) and the boxes that
-  stay scrolled by the tree. The 100 corpus pages have no box that overflows when they load,
-  so their frames are unchanged. Under Xvfb a box of a page in `lode-shell --window --gpu`
-  scrolled on the thread with no wheel handed to the view, and its bar followed.
+  view moved the box elsewhere stops it). At its end a vertical wheel goes on as if there were no
+  layer: the box is still a wheel region, so the view takes it and chains it on (or keeps it for
+  `overscroll-behavior`); a sideways one goes to the view. The shell adopts the offset with
+  `View::scroll_layer_to(node, x, y)`, which paints again: the box's bar moves, and the layer's
+  tiles stay.
+- **Checks**: lode-gpu tests scroll a box on the thread and compare the frame with the view's after
+  it adopted the offset (exactly), scroll a rounded box through its mask (within one level), glide a
+  box step by step, keep the layer's tiles through three offsets, scroll and glide a carousel
+  sideways (and keep its tiles when the view moved it), and plan scroll groups. A lodestone test
+  checks the frame and hits of a box painted this way (a solid colour and a gradient, which the
+  rasterizer places in two ways) and the boxes that stay scrolled by the tree. The 100 corpus pages
+  have no box that overflows when they load, so their frames are unchanged. Under Xvfb a box of a
+  page in `lode-shell --window --gpu` scrolled on the thread with no wheel handed to the view, and
+  its bar followed. A carousel scrolled sideways there with ten wheel steps, 1 of 59 frames with a
+  hole (36 of 59 while a sideways offset still dropped the layer's tiles).
 
-Limits: the thread scrolls a box vertically only, and does not snap; a box
+Limits: the thread does not snap a box. Of a diagonal wheel that moves a box on one axis only,
+the vertical part goes on to the page (a diagonal stroke over a carousel scrolls both) but a
+sideways part is dropped; a box
 inside a scroll layer, or a rounded one with a scrollport over 2048 device px, still hands its
 wheels to the view.
 
@@ -347,8 +360,8 @@ rotated box differs between a 240 and a 250 pixel tall frame at the same scroll 
 
 ## Next steps
 
-1. **More off-thread scrolling**: the scrollable boxes that still go to the view (nested ones,
-   horizontal wheels), and frames scrolled
+1. **More off-thread scrolling**: the scrollable boxes that still go to the view (nested ones),
+   the page's own horizontal scrolling, and frames scrolled
    on the compositor.
 2. **The remaining sticky boxes** (nested, in transformed boxes, with the focused element or an
    `<iframe>` inside) and `content-visibility: auto` on the compositor, and horizontal scrolling

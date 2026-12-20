@@ -526,6 +526,7 @@ mod tests {
                     width: 5.0,
                     height: 5.0,
                 },
+                max_x: 0.0,
                 max_y: 100.0,
                 chain: true,
             },
