@@ -113,6 +113,8 @@ mod target;
 mod template_contents;
 #[path = "text_box.rs"]
 mod text_box;
+#[path = "text_justify.rs"]
+mod text_justify;
 #[path = "text_stroke.rs"]
 mod text_stroke;
 #[path = "text_wrap.rs"]

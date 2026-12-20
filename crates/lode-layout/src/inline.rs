@@ -39,12 +39,16 @@
 //!   fragments and atomics are moved by the sum of the offsets of the open elements (and the
 //!   atomic's own). The line box, the pen and the siblings are unchanged.
 //! - `text-align` shifts each line; overflowing lines are start-aligned. `justify` (CSS Text 3
-//!   §6.4) adds the line's free space equally to its word separators (U+0020 and U+00A0, including
-//!   preserved spaces of `pre-wrap`) by widening their glyph advances, so painting and inline
-//!   element backgrounds follow without extra work. It applies to lines that end in a soft wrap
-//!   only: the last line of a block and lines before a forced break use `text-align-last`
-//!   (`auto`: `justify` becomes start). Lines without separators or without free space, and
-//!   hanging trailing spaces, are left alone. There is no inter-character justification.
+//!   §6.4) adds the line's free space equally to its justification opportunities by widening
+//!   glyph advances, so painting and inline element backgrounds follow without extra work. It
+//!   applies to lines that end in a soft wrap only: the last line of a block and lines before a
+//!   forced break use `text-align-last` (`auto`: `justify` becomes start). Lines without
+//!   opportunities or without free space, and hanging trailing spaces, are left alone.
+//!   `text-justify` chooses the opportunities: `inter-word` (and `auto`) widens word separators
+//!   (U+0020 and U+00A0, including preserved spaces of `pre-wrap`); `inter-character` adds
+//!   the space between grapheme clusters (the shaper's clusters, so never inside a combining
+//!   cluster or a ligature) and across inline element boundaries; `none` turns justification
+//!   off (the line stays at the start).
 //! - Adjacent pieces from the same inline item on one line are merged into one
 //!   fragment.
 //! - Inline elements with their own box (background, border, horizontal padding or margin; see
@@ -115,7 +119,8 @@ use std::ops::Range;
 use lode_css::{
     ComputedStyle, Direction, LengthPercentage, LineBreak, LineHeight, MAX_FONT_SIZE, Overflow,
     OverflowWrap, TabSize, TextAlign, TextAlignLast, TextDecoration, TextDecorationSkipInk,
-    TextDecorationThickness, TextUnderlineOffset, TextUnderlinePosition, VerticalAlign, WordBreak,
+    TextDecorationThickness, TextJustify, TextUnderlineOffset, TextUnderlinePosition,
+    VerticalAlign, WordBreak,
 };
 use lode_text::{EmojiVariant, FontId, ShapedGlyph};
 
@@ -251,6 +256,7 @@ fn layout_lines<T: TextSystem>(
             ellipsis: ellipsis.then_some(block_style),
             align: block_style.text_align,
             align_last: block_style.text_align_last,
+            justify: block_style.text_justify,
             block: block_style,
             rtl: block_style.direction == Direction::Rtl,
             bidi: None,
@@ -984,6 +990,8 @@ struct InlineContext<'a, T> {
     ellipsis: Option<&'a ComputedStyle>,
     align: TextAlign,
     align_last: TextAlignLast,
+    /// `text-justify`: how `justify` distributes the free space of a line.
+    justify: TextJustify,
     /// The block's own style (its `direction` and `unicode-bidi` start the bidi analysis).
     block: &'a ComputedStyle,
     /// The block's `direction` is `rtl`: `text-align: start | end` and `text-indent` follow it.
@@ -2508,6 +2516,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 &mut pieces,
                 para,
                 non_negative(avail - clone_start - clone_end + hang_out),
+                self.justify,
+                line_bidi,
             );
         }
         // (item, text, glyphs, width, small capitals, bidi level). Pieces at an odd level are not
@@ -3729,37 +3739,57 @@ fn hanging_widths(
 }
 
 /// Distributes the free space of a line `avail` px wide equally over its justification
-/// opportunities by widening the glyph advance of each separator cluster (the last glyph of the
-/// cluster). Does nothing when the line overflows, is full or has no opportunity, and skips
-/// hanging spaces.
-fn justify(pieces: &mut [Piece], para: &str, avail: f32) {
+/// opportunities by widening the glyph advance of each slot (the last glyph of the cluster).
+/// Does nothing when the line overflows, is full, has no opportunity or `text-justify: none`,
+/// and skips hanging spaces. `text-justify: inter-word` (and `auto`) uses word separators;
+/// `inter-character` uses the gaps between grapheme clusters (the shaper's clusters, so not
+/// inside a cluster or ligature) and between inline text pieces.
+fn justify(pieces: &mut [Piece], para: &str, avail: f32, mode: TextJustify, line_bidi: bool) {
+    if mode == TextJustify::None {
+        return;
+    }
     let used: f32 = pieces.iter().filter(|p| !p.hung).map(|p| p.width).sum();
     let free = finite(avail - used);
     if free <= FIT_EPSILON {
         return;
     }
-    let count: usize = pieces
-        .iter()
-        .map(|p| {
-            let text = p.text.get(para).as_bytes();
-            if !may_justify(p, text) {
-                return 0;
+    // The visual (left to right) order of the pieces. A line with more runs than bidi reorders
+    // stays in logical order, as in `finish_line`.
+    let order: Option<Vec<usize>> =
+        (line_bidi && pieces.len() <= MAX_BIDI_RUNS_PER_LINE).then(|| {
+            let levels: Vec<u8> = pieces.iter().map(|p| p.level).collect();
+            bidi::visual_order(&levels)
+        });
+    let order = order.as_deref();
+    let count = if mode == TextJustify::InterCharacter {
+        count_inter_character(pieces, para, order)
+    } else {
+        let mut count = 0usize;
+        for p in pieces.iter() {
+            let bytes = p.text.get(para).as_bytes();
+            if !may_justify(p, bytes) {
+                continue;
             }
-            (0..p.glyphs.len())
-                .filter(|&i| justify_slot(p, text, i))
-                .count()
-        })
-        .sum();
+            count += (0..p.glyphs.len())
+                .filter(|&i| justify_slot(p, bytes, i))
+                .count();
+        }
+        count
+    };
     if count == 0 {
         return;
     }
     let extra = finite(free / count as f32);
+    if mode == TextJustify::InterCharacter {
+        apply_inter_character(pieces, para, order, extra);
+        return;
+    }
     for p in pieces.iter_mut() {
-        let text = p.text.get(para).as_bytes();
+        let bytes = p.text.get(para).as_bytes();
         let mut slots = 0usize;
-        if may_justify(p, text) {
+        if may_justify(p, bytes) {
             for i in 0..p.glyphs.len() {
-                if justify_slot(p, text, i) {
+                if justify_slot(p, bytes, i) {
                     let g = &mut p.glyphs[i];
                     g.x_advance = finite(g.x_advance + extra);
                     slots += 1;
@@ -3767,6 +3797,75 @@ fn justify(pieces: &mut [Piece], para: &str, avail: f32) {
             }
         }
         p.width = finite(p.width + extra * slots as f32);
+    }
+}
+
+/// Whether piece `p`, holding text of paragraph `para`, is a run of grapheme clusters for
+/// `text-justify: inter-character`: it does not hang, has no inline box edge, and has text
+/// and glyphs (an atomic inline or a box edge is not a cluster).
+fn is_cluster_piece(p: &Piece, para: &str) -> bool {
+    !p.hung && p.edge == Edge::None && !p.glyphs.is_empty() && !p.text.get(para).is_empty()
+}
+
+/// The cluster boundaries inside piece `p` for `text-justify: inter-character`: every glyph
+/// whose next glyph starts another shaper cluster (the last glyph of a cluster).
+fn inter_character_slots(p: &Piece) -> usize {
+    (0..p.glyphs.len().saturating_sub(1))
+        .filter(|&i| p.glyphs[i + 1].cluster != p.glyphs[i].cluster)
+        .count()
+}
+
+/// The justification opportunities of `text-justify: inter-character` on the line: the gaps
+/// between the clusters of each piece, plus one between consecutive pieces of the same run
+/// (edge pieces are transparent; a hung piece, an atomic inline or a piece without glyphs
+/// separates runs). `order` is the visual order of the pieces when it differs from logical order.
+fn count_inter_character(pieces: &[Piece], para: &str, order: Option<&[usize]>) -> usize {
+    let mut count = 0usize;
+    let mut prev: Option<usize> = None;
+    for k in 0..pieces.len() {
+        let i = order.map_or(k, |o| o[k]);
+        let p = &pieces[i];
+        if is_cluster_piece(p, para) {
+            if prev.is_some() {
+                count += 1;
+            }
+            count += inter_character_slots(p);
+            prev = Some(i);
+        } else if p.edge == Edge::None {
+            prev = None;
+        }
+    }
+    count
+}
+
+/// Adds `extra` px to every opportunity of [`count_inter_character`] on the line.
+fn apply_inter_character(pieces: &mut [Piece], para: &str, order: Option<&[usize]>, extra: f32) {
+    let mut prev: Option<usize> = None;
+    for k in 0..pieces.len() {
+        let i = order.map_or(k, |o| o[k]);
+        if is_cluster_piece(&pieces[i], para) {
+            if let Some(prev_idx) = prev {
+                let p = &mut pieces[prev_idx];
+                if let Some(g) = p.glyphs.last_mut() {
+                    g.x_advance = finite(g.x_advance + extra);
+                    p.width = finite(p.width + extra);
+                }
+            }
+            let p = &mut pieces[i];
+            let mut slots = 0usize;
+            let last = p.glyphs.len().saturating_sub(1);
+            for gi in 0..last {
+                if p.glyphs[gi + 1].cluster != p.glyphs[gi].cluster {
+                    let g = &mut p.glyphs[gi];
+                    g.x_advance = finite(g.x_advance + extra);
+                    slots += 1;
+                }
+            }
+            p.width = finite(p.width + extra * slots as f32);
+            prev = Some(i);
+        } else if pieces[i].edge == Edge::None {
+            prev = None;
+        }
     }
 }
 
