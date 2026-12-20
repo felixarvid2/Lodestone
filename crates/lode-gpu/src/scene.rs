@@ -21,6 +21,9 @@ pub const MAX_VIEWPORT: u32 = 16384 - 2 * RASTER_MARGIN;
 /// [`Scene::reference_frame`]).
 pub const RASTER_MARGIN: u32 = 16;
 
+/// A half-open rectangle `(x0, y0, x1, y1)` of a layer's surface in device px.
+pub type DeviceRect = (i64, i64, i64, i64);
+
 /// A tile of one layer. For a [`LayerKind::Document`] layer `col` and `row` count
 /// [`TILE_SIZE`] steps from the document origin in device pixels; for a
 /// [`LayerKind::Viewport`] layer they count them from the viewport's top-left.
@@ -241,12 +244,13 @@ impl Scene {
     }
 
     /// What tiles of `old` this scene can show: for each of its layers, `None` when none of the
-    /// old layer's tiles fit, else the device-pixel rows `[top, bottom)` of the layer's surface
-    /// whose tiles may differ (from [`lode_paint::damage`] of the two layers' items). Only
+    /// old layer's tiles fit, else the device-pixel rectangles `(x0, y0, x1, y1)` (half-open) of
+    /// the layer's surface whose tiles may differ (from [`lode_paint::damage`] of the two
+    /// layers' items). Only
     /// document layers of two compositor-scrolled scenes at the same scale and background, with
     /// layers of the same kinds, keep tiles: viewport and thumb layers are small and are painted
     /// again.
-    pub fn damage_from(&self, old: &Scene) -> Vec<Option<Vec<(i64, i64)>>> {
+    pub fn damage_from(&self, old: &Scene) -> Vec<Option<Vec<DeviceRect>>> {
         let fits = self.threaded()
             && old.threaded()
             && self.scale == old.scale
@@ -272,13 +276,20 @@ impl Scene {
                 };
                 match lode_paint::damage(a, b) {
                     lode_paint::Damage::All => None,
-                    lode_paint::Damage::Spans(spans) => Some(
-                        spans
+                    lode_paint::Damage::Rects(rects) => Some(
+                        rects
                             .into_iter()
-                            .map(|(top, bottom)| {
-                                // Two device pixels of slack for anti-aliased edges.
-                                let px = |v: f32| v as f64 * self.scale as f64;
-                                (px(top).floor() as i64 - 2, px(bottom).ceil() as i64 + 2)
+                            .map(|r| {
+                                // Two device pixels of slack for anti-aliased edges; the
+                                // infinite sides of a full row saturate.
+                                let lo = |v: f32| {
+                                    ((v as f64 * self.scale as f64).floor() as i64)
+                                        .saturating_sub(2)
+                                };
+                                let hi = |v: f32| {
+                                    ((v as f64 * self.scale as f64).ceil() as i64).saturating_add(2)
+                                };
+                                (lo(r.left), lo(r.top), hi(r.right), hi(r.bottom))
                             })
                             .collect(),
                     ),

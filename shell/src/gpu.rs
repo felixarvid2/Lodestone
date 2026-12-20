@@ -1,19 +1,20 @@
 //! `--gpu`: the window shows the page through the wgpu compositor (`lode-gpu`) running on a
 //! thread of its own.
 //!
-//! The window thread commits the view's paint snapshot after each change. While the display
+//! The view's worker thread commits its paint snapshot after each batch of operations (through
+//! the shared [`Committer`]); a view kept on the window thread commits from there. While the display
 //! list is the same one (a scroll of a page without sticky boxes or scrollbars changes only the
 //! offset; the overlay scrollbar's thumb is a layer the compositor moves itself), the scene
 //! and its uploaded tiles are kept. A wheel over a page the compositor may
 //! scroll by itself (`PaintSnapshot::scroll_limit`) goes straight to the compositor thread,
-//! which moves the tiles, rasterizes what comes into view on its raster thread and reports the
+//! which moves the tiles, rasterizes what comes into view on its raster threads and reports the
 //! new offset; the view adopts it afterwards. Other wheels go to the view as before.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use lode_gpu::{
-    Commit, Compositor, CompositorEvent, CompositorThread, GpuContext, GpuError, GpuOptions,
-    Output, Scene,
+    Commit, Compositor, CompositorEvent, CompositorHandle, CompositorThread, GpuContext, GpuError,
+    GpuOptions, Output, Scene,
 };
 use lodestone::PaintSnapshot;
 use winit::window::Window;
@@ -21,10 +22,23 @@ use winit::window::Window;
 /// What the compositor thread had to say since the last call.
 #[derive(Debug, Default)]
 pub struct News {
-    /// The page offset it scrolled to last (CSS px), for the view.
-    pub scrolled_to: Option<f32>,
+    /// The page offset it scrolled to last (CSS px) and its `seq`, for the view.
+    pub scrolled_to: Option<(f32, u64)>,
     /// It failed: carry on with the CPU frame.
     pub failed: Option<GpuError>,
+    /// The wheels it was sent, in order.
+    pub wheels: Vec<Wheel>,
+}
+
+/// A wheel the compositor thread was sent, in viewport CSS px.
+#[derive(Debug, Clone, Copy)]
+pub struct Wheel {
+    pub x: f32,
+    pub y: f32,
+    pub dy: f32,
+    /// It scrolled the page: the page's passive listeners still see the wheel. Otherwise the
+    /// view handles the wheel (a scrollable box under the pointer).
+    pub taken: bool,
 }
 
 /// Frames and tiles the compositor thread reported, for `--events`.
@@ -33,19 +47,114 @@ pub struct Counts {
     pub frames: u64,
     pub frames_missing_tiles: u64,
     pub scrolls: u64,
+    /// Wheels the thread handed back (over a scrollable box).
+    pub wheels_declined: u64,
+}
+
+/// Turns the view's paint snapshots into commits. It lives behind a mutex so the thread that
+/// owns the view (the script worker) can commit by itself, while the window thread reads the
+/// scroll limit for its wheels.
+pub struct Committer {
+    handle: CompositorHandle,
+    scene: Option<Arc<Scene>>,
+    /// `scroll_limit` and scale of the last commit: whether a wheel may go to the thread.
+    limit: Option<f32>,
+    scale: f32,
+    /// The last commit's `key_page`: whether scroll keys may go to the thread.
+    key_page: Option<f32>,
+    /// The input the view had taken when the last commit was painted (see
+    /// [`GpuPresenter::key_scroll`]).
+    epoch: u64,
+}
+
+/// A scroll key the compositor thread may take ([`GpuPresenter::key_scroll`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum KeyScroll {
+    /// Lines of [`lodestone::KEY_LINE_PX`] (ArrowDown is 1, ArrowUp -1).
+    Lines(f32),
+    /// Pages (PageDown and Space are 1, PageUp and Shift + Space -1).
+    Pages(f32),
+    /// To the end (End) or the start (Home).
+    Edge { end: bool },
+}
+
+/// A [`Committer`] shared between the window and the view's thread.
+pub type SharedCommitter = Arc<Mutex<Committer>>;
+
+impl Committer {
+    /// Shows `snapshot` (white without one) from the next frame on.
+    /// `seen` is the `seq` of the last compositor scroll the view adopted before `snapshot`
+    /// was taken, `epoch` the input it had taken.
+    pub fn commit(&mut self, snapshot: Option<PaintSnapshot>, seen: u64, epoch: u64) {
+        self.epoch = epoch;
+        let Some(s) = snapshot else {
+            let scene = Arc::new(Scene::blank(self.scale));
+            self.scene = Some(scene.clone());
+            self.limit = None;
+            self.key_page = None;
+            self.handle.commit(Commit {
+                scene,
+                fonts: None,
+                scroll: (0, 0),
+                scroll_limit: None,
+                seen,
+                wheel_regions: Vec::new(),
+            });
+            return;
+        };
+        let scroll = (
+            (s.scroll_x * s.scale).round() as i32,
+            (s.scroll_y * s.scale).round() as i32,
+        );
+        let thumb = s.thumb.map(|t| (t.items, t.ratio));
+        let scene = match &self.scene {
+            // The same page; at most the view moved its scrollbar thumb, which the scene's
+            // thumb layer already follows.
+            Some(scene) if scene.shows_page(&s.list, s.scale, scroll, thumb) => scene.clone(),
+            _ => {
+                let scene = Scene::new(s.list.clone(), s.scale, s.scroll_dependent, scroll);
+                Arc::new(match thumb {
+                    Some((items, ratio)) => scene.with_thumb(items, ratio),
+                    None => scene,
+                })
+            }
+        };
+        self.scene = Some(scene.clone());
+        self.limit = s.scroll_limit;
+        self.key_page = s.key_page;
+        self.scale = s.scale;
+        self.handle.commit(Commit {
+            scene,
+            fonts: Some(s.fonts),
+            scroll,
+            // Whole device pixels at or below the view's limit.
+            scroll_limit: s.scroll_limit.map(|m| (m * s.scale).floor() as i32),
+            seen,
+            // Grown to whole device pixels: a wheel on a box's edge goes to the view.
+            wheel_regions: s
+                .wheel_regions
+                .iter()
+                .map(|r| {
+                    let px = |v: f32, round: fn(f32) -> f32| round(v * s.scale) as i32;
+                    (
+                        px(r.x, f32::floor),
+                        px(r.y, f32::floor),
+                        px(r.x + r.width, f32::ceil),
+                        px(r.y + r.height, f32::ceil),
+                    )
+                })
+                .collect(),
+        });
+    }
 }
 
 pub struct GpuPresenter {
     thread: CompositorThread,
     adapter: String,
-    scene: Option<Arc<Scene>>,
-    /// `scroll_limit` and scale of the last commit: whether a wheel may go to the thread.
-    limit: Option<f32>,
-    /// The `seq` of the last offset [`Self::news`] reported: the window posts it to the view at
-    /// once, and the view adopts it before any later operation, so every snapshot committed
-    /// from then on has seen it.
+    committer: SharedCommitter,
+    /// The `seq` of the last offset [`Self::news`] reported. With a view on the window thread
+    /// the window gives it to the view at once, so every later snapshot has seen it.
     seen: u64,
-    scale: f32,
     counts: Counts,
 }
 
@@ -73,13 +182,19 @@ impl GpuPresenter {
             (size.width, size.height),
             waker,
         )?;
+        let committer = Arc::new(Mutex::new(Committer {
+            handle: thread.handle(),
+            scene: None,
+            limit: None,
+            scale: 1.0,
+            key_page: None,
+            epoch: 0,
+        }));
         Ok(GpuPresenter {
             thread,
             adapter,
-            scene: None,
-            limit: None,
+            committer,
             seen: 0,
-            scale: 1.0,
             counts: Counts::default(),
         })
     }
@@ -97,85 +212,108 @@ impl GpuPresenter {
         self.thread.resize(width, height);
     }
 
-    /// Shows `snapshot` (white without one) from the next frame on.
-    pub fn commit(&mut self, snapshot: Option<PaintSnapshot>) {
-        let Some(s) = snapshot else {
-            let scene = Arc::new(Scene::blank(self.scale));
-            self.scene = Some(scene.clone());
-            self.limit = None;
-            self.thread.commit(Commit {
-                scene,
-                fonts: None,
-                scroll: (0, 0),
-                scroll_limit: None,
-                seen: self.seen,
-            });
-            return;
-        };
-        let scroll = (
-            (s.scroll_x * s.scale).round() as i32,
-            (s.scroll_y * s.scale).round() as i32,
-        );
-        let thumb = s.thumb.map(|t| (t.items, t.ratio));
-        let scene = match &self.scene {
-            // The same page; at most the view moved its scrollbar thumb, which the scene's
-            // thumb layer already follows.
-            Some(scene) if scene.shows_page(&s.list, s.scale, scroll, thumb) => scene.clone(),
-            _ => {
-                let scene = Scene::new(s.list.clone(), s.scale, s.scroll_dependent, scroll);
-                Arc::new(match thumb {
-                    Some((items, ratio)) => scene.with_thumb(items, ratio),
-                    None => scene,
-                })
-            }
-        };
-        self.scene = Some(scene.clone());
-        self.limit = s.scroll_limit;
-        self.scale = s.scale;
-        self.thread.commit(Commit {
-            scene,
-            fonts: Some(s.fonts),
-            scroll,
-            // Whole device pixels at or below the view's limit.
-            scroll_limit: s.scroll_limit.map(|m| (m * s.scale).floor() as i32),
-            seen: self.seen,
-        });
+    /// The committer, for the thread that owns the view to commit by itself.
+    pub fn committer(&self) -> SharedCommitter {
+        Arc::clone(&self.committer)
     }
 
-    /// Scrolls the page by `dy` CSS px on the compositor thread if the page allows it; `false`
-    /// sends the wheel to the view instead.
-    pub fn wheel(&mut self, dy: f32) -> bool {
-        if self.limit.is_none() || !dy.is_finite() {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Committer> {
+        self.committer.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Shows `snapshot` from the next frame on: for a view on the window thread, which adopts
+    /// each offset [`Self::news`] reports at once.
+    pub fn commit(&mut self, snapshot: Option<PaintSnapshot>) {
+        let seen = self.seen;
+        self.lock().commit(snapshot, seen, 0);
+    }
+
+    /// Sends a scroll key to the compositor thread, which glides the page, if the last commit
+    /// allows it (`PaintSnapshot::key_page`) and was painted after the view took the input
+    /// `epoch` the window has posted so far (a click since may have focused a field); `false`
+    /// sends the key to the view instead.
+    pub fn key_scroll(&mut self, key: KeyScroll, epoch: u64) -> bool {
+        let (page, scale, at) = {
+            let c = self.lock();
+            (c.key_page.filter(|_| c.limit.is_some()), c.scale, c.epoch)
+        };
+        let Some(page) = page.filter(|p| p.is_finite() && at == epoch) else {
+            return false;
+        };
+        let css = match key {
+            KeyScroll::Lines(n) => n * lodestone::KEY_LINE_PX,
+            KeyScroll::Pages(n) => n * page,
+            // Past either end: the thread stops at the limit.
+            KeyScroll::Edge { end } => {
+                if end {
+                    1.0e7
+                } else {
+                    -1.0e7
+                }
+            }
+        };
+        let dy = (css * scale).round();
+        if dy.is_finite() && dy != 0.0 {
+            self.thread.smooth_scroll_by(dy as i32);
+        }
+        true
+    }
+
+    /// Sends a wheel of `dy` CSS px at the viewport point `(x, y)` (CSS px) to the compositor
+    /// thread if the page lets it scroll; `false` sends the wheel to the view instead. The
+    /// thread may still hand it back ([`News::wheels`]). `smooth`: the page glides there.
+    pub fn wheel(&mut self, x: f32, y: f32, dy: f32, smooth: bool) -> bool {
+        let (limit, scale) = {
+            let c = self.lock();
+            (c.limit, c.scale)
+        };
+        if limit.is_none() || ![x, y, dy].iter().all(|v| v.is_finite()) {
             return false;
         }
-        let device = (dy * self.scale).round() as i32;
-        if device != 0 {
-            self.thread.scroll_by(device);
+        let device = |v: f32| (v * scale).round() as i32;
+        let (x, y, dy) = (device(x), device(y), device(dy));
+        if dy != 0 {
+            if smooth {
+                self.thread.smooth_wheel_at(x, y, dy);
+            } else {
+                self.thread.wheel_at(x, y, dy);
+            }
         }
         true
     }
 
     /// Device pixels per CSS px of the last commit.
     pub fn scale(&self) -> f32 {
-        self.scale
+        self.lock().scale
     }
 
     /// Reads the compositor thread's events. The caller must post `scrolled_to` to the view
     /// before it next takes a snapshot.
     pub fn news(&mut self) -> News {
         let mut news = News::default();
+        let scale = self.scale();
         while let Some(event) = self.thread.try_event() {
             match event {
                 CompositorEvent::Scrolled { scroll_y, seq } => {
                     self.counts.scrolls += 1;
                     self.seen = seq;
-                    news.scrolled_to = Some(scroll_y as f32 / self.scale);
+                    news.scrolled_to = Some((scroll_y as f32 / scale, seq));
                 }
                 CompositorEvent::Presented(drawn) => {
                     self.counts.frames += 1;
                     if !drawn.missing.is_empty() {
                         self.counts.frames_missing_tiles += 1;
                     }
+                }
+                CompositorEvent::Wheel { x, y, dy, taken } => {
+                    self.counts.wheels_declined += u64::from(!taken);
+                    let css = |v: i32| v as f32 / scale;
+                    news.wheels.push(Wheel {
+                        x: css(x),
+                        y: css(y),
+                        dy: css(dy),
+                        taken,
+                    });
                 }
                 CompositorEvent::Frame { .. } => {}
                 CompositorEvent::Failed(e) => news.failed = Some(e),

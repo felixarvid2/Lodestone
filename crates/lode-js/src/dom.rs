@@ -218,8 +218,8 @@ pub(crate) mod host {
         events::store_counts(shared)
     }
 
-    pub(crate) fn blocks_wheel(shared: &Shared) -> bool {
-        events::blocks_wheel(shared)
+    pub(crate) fn blocks(shared: &Shared, types: &[&str]) -> bool {
+        events::blocks(shared, types)
     }
 
     pub(crate) fn listener_total(shared: &Shared) -> usize {

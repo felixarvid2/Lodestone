@@ -106,7 +106,7 @@ mod mask;
 mod png_encode;
 pub mod transform;
 
-pub use damage::{Damage, damage};
+pub use damage::{Damage, DamageRect, damage};
 
 pub use background::MAX_TILE_SIZE;
 pub use border_image::MAX_BORDER_IMAGE_TILES;
@@ -7349,6 +7349,108 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
     }
 }
 
+/// A horizontal extent `[left, right]` of `item` that holds every pixel it paints (with the
+/// slack the [`damage`] module adds); `None` for push/pop items. The rasterizer does not cull
+/// horizontally, so these are wider than the vertical extents: text gets a font size on either
+/// side beyond the advance. A NaN bound means "unbounded".
+fn horizontal_extent(item: &DisplayItem) -> Option<(f32, f32)> {
+    let span = |r: Rect| Some((r.x, r.x + r.width));
+    // Text: the advance, the oblique lean and a font size either side; vertical text a column
+    // two font sizes either side of its origin.
+    let text = |origin: Point,
+                font_size: f32,
+                glyphs: &[ShapedGlyph],
+                skew: f32,
+                vertical: bool,
+                pad: f32| {
+        let lean = skew_reach(skew, font_size);
+        if vertical {
+            return Some((
+                origin.x - 2.0 * font_size - lean - pad,
+                origin.x + 2.0 * font_size + lean + pad,
+            ));
+        }
+        let advance: f32 = glyphs.iter().map(|g| g.x_advance).sum();
+        let (lo, hi) = (advance.min(0.0), advance.max(0.0));
+        Some((
+            origin.x + lo - font_size - lean - pad,
+            origin.x + hi + font_size + lean + pad,
+        ))
+    };
+    match item {
+        DisplayItem::SolidRect { rect, .. }
+        | DisplayItem::Decoration { rect, .. }
+        | DisplayItem::Border { rect, .. }
+        | DisplayItem::RoundedRect { rect, .. }
+        | DisplayItem::RoundedBorder { rect, .. }
+        | DisplayItem::Gradient { rect, .. }
+        | DisplayItem::BorderImage { rect, .. }
+        | DisplayItem::BorderImageUrl { rect, .. }
+        | DisplayItem::BackgroundImage { rect, .. }
+        | DisplayItem::Image { rect, .. }
+        | DisplayItem::ImageView { rect, .. }
+        | DisplayItem::Bullet { rect, .. } => span(*rect),
+        DisplayItem::BoxShadow {
+            rect,
+            offset,
+            blur,
+            spread,
+            inset,
+            ..
+        } => span(shadow_bounds(*rect, *offset, *blur, *spread, *inset)),
+        DisplayItem::Text {
+            origin,
+            font_size,
+            glyphs,
+            skew,
+            vertical,
+            ..
+        } => text(*origin, *font_size, glyphs, *skew, vertical.is_some(), 0.0),
+        DisplayItem::TextStroke {
+            origin,
+            font_size,
+            width,
+            glyphs,
+            skew,
+            vertical,
+            ..
+        } => {
+            let width = if width.is_finite() {
+                width.clamp(0.0, lode_css::MAX_TEXT_STROKE_WIDTH)
+            } else {
+                0.0
+            };
+            text(
+                *origin,
+                *font_size,
+                glyphs,
+                *skew,
+                vertical.is_some(),
+                2.0 * width,
+            )
+        }
+        DisplayItem::TextShadow {
+            origin,
+            font_size,
+            glyphs,
+            lines,
+            offset,
+            blur,
+            skew,
+            ..
+        } => {
+            let b = text_shadow_bounds(*origin, *font_size, glyphs, lines, *offset, *blur, *skew);
+            // As for text: a font size either side beyond what the bounds give.
+            let pad = 0.5 * font_size;
+            Some((b.x - pad, b.x + b.width + pad))
+        }
+        _ => {
+            debug_assert!(vertical_extent(item).is_none());
+            None
+        }
+    }
+}
+
 /// An outermost transform, filter or fixed group of a list: the items `start..=end` and the vertical extent of
 /// the group's bounds after the transform (NaN when unknown, which makes its items always
 /// visited).
@@ -7357,19 +7459,24 @@ struct TransformGroup {
     end: usize,
     top: f32,
     bottom: f32,
+    /// The horizontal extent of the same bounds (for [`damage`]).
+    left: f32,
+    right: f32,
 }
 
 fn transform_groups(items: &[DisplayItem]) -> Vec<TransformGroup> {
     let mut out = Vec::new();
-    let (mut depth, mut start, mut extent) = (0usize, 0usize, (f32::NAN, f32::NAN));
+    const UNKNOWN: (f32, f32, f32, f32) = (f32::NAN, f32::NAN, f32::NAN, f32::NAN);
+    let (mut depth, mut start, mut extent) = (0usize, 0usize, UNKNOWN);
+    let of = |r: Rect| (r.y, r.y + r.height, r.x, r.x + r.width);
     for (i, item) in items.iter().enumerate() {
         match item {
             DisplayItem::PushTransform { bounds, matrix } => {
                 if depth == 0 {
                     start = i;
                     extent = match Matrix::from_f32(*matrix).bounds_rect(*bounds) {
-                        Some(r) => (r.y, r.y + r.height),
-                        None => (f32::NAN, f32::NAN),
+                        Some(r) => of(r),
+                        None => UNKNOWN,
                     };
                 }
                 depth += 1;
@@ -7377,14 +7484,14 @@ fn transform_groups(items: &[DisplayItem]) -> Vec<TransformGroup> {
             DisplayItem::PushFilter { bounds, .. } => {
                 if depth == 0 {
                     start = i;
-                    extent = (bounds.y, bounds.y + bounds.height);
+                    extent = of(*bounds);
                 }
                 depth += 1;
             }
             DisplayItem::PushBackdropFilter { bounds, .. } => {
                 if depth == 0 {
                     start = i;
-                    extent = (bounds.y, bounds.y + bounds.height);
+                    extent = of(*bounds);
                 }
                 depth += 1;
             }
@@ -7393,7 +7500,7 @@ fn transform_groups(items: &[DisplayItem]) -> Vec<TransformGroup> {
             DisplayItem::PushFixed => {
                 if depth == 0 {
                     start = i;
-                    extent = (f32::NAN, f32::NAN);
+                    extent = UNKNOWN;
                 }
                 depth += 1;
             }
@@ -7410,6 +7517,8 @@ fn transform_groups(items: &[DisplayItem]) -> Vec<TransformGroup> {
                         end: i,
                         top: extent.0,
                         bottom: extent.1,
+                        left: extent.2,
+                        right: extent.3,
                     });
                 }
             }
@@ -7422,6 +7531,8 @@ fn transform_groups(items: &[DisplayItem]) -> Vec<TransformGroup> {
             end: items.len(),
             top: f32::NAN,
             bottom: f32::NAN,
+            left: f32::NAN,
+            right: f32::NAN,
         });
     }
     out

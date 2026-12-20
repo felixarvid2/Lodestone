@@ -298,9 +298,12 @@ impl Compositor {
             damage
                 .get(key.layer as usize)
                 .and_then(Option::as_ref)
-                .is_some_and(|rows| {
+                .is_some_and(|rects| {
+                    let (left, right) = (key.col as i64 * t, (key.col as i64 + 1) * t);
                     let (top, bottom) = (key.row as i64 * t, (key.row as i64 + 1) * t);
-                    !rows.iter().any(|&(a, b)| a < bottom && b > top)
+                    !rects
+                        .iter()
+                        .any(|&(x0, y0, x1, y1)| x0 < right && x1 > left && y0 < bottom && y1 > top)
                 })
         });
         self.stats.tiles_kept += self.tiles.len() as u64;

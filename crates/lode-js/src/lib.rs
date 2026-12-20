@@ -637,9 +637,17 @@ impl JsContext {
     /// `onwheel` content attribute is only known once created (when its element is first
     /// dispatched to or reached by script): the host checks the attributes as well.
     pub fn has_blocking_wheel_listener(&self) -> bool {
+        self.has_blocking_listener(&["wheel", "mousewheel"])
+    }
+
+    /// Whether a listener may cancel an event of one of `types`: a listener of that type on a
+    /// node or `window` that is not passive, or such an event handler (see
+    /// [`has_blocking_wheel_listener`](Self::has_blocking_wheel_listener) for content
+    /// attributes).
+    pub fn has_blocking_listener(&self, types: &[&str]) -> bool {
         self.dom
             .as_ref()
-            .is_some_and(|d| dom::host::blocks_wheel(d))
+            .is_some_and(|d| dom::host::blocks(d, types))
     }
 
     /// Targets and listeners in the listener store of nodes and `window`. For tests.

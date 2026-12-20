@@ -744,6 +744,72 @@ fn a_wheel_the_compositor_scrolled_for_reaches_passive_listeners() {
 }
 
 #[test]
+fn scroll_keys_may_go_to_the_compositor_without_focus_or_key_listeners() {
+    big_stack(|| {
+        let long = "<div style='height:1000px'></div>";
+        let key_page = |scripting: bool, html: &str| {
+            let (mut v, _) = load(scripting, &format!("{html}{long}"));
+            v.paint_snapshot().expect("a page").key_page
+        };
+        // The page of PageDown: 90% of the 300 px viewport.
+        assert_eq!(key_page(false, "<p>plain</p>"), Some(270.0));
+        assert_eq!(
+            key_page(true, "<script>addEventListener('keyup', e => {})</script>"),
+            Some(270.0)
+        );
+        assert_eq!(
+            key_page(
+                true,
+                "<script>addEventListener('keydown', e => {}, {passive: true})</script>"
+            ),
+            Some(270.0)
+        );
+        // A listener that may cancel the key, as a listener or a handler, keeps it on the view.
+        assert_eq!(
+            key_page(
+                true,
+                "<script>addEventListener('keydown', e => {})</script>"
+            ),
+            None
+        );
+        assert_eq!(
+            key_page(true, "<script>document.onkeypress = e => {}</script>"),
+            None
+        );
+        assert_eq!(
+            key_page(true, "<p onkeydown='return false'>attribute</p>"),
+            None
+        );
+        // A wheel listener that may cancel the wheel keeps every scroll on the view.
+        assert_eq!(
+            key_page(
+                true,
+                "<script>addEventListener('wheel', e => {}, {passive: false})</script>"
+            ),
+            None
+        );
+        // With focus the keys may move a caret or scroll a box: the view takes them.
+        let (mut v, _) = load(false, &format!("<input>{long}"));
+        assert!(v.paint_snapshot().expect("a page").key_page.is_some());
+        click_row(&mut v, 0);
+        settle(&mut v);
+        assert_eq!(v.paint_snapshot().expect("a page").key_page, None);
+        // So with a frame's field focused.
+        let (mut v, _) = load(
+            false,
+            &format!(
+                "<body style='margin:0'><iframe srcdoc='<body style=margin:0><input>'                  style='display:block;border:0;height:50px'></iframe>{long}"
+            ),
+        );
+        settle(&mut v);
+        assert!(v.paint_snapshot().expect("a page").key_page.is_some());
+        click_at(&mut v, 10.0, 10.0);
+        settle(&mut v);
+        assert_eq!(v.paint_snapshot().expect("a page").key_page, None);
+    });
+}
+
+#[test]
 fn focus_events_bubble_and_key_repeat_resets_at_release() {
     big_stack(|| {
         let (mut v, _) = load(
