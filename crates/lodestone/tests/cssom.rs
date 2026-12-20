@@ -965,9 +965,12 @@ fn computed_shorthands_follow_layout_but_only_longhands_are_indexed() {
             r#"
           const el=document.getElementById("a"),styles=getComputedStyle(el);
           const props=Array.from({length:styles.length},(_,i)=>styles.item(i));
+          // CSSOM lists standard longhands first and vendor-prefixed ones last.
+          // Require strict lexical order within both groups.
+          const sortKey=name=>(name.startsWith("-")?"1":"0")+name;
           console.log(props.includes("margin"),props.includes("grid-template-columns"),
             props.includes("background-image"),new Set(props).size===props.length,
-            props.every((p,i)=>!i||props[i-1]<p));
+            props.every((p,i)=>!i||sortKey(props[i-1])<sortKey(p)));
           console.log(styles.margin,styles.padding,styles.border,styles.aspectRatio);
           console.log(styles.backgroundImage,styles.getPropertyValue("BACKGROUND-SIZE"),styles.boxShadow);
           console.log(styles.gridTemplateColumns,styles.gridColumn,styles["scroll-margin"],styles.filter);
