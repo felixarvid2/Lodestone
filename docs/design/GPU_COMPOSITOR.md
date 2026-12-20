@@ -248,7 +248,16 @@ the compositor thread scrolls most of them itself.
   layer without its push and pop. Its tiles are of the unscrolled content (only where it
   paints), so they hold at every offset; it is drawn up by the box's offset and cut to the
   scrollport within the clips around it (`Scene::scroll_clip`, a scissor rectangle). A scroll
-  group anywhere else (in an opacity group, under a rounded clip) is content like any other.
+  group anywhere else (in an opacity group) is content like any other.
+- **Rounded boxes**: a box with rounded corners clips its content with a clip path, so the plan
+  also makes a scroll group inside clip paths a layer when its mask fits (`plan::plan_at`: the
+  scrollport at most `MAX_MASK`, 2048 device px, on a side). `Scene::scroll_mask` paints the
+  clips' coverage over the scissor rectangle with the CPU rasterizer (a white rectangle in the
+  same groups), and `Compositor::prepare_masks` uploads it once per scene (a mask of the same
+  clips at the same place is taken over). Every tile is drawn through a mask (bind group 1, a
+  1 x 1 opaque one for the others): the shader multiplies the texel by the mask's alpha at the
+  pixel. The clip path is an offscreen group on the CPU too (the content flattened, then
+  multiplied by the coverage), so the frames agree within one level.
   A new list for another offset keeps the layer's tiles (`Scene::damage_from` compares the
   groups without their offsets).
 - **The thread**: a wheel over a scroll layer's clip (`Scene::scroll_layer_at`: the topmost,
@@ -263,7 +272,8 @@ the compositor thread scrolls most of them itself.
   adopts the offset with `View::scroll_layer_to`, which paints again: the box's bar moves, and
   the layer's tiles stay.
 - **Checks**: lode-gpu tests scroll a box on the thread and compare the frame with the view's
-  after it adopted the offset (exactly), glide a box step by step, keep the layer's tiles through three offsets, and
+  after it adopted the offset (exactly), scroll a rounded box through its mask (within one
+  level), glide a box step by step, keep the layer's tiles through three offsets, and
   plan scroll groups. A lodestone test checks the frame and hits of a box painted this way
   (a solid colour and a gradient, which the rasterizer places in two ways) and the boxes that
   stay scrolled by the tree. The 100 corpus pages have no box that overflows when they load,
@@ -271,7 +281,8 @@ the compositor thread scrolls most of them itself.
   scrolled on the thread with no wheel handed to the view, and its bar followed.
 
 Limits: the thread scrolls a box vertically only, and does not snap; a box
-inside a scroll layer, or under a rounded clip, still hands its wheels to the view; document
+inside a scroll layer, or a rounded one with a scrollport over 2048 device px, still hands its
+wheels to the view; document
 content painted over a scroll layer does not stop a wheel from scrolling it.
 
 ## Damage tracking
@@ -336,7 +347,7 @@ rotated box differs between a 240 and a 250 pixel tall frame at the same scroll 
 ## Next steps
 
 1. **More off-thread scrolling**: the scrollable boxes that still go to the view (nested ones,
-   ones under rounded clips, horizontal wheels), and frames scrolled
+   horizontal wheels), and frames scrolled
    on the compositor.
 2. **The remaining sticky boxes** (nested, in transformed boxes, with the focused element or an
    `<iframe>` inside) and `content-visibility: auto` on the compositor, and horizontal scrolling

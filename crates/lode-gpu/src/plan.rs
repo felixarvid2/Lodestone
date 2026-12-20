@@ -59,8 +59,9 @@ pub struct Layer {
     /// Whether it paints the opaque white canvas and the page background first. Only the
     /// bottom layer does; the layers above it are transparent where they paint nothing.
     pub background: bool,
-    /// The clip groups the layer starts inside (indices of their `PushClip` items, outermost
-    /// first), which it is painted in (`lode_paint::RasterScope::opens`).
+    /// The clip groups the layer starts inside (indices of their `PushClip` items, and of the
+    /// `PushClipPath` items around a scroll layer, outermost first), which it is painted in
+    /// (`lode_paint::RasterScope::opens`).
     pub opens: Vec<usize>,
 }
 
@@ -182,21 +183,36 @@ fn main_thread(list: &DisplayList, reason: MainThreadReason) -> Plan {
 /// Plans the layers of `list`. `scroll_dependent` is the embedder's word that the list itself
 /// was built for one scroll offset. O(items), no allocation beyond the plan and the group stack.
 pub fn plan(list: &DisplayList, scroll_dependent: bool) -> Plan {
+    plan_at(list, scroll_dependent, 1.0)
+}
+
+/// [`plan`] for `scale` device pixels per CSS px: a scroll layer inside a clip path needs a
+/// mask of its scrollport, at most [`MAX_MASK`] device px on a side.
+pub fn plan_at(list: &DisplayList, scroll_dependent: bool, scale: f32) -> Plan {
     if scroll_dependent {
         return main_thread(list, MainThreadReason::ScrollDependentList);
     }
-    plan_prefix(list, list.items.len())
+    plan_prefix(list, list.items.len(), scale)
 }
+
+/// The largest side (device px) of the mask a scroll layer inside a clip path is drawn
+/// through; a bigger one's scroll group is content.
+pub const MAX_MASK: f32 = 2048.0;
 
 /// [`plan`] for a list whose last `thumb_items` items are the page's scrollbar thumb: the rest
 /// is planned as usual and the thumb becomes a [`LayerKind::Thumb`] layer on top. A page that
 /// must be painted on the main thread is planned whole (its thumb is then painted for the
 /// scene's offset like everything else).
 pub fn plan_with_thumb(list: &DisplayList, thumb_items: usize) -> Plan {
+    plan_with_thumb_at(list, thumb_items, 1.0)
+}
+
+/// [`plan_with_thumb`] for `scale` device pixels per CSS px (see [`plan_at`]).
+pub fn plan_with_thumb_at(list: &DisplayList, thumb_items: usize, scale: f32) -> Plan {
     let len = list.items.len();
     let start = len.saturating_sub(thumb_items);
     // A main-thread plan already covers the whole list.
-    let mut p = plan_prefix(list, start);
+    let mut p = plan_prefix(list, start, scale);
     if p.mode == Mode::Threaded && start < len {
         if p.layers.len() >= MAX_LAYERS {
             return main_thread(list, MainThreadReason::TooManyLayers);
@@ -212,7 +228,7 @@ pub fn plan_with_thumb(list: &DisplayList, thumb_items: usize) -> Plan {
 }
 
 /// Plans the first `end` items of `list` (a main-thread fallback still covers the whole list).
-fn plan_prefix(list: &DisplayList, end: usize) -> Plan {
+fn plan_prefix(list: &DisplayList, end: usize, scale: f32) -> Plan {
     // The open groups: kind and index of the push.
     let mut stack: Vec<(Group, usize)> = Vec::new();
     let mut layers: Vec<Layer> = Vec::new();
@@ -223,6 +239,20 @@ fn plan_prefix(list: &DisplayList, end: usize) -> Plan {
     let mut group_start: Option<usize> = None;
     let mut blend_needs_backdrop = false;
     let clips_only = |stack: &[(Group, usize)]| stack.iter().all(|&(g, _)| g == Group::Clip);
+    // A scroll layer may be inside clip paths too: the compositor draws it through a mask.
+    let clips_and_paths = |stack: &[(Group, usize)]| {
+        stack
+            .iter()
+            .all(|&(g, _)| matches!(g, Group::Clip | Group::ClipPath))
+    };
+    let mask_fits = |stack: &[(Group, usize)], item: &DisplayItem| {
+        let paths = stack.iter().any(|&(g, _)| g == Group::ClipPath);
+        let port = match item {
+            DisplayItem::PushScroll { scroll } => scroll.port,
+            _ => return false,
+        };
+        !paths || (port.width * scale <= MAX_MASK && port.height * scale <= MAX_MASK)
+    };
     let opens = |stack: &[(Group, usize)]| stack.iter().map(|&(_, i)| i).collect::<Vec<_>>();
     for (i, item) in list.items[..end].iter().enumerate() {
         if fixed_background(item) {
@@ -236,12 +266,13 @@ fn plan_prefix(list: &DisplayList, end: usize) -> Plan {
                 // A scroll group becomes a layer only with nothing but rectangle clips around it
                 // (the compositor cuts the layer to them); elsewhere it is content like any
                 // other, painted at its offset.
-                let scroll_layer = group == Group::Scroll && clips_only(&stack);
+                let scroll_layer =
+                    group == Group::Scroll && clips_and_paths(&stack) && mask_fits(&stack, item);
                 if matches!(group, Group::Fixed | Group::Sticky) || scroll_layer {
                     // Only clips may be open around a layer group: the layers are drawn in
                     // them again (`Layer::opens`). A fixed group ignores them; a sticky layer
                     // moves, so its clips must not bound it vertically.
-                    let fits = clips_only(&stack)
+                    let fits = (clips_only(&stack) || scroll_layer)
                         && (matches!(group, Group::Fixed | Group::Scroll)
                             || stack
                                 .iter()
@@ -527,8 +558,55 @@ mod tests {
                 (LayerKind::Document, 5..7, vec![1]),
             ]
         );
-        // In an opacity group (or a rounded clip) the compositor cannot cut it out: it is
-        // painted with the group, at its offset.
+        // Inside a clip path too (a rounded box): the compositor draws it through a mask, if
+        // the mask is not too big.
+        let path = || DisplayItem::PushClipPath {
+            bounds: Rect::default(),
+            shape: Box::new(lode_paint::ClipShape::Ellipse {
+                cx: 2.0,
+                cy: 2.0,
+                rx: 2.0,
+                ry: 2.0,
+            }),
+        };
+        let l = list(vec![
+            clip(),
+            path(),
+            scroll(),
+            rect(),
+            DisplayItem::PopScroll,
+            DisplayItem::PopClipPath,
+            DisplayItem::PopClip,
+            rect(),
+        ]);
+        let kinds: Vec<_> = plan(&l, false)
+            .layers
+            .iter()
+            .map(|l| (l.kind, l.items.clone(), l.opens.clone()))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                (LayerKind::Document, 0..2, vec![]),
+                (LayerKind::Scroll, 3..4, vec![0, 1]),
+                (LayerKind::Document, 5..8, vec![0, 1]),
+            ]
+        );
+        // The port is 5 px square: at 500 device px per px its mask is too big.
+        let p = plan_at(&l, false, 500.0);
+        assert_eq!(p.mode, Mode::Threaded);
+        assert_eq!(p.layers.len(), 1);
+        // Square clips alone need no mask.
+        let l = list(vec![
+            clip(),
+            scroll(),
+            rect(),
+            DisplayItem::PopScroll,
+            DisplayItem::PopClip,
+        ]);
+        assert_eq!(plan_at(&l, false, 500.0).layers.len(), 3);
+        // In an opacity group the compositor cannot cut it out: it is painted with the group,
+        // at its offset.
         let l = list(vec![
             layer(),
             clip(),

@@ -12,7 +12,7 @@ use std::sync::Arc;
 pub const DEFAULT_TILE_BUDGET: usize = 256;
 
 /// Bytes per instance: the tile's target rectangle (4 × f32) and the target size (2 × f32).
-const INSTANCE_BYTES: u64 = 24;
+const INSTANCE_BYTES: u64 = 32;
 
 /// Counters, for tests and the embedder's statistics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -34,6 +34,56 @@ pub struct CompositorStats {
     /// Times a frame drew a tile a new display list changed in place of the new one, which it
     /// did not have yet.
     pub tiles_stale: u64,
+}
+
+/// A texture holding `image` (straight or premultiplied RGBA, as given) and its bind group.
+fn texture_bind_group(
+    gpu: &GpuContext,
+    layout: &wgpu::BindGroupLayout,
+    image: &Image,
+    label: &str,
+) -> wgpu::BindGroup {
+    let (w, h) = (image.width, image.height);
+    let size = wgpu::Extent3d {
+        width: w,
+        height: h,
+        depth_or_array_layers: 1,
+    };
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    gpu.queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &image.rgba,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4 * w),
+            rows_per_image: Some(h),
+        },
+        size,
+    );
+    let view = texture.create_view(&Default::default());
+    gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(&view),
+        }],
+    })
 }
 
 /// How many scenes back a tile rasterized for an earlier scene may come from.
@@ -113,15 +163,25 @@ fn linear(c: u8) -> f64 {
 /// One frame's work, before it is encoded.
 struct Frame {
     clear: [u8; 4],
-    /// The tiles drawn, each with the viewport rectangle `(x, y, width, height)` it is cut to
-    /// (a scroll layer's clip), if any, and whether it is the stale one.
-    draws: Vec<(TileKey, Option<[u32; 4]>, bool)>,
+    /// The tiles drawn, in order.
+    draws: Vec<Draw>,
     /// The viewport size, for the scissor of the other draws.
     size: (u32, u32),
     missing: Vec<TileKey>,
     /// The missing tiles no stale tile stood in for.
     holes: usize,
     stale: bool,
+}
+
+/// A tile a frame draws.
+struct Draw {
+    key: TileKey,
+    /// The viewport rectangle `(x, y, width, height)` it is cut to (a scroll layer's clip).
+    clip: Option<[u32; 4]>,
+    /// It is a stale tile standing in for the scene's own.
+    stale: bool,
+    /// The layer whose mask it is drawn through.
+    mask: Option<usize>,
 }
 
 struct GpuTile {
@@ -169,6 +229,20 @@ pub struct Compositor {
     /// does not have its own tile yet (an old frame of a small change, such as a moved bar,
     /// rather than a hole), until it has.
     stale: HashMap<TileKey, GpuTile>,
+    /// The mask of a tile drawn without one: an opaque texel.
+    white: wgpu::BindGroup,
+    /// The masks of the scene's scroll layers inside clip paths, by layer, for the scene of
+    /// generation `masks.0` ([`prepare_masks`](Self::prepare_masks)), each with its device
+    /// rectangle and what it was painted from (to reuse it for the next scene).
+    masks: (u64, Vec<Option<Mask>>),
+}
+
+/// A scroll layer's mask on the GPU.
+#[derive(Clone)]
+struct Mask {
+    bind_group: Arc<wgpu::BindGroup>,
+    rect: DeviceRect,
+    key: Vec<lode_paint::DisplayItem>,
 }
 
 impl std::fmt::Debug for Compositor {
@@ -211,12 +285,22 @@ impl Compositor {
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("lode-gpu composite"),
-            bind_group_layouts: &[Some(&layout)],
+            bind_group_layouts: &[Some(&layout), Some(&layout)],
             immediate_size: 0,
         });
         if let Some(e) = pollster::block_on(scope.pop()) {
             return Err(GpuError::Validation(e.to_string()));
         }
+        let white = texture_bind_group(
+            &gpu,
+            &layout,
+            &Image {
+                width: 1,
+                height: 1,
+                rgba: vec![255; 4],
+            },
+            "lode-gpu mask",
+        );
         let mut compositor = Compositor {
             gpu,
             module,
@@ -233,6 +317,8 @@ impl Compositor {
             boxes: BoxScroll::new(),
             history: VecDeque::new(),
             stale: HashMap::new(),
+            white,
+            masks: (u64::MAX, Vec::new()),
         };
         compositor.pipeline(wgpu::TextureFormat::Rgba8Unorm)?;
         Ok(compositor)
@@ -260,6 +346,11 @@ impl Compositor {
                 format: wgpu::VertexFormat::Float32x2,
                 offset: 16,
                 shader_location: 1,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x2,
+                offset: 24,
+                shader_location: 2,
             },
         ];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -406,6 +497,49 @@ impl Compositor {
             .collect()
     }
 
+    /// Paints and uploads the masks of the scene's scroll layers inside clip paths (rounded
+    /// boxes), once per scene; a mask the scene before had for the same clips at the same place
+    /// is taken over. Until then those layers are not drawn. [`render`](Self::render) does
+    /// this; the compositor thread does it for each commit.
+    pub fn prepare_masks(&mut self, fonts: &lode_text::FontContext) {
+        let Some(scene) = self.scene.clone() else {
+            return;
+        };
+        if self.masks.0 == scene.generation() {
+            return;
+        }
+        let old = std::mem::take(&mut self.masks.1);
+        let gpu = Arc::clone(&self.gpu);
+        let masks = (0..scene.plan().layers.len())
+            .map(|i| {
+                if !scene.needs_mask(i) {
+                    return None;
+                }
+                let rect = scene.scroll_clip(i)?;
+                let key = scene.mask_key(i).0;
+                if let Some(m) = old
+                    .iter()
+                    .flatten()
+                    .find(|m| m.rect == rect && m.key == key)
+                {
+                    return Some(m.clone());
+                }
+                let image = scene.scroll_mask(i, fonts)?;
+                Some(Mask {
+                    bind_group: Arc::new(texture_bind_group(
+                        &gpu,
+                        &self.layout,
+                        &image,
+                        "lode-gpu mask",
+                    )),
+                    rect,
+                    key,
+                })
+            })
+            .collect();
+        self.masks = (scene.generation(), masks);
+    }
+
     /// Whether `tile` shows what scene `generation` (the one shown) paints there: it was
     /// rasterized for it, or for a recent scene whose successors have not changed it.
     fn current(&mut self, tile: &RasteredTile, generation: u64) -> bool {
@@ -447,46 +581,7 @@ impl Compositor {
             {
                 continue;
             }
-            let size = wgpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            };
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("lode-gpu tile"),
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            });
-            self.gpu.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &tile.image.rgba,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(4 * w),
-                    rows_per_image: Some(h),
-                },
-                size,
-            );
-            let view = texture.create_view(&Default::default());
-            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("lode-gpu tile"),
-                layout: &self.layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                }],
-            });
+            let bind_group = texture_bind_group(&gpu, &self.layout, &tile.image, "lode-gpu tile");
             self.tiles.insert(
                 tile.key,
                 GpuTile {
@@ -573,10 +668,25 @@ impl Compositor {
                             let y1 = (y1 - sy).clamp(y0, vp.height as i64);
                             [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32]
                         });
+                        // A layer inside a rounded box is drawn through its mask, placed in
+                        // the viewport; not at all until the mask is made.
+                        let mask = scene.needs_mask(i).then(|| {
+                            let m = match self.masks.0 == scene.generation() {
+                                true => self.masks.1.get(i).and_then(Option::as_ref),
+                                false => None,
+                            };
+                            m.map(|m| {
+                                [
+                                    (m.rect.0 - vp.scroll_x as i64) as f32,
+                                    (m.rect.1 - vp.scroll_y as i64) as f32,
+                                ]
+                            })
+                        });
                         (
                             l.kind,
                             scene.layer_offset(i, vp.scroll_y, &self.boxes),
                             clip,
+                            mask,
                         )
                     })
                     .collect::<Vec<_>>(),
@@ -610,17 +720,27 @@ impl Compositor {
             tile.last_used = frame;
             let (mut x, mut y) = (key.col as i64 * t, key.row as i64 * t);
             let mut clip = None;
+            let mut mask = ([0.0, 0.0], None);
             match layers.get(key.layer as usize) {
                 Some((
                     LayerKind::Document | LayerKind::Sticky | LayerKind::Scroll,
                     (dx, dy),
                     c,
+                    m,
                 )) => {
                     x -= vp.scroll_x as i64 - *dx as i64;
                     y -= vp.scroll_y as i64 - *dy as i64;
                     clip = *c;
+                    match m {
+                        None => {}
+                        Some(Some(at)) => mask = (*at, Some(key.layer as usize)),
+                        Some(None) => {
+                            holes += 1;
+                            continue;
+                        }
+                    }
                 }
-                Some((LayerKind::Thumb, (_, dy), _)) => y += *dy as i64,
+                Some((LayerKind::Thumb, (_, dy), _, _)) => y += *dy as i64,
                 _ => {}
             }
             if clip.is_some_and(|[_, _, w, h]| w == 0 || h == 0) {
@@ -634,11 +754,18 @@ impl Compositor {
                 tile.height as f32,
                 vp.width as f32,
                 vp.height as f32,
+                mask.0[0],
+                mask.0[1],
             ];
             for v in instance {
                 bytes.extend_from_slice(&v.to_le_bytes());
             }
-            draws.push((key, clip, !fresh));
+            draws.push(Draw {
+                key,
+                clip,
+                stale: !fresh,
+                mask: mask.1,
+            });
         }
         self.stats.tiles_missing += missing.len() as u64;
         // The instance buffer grows to the largest frame and is reused.
@@ -709,7 +836,26 @@ impl Compositor {
         pass.set_pipeline(pipeline);
         pass.set_vertex_buffer(0, buffer.slice(..));
         let mut cut = None;
-        for (i, (key, clip, stale)) in frame.draws.iter().enumerate() {
+        pass.set_bind_group(1, &self.white, &[]);
+        let mut masked = None;
+        for (
+            i,
+            Draw {
+                key,
+                clip,
+                stale,
+                mask,
+            },
+        ) in frame.draws.iter().enumerate()
+        {
+            if *mask != masked {
+                let group = mask
+                    .and_then(|l| self.masks.1.get(l))
+                    .and_then(Option::as_ref)
+                    .map_or(&self.white, |m| &*m.bind_group);
+                pass.set_bind_group(1, group, &[]);
+                masked = *mask;
+            }
             if *clip != cut {
                 let [x, y, w, h] = clip.unwrap_or([0, 0, frame.size.0, frame.size.1]);
                 pass.set_scissor_rect(x, y, w, h);
@@ -903,6 +1049,7 @@ impl Compositor {
         margin: u32,
     ) -> Result<Composited, GpuError> {
         let vp = self.clamp(viewport);
+        self.prepare_masks(fonts);
         if let Some(scene) = self.scene.clone() {
             let keys = self.needed_tiles(vp, margin);
             if !keys.is_empty() {

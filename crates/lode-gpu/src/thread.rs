@@ -659,6 +659,9 @@ impl State {
         let scene = Arc::clone(&c.scene);
         self.compositor.set_scene(c.scene);
         self.fonts = c.fonts;
+        if let Some(fonts) = self.fonts.clone() {
+            self.compositor.prepare_masks(&fonts);
+        }
         // The boxes this thread scrolled stay where it put them until the view has seen it
         // (within their new range); after that the commit's offsets lead.
         if c.seen >= self.scrolls || c.scroll_limit.is_none() {

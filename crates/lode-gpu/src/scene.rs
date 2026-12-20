@@ -121,7 +121,7 @@ impl Scene {
             1.0
         };
         let index = DisplayIndex::build(&list);
-        let plan = plan::plan(&list, scroll_dependent);
+        let plan = plan::plan_at(&list, scroll_dependent, scale);
         let mut scene = Scene {
             list,
             index,
@@ -185,12 +185,21 @@ impl Scene {
                 let port = self.scroll_layer(i)?.port;
                 let mut clip = of(&port);
                 for &j in &l.opens {
-                    if let Some(lode_paint::DisplayItem::PushClip { rect }) = self.list.items.get(j)
-                    {
-                        clip = meet(clip, of(rect));
+                    match self.list.items.get(j) {
+                        Some(lode_paint::DisplayItem::PushClip { rect }) => {
+                            clip = meet(clip, of(rect))
+                        }
+                        // A rounded box: its mask cuts the corners.
+                        Some(lode_paint::DisplayItem::PushClipPath { shape, .. }) => {
+                            if let lode_paint::ClipShape::Rect { rect, .. } = &**shape {
+                                clip = meet(clip, of(rect));
+                            }
+                        }
+                        _ => {}
                     }
                 }
-                Some(clip)
+                // Empty when the clips miss each other.
+                Some((clip.0, clip.1, clip.2.max(clip.0), clip.3.max(clip.1)))
             })
             .collect()
     }
@@ -309,7 +318,7 @@ impl Scene {
         if self.scroll_dependent || items == 0 || !ratio.is_finite() || ratio < 0.0 {
             return self;
         }
-        self.plan = plan::plan_with_thumb(&self.list, items);
+        self.plan = plan::plan_with_thumb_at(&self.list, items, self.scale);
         self.bounds = self.layer_bounds();
         self.clips = self.layer_clips();
         self.thumb = Some((items, ratio));
@@ -551,17 +560,115 @@ impl Scene {
             .iter()
             .map(|&i| self.list.items.get(i).cloned())
             .collect::<Option<Vec<_>>>()?;
-        let mut open = out.len();
+        // Whether each open clip is a clip path.
+        let mut open: Vec<bool> = out
+            .iter()
+            .map(|i| matches!(i, D::PushClipPath { .. }))
+            .collect();
         for item in self.list.items.get(l.items.clone())? {
             match item {
-                D::PushClip { .. } => open += 1,
-                D::PopClip => open = open.checked_sub(1)?,
+                D::PushClip { .. } => open.push(false),
+                D::PushClipPath { .. } => open.push(true),
+                D::PopClip | D::PopClipPath => {
+                    let path = open.pop()?;
+                    if path != matches!(item, D::PopClipPath) {
+                        return None;
+                    }
+                }
                 _ => {}
             }
             out.push(item.clone());
         }
-        out.extend(std::iter::repeat_n(D::PopClip, open));
+        out.extend(open.into_iter().rev().map(|path| match path {
+            true => D::PopClipPath,
+            false => D::PopClip,
+        }));
         Some(out)
+    }
+
+    /// Whether scroll layer `layer` is inside clip paths (a box with rounded corners), so that
+    /// it is drawn through [`scroll_mask`](Self::scroll_mask).
+    pub fn needs_mask(&self, layer: usize) -> bool {
+        self.scroll_layer(layer).is_some()
+            && self.plan.layers[layer].opens.iter().any(|&i| {
+                matches!(
+                    self.list.items.get(i),
+                    Some(lode_paint::DisplayItem::PushClipPath { .. })
+                )
+            })
+    }
+
+    /// The coverage of the clips around scroll layer `layer` over its clip rectangle
+    /// ([`scroll_clip`](Self::scroll_clip)), as premultiplied white (the alpha is the coverage),
+    /// painted as the rasterizer paints the clip paths; `None` when the layer needs no mask or
+    /// its clip is empty. The same clips at the same place make the same mask
+    /// ([`mask_key`](Self::mask_key)).
+    pub fn scroll_mask(&self, layer: usize, fonts: &lode_text::FontContext) -> Option<Image> {
+        use lode_paint::DisplayItem as D;
+        if !self.needs_mask(layer) {
+            return None;
+        }
+        let (x0, y0, x1, y1) = self.scroll_clip(layer)?;
+        let (w, h) = (u32::try_from(x1 - x0).ok()?, u32::try_from(y1 - y0).ok()?);
+        if w == 0 || h == 0 || w as f32 > plan::MAX_MASK + 2.0 || h as f32 > plan::MAX_MASK + 2.0 {
+            return None;
+        }
+        let (mut items, pops) = self.mask_key(layer);
+        let cover = lode_layout::Rect {
+            x: x0 as f32 / self.scale - 1.0,
+            y: y0 as f32 / self.scale - 1.0,
+            width: w as f32 / self.scale + 2.0,
+            height: h as f32 / self.scale + 2.0,
+        };
+        items.push(D::SolidRect {
+            rect: cover,
+            color: lode_css::Color::WHITE,
+        });
+        items.extend(pops);
+        let list = DisplayList {
+            background: lode_css::Color::TRANSPARENT,
+            items,
+        };
+        let scope = RasterScope {
+            items: 0..list.items.len(),
+            background: false,
+            premultiplied: true,
+            canvas_offset: lode_layout::Point { x: 0.0, y: 0.0 },
+            opens: Vec::new(),
+        };
+        let scroll = lode_layout::Point {
+            x: x0 as f32 / self.scale,
+            y: y0 as f32 / self.scale,
+        };
+        Some(lode_paint::rasterize_layer(
+            &list, None, fonts, w, h, self.scale, scroll, &scope,
+        ))
+    }
+
+    /// What [`scroll_mask`](Self::scroll_mask) paints for scroll layer `layer`: the clips
+    /// around it (outermost first) and their pops (innermost first).
+    pub fn mask_key(
+        &self,
+        layer: usize,
+    ) -> (Vec<lode_paint::DisplayItem>, Vec<lode_paint::DisplayItem>) {
+        use lode_paint::DisplayItem as D;
+        let Some(l) = self.plan.layers.get(layer) else {
+            return (Vec::new(), Vec::new());
+        };
+        let opens: Vec<D> = l
+            .opens
+            .iter()
+            .filter_map(|&i| self.list.items.get(i).cloned())
+            .collect();
+        let pops = opens
+            .iter()
+            .rev()
+            .map(|i| match i {
+                D::PushClipPath { .. } => D::PopClipPath,
+                _ => D::PopClip,
+            })
+            .collect();
+        (opens, pops)
     }
 
     /// The colour shown where a tile is still missing: the page background over white, as the

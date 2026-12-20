@@ -1062,6 +1062,39 @@ fn a_scrollable_box_is_a_layer_the_compositor_scrolls() {
 }
 
 #[test]
+fn a_rounded_box_is_a_scroll_layer_drawn_through_its_mask() {
+    let page = BOX_PAGE.replace("background:#eee'", "background:#eee;border-radius:24px'");
+    let mut v = view(320, 240, 1.0, &page);
+    let (scene, vp, fonts) = scene_of(&mut v);
+    let layer = (0..scene.plan().layers.len())
+        .find(|&i| scene.scroll_layer(i).is_some())
+        .expect("a scroll layer in the rounded box");
+    assert!(scene.needs_mask(layer));
+    let node = scene.scroll_layer(layer).unwrap().node;
+    let mut c = compositor();
+    c.set_scene(scene.clone());
+    let out = c.render(&fonts, vp, TILE_SIZE).unwrap();
+    assert!(out.missing.is_empty());
+    assert_same(&out.frame, &cpu(&mut v), 1, "the rounded box");
+    // On the thread: the box scrolls, its corners stay cut.
+    let (t, commit, _) = thread_for(&mut v);
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    complete_frame(&t, 0, &mut scrolled);
+    t.wheel_at(100, 100, 90);
+    assert_eq!(box_scrolled(&t).1, 90);
+    t.redraw();
+    let frame = complete_frame(&t, 0, &mut scrolled);
+    v.scroll_layer_to(node, 90.0);
+    assert_same(&frame, &cpu(&mut v), 1, "the rounded box scrolled");
+    // The same mask serves the next list.
+    let (next, _, _) = scene_of(&mut v);
+    c.set_scene(next.clone());
+    let out = c.render(&fonts, vp, TILE_SIZE).unwrap();
+    assert_exact(&out.frame, &next, &fonts, vp, 1, "the next list");
+}
+
+#[test]
 fn a_smooth_wheel_over_a_scroll_layer_glides_the_box() {
     let mut v = view(320, 240, 1.0, BOX_PAGE);
     let (t, commit, _) = thread_for(&mut v);

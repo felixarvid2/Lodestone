@@ -7973,9 +7973,10 @@ pub struct RasterScope {
     /// the surface itself in a frame (`(0, 0)`). A compositor painting a margin around the
     /// viewport passes minus the margin. Non-finite components count as 0.
     pub canvas_offset: Point,
-    /// Clips the range starts inside: the indices of their `PushClip` items (before the range,
-    /// outermost first), applied before the range is painted. A compositor that cuts a layer out
-    /// of clip groups draws it in them this way; their pops may be in the range.
+    /// Clips the range starts inside: the indices of their `PushClip` and `PushClipPath` items
+    /// (before the range, outermost first), applied before the range is painted. A compositor
+    /// that cuts a layer out of clip groups draws it in them this way; their pops may be in the
+    /// range.
     pub opens: Vec<usize>,
 }
 
@@ -8110,7 +8111,12 @@ fn rasterize_inner(
         .opens
         .iter()
         .filter_map(|&i| list.items.get(i))
-        .filter(|item| matches!(item, DisplayItem::PushClip { .. }));
+        .filter(|item| {
+            matches!(
+                item,
+                DisplayItem::PushClip { .. } | DisplayItem::PushClipPath { .. }
+            )
+        });
     let items: Box<dyn Iterator<Item = &DisplayItem>> = match &visible {
         Some(v) => Box::new(
             opens.chain(
