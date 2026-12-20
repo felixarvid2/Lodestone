@@ -293,7 +293,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - Lengths are clamped to ±1e7 px; font-size is limited to 0..=10 000 px.
   - `display: grid | inline-grid` lay out as grid containers (Layout, "Grid"); `display: grid-lanes |
     inline-grid-lanes` (CSS Grid 3) parse and compute; a `grid-lanes` container in column lanes (`grid-lanes-direction: column`, or
-    `normal` unless only `grid-template-rows` has tracks) lays out its items in lanes (the grid columns): each auto item goes to the lane run with the lowest running position (every run within `fit-tolerance` of it ties — `normal` is 1em of the container's font, a percentage of the grid-axis content width, `infinite` ties every run — and the first tied run at or after the cursor wins; spans, `track-reverse`) and stacks at its own height (`row-gap`, `fill-reverse`, `align-content`); `justify-items` / `justify-self` align an item in its lane, and `align-items` / `align-self` in the stacking axis for the items that have free space there (the track opening below an item, which a spanning item or the end of the lane leaves; `flow-start` / `flow-end` follow the placement and fill directions, `stretch` grows over it); `grid-auto-flow: dense` backtracks into a skipped space (the first opening within the tie threshold of the lowest and before the item's normal position, over tracks of the same total size); an out-of-flow child's static position is the content box start of the stacking axis (not moved by `align-content`; with `track-reverse` it is the end of the lanes axis instead); a row lanes container lays out the rows of its explicit grid as the lanes, sized from the items measured at their shrink-to-fit inline size (every run within `fit-tolerance` ties — a percentage of the block-axis content size — and the first tied run at or after the cursor wins; `grid-auto-flow: dense` packs into a skipped space of a lane row; `track-reverse`, `align-content`; `fill-reverse` mirrors the items from the inline end; `align-items` / `align-self` align an item in the lanes — the block axis — with `stretch` growing an auto height over its rows and `first baseline` shifting a member down to the largest baseline of its start lane, the container's own first baseline being that of the first item of its first non-empty lane (a row subgrid's items included), and `justify-items` / `justify-self` move it through the track opening after it in the stacking axis — the smallest one, the end of the lane reaching the inline content end — with `flow-start` / `flow-end` following the placement and fill directions; stacking-axis `stretch`, `justify-content`, `last baseline` and an item's percentage height in row lanes are not supported yet); a row subgrid's own row is the lanes' stacking row it takes, sized only by its items in that row (its whole content overflows, like a grid parent's rows; a numeric `repeat(<integer>, <line-names>)` in a subgrid template is still invalid); `display: flow-root` is a block that establishes a block formatting context; `display: contents` generates no box (the children and the `::before` / `::after` text take part in the parent's layout; computes to `none` behaviour on `br`, `img`, form controls, `iframe`, media, `canvas`, `meter`, `progress`, `hr`, `wbr`; on the root it is `block`); on SVG it follows CSS Display 3 Appendix B.2 (hoisted for renderable containers, text content children and `use`, `none` for the outer `svg`, `text` and other elements; SVG text content children always lay out inline, `<use>` renders its referenced element as shadow content, and never-rendered containers such as `defs` generate no box); `display: run-in` runs a box into the block that follows it (CSS Display 3 §5; the CSS 2 rule of the tests: collapsible white space and out-of-flow boxes are skipped, a run-in followed by a run-in or inline content lays out as a block, and only inline-only contents run in); multi-keyword `display` (`block flow`, `inline flex`, `flow-root list-item`, ...) maps to the legacy values, while `ruby` and `inline list-item` are invalid (not supported); `inline-block`, `inline-flex`, `inline-grid` and `inline-table` are atomic
+    `normal` unless only `grid-template-rows` has tracks) lays out its items in lanes (the grid columns): each auto item goes to the lane run with the lowest running position (every run within `fit-tolerance` of it ties — `normal` is 1em of the container's font, a percentage of the grid-axis content width, `infinite` ties every run — and the first tied run at or after the cursor wins; spans, `track-reverse`) and stacks at its own height (`row-gap`, `fill-reverse`, `align-content`); `justify-items` / `justify-self` align an item in its lane, and `align-items` / `align-self` in the stacking axis for the items that have free space there (the track opening below an item, which a spanning item or the end of the lane leaves; `flow-start` / `flow-end` follow the placement and fill directions, `stretch` grows over it); `grid-auto-flow: dense` backtracks into a skipped space (the first opening within the tie threshold of the lowest and before the item's normal position, over tracks of the same total size); an out-of-flow child's static position is the content box start of the stacking axis (not moved by `align-content`; with `track-reverse` it is the end of the lanes axis instead); a row lanes container lays out the rows of its explicit grid as the lanes, sized from the items measured at their shrink-to-fit inline size (every run within `fit-tolerance` ties — a percentage of the block-axis content size — and the first tied run at or after the cursor wins; `grid-auto-flow: dense` packs into a skipped space of a lane row; `track-reverse`, `align-content`; `fill-reverse` mirrors the items from the inline end; `align-items` / `align-self` align an item in the lanes — the block axis — with `stretch` growing an auto height over its rows, `first baseline` shifting a member down to the largest baseline of its start lane and `last baseline` placing it against the lane's block end, the container's own first and last baselines being those of the items intersecting its first and last non-empty lane (a row subgrid's items included), and `justify-items` / `justify-self` move it through the track opening after it in the stacking axis — the smallest one, the end of the lane reaching the inline content end — with `flow-start` / `flow-end` following the placement and fill directions; stacking-axis `stretch`, `justify-content`, stacking-axis `last baseline` and an item's percentage height in row lanes are not supported yet); a row subgrid's own row is the lanes' stacking row it takes, sized only by its items in that row (its whole content overflows, like a grid parent's rows; a numeric `repeat(<integer>, <line-names>)` in a subgrid template is still invalid); `display: flow-root` is a block that establishes a block formatting context; `display: contents` generates no box (the children and the `::before` / `::after` text take part in the parent's layout; computes to `none` behaviour on `br`, `img`, form controls, `iframe`, media, `canvas`, `meter`, `progress`, `hr`, `wbr`; on the root it is `block`); on SVG it follows CSS Display 3 Appendix B.2 (hoisted for renderable containers, text content children and `use`, `none` for the outer `svg`, `text` and other elements; SVG text content children always lay out inline, `<use>` renders its referenced element as shadow content, and never-rendered containers such as `defs` generate no box); `display: run-in` runs a box into the block that follows it (CSS Display 3 §5; the CSS 2 rule of the tests: collapsible white space and out-of-flow boxes are skipped, a run-in followed by a run-in or inline content lays out as a block, and only inline-only contents run in); multi-keyword `display` (`block flow`, `inline flex`, `flow-root list-item`, ...) maps to the legacy values, while `ruby` and `inline list-item` are invalid (not supported); `inline-block`, `inline-flex`, `inline-grid` and `inline-table` are atomic
     inlines (see Layout). `table`, `inline-table` and the
     `table-*` values (row groups, header / footer groups, row, column (group), cell, caption) are
     their own computed values (Layout, Tables); `border-spacing` (one or two non-negative lengths,
@@ -1008,7 +1008,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `flex-direction` (all four values), `flex-grow`, `flex-shrink`, `flex-basis` and the `flex`
   shorthand; `justify-content` (`flex-start`, `flex-end`, `center`, `space-between`,
   `space-around`, `space-evenly`, `start`, `end`); `align-items` / `align-self` (`stretch`,
-  `flex-start`, `flex-end`, `center`, `baseline`, `start`, `end`); auto margins; `min-*` /
+  `flex-start`, `flex-end`, `center`, `baseline`, `last baseline`, `start`, `end`); auto margins; `min-*` /
   `max-*` clamping with the freeze loop; the automatic minimum size of items (`min-width: auto`);
   anonymous items for text; items are blockified; `flex-wrap` with multi-line containers (lines
   collected per §9.3, cross sizes per line, `align-content` including `stretch`, `wrap-reverse`),
@@ -1021,14 +1021,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   plain text takes only the pseudo-element's `order` (not its other flex properties), while an
   `inline` one is blockified into a box of its own with its background and flex properties;
   baseline alignment in rows only (a column falls back
-  to `flex-start`); an item's min-/max-content contribution ignores flex factors; a stretched or
+  to `flex-start` / `flex-end`); an item's min-/max-content contribution ignores flex factors; a stretched or
   grown item is laid out a second time at its final size, at most 1024 such re-layouts per layout
   pass (then only the box's content height is set, so descendants with percentage heights do not
   see it, except that a stretched item re-lays out when a block-level descendant, among its first
   64 boxes, has a percentage `height` / `min-height` / `max-height`); `space-around` /
   `space-evenly` act as `safe center` (`flex-start`) and `space-between` as `flex-start`
   when the free space is negative (`justify-content: stretch` / `normal` act as `flex-start`); `justify-content: left | right` and
-  `align-items: self-start | self-end | last baseline` are invalid.
+  `align-items: self-start | self-end` are invalid.
   `position: absolute | fixed` children of a flex container are not items (§4.1): they use the
   absolute machinery with a static position aligned as the sole flex item in the container's
   content box (following its `direction` and axis reversals);
@@ -1039,9 +1039,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (only `hidden`, `scroll` and `auto` make it 0). A wrapping column container with a `height`
   length and items with length heights has the sum of its lines' widths as max-content width
   (otherwise the widest item); a flex or grid container floats (shrink-to-fit width). Not
-  supported: `align-items: last baseline` (also `self-start` / `self-end`), vertical writing
-  modes. Remaining WPT failures of `css/css-flexbox`: `flexbox-align-self-baseline-horiz-001b` and
-  `-006` (`last baseline`, `writing-mode`), `flexbox-writing-mode-002` (`writing-mode`),
+  supported: `align-items: self-start` / `self-end`, vertical writing
+  modes. Remaining WPT failures of `css/css-flexbox`: `flexbox-align-self-baseline-horiz-006`
+  (`writing-mode`), `flexbox-writing-mode-002` (`writing-mode`),
   `intrinsic-size/auto-min-size-001` (an SVG `data:` image: no SVG decoding),
   `flexbox-mbp-horiz-001-rtl` (a 1-pixel sub-pixel difference of a dotted border in an `rtl` row).
 - `ComputedStyle` is boxed in the layout tree, so recursion frames stay small. **Implemented**.
@@ -1118,6 +1118,20 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   flow (CSS 2.1 §10.6.7): an auto content height grows to the bottom margin edge of the lowest
   one, unless it has a definite height or size containment (the floats then overflow it), and
   `min-height` / `max-height` clamp the grown height (§10.7).
+  `shape-outside` and `shape-margin` (CSS Shapes 1 §3, §4): **Implemented** (partial). On a
+  float, `shape-outside: none | [<basic-shape> || <shape-box>]` accepts `inset()` (with round),
+  `circle()`, `ellipse()` and a reference box (`margin-box`, `border-box`, `padding-box`,
+  `content-box`; `margin-box` when not given); `shape-margin` is a non-negative
+  length-percentage of the containing block's width. The shape is resolved against the reference
+  box, clipped to it and grown by the margin; line boxes beside the float wrap around the shape's
+  edge over their vertical extent, and the horizontal extent for a left/right float is the
+  maximum right / minimum left edge across the line; an empty shape shortens no line. Float
+  placement, `clear` and a BFC's auto height still use the float's margin box. Not supported yet:
+  `polygon()` (the next task) and image shapes (`url()`, `shape-image-threshold`) are invalid
+  (the declaration is dropped); a shape clipped by its reference box grows its clipped edges by
+  the margin (no rounded offset corners there). Tests: `lode-css/tests/css.rs`,
+  `lode-css/src/computed_value/specified.rs`, `lode-layout/src/tests/shape_outside.rs` and
+  `lodestone/tests/shape_outside.rs`.
 - `initial-letter: normal | <number [1,∞]> <integer [1,∞]>?` on `::first-letter` (CSS Inline
   Layout 3 §3.1): **Implemented** (partial), not inherited. Only `::first-letter` rules apply
   (not a block container's first inline child); an omitted sink is the integer floor of the size;
@@ -1249,7 +1263,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   grid). Track sizing
   follows CSS Grid 1 §11 (spanning items by span, flexible tracks, fr expansion, stretch of `auto`
   tracks); percentage tracks of an indefinite size behave as `auto`. Simplifications are listed in the
-  module doc (`align-items: baseline` shares first baselines per start row, `last baseline` and `justify-*: baseline` are invalid, overflow alignment is unsafe, no `fit-content()`, and no masonry
+  module doc (`align-items: baseline` / `last baseline` share first / last baselines per start row, `justify-*: baseline` is invalid, overflow alignment is unsafe, no `fit-content()`, and no masonry
   (row `grid-lanes` lays out as a block container for now); an item's intrinsic `height` keyword keeps its content
   block size instead of a stretched one; a row subgrid's items take no part in its start row's first-baseline group, and a subgrid
   outside a grid parent is a plain grid; a row subgrid of a row lanes container takes the parent's rows as its lanes; auto repeats need fixed sizes and count once without a definite size;

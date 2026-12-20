@@ -115,8 +115,9 @@
 //!   is added to the item's row contributions (all four), so the row grows by it, but the
 //!   group's extra space is not modelled as a separate §11.5 pass. The grid container's first
 //!   baseline is that of its first item in row-major order, its last baseline that of its last
-//!   item (a regular grid; row lanes generate only first baselines). `grid-lanes` takes
-//!   `last baseline` but aligns those items at the start (no last-baseline group).
+//!   item; a row lanes container generates both from its items as well: first- and
+//!   last-baseline sharing groups per start lane, and the container's first / last baseline
+//!   from the items intersecting its first / last non-empty lane.
 //!   `justify-items` / `justify-self` do not accept `baseline` (it would need vertical
 //!   writing modes, and the stacking-axis baseline set of a lanes container is not
 //!   generated). `flex-start` / `flex-end` act as `start` / `end`. Overflowing items are
@@ -145,12 +146,14 @@
 //!   (see [`Opening`]), and the intrinsic inline size is the widest lane run. In row lanes an
 //!   item's percentage height stays auto (the item is laid out at its measured height, not at
 //!   its area's), `justify-content` in the stacking axis acts as `start`, and `stretch` in
-//!   the stacking axis acts as its start. First-baseline sharing in row lanes groups the
-//!   items of a start lane (a spanning item joins the group of the smallest lane it spans;
-//!   an item without a baseline uses the bottom of its border box, and an item with an auto
-//!   block margin leaves the group), and a member only ever shifts down. The group's shift
-//!   grows the lane's contributions, but the group's extra space is not modelled as a
-//!   separate §11.5 pass. The
+//!   the stacking axis acts as its start. First- and last-baseline sharing in row lanes
+//!   groups the items of a start lane (a spanning item joins the group of the smallest lane
+//!   it spans; an item without a baseline uses the bottom of its border box, and an item with
+//!   an auto block margin leaves the group): a first-baseline member only ever shifts down
+//!   to the largest baseline of the group, and a last-baseline member is placed against the
+//!   lane's block end by the group's largest distance from a member's last baseline to the
+//!   bottom of its margin box. The group's shift grows the lane's contributions, but the
+//!   group's extra space is not modelled as a separate §11.5 pass. The
 //!   tracks of an auto repeat (and every other
 //!   track of the same list) must be fixed sizes, as in the grammar. In the intrinsic sizing of
 //!   an `inline-grid` and without a definite container size an auto repeat counts once.
@@ -212,11 +215,13 @@
 //! - A stretched item (auto size, `stretch`) whose final height differs from its measured one is
 //!   laid out again; those re-layouts share the budget of [`crate::flex::MAX_FLEX_RELAYOUTS`] per
 //!   layout pass, after which only the box's content height is set.
-//! - The first baseline of a grid container is that of its first item in row-major order. A
-//!   row lanes container takes it from the items intersecting its first non-empty lane, as a
-//!   grid does in that (block) axis, its subgrid items included; a column lanes container's
-//!   block axis is its stacking axis, where a baseline set is not generated, so it has none
-//!   (the block layer then uses its bottom edge).
+//! - The first baseline of a grid container is that of its first item in row-major order and
+//!   its last baseline that of its last item. A row lanes container takes its first baseline
+//!   from the items intersecting its first non-empty lane and its last baseline from the items
+//!   intersecting its last non-empty lane, as a grid does in that (block) axis, its subgrid
+//!   items included; a column lanes container's block axis is its stacking axis, where a
+//!   baseline set is not generated, so it has none (the block layer then uses its bottom
+//!   edge).
 //!
 //! Per layout pass, [`MAX_GRID_TRACK_BUDGET`] tracks may be created by all grids together
 //! (afterwards [`FALLBACK_TRACKS`] per axis) and the stretch re-layouts may spend

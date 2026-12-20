@@ -1935,3 +1935,65 @@ fn a_row_lanes_container_baseline_comes_from_a_subgrids_items() {
     near(rect(&t, c), (0.0, 14.4, 300.0, 100.0));
     assert!(approx(rect(&t, text).1, 0.0));
 }
+
+#[test]
+fn row_lanes_align_items_last_baseline_shares_the_last_baseline() {
+    // Font sizes 16 and 40 px in one 100 px lane: the last-baseline group sits against the
+    // lane's block end, so the shared last baseline is 100 - 12 = 88 (the 40 px item's
+    // descent), and the 16 px item moves down to 73.6.
+    let (t, n, _) = row_lanes_texts(
+        1.0,
+        100.0,
+        |s| s.align_items = AlignItems::LastBaseline,
+        &[16.0, 40.0],
+    );
+    assert!(
+        approx(line_baseline(&t, n[0]), 88.0),
+        "{}",
+        line_baseline(&t, n[0])
+    );
+    assert!(approx(line_baseline(&t, n[0]), line_baseline(&t, n[1])));
+    assert!(approx(rect(&t, n[0]).1, 73.6), "{:?}", rect(&t, n[0]));
+    assert!(approx(rect(&t, n[1]).1, 52.0), "{:?}", rect(&t, n[1]));
+}
+
+#[test]
+fn a_row_lanes_container_last_baseline_is_its_last_lane() {
+    // Items in two 50 px lanes: the 32 px item (last baseline 28.8) is in the last lane, so
+    // the container's last baseline is 50 + 28.8 = 78.8; against a 32 px sibling (28.8) in
+    // a line 100 px tall, the group sits at the line's block end, so only the sibling moves
+    // down by 50.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let flex = d.el(
+        body,
+        "div",
+        it(|s| {
+            s.display = Display::Flex;
+            s.align_items = AlignItems::LastBaseline;
+        }),
+    );
+    let c = d.el(
+        flex,
+        "div",
+        rows(|s| s.grid_template_rows = vec![px(50.0); 2]),
+    );
+    let a = d.el(c, "div", it(|s| s.font_size = 16.0));
+    d.text(a, "x");
+    let b = d.el(c, "div", it(|s| s.font_size = 32.0));
+    d.text(b, "x");
+    let text = d.el(
+        flex,
+        "div",
+        it(|s| {
+            s.font_size = 32.0;
+            s.width = LPA::Px(50.0);
+        }),
+    );
+    d.text(text, "x");
+    let t = d.layout();
+    assert!(approx(rect(&t, a).1, 0.0), "{:?}", rect(&t, a));
+    assert!(approx(rect(&t, b).1, 50.0), "{:?}", rect(&t, b));
+    near(rect(&t, c), (0.0, 0.0, 300.0, 100.0));
+    assert!(approx(rect(&t, text).1, 50.0), "{:?}", rect(&t, text));
+}

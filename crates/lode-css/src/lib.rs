@@ -2298,6 +2298,16 @@ pub struct ClipPath {
     pub geometry_box: GeometryBox,
 }
 
+/// The computed `shape-outside` other than `none` (CSS Shapes 1 §3): a basic shape and its
+/// reference box, or only a reference box (`shape` is `None`: the float area is that box).
+/// Image shapes (`url()`) are not supported.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShapeOutside {
+    pub shape: Option<BasicShape>,
+    /// The reference box; `margin-box` when not given.
+    pub reference_box: GeometryBox,
+}
+
 /// A computed `<basic-shape-rect>` of `object-view-box` (CSS Images 5 §5.1): the rectangle of
 /// the replaced element's content that is shown, in the element's natural coordinate system.
 /// Percentages are of the natural width (`x`, `left`, `right`) or height (`y`, `top`,
@@ -3280,6 +3290,11 @@ pub struct ComputedStyle {
     pub backdrop_filter: Vec<FilterFunction>,
     /// `clip-path` (CSS Masking 1 §5); `None` for `none` (not inherited).
     pub clip_path: Option<Arc<ClipPath>>,
+    /// `shape-outside` (CSS Shapes 1 §3) on floats; `None` for `none` (not inherited).
+    pub shape_outside: Option<Arc<ShapeOutside>>,
+    /// `shape-margin` (CSS Shapes 1 §4): non-negative; percentages resolve against the
+    /// containing block's width in layout (not inherited). Initial `0px`.
+    pub shape_margin: LengthPercentage,
     /// The mask layers, top-most first (CSS Masking 1 §6); empty when no layer has an image
     /// (`mask-image: none`, the initial value). Not inherited.
     pub mask: Vec<MaskLayerStyle>,
@@ -3692,6 +3707,8 @@ impl Default for ComputedStyle {
             filter: Vec::new(),
             backdrop_filter: Vec::new(),
             clip_path: None,
+            shape_outside: None,
+            shape_margin: LengthPercentage::Px(0.0),
             mix_blend_mode: BlendMode::Normal,
             isolate: false,
             container_type: ContainerType::Normal,

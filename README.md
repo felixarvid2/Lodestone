@@ -206,12 +206,13 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   stacking row it takes, sized only by its items in that row (its whole content overflows); in row
   lanes the runs tie within the `fit-tolerance`, `dense` packs into a skipped space, `fill-reverse`
   mirrors the items from the inline end, `align-items` / `align-self` align an item in the rows it
-  spans (`first baseline` shares the baseline of its start lane) and `justify-items` /
+  spans (`first baseline` and `last baseline` share per start lane, first shifted down to the
+  largest baseline and last against the lane's block end) and `justify-items` /
   `justify-self` in the stacking axis (the opening after it, the last one
-  reaching the inline content end), the container's own first baseline is that of the first item
-  of its first non-empty lane (a subgrid's items included), but an item's percentage height,
-  `justify-content` and stacking-axis `stretch` there, `last baseline`, and lane sizing from the
-  final placement, are not supported; a `grid-lanes` row subgrid (`grid-template-rows: subgrid`) takes the parent's rows as
+  reaching the inline content end), the container's own first and last baselines are those of
+  the items intersecting its first and last non-empty lane (a subgrid's items included), but an
+  item's percentage height, `justify-content` and stacking-axis `stretch` and `last baseline`
+  there, and lane sizing from the final placement, are not supported; a `grid-lanes` row subgrid (`grid-template-rows: subgrid`) takes the parent's rows as
   its lanes, at the parent's gap and merged line names, its items contributing per track and its
   auto inline size stretched over its lane run). `stretch` and `stretch()` size the
   block axis (`height`, `min-height`, `max-height`, also through `block-size`) but not the inline
@@ -244,6 +245,12 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `font-stretch`); `@font-face` loads TrueType, OpenType, WOFF 1.0 and WOFF2 faces (no collections, no `local()`); italics are a synthetic oblique of the upright faces and bold serif and monospace are synthesized (`font-synthesis` controls both); `font-kerning` (the `kern` feature) and
   `font-size-adjust` (an ex-height ratio, scaling the used font size; the other aspect ratios and
   `from-font` are not supported). Bidirectional text (`direction`, `unicode-bidi`, `dir`, `<bdo>`, `<bdi>`, UAX #9 reordering) works in block, inline, flex, grid and table layout (`text-overflow: ellipsis` included). `writing-mode: vertical-rl | vertical-lr` lays out block-level boxes with block-level children or inline content in vertical columns, lays out a horizontal box inside a vertical one in its own axes (nested orthogonal boxes up to 8 deep), and paints text rotated 90° clockwise or upright per character (`text-orientation`), with a small Unicode Vertical_Orientation table; logical properties resolve their axes through the writing mode and direction; inline-block, floats, tables, flex and grid in vertical modes, text decorations, emphasis, shadows, ellipsis and bidi in vertical text are not supported.
+- Floats accept `shape-outside` (`inset()` with round, `circle()`, `ellipse()` and a reference box
+  `margin-box | border-box | padding-box | content-box`) and `shape-margin` (a non-negative
+  length-percentage of the containing block's width): lines beside a float wrap around the
+  resolved shape, clipped to its reference box and grown by the margin; float placement, `clear`
+  and block-formatting-context height keep the margin box. `polygon()` and image shapes (`url()`,
+  `shape-image-threshold`) are not supported.
 - Rendering: CPU only. GPU rendering (wgpu) is **Planned**. `dashed`, `dotted` and `double` borders
   and `outline` are painted (also on rounded corners; `groove`/`ridge`/`inset`/`outset` borders
   are painted solid; `outline-style: auto` draws a two-pixel focus ring in the UA focus colour

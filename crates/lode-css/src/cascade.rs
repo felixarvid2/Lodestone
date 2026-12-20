@@ -10,7 +10,7 @@ use std::sync::Arc;
 use crate::WritingMode;
 use crate::border_image::{SpecOutset, SpecWidth};
 use crate::calc::{Lin, SCalc, SNl};
-use crate::clip_path::{SpecClipPath, SpecRadius, SpecShape};
+use crate::clip_path::{SpecClipPath, SpecRadius, SpecShape, SpecShapeOutside};
 use crate::custom::{
     Budget, CustomValue, PendingCache, RegCtx, compute_element_vars, reset_non_inherited,
     resolve_pending,
@@ -1018,16 +1018,16 @@ fn compute_border_image(
     b
 }
 
-/// A computed `clip-path`: lengths resolved to px, percentages kept for the paint stage (they
-/// are of the reference box).
-fn resolve_clip_path(c: &SpecClipPath, ctx: &Ctx) -> crate::ClipPath {
+/// A computed `<basic-shape>`: lengths resolved to px, percentages kept for the layout or
+/// paint stage (they are of the reference box).
+fn resolve_basic_shape(shape: &SpecShape, ctx: &Ctx) -> crate::BasicShape {
     use crate::{BasicShape, BorderRadius, ShapeRadius};
     let radius = |r: &SpecRadius| match r {
         SpecRadius::Len(l) => ShapeRadius::Length(resolve_radius(l, ctx)),
         SpecRadius::ClosestSide => ShapeRadius::ClosestSide,
         SpecRadius::FarthestSide => ShapeRadius::FarthestSide,
     };
-    let shape = c.shape.as_ref().map(|s| match s {
+    match shape {
         SpecShape::Inset { offsets, radius: r } => BasicShape::Inset {
             top: resolve_lp(&offsets[0], ctx),
             right: resolve_lp(&offsets[1], ctx),
@@ -1067,10 +1067,24 @@ fn resolve_clip_path(c: &SpecClipPath, ctx: &Ctx) -> crate::ClipPath {
                 .map(|(x, y)| (resolve_lp(x, ctx), resolve_lp(y, ctx)))
                 .collect(),
         },
-    });
+    }
+}
+
+/// A computed `clip-path`: lengths resolved to px, percentages kept for the paint stage (they
+/// are of the reference box).
+fn resolve_clip_path(c: &SpecClipPath, ctx: &Ctx) -> crate::ClipPath {
     crate::ClipPath {
-        shape,
+        shape: c.shape.as_ref().map(|s| resolve_basic_shape(s, ctx)),
         geometry_box: c.geometry_box,
+    }
+}
+
+/// A computed `shape-outside`: lengths resolved to px, percentages kept for the layout stage
+/// (they are of the reference box).
+fn resolve_shape_outside(c: &SpecShapeOutside, ctx: &Ctx) -> crate::ShapeOutside {
+    crate::ShapeOutside {
+        shape: c.shape.as_ref().map(|s| resolve_basic_shape(s, ctx)),
+        reference_box: c.reference_box,
     }
 }
 
@@ -3446,6 +3460,20 @@ fn compute_element_into(
         Act::Inherit => parent.clip_path.clone(),
         Act::Value(Value::ClipPath(Some(c))) => Some(Arc::new(resolve_clip_path(c, &ctx))),
         Act::Initial | Act::Value(_) => None,
+    };
+    s.shape_outside = match act(cascaded, Prop::ShapeOutside) {
+        Act::Inherit => parent.shape_outside.clone(),
+        Act::Value(Value::ShapeOutside(Some(c))) => Some(Arc::new(resolve_shape_outside(c, &ctx))),
+        Act::Initial | Act::Value(_) => None,
+    };
+    s.shape_margin = match act(cascaded, Prop::ShapeMargin) {
+        Act::Inherit => parent.shape_margin.clone(),
+        Act::Value(Value::Lp(v)) => match resolve_lp(v, &ctx) {
+            LengthPercentage::Px(p) => LengthPercentage::Px(clamp_non_negative(p)),
+            LengthPercentage::Percent(p) => LengthPercentage::Percent(clamp_non_negative(p)),
+            c => c,
+        },
+        Act::Initial | Act::Value(_) => LengthPercentage::Px(0.0),
     };
     let corners = [
         &mut s.border_radius.top_left,
