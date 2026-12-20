@@ -109,6 +109,32 @@ fn cssom_rule_boundaries_and_errors() {
 }
 
 #[test]
+fn cssom_keyframes_selectors_and_live_rules() {
+    check(
+        r###"
+    let s=new CSSStyleSheet();
+    s.replaceSync('@keyframes "slide name"{from{opacity:0}to{opacity:1}110%{opacity:0}}');
+    let rule=s.cssRules[0], frames=rule.cssRules;
+    ok(rule.name==="slide name" && frames.length===2,"name");
+    let start=rule.findRule("0%");
+    ok(start instanceof CSSKeyframeRule && start.type===CSSRule.KEYFRAME_RULE && start.keyText==="0%","start");
+    ok(start.parentRule===rule && start.parentStyleSheet===s,"parents");
+    start.keyText="from, 25%";
+    ok(start.keyText==="0%, 25%" && rule.findRule("from")===null,"rename");
+    throws("SyntaxError",()=>{start.keyText="foo"});
+    rule.appendRule("100% { opacity:0.5 }");
+    rule.appendRule("invalid { color:red }");
+    ok(rule.length===3&&rule.findRule("to")===frames[2],"last duplicate");
+    rule.deleteRule("to");
+    ok(frames.length===2 && rule.findRule("100%")===frames[1],"delete");
+    rule.name="none";
+    rule.findRule("to").style.opacity="0.75";
+    ok(rule.name==="none"&&rule.cssText.includes("0.75"),"mutate");
+    "###,
+    );
+}
+
+#[test]
 fn blob_file_and_reader() {
     check(
         r###"

@@ -176,7 +176,13 @@ axis independence, nested containers and boxes without overflow;
 `crates/lode-css/tests/overscroll_behavior.rs` covers its parsing, cascade, logical longhands,
 serialization and `@supports`.
 
-### CSS transitions and time
+### CSS animations, transitions and time
+
+The keyframe tests in `crates/lodestone/tests/transitions.rs` use the same explicit clock.
+They check pixels during delays, alternating iterations, fractional fills, pause and resume,
+cancellation when hidden, idle wakeups, script edits, generated boxes and frame events.
+`crates/lode-css/tests/css.rs` covers list parsing, serialization and limits.
+`crates/lode-js/tests/platform.rs` exercises live keyframe lists and selector edits.
 
 Transitions are timed only by the `now` given to `View::pump`, never by the clock, so their
 tests are deterministic: they take one `Instant::now()` as an origin and pump at explicit

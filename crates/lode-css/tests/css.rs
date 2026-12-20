@@ -8550,3 +8550,76 @@ fn initial_letter_serializes_computed() {
         Some("2.5 2")
     );
 }
+
+#[test]
+fn animation_lists_round_trip_and_invalid_declarations_do_not_reset_the_style() {
+    let (d, _, _, body) = skeleton(
+        r#"body{
+ animation:slide 2s linear -250ms 2.5 alternate both paused, 1s ease ease;
+ animation: -1s broken; animation-name:default; animation-duration:3;
+ animation-iteration-count: -1; animation-direction: sideways;
+ animation-fill-mode: both,; animation-play-state: stopped;
+ }"#,
+    );
+    let styles = styled(&d);
+    let s = styles.get(body).unwrap();
+    for (name, expected) in [
+        ("animation-name", "slide, ease"),
+        ("animation-duration", "2s, 1s"),
+        ("animation-delay", "-0.25s, 0s"),
+        ("animation-timing-function", "linear, ease"),
+        ("animation-iteration-count", "2.5, 1"),
+        ("animation-direction", "alternate, normal"),
+        ("animation-fill-mode", "both, none"),
+        ("animation-play-state", "paused, running"),
+        (
+            "animation",
+            "2s linear -0.25s 2.5 alternate both paused slide, 1s ease ease",
+        ),
+    ] {
+        assert_eq!(
+            computed_property_value(s, name, None).as_deref(),
+            Some(expected),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn animation_rule_and_list_limits_are_enforced() {
+    let mut css = String::from("body{animation:keep 1s;animation-name:");
+    css.push_str(&vec!["ignored"; 33].join(","));
+    css.push_str("}@keyframes keep{");
+    css.push_str(&"50%{opacity:0}".repeat(129));
+    css.push('}');
+    let (d, _, _, body) = skeleton(&css);
+    let mut styles = styled(&d);
+    assert_eq!(
+        computed_property_value(styles.get(body).unwrap(), "animation-name", None).as_deref(),
+        Some("keep")
+    );
+    let mut timeline = Transitions::new();
+    timeline.after_style(&d, &mut styles, None);
+    assert_eq!(timeline.running(), 0);
+    assert!(!timeline.has_events());
+    assert_eq!(
+        keyframe_selector(" from, 42.5%, TO ").as_deref(),
+        Some("0%, 42.5%, 100%")
+    );
+    for bad in ["from,", "0", "to, -1%", "105%", "foo"] {
+        assert!(keyframe_selector(bad).is_none(), "{bad}");
+    }
+}
+
+#[test]
+fn animation_effect_count_is_bounded_even_for_empty_keyframes() {
+    let (mut d, _, _, body) = skeleton("div{animation:x 1s infinite}@keyframes x{}");
+    for _ in 0..1030 {
+        el(&mut d, body, "div", &[]);
+    }
+    let mut styles = styled(&d);
+    let mut timeline = Transitions::new();
+    timeline.after_style(&d, &mut styles, None);
+    assert_eq!(timeline.running(), 1024);
+    assert_eq!(timeline.take_events().len(), 1024);
+}

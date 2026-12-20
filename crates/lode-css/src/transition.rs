@@ -1,4 +1,4 @@
-//! CSS Transitions Level 1: the `transition-*` properties, timing functions, interpolation of
+//! CSS Animations and CSS Transitions Level 1: the `transition-*` properties, timing functions, interpolation of
 //! computed values, and the state of the running transitions of one document.
 //!
 //! # Model
@@ -114,6 +114,7 @@
 //! properties hold at most [`MAX_TRANSITION_LIST`] items (a longer one is invalid).
 
 use std::collections::{HashMap, HashSet};
+mod keyframes;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -245,18 +246,24 @@ fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
 }
 
 fn steps(n: u32, pos: StepPosition, x: f32) -> f32 {
+    steps_at(n, pos, x, false)
+}
+fn steps_at(n: u32, pos: StepPosition, x: f32, before: bool) -> f32 {
     let n = n.max(1) as f32;
     let x = x.clamp(0.0, 1.0);
     let mut step = (x * n).floor();
     if matches!(pos, StepPosition::JumpStart | StepPosition::JumpBoth) {
         step += 1.0;
     }
+    if before && (x * n).fract() == 0. {
+        step -= 1.;
+    }
     let jumps = match pos {
         StepPosition::JumpStart | StepPosition::JumpEnd => n,
         StepPosition::JumpNone => n - 1.0,
         StepPosition::JumpBoth => n + 1.0,
     };
-    if x >= 1.0 {
+    if x >= 1.0 && !before {
         // At the end the output is 1 (the last step's top).
         return 1.0;
     }
@@ -431,7 +438,7 @@ fn list<T>(v: &[T], f: impl Fn(&T) -> String) -> String {
     v.iter().map(f).collect::<Vec<_>>().join(", ")
 }
 
-fn time(t: f32) -> String {
+pub(crate) fn time(t: f32) -> String {
     format!("{}s", crate::computed_value::number(f64::from(t)))
 }
 
@@ -489,7 +496,7 @@ pub(crate) fn serialize(s: &ComputedStyle, longhand: usize) -> String {
 
 /// Splits a value into its top-level components: whitespace separates them, a function with its
 /// arguments is one.
-fn components(toks: &[Token]) -> Vec<&[Token]> {
+pub(crate) fn components(toks: &[Token]) -> Vec<&[Token]> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < toks.len() {
@@ -547,6 +554,9 @@ fn number(toks: &[Token]) -> Option<f32> {
 }
 
 fn parse_time(c: &[Token]) -> Option<f32> {
+    parse_seconds(c).map(|t| t as f32)
+}
+pub(crate) fn parse_seconds(c: &[Token]) -> Option<f64> {
     match c {
         [Token::Dimension { value, unit, .. }] if value.is_finite() => {
             let v = match unit.to_ascii_lowercase().as_str() {
@@ -554,7 +564,7 @@ fn parse_time(c: &[Token]) -> Option<f32> {
                 "ms" => *value / 1000.0,
                 _ => return None,
             };
-            Some((v as f32).clamp(-MAX_TIME_S, MAX_TIME_S))
+            Some(v.clamp(-f64::from(MAX_TIME_S), f64::from(MAX_TIME_S)))
         }
         _ => None,
     }
@@ -883,7 +893,7 @@ pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
 // length stays a simple constant to check.
 const ANIMATABLE_LISTS: [Prop; 2] = [Prop::Transform, Prop::BoxShadow];
 
-fn is_animatable(p: Prop) -> bool {
+pub(crate) fn is_animatable(p: Prop) -> bool {
     ANIMATABLE.contains(&p) || ANIMATABLE_LISTS.contains(&p)
 }
 
@@ -2065,13 +2075,17 @@ impl Overrides {
     }
 }
 
-/// What a transition event reports.
+/// What a CSS transition or keyframe animation event reports.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum TransitionEventKind {
     Run,
     Start,
     End,
     Cancel,
+    AnimationStart,
+    AnimationIteration,
+    AnimationEnd,
+    AnimationCancel,
 }
 
 impl TransitionEventKind {
@@ -2082,11 +2096,15 @@ impl TransitionEventKind {
             TransitionEventKind::Start => "transitionstart",
             TransitionEventKind::End => "transitionend",
             TransitionEventKind::Cancel => "transitioncancel",
+            Self::AnimationStart => "animationstart",
+            Self::AnimationIteration => "animationiteration",
+            Self::AnimationEnd => "animationend",
+            Self::AnimationCancel => "animationcancel",
         }
     }
 }
 
-/// One queued transition event (`TransitionEvent`), dispatched at `node`.
+/// One queued transition or animation event, dispatched at `node`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TransitionEvent {
     pub node: NodeId,
@@ -2094,6 +2112,8 @@ pub struct TransitionEvent {
     pub pseudo: Option<PseudoElement>,
     pub kind: TransitionEventKind,
     pub property: &'static str,
+    /// Name for animation events, absent for transition events.
+    pub animation_name: Option<Arc<str>>,
     /// Seconds.
     pub elapsed: f32,
 }
@@ -2289,6 +2309,7 @@ struct Rec {
 pub struct Transitions {
     /// By element, and by generated box.
     records: HashMap<Target, Rec>,
+    animations: keyframes::Animations,
     overrides: Overrides,
     running: usize,
     events: Vec<TransitionEvent>,
@@ -2317,9 +2338,9 @@ impl Transitions {
         &self.overrides
     }
 
-    /// Running transitions (started and not finished or cancelled).
+    /// Running transitions and advancing animations, including their delays.
     pub fn running(&self) -> usize {
-        self.running
+        self.running + self.animations.running
     }
 
     /// Takes the queued events, in order.
@@ -2375,6 +2396,7 @@ impl Transitions {
     /// the document's first style does (see [`Transitions::after_style`]).
     pub fn clear_for_first_style(&mut self) {
         self.records.clear();
+        self.animations = keyframes::Animations::default();
         self.overrides = Overrides::default();
         self.running = 0;
         self.events.clear();
@@ -2395,6 +2417,7 @@ impl Transitions {
     /// Forgets the elements that are not in `doc` any more (freed nodes), and their generated
     /// boxes.
     pub fn forget_dead(&mut self, doc: &Document) {
+        self.animations.forget_dead(doc);
         let before: usize = self.records.values().map(|r| r.running.len()).sum();
         self.records.retain(|(id, _), _| doc.contains(*id));
         let after: usize = self.records.values().map(|r| r.running.len()).sum();
@@ -2411,20 +2434,31 @@ impl Transitions {
 
     /// Whether [`Transitions::after_style`] has anything to do for `styles`.
     pub fn needs_scan(&self, styles: &StyledDocument) -> bool {
-        styles.has_transitions() || !self.records.is_empty() || styles.has_shown()
+        styles.has_transitions()
+            || !self.animations.targets.is_empty()
+            || !self.records.is_empty()
+            || styles.has_shown()
     }
 
     fn refresh_override(&mut self, t: Target) {
-        let values = match self.records.get(&t) {
-            Some(r) if !r.running.is_empty() => Some(
-                r.running
-                    .iter()
-                    .map(|r| (r.prop, r.current.clone()))
-                    .collect(),
-            ),
-            _ => None,
-        };
-        self.overrides.set(t, values);
+        let mut values = self
+            .animations
+            .targets
+            .get(&t)
+            .map(|s| s.values.clone())
+            .unwrap_or_default();
+        // Transitions override keyframes in the cascade.
+        if let Some(record) = self.records.get(&t) {
+            for run in &record.running {
+                if let Some((_, v)) = values.iter_mut().find(|(p, _)| *p == run.prop) {
+                    *v = run.current.clone();
+                } else {
+                    values.push((run.prop, run.current.clone()));
+                }
+            }
+        }
+        self.overrides
+            .set(t, (!values.is_empty()).then_some(values));
     }
 
     /// Compares the after-change styles in `styles` with the last ones and starts, reverses or
@@ -2467,8 +2501,7 @@ impl Transitions {
         let mut candidates: Vec<NodeId> = if everything {
             doc.descendants(doc.root())
                 .filter(|&n| {
-                    styles.get(n).is_some_and(|s| s.transition.is_some())
-                        || styles.pseudo_has_transition(n)
+                    styles.get(n).is_some_and(|s| s.has_motion()) || styles.pseudo_has_transition(n)
                 })
                 .chain(self.records.keys().map(|k| k.0))
                 .chain(previous.hidden_pseudo.keys().map(|k| k.0))
@@ -2482,6 +2515,7 @@ impl Transitions {
                 .filter(|(_, r)| !r.running.is_empty())
                 .map(|(k, _)| k.0),
         );
+        candidates.extend(self.animations.targets.keys().map(|k| k.0));
         candidates.sort_by_key(|n| (n.index(), n.generation()));
         candidates.dedup();
         self.scanned = candidates.len();
@@ -2495,8 +2529,9 @@ impl Transitions {
             // The element, then its generated boxes with a transition style or a record.
             let mut targets = [Some((el, None)), None, None, None];
             for (slot, w) in targets[1..].iter_mut().zip(TRANSITION_PSEUDOS) {
-                if self.records.contains_key(&(el, Some(w)))
-                    || pseudo_style(styles, el, w).is_some_and(|s| s.transition.is_some())
+                if self.animations.targets.contains_key(&(el, Some(w)))
+                    || self.records.contains_key(&(el, Some(w)))
+                    || pseudo_style(styles, el, w).is_some_and(|s| s.has_motion())
                     || previous.hidden_box((el, Some(w))).is_some()
                 {
                     *slot = Some((el, Some(w)));
@@ -2591,7 +2626,18 @@ impl Transitions {
             };
             display == Display::None && !self.hiding(key, s, shown_before)
         };
-        let Some(style) = style.filter(|s| !hidden(s)) else {
+        let visible = style.filter(|s| !hidden(s));
+        if self.animations.update(
+            key,
+            visible.filter(|_| rendered),
+            fresh,
+            now,
+            self.last_frame,
+            &mut self.events,
+        ) {
+            changed.push(key);
+        }
+        let Some(style) = visible else {
             if self.records.contains_key(&key) {
                 gone.push(key);
             }
@@ -2667,6 +2713,7 @@ impl Transitions {
                     self.running -= 1;
                     touched = true;
                     self.events.push(TransitionEvent {
+                        animation_name: None,
                         node: el,
                         pseudo: which,
                         kind: TransitionEventKind::Cancel,
@@ -2718,6 +2765,7 @@ impl Transitions {
             let keep = tracked.contains(&r.prop);
             if !keep {
                 events.push(TransitionEvent {
+                    animation_name: None,
                     node: el,
                     pseudo: which,
                     kind: TransitionEventKind::Cancel,
@@ -2784,6 +2832,7 @@ impl Transitions {
                     if doc.contains(key.0) {
                         for r in &rec.running {
                             self.events.push(TransitionEvent {
+                                animation_name: None,
                                 node: key.0,
                                 pseudo: key.1,
                                 kind: TransitionEventKind::Cancel,
@@ -2828,6 +2877,7 @@ impl Transitions {
                 let name = prop_name(r.prop);
                 let at_start = (-r.delay).max(0.0).min(r.duration);
                 let event = |kind, elapsed| TransitionEvent {
+                    animation_name: None,
                     node: el,
                     pseudo: which,
                     kind,
@@ -2861,6 +2911,9 @@ impl Transitions {
             }
         }
         self.running -= finished;
+        self.animations.tick(now, &mut self.events, &mut changed);
+        changed.sort_by_key(target_order);
+        changed.dedup();
         self.events.truncate(MAX_QUEUED_EVENTS);
         for &t in &changed {
             self.refresh_override(t);
@@ -2873,7 +2926,7 @@ impl Transitions {
 
     /// When the next frame is wanted: `now` plus `frame` while transitions run, `None` otherwise.
     pub fn next_wakeup(&self, now: Instant, frame: std::time::Duration) -> Option<Instant> {
-        (self.running > 0).then(|| now + frame)
+        (self.running() > 0).then(|| now + frame)
     }
 }
 

@@ -105,6 +105,10 @@ fn remember_source(ctx: &mut Context, function: &JsObject, ty: &str, body: &str)
 /// The events that have `on*` handlers here (the ones the host dispatches).
 pub const HANDLER_EVENTS: &[&str] = &[
     "click",
+    "animationstart",
+    "animationiteration",
+    "animationend",
+    "animationcancel",
     "beforetoggle",
     "toggle",
     "cancel",

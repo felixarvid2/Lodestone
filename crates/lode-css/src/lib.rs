@@ -40,6 +40,7 @@ pub use page::{
     MAX_PAGE_RULES, MarginBox, PageLength, PageOrientation, PagePseudo, PageRule, PageSelector,
     PageSize,
 };
+mod animation;
 mod gradient;
 mod image_set;
 mod logical;
@@ -60,6 +61,7 @@ mod supports;
 mod text_stroke;
 mod tokenizer;
 mod transform;
+pub use animation::{AnimationStyle, keyframe_selector, keyframes_name, serialize_keyframes_name};
 mod transition;
 pub use transition::{
     AnimValue, MAX_QUEUED_EVENTS, MAX_RUNNING_PER_DOCUMENT, MAX_RUNNING_PER_ELEMENT,
@@ -3461,6 +3463,7 @@ pub struct ComputedStyle {
     pub transform: Vec<TransformFunction>,
     /// The `transition-*` longhands (not inherited); `None` when all have their initial values.
     pub transition: Option<Arc<TransitionStyle>>,
+    pub animation: Option<Arc<AnimationStyle>>,
     /// `transform-origin` (not inherited).
     pub transform_origin: TransformOrigin,
     /// `filter` (Filter Effects 1) as a list of functions applied in order; empty for `none`
@@ -3908,6 +3911,7 @@ impl Default for ComputedStyle {
             overflow_clip_margin: 0.0,
             transform: Vec::new(),
             transition: None,
+            animation: None,
             transform_origin: TransformOrigin::CENTER,
             filter: Vec::new(),
             backdrop_filter: Vec::new(),
@@ -3950,6 +3954,13 @@ impl Default for ComputedStyle {
 }
 
 impl ComputedStyle {
+    pub(crate) fn has_motion(&self) -> bool {
+        self.transition.is_some()
+            || self
+                .animation
+                .as_ref()
+                .is_some_and(|a| !a.effects.is_empty())
+    }
     /// The colour glyphs are filled with: `-webkit-text-fill-color` when it is not
     /// `currentcolor`, else `color`.
     pub fn text_fill_color(&self) -> Color {
@@ -4642,7 +4653,7 @@ impl StyledDocument {
             && transition::TRANSITION_PSEUDOS.into_iter().any(|which| {
                 self.pseudo
                     .get(&(el, which))
-                    .is_some_and(|s| s.transition.is_some())
+                    .is_some_and(|s| s.has_motion())
             })
     }
     /// The lowercase `font-family` names (the named families before the first generic keyword)
@@ -5202,6 +5213,7 @@ pub struct Stylesheet {
     pub(crate) font_faces: Vec<font_face::SheetFontFace>,
     /// The valid `@position-try` rules in source order.
     pub(crate) position_tries: Vec<parser::SheetPositionTry>,
+    pub(crate) keyframes: Vec<animation::Keyframes>,
     pages: Vec<PageRule>,
     palettes: Vec<FontPaletteValues>,
     /// The valid `@font-feature-values` rules in source order.
@@ -5265,6 +5277,7 @@ impl Default for Stylesheet {
             counter_styles: Vec::new(),
             font_faces: Vec::new(),
             position_tries: Vec::new(),
+            keyframes: Vec::new(),
             pages: Vec::new(),
             palettes: Vec::new(),
             feature_values: Vec::new(),
@@ -5573,6 +5586,7 @@ pub fn parse_stylesheet_with_base_and_layer(
         counter_styles: parsed.counter_styles,
         font_faces: parsed.font_faces,
         position_tries: parsed.position_tries,
+        keyframes: parsed.keyframes,
         pages: parsed.pages,
         palettes: parsed.palettes,
         feature_values: parsed.feature_values,

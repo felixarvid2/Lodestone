@@ -114,6 +114,7 @@ pub(crate) struct ParsedRules {
     pub layer_events: Vec<LayerEvent>,
     pub scopes: Vec<ScopeBlock>,
     pub counter_styles: Vec<SheetCounterStyle>,
+    pub keyframes: Vec<crate::animation::Keyframes>,
     pub font_faces: Vec<SheetFontFace>,
     pub position_tries: Vec<SheetPositionTry>,
     pub pages: Vec<crate::PageRule>,
@@ -470,6 +471,7 @@ struct RuleParser<'a> {
     layer_rules_dropped: usize,
     counter_styles: Vec<SheetCounterStyle>,
     counter_styles_dropped: usize,
+    keyframes: Vec<crate::animation::Keyframes>,
     font_faces: Vec<SheetFontFace>,
     position_tries: Vec<SheetPositionTry>,
     pages: Vec<crate::PageRule>,
@@ -563,6 +565,37 @@ impl RuleParser<'_> {
                         || name.eq_ignore_ascii_case("font-palette-values") =>
                 {
                     i = self.parse_descriptor_rule(toks, i, parent, name);
+                }
+                Token::AtKeyword(name)
+                    if name.eq_ignore_ascii_case("keyframes")
+                        || name.eq_ignore_ascii_case("-webkit-keyframes") =>
+                {
+                    let start = i + 1;
+                    i = start;
+                    while i < toks.len() && !matches!(toks[i], Token::LBrace | Token::Semicolon) {
+                        i += 1;
+                    }
+                    if i == toks.len() {
+                        break;
+                    }
+                    if toks[i] == Token::Semicolon {
+                        i += 1;
+                        continue;
+                    }
+                    let (end, closed) = skip_block(toks, i);
+                    if !self.in_container(parent)
+                        && self.keyframes.len() < 256
+                        && let Some(rule) = crate::animation::keyframes(
+                            &toks[start..i],
+                            &toks[i + 1..end - usize::from(closed)],
+                            parent,
+                            self.layer,
+                            self.diags,
+                        )
+                    {
+                        self.keyframes.push(rule);
+                    }
+                    i = end;
                 }
                 Token::AtKeyword(name) if name.eq_ignore_ascii_case("font-face") => {
                     i = self.parse_font_face(toks, i, parent);
@@ -1777,6 +1810,7 @@ pub(crate) fn parse_rules(
         layer_rules_dropped: 0,
         counter_styles: Vec::new(),
         counter_styles_dropped: 0,
+        keyframes: Vec::new(),
         font_faces: Vec::new(),
         position_tries: Vec::new(),
         pages: Vec::new(),
@@ -1900,6 +1934,7 @@ pub(crate) fn parse_rules(
     ParsedRules {
         imports: p.imports,
         counter_styles: p.counter_styles,
+        keyframes: p.keyframes,
         font_faces: p.font_faces,
         position_tries: p.position_tries,
         pages: p.pages,
