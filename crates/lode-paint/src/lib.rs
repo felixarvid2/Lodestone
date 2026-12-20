@@ -106,7 +106,7 @@ mod mask;
 mod png_encode;
 pub mod transform;
 
-pub use damage::{Damage, DamageRect, damage, paint_bounds};
+pub use damage::{Damage, DamageRect, damage, paint_bounds, paint_rects_in};
 
 pub use background::MAX_TILE_SIZE;
 pub use border_image::MAX_BORDER_IMAGE_TILES;

@@ -1062,6 +1062,54 @@ fn a_scrollable_box_is_a_layer_the_compositor_scrolls() {
 }
 
 #[test]
+fn content_painted_over_a_scroll_layer_takes_the_wheel() {
+    // A menu over part of the box.
+    let page = BOX_PAGE.replace(
+        "</body>",
+        "<div style='position:absolute;left:40px;top:60px;width:60px;height:40px;\
+         background:#0a0'></div></body>",
+    );
+    let mut v = view(320, 240, 1.0, &page);
+    let s = v.paint_snapshot().expect("a page");
+    let (t, commit, _) = thread_for(&mut v);
+    let kinds: Vec<_> = commit.scene.plan().layers.iter().map(|l| l.kind).collect();
+    assert!(kinds.contains(&LayerKind::Scroll), "{kinds:?}");
+    let regions = s
+        .wheel_regions
+        .iter()
+        .map(|r| {
+            (
+                r.x as i32,
+                r.y as i32,
+                (r.x + r.width) as i32,
+                (r.y + r.height) as i32,
+            )
+        })
+        .collect();
+    t.commit(Commit {
+        wheel_regions: regions,
+        ..commit
+    });
+    let mut scrolled = Vec::new();
+    complete_frame(&t, 0, &mut scrolled);
+    // Over the menu: the view takes the wheel (its hit test finds the menu).
+    t.wheel_at(60, 80, 30);
+    loop {
+        match next_event(&t) {
+            CompositorEvent::Wheel { taken, .. } => {
+                assert!(!taken, "the menu is over the box");
+                break;
+            }
+            CompositorEvent::BoxScrolled { .. } => panic!("the box scrolled under the menu"),
+            _ => {}
+        }
+    }
+    // Beside it, over the box: the box scrolls on the thread.
+    t.wheel_at(180, 140, 30);
+    assert_eq!(box_scrolled(&t).1, 30);
+}
+
+#[test]
 fn a_rounded_box_is_a_scroll_layer_drawn_through_its_mask() {
     let page = BOX_PAGE.replace("background:#eee'", "background:#eee;border-radius:24px'");
     let mut v = view(320, 240, 1.0, &page);

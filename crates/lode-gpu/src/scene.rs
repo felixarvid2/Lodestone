@@ -102,6 +102,10 @@ pub struct Scene {
     /// For each scroll layer, the document device-pixel rectangle it is cut to (its
     /// scrollport within the clips around it); `None` for the other layers.
     clips: Vec<Option<DeviceRect>>,
+    /// For each scroll layer, the device rectangles (document px) in its clip where a document
+    /// layer above it may paint: a wheel there is not the layer's. `None` when that is not
+    /// known (anywhere).
+    covers: Vec<Option<Vec<DeviceRect>>>,
     generation: u64,
 }
 
@@ -133,11 +137,41 @@ impl Scene {
             thumb_columns: None,
             bounds: Vec::new(),
             clips: Vec::new(),
+            covers: Vec::new(),
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
         };
         scene.bounds = scene.layer_bounds();
         scene.clips = scene.layer_clips();
+        scene.covers = scene.layer_covers();
         scene
+    }
+
+    /// See [`Scene::covers`].
+    fn layer_covers(&self) -> Vec<Option<Vec<DeviceRect>>> {
+        (0..self.plan.layers.len())
+            .map(|i| {
+                let Some((x0, y0, x1, y1)) = self.scroll_clip(i) else {
+                    return Some(Vec::new());
+                };
+                let s = self.scale;
+                let area = lode_paint::DamageRect {
+                    left: x0 as f32 / s,
+                    top: y0 as f32 / s,
+                    right: x1 as f32 / s,
+                    bottom: y1 as f32 / s,
+                };
+                let mut out = Vec::new();
+                for l in self.plan.layers.iter().skip(i + 1) {
+                    if l.kind != LayerKind::Document {
+                        continue;
+                    }
+                    let items = self.whole_items(l)?;
+                    let rects = lode_paint::paint_rects_in(&items, area)?;
+                    out.extend(rects.into_iter().map(|r| self.device_rect(r)));
+                }
+                Some(out)
+            })
+            .collect()
     }
 
     /// See [`Scene::bounds`]: sticky and scroll layers are usually a small part of the page.
@@ -205,9 +239,9 @@ impl Scene {
     }
 
     /// The scroll layer whose clip holds the viewport point `(x, y)` (device px, the page
-    /// scrolled to `scroll`): the topmost, unless a fixed or sticky
-    /// layer above it may paint there (then `None`, as where there is no scroll layer).
-    /// Document content painted above a scroll layer does not hide it.
+    /// scrolled to `scroll`): the topmost, unless a fixed or sticky layer, or document content
+    /// ([`Scene::covers`]), above it may paint there (then `None`, as where there is no scroll
+    /// layer).
     pub fn scroll_layer_at(&self, x: i32, y: i32, scroll: (i32, i32)) -> Option<usize> {
         if !self.threaded() {
             return None;
@@ -222,7 +256,13 @@ impl Scene {
             match l.kind {
                 LayerKind::Scroll => {
                     if self.scroll_clip(i).is_some_and(|c| inside(c, px, py)) {
-                        return Some(i);
+                        // Document content painted over the box (a menu, its bar) takes the
+                        // wheel as if there were no layer.
+                        let covered = match self.covers.get(i) {
+                            Some(Some(rects)) => rects.iter().any(|&r| inside(r, px, py)),
+                            _ => true,
+                        };
+                        return (!covered).then_some(i);
                     }
                 }
                 // Unknown bounds may be anywhere.
@@ -321,6 +361,7 @@ impl Scene {
         self.plan = plan::plan_with_thumb_at(&self.list, items, self.scale);
         self.bounds = self.layer_bounds();
         self.clips = self.layer_clips();
+        self.covers = self.layer_covers();
         self.thumb = Some((items, ratio));
         let start = self.list.items.len().saturating_sub(items);
         let mut span: Option<(f32, f32)> = None;

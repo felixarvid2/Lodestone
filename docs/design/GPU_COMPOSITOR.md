@@ -261,7 +261,9 @@ the compositor thread scrolls most of them itself.
   A new list for another offset keeps the layer's tiles (`Scene::damage_from` compares the
   groups without their offsets).
 - **The thread**: a wheel over a scroll layer's clip (`Scene::scroll_layer_at`: the topmost,
-  unless a fixed or sticky layer above it paints there) scrolls the box within its range at
+  unless a fixed or sticky layer above it paints there, or document content painted over the
+  box does: `Scene::covers`, from `lode_paint::paint_rects_in` of the document layers above,
+  such as a menu or the box's own bar) scrolls the box within its range at
   once and reports `CompositorEvent::BoxScrolled` (same `seq` count as page scrolls). The box
   keeps that offset (`Compositor::set_box_scroll`) until a commit says the view has seen it.
   A wheel that moves in lines glides the box as it glides the page (over `SMOOTH_SCROLL`, a
@@ -282,8 +284,7 @@ the compositor thread scrolls most of them itself.
 
 Limits: the thread scrolls a box vertically only, and does not snap; a box
 inside a scroll layer, or a rounded one with a scrollport over 2048 device px, still hands its
-wheels to the view; document
-content painted over a scroll layer does not stop a wheel from scrolling it.
+wheels to the view.
 
 ## Damage tracking
 

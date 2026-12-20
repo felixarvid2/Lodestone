@@ -136,6 +136,68 @@ fn merge_touching(mut rects: Vec<DamageRect>) -> Vec<DamageRect> {
     }
 }
 
+/// The rectangles (CSS px) of what `items`, a balanced run of a display list, may paint inside
+/// `area`: the extent of each item that meets it (a transform, filter or fixed group as its
+/// bounds). `None` when that is not known (an unbounded item or group, a backdrop filter or
+/// unbalanced groups). For a compositor that must know what paints over a layer.
+pub fn paint_rects_in(items: &[DisplayItem], area: DamageRect) -> Option<Vec<DamageRect>> {
+    if items
+        .iter()
+        .any(|i| matches!(i, DisplayItem::PushBackdropFilter { .. }))
+    {
+        return None;
+    }
+    partners(items)?;
+    let groups = transform_groups(items);
+    let meets = |r: &DamageRect| {
+        r.left < area.right && area.left < r.right && r.top < area.bottom && area.top < r.bottom
+    };
+    let mut out = Vec::new();
+    let mut next_group = groups.iter().peekable();
+    let mut j = 0;
+    while j < items.len() {
+        let rect = match next_group.peek() {
+            Some(g) if g.start == j => {
+                j = g.end + 1;
+                let r = DamageRect {
+                    left: g.left,
+                    top: g.top,
+                    right: g.right,
+                    bottom: g.bottom,
+                };
+                next_group.next();
+                Some(r)
+            }
+            _ => {
+                let item = &items[j];
+                j += 1;
+                match (vertical_extent(item), horizontal_extent(item)) {
+                    (Some((top, bottom)), Some((left, right))) => Some(DamageRect {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                    }),
+                    _ => None,
+                }
+            }
+        };
+        let Some(r) = rect else {
+            continue;
+        };
+        if [r.left, r.top, r.right, r.bottom]
+            .iter()
+            .any(|v| v.is_nan())
+        {
+            return None;
+        }
+        if meets(&r) {
+            out.push(r);
+        }
+    }
+    Some(out)
+}
+
 /// A rectangle (CSS px) that holds everything `items`, a balanced run of a display list, can
 /// paint, from the same extents as the damage; `None` when that is not known (an unbounded item
 /// or group, or a backdrop filter). Zero-sized at the origin when nothing paints.
@@ -441,5 +503,31 @@ mod tests {
         let a = vec![DisplayItem::PopClip, solid(0.0, Color::BLACK)];
         let b = vec![DisplayItem::PopClip, solid(5.0, Color::BLACK)];
         assert_eq!(damage(&a, &b), Damage::All);
+    }
+    #[test]
+    fn paint_rects_in_lists_what_meets_an_area() {
+        use lode_css::Color;
+        let rect = |x: f32, y: f32| DisplayItem::SolidRect {
+            rect: crate::Rect {
+                x,
+                y,
+                width: 10.0,
+                height: 10.0,
+            },
+            color: Color::BLACK,
+        };
+        let area = DamageRect {
+            left: 0.0,
+            top: 0.0,
+            right: 50.0,
+            bottom: 50.0,
+        };
+        let items = vec![rect(5.0, 5.0), rect(100.0, 5.0), rect(45.0, 45.0)];
+        let rects = paint_rects_in(&items, area).expect("known extents");
+        assert_eq!(rects.len(), 2);
+        assert!(rects.iter().all(|r| r.left < 50.0 && r.top < 50.0));
+        // Unbalanced groups: not known.
+        let open = vec![DisplayItem::PopClip, rect(5.0, 5.0)];
+        assert_eq!(paint_rects_in(&open, area), None);
     }
 }
