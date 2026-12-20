@@ -434,6 +434,11 @@ pub fn restyle_animated_with_environment(
                 plan.add_parent_subtree(node);
             }
         }
+        if features.empty_sibling && (r.text || r.subtree) {
+            // A change to this element's children can affect following siblings
+            // and their descendants, e.g. aside:empty + main p.
+            plan.add_parent_subtree(node);
+        }
         if r.subtree {
             plan.add(node, Scope::Subtree);
         }

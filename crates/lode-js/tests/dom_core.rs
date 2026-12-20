@@ -803,6 +803,9 @@ fn selectors_on_elements_use_the_whole_tree() {
             "d.querySelector('i:nth-child(2)') === i2 && d.querySelector('div > i + i') === i2",
             "d.querySelector(':root i') === null",
             "d.querySelector(':scope > i') === i1",
+            "d.querySelectorAll('i:empty').length === 2 && !d.matches(':empty')",
+            "i1.textContent = ' '; d.querySelector('i:empty') === i2",
+            "i1.textContent = ''; i1.matches(':empty')",
             // Moving it into the document changes the answer to the live one.
             "app.appendChild(d); document.querySelectorAll('#app > div > i').length === 2",
             "document.querySelector('div i:first-child') === i1",
@@ -850,7 +853,7 @@ fn invalid_selectors_are_syntax_errors() {
             "'li:nth-child(2n+)'",
             "':not()'",
             "':not(p,)'",
-            "':empty'",
+            "':empty()'",
             "'@media'",
             "'{}'",
             "'p { }'",

@@ -481,7 +481,7 @@ In place or being built:
     ±1e9. `font-size-adjust` ratios are clamped to 0..=1000 (`lode_css::MAX_SIZE_ADJUST`) and the
     used size it scales `font-size` to is capped at 10 000 px too, so it cannot make a font
     larger than any other `font-size`.
-  - `ch` / `ex` from web fonts: measured once per distinct (`font-family` names, generic family,
+  - `ch` / `ex` from named fonts (bundled, system or web): measured once per distinct (`font-family` names, generic family,
     weight, style) per style pass at a fixed 1000 px size (no document-controlled size); the
     per-pass cache holds at most 4096 entries (more are measured again, never stored). A face
     without an `x` or `0` glyph gives 0.5em; the lengths then fall under the usual ±1e7 px clamp.
@@ -834,6 +834,9 @@ Known limits of these controls:
   on coordinates, so huge or non-finite coordinates cannot grow it, and queries with NaN or
   infinite bounds are well-defined. Per frame the cost is `O(log n + k)` plus the number of
   layer and clip push/pop items, which are always visited.
+- The eight fixed bundled faces each have 128 outline cache slots, each limited to
+  64 path commands in font units. Size and synthetic weight add no keys. The cache is
+  shared across documents and excludes system and web fonts.
 - System fonts (opt-in, `EngineConfig::system_fonts`, `lode-shell --system-fonts`; off by default):
   the font files come from the local machine (the OS font database, found through `fontique`),
   never from the page, which can only name a family in `font-family`. They are still bounded and

@@ -197,6 +197,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `*=`, identifier or string values, `i`/`s` flags; empty values never match `^=`, `$=`, `*=`;
   names match ASCII case-insensitively on every element, no namespaces), with descendant, child,
   `+` and `~` combinators. **Implemented**.
+  - `:empty` counts element children and non-empty text, including whitespace, as in Chromium.
+    Comments and zero-length text do not count. The sibling index records emptiness during
+    its existing tree walk for both stylesheet matching and DOM queries.
   - Pseudo-classes: `:root`, `:scope` (see `@scope`), `:first-child`, `:last-child`, `:only-child`, `:first-of-type`,
     `:last-of-type`, `:only-of-type`, `:nth-child()`, `:nth-last-child()`, `:nth-of-type()` and
     `:nth-last-of-type()` (an+b syntax); `:not()`, `:is()` and `:where()` with complex-selector
@@ -757,16 +760,20 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 ### Text
 
-- Bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono): **Implemented**. Font selection uses
-  these faces only, unless the embedder turns system fonts on (below).
+- **Implemented** bundled fonts. DejaVu Sans, Sans Bold, Serif and Sans Mono remain the
+  generic faces. Named families also include Open Sans and Liberation Sans in regular and bold.
+  Liberation Sans substitutes for Arial, Helvetica and Verdana. These are approximations,
+  particularly for Verdana. Matching follows the CSS list in order. Within each family a web
+  face wins, followed by an opt-in system match and then a bundled face. The same choice drives
+  line breaks and the `ch` and `ex` units. See [licenses](../crates/lode-text/fonts/README.md).
 - System fonts: **Implemented, opt-in** (`EngineConfig::system_fonts`, default false;
   `lode-shell --system-fonts`; `FontContext::with_system_fonts`). Discovery is `fontique` (fontconfig
   loaded with `dlopen` on Linux, so no build-time library; DirectWrite, Core Text elsewhere). A named
   `font-family` (the entries before the first generic keyword, tried in order) is matched
   case-insensitively against the system collection by weight and style; width is always normal (there is
   no `font-stretch`). Generic families keep their bundled faces, and so does a list with no installed
-  name. Faces load lazily and get new `FontId`s from 4 on. Fallback order: requested face, system faces
-  matched by name, the bundled faces, system faces loaded earlier as script fallbacks, then a new lookup
+  name. Faces load lazily and get new `FontId`s from 10 on. Fallback order: requested face, system faces
+  matched by name, the DejaVu faces, system faces loaded earlier as script fallbacks, then a new lookup
   through the platform's fallback list for a rough script of the character (regular weight, upright).
   Caps: 64 system faces, 32 MiB per file, unparsable files skipped (`docs/SECURITY_MODEL.md`). Not done:
   `font-stretch`, variable-font axes, synthetic bold for system faces, `font-family` names
@@ -785,8 +792,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (zlib) and WOFF2 (Brotli, glyf/loca/hmtx transforms undone, `lode_text::woff2`), all rebuilt into an `sfnt` by
   `lode_text::WebFont`; a font skrifa rejects, without a usable character
   map or metrics, or a bad container is a failed load. `lode-text` keeps the faces per page
-  (`FontContext::fork`, `add_web_face`), tries them before system and bundled faces for a `font-family` list
-  that names the family, matches style then weight per CSS Fonts 4 §5.2 (later rule wins ties) and picks the
+  (`FontContext::fork`, `add_web_face`), tries them before system and bundled faces of the same
+  family, matches style then weight per CSS Fonts 4 §5.2 (later rule wins ties) and picks the
   face per character from the `unicode-range` (sibling faces of the family, then the usual fallback).
   `font-display` is always `swap`: no invisible text; on arrival the page is laid out again, the shaped-text
   cache dropped and a frame invalidated, and `LoadFinished` waits for pending fonts. Not done: font collections
@@ -2780,7 +2787,8 @@ Next, in order (the milestone each item serves in brackets):
    in the shell's window and scrolled on a compositor thread, are done, see
    [design/GPU_COMPOSITOR.md](design/GPU_COMPOSITOR.md)) and CSS animations (M5).
 4. Reach 80 percent usable on the [100 archived pages](../tests/sites/) and deliver inline SVG
-   (M5). CI checks each page and the progress site reports perceptual differences.
+   (M5). The automated proxy reached 82/100 on 2026-12-20. Manual checks of complete
+   workflows remain open. CI checks each page and the progress site reports perceptual differences.
 5. The remaining phase 6 gaps: HTTP `Content-Type` charsets, clipboard and download handling in
    the shell.
 6. Ferrite integration (phase 8, D14) as an opt-in engine, once approved (M6).
