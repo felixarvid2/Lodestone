@@ -639,6 +639,7 @@ mod text_shadow {
             font_size: SIZE,
             color: Color::BLACK,
             glyphs: run.glyphs.into(),
+            font_palette: Default::default(),
             skew: 0.0,
             vertical: None,
         }
@@ -782,6 +783,7 @@ mod text_shadow {
                 font,
                 font_size: SIZE,
                 color: Color::BLACK,
+                font_palette: Default::default(),
                 origin: ORIGIN,
                 glyphs: run.glyphs.into(),
                 width: run.width,

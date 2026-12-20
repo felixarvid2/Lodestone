@@ -109,6 +109,7 @@ impl Gen<'_> {
                     font_size: size,
                     color,
                     glyphs: self.fonts.shape(font, size, "Hxg ij").glyphs.into(),
+                    font_palette: Default::default(),
                     skew: 0.0,
                     vertical: None,
                 }

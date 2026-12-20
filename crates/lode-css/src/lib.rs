@@ -32,7 +32,9 @@ mod font_face;
 mod font_features;
 mod font_palette;
 mod page;
-pub use font_palette::{BasePalette, FontPalette, FontPaletteValues, MAX_FONT_PALETTE_RULES};
+pub use font_palette::{
+    BasePalette, FontPalette, FontPaletteValues, MAX_FONT_PALETTE_RULES, ResolvedFontPalette,
+};
 pub use page::{
     MAX_PAGE_RULES, MarginBox, PageLength, PageOrientation, PagePseudo, PageRule, PageSelector,
     PageSize,
@@ -2998,8 +3000,12 @@ pub struct ComputedStyle {
     pub text_transform: TextTransform,
     /// Inherited. The `full-width` / `full-size-kana` parts of `text-transform`.
     pub text_transform_extra: TextTransformExtra,
-    /// Inherited palette selection. The rasterizer does not draw COLR layers.
+    /// Inherited palette selection (`normal`, `light`, `dark` or a `--name`).
     pub font_palette: FontPalette,
+    /// The palette that applies to this element's text: `font_palette` resolved against the
+    /// `@font-palette-values` rules that name this element's `font-family` (CSS Fonts 4 §7.4).
+    /// The painter draws COLR v0 colour glyph layers with it.
+    pub font_palette_resolved: ResolvedFontPalette,
     /// Inherited. Synthesized small capitals (see [`FontVariantCaps`]).
     pub font_variant_caps: FontVariantCaps,
     /// Inherited. `font-variant-ligatures` (see [`ComputedStyle::font_features`]).
@@ -3557,6 +3563,7 @@ impl Default for ComputedStyle {
             text_transform: TextTransform::None,
             text_transform_extra: TextTransformExtra::default(),
             font_palette: FontPalette::Normal,
+            font_palette_resolved: ResolvedFontPalette::default(),
             font_variant_caps: FontVariantCaps::Normal,
             font_variant_ligatures: FontVariantLigatures::default(),
             font_variant_numeric: FontVariantNumeric::default(),
@@ -3878,6 +3885,7 @@ impl ComputedStyle {
             text_transform: parent.text_transform,
             text_transform_extra: parent.text_transform_extra,
             font_palette: parent.font_palette.clone(),
+            font_palette_resolved: parent.font_palette_resolved.clone(),
             font_variant_caps: parent.font_variant_caps,
             font_variant_ligatures: parent.font_variant_ligatures,
             font_variant_numeric: parent.font_variant_numeric,
@@ -4526,13 +4534,17 @@ impl StyledDocument {
                 Prop::FontFamily => {
                     s.font_family = fl.font_family;
                     s.font_family_names = fl.font_family_names.clone();
+                    s.font_palette_resolved = fl.font_palette_resolved.clone();
                 }
                 Prop::LineHeight => s.line_height = fl.line_height,
                 Prop::TextTransform => {
                     s.text_transform = fl.text_transform;
                     s.text_transform_extra = fl.text_transform_extra;
                 }
-                Prop::FontPalette => s.font_palette = fl.font_palette.clone(),
+                Prop::FontPalette => {
+                    s.font_palette = fl.font_palette.clone();
+                    s.font_palette_resolved = fl.font_palette_resolved.clone();
+                }
                 Prop::FontVariantCaps => s.font_variant_caps = fl.font_variant_caps,
                 Prop::FontVariantLigatures => s.font_variant_ligatures = fl.font_variant_ligatures,
                 Prop::FontVariantNumeric => s.font_variant_numeric = fl.font_variant_numeric,
@@ -5054,7 +5066,19 @@ impl Stylesheet {
     }
     /// Palette rules whose enclosing conditions match the viewport.
     pub fn font_palette_values(&self, viewport: Viewport) -> Vec<&FontPaletteValues> {
-        let active = self.active_media(viewport);
+        self.font_palette_values_with_environment(viewport, &Environment::default())
+    }
+    /// [`Stylesheet::font_palette_values`] with the environment variables `env` that `env()` in
+    /// the media queries resolves against.
+    pub fn font_palette_values_with_environment(
+        &self,
+        viewport: Viewport,
+        env: &Environment,
+    ) -> Vec<&FontPaletteValues> {
+        if self.palettes.is_empty() {
+            return Vec::new();
+        }
+        let active = self.active_media_with_env(viewport, env);
         self.palettes
             .iter()
             .filter(|r| {

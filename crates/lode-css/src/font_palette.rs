@@ -1,5 +1,6 @@
-//! CSS Fonts 4 palette selection and named palettes. Glyph rasterization
-//! currently has no COLR layer renderer.
+//! CSS Fonts 4 palette selection and named palettes. The cascade resolves the computed
+//! `font-palette` against the matching `@font-palette-values` rule into a
+//! [`ResolvedFontPalette`], which layout and paint carry to the colour glyph renderer.
 use crate::{
     Color,
     custom::trim_whitespace,
@@ -52,6 +53,76 @@ pub enum BasePalette {
     Light,
     Dark,
     Index(u32),
+}
+
+/// The palette that applies to an element's text (CSS Fonts 4 §7.4): the computed
+/// `font-palette` resolved against the `@font-palette-values` rules for its `font-family`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedFontPalette {
+    /// The base palette: `Index(0)` for `normal`, `Light`/`Dark` for those keywords (and for a
+    /// named rule with `base-palette: light | dark`), else the rule's palette index.
+    pub base: BasePalette,
+    /// The rule's `override-colors` pairs `(palette entry index, colour)`, in declaration
+    /// order. Shared, so an inherited value is cheap.
+    pub overrides: Arc<[(u32, Color)]>,
+}
+
+impl Default for ResolvedFontPalette {
+    fn default() -> Self {
+        ResolvedFontPalette {
+            base: BasePalette::Index(0),
+            overrides: Arc::from([]),
+        }
+    }
+}
+
+impl ResolvedFontPalette {
+    /// `true` when this is the `normal` palette with no overrides (the palette of every text
+    /// run outside a `font-palette` rule).
+    pub fn is_default(&self) -> bool {
+        self.base == BasePalette::Index(0) && self.overrides.is_empty()
+    }
+}
+
+/// Whether a rule's `font-family` descriptor names one of the element's families (ASCII
+/// case-insensitive, as family matching is).
+fn rule_matches_families(rule: &FontPaletteValues, families: &[String]) -> bool {
+    rule.families
+        .iter()
+        .any(|r| families.iter().any(|f| r.eq_ignore_ascii_case(f)))
+}
+
+/// Resolves a computed `font-palette` for an element with the named families `families` against
+/// the `@font-palette-values` rules `rules` that apply to the element (in source order).
+///
+/// `normal` and `light`/`dark` need no rule. A named palette uses the last rule with that name
+/// whose `font-family` descriptor includes one of `families`; with no such rule it falls back to
+/// `normal`, as a missing named palette does in CSS Fonts 4 §7.4.
+pub fn resolve(
+    palette: &FontPalette,
+    families: &[String],
+    rules: &[FontPaletteValues],
+) -> ResolvedFontPalette {
+    match palette {
+        FontPalette::Normal => ResolvedFontPalette::default(),
+        FontPalette::Light => ResolvedFontPalette {
+            base: BasePalette::Light,
+            overrides: Arc::from([]),
+        },
+        FontPalette::Dark => ResolvedFontPalette {
+            base: BasePalette::Dark,
+            overrides: Arc::from([]),
+        },
+        FontPalette::Named(name) => rules
+            .iter()
+            .rev()
+            .find(|r| r.name == *name && rule_matches_families(r, families))
+            .map(|r| ResolvedFontPalette {
+                base: r.base,
+                overrides: r.overrides.as_slice().into(),
+            })
+            .unwrap_or_default(),
+    }
 }
 
 #[derive(Clone, Debug)]

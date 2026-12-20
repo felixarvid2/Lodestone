@@ -1938,6 +1938,7 @@ fn apply_flip_start(s: &mut ComputedStyle) {
 }
 
 /// Computes the style of one element from its cascaded declarations and its parent's style.
+#[allow(clippy::too_many_arguments)]
 fn compute_element(
     cascaded: &[Option<DeclValue>; PROP_COUNT],
     parent: &ComputedStyle,
@@ -1946,12 +1947,16 @@ fn compute_element(
     vp: Viewport,
     cq: crate::container::CqUnits,
     fonts: &dyn crate::FontMetricsSource,
+    palettes: &[crate::FontPaletteValues],
 ) -> (ComputedStyle, Extra) {
-    compute_element_inner(cascaded, parent, pextra, rem, vp, cq, fonts, false)
+    compute_element_inner(
+        cascaded, parent, pextra, rem, vp, cq, fonts, palettes, false,
+    )
 }
 
 /// [`compute_element`] for a `::first-letter` style: `initial-letter` applies only to it
 /// (the engine does not support the property on a block container's first inline child).
+#[allow(clippy::too_many_arguments)]
 fn compute_element_letter(
     cascaded: &[Option<DeclValue>; PROP_COUNT],
     parent: &ComputedStyle,
@@ -1960,8 +1965,9 @@ fn compute_element_letter(
     vp: Viewport,
     cq: crate::container::CqUnits,
     fonts: &dyn crate::FontMetricsSource,
+    palettes: &[crate::FontPaletteValues],
 ) -> (ComputedStyle, Extra) {
-    compute_element_inner(cascaded, parent, pextra, rem, vp, cq, fonts, true)
+    compute_element_inner(cascaded, parent, pextra, rem, vp, cq, fonts, palettes, true)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1973,6 +1979,7 @@ fn compute_element_inner(
     vp: Viewport,
     cq: crate::container::CqUnits,
     fonts: &dyn crate::FontMetricsSource,
+    palettes: &[crate::FontPaletteValues],
     initial_letter: bool,
 ) -> (ComputedStyle, Extra) {
     let mut s = ComputedStyle::default();
@@ -1985,6 +1992,7 @@ fn compute_element_inner(
         vp,
         cq,
         fonts,
+        palettes,
         initial_letter,
     );
     (s, x)
@@ -2003,6 +2011,7 @@ fn compute_element_into(
     vp: Viewport,
     cq: crate::container::CqUnits,
     fonts: &dyn crate::FontMetricsSource,
+    palettes: &[crate::FontPaletteValues],
     initial_letter: bool,
 ) -> Extra {
     let mut x = Extra::default();
@@ -2141,6 +2150,8 @@ fn compute_element_into(
         Act::Value(Value::FontFamily(v, names)) => (*v, names.clone()),
         Act::Value(_) => (parent.font_family, parent.font_family_names.clone()),
     };
+    s.font_palette_resolved =
+        crate::font_palette::resolve(&s.font_palette, &s.font_family_names, palettes);
     let ctx = Ctx::with_ratios(fs, rem, vp, unit_ratios(fonts, s)).with_cq(cq);
     s.direction = match act(cascaded, Prop::Direction) {
         Act::Inherit => parent.direction,
@@ -4363,8 +4374,9 @@ fn starting_pseudo(
         &ComputedStyle,
         &Extra,
     ),
-    (sheets, cq, vp, rem, fonts, env, doc, el): (
+    (sheets, palettes, cq, vp, rem, fonts, env, doc, el): (
         &[&Stylesheet],
+        &[crate::FontPaletteValues],
         &mut crate::container::CqState<'_>,
         Viewport,
         f32,
@@ -4426,7 +4438,8 @@ fn starting_pseudo(
         }
         spare.give(std::mem::replace(&mut sc, allowed));
     }
-    let (mut style, _) = compute_element(&sc, parent, extra, rem, vp, cq.units(vp), fonts);
+    let (mut style, _) =
+        compute_element(&sc, parent, extra, rem, vp, cq.units(vp), fonts, palettes);
     inherit_after_change(
         &mut style,
         &sc,
@@ -4625,6 +4638,9 @@ pub(crate) struct Pass<'a, 'o> {
     starting_left: usize,
     /// Position try fallback styles this pass may still compute.
     try_left: usize,
+    /// The `@font-palette-values` rules of `sheets` whose enclosing media conditions match this
+    /// pass, in source order.
+    palettes: Vec<crate::FontPaletteValues>,
 }
 
 /// Most position try fallback styles one [`Pass`] computes; each is one more style computed from
@@ -4653,9 +4669,15 @@ impl<'a, 'o> Pass<'a, 'o> {
         index: RuleIndex<'a>,
         env: Environment,
     ) -> Self {
+        let palettes: Vec<crate::FontPaletteValues> = sheets
+            .iter()
+            .flat_map(|s| s.font_palette_values_with_environment(vp, &env))
+            .cloned()
+            .collect();
         Pass {
             doc,
             sheets,
+            palettes,
             vp,
             env,
             fonts,
@@ -4766,6 +4788,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         let Pass {
             doc,
             sheets,
+            palettes,
             registry,
             index,
             sibling_index,
@@ -4799,6 +4822,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             ..
         } = self;
         let data = doc.element(el)?;
+        let palette_rules: &[crate::FontPaletteValues] = palettes;
         // An element with animated values neither shares nor is shared (its result is not a
         // function of the cascade inputs alone).
         let animated = anim.and_then(|a| a.get(el));
@@ -4943,7 +4967,16 @@ impl<'a, 'o> Pass<'a, 'o> {
                 // Computed in the allocation it is stored in (see `compute_element_into`).
                 let mut style = crate::SharedStyle::new(ComputedStyle::default());
                 let extra = compute_element_into(
-                    &mut style, &cascaded, parent, pextra, rem, vp, cq_units, fonts, false,
+                    &mut style,
+                    &cascaded,
+                    parent,
+                    pextra,
+                    rem,
+                    vp,
+                    cq_units,
+                    fonts,
+                    palette_rules,
+                    false,
                 );
                 *next_id += 1;
                 let source = (shareable && clean).then_some(var_used);
@@ -5082,7 +5115,16 @@ impl<'a, 'o> Pass<'a, 'o> {
                 }
                 let mut fs = ComputedStyle::default();
                 compute_element_into(
-                    &mut fs, &c2, parent, pextra, rem, vp, cq_units, fonts, false,
+                    &mut fs,
+                    &c2,
+                    parent,
+                    pextra,
+                    rem,
+                    vp,
+                    cq_units,
+                    fonts,
+                    palette_rules,
+                    false,
                 );
                 spare.give(c2);
                 if !f.tactic.is_none() {
@@ -5137,7 +5179,16 @@ impl<'a, 'o> Pass<'a, 'o> {
                 );
                 let mut ss = crate::SharedStyle::new(ComputedStyle::default());
                 compute_element_into(
-                    &mut ss, &sc, parent, pextra, rem, vp, cq_units, fonts, false,
+                    &mut ss,
+                    &sc,
+                    parent,
+                    pextra,
+                    rem,
+                    vp,
+                    cq_units,
+                    fonts,
+                    palette_rules,
+                    false,
                 );
                 // The root's box is blockified in its starting style too (the other display
                 // fix-ups, of floats and out-of-flow boxes, are in `compute_element_into`).
@@ -5264,8 +5315,16 @@ impl<'a, 'o> Pass<'a, 'o> {
                 fl_total += 1;
                 fl_used.push(1);
                 is_first_line_root = true;
-                let (fs, fx) =
-                    compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp), fonts);
+                let (fs, fx) = compute_element(
+                    &allowed,
+                    &style,
+                    &extra,
+                    rem,
+                    vp,
+                    cq.units(vp),
+                    fonts,
+                    palette_rules,
+                );
                 Some(Box::new(FirstLineFrame {
                     style: fs,
                     extra: fx,
@@ -5289,9 +5348,27 @@ impl<'a, 'o> Pass<'a, 'o> {
                 fl_total += 1;
                 fl_used[pf.root] += 1;
                 let (fs, fx) = if let Some(cascaded) = cascaded.as_ref().filter(|_| inline) {
-                    compute_element(cascaded, &pf.style, &pf.extra, rem, vp, cq.units(vp), fonts)
+                    compute_element(
+                        cascaded,
+                        &pf.style,
+                        &pf.extra,
+                        rem,
+                        vp,
+                        cq.units(vp),
+                        fonts,
+                        palette_rules,
+                    )
                 } else {
-                    compute_element(&pf.decls, &style, &extra, rem, vp, cq.units(vp), fonts)
+                    compute_element(
+                        &pf.decls,
+                        &style,
+                        &extra,
+                        rem,
+                        vp,
+                        cq.units(vp),
+                        fonts,
+                        palette_rules,
+                    )
                 };
                 Some(Box::new(FirstLineFrame {
                     style: fs,
@@ -5347,7 +5424,16 @@ impl<'a, 'o> Pass<'a, 'o> {
                 &mut *var_budget,
                 &mut *spare,
             );
-            let (mut ps, _) = compute_element(&pc, &style, &extra, rem, vp, cq.units(vp), fonts);
+            let (mut ps, _) = compute_element(
+                &pc,
+                &style,
+                &extra,
+                rem,
+                vp,
+                cq.units(vp),
+                fonts,
+                palette_rules,
+            );
             if which == PseudoElement::Backdrop {
                 spare.give(pc);
                 out.keep_pseudo(el, which, ps, pseudos_before.get(which));
@@ -5397,8 +5483,16 @@ impl<'a, 'o> Pass<'a, 'o> {
             }
             generated_bytes += cost;
             if let Some(f) = &frame {
-                let (mut fps, _) =
-                    compute_element(&pc, &f.style, &f.extra, rem, vp, cq.units(vp), fonts);
+                let (mut fps, _) = compute_element(
+                    &pc,
+                    &f.style,
+                    &f.extra,
+                    rem,
+                    vp,
+                    cq.units(vp),
+                    fonts,
+                    palette_rules,
+                );
                 // Layout uses a second style for generated text on the first
                 // line. Apply the same running values without creating a second
                 // transition record or overwriting its after-change values.
@@ -5412,7 +5506,17 @@ impl<'a, 'o> Pass<'a, 'o> {
             let starting = starting_pseudo(
                 (&mut *index, path, filter, &mut *budget, scopes),
                 (which, &matched, &ps, &style, &extra),
-                (sheets, &mut *cq, vp, rem, fonts, env, doc, el),
+                (
+                    sheets,
+                    palette_rules,
+                    &mut *cq,
+                    vp,
+                    rem,
+                    fonts,
+                    env,
+                    doc,
+                    el,
+                ),
                 (&vars, &*registry, &*hasher, &mut *var_budget, &mut *spare),
                 &mut *starting_left,
                 None,
@@ -5468,12 +5572,30 @@ impl<'a, 'o> Pass<'a, 'o> {
                     allowed[p as usize] = pc[p as usize].take();
                 }
                 spare.give(pc);
-                let (mut ps, _) =
-                    compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp), fonts);
+                let (mut ps, _) = compute_element(
+                    &allowed,
+                    &style,
+                    &extra,
+                    rem,
+                    vp,
+                    cq.units(vp),
+                    fonts,
+                    palette_rules,
+                );
                 let starting = starting_pseudo(
                     (&mut *index, path, filter, &mut *budget, scopes),
                     (PseudoElement::Marker, &matched, &ps, &style, &extra),
-                    (sheets, &mut *cq, vp, rem, fonts, env, doc, el),
+                    (
+                        sheets,
+                        palette_rules,
+                        &mut *cq,
+                        vp,
+                        rem,
+                        fonts,
+                        env,
+                        doc,
+                        el,
+                    ),
                     (&vars, &*registry, &*hasher, &mut *var_budget, &mut *spare),
                     &mut *starting_left,
                     Some(&MARKER_PROPS),
@@ -5547,8 +5669,16 @@ impl<'a, 'o> Pass<'a, 'o> {
                     allowed[p as usize] = pc[p as usize].take();
                 }
                 spare.give(pc);
-                let (ps, _) =
-                    compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp), fonts);
+                let (ps, _) = compute_element(
+                    &allowed,
+                    &style,
+                    &extra,
+                    rem,
+                    vp,
+                    cq.units(vp),
+                    fonts,
+                    palette_rules,
+                );
                 spare.give(allowed);
                 out.keep_pseudo(
                     el,
@@ -5610,8 +5740,16 @@ impl<'a, 'o> Pass<'a, 'o> {
                         declared.push(*p);
                     }
                 }
-                let (ps, _) =
-                    compute_element_letter(&allowed, &style, &extra, rem, vp, cq.units(vp), fonts);
+                let (ps, _) = compute_element_letter(
+                    &allowed,
+                    &style,
+                    &extra,
+                    rem,
+                    vp,
+                    cq.units(vp),
+                    fonts,
+                    palette_rules,
+                );
                 // On the first line the letter inherits from the first-line style.
                 let in_line = frame.as_ref().map(|f| {
                     compute_element_letter(
@@ -5622,6 +5760,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                         vp,
                         cq.units(vp),
                         fonts,
+                        palette_rules,
                     )
                     .0
                 });
@@ -5680,8 +5819,16 @@ impl<'a, 'o> Pass<'a, 'o> {
                     allowed[prop as usize] = pc[prop as usize].take();
                 }
                 spare.give(pc);
-                let (ps, _) =
-                    compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp), fonts);
+                let (ps, _) = compute_element(
+                    &allowed,
+                    &style,
+                    &extra,
+                    rem,
+                    vp,
+                    cq.units(vp),
+                    fonts,
+                    palette_rules,
+                );
                 let has = |p: Prop| allowed[p as usize].is_some();
                 let mark = crate::HighlightStyle {
                     color: has(Prop::Color).then_some(ps.color),
@@ -5742,8 +5889,16 @@ impl<'a, 'o> Pass<'a, 'o> {
                 allowed[Prop::Color as usize] = color;
                 allowed[Prop::BackgroundColor as usize] = background;
                 spare.give(pc);
-                let (ps, _) =
-                    compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp), fonts);
+                let (ps, _) = compute_element(
+                    &allowed,
+                    &style,
+                    &extra,
+                    rem,
+                    vp,
+                    cq.units(vp),
+                    fonts,
+                    palette_rules,
+                );
                 spare.give(allowed);
                 out.set_selection(
                     el,

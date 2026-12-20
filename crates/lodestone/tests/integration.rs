@@ -59,6 +59,8 @@ mod box_shadow;
 mod calc_size;
 #[path = "clip_path.rs"]
 mod clip_path;
+#[path = "color_fonts.rs"]
+mod color_fonts;
 #[path = "color_functions.rs"]
 mod color_functions;
 #[path = "complex_selectors.rs"]
