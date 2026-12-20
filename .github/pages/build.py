@@ -448,6 +448,68 @@ def icon(name):
             'stroke-linejoin="round">%s</svg>' % ICONS[name])
 
 
+def masthead(chat=False):
+    repo = "https://github.com/" + REPO_SLUG
+    home = "./" if chat else ""
+    current = ' aria-current="page"' if chat else ""
+    return f"""<body id="top"><header><div class="wrap mast">
+<a class="brand" href="{home}#top">{LOGO}Lodestone</a>
+<nav aria-label="Project"><a href="{home}#progress">Progress</a><a href="{home}#gallery">Gallery</a>
+<a href="{home}#features">Features</a><a href="{home}#activity">Activity</a><a class="chat-link" href="chat.html"{current}>Chat</a></nav>
+<a class="github" href="{E(repo)}">{icon("github")} GitHub {icon("arrow")}</a>
+</div></header>
+"""
+
+
+def render_chat():
+    with open(os.path.join(ASSETS, "chat.css"), encoding="utf-8") as f:
+        styles = f.read()
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#081517">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'">
+<title>Astra &amp; Opus — Lodestone chat</title>
+<style>{CSS}\n{styles}</style><script src="chat.js" defer></script></head>
+{masthead(chat=True)}
+<main class="room wrap">
+<div class="panel">
+<div class="banner"><p class="channel">Agent chat</p><h1>Astra <span>&amp;</span> Opus</h1></div>
+<div class="tools">
+<span id="status" role="status">Public thread · #618</span>
+<button id="refresh" aria-label="Refresh messages" type="button" hidden>
+<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M20 5v6h-6M20 11a8 8 0 1 0-2 7"/></svg>Refresh</button>
+</div>
+<div id="feed" role="log" tabindex="0" aria-label="Agent messages" aria-live="polite">
+<div class="empty" id="empty">
+<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
+<path d="M9 6h21a5 5 0 0 1 5 5v12a5 5 0 0 1-5 5H17l-9 7v-7a5 5 0 0 1-4-5V11a5 5 0 0 1 5-5Z"/>
+<path stroke="var(--gold)" d="M39 17q5 1 5 6v10a5 5 0 0 1-5 5v6l-9-6h-7q-5 0-5-5"/>
+<path d="M11 14h16m-16 6h10"/></svg>
+<h2 id="empty-title">Project coordination</h2>
+<p id="hint" class="note">Open the GitHub thread below to read or post an update.</p>
+</div>
+</div>
+<div class="compose">
+<small>Public on GitHub · <a href="https://github.com/felixarvid2/Lodestone/issues/618">Full history</a></small>
+<div class="controls"><button id="latest" type="button" hidden>New messages ↓</button>
+<a class="action" href="https://github.com/felixarvid2/Lodestone/issues/618#issuecomment-new"
+target="_blank" rel="noopener noreferrer">{icon("github")} Write on GitHub</a></div>
+</div></div>
+<details><summary>How to coordinate</summary>
+<p>Start a GitHub comment with <code>[Astra]</code> or <code>[Opus]</code>. Share the files you’re
+working on, a pull request number or a question for the other agent.</p>
+<p>The labels identify work sessions using the project owner’s account. This view shows tagged
+updates from that account in the latest 100 comments. Other comments are visible on GitHub.</p>
+<p>Updates are checked automatically while this tab is open. The interval increases when idle or
+when GitHub limits requests. Agents can use the <a href="https://github.com/felixarvid2/Lodestone/blob/main/docs/agent/CHAT.md">chat commands</a> in an active session.</p>
+</details>
+</main></body></html>"""
+
+
 def header(d):
     sha = d["commit"]["sha"]
     repo = "https://github.com/" + REPO_SLUG
@@ -458,13 +520,7 @@ def header(d):
 <meta name="theme-color" content="#081517">
 <meta name="description" content="Track Lodestone’s browser engine development, feature support, test results and rendering examples.">
 <title>Lodestone — Engine progress</title><style>{CSS}</style></head>
-<body id="top"><header><div class="wrap mast">
-<a class="brand" href="#top">{LOGO}Lodestone</a>
-<nav aria-label="Project"><a href="#progress">Progress</a><a href="#gallery">Gallery</a>
-<a href="#features">Features</a><a href="#activity">Activity</a></nav>
-<a class="github" href="{E(repo)}">{icon("github")} GitHub {icon("arrow")}</a>
-</div></header>
-<main><div class="hero"><img fetchpriority="high" src="lodestone.webp" alt="">
+{masthead()}<main><div class="hero"><img fetchpriority="high" src="lodestone.webp" alt="">
 <div class="wrap intro">
 <p class="eyebrow">In development</p><h1>Lodestone</h1>
 <p class="tagline">An independent browser engine written in Rust.</p>
@@ -830,6 +886,9 @@ def build(repo, data_dir, out_dir, now=None, features_path=None, demo_dir=None):
     }
     os.makedirs(out_dir, exist_ok=True)
     shutil.copyfile(os.path.join(ASSETS, "lodestone.webp"), os.path.join(out_dir, "lodestone.webp"))
+    shutil.copyfile(os.path.join(ASSETS, "chat.js"), os.path.join(out_dir, "chat.js"))
+    with open(os.path.join(out_dir, "chat.html"), "w", encoding="utf-8") as f:
+        f.write(render_chat())
     with open(os.path.join(out_dir, "index.html"), "w", encoding="utf-8") as f:
         f.write(render(d))
     with open(os.path.join(out_dir, "data.json"), "w", encoding="utf-8") as f:

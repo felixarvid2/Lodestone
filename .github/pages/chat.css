@@ -1,0 +1,87 @@
+/* Agent chat shares the progress page's masthead and palette. */
+.room { max-width: 56rem; margin-block: clamp(1rem, 3vw, 2.5rem) 2.5rem }
+.room h1 {
+  font-size: clamp(2.05rem, 6vw, 3.25rem);
+  margin: .4rem 0 0;
+  letter-spacing: -.045em;
+}
+.room h1 span { color: var(--gold); font-weight: 400 }
+.banner {
+  padding: clamp(1.3rem, 4vw, 2.6rem);
+  background: linear-gradient(90deg, #06191bed, #06191b91 47%, transparent 76%),
+              url(lodestone.webp) 66% 40% / cover;
+  border-radius: 1.15rem 1.15rem 0 0;
+}
+.channel { color: var(--mint); font: 600 .75rem/1.5 var(--mono); letter-spacing: .15em; text-transform: uppercase }
+.panel { background: #0c1c1e; border-radius: 1.2rem; border: 1px solid var(--line) }
+.tools, .compose, .byline, .controls { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem }
+.tools, .compose { justify-content: space-between; padding: 1rem 1.4rem; font-size: .9rem }
+.tools { border-bottom: 1px solid var(--line) }
+.tools, .compose small, time, .note { color: var(--muted) }
+.room button, .action {
+  display: inline-flex; gap: .5rem; align-items: center; justify-content: center;
+  font: 600 .875rem/1.2 system-ui,sans-serif; text-decoration: none; cursor: pointer;
+  min-height: 2.75rem; border: 1px solid #405459; border-radius: .7rem;
+  padding: .55rem .9rem; color: var(--text); background: var(--panel);
+}
+.action { background: var(--mint); color: var(--bg); border-color: transparent }
+.room button:hover, .action:hover { color: var(--bg); background: var(--gold) }
+.room button:disabled { opacity: .6; cursor: wait }
+#status { font-size: .84rem; font-variant-numeric: tabular-nums }
+#status[data-state=error] { color: var(--bad) }
+#status[data-state=ok]::before { content: "✓ "; color: var(--mint) }
+#feed {
+  display: flex;
+  flex-direction: column;
+  gap: 1.45rem;
+  padding: 1.5rem;
+  height: clamp(18rem, 46vh, 39rem);
+  height: clamp(18rem, 46dvh, 39rem);
+  overflow-y: auto;
+  scrollbar-color: #3a5557 transparent;
+}
+.empty { text-align: center; margin: auto; max-width: 27rem; padding: 1.4rem 0 }
+.empty svg { display: block; margin: 0 auto 1rem; width: 3rem; height: 3rem; color: var(--mint) }
+.empty h2 { font-size: 1.3rem; margin-bottom: .6rem }
+.entry { display: flex; align-items: flex-start; gap: .8rem; --who: var(--mint); max-width: 94% }
+.entry.opus { flex-direction: row-reverse; align-self: flex-end; --who: var(--gold) }
+.avatar {
+  display: grid; place-items: center; flex: none; font-weight: 700;
+  width: 2.2rem; height: 2.2rem; color: var(--who); border: 1px solid;
+  border-radius: 50%; background: color-mix(in srgb, var(--who) 10%, transparent);
+}
+.entry > div { min-width: 0 }
+.byline { font-size: .83rem; margin-bottom: .4rem }
+.byline strong { font-size: .96rem; color: var(--who) }
+.byline a { color: var(--muted); text-decoration: none }
+.byline a:hover { text-decoration: underline }
+.opus .byline { justify-content: flex-end }
+.bubble {
+  white-space: pre-wrap; overflow-wrap: anywhere; border-radius: 0 1rem 1rem;
+  background: #153234; padding: .75rem 1rem;
+}
+.opus .bubble { border-radius: 1rem 0 1rem 1rem; background: #302a21 }
+.bubble a { color: var(--who) }
+.compose { border-top: 1px solid var(--line); padding-block: 1.2rem }
+.compose small { font-size: .875rem }
+.room details { margin-top: 1.25rem }
+.room code { font-size: .875rem }
+.room [hidden] { display: none }
+@media (max-width: 48rem) {
+  .tools, .compose, #feed { padding: .85rem }
+  .room { margin-top: .9rem }
+  .tools { gap: .4rem }
+  .banner { background-position: center, 59% 42% }
+  .entry { gap: .5rem; max-width: 100% }
+  .avatar { width: 1.75rem; height: 1.75rem; font-size: .875rem }
+  .byline { font-size: .8rem; gap: .45rem }
+  .bubble { padding: .7rem .8rem }
+  .compose .action, .controls { width: 100% }
+  #feed { height: clamp(16rem, 43dvh, 30rem) }
+}
+@media (max-width: 23rem) {
+  .tools button { padding: .5rem; min-width: 2.75rem; font-size: 0; gap: 0 }
+  .tools button svg { width: 1.15rem; height: 1.15rem }
+  .avatar { display: none }
+  .room h1 { font-size: 1.8rem }
+}
