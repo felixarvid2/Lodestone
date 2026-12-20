@@ -628,15 +628,16 @@ impl App {
         else {
             return false;
         };
-        let (dx, dy) = match delta {
-            MouseScrollDelta::LineDelta(x, y) => (-x * LINE_PX, -y * LINE_PX),
+        // A wheel that moves in lines glides; a touchpad's pixels follow the fingers.
+        let (dx, dy, smooth) = match delta {
+            MouseScrollDelta::LineDelta(x, y) => (-x * LINE_PX, -y * LINE_PX, true),
             MouseScrollDelta::PixelDelta(p) => {
                 let scale = gpu.scale();
-                (-(p.x as f32) / scale, -(p.y as f32) / scale)
+                (-(p.x as f32) / scale, -(p.y as f32) / scale, false)
             }
         };
         let (x, y) = self.pointer;
-        dx == 0.0 && gpu.wheel(x, y, dy)
+        dx == 0.0 && gpu.wheel(x, y, dy, smooth)
     }
 
     /// Reads the compositor thread's news: the view adopts the offset it scrolled to, and a

@@ -21,9 +21,16 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 /// Device pixels of tiles rasterized around the viewport, so a short scroll finds them ready.
 pub const PREFETCH: u32 = TILE_SIZE;
+
+/// How long a [`CompositorThread::smooth_wheel_at`] scroll takes (ease-out).
+pub const SMOOTH_SCROLL: Duration = Duration::from_millis(150);
+
+/// How often an animated scroll steps when no message wakes the thread first.
+const ANIMATION_TICK: Duration = Duration::from_millis(8);
 
 /// Most raster threads a [`CompositorThread`] starts.
 pub const MAX_RASTER_THREADS: usize = 4;
@@ -114,7 +121,12 @@ pub enum CompositorEvent {
 enum Msg {
     Commit(Box<Commit>),
     ScrollBy(i32),
-    WheelAt(i32, i32, i32),
+    WheelAt {
+        x: i32,
+        y: i32,
+        dy: i32,
+        smooth: bool,
+    },
     Resize(u32, u32),
     Redraw,
     Tiles(Vec<RasteredTile>),
@@ -327,6 +339,7 @@ impl CompositorThread {
                     events: event_tx,
                     waker,
                     failed: false,
+                    glide: None,
                 };
                 state.run(rx);
             })
@@ -370,7 +383,24 @@ impl CompositorThread {
     /// the page unless the point is over a [`Commit::wheel_regions`] box, and reports what it
     /// did with [`CompositorEvent::Wheel`].
     pub fn wheel_at(&self, x: i32, y: i32, dy: i32) {
-        let _ = self.tx.send(Msg::WheelAt(x, y, dy));
+        let _ = self.tx.send(Msg::WheelAt {
+            x,
+            y,
+            dy,
+            smooth: false,
+        });
+    }
+
+    /// As [`wheel_at`](Self::wheel_at), but the page glides to its new offset over
+    /// [`SMOOTH_SCROLL`] (for a wheel that moves in lines). Another wheel while it glides adds
+    /// to where it is going.
+    pub fn smooth_wheel_at(&self, x: i32, y: i32, dy: i32) {
+        let _ = self.tx.send(Msg::WheelAt {
+            x,
+            y,
+            dy,
+            smooth: true,
+        });
     }
 
     /// The output's new size in device px.
@@ -420,6 +450,30 @@ struct State {
     events: Sender<CompositorEvent>,
     waker: Arc<dyn Fn() + Send + Sync>,
     failed: bool,
+    /// A smooth wheel scroll under way.
+    glide: Option<Glide>,
+}
+
+/// A scroll from `from` to `to` (device px) over [`SMOOTH_SCROLL`] from `start`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Glide {
+    from: i32,
+    to: i32,
+    start: Instant,
+}
+
+impl Glide {
+    /// The offset at `now` (ease-out cubic), and whether the glide is over.
+    fn at(&self, now: Instant) -> (i32, bool) {
+        let t =
+            now.saturating_duration_since(self.start).as_secs_f32() / SMOOTH_SCROLL.as_secs_f32();
+        if t >= 1.0 {
+            return (self.to, true);
+        }
+        let eased = 1.0 - (1.0 - t).powi(3);
+        let y = self.from as f32 + (self.to - self.from) as f32 * eased;
+        (y.round() as i32, false)
+    }
 }
 
 impl Drop for State {
@@ -434,9 +488,21 @@ impl State {
         if let Output::Window(surface) = &mut self.output {
             surface.resize(&self.compositor, self.size.0, self.size.1);
         }
-        while let Ok(first) = rx.recv() {
+        loop {
+            // While a glide is under way, wake up for its next step.
+            let first = match self.glide {
+                Some(_) => match rx.recv_timeout(ANIMATION_TICK) {
+                    Ok(msg) => Some(msg),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                },
+                None => match rx.recv() {
+                    Ok(msg) => Some(msg),
+                    Err(_) => return,
+                },
+            };
             // Take everything queued, so a burst of wheel events makes one frame.
-            let mut batch = vec![first];
+            let mut batch: Vec<Msg> = first.into_iter().collect();
             batch.extend(rx.try_iter());
             let mut draw = false;
             for msg in batch {
@@ -447,7 +513,7 @@ impl State {
                         draw = true;
                     }
                     Msg::ScrollBy(dy) => draw |= self.scroll_by(dy),
-                    Msg::WheelAt(x, y, dy) => draw |= self.wheel_at(x, y, dy),
+                    Msg::WheelAt { x, y, dy, smooth } => draw |= self.wheel_at(x, y, dy, smooth),
                     Msg::Resize(w, h) => {
                         self.size = (w, h);
                         if let Output::Window(surface) = &mut self.output {
@@ -468,11 +534,24 @@ impl State {
                     }
                 }
             }
+            draw |= self.step(Instant::now());
             if draw && !self.failed {
                 self.frame();
             }
             (self.waker)();
         }
+    }
+
+    /// Moves a glide on to where it is at `now`; whether the offset changed.
+    fn step(&mut self, now: Instant) -> bool {
+        let Some(glide) = self.glide else {
+            return false;
+        };
+        let (y, done) = glide.at(now);
+        if done {
+            self.glide = None;
+        }
+        self.scroll_to(y)
     }
 
     fn commit(&mut self, c: Commit) {
@@ -495,13 +574,20 @@ impl State {
                 self.scroll.1 = self.scroll.1.clamp(0, max.max(0));
             }
             // The view saw every scroll (or scrolls the page itself): it leads.
-            _ => self.scroll.1 = c.scroll.1,
+            _ => {
+                // A view that moved the page elsewhere stops a glide (a pixel of rounding
+                // between device and CSS px does not).
+                if self.limit.is_none() || (c.scroll.1 - self.scroll.1).abs() > 1 {
+                    self.glide = None;
+                }
+                self.scroll.1 = c.scroll.1;
+            }
         }
     }
 
     /// A wheel at the viewport point `(x, y)`: scrolls unless the view must take it; whether
     /// the offset changed.
-    fn wheel_at(&mut self, x: i32, y: i32, dy: i32) -> bool {
+    fn wheel_at(&mut self, x: i32, y: i32, dy: i32, smooth: bool) -> bool {
         let (px, py) = (
             x as i64 + self.scroll.0 as i64,
             y as i64 + self.scroll.1 as i64,
@@ -513,18 +599,44 @@ impl State {
             && self.limit.is_some()
             && self.compositor.scene().is_some_and(|s| s.threaded());
         let _ = self.events.send(CompositorEvent::Wheel { x, y, dy, taken });
-        taken && self.scroll_by(dy)
+        if !taken {
+            return false;
+        }
+        if !smooth {
+            return self.scroll_by(dy);
+        }
+        // Glide from here to where the page was going plus `dy`.
+        let goal = self
+            .glide
+            .map_or(self.scroll.1, |g| g.to)
+            .saturating_add(dy);
+        let to = goal.clamp(0, self.limit.unwrap_or(0).max(0));
+        self.glide = (to != self.scroll.1).then(|| Glide {
+            from: self.scroll.1,
+            to,
+            start: Instant::now(),
+        });
+        false
     }
 
-    /// Scrolls by `dy` within the limit; whether the offset changed.
+    /// Scrolls by `dy` within the limit (from where a glide was going, which it ends);
+    /// whether the offset changed.
     fn scroll_by(&mut self, dy: i32) -> bool {
+        let from = self.glide.take().map_or(self.scroll.1, |g| g.to);
+        self.scroll_to(from.saturating_add(dy))
+    }
+
+    /// Scrolls to `y` within the limit and reports it; whether the offset changed.
+    fn scroll_to(&mut self, y: i32) -> bool {
         let Some(max) = self.limit else {
+            self.glide = None;
             return false;
         };
         if !self.compositor.scene().is_some_and(|s| s.threaded()) {
+            self.glide = None;
             return false;
         }
-        let y = self.scroll.1.saturating_add(dy).clamp(0, max.max(0));
+        let y = y.clamp(0, max.max(0));
         if y == self.scroll.1 {
             return false;
         }
@@ -592,6 +704,30 @@ mod tests {
 
     fn key(col: i32, row: i32) -> TileKey {
         TileKey { layer: 0, col, row }
+    }
+
+    #[test]
+    fn a_glide_eases_out_to_its_goal() {
+        let start = Instant::now();
+        let g = Glide {
+            from: 100,
+            to: 300,
+            start,
+        };
+        assert_eq!(g.at(start), (100, false));
+        // Ease-out: past the middle of the way at half the time.
+        let (half, done) = g.at(start + SMOOTH_SCROLL / 2);
+        assert!(!done && half > 200 && half < 300, "{half}");
+        assert_eq!(g.at(start + SMOOTH_SCROLL), (300, true));
+        assert_eq!(g.at(start + SMOOTH_SCROLL * 3), (300, true));
+        // Upwards too.
+        let up = Glide {
+            from: 300,
+            to: 100,
+            start,
+        };
+        let (y, _) = up.at(start + SMOOTH_SCROLL / 2);
+        assert!(y < 200 && y > 100, "{y}");
     }
 
     #[test]

@@ -795,6 +795,32 @@ fn a_wheel_over_a_scrollable_box_goes_back_to_the_view() {
 }
 
 #[test]
+fn a_smooth_wheel_glides_to_its_offset_and_a_second_one_adds_to_it() {
+    let mut v = view(320, 240, 1.0, PAGE);
+    let (t, commit, vp) = thread_for(&mut v);
+    let (scene, fonts) = (commit.scene.clone(), commit.fonts.clone().unwrap());
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    complete_frame(&t, 0, &mut scrolled);
+    t.smooth_wheel_at(10, 100, 120);
+    t.smooth_wheel_at(10, 100, 80);
+    let frame = complete_frame(&t, 200, &mut scrolled);
+    // Every step went down, and the glide ended where both wheels together lead.
+    assert!(scrolled.windows(2).all(|w| w[0] < w[1]), "{scrolled:?}");
+    assert_eq!(scrolled.last(), Some(&200));
+    let at = Viewport {
+        scroll_y: 200,
+        ..vp
+    };
+    assert_exact(&frame, &scene, &fonts, at, 0, "after the glide");
+    // An instant scroll during a glide starts from where the glide was going.
+    t.smooth_wheel_at(10, 100, 100);
+    t.scroll_by(-50);
+    complete_frame(&t, 250, &mut scrolled);
+    assert_eq!(scrolled.last(), Some(&250));
+}
+
+#[test]
 fn a_stale_commit_does_not_undo_the_threads_scrolling() {
     let mut v = view(320, 240, 1.0, PAGE);
     let (t, commit, vp) = thread_for(&mut v);

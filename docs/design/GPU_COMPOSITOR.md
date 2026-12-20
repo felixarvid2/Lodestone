@@ -119,6 +119,11 @@ of M5.
   view had adopted when it painted (`Commit::seen`). A commit that has not seen the thread's last
   scroll does not move the page back; once it has, the view leads again, wherever a script or a
   key scrolled it since.
+- **Smooth wheels**: a wheel that moves in lines (`CompositorThread::smooth_wheel_at`) glides to
+  its offset over 150 ms, easing out, one `Scrolled` event per step (the thread wakes every 8 ms
+  while it glides). Another wheel adds to where the glide is going, an instant scroll starts from
+  there, and a commit that moved the page elsewhere stops it. A touchpad's pixel deltas scroll at
+  once.
 - **The scrollbar thumb**: the shell's overlay scrollbars would make every long page depend on
   the offset. When the viewport's bar (the last one painted) is unclipped and has a transparent
   track, `PaintSnapshot::thumb` names its items and how far it moves per pixel of scroll. The
@@ -148,7 +153,8 @@ at the scrolled offset.
 
 Limits: input that is not a compositor scroll (keys, wheels over scrollable boxes, clicks) waits
 for the worker, as it must: it can change what the page shows. Keys, scrollbar
-dragging, smooth scrolling and horizontal scrolling go through the view. Each view scroll that
+dragging, script-driven smooth scrolling (`scroll-behavior`) and horizontal scrolling go through
+the view. Each view scroll that
 patches the scrollbar copies the display list while the compositor holds it.
 
 ## Damage tracking
@@ -194,7 +200,7 @@ rotated box differs between a 240 and a 250 pixel tall frame at the same scroll 
 ## Next steps
 
 1. **More off-thread scrolling**: scrollable boxes scrolled on the compositor (a layer per box,
-   instead of handing their wheels to the view), frames, keyboard and smooth scrolling.
+   instead of handing their wheels to the view), frames and keyboard scrolling.
 2. **Compositor-side scrollbars and sticky boxes**, so those pages scroll off the main thread.
 3. **Horizontal damage** (only the changed tiles of a row).
 4. **Layers for transforms and opacity**: transitions of `transform` and `opacity` animate on the

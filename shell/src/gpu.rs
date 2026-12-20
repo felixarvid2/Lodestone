@@ -209,8 +209,8 @@ impl GpuPresenter {
 
     /// Sends a wheel of `dy` CSS px at the viewport point `(x, y)` (CSS px) to the compositor
     /// thread if the page lets it scroll; `false` sends the wheel to the view instead. The
-    /// thread may still hand it back ([`News::wheels`]).
-    pub fn wheel(&mut self, x: f32, y: f32, dy: f32) -> bool {
+    /// thread may still hand it back ([`News::wheels`]). `smooth`: the page glides there.
+    pub fn wheel(&mut self, x: f32, y: f32, dy: f32, smooth: bool) -> bool {
         let (limit, scale) = {
             let c = self.lock();
             (c.limit, c.scale)
@@ -219,8 +219,13 @@ impl GpuPresenter {
             return false;
         }
         let device = |v: f32| (v * scale).round() as i32;
-        if device(dy) != 0 {
-            self.thread.wheel_at(device(x), device(y), device(dy));
+        let (x, y, dy) = (device(x), device(y), device(dy));
+        if dy != 0 {
+            if smooth {
+                self.thread.smooth_wheel_at(x, y, dy);
+            } else {
+                self.thread.wheel_at(x, y, dy);
+            }
         }
         true
     }
