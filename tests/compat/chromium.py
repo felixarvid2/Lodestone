@@ -1,4 +1,4 @@
-"""Run shared part 30, event listener and attribute probes.
+"""Run shared part 30, event listener, attribute and IndexedDB probes.
 
 Requires Playwright for Python and a local chromium or google-chrome.
 The page and all its data live only in a fresh browser context.
@@ -37,6 +37,20 @@ def main():
             raise SystemExit(1)
         output = []
         page.on("console", lambda msg: output.append(msg.text))
+        reads = Path(__file__).with_name("indexed-reads.js").read_text(encoding="utf-8")
+        page.evaluate("() => " + reads)
+        print(*output, sep="\n")
+        if output != [
+            "bulk true true 2:5:2,2:3:2",
+            "snapshot 2 1",
+            "unique 3,1 1,2",
+            "counts 1,2,4 4,2 3",
+            "next 1:1,1:4,2:5",
+            "prev 2:5,2:3,1:2,1:1",
+            "dedup 2:3,1:1",
+        ]:
+            raise SystemExit(1)
+        output.clear()
         page.add_script_tag(content="window.probes = " + source)
         page.evaluate("() => {window.probes.then(() => window.finished = true)}")
         page.wait_for_function("() => window.finished", timeout=15000)

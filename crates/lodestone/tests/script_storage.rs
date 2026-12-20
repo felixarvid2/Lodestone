@@ -1318,3 +1318,140 @@ add();
         ],
     );
 }
+
+#[test]
+fn indexeddb_bulk_reads_and_cursor_positions_match_chromium() {
+    check_handles(
+        include_str!("../../../tests/compat/indexed-reads.js"),
+        &[
+            "bulk true true 2:5:2,2:3:2",
+            "snapshot 2 1",
+            "unique 3,1 1,2",
+            "counts 1,2,4 4,2 3",
+            "next 1:1,1:4,2:5",
+            "prev 2:5,2:3,1:2,1:1",
+            "dedup 2:3,1:1",
+        ],
+    );
+}
+
+#[test]
+fn indexeddb_read_options_validate_in_order_and_keep_positional_keys() {
+    check_handles(
+        r#"
+        const q=indexedDB.open("options");
+        q.onupgradeneeded=()=>{
+            const s=q.result.createObjectStore('t');
+            const buf=new Uint8Array([5,6,7]).subarray(1,2);
+            s.put("bin",buf); s.put("date",new Date(5)); s.put("arr",[1]); s.put("n",4);
+            for(const k of [buf,new Date(5),[1],IDBKeyRange.only(4)]){
+                Object.defineProperty(k,"query",{get(){throw Error("options read")}});
+                s.getAll(k,1).onsuccess=e=>console.log(e.target.result.join());
+            }
+            const seq=[];
+            const opts=new Proxy({direction:"prev",count:2,query:null},{
+                get(t,k){seq.push(k);return t[k]}
+            });
+            s.getAll(opts,1).onsuccess=e=>console.log(seq.join(),e.target.result.join());
+            console.log([NaN,Infinity,-1,4294967296].map(n=>attempt(()=>s.getAll(null,n))).join());
+            console.log(attempt(()=>s.getAllRecords(1)),attempt(()=>s.getAllKeys({direction:"invalid"})),
+                attempt(()=>new IDBRecord()),attempt(()=>Object.getOwnPropertyDescriptor(IDBRecord.prototype,"value").get.call({})));
+            s.getAll(null,"1.7").onsuccess=e=>console.log(e.target.result.join());
+        }"#,
+        &[
+            "TypeError,TypeError,TypeError,TypeError",
+            "TypeError TypeError TypeError TypeError",
+            "bin",
+            "date",
+            "arr",
+            "n",
+            "count,direction,query arr,bin",
+            "n",
+        ],
+    );
+}
+
+#[test]
+fn indexeddb_cursor_pair_guards_and_reentrant_conversion() {
+    check_handles(
+        r#"
+        const q=indexedDB.open("guard");
+        q.onupgradeneeded=()=>{
+            const s=q.result.createObjectStore("items"), i=s.createIndex("type","type");
+            for(let k=1;k<=3;k++)s.put({type:1},k);
+            for(const r of [s.openKeyCursor(), i.openCursor(null,"nextunique")])
+                r.onsuccess=()=>console.log(attempt(()=>r.result.continuePrimaryKey(2,2)));
+            const r=i.openKeyCursor();
+            r.onsuccess=()=>{
+                const c=r.result;
+                if(c.primaryKey!==1){console.log(c.primaryKey);return}
+                console.log(attempt(()=>c.continuePrimaryKey(1)),
+                    attempt(()=>c.continuePrimaryKey(1,1)),attempt(()=>c.continuePrimaryKey(0,5)),
+                    attempt(()=>c.continuePrimaryKey(2,undefined)));
+                const key=[2];
+                Object.defineProperty(key,0,{get(){c.continuePrimaryKey(1,3);return 2}});
+                console.log(attempt(()=>c.continuePrimaryKey(key,2)));
+            };
+        }"#,
+        &[
+            "InvalidAccessError",
+            "InvalidAccessError",
+            "TypeError DataError DataError DataError",
+            "InvalidStateError",
+            "3",
+        ],
+    );
+}
+
+#[test]
+fn indexeddb_cursor_fields_are_stable_but_do_not_control_seeks() {
+    check_handles(
+        r#"
+        const q=indexedDB.open("identity");
+        q.onupgradeneeded=()=>{
+            const s=q.result.createObjectStore('t'), ix=s.createIndex('by','a');
+            for(const k of [3,1,2])s.add({a:[5]},[k]);
+            const r=ix.openCursor();
+            let last;
+            r.onsuccess=()=>{
+                const c=r.result;
+                if(!c){
+                    console.log(last.key[0],last.primaryKey[0],last.value.a[0],attempt(()=>last.continue()));
+                    return;
+                }
+                console.log(c.key===c.key, c.primaryKey===c.primaryKey, c.value===c.value,
+                    c.primaryKey[0],c.value.a[0],c.value.a===c.key);
+                c.key[0]=42; c.primaryKey[0]=67; c.value.a[0]=88;
+                last=c;
+                c.continue();
+            };
+        }"#,
+        &[
+            "true true true 1 5 false",
+            "true true true 2 5 false",
+            "true true true 3 5 false",
+            "42 67 88 InvalidStateError",
+        ],
+    );
+}
+
+#[test]
+fn indexeddb_records_hold_distinct_values_from_the_read_snapshot() {
+    check_handles(
+        r#"
+        const q=indexedDB.open("record-snapshot");
+        q.onupgradeneeded=()=>{
+            const s=q.result.createObjectStore('t'), ix=s.createIndex("tags","tags",{multiEntry:true});
+            s.put({tags:["b","a","a"],object:{x:1}},[7]);
+            const batch=ix.getAllRecords({count:4294967295});
+            s.put({tags:["c"],object:{x:2}},[7]).onsuccess=()=>{
+                const [a,b]=batch.result;
+                a.primaryKey[0]=8; a.value.object.x=3;
+                console.log(batch.result.length,a.key,b.key,a.primaryKey===a.primaryKey,
+                    b.primaryKey[0],a.value.object.x,b.value.object.x);
+                s.get([7]).onsuccess=e=>console.log(e.target.result.object.x);
+            };
+        }"#,
+        &["2 a b true 7 3 1", "2"],
+    );
+}
