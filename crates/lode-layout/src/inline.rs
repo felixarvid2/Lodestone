@@ -1276,6 +1276,14 @@ impl<T: TextSystem> InlineContext<'_, T> {
     /// The decoration lines of one fragment with font `f` on `baseline`, whole px, `width`
     /// wide, shaped at `ink_size`. Where `text-decoration-skip-ink` asks for it, a line is cut
     /// around the ink of `glyphs` that crosses it.
+    ///
+    /// In a vertical writing mode (`self.vertical`) the layout is transposed (see
+    /// [`crate::vertical`]): the transposed top side maps to the physical right (the line-over
+    /// side) and the transposed bottom side to the physical left (the line-under side) in both
+    /// `vertical-rl` and `vertical-lr` (CSS Writing Modes 4 §6.4). So the overline is on the
+    /// right and the underline on the left by default. `text-underline-position: left | right`
+    /// picks the physical side of the underline, aligned as for `under`, and when it puts the
+    /// underline on the over side the overline moves to the under side.
     fn decoration_lines(
         &self,
         decorations: &[TextDecoration],
@@ -1292,11 +1300,12 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let fm = self.text.metrics(f.font, f.size);
         let ascent = finite(fm.ascent);
         let descent = finite(fm.descent);
+        let vertical = self.vertical;
         let mut out = Vec::new();
         for d in decorations {
             // `auto` and `from-font` use the font's metric of the kind of line; lengths are
             // used as given and percentages are of 1em of this fragment's font.
-            let line = |kind, top: f32, font_thickness: f32| {
+            let thickness_of = |font_thickness: f32| -> f32 {
                 let thickness = match d.thickness {
                     TextDecorationThickness::Auto | TextDecorationThickness::FromFont => {
                         font_thickness
@@ -1304,21 +1313,21 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     TextDecorationThickness::Px(v) => v,
                     TextDecorationThickness::Em(v) => v * f.size,
                 };
-                DecorationLine {
-                    kind,
-                    color: d.color,
-                    style: d.style,
-                    x: 0.0,
-                    width,
-                    y: finite(top.round()),
-                    thickness: finite(thickness.round()).clamp(1.0, MAX_DECORATION_THICKNESS),
-                }
+                finite(thickness.round()).clamp(1.0, MAX_DECORATION_THICKNESS)
+            };
+            let line = |kind, top: f32, font_thickness: f32| DecorationLine {
+                kind,
+                color: d.color,
+                style: d.style,
+                x: 0.0,
+                width,
+                y: finite(top.round()),
+                thickness: thickness_of(font_thickness),
             };
             if d.line.underline {
                 // `auto` offset: the font's underline position (below the descent for
                 // `under`). A given offset is measured from the baseline, or from the
                 // descent for `under`; positive moves the line down, negative up.
-                let under = d.underline_position == TextUnderlinePosition::Under;
                 let given = match d.underline_offset {
                     TextUnderlineOffset::Auto => None,
                     TextUnderlineOffset::Px(v) => Some(v),
@@ -1326,10 +1335,43 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 };
                 let given =
                     given.map(|v| finite(v).clamp(-MAX_UNDERLINE_OFFSET, MAX_UNDERLINE_OFFSET));
-                let top = match (under, given) {
-                    (false, None) => baseline + finite(dm.underline_offset),
-                    (false, Some(v)) => baseline + v,
-                    (true, v) => baseline + descent + v.unwrap_or(0.0),
+                let top = match vertical {
+                    None => {
+                        let under = d.underline_position == TextUnderlinePosition::Under;
+                        match (under, given) {
+                            (false, None) => baseline + finite(dm.underline_offset),
+                            (false, Some(v)) => baseline + v,
+                            (true, v) => baseline + descent + v.unwrap_or(0.0),
+                        }
+                    }
+                    Some(_) => {
+                        use lode_css::TextUnderlinePosition as P;
+                        let thickness = thickness_of(finite(dm.underline_thickness));
+                        // Physical right is the transposed top (the over side), physical left
+                        // the bottom (the under side): `auto` and `under` stay on the under
+                        // side, `left` and `right` pick the physical side.
+                        let side_right = d.underline_position == P::Right;
+                        // `under`, `left` and `right` align against the text edge; `auto`
+                        // measures a given offset from the baseline.
+                        let edge = d.underline_position != P::Auto;
+                        if side_right {
+                            if edge {
+                                baseline - ascent - given.unwrap_or(0.0) - thickness
+                            } else {
+                                match given {
+                                    Some(v) => baseline - v - thickness,
+                                    None => baseline - finite(dm.underline_offset) - thickness,
+                                }
+                            }
+                        } else if edge {
+                            baseline + descent + given.unwrap_or(0.0)
+                        } else {
+                            match given {
+                                Some(v) => baseline + v,
+                                None => baseline + finite(dm.underline_offset),
+                            }
+                        }
+                    }
                 };
                 push_decoration(
                     &mut out,
@@ -1342,7 +1384,21 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 );
             }
             if d.line.overline {
-                let top = baseline - ascent;
+                let top = match vertical {
+                    None => baseline - ascent,
+                    Some(_) => {
+                        use lode_css::TextUnderlinePosition as P;
+                        // The over side is the right (the transposed top) in both vertical
+                        // modes; an underline forced to the right (`right`) is on the over
+                        // side, so the overline moves to the under side (the left).
+                        let on_right = d.underline_position != P::Right;
+                        if on_right {
+                            baseline - ascent
+                        } else {
+                            baseline + descent - thickness_of(finite(dm.underline_thickness))
+                        }
+                    }
+                };
                 push_decoration(
                     &mut out,
                     d.skip_ink,
@@ -2682,14 +2738,24 @@ impl<T: TextSystem> InlineContext<'_, T> {
             let decorations =
                 self.decoration_lines(&style.text_decorations, f, base, &glyphs, ink_size, width);
             let text = text.get(para);
-            let emphasis = crate::emphasis::marks(
-                self.text,
-                style,
-                text,
-                &glyphs,
-                Point { x: pen, y: base },
-                (f.size, f.ascent, f.descent),
-            );
+            let emphasis = match self.vertical {
+                None => crate::emphasis::marks(
+                    self.text,
+                    style,
+                    text,
+                    &glyphs,
+                    Point { x: pen, y: base },
+                    (f.size, f.ascent, f.descent),
+                ),
+                Some(_) => crate::emphasis::marks_vertical(
+                    self.text,
+                    style,
+                    text,
+                    &glyphs,
+                    Point { x: pen, y: base },
+                    (f.size, f.ascent, f.descent),
+                ),
+            };
             let vertical = self.vertical.map(|_| crate::VerticalText {
                 upright: crate::vertical::upright_glyphs(text, &glyphs, style.text_orientation),
                 center: 0.0,

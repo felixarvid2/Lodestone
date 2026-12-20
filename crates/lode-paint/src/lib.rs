@@ -3434,6 +3434,69 @@ fn decoration_strokes(
     }
 }
 
+/// The rectangles that draw one vertical decoration line of width `t`, running from `y` to
+/// `y + length` with its left edge at `x`, for `style`: the column-wise counterpart of
+/// [`decoration_strokes`] (solid one rectangle, double two `t` apart, dotted/dashed/wavy along
+/// the line, at most [`MAX_DECORATION_SEGMENTS`] rectangles).
+fn decoration_strokes_vertical(
+    x: f32,
+    y: f32,
+    length: f32,
+    t: f32,
+    style: lode_css::TextDecorationStyle,
+) -> Vec<Rect> {
+    use lode_css::TextDecorationStyle as S;
+    let rect = |y0: f32, h: f32, x0: f32| Rect {
+        x: x0,
+        y: y0,
+        width: t,
+        height: h,
+    };
+    let end = y + length;
+    let scale = |period: f32| {
+        let n = (length / period).ceil();
+        if n > MAX_DECORATION_SEGMENTS as f32 {
+            n / MAX_DECORATION_SEGMENTS as f32
+        } else {
+            1.0
+        }
+    };
+    match style {
+        S::Solid => vec![rect(y, length, x)],
+        S::Double => vec![rect(y, length, x), rect(y, length, x + 2.0 * t)],
+        S::Dotted | S::Dashed => {
+            let (piece, period) = if style == S::Dotted {
+                (t, 2.0 * t)
+            } else {
+                (3.0 * t, 4.0 * t)
+            };
+            let k = scale(period);
+            let (piece, period) = (piece * k, period * k);
+            let mut out = Vec::new();
+            let mut sy = y;
+            while sy < end && out.len() < MAX_DECORATION_SEGMENTS {
+                out.push(rect(sy, piece.min(end - sy), x));
+                sy += period;
+            }
+            out
+        }
+        S::Wavy => {
+            let step = t * scale(t);
+            let h = (t / 2.0).round().max(1.0);
+            let mut out = Vec::new();
+            let mut sy = y;
+            let mut i = 0usize;
+            while sy < end && out.len() < MAX_DECORATION_SEGMENTS {
+                let phase = [0.0, 1.0, 2.0, 1.0][i % 4];
+                out.push(rect(sy, step.min(end - sy), x + phase * h));
+                sy += step;
+                i += 1;
+            }
+            out
+        }
+    }
+}
+
 /// A fragment with a selected span (see [`lode_layout::TextSelection`]): the highlight fills the
 /// span's interval over the line's height, behind everything the fragment paints; with a
 /// highlight text colour, the glyphs inside the interval are painted with it and the rest of the
@@ -3599,14 +3662,22 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
         x: at.x + f.origin.x,
         y: at.y + f.origin.y,
     };
+    let vertical = f.vertical.is_some();
     let decoration = |out: &mut ListBuilder, d: &lode_layout::DecorationLine| {
         let color = fade(d.color, opacity);
         let positive = |v: f32| v.is_finite() && v > 0.0;
         if color.is_transparent() || !positive(f.width) || !positive(d.thickness) {
             return;
         }
-        let left = origin.x + d.x;
-        for rect in decoration_strokes(left, d.width, at.y + d.y, d.thickness, d.style) {
+        let rects = if vertical {
+            // A vertical column: `d.y` is the physical x of the line's left edge (relative to
+            // `at`), `d.x` the start along the line from the fragment's origin, `d.width` the
+            // length and `d.thickness` the width.
+            decoration_strokes_vertical(at.x + d.y, origin.y + d.x, d.width, d.thickness, d.style)
+        } else {
+            decoration_strokes(origin.x + d.x, d.width, at.y + d.y, d.thickness, d.style)
+        };
+        for rect in rects {
             out.push(
                 DisplayItem::Decoration {
                     kind: d.kind,
@@ -3617,7 +3688,6 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
             );
         }
     };
-    let vertical = f.vertical.is_some();
     if !f.shadows.is_empty() && !vertical {
         let lines: Vec<Rect> = f
             .decorations
@@ -3663,7 +3733,7 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
     for d in f
         .decorations
         .iter()
-        .filter(|d| d.kind != DecorationKind::LineThrough && !vertical)
+        .filter(|d| d.kind != DecorationKind::LineThrough)
     {
         decoration(out, d);
     }
@@ -3699,7 +3769,8 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
         },
         extent,
     );
-    // `text-emphasis` marks: one more text item (no shadow, no skew).
+    // `text-emphasis` marks: one more text item (no shadow, no skew). In a vertical column the
+    // marks are upright glyphs advancing down the column beside the characters.
     if let Some(m) = &f.emphasis {
         let color = fade(m.color, opacity);
         let m_origin = Point {
@@ -3707,36 +3778,53 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
             y: at.y + m.origin.y,
         };
         if !color.is_transparent() && !m.glyphs.is_empty() {
+            let glyphs: std::sync::Arc<[lode_text::ShapedGlyph]> = m.glyphs.as_slice().into();
+            let (vertical_text, extent) = if vertical {
+                let advance: f32 = m.glyphs.iter().map(|g| g.x_advance).sum();
+                (
+                    Some(lode_layout::VerticalText {
+                        upright: vec![true; m.glyphs.len()].into(),
+                        center: m_origin.x,
+                    }),
+                    Extent::of(
+                        m_origin.x - 2.0 * m.font_size,
+                        m_origin.y - 1.5 * m.font_size,
+                        m_origin.x + 2.0 * m.font_size,
+                        m_origin.y + advance + 1.5 * m.font_size,
+                    ),
+                )
+            } else {
+                let advance: f32 = m.glyphs.iter().map(|g| g.x_advance).sum();
+                (
+                    None,
+                    Extent::of(
+                        m_origin.x - 0.5 * m.font_size,
+                        m_origin.y - 1.5 * m.font_size,
+                        m_origin.x + advance + 0.5 * m.font_size,
+                        m_origin.y + 0.75 * m.font_size,
+                    ),
+                )
+            };
             out.push_lazy(
                 DisplayItem::Text {
                     origin: m_origin,
                     font: m.font,
                     font_size: m.font_size,
                     color,
-                    glyphs: m.glyphs.as_slice().into(),
+                    glyphs,
                     skew: 0.0,
-                    vertical: None,
+                    vertical: vertical_text,
                 },
-                || {
-                    let advance: f32 = m.glyphs.iter().map(|g| g.x_advance).sum();
-                    Extent::of(
-                        m_origin.x - 0.5 * m.font_size,
-                        m_origin.y - 1.5 * m.font_size,
-                        m_origin.x + advance + 0.5 * m.font_size,
-                        m_origin.y + 0.75 * m.font_size,
-                    )
-                },
+                || extent,
             );
         }
     }
-    if !vertical {
-        for d in f
-            .decorations
-            .iter()
-            .filter(|d| d.kind == DecorationKind::LineThrough)
-        {
-            decoration(out, d);
-        }
+    for d in f
+        .decorations
+        .iter()
+        .filter(|d| d.kind == DecorationKind::LineThrough)
+    {
+        decoration(out, d);
     }
 }
 

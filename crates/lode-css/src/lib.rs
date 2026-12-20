@@ -2161,14 +2161,20 @@ pub enum TextUnderlineOffset {
     Em(f32),
 }
 
-/// A computed `text-underline-position` (`auto | under`; `from-font`, `left` and `right` are not
-/// supported).
+/// A computed `text-underline-position` (`auto | under | left | right`; `from-font` and the two
+/// keyword combinations such as `under left` are not supported).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum TextUnderlinePosition {
     #[default]
     Auto,
     /// Below the font's descent (the lowest point the text can reach) plus the offset.
     Under,
+    /// In vertical writing modes, the underline is aligned on the left side of the text as for
+    /// `under`; in horizontal writing modes the value acts as `auto`.
+    Left,
+    /// In vertical writing modes, the underline is aligned on the right side of the text as for
+    /// `under`; in horizontal writing modes the value acts as `auto`.
+    Right,
 }
 
 /// One decoration set by an element, with its colour resolved (`currentcolor` is the colour of

@@ -1739,6 +1739,8 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         match s.text_underline_position {
             crate::TextUnderlinePosition::Auto => "auto",
             crate::TextUnderlinePosition::Under => "under",
+            crate::TextUnderlinePosition::Left => "left",
+            crate::TextUnderlinePosition::Right => "right",
         }
         .into()
     }),

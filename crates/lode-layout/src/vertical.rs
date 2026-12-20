@@ -44,11 +44,17 @@
 //! character for `upright` and `mixed` upright characters ([`is_upright`], a small table of the
 //! Unicode Vertical_Orientation property's `U` / `Tu` ranges). A glyph advances along the inline
 //! axis by its horizontal advance in both orientations (the fonts' vertical metrics are not
-//! used), and upright glyphs are centred in the column. `text-decoration`, `text-emphasis`,
-//! `text-shadow`, `text-overflow: ellipsis`, `line-clamp`, `::first-line`, `initial-letter`,
-//! `unicode-bidi`, `position: relative` on inline content, selection and find highlights (which
-//! stay horizontal) are not supported in vertical inline content: the subtree is then laid out
-//! horizontally, as before.
+//! used), and upright glyphs are centred in the column. `text-decoration` lines are drawn along
+//! the vertical line on the line-relative side (CSS Writing Modes 4 §6.4: the over side is the
+//! right and the under side the left in both vertical modes, so overlines are on the right and
+//! underlines on the left; `text-underline-position: left | right` picks the physical side of
+//! the underline, and moves the overline to the under side when it lands on the over side).
+//! `text-emphasis` marks are
+//! upright beside the characters, on the right unless `text-emphasis-position` says `left`
+//! (`over` / `under` apply to horizontal text only). `text-shadow`, `text-overflow: ellipsis`,
+//! `line-clamp`, `::first-line`, `initial-letter`, `unicode-bidi`, `position: relative` on
+//! inline content, selection and find highlights (which stay horizontal) are not supported in
+//! vertical inline content: the subtree is then laid out horizontally, as before.
 //!
 //! Not supported (the box is then laid out as a horizontal one, as before): floats, tables,
 //! flex, grid, multicol, list items, replaced boxes, out-of-flow, positioned, transformed or
@@ -67,7 +73,7 @@ use std::collections::HashMap;
 use lode_css::{
     BoxSizing, ComputedStyle, ContainerType, ContentVisibility, Direction, Display, Edges, Float,
     InitialLetter, LengthPercentage, LengthPercentageAuto, Position, SharedStyle, SizeKeyword,
-    TextEmphasisStyle, TextOrientation, TextOverflow, UnicodeBidi, WritingMode,
+    TextOrientation, TextOverflow, UnicodeBidi, WritingMode,
 };
 use lode_dom::{Document, NodeData};
 use lode_text::ShapedGlyph;
@@ -130,16 +136,15 @@ struct Budget {
     text: usize,
 }
 
-/// Style of an inline item that can be transposed (no decorations, features that assume
-/// horizontal coordinates, or positioning).
+/// Style of an inline item that can be transposed (no shadows or features that assume
+/// horizontal coordinates, or positioning; decorations and emphasis marks are mapped to the
+/// physical axes, see [`Mapper::map_line`]).
 fn inline_style_ok(s: &ComputedStyle, mode: WritingMode) -> bool {
     s.writing_mode == mode
         && s.direction == Direction::Ltr
         && s.position == Position::Static
         && s.unicode_bidi == UnicodeBidi::Normal
         && s.text_shadow.is_empty()
-        && s.text_decorations.is_empty()
-        && s.text_emphasis_style == TextEmphasisStyle::None
         && s.initial_letter == InitialLetter::Normal
         && s.transform.is_empty()
         && s.filter.is_empty()
@@ -337,6 +342,10 @@ fn transposed_style(
     // `text-box-trim` is not supported in vertical writing modes (the transposed axes would
     // trim the inline axis, not the block axis).
     s.text_box_trim = lode_css::TextBoxTrim::None;
+    // `text-emphasis-position`'s `left` / `right` pick the physical side in vertical text; in
+    // the transposed frame the physical left is the `under` (bottom) side and the right the
+    // `over` (top) side. `over` / `under` are for horizontal text only.
+    s.text_emphasis_position.under = src.text_emphasis_position.left;
     s.padding = to_logical(&src.padding, mode);
     s.border_width = to_logical(&src.border_width, mode);
     s.border_style = to_logical(&src.border_style, mode);
@@ -565,8 +574,22 @@ impl Mapper {
             let x = finite(left + slot - (oy - logical.y));
             let y = finite(self.origin_y + ox - self.root_x);
             f.origin = Point { x, y };
-            // Decorations, emphasis marks, selection and find highlights are not supported in
-            // vertical inline content (eligible rejects them), so only the origin moves.
+            // Decorations: a transposed horizontal segment becomes a physical vertical one.
+            // `x` stays the offset along the line from the fragment origin; `y` becomes the
+            // absolute physical x of the line's left edge (the same transposed y mapped like
+            // the baseline), `width` the length along the line and `thickness` its width.
+            for d in &mut f.decorations {
+                d.y = finite(left + slot - (d.y + d.thickness - logical.y));
+            }
+            // Emphasis marks: the transposed mark band centre becomes the column centre
+            // (`x`) and the transposed start of the first mark the physical start (`y`); the
+            // glyph advances are already upright slots for the vertical run.
+            if let Some(m) = &mut f.emphasis {
+                m.origin = Point {
+                    x: finite(left + slot - (m.origin.x - logical.y)),
+                    y: finite(self.origin_y + m.origin.y - self.root_x),
+                };
+            }
             if let Some(v) = &mut f.vertical {
                 v.center = finite(left + slot / 2.0);
             }

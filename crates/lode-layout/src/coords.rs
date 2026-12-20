@@ -62,8 +62,10 @@ fn shift_point(p: &mut Point, dx: f32, dy: f32) {
 /// Moves the position fields of a fragment (not its size or selection spans).
 pub(crate) fn shift_fragment(f: &mut TextFragment, dx: f32, dy: f32) {
     shift_point(&mut f.origin, dx, dy);
+    // A vertical fragment's decoration `y` is the physical x of the line's left edge.
+    let vertical = f.vertical.is_some();
     for d in &mut f.decorations {
-        d.y = finite(d.y + dy);
+        d.y = finite(d.y + if vertical { dx } else { dy });
     }
     if let Some(m) = f.emphasis.as_mut() {
         shift_point(&mut m.origin, dx, dy);

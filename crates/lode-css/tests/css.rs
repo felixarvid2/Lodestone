@@ -6782,9 +6782,10 @@ fn invalid_underline_offset_and_position_drop_the_declaration() {
     for v in [
         "",
         "from-font",
-        "left",
         "under left",
-        "right",
+        "left under",
+        "under right",
+        "left right",
         "below",
         "1px",
         "auto auto",
@@ -6803,6 +6804,19 @@ fn invalid_underline_offset_and_position_drop_the_declaration() {
             .text_underline_position,
         TextUnderlinePosition::Auto
     );
+    // `left` and `right` pick the physical side of the underline in vertical writing modes.
+    for (v, p) in [
+        ("left", TextUnderlinePosition::Left),
+        ("LEFT", TextUnderlinePosition::Left),
+        ("right", TextUnderlinePosition::Right),
+        ("Right", TextUnderlinePosition::Right),
+    ] {
+        assert_eq!(
+            one(&format!("text-underline-position: {v}")).text_underline_position,
+            p,
+            "{v:?}"
+        );
+    }
 }
 
 #[test]

@@ -6071,6 +6071,8 @@ fn parse_specified(
             Value::TextUnderlinePosition(match kw(one()?)?.as_str() {
                 "auto" => crate::TextUnderlinePosition::Auto,
                 "under" => crate::TextUnderlinePosition::Under,
+                "left" => crate::TextUnderlinePosition::Left,
+                "right" => crate::TextUnderlinePosition::Right,
                 _ => return None,
             }),
         ),

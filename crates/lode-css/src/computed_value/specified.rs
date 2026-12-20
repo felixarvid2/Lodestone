@@ -252,6 +252,18 @@ fn grid_tracks_names_areas_and_auto_placement() {
 }
 
 #[test]
+fn underline_position_side_keywords_serialize() {
+    check(
+        "text-underline-position: left",
+        &[("text-underline-position", "left")],
+    );
+    check(
+        "text-underline-position: under; text-underline-position: right",
+        &[("text-underline-position", "right")],
+    );
+}
+
+#[test]
 fn fonts_emphasis_and_decorations() {
     check(
         r#"font-style:italic; font-weight:700; font-size:12px;line-height:1.5; font-family:serif;

@@ -159,3 +159,201 @@ fn a_horizontal_box_inside_a_vertical_container_paints_in_its_own_axes() {
         assert!(!dark(&f, inside, 60), "{mode}: child is only 40 tall");
     }
 }
+
+// ------------------------------------ decorations and emphasis in vertical text
+
+fn is_col(f: &Frame, x: u32, y: u32, c: [u8; 3]) -> bool {
+    let i = ((y * f.width + x) * 4) as usize;
+    let d = |a: u8, b: u8| (i32::from(a) - i32::from(b)).abs() < 60;
+    d(f.rgba[i], c[0]) && d(f.rgba[i + 1], c[1]) && d(f.rgba[i + 2], c[2])
+}
+
+const RED: [u8; 3] = [255, 0, 0];
+const BLUE: [u8; 3] = [0, 0, 255];
+const GREEN: [u8; 3] = [0, 128, 0];
+
+/// The bounding box `(x0, y0, x1, y1)` of the pixels of colour `c`.
+fn color_box(f: &Frame, c: [u8; 3]) -> Option<(u32, u32, u32, u32)> {
+    let mut b: Option<(u32, u32, u32, u32)> = None;
+    for y in 0..f.height {
+        for x in 0..f.width {
+            if is_col(f, x, y, c) {
+                b = Some(match b {
+                    None => (x, y, x, y),
+                    Some((a, c0, d, e)) => (a.min(x), c0.min(y), d.max(x), e.max(y)),
+                });
+            }
+        }
+    }
+    b
+}
+
+fn vpage(mode: &str, pdecl: &str, decoration: &str) -> Frame {
+    render(&format!(
+        "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+         p{{margin:10px;width:120px;height:200px;writing-mode:{mode};\
+         font:32px sans-serif;color:#000;{pdecl}}}\
+         span{{{decoration}}}</style>\
+         <p><span>HHH</span></p>"
+    ))
+}
+
+#[test]
+fn vertical_decorations_paint_along_the_column_on_the_line_relative_sides() {
+    // Underline red, overline blue, line-through green: under (the left) for the underline,
+    // over (the right) for the overline, and across the glyphs for the line-through, in both
+    // vertical writing modes.
+    for mode in ["vertical-rl", "vertical-lr"] {
+        let ink = |f: &Frame| ink_box(f, (0, 0, 240, 240)).expect("glyph ink");
+        let underline = vpage(mode, "", "text-decoration:underline red 2px");
+        let ink_u = ink(&underline);
+        let red = color_box(&underline, RED).expect("underline painted");
+        assert!(
+            red.2 < ink_u.0,
+            "{mode}: underline {red:?} is not left of the ink {ink_u:?}"
+        );
+        assert!(
+            red.1 <= ink_u.1 + 4 && red.3 + 4 >= ink_u.3,
+            "{mode}: underline {red:?} does not run along the glyphs {ink_u:?}"
+        );
+        let overline = vpage(mode, "", "text-decoration:overline blue 2px");
+        let ink_o = ink(&overline);
+        let blue = color_box(&overline, BLUE).expect("overline painted");
+        assert!(
+            blue.0 > ink_o.2,
+            "{mode}: overline {blue:?} is not right of the ink {ink_o:?}"
+        );
+        assert!(
+            blue.1 <= ink_o.1 + 4 && blue.3 + 4 >= ink_o.3,
+            "{mode}: overline {blue:?} does not run along the glyphs {ink_o:?}"
+        );
+        let through = vpage(mode, "", "text-decoration:line-through green 2px");
+        let ink_l = ink(&through);
+        let green = color_box(&through, GREEN).expect("line-through painted");
+        assert!(
+            green.0 > ink_l.0 && green.2 < ink_l.2,
+            "{mode}: line-through {green:?} is not across the ink {ink_l:?}"
+        );
+        // The ink is a column, not a row of horizontal text.
+        assert!(
+            ink_l.3 - ink_l.1 > ink_l.2 - ink_l.0 + 8,
+            "{mode}: ink {ink_l:?}"
+        );
+    }
+}
+
+#[test]
+fn vertical_text_underline_position_left_and_right_paint_on_that_side() {
+    let ink = |f: &Frame| ink_box(f, (0, 0, 240, 240)).expect("glyph ink");
+    for mode in ["vertical-rl", "vertical-lr"] {
+        // Default (auto): underline on the left, overline on the right.
+        for (pdecl, underline_right, overline_right) in [
+            ("", false, true),
+            ("text-underline-position: left;", false, true),
+            ("text-underline-position: right;", true, false),
+        ] {
+            let u = vpage(mode, pdecl, "text-decoration:underline red 2px");
+            let iu = ink(&u);
+            let red = color_box(&u, RED).expect("underline painted");
+            if underline_right {
+                assert!(
+                    red.0 > iu.2,
+                    "{mode} {pdecl}: underline {red:?} not right of ink {iu:?}"
+                );
+            } else {
+                assert!(
+                    red.2 < iu.0,
+                    "{mode} {pdecl}: underline {red:?} not left of ink {iu:?}"
+                );
+            }
+            let o = vpage(mode, pdecl, "text-decoration:overline blue 2px");
+            let io = ink(&o);
+            let blue = color_box(&o, BLUE).expect("overline painted");
+            if overline_right {
+                assert!(
+                    blue.0 > io.2,
+                    "{mode} {pdecl}: overline {blue:?} not right of ink {io:?}"
+                );
+            } else {
+                assert!(
+                    blue.2 < io.0,
+                    "{mode} {pdecl}: overline {blue:?} not left of ink {io:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn vertical_emphasis_marks_paint_beside_each_character() {
+    let ink = |f: &Frame| ink_box(f, (0, 0, 240, 240)).expect("glyph ink");
+    for mode in ["vertical-rl", "vertical-lr"] {
+        for (position, on_left) in [("", false), ("text-emphasis-position: over left;", true)] {
+            let f = vpage(
+                mode,
+                &format!(
+                    "text-emphasis-style: filled circle; text-emphasis-color: red; {position}"
+                ),
+                "",
+            );
+            let i = ink(&f);
+            let red = color_box(&f, RED).expect("marks painted");
+            if on_left {
+                assert!(
+                    red.2 < i.0,
+                    "{mode} {position}: marks {red:?} not left of ink {i:?}"
+                );
+            } else {
+                assert!(
+                    red.0 > i.2,
+                    "{mode} {position}: marks {red:?} not right of ink {i:?}"
+                );
+            }
+            // Three marks beside the three characters: three separate bands along y, spanning
+            // the same length as the glyph column.
+            let mut bands = 0;
+            let mut in_band = false;
+            for y in 0..f.height {
+                let has = (0..f.width).any(|x| is_col(&f, x, y, RED));
+                if has && !in_band {
+                    bands += 1;
+                }
+                in_band = has;
+            }
+            assert_eq!(
+                bands, 3,
+                "{mode} {position}: mark bands along y, box {red:?}"
+            );
+            assert!(
+                red.1 <= i.1 + 8 && red.3 + 8 >= i.3,
+                "{mode} {position}: marks {red:?} do not run beside the glyphs {i:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn vertical_emphasis_triangle_marks_stay_upright() {
+    // A filled triangle points up: upright in vertical text, the wide base is at the bottom
+    // (larger y) of each mark; rotated 90° clockwise it would point right.
+    for mode in ["vertical-rl", "vertical-lr"] {
+        let f = render(&format!(
+            "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+             p{{margin:10px;width:120px;height:120px;writing-mode:{mode};font:32px sans-serif;\
+             color:#fff;text-emphasis:filled triangle red}}</style><p>H</p>"
+        ));
+        let (x0, y0, x1, y1) = color_box(&f, RED).expect("mark painted");
+        let count = |rows: std::ops::RangeInclusive<u32>| -> u32 {
+            rows.map(|y| (x0..=x1).filter(|&x| is_col(&f, x, y, RED)).count() as u32)
+                .sum()
+        };
+        let h = y1 - y0 + 1;
+        assert!(h >= 4, "{mode}: mark box {x0}..{x1} x {y0}..{y1}");
+        let top = count(y0..=y0 + h / 4);
+        let bottom = count(y1 - h / 4..=y1);
+        assert!(
+            bottom > top,
+            "{mode}: upright triangle has a wider base at the bottom (top {top}, bottom {bottom})"
+        );
+    }
+}

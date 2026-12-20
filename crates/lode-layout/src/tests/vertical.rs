@@ -866,3 +866,244 @@ fn too_much_vertical_text_falls_back_to_horizontal_layout() {
     // The subtree is over the text budget: the container is laid out horizontally.
     assert!(approx(rect(&t, c).width, 800.0));
 }
+
+// ------------------------------------------- decorations and emphasis (step 4)
+
+use crate::DecorationKind;
+use lode_css::{
+    EmphasisShape, TextDecoration, TextDecorationLine, TextDecorationSkipInk, TextDecorationStyle,
+    TextDecorationThickness, TextEmphasisPosition, TextEmphasisStyle, TextUnderlineOffset,
+    TextUnderlinePosition,
+};
+
+fn deco_with(u: bool, o: bool, l: bool, position: TextUnderlinePosition) -> TextDecoration {
+    TextDecoration {
+        line: TextDecorationLine {
+            underline: u,
+            overline: o,
+            line_through: l,
+        },
+        color: Color::BLACK,
+        style: TextDecorationStyle::Solid,
+        thickness: TextDecorationThickness::Auto,
+        underline_offset: TextUnderlineOffset::Auto,
+        underline_position: position,
+        skip_ink: TextDecorationSkipInk::None,
+    }
+}
+
+fn dots() -> TextEmphasisStyle {
+    TextEmphasisStyle::Shape {
+        filled: true,
+        shape: EmphasisShape::Dot,
+    }
+}
+
+/// A `200 x 100` vertical container with the 16px text `text` in `style`.
+fn vertical_text(
+    mode: WritingMode,
+    text: &str,
+    style: impl FnOnce(&mut ComputedStyle),
+) -> (LayoutTree, NodeId, NodeId) {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = d.el(
+        body,
+        "div",
+        vertical(mode, |s| {
+            s.width = LPA::Px(200.0);
+            s.height = LPA::Px(100.0);
+            s.font_size = 16.0;
+            style(s);
+        }),
+    );
+    d.text(c, text);
+    let t = d.layout();
+    (t, c, body)
+}
+
+#[test]
+fn vertical_decorations_run_along_the_line_on_the_line_relative_sides() {
+    // FakeText at 16px: ascent 12.8, descent 3.2, half-leading 1.6: the 19.2px line box has
+    // its transposed baseline 14.4 from the top. Mapped to a physical column the baseline is
+    // 4.8 from the line's left edge (the transposed top is the physical right).
+    for (mode, left) in [
+        (WritingMode::VerticalLr, 0.0f32),
+        (WritingMode::VerticalRl, 180.8f32),
+    ] {
+        let (t, c, _) = vertical_text(mode, "ab", |s| {
+            s.text_decorations = vec![deco_with(true, true, true, TextUnderlinePosition::Auto)];
+        });
+        let b = get(&t, c);
+        let line = &b.lines[0];
+        let f = &line.fragments[0];
+        assert!(line.vertical, "{mode:?}");
+        assert!(
+            approx(f.origin.x, left + 4.8) && approx(f.origin.y, 0.0),
+            "{mode:?}"
+        );
+        assert_eq!(f.decorations.len(), 3, "{mode:?}");
+        let find = |k| f.decorations.iter().find(|d| d.kind == k).expect("line");
+        let u = find(DecorationKind::Underline);
+        let o = find(DecorationKind::Overline);
+        let l = find(DecorationKind::LineThrough);
+        // All three run the whole 16px of the fragment with 2px width.
+        for d in [u, o, l] {
+            assert!(approx(d.x, 0.0) && approx(d.width, 16.0), "{mode:?}: {d:?}");
+            assert!(approx(d.thickness, 2.0), "{mode:?}: {d:?}");
+        }
+        // Underline on the under (left) side, overline on the over (right) side of the
+        // baseline, line-through between them (and through the glyphs).
+        assert!(
+            u.y + u.thickness <= f.origin.x,
+            "{mode:?}: {u:?} vs {}",
+            f.origin.x
+        );
+        assert!(o.y > f.origin.x, "{mode:?}: {o:?} vs {}", f.origin.x);
+        assert!(u.y < l.y && l.y < o.y, "{mode:?}: {u:?} {l:?} {o:?}");
+        // The line-through crosses the glyphs: right of the baseline (the glyphs' ascent side)
+        // and inside the line box.
+        assert!(
+            l.y > f.origin.x && l.y < left + 19.2,
+            "{mode:?}: line-through {l:?} vs baseline {}",
+            f.origin.x
+        );
+    }
+}
+
+#[test]
+fn text_underline_position_left_and_right_pick_the_side_in_vertical_text() {
+    for (mode, left) in [
+        (WritingMode::VerticalLr, 0.0f32),
+        (WritingMode::VerticalRl, 180.8f32),
+    ] {
+        for (pos, underline_right, overline_right) in [
+            (TextUnderlinePosition::Auto, false, true),
+            (TextUnderlinePosition::Under, false, true),
+            (TextUnderlinePosition::Left, false, true),
+            (TextUnderlinePosition::Right, true, false),
+        ] {
+            let (t, c, _) = vertical_text(mode, "ab", |s| {
+                s.text_decorations = vec![deco_with(true, true, false, pos)];
+            });
+            let b = get(&t, c);
+            let f = &b.lines[0].fragments[0];
+            let base = f.origin.x;
+            let find = |k| {
+                f.decorations
+                    .iter()
+                    .find(|d| d.kind == k)
+                    .unwrap_or_else(|| panic!("{mode:?} {pos:?}: {k:?}"))
+            };
+            let u = find(DecorationKind::Underline);
+            let o = find(DecorationKind::Overline);
+            assert!(approx(base, left + 4.8), "{mode:?}");
+            if underline_right {
+                // On the over (right) side of the baseline, at the text's right edge.
+                assert!(u.y > base, "{mode:?} {pos:?}: {u:?}");
+                assert!(
+                    approx(u.y + u.thickness, left + 19.2),
+                    "{mode:?} {pos:?}: {u:?}"
+                );
+            } else {
+                // On the under (left) side; `left` and `under` align with the text's left
+                // edge, `auto` measures from the baseline.
+                assert!(u.y < base, "{mode:?} {pos:?}: {u:?}");
+                if pos != TextUnderlinePosition::Auto {
+                    // `under` and `left` align with the text's left (under) edge.
+                    assert!(
+                        approx(u.y + u.thickness, left + 1.2),
+                        "{mode:?} {pos:?}: {u:?}"
+                    );
+                }
+            }
+            if overline_right {
+                assert!(o.y > base, "{mode:?} {pos:?}: {o:?}");
+            } else {
+                // The overline switches to the under side when the underline takes the over side.
+                assert!(o.y < base, "{mode:?} {pos:?}: {o:?}");
+                assert!(approx(o.y, left + 1.2), "{mode:?} {pos:?}: {o:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn vertical_emphasis_marks_are_upright_beside_each_character() {
+    // FakeText: a 16px mark at half size is 8px tall and 4px wide, with ascent 6.4 and
+    // descent 1.6. With `right` (the default) the marks grow the transposed top (the physical
+    // right of the column); with `left` they grow the transposed bottom (the physical left).
+    for (mode, left) in [
+        (WritingMode::VerticalLr, 0.0f32),
+        (WritingMode::VerticalRl, 174.4f32),
+    ] {
+        for (position, on_left) in [
+            (
+                TextEmphasisPosition {
+                    under: false,
+                    left: false,
+                },
+                false,
+            ),
+            (
+                TextEmphasisPosition {
+                    under: false,
+                    left: true,
+                },
+                true,
+            ),
+        ] {
+            let (t, c, _) = vertical_text(mode, "ab", |s| {
+                s.text_emphasis_style = dots();
+                s.text_emphasis_position = position;
+            });
+            let b = get(&t, c);
+            let line = &b.lines[0];
+            let f = &line.fragments[0];
+            // Both sides grow the line box from 19.2 to 14.4 + 11.2 = 25.6 (8px marks); the
+            // extra room is on the side the marks go.
+            assert!(
+                approx(line.rect.x, left),
+                "{mode:?} {position:?}: {:?}",
+                line.rect
+            );
+            assert!(
+                approx(line.rect.width, 25.6),
+                "{mode:?} {position:?}: {:?}",
+                line.rect
+            );
+            let base = f.origin.x;
+            assert!(
+                approx(base, left + if on_left { 11.2 } else { 4.8 }),
+                "{mode:?} {position:?}: {base}"
+            );
+            let m = f.emphasis.as_ref().expect("marks");
+            assert_eq!(m.count, 2, "{mode:?}");
+            assert!(approx(m.font_size, 8.0));
+            if on_left {
+                // Column centre on the left of the baseline, at the left edge of the line box.
+                assert!(m.origin.x < base, "{mode:?} left: {:?}", m.origin);
+                assert!(
+                    approx(m.origin.x, left + 4.0),
+                    "{mode:?} left: {:?}",
+                    m.origin
+                );
+            } else {
+                // Column centre on the right of the baseline, near the right line box edge.
+                assert!(m.origin.x > base, "{mode:?} right: {:?}", m.origin);
+                assert!(
+                    approx(m.origin.x, left + 21.6),
+                    "{mode:?} right: {:?}",
+                    m.origin
+                );
+            }
+            // The first mark starts 2px before the first character's centre (x = 4); the
+            // advances centre mark 1 at physical y = 4 and mark 2 at physical y = 12 (the
+            // characters' centres), and the painter draws every glyph upright.
+            assert!(approx(m.origin.y, 2.0), "{mode:?}: {:?}", m.origin);
+            assert_eq!(m.glyphs.len(), 2);
+            assert!(approx(m.glyphs[0].x_advance, 4.0), "{:?}", m.glyphs[0]);
+            assert!(approx(m.glyphs[1].x_advance, 12.0), "{:?}", m.glyphs[1]);
+        }
+    }
+}
