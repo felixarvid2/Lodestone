@@ -232,6 +232,7 @@ fn sides(s: &ComputedStyle, u: Option<&UsedValues>, f: EdgeValue) -> String {
     quad([0, 1, 2, 3].map(|i| f(s, u, i)))
 }
 pub(super) static SHORTHANDS: &[(&str, Serialize)] = &[
+    ("animation", |s, _| crate::animation::shorthand(s)),
     ("margin", |s, u| sides(s, u, margin)),
     ("padding", |s, u| sides(s, u, padding)),
     ("inset", |s, u| sides(s, u, inset)),

@@ -272,6 +272,14 @@ pub(crate) enum Prop {
     AccentColor,
     CaretColor,
     Appearance,
+    AnimationName,
+    AnimationDuration,
+    AnimationTimingFunction,
+    AnimationDelay,
+    AnimationIterationCount,
+    AnimationDirection,
+    AnimationFillMode,
+    AnimationPlayState,
     TransitionProperty,
     TransitionDuration,
     TransitionTimingFunction,
@@ -523,6 +531,14 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::AccentColor,
     Prop::CaretColor,
     Prop::Appearance,
+    Prop::AnimationName,
+    Prop::AnimationDuration,
+    Prop::AnimationTimingFunction,
+    Prop::AnimationDelay,
+    Prop::AnimationIterationCount,
+    Prop::AnimationDirection,
+    Prop::AnimationFillMode,
+    Prop::AnimationPlayState,
     Prop::TransitionProperty,
     Prop::TransitionDuration,
     Prop::TransitionTimingFunction,
@@ -891,6 +907,7 @@ pub(crate) struct AnchorSizeSpec {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Value {
     /// A `transition-*` longhand or the `transition` shorthand (see `transition.rs`).
+    Animation(std::sync::Arc<[crate::animation::Part]>),
     Transition(crate::transition::TransitionValue),
     Display(Display),
     Color(ColorValue),
@@ -2376,6 +2393,15 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "caret-color" => vec![Prop::CaretColor],
         "appearance" => vec![Prop::Appearance],
         "color-scheme" => vec![Prop::ColorScheme],
+        "animation-name" => vec![Prop::AnimationName],
+        "animation-duration" => vec![Prop::AnimationDuration],
+        "animation-timing-function" => vec![Prop::AnimationTimingFunction],
+        "animation-delay" => vec![Prop::AnimationDelay],
+        "animation-iteration-count" => vec![Prop::AnimationIterationCount],
+        "animation-direction" => vec![Prop::AnimationDirection],
+        "animation-fill-mode" => vec![Prop::AnimationFillMode],
+        "animation-play-state" => vec![Prop::AnimationPlayState],
+        "animation" => crate::animation::PROPS.to_vec(),
         "transition-property" => vec![Prop::TransitionProperty],
         "transition-duration" => vec![Prop::TransitionDuration],
         "transition-timing-function" => vec![Prop::TransitionTimingFunction],
@@ -6783,6 +6809,19 @@ fn parse_specified(
                 _ => return None,
             };
             spec(out, Prop::TextOverflow, Value::TextOverflow(v));
+        }
+        "animation"
+        | "animation-name"
+        | "animation-duration"
+        | "animation-timing-function"
+        | "animation-delay"
+        | "animation-iteration-count"
+        | "animation-direction"
+        | "animation-fill-mode"
+        | "animation-play-state" => {
+            for (p, v) in crate::animation::parse(name, toks)? {
+                spec(out, p, Value::Animation(v));
+            }
         }
         "transition-property"
         | "transition-duration"

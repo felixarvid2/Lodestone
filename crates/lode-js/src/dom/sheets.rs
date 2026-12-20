@@ -12,6 +12,23 @@ fn quota(ctx: &Context) -> boa_engine::JsError {
     )
 }
 
+fn key_text(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let source = args
+        .first()
+        .and_then(JsValue::as_string)
+        .ok_or_else(illegal)?;
+    if source.len() > 262144 {
+        return Err(quota(ctx));
+    }
+    let text = source.to_std_string_lossy();
+    let parsed = match args.get(1).and_then(JsValue::as_number) {
+        Some(1.) => lode_css::keyframes_name(&text),
+        Some(2.) => lode_css::serialize_keyframes_name(&text),
+        _ => lode_css::keyframe_selector(&text),
+    };
+    Ok(parsed.map_or_else(JsValue::null, |s| JsString::from(s).into()))
+}
+
 fn split(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let s = args
         .first()
@@ -146,6 +163,7 @@ pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
         page_parts,
         property,
         owner_kind,
+        key_text,
     ],
 };
 
@@ -188,6 +206,7 @@ pub(super) fn install(
             (&global, "CSSImportRule", super::lazy::HIDDEN),
             (&global, "CSSFontFaceRule", super::lazy::HIDDEN),
             (&global, "CSSKeyframesRule", super::lazy::HIDDEN),
+            (&global, "CSSKeyframeRule", super::lazy::HIDDEN),
             (&global, "MediaList", super::lazy::HIDDEN),
         ],
     )?;

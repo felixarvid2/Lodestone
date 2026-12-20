@@ -10,7 +10,7 @@
 // arrays, the adoptedStyleSheets target, a rule's inner style declaration)
 // reach only built-ins from `P`: state records and internal arrays have no
 // prototype, and no method is called on them (see JS_BINDINGS.md).
-(function (P, share, split, adopt, linkText, setLinkText, pageParts,property,ownerKind) {
+(function (P, share, split, adopt, linkText, setLinkText, pageParts,property,ownerKind,keyText) {
     "use strict";
     const sheetsByObject=new P.WeakMap(),rulesByObject=new P.WeakMap();
     const mediaByObject=new P.WeakMap(),ruleLists=new P.WeakMap(),sheetLists=new P.WeakMap();
@@ -209,9 +209,48 @@
             return s.descriptors;
         }
     }
+    function replaceHead(s,head){
+        const old=s.head;
+        s.head=head;
+        try{change(s.sheet);}catch(e){s.head=old;throw e;}
+    }
+    class CSSKeyframeRule extends CSSRule {
+        get keyText(){return state(this,CSSKeyframeRule).head;}
+        set keyText(value){
+            const s=state(this,CSSKeyframeRule),head=keyText(cap(str(value)));
+            if(head===null)fail("SyntaxError");
+            replaceHead(s,head);
+        }
+        get style(){return declaration(this,CSSKeyframeRule);}
+        set style(value){declaration(this,CSSKeyframeRule).cssText=value;}
+    }
+    function findFrame(s,key){
+        const head=keyText(cap(str(key)));
+        for(let i=s.rules.length-1;i>=0;i--)if(state(s.rules[i]).head===head)return i;
+        return -1;
+    }
     class CSSKeyframesRule extends CSSRule {
-        get name(){return state(this,CSSKeyframesRule).head.slice(10).trim();}
+        get name(){return keyText(P.cut(state(this,CSSKeyframesRule).head,10),1);}
+        set name(value){
+            const s=state(this,CSSKeyframesRule),name=keyText(str(value),2);
+            if(name===null)fail("QuotaExceededError");
+            replaceHead(s,"@keyframes "+name);
+        }
         get cssRules(){return state(this,CSSKeyframesRule).list;}
+        get length(){return state(this,CSSKeyframesRule).rules.length;}
+        findRule(key){
+            const s=state(this,CSSKeyframesRule),i=findFrame(s,key);
+            return i<0?null:s.rules[i];
+        }
+        deleteRule(key){
+            const s=state(this,CSSKeyframesRule),i=findFrame(s,key);
+            if(i>=0)remove(s.sheet,this,i);
+        }
+        appendRule(rule){
+            const s=state(this,CSSKeyframesRule),source=cap(str(rule));
+            try{insert(s.sheet,this,source,s.rules.length);}
+            catch(e){if(e.name!=="SyntaxError")throw e;}
+        }
     }
     class CSSGroupingRule extends CSSRule {
         get cssRules(){return state(this,CSSGroupingRule).list;}
@@ -275,10 +314,15 @@
                 if(strict)fail("SyntaxError");
                 continue;
             }
-            const spec=keyframe?[CSSRule,8]:name==="layer"&&body===null?
+            const spec=keyframe?[CSSKeyframeRule,8]:name==="layer"&&body===null?
                 [CSSLayerStatementRule,0]:P.mapGet(classes,name)??[CSSRule,0];
             const Class=spec[0],type=spec[1];
             const info={__proto__:null,sheet:s,parent,type,head,body,depth,kind:Class};
+            if(keyframe){
+                info.head=keyText(head);
+                if(body===null||info.head===null){if(strict)fail("SyntaxError");continue;}
+            }
+            if(type===7&&keyText(P.cut(head,10),1)===null){if(strict)fail("SyntaxError");continue;}
             if(Class===CSSPropertyRule){
                 info.descriptors=body===null?null:property(P.trim(P.cut(head,9)),body,false);
                 if(!info.descriptors){if(strict)fail("SyntaxError");continue}
@@ -357,7 +401,7 @@
     }
     const exposed=[CSSGroupingRule,CSSSupportsRule,CSSLayerBlockRule,CSSLayerStatementRule,CSSContainerRule,CSSPageRule,CSSPropertyRule,CSSStartingStyleRule,
                     CSSRule,CSSRuleList,StyleSheetList,CSSStyleSheet,CSSStyleRule,CSSMediaRule,
-                    CSSImportRule,CSSFontFaceRule,CSSKeyframesRule,MediaList];
+                    CSSImportRule,CSSFontFaceRule,CSSKeyframesRule,CSSKeyframeRule,MediaList];
     for(let i=0;i<exposed.length;i++)expose(exposed[i].name,exposed[i]);
     share(P.css,"registerProperty",{__proto__:null,configurable:true,writable:true,value:function registerProperty(definition){
         const {name,syntax="*",inherits,initialValue}=definition;
@@ -367,7 +411,7 @@
         const body='syntax:"'+s+'";inherits:'+!!inherits+';'+(v===null?"":"initial-value:"+v+";");
         if(!property(n,body,true))fail("SyntaxError");
     }});
-    const kinds=["STYLE_RULE",1,"IMPORT_RULE",3,"MEDIA_RULE",4,"FONT_FACE_RULE",5,"KEYFRAMES_RULE",7,"PAGE_RULE",6,"SUPPORTS_RULE",12];
+    const kinds=["STYLE_RULE",1,"IMPORT_RULE",3,"MEDIA_RULE",4,"FONT_FACE_RULE",5,"KEYFRAMES_RULE",7,"KEYFRAME_RULE",8,"PAGE_RULE",6,"SUPPORTS_RULE",12];
     for(let i=0;i<kinds.length;i+=2)
         define(CSSRule,kinds[i],{__proto__:null,value:kinds[i+1],enumerable:true});
     function linked(node){

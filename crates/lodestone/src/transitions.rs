@@ -1,4 +1,8 @@
-//! CSS transitions in a view (CSS Transitions Level 1; the model is in `lode_css::Transitions`).
+//! CSS animations and transitions in a view (Level 1; the model is in `lode_css::Transitions`).
+//!
+//! Keyframes use the same style update, clock and event queue. A paused or filled
+//! animation keeps its values without requesting a frame. Animation events carry
+//! `animationName` in place of `propertyName`.
 //!
 //! # Time and frames
 //!
@@ -179,7 +183,11 @@ impl View {
         }
         for e in events {
             let mut event = lode_js::dom::HostEvent::new(e.kind.event_type(), true, false);
-            event.transition = Some((e.property.to_string(), f64::from(e.elapsed)));
+            if let Some(name) = e.animation_name {
+                event.animation = Some((name.to_string(), f64::from(e.elapsed)));
+            } else {
+                event.transition = Some((e.property.to_string(), f64::from(e.elapsed)));
+            }
             event.pseudo_element = crate::transitions::pseudo_name(e.pseudo).to_owned();
             self.run_in_page(|host, doc| {
                 if doc.get(e.node).is_some() {
