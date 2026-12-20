@@ -2,7 +2,7 @@
 
 ## Status
 
-Last updated: 2026-12-19
+Last updated: 2026-12-20
 
 - **M1 (minimal pipeline)** is functionally complete. Most of the scope of **M2 (static web)**
   and **M3 (interactive static web)** in [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md) is implemented.
@@ -869,6 +869,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 - Box generation with anonymous blocks: **Implemented** (minimal scope). Block-in-inline hoists
   the block. Boxes deeper than 256 levels are dropped.
+- CSS `zoom` (CSS Viewport 1 §4): **Implemented** (layout; partial). `zoom: normal | reset |
+  <number [0,∞]> | <percentage [0,∞]>` (`normal` and `0` compute to 1, percentages convert to
+  a number, `calc()` accepted; legacy `reset` resets the effective zoom to 1; values clamp to
+  `MAX_ZOOM`), not inherited. `ComputedStyle::effective_zoom` is the product down the tree (1
+  for `reset`). Layout uses a copy of each element, pseudo-element and first-line style with
+  the used values of lengths pre-multiplied by the effective zoom (`scaled_for_zoom`), leaving
+  percentages and `auto` unchanged; replaced elements, background images and border images
+  scale their natural sizes too. Computed values stay unscaled. Tests:
+  `lode-css/tests/zoom.rs`, `lode-layout/src/tests/zoom.rs`,
+  `lodestone/tests/zoom_property.rs`. Not done: script CSSOM geometry and hit testing/SVG.
 - CSS 2.1 block layout with margin collapsing: **Implemented** (minimal scope). An
   over-constrained in-flow block width (§10.3.3) gives way on the end side of the containing
   block's `direction`: the right margin for `ltr`, the left one for `rtl` (block flow only; flex,

@@ -226,21 +226,28 @@ impl ReplacedContent {
     /// natural ratio is the view box's ratio (none when the view box has no area). Canvas,
     /// frames and form controls are not affected: the property applies to content images.
     pub(crate) fn natural(&self, style: &ComputedStyle) -> Option<Natural> {
+        // `zoom` multiplies the natural size of replaced elements (CSS Viewport 1 §4).
+        let z = if style.effective_zoom.is_finite() && style.effective_zoom >= 0.0 {
+            style.effective_zoom
+        } else {
+            1.0
+        };
+        let scaled = |v: f32| non_negative(finite(v * z));
         if let Some((w, h)) = self.canvas_size {
             return Some(Natural {
-                size: (w as f32, h as f32),
+                size: (scaled(w as f32), scaled(h as f32)),
                 has_ratio: w > 0 && h > 0,
             });
         }
         if self.control == Some(ControlMark::Frame) {
             return Some(Natural {
-                size: (FRAME_WIDTH, FRAME_HEIGHT),
+                size: (scaled(FRAME_WIDTH), scaled(FRAME_HEIGHT)),
                 has_ratio: false,
             });
         }
         let d = sane_density(self.density);
         self.image.as_ref().map(|i| {
-            let (w, h) = (i.width() as f32 / d, i.height() as f32 / d);
+            let (w, h) = (scaled(i.width() as f32 / d), scaled(i.height() as f32 / d));
             match &style.object_view_box {
                 Some(view) => {
                     let (_, _, vw, vh) = view.view_rect((w, h));

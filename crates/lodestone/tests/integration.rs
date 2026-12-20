@@ -383,6 +383,8 @@ mod xhtml;
 mod z_index;
 #[path = "zoom.rs"]
 mod zoom;
+#[path = "zoom_property.rs"]
+mod zoom_property;
 
 /// Files in `tests/` that are helpers of other test files, not test modules of their own.
 const NOT_TEST_MODULES: &[&str] = &[];

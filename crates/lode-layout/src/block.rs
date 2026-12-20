@@ -4067,12 +4067,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // `position-try-fallbacks`: try the precomputed fallback styles in order (or by
         // the available space selected by `position-try-order`) until one fits the
         // inset-modified containing block.
-        let Some(fallbacks) = node
+        let fallbacks: Vec<SharedStyle> = match node
             .node
             .and_then(|n| self.styles.position_try_styles(n))
             .filter(|f| !f.is_empty())
-        else {
-            return Some(base);
+        {
+            Some(f) => f.iter().map(crate::zoom::layout_shared).collect(),
+            None => return Some(base),
         };
         let order = node.style.position_try_order;
         // Logical sizes of `position-try-order` use the containing block's writing mode.
@@ -4126,7 +4127,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 return Some(base);
             }
             let mut last = None;
-            for style in fallbacks {
+            for style in &fallbacks {
                 let Some((res, im)) = try_one(style) else {
                     break;
                 };

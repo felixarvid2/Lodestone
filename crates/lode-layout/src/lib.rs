@@ -100,6 +100,7 @@ mod text_transform;
 mod timing;
 mod vertical;
 mod whitespace;
+mod zoom;
 
 #[cfg(test)]
 mod tests;
