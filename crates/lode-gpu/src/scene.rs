@@ -240,6 +240,55 @@ impl Scene {
             && list.items[..len - items] == self.list.items[..len - items]
     }
 
+    /// What tiles of `old` this scene can show: for each of its layers, `None` when none of the
+    /// old layer's tiles fit, else the device-pixel rows `[top, bottom)` of the layer's surface
+    /// whose tiles may differ (from [`lode_paint::damage`] of the two layers' items). Only
+    /// document layers of two compositor-scrolled scenes at the same scale and background, with
+    /// layers of the same kinds, keep tiles: viewport and thumb layers are small and are painted
+    /// again.
+    pub fn damage_from(&self, old: &Scene) -> Vec<Option<Vec<(i64, i64)>>> {
+        let fits = self.threaded()
+            && old.threaded()
+            && self.scale == old.scale
+            && self.list.background == old.list.background
+            && self.plan.layers.len() == old.plan.layers.len();
+        self.plan
+            .layers
+            .iter()
+            .zip(&old.plan.layers)
+            .map(|(new, was)| {
+                if !fits
+                    || new.kind != LayerKind::Document
+                    || was.kind != LayerKind::Document
+                    || new.background != was.background
+                {
+                    return None;
+                }
+                let (Some(a), Some(b)) = (
+                    old.list.items.get(was.items.clone()),
+                    self.list.items.get(new.items.clone()),
+                ) else {
+                    return None;
+                };
+                match lode_paint::damage(a, b) {
+                    lode_paint::Damage::All => None,
+                    lode_paint::Damage::Spans(spans) => Some(
+                        spans
+                            .into_iter()
+                            .map(|(top, bottom)| {
+                                // Two device pixels of slack for anti-aliased edges.
+                                let px = |v: f32| v as f64 * self.scale as f64;
+                                (px(top).floor() as i64 - 2, px(bottom).ceil() as i64 + 2)
+                            })
+                            .collect(),
+                    ),
+                }
+            })
+            .chain(std::iter::repeat(None))
+            .take(self.plan.layers.len())
+            .collect()
+    }
+
     /// The colour shown where a tile is still missing: the page background over white, as the
     /// bottom layer paints it. Straight RGBA.
     pub fn checkerboard(&self) -> [u8; 4] {

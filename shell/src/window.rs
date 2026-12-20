@@ -32,9 +32,36 @@ const LINE_PX: f32 = 40.0;
 type Operation = Box<dyn FnOnce(&mut View) + Send>;
 enum WindowView {
     Local(Box<View>),
-    /// The view on its worker, and a page offset for it to adopt before its next operation
-    /// (what the compositor thread scrolled to), so posting it never waits for a busy script.
-    Worker(mpsc::SyncSender<Operation>, Arc<Mutex<Option<f32>>>),
+    /// The view on its worker, and what the compositor thread did for it to take up before its
+    /// next operation, so posting that never waits for a busy script.
+    Worker(mpsc::SyncSender<Operation>, Arc<Mutex<Posted>>),
+}
+
+/// What the compositor thread did that the view has not seen yet.
+#[derive(Default)]
+struct Posted {
+    /// The wheel it scrolled for, coalesced: the last pointer position and the summed deltas
+    /// (CSS px). The page's listeners still see it, though none of them may cancel it.
+    wheel: Option<(f32, f32, f32, f32)>,
+    /// The page offset it scrolled to.
+    scroll_y: Option<f32>,
+}
+
+impl Posted {
+    fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32) {
+        let (sx, sy) = self.wheel.map_or((0.0, 0.0), |w| (w.2, w.3));
+        self.wheel = Some((x, y, sx + dx, sy + dy));
+    }
+
+    /// Has `view` take this up: the wheel event first, then the offset.
+    fn apply(self, view: &mut View) {
+        if let Some((x, y, dx, dy)) = self.wheel {
+            view.wheel_scrolled_at(x, y, dx, dy);
+        }
+        if let Some(y) = self.scroll_y {
+            view.scroll_page_to(y);
+        }
+    }
 }
 
 impl WindowView {
@@ -58,8 +85,23 @@ impl WindowView {
         match self {
             Self::Local(view) => view.scroll_page_to(scroll_y),
             Self::Worker(tx, pending) => {
-                *pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(scroll_y);
+                pending.lock().unwrap_or_else(|e| e.into_inner()).scroll_y = Some(scroll_y);
                 // An idle worker takes this at once; a busy one finds the offset later.
+                let _ = tx.try_send(Box::new(|_| {}));
+            }
+        }
+    }
+
+    /// Tells the view's listeners of a wheel at `(x, y)` that the compositor thread scrolled
+    /// for, without waiting for a busy worker (such wheels are coalesced).
+    fn post_wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32) {
+        match self {
+            Self::Local(view) => view.wheel_scrolled_at(x, y, dx, dy),
+            Self::Worker(tx, pending) => {
+                pending
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .wheel(x, y, dx, dy);
                 let _ = tx.try_send(Box::new(|_| {}));
             }
         }
@@ -74,7 +116,7 @@ pub fn run(options: &crate::Options) -> Result<(), String> {
         );
     }
     let (send, commands) = mpsc::sync_channel::<Operation>(0);
-    let pending = Arc::new(Mutex::new(None::<f32>));
+    let pending = Arc::new(Mutex::new(Posted::default()));
     let scroll_slot = Arc::clone(&pending);
     let (ready, started) = mpsc::sync_channel(0);
     std::thread::scope(|scope| {
@@ -92,10 +134,9 @@ pub fn run(options: &crate::Options) -> Result<(), String> {
                     return;
                 }
                 for command in commands {
-                    let scrolled = scroll_slot.lock().unwrap_or_else(|e| e.into_inner()).take();
-                    if let Some(y) = scrolled {
-                        view.scroll_page_to(y);
-                    }
+                    let posted =
+                        std::mem::take(&mut *scroll_slot.lock().unwrap_or_else(|e| e.into_inner()));
+                    posted.apply(&mut view);
                     command(&mut view);
                 }
             })
@@ -411,7 +452,12 @@ impl App {
                 (-(p.x as f32) / scale, -(p.y as f32) / scale)
             }
         };
-        dx == 0.0 && gpu.wheel(dy)
+        if dx != 0.0 || !gpu.wheel(dy) {
+            return false;
+        }
+        let (x, y) = self.pointer;
+        self.view.post_wheel(x, y, dx, dy);
+        true
     }
 
     /// Reads the compositor thread's news: the view adopts the offset it scrolled to, and a

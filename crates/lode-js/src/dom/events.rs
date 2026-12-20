@@ -647,7 +647,8 @@ pub(super) fn abort_listeners(
 struct AddOptions {
     capture: bool,
     once: bool,
-    passive: bool,
+    /// `None` when the options leave `passive` out: the "default passive value" applies.
+    passive: Option<bool>,
     signal: Option<JsObject>,
 }
 
@@ -660,7 +661,8 @@ fn add_options(v: Option<&JsValue>, ctx: &mut Context) -> JsResult<Option<AddOpt
     };
     let capture = o.get(boa_engine::js_string!("capture"), ctx)?.to_boolean();
     let once = o.get(boa_engine::js_string!("once"), ctx)?.to_boolean();
-    let passive = o.get(boa_engine::js_string!("passive"), ctx)?.to_boolean();
+    let passive = o.get(boa_engine::js_string!("passive"), ctx)?;
+    let passive = (!passive.is_undefined()).then(|| passive.to_boolean());
     let signal = o.get(boa_engine::js_string!("signal"), ctx)?;
     if !signal.is_undefined() && !super::fetch::listener_signal(&signal, ctx)? {
         return Ok(None);
@@ -671,6 +673,41 @@ fn add_options(v: Option<&JsValue>, ctx: &mut Context) -> JsResult<Option<AddOpt
         passive,
         signal: signal.as_object(),
     }))
+}
+
+/// The DOM Standard's "default passive value": `true` for `touchstart`, `touchmove`, `wheel` and
+/// `mousewheel` listeners on `window`, the document, its document element or its body, so a page
+/// that leaves `passive` out does not hold scrolling back.
+fn default_passive(shared: &Shared, recv: &Recv, ty: &str) -> bool {
+    if !matches!(ty, "touchstart" | "touchmove" | "wheel" | "mousewheel") {
+        return false;
+    }
+    match recv {
+        Recv::Key(Tk::Window) => true,
+        Recv::Key(Tk::Node(n)) => {
+            let Ok(doc) = shared.doc() else {
+                return false;
+            };
+            *n == doc.root() || Some(*n) == doc.document_element() || Some(*n) == doc.body()
+        }
+        Recv::Obj(_) => false,
+    }
+}
+
+/// Whether a `wheel` or `mousewheel` listener of a node or `window` may cancel the event: one
+/// that is not passive, or an event handler (handlers are never passive). Handlers of content
+/// attributes not seen yet (`event_handlers::materialize`) are not in the store: the host checks
+/// the document's `onwheel` attributes itself.
+pub(super) fn blocks_wheel(shared: &Shared) -> bool {
+    let m = shared.events.store.map.borrow();
+    m.values().flat_map(|t| &t.list).any(|l| {
+        matches!(&*l.ty, "wheel" | "mousewheel")
+            && !l.removed.get()
+            && match &l.cb {
+                Cb::Handler(h) => !matches!(&*h.borrow(), HandlerValue::None),
+                _ => !l.passive,
+            }
+    })
 }
 
 fn remove_options(v: Option<&JsValue>, ctx: &mut Context) -> JsResult<bool> {
@@ -722,6 +759,7 @@ fn add_event_listener(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> Js
     if ty.len() > MAX_EVENT_TYPE_BYTES {
         return Err(quota(&shared, "the event type is too long"));
     }
+    let passive = passive.unwrap_or_else(|| default_passive(&shared, &recv, &ty));
     let duplicate = read_list(&shared, &recv, |list| {
         list.iter().any(|l| {
             &*l.ty == ty.as_str()

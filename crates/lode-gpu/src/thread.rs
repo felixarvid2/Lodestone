@@ -4,7 +4,8 @@
 //! sent back as images). The main thread commits scenes to it; the embedder's input thread
 //! sends it scroll deltas. A delta scrolls the page at once, within the limit the last commit
 //! gave, and the thread reports the new offset ([`CompositorEvent::Scrolled`]) for the view to
-//! adopt. Tiles the frame lacks are rasterized on a raster thread of its own and drawn when
+//! adopt. Until a commit says the view has seen every such offset ([`Commit::seen`]), commits
+//! do not move the page back; after that the view leads again, wherever it scrolled. Tiles the frame lacks are rasterized on a raster thread of its own and drawn when
 //! they arrive; until then they show the page background.
 
 use crate::scene::{RasteredTile, Scene, TILE_SIZE, TileKey, Viewport};
@@ -41,6 +42,9 @@ pub struct Commit {
     /// `Some(max)`: the thread may scroll vertically by itself within `0..=max` device px
     /// (from `PaintSnapshot::scroll_limit`). `None`: scroll deltas are ignored.
     pub scroll_limit: Option<i32>,
+    /// The `seq` of the last [`CompositorEvent::Scrolled`] the view had adopted when this was
+    /// painted (0 for none). While the thread has scrolled further, it keeps its own offset.
+    pub seen: u64,
 }
 
 impl std::fmt::Debug for Commit {
@@ -49,6 +53,7 @@ impl std::fmt::Debug for Commit {
             .field("generation", &self.scene.generation())
             .field("scroll", &self.scroll)
             .field("scroll_limit", &self.scroll_limit)
+            .field("seen", &self.seen)
             .finish()
     }
 }
@@ -61,6 +66,9 @@ pub enum CompositorEvent {
     Scrolled {
         /// The new vertical offset in device px.
         scroll_y: i32,
+        /// Counts the thread's scrolls from 1: once the view adopted this offset, its commits
+        /// carry it as [`Commit::seen`].
+        seq: u64,
     },
     /// A frame was presented in the window.
     Presented(Drawn),
@@ -142,7 +150,7 @@ impl CompositorThread {
                     size,
                     scroll: (0, 0),
                     limit: None,
-                    ahead: None,
+                    scrolls: 0,
                     fonts: None,
                     requested: HashSet::new(),
                     raster: raster_tx,
@@ -206,8 +214,8 @@ struct State {
     size: (u32, u32),
     scroll: (i32, i32),
     limit: Option<i32>,
-    /// An offset this thread scrolled to that no commit has carried yet.
-    ahead: Option<i32>,
+    /// Scrolls this thread made (the `seq` of the last [`CompositorEvent::Scrolled`]).
+    scrolls: u64,
     fonts: Option<Arc<FontContext>>,
     /// Tiles sent to the raster thread and not back yet.
     requested: HashSet<TileKey>,
@@ -273,22 +281,14 @@ impl State {
         self.fonts = c.fonts;
         self.limit = c.scroll_limit;
         self.scroll.0 = c.scroll.0;
-        match (self.ahead, self.limit) {
-            // The view has caught up with this thread's scrolling.
-            (Some(y), _) if y == c.scroll.1 => {
-                self.ahead = None;
-                self.scroll.1 = y;
+        match self.limit {
+            // The view has not adopted this thread's latest offset: keep it, within the new
+            // limit (the view adopts it and commits it later).
+            Some(max) if c.seen < self.scrolls => {
+                self.scroll.1 = self.scroll.1.clamp(0, max.max(0));
             }
-            // The view has not seen the offset yet: keep it, within the new limit.
-            (Some(y), Some(max)) => {
-                let y = y.clamp(0, max.max(0));
-                self.ahead = Some(y);
-                self.scroll.1 = y;
-            }
-            _ => {
-                self.ahead = None;
-                self.scroll.1 = c.scroll.1;
-            }
+            // The view saw every scroll (or scrolls the page itself): it leads.
+            _ => self.scroll.1 = c.scroll.1,
         }
     }
 
@@ -305,8 +305,11 @@ impl State {
             return false;
         }
         self.scroll.1 = y;
-        self.ahead = Some(y);
-        let _ = self.events.send(CompositorEvent::Scrolled { scroll_y: y });
+        self.scrolls += 1;
+        let _ = self.events.send(CompositorEvent::Scrolled {
+            scroll_y: y,
+            seq: self.scrolls,
+        });
         true
     }
 

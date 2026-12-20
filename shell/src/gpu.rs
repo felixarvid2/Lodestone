@@ -41,6 +41,10 @@ pub struct GpuPresenter {
     scene: Option<Arc<Scene>>,
     /// `scroll_limit` and scale of the last commit: whether a wheel may go to the thread.
     limit: Option<f32>,
+    /// The `seq` of the last offset [`Self::news`] reported: the window posts it to the view at
+    /// once, and the view adopts it before any later operation, so every snapshot committed
+    /// from then on has seen it.
+    seen: u64,
     scale: f32,
     counts: Counts,
 }
@@ -74,6 +78,7 @@ impl GpuPresenter {
             adapter,
             scene: None,
             limit: None,
+            seen: 0,
             scale: 1.0,
             counts: Counts::default(),
         })
@@ -103,6 +108,7 @@ impl GpuPresenter {
                 fonts: None,
                 scroll: (0, 0),
                 scroll_limit: None,
+                seen: self.seen,
             });
             return;
         };
@@ -132,6 +138,7 @@ impl GpuPresenter {
             scroll,
             // Whole device pixels at or below the view's limit.
             scroll_limit: s.scroll_limit.map(|m| (m * s.scale).floor() as i32),
+            seen: self.seen,
         });
     }
 
@@ -153,13 +160,15 @@ impl GpuPresenter {
         self.scale
     }
 
-    /// Reads the compositor thread's events.
+    /// Reads the compositor thread's events. The caller must post `scrolled_to` to the view
+    /// before it next takes a snapshot.
     pub fn news(&mut self) -> News {
         let mut news = News::default();
         while let Some(event) = self.thread.try_event() {
             match event {
-                CompositorEvent::Scrolled { scroll_y } => {
+                CompositorEvent::Scrolled { scroll_y, seq } => {
                     self.counts.scrolls += 1;
+                    self.seen = seq;
                     news.scrolled_to = Some(scroll_y as f32 / self.scale);
                 }
                 CompositorEvent::Presented(drawn) => {

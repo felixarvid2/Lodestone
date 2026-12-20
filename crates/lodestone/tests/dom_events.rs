@@ -718,6 +718,32 @@ fn wheel_cancelation_precedes_scroll_and_coordinates_follow_scroll() {
 }
 
 #[test]
+fn a_wheel_the_compositor_scrolled_for_reaches_passive_listeners() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            true,
+            r#"<div id=d style="height:1000px"></div><script>
+          document.getElementById("d").addEventListener('wheel', e => {
+             e.preventDefault();
+             console.log(['wheel', e.target.id, e.deltaY, e.defaultPrevented, scrollY].join('/'));
+          }, {passive: true});
+          addEventListener('scroll', () => console.log('scroll/' + scrollY));
+        </script>"#,
+        );
+        assert!(v.paint_snapshot().expect("a page").scroll_limit.is_some());
+        // The compositor scrolled; the view sees the wheel, then adopts the offset.
+        v.wheel_scrolled_at(5., 20., 0., 70.);
+        assert_eq!(v.scroll_y(), 0.);
+        v.scroll_page_to(70.);
+        assert_eq!(v.scroll_y(), 70.);
+        assert_eq!(
+            messages(&settle(&mut v)),
+            ["wheel/d/70/false/0", "scroll/70"]
+        );
+    });
+}
+
+#[test]
 fn focus_events_bubble_and_key_repeat_resets_at_release() {
     big_stack(|| {
         let (mut v, _) = load(

@@ -242,3 +242,104 @@ fn random_lists_raster_identically_with_and_without_the_index() {
     }
     assert!(saw_skip, "the index never skipped an item");
 }
+
+/// Whether `item` opens or closes a group.
+fn is_group_edge(item: &DisplayItem) -> bool {
+    vertical_extent(item).is_none()
+}
+
+/// A random edit of `list`: an item replaced, removed or added, or a group's parameters changed.
+fn random_edit(list: &DisplayList, rng: &mut Rng, fonts: &FontContext) -> DisplayList {
+    let mut items = list.items.clone();
+    let mut fresh = Gen {
+        rng: Rng(rng.next() | 1),
+        fonts,
+        items: Vec::new(),
+    };
+    let y = rng.f(0.0, PAGE_H - 200.0);
+    fresh.leaf(0.0, 220.0, y, y + 200.0);
+    let leaf = fresh.items.pop().expect("a leaf");
+    let leaves: Vec<usize> = (0..items.len())
+        .filter(|&i| !is_group_edge(&items[i]))
+        .collect();
+    let groups: Vec<usize> = (0..items.len())
+        .filter(|&i| {
+            is_group_edge(&items[i])
+                && !matches!(
+                    items[i],
+                    DisplayItem::PopLayer
+                        | DisplayItem::PopTransform
+                        | DisplayItem::PopFilter
+                        | DisplayItem::PopBlend
+                        | DisplayItem::PopClip
+                )
+        })
+        .collect();
+    let pick = |rng: &mut Rng, v: &[usize]| v[rng.below(v.len() as u64) as usize];
+    match rng.below(4) {
+        0 if !leaves.is_empty() => items[pick(rng, &leaves)] = leaf,
+        1 if !leaves.is_empty() => {
+            items.remove(pick(rng, &leaves));
+        }
+        3 if !groups.is_empty() => match &mut items[pick(rng, &groups)] {
+            DisplayItem::PushLayer { opacity, .. } => *opacity = (*opacity * 0.5).max(0.05),
+            DisplayItem::PushTransform { matrix, .. } => matrix[5] += rng.f(-80.0, 80.0),
+            DisplayItem::PushFilter { filters, .. } => {
+                *filters = vec![FilterFunction::Brightness(rng.f(0.3, 1.8))]
+            }
+            DisplayItem::PushClip { rect } => rect.width += 30.0,
+            _ => {}
+        },
+        _ => {
+            let at = rng.below(items.len() as u64 + 1) as usize;
+            items.insert(at, leaf);
+        }
+    }
+    DisplayList {
+        background: list.background,
+        items,
+    }
+}
+
+#[test]
+fn random_edits_change_pixels_only_inside_the_damage() {
+    let fonts = FontContext::with_bundled_fonts();
+    let (w, h) = (240u32, PAGE_H as u32 + 100);
+    let (mut kept, mut partial) = (0usize, 0usize);
+    for seed in 1..=5u64 {
+        let list = random_list(seed, &fonts);
+        let before = rasterize(&list, &fonts, w, h, 1.0);
+        let mut rng = Rng(seed ^ 0x0005_EED0_FDA3_A6E5);
+        for edit in 0..3 {
+            let edited = random_edit(&list, &mut rng, &fonts);
+            let after = rasterize(&edited, &fonts, w, h, 1.0);
+            let spans = match damage(&list.items, &edited.items) {
+                Damage::All => continue,
+                Damage::Spans(s) => s,
+            };
+            partial += 1;
+            let row = (w * 4) as usize;
+            for y in 0..h {
+                let (top, bottom) = (y as f32, y as f32 + 1.0);
+                // One pixel of slack for anti-aliasing at a span's edge.
+                if spans
+                    .iter()
+                    .any(|&(t, b)| top < b + 1.0 && bottom > t - 1.0)
+                {
+                    continue;
+                }
+                kept += 1;
+                let at = y as usize * row;
+                assert!(
+                    before.rgba[at..at + row] == after.rgba[at..at + row],
+                    "seed {seed} edit {edit}: row {y} changed outside the damage {spans:?}"
+                );
+            }
+        }
+    }
+    eprintln!("damage: {partial} of 15 edits partial, {kept} rows kept");
+    assert!(
+        partial >= 8 && kept > 0,
+        "{partial} edits with partial damage"
+    );
+}

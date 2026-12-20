@@ -631,6 +631,17 @@ impl JsContext {
             .map_or(0, |d| dom::host::listener_total(d))
     }
 
+    /// Whether a listener may cancel a `wheel` event: a `wheel` or `mousewheel` listener of a node
+    /// or `window` that is not passive, or such an event handler. Without one, the host may
+    /// scroll before the page sees the event (a compositor thread does). The handler of an
+    /// `onwheel` content attribute is only known once created (when its element is first
+    /// dispatched to or reached by script): the host checks the attributes as well.
+    pub fn has_blocking_wheel_listener(&self) -> bool {
+        self.dom
+            .as_ref()
+            .is_some_and(|d| dom::host::blocks_wheel(d))
+    }
+
     /// Targets and listeners in the listener store of nodes and `window`. For tests.
     pub fn listener_store_counts(&self) -> (usize, usize) {
         self.dom

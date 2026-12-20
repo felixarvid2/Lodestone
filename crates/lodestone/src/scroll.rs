@@ -551,11 +551,15 @@ pub(crate) fn viewing_region(styles: &StyledDocument, c: &ScrollContainer) -> Re
 
 impl Page {
     /// Whether a wheel anywhere over the page can only scroll the page itself, so a compositor
-    /// may scroll it without the view: no script (that could listen for `wheel`), no box the
+    /// may scroll it without the view: no script listener that may cancel `wheel` (passive ones
+    /// see the wheel afterwards, through [`crate::View::wheel_scrolled_at`]), no box the
     /// user can scroll, no frame document (which takes the wheel first), no viewport snapping
     /// and nothing painted for the current offset.
     pub(crate) fn compositor_scrollable(&self) -> bool {
-        self.script.is_none()
+        !self
+            .script
+            .as_ref()
+            .is_some_and(|s| s.blocks_wheel(&self.document))
             && !self.has_viewport_effects
             && (self.bar_items == 0 || self.viewport_thumb().is_some())
             && self.subframes.is_empty()
