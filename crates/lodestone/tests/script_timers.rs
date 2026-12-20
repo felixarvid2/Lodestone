@@ -883,7 +883,8 @@ fn explicit_errors_and_late_promise_handlers_use_the_window() {
 #[test]
 fn post_task_reorders_only_scheduler_jobs_and_honors_abort() {
     big_stack(|| {
-        let mut v = load(
+        let mut v = view(true);
+        v.load_html(
             r#"<script>
             const c=new TaskController({priority:'background'}),d=new AbortController();
             scheduler.postTask(()=>console.log('later'),{delay:12});
@@ -894,15 +895,22 @@ fn post_task_reorders_only_scheduler_jobs_and_honors_abort() {
             c.setPriority('user-blocking');d.abort('stop');
             scheduler.yield().then(()=>console.log('yield'));
         </script>"#,
+            url(),
         );
+        // Aborting rejects the promise at the loading script's microtask checkpoint.
+        let events = v.drain_events();
+        assert_eq!(console(&events), ["stop"]);
+        assert!(errors(&events).is_empty(), "{events:?}");
+
+        // The wall-clock budget can split the ready jobs across pumps at the same instant.
         let now = Instant::now();
-        v.pump(now);
-        assert_eq!(
-            console(&v.drain_events()),
-            ["first", "second", "yield", "low"]
-        );
-        v.pump(now + ms(12));
-        assert_eq!(console(&v.drain_events()), ["later"]);
+        let (status, log, errs) = pump_all(&mut v, now);
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(log, ["first", "second", "yield", "low"]);
+        assert_eq!(status.next_wakeup, Some(now + ms(12)));
+        let (_, log, errs) = pump_all(&mut v, now + ms(12));
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(log, ["later"]);
     })
 }
 
