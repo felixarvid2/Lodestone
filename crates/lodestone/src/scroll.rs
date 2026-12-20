@@ -603,13 +603,21 @@ impl Page {
     /// px) of each scroll container the user can scroll, and the visible border box of each
     /// `<iframe>` (its document takes the wheel first). `None` when one is placed where a
     /// compositor cannot tell (under a transform or in a `position: fixed` box), or past
-    /// [`MAX_WHEEL_REGIONS`].
+    /// [`MAX_WHEEL_REGIONS`]. A container is left out when neither it nor a container around
+    /// it can take a vertical wheel ([`takes_vertical_wheel`](Self::takes_vertical_wheel)):
+    /// the view would pass such a wheel on to the page, and a compositor only takes vertical
+    /// wheels.
     pub(crate) fn wheel_regions(&self) -> Option<Vec<lode_layout::Rect>> {
         let mut out = Vec::new();
         let boxes = self
             .scrollers
             .iter()
             .filter(|(_, c)| c.user_x || c.user_y)
+            .filter(|(node, _)| {
+                self.container_chain(**node, false)
+                    .into_iter()
+                    .any(|n| self.takes_vertical_wheel(n))
+            })
             .map(|(node, _)| (node, self.frames.get(node)));
         // An iframe without a box takes no wheel.
         let frames = self.frame_boxes.iter().map(|(node, f)| (node, Some(f)));
@@ -634,6 +642,38 @@ impl Page {
             }
         }
         Some(out)
+    }
+
+    /// Whether a vertical wheel over scroll container `node` can stop there rather than chain on
+    /// to the page ([`View::scroll_chain`]): the user can scroll it vertically and it can move,
+    /// or its `overscroll-behavior-y` keeps the wheel at its end.
+    pub(crate) fn takes_vertical_wheel(&self, node: NodeId) -> bool {
+        self.scrollers.get(&node).is_some_and(|c| {
+            c.user_y
+                && (c.max_y() > 0.0
+                    || overscroll_of(&self.styles, node).1 != OverscrollBehavior::Auto)
+        })
+    }
+
+    /// Whether the embedder places something for `node` by the tree apart from its paint, so a
+    /// sticky box around it must be placed by the paint
+    /// ([`lode_layout::viewport_for_compositor`]): an `<iframe>`, a scroll container that is
+    /// a wheel region ([`wheel_regions`](Self::wheel_regions)) or shows a scrollbar.
+    pub(crate) fn placed_by_tree(&self, frames: &HashSet<NodeId>, node: NodeId) -> bool {
+        if frames.contains(&node) {
+            return true;
+        }
+        let Some(c) = self.scrollers.get(&node) else {
+            return false;
+        };
+        let bars = self.bar_env.on
+            && ((c.user_y && (c.always_y || c.max_y() > 0.0))
+                || (c.user_x && (c.always_x || c.max_x() > 0.0)));
+        bars || ((c.user_x || c.user_y)
+            && self
+                .container_chain(node, false)
+                .into_iter()
+                .any(|n| self.takes_vertical_wheel(n)))
     }
 
     /// Whether the display list depends on the vertical scroll offset, so a scroll paints again:

@@ -100,7 +100,9 @@ of M5.
   before and the compositor shows the offset the view commits.
 - **Scrollable boxes**: `PaintSnapshot::wheel_regions` lists the visible padding box (document
   CSS px, clipped by the ancestors) of each box the user can scroll (`overflow: auto` or
-  `scroll`). The thread hit-tests each wheel (`CompositorThread::wheel_at`) against them at its
+  `scroll`) where a vertical wheel can stop: the box, or a box around it, can scroll vertically
+  or keeps the wheel with `overscroll-behavior-y`. Over any other box the view passes a vertical
+  wheel on to the page, and the compositor only takes vertical wheels. The thread hit-tests each wheel (`CompositorThread::wheel_at`) against them at its
   own offset. Over a box it hands the wheel back (`CompositorEvent::Wheel` with `taken: false`)
   and the shell gives it to the view, after the offset, so the box scrolls or chains to the page
   as before. An `<iframe>`'s visible border box is a region too: its document takes the wheel
@@ -181,8 +183,10 @@ thread for every offset. Now the rasterizer places most of them, and the composi
   by the containing block. Horizontal offsets and sticky boxes in scroll containers (which do not
   follow the page) are applied as before. `compositor_sticky` says when the tree can be painted
   this way: not for a sticky box inside another one or inside a transformed, filtered or fixed
-  box, the root, an element with several boxes, a box holding a scrollable box or an `<iframe>`
-  (placed by the tree outside the box's paint), or a page with `content-visibility: auto`.
+  box, the root, an element with several boxes, or a page with `content-visibility: auto`. Nor
+  for a box holding something the embedder places by the tree apart from the box's paint, which
+  it names to the layout (`Page::placed_by_tree`): an `<iframe>`, a scrollbar, or a scrollable
+  box that is a wheel region.
 - **Paint**: `lode_paint::build_display_list_with_sticky` wraps each such box in
   `PushSticky { shift }` / `PopSticky`. The rasterizer draws the group lower by the shift for the
   viewport's offset, rounded to whole device pixels (`sticky_shift_px`), and the hit map moves the
@@ -199,7 +203,11 @@ thread for every offset. Now the rasterizer places most of them, and the composi
   `RasterScope::opens`). Fixed groups inside clips are layers the same way.
 
 On a corpus of 100 pages saved from popular sites, 66 scrolled on the compositor before this (all
-34 others were held back by sticky boxes or `content-visibility: auto`), and 76 do now.
+34 others were held back by sticky boxes or `content-visibility: auto`), and 98 do now. Most
+of the gain after the first sticky layers came from one change: a box that neither it nor a box
+around it can scroll vertically (a navigation bar that fits, a strip that scrolls sideways) is
+not a wheel region, since the view passes a vertical wheel over it on to the page, so it no
+longer holds back a fixed header or a sticky box around it.
 
 ## Damage tracking
 

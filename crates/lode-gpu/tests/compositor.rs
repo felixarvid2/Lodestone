@@ -995,6 +995,31 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
             false,
         ),
         (
+            "a box in a fixed box that fits (the wheel goes on to the page)",
+            "<div style='position:fixed;top:0'>\
+             <div style='overflow:auto;height:50px'>short</div></div>\
+             <div style='height:2000px'></div>"
+                .to_string(),
+            true,
+        ),
+        (
+            "a box in a fixed box that scrolls only sideways",
+            format!(
+                "<div style='position:fixed;top:0'>\
+                 <div style='overflow-x:auto;overflow-y:hidden;width:100px'>\
+                 <div style='width:400px'>wide</div></div></div>{long}"
+            ),
+            true,
+        ),
+        (
+            "a box in a fixed box that fits but keeps the wheel",
+            "<div style='position:fixed;top:0'>\
+             <div style='overflow:auto;overscroll-behavior:contain;height:50px'>short</div></div>\
+             <div style='height:2000px'></div>"
+                .to_string(),
+            false,
+        ),
+        (
             "a hidden overflow box (not user-scrollable)",
             format!("<div style='overflow:hidden;height:50px'>{long}</div>{long}"),
             true,
@@ -1017,6 +1042,14 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
                 "<div style='position:sticky;top:0'>                 <div style='overflow:auto;height:50px'>{long}</div></div>{long}"
             ),
             false,
+        ),
+        (
+            "a scrollable box that fits in a sticky box",
+            "<div style='position:sticky;top:0'>\
+             <div style='overflow:auto;height:50px'>short</div></div>\
+             <div style='height:2000px'></div>"
+                .to_string(),
+            true,
         ),
         (
             "a sticky box in a transformed box",

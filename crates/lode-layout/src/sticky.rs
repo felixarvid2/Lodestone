@@ -238,8 +238,9 @@ impl StickyShift {
 pub fn viewport_for_compositor(
     tree: &LayoutTree,
     scroll: Point,
+    placed_outside: &dyn Fn(NodeId) -> bool,
 ) -> Option<(LayoutTree, HashMap<NodeId, StickyShift>)> {
-    if !compositor_sticky(tree) {
+    if !compositor_sticky(tree, placed_outside) {
         return None;
     }
     let mut shifts = HashMap::new();
@@ -251,9 +252,9 @@ pub fn viewport_for_compositor(
 /// and every sticky box that moves with the viewport's vertical scroll is an element box (one
 /// box per element), not the root, and outside other such boxes and outside transformed,
 /// filtered and fixed boxes (which would move it in a space of their own). Nor may one hold a
-/// box the embedder places by the tree outside the box's paint (a scroll container the user
-/// can scroll, with its bars and wheel region, or an `<iframe>`).
-pub fn compositor_sticky(tree: &LayoutTree) -> bool {
+/// box the embedder places by the tree apart from the box's paint, which `placed_outside` names
+/// (the box of a scrollbar it paints after the page, a wheel region, an `<iframe>`).
+pub fn compositor_sticky(tree: &LayoutTree, placed_outside: &dyn Fn(NodeId) -> bool) -> bool {
     if any_box(tree, is_auto) {
         return false;
     }
@@ -271,7 +272,7 @@ pub fn compositor_sticky(tree: &LayoutTree) -> bool {
             return false;
         }
         let inside = inside || defers;
-        if inside && (user_scrollable(b) || is_frame(b)) {
+        if inside && b.node.is_some_and(placed_outside) {
             return false;
         }
         let on_viewport = on_viewport && !is_scroll_container(b);
@@ -289,19 +290,6 @@ pub fn compositor_sticky(tree: &LayoutTree) -> bool {
         );
     }
     true
-}
-
-fn user_scrollable(b: &LayoutBox) -> bool {
-    use lode_css::Overflow::{Auto, Scroll};
-    b.node.is_some()
-        && (matches!(b.style.overflow_x, Auto | Scroll)
-            || matches!(b.style.overflow_y, Auto | Scroll))
-}
-
-fn is_frame(b: &LayoutBox) -> bool {
-    b.replaced
-        .as_ref()
-        .is_some_and(|r| r.control == Some(crate::ControlMark::Frame))
 }
 
 fn has_vertical_inset(b: &LayoutBox) -> bool {

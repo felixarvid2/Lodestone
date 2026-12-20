@@ -1258,8 +1258,10 @@ impl Page {
                 x: 0.0,
                 y: scroll_y,
             };
+            let frames = self.subframes.nodes().collect();
+            let outside = |n| self.placed_by_tree(&frames, n);
             match deferrable
-                .then(|| lode_layout::viewport_for_compositor(tree, at))
+                .then(|| lode_layout::viewport_for_compositor(tree, at, &outside))
                 .flatten()
             {
                 Some((tree, s)) => {
@@ -2437,9 +2439,11 @@ impl View {
             x: 0.0,
             y: self.scroll_y,
         };
+        let frames = page.subframes.nodes().collect();
+        let outside = |n| page.placed_by_tree(&frames, n);
         let deferred = page
             .sticky_on_raster
-            .then(|| lode_layout::viewport_for_compositor(&scrolled, at))
+            .then(|| lode_layout::viewport_for_compositor(&scrolled, at, &outside))
             .flatten();
         let from_scratch = match deferred {
             Some((painted, shifts)) => {
