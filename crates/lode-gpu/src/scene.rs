@@ -554,11 +554,23 @@ impl Scene {
     /// How far the thumb layer is drawn from where it was painted, for a viewport scrolled to
     /// `scroll_y` device px.
     pub fn thumb_shift(&self, scroll_y: i32) -> i32 {
+        self.thumb_shift_from(scroll_y, self.painted_scroll.1)
+    }
+
+    /// [`thumb_shift`](Self::thumb_shift) for a thumb painted at `painted_y` device px (the
+    /// tiles of an earlier scene's thumb with the same ratio).
+    pub fn thumb_shift_from(&self, scroll_y: i32, painted_y: i32) -> i32 {
         let Some((_, ratio)) = self.thumb else {
             return 0;
         };
         let at = |y: i32| (y as f64 * ratio as f64).round() as i64;
-        (at(scroll_y) - at(self.painted_scroll.1)).clamp(i32::MIN as i64, i32::MAX as i64) as i32
+        (at(scroll_y) - at(painted_y)).clamp(i32::MIN as i64, i32::MAX as i64) as i32
+    }
+
+    /// How far the thumb moves for a device pixel of scroll, when the scene has its scrollbar
+    /// thumb as a layer of its own ([`with_thumb`](Self::with_thumb)).
+    pub fn thumb_ratio(&self) -> Option<f32> {
+        self.thumb.map(|(_, ratio)| ratio)
     }
 
     /// How far layer `layer` is drawn below where it was painted, for a viewport scrolled to

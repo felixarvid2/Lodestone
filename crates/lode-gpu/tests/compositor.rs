@@ -2070,6 +2070,56 @@ fn a_scrollable_box_keeps_its_bar_while_the_thread_moves_the_thumb() {
 }
 
 #[test]
+fn the_old_thumb_stands_in_while_a_new_scene_paints_its_own() {
+    let mut v = view_with_bars(320, 240, PAGE);
+    let (commit, vp) = commit_with_thumb(&mut v);
+    let fonts = commit.fonts.clone().expect("fonts");
+    let mut c = compositor();
+    c.set_scene(commit.scene.clone());
+    // The page's tiles down to 200 px further are held.
+    assert!(c.render(&fonts, vp, 256).unwrap().missing.is_empty());
+    // The view paints the page again at another offset: its thumb is painted there.
+    v.scroll_page_to(200.0);
+    let s = v.paint_snapshot().expect("a page");
+    let thumb = s.thumb.expect("the bar is a movable thumb");
+    let scene = Arc::new(
+        Scene::new(s.list, s.scale, s.scroll_dependent, (0, 200))
+            .with_thumb(thumb.items, thumb.ratio),
+    );
+    c.set_scene(scene.clone());
+    let at = Viewport {
+        scroll_y: 200,
+        ..vp
+    };
+    let thumb_layer = scene
+        .plan()
+        .layers
+        .iter()
+        .position(|l| l.kind == LayerKind::Thumb)
+        .expect("a thumb layer");
+    let f = c
+        .composite_at(
+            at,
+            lode_gpu::wgpu::TextureFormat::Rgba8Unorm,
+            std::time::Instant::now(),
+        )
+        .unwrap();
+    // The thumb's tiles are painted again, and until they are the old ones show it where the
+    // new scene would (up to its anti-aliased ends: the CPU places it at a fraction).
+    assert!(
+        !f.missing.is_empty() && f.missing.iter().all(|k| k.layer as usize == thumb_layer),
+        "{:?}",
+        f.missing
+    );
+    let want = scene.reference_frame(&fonts, at);
+    let (bar, page): (Vec<_>, Vec<_>) = differences(&f.frame, &want, 2, EDGE)
+        .into_iter()
+        .partition(|(x, ..)| *x + 16 >= at.width);
+    assert!(bar.len() <= 24, "the thumb differs: {bar:?}");
+    assert!(page.is_empty(), "the page differs: {page:?}");
+}
+
+#[test]
 fn a_scene_survives_the_view_moving_its_thumb() {
     let mut v = view_with_bars(320, 240, PAGE);
     let (commit, _) = commit_with_thumb(&mut v);
