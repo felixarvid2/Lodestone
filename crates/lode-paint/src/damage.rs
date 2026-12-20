@@ -1,0 +1,293 @@
+//! What changed between two versions of a display list: the vertical spans whose pixels may
+//! differ, so a compositor can keep the tiles outside them.
+//!
+//! The spans are built from the extents the rasterizer culls against (see [`DisplayIndex`]): an
+//! item paints nothing outside its extent, so a pixel row outside every span of the changed items
+//! is painted the same in both lists. A change inside a transform, filter or fixed group counts
+//! as the whole group's extent (the extent the index gives the group), and a changed group push
+//! or pop as everything the group holds. Backdrop filters read pixels around them, so any change
+//! in a list that has one damages everything.
+//!
+//! [`DisplayIndex`]: crate::DisplayIndex
+
+use crate::{DisplayItem, transform_groups, vertical_extent};
+
+/// The pixel rows of a layer that may differ between two lists.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Damage {
+    /// The `[top, bottom]` spans (CSS px of the list's coordinate space), sorted and merged.
+    /// Empty when nothing changed.
+    Spans(Vec<(f32, f32)>),
+    /// Anything may differ.
+    All,
+}
+
+/// Most spans kept before the damage counts as [`Damage::All`].
+const MAX_SPANS: usize = 256;
+
+/// The damage between `old` and `new`, two versions of the same layer's items (balanced runs of
+/// a display list, as a compositor layer is). Lists of the same length are compared item by
+/// item; otherwise the items between the common prefix and suffix count as changed.
+pub fn damage(old: &[DisplayItem], new: &[DisplayItem]) -> Damage {
+    if old.len() == new.len() {
+        // Same length: most likely the same structure with some items changed in place.
+        let changed: Vec<usize> = (0..old.len()).filter(|&i| old[i] != new[i]).collect();
+        return union(spans_at(old, &changed), spans_at(new, &changed));
+    }
+    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let rest = old.len().min(new.len()) - prefix;
+    let suffix = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take(rest)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let changed = |len: usize| (prefix..len - suffix).collect::<Vec<_>>();
+    union(
+        spans_at(old, &changed(old.len())),
+        spans_at(new, &changed(new.len())),
+    )
+}
+
+fn union(a: Damage, b: Damage) -> Damage {
+    match (a, b) {
+        (Damage::Spans(mut a), Damage::Spans(b)) => {
+            a.extend(b);
+            merged(a)
+        }
+        _ => Damage::All,
+    }
+}
+
+/// Sorts and merges `spans`; [`Damage::All`] past [`MAX_SPANS`].
+fn merged(mut spans: Vec<(f32, f32)>) -> Damage {
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<(f32, f32)> = Vec::new();
+    for (top, bottom) in spans {
+        match out.last_mut() {
+            Some(last) if top <= last.1 => last.1 = last.1.max(bottom),
+            _ => out.push((top, bottom)),
+        }
+    }
+    if out.len() > MAX_SPANS {
+        Damage::All
+    } else {
+        Damage::Spans(out)
+    }
+}
+
+/// The damage of the items at `changed` (ascending indices into `items`).
+fn spans_at(items: &[DisplayItem], changed: &[usize]) -> Damage {
+    if changed.is_empty() {
+        return Damage::Spans(Vec::new());
+    }
+    if items
+        .iter()
+        .any(|i| matches!(i, DisplayItem::PushBackdropFilter { .. }))
+    {
+        return Damage::All;
+    }
+    let Some(partner) = partners(items) else {
+        return Damage::All;
+    };
+    // The outermost transform, filter and fixed groups: a change inside one is its extent.
+    // They are in order and do not overlap.
+    let groups = transform_groups(items);
+    let group_of = |i: usize| {
+        let after = groups.partition_point(|g| g.start <= i);
+        after
+            .checked_sub(1)
+            .map(|k| &groups[k])
+            .filter(|g| i <= g.end)
+    };
+    // A NaN extent (unknown) damages everything.
+    let mut out: Vec<(f32, f32)> = Vec::new();
+    let mut add = |(top, bottom): (f32, f32)| {
+        out.push((top, bottom));
+        !(top.is_nan() || bottom.is_nan())
+    };
+    // Each changed index stands for a run of items: itself, or a whole group. Runs are visited
+    // once, so this is linear in the list.
+    let mut last_end = None::<usize>;
+    for &i in changed {
+        if last_end.is_some_and(|e| i <= e) {
+            continue;
+        }
+        if let Some(g) = group_of(i) {
+            if !add((g.top, g.bottom)) {
+                return Damage::All;
+            }
+            last_end = Some(g.end);
+            continue;
+        }
+        let (from, to) = match partner[i] {
+            Some(p) => (i.min(p), i.max(p)),
+            None => (i, i),
+        };
+        let mut j = from;
+        while j <= to {
+            let extent = match group_of(j) {
+                Some(g) => {
+                    let e = (g.top, g.bottom);
+                    j = g.end;
+                    Some(e)
+                }
+                None => vertical_extent(&items[j]),
+            };
+            if extent.is_some_and(|e| !add(e)) {
+                return Damage::All;
+            }
+            j += 1;
+        }
+        last_end = Some(to);
+    }
+    merged(out)
+}
+
+/// For each push or pop item, the index of the item that closes or opens its group; `None`
+/// for leaves. `None` overall when the groups do not nest.
+fn partners(items: &[DisplayItem]) -> Option<Vec<Option<usize>>> {
+    let mut out = vec![None; items.len()];
+    let mut open = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        match group_side(item) {
+            Some(true) => open.push(i),
+            Some(false) => {
+                let p = open.pop()?;
+                out[i] = Some(p);
+                out[p] = Some(i);
+            }
+            None => {}
+        }
+    }
+    open.is_empty().then_some(out)
+}
+
+/// `Some(true)` for an item that opens a group, `Some(false)` for one that closes it.
+fn group_side(item: &DisplayItem) -> Option<bool> {
+    use DisplayItem as D;
+    match item {
+        D::PushLayer { .. }
+        | D::PushTransform { .. }
+        | D::PushFixed
+        | D::PushFilter { .. }
+        | D::PushBackdropFilter { .. }
+        | D::PushBlend { .. }
+        | D::PushBackgroundBlend { .. }
+        | D::PushClipPath { .. }
+        | D::PushMask { .. }
+        | D::PushClip { .. } => Some(true),
+        D::PopLayer
+        | D::PopTransform
+        | D::PopFixed
+        | D::PopFilter
+        | D::PopBackdropFilter
+        | D::PopBlend
+        | D::PopBackgroundBlend
+        | D::PopClipPath
+        | D::PopMask
+        | D::PopClip => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CornerRadii, Rect};
+    use lode_css::Color;
+
+    fn rect(y: f32, h: f32) -> Rect {
+        Rect {
+            x: 0.0,
+            y,
+            width: 50.0,
+            height: h,
+        }
+    }
+
+    fn solid(y: f32, color: Color) -> DisplayItem {
+        DisplayItem::SolidRect {
+            rect: rect(y, 10.0),
+            color,
+        }
+    }
+
+    #[test]
+    fn equal_lists_have_no_damage() {
+        let a = vec![solid(0.0, Color::BLACK), solid(100.0, Color::WHITE)];
+        assert_eq!(damage(&a, &a.clone()), Damage::Spans(Vec::new()));
+    }
+
+    #[test]
+    fn a_changed_item_damages_its_old_and_new_extent() {
+        let a = vec![solid(0.0, Color::BLACK), solid(100.0, Color::BLACK)];
+        let mut b = a.clone();
+        b[1] = solid(300.0, Color::BLACK);
+        assert_eq!(
+            damage(&a, &b),
+            Damage::Spans(vec![(100.0, 110.0), (300.0, 310.0)])
+        );
+        // An insertion is found between the common prefix and suffix.
+        let mut c = a.clone();
+        c.insert(1, solid(50.0, Color::WHITE));
+        assert_eq!(damage(&a, &c), Damage::Spans(vec![(50.0, 60.0)]));
+    }
+
+    #[test]
+    fn a_changed_group_damages_what_it_holds() {
+        let group = |opacity| {
+            vec![
+                solid(0.0, Color::BLACK),
+                DisplayItem::PushLayer {
+                    bounds: rect(0.0, 1000.0),
+                    opacity,
+                },
+                solid(200.0, Color::BLACK),
+                solid(400.0, Color::BLACK),
+                DisplayItem::PopLayer,
+            ]
+        };
+        assert_eq!(
+            damage(&group(0.5), &group(0.6)),
+            Damage::Spans(vec![(200.0, 210.0), (400.0, 410.0)])
+        );
+        // Inside a transform, the group's transformed bounds count.
+        let moved = |y| {
+            vec![
+                DisplayItem::PushTransform {
+                    bounds: rect(100.0, 100.0),
+                    matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 50.0],
+                },
+                solid(y, Color::BLACK),
+                DisplayItem::PopTransform,
+            ]
+        };
+        assert_eq!(
+            damage(&moved(100.0), &moved(120.0)),
+            Damage::Spans(vec![(150.0, 250.0)])
+        );
+    }
+
+    #[test]
+    fn a_backdrop_filter_or_broken_nesting_damages_everything() {
+        let backdrop = |y| {
+            vec![
+                DisplayItem::PushBackdropFilter {
+                    bounds: rect(0.0, 10.0),
+                    rect: rect(0.0, 10.0),
+                    radii: CornerRadii::default(),
+                    filters: Vec::new(),
+                    opacity: 1.0,
+                },
+                DisplayItem::PopBackdropFilter,
+                solid(y, Color::BLACK),
+            ]
+        };
+        assert_eq!(damage(&backdrop(100.0), &backdrop(200.0)), Damage::All);
+        let a = vec![DisplayItem::PopClip, solid(0.0, Color::BLACK)];
+        let b = vec![DisplayItem::PopClip, solid(5.0, Color::BLACK)];
+        assert_eq!(damage(&a, &b), Damage::All);
+    }
+}

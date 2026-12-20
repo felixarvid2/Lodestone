@@ -606,6 +606,50 @@ fn stop_propagation_and_stop_immediate_propagation() {
 }
 
 #[test]
+fn wheel_and_touch_listeners_on_the_window_document_and_body_default_to_passive() {
+    big_stack(|| {
+        let (_f, mut c) = ready();
+        assert!(!c.has_blocking_wheel_listener());
+        c.eval(
+            "var cancel = function (e) { e.preventDefault(); log.push(e.type + ':' + e.defaultPrevented); };\
+             window.addEventListener('wheel', cancel);\
+             document.addEventListener('touchmove', cancel, {});\
+             document.documentElement.addEventListener('mousewheel', cancel, true);",
+        )
+        .unwrap();
+        assert!(!c.has_blocking_wheel_listener());
+        yes(
+            &mut c,
+            "window.dispatchEvent(new Event('wheel', { cancelable: true }))\
+             && document.dispatchEvent(new Event('touchmove', { cancelable: true }))",
+        );
+        is(&mut c, "log.join()", "wheel:false,touchmove:false");
+        // Other targets and an explicit `passive: false` may cancel.
+        c.eval("log.length = 0; byId('btn').addEventListener('wheel', cancel);")
+            .unwrap();
+        assert!(c.has_blocking_wheel_listener());
+        yes(
+            &mut c,
+            "!byId('btn').dispatchEvent(new Event('wheel', { cancelable: true }))",
+        );
+        c.eval("byId('btn').removeEventListener('wheel', cancel);")
+            .unwrap();
+        assert!(!c.has_blocking_wheel_listener());
+        c.eval("window.addEventListener('wheel', cancel, { passive: false, capture: true });")
+            .unwrap();
+        assert!(c.has_blocking_wheel_listener());
+        c.eval(
+            "window.removeEventListener('wheel', cancel, true); window.onwheel = function () {};",
+        )
+        .unwrap();
+        // Event handlers are never passive.
+        assert!(c.has_blocking_wheel_listener());
+        c.eval("window.onwheel = null;").unwrap();
+        assert!(!c.has_blocking_wheel_listener());
+    });
+}
+
+#[test]
 fn prevent_default_cancelable_and_passive() {
     big_stack(|| {
         let (_f, mut c) = ready();

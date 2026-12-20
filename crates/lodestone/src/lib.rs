@@ -2792,6 +2792,17 @@ impl View {
         }
     }
 
+    /// Dispatches the `wheel` event of a wheel at `(x, y)` (viewport CSS px) that a compositor
+    /// already scrolled the page for ([`PaintSnapshot::scroll_limit`]), without scrolling: only
+    /// passive listeners were registered when it did, so the event cannot hold the scroll back.
+    /// The offset follows with [`View::scroll_page_to`]. Nothing happens on a page without
+    /// scripts.
+    pub fn wheel_scrolled_at(&mut self, x: f32, y: f32, delta_x: f32, delta_y: f32) {
+        if [x, y, delta_x, delta_y].iter().all(|v| v.is_finite()) && self.dom_listening() {
+            self.dom_wheel(Some((x, y)), delta_x, delta_y);
+        }
+    }
+
     /// Scrolls the page to `scroll_y` CSS px (clamped to the document; ignored unless finite)
     /// as a wheel over the page would, without dispatching `wheel`: for a compositor that
     /// scrolled a page by itself ([`PaintSnapshot::scroll_limit`]). Viewport snapping applies.

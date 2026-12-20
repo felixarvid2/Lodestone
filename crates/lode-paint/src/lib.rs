@@ -98,12 +98,15 @@ mod background_image;
 mod border_image;
 mod clip_path;
 mod controls;
+mod damage;
 mod filter;
 mod gradient;
 mod image;
 mod mask;
 mod png_encode;
 pub mod transform;
+
+pub use damage::{Damage, damage};
 
 pub use background::MAX_TILE_SIZE;
 pub use border_image::MAX_BORDER_IMAGE_TILES;

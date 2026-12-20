@@ -218,6 +218,10 @@ pub(crate) mod host {
         events::store_counts(shared)
     }
 
+    pub(crate) fn blocks_wheel(shared: &Shared) -> bool {
+        events::blocks_wheel(shared)
+    }
+
     pub(crate) fn listener_total(shared: &Shared) -> usize {
         shared.events.total()
     }
