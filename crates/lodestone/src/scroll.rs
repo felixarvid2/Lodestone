@@ -658,9 +658,10 @@ impl Page {
     /// Whether the embedder places something for `node` by the tree apart from its paint, so a
     /// sticky box around it must be placed by the paint
     /// ([`lode_layout::viewport_for_compositor`]): an `<iframe>`, a scroll container that is
-    /// a wheel region ([`wheel_regions`](Self::wheel_regions)) or shows a scrollbar.
+    /// a wheel region ([`wheel_regions`](Self::wheel_regions)) or shows a scrollbar, or the
+    /// focused element (a text field's caret).
     pub(crate) fn placed_by_tree(&self, frames: &HashSet<NodeId>, node: NodeId) -> bool {
-        if frames.contains(&node) {
+        if frames.contains(&node) || self.document.focus() == Some(node) {
             return true;
         }
         let Some(c) = self.scrollers.get(&node) else {

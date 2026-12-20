@@ -1177,6 +1177,38 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
         let s = v.paint_snapshot().expect("a page");
         assert_eq!(s.scroll_limit.is_some(), compositor, "{what}: {s:?}");
     }
+    // A caret is placed by the tree, after the list: sticky boxes stay on the compositor while
+    // the focused element is outside them, but not with it inside one or with an editing host
+    // focused (its caret can be anywhere in it).
+    let long = "<div style='height:2000px'>long</div>";
+    let focused = [
+        (
+            "a focused field outside a sticky box",
+            format!("<input id=f autofocus><div style='position:sticky;top:0'>head</div>{long}"),
+            true,
+        ),
+        (
+            "a focused field in a sticky box",
+            format!("<div style='position:sticky;top:0'><input id=f autofocus></div>{long}"),
+            false,
+        ),
+        (
+            "a focused editing host",
+            format!(
+                "<div id=f contenteditable autofocus>\
+                 <div style='position:sticky;top:0'>head</div>{long}</div>"
+            ),
+            false,
+        ),
+    ];
+    for (what, html, compositor) in focused {
+        let mut v = scripted_view(&format!("{html}<script>1</script>"));
+        assert_eq!(v.focused_id().as_deref(), Some("f"), "{what}");
+        // Typing paints again, with the caret.
+        v.send_input(InputEvent::Text { text: "a".into() });
+        let s = v.paint_snapshot().expect("a page");
+        assert_eq!(s.scroll_limit.is_some(), compositor, "{what}: {s:?}");
+    }
     // A handler content attribute counts before its handler exists.
     let mut v =
         scripted_view("<div onwheel='return false' style='height:2000px'></div><script>1</script>");

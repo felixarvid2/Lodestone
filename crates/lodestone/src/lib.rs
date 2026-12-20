@@ -1250,9 +1250,15 @@ impl Page {
             .then(|| lode_layout::apply_scroll(&self.layout, &self.offsets));
         let tree = scrolled.as_ref().unwrap_or(&self.layout);
         // Sticky boxes are left to the rasterizer when the layout allows it and no caret (which
-        // is placed by the tree, outside the box's paint) can be inside one.
+        // is placed by the tree, outside the box's paint) can be inside one: the focused
+        // element must be outside them (`Page::placed_by_tree`), and an editing host, whose
+        // caret can be anywhere in it, keeps them on the paint.
         let mut shifts = None;
-        let deferrable = self.document.focus().is_none() && !self.document.design_mode();
+        let deferrable = !self.document.design_mode()
+            && !self
+                .document
+                .focus()
+                .is_some_and(|f| self.document.edit_host(f).is_some());
         let sticky = self.has_viewport_effects.then(|| {
             let at = lode_layout::Point {
                 x: 0.0,

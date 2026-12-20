@@ -192,8 +192,9 @@ thread for every offset. Now the rasterizer places most of them, and the composi
   viewport's offset, rounded to whole device pixels (`sticky_shift_px`), and the hit map moves the
   point up by it. The list is then right at every vertical offset: the view does not paint again
   when it scrolls (`View::paint_snapshot` keeps the same `Arc`), and the CPU frame is unchanged.
-  The view paints the old way while something has focus or the document is in design mode, so
-  that a caret, which is placed by the tree after the list, stays with its box.
+  A caret is placed by the tree after the list, so the view paints the old way while the focused
+  element is inside such a box (`Page::placed_by_tree`), while an editing host has focus (its
+  caret can be anywhere in it) and in design mode.
 - **Compositing**: the plan makes a top-level sticky group a `Sticky` layer without its push and
   pop. Its tiles are painted at the box's place in flow, only within the rectangle its items paint
   in (`lode_paint::paint_bounds`), and drawn lower by `Scene::layer_shift`. A sticky group inside
