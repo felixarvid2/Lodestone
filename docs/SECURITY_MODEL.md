@@ -593,7 +593,8 @@ In place or being built:
   fragments get no outline. The fragments themselves are bounded by the line count.
 - `font-feature-settings`: at most 32 settings per value (`lode_css::MAX_FONT_FEATURES`; a longer
   list makes the declaration invalid, so no partial list is kept); the shaper takes at most 64
-  features per call (`lode_text::MAX_SHAPE_FEATURES`, the variants add at most 14 to the 32).
+  features per call (`lode_text::MAX_SHAPE_FEATURES`, the variants and alternates add at most 31
+  to the 32).
   Tags are exactly four printable ASCII characters and values saturate at `u32::MAX`; the feature
   list is cloned per style and per shaped run, so its cost is bounded by those caps. A bundled or
   system face keeps at most 32 shaping plans (one per direction, script, language and feature list
@@ -605,6 +606,31 @@ In place or being built:
   than 16 KiB of text or 16 384 glyphs (`MAX_KEPT_BUFFER_ITEMS`). A web face shapes with a
   buffer of its own, freed after the run, since its lookups can grow the buffer far beyond the
   text.
+- `@font-feature-values` and `font-variant-alternates` (`lode-css` `font_feature_values.rs`): at
+  most 256 rules per stylesheet (`MAX_FONT_FEATURE_VALUES_RULES`, more are dropped with one
+  diagnostic), 64 family names per prelude (`MAX_FEATURE_FAMILIES`; more makes the rule invalid),
+  256 names per rule across all blocks (`MAX_FEATURE_NAMES`; more declarations are dropped), 16
+  indexes per declaration (`MAX_FEATURE_INDEXES`; more makes the declaration invalid) and names of
+  at most 256 bytes (`MAX_FEATURE_NAME_BYTES`); a `font-variant-alternates` value has at most 16
+  name references (`MAX_ALTERNATE_REFS`, more makes the declaration invalid). The rules of one pass
+  are indexed once by lower-cased family name (at most 64 entries per rule); resolving one element
+  checks at most 16 families x 256 matching rules with hash lookups, and keeps at most 16 features
+  (`MAX_ALTERNATE_FEATURES`; further ones are dropped) that join the bounded shaping feature list.
+  Large numbers saturate at `u32::MAX` (indexes above 99 enable no feature).
+- `-webkit-text-stroke-*`: the computed stroke width is clamped to `0..=1000` CSS px
+  (`lode_css::MAX_TEXT_STROKE_WIDTH`; a non-finite width becomes 0 and draws nothing; zoom scaling
+  is clamped again when painted). The width parser takes one length (no percentages, `calc()` of
+  lengths) or one keyword, and the shorthand at most two components, rejecting any other value in
+  linear time in the declaration tokens. A width of 0, a non-finite width or a transparent colour
+  emits no display item and strokes no path. Each stroked glyph reuses the cached glyph outline and
+  strokes it once with tiny-skia's stroker (miter limit 4, so ink stays within two widths of the
+  outline; the display-list extent, culling and the rasterizer's bounds include that padding); the
+  stroked path is temporary per glyph draw and no new cache is kept. Work is linear in the glyph
+  count of the text, already bounded by layout. `paint-order` rejects more than three tokens before
+  inspecting any keyword and only swaps the order of two display items.
+- `font-variant-emoji`: `text` and `emoji` expand the shaped text by at most 4x (one 3-byte selector
+  per participating code point) in linear time, remap glyph cluster offsets back to the original
+  text, and are part of the shaping cache key.
 - `text-emphasis-*`: a `<string>` mark is its first grapheme cluster and at most 8 characters
   (`lode_css::MAX_EMPHASIS_MARK_CHARS`; longer makes the declaration invalid). A text fragment
   carries at most 4096 marks (`lode_layout::MAX_EMPHASIS_MARKS`; later characters get none), one

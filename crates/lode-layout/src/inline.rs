@@ -117,7 +117,7 @@ use lode_css::{
     OverflowWrap, TabSize, TextAlign, TextAlignLast, TextDecoration, TextDecorationSkipInk,
     TextDecorationThickness, TextUnderlineOffset, TextUnderlinePosition, VerticalAlign, WordBreak,
 };
-use lode_text::{FontId, ShapedGlyph};
+use lode_text::{EmojiVariant, FontId, ShapedGlyph};
 
 use crate::bidi::{self, MAX_BIDI_RUNS_PER_LINE, ParaBidi};
 use crate::block::{
@@ -129,7 +129,8 @@ use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
 use crate::cache::ShapeKey;
 use crate::ellipsis::{Ellipsis, apply_ellipsis};
 use crate::text_system::{
-    MAX_COORD, TextSystem, finite, non_negative, select_font, shape_spaced, used_font_size,
+    MAX_COORD, TextSystem, emoji_code, emoji_variant, finite, non_negative, select_font,
+    shape_spaced, used_font_size,
 };
 use crate::whitespace::{
     OBJECT_REPLACEMENT, Paragraph, Run, SMALL_CAPS_SCALE, Styling, process_with,
@@ -1302,6 +1303,12 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }
     }
 
+    /// The `font-variant-emoji` variant of `item`'s style (`Normal` without a style).
+    fn item_emoji(&self, item: usize) -> EmojiVariant {
+        self.item_style(item)
+            .map_or(EmojiVariant::Normal, emoji_variant)
+    }
+
     /// The OpenType features of `item`'s style (none without a style): borrowed once
     /// [`Self::load_features`] has computed them.
     fn item_features(&self, item: usize) -> std::borrow::Cow<'_, [([u8; 4], u32)]> {
@@ -1689,7 +1696,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
             let features = self
                 .item_style(item)
                 .map_or_else(Vec::new, |s| s.font_features());
-            (f.font, f.size, spacing, atomic, features)
+            let emoji = self
+                .item_style(item)
+                .map_or(EmojiVariant::Normal, emoji_variant);
+            (f.font, f.size, spacing, atomic, features, emoji)
         });
         let allowed: Vec<bool> = clusters.iter().map(|c| emergency_allowed(p, c.0)).collect();
         let first_avail = self.line_width();
@@ -1842,6 +1852,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     });
                 self.load_features(run.item);
                 let features = self.item_features(run.item);
+                let emoji = self.item_emoji(run.item);
                 let tab_ctx = (self.para_tabs && p.text[lo..hi].contains('\t'))
                     .then(|| TabContext::new(self.text, f.font, f.size, spacing, &features));
                 // One level at a time: a run is shaped in the direction of its level.
@@ -1881,6 +1892,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                                             (f.font, f.size),
                                             spacing,
                                             (level % 2 == 1, &features),
+                                            emoji,
                                         );
                                         if let Some(slot) = memo.and_then(|k| spaces.get_mut(k)) {
                                             *slot = Some((glyphs.copy(), width));
@@ -1939,17 +1951,21 @@ impl<T: TextSystem> InlineContext<'_, T> {
         (font, size): (FontId, f32),
         spacing: (f32, f32),
         (rtl, features): (bool, &[([u8; 4], u32)]),
+        emoji: EmojiVariant,
     ) -> (PieceGlyphs, f32) {
         let Some(cache) = self.cache else {
-            let shaped = shape_spaced(self.text, font, size, body, spacing, rtl, features);
+            let shaped = shape_spaced(self.text, font, size, body, spacing, rtl, features, emoji);
             return (shaped.glyphs.into(), shaped.width);
         };
         // Hashed once for the lookup and, on a miss, the store.
-        let key = cache.hash_key(shape_key(cache, (font, size), spacing, rtl, features), body);
+        let key = cache.hash_key(
+            shape_key(cache, (font, size), spacing, rtl, features, emoji),
+            body,
+        );
         if let Some((glyphs, width)) = cache.get_hashed(&key, body) {
             return (PieceGlyphs::Shared(glyphs), width);
         }
-        let shaped = shape_spaced(self.text, font, size, body, spacing, rtl, features);
+        let shaped = shape_spaced(self.text, font, size, body, spacing, rtl, features, emoji);
         cache.put_hashed(key, body, &shaped);
         (shaped.glyphs.into(), shaped.width)
     }
@@ -2804,6 +2820,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 upright: crate::vertical::upright_glyphs(text, &glyphs, style.text_orientation),
                 center: 0.0,
             });
+            let (stroke_width, stroke_color) = style.used_text_stroke();
             let mut fragment = TextFragment {
                 node: *node,
                 text: std::sync::Arc::from(text),
@@ -2813,13 +2830,16 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 } else {
                     f.size
                 },
-                color: style.color,
+                color: style.text_fill_color(),
+                stroke_width,
+                stroke_color,
+                paint_order: style.paint_order,
                 font_palette: style.font_palette_resolved.clone(),
                 origin: Point { x: pen, y: base },
                 glyphs: glyphs.into_shared(),
                 width,
                 decorations,
-                shadows: style.text_shadow.clone(),
+                shadows: crate::fragment_shadows(style),
                 opacity: style.opacity.clamp(0.0, 1.0),
                 visible: style.visibility == lode_css::Visibility::Visible,
                 hittable: style.pointer_events == lode_css::PointerEvents::Auto,
@@ -3206,7 +3226,16 @@ impl TabContext {
         spacing: (f32, f32),
         features: &[([u8; 4], u32)],
     ) -> Self {
-        let shaped = shape_spaced(text, font, size, " ", spacing, false, features);
+        let shaped = shape_spaced(
+            text,
+            font,
+            size,
+            " ",
+            spacing,
+            false,
+            features,
+            EmojiVariant::Normal,
+        );
         let glyph = shaped.glyphs.first().copied().unwrap_or(ShapedGlyph {
             font,
             glyph_id: 0,
@@ -3259,6 +3288,7 @@ fn shape_key(
     spacing: (f32, f32),
     rtl: bool,
     features: &[([u8; 4], u32)],
+    emoji: EmojiVariant,
 ) -> ShapeKey {
     ShapeKey {
         font,
@@ -3267,6 +3297,7 @@ fn shape_key(
         word_spacing_bits: spacing.1.to_bits(),
         rtl,
         features: cache.features_key(features),
+        emoji: emoji_code(emoji),
     }
 }
 
@@ -3368,18 +3399,19 @@ fn shaped_width<T: TextSystem>(
     body: &str,
     spacing: (f32, f32),
     features: &[([u8; 4], u32)],
+    emoji: EmojiVariant,
 ) -> f32 {
     let Some(cache) = cache else {
-        return shape_spaced(text, font, size, body, spacing, false, features).width;
+        return shape_spaced(text, font, size, body, spacing, false, features, emoji).width;
     };
     let key = cache.hash_key(
-        shape_key(cache, (font, size), spacing, false, features),
+        shape_key(cache, (font, size), spacing, false, features, emoji),
         body,
     );
     if let Some(width) = cache.width_hashed(&key, body) {
         return width;
     }
-    let shaped = shape_spaced(text, font, size, body, spacing, false, features);
+    let shaped = shape_spaced(text, font, size, body, spacing, false, features, emoji);
     cache.put_hashed(key, body, &shaped);
     shaped.width
 }
@@ -3396,6 +3428,7 @@ pub(crate) fn tabbed_width<T: TextSystem>(
     s: &str,
     x: f32,
     features: &[([u8; 4], u32)],
+    emoji: EmojiVariant,
 ) -> f32 {
     if !s.contains('\t') {
         return non_negative(shaped_width(
@@ -3405,6 +3438,7 @@ pub(crate) fn tabbed_width<T: TextSystem>(
             s,
             spacing,
             features,
+            emoji,
         ));
     }
     let ctx = TabContext::new(text, font, size, spacing, features);
@@ -3421,6 +3455,7 @@ pub(crate) fn tabbed_width<T: TextSystem>(
                     plain,
                     spacing,
                     features,
+                    emoji,
                 )),
             );
         }
@@ -3433,7 +3468,14 @@ pub(crate) fn tabbed_width<T: TextSystem>(
 
 /// What [`cluster_widths`] needs to know about an inline item: font, size, (letter, word) spacing,
 /// for an atomic inline its advance, and the OpenType features.
-pub(crate) type RunInfo = (FontId, f32, (f32, f32), Option<f32>, Vec<([u8; 4], u32)>);
+pub(crate) type RunInfo = (
+    FontId,
+    f32,
+    (f32, f32),
+    Option<f32>,
+    Vec<([u8; 4], u32)>,
+    EmojiVariant,
+);
 
 /// The grapheme clusters of `range` of the paragraph as (start offset, width px), in text order:
 /// the shaper's clusters per run, one cluster per atomic inline. A run boundary is a cluster
@@ -3455,7 +3497,7 @@ pub(crate) fn cluster_widths<T: TextSystem>(
         let Some(slice) = p.text.get(lo..hi).filter(|s| !s.is_empty()) else {
             continue;
         };
-        let (font, mut size, spacing, atomic, features) = info(run.item);
+        let (font, mut size, spacing, atomic, features, emoji) = info(run.item);
         if run.small {
             size *= SMALL_CAPS_SCALE;
         }
@@ -3463,7 +3505,7 @@ pub(crate) fn cluster_widths<T: TextSystem>(
             out.push((lo, non_negative(atomic.unwrap_or(0.0))));
             continue;
         }
-        let shaped = shape_spaced(text, font, size, slice, spacing, false, &features);
+        let shaped = shape_spaced(text, font, size, slice, spacing, false, &features, emoji);
         let mut run_clusters: Vec<(usize, f32)> = Vec::new();
         for g in &shaped.glyphs {
             let at = lo.saturating_add(usize::try_from(g.cluster).unwrap_or(usize::MAX));
@@ -3764,13 +3806,31 @@ pub(crate) fn hyphen_run<T: TextSystem>(
     spacing: (f32, f32),
     features: &[([u8; 4], u32)],
 ) -> (&'static str, lode_text::ShapedRun) {
-    let first = shape_spaced(text, font, size_px, "\u{2010}", spacing, false, features);
+    let first = shape_spaced(
+        text,
+        font,
+        size_px,
+        "\u{2010}",
+        spacing,
+        false,
+        features,
+        EmojiVariant::Normal,
+    );
     if !first.glyphs.is_empty() && first.glyphs.iter().all(|g| g.glyph_id != 0) {
         return ("\u{2010}", first);
     }
     (
         "-",
-        shape_spaced(text, font, size_px, "-", spacing, false, features),
+        shape_spaced(
+            text,
+            font,
+            size_px,
+            "-",
+            spacing,
+            false,
+            features,
+            EmojiVariant::Normal,
+        ),
     )
 }
 

@@ -887,6 +887,13 @@ fn vertical_align(v: VerticalAlign) -> String {
 /// function that writes its resolved value. [`UsedValues`] is `Some` only for an element with a
 /// box of its own.
 pub static PROPERTIES: &[(&str, Serialize)] = &[
+    ("-webkit-text-fill-color", |s, _| color(s.text_fill_color())),
+    ("-webkit-text-stroke-color", |s, _| {
+        color(s.webkit_text_stroke_color.unwrap_or(s.color))
+    }),
+    ("-webkit-text-stroke-width", |s, _| {
+        px(s.webkit_text_stroke_width)
+    }),
     ("accent-color", |s, _| {
         s.accent_color.map_or_else(|| "auto".into(), color)
     }),
@@ -1255,6 +1262,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             "none".into()
         }
     }),
+    ("font-variant-alternates", |s, _| {
+        text::alternates(&s.font_variant_alternates)
+    }),
     ("font-variant-caps", |s, _| {
         match s.font_variant_caps {
             crate::FontVariantCaps::Normal => "normal",
@@ -1263,11 +1273,26 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("font-variant-east-asian", |s, _| {
+        text::east_asian(s.font_variant_east_asian)
+    }),
+    ("font-variant-emoji", |s, _| {
+        match s.font_variant_emoji {
+            crate::FontVariantEmoji::Normal => "normal",
+            crate::FontVariantEmoji::Text => "text",
+            crate::FontVariantEmoji::Emoji => "emoji",
+            crate::FontVariantEmoji::Unicode => "unicode",
+        }
+        .into()
+    }),
     ("font-variant-ligatures", |s, _| {
         text::ligatures(s.font_variant_ligatures)
     }),
     ("font-variant-numeric", |s, _| {
         text::numeric(s.font_variant_numeric)
+    }),
+    ("font-variant-position", |s, _| {
+        text::position(s.font_variant_position)
     }),
     ("font-weight", |s, _| s.font_weight.to_string()),
     ("grid-auto-columns", |s, _| {
@@ -1507,6 +1532,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("padding-left", |s, u| padding(s, u, 3)),
     ("padding-right", |s, u| padding(s, u, 1)),
     ("padding-top", |s, u| padding(s, u, 0)),
+    ("paint-order", |s, _| s.paint_order.to_css()),
     ("pointer-events", |s, _| {
         match s.pointer_events {
             PointerEvents::Auto => "auto",
@@ -2070,6 +2096,10 @@ mod tests {
     fn defaults() {
         let s = ComputedStyle::default();
         for (name, want) in [
+            ("-webkit-text-fill-color", "rgb(0, 0, 0)"),
+            ("-webkit-text-stroke-color", "rgb(0, 0, 0)"),
+            ("-webkit-text-stroke-width", "0px"),
+            ("paint-order", "normal"),
             ("accent-color", "auto"),
             ("anchor-name", "none"),
             ("anchor-scope", "none"),
@@ -2117,9 +2147,13 @@ mod tests {
             ("font-synthesis-small-caps", "auto"),
             ("font-synthesis-style", "auto"),
             ("font-synthesis-weight", "auto"),
+            ("font-variant-alternates", "normal"),
             ("font-variant-caps", "normal"),
+            ("font-variant-east-asian", "normal"),
+            ("font-variant-emoji", "normal"),
             ("font-variant-ligatures", "normal"),
             ("font-variant-numeric", "normal"),
+            ("font-variant-position", "normal"),
             ("grid-auto-columns", "auto"),
             ("grid-auto-flow", "row"),
             ("grid-auto-rows", "auto"),

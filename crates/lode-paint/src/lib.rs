@@ -516,6 +516,20 @@ pub enum DisplayItem {
         /// each glyph upright or rotated 90° clockwise (CSS Writing Modes 4 §5.1).
         vertical: Option<lode_layout::VerticalText>,
     },
+    /// The outline of a text run stroked with `-webkit-text-stroke-width` and
+    /// `-webkit-text-stroke-color`: every glyph outline is stroked `width` CSS px wide, centred
+    /// on the outline, in `color`. `origin`, `skew` and `vertical` are the run's own (see
+    /// [`DisplayItem::Text`]). Painted next to the run's [`DisplayItem::Text`]: after it (over
+    /// the fill) unless `paint-order` puts `stroke` before `fill`. A width of 0 draws nothing.
+    TextStroke {
+        origin: Point,
+        font_size: f32,
+        color: Color,
+        width: f32,
+        glyphs: std::sync::Arc<[ShapedGlyph]>,
+        skew: f32,
+        vertical: Option<lode_layout::VerticalText>,
+    },
     /// One `text-shadow` layer of a text fragment (CSS Text Decoration 3 §4.1): the glyphs of
     /// the run at `origin` plus its decoration lines `lines` (all of them, line-throughs
     /// too), moved by `offset`, blurred like a box shadow (`blur` is the CSS blur radius,
@@ -3779,6 +3793,50 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
             ),
         }
     };
+    // `-webkit-text-stroke`: the glyph outlines stroked around the fill. `paint-order` puts the
+    // stroke under the fill when `stroke` comes before `fill` (`paint-order: stroke`), over it
+    // otherwise (the initial `normal`). Zero width or a transparent colour emits nothing.
+    let stroke_width = if f.stroke_width.is_finite() {
+        f.stroke_width.clamp(0.0, lode_css::MAX_TEXT_STROKE_WIDTH)
+    } else {
+        0.0
+    };
+    let stroke_color = fade(f.stroke_color, opacity);
+    let stroke =
+        (stroke_width > 0.0 && !stroke_color.is_transparent()).then(|| DisplayItem::TextStroke {
+            origin,
+            font_size: f.font_size,
+            color: stroke_color,
+            width: stroke_width,
+            glyphs: f.glyphs.clone(),
+            skew: f.skew,
+            vertical: f.vertical.clone(),
+        });
+    let stroke_extent = || {
+        let advance: f32 = f.glyphs.iter().map(|g| g.x_advance).sum();
+        let size = f.font_size;
+        let lean = skew_reach(f.skew, size);
+        // A miter join can reach miter_limit (4) half-widths past a corner.
+        let pad = 2.0 * stroke_width;
+        match &f.vertical {
+            Some(v) => Extent::of(
+                origin.x.min(v.center) - 2.0 * size - lean - pad,
+                origin.y - 1.5 * size - pad,
+                origin.x.max(v.center) + 2.0 * size + lean + pad,
+                origin.y + advance + 1.5 * size + pad,
+            ),
+            None => Extent::of(
+                origin.x - 0.5 * size - lean - pad,
+                origin.y - 1.5 * size - pad,
+                origin.x + advance + 0.5 * size + lean + pad,
+                origin.y + 0.75 * size + pad,
+            ),
+        }
+    };
+    let stroke_first = f.paint_order.stroke_before_fill();
+    if stroke_first && let Some(item) = stroke.clone() {
+        out.push_lazy(item, stroke_extent);
+    }
     out.push_lazy(
         DisplayItem::Text {
             origin,
@@ -3792,6 +3850,9 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
         },
         extent,
     );
+    if !stroke_first && let Some(item) = stroke {
+        out.push_lazy(item, stroke_extent);
+    }
     // `text-emphasis` marks: one more text item (no shadow, no skew). In a vertical column the
     // marks are upright glyphs advancing down the column beside the characters.
     if let Some(m) = &f.emphasis {
@@ -6683,8 +6744,50 @@ impl GlyphRun<'_> {
         }
     }
 
-    /// Fills `path` at the pen position of glyph `g` (`index` in the run), in a horizontal run,
-    /// an upright glyph of a vertical column, or a sideways glyph rotated 90° clockwise.
+    /// Strokes the glyph outlines of the run: every glyph outline is stroked `width` CSS px
+    /// wide, centred on the outline, in `paint` (a zero or non-finite width draws nothing).
+    /// The outlines come from the same cache as [`Self::draw`]; glyphs without an outline are
+    /// skipped. Only monochrome outlines are stroked.
+    fn stroke(
+        &self,
+        target: &mut Pixmap,
+        ts: Transform,
+        paint: &Paint<'_>,
+        cache: &mut GlyphCache,
+        fonts: &lode_text::FontContext,
+        width: f32,
+    ) {
+        if !(width.is_finite() && width > 0.0) {
+            return;
+        }
+        let stroke = tiny_skia::Stroke {
+            width,
+            ..tiny_skia::Stroke::default()
+        };
+        let mut pen = 0.0f32;
+        for (i, g) in self.glyphs.iter().enumerate() {
+            let path = cached_glyph_path(cache, fonts, g.font, g.glyph_id, self.size, self.skew);
+            let Some(path) = path else {
+                pen += g.x_advance;
+                continue;
+            };
+            self.draw_path(
+                target,
+                ts,
+                &path,
+                g,
+                pen,
+                i,
+                fonts,
+                |target, path, transform| {
+                    target.stroke_path(path, paint, &stroke, transform, None);
+                },
+            );
+            pen += g.x_advance;
+        }
+    }
+
+    /// Fills `path` at the pen position of glyph `g` (`index` in the run).
     #[allow(clippy::too_many_arguments)]
     fn fill(
         &self,
@@ -6697,12 +6800,41 @@ impl GlyphRun<'_> {
         index: usize,
         fonts: &lode_text::FontContext,
     ) {
+        self.draw_path(
+            target,
+            ts,
+            path,
+            g,
+            pen,
+            index,
+            fonts,
+            |target, path, transform| {
+                target.fill_path(path, paint, FillRule::Winding, transform, None);
+            },
+        );
+    }
+
+    /// Calls `draw` with the transform that places `path` at the pen position of glyph `g`
+    /// (`index` in the run): a horizontal run, an upright glyph of a vertical column, or a
+    /// sideways glyph rotated 90° clockwise.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_path(
+        &self,
+        target: &mut Pixmap,
+        ts: Transform,
+        path: &Path,
+        g: &ShapedGlyph,
+        pen: f32,
+        index: usize,
+        fonts: &lode_text::FontContext,
+        mut draw: impl FnMut(&mut Pixmap, &Path, Transform),
+    ) {
         let clean = |v: f32| if v.is_finite() { v } else { 0.0 };
         match self.vertical {
             None => {
                 let x = self.origin.x + pen + g.x_offset;
                 let y = self.origin.y - g.y_offset;
-                target.fill_path(path, paint, FillRule::Winding, ts.pre_translate(x, y), None);
+                draw(target, path, ts.pre_translate(x, y));
             }
             Some(v) if v.upright.get(index).copied().unwrap_or(false) => {
                 // Upright: centred in the column and in the glyph's advance slot.
@@ -6712,20 +6844,14 @@ impl GlyphRun<'_> {
                 let baseline = self.origin.y + pen + 0.5 * (slot - total) + m.ascent;
                 let x = v.center - 0.5 * g.x_advance + g.x_offset;
                 let y = baseline - g.y_offset;
-                target.fill_path(
-                    path,
-                    paint,
-                    FillRule::Winding,
-                    ts.pre_translate(clean(x), clean(y)),
-                    None,
-                );
+                draw(target, path, ts.pre_translate(clean(x), clean(y)));
             }
             Some(_) => {
                 // Sideways: rotated 90° clockwise, advancing down the column.
                 let bx = self.origin.x + g.y_offset;
                 let by = self.origin.y + pen + g.x_offset;
                 let m = Transform::from_row(0.0, 1.0, -1.0, 0.0, clean(bx), clean(by));
-                target.fill_path(path, paint, FillRule::Winding, ts.pre_concat(m), None);
+                draw(target, path, ts.pre_concat(m));
             }
         }
     }
@@ -7117,6 +7243,31 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
             }
             None => Some((origin.y - 2.0 * font_size, origin.y + font_size)),
         },
+        DisplayItem::TextStroke {
+            origin,
+            font_size,
+            width,
+            glyphs,
+            vertical,
+            ..
+        } => {
+            let width = if width.is_finite() {
+                width.clamp(0.0, lode_css::MAX_TEXT_STROKE_WIDTH)
+            } else {
+                0.0
+            };
+            let pad = 2.0 * width;
+            match vertical {
+                Some(_) => {
+                    let advance: f32 = glyphs.iter().map(|g| g.x_advance).sum();
+                    Some((
+                        origin.y - 1.5 * font_size - pad,
+                        origin.y + advance + 1.5 * font_size + pad,
+                    ))
+                }
+                None => Some((origin.y - 2.0 * font_size - pad, origin.y + font_size + pad)),
+            }
+        }
         DisplayItem::TextShadow {
             origin,
             font_size,
@@ -8337,6 +8488,66 @@ fn rasterize_inner(
                     }),
                 }
             }
+            DisplayItem::TextStroke {
+                origin,
+                font_size,
+                color,
+                width,
+                glyphs,
+                skew,
+                vertical,
+            } => {
+                let color = fade(*color, flat);
+                let width = if width.is_finite() {
+                    width.clamp(0.0, lode_css::MAX_TEXT_STROKE_WIDTH)
+                } else {
+                    0.0
+                };
+                if color.is_transparent() || width <= 0.0 {
+                    continue;
+                }
+                let advance: f32 = glyphs.iter().map(|g| g.x_advance).sum();
+                let lean = skew_reach(*skew, *font_size);
+                // Matches the display list extent: miter joins may reach 2 half-widths out.
+                let pad = 2.0 * width;
+                let bounds = match vertical {
+                    Some(v) => (
+                        origin.x.min(v.center) - 2.0 * font_size - lean - pad,
+                        origin.x.max(v.center) + 2.0 * font_size + lean + pad,
+                        origin.y - 1.5 * font_size - pad,
+                        origin.y + advance + 1.5 * font_size + pad,
+                    ),
+                    None => (
+                        origin.x - 0.5 * font_size - lean - pad,
+                        origin.x + advance + 0.5 * font_size + lean + pad,
+                        origin.y - 1.5 * font_size - pad,
+                        origin.y + 0.75 * font_size + pad,
+                    ),
+                };
+                if !overlaps(bounds.0, bounds.1, vx0, vx1)
+                    || !overlaps(bounds.2, bounds.3, vy0, vy1)
+                {
+                    continue;
+                }
+                let paint = paint_for(color);
+                let run = GlyphRun {
+                    origin: *origin,
+                    size: *font_size,
+                    glyphs,
+                    skew: *skew,
+                    vertical: vertical.as_ref(),
+                    palette: None,
+                    tint: color,
+                };
+                let d = to_dev(bounds.0, bounds.2, bounds.1, bounds.3);
+                match place(clip, d, surface) {
+                    Place::Skip => {}
+                    Place::Direct => run.stroke(target, ts, &paint, &mut cache, fonts, width),
+                    Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
+                        run.stroke(pm, ts, &paint, &mut cache, fonts, width);
+                    }),
+                }
+            }
         }
     }
     while layers.pop(&mut pm) {}
@@ -8515,6 +8726,9 @@ mod tests {
             font: FontId(0),
             font_size: 16.0,
             color: Color::BLACK,
+            stroke_width: 0.0,
+            stroke_color: Color::BLACK,
+            paint_order: lode_css::PaintOrder::default(),
             font_palette: Default::default(),
             origin: Point { x: 5.0, y: 20.0 },
             glyphs: std::sync::Arc::new([ShapedGlyph {
@@ -8572,6 +8786,7 @@ mod tests {
                 DisplayItem::SolidRect { color, .. } => format!("rect{}", color.r),
                 DisplayItem::Border { .. } => "border".into(),
                 DisplayItem::Text { .. } => "text".into(),
+                DisplayItem::TextStroke { .. } => "textstroke".into(),
                 DisplayItem::RoundedRect { .. } => "rrect".into(),
                 DisplayItem::RoundedBorder { .. } => "rborder".into(),
                 DisplayItem::Decoration { .. } => "decoration".into(),
@@ -12327,6 +12542,9 @@ mod image_tests;
 
 #[cfg(test)]
 mod shadow_tests;
+
+#[cfg(test)]
+mod text_stroke_tests;
 
 #[cfg(test)]
 mod hit_map_tests {

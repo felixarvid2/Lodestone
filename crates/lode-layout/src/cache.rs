@@ -58,6 +58,8 @@ pub(crate) struct ShapeKey {
     pub rtl: bool,
     /// [`LayoutCache::features_key`] of the OpenType features the text was shaped with.
     pub features: u64,
+    /// The `font-variant-emoji` value the text was shaped with (see `emoji_code`).
+    pub emoji: u8,
 }
 
 /// A [`ShapeKey`] with the text it is for, as hashed: all fields packed into one buffer, then
@@ -78,6 +80,7 @@ impl Hash for TextKey<'_> {
         bytes[8..12].copy_from_slice(&k.word_spacing_bits.to_le_bytes());
         bytes[12..14].copy_from_slice(&k.font.0.to_le_bytes());
         bytes[14] = u8::from(k.rtl);
+        bytes[15] = k.emoji;
         bytes[16..24].copy_from_slice(&k.features.to_le_bytes());
         state.write(&bytes);
         state.write(self.text.as_bytes());
@@ -387,6 +390,7 @@ mod tests {
             word_spacing_bits: 0,
             rtl: false,
             features: 0,
+            emoji: 0,
         }
     }
 
@@ -425,13 +429,14 @@ mod tests {
     #[test]
     fn every_key_field_tells_entries_apart() {
         let c = LayoutCache::new();
-        let variants: [fn(&mut ShapeKey); 6] = [
+        let variants: [fn(&mut ShapeKey); 7] = [
             |k| k.font = FontId(1),
             |k| k.size_bits = 17f32.to_bits(),
             |k| k.letter_spacing_bits = 1f32.to_bits(),
             |k| k.word_spacing_bits = 1f32.to_bits(),
             |k| k.rtl = true,
             |k| k.features = 1,
+            |k| k.emoji = 1,
         ];
         c.put(key(), "ab ", &run(3));
         for (i, change) in variants.iter().enumerate() {

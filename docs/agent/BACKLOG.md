@@ -4957,32 +4957,62 @@ test for every new parser path, bounded work on adversarial input (caps in
 supported instead of a stub. Split a task that grows past about 800 changed lines. Do not touch
 the test-count lines in `README.md` and `docs/ENGINE_TESTING.md`.
 
-- [ ] (claimed: claude) (tag: text-stroke) `-webkit-text-stroke`
+- [x] (claimed: claude) (tag: text-stroke) `-webkit-text-stroke`
   `-webkit-text-stroke-width` (`<length>` or `thin | medium | thick`), `-webkit-text-stroke-color`
   (`currentcolor` initial) and the `-webkit-text-stroke` shorthand, inherited, and
   `-webkit-text-fill-color`. Glyph outlines are stroked centred on the outline, after the fill.
   Pixel tests for a stroked glyph, a transparent fill with a stroke, and zero width drawing
   nothing extra.
-- [ ] (claimed: claude) (after: text-stroke) `paint-order` for text
+  Done: `-webkit-text-stroke-width` (length or thin/medium/thick, capped at 1000px),
+  `-webkit-text-stroke-color` (`currentcolor` initial), the `-webkit-text-stroke` shorthand and
+  `-webkit-text-fill-color` are parsed, inherited, serialized and painted as glyph outlines
+  stroked centred on the outline after the fill; pixel tests for a stroked glyph, a transparent
+  fill with a stroke and zero width, plus layout and robustness tests. Not supported:
+  `text-shadow` ignores the stroke and COLR glyphs without a monochrome outline get no stroke.
+- [x] (claimed: claude) (after: text-stroke) `paint-order` for text
   `paint-order: normal | [fill || stroke || markers]` (inherited) decides whether a text stroke
   is drawn under or over the fill; `markers` is accepted and has no effect on HTML text. Pixel test
   of a thick stroke under and over the fill, and serialization of the shortest form.
-- [ ] (claimed: claude) `font-variant-alternates` and `@font-feature-values`
+  Done: `paint-order` (`normal | [fill || stroke || markers]`) is parsed, inherited, serialized
+  in the shortest form and decides whether a text stroke paints under or over the fill;
+  `markers` is accepted and has no effect on HTML text. Pixel tests for a thick stroke under and
+  over the fill, serialization and robustness tests. Not supported: `markers` has no effect and
+  SVG shapes ignore `paint-order`.
+- [x] (claimed: claude) `font-variant-alternates` and `@font-feature-values`
   `@font-feature-values <family-name>#` with `@stylistic`, `@styleset`, `@character-variant`,
   `@swash`, `@ornaments` and `@annotation` blocks, and `font-variant-alternates` (`normal`,
   `historical-forms`, `stylistic()`, `styleset()`, `character-variant()`, `swash()`,
   `ornaments()`, `annotation()`) mapped to OpenType features through the named values. Caps on
   the number of names and values. Tests for the feature tags produced and a shaping test with a
   bundled font that has `salt` or `ss01`.
-- [ ] (claimed: claude) `font-variant-east-asian` and `font-variant-position`
+  Done: `@font-feature-values` (six blocks, `font-display` validated and ignored) and
+  `font-variant-alternates` resolve names to `salt`, `hist`, `ss01`-`ss99`, `cv01`-`cv99`,
+  `swsh`/`cswh`, `ornm` and `nalt` for the element's families, before `font-feature-settings`;
+  caps: 256 rules, 64 families, 256 names, 16 indexes, 16 refs, 16 features. Not supported:
+  system family matching, CSSOM objects for `@font-feature-values`, `@layer` ordering (source
+  order decides) and `@container` (rule dropped).
+- [x] (claimed: claude) `font-variant-east-asian` and `font-variant-position`
   The keywords of both properties (and their place in the `font-variant` shorthand) turned into
   OpenType features (`jp78`, `jp83`, `jp90`, `jp04`, `smpl`, `trad`, `fwid`, `pwid`, `ruby`,
   `sups`, `subs`); `font-variant-position` does not synthesize when the font lacks the feature
   (documented). Computed-value and serialization tests, and the feature list passed to shaping.
-- [ ] (claimed: claude) `font-variant-emoji`
+  Done: both longhands parse, inherit and serialize; their keywords map to the OpenType features
+  `jp78`/`jp83`/`jp90`/`jp04`/`smpl`/`trad`, `fwid`/`pwid`, `ruby` and `subs`/`sups`, applied
+  before `font-feature-settings`; the `font-variant` shorthand accepts caps, east-asian,
+  position, alternates and emoji keywords in any order. A face without the feature is unchanged:
+  `font-variant-position` is never synthesized. Not supported: the ligature and numeric values
+  of the `font-variant` shorthand.
+- [x] (claimed: claude) `font-variant-emoji`
   `normal | text | emoji | unicode` (inherited): `text` and `emoji` append VS15 / VS16 to
   emoji-capable code points before font fallback, so the monochrome or colour face is chosen.
   Tests for the face picked for U+2764 with each value.
+  Done: `font-variant-emoji` (`normal | text | emoji | unicode`) parses, inherits, serializes and
+  works in the `font-variant` shorthand; `text` and `emoji` append VS15/VS16 to emoji
+  presentation participating code points before fallback, so U+2764 on monospace picks DejaVu
+  Sans for `text`/`emoji` and stays in monospace for `normal`/`unicode`; an explicit selector
+  wins; tests for the face pick, cluster offsets, cache key and linear work. Not supported:
+  colour emoji fonts (no COLR v1, bitmap or SVG tables) and a platform choice between `normal`
+  and `unicode`.
 - [ ] (claimed: claude) `font-optical-sizing`
   `auto | none` (inherited): with `auto`, a variable font with an `opsz` axis gets the used font
   size in CSS px, unless `font-variation-settings` sets `opsz` itself. Tests for the axis value
