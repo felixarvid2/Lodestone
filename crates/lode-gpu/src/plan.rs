@@ -38,6 +38,11 @@ pub enum LayerKind {
     /// content at the box's place in flow, and drawn lower by the group's shift for the scroll
     /// offset (see [`crate::Scene::layer_shift`]).
     Sticky,
+    /// The content of a top-level scroll group ([`DisplayItem::PushScroll`]), without its push
+    /// and pop: tiled like document content where the container is not scrolled, and drawn
+    /// higher by the container's offset, cut to its scrollport and the clips around it (see
+    /// [`crate::Scene::scroll_clip`]). The compositor can scroll it by itself.
+    Scroll,
     /// The page's scrollbar thumb (the list's last items): painted once for the whole
     /// viewport at the scene's scroll offset and moved vertically by a fraction of the scroll
     /// (see [`crate::Scene::with_thumb`]).
@@ -106,6 +111,7 @@ enum Group {
     Transform,
     Fixed,
     Sticky,
+    Scroll,
     Filter,
     Backdrop,
     Blend,
@@ -133,6 +139,8 @@ fn nest(item: &DisplayItem) -> Nest {
         D::PopFixed => Nest::Pop(Group::Fixed),
         D::PushSticky { .. } => Nest::Push(Group::Sticky),
         D::PopSticky => Nest::Pop(Group::Sticky),
+        D::PushScroll { .. } => Nest::Push(Group::Scroll),
+        D::PopScroll => Nest::Pop(Group::Scroll),
         D::PushFilter { .. } => Nest::Push(Group::Filter),
         D::PopFilter => Nest::Pop(Group::Filter),
         D::PushBackdropFilter { .. } => Nest::Push(Group::Backdrop),
@@ -225,12 +233,16 @@ fn plan_prefix(list: &DisplayList, end: usize) -> Plan {
                 if matches!(group, Group::Blend | Group::Backdrop) && !layers.is_empty() {
                     blend_needs_backdrop = true;
                 }
-                if matches!(group, Group::Fixed | Group::Sticky) {
+                // A scroll group becomes a layer only with nothing but rectangle clips around it
+                // (the compositor cuts the layer to them); elsewhere it is content like any
+                // other, painted at its offset.
+                let scroll_layer = group == Group::Scroll && clips_only(&stack);
+                if matches!(group, Group::Fixed | Group::Sticky) || scroll_layer {
                     // Only clips may be open around a layer group: the layers are drawn in
                     // them again (`Layer::opens`). A fixed group ignores them; a sticky layer
                     // moves, so its clips must not bound it vertically.
                     let fits = clips_only(&stack)
-                        && (group == Group::Fixed
+                        && (matches!(group, Group::Fixed | Group::Scroll)
                             || stack
                                 .iter()
                                 .all(|&(_, j)| vertically_unbounded(&list.items[j])));
@@ -266,28 +278,39 @@ fn plan_prefix(list: &DisplayList, end: usize) -> Plan {
                 if stack.last().map(|&(g, _)| g) != Some(group) {
                     return main_thread(list, MainThreadReason::Unbalanced);
                 }
-                stack.pop();
+                let (_, pushed) = stack.pop().expect("checked above");
                 // A fixed or sticky group only opens with clips around it, so this one is a
-                // layer of its own.
-                if matches!(group, Group::Fixed | Group::Sticky) {
+                // layer of its own; so is a scroll group that opened as one.
+                let layered = match group {
+                    Group::Fixed | Group::Sticky => true,
+                    Group::Scroll => group_start == Some(pushed),
+                    _ => false,
+                };
+                if layered {
                     let start = group_start.take().unwrap_or(i);
                     let around = opens(&stack);
-                    layers.push(if group == Group::Fixed {
-                        Layer {
+                    layers.push(match group {
+                        Group::Fixed => Layer {
                             kind: LayerKind::Viewport,
                             items: start..i + 1,
                             background: false,
                             opens: Vec::new(),
-                        }
-                    } else {
+                        },
                         // Without the push and pop: the layer is painted at the box's place
-                        // in flow, and the compositor moves it.
-                        Layer {
+                        // in flow (where the container is not scrolled), and the compositor
+                        // moves it.
+                        Group::Sticky => Layer {
                             kind: LayerKind::Sticky,
                             items: start + 1..i,
                             background: false,
                             opens: around.clone(),
-                        }
+                        },
+                        _ => Layer {
+                            kind: LayerKind::Scroll,
+                            items: start + 1..i,
+                            background: false,
+                            opens: around.clone(),
+                        },
                     });
                     segment = i + 1;
                     segment_opens = around;
@@ -459,6 +482,66 @@ mod tests {
                 (LayerKind::Document, 4..5, false),
             ]
         );
+    }
+
+    fn scroll() -> DisplayItem {
+        DisplayItem::PushScroll {
+            scroll: lode_paint::ScrollLayer {
+                node: lode_dom::Document::new().root(),
+                offset: lode_layout::Point { x: 0.0, y: 20.0 },
+                port: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 5.0,
+                    height: 5.0,
+                },
+                max_y: 100.0,
+                chain: true,
+            },
+        }
+    }
+
+    #[test]
+    fn a_scroll_group_in_clips_is_a_layer_and_elsewhere_content() {
+        let l = list(vec![
+            rect(),
+            clip(),
+            scroll(),
+            rect(),
+            DisplayItem::PopScroll,
+            DisplayItem::PopClip,
+            rect(),
+        ]);
+        let p = plan(&l, false);
+        assert_eq!(p.mode, Mode::Threaded);
+        let kinds: Vec<_> = p
+            .layers
+            .iter()
+            .map(|l| (l.kind, l.items.clone(), l.opens.clone()))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                (LayerKind::Document, 0..2, vec![]),
+                (LayerKind::Scroll, 3..4, vec![1]),
+                (LayerKind::Document, 5..7, vec![1]),
+            ]
+        );
+        // In an opacity group (or a rounded clip) the compositor cannot cut it out: it is
+        // painted with the group, at its offset.
+        let l = list(vec![
+            layer(),
+            clip(),
+            scroll(),
+            rect(),
+            DisplayItem::PopScroll,
+            DisplayItem::PopClip,
+            DisplayItem::PopLayer,
+        ]);
+        let p = plan(&l, false);
+        assert_eq!(p.mode, Mode::Threaded);
+        assert_eq!(p.layers.len(), 1);
+        assert_eq!(p.layers[0].kind, LayerKind::Document);
     }
 
     fn sticky() -> DisplayItem {

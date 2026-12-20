@@ -266,6 +266,7 @@ fn group_side(item: &DisplayItem) -> Option<bool> {
         | D::PushTransform { .. }
         | D::PushFixed
         | D::PushSticky { .. }
+        | D::PushScroll { .. }
         | D::PushFilter { .. }
         | D::PushBackdropFilter { .. }
         | D::PushBlend { .. }
@@ -277,6 +278,7 @@ fn group_side(item: &DisplayItem) -> Option<bool> {
         | D::PopTransform
         | D::PopFixed
         | D::PopSticky
+        | D::PopScroll
         | D::PopFilter
         | D::PopBackdropFilter
         | D::PopBlend

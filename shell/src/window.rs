@@ -96,6 +96,9 @@ struct Posted {
     wheel: Option<(f32, f32, f32, f32)>,
     /// The page offset it scrolled to, and the scroll's `seq`.
     scroll_y: Option<(f32, u64)>,
+    /// The offsets it scrolled boxes to (the last for each box), and the latest `seq`.
+    boxes: Vec<(lode_gpu::NodeId, f32)>,
+    box_seq: Option<u64>,
 }
 
 impl Posted {
@@ -110,9 +113,24 @@ impl Posted {
         if let Some((x, y, dx, dy)) = self.wheel {
             view.wheel_scrolled_at(x, y, dx, dy);
         }
-        let (y, seq) = self.scroll_y?;
-        view.scroll_page_to(y);
-        Some(seq)
+        for (node, y) in self.boxes {
+            view.scroll_layer_to(node, y);
+        }
+        if let Some((y, _)) = self.scroll_y {
+            view.scroll_page_to(y);
+        }
+        match (self.scroll_y.map(|(_, seq)| seq), self.box_seq) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    fn scrolled_box(&mut self, node: lode_gpu::NodeId, y: f32, seq: u64) {
+        match self.boxes.iter_mut().find(|(n, _)| *n == node) {
+            Some(slot) => slot.1 = y,
+            None => self.boxes.push((node, y)),
+        }
+        self.box_seq = Some(seq);
     }
 }
 
@@ -192,6 +210,18 @@ impl WindowView {
             Self::Local(view) => view.scroll_page_to(scroll_y),
             Self::Worker(w) => {
                 w.lock().posted.scroll_y = Some((scroll_y, seq));
+                self.nudge();
+            }
+        }
+    }
+
+    /// Has the view adopt the offset `y` (CSS px) the compositor scrolled box `node` to
+    /// (`seq`), without waiting for it, as [`post_scroll`](Self::post_scroll) does.
+    fn post_box_scroll(&mut self, node: lode_gpu::NodeId, y: f32, seq: u64) {
+        match self {
+            Self::Local(view) => view.scroll_layer_to(node, y),
+            Self::Worker(w) => {
+                w.lock().posted.scrolled_box(node, y, seq);
                 self.nudge();
             }
         }
@@ -713,6 +743,10 @@ impl App {
                 self.view.post_wheel(w.x, w.y, 0.0, w.dy);
             }
         }
+        let boxes = news.boxes;
+        for &(node, y, seq) in &boxes {
+            self.view.post_box_scroll(node, y, seq);
+        }
         if let Some((y, seq)) = news.scrolled_to {
             self.view.post_scroll(y, seq);
         }
@@ -728,7 +762,9 @@ impl App {
                 delta_y: w.dy,
             });
         }
-        if !declined.is_empty() {
+        // A box the thread scrolled is painted again (its bar moved), and the scroll may
+        // have woken listeners: the view reports, and a frame commits the new list.
+        if !declined.is_empty() || !boxes.is_empty() {
             self.sync_events();
         }
     }

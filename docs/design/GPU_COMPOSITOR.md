@@ -223,6 +223,54 @@ that fits, a strip that scrolls sideways) is
 not a wheel region, since the view passes a vertical wheel over it on to the page, so it no
 longer holds back a fixed header or a sticky box around it.
 
+## Scrollable boxes
+
+A box the user scrolls (`overflow: auto` or `scroll`) used to hand every wheel over it to the
+view: the view moved the box's content, painted the page again and committed a new list. Now
+the compositor thread scrolls most of them itself.
+
+- **Which boxes** (`Page::scroll_layers`): a box the user can scroll vertically that can move,
+  without scroll snapping or a `background-attachment: local` layer, and with nothing inside that
+  is placed by the tree apart from its paint: another box the user can scroll (its bar and wheel
+  region), an `<iframe>`, the focused element (its caret), or a sticky or
+  `content-visibility: auto` box (placed for the box's offset). Not while an editing host has
+  focus or in design mode. Others are painted scrolled, as before.
+- **Paint**: the tree leaves these boxes unscrolled (`lode_layout::apply_scroll` without them)
+  and `lode_paint::build_display_list_with_layers` puts each run of their content (the block
+  backgrounds, the inline content, each positioned descendant) in a `PushScroll` / `PopScroll`
+  group right inside the box's overflow clip. The group carries a `ScrollLayer`: the element,
+  its offset, its scrollport, its range and whether a wheel at its end chains to the page. The
+  rasterizer moves the group up by the offset (whole device pixels) and the hit map moves the
+  point down by it, so the CPU frame and hit testing are unchanged. Its damage is the
+  scrollport; `DisplayIndex` visits its items always (a compositor paints them outside the
+  scrollport).
+- **Compositing**: the plan makes a scroll group with only rectangle clips around it a `Scroll`
+  layer without its push and pop. Its tiles are of the unscrolled content (only where it
+  paints), so they hold at every offset; it is drawn up by the box's offset and cut to the
+  scrollport within the clips around it (`Scene::scroll_clip`, a scissor rectangle). A scroll
+  group anywhere else (in an opacity group, under a rounded clip) is content like any other.
+  A new list for another offset keeps the layer's tiles (`Scene::damage_from` compares the
+  groups without their offsets).
+- **The thread**: a wheel over a scroll layer's clip (`Scene::scroll_layer_at`: the topmost,
+  unless a fixed or sticky layer above it paints there) scrolls the box within its range at
+  once and reports `CompositorEvent::BoxScrolled` (same `seq` count as page scrolls). The box
+  keeps that offset (`Compositor::set_box_scroll`) until a commit says the view has seen it.
+  At its end the wheel goes on as if there were no layer: the box is still a wheel region, so
+  the view takes it and chains it on (or keeps it for `overscroll-behavior`). The shell
+  adopts the offset with `View::scroll_layer_to`, which paints again: the box's bar moves, and
+  the layer's tiles stay.
+- **Checks**: lode-gpu tests scroll a box on the thread and compare the frame with the view's
+  after it adopted the offset (exactly), keep the layer's tiles through three offsets, and
+  plan scroll groups. A lodestone test checks the frame and hits of a box painted this way
+  (a solid colour and a gradient, which the rasterizer places in two ways) and the boxes that
+  stay scrolled by the tree. The 100 corpus pages have no box that overflows when they load,
+  so their frames are unchanged. Under Xvfb a box of a page in `lode-shell --window --gpu`
+  scrolled on the thread with no wheel handed to the view, and its bar followed.
+
+Limits: the thread scrolls a box vertically only, without gliding, and does not snap; a box
+inside a scroll layer, or under a rounded clip, still hands its wheels to the view; document
+content painted over a scroll layer does not stop a wheel from scrolling it.
+
 ## Damage tracking
 
 A new display list (a script changed the DOM, an image loaded, a `:hover` style) makes a new
@@ -268,8 +316,9 @@ rotated box differs between a 240 and a 250 pixel tall frame at the same scroll 
 
 ## Next steps
 
-1. **More off-thread scrolling**: scrollable boxes scrolled on the compositor (a layer per box,
-   instead of handing their wheels to the view), and frames scrolled on the compositor.
+1. **More off-thread scrolling**: the scrollable boxes that still go to the view (nested ones,
+   ones under rounded clips, horizontal wheels, smooth wheels in boxes), and frames scrolled
+   on the compositor.
 2. **The remaining sticky boxes** (nested, in transformed boxes, with the focused element or an
    `<iframe>` inside) and `content-visibility: auto` on the compositor, and horizontal scrolling
    there.

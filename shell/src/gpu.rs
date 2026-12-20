@@ -24,6 +24,8 @@ use winit::window::Window;
 pub struct News {
     /// The page offset it scrolled to last (CSS px) and its `seq`, for the view.
     pub scrolled_to: Option<(f32, u64)>,
+    /// The boxes it scrolled, in order: the container, its offset (CSS px) and the `seq`.
+    pub boxes: Vec<(lode_gpu::NodeId, f32, u64)>,
     /// It failed: carry on with the CPU frame.
     pub failed: Option<GpuError>,
     /// The wheels it was sent, in order.
@@ -312,6 +314,15 @@ impl GpuPresenter {
                     self.counts.scrolls += 1;
                     self.seen = seq;
                     news.scrolled_to = Some((scroll_y as f32 / scale, seq));
+                }
+                CompositorEvent::BoxScrolled {
+                    node,
+                    scroll_y,
+                    seq,
+                } => {
+                    self.counts.scrolls += 1;
+                    self.seen = seq;
+                    news.boxes.push((node, scroll_y as f32 / scale, seq));
                 }
                 CompositorEvent::Presented(drawn) => {
                     self.counts.frames += 1;

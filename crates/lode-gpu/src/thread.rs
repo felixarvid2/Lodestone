@@ -13,7 +13,7 @@
 //! tiles a scroll left behind before a raster thread took them are dropped.
 
 use crate::plan::LayerKind;
-use crate::scene::{RasteredTile, Scene, TILE_SIZE, TileKey, Viewport};
+use crate::scene::{BoxScroll, RasteredTile, Scene, TILE_SIZE, TileKey, Viewport};
 use crate::surface::{Presented, WindowSurface};
 use crate::{Composited, Compositor, Drawn, GpuError};
 use lode_text::FontContext;
@@ -96,6 +96,17 @@ pub enum CompositorEvent {
         scroll_y: i32,
         /// Counts the thread's scrolls from 1: once the view adopted this offset, its commits
         /// carry it as [`Commit::seen`].
+        seq: u64,
+    },
+    /// The thread scrolled the container of a scroll layer (`lode_paint::ScrollLayer`) to
+    /// `scroll_y` device px: tell the view (`View::scroll_layer_to`, in CSS px).
+    BoxScrolled {
+        /// The container's element.
+        node: lode_dom::NodeId,
+        /// Its new vertical offset in device px.
+        scroll_y: i32,
+        /// Counts the thread's scrolls (of the page and of boxes alike) from 1, as for
+        /// [`CompositorEvent::Scrolled`].
         seq: u64,
     },
     /// A wheel sent with [`CompositorThread::wheel_at`]: `taken` when the thread scrolled for it
@@ -212,7 +223,10 @@ impl RasterQueue {
                 continue;
             }
             let kind = job.0.plan().layers.get(key.layer as usize).map(|l| l.kind);
-            if matches!(kind, Some(LayerKind::Document | LayerKind::Sticky)) {
+            if matches!(
+                kind,
+                Some(LayerKind::Document | LayerKind::Sticky | LayerKind::Scroll)
+            ) {
                 if visible.contains(&key) {
                     front.push(vec![key]);
                 } else {
@@ -345,6 +359,7 @@ impl CompositorThread {
                     sticky_regions: Vec::new(),
                     viewport_regions: Vec::new(),
                     scrolls: 0,
+                    boxes: BoxScroll::new(),
                     fonts: None,
                     requested: HashSet::new(),
                     raster: queue,
@@ -464,8 +479,11 @@ struct State {
     sticky_regions: Vec<((i32, i32, i32, i32), lode_layout::StickyShift)>,
     /// The last commit's [`Commit::viewport_wheel_regions`].
     viewport_regions: Vec<(i32, i32, i32, i32)>,
-    /// Scrolls this thread made (the `seq` of the last [`CompositorEvent::Scrolled`]).
+    /// Scrolls this thread made (the `seq` of the last [`CompositorEvent::Scrolled`] or
+    /// [`CompositorEvent::BoxScrolled`]).
     scrolls: u64,
+    /// Where this thread scrolled scroll layers to, until the view has seen it.
+    boxes: BoxScroll,
     fonts: Option<Arc<FontContext>>,
     /// Tiles queued for or taken by a raster thread, and not back yet.
     requested: HashSet<TileKey>,
@@ -586,8 +604,25 @@ impl State {
         if !same {
             self.requested.clear();
         }
+        let scene = Arc::clone(&c.scene);
         self.compositor.set_scene(c.scene);
         self.fonts = c.fonts;
+        // The boxes this thread scrolled stay where it put them until the view has seen it
+        // (within their new range); after that the commit's offsets lead.
+        if c.seen >= self.scrolls || c.scroll_limit.is_none() {
+            self.boxes.clear();
+        } else if !self.boxes.is_empty() {
+            let mut kept = BoxScroll::new();
+            for i in 0..scene.plan().layers.len() {
+                if let Some(node) = scene.scroll_layer(i).map(|s| s.node)
+                    && let Some(&y) = self.boxes.get(&node)
+                {
+                    kept.insert(node, y.clamp(0, scene.box_max(i)));
+                }
+            }
+            self.boxes = kept;
+        }
+        self.compositor.set_box_scroll(self.boxes.clone());
         self.limit = c.scroll_limit;
         self.regions = c.wheel_regions;
         self.sticky_regions = c.sticky_wheel_regions;
@@ -630,6 +665,50 @@ impl State {
                 // Rounded as the rasterizer rounds the box's shift.
                 inside(r, shift.at(self.scroll.1 as f32).round() as i64)
             });
+        // A scroll layer under the pointer scrolls first, on this thread; at its end the wheel
+        // goes on to the page unless the box keeps it.
+        if self.limit.is_some()
+            && let Some(scene) = self.compositor.scene().cloned()
+            && let Some(layer) = scene.scroll_layer_at(x, y, self.scroll)
+            && let Some(box_) = scene.scroll_layer(layer).copied()
+        {
+            let from = scene.box_offset(layer, &self.boxes);
+            let to = from.saturating_add(dy).clamp(0, scene.box_max(layer));
+            if to != from {
+                self.boxes.insert(box_.node, to);
+                self.compositor.set_box_scroll(self.boxes.clone());
+                self.scrolls += 1;
+                let _ = self.events.send(CompositorEvent::Wheel {
+                    x,
+                    y,
+                    dy,
+                    taken: true,
+                });
+                let _ = self.events.send(CompositorEvent::BoxScrolled {
+                    node: box_.node,
+                    scroll_y: to,
+                    seq: self.scrolls,
+                });
+                return true;
+            }
+            if !box_.chain {
+                let _ = self.events.send(CompositorEvent::Wheel {
+                    x,
+                    y,
+                    dy,
+                    taken: true,
+                });
+                return false;
+            }
+            // At its end the wheel chains on as if there were no layer: to the view when a
+            // region is under the pointer (the box's own, whose chain the view follows).
+        }
+        self.page_wheel(x, y, dy, smooth, over_box)
+    }
+
+    /// The page's part of [`wheel_at`](Self::wheel_at): scrolls unless the pointer is
+    /// `over_box` (the view must take the wheel); whether the offset changed.
+    fn page_wheel(&mut self, x: i32, y: i32, dy: i32, smooth: bool, over_box: bool) -> bool {
         let taken = !over_box
             && self.limit.is_some()
             && self.compositor.scene().is_some_and(|s| s.threaded());

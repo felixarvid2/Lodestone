@@ -1,5 +1,6 @@
 //! Uploading tiles and compositing them.
 
+use crate::scene::BoxScroll;
 use crate::scene::{RasteredTile, Scene, TILE_SIZE, TileKey, Viewport};
 use crate::{GpuContext, GpuError, LayerKind};
 use lode_paint::Image;
@@ -82,7 +83,11 @@ fn linear(c: u8) -> f64 {
 /// One frame's work, before it is encoded.
 struct Frame {
     clear: [u8; 4],
-    draws: Vec<TileKey>,
+    /// The tiles drawn, each with the viewport rectangle `(x, y, width, height)` it is cut to
+    /// (a scroll layer's clip), if any.
+    draws: Vec<(TileKey, Option<[u32; 4]>)>,
+    /// The viewport size, for the scissor of the other draws.
+    size: (u32, u32),
     missing: Vec<TileKey>,
     stale: bool,
 }
@@ -122,6 +127,8 @@ pub struct Compositor {
     frame: u64,
     budget: usize,
     stats: CompositorStats,
+    /// Where scroll layers are scrolled to instead of their painted offsets.
+    boxes: BoxScroll,
 }
 
 impl std::fmt::Debug for Compositor {
@@ -183,6 +190,7 @@ impl Compositor {
             frame: 0,
             budget: DEFAULT_TILE_BUDGET,
             stats: CompositorStats::default(),
+            boxes: BoxScroll::new(),
         };
         compositor.pipeline(wgpu::TextureFormat::Rgba8Unorm)?;
         Ok(compositor)
@@ -319,6 +327,17 @@ impl Compositor {
         }
     }
 
+    /// Draws scroll layers at `boxes` (device px, by container) instead of the offsets the
+    /// scene was painted with; containers it does not have keep theirs.
+    pub fn set_box_scroll(&mut self, boxes: BoxScroll) {
+        self.boxes = boxes;
+    }
+
+    /// What [`set_box_scroll`](Self::set_box_scroll) gave.
+    pub fn box_scroll(&self) -> &BoxScroll {
+        &self.boxes
+    }
+
     fn usable(&self, key: &TileKey, vp: &Viewport) -> bool {
         self.tiles
             .get(key)
@@ -333,7 +352,7 @@ impl Compositor {
             return Vec::new();
         };
         scene
-            .tiles_for(vp, margin)
+            .tiles_for_boxes(vp, margin, &self.boxes)
             .into_iter()
             .filter(|k| !self.usable(k, &vp))
             .collect()
@@ -466,14 +485,29 @@ impl Compositor {
         let (clear, keys, stale, layers) = match &self.scene {
             Some(scene) => (
                 scene.checkerboard(),
-                scene.tiles_for(vp, 0),
+                scene.tiles_for_boxes(vp, 0, &self.boxes),
                 !scene.threaded() && scene.painted_scroll() != (vp.scroll_x, vp.scroll_y),
                 scene
                     .plan()
                     .layers
                     .iter()
                     .enumerate()
-                    .map(|(i, l)| (l.kind, scene.layer_shift(i, vp.scroll_y)))
+                    .map(|(i, l)| {
+                        let clip = scene.scroll_clip(i).map(|(x0, y0, x1, y1)| {
+                            // In the viewport, within the target.
+                            let (sx, sy) = (vp.scroll_x as i64, vp.scroll_y as i64);
+                            let x0 = (x0 - sx).clamp(0, vp.width as i64);
+                            let y0 = (y0 - sy).clamp(0, vp.height as i64);
+                            let x1 = (x1 - sx).clamp(x0, vp.width as i64);
+                            let y1 = (y1 - sy).clamp(y0, vp.height as i64);
+                            [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32]
+                        });
+                        (
+                            l.kind,
+                            scene.layer_offset(i, vp.scroll_y, &self.boxes),
+                            clip,
+                        )
+                    })
                     .collect::<Vec<_>>(),
             ),
             None => ([255; 4], Vec::new(), false, Vec::new()),
@@ -491,13 +525,22 @@ impl Compositor {
             let tile = self.tiles.get_mut(&key).expect("usable tiles are held");
             tile.last_used = frame;
             let (mut x, mut y) = (key.col as i64 * t, key.row as i64 * t);
+            let mut clip = None;
             match layers.get(key.layer as usize) {
-                Some((LayerKind::Document | LayerKind::Sticky, shift)) => {
-                    x -= vp.scroll_x as i64;
-                    y -= vp.scroll_y as i64 - *shift as i64;
+                Some((
+                    LayerKind::Document | LayerKind::Sticky | LayerKind::Scroll,
+                    (dx, dy),
+                    c,
+                )) => {
+                    x -= vp.scroll_x as i64 - *dx as i64;
+                    y -= vp.scroll_y as i64 - *dy as i64;
+                    clip = *c;
                 }
-                Some((LayerKind::Thumb, shift)) => y += *shift as i64,
+                Some((LayerKind::Thumb, (_, dy), _)) => y += *dy as i64,
                 _ => {}
+            }
+            if clip.is_some_and(|[_, _, w, h]| w == 0 || h == 0) {
+                continue;
             }
             // `tiles_for` only lists tiles that overlap the viewport, so this fits in f32.
             let instance = [
@@ -511,7 +554,7 @@ impl Compositor {
             for v in instance {
                 bytes.extend_from_slice(&v.to_le_bytes());
             }
-            draws.push(key);
+            draws.push((key, clip));
         }
         self.stats.tiles_missing += missing.len() as u64;
         // The instance buffer grows to the largest frame and is reused.
@@ -533,6 +576,7 @@ impl Compositor {
         Frame {
             clear,
             draws,
+            size: (vp.width, vp.height),
             missing,
             stale,
         }
@@ -579,7 +623,13 @@ impl Compositor {
         });
         pass.set_pipeline(pipeline);
         pass.set_vertex_buffer(0, buffer.slice(..));
-        for (i, key) in frame.draws.iter().enumerate() {
+        let mut cut = None;
+        for (i, (key, clip)) in frame.draws.iter().enumerate() {
+            if *clip != cut {
+                let [x, y, w, h] = clip.unwrap_or([0, 0, frame.size.0, frame.size.1]);
+                pass.set_scissor_rect(x, y, w, h);
+                cut = *clip;
+            }
             pass.set_bind_group(0, &self.tiles[key].bind_group, &[]);
             let i = i as u32;
             pass.draw(0..6, i..i + 1);

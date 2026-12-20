@@ -361,3 +361,122 @@ fn invalid_wheel_input_is_ignored() {
     wheel(&mut v, -5.0, 10.0, 0.0, 10.0);
     assert_eq!(v.scroll_y(), 30.0);
 }
+
+/// The scroll groups of the view's display list: the container's element index and offset.
+fn scroll_groups(v: &mut View) -> Vec<(usize, f32)> {
+    let s = v.paint_snapshot().expect("a page");
+    s.list
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            lode_paint::DisplayItem::PushScroll { scroll } => {
+                Some((scroll.node.index(), scroll.offset.y))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A box the user scrolls is painted unscrolled, in groups the rasterizer moves (a compositor
+/// can move them too): what is shown and hit is the scrolled content all the same (a solid
+/// rectangle and a gradient, which the rasterizer places in different ways).
+#[test]
+fn a_scrollable_box_is_painted_unscrolled_for_the_rasterizer_to_move() {
+    let mut v = view(
+        "<body style='margin:0'><div id=b style='overflow:auto;height:100px'>\
+         <div id=red style='height:100px;background:#f00'></div>\
+         <div id=blue style='height:300px;background:linear-gradient(#00f,#00f)'>text</div>\
+         </div></body>",
+    );
+    let b = handle(&mut v, "b").index();
+    assert!(scroll_groups(&mut v).iter().all(|&g| g == (b, 0.0)));
+    wheel(&mut v, 50.0, 50.0, 0.0, 120.0);
+    assert_eq!(offset(&mut v, "b"), Some((0.0, 120.0)));
+    let groups = scroll_groups(&mut v);
+    assert!(!groups.is_empty());
+    assert!(groups.iter().all(|&g| g == (b, 120.0)), "{groups:?}");
+    let f = v.render();
+    assert_eq!(px(&f, 150, 10), BLUE);
+    assert_eq!(px(&f, 150, 150), [255, 255, 255, 255]);
+    assert_eq!(hit(&v, 150.0, 10.0), "blue");
+    // A compositor's offset is adopted like a wheel's.
+    let node = v
+        .paint_snapshot()
+        .unwrap()
+        .list
+        .items
+        .iter()
+        .find_map(|i| match i {
+            lode_paint::DisplayItem::PushScroll { scroll } => Some(scroll.node),
+            _ => None,
+        })
+        .unwrap();
+    v.scroll_layer_to(node, 30.0);
+    assert_eq!(offset(&mut v, "b"), Some((0.0, 30.0)));
+    let f = v.render();
+    assert_eq!(px(&f, 150, 10), RED);
+    assert_eq!(px(&f, 150, 80), BLUE);
+    assert_eq!(hit(&v, 150.0, 80.0), "blue");
+}
+
+/// Boxes whose content the tree places apart from the paint (a scrollable box, an iframe, the
+/// focused field), or that snap or have a `local` background, keep painting scrolled.
+#[test]
+fn some_boxes_stay_scrolled_by_the_tree() {
+    let inner = "<div style='height:300px;background:#00f'></div>";
+    for (what, html) in [
+        (
+            "a scrollable box inside",
+            format!(
+                "<div id=b style='overflow:auto;height:100px'>\
+                 <div style='overflow:auto;height:50px'>{inner}</div>{inner}</div>"
+            ),
+        ),
+        (
+            "an iframe inside",
+            format!(
+                "<div id=b style='overflow:auto;height:100px'>\
+                 <iframe srcdoc='x'></iframe>{inner}</div>"
+            ),
+        ),
+        (
+            "scroll snapping",
+            format!(
+                "<div id=b style='overflow:auto;height:100px;scroll-snap-type:y mandatory'>{inner}</div>"
+            ),
+        ),
+        (
+            "a local background",
+            format!(
+                "<div id=b style='overflow:auto;height:100px;\
+                 background:linear-gradient(#fff,#000) local'>{inner}</div>"
+            ),
+        ),
+        (
+            "a sticky box inside",
+            format!(
+                "<div id=b style='overflow:auto;height:100px'>\
+                 <div style='position:sticky;top:0'>s</div>{inner}</div>"
+            ),
+        ),
+        (
+            "nothing the user can scroll",
+            format!("<div id=b style='overflow:hidden;height:100px'>{inner}</div>"),
+        ),
+    ] {
+        let mut v = view(&format!("<body style='margin:0'>{html}</body>"));
+        let b = handle(&mut v, "b").index();
+        let groups = scroll_groups(&mut v);
+        assert!(groups.iter().all(|&(n, _)| n != b), "{what}: {groups:?}");
+    }
+    // The focused field: its caret is placed by the tree.
+    let mut v = view(&format!(
+        "<body style='margin:0'><div id=b style='overflow:auto;height:100px'>\
+         <input id=i>{inner}</div></body>"
+    ));
+    let b = handle(&mut v, "b").index();
+    assert!(scroll_groups(&mut v).iter().any(|&(n, _)| n == b));
+    press(&mut v, Key::Tab);
+    assert_eq!(v.focused_id().as_deref(), Some("i"));
+    assert!(scroll_groups(&mut v).iter().all(|&(n, _)| n != b));
+}
