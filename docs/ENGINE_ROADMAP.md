@@ -2258,7 +2258,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - CPU rasterization with tiny-skia to RGBA. **Implemented**. Frame size is clamped to 1..=16384 px
   per side.
 - PNG encode and decode, image diff for reftests. **Implemented**
-- GPU rendering with wgpu: **Planned** (evaluation in phase 5)
+- GPU rendering with wgpu: **Partial** (steps 1 to 3 of the compositor, `lode-gpu`): CPU-rastered
+  tiles composited on the GPU, scrolling without painting, fixed layers, a main-thread fallback
+  for scroll-dependent pages; see [design/GPU_COMPOSITOR.md](design/GPU_COMPOSITOR.md).
+  `lode-shell --window --gpu` presents through it (a wgpu surface, no readback) on a compositor
+  thread that scrolls pages without scripts, scrollable boxes or frames by itself.
 
 ### Embedding and shell
 
@@ -2770,8 +2774,10 @@ Next, in order (the milestone each item serves in brackets):
    Investigate the Boa failures recorded in the Test262 baseline.
 2. Step 7 of [design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md):
    incremental relayout for nested subtrees and moved boxes beyond plain containers and text (M5).
-3. Process split and a Linux sandbox for the renderer (phase F, D12), then the wgpu compositor
-   with off-thread scrolling (phase E, D13) and CSS animations (M5).
+3. Process split and a Linux sandbox for the renderer (phase F, D12), and the wgpu compositor
+   with off-thread scrolling (phase E, D13; steps 1 to 3, tiles composited on the GPU, presented
+   in the shell's window and scrolled on a compositor thread, are done, see
+   [design/GPU_COMPOSITOR.md](design/GPU_COMPOSITOR.md)) and CSS animations (M5).
 4. Reach 80 percent usable on the [100 archived pages](../tests/sites/) and deliver inline SVG
    (M5). CI checks each page and the progress site reports perceptual differences.
 5. The remaining phase 6 gaps: HTTP `Content-Type` charsets, clipboard and download handling in

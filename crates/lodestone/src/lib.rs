@@ -913,6 +913,66 @@ impl Frame {
     }
 }
 
+/// The display list of the visible document and how it is shown: see
+/// [`View::paint_snapshot`]. Positions are CSS px; multiply by `scale` for device pixels.
+#[derive(Clone)]
+pub struct PaintSnapshot {
+    /// The display list (shared with the view until the page changes).
+    pub list: Arc<lode_paint::DisplayList>,
+    /// The fonts the list's text runs refer to.
+    pub fonts: Arc<FontContext>,
+    /// The viewport width in device pixels.
+    pub width: u32,
+    /// The viewport height in device pixels.
+    pub height: u32,
+    /// Device pixels per CSS px (with the page zoom).
+    pub scale: f32,
+    /// The horizontal scroll offset of the document in CSS px.
+    pub scroll_x: f32,
+    /// The vertical scroll offset of the document in CSS px.
+    pub scroll_y: f32,
+    /// The list was built for this scroll offset (sticky boxes, scrollbars): scrolling needs a
+    /// new snapshot instead of moving the old one.
+    pub scroll_dependent: bool,
+    /// The page's scrollbar thumb, when a compositor can move it by itself: the list was then
+    /// built for `scroll_y` only in its last [`ScrollThumb::items`] items, and
+    /// `scroll_dependent` is `false`.
+    pub thumb: Option<ScrollThumb>,
+    /// `Some(max)` when a compositor may scroll the page vertically by itself, within
+    /// `0..=max` CSS px, and tell the view afterwards with [`View::scroll_page_to`]: the list
+    /// does not depend on the offset (but for the [`thumb`](Self::thumb), which the compositor
+    /// moves), and a wheel over any point would scroll only the page
+    /// (no scripts that could listen for `wheel`, no user-scrollable boxes, no `<iframe>`
+    /// documents, no viewport scroll snapping). `None` when wheel input must go to the view.
+    pub scroll_limit: Option<f32>,
+}
+
+impl fmt::Debug for PaintSnapshot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PaintSnapshot")
+            .field("items", &self.list.items.len())
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("scale", &self.scale)
+            .field("scroll_y", &self.scroll_y)
+            .field("scroll_dependent", &self.scroll_dependent)
+            .field("thumb", &self.thumb)
+            .field("scroll_limit", &self.scroll_limit)
+            .finish()
+    }
+}
+
+/// The page's overlay scrollbar thumb in a [`PaintSnapshot`]: the last `items` items of the
+/// list, painted for the snapshot's `scroll_y`. Scrolling the page by `d` px moves them by
+/// `d * ratio` px (vertically, in the viewport).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollThumb {
+    /// How many items, at the end of the list.
+    pub items: usize,
+    /// Px the thumb moves per px of page scroll.
+    pub ratio: f32,
+}
+
 /// A loaded page: the full pipeline output.
 struct Page {
     /// Nodes the [`DomEditor`] created or detached last, kept alive for the embedder's handles
@@ -964,7 +1024,9 @@ struct Page {
     /// [`View::anim_now`] for the page's frame documents, whose transitions start at the time
     /// of the pump that restyles them (see the `frames` module).
     anim_now: Option<Instant>,
-    display_list: lode_paint::DisplayList,
+    /// Shared with the embedder's compositor ([`View::paint_snapshot`]): a change to a list it
+    /// still holds copies the list first.
+    display_list: Arc<lode_paint::DisplayList>,
     /// Spatial index of `display_list`, rebuilt with it.
     display_index: lode_paint::DisplayIndex,
     /// Hit targets in paint order, rebuilt with `display_list`.
@@ -1180,7 +1242,7 @@ impl Page {
         } else {
             self.frames.clear();
         }
-        (self.display_list, self.hit_map) = lode_paint::build_display_list_with_frames(
+        let (mut list, hits) = lode_paint::build_display_list_with_frames(
             tree,
             &self.images.backgrounds,
             &self.subframes.paint_map(),
@@ -1188,8 +1250,10 @@ impl Page {
         if let Some(item) = forms::caret_item(&self.document, &self.styles, tree)
             .or_else(|| interaction::edit_caret(&self.document, &self.styles, tree))
         {
-            self.display_list.items.push(item);
+            list.items.push(item);
         }
+        self.display_list = Arc::new(list);
+        self.hit_map = hits;
         // The old bars went with the old list.
         self.bar_items = 0;
         self.set_bars(scroll_y);
@@ -2336,7 +2400,7 @@ impl View {
             scrolled
         };
         let from_scratch = lode_paint::build_display_list(&painted);
-        if page.display_list != from_scratch {
+        if *page.display_list != from_scratch {
             return Err(format!(
                 "the kept display list differs from one built from scratch: {}",
                 first_debug_difference(&page.display_list, &from_scratch)
@@ -2728,6 +2792,26 @@ impl View {
         }
     }
 
+    /// Scrolls the page to `scroll_y` CSS px (clamped to the document; ignored unless finite)
+    /// as a wheel over the page would, without dispatching `wheel`: for a compositor that
+    /// scrolled a page by itself ([`PaintSnapshot::scroll_limit`]). Viewport snapping applies.
+    pub fn scroll_page_to(&mut self, scroll_y: f32) {
+        if !scroll_y.is_finite() {
+            return;
+        }
+        if let Some(p) = self.page.as_mut() {
+            p.smooth.cancel();
+        }
+        let before = self
+            .page
+            .as_ref()
+            .map(|p| p.offsets.clone())
+            .unwrap_or_default();
+        let before_y = self.scroll_y;
+        self.scroll_page_by(scroll_y - self.scroll_y);
+        self.snap_after_scroll(&before, before_y);
+    }
+
     /// Current vertical scroll offset in CSS pixels.
     pub fn scroll_y(&self) -> f32 {
         self.scroll_y
@@ -2898,6 +2982,17 @@ impl View {
                 lode_paint::rasterize(&list, &self.fonts, w, h, scale)
             }
         };
+        self.record_paint_timings();
+        Frame {
+            width: image.width,
+            height: image.height,
+            rgba: image.rgba,
+        }
+    }
+
+    /// The first paint and first contentful paint timings of the page's script host, noted
+    /// by each frame the embedder takes ([`View::render`] or [`View::paint_snapshot`]).
+    fn record_paint_timings(&mut self) {
         if let Some(p) = self.page.as_mut().filter(|p| p.render_block.is_none())
             && let Some(h) = p.script.as_mut()
             && let Some(el) = h.el.as_mut()
@@ -2920,11 +3015,41 @@ impl View {
                 el.js_mut().record_timing("first-contentful-paint", "paint");
             }
         }
-        Frame {
-            width: image.width,
-            height: image.height,
-            rgba: image.rgba,
-        }
+    }
+
+    /// What a compositor needs to paint the visible part of the document itself (`lode-gpu`):
+    /// the display list, shared and not copied, with the scale and scroll offset it is shown
+    /// at. Runs the same rendering update as [`View::render`] and counts as a frame. `None`
+    /// without a document or while its first paint waits for stylesheets: show a white frame.
+    pub fn paint_snapshot(&mut self) -> Option<PaintSnapshot> {
+        self.flush_rendering(false);
+        self.collect_garbage();
+        self.frame_wanted = false;
+        let scale = self.viewport.scale_factor;
+        let (width, height) = (self.viewport.width, self.viewport.height);
+        let scroll_y = self.scroll_y;
+        let max_scroll = (self.document_height() - self.viewport.css_size().height).max(0.0);
+        let snapshot = self
+            .page
+            .as_ref()
+            .filter(|p| p.render_block.is_none())
+            .map(|page| PaintSnapshot {
+                list: page.display_list.clone(),
+                fonts: page.fonts.ctx.clone(),
+                width,
+                height,
+                scale,
+                scroll_x: 0.0,
+                scroll_y,
+                // Sticky boxes and scrollbars are placed in the list for this scroll offset,
+                // except a thumb the compositor can move.
+                scroll_dependent: page.has_viewport_effects
+                    || (page.bar_items > 0 && page.viewport_thumb().is_none()),
+                thumb: page.viewport_thumb(),
+                scroll_limit: page.compositor_scrollable().then_some(max_scroll),
+            });
+        self.record_paint_timings();
+        snapshot
     }
 
     /// What loading the current page's `<img>` images did (all zero without a page): how many
@@ -4176,10 +4301,10 @@ impl View {
             transitions: lode_css::Transitions::new(),
             animations: animations::ImageAnimations::default(),
             anim_now: None,
-            display_list: lode_paint::DisplayList {
+            display_list: Arc::new(lode_paint::DisplayList {
                 background: lode_css::Color::WHITE,
                 items: Vec::new(),
-            },
+            }),
             display_index: lode_paint::DisplayIndex::default(),
             hit_map: lode_paint::HitMap::default(),
             has_viewport_effects,

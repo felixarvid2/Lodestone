@@ -1,0 +1,916 @@
+//! The compositor against the CPU rasterizer, on whatever adapter the machine has (in CI,
+//! Mesa's lavapipe). Every frame is compared with `View::render` or
+//! `lode_paint::rasterize_viewport` at the same scroll offset.
+
+use lode_gpu::{
+    AdapterKind, Commit, Compositor, CompositorEvent, CompositorThread, GpuContext, GpuOptions,
+    LayerKind, MainThreadReason, Mode, Output, PowerPreference, Scene, TILE_SIZE, Viewport,
+};
+use lode_paint::{DisplayItem, DisplayList, Image};
+use lodestone::{AllowAll, Engine, EngineConfig, InputEvent, Url, View, ViewConfig};
+use std::sync::{Arc, OnceLock};
+
+/// One device for all tests (they run on several threads; the device is `Sync`).
+fn gpu() -> Arc<GpuContext> {
+    static GPU: OnceLock<Arc<GpuContext>> = OnceLock::new();
+    GPU.get_or_init(|| {
+        let gpu = GpuContext::new(GpuOptions::default()).unwrap_or_else(|e| {
+            panic!(
+                "{e}. The lode-gpu tests need a GPU or a software Vulkan driver \
+                 (on Debian and Ubuntu: apt install mesa-vulkan-drivers)"
+            )
+        });
+        eprintln!("lode-gpu tests on {:?}", gpu.adapter());
+        Arc::new(gpu)
+    })
+    .clone()
+}
+
+fn compositor() -> Compositor {
+    Compositor::new(gpu()).expect("the compositor pipeline builds")
+}
+
+fn view(width: u32, height: u32, scale: f32, html: &str) -> View {
+    let engine = Engine::new(EngineConfig::default());
+    let mut v = engine.create_view(
+        ViewConfig {
+            width,
+            height,
+            scale_factor: scale,
+        },
+        Box::new(AllowAll),
+    );
+    v.load_html(html, Url::parse("https://gpu.test/").unwrap());
+    v.drain_events();
+    v
+}
+
+fn cpu(v: &mut View) -> Image {
+    let f = v.render();
+    Image {
+        width: f.width,
+        height: f.height,
+        rgba: f.rgba,
+    }
+}
+
+/// The scene and viewport a view shows now.
+fn scene_of(v: &mut View) -> (Arc<Scene>, Viewport, Arc<lode_text::FontContext>) {
+    let s = v.paint_snapshot().expect("a page is loaded");
+    let scroll = (
+        (s.scroll_x * s.scale).round() as i32,
+        (s.scroll_y * s.scale).round() as i32,
+    );
+    let scene = Arc::new(Scene::new(s.list, s.scale, s.scroll_dependent, scroll));
+    let vp = Viewport {
+        width: s.width,
+        height: s.height,
+        scroll_x: scroll.0,
+        scroll_y: scroll.1,
+    };
+    (scene, vp, s.fonts)
+}
+
+/// Pixels this close to the frame's edge are not compared with `View::render`: the CPU frame
+/// cuts glyphs at its own edge, where tiny-skia's anti-aliasing covers the rows next to the cut
+/// a little differently. The compositor paints a margin around every tile and layer
+/// (`RASTER_MARGIN`), so its frame has no cut there; `assert_exact` checks it against
+/// `Scene::reference_frame`, which is painted the same way, everywhere.
+const EDGE: u32 = 3;
+
+/// Pixels that may differ anyway, on the edges of transformed content: tiny-skia composites a
+/// transformed surface without anti-aliasing, and when the surface sticks out of the target it
+/// clips the edges with rounding, so a pixel centre on a slanted edge can fall on either side
+/// depending on the target's size. The CPU frame has the same dependency (a pixel of the rotated
+/// box in `PAGE` flips between a 240 and a 250 pixel tall frame at the same scroll offset).
+const OUTLIERS: usize = 8;
+
+fn differences(
+    gpu: &Image,
+    cpu: &Image,
+    tolerance: u8,
+    edge: u32,
+) -> Vec<(u32, u32, [u8; 4], [u8; 4])> {
+    let mut out = Vec::new();
+    for (i, (a, b)) in gpu.rgba.chunks(4).zip(cpu.rgba.chunks(4)).enumerate() {
+        let (x, y) = (i as u32 % gpu.width, i as u32 / gpu.width);
+        if x < edge || y < edge || x + edge >= gpu.width || y + edge >= gpu.height {
+            continue;
+        }
+        if a.iter().zip(b).any(|(p, q)| p.abs_diff(*q) > tolerance) {
+            out.push((x, y, [a[0], a[1], a[2], a[3]], [b[0], b[1], b[2], b[3]]));
+        }
+    }
+    out
+}
+
+#[track_caller]
+fn compare(gpu: &Image, cpu: &Image, tolerance: u8, edge: u32, what: &str) {
+    assert_eq!(
+        (gpu.width, gpu.height),
+        (cpu.width, cpu.height),
+        "{what}: frame sizes"
+    );
+    let d = differences(gpu, cpu, tolerance, edge);
+    assert!(
+        d.len() <= OUTLIERS,
+        "{what}: {} pixels differ by more than {tolerance}, first {:?}",
+        d.len(),
+        &d[..d.len().min(8)]
+    );
+}
+
+/// The GPU frame against `View::render` at the same offset, but for the frame's edge.
+#[track_caller]
+fn assert_same(gpu: &Image, cpu: &Image, tolerance: u8, what: &str) {
+    compare(gpu, cpu, tolerance, EDGE, what);
+}
+
+/// The GPU frame against the scene's reference frame, every pixel.
+#[track_caller]
+fn assert_exact(
+    gpu: &Image,
+    scene: &Scene,
+    fonts: &lode_text::FontContext,
+    vp: Viewport,
+    tolerance: u8,
+    what: &str,
+) {
+    compare(gpu, &scene.reference_frame(fonts, vp), tolerance, 0, what);
+}
+
+const PAGE: &str = r#"<!doctype html>
+<style>
+  body { margin: 0; font: 16px sans-serif; background: #f4f1ea }
+  .band { height: 180px; margin: 12px; border-radius: 14px;
+          background: linear-gradient(90deg, #2a6, #26a); box-shadow: 0 4px 10px #0006 }
+  .soft { opacity: .6 }
+  .turn { transform: rotate(-4deg); background: #c33; height: 60px; margin: 30px }
+  p { margin: 12px; color: #222 }
+</style>
+<div class=band></div>
+<p>Lodestone composites tiles on the GPU. This paragraph has enough text to wrap over several
+lines at this width, with <b>bold</b> and <i>italic</i> runs.</p>
+<div class="band soft"></div>
+<div class=turn></div>
+<p>More text further down, past the first tile row.</p>
+<div class=band></div>
+<div class=band></div>
+<div class=band></div>
+<p>The end.</p>
+"#;
+
+#[test]
+fn the_adapter_opens_and_reports_itself() {
+    let g = gpu();
+    let a = g.adapter();
+    assert!(!a.name.is_empty());
+    assert!(g.max_texture_size() >= 2048);
+    // CI has no GPU: lavapipe is a software adapter. Either is fine here.
+    assert!(matches!(
+        a.kind,
+        AdapterKind::Integrated
+            | AdapterKind::Discrete
+            | AdapterKind::Virtual
+            | AdapterKind::Software
+            | AdapterKind::Other
+    ));
+    let high = GpuContext::new(GpuOptions {
+        power: PowerPreference::HighPerformance,
+        allow_software: true,
+    });
+    assert!(high.is_ok(), "{high:?}");
+}
+
+#[test]
+fn a_page_composites_like_the_cpu_frame() {
+    let mut v = view(320, 240, 1.0, PAGE);
+    let reference = cpu(&mut v);
+    let (scene, vp, fonts) = scene_of(&mut v);
+    assert_eq!(scene.plan().mode, Mode::Threaded);
+    let mut c = compositor();
+    c.set_scene(scene);
+    let out = c.render(&fonts, vp, 0).unwrap();
+    assert!(out.missing.is_empty());
+    assert!(!out.stale);
+    // One opaque document layer: the tiles are the frame cut up, byte for byte.
+    assert_same(&out.frame, &reference, 0, "scroll 0");
+    assert_exact(
+        &out.frame,
+        &c.scene().unwrap().clone(),
+        &fonts,
+        vp,
+        0,
+        "scroll 0",
+    );
+}
+
+#[test]
+fn scrolling_moves_tiles_without_painting() {
+    let mut v = view(320, 240, 1.0, PAGE);
+    let (scene, vp, fonts) = scene_of(&mut v);
+    let mut c = compositor();
+    c.set_scene(scene.clone());
+    // Paint a margin of two tile rows around the viewport, then scroll inside it.
+    c.render(&fonts, vp, 2 * TILE_SIZE).unwrap();
+    let uploaded = c.stats().tiles_uploaded;
+    for (i, dy) in [37, 150, 301, 480].into_iter().enumerate() {
+        v.send_input(InputEvent::Wheel {
+            delta_y: dy as f32 - v.scroll_y(),
+        });
+        assert_eq!(v.scroll_y(), dy as f32, "the page scrolls to {dy}");
+        let reference = cpu(&mut v);
+        let out = c.composite(Viewport { scroll_y: dy, ..vp }).unwrap();
+        assert!(out.missing.is_empty(), "scroll {dy}: {:?}", out.missing);
+        assert_same(&out.frame, &reference, 0, &format!("scroll {i}: {dy}"));
+        let at = Viewport { scroll_y: dy, ..vp };
+        assert_exact(
+            &out.frame,
+            &scene,
+            &fonts,
+            at,
+            0,
+            &format!("exact, scroll {dy}"),
+        );
+    }
+    assert_eq!(
+        c.stats().tiles_uploaded,
+        uploaded,
+        "no tile was painted again"
+    );
+}
+
+#[test]
+fn missing_tiles_show_the_background_and_are_listed() {
+    let mut v = view(320, 240, 1.0, PAGE);
+    let (scene, vp, _) = scene_of(&mut v);
+    let mut c = compositor();
+    c.set_scene(scene.clone());
+    let out = c.composite(vp).unwrap();
+    assert_eq!(out.missing, c.needed_tiles(vp, 0));
+    assert!(!out.missing.is_empty());
+    let bg = scene.checkerboard();
+    assert_eq!(bg, [0xf4, 0xf1, 0xea, 255]);
+    assert!(out.frame.rgba.chunks(4).all(|p| p == bg));
+}
+
+#[test]
+fn a_fixed_header_stays_put_while_the_page_scrolls() {
+    let html = r#"<!doctype html>
+<style>
+  body { margin: 0; background: #fff }
+  header { position: fixed; top: 0; left: 0; right: 0; height: 40px; background: #234a;
+           color: white; font: 14px sans-serif }
+  .row { height: 90px; margin: 8px; background: linear-gradient(#fc3, #f63) }
+  .over { position: relative; height: 30px; background: #0a0 }
+</style>
+<header>Header</header>
+<div class=row></div><div class=row></div><div class=row></div>
+<div class=over></div>
+<div class=row></div><div class=row></div><div class=row></div><div class=row></div>
+"#;
+    let mut v = view(300, 200, 1.0, html);
+    let (scene, vp, fonts) = scene_of(&mut v);
+    let kinds: Vec<_> = scene.plan().layers.iter().map(|l| l.kind).collect();
+    assert_eq!(scene.plan().mode, Mode::Threaded, "{kinds:?}");
+    assert!(kinds.contains(&LayerKind::Viewport), "{kinds:?}");
+    let mut c = compositor();
+    c.set_scene(scene);
+    c.render(&fonts, vp, 3 * TILE_SIZE).unwrap();
+    let uploaded = c.stats().tiles_uploaded;
+    for dy in [0, 55, 200, 333] {
+        v.send_input(InputEvent::Wheel {
+            delta_y: dy as f32 - v.scroll_y(),
+        });
+        let reference = cpu(&mut v);
+        let out = c.composite(Viewport { scroll_y: dy, ..vp }).unwrap();
+        assert!(out.missing.is_empty());
+        // The translucent header blends over the document layer on the GPU instead of in
+        // tiny-skia: premultiplied rounding may differ by a unit or two.
+        assert_same(&out.frame, &reference, 2, &format!("scroll {dy}"));
+        let at = Viewport { scroll_y: dy, ..vp };
+        let scene = c.scene().unwrap().clone();
+        assert_exact(
+            &out.frame,
+            &scene,
+            &fonts,
+            at,
+            2,
+            &format!("exact, scroll {dy}"),
+        );
+    }
+    assert_eq!(c.stats().tiles_uploaded, uploaded);
+}
+
+#[test]
+fn sticky_boxes_make_the_page_paint_on_the_main_thread() {
+    let html = r#"<!doctype html>
+<style>body { margin: 0 } .s { position: sticky; top: 0; height: 30px; background: #36c }
+.tall { height: 2000px; background: linear-gradient(#eee, #999) }</style>
+<div class=s></div><div class=tall></div>"#;
+    let mut v = view(200, 150, 1.0, html);
+    let (scene, vp, fonts) = scene_of(&mut v);
+    assert_eq!(
+        scene.plan().mode,
+        Mode::MainThread(MainThreadReason::ScrollDependentList)
+    );
+    let mut c = compositor();
+    c.set_scene(scene.clone());
+    let reference = cpu(&mut v);
+    let out = c.render(&fonts, vp, 0).unwrap();
+    assert!(!out.stale);
+    assert_same(
+        &out.frame,
+        &reference,
+        0,
+        "main-thread scene at its own offset",
+    );
+    // Scrolling without a new scene shows the old offset and says so.
+    let moved = c
+        .composite(Viewport {
+            scroll_y: 100,
+            ..vp
+        })
+        .unwrap();
+    assert!(moved.stale);
+    assert_same(
+        &moved.frame,
+        &reference,
+        0,
+        "a stale frame shows the painted offset",
+    );
+    // A new snapshot at the new offset is right again.
+    v.send_input(InputEvent::Wheel { delta_y: 100.0 });
+    let reference = cpu(&mut v);
+    let (scene, vp, fonts) = scene_of(&mut v);
+    c.set_scene(scene);
+    let out = c.render(&fonts, vp, 0).unwrap();
+    assert!(!out.stale);
+    assert_same(
+        &out.frame,
+        &reference,
+        0,
+        "main-thread scene after scrolling",
+    );
+}
+
+#[test]
+fn a_hidpi_page_composites_like_the_cpu_frame() {
+    let mut v = view(400, 300, 2.0, PAGE);
+    let reference = cpu(&mut v);
+    let (scene, vp, fonts) = scene_of(&mut v);
+    assert_eq!(scene.scale(), 2.0);
+    let mut c = compositor();
+    c.set_scene(scene);
+    let out = c.render(&fonts, vp, 0).unwrap();
+    assert_same(&out.frame, &reference, 0, "scale 2");
+    v.send_input(InputEvent::Wheel { delta_y: 75.0 });
+    let reference = cpu(&mut v);
+    let out = c
+        .render(
+            &fonts,
+            Viewport {
+                scroll_y: 150,
+                ..vp
+            },
+            0,
+        )
+        .unwrap();
+    assert_same(&out.frame, &reference, 0, "scale 2, scrolled 75 CSS px");
+}
+
+#[test]
+fn the_tile_budget_evicts_old_tiles_but_never_visible_ones() {
+    let mut v = view(300, 200, 1.0, PAGE);
+    let (scene, vp, fonts) = scene_of(&mut v);
+    let mut c = compositor();
+    c.set_tile_budget(2);
+    c.set_scene(scene);
+    let first = c.render(&fonts, vp, 0).unwrap();
+    // The frame needs 2 × 1 tiles of 256: all kept.
+    assert!(first.missing.is_empty());
+    let far = Viewport {
+        scroll_y: 600,
+        ..vp
+    };
+    c.render(&fonts, far, 0).unwrap();
+    assert!(c.tile_count() <= 4);
+    assert!(c.stats().tiles_evicted > 0);
+    // The tiles of the frame just shown are still there.
+    assert!(c.needed_tiles(far, 0).is_empty());
+}
+
+#[test]
+fn a_new_scene_drops_the_old_tiles() {
+    let mut v = view(300, 200, 1.0, PAGE);
+    let (scene, vp, fonts) = scene_of(&mut v);
+    let mut c = compositor();
+    c.set_scene(scene.clone());
+    c.render(&fonts, vp, 0).unwrap();
+    assert!(c.tile_count() > 0);
+    // The same scene again keeps them.
+    c.set_scene(scene.clone());
+    assert!(c.needed_tiles(vp, 0).is_empty());
+    let (other, _, _) = scene_of(&mut v);
+    c.set_scene(other.clone());
+    assert_eq!(c.tile_count(), 0);
+    // Tiles painted for the old scene are not taken.
+    let stale = scene.raster(&fonts, &scene.tiles_for(vp, 0), vp);
+    c.upload(stale).unwrap();
+    assert_eq!(c.tile_count(), 0);
+}
+
+#[test]
+fn a_resized_viewport_repaints_viewport_layers_only() {
+    let html = r#"<!doctype html><style>body{margin:0}
+      nav{position:fixed;bottom:0;left:0;width:100%;height:20px;background:#a33}
+      .t{height:1500px;background:linear-gradient(#fff,#69c)}</style>
+      <nav></nav><div class=t></div>"#;
+    let mut v = view(300, 200, 1.0, html);
+    let (scene, vp, fonts) = scene_of(&mut v);
+    let mut c = compositor();
+    c.set_scene(scene);
+    c.render(&fonts, vp, 0).unwrap();
+    let bigger = Viewport { height: 260, ..vp };
+    let needed = c.needed_tiles(bigger, 0);
+    assert!(!needed.is_empty());
+    let layers = &c.scene().unwrap().plan().layers;
+    // The fixed layer is painted again for the new size; document tiles already held stay.
+    assert!(
+        needed
+            .iter()
+            .any(|k| layers[k.layer as usize].kind == LayerKind::Viewport)
+    );
+    assert!(
+        !needed
+            .iter()
+            .any(|k| layers[k.layer as usize].kind == LayerKind::Document && k.row == 0)
+    );
+}
+
+#[test]
+fn the_compositor_runs_on_its_own_thread() {
+    let mut v = view(320, 240, 1.0, PAGE);
+    let (scene, vp, fonts) = scene_of(&mut v);
+    let mut c = compositor();
+    c.set_scene(scene.clone());
+    // The main thread paints tiles; the compositor thread uploads and composites them.
+    let tiles = scene.raster(&fonts, &scene.tiles_for(vp, 512), vp);
+    let handle = std::thread::spawn(move || {
+        c.upload(tiles).unwrap();
+        let mut frames = Vec::new();
+        for dy in [0, 100, 200] {
+            let out = c.composite(Viewport { scroll_y: dy, ..vp }).unwrap();
+            assert!(out.missing.is_empty());
+            frames.push(out.frame);
+        }
+        frames
+    });
+    let frames = handle.join().unwrap();
+    for (dy, frame) in [0, 100, 200].into_iter().zip(frames) {
+        v.send_input(InputEvent::Wheel {
+            delta_y: dy as f32 - v.scroll_y(),
+        });
+        assert_same(&frame, &cpu(&mut v), 0, &format!("threaded, scroll {dy}"));
+    }
+}
+
+#[test]
+fn no_scene_is_a_white_frame_and_huge_viewports_are_clamped() {
+    let mut c = compositor();
+    let out = c
+        .composite(Viewport {
+            width: 64,
+            height: 32,
+            scroll_x: 0,
+            scroll_y: 0,
+        })
+        .unwrap();
+    assert_eq!((out.frame.width, out.frame.height), (64, 32));
+    assert!(out.frame.rgba.chunks(4).all(|p| p == [255, 255, 255, 255]));
+    let max = c.gpu().max_texture_size();
+    let list = Arc::new(DisplayList {
+        background: lode_css::Color::WHITE,
+        items: vec![DisplayItem::SolidRect {
+            rect: lode_layout::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            },
+            color: lode_css::Color::BLACK,
+        }],
+    });
+    c.set_scene(Arc::new(Scene::new(list, 1.0, false, (0, 0))));
+    let needed = c.needed_tiles(
+        Viewport {
+            width: u32::MAX,
+            height: 1,
+            scroll_x: 0,
+            scroll_y: 0,
+        },
+        0,
+    );
+    assert_eq!(needed.len() as u32, max.div_ceil(TILE_SIZE));
+}
+
+#[test]
+fn window_formats_show_the_same_frame() {
+    use lode_gpu::wgpu::TextureFormat as F;
+    let mut v = view(
+        300,
+        260,
+        1.0,
+        "<body style='margin:0;background:#fafafa'>\
+         <h1 style='color:#235'>Formats</h1>\
+         <div style='width:120px;height:80px;background:rgb(200,40,90)'></div>\
+         <p style='color:#444'>Text in every target format.</p></body>",
+    );
+    let (scene, vp, fonts) = scene_of(&mut v);
+    let mut c = compositor();
+    c.set_scene(scene);
+    let rgba = c.render(&fonts, vp, 0).expect("composites").frame;
+    assert!(lode_gpu::supports_format(F::Bgra8Unorm));
+    assert!(!lode_gpu::supports_format(F::Rgba16Float));
+    // BGRA stores the same bytes in another order.
+    let bgra = c.composite_in(vp, F::Bgra8Unorm).expect("composites").frame;
+    compare(&bgra, &rgba, 0, 0, "Bgra8Unorm");
+    // sRGB targets decode the tiles and encode them again: the same up to rounding on an opaque
+    // page (anti-aliased glyph edges are blended in linear light, so a few levels apart).
+    for format in [F::Rgba8UnormSrgb, F::Bgra8UnormSrgb] {
+        let frame = c.composite_in(vp, format).expect("composites").frame;
+        compare(&frame, &rgba, 1, 0, &format!("{format:?}"));
+    }
+    assert!(c.composite_in(vp, F::Rgba16Float).is_err());
+}
+
+#[test]
+fn draw_to_fills_a_texture_without_reading_it_back() {
+    use lode_gpu::wgpu;
+    let mut v = view(
+        200,
+        150,
+        1.0,
+        "<body style='margin:0;background:rgb(10,120,200)'></body>",
+    );
+    let (scene, vp, fonts) = scene_of(&mut v);
+    let mut c = compositor();
+    c.set_scene(scene.clone());
+    let keys = c.needed_tiles(vp, 0);
+    c.upload(scene.raster(&fonts, &keys, vp)).expect("uploads");
+    // The embedder's own texture, as a window surface would give it.
+    let texture = gpu_device_texture(&c, vp.width, vp.height);
+    let view = texture.create_view(&Default::default());
+    let drawn = c
+        .draw_to(&view, wgpu::TextureFormat::Bgra8Unorm, vp)
+        .expect("draws");
+    assert!(drawn.missing.is_empty() && !drawn.stale, "{drawn:?}");
+    assert_eq!(c.stats().frames, 1);
+}
+
+fn gpu_device_texture(c: &Compositor, width: u32, height: u32) -> lode_gpu::wgpu::Texture {
+    use lode_gpu::wgpu;
+    c.gpu().device().create_texture(&wgpu::TextureDescriptor {
+        label: Some("test target"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Bgra8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+#[test]
+fn scrolling_a_view_keeps_its_display_list() {
+    let body: String = (0..60)
+        .map(|i| format!("<p>Paragraph {i} of a long page.</p>"))
+        .collect();
+    let mut v = view(300, 200, 1.0, &format!("<body>{body}</body>"));
+    let first = v.paint_snapshot().expect("a page");
+    let scene = Scene::new(
+        first.list.clone(),
+        first.scale,
+        first.scroll_dependent,
+        (0, 0),
+    );
+    assert!(scene.threaded());
+    v.send_input(InputEvent::Wheel { delta_y: 120.0 });
+    let second = v.paint_snapshot().expect("a page");
+    assert!(second.scroll_y > 0.0, "the wheel scrolled");
+    // The shell keeps the scene, and its tiles, across the scroll.
+    assert!(scene.shows(&second.list, second.scale, (0, 120)));
+    assert!(!scene.shows(&second.list, 2.0, (0, 120)));
+    v.load_html(
+        "<p>Another page</p>",
+        Url::parse("https://gpu.test/b").unwrap(),
+    );
+    let third = v.paint_snapshot().expect("a page");
+    assert!(!scene.shows(&third.list, third.scale, (0, 0)));
+}
+
+/// A compositor thread drawing offscreen, with the commit for the view as it is now.
+fn thread_for(v: &mut View) -> (CompositorThread, Commit, Viewport) {
+    let s = v.paint_snapshot().expect("a page");
+    let scroll = (
+        (s.scroll_x * s.scale).round() as i32,
+        (s.scroll_y * s.scale).round() as i32,
+    );
+    let commit = Commit {
+        scene: Arc::new(Scene::new(s.list, s.scale, s.scroll_dependent, scroll)),
+        fonts: Some(s.fonts),
+        scroll,
+        scroll_limit: s.scroll_limit.map(|m| (m * s.scale).floor() as i32),
+    };
+    let vp = Viewport {
+        width: s.width,
+        height: s.height,
+        scroll_x: scroll.0,
+        scroll_y: scroll.1,
+    };
+    let t = CompositorThread::spawn(
+        compositor(),
+        Output::Offscreen,
+        (s.width, s.height),
+        Arc::new(|| {}),
+    )
+    .expect("the threads start");
+    (t, commit, vp)
+}
+
+fn next_event(t: &CompositorThread) -> CompositorEvent {
+    t.events()
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the compositor thread answers")
+}
+
+/// Waits for a complete frame (no tile missing) scrolled to `scroll_y`, noting `Scrolled`
+/// events in `scrolled`.
+fn complete_frame(t: &CompositorThread, scroll_y: i32, scrolled: &mut Vec<i32>) -> Image {
+    loop {
+        match next_event(t) {
+            CompositorEvent::Frame {
+                composited,
+                viewport,
+            } if composited.missing.is_empty() && viewport.scroll_y == scroll_y => {
+                return composited.frame;
+            }
+            CompositorEvent::Frame { .. } | CompositorEvent::Presented(_) => {}
+            CompositorEvent::Scrolled { scroll_y } => scrolled.push(scroll_y),
+            CompositorEvent::Failed(e) => panic!("{e}"),
+        }
+    }
+}
+
+#[test]
+fn the_compositor_thread_scrolls_without_the_view() {
+    let mut v = view(320, 240, 1.0, PAGE);
+    let (t, commit, vp) = thread_for(&mut v);
+    let limit = commit
+        .scroll_limit
+        .expect("a plain page scrolls on the compositor");
+    let (scene, fonts) = (commit.scene.clone(), commit.fonts.clone().unwrap());
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    let first = complete_frame(&t, 0, &mut scrolled);
+    assert_exact(&first, &scene, &fonts, vp, 0, "first frame");
+    // The view is not asked for anything: the thread scrolls, rasterizes and draws by itself.
+    t.scroll_by(150);
+    let frame = complete_frame(&t, 150, &mut scrolled);
+    assert_eq!(scrolled, [150]);
+    let at = Viewport {
+        scroll_y: 150,
+        ..vp
+    };
+    assert_exact(&frame, &scene, &fonts, at, 0, "scrolled by the thread");
+    // Past the end it stops at the limit; the view then adopts the offset.
+    t.scroll_by(1 << 20);
+    let _ = complete_frame(&t, limit, &mut scrolled);
+    assert_eq!(scrolled, [150, limit]);
+    v.scroll_page_to(limit as f32);
+    assert_eq!(v.scroll_y(), limit as f32);
+}
+
+#[test]
+fn a_stale_commit_does_not_undo_the_threads_scrolling() {
+    let mut v = view(320, 240, 1.0, PAGE);
+    let (t, commit, vp) = thread_for(&mut v);
+    let (scene, fonts) = (commit.scene.clone(), commit.fonts.clone().unwrap());
+    t.commit(commit.clone());
+    let mut scrolled = Vec::new();
+    complete_frame(&t, 0, &mut scrolled);
+    t.scroll_by(200);
+    complete_frame(&t, 200, &mut scrolled);
+    // The main thread commits again before it has heard of the scroll: the offset stays.
+    t.commit(commit.clone());
+    t.redraw();
+    let frame = complete_frame(&t, 200, &mut scrolled);
+    let at = Viewport {
+        scroll_y: 200,
+        ..vp
+    };
+    assert_exact(&frame, &scene, &fonts, at, 0, "kept the thread's offset");
+    // Once a commit carries the offset, the view leads again.
+    t.commit(Commit {
+        scroll: (0, 200),
+        ..commit.clone()
+    });
+    complete_frame(&t, 200, &mut scrolled);
+    t.commit(Commit {
+        scroll: (0, 40),
+        ..commit
+    });
+    let frame = complete_frame(&t, 40, &mut scrolled);
+    let at = Viewport { scroll_y: 40, ..vp };
+    assert_exact(&frame, &scene, &fonts, at, 0, "the view scrolled itself");
+    assert_eq!(scrolled, [200]);
+}
+
+#[test]
+fn pages_the_view_must_scroll_give_no_scroll_limit() {
+    let long = "<div style='height:2000px'>long</div>";
+    let cases = [
+        ("a plain page", format!("<body>{long}</body>"), true),
+        (
+            "a scrollable box",
+            format!("<div style='overflow:auto;height:50px'>{long}</div>{long}"),
+            false,
+        ),
+        (
+            "a hidden overflow box (not user-scrollable)",
+            format!("<div style='overflow:hidden;height:50px'>{long}</div>{long}"),
+            true,
+        ),
+        (
+            "a sticky box",
+            format!("<div style='position:sticky;top:0'>head</div>{long}"),
+            false,
+        ),
+        (
+            "viewport snapping",
+            format!("<html style='scroll-snap-type:y mandatory'><body>{long}</body></html>"),
+            false,
+        ),
+        (
+            "an iframe",
+            format!("<iframe srcdoc='<p>x'></iframe>{long}"),
+            false,
+        ),
+    ];
+    for (what, html, compositor) in cases {
+        let mut v = view(300, 200, 1.0, &html);
+        let s = v.paint_snapshot().expect("a page");
+        assert_eq!(s.scroll_limit.is_some(), compositor, "{what}: {s:?}");
+        if let Some(max) = s.scroll_limit {
+            assert!(max > 1000.0, "{what}: {max}");
+        }
+    }
+    // A scripted page could listen for `wheel`.
+    let engine = Engine::new(EngineConfig {
+        scripting: true,
+        ..EngineConfig::default()
+    });
+    let mut v = engine.create_view(
+        ViewConfig {
+            width: 300,
+            height: 200,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    v.load_html(
+        "<script>addEventListener('wheel', e => e.preventDefault(), {passive: false})</script>\
+         <div style='height:2000px'></div>",
+        Url::parse("https://gpu.test/").unwrap(),
+    );
+    v.drain_events();
+    assert_eq!(v.paint_snapshot().expect("a page").scroll_limit, None);
+}
+
+#[test]
+fn a_main_thread_scene_ignores_scroll_deltas() {
+    let mut v = view(
+        300,
+        200,
+        1.0,
+        "<div style='position:sticky;top:0'>head</div><div style='height:2000px'></div>",
+    );
+    let (t, commit, _) = thread_for(&mut v);
+    assert_eq!(commit.scroll_limit, None);
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    complete_frame(&t, 0, &mut scrolled);
+    t.scroll_by(100);
+    t.redraw();
+    complete_frame(&t, 0, &mut scrolled);
+    assert!(scrolled.is_empty(), "{scrolled:?}");
+}
+
+/// A view with the overlay scrollbars the shell's window shows.
+fn view_with_bars(width: u32, height: u32, html: &str) -> View {
+    let engine = Engine::new(EngineConfig {
+        show_scrollbars: true,
+        ..EngineConfig::default()
+    });
+    let mut v = engine.create_view(
+        ViewConfig {
+            width,
+            height,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    v.load_html(html, Url::parse("https://gpu.test/").unwrap());
+    v.drain_events();
+    v
+}
+
+/// The commit for the view as it is now, with its scrollbar thumb as a layer of its own.
+fn commit_with_thumb(v: &mut View) -> (Commit, Viewport) {
+    let s = v.paint_snapshot().expect("a page");
+    let thumb = s.thumb.expect("the page's bar is a movable thumb");
+    assert!(!s.scroll_dependent, "{s:?}");
+    let scroll = (0, (s.scroll_y * s.scale).round() as i32);
+    let scene = Scene::new(s.list, s.scale, s.scroll_dependent, scroll)
+        .with_thumb(thumb.items, thumb.ratio);
+    assert!(scene.threaded());
+    assert_eq!(
+        scene.plan().layers.last().map(|l| l.kind),
+        Some(LayerKind::Thumb)
+    );
+    let commit = Commit {
+        scene: Arc::new(scene),
+        fonts: Some(s.fonts),
+        scroll,
+        scroll_limit: s.scroll_limit.map(|m| (m * s.scale).floor() as i32),
+    };
+    let vp = Viewport {
+        width: s.width,
+        height: s.height,
+        scroll_x: 0,
+        scroll_y: scroll.1,
+    };
+    (commit, vp)
+}
+
+#[test]
+fn the_compositor_thread_moves_the_scrollbar_thumb_too() {
+    let mut v = view_with_bars(320, 240, PAGE);
+    let (commit, vp) = commit_with_thumb(&mut v);
+    assert!(
+        commit.scroll_limit.is_some(),
+        "a page with only its own bar"
+    );
+    let t = CompositorThread::spawn(
+        compositor(),
+        Output::Offscreen,
+        (vp.width, vp.height),
+        Arc::new(|| {}),
+    )
+    .expect("the threads start");
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    let first = complete_frame(&t, 0, &mut scrolled);
+    assert_same(&first, &cpu(&mut v), 2, "first frame, thumb at the top");
+    for y in [300, 517] {
+        t.scroll_by(y - scrolled.last().copied().unwrap_or(0));
+        let frame = complete_frame(&t, y, &mut scrolled);
+        // The view, told afterwards, paints the same page with its thumb where the compositor
+        // moved it (up to the thumb's anti-aliased ends: the CPU places it at a fraction).
+        v.scroll_page_to(y as f32);
+        let want = cpu(&mut v);
+        let (bar, page): (Vec<_>, Vec<_>) = differences(&frame, &want, 2, EDGE)
+            .into_iter()
+            .partition(|(x, ..)| *x + 16 >= vp.width);
+        assert!(bar.len() <= 24, "at {y}: the thumb differs: {bar:?}");
+        // Elsewhere as in every comparison with the CPU frame (see `OUTLIERS`).
+        assert!(page.len() <= OUTLIERS, "at {y}: the page differs: {page:?}");
+    }
+}
+
+#[test]
+fn a_scene_survives_the_view_moving_its_thumb() {
+    let mut v = view_with_bars(320, 240, PAGE);
+    let (commit, _) = commit_with_thumb(&mut v);
+    let scene = commit.scene.clone();
+    v.scroll_page_to(200.0);
+    let s = v.paint_snapshot().expect("a page");
+    let thumb = s.thumb.map(|t| (t.items, t.ratio));
+    // The view patched its scrollbar into another list; everything else is the same.
+    assert!(!scene.shows(&s.list, s.scale, (0, 200)));
+    assert!(scene.shows_page(&s.list, s.scale, (0, 200), thumb));
+    assert!(!scene.shows_page(&s.list, 2.0, (0, 200), thumb));
+    v.load_html(
+        &PAGE.replace("The end.", "Another end."),
+        Url::parse("https://gpu.test/b").unwrap(),
+    );
+    let s = v.paint_snapshot().expect("a page");
+    let thumb = s.thumb.map(|t| (t.items, t.ratio));
+    assert!(!scene.shows_page(&s.list, s.scale, (0, 0), thumb));
+}

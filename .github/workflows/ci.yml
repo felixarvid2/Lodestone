@@ -68,6 +68,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install toolchain from rust-toolchain.toml
         run: rustup show
+      # The runners have no GPU: the lode-gpu compositor tests run on Mesa's lavapipe, a Vulkan
+      # driver on the CPU, and fail without an adapter.
+      - name: Install a software Vulkan driver (lavapipe) for lode-gpu
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends mesa-vulkan-drivers
       - name: Test
         run: cargo test --workspace
       - name: Test lode-net with the http-client feature (local sockets only)
