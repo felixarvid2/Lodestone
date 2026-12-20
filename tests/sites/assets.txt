@@ -1,0 +1,11 @@
+https://sqlite.org/images/sqlite370_banner.svg
+https://docs.python.org/3/_static/py.svg
+https://getbootstrap.com/docs/5.3/assets/brand/bootstrap-logo.svg
+https://go.dev/images/go-logo-white.svg
+https://dummyimage.com/450x300/dee2e6/6c757d.jpg
+https://dummyimage.com/600x700/dee2e6/6c757d.jpg
+https://dummyimage.com/900x400/dee2e6/6c757d.jpg
+https://dummyimage.com/850x350/dee2e6/6c757d.jpg
+https://dummyimage.com/700x350/dee2e6/6c757d.jpg
+https://dummyimage.com/900x400/ced4da/6c757d.jpg
+https://dummyimage.com/50x50/ced4da/6c757d.jpg

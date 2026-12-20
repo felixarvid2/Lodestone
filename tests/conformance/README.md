@@ -141,3 +141,8 @@ and host limitations. They do not measure other WPT directories.
 Both commands accept `--record` for explicit local updates. Review the raw reports
 and commit an explanation for any reduced floor or changed selection. Keep the
 revision constants and CI checkout steps in sync. Never record during CI.
+
+The [site corpus](../sites/) also uses a test-only vendor command,
+`POST /session/{id}/lode/enter`. It sends Enter down and up to the focused
+element through the View. The same loopback transport limits apply to the
+resulting navigation. This covers keyboard activation only, outside W3C Actions.
