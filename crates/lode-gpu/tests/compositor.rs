@@ -10,6 +10,11 @@ use lode_paint::{DisplayItem, DisplayList, Image};
 use lodestone::{AllowAll, Engine, EngineConfig, InputEvent, Url, View, ViewConfig};
 use std::sync::{Arc, OnceLock};
 
+/// A high-performance context, opened by [`gpu`] before any test draws and never dropped:
+/// lavapipe has crashed the test binary when a second device was made and dropped while other
+/// tests drew on the first.
+static HIGH: OnceLock<Result<Arc<GpuContext>, String>> = OnceLock::new();
+
 /// One device for all tests (they run on several threads; the device is `Sync`).
 fn gpu() -> Arc<GpuContext> {
     static GPU: OnceLock<Arc<GpuContext>> = OnceLock::new();
@@ -21,6 +26,14 @@ fn gpu() -> Arc<GpuContext> {
             )
         });
         eprintln!("lode-gpu tests on {:?}", gpu.adapter());
+        HIGH.get_or_init(|| {
+            GpuContext::new(GpuOptions {
+                power: PowerPreference::HighPerformance,
+                allow_software: true,
+            })
+            .map(Arc::new)
+            .map_err(|e| format!("{e:?}"))
+        });
         Arc::new(gpu)
     })
     .clone()
@@ -175,10 +188,8 @@ fn the_adapter_opens_and_reports_itself() {
             | AdapterKind::Software
             | AdapterKind::Other
     ));
-    let high = GpuContext::new(GpuOptions {
-        power: PowerPreference::HighPerformance,
-        allow_software: true,
-    });
+    // Opened with the first device (see `HIGH`).
+    let high = HIGH.get().expect("opened by gpu()");
     assert!(high.is_ok(), "{high:?}");
 }
 
