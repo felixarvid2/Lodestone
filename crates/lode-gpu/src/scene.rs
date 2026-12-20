@@ -895,8 +895,10 @@ impl Scene {
     }
 
     /// [`tiles_for`](Self::tiles_for) with scroll layers at `boxes`. A scroll layer's tiles
-    /// are those of its unscrolled content under the visible part of its clip, grown by
-    /// `margin` vertically (what scrolling the box a little will show).
+    /// are those of its unscrolled content under the part of its clip in the viewport grown by
+    /// `margin` (what scrolling the page a little will show), grown by `margin` again
+    /// vertically, and sideways for a box that scrolls sideways (what scrolling the box a
+    /// little will show).
     pub fn tiles_for_boxes(
         &self,
         viewport: Viewport,
@@ -912,18 +914,20 @@ impl Scene {
                     let Some((cx0, cy0, cx1, cy1)) = self.scroll_clip(i) else {
                         continue;
                     };
-                    let (sx, sy) = (vp.scroll_x as i64, vp.scroll_y as i64);
+                    let m = margin.min(MAX_VIEWPORT) as i64;
+                    // The part of the box in the viewport grown by the margin, as for the
+                    // document: a box just below the fold is ready when the page scrolls to it.
+                    let (sx, sy) = (vp.scroll_x as i64 - m, vp.scroll_y as i64 - m);
                     let v = (
                         cx0.max(sx),
                         cy0.max(sy),
-                        cx1.min(sx + vp.width as i64),
-                        cy1.min(sy + vp.height as i64),
+                        cx1.min(sx + vp.width as i64 + 2 * m),
+                        cy1.min(sy + vp.height as i64 + 2 * m),
                     );
                     if v.0 >= v.2 || v.1 >= v.3 {
                         continue;
                     }
                     let (dx, dy) = self.layer_offset(i, vp.scroll_y, boxes);
-                    let m = margin.min(MAX_VIEWPORT) as i64;
                     // The margin goes sideways too for a box that scrolls sideways.
                     let (mx, my) = (if self.box_max(i).0 > 0 { m } else { 0 }, m);
                     let r = (

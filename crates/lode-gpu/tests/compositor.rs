@@ -1171,6 +1171,42 @@ fn a_sideways_wheel_scrolls_a_carousel_on_the_compositor() {
 }
 
 #[test]
+fn a_box_below_the_fold_is_ready_when_the_page_scrolls_to_it() {
+    // The box starts 60 px below the viewport.
+    let page = BOX_PAGE.replace("height:40px", "height:300px");
+    let mut v = view(320, 240, 1.0, &page);
+    let (scene, vp, fonts) = scene_of(&mut v);
+    let layer = (0..scene.plan().layers.len())
+        .find(|&i| scene.plan().layers[i].kind == LayerKind::Scroll)
+        .expect("a scroll layer");
+    let of_box =
+        |keys: Vec<lode_gpu::TileKey>| keys.iter().filter(|k| k.layer as usize == layer).count();
+    assert_eq!(of_box(scene.tiles_for(vp, 0)), 0, "the box is not in view");
+    assert!(
+        of_box(scene.tiles_for(vp, 128)) > 0,
+        "the box is in the margin"
+    );
+    let mut c = compositor();
+    c.set_scene(scene.clone());
+    assert!(c.render(&fonts, vp, 128).unwrap().missing.is_empty());
+    // Scrolled by less than the margin, the frame needs no new tile.
+    let moved = Viewport {
+        scroll_y: 120,
+        ..vp
+    };
+    let out = c.render(&fonts, moved, 0).unwrap();
+    assert!(out.missing.is_empty(), "{:?}", out.missing);
+    assert_exact(
+        &out.frame,
+        &scene,
+        &fonts,
+        moved,
+        1,
+        "the box scrolled into view",
+    );
+}
+
+#[test]
 fn a_carousel_the_view_scrolled_keeps_its_tiles() {
     let mut v = view(320, 240, 1.0, CAROUSEL_PAGE);
     let (scene, vp, fonts) = scene_of(&mut v);
