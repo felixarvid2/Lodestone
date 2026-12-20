@@ -58,7 +58,6 @@
     record.arrayEntries = base.uncurry(Array.prototype.entries);
     record.computedStyle = getComputedStyle;
     const declaration = CSSStyleDeclaration.prototype;
-    record.styleSet = base.uncurry(declaration.setProperty);
     record.computedGet = base.uncurry(declaration.getPropertyValue);
     record.computedItem = base.uncurry(declaration.item);
     record.computedSize = base.uncurry(base.getOwnPropertyDescriptor(declaration, "length").get);

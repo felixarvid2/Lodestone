@@ -404,7 +404,10 @@
                 }
             }
             const props=P.keys(keys);
-            for(let i=0;i<props.length;i++)P.styleSet(P.styleOf(e.target),props[i],keys[props[i]]);
+            // The inline proxy supplies its own private writer. The shared
+            // declaration prototype only handles read-only computed styles.
+            const inline=P.styleOf(e.target);
+            for(let i=0;i<props.length;i++)inline.setProperty(props[i],keys[props[i]]);
         }
     }
     class CSSAnimation extends Animation{
