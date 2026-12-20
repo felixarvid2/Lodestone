@@ -5,7 +5,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use lode_net::{Destination, HttpFetcher};
 use lodestone::{
     AllowAll, CancelToken, Engine, EngineConfig, FetchError, FetchRequest, FetchResponse, Fetcher,
-    Url, View, ViewConfig, ViewEvent, ViewServices,
+    InputEvent, Key, Modifiers, Url, View, ViewConfig, ViewEvent, ViewServices,
 };
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
@@ -117,6 +117,26 @@ fn command(
                     return Err("page timeout".into());
                 }
                 std::thread::sleep(Duration::from_millis(2));
+            }
+            Ok(Value::Null)
+        }
+        // Exercise the same activation path as the shell. Navigation still
+        // goes through the delegate, the View and the loopback transport.
+        "enter" => {
+            for pressed in [true, false] {
+                view.send_input(InputEvent::Key {
+                    key: Key::Enter,
+                    modifiers: Modifiers::default(),
+                    pressed,
+                });
+            }
+            view.pump(Instant::now());
+            if view
+                .drain_events()
+                .iter()
+                .any(|e| matches!(e, ViewEvent::LoadFailed { .. }))
+            {
+                return Err("link navigation failed".into());
             }
             Ok(Value::Null)
         }

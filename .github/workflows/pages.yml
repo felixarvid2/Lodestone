@@ -61,6 +61,16 @@ jobs:
               || { echo "::warning::rendering $n failed"; rm -f "_site/demo/$n.png"; }
           done
           ls -l _site/demo
+      # Only the JSON summary reaches the site builder. Keep the archived HTML private to the runner.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Measure the archived pages on main
+        continue-on-error: true
+        run: |
+          python -m pip install -r tests/sites/requirements.txt
+          cargo build --locked --release -p lode-webdriver
+          python -B tests/sites/run.py target/release/lode-webdriver --output _data/sites
       - name: Fetch pull requests and agent runs
         continue-on-error: true
         env:

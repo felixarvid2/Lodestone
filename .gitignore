@@ -9,3 +9,5 @@ tests/reftests/*.actual.png
 __pycache__/
 /test262-results.jsonl
 /wpt-results.json
+/site-results
+/tests/sites/reference.tmp

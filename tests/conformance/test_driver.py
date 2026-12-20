@@ -27,7 +27,8 @@ class Fixture(BaseHTTPRequestHandler):
             self.send_header("Content-Security-Policy", "script-src 'none'")
         self.send_header("Content-Type", "text/html")
         self.end_headers()
-        self.wfile.write(b"<!doctype html><title>Fixture</title><script>window.count=17;</script>")
+        self.wfile.write(b"<!doctype html><title>Fixture</title><script>window.count=17;</script>"
+                         b"<a href='/next'>Next</a>")
 
 
 class Driver(unittest.TestCase):
@@ -81,6 +82,12 @@ class Driver(unittest.TestCase):
     def script(self, source, args=(), mode="sync", status=200):
         return self.request("POST", self.session + "/execute/" + mode,
                             {"script": source, "args": args}, status)
+
+    def test_link_activation(self):
+        self.request("POST", self.session + "/url", {"url": self.url})
+        self.script("document.querySelector('a').focus()")
+        self.request("POST", self.session + "/lode/enter", {})
+        self.assertEqual(self.request("GET", self.session + "/url"), self.url + "next")
 
     def test_classic(self):
         self.request("POST", self.session + "/url", {"url": self.url})
