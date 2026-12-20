@@ -485,6 +485,9 @@ pub(super) fn set_text_content(
     args: &[JsValue],
     ctx: &mut Context,
 ) -> JsResult<JsValue> {
+    if let Some(attr) = crate::dom::traversal::AttrNode::from_value(this) {
+        return attr.set_nullable(this, args, ctx);
+    }
     let (id, shared) = this_wrapper(this)?;
     let script = super::read(&shared, id, |d| {
         d.is_html_element(id) && d.is_element(id, "script")

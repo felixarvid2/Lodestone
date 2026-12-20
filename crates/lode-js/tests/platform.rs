@@ -3107,3 +3107,55 @@ ok(dt.lookupPrefix("urn:upper")===null&&dt.lookupNamespaceURI(null)===null,"doct
 "###,
     );
 }
+
+#[test]
+fn attribute_values_match_chromium() {
+    check(concat!(
+        "const result=",
+        include_str!("../../../tests/compat/attr-values.js"),
+        ";ok(result==='null|[]|7|true|old|true|new|private|new|5|[first][null][][7][null]|true|true|moved|moved',result);"
+    ));
+}
+
+#[test]
+fn attribute_writes_use_the_original_receiver_and_enforce_caps() {
+    check(
+        r###"
+        const set=Object.getOwnPropertyDescriptor(Attr.prototype,'value').set;
+        const id=a.attributes.id;
+        let calls=0;
+        const converted={toString(){++calls;return "b"}};
+        throws("TypeError",()=>set.call({},converted));
+        throws("TypeError",()=>set.call(Object.create(Attr.prototype),converted));
+        throws("TypeError",()=>{id.value=Symbol()});
+        ok(calls===0 && a.id==="a","brand and conversion");
+        Object.defineProperty(Attr.prototype,"ownerElement",{get(){throw Error("public hook")}});
+        Element.prototype.setAttribute=()=>{throw Error("public hook")};
+        set.call(id,converted);
+        ok(a.id==="b" && calls===1 && d.getElementById("b")===a,"live id");
+        const max="é".repeat(1<<19); // 1 MiB in UTF-8
+        id.value=max;
+        throws("RangeError",()=>{id.value=max+"x"});
+        ok(id.value.length===max.length,"attached cap");
+        a.removeAttribute("id");
+        id.value="saved";
+        throws("RangeError",()=>{id.textContent=max+"x"});
+        ok(id.nodeValue==="saved" && !a.hasAttribute("id"),"detached cap");
+    "###,
+    );
+}
+
+#[test]
+fn attribute_writes_preserve_namespaces_and_identity() {
+    check(
+        r###"
+        const doc=new DOMParser().parseFromString('<r xmlns:p="urn:p" p:x="a" x="b"/>',"application/xml");
+        const r=doc.documentElement, attr=r.getAttributeNodeNS("urn:p","x");
+        attr.value="c";
+        ok(attr===r.getAttributeNode("p:x") && r.getAttribute("p:x")==="c" && r.getAttribute("x")==="b","prefix");
+        r.removeAttributeNode(attr);
+        attr.textContent="private";
+        ok(attr.namespaceURI==="urn:p" && attr.value==="private" && r.getAttributeNode("p:x")===null,"detached");
+    "###,
+    );
+}

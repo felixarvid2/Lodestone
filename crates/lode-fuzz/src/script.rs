@@ -360,6 +360,22 @@ const PROBES: &[&str] = &[
             &&measure.startTime===n&&measure.duration===m&&list.length===2
             &&list.includes(mark)&&list.includes(measure)&&!performance.getEntriesByName(key).length;
     "#,
+    r#"
+        const e=document.createElement("i"),name="data-"+n;
+        e.setAttribute(name,"start");
+        const a=e.attributes[0], k=["value","textContent","nodeValue"][m%3];
+        a[k]=n;
+        if(e.attributes[0]!==a || e.getAttribute(name)!==String(n))return false;
+        a[k]={toString(){
+            e.removeAttributeNode(a);
+            e.setAttribute(name,"replacement");
+            return String(m);
+        }};
+        if(a.ownerElement!==null || a.value!==String(m))return false;
+        a[k]=null;
+        return a.textContent===(k==="value"?"null":"") && e.attributes[0]!==a &&
+            e.getAttribute(name)==="replacement";
+    "#,
 ];
 
 fn check_binding(page: &mut EventLoop, op: u8, arg: u8) {

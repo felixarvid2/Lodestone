@@ -56,7 +56,7 @@ fn remove(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
 
 pub(super) static ATTRIBUTES: lazy::Binding = lazy::Binding {
     source: include_str!("attributes.js"),
-    hooks: &[lookup, watch::watch, watch::status, remove],
+    hooks: &[lookup, watch::watch, watch::status, remove, watch::write],
 };
 
 pub(super) struct Attributes {

@@ -1256,9 +1256,11 @@ Deviations: Boa's compilation hook sees strings, not the arguments (no HostGetCo
 `eval(trustedScript)` returns the object unevaluated, and compilation (and a script-inserted
 script) is trusted when its source equals trusted data made in this context: a string equal to
 code a policy already approved passes. `document.write` and `innerText` are not bound, so they are not
-sinks; `iframe` has no `srcdoc` IDL property and there is no `setAttributeNS`, no writable `Attr`
-and no SVG script execution, so `setAttribute` is the only attribute sink (`toggleAttribute` can
-only set an empty value). `setAttribute('src')` on a script is checked when the script is
+sinks. Writes to attached attributes through `Attr.value`, `Node.nodeValue` and
+`Node.textContent` use the same sink check as `setAttribute` before updating the DOM.
+After value conversion and any default policy callback the engine checks the original
+attribute's identity again. A detached write can only update the detached value.
+`toggleAttribute` can only set an empty value. `setAttribute('src')` on a script is checked when the script is
 prepared, not when it is set. `Function` without parameters reaches
 the default policy as `eval` with its body. Reports carry a sample (sink name and 40 characters,
 or 40 characters of a policy name) only if the policy's script source list has
