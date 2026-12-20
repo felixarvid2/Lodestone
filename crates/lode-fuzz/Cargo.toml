@@ -12,6 +12,7 @@ publish = false
 workspace = true
 
 [dependencies]
+lode-ipc = { path = "../lode-ipc" }
 lode-dom.workspace = true
 lode-html.workspace = true
 lode-js.workspace = true

@@ -742,7 +742,7 @@ impl App {
 }
 
 /// Copies `frame` into the softbuffer surface sized `size` (white outside the frame).
-fn blit(
+pub(crate) fn blit(
     surface: &mut softbuffer::Surface<Arc<Window>, Arc<Window>>,
     size: PhysicalSize<u32>,
     frame: &lodestone::Frame,

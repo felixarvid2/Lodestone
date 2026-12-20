@@ -1,0 +1,25 @@
+//! Exercise both raw pipe framing and the JSON decoder behind the length checks.
+use lode_ipc::{MAX_META, receive, send};
+
+pub fn fuzz_ipc(data: &[u8]) {
+    check(data);
+    if data.len() <= MAX_META {
+        let mut wire = b"LD\0\x01".to_vec();
+        wire.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        wire.extend_from_slice(&0u32.to_le_bytes());
+        wire.extend_from_slice(data);
+        check(&wire);
+    }
+}
+
+fn check(data: &[u8]) {
+    if let Ok((message, body)) = receive(data) {
+        let mut bytes = Vec::new();
+        // Escaping can push the normalized metadata above the wire limit.
+        if send(&mut bytes, &message, &body).is_ok() {
+            let (decoded, payload) = receive(&bytes[..]).unwrap();
+            assert_eq!(decoded, message);
+            assert_eq!(payload, body);
+        }
+    }
+}

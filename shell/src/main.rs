@@ -11,6 +11,7 @@
 mod bench;
 mod cli;
 mod gpu;
+mod isolation;
 mod timings;
 mod window;
 
@@ -32,6 +33,13 @@ const MAX_FULL_PAGE_HEIGHT: u32 = 16384;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(result) = isolation::child(&args) {
+        return if result.is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     let options = match cli::parse(&args) {
         Ok(Command::Run(options)) => options,
         Ok(Command::Help) => {
@@ -49,7 +57,9 @@ fn main() -> ExitCode {
     };
     // The script engine recurses on the native stack: with `--enable-javascript` everything
     // (view, parsing, scripts) runs on a thread with a large one (`EngineConfig::scripting`).
-    let outcome = if options.enable_javascript && options.png.is_some() {
+    let outcome = if options.isolated {
+        isolation::run(&options)
+    } else if options.enable_javascript && options.png.is_some() {
         std::thread::Builder::new()
             .stack_size(SCRIPT_STACK_BYTES)
             .spawn(move || run(&options))

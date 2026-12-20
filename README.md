@@ -139,8 +139,11 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   The two M4 task-list pages exercise form input, delegated events and history through the public API.
   Scripts can observe layout changes and scroll containers. The viewport scrolls vertically.
   Not supported: scripts in XHTML documents, `mouseover`-style events,
-  most DOM APIs, a sandbox (not a security boundary).
-- No sandbox. The engine runs in a single process.
+  most DOM APIs.
+- The default shell and library run in a single process. On Linux, try
+  `lode-shell --isolated --events --png page.png example.html` for a separate CPU renderer,
+  a mandatory syscall filter and origin-restricted networking. See the
+  [limits and threat model](docs/design/RENDERER_ISOLATION.md) before use.
 - Loads are synchronous. Input: wheel scrolling and pointer events (hover, `:hover` / `:active`,
   cursor, link clicks, new-view requests); keyboard scrolling, Tab / Shift+Tab focus over links and `tabindex` elements with
   `:focus` / `:focus-visible` / `:focus-within` and a focus ring (`outline-style: auto`: two pixels in the UA focus colour `#1A73E8` following `border-radius`), Enter on a focused link (also inside an `<iframe>`, with its own focus sequence, scroll keys and link rules), `autofocus` after a load (the first focusable shown element with a box in the page document's tree order if nothing else has focus, once per page; a `<dialog>`'s `autofocus` element takes focus when `show()` / `showModal()` runs; not in frame documents), `accesskey` (Alt+key, or Alt+Shift+key; Ctrl+Alt+key on macOS) focusing and activating the first match in the page document (not in frames), text selection in the page or in an `<iframe>`'s document (drag, double / triple click, Ctrl+A / C; only one document selects at a time) and find in page across the page's and every frame's text, and typing into a focused form control (see below); there is
