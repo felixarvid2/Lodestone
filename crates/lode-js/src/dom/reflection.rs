@@ -94,6 +94,13 @@ pub(super) fn element_members(b: &mut Builder<'_>) {
     reflect_member!(b, "id", "id");
     reflect_member!(b, "className", "class");
 }
+/// A policy inserted by script must reach the same live head scan as one
+/// parsed from markup, including writes through the HTML IDL properties.
+pub(super) fn meta_members(b: &mut Builder<'_>) {
+    reflect_member!(b, "httpEquiv", "http-equiv");
+    reflect_member!(b, "content", "content");
+    reflect_member!(b, "name", "name");
+}
 pub(super) fn html_members(b: &mut Builder<'_>) {
     reflect_member!(b, "hidden", "hidden");
     reflect_member!(b, "title", "title");

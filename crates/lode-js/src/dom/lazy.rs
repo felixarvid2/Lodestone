@@ -107,6 +107,7 @@ static BINDINGS: &[&Binding] = &[
     &super::fetch::API,
     &super::fetch::XHR,
     &super::fetch::EVENT_SOURCE,
+    &super::workers::BINDING,
     &super::media::MEDIA,
     &super::extras::TRACKS,
     &super::extras::PERIPHERALS,

@@ -314,6 +314,7 @@ fn worker_loop(rx: &Mutex<Receiver<Job>>) {
 /// The waker, shared with workers: a result is queued, then the waker is called once until the
 /// next `pump()` clears the flag (coalescing).
 pub(crate) struct WakeHub {
+    pub(crate) workers: lode_js::dom::workers::Budget,
     waker: Mutex<Option<Waker>>,
     sent: AtomicBool,
 }
@@ -321,6 +322,7 @@ pub(crate) struct WakeHub {
 impl WakeHub {
     pub(crate) fn new() -> WakeHub {
         WakeHub {
+            workers: Default::default(),
             waker: Mutex::new(None),
             sent: AtomicBool::new(false),
         }

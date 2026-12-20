@@ -81,8 +81,8 @@
 //!   aligns last baselines, as separate baseline-sharing groups per line (CSS Box Alignment 3
 //!   §9.2). A first-baseline group is anchored at the line's cross start, a last-baseline group
 //!   at its cross end; `wrap-reverse` inverts both. An item without a baseline of its own uses
-//!   the bottom of its border box. In a column the cross axis is the inline axis: a
-//!   horizontal-writing item has no baseline there, so one is synthesized from its border box
+//!   the bottom of its border box. In a column, horizontal text falls back to self-start
+//!   or self-end. For a box without a natural baseline, synthesize one from its border box
 //!   (CSS Box Alignment 3 §9.1: assumed `vertical-lr` for `ltr`, `vertical-rl` for `rtl`), the
 //!   border edge on the line-under side (the right edge for `ltr`, the left one for `rtl`).
 //! - The first baseline of a flex container is that of its first baseline-aligned item, else of
@@ -545,8 +545,12 @@ enum BaselineKind {
 
 /// Whether `it` takes part in baseline alignment (it has no auto cross margins) and which
 /// baseline it uses.
-fn baseline_kind(it: &Item) -> Option<BaselineKind> {
-    if it.auto_cross() {
+fn baseline_kind(it: &Item, axis: Axis) -> Option<BaselineKind> {
+    // A horizontal line's natural text baseline runs across a column's
+    // alignment axis. It cannot share a cross-axis baseline there. Use
+    // self-start/end for those items, retaining edge synthesis for boxes
+    // without a natural baseline.
+    if it.auto_cross() || (!axis.row && it.size.is_some_and(|s| s.baseline.is_some())) {
         return None;
     }
     match it.align {
@@ -650,7 +654,7 @@ fn line_geometry(items: &[Item], axis: Axis) -> Line {
     let (mut before, mut after, mut last_before, mut last_after, mut other) =
         (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
     for it in items {
-        match baseline_kind(it) {
+        match baseline_kind(it, axis) {
             Some(BaselineKind::First) => {
                 let off = baseline_offset(it, axis, BaselineKind::First);
                 before = before.max(off);
@@ -802,6 +806,14 @@ fn plan_item(it: &mut Item, f: &Frame, offset: f32) -> Placement {
             AlignItems::FlowStart => {}
             AlignItems::FlowEnd => cross_offset = free_cross,
             AlignItems::Center => cross_offset = free_cross / 2.0,
+            AlignItems::Baseline | AlignItems::LastBaseline
+                if baseline_kind(it, axis).is_none() =>
+            {
+                let reverse = (it.node.style.direction == lode_css::Direction::Rtl) != axis.rtl;
+                if (it.align == AlignItems::LastBaseline) != reverse {
+                    cross_offset = free_cross;
+                }
+            }
             AlignItems::Baseline | AlignItems::LastBaseline => {
                 let kind = if it.align == AlignItems::LastBaseline {
                     BaselineKind::Last
@@ -865,7 +877,7 @@ fn plan_item(it: &mut Item, f: &Frame, offset: f32) -> Placement {
             left: ml,
         },
         outer_main,
-        baseline: baseline_kind(it),
+        baseline: baseline_kind(it, axis),
     }
 }
 

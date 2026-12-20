@@ -71,7 +71,15 @@
         });
     }
 
-    function deliver() {
+    // Shared privately with the worker binding. Use the same branded
+    // MessageEvent even if a page replaces the public constructor.
+    function deliver(data) {
+        if (arguments.length) {
+            const event = P.setPrototypeOf(new P.Event("message"), messageProto);
+            set(messages, event, {__proto__:null, data, origin:"",
+                lastEventId:"", source:null, ports:P.freeze([])});
+            return event;
+        }
         const task = take();
         if (!task) return;
         const source = P.mapGet(active, task[0]);

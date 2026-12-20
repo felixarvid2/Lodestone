@@ -88,7 +88,8 @@
 //! smallest over its lanes), and `align-items` / `align-self` align it in its rows, where
 //! `stretch` grows an auto height over them and `baseline` shares the first baseline of its
 //! start lane ([`row_lanes_baselines`]), which shifts the item down by the largest baseline
-//! offset of the lane. Its own first baseline in the block axis, which is its grid axis, is
+//! offset of the lane. Last baselines share a group measured from the lane end.
+//! Its own first baseline in the block axis, which is its grid axis, is
 //! the grid container's (§11.6 through the subgrids, [`row_lanes_first_baseline`]). The
 //! intrinsic inline size is the widest lane run. A row subgrid
 //! (`grid-template-rows: subgrid`, on a `grid-lanes` or a `grid` item) takes the parent's
@@ -2271,29 +2272,42 @@ fn lanes_align_shift(align: AlignItems, free: f32, fill_reverse: bool) -> f32 {
     }
 }
 
-/// First-baseline sharing of the items of a row lanes container (Box Alignment 3 §9.3, as in
-/// [`BlockLayout::grid_measure_items`]): every item with `align-self: baseline` and no auto
-/// block margins joins the group of its start lane (the smallest lane of its span), and is
-/// shifted down by the largest baseline offset of the group minus its own. The shift grows the
-/// item's lane contributions, so an auto lane is tall enough for the shifted item (§11.5
-/// "baseline-shared"). `row_items` are the items' own lane contributions, before the shift.
-fn row_lanes_baselines(items: &mut [GItem<'_>], row_items: &mut [SItem]) {
-    let lanes = items.iter().map(|i| i.area.row + 1).max().unwrap_or(0);
-    let mut group = vec![0.0f32; lanes];
+/// Shared by ordinary grid and row lanes. Compute shifts before expanding
+/// subgrid contributions, which need not have one entry per item.
+fn row_lanes_baselines(items: &mut [GItem<'_>]) {
+    // The largest first-baseline offset per start row; every member is shifted down to it,
+    // and its row contribution grows by that shift so the row is tall enough (§11.5
+    // "baseline-shared"). The last-baseline group of the row is sized the same way from its
+    // block end: a member's row contribution grows by the largest distance between a
+    // member's last baseline and the bottom of its margin box, minus the member's own.
+    let rows = items.iter().map(|i| i.area.row + 1).max().unwrap_or(0);
+    let mut group = vec![0.0f32; rows];
+    let mut last_group = vec![0.0f32; rows];
+    let outer = |it: &GItem| finite(non_negative(it.natural) + it.pv + it.margin_sum(0, 2));
     for it in items.iter() {
         if let Some(b) = it.base {
             group[it.area.row] = group[it.area.row].max(b);
         }
+        if let Some(b) = it.last_base {
+            last_group[it.area.row] = last_group[it.area.row].max(finite(outer(it) - b));
+        }
     }
-    for (it, si) in items.iter_mut().zip(row_items.iter_mut()) {
-        let Some(b) = it.base else { continue };
-        let shift = non_negative(group[it.area.row] - b);
-        it.shift = shift;
-        it.row.min_content = finite(it.row.min_content + shift);
-        it.row.max_content = finite(it.row.max_content + shift);
-        it.row.minimum_auto = finite(it.row.minimum_auto + shift);
-        it.row.minimum_other = finite(it.row.minimum_other + shift);
-        si.c = it.row;
+    for it in items.iter_mut() {
+        let mut shift = 0.0f32;
+        if let Some(b) = it.base {
+            it.shift = non_negative(group[it.area.row] - b);
+            shift = shift.max(it.shift);
+        }
+        if let Some(b) = it.last_base {
+            it.last_group_after = last_group[it.area.row];
+            shift = shift.max(non_negative(last_group[it.area.row] - (outer(it) - b)));
+        }
+        if shift > 0.0 {
+            it.row.min_content = finite(it.row.min_content + shift);
+            it.row.max_content = finite(it.row.max_content + shift);
+            it.row.minimum_auto = finite(it.row.minimum_auto + shift);
+            it.row.minimum_other = finite(it.row.minimum_other + shift);
+        }
     }
 }
 
@@ -2321,8 +2335,8 @@ struct LanesBaseline {
 /// 3. the bottom of the border box of the first item in grid order, without any baseline.
 ///
 /// An item spans multiple lanes only if it starts in the first one (a lane before it would be
-/// the first non-empty one). `last baseline` is not supported (`last baseline` is invalid at
-/// parse time), so no last baseline set is generated. Linear in items.
+/// the first non-empty one). The last baseline mirrors this walk in reverse
+/// grid order using the end lane. Linear in items.
 fn row_lanes_first_baseline(items: &[LanesBaseline], rtl: bool) -> Option<f32> {
     let first = items.iter().map(|i| i.row).min()?;
     // Grid order: the earliest row, then the inline start (the right one in an `rtl` grid),
@@ -3109,17 +3123,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             it.natural = non_negative(size.height);
             it.row = row_contribution(&it.node.style, it.natural, it.pv, it.margin_sum(0, 2));
             it.measured = m;
-            // First-baseline sharing (Box Alignment 3 §9.3): an item with `align-self:
-            // baseline` and no auto block margins joins the group of its start lane. Without
-            // a baseline of its own it uses the bottom of its border box.
-            if it.align == AlignItems::Baseline
-                && it.margins[0].is_some()
-                && it.margins[2].is_some()
-            {
-                it.base = Some(
-                    size.baseline
-                        .map_or_else(|| finite(size.border_bottom), finite),
-                );
+            if it.margins[0].is_some() && it.margins[2].is_some() {
+                let offset = |b: Option<f32>| finite(b.unwrap_or(size.border_bottom));
+                match it.align {
+                    AlignItems::Baseline => it.base = Some(offset(size.baseline)),
+                    AlignItems::LastBaseline => it.last_base = Some(offset(size.last_baseline)),
+                    _ => {}
+                }
             }
         }
         let row_hyp = row_axis.is_none().then(|| {
@@ -3194,6 +3204,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             rtl,
         };
         let mut budget = MAX_SUBGRID_ITEMS;
+        row_lanes_baselines(&mut items);
         let mut row_items = Vec::with_capacity(items.len());
         for it in &mut items {
             // A row subgrid contributes its own items to these lanes per track (§9, §11.5
@@ -3213,7 +3224,6 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 });
             }
         }
-        row_lanes_baselines(&mut items, &mut row_items);
         let stretch = stretches_rows(cs);
         let (row_sizes, height) = match area.height {
             Some(h) => {
@@ -3313,6 +3323,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // The first baseline of every item and its lane, for the container's own first
         // baseline (see [`row_lanes_first_baseline`]).
         let mut row_bases: Vec<LanesBaseline> = Vec::with_capacity(items.len());
+        let mut last_bases = Vec::with_capacity(items.len());
         // The logical lane start of every item, for the subgrid context of its rows
         // (`track-reverse` places it at the other end of the lanes axis).
         let mut bases: Vec<usize> = Vec::with_capacity(items.len());
@@ -3487,10 +3498,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 it.margins[0],
                 it.margins[2],
             );
-            // An item of a first-baseline sharing group is shifted down to the baseline of
-            // its start lane (§9.3), which its lane contributions already covered.
             if it.base.is_some() {
                 oy = it.shift;
+            } else if let Some(b) = it.last_base {
+                let row_h = row_sizes.get(it.area.row).copied().unwrap_or_default();
+                oy = finite(row_h - it.last_group_after - b);
             }
             let margin = crate::EdgeSizes {
                 top: mt,
@@ -3541,6 +3553,19 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 baseline,
                 x,
             });
+            last_bases.push(LanesBaseline {
+                row: usize::MAX.saturating_sub(it.area.row.saturating_add(span)),
+                shared: it.last_base.is_some(),
+                has_baseline: m.last_baseline.is_some(),
+                baseline: m.last_baseline.map_or_else(
+                    || {
+                        let bb = m.layout.dimensions.border_box();
+                        finite(bb.y + bb.height)
+                    },
+                    |b| finite(b + dy),
+                ),
+                x,
+            });
             out.abs.append(&mut m.abs);
             let mut layout: LayoutBox = m.layout;
             apply_relative(&mut layout, child_cb);
@@ -3549,6 +3574,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // The container's first baseline in its block axis, which is its grid axis (§6.5, CSS
         // Grid 2 §11.6): from the items intersecting its first non-empty lane.
         out.first_baseline = row_lanes_first_baseline(&row_bases, rtl);
+        last_bases.reverse();
+        out.last_baseline = row_lanes_first_baseline(&last_bases, !rtl);
         out
     }
 
@@ -4524,40 +4551,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         for it in items.iter_mut() {
             self.grid_measure_item(it, col_sizes, col_pos, env);
         }
-        // The largest first-baseline offset per start row; every member is shifted down to it,
-        // and its row contribution grows by that shift so the row is tall enough (§11.5
-        // "baseline-shared"). The last-baseline group of the row is sized the same way from its
-        // block end: a member's row contribution grows by the largest distance between a
-        // member's last baseline and the bottom of its margin box, minus the member's own.
-        let rows = items.iter().map(|i| i.area.row + 1).max().unwrap_or(0);
-        let mut group = vec![0.0f32; rows];
-        let mut last_group = vec![0.0f32; rows];
-        let outer = |it: &GItem| finite(non_negative(it.natural) + it.pv + it.margin_sum(0, 2));
-        for it in items.iter() {
-            if let Some(b) = it.base {
-                group[it.area.row] = group[it.area.row].max(b);
-            }
-            if let Some(b) = it.last_base {
-                last_group[it.area.row] = last_group[it.area.row].max(finite(outer(it) - b));
-            }
-        }
-        for it in items.iter_mut() {
-            let mut shift = 0.0f32;
-            if let Some(b) = it.base {
-                it.shift = non_negative(group[it.area.row] - b);
-                shift = shift.max(it.shift);
-            }
-            if let Some(b) = it.last_base {
-                it.last_group_after = last_group[it.area.row];
-                shift = shift.max(non_negative(last_group[it.area.row] - (outer(it) - b)));
-            }
-            if shift > 0.0 {
-                it.row.min_content = finite(it.row.min_content + shift);
-                it.row.max_content = finite(it.row.max_content + shift);
-                it.row.minimum_auto = finite(it.row.minimum_auto + shift);
-                it.row.minimum_other = finite(it.row.minimum_other + shift);
-            }
-        }
+        row_lanes_baselines(items);
     }
 
     /// §6: aligns every item in its area, lays it out a final time and appends it.

@@ -291,6 +291,8 @@ mod script_startup;
 mod script_storage;
 #[path = "script_timers.rs"]
 mod script_timers;
+#[path = "script_workers.rs"]
+mod script_workers;
 #[path = "scripting.rs"]
 mod scripting;
 #[path = "scroll_containers.rs"]

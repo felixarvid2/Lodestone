@@ -1795,6 +1795,116 @@ impl Builder<'_> {
         b: &mut BoxNode,
     ) -> Result<u64, NodeId> {
         self.kept_root.set(Some(c));
+        if let BoxContent::Blocks(children) = &mut b.content
+            && children.iter().any(crate::box_reuse::ordered_child)
+        {
+            if b.node != Some(c)
+                || !SharedStyle::ptr_eq(&b.style, cs)
+                || !self.plain_block(c, cs, true)
+                || cs.content_visibility == lode_css::ContentVisibility::Hidden
+            {
+                return Err(c);
+            }
+            b.order = self.order(c);
+            return self.check_ordered(c, cs, depth, children);
+        }
+        self.check_plain(c, cs, depth, b)
+    }
+
+    /// Keep a block sequence as a unit. Replay only the order-sensitive work
+    /// in collect: generated edges, counter updates and markers. Descendant
+    /// checks may not change counters. On a miss reused() restores the frame.
+    #[inline(never)]
+    fn check_ordered(
+        &self,
+        c: NodeId,
+        cs: &SharedStyle,
+        depth: usize,
+        children: &mut [BoxNode],
+    ) -> Result<u64, NodeId> {
+        let left = self.checks_left.get();
+        if left <= children.len() {
+            return Err(c);
+        }
+        self.checks_left.set(left - 1 - children.len());
+        *self.saved_counters.borrow_mut() = Some(self.counters.borrow().clone());
+        self.counters.borrow_mut().enter_frame();
+        self.root_frame.set(true);
+        let mut boxes = children.iter_mut();
+        let mut n = 1;
+        let edge = |which, boxes: &mut std::slice::IterMut<'_, BoxNode>| {
+            let mut out = Vec::new();
+            self.generated(c, which, cs, 1.0, &mut out);
+            if out.is_empty() {
+                return Ok(0);
+            }
+            let Some(Child::Block(fresh)) = out.pop() else {
+                return Err(c);
+            };
+            let old = boxes.next().ok_or(c)?;
+            if !out.is_empty() || old.node.is_some() || !fresh.abs.is_empty() {
+                return Err(c);
+            }
+            *old = fresh;
+            Ok(1)
+        };
+        n += edge(PseudoElement::Before, &mut boxes)?;
+        for el in self.doc.children(c) {
+            match self.doc.data(el) {
+                NodeData::Text(t) => {
+                    if !(cs.white_space_collapse == WhiteSpaceCollapse::Collapse
+                        && cs.wraps()
+                        && t.chars().all(is_collapsible_ws))
+                    {
+                        return Err(c);
+                    }
+                }
+                NodeData::Element(e) => {
+                    let Some(style) = self.styles.shared(el) else {
+                        continue;
+                    };
+                    if !self.generates_boxes(e, style) || self.doc.layer(el).is_some() {
+                        continue;
+                    }
+                    let b = boxes.next().ok_or(c)?;
+                    if b.node != Some(el)
+                        || b.kind != BoxKind::Block
+                        || is_out_of_flow(style)
+                        || style.display == Display::InlineBlock
+                        || style.content_visibility == lode_css::ContentVisibility::Hidden
+                        || !SharedStyle::ptr_eq(style, &b.style)
+                    {
+                        return Err(c);
+                    }
+                    let ordinal = self.enter(el, style);
+                    let marker = if style.display.is_list_item() {
+                        crate::box_reuse::strip_marker(b);
+                        self.marker_for(el, style, ordinal)
+                    } else {
+                        None
+                    };
+                    n += self.check_plain(el, style, depth + 1, b).map_err(|_| c)?;
+                    if style.display.is_list_item() {
+                        self.attach_marker(b, el, style, marker);
+                    }
+                }
+                _ => {}
+            }
+        }
+        n += edge(PseudoElement::After, &mut boxes)?;
+        if boxes.next().is_some() {
+            return Err(c);
+        }
+        Ok(n)
+    }
+
+    fn check_plain(
+        &self,
+        c: NodeId,
+        cs: &SharedStyle,
+        depth: usize,
+        b: &mut BoxNode,
+    ) -> Result<u64, NodeId> {
         let mut n = 0u64;
         // About a nesting level's children: growing from a few slots was a tenth of the cost.
         let mut stack = Vec::with_capacity(32);

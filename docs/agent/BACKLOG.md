@@ -3133,13 +3133,12 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
 
 ## Engine work, part 18 (Claude sessions)
 
-- [ ] (claude session) Worker support and `blob:` workers (separate from part 17).
-  The execution, lifetime and isolation proposal is in `docs/design/DEDICATED_WORKERS.md`. The engine
-  currently has no dedicated, module or shared workers, `importScripts` or CSP `worker-src`.
-  Resolve a `blob:` worker only in its creator's store, preserve the creator's origin
-  (opaque stays opaque) and inherit its CSP. Apply `worker-src` -> `child-src` ->
-  `script-src` -> `default-src` with `blob:` only by explicit scheme source. Test a
-  revoked, foreign or forged URL firing an error event without running any code.
+- [x] (claude session) Classic dedicated workers from document-owned `blob:` URLs.
+  See `docs/design/DEDICATED_WORKERS.md`. Startup resolves the creator's store
+  and checks its origin and current enforced CSP, including explicit scheme
+  permission and the worker directive fallback chain. Revoked, foreign and forged
+  URLs produce one asynchronous error. Network, shared and module workers
+  and `importScripts` remain outside this scope.
 
 - [x] (claude session) Release node wrappers retained after an uncaught exception
   crosses a JavaScript call frame in Boa 0.22. See the pin test in `JS_GATE.md`.
@@ -3167,11 +3166,11 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `deliver` and visibility dispatch) in `catch_unwind`, then disable scripting for that document,
   drop its context and cancel its loads, with a test per entry that fails without its guard.
   Done in #277 (`ScriptHost::guarded`, `crates/lodestone/tests/engine_panic.rs`).
-- [ ] (claude session) Incremental relayout, step 7 of `docs/design/INVALIDATION_AND_NODE_IDS.md`:
+- [x] (claude session) Incremental relayout, step 7 of `docs/design/INVALIDATION_AND_NODE_IDS.md`:
   relayout only dirty subtrees using the parent-relative coordinates of step 5, and keep unchanged
   boxes, with a test harness that compares incremental and full layout after random mutations.
   Needed before script-driven pages are fast.
-  Partial: `lode-layout/src/block_cache.rs` reuses unchanged single-text blocks in normal
+  `lode-layout/src/block_cache.rs` reuses unchanged single-text blocks in normal
   flow, also after they moved (they are laid out in their own frame, so the reuse is exact).
   `lodestone/src/incremental_layout.rs` checks layout and display list equality after
   random edits on nested pages (four seeds) and resizes. Block containers whose subtree is only
@@ -3207,11 +3206,11 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   move to a new y reuses their geometry. A formatting context can be reused beside a float
   at the same available width. Box generation also checks boxed inline pseudo-elements,
   inline pseudo-element counter resets and blank generated text without an anonymous block.
-  Open: nested scroll contexts and floats in a single entry, a float after an anonymous
-  block, floats entering an ordinary container, marker images and `flow-root list-item`,
-  `inline-block`s holding blocks or atomic inlines, form controls, emphasis marks, text
-  shadows, and keeping a container with a generated block or list item child whole in
-  box generation.
+  Single-position entries cover nested scroll contexts and floats, floats after
+  anonymous blocks, incoming and outgoing floats, image markers, flow-root list
+  items, nested atomic and block content, controls, emphasis and shadows.
+  Box generation retains ordered block sequences with generated edges and list
+  items. Unsupported formatting contexts continue through full layout.
 - [ ] (claude session) Ferrite integration opt-in (phase H, decision D14; needs the owner's
   approval before it starts; for now the owner chose a separate alpha download instead, D19): a Ferrite build option that renders pages with Lodestone instead of
   CEF for an allow-list of URLs, scripting off. Ferrite keeps CEF as the default.

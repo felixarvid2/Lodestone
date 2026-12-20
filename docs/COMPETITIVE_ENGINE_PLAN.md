@@ -114,7 +114,7 @@ first version of this table, from 2026-12-07, is in the git history).
 | Incremental updates | Restyle is incremental; layout reuses unchanged blocks of plain containers and text, everything else is a full relayout | INVALIDATION_AND_NODE_IDS step 7 (partial) |
 | Networking | HTTP/1.1 through ureq and rustls, redirects, sniffing, in-memory cache and cookies, CSP, CORS with preflight, SRI, referrer policy, `fetch` and XHR from script | `lode-net`, 12 000 lines |
 | Interaction | Hit testing, focus, keyboard, selection, find in page, scroll containers, form controls with editing and submission, `<details>`, iframes with their own script contexts, editable hosts | `lodestone`, 101 000 lines |
-| JavaScript | **Partial, off by default.** Boa (D11); classic and module scripts with CSP, SRI and CORS; core DOM and events, timers, fetch and XHR, storage, observers, custom elements, canvas 2D, in-memory IndexedDB; both M4 application tests pass. No workers, WebSocket, shadow DOM or WebAssembly | [design/JS_GATE.md](design/JS_GATE.md) |
+| JavaScript | **Partial, off by default.** Boa (D11); classic and module scripts with CSP, SRI and CORS; core DOM and events, timers, fetch and XHR, storage, observers, custom elements, canvas 2D, in-memory IndexedDB; both M4 application tests pass. Classic dedicated blob workers only. No WebSocket, shadow DOM or WebAssembly | [design/JS_GATE.md](design/JS_GATE.md) |
 | Animation | CSS transitions (CPU, timed by `View::pump`), `requestAnimationFrame`; no `@keyframes` or Web Animations | |
 | SVG, MathML, canvas, media | SVG as images (bounded, `lode-svg`); canvas 2D; MathML parsed only; no audio or video | |
 | GPU | None | D13 accepted, not started |

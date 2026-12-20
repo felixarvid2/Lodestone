@@ -168,7 +168,7 @@ pub(crate) const MAX_FLOATS: usize = 128;
 pub(crate) const MAX_FLOAT_RELAYOUTS: usize = 256;
 
 /// The margin box of a float laid out in a block formatting context, in absolute px.
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) struct FloatRect {
     side: Float,
     x: f32,
@@ -198,7 +198,7 @@ impl FloatRect {
 /// context themselves share it (see [`BlockLayout::floats`]), so a float reaches the lines and
 /// blocks that follow it in nested blocks too. Every query is a scan of at most [`MAX_FLOATS`]
 /// rectangles.
-#[derive(Default, Clone)]
+#[derive(Default, Clone, PartialEq)]
 pub(crate) struct Floats {
     rects: Vec<FloatRect>,
 }
@@ -2663,32 +2663,35 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // The parent has already narrowed the containing block and applied
         // clearance. Isolate a formatting context's floats before the lookup,
         // just as begin_block does on a miss. Ordinary blocks still see every
-        // incoming float and cannot use a cached result in its presence.
+        // incoming float and require a matching float snapshot.
         let outer = (establishes_bfc(&b.style) && !self.floats.borrow().is_empty())
             .then(|| self.floats.take());
-        let result = if crate::block_cache::container_root(self, b) {
-            let placement = crate::block_cache::Placement {
-                cb,
-                incoming,
-                adjoin,
-            };
-            let local = y != 0.0 && self.local_container(b);
-            let origin = if local { 0.0 } else { y };
-            let mut result = match self.cache.and_then(|cache| cache.blocks.as_ref()) {
-                Some(blocks) => {
-                    crate::block_cache::container(self, blocks, b, placement, origin, || {
-                        pass(origin)
-                    })
+        let plain = crate::block_cache::container_root(self, b);
+        let cache = self.cache.and_then(|cache| cache.blocks.as_ref());
+        let result =
+            if plain || (cache.is_some() && b.node.is_some() && b.kind == crate::BoxKind::Block) {
+                let placement = crate::block_cache::Placement {
+                    cb,
+                    incoming,
+                    adjoin,
+                };
+                let local = plain && y != 0.0 && self.local_container(b);
+                let origin = if local { 0.0 } else { y };
+                let mut result = match cache {
+                    Some(blocks) => {
+                        crate::block_cache::container(self, blocks, b, placement, origin, || {
+                            pass(origin)
+                        })
+                    }
+                    None => pass(origin),
+                };
+                if local {
+                    crate::block_cache::place(&mut result, y);
                 }
-                None => pass(origin),
+                result
+            } else {
+                pass(y)
             };
-            if local {
-                crate::block_cache::place(&mut result, y);
-            }
-            result
-        } else {
-            pass(y)
-        };
         if let Some(floats) = outer {
             self.floats.replace(floats);
         }

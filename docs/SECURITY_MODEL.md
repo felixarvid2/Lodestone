@@ -518,7 +518,12 @@ In place or being built:
     text blocks, so a text block nested in k containers costs up to k such steps per pass. A
     stored subtree is at most 256 boxes, so cloning and dropping it recurses at most 256 deep.
     Reuse requires equal placement inputs including the vertical
-    position, no float in the formatting context, and box for box equal nodes, styles and texts;
+    position and box for box equal nodes, styles and texts. Single-position entries
+    additionally check incoming floats and restore outgoing floats (128 per context).
+    They count nested atomic boxes in the same 256 boxes, at most 1024 inline items,
+    and charge their retained text, shadow and emphasis runs, images and float
+    snapshots against the same 32 MiB. A hit deducts the recorded float retries and
+    inline fragments from the pass budgets. In both paths
     a hit charges the stored block work like a text block hit. Unused entries are evicted after
     each pass, like the text blocks.
   - With the block cache, the box tree of the last pass is not dropped: up to 8192
@@ -2140,8 +2145,17 @@ document. Rules:
   navigation records the document that started it, so the URL resolves in that document's
   own store, never the embedding document's (a child's link cannot reach its parent's URLs).
   Navigation of the view to `blob:` is refused (`check_request` refuses the scheme for
-  `Document`; the navigation rule is "refused entirely"), and so are workers (not
-  implemented).
+  `Document`).
+- Classic dedicated workers require a JS MIME type, a non-opaque owner, a
+  URL from its own store, the embedder's script resource permission and an
+  explicit `blob:` in every applicable enforced list (worker-src, child-src,
+  script-src, default-src in fallback order). Startup rechecks the policy and
+  revocation after the creating turn. Eval is disabled if the creator disallows
+  it or requires Trusted Types. No worker has a network or page host.
+  Four workers per view share 64 queued messages and 1 MiB across both
+  directions. Each has a 64 MiB thread stack, 1 MiB source cap, a one-second
+  maximum per turn, 1024 listeners and the normal 64 KiB clone limit.
+  See [Dedicated workers](design/DEDICATED_WORKERS.md).
 - A view without a transport has no `blob:` URLs: no document there has a tuple origin
   (`load_html` commits an opaque origin, `file:` origins are opaque, `http(s)` needs the
   fetcher), so `URL.createObjectURL` throws `SecurityError` and no loader has a URL to

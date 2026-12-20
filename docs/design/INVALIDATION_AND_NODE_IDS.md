@@ -419,7 +419,7 @@ untrusted content.
 | 4 (**done**) | `NodeId { index, gen }`, free list, checked `get`, generation-tagged `StyledDocument`; `Document::collect()` with engine pins | Stale id after free reads `None`; reused slot never shows the old style; collection keeps pinned components. Done, see "As built (step 4)" below |
 | 5 (**done**) | Parent-relative layout coordinates (contract change) | Reftests byte-identical; layout tests ported. Done, see "As built (step 5)" below: all 21 demo pages in `lode-shell/.github/pages/demo` byte-identical with `--png` (three renderings each, base commit against this change), reftests and pixel tests unchanged, layout tests assert the same geometry through `LayoutTree::into_absolute`, `lode-fuzz pipeline` clean |
 | 6 (**done**, relayout still full) | Incremental restyle with change kinds; paint-only fast path skips layout | Differential test: random mutation sequences, incremental styles equal full restyle. Done: `lode_css::restyle` (below, "As built (step 6)"); incremental for attribute, class, id, `style`, state, text and child changes whenever the sheets allow it; a block's `background-color` change skips layout; every other change relays out the whole document, and sheet changes, `@scope`, container queries, `::first-line`, unanchored `:has()` and viewport changes restyle everything |
-| 7 (**partial**) | Reuse unchanged plain text blocks with identical placement and inputs. Box generation also reuses unchanged plain container subtrees whole, and blocks with plain inline elements (`lode_layout::box_reuse`). General subtree reuse in layout remains open. | Compare boxes and display lists after random mutations (see below) |
+| 7 (**done for normal block flow**) | Reuse unchanged plain text blocks with identical placement and inputs. Box generation also reuses unchanged plain container subtrees whole, and blocks with plain inline elements (`lode_layout::box_reuse`). Complex block inputs use bounded single-position entries. | Compare boxes and display lists after random mutations (see below) |
 | 8 (phase 7) | `lode-js` on Boa: wrappers, pins, weak map, event loop, forced layout | Evaluation report; GC tests for wrapper identity and detached-tree collection |
 
 Steps 1 to 3 pay off in phase 6 already. Step 5 must precede step 7.
@@ -485,7 +485,7 @@ cannot accumulate rounding error.
 The eligibility walk uses the existing 256-box and 1,024-item limits, counting atomic
 inlines too. Larger subtrees, escaping floats, out-of-flow descendants, vertical writing,
 columns and relative inline offsets retain the document-coordinate path. An ordinary
-container reached by an external float still requires fresh layout. A formatting
+container reached by an external float requires matching float geometry. A formatting
 context can reuse its own layout beside such a float once the parent has resolved
 clearance and the available width. The surrounding floats are restored for the next
 sibling. The tests vary fractional positions, reorder sections, change float width
@@ -550,9 +550,23 @@ one more input for inline boxes, the budget of inline box fragments of the pass
 (`MAX_INLINE_BOX_FRAGMENTS`): an entry records the fragments its layout created and is stored
 only from a pass that had budget left at its end, so no box went without its fragments; a hit
 needs at least that many left and takes them, so the rest of the pass sees the budget of a fresh
-layout. Out-of-flow markers, first-line items, atomic inlines, line breaks, generated text,
-emphasis marks, text shadows and anonymous blocks still make a container be laid out again.
-Full layouts do not change.
+layout. Out-of-flow markers and first-line items require fresh layout.
+
+**Complex normal flow.** If the simple walk fails, a single-position entry can
+retain the result. Its flattened key includes child boundaries, order, complete
+styles, generated text, control and selection state, image identity, marker
+specifications, and nested atomic boxes. An incoming float must match in side,
+position, size and order. The hit restores the outgoing float rectangles and
+charges the recorded float retries as well as work and inline fragments. A
+pass that exhausts either budget produces no such entry. The existing box,
+item, text and total memory limits also apply to these entries. Columns,
+vertical flow, grids, flex and positioned descendants retain fresh layout.
+
+Box generation checks a sequence of block children with list items or generated
+edges as a unit. It visits siblings in DOM order inside a saved counter frame,
+recomputes markers and generated edges, and checks the contents of each
+ordinary child before accepting it. Failure restores the counters and splits
+the sequence for independent reuse. Mixed inline runs can still fall back.
 
 ## 6. Risks
 

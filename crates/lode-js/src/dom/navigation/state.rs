@@ -1,7 +1,7 @@
 //! Bounded copies of script data. Store a graph of indices, with no
 //! references to objects from a page that may have been unloaded.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, sync::Arc};
 
 use boa_engine::{
     Context, JsObject, JsResult, JsString, JsValue, js_string, object::builtins::JsArray,
@@ -36,7 +36,7 @@ pub const MAX_STATE_BYTES: usize = 64 * 1024;
 const MAX_ITEMS: usize = 2048;
 
 #[derive(Clone, Debug)]
-pub struct HistoryState(Rc<Graph>);
+pub struct HistoryState(Arc<Graph>);
 
 #[derive(Debug)]
 struct Graph {
@@ -60,7 +60,8 @@ enum Value {
     Null,
     Bool(bool),
     Number(f64),
-    BigInt(JsBigInt),
+    // Boa BigInts hold a thread-local Rc. Only owned digits cross a realm.
+    BigInt(String),
     Text(Vec<u16>),
     Ref(usize),
     Port(usize),
@@ -111,8 +112,9 @@ impl Writer<'_> {
             return self.text(&s).map(Value::Text);
         }
         if let Some(n) = v.as_bigint() {
-            self.charge(n.to_string_radix(16).len())?;
-            return Ok(Value::BigInt(n.clone()));
+            let digits = n.to_string_radix(16);
+            self.charge(digits.len())?;
+            return Ok(Value::BigInt(digits));
         }
         if let Some(o) = v.as_object()
             && !o.is_callable()
@@ -264,10 +266,21 @@ impl HistoryState {
         ctx: &mut Context,
         ports: &[JsObject],
     ) -> JsResult<Self> {
+        Self::bounded_copy(value, proto, ctx, ports, MAX_STATE_BYTES)
+    }
+
+    pub(in crate::dom) fn bounded_copy(
+        value: &JsValue,
+        proto: &JsObject,
+        ctx: &mut Context,
+        ports: &[JsObject],
+        available: usize,
+    ) -> JsResult<Self> {
+        let limit = available.min(MAX_STATE_BYTES);
         let mut writer = Writer {
             ports,
             proto,
-            left: MAX_STATE_BYTES,
+            left: limit,
             ids: HashMap::new(),
             todo: vec![],
             depth: 0,
@@ -279,10 +292,10 @@ impl HistoryState {
             writer.depth = depth;
             nodes.push(writer.node(&obj, ctx)?);
         }
-        Ok(Self(Rc::new(Graph {
+        Ok(Self(Arc::new(Graph {
             root,
             nodes,
-            charge: MAX_STATE_BYTES - writer.left,
+            charge: limit - writer.left,
         })))
     }
     pub(in crate::dom) fn charge(&self) -> usize {
@@ -290,7 +303,7 @@ impl HistoryState {
     }
     /// Whether `self` and `other` are the same copy.
     pub(in crate::dom) fn same(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.0, &other.0)
     }
 
     pub(in crate::dom) fn read(&self, ctx: &mut Context) -> JsResult<JsValue> {
@@ -322,7 +335,9 @@ impl HistoryState {
                 Value::Undefined => JsValue::undefined(),
                 Value::Bool(b) => (*b).into(),
                 Value::Number(n) => (*n).into(),
-                Value::BigInt(n) => n.clone().into(),
+                Value::BigInt(n) => JsBigInt::from_string_radix(n, 16)
+                    .expect("stored hexadecimal integer")
+                    .into(),
                 Value::Text(s) => JsString::from(s.as_slice()).into(),
                 Value::Ref(idx) => objects[*idx].clone().into(),
                 Value::Port(idx) => ports

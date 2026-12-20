@@ -20,7 +20,7 @@ const CORS: (&str, &str) = ("Access-Control-Allow-Origin", "https://a.test");
 /// `sha256` of `console.log('ok')`.
 const HASH: &str = "sha256-z45zR03J8fjhB+XZI75tfFNuEulXqY6Qn0ZMYwFwVws=";
 
-fn big_stack(body: impl FnOnce() + Send + 'static) {
+pub(super) fn big_stack(body: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
         .stack_size(256 << 20)
         .spawn(body)
@@ -29,7 +29,7 @@ fn big_stack(body: impl FnOnce() + Send + 'static) {
         .unwrap_or_else(|e| std::panic::resume_unwind(e));
 }
 
-fn page(html: &str, csp: &str) -> Arc<MockFetcher> {
+pub(super) fn page(html: &str, csp: &str) -> Arc<MockFetcher> {
     let mock = Arc::new(MockFetcher::new());
     mock.respond(
         PAGE,
@@ -52,12 +52,12 @@ fn js(mock: &MockFetcher, path: &str, source: &str) {
     );
 }
 
-fn run(mock: Arc<MockFetcher>) -> Vec<ViewEvent> {
+pub(super) fn run(mock: Arc<MockFetcher>) -> Vec<ViewEvent> {
     let mut v = start(mock);
     settle(&mut v)
 }
 
-fn start(fetcher: Arc<dyn Fetcher>) -> View {
+pub(super) fn start(fetcher: Arc<dyn Fetcher>) -> View {
     let e = Engine::new(EngineConfig {
         scripting: true,
         ..Default::default()
@@ -84,7 +84,7 @@ fn settle(v: &mut View) -> Vec<ViewEvent> {
     v.drain_events()
 }
 
-fn console(events: &[ViewEvent]) -> Vec<&str> {
+pub(super) fn console(events: &[ViewEvent]) -> Vec<&str> {
     events
         .iter()
         .filter_map(|e| match e {
@@ -94,7 +94,7 @@ fn console(events: &[ViewEvent]) -> Vec<&str> {
         .collect()
 }
 
-fn errors(events: &[ViewEvent]) -> Vec<&str> {
+pub(super) fn errors(events: &[ViewEvent]) -> Vec<&str> {
     events
         .iter()
         .filter_map(|e| match e {

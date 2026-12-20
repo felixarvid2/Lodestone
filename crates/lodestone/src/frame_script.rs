@@ -591,7 +591,7 @@ impl FrameScript {
     /// the frame's `load` event.
     pub(crate) fn pending(&self) -> usize {
         let unfinished = !self.started || (!self.host.load_fired && !self.host.disabled);
-        self.host.pending_loads() + usize::from(unfinished)
+        self.host.pending_tasks() + usize::from(unfinished)
     }
 
     /// The parsed scripts have not run yet: the next pump must come at once.

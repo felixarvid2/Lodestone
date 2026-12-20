@@ -1303,8 +1303,9 @@ already queued), in `<img>` and in CSS images, in classic and module scripts
 (and imports), stylesheets (and `@import`), `@font-face` and `FontFace` sources and
 `<iframe src>` of the document that created them, each under its CSP directive with an
 explicit `blob:` source (see "`blob:` URLs" in `docs/SECURITY_MODEL.md`). Downloads and
-navigation refuse them (the URL policy has no `blob:` scheme for those destinations);
-there are no workers. Other documents, including same-origin frames, do not see a
+navigation of the view refuse them. Classic dedicated workers resolve them
+through the same store under the worker CSP fallback chain. See
+[Dedicated workers](DEDICATED_WORKERS.md) for admission, scheduling and quotas. Other documents, including same-origin frames, do not see a
 document's URLs; a frame's loads use the frame's own store. An image decoded from the document's own store is origin-clean for a canvas of that
 document, also after the URL is revoked.
 
