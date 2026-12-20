@@ -2281,6 +2281,10 @@ fn paint_head<'a>(
                 _ => b.style.content_image_density(),
             };
             let d = if d.is_finite() && d > 0.0 { d } else { 1.0 };
+            // The natural size is scaled by `zoom` (CSS Viewport 1 §4): lowering the density
+            // by the effective zoom maps image pixels to the scaled layout px.
+            let z = sane_zoom(b.style.effective_zoom);
+            let d = if z > 0.0 { d / z } else { d };
             let (nw, nh) = (image.width() as f32 / d, image.height() as f32 / d);
             // `object-view-box`: the view box in image pixels; it replaces the natural size
             // used for `object-fit` / `object-position`.
@@ -2761,6 +2765,7 @@ fn paint_backgrounds(
     }
     // Image layers (gradients and `url()` images) paint over the colour, the last layer
     // lowest. A `url()` whose image is not loaded paints nothing.
+    let zoom = sane_zoom(b.style.effective_zoom);
     let mut gradients = b.style.background_image.iter();
     let mut layers = Vec::with_capacity(b.style.background_layers.len());
     for (i, layer) in b.style.background_layers.iter().enumerate() {
@@ -2803,7 +2808,9 @@ fn paint_backgrounds(
         }
         let item = match (gradient, image) {
             (Some(g), _) => gradient_layer_item(g, layer, origin, clip, clip_radii, fixed),
-            (None, Some(img)) => image_layer_item(img, layer, origin, clip, clip_radii, fixed),
+            (None, Some(img)) => {
+                image_layer_item(img, layer, origin, clip, clip_radii, fixed, zoom)
+            }
             (None, None) => None,
         };
         if let Some(item) = item {
@@ -2975,6 +2982,15 @@ fn gradient_layer_item(
     })
 }
 
+/// The effective zoom of a box for image intrinsic sizes: finite and in `0..=MAX_ZOOM`, else 1.
+fn sane_zoom(z: f32) -> f32 {
+    if z.is_finite() && z >= 0.0 {
+        z.min(lode_css::MAX_ZOOM)
+    } else {
+        1.0
+    }
+}
+
 /// A `url()` image layer painted in `clip` (rounded by `radii`), placed in the positioning area
 /// `origin` per the layer's size (using the image's intrinsic size and ratio), position and
 /// repeat. `None` when the image or an area has no size.
@@ -2985,6 +3001,7 @@ fn image_layer_item(
     clip: Rect,
     radii: CornerRadii,
     fixed: bool,
+    zoom: f32,
 ) -> Option<DisplayItem> {
     if !(clip.width > 0.0 && clip.height > 0.0) {
         return None;
@@ -2995,8 +3012,8 @@ fn image_layer_item(
         1.0
     };
     let intrinsic = (
-        image.width() as f32 / density,
-        image.height() as f32 / density,
+        image.width() as f32 / density * zoom,
+        image.height() as f32 / density * zoom,
     );
     let p = background::place_image(
         layer.size,
@@ -3027,6 +3044,7 @@ fn mask_layers(
     let rect = d.border_box();
     let radii = CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height);
     let boxes = BackgroundBoxes::of(d, rect, radii);
+    let zoom = sane_zoom(b.style.effective_zoom);
     let mut area: Option<Extent> = None;
     let mut unbounded = false;
     let mut any = false;
@@ -3088,7 +3106,7 @@ fn mask_layers(
                     }
                     any = true;
                     let img = images.get(url)?;
-                    let intrinsic = (img.width() as f32, img.height() as f32);
+                    let intrinsic = (img.width() as f32 * zoom, img.height() as f32 * zoom);
                     let p = background::place_image(
                         l.size,
                         l.position,
@@ -3140,11 +3158,12 @@ fn border_image_item(
     let style = &b.style.border_image;
     if let Some(url) = &style.source_url {
         let image = images.get(url)?;
+        let z = sane_zoom(b.style.effective_zoom);
         let g = border_image::geometry_with_image(
             style,
             rect,
             b.dimensions.border,
-            (image.width() as f32, image.height() as f32),
+            (image.width() as f32 * z, image.height() as f32 * z),
         )?;
         return Some(DisplayItem::BorderImageUrl {
             rect: g.area,

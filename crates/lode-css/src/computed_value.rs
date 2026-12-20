@@ -1854,6 +1854,10 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("z-index", |s, _| {
         s.z_index.map_or("auto".into(), |z| z.to_string())
     }),
+    ("zoom", |s, _| match s.zoom {
+        crate::Zoom::Factor(v) => scalar(v),
+        crate::Zoom::Reset => "reset".into(),
+    }),
 ];
 
 /// The names [`computed_property_value`] serializes (longhands; custom properties are looked up
@@ -2171,6 +2175,7 @@ mod tests {
             ("field-sizing", "fixed"),
             ("top", "auto"),
             ("z-index", "auto"),
+            ("zoom", "1"),
             ("overflow-x", "visible"),
             ("overflow-y", "visible"),
             ("font-size", "16px"),

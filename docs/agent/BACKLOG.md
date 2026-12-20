@@ -4468,10 +4468,17 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   `lode-layout/src/tests/scrollbar_gutter.rs`, `lodestone/tests/scrollbar_gutter.rs` and
   `lodestone/tests/cssom.rs`. Not done: vertical writing modes (the gutter stays on the
   physical right), RTL gutter placement, horizontal scrollbar gutters.
-- [ ] (tag: zoom) The `zoom` property in layout
+- [x] (tag: zoom) The `zoom` property in layout
   `zoom` (`normal`, numbers, percentages, `reset`; not inherited but multiplied down the tree)
   scales the used values of lengths as the CSS Viewport spec now defines it. Layout tests for a
   zoomed box's size, nested zoom, and a pixel test.
+  Done: `zoom` parses (`normal`, numbers, percentages, `calc()`, `0` as 1, legacy `reset`),
+  cascades, computes (not inherited; `effective_zoom` multiplies down the tree, reset cuts it,
+  clamped to `MAX_ZOOM`) and serializes unscaled; layout scales the used values of lengths
+  (percentages and `auto` unchanged) on a layout copy, and replaced/background/border-image
+  natural sizes scale by the effective zoom. Tests in `lode-css/tests/zoom.rs`,
+  `lode-layout/src/tests/zoom.rs` and `lodestone/tests/zoom_property.rs`. Not done:
+  scripts/hit testing/SVG (next task).
 - [ ] (after: zoom) The `zoom` property in scripts, hit testing and SVG
   `getComputedStyle` reports unzoomed values, hit testing uses the zoomed boxes, and `zoom` resets
   to 1 inside SVG. Tests for each.

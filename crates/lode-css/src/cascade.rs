@@ -2608,6 +2608,23 @@ fn compute_element_into(
         Act::Value(Value::Opacity(o)) => clamp_to(*o, 0.0, 1.0),
         Act::Value(_) => 1.0,
     };
+    s.zoom = match act(cascaded, Prop::Zoom) {
+        Act::Inherit => parent.zoom,
+        Act::Initial => crate::Zoom::Factor(1.0),
+        Act::Value(Value::Zoom(z)) => *z,
+        Act::Value(_) => crate::Zoom::Factor(1.0),
+    };
+    s.effective_zoom = match s.zoom {
+        crate::Zoom::Reset => 1.0,
+        crate::Zoom::Factor(f) => {
+            let z = parent.effective_zoom * f;
+            if z.is_finite() {
+                z.clamp(0.0, crate::MAX_ZOOM)
+            } else {
+                crate::MAX_ZOOM
+            }
+        }
+    };
 
     s.position = match act(cascaded, Prop::Position) {
         Act::Inherit => parent.position,

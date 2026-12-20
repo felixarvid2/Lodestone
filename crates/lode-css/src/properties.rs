@@ -279,9 +279,10 @@ pub(crate) enum Prop {
     PositionTryFallbacks,
     PositionTryOrder,
     InterpolateSize,
+    Zoom,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::InterpolateSize as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::Zoom as usize + 1;
 
 /// Every longhand, in declaration order (`ALL_PROPS[p as usize] == p`, checked by a test).
 pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
@@ -515,6 +516,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::PositionTryFallbacks,
     Prop::PositionTryOrder,
     Prop::InterpolateSize,
+    Prop::Zoom,
 ];
 
 /// The `border-image` longhands.
@@ -868,6 +870,8 @@ pub(crate) enum Value {
     CalcSize(Box<SpecCalcSize>),
     /// `interpolate-size`.
     InterpolateSize(crate::InterpolateSize),
+    /// `zoom` (CSS Viewport 1 §4).
+    Zoom(crate::Zoom),
     Lp(Lp),
     /// Horizontal and vertical radius of one corner.
     Radius(Lp, Lp),
@@ -2305,6 +2309,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "float" => vec![Prop::Float],
         "clear" => vec![Prop::Clear],
         "z-index" => vec![Prop::ZIndex],
+        "zoom" => vec![Prop::Zoom],
         "inset" => vec![Prop::Top, Prop::Right, Prop::Bottom, Prop::Left],
         "place-items" => vec![Prop::AlignItems, Prop::JustifyItems],
         "place-content" => vec![Prop::AlignContent, Prop::JustifyContent],
@@ -4323,6 +4328,63 @@ fn parse_opacity(tok: &Token) -> Option<f32> {
     Some(if v.is_nan() { 1.0 } else { v.clamp(0.0, 1.0) })
 }
 
+/// `zoom`: `normal | reset | <number [0,∞]> | <percentage [0,∞]>` (CSS Viewport 1 §4;
+/// `reset` is a deliberate legacy extension, see [`crate::Zoom`]). Numbers and percentages
+/// may come from a math function; a negative or non-finite value is invalid, `0` and `0%`
+/// compute to `1`, and results are clamped to [`crate::MAX_ZOOM`].
+fn parse_zoom(toks: &[Token]) -> Option<crate::Zoom> {
+    if let [t] = toks
+        && let Some(k) = kw(t)
+    {
+        return match k.as_str() {
+            "normal" => Some(crate::Zoom::Factor(1.0)),
+            "reset" => Some(crate::Zoom::Reset),
+            _ => None,
+        };
+    }
+    let n = match toks {
+        [Token::Number { value, .. }] => *value,
+        [Token::Percentage(p)] => *p / 100.0,
+        _ => match crate::calc::parse_math(toks)? {
+            crate::calc::CalcValue::Number(n) => n,
+            crate::calc::CalcValue::Dim(c) if c.is_plain() => {
+                let l = c.value;
+                let unitless = l.px == 0.0
+                    && l.em == 0.0
+                    && l.rem == 0.0
+                    && l.vw == 0.0
+                    && l.vh == 0.0
+                    && l.vmin == 0.0
+                    && l.vmax == 0.0
+                    && l.ch == 0.0
+                    && l.ex == 0.0
+                    && l.cqw == 0.0
+                    && l.cqh == 0.0
+                    && l.cqmin == 0.0
+                    && l.cqmax == 0.0
+                    && l.sz == 0.0;
+                if !unitless {
+                    return None;
+                }
+                l.pct / 100.0
+            }
+            _ => return None,
+        },
+    };
+    if !n.is_finite() || n < 0.0 {
+        return None;
+    }
+    if n == 0.0 {
+        return Some(crate::Zoom::Factor(1.0));
+    }
+    let f = n as f32;
+    Some(crate::Zoom::Factor(if f == 0.0 {
+        1.0
+    } else {
+        f.min(crate::MAX_ZOOM)
+    }))
+}
+
 /// `z-index`: `auto` or an integer. Integers beyond the `i32` range are clamped to it; a
 /// number with a fraction or exponent is invalid.
 fn parse_z_index(tok: &Token) -> Option<Option<i32>> {
@@ -6140,6 +6202,7 @@ fn parse_specified(
         }
         "opacity" => spec(out, Prop::Opacity, Value::Opacity(parse_opacity(one()?)?)),
         "z-index" => spec(out, Prop::ZIndex, Value::ZIndex(parse_z_index(one()?)?)),
+        "zoom" => spec(out, Prop::Zoom, Value::Zoom(parse_zoom(toks)?)),
         "position" => {
             let v = match kw(one()?)?.as_str() {
                 "static" => Position::Static,

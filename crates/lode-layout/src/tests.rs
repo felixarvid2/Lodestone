@@ -74,6 +74,7 @@ mod table_minmax;
 mod table_part2;
 mod table_part3;
 mod vertical;
+mod zoom;
 
 struct FakeText;
 

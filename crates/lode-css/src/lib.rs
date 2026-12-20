@@ -70,11 +70,16 @@ mod values;
 #[cfg(test)]
 mod var_tests;
 mod varmap;
+mod zoom;
 
 use crate::properties::Prop;
 pub use aspect::{MAX_ASPECT_RATIO, MIN_ASPECT_RATIO};
 pub use bidi::{MAX_AUTO_DIR_VISITS, first_strong};
 pub use cascade::MAX_FONT_SIZE;
+
+/// Largest `zoom` (and effective zoom): larger factors are clamped (a guard against huge
+/// lengths and layout coordinates; documented in `docs/SECURITY_MODEL.md`).
+pub const MAX_ZOOM: f32 = 1e6;
 pub use change::{ChangeKind, PAINT_ONLY_PROPERTIES, classify, paints_background_image};
 pub use clip_path::MAX_CLIP_PATH_POINTS;
 pub use computed_value::{
@@ -536,6 +541,26 @@ impl Calc {
         } else {
             v.clamp(-cascade::MAX_LENGTH, cascade::MAX_LENGTH)
         }
+    }
+}
+
+/// `zoom` (CSS Viewport 1 §4): a zoom factor. `normal` and `0` compute to `Factor(1.0)`;
+/// percentages are converted to a number (`150%` is `1.5`). Not inherited, but the effective
+/// zoom of an element multiplies its ancestor's (see [`ComputedStyle::effective_zoom`]).
+///
+/// Deliberate legacy extension: `reset` is accepted and resets the effective zoom to 1 for the
+/// element and its descendants (the keyword is not in the current CSS Viewport spec).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum Zoom {
+    /// A finite non-negative factor; `1.0` is `normal`. Zero was converted to 1.
+    Factor(f32),
+    /// Legacy `reset`: the element and its descendants are not scaled by ancestor `zoom`.
+    Reset,
+}
+
+impl Default for Zoom {
+    fn default() -> Self {
+        Zoom::Factor(1.0)
     }
 }
 
@@ -3198,6 +3223,11 @@ pub struct ComputedStyle {
     pub text_decorations: Vec<TextDecoration>,
     /// `0.0..=1.0` (not inherited).
     pub opacity: f32,
+    /// `zoom` (CSS Viewport 1 §4, not inherited): the computed value (`normal` is `1`).
+    pub zoom: Zoom,
+    /// The effective zoom of the element: the product of `zoom` down the tree (1 for `reset`),
+    /// clamped to [`MAX_ZOOM`]. Layout scales the used values of lengths by it.
+    pub effective_zoom: f32,
     /// `static`, `relative`, `sticky`, `absolute` or `fixed` (not inherited).
     pub position: Position,
     /// `float`: `none`, `left` or `right` (not inherited). Only block-level block boxes float
@@ -3672,6 +3702,8 @@ impl Default for ComputedStyle {
             text_emphasis_position: TextEmphasisPosition::default(),
             text_decorations: Vec::new(),
             opacity: 1.0,
+            zoom: Zoom::Factor(1.0),
+            effective_zoom: 1.0,
             position: Position::Static,
             float: Float::None,
             inline_origin: false,
@@ -3893,6 +3925,8 @@ impl ComputedStyle {
         ComputedStyle {
             color: parent.color,
             color_scheme: parent.color_scheme,
+            zoom: parent.zoom,
+            effective_zoom: parent.effective_zoom,
             font_family: parent.font_family,
             font_family_names: parent.font_family_names.clone(),
             font_size: parent.font_size,
@@ -4550,9 +4584,21 @@ impl StyledDocument {
     ) -> Option<ComputedStyle> {
         let entry = self.first_letter.get(&id)?;
         let declared = &entry.declared;
-        let (fl, reference) = match (&entry.in_first_line, in_line) {
-            (Some(f), true) => (f, self.first_line(id)),
-            _ => (&entry.style, self.get(id)),
+        let raw = match (&entry.in_first_line, in_line) {
+            (Some(f), true) => f,
+            _ => &entry.style,
+        };
+        // The declared properties were computed unscaled; layout's `base` is already scaled,
+        // so scale the declared computed values by the pseudo-element's effective zoom too.
+        let scaled = if raw.effective_zoom == 1.0 || !raw.effective_zoom.is_finite() {
+            None
+        } else {
+            Some(raw.scaled_for_zoom(raw.effective_zoom))
+        };
+        let fl = scaled.as_ref().unwrap_or(raw);
+        let reference = match (&entry.in_first_line, in_line) {
+            (Some(_), true) => self.first_line(id),
+            _ => self.get(id),
         };
         let mut s = ComputedStyle::inherit_from(base);
         let mut decoration = false;

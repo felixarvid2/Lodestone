@@ -257,7 +257,7 @@ pub(crate) fn build_root(
     kept: Option<&RefCell<crate::box_reuse::Store>>,
 ) -> Option<(BoxNode, Vec<BoxNode>)> {
     let root = doc.document_element()?;
-    let style = styles.shared(root)?;
+    let style = crate::zoom::shared(styles, root)?;
     if style.display == Display::None {
         return None;
     }
@@ -293,20 +293,18 @@ pub(crate) fn build_root(
         root_frame: Cell::new(false),
         ids: OnceCell::new(),
     };
-    builder.enter(root, style);
-    let base = builder.block(root, style, 1);
+    builder.enter(root, &style);
+    let base = builder.block(root, &style, 1);
     // Detached formatting contexts are claimed against the viewport, outside
     // ancestor transform, clipping and stacking contexts.
     let mut layers = Vec::new();
     for &(id, _) in doc.top_layer() {
-        let Some(s) = styles.shared(id).filter(|s| s.display != Display::None) else {
+        let Some(s) = crate::zoom::shared(styles, id).filter(|s| s.display != Display::None) else {
             continue;
         };
-        if let Some(ps) = styles
-            .pseudo_shared(id, lode_css::PseudoElement::Backdrop)
+        if let Some(mut ps) = crate::zoom::pseudo(styles, id, lode_css::PseudoElement::Backdrop)
             .filter(|s| s.display != Display::None)
         {
-            let mut ps = ps.clone();
             ps.position = lode_css::Position::Fixed;
             ps.z_index = Some(i32::MAX);
             layers.push(BoxNode {
@@ -543,9 +541,7 @@ impl Builder<'_> {
 
     /// The first-line style of text directly inside `el`, for a text item with opacity `alpha`.
     fn first_line_text(&self, el: NodeId, alpha: f32) -> Option<SharedStyle> {
-        self.styles
-            .first_line(el)
-            .map(|f| boxed_text_style(f, alpha))
+        crate::zoom::first_line(self.styles, el).map(|f| boxed_text_style(&f, alpha))
     }
 
     fn block(&self, el: NodeId, style: &SharedStyle, depth: usize) -> BoxNode {
@@ -914,11 +910,11 @@ impl Builder<'_> {
                 if cols.len() >= MAX_TABLE_COLUMNS {
                     break;
                 }
-                let Some(cs) = self.styles.shared(c) else {
+                let Some(cs) = crate::zoom::shared(self.styles, c) else {
                     continue;
                 };
                 if self.doc.element(c).is_some() && cs.display == Display::TableColumn {
-                    cols.push(column_leaf(c, self.order(c), cs));
+                    cols.push(column_leaf(c, self.order(c), &cs));
                 }
             }
         }
@@ -992,23 +988,23 @@ impl Builder<'_> {
                     option_selected: false,
                 }),
                 NodeData::Element(e) => {
-                    let Some(cs) = self.styles.shared(c) else {
+                    let Some(cs) = crate::zoom::shared(self.styles, c) else {
                         continue;
                     };
-                    if !self.generates_boxes(e, cs)
+                    if !self.generates_boxes(e, &cs)
                         || (e.name == "br" && cs.display == Display::Inline)
                     {
                         continue;
                     }
-                    let n = self.enter(c, cs);
+                    let n = self.enter(c, &cs);
                     if cs.display == Display::Contents {
                         if depth + 1 < MAX_DEPTH {
-                            self.flex_children(c, container, cs, depth + 1, run, items, abs);
+                            self.flex_children(c, container, &cs, depth + 1, run, items, abs);
                         }
                         continue;
                     }
-                    let b = self.flex_item(c, cs, n, depth + 1);
-                    if is_out_of_flow(cs) {
+                    let b = self.flex_item(c, &cs, n, depth + 1);
+                    if is_out_of_flow(&cs) {
                         // CSS Flexbox §4.1: not a flex item. Its static position is the
                         // start of the container's content box (anchor 0).
                         abs.push(AbsChild { anchor: 0, node: b });
@@ -1069,9 +1065,12 @@ impl Builder<'_> {
         if out.is_empty() {
             return;
         }
-        let ps = self.styles.pseudo_shared(el, which);
+        let ps = crate::zoom::pseudo(self.styles, el, which);
         // `display: contents`: its text joins the neighbouring text run (CSS Display 3 §2.5).
-        if ps.is_some_and(|ps| ps.display == Display::Contents) {
+        if ps
+            .as_ref()
+            .is_some_and(|ps| ps.display == Display::Contents)
+        {
             run.extend(out.into_iter().filter_map(|c| match c {
                 Child::Inline(i @ InlineItem::Text { .. }) => Some(i),
                 _ => None,
@@ -1081,8 +1080,9 @@ impl Builder<'_> {
         flush_anonymous(run, items, style, self.doc);
         // An `inline` pseudo-element is blockified (CSS Flexbox 1 §4): its own box is the item,
         // with its background, padding and flex properties.
-        if let Some(ps) =
-            ps.filter(|ps| ps.display == Display::Inline && ps.content_image().is_none())
+        if let Some(ps) = ps
+            .as_ref()
+            .filter(|ps| ps.display == Display::Inline && ps.content_image().is_none())
         {
             let texts: Vec<Child> = out
                 .into_iter()
@@ -1106,8 +1106,10 @@ impl Builder<'_> {
             }
             return;
         }
-        let ps_order = ps.map_or(0, |ps| ps.order);
-        let ps_place = ps.map(|ps| (ps.grid_column.clone(), ps.grid_row.clone()));
+        let ps_order = ps.as_ref().map_or(0, |ps| ps.order);
+        let ps_place = ps
+            .as_ref()
+            .map(|ps| (ps.grid_column.clone(), ps.grid_row.clone()));
         for c in out {
             match c {
                 Child::Inline(i @ InlineItem::Text { .. }) => run.push(i),
@@ -1187,20 +1189,21 @@ impl Builder<'_> {
         cs: &SharedStyle,
         ordinal: i32,
     ) -> Option<(MarkerSpec, Option<SharedStyle>)> {
-        let pseudo = self.styles.pseudo_shared(el, PseudoElement::Marker);
+        let pseudo = crate::zoom::pseudo(self.styles, el, PseudoElement::Marker);
         // Keep the marker style for transitions and computed style. A hidden
         // marker suppresses the default bullet and list image as well as text.
-        if pseudo.is_some_and(|m| m.display == Display::None) {
+        if pseudo.as_ref().is_some_and(|m| m.display == Display::None) {
             return None;
         }
-        let image = pseudo.and_then(|m| m.content_image()).or_else(|| {
+        let image = pseudo.as_ref().and_then(|m| m.content_image()).or_else(|| {
             pseudo
+                .as_ref()
                 .is_none_or(|m| m.content.is_none())
                 .then_some(cs.list_style_image.as_ref())
                 .flatten()
         });
         if let Some(url) = image {
-            let mut style = boxed_clone(pseudo.unwrap_or(cs));
+            let mut style = boxed_clone(pseudo.as_ref().unwrap_or(cs));
             style.list_style_image = Some(url.clone());
             return Some((MarkerSpec::Bullet(BulletShape::Disc), Some(style)));
         }
@@ -1223,7 +1226,7 @@ impl Builder<'_> {
                 MarkerSpec::Text(text)
             }
         };
-        Some((spec, Some(boxed_clone(ms))))
+        Some((spec, Some(boxed_clone(&ms))))
     }
 
     /// Gives the list item `b` (element `el`, style `cs`) its marker: an outside marker is
@@ -1358,13 +1361,13 @@ impl Builder<'_> {
             match self.doc.data(c) {
                 NodeData::Text(_) => self.push_text(c, parent, style, alpha, &mut text, out),
                 NodeData::Element(e) => {
-                    let Some(cs) = self.styles.shared(c) else {
+                    let Some(cs) = crate::zoom::shared(self.styles, c) else {
                         continue;
                     };
-                    if !self.generates_boxes(e, cs) {
+                    if !self.generates_boxes(e, &cs) {
                         continue;
                     }
-                    self.collect_element(c, cs, style, parent, alpha, depth, out);
+                    self.collect_element(c, &cs, style, parent, alpha, depth, out);
                 }
                 _ => {}
             }
@@ -1600,17 +1603,17 @@ impl Builder<'_> {
         if target == c || self.doc.ancestors(c).any(|a| a == target) {
             return;
         }
-        let Some(tcs) = self.styles.shared(target) else {
+        let Some(tcs) = crate::zoom::shared(self.styles, target) else {
             return;
         };
         let Some(te) = self.doc.element(target) else {
             return;
         };
-        if !self.generates_boxes(te, tcs) {
+        if !self.generates_boxes(te, &tcs) {
             return;
         }
         self.use_budget.set(self.use_budget.get() - 1);
-        self.collect_element(target, tcs, _cs, c, alpha, depth + 1, out);
+        self.collect_element(target, &tcs, _cs, c, alpha, depth + 1, out);
     }
 
     /// The first element in tree order whose `id` is `id`, as a walk over the whole document
@@ -1860,32 +1863,32 @@ impl Builder<'_> {
                     }
                 }
                 NodeData::Element(e) => {
-                    let Some(style) = self.styles.shared(el) else {
+                    let Some(style) = crate::zoom::shared(self.styles, el) else {
                         continue;
                     };
-                    if !self.generates_boxes(e, style) || self.doc.layer(el).is_some() {
+                    if !self.generates_boxes(e, &style) || self.doc.layer(el).is_some() {
                         continue;
                     }
                     let b = boxes.next().ok_or(c)?;
                     if b.node != Some(el)
                         || b.kind != BoxKind::Block
-                        || is_out_of_flow(style)
+                        || is_out_of_flow(&style)
                         || style.display == Display::InlineBlock
                         || style.content_visibility == lode_css::ContentVisibility::Hidden
-                        || !SharedStyle::ptr_eq(style, &b.style)
+                        || !SharedStyle::ptr_eq(&style, &b.style)
                     {
                         return Err(c);
                     }
-                    let ordinal = self.enter(el, style);
+                    let ordinal = self.enter(el, &style);
                     let marker = if style.display.is_list_item() {
                         crate::box_reuse::strip_marker(b);
-                        self.marker_for(el, style, ordinal)
+                        self.marker_for(el, &style, ordinal)
                     } else {
                         None
                     };
-                    n += self.check_plain(el, style, depth + 1, b).map_err(|_| c)?;
+                    n += self.check_plain(el, &style, depth + 1, b).map_err(|_| c)?;
                     if style.display.is_list_item() {
-                        self.attach_marker(b, el, style, marker);
+                        self.attach_marker(b, el, &style, marker);
                     }
                 }
                 _ => {}
@@ -2612,12 +2615,8 @@ impl Builder<'_> {
 
     #[inline(never)]
     fn push_open(&self, c: NodeId, cs: &SharedStyle, alpha: f32, out: &mut Vec<Child>) {
-        out.push(Child::Inline(open_item(
-            c,
-            cs,
-            alpha,
-            self.styles.first_line(c),
-        )));
+        let first_line = crate::zoom::first_line(self.styles, c);
+        out.push(Child::Inline(open_item(c, cs, alpha, first_line.as_ref())));
     }
 
     /// Appends the box generated by `el`'s `::before` / `::after`, if it has one.
@@ -2630,12 +2629,12 @@ impl Builder<'_> {
         alpha: f32,
         out: &mut Vec<Child>,
     ) {
-        let Some(ps) = self.styles.pseudo_shared(el, which) else {
+        let Some(ps) = crate::zoom::pseudo(self.styles, el, which) else {
             return;
         };
         let sized;
-        let ps = if ps.content_image().is_some() {
-            let mut s = boxed_clone(ps);
+        let ps: &SharedStyle = if ps.content_image().is_some() {
+            let mut s = boxed_clone(&ps);
             if s.display == Display::Inline {
                 s.display = Display::InlineBlock
             }
@@ -2648,7 +2647,7 @@ impl Builder<'_> {
             sized = s;
             &sized
         } else {
-            ps
+            &ps
         };
         let Some(items) = ps.content.as_ref() else {
             return;
@@ -2688,10 +2687,8 @@ impl Builder<'_> {
                 node: el,
                 style: shared_text_style(ps, opacity),
                 generated: Some(text.clone()),
-                first_line: self
-                    .styles
-                    .first_line_pseudo(el, which)
-                    .map(|f| boxed_text_style(f, opacity)),
+                first_line: crate::zoom::first_line_pseudo(self.styles, el, which)
+                    .map(|f| boxed_text_style(&f, opacity)),
                 option_selected: false,
             })]
         };
@@ -2814,12 +2811,8 @@ impl Builder<'_> {
                 let a = alpha * ps.opacity.clamp(0.0, 1.0);
                 let boxed = has_inline_box(ps);
                 if boxed {
-                    out.push(Child::Inline(open_item(
-                        el,
-                        ps,
-                        a,
-                        self.styles.first_line_pseudo(el, which),
-                    )));
+                    let fl = crate::zoom::first_line_pseudo(self.styles, el, which);
+                    out.push(Child::Inline(open_item(el, ps, a, fl.as_ref())));
                 }
                 out.extend(run(a));
                 if boxed {

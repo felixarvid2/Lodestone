@@ -94,6 +94,10 @@ In place or being built:
     are kept small by moving cold branches and large temporaries into separate `#[inline(never)]`
     functions and by boxing state that lives across the recursion (`BlockState`, `BlockResult`,
     the flex and grid state). New code on that path must do the same. **Implemented**
+  - CSS `zoom`: the specified factor is clamped to `MAX_ZOOM` (1e6) at parse time and the
+    effective zoom (the product down the tree) to the same limit, so scaled lengths stay
+    clamped to `±MAX_LENGTH` (or `MAX_FONT_SIZE`) and no huge or non-finite value leaves the
+    style crate. **Implemented**
   - Drop caps (`initial-letter`, `lode_layout::inline`): `size` and `sink` are clamped to
     `MAX_INITIAL_LETTER_LINES` (1 000 000) at parse time, the scaled font size is capped at
     `MAX_FONT_SIZE` (10 000 px), and the synthetic float counts towards `MAX_FLOATS` (dropped

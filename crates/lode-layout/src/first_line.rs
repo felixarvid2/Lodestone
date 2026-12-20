@@ -71,12 +71,7 @@ pub(crate) fn apply(
 }
 
 fn make(styles: &StyledDocument, el: NodeId) -> Option<Box<FirstLine>> {
-    styles.first_line(el).map(|s| {
-        Box::new(FirstLine {
-            node: el,
-            style: s.clone(),
-        })
-    })
+    crate::zoom::first_line(styles, el).map(|s| Box::new(FirstLine { node: el, style: s }))
 }
 
 /// Looks for the block of the first line among `blocks`, the children of the box of `cur`.

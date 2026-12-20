@@ -113,6 +113,8 @@ mod text_box;
 mod text_wrap;
 #[path = "writing_mode.rs"]
 mod writing_mode;
+#[path = "zoom.rs"]
+mod zoom;
 
 /// Files in `tests/` that are helpers of other test files, not test modules of their own.
 const NOT_TEST_MODULES: &[&str] = &[];
