@@ -166,6 +166,7 @@ pub(in crate::dom) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<
         "IDBOpenDBRequest",
         "IDBCursor",
         "IDBCursorWithValue",
+        "IDBRecord",
         "indexedDB",
     ]
     .into_iter()
