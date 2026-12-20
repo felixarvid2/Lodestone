@@ -4765,23 +4765,89 @@ that grows past about 800 changed lines. Do not touch the test-count lines in `R
   async http load and restyle, CSP `img-src 'none'`), `crates/lodestone/tests/mask.rs` (URL cases
   removed from the invalid list), `crates/lodestone/tests/border_image.rs`
   (`unloaded_url_source_keeps_the_border_style`).
-- [ ] (claimed: claude) `object-view-box` on replaced elements
+- [x] (claimed: claude) `object-view-box` on replaced elements
   `object-view-box: none | <basic-shape-rect>` (`inset()`, `rect()`, `xywh()`) crops the natural
   image before `object-fit` and `object-position` apply, and changes the natural size. Pixel tests
   for `<img>` with each shape and with `object-fit: cover`.
-- [ ] (claimed: claude) `<?xml-stylesheet?>` in XML documents
+  Done: `object-view-box` parses `none | inset() | rect() | xywh()` (`round` accepted and ignored;
+  other shapes and geometry boxes invalid; negative `xywh()` sizes invalid), computes the shape
+  (`rect()` `auto` as 0% / 100%) and serializes it; `ObjectViewBox::view_rect()` resolves the view
+  rectangle against the natural size (finite, clamped). Layout uses the view box as the replaced
+  element's natural size and ratio before `object-fit`/`object-position`; paint emits
+  `DisplayItem::ImageView`, samples only the image pixels inside the view box, paints the rest of
+  the view box outside the image as transparent, draws nothing for an empty view box, and uses the
+  image's density consistently with layout. Not supported: `circle()`/`ellipse()`/`polygon()`/
+  `path()`, `<geometry-box>`, rounded view boxes, and canvas, frames or form controls. Tests:
+  `crates/lode-css/tests/object_view_box.rs` (7), `object_view_box.rs` unit tests and
+  `computed_value/specified.rs` (6), `crates/lode-layout/src/tests/replaced.rs` (+1),
+  `crates/lode-paint/src/image_tests.rs` (+4), `crates/lodestone/tests/images.rs` (5 pixel tests).
+- [x] (claimed: claude) `<?xml-stylesheet?>` in XML documents
   Processing instructions before the root element with `type="text/css"`, `href`, `media`,
   `title` and `alternate` load as stylesheets in document order (the same loader and limits as
   `<link>`). Tests for an XHTML file styled only by the instruction, a `media` that does not
   match, and an alternate sheet not applied.
-- [ ] (claimed: claude) Text decorations and `text-emphasis` in vertical writing modes
+  Done: XHTML parsing keeps processing instructions as `ProcessingInstruction` DOM nodes
+  (`lode-html/src/xhtml.rs`; previously ignored). `lodestone/src/stylesheets.rs` collects the
+  `xml-stylesheet` instructions that are children of the document before the root element
+  (`xml_stylesheet_pis`) and loads them through the same loader, limits, policy checks, cache and
+  cascade as `<link>`, in document order before the `<style>` and `<link>` sheets (no CORS mode;
+  the environment encoding is the `charset` pseudo-attribute when valid, else the document's).
+  `parse_xml_stylesheet` parses the XML style sheet pseudo-attribute grammar
+  (`href`, `type`, `media`, `title`, `alternate`, `charset`, unknown names ignored; predefined
+  entities and numeric character references decoded; a `<`, unterminated value, junk, unquoted
+  value or duplicate name is a parse error and drops the instruction): `href` is required; `type`
+  absent, empty or `text/css` (ASCII case-insensitive) is accepted; `media` gates the sheet like
+  `<link media>`; `alternate="yes"` (case-sensitive) is not applied (like `<link rel="alternate
+  stylesheet">`); `title` is accepted with no effect. Not supported: instructions after the root
+  element or inside an element (kept as nodes, not applied), the old `xml:stylesheet` target,
+  CSSOM (`ProcessingInstruction.sheet`, `document.styleSheets`) for these sheets, CORS mode,
+  XSLT. `StylesheetStats::links` counts `<link>` elements only. Tests:
+  `crates/lode-html/src/xhtml.rs` (17 unit tests, incl. the processing-instruction tests),
+  `crates/lodestone/src/stylesheets.rs` (2 unit tests), `crates/lodestone/tests/xhtml.rs`
+  (18 integration tests, 6 new).
+- [x] (claimed: claude) Text decorations and `text-emphasis` in vertical writing modes
   Underline, overline and line-through drawn along the vertical line (on the right for `over` in
   `vertical-rl`), with `text-underline-position: left | right`; emphasis marks beside each
   character. Pixel tests for each decoration line in `vertical-rl` and `vertical-lr`.
-- [ ] (claimed: claude) Inline-blocks and floats in vertical writing modes
+  Done: vertical inline content with `text-decoration` or `text-emphasis` no longer falls back
+  to horizontal layout. Decoration lines are built in the transposed frame and mapped to physical
+  columns: underline on the line-under (left) side and overline on the line-over (right) side in
+  both `vertical-rl` and `vertical-lr` (CSS Writing Modes 4 §6.4: the over side is on the right in
+  both), line-through through the glyphs; the painter draws them as column strokes (`solid`,
+  `double`, `dotted`, `dashed`, `wavy`, capped at 512 segments), and skip-ink still cuts along the
+  column. `text-underline-position: left | right` now parses, computes and serializes (single
+  keyword; `from-font` and combinations such as `under left` stay invalid); in vertical text
+  `left`/`right` pick the underline's physical side aligned with the text edge, `right` taking the
+  over side moves the overline to the under side, `auto` stays on the under side measured from the
+  baseline, and in horizontal text both act as `auto`. `text-emphasis` marks in vertical text are
+  upright beside each character (`marks_vertical`): on the right by default and on the left with
+  `text-emphasis-position: ... left` (`over`/`under` ignored in vertical, `left`/`right` ignored in
+  horizontal); the line box grows on the mark side. Not supported: `text-underline-position`
+  keyword combinations and `from-font`; `text-shadow` on vertical content still falls back to
+  horizontal layout; sesame marks still have no glyph in the bundled faces. Tests:
+  `crates/lode-css/tests/css.rs` (`invalid_underline_offset_and_position_drop_the_declaration`),
+  `crates/lode-css/src/computed_value/specified.rs`
+  (`underline_position_side_keywords_serialize`),
+  `crates/lode-layout/src/tests/vertical.rs` (3: decoration sides, underline-position sides,
+  emphasis marks right/left), `crates/lodestone/tests/vertical_flow.rs` (4 pixel tests: each
+  decoration line in both modes, underline-position left/right and overline switch, emphasis
+  marks beside each character, upright triangle mark).
+- [x] (claimed: claude) Inline-blocks and floats in vertical writing modes
   An `inline-block` on a vertical line, and `float: left | right` (and the logical values) in a
   vertical block container, laid out in the container's axes. Layout tests for positions in
   `vertical-rl` and `vertical-lr`, with an orthogonal (horizontal) inline-block.
+  Done: `float: inline-start | inline-end` parse, compute, serialize and work in `supports()`,
+  resolved through the containing block's writing mode and direction in layout. Inline-blocks on
+  vertical lines are atomic inlines laid out in the transposed axes; an orthogonal (horizontal)
+  inline-block is laid out in its own axes (shrink-to-fit against the vertical container's block
+  size, or the viewport width) and placed on the line by its physical height, width and margins.
+  Floats in vertical block containers (and inside vertical inline-blocks) float on the line-left
+  (physical top) or line-right (physical bottom) side against the block-start edge, shorten the
+  vertical lines they intersect, and `clear` follows the same sides. Not supported: orthogonal
+  children that float, vertical boxes that are floated or inline-blocks in a horizontal parent,
+  floats on replaced boxes, `clear: inline-start | inline-end`. Tests:
+  `crates/lode-css/tests/float.rs`, `crates/lode-layout/src/tests/floats.rs`,
+  `crates/lode-layout/src/tests/vertical.rs`.
 - [ ] (claimed: claude) COLR v0 colour glyphs and `font-palette`
   Draw COLR v0 glyph layers with the CPAL palette that `font-palette` and `@font-palette-values`
   choose (overrides applied), falling back to the monochrome glyph when a face has no COLR table.
