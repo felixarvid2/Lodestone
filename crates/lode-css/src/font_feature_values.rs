@@ -373,9 +373,10 @@ pub(crate) fn parse_variant_alternates(toks: &[Token]) -> Option<FontVariantAlte
 
 /// The part of the `font-variant` shorthand this crate implements: `normal` (which resets the
 /// longhands), or cap keywords (`small-caps`, `all-small-caps`), `font-variant-east-asian`
-/// keywords, `sub` / `super` and `font-variant-alternates` components in any order, each group
-/// at most once. Every other `font-variant` sub-property is rejected, so the shorthand does not
-/// yet accept their keywords.
+/// keywords, `sub` / `super`, `font-variant-emoji` keywords (`text`, `emoji`, `unicode`) and
+/// `font-variant-alternates` components in any order, each group at most once. Every other
+/// `font-variant` sub-property is rejected, so the shorthand does not yet accept their
+/// keywords.
 pub(crate) fn parse_font_variant_shorthand(
     toks: &[Token],
 ) -> Option<(
@@ -383,8 +384,10 @@ pub(crate) fn parse_font_variant_shorthand(
     FontVariantAlternates,
     crate::FontVariantEastAsian,
     crate::FontVariantPosition,
+    crate::FontVariantEmoji,
 )> {
     use crate::FontVariantCaps::{self, AllSmallCaps, Normal, SmallCaps};
+    use crate::FontVariantEmoji;
     use crate::FontVariantPosition;
     let defaults = || {
         (
@@ -392,14 +395,15 @@ pub(crate) fn parse_font_variant_shorthand(
             FontVariantAlternates::default(),
             crate::FontVariantEastAsian::default(),
             FontVariantPosition::Normal,
+            FontVariantEmoji::Normal,
         )
     };
     if let [Token::Ident(k)] = toks {
         let d = defaults();
         match k.to_ascii_lowercase().as_str() {
             "normal" => return Some(d),
-            "small-caps" => return Some((SmallCaps, d.1, d.2, d.3)),
-            "all-small-caps" => return Some((AllSmallCaps, d.1, d.2, d.3)),
+            "small-caps" => return Some((SmallCaps, d.1, d.2, d.3, d.4)),
+            "all-small-caps" => return Some((AllSmallCaps, d.1, d.2, d.3, d.4)),
             _ => {}
         }
     }
@@ -410,6 +414,7 @@ pub(crate) fn parse_font_variant_shorthand(
     let mut alts = FontVariantAlternates::default();
     let mut east = crate::FontVariantEastAsian::default();
     let mut position: Option<FontVariantPosition> = None;
+    let mut emoji: Option<FontVariantEmoji> = None;
     for part in components(toks)? {
         match part {
             [Token::Ident(k)] => {
@@ -435,6 +440,16 @@ pub(crate) fn parse_font_variant_shorthand(
                             return None;
                         }
                     }
+                    "text" | "emoji" | "unicode" => {
+                        let e = match lower.as_str() {
+                            "text" => FontVariantEmoji::Text,
+                            "emoji" => FontVariantEmoji::Emoji,
+                            _ => FontVariantEmoji::Unicode,
+                        };
+                        if emoji.replace(e).is_some() {
+                            return None;
+                        }
+                    }
                     "jis78" | "jis83" | "jis90" | "jis04" | "simplified" | "traditional"
                     | "full-width" | "proportional-width" | "ruby" => {
                         crate::font_features::push_east_asian(&mut east, &lower)?;
@@ -452,6 +467,7 @@ pub(crate) fn parse_font_variant_shorthand(
         alts,
         east,
         position.unwrap_or(FontVariantPosition::Normal),
+        emoji.unwrap_or(FontVariantEmoji::Normal),
     ))
 }
 

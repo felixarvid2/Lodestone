@@ -428,6 +428,38 @@ fn paint_order_serializes_the_shortest_form() {
     assert_eq!(order("paint-order: stroke markers"), "stroke markers");
 }
 #[test]
+fn font_variant_emoji_values() {
+    check(
+        "font-variant-emoji:emoji",
+        &[
+            ("font-variant-emoji", "emoji"),
+            ("font-variant", "emoji"),
+            ("font", ""),
+        ],
+    );
+    check(
+        "font-variant: text",
+        &[("font-variant-emoji", "text"), ("font-variant", "text")],
+    );
+    check(
+        "font-variant: all-small-caps unicode",
+        &[
+            ("font-variant-caps", "all-small-caps"),
+            ("font-variant-emoji", "unicode"),
+            ("font-variant", "all-small-caps unicode"),
+        ],
+    );
+    check(
+        "font-variant-emoji: text; font-variant: normal",
+        &[("font-variant-emoji", "normal"), ("font-variant", "normal")],
+    );
+    check(
+        "font-variant: emoji; font: 12px serif",
+        &[("font-variant-emoji", "normal"), ("font-variant", "normal")],
+    );
+}
+
+#[test]
 fn generated_content_counters_and_escapes() {
     check(
         r#"content:'a"b' attr(title) open-quote counter(step) counters(section, '.', upper-roman) close-quote;

@@ -114,8 +114,9 @@ pub use font_feature_values::{
 };
 pub use font_features::{
     EastAsianVariant, EastAsianWidth, FontFeatureSetting, FontKerning, FontSizeAdjust,
-    FontVariantEastAsian, FontVariantLigatures, FontVariantNumeric, FontVariantPosition,
-    MAX_FONT_FEATURES, MAX_SIZE_ADJUST, NumericFigure, NumericFraction, NumericSpacing,
+    FontVariantEastAsian, FontVariantEmoji, FontVariantLigatures, FontVariantNumeric,
+    FontVariantPosition, MAX_FONT_FEATURES, MAX_SIZE_ADJUST, NumericFigure, NumericFraction,
+    NumericSpacing,
 };
 pub use image_set::{ImageSet, ImageSetOption, MAX_IMAGE_SET_OPTIONS, MAX_IMAGE_SET_TYPE_BYTES};
 pub use properties::{Declaration, MAX_BOX_SHADOWS, MAX_CONTAINER_NAMES, MAX_CONTENT_BYTES};
@@ -3094,6 +3095,9 @@ pub struct ComputedStyle {
     pub font_variant_east_asian: FontVariantEastAsian,
     /// Inherited. `font-variant-position`.
     pub font_variant_position: FontVariantPosition,
+    /// Inherited. `font-variant-emoji`: text shaping adds VS15 / VS16 to emoji code points for
+    /// `Text` and `Emoji` before font fallback (see [`FontVariantEmoji`]).
+    pub font_variant_emoji: FontVariantEmoji,
     /// Inherited. `font-feature-settings` (`normal` is the empty list); at most
     /// [`MAX_FONT_FEATURES`] entries.
     pub font_feature_settings: Vec<FontFeatureSetting>,
@@ -3690,6 +3694,7 @@ impl Default for ComputedStyle {
             font_variant_numeric: FontVariantNumeric::default(),
             font_variant_east_asian: FontVariantEastAsian::default(),
             font_variant_position: FontVariantPosition::Normal,
+            font_variant_emoji: FontVariantEmoji::Normal,
             font_feature_settings: Vec::new(),
             font_kerning: FontKerning::Auto,
             font_size_adjust: FontSizeAdjust::None,
@@ -4050,6 +4055,7 @@ impl ComputedStyle {
             font_variant_numeric: parent.font_variant_numeric,
             font_variant_east_asian: parent.font_variant_east_asian,
             font_variant_position: parent.font_variant_position,
+            font_variant_emoji: parent.font_variant_emoji,
             font_feature_settings: parent.font_feature_settings.clone(),
             font_kerning: parent.font_kerning,
             font_size_adjust: parent.font_size_adjust,
@@ -4738,6 +4744,7 @@ impl StyledDocument {
                     s.font_variant_east_asian = fl.font_variant_east_asian
                 }
                 Prop::FontVariantPosition => s.font_variant_position = fl.font_variant_position,
+                Prop::FontVariantEmoji => s.font_variant_emoji = fl.font_variant_emoji,
                 Prop::FontFeatureSettings => {
                     s.font_feature_settings = fl.font_feature_settings.clone()
                 }

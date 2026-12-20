@@ -42,19 +42,19 @@ use crate::{
     CaptionSide, Clear, Color, ColorScheme, ComputedStyle, CornerRadius, Cursor, Direction,
     Display, Edges, EmptyCells, FieldSizing, FilterFunction, FitTolerance, FlexBasis,
     FlexDirection, FlexWrap, Float, FontKerning, FontSizeAdjust, FontStyle, FontVariantAlternates,
-    FontVariantCaps, FontVariantEastAsian, FontVariantLigatures, FontVariantNumeric,
-    FontVariantPosition, Gap, Gradient, GradientPoint, GridAutoFlow, GridLanesDirection, GridLine,
-    GridPlacement, Hyphens, ImageOrientation, ImageRendering, JustifyContent, LengthPercentage,
-    LengthPercentageAuto, LineBreak, LineHeight, Linear, MaskComposite, MaskLayerStyle, MaskMode,
-    Nl, ObjectFit, Origin, Overflow, OverflowClipBox, OverflowWrap, OverscrollBehavior,
-    PointerEvents, Position, PositionTryTactic, PseudoElement, ScrollbarColor, ScrollbarGutter,
-    ScrollbarWidth, SelectionStyle, SizeKeyword, StyledDocument, Stylesheet, TabSize, TableLayout,
-    TemplateExtra, TextAlign, TextDecoration, TextDecorationLine, TextDecorationSkipInk,
-    TextDecorationStyle, TextDecorationThickness, TextEmphasisPosition, TextEmphasisStyle,
-    TextOrientation, TextOverflow, TextShadow, TextTransform, TextTransformExtra,
-    TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle, TrackBreadth,
-    TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, UserSelect, VerticalAlign,
-    Viewport, Visibility, WhiteSpaceCollapse, WordBreak, accumulate_decorations,
+    FontVariantCaps, FontVariantEastAsian, FontVariantEmoji, FontVariantLigatures,
+    FontVariantNumeric, FontVariantPosition, Gap, Gradient, GradientPoint, GridAutoFlow,
+    GridLanesDirection, GridLine, GridPlacement, Hyphens, ImageOrientation, ImageRendering,
+    JustifyContent, LengthPercentage, LengthPercentageAuto, LineBreak, LineHeight, Linear,
+    MaskComposite, MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin, Overflow, OverflowClipBox,
+    OverflowWrap, OverscrollBehavior, PointerEvents, Position, PositionTryTactic, PseudoElement,
+    ScrollbarColor, ScrollbarGutter, ScrollbarWidth, SelectionStyle, SizeKeyword, StyledDocument,
+    Stylesheet, TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine,
+    TextDecorationSkipInk, TextDecorationStyle, TextDecorationThickness, TextEmphasisPosition,
+    TextEmphasisStyle, TextOrientation, TextOverflow, TextShadow, TextTransform,
+    TextTransformExtra, TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle,
+    TrackBreadth, TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, UserSelect,
+    VerticalAlign, Viewport, Visibility, WhiteSpaceCollapse, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -2175,6 +2175,12 @@ fn compute_element_into(
         Act::Value(Value::FontVariantPosition(v)) => *v,
         Act::Value(_) => parent.font_variant_position,
     };
+    s.font_variant_emoji = match act(cascaded, Prop::FontVariantEmoji) {
+        Act::Inherit => parent.font_variant_emoji,
+        Act::Initial => FontVariantEmoji::Normal,
+        Act::Value(Value::FontVariantEmoji(v)) => *v,
+        Act::Value(_) => parent.font_variant_emoji,
+    };
     s.font_feature_settings = match act(cascaded, Prop::FontFeatureSettings) {
         Act::Inherit => parent.font_feature_settings.clone(),
         Act::Initial => Vec::new(),
@@ -3707,7 +3713,7 @@ fn content_cost(i: &crate::ContentItem) -> usize {
 /// The properties that apply to `::marker` (CSS Pseudo-Elements 4 §4.4, CSS Lists 3 §3.1) among
 /// the supported ones. `direction`, `unicode-bidi` and `text-combine-upright` are not supported
 /// properties. Custom properties always apply.
-const MARKER_PROPS: [Prop; 30] = [
+const MARKER_PROPS: [Prop; 31] = [
     Prop::Display,
     Prop::Color,
     Prop::FontSize,
@@ -3720,6 +3726,7 @@ const MARKER_PROPS: [Prop; 30] = [
     Prop::FontVariantNumeric,
     Prop::FontVariantEastAsian,
     Prop::FontVariantPosition,
+    Prop::FontVariantEmoji,
     Prop::FontFeatureSettings,
     Prop::FontKerning,
     Prop::FontSizeAdjust,
@@ -3757,7 +3764,7 @@ fn restrict_marker_display(pc: &mut Cascaded) {
 /// `text-decoration`, `text-decoration-skip-ink`, `text-shadow`, `vertical-align`,
 /// `text-transform`, `line-height`, `letter-spacing`, `word-spacing` and `initial-letter`.
 /// (`float` is not supported.)
-pub(crate) const FIRST_LETTER_PROPS: [Prop; 64] = [
+pub(crate) const FIRST_LETTER_PROPS: [Prop; 65] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -3767,6 +3774,7 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 64] = [
     Prop::FontVariantAlternates,
     Prop::FontVariantLigatures,
     Prop::FontVariantNumeric,
+    Prop::FontVariantEmoji,
     Prop::FontFeatureSettings,
     Prop::FontKerning,
     Prop::FontSizeAdjust,
@@ -3827,7 +3835,7 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 64] = [
 /// The properties that apply to `::placeholder` (CSS Pseudo-Elements 4 §3.4) among the supported
 /// ones: `color`, the font properties and `opacity`. Browsers also accept some other text and
 /// background properties; those are ignored here. Custom properties always apply.
-const PLACEHOLDER_PROPS: [Prop; 17] = [
+const PLACEHOLDER_PROPS: [Prop; 18] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -3837,6 +3845,7 @@ const PLACEHOLDER_PROPS: [Prop; 17] = [
     Prop::FontVariantAlternates,
     Prop::FontVariantLigatures,
     Prop::FontVariantNumeric,
+    Prop::FontVariantEmoji,
     Prop::FontFeatureSettings,
     Prop::FontKerning,
     Prop::FontSizeAdjust,
@@ -3853,7 +3862,7 @@ const PLACEHOLDER_PROPS: [Prop; 17] = [
 /// `line-height` and `text-shadow`. The
 /// other background properties and `vertical-align` are not supported on the first line
 /// (the first-line wrapper paints a background colour only), so they are ignored there.
-pub(crate) const FIRST_LINE_PROPS: [Prop; 28] = [
+pub(crate) const FIRST_LINE_PROPS: [Prop; 29] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -3863,6 +3872,7 @@ pub(crate) const FIRST_LINE_PROPS: [Prop; 28] = [
     Prop::FontVariantAlternates,
     Prop::FontVariantLigatures,
     Prop::FontVariantNumeric,
+    Prop::FontVariantEmoji,
     Prop::FontFeatureSettings,
     Prop::FontKerning,
     Prop::FontSizeAdjust,

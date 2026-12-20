@@ -1276,6 +1276,15 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("font-variant-east-asian", |s, _| {
         text::east_asian(s.font_variant_east_asian)
     }),
+    ("font-variant-emoji", |s, _| {
+        match s.font_variant_emoji {
+            crate::FontVariantEmoji::Normal => "normal",
+            crate::FontVariantEmoji::Text => "text",
+            crate::FontVariantEmoji::Emoji => "emoji",
+            crate::FontVariantEmoji::Unicode => "unicode",
+        }
+        .into()
+    }),
     ("font-variant-ligatures", |s, _| {
         text::ligatures(s.font_variant_ligatures)
     }),
@@ -2141,6 +2150,7 @@ mod tests {
             ("font-variant-alternates", "normal"),
             ("font-variant-caps", "normal"),
             ("font-variant-east-asian", "normal"),
+            ("font-variant-emoji", "normal"),
             ("font-variant-ligatures", "normal"),
             ("font-variant-numeric", "normal"),
             ("font-variant-position", "normal"),

@@ -46,6 +46,7 @@ fn font(s: &ComputedStyle) -> String {
         || get(s, "font-variant-east-asian") != "normal"
         || get(s, "font-variant-position") != "normal"
         || get(s, "font-variant-caps") == "all-small-caps"
+        || get(s, "font-variant-emoji") != "normal"
         || get(s, "font-size-adjust") != "none"
         || get(s, "font-kerning") != "auto"
         || get(s, "font-feature-settings") != "normal"
@@ -80,6 +81,7 @@ fn variant(s: &ComputedStyle) -> String {
         "font-variant-numeric",
         "font-variant-east-asian",
         "font-variant-position",
+        "font-variant-emoji",
     ] {
         let v = get(s, name);
         if v != "normal" {

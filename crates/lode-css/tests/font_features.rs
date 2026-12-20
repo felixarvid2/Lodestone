@@ -38,6 +38,7 @@ fn initial_values_make_no_features() {
     let s = one("");
     assert_eq!(s.font_variant_ligatures, FontVariantLigatures::default());
     assert_eq!(s.font_variant_numeric, FontVariantNumeric::default());
+    assert_eq!(s.font_variant_emoji, FontVariantEmoji::Normal);
     assert!(s.font_feature_settings.is_empty());
     assert!(s.font_features().is_empty());
     for d in [
@@ -685,4 +686,136 @@ fn supports_reports_east_asian_and_position() {
     ] {
         assert_eq!(width(q), LengthPercentageAuto::Px(1.0), "{q}");
     }
+}
+
+#[test]
+fn font_variant_emoji_values_parse_and_serialize() {
+    let s = one("");
+    assert_eq!(s.font_variant_emoji, FontVariantEmoji::Normal);
+    assert_eq!(
+        computed_property_value(&s, "font-variant-emoji", None).unwrap(),
+        "normal"
+    );
+    for (v, want) in [
+        ("normal", FontVariantEmoji::Normal),
+        ("text", FontVariantEmoji::Text),
+        ("emoji", FontVariantEmoji::Emoji),
+        ("unicode", FontVariantEmoji::Unicode),
+        ("TEXT", FontVariantEmoji::Text),
+    ] {
+        let s = one(&format!("font-variant-emoji: {v}"));
+        assert_eq!(s.font_variant_emoji, want, "{v}");
+        assert_eq!(
+            computed_property_value(&s, "font-variant-emoji", None).unwrap(),
+            want_as_css(want),
+            "{v}"
+        );
+        // It is a presentation choice, not an OpenType feature.
+        assert!(s.font_features().is_empty(), "{v}");
+    }
+}
+
+fn want_as_css(v: FontVariantEmoji) -> &'static str {
+    match v {
+        FontVariantEmoji::Normal => "normal",
+        FontVariantEmoji::Text => "text",
+        FontVariantEmoji::Emoji => "emoji",
+        FontVariantEmoji::Unicode => "unicode",
+    }
+}
+
+#[test]
+fn font_variant_emoji_shorthand_inheritance_and_reset() {
+    let s = one("font-variant: emoji");
+    assert_eq!(s.font_variant_emoji, FontVariantEmoji::Emoji);
+    assert_eq!(s.font_variant_caps, FontVariantCaps::Normal);
+    let s = one("font-variant: text small-caps");
+    assert_eq!(s.font_variant_caps, FontVariantCaps::SmallCaps);
+    assert_eq!(s.font_variant_emoji, FontVariantEmoji::Text);
+    // A later shorthand resets the longhand it does not name.
+    let s = one("font-variant: text; font-variant: all-small-caps");
+    assert_eq!(s.font_variant_caps, FontVariantCaps::AllSmallCaps);
+    assert_eq!(s.font_variant_emoji, FontVariantEmoji::Normal);
+    let s = one("font-variant: emoji; font-variant: small-caps");
+    assert_eq!(s.font_variant_emoji, FontVariantEmoji::Normal);
+    // The `font` shorthand resets it to `normal`.
+    let s = one("font-variant-emoji: emoji; font: 16px serif");
+    assert_eq!(s.font_variant_emoji, FontVariantEmoji::Normal);
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "font-variant-emoji: emoji")],
+    );
+    let inner = el(&mut d, outer, "p", &[]);
+    let reset = el(
+        &mut d,
+        outer,
+        "p",
+        &[("style", "font-variant-emoji: initial")],
+    );
+    let inherited = el(
+        &mut d,
+        outer,
+        "p",
+        &[("style", "font-variant-emoji: inherit")],
+    );
+    let st = compute_styles(&d, &[]);
+    assert_eq!(
+        st.get(inner).unwrap().font_variant_emoji,
+        FontVariantEmoji::Emoji
+    );
+    assert_eq!(
+        st.get(reset).unwrap().font_variant_emoji,
+        FontVariantEmoji::Normal
+    );
+    assert_eq!(
+        st.get(inherited).unwrap().font_variant_emoji,
+        FontVariantEmoji::Emoji
+    );
+}
+
+#[test]
+fn font_variant_emoji_invalid_values_are_dropped() {
+    for bad in [
+        "none",
+        "auto",
+        "text emoji",
+        "normal text",
+        "10px",
+        "emoji, text",
+        "\"text\"",
+        "",
+    ] {
+        let s = one(&format!(
+            "font-variant-emoji: emoji; font-variant-emoji: {bad}"
+        ));
+        assert_eq!(s.font_variant_emoji, FontVariantEmoji::Emoji, "{bad}");
+    }
+    for bad in [
+        "text emoji",
+        "normal text",
+        "small-caps small-caps",
+        "small-caps normal",
+        "none",
+        "ligatures",
+        "",
+    ] {
+        let s = one(&format!("font-variant-emoji: unicode; font-variant: {bad}"));
+        assert_eq!(s.font_variant_emoji, FontVariantEmoji::Unicode, "{bad}");
+    }
+    // A very long token list is rejected in linear time and leaves the value alone.
+    let long = "emoji ".repeat(5000);
+    let start = std::time::Instant::now();
+    let s = one(&format!(
+        "font-variant-emoji: text; font-variant-emoji: {long}"
+    ));
+    assert_eq!(s.font_variant_emoji, FontVariantEmoji::Text);
+    let s = one(&format!("font-variant-emoji: text; font-variant: {long}"));
+    assert_eq!(s.font_variant_emoji, FontVariantEmoji::Text);
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
 }

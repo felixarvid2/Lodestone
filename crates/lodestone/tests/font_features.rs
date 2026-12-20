@@ -252,3 +252,73 @@ fn east_asian_and_position_features_do_not_break_a_face_without_them() {
         assert_eq!(r, base, "{prop}: {v}");
     }
 }
+
+/// `(font, glyph id)` of every glyph in every text fragment, in tree order.
+fn glyphs_with_fonts(css: &str, body: &str) -> Vec<(lode_text::FontId, u16)> {
+    fn walk(b: &LayoutBox, out: &mut Vec<(lode_text::FontId, u16)>) {
+        for l in &b.lines {
+            for f in &l.fragments {
+                for g in f.glyphs.iter() {
+                    out.push((g.font, g.glyph_id));
+                }
+            }
+        }
+        for c in &b.children {
+            walk(c, out);
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(r) = &layout_tree(css, body).root {
+        walk(r, &mut out);
+    }
+    out
+}
+
+#[test]
+fn font_variant_emoji_picks_the_face_for_u2764() {
+    use lode_text::FontId;
+    // DejaVu Sans Mono (FontId(3)) has U+2764 but no variation selector; DejaVu Sans
+    // (FontId(0)) has the base and both selectors, so `text` and `emoji` leave monospace.
+    let fonts = |variant: &str, text: &str| -> Vec<FontId> {
+        let css = format!(
+            "p{{margin:0;font-size:30px;font-family:monospace;font-variant-emoji:{variant}}}"
+        );
+        glyphs_with_fonts(&css, &format!("<p>{text}"))
+            .into_iter()
+            .map(|(font, _)| font)
+            .collect()
+    };
+    for variant in ["normal", "unicode"] {
+        assert_eq!(fonts(variant, "\u{2764}"), [FontId(3)], "{variant}");
+    }
+    for variant in ["text", "emoji"] {
+        let chosen = fonts(variant, "\u{2764}");
+        assert!(!chosen.is_empty(), "{variant}");
+        assert!(
+            chosen.iter().all(|&f| f == FontId(0)),
+            "{variant}: {chosen:?}"
+        );
+    }
+    // An explicit selector in the text wins: `emoji` does not change the shaping then.
+    let base = "p{margin:0;font-size:30px;font-family:monospace";
+    assert_eq!(
+        glyphs_with_fonts(
+            &format!("{base};font-variant-emoji:emoji}}"),
+            "<p>\u{2764}\u{fe0e}"
+        ),
+        glyphs_with_fonts(
+            &format!("{base};font-variant-emoji:normal}}"),
+            "<p>\u{2764}\u{fe0e}"
+        )
+    );
+    // The property inherits.
+    let inherited = glyphs_with_fonts(
+        "div{font-family:monospace;font-variant-emoji:emoji}p{margin:0;font-size:30px}",
+        "<div><p>\u{2764}",
+    );
+    assert!(!inherited.is_empty());
+    assert!(
+        inherited.iter().all(|&(font, _)| font == FontId(0)),
+        "{inherited:?}"
+    );
+}

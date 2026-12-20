@@ -1,16 +1,19 @@
 //! `font-feature-settings`, `font-variant-ligatures`, `font-variant-numeric`,
 //! `font-variant-east-asian`, `font-variant-position`, `font-kerning` (CSS Fonts 4 §6.3, §6.4,
-//! §6.6, §6.7, §6.8 and §7.1) and `font-size-adjust` (CSS Fonts 5 §7): parsing, and the
-//! OpenType feature list they make together. `font-variant-alternates` and
+//! §6.6, §6.7, §6.8 and §7.1), `font-variant-emoji` (CSS Fonts 4 §9.3) and `font-size-adjust`
+//! (CSS Fonts 5 §7): parsing, the OpenType feature list they make together and, for emoji, the
+//! variation selector shaping adds (in `lode-text`). `font-variant-alternates` and
 //! `@font-feature-values` (CSS Fonts 4 §6.8–6.9) are in `font_feature_values.rs`; their
 //! resolved features join the list too.
 //!
 //! They are inherited. Layout hands [`ComputedStyle::font_features`] to the shaper, which
 //! applies the features to the whole text of a run. A feature the face lacks has no effect, as
 //! in browsers (so `font-variant-position` never synthesizes a superscript or subscript).
-//! `font-size-adjust` scales the used `font-size` (in layout, not here). The other
-//! `font-variant-*` longhands (`-emoji`), the other values of the `font-variant` shorthand and
-//! the other `font-size-adjust` aspect ratios (`ch-height`, `ic-width`, ...) and `from-font`
+//! `font-size-adjust` scales the used `font-size` (in layout, not here).
+//! `font-variant-emoji: text | emoji` makes layout append VS15 / VS16 to emoji presentation
+//! participating code points before font fallback. The other values of the `font-variant`
+//! shorthand and the other `font-size-adjust` aspect ratios (`ch-height`, `ic-width`, ...) and
+//! `from-font`
 //! are not supported.
 
 use crate::tokenizer::Token;
@@ -41,6 +44,24 @@ pub enum FontSizeAdjust {
     /// The x-height as a fraction of the used size (`<number>` and `ex-height <number>`):
     /// layout scales the specified size so that the face's x-height is this fraction of it.
     ExHeight(f32),
+}
+
+/// `font-variant-emoji` (CSS Fonts 4 §9.3): the default presentation of Emoji Presentation
+/// Participating Code Points (Unicode `emoji-variation-sequences.txt`). Inherited.
+///
+/// `Text` and `Emoji` make layout append U+FE0E (VS15) or U+FE0F (VS16) after every such code
+/// point that no variation selector already follows, before font fallback, so a face with one
+/// presentation is chosen over a face with the other. `Normal` (the initial value, the engine's
+/// choice) and `Unicode` add no selector: the text is rendered in the font's default
+/// presentation, and a variation selector in the text always wins. The value is not an
+/// OpenType feature; see [`ComputedStyle::font_features`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum FontVariantEmoji {
+    #[default]
+    Normal,
+    Text,
+    Emoji,
+    Unicode,
 }
 
 /// Most settings one `font-feature-settings` value may list; more makes the declaration invalid
@@ -193,6 +214,20 @@ pub(crate) fn parse_kerning(toks: &[Token]) -> Option<FontKerning> {
         "auto" => Some(FontKerning::Auto),
         "normal" => Some(FontKerning::Normal),
         "none" => Some(FontKerning::None),
+        _ => None,
+    }
+}
+
+/// `normal | text | emoji | unicode`.
+pub(crate) fn parse_variant_emoji(toks: &[Token]) -> Option<FontVariantEmoji> {
+    let [Token::Ident(k)] = toks else {
+        return None;
+    };
+    match k.to_ascii_lowercase().as_str() {
+        "normal" => Some(FontVariantEmoji::Normal),
+        "text" => Some(FontVariantEmoji::Text),
+        "emoji" => Some(FontVariantEmoji::Emoji),
+        "unicode" => Some(FontVariantEmoji::Unicode),
         _ => None,
     }
 }

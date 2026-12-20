@@ -11,19 +11,21 @@ use std::cell::RefCell;
 use super::*;
 use lode_css::{
     EastAsianVariant, EastAsianWidth, FontFeatureSetting, FontKerning, FontVariantEastAsian,
-    FontVariantLigatures, FontVariantNumeric, FontVariantPosition, NumericSpacing,
+    FontVariantEmoji, FontVariantLigatures, FontVariantNumeric, FontVariantPosition, NumericSpacing,
 };
 
 type Features = Vec<([u8; 4], u32)>;
 
 struct Recorder {
     calls: RefCell<Vec<Features>>,
+    emoji: RefCell<Vec<lode_text::EmojiVariant>>,
 }
 
 impl Recorder {
     fn new() -> Self {
         Recorder {
             calls: RefCell::new(Vec::new()),
+            emoji: RefCell::new(Vec::new()),
         }
     }
 }
@@ -60,6 +62,18 @@ impl TextSystem for Recorder {
         }
         run.width = run.glyphs.len() as f32 * advance;
         run
+    }
+    fn shape_features_emoji(
+        &self,
+        font: FontId,
+        size: f32,
+        text: &str,
+        rtl: bool,
+        features: &[([u8; 4], u32)],
+        emoji: lode_text::EmojiVariant,
+    ) -> ShapedRun {
+        self.emoji.borrow_mut().push(emoji);
+        self.shape_features(font, size, text, rtl, features)
     }
     fn break_opportunities(&self, text: &str) -> Vec<BreakOpportunity> {
         FakeText.break_opportunities(text)
@@ -298,4 +312,42 @@ fn position_without_the_feature_keeps_the_plain_advances() {
     let rec = Recorder::new();
     assert_eq!(first_width(&d, p, &rec), 8.0 * 8.0);
     assert!(rec.calls.borrow().iter().all(|c| c == &[(*b"sups", 1)]));
+}
+
+#[test]
+fn font_variant_emoji_reaches_the_shaper_and_is_part_of_the_cache_key() {
+    let (mut d, p) = page(|s| s.font_variant_emoji = FontVariantEmoji::Emoji);
+    let rec = Recorder::new();
+    let cache = crate::LayoutCache::new();
+    let width = |d: &Doc| {
+        let t = layout_with(&d.doc, &d.styles, &rec, VIEWPORT, Some(&cache));
+        get(&t, p).lines[0].fragments[0].width
+    };
+    assert_eq!(width(&d), 8.0 * 8.0);
+    assert!(!rec.emoji.borrow().is_empty());
+    assert!(
+        rec.emoji
+            .borrow()
+            .iter()
+            .all(|&e| e == lode_text::EmojiVariant::Emoji)
+    );
+    // `text` and `emoji` add a selector even without OpenType features: the entry point is used.
+    assert!(!rec.calls.borrow().is_empty());
+    let calls = rec.calls.borrow().len();
+    // The same node, text and font with another variant must not reuse the cached entry.
+    let mut style = d.styles.get(p).cloned().unwrap();
+    style.font_variant_emoji = FontVariantEmoji::Text;
+    d.styles.set(p, style);
+    assert_eq!(width(&d), 8.0 * 8.0);
+    assert!(
+        rec.calls.borrow().len() > calls,
+        "a new cache entry is shaped"
+    );
+    assert!(rec.emoji.borrow().contains(&lode_text::EmojiVariant::Text));
+    // The initial value keeps the plain shaping path with no features.
+    let (d, p) = page(|_| {});
+    let rec = Recorder::new();
+    assert_eq!(first_width(&d, p, &rec), 8.0 * 8.0);
+    assert!(rec.calls.borrow().is_empty());
+    assert!(rec.emoji.borrow().is_empty());
 }
