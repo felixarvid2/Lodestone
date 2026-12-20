@@ -72,7 +72,8 @@ def regressions(old, new):
 
 
 def measure(client, origin, key, reference, expected, probe, out):
-    client.goto(f"{origin}/{key}.html")
+    source = f"{origin}/{key}.html"
+    client.goto(source)
     actual = pixels(client.screenshot())
     actual.save(out / f"{key}.png")
     score = similarity(reference, actual)
@@ -89,6 +90,9 @@ def measure(client, origin, key, reference, expected, probe, out):
     if href := expected.get("target"):
         if not re.fullmatch(r"/[0-9]{3}\.html", href):
             raise ValueError("expected internal link")
+        # Run keyboard activation in a fresh document. A previous interaction
+        # can otherwise steal focus asynchronously (SQLite's 30 ms search timer).
+        client.goto(source)
         checks["navigate"] = client.follow(href, origin + href)
     failed = sorted(name for name, ok in checks.items() if not ok)
     return {"score": score, "checks": sorted(checks), "failed": failed,

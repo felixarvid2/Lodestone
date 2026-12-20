@@ -64,9 +64,10 @@ separate from the M5 goal of 80 usable pages. The initial run on 20 December
 | checkbox | 0/27 | Click a checkbox twice, require change and restoration of its checked state |
 | search | 8/8 | Open and close the SQLite search menu via the site's own JavaScript |
 
-Chromium determines which controls and scroll checks apply. The test only
-navigates to another archived URL. Geometry alone cannot establish visibility
-or hit testing. The checkbox probe records a failure even if script activation
+Chromium determines which controls and scroll checks apply. Keyboard navigation runs in a
+fresh document so pending focus timers from the form and search probes cannot
+intercept Enter. The test only navigates to another archived URL. Geometry alone
+cannot establish visibility or hit testing. The checkbox probe records a failure even if script activation
 throws. This happened in the pilot with an `Illegal invocation` error.
 
 A full run fails on missing pages, runtime errors, mismatched inputs, changed

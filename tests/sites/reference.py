@@ -23,7 +23,8 @@ def main():
         for num in range(1, size + 1):
             key = f"{num:03}"
             with tab(browser, origin) as page:
-                response = page.goto(origin + "/" + key + ".html")
+                source = origin + "/" + key + ".html"
+                response = page.goto(source)
                 if not response.ok or page.evaluate("document.styleSheets.length") < 1:
                     raise RuntimeError(f"{key}: bad document or missing CSS")
                 data = page.screenshot(animations="disabled")
@@ -31,9 +32,12 @@ def main():
                 result["scroll"] = page.evaluate("window.scrollY") > 20
                 href = result.get("target")
                 if href:
-                    page.locator(f'a[href="{href}"]:visible').first.focus()
-                    page.keyboard.press("Enter")
-                    page.wait_for_url(origin + href)
+                    # Isolate keyboard navigation from timers started by the probe.
+                    with tab(browser, origin) as fresh:
+                        fresh.goto(source)
+                        fresh.locator(f'a[href="{href}"]:visible').first.focus()
+                        fresh.keyboard.press("Enter")
+                        fresh.wait_for_url(origin + href)
                 if not result["title"] or any(k in result and result[k] is not True
                                              for k in ("form", "checkbox", "search")):
                     raise ValueError(f"{key}: {result}")

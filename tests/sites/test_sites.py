@@ -3,13 +3,16 @@ from collections import Counter
 import hashlib
 from html.parser import HTMLParser
 import json
+from pathlib import Path
 import re
+import tempfile
 import unittest
+from unittest.mock import Mock, call
 from zipfile import ZipFile
 
 from PIL import Image
 
-from run import BASE, HERE, inventory, pixels, regressions, sha, similarity
+from run import BASE, HERE, inventory, measure, pixels, regressions, sha, similarity
 
 
 class Markup(HTMLParser):
@@ -85,6 +88,24 @@ class Sites(unittest.TestCase):
         self.assertAlmostEqual(similarity(white, half), 50, delta=.1)
         self.assertLess(similarity(white, black), 1)
         self.assertEqual(similarity(half, white), similarity(white, half))
+
+    def test_navigation_has_its_own_document(self):
+        # The SQLite handler schedules focus after the probe has returned.
+        # Enter must never be sent into that page's timer queue.
+        client = Mock()
+        origin = "http://127.0.0.1:8080"
+        with ZipFile(HERE / "reference.zip") as refs:
+            expected = json.loads(refs.read("expected.json"))["pages"]["012"]
+            png = refs.read("012.png")
+        client.screenshot.return_value = png
+        client.evaluate.side_effect = [expected, 240]
+        client.follow.return_value = True
+        with tempfile.TemporaryDirectory() as out:
+            row = measure(client, origin, "012", pixels(png), expected, "probe", Path(out))
+        self.assertTrue(row["usable"])
+        target = expected["target"]
+        self.assertEqual(client.method_calls[-2:], [
+            call.goto(origin + "/012.html"), call.follow(target, origin + target)])
 
     def test_gate_is_per_page(self):
         page = dict(url="https://example.org", score=90, checks=["title"], failed=[], usable=True)
