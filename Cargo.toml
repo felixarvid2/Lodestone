@@ -2,6 +2,8 @@
 exclude = ["fuzz"]
 resolver = "3"
 members = [
+    "crates/lode-ipc",
+    "crates/lode-sandbox",
     "crates/lode-dom",
     "crates/lode-html",
     "crates/lode-css",

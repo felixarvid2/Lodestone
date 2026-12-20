@@ -1,0 +1,16 @@
+[package]
+name = "lode-sandbox"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+landlock = "0.4"
+seccompiler = "0.5"
+libc = "0.2"
+rustix = { version = "1.1", features = ["process", "thread"] }

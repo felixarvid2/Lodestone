@@ -2586,3 +2586,38 @@ pub fn frames_page(rng: &mut Rng, scripting: bool) -> String {
     }
     s
 }
+
+/// Valid wire messages and bare metadata for the IPC decoder.
+pub fn ipc(rng: &mut Rng) -> Vec<u8> {
+    use lode_ipc::{Kind, Message, Size, send};
+    let size = Size {
+        width: 2,
+        height: 2,
+        scale: 1.,
+    };
+    let (message, body) = match rng.below(5) {
+        0 => (Message::Frame(size), vec![0; 16]),
+        1 => (
+            Message::Response {
+                status: 200,
+                headers: vec![("x".into(), "y".into())],
+            },
+            vec![1],
+        ),
+        2 => (
+            Message::Fetch {
+                url: "https://site.test".into(),
+                kind: Kind::Image,
+            },
+            vec![],
+        ),
+        3 => (Message::Resize(size), vec![]),
+        _ => (Message::Tick, vec![]),
+    };
+    let mut bytes = Vec::new();
+    send(&mut bytes, &message, &body).unwrap();
+    if rng.below(2) == 0 {
+        bytes.drain(..12);
+    }
+    bytes
+}

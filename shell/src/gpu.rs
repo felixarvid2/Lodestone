@@ -24,6 +24,9 @@ use winit::window::Window;
 pub struct News {
     /// The page offset it scrolled to last (CSS px) and its `seq`, for the view.
     pub scrolled_to: Option<(f32, u64)>,
+    /// The boxes it scrolled, in order: the container, its offset `(x, y)` (CSS px) and the
+    /// `seq`.
+    pub boxes: Vec<(lode_gpu::NodeId, (f32, f32), u64)>,
     /// It failed: carry on with the CPU frame.
     pub failed: Option<GpuError>,
     /// The wheels it was sent, in order.
@@ -35,6 +38,7 @@ pub struct News {
 pub struct Wheel {
     pub x: f32,
     pub y: f32,
+    pub dx: f32,
     pub dy: f32,
     /// It scrolled the page: the page's passive listeners still see the wheel. Otherwise the
     /// view handles the wheel (a scrollable box under the pointer).
@@ -46,6 +50,8 @@ pub struct Wheel {
 pub struct Counts {
     pub frames: u64,
     pub frames_missing_tiles: u64,
+    /// Of those, frames that showed the background for a tile (no older tile stood in).
+    pub frames_with_holes: u64,
     pub scrolls: u64,
     /// Wheels the thread handed back (over a scrollable box).
     pub wheels_declined: u64,
@@ -282,25 +288,22 @@ impl GpuPresenter {
         true
     }
 
-    /// Sends a wheel of `dy` CSS px at the viewport point `(x, y)` (CSS px) to the compositor
-    /// thread if the page lets it scroll; `false` sends the wheel to the view instead. The
-    /// thread may still hand it back ([`News::wheels`]). `smooth`: the page glides there.
-    pub fn wheel(&mut self, x: f32, y: f32, dy: f32, smooth: bool) -> bool {
+    /// Sends a wheel of `(dx, dy)` CSS px at the viewport point `(x, y)` (CSS px) to the
+    /// compositor thread if the page lets it scroll; `false` sends the wheel to the view
+    /// instead. The thread may still hand it back ([`News::wheels`]; a sideways wheel that moves
+    /// no box). `smooth`: the page or box glides there.
+    pub fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32, smooth: bool) -> bool {
         let (limit, scale) = {
             let c = self.lock();
             (c.limit, c.scale)
         };
-        if limit.is_none() || ![x, y, dy].iter().all(|v| v.is_finite()) {
+        if limit.is_none() || ![x, y, dx, dy].iter().all(|v| v.is_finite()) {
             return false;
         }
         let device = |v: f32| (v * scale).round() as i32;
-        let (x, y, dy) = (device(x), device(y), device(dy));
-        if dy != 0 {
-            if smooth {
-                self.thread.smooth_wheel_at(x, y, dy);
-            } else {
-                self.thread.wheel_at(x, y, dy);
-            }
+        let (x, y, dx, dy) = (device(x), device(y), device(dx), device(dy));
+        if dx != 0 || dy != 0 {
+            self.thread.wheel(x, y, dx, dy, smooth);
         }
         true
     }
@@ -322,18 +325,39 @@ impl GpuPresenter {
                     self.seen = seq;
                     news.scrolled_to = Some((scroll_y as f32 / scale, seq));
                 }
+                CompositorEvent::BoxScrolled {
+                    node,
+                    scroll_x,
+                    scroll_y,
+                    seq,
+                } => {
+                    self.counts.scrolls += 1;
+                    self.seen = seq;
+                    let to = (scroll_x as f32 / scale, scroll_y as f32 / scale);
+                    news.boxes.push((node, to, seq));
+                }
                 CompositorEvent::Presented(drawn) => {
                     self.counts.frames += 1;
+                    if drawn.holes > 0 {
+                        self.counts.frames_with_holes += 1;
+                    }
                     if !drawn.missing.is_empty() {
                         self.counts.frames_missing_tiles += 1;
                     }
                 }
-                CompositorEvent::Wheel { x, y, dy, taken } => {
+                CompositorEvent::Wheel {
+                    x,
+                    y,
+                    dx,
+                    dy,
+                    taken,
+                } => {
                     self.counts.wheels_declined += u64::from(!taken);
                     let css = |v: i32| v as f32 / scale;
                     news.wheels.push(Wheel {
                         x: css(x),
                         y: css(y),
+                        dx: css(dx),
                         dy: css(dy),
                         taken,
                     });

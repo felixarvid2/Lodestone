@@ -128,8 +128,10 @@ see
 
 ### F. Security and isolation (about 3 to 6 weeks at the measured pace)
 
-Status: CSP, `Referrer-Policy`, mixed content blocking and CORS are done (partial) in the single
-process; process isolation is not started.
+Status: [Linux process isolation](design/RENDERER_ISOLATION.md) is available in
+`lode-shell --isolated`. The prototype has an origin-bound renderer, a network service,
+seccomp, optional Landlock, crash recovery and IPC fuzzing. Cross-origin frames remain
+blocked. Other hosts still run in one process.
 
 - Renderer process per site with OS sandboxing and a network process (D12).
 - Site isolation rules, CSP, `Referrer-Policy`, mixed content blocking, CORS.
@@ -197,8 +199,8 @@ runs about ten times faster than that plan assumed.
 
 What the slope does not carry over to:
 
-- The work that remains for M5 is a few large, serial pieces: the renderer process and its
-  sandbox, a GPU compositor, incremental relayout. Each needs a design and a security review in a
+- The work that remains for M5 is a few large, serial pieces: further sandbox review and
+  cross-origin frames, a GPU compositor, incremental relayout. Each needs a design and a security review in a
   Claude session, and some of it cannot be checked in CI without hardware (a GPU, the Windows and
   macOS sandboxes). These estimates assume a speed-up of three to five times, not ten.
 - Lines and tests measure volume, not quality, and the conformance slope has flattened.

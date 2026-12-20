@@ -1072,6 +1072,9 @@ struct Page {
     /// For the scroll containers and `<iframe>` boxes under a transform or in a fixed box:
     /// where they are painted ([`scroll::paint_spaces`]).
     region_spaces: std::collections::HashMap<lode_dom::NodeId, Option<scroll::PaintSpace>>,
+    /// The scroll containers the last paint left unscrolled for the rasterizer to move
+    /// (`Page::scroll_layers`), by element.
+    scroll_layers: std::collections::HashMap<lode_dom::NodeId, lode_paint::ScrollLayer>,
     /// The scroll containers of `layout` by element, see [`scroll`].
     smooth: smooth::Scrolls,
     scrollers: std::collections::HashMap<lode_dom::NodeId, lode_layout::ScrollContainer>,
@@ -1263,27 +1266,43 @@ impl Page {
         self.apply_selection_marks();
         self.apply_find_marks();
         self.apply_field_marks();
-        // Scrolled containers first (their content moves), then the sticky boxes, whose
-        // scrollports are the (stationary) padding boxes.
-        let scrolled = (!self.offsets.is_empty())
-            .then(|| lode_layout::apply_scroll(&self.layout, &self.offsets));
-        let tree = scrolled.as_ref().unwrap_or(&self.layout);
-        // Sticky boxes are left to the rasterizer when the layout allows it and no caret (which
-        // is placed by the tree, outside the box's paint) can be inside one: the focused
-        // element must be outside them (`Page::placed_by_tree`), and an editing host, whose
-        // caret can be anywhere in it, keeps them on the paint.
-        let mut shifts = None;
+        // Sticky boxes and scroll containers are left to the rasterizer when the layout allows
+        // it and no caret (which is placed by the tree, outside their paint) can be inside one:
+        // the focused element must be outside them (`Page::placed_by_tree`), and an editing
+        // host, whose caret can be anywhere in it, keeps them on the paint.
         let deferrable = !self.document.design_mode()
             && !self
                 .document
                 .focus()
                 .is_some_and(|f| self.document.edit_host(f).is_some());
+        let frames: std::collections::HashSet<lode_dom::NodeId> = self.subframes.nodes().collect();
+        self.scroll_layers = if deferrable {
+            self.scroll_layers(&frames)
+        } else {
+            Default::default()
+        };
+        // Scrolled containers first (their content moves), then the sticky boxes, whose
+        // scrollports are the (stationary) padding boxes. The content of a scroll layer stays
+        // where it is unscrolled.
+        let offsets: std::collections::HashMap<lode_dom::NodeId, (f32, f32)> =
+            if self.scroll_layers.is_empty() {
+                self.offsets.clone()
+            } else {
+                self.offsets
+                    .iter()
+                    .filter(|(n, _)| !self.scroll_layers.contains_key(n))
+                    .map(|(n, o)| (*n, *o))
+                    .collect()
+            };
+        let scrolled =
+            (!offsets.is_empty()).then(|| lode_layout::apply_scroll(&self.layout, &offsets));
+        let tree = scrolled.as_ref().unwrap_or(&self.layout);
+        let mut shifts = None;
         let sticky = self.has_viewport_effects.then(|| {
             let at = lode_layout::Point {
                 x: 0.0,
                 y: scroll_y,
             };
-            let frames = self.subframes.nodes().collect();
             let outside = |n| self.placed_by_tree(&frames, n);
             match deferrable
                 .then(|| lode_layout::viewport_for_compositor(tree, at, &outside))
@@ -1325,11 +1344,12 @@ impl Page {
         } else {
             scroll::paint_spaces(tree, &moved)
         };
-        let (mut list, hits) = lode_paint::build_display_list_with_sticky(
+        let (mut list, hits) = lode_paint::build_display_list_with_layers(
             tree,
             &self.images.backgrounds,
             &self.subframes.paint_map(),
             &self.sticky_shifts,
+            &self.scroll_layers,
         );
         if let Some(item) = forms::caret_item(&self.document, &self.styles, tree)
             .or_else(|| interaction::edit_caret(&self.document, &self.styles, tree))
@@ -2469,11 +2489,30 @@ impl View {
                 }
             }
         }
-        let scrolled = if page.offsets.is_empty() {
+        // The content of the scroll layers is painted unscrolled.
+        let offsets: std::collections::HashMap<lode_dom::NodeId, (f32, f32)> = page
+            .offsets
+            .iter()
+            .filter(|(n, _)| !page.scroll_layers.contains_key(n))
+            .map(|(n, o)| (*n, *o))
+            .collect();
+        let scrolled = if offsets.is_empty() {
             expected
         } else {
-            lode_layout::apply_scroll(&expected, &page.offsets)
+            lode_layout::apply_scroll(&expected, &offsets)
         };
+        let layers = &page.scroll_layers;
+        let paint = |tree: &lode_layout::LayoutTree, shifts| {
+            lode_paint::build_display_list_with_layers(
+                tree,
+                &Default::default(),
+                &Default::default(),
+                shifts,
+                layers,
+            )
+            .0
+        };
+        let none = std::collections::HashMap::new();
         let at = lode_layout::Point {
             x: 0.0,
             y: self.scroll_y,
@@ -2485,19 +2524,11 @@ impl View {
             .then(|| lode_layout::viewport_for_compositor(&scrolled, at, &outside))
             .flatten();
         let from_scratch = match deferred {
-            Some((painted, shifts)) => {
-                lode_paint::build_display_list_with_sticky(
-                    &painted,
-                    &Default::default(),
-                    &Default::default(),
-                    &shifts,
-                )
-                .0
-            }
+            Some((painted, shifts)) => paint(&painted, &shifts),
             None if lode_layout::has_viewport_effects(&scrolled) => {
-                lode_paint::build_display_list(&lode_layout::viewport_for_paint(&scrolled, at))
+                paint(&lode_layout::viewport_for_paint(&scrolled, at), &none)
             }
-            None => lode_paint::build_display_list(&scrolled),
+            None => paint(&scrolled, &none),
         };
         if *page.display_list != from_scratch {
             return Err(format!(
@@ -4441,6 +4472,7 @@ impl View {
             sticky_on_raster: false,
             sticky_shifts: std::collections::HashMap::new(),
             region_spaces: std::collections::HashMap::new(),
+            scroll_layers: std::collections::HashMap::new(),
             scrollers: Default::default(),
             snaps: Default::default(),
             smooth: Default::default(),

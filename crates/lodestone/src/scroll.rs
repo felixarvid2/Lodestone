@@ -6,7 +6,9 @@
 //! generating element's [`lode_dom::NodeId`], is clamped to `0..=max` of the scrollable overflow
 //! area (content extent minus the padding box) after every layout, survives restyles and
 //! relayouts (a resize, a DOM edit) and is dropped with the page on navigation. The display list
-//! and hit map are built from [`lode_layout::apply_scroll`], so what is painted is what is hit.
+//! and hit map are built from [`lode_layout::apply_scroll`], so what is painted is what is hit;
+//! the boxes of [`Page::scroll_layers`] are left unscrolled there and painted in scroll groups
+//! that the rasterizer and the hit map move (a compositor scrolls them by itself).
 //!
 //! - **Wheel** ([`crate::InputEvent::WheelAt`]): per axis, the innermost user-scrollable
 //!   container (`overflow` of `auto` or `scroll`) among the ancestors-or-self of the element
@@ -657,6 +659,97 @@ impl Page {
         Some(out)
     }
 
+    /// The scroll containers whose content is painted unscrolled, for the rasterizer or a
+    /// compositor to move ([`lode_paint::ScrollLayer`]): those the user can scroll vertically
+    /// and that can move, with no `background-attachment: local` layer, and with nothing inside
+    /// that the embedder or the layout places by the tree: another container the user can
+    /// scroll (its bar and wheel region), an `<iframe>` or the focused element
+    /// ([`placed_by_tree`](Self::placed_by_tree)), a sticky or `content-visibility: auto` box
+    /// (placed for the container's offset), and no scroll snapping. Each comes with its offset; `offsets` must leave
+    /// them out of the tree that is painted.
+    pub(crate) fn scroll_layers(
+        &self,
+        frames: &HashSet<NodeId>,
+    ) -> HashMap<NodeId, lode_paint::ScrollLayer> {
+        let mut out = HashMap::new();
+        let scrolls =
+            |c: &ScrollContainer| (c.user_x && c.max_x() > 0.0) || (c.user_y && c.max_y() > 0.0);
+        if !self.scrollers.values().any(scrolls) {
+            return out;
+        }
+        let mut blockers: Vec<NodeId> = frames.iter().copied().collect();
+        blockers.extend(self.document.focus());
+        // A box inside that the user could scroll, that shows a bar or that keeps a wheel
+        // (`overscroll-behavior`) needs the tree; one with nothing to scroll (a code block that
+        // fits) is content like any other.
+        blockers.extend(
+            self.scrollers
+                .values()
+                .filter(|c| {
+                    scrolls(c)
+                        || c.always_x
+                        || c.always_y
+                        || overscroll_of(&self.styles, c.node)
+                            != (OverscrollBehavior::Auto, OverscrollBehavior::Auto)
+                })
+                .map(|c| c.node),
+        );
+        if self.has_viewport_effects {
+            let mut stack: Vec<&LayoutBox> = self.layout.root.iter().collect();
+            while let Some(b) = stack.pop() {
+                if b.style.position == lode_css::Position::Sticky
+                    || b.style.content_visibility == lode_css::ContentVisibility::Auto
+                {
+                    blockers.extend(b.node);
+                }
+                stack.extend(b.children.iter());
+                stack.extend(
+                    b.lines
+                        .iter()
+                        .flat_map(|l| l.atomics.iter().map(|a| &a.layout)),
+                );
+            }
+        }
+        let mut blocked = HashSet::new();
+        for n in blockers {
+            for a in self.document.ancestors(n) {
+                if self.scrollers.contains_key(&a) && !blocked.insert(a) {
+                    break;
+                }
+            }
+        }
+        // A compositor scrolls without snapping.
+        blocked.extend(self.snaps.container_nodes());
+        for (&node, c) in &self.scrollers {
+            if !scrolls(c) || blocked.contains(&node) {
+                continue;
+            }
+            let Some(style) = self.styles.get(node) else {
+                continue;
+            };
+            if style
+                .background_layers
+                .iter()
+                .any(|l| l.attachment == lode_css::BackgroundAttachment::Local)
+            {
+                continue;
+            }
+            let (x, y) = c.clamp(self.offset(node));
+            out.insert(
+                node,
+                lode_paint::ScrollLayer {
+                    node,
+                    offset: Point { x, y },
+                    port: c.port,
+                    max_x: if c.user_x { c.max_x() } else { 0.0 },
+                    max_y: if c.user_y { c.max_y() } else { 0.0 },
+                    chain: overscroll_of(&self.styles, node).1 == OverscrollBehavior::Auto,
+                },
+            );
+        }
+        out
+    }
+
     /// Whether `node` or an ancestor is `position: fixed`.
     pub(crate) fn in_fixed(&self, node: NodeId) -> bool {
         std::iter::once(node)
@@ -1219,6 +1312,28 @@ impl View {
             self.offsets_changed();
         }
         Some(now)
+    }
+
+    /// Adopts the offset `(x, y)` (CSS px) a compositor scrolled the container of a scroll
+    /// layer (`lode_paint::ScrollLayer::node`, from `PaintSnapshot::display_list`) to, as the
+    /// user's wheel would have; a non-finite axis keeps its offset. Nothing happens for a node
+    /// that is no longer a scroll container of this page.
+    pub fn scroll_layer_to(&mut self, node: NodeId, x: f32, y: f32) {
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        if !page.document.contains(node) {
+            return;
+        }
+        let before = page.offset(node);
+        let x = if x.is_finite() { x } else { before.0 };
+        let y = if y.is_finite() { y } else { before.1 };
+        if page
+            .set_offset(node, (x, y))
+            .is_some_and(|now| now != before)
+        {
+            self.offsets_changed();
+        }
     }
 }
 
