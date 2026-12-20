@@ -34,6 +34,7 @@ mod thread;
 pub use compositor::{
     Composited, Compositor, CompositorStats, DEFAULT_TILE_BUDGET, Drawn, supports_format,
 };
+pub use lode_dom::NodeId;
 pub use plan::{Layer, LayerKind, MainThreadReason, Mode, Plan};
 pub use scene::{
     DeviceRect, MAX_VIEWPORT, RASTER_MARGIN, RasteredTile, Scene, TILE_SIZE, TileKey, Viewport,

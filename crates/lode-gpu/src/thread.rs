@@ -13,9 +13,9 @@
 //! tiles a scroll left behind before a raster thread took them are dropped.
 
 use crate::plan::LayerKind;
-use crate::scene::{RasteredTile, Scene, TILE_SIZE, TileKey, Viewport};
+use crate::scene::{BoxScroll, RasteredTile, Scene, TILE_SIZE, TileKey, Viewport};
 use crate::surface::{Presented, WindowSurface};
-use crate::{Composited, Compositor, Drawn, GpuError};
+use crate::{Composited, Compositor, Drawn, GpuError, NodeId};
 use lode_text::FontContext;
 use std::collections::{HashSet, VecDeque};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -98,6 +98,19 @@ pub enum CompositorEvent {
         /// carry it as [`Commit::seen`].
         seq: u64,
     },
+    /// The thread scrolled the container of a scroll layer (`lode_paint::ScrollLayer`) to
+    /// `(scroll_x, scroll_y)` device px: tell the view (`View::scroll_layer_to`, in CSS px).
+    BoxScrolled {
+        /// The container's element.
+        node: lode_dom::NodeId,
+        /// Its new horizontal offset in device px.
+        scroll_x: i32,
+        /// Its new vertical offset in device px.
+        scroll_y: i32,
+        /// Counts the thread's scrolls (of the page and of boxes alike) from 1, as for
+        /// [`CompositorEvent::Scrolled`].
+        seq: u64,
+    },
     /// A wheel sent with [`CompositorThread::wheel_at`]: `taken` when the thread scrolled for it
     /// (or would have, at the end of the page; pass it on to the page's passive listeners),
     /// otherwise the view must handle it (it is over a [`Commit::wheel_regions`] box, or the
@@ -108,6 +121,8 @@ pub enum CompositorEvent {
         x: i32,
         /// Where the pointer was.
         y: i32,
+        /// The horizontal delta.
+        dx: i32,
         /// The vertical delta.
         dy: i32,
         /// The thread scrolled for it.
@@ -133,6 +148,7 @@ enum Msg {
     WheelAt {
         x: i32,
         y: i32,
+        dx: i32,
         dy: i32,
         smooth: bool,
     },
@@ -212,7 +228,10 @@ impl RasterQueue {
                 continue;
             }
             let kind = job.0.plan().layers.get(key.layer as usize).map(|l| l.kind);
-            if matches!(kind, Some(LayerKind::Document | LayerKind::Sticky)) {
+            if matches!(
+                kind,
+                Some(LayerKind::Document | LayerKind::Sticky | LayerKind::Scroll)
+            ) {
                 if visible.contains(&key) {
                     front.push(vec![key]);
                 } else {
@@ -345,6 +364,7 @@ impl CompositorThread {
                     sticky_regions: Vec::new(),
                     viewport_regions: Vec::new(),
                     scrolls: 0,
+                    boxes: BoxScroll::new(),
                     fonts: None,
                     requested: HashSet::new(),
                     raster: queue,
@@ -352,6 +372,7 @@ impl CompositorThread {
                     waker,
                     failed: false,
                     glide: None,
+                    box_glide: None,
                 };
                 state.run(rx);
             })
@@ -395,23 +416,27 @@ impl CompositorThread {
     /// the page unless the point is over a [`Commit::wheel_regions`] box, and reports what it
     /// did with [`CompositorEvent::Wheel`].
     pub fn wheel_at(&self, x: i32, y: i32, dy: i32) {
-        let _ = self.tx.send(Msg::WheelAt {
-            x,
-            y,
-            dy,
-            smooth: false,
-        });
+        self.wheel(x, y, 0, dy, false);
     }
 
     /// As [`wheel_at`](Self::wheel_at), but the page glides to its new offset over
     /// [`SMOOTH_SCROLL`] (for a wheel that moves in lines). Another wheel while it glides adds
     /// to where it is going.
     pub fn smooth_wheel_at(&self, x: i32, y: i32, dy: i32) {
+        self.wheel(x, y, 0, dy, true);
+    }
+
+    /// A wheel of `(dx, dy)` device px at the viewport point `(x, y)`, gliding when `smooth`,
+    /// as [`wheel_at`](Self::wheel_at) and [`smooth_wheel_at`](Self::smooth_wheel_at). The
+    /// thread scrolls a scroll layer under the pointer along both axes; it hands a sideways
+    /// wheel that moves no box to the view.
+    pub fn wheel(&self, x: i32, y: i32, dx: i32, dy: i32, smooth: bool) {
         let _ = self.tx.send(Msg::WheelAt {
             x,
             y,
+            dx,
             dy,
-            smooth: true,
+            smooth,
         });
     }
 
@@ -464,8 +489,11 @@ struct State {
     sticky_regions: Vec<((i32, i32, i32, i32), lode_layout::StickyShift)>,
     /// The last commit's [`Commit::viewport_wheel_regions`].
     viewport_regions: Vec<(i32, i32, i32, i32)>,
-    /// Scrolls this thread made (the `seq` of the last [`CompositorEvent::Scrolled`]).
+    /// Scrolls this thread made (the `seq` of the last [`CompositorEvent::Scrolled`] or
+    /// [`CompositorEvent::BoxScrolled`]).
     scrolls: u64,
+    /// Where this thread scrolled scroll layers to, until the view has seen it.
+    boxes: BoxScroll,
     fonts: Option<Arc<FontContext>>,
     /// Tiles queued for or taken by a raster thread, and not back yet.
     requested: HashSet<TileKey>,
@@ -475,6 +503,25 @@ struct State {
     failed: bool,
     /// A smooth wheel scroll under way.
     glide: Option<Glide>,
+    /// A smooth wheel scroll of a scroll layer's box under way.
+    box_glide: Option<BoxGlide>,
+}
+
+/// [`Glide`]s of the box `node` along each axis (device px within the box); `last` is the
+/// offset they last set.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BoxGlide {
+    node: NodeId,
+    x: Glide,
+    y: Glide,
+    last: (i32, i32),
+}
+
+impl BoxGlide {
+    /// Where the glide is going.
+    fn to(&self) -> (i32, i32) {
+        (self.x.to, self.y.to)
+    }
 }
 
 /// A scroll from `from` to `to` (device px) over [`SMOOTH_SCROLL`] from `start`.
@@ -517,16 +564,17 @@ impl State {
                 .compositor
                 .scene()
                 .is_some_and(|s| s.animating(Instant::now()));
-            let first = match self.glide.is_some() || motion {
-                true => match rx.recv_timeout(ANIMATION_TICK) {
+            let first = if self.glide.is_some() || self.box_glide.is_some() || motion {
+                match rx.recv_timeout(ANIMATION_TICK) {
                     Ok(msg) => Some(msg),
                     Err(mpsc::RecvTimeoutError::Timeout) => None,
                     Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                },
-                false => match rx.recv() {
+                }
+            } else {
+                match rx.recv() {
                     Ok(msg) => Some(msg),
                     Err(_) => return,
-                },
+                }
             };
             // Take everything queued, so a burst of wheel events makes one frame.
             let mut batch: Vec<Msg> = first.into_iter().collect();
@@ -540,7 +588,13 @@ impl State {
                         draw = true;
                     }
                     Msg::ScrollBy(dy) => draw |= self.scroll_by(dy),
-                    Msg::WheelAt { x, y, dy, smooth } => draw |= self.wheel_at(x, y, dy, smooth),
+                    Msg::WheelAt {
+                        x,
+                        y,
+                        dx,
+                        dy,
+                        smooth,
+                    } => draw |= self.wheel_at(x, y, (dx, dy), smooth),
                     Msg::Glide(dy) => self.glide_by(dy),
                     Msg::Resize(w, h) => {
                         self.size = (w, h);
@@ -572,14 +626,57 @@ impl State {
 
     /// Moves a glide on to where it is at `now`; whether the offset changed.
     fn step(&mut self, now: Instant) -> bool {
-        let Some(glide) = self.glide else {
+        let mut moved = false;
+        if let Some(b) = self.box_glide {
+            let ((x, x_done), (y, y_done)) = (b.x.at(now), b.y.at(now));
+            self.box_glide = (!(x_done && y_done)).then_some(BoxGlide { last: (x, y), ..b });
+            moved |= self.set_box(b.node, (x, y));
+        }
+        if let Some(glide) = self.glide {
+            let (y, done) = glide.at(now);
+            if done {
+                self.glide = None;
+            }
+            moved |= self.scroll_to(y);
+        }
+        moved
+    }
+
+    /// Ends a box glide at its goal; whether the offset changed.
+    fn finish_box_glide(&mut self) -> bool {
+        match self.box_glide.take() {
+            Some(b) => self.set_box(b.node, b.to()),
+            None => false,
+        }
+    }
+
+    /// Scrolls the scroll layer of `node` to `(x, y)` (device px, within its range) and reports
+    /// it; whether the offset changed. `false` when no layer of the scene is that box's.
+    fn set_box(&mut self, node: NodeId, (x, y): (i32, i32)) -> bool {
+        let Some(scene) = self.compositor.scene().cloned() else {
             return false;
         };
-        let (y, done) = glide.at(now);
-        if done {
-            self.glide = None;
+        let Some(layer) = (0..scene.plan().layers.len())
+            .find(|&i| scene.scroll_layer(i).is_some_and(|s| s.node == node))
+        else {
+            self.box_glide = self.box_glide.filter(|b| b.node != node);
+            return false;
+        };
+        let (max_x, max_y) = scene.box_max(layer);
+        let to = (x.clamp(0, max_x), y.clamp(0, max_y));
+        if to == scene.box_offset(layer, &self.boxes) {
+            return false;
         }
-        self.scroll_to(y)
+        self.boxes.insert(node, to);
+        self.compositor.set_box_scroll(self.boxes.clone());
+        self.scrolls += 1;
+        let _ = self.events.send(CompositorEvent::BoxScrolled {
+            node,
+            scroll_x: to.0,
+            scroll_y: to.1,
+            seq: self.scrolls,
+        });
+        true
     }
 
     fn commit(&mut self, c: Commit) {
@@ -590,8 +687,40 @@ impl State {
         if !same {
             self.requested.clear();
         }
+        let scene = Arc::clone(&c.scene);
         self.compositor.set_scene(c.scene);
         self.fonts = c.fonts;
+        if let Some(fonts) = self.fonts.clone() {
+            self.compositor.prepare_masks(&fonts);
+        }
+        // The boxes this thread scrolled stay where it put them until the view has seen it
+        // (within their new range); after that the commit's offsets lead.
+        if c.seen >= self.scrolls || c.scroll_limit.is_none() {
+            self.boxes.clear();
+            // A view that moved a gliding box elsewhere (or lost it) stops the glide.
+            if let Some(b) = self.box_glide {
+                let painted = (0..scene.plan().layers.len())
+                    .find(|&i| scene.scroll_layer(i).is_some_and(|s| s.node == b.node))
+                    .map(|i| scene.box_offset(i, &self.boxes));
+                let moved =
+                    |(x, y): (i32, i32)| (x - b.last.0).abs() > 1 || (y - b.last.1).abs() > 1;
+                if c.scroll_limit.is_none() || painted.is_none_or(moved) {
+                    self.box_glide = None;
+                }
+            }
+        } else if !self.boxes.is_empty() {
+            let mut kept = BoxScroll::new();
+            for i in 0..scene.plan().layers.len() {
+                if let Some(node) = scene.scroll_layer(i).map(|s| s.node)
+                    && let Some(&(x, y)) = self.boxes.get(&node)
+                {
+                    let (max_x, max_y) = scene.box_max(i);
+                    kept.insert(node, (x.clamp(0, max_x), y.clamp(0, max_y)));
+                }
+            }
+            self.boxes = kept;
+        }
+        self.compositor.set_box_scroll(self.boxes.clone());
         self.limit = c.scroll_limit;
         self.regions = c.wheel_regions;
         self.sticky_regions = c.sticky_wheel_regions;
@@ -617,7 +746,7 @@ impl State {
 
     /// A wheel at the viewport point `(x, y)`: scrolls unless the view must take it; whether
     /// the offset changed.
-    fn wheel_at(&mut self, x: i32, y: i32, dy: i32, smooth: bool) -> bool {
+    fn wheel_at(&mut self, x: i32, y: i32, (dx, dy): (i32, i32), smooth: bool) -> bool {
         let (px, py) = (
             x as i64 + self.scroll.0 as i64,
             y as i64 + self.scroll.1 as i64,
@@ -634,10 +763,98 @@ impl State {
                 // Rounded as the rasterizer rounds the box's shift.
                 inside(r, shift.at(self.scroll.1 as f32).round() as i64)
             });
+        let wheel = |taken| CompositorEvent::Wheel {
+            x,
+            y,
+            dx,
+            dy,
+            taken,
+        };
+        // A scroll layer under the pointer scrolls first, on this thread; at its end the wheel
+        // goes on to the page unless the box keeps it.
+        if self.limit.is_some()
+            && let Some(scene) = self.compositor.scene().cloned()
+            && let Some(layer) = scene.scroll_layer_at(x, y, self.scroll)
+            && let Some(box_) = scene.scroll_layer(layer).copied()
+        {
+            // Another box's glide ends where it was going.
+            let mut moved = false;
+            if self.box_glide.is_some_and(|b| b.node != box_.node) {
+                moved = self.finish_box_glide();
+            }
+            let now = scene.box_offset(layer, &self.boxes);
+            let from = self.box_glide.map_or(now, |b| b.to());
+            let (max_x, max_y) = scene.box_max(layer);
+            let to = (
+                from.0.saturating_add(dx).clamp(0, max_x),
+                from.1.saturating_add(dy).clamp(0, max_y),
+            );
+            if to != from {
+                let _ = self.events.send(wheel(true));
+                if smooth {
+                    let start = Instant::now();
+                    let glide = |from, to| Glide { from, to, start };
+                    self.box_glide = Some(BoxGlide {
+                        node: box_.node,
+                        x: glide(now.0, to.0),
+                        y: glide(now.1, to.1),
+                        last: now,
+                    });
+                } else {
+                    self.box_glide = None;
+                    moved |= self.set_box(box_.node, to);
+                }
+                // The vertical part of a diagonal wheel that the box cannot take (a carousel)
+                // goes on to the page, as browsers chain each axis; a sideways part the box
+                // cannot take is dropped (the page does not scroll sideways here).
+                if dy != 0 && to.1 == from.1 && box_.chain && !over_box && scene.threaded() {
+                    if smooth {
+                        self.glide_by(dy);
+                    } else {
+                        moved |= self.scroll_by(dy);
+                    }
+                }
+                return moved;
+            }
+            // The page does not scroll sideways on this thread: the view takes a sideways
+            // wheel the box cannot move with (and follows `overscroll-behavior-x`).
+            if dx != 0 {
+                let _ = self.events.send(wheel(false));
+                return moved;
+            }
+            if !box_.chain {
+                let _ = self.events.send(wheel(true));
+                return moved;
+            }
+            // At its end the wheel chains on as if there were no layer: to the view when a
+            // region is under the pointer (the box's own, whose chain the view follows).
+            return self.page_wheel(x, y, (0, dy), smooth, over_box) | moved;
+        }
+        self.page_wheel(x, y, (dx, dy), smooth, over_box)
+    }
+
+    /// The page's part of [`wheel_at`](Self::wheel_at): scrolls unless the pointer is
+    /// `over_box` (the view must take the wheel); whether the offset changed.
+    /// A sideways wheel (`dx` other than 0) goes to the view.
+    fn page_wheel(
+        &mut self,
+        x: i32,
+        y: i32,
+        (dx, dy): (i32, i32),
+        smooth: bool,
+        over_box: bool,
+    ) -> bool {
         let taken = !over_box
+            && dx == 0
             && self.limit.is_some()
             && self.compositor.scene().is_some_and(|s| s.threaded());
-        let _ = self.events.send(CompositorEvent::Wheel { x, y, dy, taken });
+        let _ = self.events.send(CompositorEvent::Wheel {
+            x,
+            y,
+            dx,
+            dy,
+            taken,
+        });
         if !taken {
             return false;
         }

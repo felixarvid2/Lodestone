@@ -15,6 +15,7 @@ lode-paint.workspace = true
 lode-layout.workspace = true
 lode-text.workspace = true
 lode-css.workspace = true
+lode-dom.workspace = true
 wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "vulkan", "gles", "metal", "dx12"] }
 pollster = "0.4"
 

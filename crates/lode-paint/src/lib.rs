@@ -106,7 +106,7 @@ mod mask;
 mod png_encode;
 pub mod transform;
 
-pub use damage::{Damage, DamageRect, damage, paint_bounds};
+pub use damage::{Damage, DamageRect, damage, paint_bounds, paint_rects_in};
 
 pub use background::MAX_TILE_SIZE;
 pub use border_image::MAX_BORDER_IMAGE_TILES;
@@ -351,6 +351,25 @@ impl CornerRadii {
             bottom_left: r(self.bottom_left, w.left, w.bottom),
         }
     }
+}
+
+/// A scroll container whose content is painted unscrolled in a [`DisplayItem::PushScroll`]
+/// group, for the rasterizer (or a compositor) to move.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollLayer {
+    /// The container's element.
+    pub node: lode_dom::NodeId,
+    /// The scroll offset the list shows, in CSS px (`x` to the right, `y` down).
+    pub offset: Point,
+    /// The container's overflow clip rectangle (its padding box), in document px.
+    pub port: Rect,
+    /// The greatest horizontal offset, in CSS px (0 when the user cannot scroll it sideways).
+    pub max_x: f32,
+    /// The greatest vertical offset, in CSS px (0 when the user cannot scroll it up and down).
+    pub max_y: f32,
+    /// A vertical wheel that cannot move the container further scrolls the page
+    /// (`overscroll-behavior-y: auto`).
+    pub chain: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -614,6 +633,20 @@ pub enum DisplayItem {
     },
     /// Ends the innermost open [`DisplayItem::PushSticky`]. An unmatched pop is ignored.
     PopSticky,
+    /// Starts the content of a scroll container that a compositor may scroll by itself
+    /// ([`ScrollLayer`]): everything painted until the matching [`DisplayItem::PopScroll`] is
+    /// at its place for scroll offset zero, and the rasterizer moves it up and left by
+    /// `scroll.offset` (rounded to whole device pixels), so a compositor can draw the same
+    /// content at another offset. The group sits right inside the container's overflow clip
+    /// (`PushClip` of [`ScrollLayer::port`]), once for each run of the container's content
+    /// (its block backgrounds, its inline content, each positioned descendant). Lists built by
+    /// [`build_display_list_with_layers`] put one only around the content of a container the
+    /// caller named.
+    PushScroll {
+        scroll: ScrollLayer,
+    },
+    /// Ends the innermost open [`DisplayItem::PushScroll`]. An unmatched pop is ignored.
+    PopScroll,
     /// Starts a filter group: everything painted until the matching
     /// [`DisplayItem::PopFilter`] (in the same coordinates as the items around it) is painted
     /// into an offscreen surface, run through `filters` in order (Filter Effects 1) and
@@ -860,6 +893,8 @@ struct ListBuilder {
     fixed_blocked: usize,
     /// The vertical shifts of the sticky boxes the rasterizer places, by node.
     sticky: HashMap<lode_dom::NodeId, lode_layout::StickyShift>,
+    /// The scroll containers whose content the rasterizer moves, by node.
+    scrollers: HashMap<lode_dom::NodeId, ScrollLayer>,
 }
 
 /// Most outline rings painted for inline element fragments (one per line fragment of an inline
@@ -1107,6 +1142,20 @@ impl ListBuilder {
         self.items.push(DisplayItem::PushSticky { shift });
     }
 
+    /// Opens a scroll group (see [`DisplayItem::PushScroll`]). Like a sticky group, nothing
+    /// inside is culled against the outer clips here: the compositor scrolls the content
+    /// into them.
+    fn push_scroll(&mut self, scroll: ScrollLayer) {
+        self.saved_clips.push(std::mem::take(&mut self.clips));
+        if self.record_hits {
+            self.hit_open.push((self.hits.len(), None));
+            self.hits.push(DisplayItem::PushScroll { scroll });
+            self.hit_owners.push(None);
+        }
+        self.open.push((self.items.len(), None));
+        self.items.push(DisplayItem::PushScroll { scroll });
+    }
+
     /// Opens a filter group. Like a transform group it hides the outer clips from the items
     /// inside (they may blur into the clip from outside it); the clip applies to the result.
     /// Hit testing is unaffected (filters do not move content), so nothing is recorded.
@@ -1182,7 +1231,8 @@ impl ListBuilder {
             return;
         };
         let sticky = matches!(self.items.get(idx), Some(DisplayItem::PushSticky { .. }));
-        if sticky || matches!(self.items.get(idx), Some(DisplayItem::PushFixed)) {
+        let scroll = matches!(self.items.get(idx), Some(DisplayItem::PushScroll { .. }));
+        if sticky || scroll || matches!(self.items.get(idx), Some(DisplayItem::PushFixed)) {
             self.clips = self.saved_clips.pop().unwrap_or_default();
             let hit_group = if self.record_hits {
                 self.hit_open.pop()
@@ -1196,6 +1246,8 @@ impl ListBuilder {
             }
             let pop = if sticky {
                 DisplayItem::PopSticky
+            } else if scroll {
+                DisplayItem::PopScroll
             } else {
                 DisplayItem::PopFixed
             };
@@ -1459,6 +1511,8 @@ enum Work<'a> {
     PopFixed,
     /// Ends a sticky group.
     PopSticky,
+    /// Ends a scroll group.
+    PopScroll,
     PopLayer,
     PopTransform,
     PopFilter,
@@ -1810,6 +1864,7 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
         &BackgroundImages::new(),
         &FrameMap::new(),
         &HashMap::new(),
+        &HashMap::new(),
     )
     .0
 }
@@ -1879,7 +1934,21 @@ pub fn build_display_list_with_sticky(
     frames: &FrameMap,
     sticky: &HashMap<lode_dom::NodeId, lode_layout::StickyShift>,
 ) -> (DisplayList, HitMap) {
-    let (list, hits) = build_lists(tree, true, images, frames, sticky);
+    build_display_list_with_layers(tree, images, frames, sticky, &HashMap::new())
+}
+
+/// [`build_display_list_with_sticky`] that also paints the content of each container in
+/// `scrollers` unscrolled, in [`DisplayItem::PushScroll`] groups that the rasterizer (and the
+/// hit map) moves by the container's offset. The tree must leave those containers
+/// unscrolled ([`lode_layout::apply_scroll`] without them).
+pub fn build_display_list_with_layers(
+    tree: &lode_layout::LayoutTree,
+    images: &BackgroundImages,
+    frames: &FrameMap,
+    sticky: &HashMap<lode_dom::NodeId, lode_layout::StickyShift>,
+    scrollers: &HashMap<lode_dom::NodeId, ScrollLayer>,
+) -> (DisplayList, HitMap) {
+    let (list, hits) = build_lists(tree, true, images, frames, sticky, scrollers);
     (list, hits.unwrap_or_default())
 }
 
@@ -1889,6 +1958,7 @@ fn build_lists(
     images: &BackgroundImages,
     frames: &FrameMap,
     sticky: &HashMap<lode_dom::NodeId, lode_layout::StickyShift>,
+    scrollers: &HashMap<lode_dom::NodeId, ScrollLayer>,
 ) -> (DisplayList, Option<HitMap>) {
     let mut motion = Vec::new();
     let mut out = ListBuilder {
@@ -1912,6 +1982,7 @@ fn build_lists(
         inline_stops: MAX_INLINE_GRADIENT_STOPS,
         fixed_blocked: 0,
         sticky: sticky.clone(),
+        scrollers: scrollers.clone(),
     };
     let mut stack: Vec<Work> = tree
         .root
@@ -2242,7 +2313,7 @@ fn build_lists(
                     });
                 }
             }
-            Work::PopSticky => out.pop_group(),
+            Work::PopSticky | Work::PopScroll => out.pop_group(),
             Work::PopLayer
             | Work::PopTransform
             | Work::PopFilter
@@ -2492,6 +2563,9 @@ fn paint_head<'a>(
 /// corners and clips on both axes, the rounded padding edge.
 #[derive(Clone)]
 struct OverflowClip {
+    /// The clipping box's element: a scroll group opens inside the clip when it is one of
+    /// the builder's `scrollers`.
+    node: Option<lode_dom::NodeId>,
     rect: Rect,
     /// The padding edge with the inner radii (CSS Backgrounds 3 §5.3: the outer radii minus the
     /// border widths, floored at 0); `None` for square corners.
@@ -2547,7 +2621,11 @@ fn overflow_clip(b: &lode_layout::LayoutBox, d: &lode_layout::Dimensions) -> Ove
             })
         })
         .flatten();
-    OverflowClip { rect, shape }
+    OverflowClip {
+        node: b.node,
+        rect,
+        shape,
+    }
 }
 
 /// The `overflow-clip-margin` of `b` in px for the rounded shape: it only
@@ -2570,6 +2648,13 @@ fn push_overflow_clip<'a>(out: &mut ListBuilder, stack: &mut Vec<Work<'a>>, c: &
     if let Some(shape) = &c.shape {
         out.push_clip_path(shape.clone());
         stack.push(Work::PopClipPath);
+    }
+    if let Some(scroll) = c.node.and_then(|n| out.scrollers.get(&n)).copied() {
+        out.push_scroll(ScrollLayer {
+            port: c.rect,
+            ..scroll
+        });
+        stack.push(Work::PopScroll);
     }
 }
 
@@ -7238,7 +7323,11 @@ impl HitMap {
                     let dy = shift.at(sy);
                     points.push(point.map(|(px, py)| (px, py - dy)));
                 }
-                DisplayItem::PopTransform | DisplayItem::PopSticky => {
+                DisplayItem::PushScroll { scroll } => {
+                    let (dx, dy) = scroll_offset(scroll);
+                    points.push(point.map(|(px, py)| (px + dx, py + dy)));
+                }
+                DisplayItem::PopTransform | DisplayItem::PopSticky | DisplayItem::PopScroll => {
                     if points.len() > 1 {
                         points.pop();
                     }
@@ -7370,6 +7459,8 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
         | DisplayItem::PopFixed
         | DisplayItem::PushSticky { .. }
         | DisplayItem::PopSticky
+        | DisplayItem::PushScroll { .. }
+        | DisplayItem::PopScroll
         | DisplayItem::PushFilter { .. }
         | DisplayItem::PopFilter
         | DisplayItem::PushBackdropFilter { .. }
@@ -7620,11 +7711,21 @@ fn transform_groups(items: &[DisplayItem]) -> Vec<TransformGroup> {
                 }
                 depth += 1;
             }
+            // A scroll group paints inside its container's scrollport, at any offset (the
+            // damage); `DisplayIndex` visits its items always.
+            DisplayItem::PushScroll { scroll } => {
+                if depth == 0 {
+                    start = i;
+                    extent = of(scroll.port);
+                }
+                depth += 1;
+            }
             DisplayItem::PopTransform
             | DisplayItem::PopFilter
             | DisplayItem::PopBackdropFilter
             | DisplayItem::PopFixed
             | DisplayItem::PopSticky
+            | DisplayItem::PopScroll
                 if depth > 0 =>
             {
                 depth -= 1;
@@ -7696,7 +7797,17 @@ impl DisplayIndex {
     pub fn build(list: &DisplayList) -> DisplayIndex {
         let mut always = Vec::new();
         let mut entries: Vec<(f32, f32, u32)> = Vec::new();
-        let groups = transform_groups(&list.items);
+        let mut groups = transform_groups(&list.items);
+        // A compositor paints a scroll group's content unscrolled, outside its scrollport (a
+        // scroll layer's tiles): its items are always visited, like a sticky group's.
+        for g in &mut groups {
+            if matches!(
+                list.items.get(g.start),
+                Some(DisplayItem::PushScroll { .. })
+            ) {
+                (g.top, g.bottom) = (f32::NAN, f32::NAN);
+            }
+        }
         let mut group = 0;
         for (i, item) in list.items.iter().enumerate() {
             while groups.get(group).is_some_and(|g| g.end < i) {
@@ -7905,9 +8016,10 @@ pub struct RasterScope {
     /// the surface itself in a frame (`(0, 0)`). A compositor painting a margin around the
     /// viewport passes minus the margin. Non-finite components count as 0.
     pub canvas_offset: Point,
-    /// Clips the range starts inside: the indices of their `PushClip` items (before the range,
-    /// outermost first), applied before the range is painted. A compositor that cuts a layer out
-    /// of clip groups draws it in them this way; their pops may be in the range.
+    /// Clips the range starts inside: the indices of their `PushClip` and `PushClipPath` items
+    /// (before the range, outermost first), applied before the range is painted. A compositor
+    /// that cuts a layer out of clip groups draws it in them this way; their pops may be in the
+    /// range.
     pub opens: Vec<usize>,
 }
 
@@ -7949,6 +8061,12 @@ struct FixedOuter {
     ts: Transform,
     view: [f32; 4],
     clips: Option<Vec<ClipEntry>>,
+}
+
+/// The offset a scroll group moves its content by (CSS px), 0 for a non-finite one.
+pub fn scroll_offset(scroll: &ScrollLayer) -> (f32, f32) {
+    let f = |v: f32| if v.is_finite() { v } else { 0.0 };
+    (f(scroll.offset.x), f(scroll.offset.y))
 }
 
 /// How far down (CSS px, a whole number of device pixels at `scale`) a sticky group with
@@ -8036,7 +8154,12 @@ fn rasterize_inner(
         .opens
         .iter()
         .filter_map(|&i| list.items.get(i))
-        .filter(|item| matches!(item, DisplayItem::PushClip { .. }));
+        .filter(|item| {
+            matches!(
+                item,
+                DisplayItem::PushClip { .. } | DisplayItem::PushClipPath { .. }
+            )
+        });
     let items: Box<dyn Iterator<Item = &DisplayItem>> = match &visible {
         Some(v) => Box::new(
             opens.chain(
@@ -8120,7 +8243,24 @@ fn rasterize_inner(
                 base_ts = base_ts.pre_translate(0.0, dy);
                 continue;
             }
-            DisplayItem::PopFixed | DisplayItem::PopSticky => {
+            DisplayItem::PushScroll { scroll } => {
+                // The group's items are where the container is not scrolled: drawn up and left
+                // by its offset (whole device pixels), the page is scrolled that much more.
+                let snap = |v: f32| (v * scale).round() / scale;
+                let (ox, oy) = scroll_offset(scroll);
+                let (dx, dy) = (snap(ox), snap(oy));
+                fixed.push(FixedOuter {
+                    scroll: (sx, sy),
+                    ts: base_ts,
+                    view: [vx0, vy0, vx1, vy1],
+                    clips: None,
+                });
+                (sx, sy) = (sx + dx, sy + dy);
+                (vx0, vy0, vx1, vy1) = (vx0 + dx, vy0 + dy, vx1 + dx, vy1 + dy);
+                base_ts = base_ts.pre_translate(-dx, -dy);
+                continue;
+            }
+            DisplayItem::PopFixed | DisplayItem::PopSticky | DisplayItem::PopScroll => {
                 if let Some(outer) = fixed.pop() {
                     (sx, sy) = outer.scroll;
                     base_ts = outer.ts;
@@ -8247,6 +8387,8 @@ fn rasterize_inner(
             | DisplayItem::PopFixed
             | DisplayItem::PushSticky { .. }
             | DisplayItem::PopSticky
+            | DisplayItem::PushScroll { .. }
+            | DisplayItem::PopScroll
             | DisplayItem::PushFilter { .. }
             | DisplayItem::PopFilter
             | DisplayItem::PushBackdropFilter { .. }
@@ -9145,6 +9287,8 @@ mod tests {
                 DisplayItem::PopFixed => "popfixed".into(),
                 DisplayItem::PushSticky { .. } => "pushsticky".into(),
                 DisplayItem::PopSticky => "popsticky".into(),
+                DisplayItem::PushScroll { .. } => "pushscroll".into(),
+                DisplayItem::PopScroll => "popscroll".into(),
                 DisplayItem::PushFilter { .. } => "pushfilter".into(),
                 DisplayItem::PopFilter => "popfilter".into(),
                 DisplayItem::PushBackdropFilter { .. } => "pushbackdropfilter".into(),
