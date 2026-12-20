@@ -107,9 +107,9 @@ use crate::{
     Direction, Display, FlexBasis, FlexDirection, FlexWrap, Float, FontStyle, Gap, GenericFamily,
     Hyphens, JustifyContent, LengthPercentage, LengthPercentageAuto, LineHeight, ListStylePosition,
     ListStyleType, ObjectFit, Overflow, OverflowWrap, PointerEvents, Position, SizeKeyword,
-    TabSize, TextAlign, TextDecorationSkipInk, TextDecorationStyle, TextOrientation, TextOverflow,
-    TextTransform, TransformFunction, UnicodeBidi, UserSelect, VerticalAlign, Visibility,
-    WhiteSpaceCollapse, WordBreak, WritingMode,
+    TabSize, TextAlign, TextDecorationSkipInk, TextDecorationStyle, TextJustify, TextOrientation,
+    TextOverflow, TextTransform, TransformFunction, UnicodeBidi, UserSelect, VerticalAlign,
+    Visibility, WhiteSpaceCollapse, WordBreak, WritingMode,
 };
 
 /// The used values of a box (CSSOM §6.5: `width`, `height`, the margins, the paddings and the
@@ -1765,6 +1765,15 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         out
     }),
+    ("text-justify", |s, _| {
+        match s.text_justify {
+            TextJustify::Auto => "auto",
+            TextJustify::None => "none",
+            TextJustify::InterWord => "inter-word",
+            TextJustify::InterCharacter => "inter-character",
+        }
+        .into()
+    }),
     ("text-orientation", |s, _| {
         match s.text_orientation {
             TextOrientation::Mixed => "mixed",
@@ -2206,6 +2215,7 @@ mod tests {
             ("shape-outside", "none"),
             ("text-align-last", "auto"),
             ("text-decoration-thickness", "auto"),
+            ("text-justify", "auto"),
             ("text-emphasis-color", "rgb(0, 0, 0)"),
             ("text-emphasis-position", "over right"),
             ("text-emphasis-style", "none"),

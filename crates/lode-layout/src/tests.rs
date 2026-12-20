@@ -6,7 +6,7 @@
 use lode_css::{
     BoxSizing, Color, ComputedStyle, Display, Edges, LengthPercentage as LP,
     LengthPercentageAuto as LPA, LineHeight, Overflow, Position, StyledDocument, TabSize,
-    TextAlign, TextAlignLast, TextTransform, WhiteSpace,
+    TextAlign, TextAlignLast, TextJustify, TextTransform, WhiteSpace,
 };
 use lode_dom::{Document, NodeId};
 use lode_text::{
@@ -6836,6 +6836,294 @@ mod justify {
         // Lines end in forced breaks: text-align-last (auto) applies, i.e. start.
         assert_eq!(line_texts(pb), ["a b", "c d"]);
         assert_eq!(pb.lines[0].fragments[0].width, 24.0);
+    }
+
+    /// First-line glyph advances and width for `text` in `width` px with `text-align:
+    /// justify` and the given `text_justify` (fake metrics: 8px per character at 16px).
+    fn justified_first(justify: TextJustify, width: f32, text: &str) -> (Vec<f32>, f32) {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            text_block(width, |s| {
+                s.text_align = TextAlign::Justify;
+                s.text_justify = justify;
+            }),
+        );
+        d.text(p, text);
+        let t = d.layout();
+        let pb = get(&t, p);
+        let f = &pb.lines[0].fragments[0];
+        (f.glyphs.iter().map(|g| g.x_advance).collect(), f.width)
+    }
+
+    #[test]
+    fn inter_character_justifying_shared_cached_glyphs_leaves_the_cache_unchanged() {
+        // `inter-character` widens almost every glyph; the shared cache entries must be
+        // copied before they are changed, so a later layout at the same width is identical.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        for width in [80.0, 120.0, 200.0] {
+            let p = d.el(
+                body,
+                "p",
+                jblock(width, |s| s.text_justify = TextJustify::InterCharacter),
+            );
+            d.text(p, "aa bb cc dd aa bb cc dd ee aa bb cc dd");
+        }
+        let cache = crate::LayoutCache::new();
+        for w in [800.0, 300.0, 800.0] {
+            assert_eq!(
+                layout_cached_at(&d, w, &cache),
+                uncached_at(&d, w),
+                "width {w}"
+            );
+        }
+    }
+
+    #[test]
+    fn text_justify_values_stretch_the_justified_line() {
+        // "aa bb cc dd" is 64px in an 80px line: 16px of free space, spread over its two
+        // spaces (8px each) by `inter-word` and over the seven gaps between its eight
+        // clusters by `inter-character`.
+        let inter_word = [8.0, 8.0, 16.0, 8.0, 8.0, 16.0, 8.0, 8.0];
+        assert_eq!(
+            justified_first(TextJustify::InterWord, 80.0, "aa bb cc dd"),
+            (inter_word.to_vec(), 80.0)
+        );
+        // `auto` behaves as `inter-word` here.
+        assert_eq!(
+            justified_first(TextJustify::Auto, 80.0, "aa bb cc dd"),
+            (inter_word.to_vec(), 80.0)
+        );
+        // `none` turns justification off: the first line keeps its 64px width and advances.
+        assert_eq!(
+            justified_first(TextJustify::None, 80.0, "aa bb cc dd"),
+            (vec![8.0; 8], 64.0)
+        );
+        let extra = 16.0 / 7.0;
+        let mut character = vec![8.0 + extra; 7];
+        character.push(8.0);
+        let (advances, width) = justified_first(TextJustify::InterCharacter, 80.0, "aa bb cc dd");
+        assert_eq!(advances.len(), 8);
+        for (i, (got, want)) in advances.iter().zip(&character).enumerate() {
+            assert!((got - want).abs() < 1e-3, "glyph {i}: {got} != {want}");
+        }
+        assert!((width - 80.0).abs() < 1e-3, "width {width}");
+    }
+
+    #[test]
+    fn text_justify_inter_character_justifies_the_last_line_too() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            jblock(80.0, |s| {
+                s.text_justify = TextJustify::InterCharacter;
+                s.text_align_last = TextAlignLast::Justify;
+            }),
+        );
+        d.text(p, "aa bb cc");
+        let t = d.layout();
+        let pb = get(&t, p);
+        let f = &pb.lines[0].fragments[0];
+        assert!((f.width - 80.0).abs() < 1e-3, "width {}", f.width);
+        let extra = 16.0 / 7.0;
+        for (i, g) in f.glyphs.iter().enumerate() {
+            let want = if i == 7 { 8.0 } else { 8.0 + extra };
+            assert!((g.x_advance - want).abs() < 1e-3, "glyph {i}");
+        }
+    }
+
+    #[test]
+    fn text_justify_inter_character_works_between_ideographs() {
+        // Break opportunities between ideographs, no word separator at all: only
+        // `inter-character` stretches "一二" (16px) in the 20px first line of "一二三".
+        assert_eq!(
+            justified_first(TextJustify::InterWord, 20.0, "一二三"),
+            (vec![8.0, 8.0], 16.0)
+        );
+        assert_eq!(
+            justified_first(TextJustify::InterCharacter, 20.0, "一二三"),
+            (vec![12.0, 8.0], 20.0)
+        );
+    }
+
+    #[test]
+    fn text_justify_none_leaves_every_line_at_the_start() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            text_block(80.0, |s| {
+                s.text_align = TextAlign::Justify;
+                s.text_justify = TextJustify::None;
+            }),
+        );
+        d.text(p, "aa bb cc dd");
+        let t = d.layout();
+        let pb = get(&t, p);
+        assert_eq!(line_texts(pb), ["aa bb cc", "dd"]);
+        assert_eq!(pb.lines[0].fragments[0].width, 64.0);
+        assert_eq!(pb.lines[0].fragments[0].origin.x, 0.0);
+    }
+
+    #[test]
+    fn text_justify_inter_character_spans_inline_elements() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            jblock(80.0, |s| s.text_justify = TextJustify::InterCharacter),
+        );
+        d.text(p, "aa ");
+        let span = d.el(
+            p,
+            "span",
+            ComputedStyle {
+                background_color: Color::rgb(255, 0, 0),
+                ..inline()
+            },
+        );
+        d.text(span, "bb cc");
+        d.text(p, " dd ee");
+        let t = d.layout();
+        let pb = get(&t, p);
+        let l0 = &pb.lines[0];
+        // "aa bb cc" is 64px in 80px: eight clusters, seven gaps of 16/7 px.
+        assert_eq!(line_texts(pb)[0], "aa bb cc");
+        assert_eq!(right_edge(l0), 80.0);
+        let extra = 16.0 / 7.0;
+        let b = &l0.inline_boxes[0];
+        let span_frag = &l0.fragments[1];
+        // The span starts at its fragment. Before it are the "aa " piece's three clusters:
+        // two gaps inside it and one at the piece boundary (after the space).
+        assert_eq!(span_frag.origin.x, b.rect.x);
+        assert!(
+            (b.rect.x - (24.0 + 3.0 * extra)).abs() < 1e-3,
+            "span starts at {}",
+            b.rect.x
+        );
+        // The span's "bb cc" has four internal gaps; it ends at the line's right edge.
+        assert!(
+            (span_frag.width - (40.0 + 4.0 * extra)).abs() < 1e-3,
+            "span width {}",
+            span_frag.width
+        );
+        assert!(
+            (b.rect.x + b.rect.width - 80.0).abs() < 1e-3,
+            "span ends at {}",
+            b.rect.x + b.rect.width
+        );
+    }
+
+    /// Text system that shapes `e` + U+0301 as one cluster of two glyphs and `fi` as one
+    /// ligature glyph: the shaper's clusters and ligatures stay whole for justification.
+    struct ClusterText;
+
+    impl TextSystem for ClusterText {
+        fn select(&self, q: &FontQuery) -> FontId {
+            FakeText.select(q)
+        }
+        fn metrics(&self, f: FontId, size: f32) -> FontMetrics {
+            FakeText.metrics(f, size)
+        }
+        fn decoration_metrics(&self, f: FontId, size: f32) -> DecorationMetrics {
+            FakeText.decoration_metrics(f, size)
+        }
+        fn break_opportunities(&self, text: &str) -> Vec<BreakOpportunity> {
+            FakeText.break_opportunities(text)
+        }
+        fn shape(&self, font: FontId, size: f32, text: &str) -> ShapedRun {
+            let mut glyphs = Vec::new();
+            let mut chars = text.char_indices().peekable();
+            let mut width = 0.0;
+            let mut cluster = 0usize;
+            while let Some((i, c)) = chars.next() {
+                if c == '\u{0301}' {
+                    glyphs.push(ShapedGlyph {
+                        font,
+                        glyph_id: 1,
+                        cluster: cluster as u32,
+                        x_advance: 0.0,
+                        x_offset: 0.0,
+                        y_offset: 0.0,
+                    });
+                    continue;
+                }
+                cluster = i;
+                if c == 'f' && chars.peek().is_some_and(|&(_, n)| n == 'i') {
+                    chars.next();
+                    let advance = size;
+                    width += advance;
+                    glyphs.push(ShapedGlyph {
+                        font,
+                        glyph_id: 2,
+                        cluster: i as u32,
+                        x_advance: advance,
+                        x_offset: 0.0,
+                        y_offset: 0.0,
+                    });
+                    continue;
+                }
+                let advance = 0.5 * size;
+                width += advance;
+                glyphs.push(ShapedGlyph {
+                    font,
+                    glyph_id: 1,
+                    cluster: i as u32,
+                    x_advance: advance,
+                    x_offset: 0.0,
+                    y_offset: 0.0,
+                });
+            }
+            ShapedRun { glyphs, width }
+        }
+    }
+
+    /// First-line advances and width of `text` in `width` px with [`ClusterText`].
+    fn clustered_first(justify: TextJustify, width: f32, text: &str) -> (Vec<f32>, f32) {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            text_block(width, |s| {
+                s.text_align = TextAlign::Justify;
+                s.text_justify = justify;
+            }),
+        );
+        d.text(p, text);
+        let tree = layout_with(&d.doc, &d.styles, &ClusterText, VIEWPORT, None).into_absolute();
+        let pb = get(&tree, p);
+        let f = &pb.lines[0].fragments[0];
+        (f.glyphs.iter().map(|g| g.x_advance).collect(), f.width)
+    }
+
+    #[test]
+    fn text_justify_inter_character_keeps_clusters_and_ligatures_whole() {
+        // "e\u{301}x e\u{301}x": "e\u{301}" is one cluster (base 8px, mark 0px), "x" one.
+        // In a 24px line the first word is 16px: the 8px of free space go after the
+        // combining cluster (on the mark), never between the base and its mark.
+        assert_eq!(
+            clustered_first(TextJustify::InterCharacter, 24.0, "e\u{301}x e\u{301}x"),
+            (vec![8.0, 8.0, 8.0], 24.0)
+        );
+        // "fi" shapes as one 16px ligature glyph. In "fix x" the first line "fix" is 24px
+        // in 32px: the 8px go after the ligature, not inside it.
+        assert_eq!(
+            clustered_first(TextJustify::InterCharacter, 32.0, "fix x"),
+            (vec![24.0, 8.0], 32.0)
+        );
+        // `inter-word` finds no separator on "fix" and leaves the line at 24px.
+        assert_eq!(
+            clustered_first(TextJustify::InterWord, 32.0, "fix x"),
+            (vec![16.0, 8.0], 24.0)
+        );
     }
 
     #[test]
