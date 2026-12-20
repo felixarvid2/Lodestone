@@ -444,9 +444,11 @@ fn the_policy_applies_to_the_chosen_url_only() {
 
 // Alt text.
 
-/// Whether any pixel of the top `rows` rows is dark.
+/// Look for the dark label itself. The icon has low red values in its
+/// mountain silhouette, but none of its pixels are dark on all channels.
 fn has_ink(f: &Frame, rows: u32) -> bool {
-    (0..rows.min(f.height)).any(|y| (0..f.width).any(|x| px(f, x, y)[0] < 100))
+    (0..rows.min(f.height))
+        .any(|y| (0..f.width).any(|x| px(f, x, y)[..3].iter().all(|&channel| channel < 100)))
 }
 
 fn alt_page(img: &str) -> String {
@@ -533,9 +535,13 @@ fn a_pending_http_image_shows_no_alt_until_it_fails() {
         Url::parse("http://example.test/").unwrap(),
     );
     assert_eq!(v.pending_subresources(), 1);
-    assert!(!has_ink(&v.render(), 40), "loading is not broken");
+    let pending = v.render();
+    assert!(!has_ink(&pending, 40), "loading is not broken");
+    assert!(near(px(&pending, 5, 5), WHITE));
     settle(&mut v);
-    assert!(has_ink(&v.render(), 40), "failed: the alt text shows");
+    let failed = v.render();
+    assert!(has_ink(&failed, 40), "failed: the alt text shows");
+    assert!(near(px(&failed, 5, 5), [230, 239, 248, 255]));
 }
 
 #[test]

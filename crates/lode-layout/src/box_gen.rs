@@ -2293,7 +2293,14 @@ impl Builder<'_> {
                         match items.next() {
                             Some(InlineItem::Atomic(a)) if a.node.node == Some(ch) => {
                                 match self.atomic(ch, ccs, cur.1.wraps(), cur.2, cur.3 + 1) {
-                                    InlineItem::Atomic(fresh) => *a = fresh,
+                                    // Only replaced leaves are eligible here. An alt
+                                    // label owns a float and an anonymous text block,
+                                    // so rebuild the containing run on failure.
+                                    InlineItem::Atomic(fresh)
+                                        if fresh.node.replaced().is_some() =>
+                                    {
+                                        *a = fresh;
+                                    }
                                     _ => return None,
                                 }
                             }
