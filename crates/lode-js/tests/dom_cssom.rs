@@ -305,6 +305,8 @@ fn computed_style_declaration_is_read_only_and_live() {
             "cs.length > 90 && typeof cs.item(0) === 'string' && cs.item(0) !== ''",
             "cs.item(100000) === '' && cs.item(-1) === ''",
             "cs.item(0) === 'accent-color' && cs.item(1) === 'align-content'",
+            // Vendor-prefixed longhands come after the standard ones, as browsers list them.
+            "cs.item(cs.length - 1).startsWith('-webkit-')",
             "getComputedStyle(p, null) instanceof CSSStyleDeclaration",
             "getComputedStyle(p, undefined).color === 'rgb(1, 2, 3)'",
             "getComputedStyle(p, '').color === 'rgb(1, 2, 3)'",

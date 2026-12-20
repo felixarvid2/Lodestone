@@ -27,7 +27,7 @@
 //!   (`style.marginTop`, `style["margin-top"]`, `style.cssFloat`). Every write (`setProperty`,
 //!   `removeProperty`, the setters, `cssText`) throws `NoModificationAllowedError`. `length` and
 //!   `item(i)` list the properties `lode_css::computed_property_names` serializes (no custom
-//!   properties or shorthands). `getPropertyValue("--x")` reads a custom property. Indexed access (`style[0]`)
+//!   properties or shorthands), vendor-prefixed ones last. `getPropertyValue("--x")` reads a custom property. Indexed access (`style[0]`)
 //!   is not supported. A property the host does not serialize reads as `""` (a known gap, see
 //!   `docs/features.toml`).
 //! - Pseudo-elements: `::before`, `::after` and `::marker` (also with a single colon for the
@@ -625,11 +625,17 @@ fn item(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
     if !exists(id, &shared, pseudo)? {
         return Ok(js_str(""));
     }
-    Ok(js_str(
-        lode_css::computed_property_names()
-            .nth(i as usize)
-            .unwrap_or(""),
-    ))
+    Ok(js_str(indexed_name(i as usize).unwrap_or("")))
+}
+
+/// The `i`th property of a computed declaration: the standard longhands in order, then the
+/// vendor-prefixed ones (`-webkit-...`), as browsers list them.
+fn indexed_name(i: usize) -> Option<&'static str> {
+    let prefixed = |n: &&str| n.starts_with('-');
+    lode_css::computed_property_names()
+        .filter(|n| !prefixed(n))
+        .chain(lode_css::computed_property_names().filter(prefixed))
+        .nth(i)
 }
 
 fn set_property(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
