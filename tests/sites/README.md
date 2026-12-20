@@ -56,11 +56,13 @@ scripted checkbox activation and document height for overflowing pages, all 100
 passed the applicable functional checks and 23 met the visual threshold as well.
 
 Bundled Liberation Sans and Open Sans, corrected list margins and alignment,
-and support for `:empty` raised the combined result to **82 of 100**.
-All 100 pages still pass the functional checks. Mean similarity increased
-from 68.06 to 87.94 on the same inputs. Scores rose on 80 pages and stayed
-unchanged on 20. This meets the automated target. Manual usability and full
-application workflows remain unmeasured.
+and support for `:empty` raised the combined result to 82 of 100. Bundled
+`system-ui` metrics, a Roboto substitute, support for mixed `:link, :visited`
+lists, float clearance and closed disclosure margins raised it to **97 of 100**.
+All 100 still pass the functional checks. On identical inputs mean similarity
+went from 87.94 to 92.65. Scores rose on 47 pages and held steady on 53.
+The Rust Book chapter on structs (032) and Jekyll news and showcase (047, 053)
+remain below 80. Manual usability remains unmeasured.
 
 | Check | Baseline pass count | What is exercised |
 | --- | ---: | --- |
@@ -84,6 +86,26 @@ than two similarity points on any page. Other gains cannot offset a loss.
 The pilot reports measurements without enforcing the 100-page floor.
 When deliberately accepting a new baseline, use `--record` on a full run,
 inspect the per-page diff and document the reason in the PR.
+
+## Search, forms and navigation
+
+Run `python -B tests/sites/workflows.py target/release/lode-webdriver` after
+building the host above. Add `--chromium` to check the same steps in a local
+Chromium with Playwright installed. CI runs the Lodestone cases independently
+of the similarity score. All actions use viewport clicks, text insertion and
+Enter. The harness reads the DOM for targets and assertions.
+
+- Search a small local index with mixed-case text, follow the SQLite result,
+  open Appropriate Uses For SQLite, expand and collapse the table of contents and check its height.
+- Open the archived SQLite search menu, check focus and the typed query via
+  FormData, dismiss it and navigate to Documentation.
+- Try an invalid email in the Bootstrap sign-in example, correct it, toggle
+  the checkbox and check that only the valid form emits a submit event.
+- Follow Jekyll links from News to Docs and back.
+
+The local index is only served for these workflows. It has no remote search
+backend. A submit listener cancels the Bootstrap request after validation.
+These tests do not check authentication, external services or live websites.
 
 ## Refreshing the corpus
 

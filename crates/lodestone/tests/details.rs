@@ -105,6 +105,14 @@ fn closed_details_renders_only_the_summary() {
 }
 
 #[test]
+fn closed_summary_bottom_margin_stays_inside_the_disclosure() {
+    let mut v = view(&format!(
+        "{HEAD}<style>summary{{margin-bottom:24px}}#after{{margin-top:16px}}</style>{BASIC}"
+    ));
+    assert_eq!(height(&mut v), 30.0 + 24.0 + 16.0);
+}
+
+#[test]
 fn open_details_renders_everything() {
     let html = BASIC.replace("<details ", "<details open ");
     let mut v = view(&format!("{HEAD}{html}"));

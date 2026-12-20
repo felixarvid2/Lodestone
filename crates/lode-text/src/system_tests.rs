@@ -78,7 +78,15 @@ fn bundled_arial_substitutes_use_their_own_metrics_and_outlines() {
         assert_eq!(c.select_named(&query, &["Open Sans", "Arial"]), open);
         assert_eq!(c.select_named(&query, &["Arial", "Open Sans"]), expected);
         let generic = c.select(&query);
-        assert_eq!(c.select_named(&query, &["system-ui", "Arial"]), generic);
+        let ui = if weight == 400 {
+            NOTO_SANS
+        } else {
+            NOTO_SANS_BOLD
+        };
+        assert_eq!(c.select_named(&query, &["system-ui", "Arial"]), ui);
+        assert_eq!(c.first_available_face(&query, &["system-ui"]), Some(ui));
+        assert_eq!(c.select_named(&query, &["Roboto"]), expected);
+        assert_ne!(ui, generic);
         let sample = "Documentation";
         let run = c.shape(expected, 16., sample);
         assert!(run.width < c.shape(generic, 16., sample).width);
