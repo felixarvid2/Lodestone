@@ -5,7 +5,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use lode_net::{Destination, HttpFetcher};
 use lodestone::{
     AllowAll, CancelToken, Engine, EngineConfig, FetchError, FetchRequest, FetchResponse, Fetcher,
-    InputEvent, Key, Modifiers, Url, View, ViewConfig, ViewEvent, ViewServices,
+    InputEvent, Key, Modifiers, PointerButton, Url, View, ViewConfig, ViewEvent, ViewServices,
 };
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
@@ -118,6 +118,54 @@ fn command(
                 }
                 std::thread::sleep(Duration::from_millis(2));
             }
+            Ok(Value::Null)
+        }
+        // Test-only viewport input. The View performs hit testing, event dispatch
+        // and default actions. No DOM node handles or privileged navigation.
+        "click" => {
+            let axis = |key: &str, limit| {
+                req[key]
+                    .as_u64()
+                    .filter(|v| *v < limit)
+                    .map(|v| v as f32)
+                    .ok_or("point outside viewport")
+            };
+            let (x, y) = (axis("x", 800)?, axis("y", 600)?);
+            view.render();
+            let button = PointerButton::Primary;
+            let modifiers = Modifiers::default();
+            view.send_input(InputEvent::PointerMove { x, y });
+            view.send_input(InputEvent::PointerDown {
+                x,
+                y,
+                button,
+                modifiers,
+            });
+            view.send_input(InputEvent::PointerUp {
+                x,
+                y,
+                button,
+                modifiers,
+            });
+            view.pump(Instant::now());
+            if view
+                .drain_events()
+                .iter()
+                .any(|e| matches!(e, ViewEvent::LoadFailed { .. }))
+            {
+                return Err("click navigation failed".into());
+            }
+            Ok(Value::Null)
+        }
+        "text" => {
+            let text = req["text"]
+                .as_str()
+                .filter(|s| (1..=256).contains(&s.len()))
+                .ok_or("expected 1 to 256 bytes of text")?;
+            view.send_input(InputEvent::Text {
+                text: text.to_owned(),
+            });
+            view.pump(Instant::now());
             Ok(Value::Null)
         }
         // Exercise the same activation path as the shell. Navigation still

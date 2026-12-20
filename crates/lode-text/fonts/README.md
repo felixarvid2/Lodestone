@@ -12,11 +12,16 @@ Open Sans 1.11 from Debian `fonts-open-sans` (1.11-2):
 
 - `OpenSans-Regular.ttf`, `OpenSans-Bold.ttf`
 
+Noto Sans from Debian `fonts-noto-core` (20201225-2):
+
+- `NotoSans-Regular.ttf`, `NotoSans-Bold.ttf`
+
 These files are unmodified. Liberation Sans supplies Arial-compatible advances
-and is also the bundled substitute for Helvetica and Verdana. Verdana has
-different metrics. Open Sans matches its own family name. Both families use
-regular and bold faces and the existing synthetic oblique. Generic families
-and missing-glyph fallback still use the original DejaVu set.
+and approximates Helvetica, Verdana and Roboto. Open Sans matches its own
+family name. The two Noto Sans faces provide a fixed `system-ui` across hosts.
+They are private to this keyword. An explicit "Noto Sans" still needs a web
+font or opt-in system fonts. All three families use synthetic obliques.
+Serif, sans-serif, monospace and missing-glyph fallback still use DejaVu.
 
 `ColrV0Test.ttf` is a small test font made for this repository (960 bytes, no
 third-party data): 1000 units per em, six glyphs (`A` is a COLR v0 colour glyph
@@ -27,6 +32,8 @@ three palettes (untagged, light, dark). It is used by the COLR v0 and
 
 ## License
 
+Noto Sans is distributed under the SIL Open Font License 1.1.
+See `LICENSE-Noto.txt` for the copyright and license.
 Liberation Sans is distributed under the SIL Open Font License 1.1.
 See `LICENSE-Liberation.txt` for the copyright, reserved names and license.
 Open Sans is distributed under Apache 2.0. See `LICENSE-OpenSans.txt` for its

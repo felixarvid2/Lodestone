@@ -2829,6 +2829,18 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             adjoin,
             replaced.is_some(),
         );
+        // The hidden details content follows the summary even when it
+        // contributes no height. Its boundary keeps the summary's bottom
+        // margin inside the closed disclosure. The top may still collapse.
+        if b.node.is_some_and(|id| {
+            self.doc.is_details(id)
+                && self
+                    .doc
+                    .element(id)
+                    .is_some_and(|el| el.attr("open").is_none())
+        }) {
+            g.separated_bottom = true;
+        }
         if let Some(nat) = replaced {
             self.replaced_height(&self.style_of(b), nat, cb, flow, &mut g);
         }
@@ -3341,7 +3353,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     && g.bb == 0.0
                     && !boxes[i + 1..].iter().any(|c| !is_float(c)),
             };
-            let mut r = self.layout_block_adjoining(child, cb, y, st.pending, flow, adjoin);
+            // Positive clearance separates the preceding margins from this box
+            // (CSS 2.1 §8.3.1). Keep its hypothetical border edge, but consume
+            // the preceding set here. Otherwise a zero-height clearing block
+            // passes those margins on a second time to the following box.
+            let incoming = if clearance > 0.0 && !avoiding {
+                y = finite(hypothetical + clearance - mt);
+                CollapsedMargin::default()
+            } else {
+                st.pending
+            };
+            let mut r = self.layout_block_adjoining(child, cb, y, incoming, flow, adjoin);
             if avoiding
                 && self.float_relayouts.get() > 0
                 && let Some((cb2, clearance2)) = self.replace_beside_floats(

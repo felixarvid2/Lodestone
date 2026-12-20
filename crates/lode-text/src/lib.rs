@@ -93,11 +93,13 @@ const LIBERATION_SANS: FontId = FontId(6);
 const LIBERATION_SANS_BOLD: FontId = FontId(7);
 const OPEN_SANS: FontId = FontId(8);
 const OPEN_SANS_BOLD: FontId = FontId(9);
+const NOTO_SANS: FontId = FontId(10);
+const NOTO_SANS_BOLD: FontId = FontId(11);
 
 /// The first [`FontId`] that is not built in. Ids below it are the bundled faces and the
 /// synthetic bolds; system faces are allocated from here on, in load order. The only place that
 /// knows how many built-in ids exist.
-pub(crate) const FIRST_DYNAMIC_FONT_ID: u16 = OPEN_SANS_BOLD.0 + 1;
+pub(crate) const FIRST_DYNAMIC_FONT_ID: u16 = NOTO_SANS_BOLD.0 + 1;
 
 /// How much a synthetic bold widens each glyph at `size_px`, in px: the total stroke width, as
 /// Skia's fake bold uses it (`size / 24` up to 9 px text, `size / 32` from 36 px on, interpolated
@@ -490,7 +492,7 @@ const MONO: &[u8] = include_bytes!("../fonts/DejaVuSansMono.ttf");
 
 // Slots 0..4 are also the generic fallback chain. The remaining faces are
 // selected only by name. Public ids 4 and 5 belong to synthetic bolds.
-const BUNDLED: [(FontId, &[u8]); 8] = [
+const BUNDLED: [(FontId, &[u8]); 10] = [
     (FontId(0), SANS),
     (FontId(1), SANS_BOLD),
     (FontId(2), SERIF),
@@ -505,6 +507,8 @@ const BUNDLED: [(FontId, &[u8]); 8] = [
     ),
     (OPEN_SANS, include_bytes!("../fonts/OpenSans-Regular.ttf")),
     (OPEN_SANS_BOLD, include_bytes!("../fonts/OpenSans-Bold.ttf")),
+    (NOTO_SANS, include_bytes!("../fonts/NotoSans-Regular.ttf")),
+    (NOTO_SANS_BOLD, include_bytes!("../fonts/NotoSans-Bold.ttf")),
 ];
 
 struct Face {
@@ -715,7 +719,7 @@ impl std::ops::Deref for FaceRef<'_> {
 }
 
 impl FontContext {
-    /// Loads the bundled DejaVu, Liberation Sans and Open Sans faces (`fonts/`, embedded with `include_bytes!`).
+    /// Loads the bundled DejaVu, Liberation Sans, Open Sans and UI faces (`fonts/`, embedded with `include_bytes!`).
     pub fn with_bundled_fonts() -> FontContext {
         // The files are fixed at compile time and verified by tests. Stop on a
         // parse failure so later faces never shift into another face's slot.
@@ -1012,14 +1016,13 @@ impl FontContext {
             {
                 return Some(id);
             }
-            // The CSS parser retains system-ui in the name list. Keep the UI
-            // default instead of picking an Arial alias later in the stack.
-            if name.eq_ignore_ascii_case("system-ui") {
-                return None;
-            }
-            let (regular, bold) = if name.eq_ignore_ascii_case("Open Sans") {
+            // Use one private UI default on all platforms. It does not expose
+            // the host's UI family or make system font discovery mandatory.
+            let (regular, bold) = if name.eq_ignore_ascii_case("system-ui") {
+                (NOTO_SANS, NOTO_SANS_BOLD)
+            } else if name.eq_ignore_ascii_case("Open Sans") {
                 (OPEN_SANS, OPEN_SANS_BOLD)
-            } else if ["Arial", "Helvetica", "Liberation Sans", "Verdana"]
+            } else if ["Arial", "Helvetica", "Liberation Sans", "Verdana", "Roboto"]
                 .iter()
                 .any(|alias| name.eq_ignore_ascii_case(alias))
             {

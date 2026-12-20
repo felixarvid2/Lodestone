@@ -83,6 +83,17 @@ class Driver(unittest.TestCase):
         return self.request("POST", self.session + "/execute/" + mode,
                             {"script": source, "args": args}, status)
 
+    def test_view_input_bounds(self):
+        for x, y in [(-1, 0), (800, 0), (0, 600), (0, True), (1.5, 0)]:
+            self.request("POST", self.session + "/lode/click", {"x": x, "y": y}, 400)
+        for text in ["", None, "é" * 129]:
+            self.request("POST", self.session + "/lode/text", {"text": text}, 400)
+        self.request("POST", self.session + "/url", {"url": self.url})
+        self.request("POST", self.session + "/lode/click", {"x": 799, "y": 599})
+        self.script("document.body.innerHTML='<input>'; document.querySelector('input').focus()")
+        self.request("POST", self.session + "/lode/text", {"text": "é" * 128})
+        self.assertEqual(self.script("return document.activeElement.value"), "é" * 128)
+
     def test_link_activation(self):
         self.request("POST", self.session + "/url", {"url": self.url})
         self.script("document.querySelector('a').focus()")

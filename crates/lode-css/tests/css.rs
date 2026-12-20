@@ -41,6 +41,25 @@ fn px(v: f32) -> LengthPercentageAuto {
     LengthPercentageAuto::Px(v)
 }
 
+#[test]
+fn visited_preserves_link_rules_without_exposing_history() {
+    let (mut d, _, _, body) = skeleton("a:link, a:visited { width:42px } a:visited { width:3px }");
+    let link = el(&mut d, body, "a", &[("href", "/")]);
+    let other = el(&mut d, body, "a", &[]);
+    let styles = styled(&d);
+    assert_eq!(styles.get(link).unwrap().width, px(42.0));
+    assert_eq!(styles.get(other).unwrap().width, LengthPercentageAuto::Auto);
+    let select = |s| {
+        SelectorList::parse(s)
+            .unwrap()
+            .select(&d, body, false)
+            .unwrap()
+    };
+    assert!(select(":visited").is_empty());
+    assert_eq!(select("a:any-link:not(:visited)"), [link]);
+    assert_eq!(select(":visited, :link"), [link]);
+}
+
 // ---------- parser ----------
 
 #[test]
@@ -342,16 +361,16 @@ fn root_and_first_child() {
 #[test]
 fn invalid_selector_drops_whole_rule() {
     for bad in [
-        "p, a:visited { color: red }",
+        "p, a:unknown-link-state { color: red }",
         "p::cue { color: red }",
         "p + { color: red }",
         "p ~ { color: red }",
         "+ p { color: red }",
         "a:not(p >) { color: red }",
-        "a:not(p q, :visited) { color: red }",
+        "a:not(p q, :unknown-link-state) { color: red }",
         "a:not() { color: red }",
         "li:nth-child(2 of .x >) { color: red }",
-        "li:nth-child(2 of .x > p, :visited) { color: red }",
+        "li:nth-child(2 of .x > p, :unknown-link-state) { color: red }",
         "li:nth-child(2n+) { color: red }",
         "a:has(:has(b)) { color: red }",
         "p, { color: red }",
@@ -368,7 +387,10 @@ fn invalid_selector_drops_whole_rule() {
     assert_eq!(author("p, a { color: red }").rule_count(), 1);
     // Complex arguments are valid inside the logical pseudo-classes.
     assert_eq!(author("a:not(p q) { color: red }").rule_count(), 1);
-    assert_eq!(author("a:is(p q, :visited) { color: red }").rule_count(), 1);
+    assert_eq!(
+        author("a:is(p q, :unknown-link-state) { color: red }").rule_count(),
+        1
+    );
     assert_eq!(author("a:has(> b) { color: red }").rule_count(), 1);
     assert_eq!(
         author("li:nth-child(2 of .x > p) { color: red }").rule_count(),

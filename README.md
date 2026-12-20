@@ -254,8 +254,8 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `line-clamp` are not supported (`text-wrap: balance` handles blocks of up to 6 lines and
   `text-wrap: pretty` the last line of blocks of up to 16 lines; `text-wrap: stable` lays out as
   `auto`).
-- Fonts: the bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono), Liberation Sans
-  and Open Sans (regular and bold), plus opt-in system fonts
+- Fonts: the bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono), Liberation Sans,
+  Open Sans and a fixed Noto Sans for `system-ui` (regular and bold), plus opt-in system fonts
   (`EngineConfig::system_fonts`, `lode-shell --system-fonts`; named `font-family` entries only, no
   `font-stretch`); `@font-face` loads TrueType, OpenType, WOFF 1.0 and WOFF2 faces (no collections, no `local()`); italics are a synthetic oblique of the upright faces and bold serif and monospace are synthesized (`font-synthesis` controls both); `font-kerning` (the `kern` feature) and
   `font-size-adjust` (an ex-height ratio, scaling the used font size; the other aspect ratios and

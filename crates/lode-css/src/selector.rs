@@ -264,6 +264,8 @@ pub(crate) enum State {
     /// The target element and its ancestors ([`Document::target`]).
     TargetWithin,
     Link,
+    /// Valid in selector lists. No history is consulted, even while painting.
+    Visited,
     /// The focused element ([`Document::focus`]).
     Focus,
     /// The focused element when focus came from the keyboard ([`Document::focus_visible`]).
@@ -496,6 +498,7 @@ fn parse_compound(
                         "active" => Some(Pseudo::State(State::Active)),
                         "target" => Some(Pseudo::State(State::Target)),
                         "target-within" => Some(Pseudo::State(State::TargetWithin)),
+                        "visited" => Some(Pseudo::State(State::Visited)),
                         "link" | "any-link" => Some(Pseudo::State(State::Link)),
                         "focus" => Some(Pseudo::State(State::Focus)),
                         "focus-visible" => Some(Pseudo::State(State::FocusVisible)),
@@ -901,6 +904,7 @@ fn scan_compound(c: &Compound, pos: Pos, tag: Option<&str>, f: &mut Features) {
                 let t = c.tag.as_deref().or(tag);
                 args.iter().for_each(|a| scan_complex(a, pos, t, f));
             }
+            Pseudo::State(State::Visited) => {}
             Pseudo::State(State::Empty) => {
                 f.text = true;
                 f.empty_sibling |= matches!(pos, Pos::Sib | Pos::Both);
@@ -2355,6 +2359,7 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
                 FormState::Optional => form::matches_required(doc, n, false),
             }
         }
+        Pseudo::State(State::Visited) => false,
         Pseudo::State(State::Link) => {
             (el.data.name == "a" || el.data.name == "area") && el.data.attr("href").is_some()
         }
@@ -3567,7 +3572,7 @@ mod tests {
             ":not(a",
             ":is(a b",
             ":not(::before)",
-            ":not(:visited)",
+            ":not(:unknown-link-state)",
             ":is(::before)",
             ":has(:has(a))",
             ":not(a) :bogus",
@@ -3872,7 +3877,7 @@ mod tests {
             ":nth-of-type(2n+1 of .x)",
             ":nth-last-of-type(1 of p)",
             ":nth-child(2n+1 of ::before)",
-            ":nth-child(2n+1 of :visited)",
+            ":nth-child(2n+1 of :unknown-link-state)",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
@@ -4402,8 +4407,9 @@ mod tests {
         assert_eq!(logical_args(":is(a,)"), 1);
         assert_eq!(logical_args(":where(,a)"), 1);
         assert_eq!(logical_args(":is(a,,b)"), 2);
-        assert_eq!(logical_args(":is(:visited)"), 0);
-        assert_eq!(logical_args(":is(:visited, a)"), 1);
+        assert_eq!(logical_args(":is(:visited, a)"), 2);
+        assert_eq!(logical_args(":is(:unknown-link-state)"), 0);
+        assert_eq!(logical_args(":is(:unknown-link-state, a)"), 1);
         assert_eq!(logical_args(":is(a:unknown, b c)"), 1);
         assert_eq!(logical_args(":is(a >, > b, a > > b, 1, #1)"), 0);
         assert_eq!(logical_args(":where(a:nth-child(), b)"), 1);
@@ -4424,19 +4430,19 @@ mod tests {
             ":not(,a)",
             ":not(a >)",
             ":not(> a)",
-            ":not(a b, :visited)",
-            ":not(:visited, a)",
+            ":not(a b, :unknown-link-state)",
+            ":not(:unknown-link-state, a)",
             ":not(a b:unknown)",
             ":not(a b",
             ":not(a > > b)",
             ":not(1)",
-            "x:not(a, :visited)",
+            "x:not(a, :unknown-link-state)",
         ] {
             assert!(parse(s).is_err(), "{s}");
         }
         // A `:not()` inside a forgiving `:is()`: the invalid `:not()` argument is dropped.
-        assert!(parse(":is(:not(a, :visited) b)").is_ok());
-        assert_eq!(logical_args(":is(:not(a, :visited) b)"), 0);
+        assert!(parse(":is(:not(a, :unknown-link-state) b)").is_ok());
+        assert_eq!(logical_args(":is(:not(a, :unknown-link-state) b)"), 0);
     }
 
     #[test]
@@ -4583,7 +4589,7 @@ mod tests {
         assert_eq!(tree_hits(&d, &e, "ul :is(:is(.a .b) em, .b)"), NONE);
         // Empty and fully dropped lists match nothing.
         assert_eq!(tree_hits(&d, &e, ":is()"), NONE);
-        assert_eq!(tree_hits(&d, &e, ":where(:visited)"), NONE);
+        assert_eq!(tree_hits(&d, &e, ":where(:unknown-link-state)"), NONE);
         assert_eq!(tree_hits(&d, &e, "li:not(:is())"), [6, 7, 9]);
         assert_eq!(tree_hits(&d, &e, "li:is(:visited, .c)"), [6]);
     }
@@ -4777,7 +4783,7 @@ mod tests {
             ":has(a:before)",
             ":has(a::marker)",
             ":has(:unknown)",
-            ":has(a, :visited)",
+            ":has(a, :unknown-link-state)",
             ":has(p",
             ":has(a b >)",
             "p:has(> a",
