@@ -136,6 +136,24 @@ fn merge_touching(mut rects: Vec<DamageRect>) -> Vec<DamageRect> {
     }
 }
 
+/// A rectangle (CSS px) that holds everything `items`, a balanced run of a display list, can
+/// paint, from the same extents as the damage; `None` when that is not known (an unbounded item
+/// or group, or a backdrop filter). Zero-sized at the origin when nothing paints.
+pub fn paint_bounds(items: &[DisplayItem]) -> Option<DamageRect> {
+    let all: Vec<usize> = (0..items.len()).collect();
+    match rects_at(items, &all) {
+        Damage::Rects(rects) => Some(rects.iter().copied().reduce(|a, b| a.union(&b)).unwrap_or(
+            DamageRect {
+                left: 0.0,
+                top: 0.0,
+                right: 0.0,
+                bottom: 0.0,
+            },
+        )),
+        Damage::All => None,
+    }
+}
+
 /// The damage of the items at `changed` (ascending indices into `items`).
 fn rects_at(items: &[DisplayItem], changed: &[usize]) -> Damage {
     if changed.is_empty() {
@@ -247,6 +265,7 @@ fn group_side(item: &DisplayItem) -> Option<bool> {
         D::PushLayer { .. }
         | D::PushTransform { .. }
         | D::PushFixed
+        | D::PushSticky { .. }
         | D::PushFilter { .. }
         | D::PushBackdropFilter { .. }
         | D::PushBlend { .. }
@@ -257,6 +276,7 @@ fn group_side(item: &DisplayItem) -> Option<bool> {
         D::PopLayer
         | D::PopTransform
         | D::PopFixed
+        | D::PopSticky
         | D::PopFilter
         | D::PopBackdropFilter
         | D::PopBlend

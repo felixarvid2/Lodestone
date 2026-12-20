@@ -578,7 +578,7 @@ impl Page {
             .script
             .as_ref()
             .is_some_and(|s| s.blocks_wheel(&self.document))
-            && !self.has_viewport_effects
+            && !self.paint_follows_scroll()
             && (self.bar_items == 0 || !self.viewport_bar_moves())
             && !self.snaps.snaps_viewport()
             && self.wheel_regions().is_some()
@@ -636,6 +636,12 @@ impl Page {
         Some(out)
     }
 
+    /// Whether the display list depends on the vertical scroll offset, so a scroll paints again:
+    /// sticky boxes the last paint placed for its offset, or `content-visibility: auto` boxes.
+    pub(crate) fn paint_follows_scroll(&self) -> bool {
+        self.has_viewport_effects && !self.sticky_on_raster
+    }
+
     /// The viewport's scrollbar is painted for the current offset and a compositor cannot move
     /// it by itself ([`viewport_thumb`](Self::viewport_thumb)).
     pub(crate) fn viewport_bar_moves(&self) -> bool {
@@ -651,7 +657,7 @@ impl Page {
         if !(bar.vertical
             && bar.clip.is_none()
             && bar.track_color.a == 0
-            && !self.has_viewport_effects
+            && !self.paint_follows_scroll()
             && self.bar_items > 0)
         {
             return None;

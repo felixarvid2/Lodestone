@@ -991,7 +991,7 @@ impl LayoutHost for PageLease {
                     return;
                 }
             }
-            if !viewport || p.has_viewport_effects {
+            if !viewport || p.paint_follows_scroll() {
                 p.rebuild_paint(env.scroll_y);
                 env.counters.display_list_builds += 1;
             } else {

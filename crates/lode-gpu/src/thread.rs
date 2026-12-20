@@ -203,7 +203,7 @@ impl RasterQueue {
                 continue;
             }
             let kind = job.0.plan().layers.get(key.layer as usize).map(|l| l.kind);
-            if kind == Some(LayerKind::Document) {
+            if matches!(kind, Some(LayerKind::Document | LayerKind::Sticky)) {
                 if visible.contains(&key) {
                     front.push(vec![key]);
                 } else {

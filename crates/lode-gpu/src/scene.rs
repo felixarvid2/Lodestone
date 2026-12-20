@@ -91,6 +91,10 @@ pub struct Scene {
     thumb: Option<(usize, f32)>,
     /// The device-pixel columns the thumb's items cover (its layer's tiles are only these).
     thumb_columns: Option<(i64, i64)>,
+    /// For each layer, the device-pixel rectangle `(x0, y0, x1, y1)` (half-open, in the layer's
+    /// painting space) its items paint in when that is known for a sticky layer: its tiles are
+    /// only those. `None` for the other layers.
+    bounds: Vec<Option<DeviceRect>>,
     generation: u64,
 }
 
@@ -111,7 +115,7 @@ impl Scene {
         };
         let index = DisplayIndex::build(&list);
         let plan = plan::plan(&list, scroll_dependent);
-        Scene {
+        let mut scene = Scene {
             list,
             index,
             scale,
@@ -120,8 +124,34 @@ impl Scene {
             scroll_dependent,
             thumb: None,
             thumb_columns: None,
+            bounds: Vec::new(),
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
-        }
+        };
+        scene.bounds = scene.layer_bounds();
+        scene
+    }
+
+    /// See [`Scene::bounds`]: sticky layers are usually a small part of the page.
+    fn layer_bounds(&self) -> Vec<Option<DeviceRect>> {
+        self.plan
+            .layers
+            .iter()
+            .map(|l| {
+                if l.kind != LayerKind::Sticky {
+                    return None;
+                }
+                let r = lode_paint::paint_bounds(self.list.items.get(l.items.clone())?)?;
+                Some(self.device_rect(r))
+            })
+            .collect()
+    }
+
+    /// A CSS px rectangle in device pixels, grown by two pixels on each side for anti-aliased
+    /// edges; infinite sides saturate.
+    fn device_rect(&self, r: lode_paint::DamageRect) -> DeviceRect {
+        let lo = |v: f32| ((v as f64 * self.scale as f64).floor() as i64).saturating_sub(2);
+        let hi = |v: f32| ((v as f64 * self.scale as f64).ceil() as i64).saturating_add(2);
+        (lo(r.left), lo(r.top), hi(r.right), hi(r.bottom))
     }
 
     /// Makes the list's last `items` items, the page's scrollbar thumb (`PaintSnapshot::thumb`),
@@ -133,6 +163,7 @@ impl Scene {
             return self;
         }
         self.plan = plan::plan_with_thumb(&self.list, items);
+        self.bounds = self.layer_bounds();
         self.thumb = Some((items, ratio));
         let start = self.list.items.len().saturating_sub(items);
         let mut span: Option<(f32, f32)> = None;
@@ -165,6 +196,34 @@ impl Scene {
         };
         let at = |y: i32| (y as f64 * ratio as f64).round() as i64;
         (at(scroll_y) - at(self.painted_scroll.1)).clamp(i32::MIN as i64, i32::MAX as i64) as i32
+    }
+
+    /// How far layer `layer` is drawn below where it was painted, for a viewport scrolled to
+    /// `scroll_y` device px: the shift of a sticky layer's group (as the rasterizer rounds it),
+    /// the thumb's move for the thumb layer, 0 for the others.
+    pub fn layer_shift(&self, layer: usize, scroll_y: i32) -> i32 {
+        let Some(l) = self.plan.layers.get(layer) else {
+            return 0;
+        };
+        match l.kind {
+            LayerKind::Thumb => self.thumb_shift(scroll_y),
+            LayerKind::Sticky => {
+                let Some(lode_paint::DisplayItem::PushSticky { shift }) = l
+                    .items
+                    .start
+                    .checked_sub(1)
+                    .and_then(|i| self.list.items.get(i))
+                else {
+                    return 0;
+                };
+                let css =
+                    lode_paint::sticky_shift_px(shift, scroll_y as f32 / self.scale, self.scale);
+                (css as f64 * self.scale as f64)
+                    .round()
+                    .clamp(i32::MIN as f64, i32::MAX as f64) as i32
+            }
+            LayerKind::Document | LayerKind::Viewport => 0,
+        }
     }
 
     /// An empty white page: what a view with nothing to show (no page yet, or one waiting for
@@ -261,11 +320,28 @@ impl Scene {
             .iter()
             .zip(&old.plan.layers)
             .map(|(new, was)| {
+                let tiled = |k: LayerKind| matches!(k, LayerKind::Document | LayerKind::Sticky);
                 if !fits
-                    || new.kind != LayerKind::Document
-                    || was.kind != LayerKind::Document
+                    || !tiled(new.kind)
+                    || new.kind != was.kind
                     || new.background != was.background
                 {
+                    return None;
+                }
+                // A sticky layer keeps its tiles only while its group moves the same way.
+                if new.kind == LayerKind::Sticky
+                    && sticky_marker(&self.list, new) != sticky_marker(&old.list, was)
+                {
+                    return None;
+                }
+                // Nor while the clips it is drawn in differ.
+                let opens = |scene: &Scene, l: &Layer| {
+                    l.opens
+                        .iter()
+                        .map(|&i| scene.list.items.get(i).cloned())
+                        .collect::<Vec<_>>()
+                };
+                if opens(self, new) != opens(old, was) {
                     return None;
                 }
                 let (Some(a), Some(b)) = (
@@ -276,23 +352,9 @@ impl Scene {
                 };
                 match lode_paint::damage(a, b) {
                     lode_paint::Damage::All => None,
-                    lode_paint::Damage::Rects(rects) => Some(
-                        rects
-                            .into_iter()
-                            .map(|r| {
-                                // Two device pixels of slack for anti-aliased edges; the
-                                // infinite sides of a full row saturate.
-                                let lo = |v: f32| {
-                                    ((v as f64 * self.scale as f64).floor() as i64)
-                                        .saturating_sub(2)
-                                };
-                                let hi = |v: f32| {
-                                    ((v as f64 * self.scale as f64).ceil() as i64).saturating_add(2)
-                                };
-                                (lo(r.left), lo(r.top), hi(r.right), hi(r.bottom))
-                            })
-                            .collect(),
-                    ),
+                    lode_paint::Damage::Rects(rects) => {
+                        Some(rects.into_iter().map(|r| self.device_rect(r)).collect())
+                    }
                 }
             })
             .chain(std::iter::repeat(None))
@@ -317,14 +379,26 @@ impl Scene {
         for (i, layer) in self.plan.layers.iter().enumerate() {
             let Ok(li) = u16::try_from(i) else { break };
             let (x0, y0, x1, y1) = match layer.kind {
-                LayerKind::Document => {
+                LayerKind::Document | LayerKind::Sticky => {
                     let m = margin.min(MAX_VIEWPORT) as i64;
-                    (
+                    // A sticky layer shows its content from higher up by its shift.
+                    let top = vp.scroll_y as i64 - self.layer_shift(i, vp.scroll_y) as i64;
+                    let (x0, y0, x1, y1) = (
                         vp.scroll_x as i64 - m,
-                        vp.scroll_y as i64 - m,
+                        top - m,
                         vp.scroll_x as i64 + vp.width as i64 + m,
-                        vp.scroll_y as i64 + vp.height as i64 + m,
-                    )
+                        top + vp.height as i64 + m,
+                    );
+                    match self.bounds.get(i).copied().flatten() {
+                        Some((bx0, by0, bx1, by1)) => {
+                            let r = (x0.max(bx0), y0.max(by0), x1.min(bx1), y1.min(by1));
+                            if r.0 >= r.2 || r.1 >= r.3 {
+                                continue;
+                            }
+                            r
+                        }
+                        None => (x0, y0, x1, y1),
+                    }
                 }
                 LayerKind::Viewport => (0, 0, vp.width as i64, vp.height as i64),
                 LayerKind::Thumb => {
@@ -417,6 +491,7 @@ impl Scene {
             background: layer.background,
             premultiplied: true,
             canvas_offset: lode_layout::Point { x: 0.0, y: 0.0 },
+            opens: layer.opens.clone(),
         }
     }
 
@@ -436,7 +511,7 @@ impl Scene {
                 continue;
             };
             match layer.kind {
-                LayerKind::Document => {
+                LayerKind::Document | LayerKind::Sticky => {
                     let t = TILE_SIZE as i64;
                     let image = self.raster_region(
                         fonts,
@@ -491,6 +566,15 @@ impl Scene {
         }
         out
     }
+}
+
+/// The push item of a sticky layer's group (just before the layer's items).
+fn sticky_marker<'a>(list: &'a DisplayList, layer: &Layer) -> Option<&'a lode_paint::DisplayItem> {
+    layer
+        .items
+        .start
+        .checked_sub(1)
+        .and_then(|i| list.items.get(i))
 }
 
 /// The part of `full` under the viewport tile `key`, or `None` when it lies outside.

@@ -71,6 +71,7 @@ fn a_range_without_background_is_transparent_and_premultiplied() {
         background: false,
         premultiplied: true,
         canvas_offset: origin(),
+        opens: Vec::new(),
     };
     let img = rasterize_layer(&l, None, &fonts, 30, 20, 1.0, origin(), &scope);
     // Outside the item: nothing at all (the first item and the background are not painted).
@@ -97,6 +98,7 @@ fn a_range_past_the_end_is_clamped() {
         background: false,
         premultiplied: true,
         canvas_offset: origin(),
+        opens: Vec::new(),
     };
     // Starting inside the fixed group (its push skipped) paints its leaf like a plain item and
     // ignores the unmatched pop.

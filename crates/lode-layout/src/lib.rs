@@ -125,7 +125,8 @@ pub use scroll::{
     scrollbar_gutter,
 };
 pub use sticky::{
-    apply_sticky, has_sticky, has_viewport_effects, skips_auto_contents, viewport_for_paint,
+    StickyShift, apply_sticky, compositor_sticky, has_sticky, has_viewport_effects,
+    skips_auto_contents, viewport_for_compositor, viewport_for_paint,
 };
 
 use block::{BlockLayout, CollapsedMargin, ContainingBlock, Flow};

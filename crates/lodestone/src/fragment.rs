@@ -362,7 +362,7 @@ impl View {
         self.scroll_y = if y.is_finite() { y } else { 0.0 };
         self.clamp_scroll();
         let scroll_y = self.scroll_y;
-        if let Some(page) = self.page.as_mut().filter(|p| p.has_viewport_effects) {
+        if let Some(page) = self.page.as_mut().filter(|p| p.paint_follows_scroll()) {
             page.rebuild_paint(scroll_y);
             self.counters.display_list_builds += 1;
         }

@@ -303,11 +303,94 @@ fn a_fixed_header_stays_put_while_the_page_scrolls() {
 }
 
 #[test]
-fn sticky_boxes_make_the_page_paint_on_the_main_thread() {
+fn a_sticky_header_and_footer_stick_on_the_compositor() {
+    // A header that sticks to the top until its section ends, a footer that sticks to the
+    // bottom until its place in flow comes into view, and content painted above the header
+    // after it (a positioned box), so the layers keep the paint order.
+    let html = r#"<!doctype html>
+<style>
+  body { margin: 0; font: 14px sans-serif; background: #fff }
+  section { margin: 6px }
+  h2 { position: sticky; top: 4px; height: 30px; margin: 0; background: #36c; color: #fff }
+  .row { height: 70px; margin: 6px 0; background: linear-gradient(#fc3, #f63) }
+  .over { position: relative; z-index: 1; height: 20px; background: #0a0 }
+  footer { position: sticky; bottom: 0; height: 24px; background: #a3c8 }
+</style>
+<section><h2>First</h2><div class=row></div><div class=over></div><div class=row></div>
+<div class=row></div><div class=row></div></section>
+<section><h2>Second</h2><div class=row></div><div class=row></div><div class=row></div></section>
+<footer>Footer</footer><div class=row></div>
+"#;
+    sticky_page_scrolls_on_the_compositor(html, 3);
+    // In a box that clips only horizontally (`overflow-x: clip`, which keeps sticky boxes
+    // sticking to the viewport), with a fixed box too: the layers are drawn in the clip again.
+    let clipped = format!(
+        "<div style='overflow-x:clip'>{html}<div style='position:fixed;bottom:30px;left:20px;\
+         width:40px;height:20px;background:#0c0'></div></div>"
+    );
+    sticky_page_scrolls_on_the_compositor(&clipped, 3);
+}
+
+/// Scrolls a page with `sticky` sticky layers through its offsets on the compositor, checking
+/// each frame against the view's and against the scene's reference frame, and that neither the
+/// view nor the compositor paints again.
+fn sticky_page_scrolls_on_the_compositor(html: &str, sticky: usize) {
+    let mut v = view(300, 200, 1.0, html);
+    let (scene, vp, fonts) = scene_of(&mut v);
+    let kinds: Vec<_> = scene.plan().layers.iter().map(|l| l.kind).collect();
+    assert_eq!(scene.plan().mode, Mode::Threaded, "{kinds:?}");
+    assert_eq!(
+        kinds.iter().filter(|k| **k == LayerKind::Sticky).count(),
+        sticky,
+        "{kinds:?}"
+    );
+    let first = v.paint_snapshot().expect("a page");
+    let (list, max) = (
+        first.list,
+        first.scroll_limit.expect("a compositor page") as i32,
+    );
+    let mut c = compositor();
+    // Every layer's tiles for every offset, so that nothing is painted again.
+    c.set_tile_budget(1024);
+    c.set_scene(scene);
+    c.render(&fonts, vp, 4 * TILE_SIZE).unwrap();
+    let uploaded = c.stats().tiles_uploaded;
+    // The last offset is the bottom, where the footer is at its place in flow.
+    for dy in [0, 37, 120, 333, 410, 520, max] {
+        v.send_input(InputEvent::Wheel {
+            delta_y: dy as f32 - v.scroll_y(),
+        });
+        let reference = cpu(&mut v);
+        // The view scrolled without painting again: the list holds at every offset.
+        let now = v.paint_snapshot().expect("a page");
+        assert!(Arc::ptr_eq(&now.list, &list), "scroll {dy}");
+        assert!(!now.scroll_dependent && now.scroll_limit.is_some());
+        let at = Viewport { scroll_y: dy, ..vp };
+        let out = c.composite(at).unwrap();
+        assert!(out.missing.is_empty(), "scroll {dy}: {:?}", out.missing);
+        // The translucent footer blends on the GPU: rounding may differ by a unit or two.
+        assert_same(&out.frame, &reference, 2, &format!("scroll {dy}"));
+        let scene = c.scene().unwrap().clone();
+        assert_exact(
+            &out.frame,
+            &scene,
+            &fonts,
+            at,
+            2,
+            &format!("exact, scroll {dy}"),
+        );
+    }
+    assert_eq!(c.stats().tiles_uploaded, uploaded);
+}
+
+#[test]
+fn sticky_boxes_the_rasterizer_cannot_place_make_the_page_paint_on_the_main_thread() {
+    // A sticky box in a sticky box moves with the outer one's shift.
     let html = r#"<!doctype html>
 <style>body { margin: 0 } .s { position: sticky; top: 0; height: 30px; background: #36c }
+.s .s { top: 10px; height: 10px; background: #c63 }
 .tall { height: 2000px; background: linear-gradient(#eee, #999) }</style>
-<div class=s></div><div class=tall></div>"#;
+<div class=s><div class=s></div></div><div class=tall></div>"#;
     let mut v = view(200, 150, 1.0, html);
     let (scene, vp, fonts) = scene_of(&mut v);
     assert_eq!(
@@ -917,9 +1000,37 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
             true,
         ),
         (
-            "a sticky box",
+            "a sticky box (a layer of its own)",
             format!("<div style='position:sticky;top:0'>head</div>{long}"),
+            true,
+        ),
+        (
+            "a sticky box in a sticky box",
+            format!(
+                "<div style='position:sticky;top:0'>                 <div style='position:sticky;top:5px'>head</div></div>{long}"
+            ),
             false,
+        ),
+        (
+            "a scrollable box in a sticky box",
+            format!(
+                "<div style='position:sticky;top:0'>                 <div style='overflow:auto;height:50px'>{long}</div></div>{long}"
+            ),
+            false,
+        ),
+        (
+            "a sticky box in a transformed box",
+            format!(
+                "<div style='transform:translateX(1px)'>                 <div style='position:sticky;top:0'>head</div></div>{long}"
+            ),
+            false,
+        ),
+        (
+            "a sticky box in a scrollable box (it does not follow the page)",
+            format!(
+                "<div style='overflow:hidden;height:50px'>                 <div style='position:sticky;top:0'>head</div>{long}</div>{long}"
+            ),
+            true,
         ),
         (
             "viewport snapping",
@@ -1063,7 +1174,8 @@ fn a_main_thread_scene_ignores_scroll_deltas() {
         300,
         200,
         1.0,
-        "<div style='position:sticky;top:0'>head</div><div style='height:2000px'></div>",
+        "<div style='position:sticky;top:0'><div style='position:sticky;top:4px'>head</div></div>\
+         <div style='height:2000px'></div>",
     );
     let (t, commit, _) = thread_for(&mut v);
     assert_eq!(commit.scroll_limit, None);

@@ -3,8 +3,9 @@
 //! The compositor scrolls by moving rasterized tiles instead of painting again. That is only
 //! right for content that moves with the document. The plan finds what does not:
 //!
-//! - A top-level `position: fixed` group ([`DisplayItem::PushFixed`] outside any other group)
-//!   stays put while the page scrolls. It becomes a viewport layer of its own, and the items
+//! - A top-level `position: fixed` group ([`DisplayItem::PushFixed`] outside any other group
+//!   but clips, which the layers around it are drawn in again: [`Layer::opens`]) stays put
+//!   while the page scrolls. It becomes a viewport layer of its own, and the items
 //!   before and after it become separate document layers, so the paint order is kept.
 //! - Anything else that depends on the scroll offset (a fixed group nested in another group, a
 //!   `background-attachment: fixed` layer, an unbalanced group) cannot be split. The whole page
@@ -12,6 +13,12 @@
 //! - A `mix-blend-mode` or `backdrop-filter` group blends with what is painted below it. Below a
 //!   fixed layer that is in another layer, so a page with one after a fixed group is also
 //!   painted on the main thread.
+//!
+//! - A top-level `position: sticky` group ([`DisplayItem::PushSticky`]) is document content
+//!   that the rasterizer moves down by the box's shift for the scroll offset. It becomes a
+//!   sticky layer of its own, tiled like a document layer at the box's place in flow and drawn
+//!   lower by the shift. A sticky group inside another group is painted on the main thread,
+//!   except inside clips that span every row (`overflow-x: clip`).
 //!
 //! The embedder can also say the list itself depends on the scroll offset (sticky boxes are
 //! placed for it), which forces the main-thread mode.
@@ -27,6 +34,10 @@ pub enum LayerKind {
     /// Viewport content: painted once for the whole viewport and never moved by scrolling
     /// (`position: fixed` groups, and the single layer of a main-thread plan).
     Viewport,
+    /// The content of a top-level sticky group, without its push and pop: tiled like document
+    /// content at the box's place in flow, and drawn lower by the group's shift for the scroll
+    /// offset (see [`crate::Scene::layer_shift`]).
+    Sticky,
     /// The page's scrollbar thumb (the list's last items): painted once for the whole
     /// viewport at the scene's scroll offset and moved vertically by a fraction of the scroll
     /// (see [`crate::Scene::with_thumb`]).
@@ -43,6 +54,9 @@ pub struct Layer {
     /// Whether it paints the opaque white canvas and the page background first. Only the
     /// bottom layer does; the layers above it are transparent where they paint nothing.
     pub background: bool,
+    /// The clip groups the layer starts inside (indices of their `PushClip` items, outermost
+    /// first), which it is painted in (`lode_paint::RasterScope::opens`).
+    pub opens: Vec<usize>,
 }
 
 /// Why a page must be painted on the main thread for each scroll offset.
@@ -52,6 +66,8 @@ pub enum MainThreadReason {
     ScrollDependentList,
     /// A `position: fixed` group inside another group.
     NestedFixed,
+    /// A sticky group inside another group.
+    NestedSticky,
     /// A `background-attachment: fixed` layer.
     FixedBackground,
     /// A `mix-blend-mode` or `backdrop-filter` group above a fixed layer.
@@ -89,6 +105,7 @@ enum Group {
     Layer,
     Transform,
     Fixed,
+    Sticky,
     Filter,
     Backdrop,
     Blend,
@@ -114,6 +131,8 @@ fn nest(item: &DisplayItem) -> Nest {
         D::PopTransform => Nest::Pop(Group::Transform),
         D::PushFixed => Nest::Push(Group::Fixed),
         D::PopFixed => Nest::Pop(Group::Fixed),
+        D::PushSticky { .. } => Nest::Push(Group::Sticky),
+        D::PopSticky => Nest::Pop(Group::Sticky),
         D::PushFilter { .. } => Nest::Push(Group::Filter),
         D::PopFilter => Nest::Pop(Group::Filter),
         D::PushBackdropFilter { .. } => Nest::Push(Group::Backdrop),
@@ -147,6 +166,7 @@ fn main_thread(list: &DisplayList, reason: MainThreadReason) -> Plan {
             kind: LayerKind::Viewport,
             items: 0..list.items.len(),
             background: true,
+            opens: Vec::new(),
         }],
     }
 }
@@ -177,6 +197,7 @@ pub fn plan_with_thumb(list: &DisplayList, thumb_items: usize) -> Plan {
             kind: LayerKind::Thumb,
             items: start..len,
             background: false,
+            opens: Vec::new(),
         });
     }
     p
@@ -184,12 +205,17 @@ pub fn plan_with_thumb(list: &DisplayList, thumb_items: usize) -> Plan {
 
 /// Plans the first `end` items of `list` (a main-thread fallback still covers the whole list).
 fn plan_prefix(list: &DisplayList, end: usize) -> Plan {
-    let mut stack: Vec<Group> = Vec::new();
+    // The open groups: kind and index of the push.
+    let mut stack: Vec<(Group, usize)> = Vec::new();
     let mut layers: Vec<Layer> = Vec::new();
-    // Start of the open document segment, and of the open top-level fixed group.
+    // Start of the open document segment and the clips open there, and start of the open
+    // fixed or sticky layer group.
     let mut segment = 0usize;
-    let mut fixed_start: Option<usize> = None;
+    let mut segment_opens: Vec<usize> = Vec::new();
+    let mut group_start: Option<usize> = None;
     let mut blend_needs_backdrop = false;
+    let clips_only = |stack: &[(Group, usize)]| stack.iter().all(|&(g, _)| g == Group::Clip);
+    let opens = |stack: &[(Group, usize)]| stack.iter().map(|&(_, i)| i).collect::<Vec<_>>();
     for (i, item) in list.items[..end].iter().enumerate() {
         if fixed_background(item) {
             return main_thread(list, MainThreadReason::FixedBackground);
@@ -199,41 +225,72 @@ fn plan_prefix(list: &DisplayList, end: usize) -> Plan {
                 if matches!(group, Group::Blend | Group::Backdrop) && !layers.is_empty() {
                     blend_needs_backdrop = true;
                 }
-                if group == Group::Fixed {
-                    if !stack.is_empty() {
-                        return main_thread(list, MainThreadReason::NestedFixed);
+                if matches!(group, Group::Fixed | Group::Sticky) {
+                    // Only clips may be open around a layer group: the layers are drawn in
+                    // them again (`Layer::opens`). A fixed group ignores them; a sticky layer
+                    // moves, so its clips must not bound it vertically.
+                    let fits = clips_only(&stack)
+                        && (group == Group::Fixed
+                            || stack
+                                .iter()
+                                .all(|&(_, j)| vertically_unbounded(&list.items[j])));
+                    if !fits {
+                        let reason = if group == Group::Fixed {
+                            MainThreadReason::NestedFixed
+                        } else {
+                            MainThreadReason::NestedSticky
+                        };
+                        return main_thread(list, reason);
                     }
                     if segment < i {
                         layers.push(Layer {
                             kind: LayerKind::Document,
                             items: segment..i,
                             background: layers.is_empty(),
+                            opens: segment_opens.clone(),
                         });
                     } else if layers.is_empty() {
-                        // A fixed group at the very start still needs the background below it.
+                        // A group at the very start still needs the background below it.
                         layers.push(Layer {
                             kind: LayerKind::Document,
                             items: 0..0,
                             background: true,
+                            opens: Vec::new(),
                         });
                     }
-                    fixed_start = Some(i);
+                    group_start = Some(i);
                 }
-                stack.push(group);
+                stack.push((group, i));
             }
             Nest::Pop(group) => {
-                if stack.last() != Some(&group) {
+                if stack.last().map(|&(g, _)| g) != Some(group) {
                     return main_thread(list, MainThreadReason::Unbalanced);
                 }
                 stack.pop();
-                if group == Group::Fixed && stack.is_empty() {
-                    let start = fixed_start.take().unwrap_or(i);
-                    layers.push(Layer {
-                        kind: LayerKind::Viewport,
-                        items: start..i + 1,
-                        background: false,
+                // A fixed or sticky group only opens with clips around it, so this one is a
+                // layer of its own.
+                if matches!(group, Group::Fixed | Group::Sticky) {
+                    let start = group_start.take().unwrap_or(i);
+                    let around = opens(&stack);
+                    layers.push(if group == Group::Fixed {
+                        Layer {
+                            kind: LayerKind::Viewport,
+                            items: start..i + 1,
+                            background: false,
+                            opens: Vec::new(),
+                        }
+                    } else {
+                        // Without the push and pop: the layer is painted at the box's place
+                        // in flow, and the compositor moves it.
+                        Layer {
+                            kind: LayerKind::Sticky,
+                            items: start + 1..i,
+                            background: false,
+                            opens: around.clone(),
+                        }
                     });
                     segment = i + 1;
+                    segment_opens = around;
                 }
             }
             Nest::Leaf => {}
@@ -253,6 +310,7 @@ fn plan_prefix(list: &DisplayList, end: usize) -> Plan {
             kind: LayerKind::Document,
             items: segment..end,
             background: layers.is_empty(),
+            opens: segment_opens,
         });
     }
     if layers.len() > MAX_LAYERS {
@@ -262,6 +320,13 @@ fn plan_prefix(list: &DisplayList, end: usize) -> Plan {
         mode: Mode::Threaded,
         layers,
     }
+}
+
+/// Whether `item` is a clip that spans every row a page can have (`overflow-x: clip` and the
+/// like): moving what it clips up or down does not change what it cuts off.
+fn vertically_unbounded(item: &DisplayItem) -> bool {
+    const FAR: f32 = 1.0e6;
+    matches!(item, DisplayItem::PushClip { rect } if rect.y <= -FAR && rect.y + rect.height >= FAR)
 }
 
 #[cfg(test)]
@@ -300,6 +365,18 @@ mod tests {
         }
     }
 
+    fn layer() -> DisplayItem {
+        DisplayItem::PushLayer {
+            bounds: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 5.0,
+                height: 5.0,
+            },
+            opacity: 0.5,
+        }
+    }
+
     #[test]
     fn the_thumb_is_a_layer_of_its_own_on_top() {
         let l = list(vec![
@@ -322,10 +399,10 @@ mod tests {
         );
         // A main-thread page keeps its thumb in its single layer.
         let l = list(vec![
-            clip(),
+            layer(),
             DisplayItem::PushFixed,
             DisplayItem::PopFixed,
-            DisplayItem::PopClip,
+            DisplayItem::PopLayer,
             rect(),
         ]);
         let p = plan_with_thumb(&l, 1);
@@ -344,7 +421,8 @@ mod tests {
             vec![Layer {
                 kind: LayerKind::Document,
                 items: 0..2,
-                background: true
+                background: true,
+                opens: Vec::new(),
             }]
         );
     }
@@ -383,6 +461,64 @@ mod tests {
         );
     }
 
+    fn sticky() -> DisplayItem {
+        DisplayItem::PushSticky {
+            shift: lode_layout::StickyShift {
+                top: Some(0.0),
+                bottom: None,
+                lo: 0.0,
+                hi: 100.0,
+            },
+        }
+    }
+
+    #[test]
+    fn a_sticky_group_is_a_layer_without_its_push_and_pop() {
+        let l = list(vec![
+            rect(),
+            sticky(),
+            rect(),
+            DisplayItem::PopSticky,
+            rect(),
+        ]);
+        let p = plan(&l, false);
+        assert_eq!(p.mode, Mode::Threaded);
+        let kinds: Vec<_> = p
+            .layers
+            .iter()
+            .map(|l| (l.kind, l.items.clone(), l.background))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                (LayerKind::Document, 0..1, true),
+                (LayerKind::Sticky, 2..3, false),
+                (LayerKind::Document, 4..5, false),
+            ]
+        );
+        // Inside another group (or with a fixed group inside) it is painted on the main thread.
+        let nested = list(vec![
+            clip(),
+            sticky(),
+            DisplayItem::PopSticky,
+            DisplayItem::PopClip,
+        ]);
+        assert_eq!(
+            plan(&nested, false).mode,
+            Mode::MainThread(MainThreadReason::NestedSticky)
+        );
+        let fixed_inside = list(vec![
+            sticky(),
+            DisplayItem::PushFixed,
+            DisplayItem::PopFixed,
+            DisplayItem::PopSticky,
+        ]);
+        assert_eq!(
+            plan(&fixed_inside, false).mode,
+            Mode::MainThread(MainThreadReason::NestedFixed)
+        );
+    }
+
     #[test]
     fn a_fixed_group_first_keeps_a_background_layer_below_it() {
         let l = list(vec![DisplayItem::PushFixed, rect(), DisplayItem::PopFixed]);
@@ -396,17 +532,73 @@ mod tests {
     #[test]
     fn a_nested_fixed_group_is_painted_on_the_main_thread() {
         let l = list(vec![
-            clip(),
+            layer(),
             DisplayItem::PushFixed,
             rect(),
             DisplayItem::PopFixed,
-            DisplayItem::PopClip,
+            DisplayItem::PopLayer,
         ]);
         let p = plan(&l, false);
         assert_eq!(p.mode, Mode::MainThread(MainThreadReason::NestedFixed));
         assert_eq!(p.layers.len(), 1);
         assert_eq!(p.layers[0].kind, LayerKind::Viewport);
         assert_eq!(p.layers[0].items, 0..5);
+    }
+
+    #[test]
+    fn layers_cut_out_of_clips_are_drawn_in_them_again() {
+        // A clip as wide as the page and as tall as any page (`overflow-x: clip`).
+        let wide = DisplayItem::PushClip {
+            rect: Rect {
+                x: 0.0,
+                y: -1.0e7,
+                width: 300.0,
+                height: 2.0e7,
+            },
+        };
+        let l = list(vec![
+            wide.clone(),
+            rect(),
+            sticky(),
+            rect(),
+            DisplayItem::PopSticky,
+            clip(),
+            DisplayItem::PushFixed,
+            rect(),
+            DisplayItem::PopFixed,
+            DisplayItem::PopClip,
+            rect(),
+            DisplayItem::PopClip,
+            rect(),
+        ]);
+        let p = plan(&l, false);
+        assert_eq!(p.mode, Mode::Threaded);
+        let layers: Vec<_> = p
+            .layers
+            .iter()
+            .map(|l| (l.kind, l.items.clone(), l.opens.clone()))
+            .collect();
+        assert_eq!(
+            layers,
+            vec![
+                (LayerKind::Document, 0..2, vec![]),
+                (LayerKind::Sticky, 3..4, vec![0]),
+                (LayerKind::Document, 5..6, vec![0]),
+                (LayerKind::Viewport, 6..9, vec![]),
+                (LayerKind::Document, 9..13, vec![0, 5]),
+            ]
+        );
+        // A clip with a top or bottom would move with a sticky layer: the main thread paints it.
+        let l = list(vec![
+            clip(),
+            sticky(),
+            DisplayItem::PopSticky,
+            DisplayItem::PopClip,
+        ]);
+        assert_eq!(
+            plan(&l, false).mode,
+            Mode::MainThread(MainThreadReason::NestedSticky)
+        );
     }
 
     #[test]
