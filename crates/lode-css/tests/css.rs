@@ -6319,6 +6319,35 @@ fn shape_outside_computes_shapes_and_reference_boxes() {
             y: LengthPercentage::Percent(40.0),
         })
     );
+    let c = shape_outside("polygon(evenodd, 0 0, 50% 20%, 0 40%) content-box").unwrap();
+    assert_eq!(c.reference_box, GeometryBox::ContentBox);
+    assert_eq!(
+        c.shape,
+        Some(BasicShape::Polygon {
+            evenodd: true,
+            points: vec![
+                (LengthPercentage::Px(0.0), LengthPercentage::Px(0.0)),
+                (
+                    LengthPercentage::Percent(50.0),
+                    LengthPercentage::Percent(20.0)
+                ),
+                (LengthPercentage::Px(0.0), LengthPercentage::Percent(40.0)),
+            ],
+        })
+    );
+    let c = shape_outside("polygon(nonzero, 1em 0, 10px 0, 5px 10px)").unwrap();
+    assert_eq!(c.reference_box, GeometryBox::MarginBox);
+    assert_eq!(
+        c.shape,
+        Some(BasicShape::Polygon {
+            evenodd: false,
+            points: vec![
+                (LengthPercentage::Px(16.0), LengthPercentage::Px(0.0)),
+                (LengthPercentage::Px(10.0), LengthPercentage::Px(0.0)),
+                (LengthPercentage::Px(5.0), LengthPercentage::Px(10.0)),
+            ],
+        })
+    );
 }
 
 #[test]
@@ -6332,10 +6361,13 @@ fn shape_outside_invalid_declarations_are_dropped() {
         "margin-box",
         "border-box circle(5px)",
         "circle(5px) padding-box",
+        "polygon(0 0, 10px 0, 5px 10px)",
+        "polygon(evenodd, 0 0, 100% 0, 50% 100%) content-box",
     ];
     let bad = [
         "url(#x)",
-        "polygon(0 0, 10px 0, 5px 10px)",
+        "polygon()",
+        "polygon(0 0, 1px)",
         "fill-box",
         "none border-box",
         "circle(5px) fill-box",
@@ -6438,6 +6470,8 @@ fn shape_outside_and_margin_are_reported_by_supports() {
         "shape-outside: ellipse(10px 20px at 5px 5px)",
         "shape-outside: margin-box",
         "shape-outside: circle(5px) content-box",
+        "shape-outside: polygon(evenodd, 0 0, 10px 0, 5px 10px)",
+        "shape-outside: polygon(nonzero, 0 0, 10px 0, 5px 10px) content-box",
         "shape-margin: 10px",
         "shape-margin: 10%",
     ] {
@@ -6445,7 +6479,7 @@ fn shape_outside_and_margin_are_reported_by_supports() {
     }
     for f in [
         "shape-outside: url(#a)",
-        "shape-outside: polygon(0 0, 10px 0, 5px 10px)",
+        "shape-outside: polygon()",
         "shape-outside: fill-box",
         "shape-margin: -1px",
     ] {

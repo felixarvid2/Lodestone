@@ -58,6 +58,16 @@ fn inset(t: f32, r: f32, b: f32, l: f32) -> BasicShape {
     }
 }
 
+fn polygon(evenodd: bool, points: &[(f32, f32)]) -> BasicShape {
+    BasicShape::Polygon {
+        evenodd,
+        points: points
+            .iter()
+            .map(|&(x, y)| (LP::Px(x), LP::Px(y)))
+            .collect(),
+    }
+}
+
 fn line_rects(b: &LayoutBox) -> Vec<(f32, f32, f32)> {
     b.lines
         .iter()
@@ -396,6 +406,11 @@ fn hostile_shape_values_stay_finite() {
         ellipse(1e30, 1e-30, 100.0, 100.0),
         inset(-1e30, 1e30, 1e-30, -1e30),
         inset(1e30, -1e30, 1e30, -1e30),
+        polygon(
+            false,
+            &[(-1e30, -1e30), (1e30, -1e30), (1e30, 1e30), (-1e30, 1e30)],
+        ),
+        polygon(true, &[(0.0, 0.0), (1e-30, 1e30), (1e30, -1e30)]),
     ] {
         let (t, p) = setup(
             Float::Left,
@@ -410,4 +425,142 @@ fn hostile_shape_values_stay_finite() {
             assert!(l.rect.x.is_finite() && l.rect.width.is_finite() && l.rect.width >= 0.0);
         }
     }
+}
+
+#[test]
+fn a_triangle_polygon_sets_the_line_offsets() {
+    // A 100 x 100 float with a right-pointing triangle (0,0) (100,50) (0,100). The right
+    // edge is x = 2y up to y = 50 and x = 200 - 2y after it; the line takes the maximum
+    // edge over its vertical extent (19.2px lines).
+    let shape = polygon(false, &[(0.0, 0.0), (100.0, 50.0), (0.0, 100.0)]);
+    let (t, p) = setup(
+        Float::Left,
+        (100.0, 100.0),
+        Some(shape),
+        GeometryBox::MarginBox,
+        0.0,
+        80,
+    );
+    let r = line_rects(get(&t, p));
+    assert!(approx(r[0].0, 38.4), "line 0: {:?}", r[0]);
+    assert!(approx(r[0].2, 800.0 - 38.4), "{:?}", r[0]);
+    assert!(approx(r[1].0, 76.8), "line 1: {:?}", r[1]);
+    // Line 2 (y 38.4 .. 57.6) straddles the right vertex at y = 50: full half-width 100.
+    assert!(approx(r[2].0, 100.0) && approx(r[2].2, 700.0), "{:?}", r[2]);
+    // Line 3 (y 57.6 .. 76.8) takes the maximum at its top edge.
+    assert!(approx(r[3].0, 200.0 - 2.0 * 57.6), "{:?}", r[3]);
+    assert!(approx(r[4].0, 200.0 - 2.0 * 76.8), "{:?}", r[4]);
+    // Line 5 (y 96 .. 115.2) still touches the bottom tip at y = 96 (x = 8).
+    assert!(approx(r[5].0, 8.0), "line 5: {:?}", r[5]);
+    // Line 6 is below the triangle: the full width again.
+    assert!(approx(r[6].0, 0.0) && approx(r[6].2, 800.0), "{:?}", r[6]);
+}
+
+#[test]
+fn a_concave_polygon_wraps_around_its_outer_edge() {
+    // A 100 x 100 float with a notch on its right side from y = 20 to y = 80, x <= 30.
+    let shape = polygon(
+        false,
+        &[
+            (0.0, 0.0),
+            (100.0, 0.0),
+            (100.0, 20.0),
+            (30.0, 20.0),
+            (30.0, 80.0),
+            (100.0, 80.0),
+            (100.0, 100.0),
+            (0.0, 100.0),
+        ],
+    );
+    let (t, p) = setup(
+        Float::Left,
+        (100.0, 100.0),
+        Some(shape),
+        GeometryBox::MarginBox,
+        0.0,
+        80,
+    );
+    let r = line_rects(get(&t, p));
+    // Lines 0 and 1 overlap the solid part above y = 20 (line 1 at y 19.2 .. 38.4).
+    assert!(approx(r[0].0, 100.0), "line 0: {:?}", r[0]);
+    assert!(approx(r[1].0, 100.0), "line 1: {:?}", r[1]);
+    // Lines 2 and 3 lie inside the notch: the edge is the notch's x = 30.
+    assert!(approx(r[2].0, 30.0) && approx(r[2].2, 770.0), "{:?}", r[2]);
+    assert!(approx(r[3].0, 30.0), "line 3: {:?}", r[3]);
+    // Line 4 (y 76.8 .. 96) reaches the solid part below y = 80.
+    assert!(approx(r[4].0, 100.0), "line 4: {:?}", r[4]);
+}
+
+#[test]
+fn both_polygon_fill_rules_use_the_same_outer_edge() {
+    let points = [(0.0, 0.0), (100.0, 50.0), (0.0, 100.0)];
+    for evenodd in [false, true] {
+        let (t, p) = setup(
+            Float::Left,
+            (100.0, 100.0),
+            Some(polygon(evenodd, &points)),
+            GeometryBox::MarginBox,
+            0.0,
+            80,
+        );
+        let r = line_rects(get(&t, p));
+        assert!(approx(r[0].0, 38.4), "{evenodd}: {:?}", r[0]);
+        assert!(approx(r[2].0, 100.0), "{evenodd}: {:?}", r[2]);
+        assert!(approx(r[5].0, 8.0), "{evenodd}: {:?}", r[5]);
+    }
+}
+
+#[test]
+fn shape_margin_grows_a_polygon_exactly() {
+    // A 50 x 100 rectangle polygon inside the 100 x 100 float, grown by 10px: its right
+    // edge moves from x = 50 to x = 60.
+    let shape = polygon(
+        false,
+        &[(0.0, 0.0), (50.0, 0.0), (50.0, 100.0), (0.0, 100.0)],
+    );
+    let (t, p) = setup(
+        Float::Left,
+        (100.0, 100.0),
+        Some(shape),
+        GeometryBox::MarginBox,
+        10.0,
+        80,
+    );
+    let r = line_rects(get(&t, p));
+    assert!(approx(r[0].0, 60.0), "line 0: {:?}", r[0]);
+    assert!(approx(r[5].0, 60.0), "line 5: {:?}", r[5]);
+    // The expanded shape ends at y = 110, so line 6 (y >= 115.2) has the full width.
+    assert!(approx(r[6].0, 0.0) && approx(r[6].2, 800.0), "{:?}", r[6]);
+
+    // A triangle grown by 10px: the dilated edge is a circular arc around its vertices,
+    // so line 0's maximum comes from the edge at a stationary point below y = 19.2.
+    let shape = polygon(false, &[(0.0, 0.0), (100.0, 50.0), (0.0, 100.0)]);
+    let (t, p) = setup(
+        Float::Left,
+        (100.0, 100.0),
+        Some(shape),
+        GeometryBox::MarginBox,
+        10.0,
+        80,
+    );
+    let r = line_rects(get(&t, p));
+    let s = 20.0f32 / 5.0f32.sqrt();
+    let want = 2.0 * (19.2 + s) + (100.0 - s * s).sqrt();
+    assert!(approx(r[0].0, want), "line 0: {:?}, want x {want}", r[0]);
+}
+
+#[test]
+fn a_zero_area_polygon_shortens_no_line() {
+    // Collinear vertices enclose no area, like an empty shape.
+    let shape = polygon(false, &[(0.0, 0.0), (50.0, 50.0), (100.0, 100.0)]);
+    let (t, p) = setup(
+        Float::Left,
+        (100.0, 100.0),
+        Some(shape),
+        GeometryBox::MarginBox,
+        0.0,
+        40,
+    );
+    let r = line_rects(get(&t, p));
+    assert!(approx(r[0].0, 0.0) && approx(r[0].2, 800.0), "{:?}", r[0]);
 }

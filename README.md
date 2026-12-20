@@ -245,11 +245,13 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `font-stretch`); `@font-face` loads TrueType, OpenType, WOFF 1.0 and WOFF2 faces (no collections, no `local()`); italics are a synthetic oblique of the upright faces and bold serif and monospace are synthesized (`font-synthesis` controls both); `font-kerning` (the `kern` feature) and
   `font-size-adjust` (an ex-height ratio, scaling the used font size; the other aspect ratios and
   `from-font` are not supported). Bidirectional text (`direction`, `unicode-bidi`, `dir`, `<bdo>`, `<bdi>`, UAX #9 reordering) works in block, inline, flex, grid and table layout (`text-overflow: ellipsis` included). `writing-mode: vertical-rl | vertical-lr` lays out block-level boxes with block-level children or inline content in vertical columns, lays out a horizontal box inside a vertical one in its own axes (nested orthogonal boxes up to 8 deep), and paints text rotated 90° clockwise or upright per character (`text-orientation`), with a small Unicode Vertical_Orientation table; logical properties resolve their axes through the writing mode and direction; inline-block, floats, tables, flex and grid in vertical modes, text decorations, emphasis, shadows, ellipsis and bidi in vertical text are not supported.
-- Floats accept `shape-outside` (`inset()` with round, `circle()`, `ellipse()` and a reference box
+- Floats accept `shape-outside` (`inset()` with round, `circle()`, `ellipse()`, `polygon()`
+  with nonzero or evenodd fill and at most 1024 points, and a reference box
   `margin-box | border-box | padding-box | content-box`) and `shape-margin` (a non-negative
   length-percentage of the containing block's width): lines beside a float wrap around the
-  resolved shape, clipped to its reference box and grown by the margin; float placement, `clear`
-  and block-formatting-context height keep the margin box. `polygon()` and image shapes (`url()`,
+  resolved shape, clipped to its reference box and grown by the margin (an unclipped polygon
+  is dilated exactly with rounded joins); float placement, `clear` and
+  block-formatting-context height keep the margin box. Image shapes (`url()`,
   `shape-image-threshold`) are not supported.
 - Rendering: CPU only. GPU rendering (wgpu) is **Planned**. `dashed`, `dotted` and `double` borders
   and `outline` are painted (also on rounded corners; `groove`/`ridge`/`inset`/`outset` borders

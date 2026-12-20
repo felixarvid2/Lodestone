@@ -3,12 +3,15 @@
 //! reference box and expanded by `shape-margin` (a percentage is of the containing block's
 //! width). Line boxes do not overlap the float area.
 //!
-//! Supported shapes: `inset()` (with an optional rounded corner), `circle()` and `ellipse()`,
-//! and a reference box without a shape. Image shapes (`url()`) and `polygon()` are not
-//! supported (invalid values; `polygon()` is a later task). Deviations: the expansion of a
-//! shape that is clipped by its reference box is approximated by the clipped shape's bounds
-//! grown by the margin; the margin does not round the corners of a clipped box. Coordinates
-//! and radii are capped at `MAX_SHAPE_COORD` px so hostile values stay finite.
+//! Supported shapes: `inset()` (with an optional rounded corner), `circle()`, `ellipse()`,
+//! `polygon()` (nonzero or even-odd, at most `MAX_SHAPE_POINTS` vertices) and a reference box
+//! without a shape. Image shapes (`url()`) are not supported (invalid values). For a polygon
+//! the fill rule does not change its outer horizontal extent, which is what line shortening
+//! uses. `shape-margin` expands a shape by the Minkowski sum with a circle of its radius
+//! (round corners); a polygon inside its reference box is expanded exactly, while a shape
+//! clipped by its reference box is approximated by growing its clipped horizontal extent
+//! by the margin. Coordinates and radii are capped at `MAX_SHAPE_COORD` px so hostile values
+//! stay finite.
 
 use lode_css::Float;
 use lode_css::{
@@ -20,6 +23,9 @@ use crate::{Dimensions, Rect};
 
 /// Coordinates and radii are clamped to `±MAX_SHAPE_COORD` px.
 const MAX_SHAPE_COORD: f32 = 1e7;
+
+/// A polygon accepted from CSS has at most `MAX_CLIP_PATH_POINTS` vertices (the parser cap).
+const MAX_SHAPE_POINTS: usize = lode_css::MAX_CLIP_PATH_POINTS;
 
 /// A resolved corner radius (horizontal, vertical) in px.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -34,7 +40,7 @@ impl Corner {
 
 /// The resolved basic shape in document px, before it is clipped to the reference box and
 /// expanded by `shape-margin`.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Kind {
     /// `inset()` or a reference box: the rectangle and its rounded corners (TL, TR, BR, BL).
     Rect {
@@ -46,12 +52,18 @@ enum Kind {
     },
     /// `circle()` or `ellipse()`.
     Ellipse { cx: f32, cy: f32, rx: f32, ry: f32 },
+    /// `polygon()`: the vertices in document px and the margin (Minkowski radius) applied
+    /// to the shape when it fits inside its reference box.
+    Polygon {
+        points: Vec<(f32, f32)>,
+        margin: f32,
+    },
 }
 
 /// A float area shape in document px. `y0` and `y1` are the vertical bounds of the shape;
 /// `margin` is the part of `shape-margin` not yet applied to `kind` (non-zero only when the
 /// shape is clipped by the reference box, where the clip is applied before the margin).
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FloatShape {
     kind: Kind,
     clip: Rect,
@@ -229,9 +241,20 @@ pub(crate) fn resolve(outside: &ShapeOutside, margin: f32, d: &Dimensions) -> Op
                 ry: axis_radius(ry, cy - top, bottom - cy, rh),
             }
         }
-        // `polygon()` is rejected by the parser for `shape-outside` in this task; treat any
-        // other shape as having no area.
-        Some(BasicShape::Polygon { .. }) => return None,
+        Some(BasicShape::Polygon { points: sp, .. }) => {
+            if sp.len() > MAX_SHAPE_POINTS {
+                return None;
+            }
+            // Polygon coordinates are `<length-percentage>` from the reference box's top-left.
+            let points = sp
+                .iter()
+                .map(|(x, y)| (clamp(left + lp(x, rw)), clamp(top + lp(y, rh))))
+                .collect::<Vec<_>>();
+            Kind::Polygon {
+                points,
+                margin: 0.0,
+            }
+        }
     };
     if !kind_has_area(&kind) {
         return None;
@@ -305,13 +328,160 @@ fn kind_inside(kind: &Kind, clip: &Rect) -> bool {
     let (x0, y0, x1, y1) = match kind {
         Kind::Rect { x0, y0, x1, y1, .. } => (*x0, *y0, *x1, *y1),
         Kind::Ellipse { cx, cy, rx, ry } => (cx - rx, cy - ry, cx + rx, cy + ry),
+        Kind::Polygon { points, .. } => match polygon_bounds(points) {
+            Some(b) => b,
+            None => return false,
+        },
     };
     x0 >= clip.x && x1 <= clip.x + clip.width && y0 >= clip.y && y1 <= clip.y + clip.height
 }
 
+/// The bounding box `(min_x, min_y, max_x, max_y)` of `points`, or `None` when empty.
+fn polygon_bounds(points: &[(f32, f32)]) -> Option<(f32, f32, f32, f32)> {
+    let mut it = points.iter();
+    let &(x0, y0) = it.next()?;
+    let (mut min_x, mut max_x, mut min_y, mut max_y) = (x0, x0, y0, y0);
+    for &(x, y) in it {
+        min_x = min_x.min(x);
+        max_x = max_x.max(x);
+        min_y = min_y.min(y);
+        max_y = max_y.max(y);
+    }
+    Some((min_x, min_y, max_x, max_y))
+}
+
+/// Whether `points` enclose some area (at least three non-collinear vertices).
+fn polygon_has_area(points: &[(f32, f32)]) -> bool {
+    if points.len() < 3 || points.len() > MAX_SHAPE_POINTS {
+        return false;
+    }
+    let (x0, y0) = (f64::from(points[0].0), f64::from(points[0].1));
+    let Some(&(x1, y1)) = points[1..]
+        .iter()
+        .find(|&&(x, y)| f64::from(x) != x0 || f64::from(y) != y0)
+    else {
+        return false;
+    };
+    let (dx, dy) = (f64::from(x1) - x0, f64::from(y1) - y0);
+    points.iter().any(|&(x, y)| {
+        let (x, y) = (f64::from(x), f64::from(y));
+        ((x - x0) * dy - (y - y0) * dx).is_finite() && (x - x0) * dy != (y - y0) * dx
+    })
+}
+
+/// The greatest of `fx * x + sqrt(m^2 - d(p.y, [a, b])^2)` over the polygon boundary, where
+/// `d` is the distance to the interval `[a, b]`; `fx` is `1` for the right edge and `-1` for
+/// the left edge (the caller negates the result). This is the outer edge of the polygon
+/// dilated by `m` (its Minkowski sum with a circle of radius `m`) over the rows `a..=b`.
+fn max_extent(points: &[(f32, f32)], a: f32, b: f32, m: f32, fx: f32) -> Option<f32> {
+    if points.is_empty() || !(a.is_finite() && b.is_finite() && m.is_finite()) {
+        return None;
+    }
+    let (a, b) = if a <= b { (a, b) } else { (b, a) };
+    let (a, b, m, fx) = (
+        f64::from(a),
+        f64::from(b),
+        f64::from(m.max(0.0)),
+        f64::from(fx),
+    );
+    let mut best: Option<f64> = None;
+    let mut consider = |val: f64| {
+        if val.is_finite() {
+            best = Some(best.map_or(val, |b: f64| b.max(val)));
+        }
+    };
+    let sqrt_term = |d: f64| -> Option<f64> {
+        let rem = m * m - d * d;
+        if rem >= 0.0 { Some(rem.sqrt()) } else { None }
+    };
+    let n = points.len();
+    for i in 0..n {
+        let (x0, y0) = points[i];
+        let (x1, y1) = points[(i + 1) % n];
+        let (x0, y0, x1, y1) = (f64::from(x0), f64::from(y0), f64::from(x1), f64::from(y1));
+        if y0 == y1 {
+            // A horizontal edge (or a single point): every x in the segment is at the same y.
+            let d = if y0 < a {
+                a - y0
+            } else if y0 > b {
+                y0 - b
+            } else {
+                0.0
+            };
+            if let Some(rt) = sqrt_term(d) {
+                let x = if fx >= 0.0 {
+                    fx * x0.max(x1)
+                } else {
+                    fx * x0.min(x1)
+                };
+                consider(x + rt);
+            }
+            continue;
+        }
+        let (lo_y, hi_y, lo_x, hi_x) = if y0 < y1 {
+            (y0, y1, x0, x1)
+        } else {
+            (y1, y0, x1, x0)
+        };
+        let slope = (hi_x - lo_x) / (hi_y - lo_y);
+        let x_at = |y: f64| lo_x + slope * (y - lo_y);
+        // Rows `a ..= b`: the distance is 0, so the term is linear and its maximum is at an
+        // endpoint of the edge clipped to the interval.
+        let (p, q) = (lo_y.max(a), hi_y.min(b));
+        if p <= q {
+            for y in [p, q] {
+                consider(fx * x_at(y) + m);
+            }
+        }
+        if m <= 0.0 {
+            continue;
+        }
+        // Rows above `a` (within `m`): d = a - y. The term is linear plus a concave square
+        // root; evaluate the endpoints and the stationary point when it lies in the segment.
+        let (p, q) = (lo_y.max(a - m), hi_y.min(a));
+        if p <= q {
+            let k = fx * slope;
+            let denom = (1.0 + k * k).sqrt();
+            let s = -m * k / denom;
+            let ystar = a - s;
+            for y in [p, q] {
+                if let Some(rt) = sqrt_term(a - y) {
+                    consider(fx * x_at(y) + rt);
+                }
+            }
+            if ystar >= p
+                && ystar <= q
+                && let Some(rt) = sqrt_term(a - ystar)
+            {
+                consider(fx * x_at(ystar) + rt);
+            }
+        }
+        // Rows below `b` (within `m`): d = y - b.
+        let (p, q) = (lo_y.max(b), hi_y.min(b + m));
+        if p <= q {
+            let k = fx * slope;
+            let denom = (1.0 + k * k).sqrt();
+            let s = m * k / denom;
+            let ystar = b + s;
+            for y in [p, q] {
+                if let Some(rt) = sqrt_term(y - b) {
+                    consider(fx * x_at(y) + rt);
+                }
+            }
+            if ystar >= p
+                && ystar <= q
+                && let Some(rt) = sqrt_term(ystar - b)
+            {
+                consider(fx * x_at(ystar) + rt);
+            }
+        }
+    }
+    best.map(|v| clamp(v as f32))
+}
+
 impl Kind {
     fn expanded(&self, m: f32) -> Kind {
-        match *self {
+        match self {
             Kind::Rect {
                 x0,
                 y0,
@@ -319,10 +489,10 @@ impl Kind {
                 y1,
                 radii,
             } => {
-                let x0 = clamp(x0 - m);
-                let y0 = clamp(y0 - m);
-                let x1 = clamp(x1 + m);
-                let y1 = clamp(y1 + m);
+                let x0 = clamp(*x0 - m);
+                let y0 = clamp(*y0 - m);
+                let x1 = clamp(*x1 + m);
+                let y1 = clamp(*y1 + m);
                 let radii = radii.map(|c| Corner {
                     x: clamp(c.x + m),
                     y: clamp(c.y + m),
@@ -336,10 +506,14 @@ impl Kind {
                 }
             }
             Kind::Ellipse { cx, cy, rx, ry } => Kind::Ellipse {
-                cx,
-                cy,
-                rx: clamp(rx + m).max(0.0),
-                ry: clamp(ry + m).max(0.0),
+                cx: *cx,
+                cy: *cy,
+                rx: clamp(*rx + m).max(0.0),
+                ry: clamp(*ry + m).max(0.0),
+            },
+            Kind::Polygon { points, margin } => Kind::Polygon {
+                points: points.clone(),
+                margin: clamp(*margin + m).max(0.0),
             },
         }
     }
@@ -349,6 +523,7 @@ fn kind_has_area(kind: &Kind) -> bool {
     match kind {
         Kind::Rect { x0, y0, x1, y1, .. } => x1 > x0 && y1 > y0,
         Kind::Ellipse { rx, ry, .. } => *rx > 0.0 && *ry > 0.0,
+        Kind::Polygon { points, .. } => polygon_has_area(points),
     }
 }
 
@@ -356,15 +531,24 @@ fn kind_vertical(kind: &Kind) -> (f32, f32) {
     match kind {
         Kind::Rect { y0, y1, .. } => (*y0, *y1),
         Kind::Ellipse { cy, ry, .. } => (cy - ry, cy + ry),
+        Kind::Polygon { points, margin } => match polygon_bounds(points) {
+            Some((_, min_y, _, max_y)) => (clamp(min_y - margin), clamp(max_y + margin)),
+            None => (0.0, 0.0),
+        },
     }
 }
 
 fn kind_bounds_overlap_x(kind: &Kind, clip: &Rect) -> bool {
-    let (x0, x1) = match kind {
-        Kind::Rect { x0, x1, .. } => (*x0, *x1),
-        Kind::Ellipse { cx, rx, .. } => (cx - rx, cx + rx),
-    };
-    x1 > clip.x && x0 < clip.x + clip.width
+    match kind {
+        Kind::Rect { x0, x1, .. } => *x1 > clip.x && *x0 < clip.x + clip.width,
+        Kind::Ellipse { cx, rx, .. } => cx + rx > clip.x && cx - rx < clip.x + clip.width,
+        Kind::Polygon { points, margin } => match polygon_bounds(points) {
+            Some((min_x, _, max_x, _)) => {
+                clamp(max_x + margin) > clip.x && clamp(min_x - margin) < clip.x + clip.width
+            }
+            None => false,
+        },
+    }
 }
 
 impl Kind {
@@ -426,6 +610,11 @@ impl Kind {
                 let half = rx * (1.0 - t * t).max(0.0).sqrt();
                 Some((cx - half, cx + half))
             }
+            Kind::Polygon { points, margin } => {
+                let right = max_extent(points, y, y, *margin, 1.0)?;
+                let left = max_extent(points, y, y, *margin, -1.0)?;
+                Some((clamp(-left), clamp(right)))
+            }
         }
     }
 }
@@ -438,9 +627,47 @@ impl FloatShape {
         if self.empty {
             return None;
         }
+        let bottom_y = y + h.max(crate::block::FIT_EPSILON);
+        if let Kind::Polygon {
+            points,
+            margin: poly_margin,
+        } = &self.kind
+        {
+            let (lo, hi) = (self.y0, self.y1);
+            let (dlo, dhi) = (lo - self.margin, hi + self.margin);
+            if !(dhi > y && dlo < bottom_y) {
+                return None;
+            }
+            let a = y.max(lo);
+            let b = bottom_y.min(hi);
+            // The outer horizontal extent of the (dilated) polygon over the line's rows.
+            let (l, r) = if b <= a || a.is_nan() || b.is_nan() {
+                let row = if y < lo { lo } else { hi };
+                let r = max_extent(points, row, row, *poly_margin, 1.0)?;
+                let l = clamp(-max_extent(points, row, row, *poly_margin, -1.0)?);
+                (l, r)
+            } else {
+                let r = max_extent(points, a, b, *poly_margin, 1.0)?;
+                let l = clamp(-max_extent(points, a, b, *poly_margin, -1.0)?);
+                (l, r)
+            };
+            let (mut l, mut r) = (l, r);
+            if self.clipped {
+                let (cl, cr) = (self.clip.x, self.clip.x + self.clip.width);
+                l = l.max(cl);
+                r = r.min(cr);
+            }
+            if r <= l || r.is_nan() || l.is_nan() {
+                return None;
+            }
+            let m = self.margin;
+            return Some(match side {
+                Float::Right => clamp(l - m),
+                _ => clamp(r + m),
+            });
+        }
         let (lo, hi) = (self.y0, self.y1);
         let (dlo, dhi) = (lo - self.margin, hi + self.margin);
-        let bottom_y = y + h.max(crate::block::FIT_EPSILON);
         // Strict overlap with the expanded vertical bounds.
         if !(dhi > y && dlo < bottom_y) {
             return None;
@@ -479,6 +706,8 @@ impl FloatShape {
                 push(y1 - radii[2].y, &mut ys, &mut n);
                 push(y1 - radii[3].y, &mut ys, &mut n);
             }
+            // Polygons return above.
+            Kind::Polygon { .. } => {}
         }
         let mut best: Option<f32> = None;
         for &yy in &ys[..n] {
@@ -544,6 +773,12 @@ impl FloatShape {
             Kind::Ellipse { cx, cy, .. } => {
                 d(cx);
                 e(cy);
+            }
+            Kind::Polygon { points, .. } => {
+                for p in points {
+                    p.0 = clamp(p.0 + dx);
+                    p.1 = clamp(p.1 + dy);
+                }
             }
         }
         d(&mut self.clip.x);

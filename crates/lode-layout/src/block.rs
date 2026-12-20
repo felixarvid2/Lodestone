@@ -168,7 +168,7 @@ pub(crate) const MAX_FLOATS: usize = 128;
 pub(crate) const MAX_FLOAT_RELAYOUTS: usize = 256;
 
 /// The margin box of a float laid out in a block formatting context, in absolute px.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FloatRect {
     side: Float,
     x: f32,

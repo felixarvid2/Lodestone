@@ -353,7 +353,7 @@ demo = "floats"
 [[category.feature]]
 name = "`shape-outside` (basic shapes) and `shape-margin`"
 status = "partial"
-note = "on floats: shape-outside: none | inset() (with round) | circle() | ellipse() | margin-box | border-box | padding-box | content-box; shape-margin (non-negative length-percentage of the containing block's width); the shape is resolved against the reference box, clipped to it and grown by the margin; lines wrap around the shape's horizontal edge over their vertical extent (empty shape shortens no line); float placement, clear and BFC height keep the margin box; no polygon() (invalid for now) or image shapes (url(), shape-image-threshold)"
+note = "on floats: shape-outside: none | inset() (with round) | circle() | ellipse() | polygon() (nonzero or evenodd, at most 1024 points) | margin-box | border-box | padding-box | content-box; shape-margin (non-negative length-percentage of the containing block's width); the shape is resolved against the reference box, clipped to it and grown by the margin (an unclipped polygon is dilated exactly with rounded joins); lines wrap around the shape's horizontal edge over their vertical extent (empty shape shortens no line); float placement, clear and BFC height keep the margin box; no image shapes (url(), shape-image-threshold)"
 
 [[category.feature]]
 name = "`vertical-align`"
