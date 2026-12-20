@@ -365,12 +365,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     invisible and zero-width, also in max-content. Min-content includes the hyphen of a part that
     ends at a soft hyphen. Under `none` it is dropped. Deviations: no hyphen is added by
     `overflow-wrap` emergency breaks.
-  - `text-align: justify` stretches U+0020 / U+00A0 separators of soft-wrapped lines (hanging spaces
-    excluded); the last line and lines before a forced break use `text-align-last`. `start`/`end`
-    resolve to left/right (ltr only). `match-parent` computes to the parent's computed value.
-    `justify-all` is `justify` plus `text-align-last: justify` (the two longhands are set together,
-    so a later `text-align-last` declaration wins). Not supported: `<string>` alignment (invalid),
-    other word-separator characters, inter-character justification.
+  - `text-align: justify` stretches the free space of soft-wrapped lines (hanging spaces
+    excluded); the last line and lines before a forced break use `text-align-last`. `text-justify`
+    picks the opportunities: `inter-word` (and `auto`, which the engine does not vary by script)
+    widens U+0020 / U+00A0 separators; `inter-character` (also the legacy `distribute`) adds
+    the space between grapheme clusters (the shaper's clusters: never inside a combining cluster
+    or ligature, and across inline element boundaries in visual order); `none` leaves justified
+    lines at the start. `start`/`end` resolve to left/right (ltr only). `match-parent`
+    computes to the parent's computed value. `justify-all` is `justify` plus
+    `text-align-last: justify` (the two longhands are set together, so a later
+    `text-align-last` declaration wins). Not supported: `<string>` alignment (invalid),
+    other word-separator characters.
   - Border styles: see "Border styles" below (`groove`, `ridge`, `inset`, `outset` are drawn solid).
   - Font families map to three generics: serif, sans-serif, monospace. The named families before the
     first generic keyword are also kept (`ComputedStyle::font_family_names`, at most 16 of at most 128
@@ -717,6 +722,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   forced break (`<br>`, a preserved newline), and `hanging` inverts which lines are indented
   (together with `each-line`: every line after a soft wrap). It is included in the
   shrink-to-fit width of `inline-block`s for the lines it indents (percentages count as 0 there).
+- `text-justify`: **Implemented** (inherited). `auto | none | inter-word | inter-character`,
+  with `distribute` as the legacy alias of `inter-character` (serialized as
+  `inter-character`); `auto` acts as `inter-word`. See `text-align: justify` for the
+  justification opportunities each value gives.
 - Not supported: `env()`, `attr()`, `url()` in `border-image-source` and `mask-image`, `@import ... layer()` / `supports()`.
 - External stylesheets (phase 6 M3.6): **Implemented** (partial, see the deviations). `<link rel=stylesheet href>` (`rel`
   token matching is ASCII case-insensitive; `alternate`, `disabled` and a `type` other than empty or `text/css` are

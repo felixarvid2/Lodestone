@@ -2211,6 +2211,12 @@ fn compute_element_into(
         Act::Value(Value::TextAlignLast(v)) => *v,
         Act::Value(_) => parent.text_align_last,
     };
+    s.text_justify = match act(cascaded, Prop::TextJustify) {
+        Act::Inherit => parent.text_justify,
+        Act::Initial => ComputedStyle::default().text_justify,
+        Act::Value(Value::TextJustify(v)) => *v,
+        Act::Value(_) => parent.text_justify,
+    };
     s.visibility = match act(cascaded, Prop::Visibility) {
         Act::Inherit => parent.visibility,
         Act::Initial => Visibility::Visible,

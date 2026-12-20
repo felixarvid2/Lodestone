@@ -4511,10 +4511,17 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   offsets, alignment, justification, tab stops, intrinsic widths and shrink-to-fit. Tests in
   `lode-css/tests/css.rs`, `lode-css/src/computed_value.rs`, `lode-css/src/transition.rs` and
   `lode-layout/src/tests.rs` (every combination, percentages, preserved newline, intrinsic width).
-- [ ] `text-justify: auto | none | inter-word | inter-character` (inherited, `distribute` as a legacy
+- [x] `text-justify: auto | none | inter-word | inter-character` (inherited, `distribute` as a legacy
   alias): `inter-character` spreads the extra space between grapheme clusters (not inside a
   cluster or ligature), `none` turns justification off, `inter-word` keeps today's behaviour.
   Layout tests for glyph offsets on a justified line with each value.
+  Done: `text-justify` parses, inherits, computes, serializes and reports in `@supports`
+  (`distribute` maps to `inter-character`; `auto` acts as `inter-word`). Layout spreads
+  `inter-character` space over the shaper's grapheme cluster gaps (never inside a combining
+  cluster or ligature, also across inline element boundaries and in visual order), `none` leaves
+  justified lines at the start, and `inter-word` is unchanged. Tests in
+  `lode-css/tests/text_justify.rs` and `lode-layout/src/tests.rs` (every value, ideographs,
+  combining clusters, ligatures, inline elements, shared cached glyphs, last line).
 - [ ] (tag: col-breaks) Forced column breaks in multi-column layout
   Parse `break-before` / `break-after` (`auto`, `avoid`, `column`, `avoid-column`, the `page`
   family treated as `auto` on screen), `break-inside` and the legacy `page-break-*` aliases;
