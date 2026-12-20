@@ -1127,6 +1127,14 @@ impl Drop for Run<'_> {
 }
 
 impl View {
+    /// Automation counterpart of evaluate_script. Returns only a primitive
+    /// string completion. A failed or disabled script returns None.
+    #[doc(hidden)]
+    pub fn evaluate_script_string(&mut self, source: &str) -> Option<String> {
+        self.run_in_page(|host, doc| host.page_script_string(doc, source))
+            .flatten()
+    }
+
     /// Evaluates `source` as a classic script in the loaded page, like a console or an
     /// automation hook would (the page needs [`EngineConfig::scripting`](crate::EngineConfig)).
     /// The script's `console` output and errors arrive as events; the page is updated at the

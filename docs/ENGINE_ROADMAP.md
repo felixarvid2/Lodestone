@@ -10,9 +10,10 @@ Last updated: 2026-12-20
 - **M4 (scripted basics)** passes both application tests with scripting enabled.
   On 2026-12-14, `cargo test -p lodestone --test integration dom_events::` exercised the vanilla and
   routed task lists through the public input API. The tests verify DOM state and pixels.
-  JavaScript remains opt-in and runs in process. The rest of the M4 exit test in
-  [COMPETITIVE_ENGINE_PLAN.md](COMPETITIVE_ENGINE_PLAN.md) (test262 and WPT through WebDriver
-  in CI) is not done.
+  JavaScript remains opt-in and runs in process. The other M4 exit checks are
+  [Test262 and upstream WPT through WebDriver](../tests/conformance/README.md).
+  CI compares the whole pinned Test262 suite and a fixed cross-directory WPT selection
+  against measured floors. Whole-suite WPT coverage remains open.
 - Conformance: html5lib 1877 pass; WPT CSS reftest subset 871 of 1000 (CI floor 869).
 - Test results (2026-12-17, Linux x86_64, Rust 1.97, `cargo test --workspace` on `main` at `9eb3c29`): 6280 passed, 0 failed, 13 ignored. Per crate: lode-css 1008, lode-dom 76, lode-fuzz 45, lode-html 135, lode-image 16, lode-js 648, lode-layout 1165, lode-net 250, lode-paint 427, lode-shell 35, lode-svg 8, lode-text 74, lodestone 2393.
 - The pace so far and the timeline it gives (M5 from February to April 2027, M6 from April to
@@ -2753,8 +2754,8 @@ boundaries, M3.0 to M3.12), and phase 7 up to the M4 application tests and the w
 
 Next, in order (the milestone each item serves in brackets):
 
-1. Finish the M4 exit test: run test262 in CI with a recorded baseline, and a WebDriver endpoint
-   so that WPT runs beyond the CSS reftest subset (M4).
+1. Extend WebDriver coverage to more WPT directories and track full-suite results (W1).
+   Investigate the Boa failures recorded in the Test262 baseline.
 2. Step 7 of [design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md):
    incremental relayout for nested subtrees and moved boxes beyond plain containers and text (M5).
 3. Process split and a Linux sandbox for the renderer (phase F, D12), then the wgpu compositor

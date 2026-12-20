@@ -451,6 +451,33 @@ impl ScriptHost {
         true
     }
 
+    /// Same lease, script budget, CSP and checkpoint as run_page_script.
+    /// Capture only a string completion, without a page-visible console channel.
+    pub(crate) fn page_script_string(
+        &mut self,
+        doc: &mut Document,
+        source: &str,
+    ) -> Option<String> {
+        if self.disabled {
+            return None;
+        }
+        let filename = self.url();
+        let mut output = None;
+        self.run_task(
+            doc,
+            false,
+            filename.as_ref().map_or("", |u| u.as_str()),
+            |el| {
+                let report = el.run_script_now(source)?;
+                if let Ok(lode_js::Value::String(s)) = &report.result {
+                    output = Some(s.clone());
+                }
+                Ok(report)
+            },
+        );
+        output
+    }
+
     /// Takes the events queued since the last call.
     pub(crate) fn take_events(&self) -> Vec<ScriptEvent> {
         std::mem::take(&mut *self.out.events.borrow_mut())

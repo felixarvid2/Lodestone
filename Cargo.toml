@@ -14,6 +14,7 @@ members = [
     "crates/lode-paint",
     "crates/lodestone",
     "crates/lode-fuzz",
+    "crates/lode-webdriver",
     "shell",
 ]
 
