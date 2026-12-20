@@ -3793,6 +3793,50 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
             ),
         }
     };
+    // `-webkit-text-stroke`: the glyph outlines stroked around the fill. `paint-order` puts the
+    // stroke under the fill when `stroke` comes before `fill` (`paint-order: stroke`), over it
+    // otherwise (the initial `normal`). Zero width or a transparent colour emits nothing.
+    let stroke_width = if f.stroke_width.is_finite() {
+        f.stroke_width.clamp(0.0, lode_css::MAX_TEXT_STROKE_WIDTH)
+    } else {
+        0.0
+    };
+    let stroke_color = fade(f.stroke_color, opacity);
+    let stroke =
+        (stroke_width > 0.0 && !stroke_color.is_transparent()).then(|| DisplayItem::TextStroke {
+            origin,
+            font_size: f.font_size,
+            color: stroke_color,
+            width: stroke_width,
+            glyphs: f.glyphs.clone(),
+            skew: f.skew,
+            vertical: f.vertical.clone(),
+        });
+    let stroke_extent = || {
+        let advance: f32 = f.glyphs.iter().map(|g| g.x_advance).sum();
+        let size = f.font_size;
+        let lean = skew_reach(f.skew, size);
+        // A miter join can reach miter_limit (4) half-widths past a corner.
+        let pad = 2.0 * stroke_width;
+        match &f.vertical {
+            Some(v) => Extent::of(
+                origin.x.min(v.center) - 2.0 * size - lean - pad,
+                origin.y - 1.5 * size - pad,
+                origin.x.max(v.center) + 2.0 * size + lean + pad,
+                origin.y + advance + 1.5 * size + pad,
+            ),
+            None => Extent::of(
+                origin.x - 0.5 * size - lean - pad,
+                origin.y - 1.5 * size - pad,
+                origin.x + advance + 0.5 * size + lean + pad,
+                origin.y + 0.75 * size + pad,
+            ),
+        }
+    };
+    let stroke_first = f.paint_order.stroke_before_fill();
+    if stroke_first && let Some(item) = stroke.clone() {
+        out.push_lazy(item, stroke_extent);
+    }
     out.push_lazy(
         DisplayItem::Text {
             origin,
@@ -3806,48 +3850,8 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
         },
         extent,
     );
-    // `-webkit-text-stroke`: the glyph outlines stroked around the fill (over it for the
-    // default `paint-order: normal`). Zero width or a transparent colour emits nothing.
-    let stroke_width = if f.stroke_width.is_finite() {
-        f.stroke_width.clamp(0.0, lode_css::MAX_TEXT_STROKE_WIDTH)
-    } else {
-        0.0
-    };
-    let stroke_color = fade(f.stroke_color, opacity);
-    if stroke_width > 0.0 && !stroke_color.is_transparent() {
-        let stroke_extent = || {
-            let advance: f32 = f.glyphs.iter().map(|g| g.x_advance).sum();
-            let size = f.font_size;
-            let lean = skew_reach(f.skew, size);
-            // A miter join can reach miter_limit (4) half-widths past a corner.
-            let pad = 2.0 * stroke_width;
-            match &f.vertical {
-                Some(v) => Extent::of(
-                    origin.x.min(v.center) - 2.0 * size - lean - pad,
-                    origin.y - 1.5 * size - pad,
-                    origin.x.max(v.center) + 2.0 * size + lean + pad,
-                    origin.y + advance + 1.5 * size + pad,
-                ),
-                None => Extent::of(
-                    origin.x - 0.5 * size - lean - pad,
-                    origin.y - 1.5 * size - pad,
-                    origin.x + advance + 0.5 * size + lean + pad,
-                    origin.y + 0.75 * size + pad,
-                ),
-            }
-        };
-        out.push_lazy(
-            DisplayItem::TextStroke {
-                origin,
-                font_size: f.font_size,
-                color: stroke_color,
-                width: stroke_width,
-                glyphs: f.glyphs.clone(),
-                skew: f.skew,
-                vertical: f.vertical.clone(),
-            },
-            stroke_extent,
-        );
+    if !stroke_first && let Some(item) = stroke {
+        out.push_lazy(item, stroke_extent);
     }
     // `text-emphasis` marks: one more text item (no shadow, no skew). In a vertical column the
     // marks are upright glyphs advancing down the column beside the characters.
@@ -8613,6 +8617,7 @@ mod tests {
             color: Color::BLACK,
             stroke_width: 0.0,
             stroke_color: Color::BLACK,
+            paint_order: lode_css::PaintOrder::default(),
             font_palette: Default::default(),
             origin: Point { x: 5.0, y: 20.0 },
             glyphs: std::sync::Arc::new([ShapedGlyph {

@@ -160,3 +160,81 @@ fn fill_color_replaces_only_the_glyph_fill_and_keeps_the_text_color_when_current
     assert!(count(&f, is_red) > 100);
     assert_eq!(count(&f, is_blue), 0);
 }
+
+fn big_page(style: &str, text: &str) -> String {
+    format!(
+        "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\n         p{{margin:10px;font-size:80px;color:#000;{style}}}</style><p>{text}</p>"
+    )
+}
+
+#[test]
+fn paint_order_puts_a_thick_stroke_under_or_over_the_fill() {
+    // A 20px stroke on an 80px H covers the stems completely when it paints over the fill, so
+    // `paint-order: stroke` leaves black stem pixels while `normal` leaves none.
+    let over = render(
+        &big_page("-webkit-text-stroke: 20px red; paint-order: normal", "H"),
+        300,
+        160,
+    );
+    let under = render(
+        &big_page("-webkit-text-stroke: 20px red; paint-order: stroke", "H"),
+        300,
+        160,
+    );
+    let dark_over = count(&over, is_dark);
+    let dark_under = count(&under, is_dark);
+    assert!(
+        dark_under > 200,
+        "the fill shows over the stroke: {dark_under}"
+    );
+    assert!(
+        dark_under > dark_over * 2,
+        "the fill is covered when the stroke paints over it: {dark_under} vs {dark_over}"
+    );
+    assert!(count(&over, is_red) > 500 && count(&under, is_red) > 500);
+    // `fill stroke` is the same order as `normal`; `markers` changes nothing.
+    let normal = render(&big_page("-webkit-text-stroke: 20px red", "H"), 300, 160);
+    let explicit = render(
+        &big_page(
+            "-webkit-text-stroke: 20px red; paint-order: fill stroke",
+            "H",
+        ),
+        300,
+        160,
+    );
+    let markers = render(
+        &big_page(
+            "-webkit-text-stroke: 20px red; paint-order: markers fill stroke",
+            "H",
+        ),
+        300,
+        160,
+    );
+    assert!(normal.rgba == explicit.rgba, "fill stroke equals normal");
+    assert!(
+        normal.rgba == markers.rgba,
+        "markers has no effect on HTML text"
+    );
+    let under_markers = render(
+        &big_page(
+            "-webkit-text-stroke: 20px red; paint-order: markers stroke fill",
+            "H",
+        ),
+        300,
+        160,
+    );
+    assert!(
+        under.rgba == under_markers.rgba,
+        "markers does not change the stroke-before-fill order"
+    );
+    // paint-order is inherited: the span gets the stroke-under-fill order from the div.
+    let inherited = render(
+        "<!DOCTYPE html><style>body{margin:0;background:#fff}\n         div{font-size:80px;color:#000;-webkit-text-stroke:20px red;paint-order:stroke}</style><div><span>H</span></div>",
+        300,
+        160,
+    );
+    assert!(
+        count(&inherited, is_dark) > 200,
+        "the inherited paint-order keeps the fill on top"
+    );
+}

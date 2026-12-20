@@ -380,3 +380,118 @@ fn adversarial_input_is_rejected_without_heavy_work() {
     assert_eq!(s.webkit_text_stroke_color, None);
     assert_eq!(s.webkit_text_fill_color, None);
 }
+
+fn order(v: &str) -> PaintOrder {
+    one(&format!("paint-order: {v}")).paint_order
+}
+
+#[test]
+fn paint_order_parses_keywords_and_fills_the_defaults() {
+    use PaintOrderComponent::{Fill, Markers, Stroke};
+    let components = |v: &str| order(v).components();
+    assert_eq!(order("normal"), PaintOrder::NORMAL);
+    assert_eq!(order("NORMAL"), PaintOrder::NORMAL);
+    assert_eq!(components("fill"), [Fill, Stroke, Markers]);
+    assert_eq!(components("fill stroke"), [Fill, Stroke, Markers]);
+    assert_eq!(components("fill stroke markers"), [Fill, Stroke, Markers]);
+    assert_eq!(components("markers stroke fill"), [Markers, Stroke, Fill]);
+    assert_eq!(components("stroke fill"), [Stroke, Fill, Markers]);
+    assert_eq!(components("stroke"), [Stroke, Fill, Markers]);
+    assert_eq!(components("markers"), [Markers, Fill, Stroke]);
+    assert_eq!(components("markers fill"), [Markers, Fill, Stroke]);
+    assert_eq!(components("fill markers"), [Fill, Markers, Stroke]);
+    assert_eq!(components("stroke markers"), [Stroke, Markers, Fill]);
+    assert_eq!(components("markers stroke"), [Markers, Stroke, Fill]);
+    assert_eq!(components("STROKE FILL"), [Stroke, Fill, Markers]);
+    // Only the order of stroke and fill decides whether the text stroke is under the fill.
+    for (v, under) in [
+        ("normal", false),
+        ("fill", false),
+        ("fill stroke", false),
+        ("stroke", true),
+        ("stroke fill", true),
+        ("markers fill stroke", false),
+        ("markers stroke fill", true),
+        ("stroke markers", true),
+        ("fill markers stroke", false),
+    ] {
+        assert_eq!(order(v).stroke_before_fill(), under, "{v}");
+    }
+}
+
+#[test]
+fn invalid_paint_orders_keep_the_previous_value() {
+    for v in [
+        "",
+        "none",
+        "fill fill",
+        "stroke stroke",
+        "markers markers",
+        "normal fill",
+        "fill normal",
+        "normal normal",
+        "fill stroke markers fill",
+        "fill stroke fill",
+        "stroke, fill",
+        "1px",
+        "fill 1px",
+        "'fill'",
+        "fill / stroke",
+    ] {
+        let s = one(&format!("paint-order: stroke; paint-order: {v}"));
+        assert!(
+            s.paint_order.stroke_before_fill(),
+            "value {v:?} must be invalid"
+        );
+        assert_eq!(
+            s.paint_order.components(),
+            [
+                PaintOrderComponent::Stroke,
+                PaintOrderComponent::Fill,
+                PaintOrderComponent::Markers
+            ],
+            "value {v:?} must be invalid"
+        );
+    }
+}
+
+#[test]
+fn paint_order_is_inherited_and_serializes_the_shortest_form() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let outer = el(&mut d, body, "div", &[("style", "paint-order: stroke")]);
+    let inner = el(&mut d, outer, "span", &[]);
+    let reset = el(&mut d, outer, "span", &[("style", "paint-order: initial")]);
+    let unset = el(&mut d, outer, "span", &[("style", "paint-order: unset")]);
+    let styles = compute_styles(&d, &[]);
+    assert!(styles.get(inner).unwrap().paint_order.stroke_before_fill());
+    assert_eq!(styles.get(reset).unwrap().paint_order, PaintOrder::NORMAL);
+    assert!(styles.get(unset).unwrap().paint_order.stroke_before_fill());
+    let css = |v: &str| computed(&one(&format!("paint-order: {v}")), "paint-order");
+    assert_eq!(css("normal"), "normal");
+    assert_eq!(css("fill stroke markers"), "normal");
+    assert_eq!(css("fill"), "normal");
+    assert_eq!(css("stroke"), "stroke");
+    assert_eq!(css("stroke fill"), "stroke");
+    assert_eq!(css("markers"), "markers");
+    assert_eq!(css("markers fill stroke"), "markers");
+    assert_eq!(css("fill markers stroke"), "fill markers");
+    assert_eq!(css("markers stroke fill"), "markers stroke");
+    assert_eq!(css("stroke markers"), "stroke markers");
+    assert_eq!(one("").paint_order, PaintOrder::NORMAL);
+    assert_eq!(computed(&one(""), "paint-order"), "normal");
+}
+
+#[test]
+fn paint_order_adversarial_input_is_rejected_without_heavy_work() {
+    let many = "fill ".repeat(5000);
+    let s = one(&format!("paint-order: stroke; paint-order: {many}"));
+    assert!(s.paint_order.stroke_before_fill());
+    let huge = "f".repeat(100_000);
+    let s = one(&format!("paint-order: stroke; paint-order: {huge}"));
+    assert!(s.paint_order.stroke_before_fill());
+    let s = one("paint-order: stroke fill markers markers fill stroke");
+    assert_eq!(s.paint_order, PaintOrder::NORMAL);
+}

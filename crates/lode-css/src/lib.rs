@@ -120,7 +120,7 @@ pub use restyle::{
 };
 pub use sizes::{MAX_SIZES_ENTRIES, source_size};
 pub use supports::css_supports;
-pub use text_stroke::MAX_TEXT_STROKE_WIDTH;
+pub use text_stroke::{MAX_TEXT_STROKE_WIDTH, PaintOrder, PaintOrderComponent};
 pub use transform::{MAX_TRANSFORM_FUNCTIONS, geometry_transforms};
 
 use std::collections::{HashMap, HashSet};
@@ -3254,6 +3254,10 @@ pub struct ComputedStyle {
     /// `currentcolor` (the element's own `color`). Decorations, emphasis marks and `text-shadow`
     /// keep using `color`.
     pub webkit_text_fill_color: Option<Color>,
+    /// Inherited. `paint-order`: the paint order of fill, stroke and markers. Only the text
+    /// stroke order uses it (whether the stroke is painted under or over the fill); `markers`
+    /// has no effect on HTML text.
+    pub paint_order: PaintOrder,
     /// The decorations in effect for this element's text: those of its ancestors (CSS Text
     /// Decoration 3 §2: they propagate and a descendant cannot remove them) followed by its
     /// own, at most [`MAX_TEXT_DECORATIONS`], merged by colour.
@@ -3744,6 +3748,7 @@ impl Default for ComputedStyle {
             webkit_text_stroke_width: 0.0,
             webkit_text_stroke_color: None,
             webkit_text_fill_color: None,
+            paint_order: PaintOrder::NORMAL,
             text_decorations: Vec::new(),
             opacity: 1.0,
             zoom: Zoom::Factor(1.0),
@@ -4056,6 +4061,7 @@ impl ComputedStyle {
             webkit_text_stroke_width: parent.webkit_text_stroke_width,
             webkit_text_stroke_color: parent.webkit_text_stroke_color,
             webkit_text_fill_color: parent.webkit_text_fill_color,
+            paint_order: parent.paint_order,
             ..ComputedStyle::default()
         }
     }

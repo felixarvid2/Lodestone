@@ -130,6 +130,7 @@ pub(crate) fn apply_ellipsis<T: TextSystem>(
         color: style.text_fill_color(),
         stroke_width,
         stroke_color,
+        paint_order: style.paint_order,
         font_palette: style.font_palette_resolved.clone(),
         origin: Point {
             x: end,
@@ -286,6 +287,7 @@ fn apply_ellipsis_rtl<T: TextSystem>(
         color: style.text_fill_color(),
         stroke_width,
         stroke_color,
+        paint_order: style.paint_order,
         font_palette: style.font_palette_resolved.clone(),
         origin: Point {
             x: finite(start - run.width),

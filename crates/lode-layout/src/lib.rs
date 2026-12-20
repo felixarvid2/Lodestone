@@ -250,6 +250,9 @@ pub struct TextFragment {
     pub stroke_width: f32,
     /// The resolved `-webkit-text-stroke-color` (`color` when it is `currentcolor`).
     pub stroke_color: Color,
+    /// `paint-order`: whether the stroke paints before (under) or after (over) the fill.
+    /// `markers` has no effect on HTML text.
+    pub paint_order: lode_css::PaintOrder,
     /// The font palette that applies to this fragment's text: `font-palette` resolved against
     /// the matching `@font-palette-values` rule (CSS Fonts 4 §7.4). The painter draws COLR v0
     /// colour glyph layers with it; the default is the `normal` palette.

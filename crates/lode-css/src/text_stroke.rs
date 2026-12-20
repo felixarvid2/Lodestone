@@ -64,3 +64,129 @@ pub(crate) fn parse_shorthand(toks: &[Token]) -> Option<(Lp, ColorValue)> {
         color.unwrap_or(ColorValue::CurrentColor),
     ))
 }
+
+/// One component of `paint-order` (CSS SVG 2 §4.3, CSS Fill and Stroke): the fill, the stroke
+/// or the markers of a shape.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum PaintOrderComponent {
+    Fill,
+    Stroke,
+    Markers,
+}
+
+/// A computed `paint-order`: the order in which the fill, the stroke and the markers are
+/// painted, first painted first (bottom). The initial value is `normal`, the order fill, stroke,
+/// markers. Only text uses the order here: the stroke of a text run is painted before the fill
+/// when `stroke` comes before `fill` (`paint-order: stroke`), and after the fill otherwise.
+/// `markers` is parsed and kept but has no effect on HTML text.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PaintOrder {
+    order: [PaintOrderComponent; 3],
+}
+
+impl Default for PaintOrder {
+    fn default() -> Self {
+        PaintOrder::NORMAL
+    }
+}
+
+impl PaintOrder {
+    /// `normal`: fill, stroke, markers.
+    pub const NORMAL: PaintOrder = PaintOrder {
+        order: [
+            PaintOrderComponent::Fill,
+            PaintOrderComponent::Stroke,
+            PaintOrderComponent::Markers,
+        ],
+    };
+
+    /// The three components in paint order (first painted first).
+    pub fn components(&self) -> [PaintOrderComponent; 3] {
+        self.order
+    }
+
+    /// Whether the stroke is painted before the fill, so it lies under the fill.
+    pub fn stroke_before_fill(&self) -> bool {
+        self.position(PaintOrderComponent::Stroke) < self.position(PaintOrderComponent::Fill)
+    }
+
+    fn position(&self, c: PaintOrderComponent) -> usize {
+        self.order.iter().position(|&x| x == c).unwrap_or(3)
+    }
+
+    /// The shortest serialization: `normal` for the default order, otherwise the shortest
+    /// prefix that, with the missing components appended in the default order, gives the
+    /// computed order (for example `stroke` for stroke, fill, markers).
+    pub fn to_css(&self) -> String {
+        let name = |c: PaintOrderComponent| match c {
+            PaintOrderComponent::Fill => "fill",
+            PaintOrderComponent::Stroke => "stroke",
+            PaintOrderComponent::Markers => "markers",
+        };
+        if self.order == PaintOrder::NORMAL.order {
+            return "normal".into();
+        }
+        let defaults = [
+            PaintOrderComponent::Fill,
+            PaintOrderComponent::Stroke,
+            PaintOrderComponent::Markers,
+        ];
+        for k in 1..=3 {
+            let mut seq: Vec<PaintOrderComponent> = self.order[..k].to_vec();
+            for c in defaults {
+                if !seq.contains(&c) {
+                    seq.push(c);
+                }
+            }
+            if seq.as_slice() == self.order {
+                return self.order[..k]
+                    .iter()
+                    .map(|&c| name(c))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+            }
+        }
+        "normal".into()
+    }
+}
+
+/// `normal | [fill || stroke || markers]`: up to three distinct keywords in any order; missing
+/// keywords follow in the default order (fill, stroke, markers). More than three tokens are
+/// rejected before any keyword is inspected, so the work is constant on adversarial input.
+pub(crate) fn parse_paint_order(toks: &[Token]) -> Option<PaintOrder> {
+    if toks.is_empty() || toks.len() > 3 {
+        return None;
+    }
+    let keyword = |t: &Token| match t {
+        Token::Ident(i) => Some(i.to_ascii_lowercase()),
+        _ => None,
+    };
+    if let [t] = toks
+        && keyword(t).as_deref() == Some("normal")
+    {
+        return Some(PaintOrder::NORMAL);
+    }
+    use PaintOrderComponent::{Fill, Markers, Stroke};
+    let mut order = [Fill, Fill, Fill];
+    let mut seen = [false; 3];
+    for (i, t) in toks.iter().enumerate() {
+        let c = match keyword(t)?.as_str() {
+            "fill" => Fill,
+            "stroke" => Stroke,
+            "markers" => Markers,
+            _ => return None,
+        };
+        if std::mem::replace(&mut seen[c as usize], true) {
+            return None;
+        }
+        order[i] = c;
+    }
+    let mut next = toks.len();
+    for c in [Fill, Stroke, Markers] {
+        if !seen[c as usize] {
+            order[next] = c;
+            next += 1;
+        }
+    }
+    Some(PaintOrder { order })
+}

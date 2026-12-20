@@ -785,6 +785,7 @@ mod text_shadow {
                 color: Color::BLACK,
                 stroke_width: 0.0,
                 stroke_color: Color::BLACK,
+                paint_order: lode_css::PaintOrder::default(),
                 font_palette: Default::default(),
                 origin: ORIGIN,
                 glyphs: run.glyphs.into(),

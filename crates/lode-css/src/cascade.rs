@@ -2579,6 +2579,11 @@ fn compute_element_into(
         Act::Value(Value::Color(c @ ColorValue::Deferred(_))) => Some(c.resolve(s.color, dark)),
         Act::Initial | Act::Value(_) => None,
     };
+    s.paint_order = match act(cascaded, Prop::PaintOrder) {
+        Act::Inherit => parent.paint_order,
+        Act::Value(Value::PaintOrder(v)) => *v,
+        Act::Initial | Act::Value(_) => crate::PaintOrder::NORMAL,
+    };
     s.text_decoration_style = match act(cascaded, Prop::TextDecorationStyle) {
         Act::Inherit => parent.text_decoration_style,
         Act::Value(Value::TextDecorationStyle(v)) => *v,

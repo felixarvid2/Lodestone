@@ -1514,6 +1514,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("padding-left", |s, u| padding(s, u, 3)),
     ("padding-right", |s, u| padding(s, u, 1)),
     ("padding-top", |s, u| padding(s, u, 0)),
+    ("paint-order", |s, _| s.paint_order.to_css()),
     ("pointer-events", |s, _| {
         match s.pointer_events {
             PointerEvents::Auto => "auto",
@@ -2080,6 +2081,7 @@ mod tests {
             ("-webkit-text-fill-color", "rgb(0, 0, 0)"),
             ("-webkit-text-stroke-color", "rgb(0, 0, 0)"),
             ("-webkit-text-stroke-width", "0px"),
+            ("paint-order", "normal"),
             ("accent-color", "auto"),
             ("anchor-name", "none"),
             ("anchor-scope", "none"),

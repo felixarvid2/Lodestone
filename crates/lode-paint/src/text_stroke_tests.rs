@@ -207,7 +207,12 @@ fn hostile_widths_and_colours_never_panic() {
 
 const MAX_STROKE: f32 = lode_css::MAX_TEXT_STROKE_WIDTH;
 
-fn box_with_fragment(f: &FontContext, stroke_width: f32, stroke_color: Color) -> LayoutBox {
+fn box_with_fragment(
+    f: &FontContext,
+    stroke_width: f32,
+    stroke_color: Color,
+    paint_order: lode_css::PaintOrder,
+) -> LayoutBox {
     let (font, glyphs) = shaped(f, "H", SIZE);
     let style = lode_css::ComputedStyle::default();
     let mut b = LayoutBox {
@@ -245,6 +250,7 @@ fn box_with_fragment(f: &FontContext, stroke_width: f32, stroke_color: Color) ->
             color: Color::BLACK,
             stroke_width,
             stroke_color,
+            paint_order,
             font_palette: Default::default(),
             origin: ORIGIN,
             glyphs,
@@ -295,26 +301,123 @@ fn list_kinds(b: LayoutBox) -> Vec<&'static str> {
 #[test]
 fn display_list_emits_the_stroke_after_the_fill_and_not_at_zero_width() {
     let f = FontContext::with_bundled_fonts();
+    let normal = lode_css::PaintOrder::NORMAL;
     assert_eq!(
-        list_kinds(box_with_fragment(&f, 5.0, Color::rgb(255, 0, 0))),
+        list_kinds(box_with_fragment(&f, 5.0, Color::rgb(255, 0, 0), normal)),
         ["text", "stroke"]
     );
     // Zero width and a transparent stroke colour emit no stroke item.
     assert_eq!(
-        list_kinds(box_with_fragment(&f, 0.0, Color::rgb(255, 0, 0))),
+        list_kinds(box_with_fragment(&f, 0.0, Color::rgb(255, 0, 0), normal)),
         ["text"]
     );
     assert_eq!(
-        list_kinds(box_with_fragment(&f, 5.0, Color::TRANSPARENT)),
+        list_kinds(box_with_fragment(&f, 5.0, Color::TRANSPARENT, normal)),
         ["text"]
     );
     // Hostile widths are clamped, never dropped for a finite positive value.
     assert_eq!(
-        list_kinds(box_with_fragment(&f, 1e9, Color::rgb(255, 0, 0))),
+        list_kinds(box_with_fragment(&f, 1e9, Color::rgb(255, 0, 0), normal)),
         ["text", "stroke"]
     );
     assert_eq!(
-        list_kinds(box_with_fragment(&f, f32::NAN, Color::rgb(255, 0, 0))),
+        list_kinds(box_with_fragment(
+            &f,
+            f32::NAN,
+            Color::rgb(255, 0, 0),
+            normal
+        )),
         ["text"]
+    );
+}
+
+fn render_box(b: LayoutBox, f: &FontContext) -> Image {
+    let tree = LayoutTree {
+        root: Some(b),
+        viewport: Size {
+            width: 200.0,
+            height: 140.0,
+        },
+        document_height: 140.0,
+        document_width: 200.0,
+        canvas_background: Color::WHITE,
+        scroll_offsets: Default::default(),
+    };
+    let list = build_display_list(&tree);
+    rasterize(&list, f, 200, 140, 1.0)
+}
+
+fn paint_order(decl: &str) -> lode_css::PaintOrder {
+    use lode_dom::{Attribute, Document};
+    let mut doc = Document::new();
+    let root = doc.root();
+    let el = doc.create_element(
+        "div",
+        vec![Attribute::new("style", format!("paint-order: {decl}"))],
+    );
+    doc.append_child(root, el).unwrap();
+    lode_css::compute_styles(&doc, &[])
+        .get(el)
+        .unwrap()
+        .paint_order
+}
+
+#[test]
+fn paint_order_decides_whether_the_stroke_is_under_or_over_the_fill() {
+    let f = FontContext::with_bundled_fonts();
+    // A thick stroke (20px) covers the stems of an 80px H entirely: with the stroke over the
+    // fill the stem pixels are red, with the stroke under the fill they are black.
+    let plain = render_box(
+        box_with_fragment(&f, 0.0, Color::rgb(255, 0, 0), lode_css::PaintOrder::NORMAL),
+        &f,
+    );
+    let (x, y) = (32..198)
+        .flat_map(|x| (2..138).map(move |y| (x, y)))
+        .find(|&(x, y)| {
+            (y - 1..=y + 1).all(|yy| (x - 1..=x + 1).all(|xx| is_dark(plain.pixel(xx, yy))))
+        })
+        .expect("a stem interior pixel");
+    let over = render_box(
+        box_with_fragment(&f, 20.0, Color::rgb(255, 0, 0), paint_order("normal")),
+        &f,
+    );
+    let under = render_box(
+        box_with_fragment(&f, 20.0, Color::rgb(255, 0, 0), paint_order("stroke")),
+        &f,
+    );
+    assert!(
+        is_red(over.pixel(x, y)),
+        "normal paints the stroke over the fill: {:?}",
+        over.pixel(x, y)
+    );
+    assert!(
+        is_dark(under.pixel(x, y)),
+        "paint-order: stroke paints the fill over the stroke: {:?}",
+        under.pixel(x, y)
+    );
+    // Both orders paint the stroke outside the fill.
+    let left = (0..80)
+        .find(|&x| (0..140).any(|y| is_dark(plain.pixel(x, y))))
+        .unwrap();
+    assert!((0..left).any(|x| (0..140).any(|y| is_red(over.pixel(x, y)))));
+    assert!((0..left).any(|x| (0..140).any(|y| is_red(under.pixel(x, y)))));
+    // `markers` does not change the order of fill and stroke.
+    assert_eq!(
+        list_kinds(box_with_fragment(
+            &f,
+            5.0,
+            Color::rgb(255, 0, 0),
+            paint_order("markers fill stroke")
+        )),
+        ["text", "stroke"]
+    );
+    assert_eq!(
+        list_kinds(box_with_fragment(
+            &f,
+            5.0,
+            Color::rgb(255, 0, 0),
+            paint_order("markers stroke fill")
+        )),
+        ["stroke", "text"]
     );
 }

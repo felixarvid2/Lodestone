@@ -284,6 +284,7 @@ pub(crate) enum Prop {
     WebkitTextStrokeWidth,
     WebkitTextStrokeColor,
     WebkitTextFillColor,
+    PaintOrder,
     Zoom,
 }
 
@@ -526,6 +527,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::WebkitTextStrokeWidth,
     Prop::WebkitTextStrokeColor,
     Prop::WebkitTextFillColor,
+    Prop::PaintOrder,
     Prop::Zoom,
 ];
 
@@ -671,6 +673,7 @@ impl Prop {
                 | Prop::WebkitTextStrokeWidth
                 | Prop::WebkitTextStrokeColor
                 | Prop::WebkitTextFillColor
+                | Prop::PaintOrder
         )
     }
 }
@@ -896,6 +899,8 @@ pub(crate) enum Value {
     BorderWidth(Lp),
     /// `-webkit-text-stroke-width`: a non-negative length (no percentages).
     TextStrokeWidth(Lp),
+    /// `paint-order`: the order of fill, stroke and markers.
+    PaintOrder(crate::PaintOrder),
     BorderStyle(BorderStyle),
     FontSize(FontSizeValue),
     FontWeight(FontWeightValue),
@@ -2283,6 +2288,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "-webkit-text-stroke-color" => vec![Prop::WebkitTextStrokeColor],
         "-webkit-text-stroke" => vec![Prop::WebkitTextStrokeWidth, Prop::WebkitTextStrokeColor],
         "-webkit-text-fill-color" => vec![Prop::WebkitTextFillColor],
+        "paint-order" => vec![Prop::PaintOrder],
         "opacity" => vec![Prop::Opacity],
         "transform" => vec![Prop::Transform],
         "transform-origin" => vec![Prop::TransformOrigin],
@@ -6277,6 +6283,11 @@ fn parse_specified(
             );
             spec(out, Prop::WebkitTextStrokeColor, Value::Color(color));
         }
+        "paint-order" => spec(
+            out,
+            Prop::PaintOrder,
+            Value::PaintOrder(crate::text_stroke::parse_paint_order(toks)?),
+        ),
         "text-decoration" => {
             let (line, color, style, thickness) = parse_text_decoration(toks)?;
             spec(

@@ -380,6 +380,20 @@ fn text_stroke_and_fill_serialize() {
     );
 }
 #[test]
+fn paint_order_serializes_the_shortest_form() {
+    let order = |decl: &str| {
+        let s = style(decl);
+        computed_property_value(&s, "paint-order", None).unwrap()
+    };
+    assert_eq!(order("paint-order: normal"), "normal");
+    assert_eq!(order("paint-order: fill stroke markers"), "normal");
+    assert_eq!(order("paint-order: stroke fill markers"), "stroke");
+    assert_eq!(order("paint-order: markers fill stroke"), "markers");
+    assert_eq!(order("paint-order: fill markers stroke"), "fill markers");
+    assert_eq!(order("paint-order: markers stroke fill"), "markers stroke");
+    assert_eq!(order("paint-order: stroke markers"), "stroke markers");
+}
+#[test]
 fn generated_content_counters_and_escapes() {
     check(
         r#"content:'a"b' attr(title) open-quote counter(step) counters(section, '.', upper-roman) close-quote;

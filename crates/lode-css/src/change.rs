@@ -47,6 +47,7 @@ pub const PAINT_ONLY_PROPERTIES: &[&str] = &[
     "-webkit-text-fill-color",
     "-webkit-text-stroke-color",
     "-webkit-text-stroke-width",
+    "paint-order",
 ];
 
 /// Whether `style` has a gradient or an image URL among its background layers.
@@ -72,6 +73,7 @@ pub fn classify(old: &ComputedStyle, new: &ComputedStyle) -> ChangeKind {
     same_but_paint.webkit_text_fill_color = new.webkit_text_fill_color;
     same_but_paint.webkit_text_stroke_color = new.webkit_text_stroke_color;
     same_but_paint.webkit_text_stroke_width = new.webkit_text_stroke_width;
+    same_but_paint.paint_order = new.paint_order;
     // The `transition-*` properties change nothing that is drawn.
     same_but_paint.transition = new.transition.clone();
     // The `background` shorthand also writes the layer list (one layer without an image where
@@ -143,6 +145,13 @@ mod tests {
         assert_eq!(classify(&base(), &s), ChangeKind::Paint);
         let mut s = base();
         s.webkit_text_stroke_width = 3.0;
+        assert_eq!(classify(&base(), &s), ChangeKind::Paint);
+        let order = crate::text_stroke::parse_paint_order(&[crate::tokenizer::Token::Ident(
+            "stroke".into(),
+        )])
+        .unwrap();
+        let mut s = base();
+        s.paint_order = order;
         assert_eq!(classify(&base(), &s), ChangeKind::Paint);
     }
 

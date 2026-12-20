@@ -41,6 +41,40 @@ fn stroke_and_fill_values_reach_the_fragment() {
     assert_eq!(f.color, Color::TRANSPARENT);
     assert_eq!(f.stroke_width, 6.0);
     assert_eq!(f.stroke_color, Color::rgb(255, 0, 0));
+    assert_eq!(f.paint_order, lode_css::PaintOrder::NORMAL);
+}
+
+#[test]
+fn paint_order_reaches_the_fragment() {
+    let (d, p) = page("ab", |_| {});
+    assert_eq!(
+        line(&d, p).fragments[0].paint_order,
+        lode_css::PaintOrder::NORMAL
+    );
+    let (d, p) = page("ab", |s| {
+        s.paint_order = text_block_paint_order();
+    });
+    let order = line(&d, p).fragments[0].paint_order;
+    assert!(order.stroke_before_fill());
+    assert_eq!(
+        order.components(),
+        [
+            lode_css::PaintOrderComponent::Stroke,
+            lode_css::PaintOrderComponent::Fill,
+            lode_css::PaintOrderComponent::Markers,
+        ]
+    );
+}
+
+/// `paint-order: stroke` parsed by the CSS parser (the layout tests build styles by hand).
+fn text_block_paint_order() -> lode_css::PaintOrder {
+    use lode_dom::{Attribute, Document};
+    let mut doc = Document::new();
+    let root = doc.root();
+    let el = doc.create_element("div", vec![Attribute::new("style", "paint-order: stroke")]);
+    doc.append_child(root, el).unwrap();
+    let styles = lode_css::compute_styles(&doc, &[]);
+    styles.get(el).unwrap().paint_order
 }
 
 #[test]

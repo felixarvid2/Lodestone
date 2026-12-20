@@ -1193,6 +1193,7 @@ mod tests {
             color: Color::BLACK,
             stroke_width: 0.0,
             stroke_color: Color::BLACK,
+            paint_order: lode_css::PaintOrder::default(),
             font_palette: Default::default(),
             origin: Point { x: 0.0, y: 0.0 },
             glyphs: glyphs.into(),
