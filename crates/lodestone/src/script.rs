@@ -157,6 +157,13 @@ impl Out {
     }
 }
 
+/// A worker needs pump turns but is never a load blocker.
+#[derive(Clone, Copy)]
+pub(crate) enum Pending {
+    Load,
+    Pump,
+}
+
 /// The document of a [`Lease`]d run: the real document is in the cell while the guard lives.
 pub(crate) struct Lease<'a> {
     cell: &'a RefCell<Document>,
@@ -885,11 +892,12 @@ impl ScriptHost {
     }
 
     /// Worker tasks keep the pump active without delaying the load event.
-    pub(crate) fn pending_tasks(&self) -> usize {
-        self.pending_loads() + usize::from(self.worker_delay().is_some())
+    pub(crate) fn pending_tasks(&self, kind: Pending) -> usize {
+        self.pending_loads()
+            + usize::from(matches!(kind, Pending::Pump) && self.worker_delay().is_some())
     }
 
-    fn worker_delay(&self) -> Option<Duration> {
+    pub(crate) fn worker_delay(&self) -> Option<Duration> {
         if self.disabled {
             return None;
         }

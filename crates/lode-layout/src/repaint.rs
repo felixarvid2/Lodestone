@@ -18,10 +18,9 @@ use crate::{LayoutBox, LayoutTree};
 /// Returns `false`, leaving the tree unchanged, when that cannot be guaranteed: a node has no box
 /// (an inline element, whose background lives in line fragments) although it displays, its box's
 /// style differs from the new style in anything but `background-color` (a `color` change, or a
-/// style the layout adjusted), the box holds lines and the background lists the `background`
-/// shorthand writes change whether they are laid out in place (in the box's own frame, whose
-/// rounding can differ from the general layout in the last bit, see
-/// `block_cache::same_in_place_lists`), or a
+/// style the layout adjusted), the background lists written by the `background`
+/// shorthand change whether lines or child blocks use a local origin (which can change
+/// rounding in the last bit, see `block_cache::same_in_place_lists`), or a
 /// node is the root element or `<body>` (their background may have been propagated to the
 /// canvas). `nodes` that have `display: none` have no boxes and
 /// are fine.
@@ -64,7 +63,8 @@ pub fn patch_background(
         if t != *new
             || lode_css::paints_background_image(&b.style)
             || lode_css::paints_background_image(new)
-            || (!b.lines.is_empty() && !crate::block_cache::same_in_place_lists(&b.style, new))
+            || ((!b.lines.is_empty() || !b.children.is_empty())
+                && !crate::block_cache::same_in_place_lists(&b.style, new))
         {
             ok = false;
         }

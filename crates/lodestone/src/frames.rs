@@ -1878,16 +1878,17 @@ impl FrameSet {
             })
     }
 
-    /// Script work of the frame documents that holds the page's `LoadFinished`.
-    pub(crate) fn pending_scripts(&self) -> usize {
+    /// Carry the same distinction between load blockers and pump work through
+    /// every level of the frame tree.
+    pub(crate) fn pending_scripts(&self, kind: crate::script::Pending) -> usize {
         self.slots
             .values()
             .filter_map(|s| s.doc.as_deref())
             .map(|d| {
                 d.script
                     .as_ref()
-                    .map_or(usize::from(d.unscripted_load), |s| s.pending())
-                    + d.frames.pending_scripts()
+                    .map_or(usize::from(d.unscripted_load), |s| s.pending(kind))
+                    + d.frames.pending_scripts(kind)
             })
             .sum()
     }

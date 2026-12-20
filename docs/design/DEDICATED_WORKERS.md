@@ -15,7 +15,10 @@ One sleeping thread per admitted worker runs a new Boa event loop with its own
 microtask queue. No network thread waits for worker scripts. The host rotates
 through the document's routes, taking one startup or reply at a time. Busy
 workers schedule a 5 ms pump fallback, and a response wakes the view directly.
-Idle workers do not hold page load open.
+Worker startup, execution and messaging never hold page or iframe load open.
+`View::pending_subresources()` includes active worker queues so an embedder
+can drain finite work. For a page that keeps exchanging messages, use the
+`LoadFinished` event to observe load completion and pump on wakeups.
 
 The worker global provides `self`, the creator's serialized `origin`, message
 listeners, `onmessage`, `postMessage`, `close` and microtasks. There is no DOM,
