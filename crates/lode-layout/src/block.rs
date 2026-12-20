@@ -2477,7 +2477,7 @@ fn float_width<T: TextSystem>(
     );
     // A replaced element's width follows the replaced sizing rules (CSS 2.2 §10.3.2).
     if let Some(r) = child.replaced() {
-        return crate::replaced::used_size(style, r.natural(), Some(cbw), cbh).0;
+        return crate::replaced::used_size(style, r.natural(style), Some(cbw), cbh).0;
     }
     let limits = (sizes.min.unwrap_or(0.0), sizes.max.unwrap_or(MAX_COORD));
     let definite = sizes
@@ -2718,7 +2718,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // A replaced block-level box in normal flow takes its width from the replaced sizing
         // rules (CSS 2.2 §10.3.4) and then the margin rules of §10.3.3, which the table flow
         // runs for a decided width (auto margins centre the box).
-        let replaced = b.replaced().map(|r| r.natural());
+        let replaced = b.replaced().map(|r| r.natural(&self.style_of(b)));
         let flow = match (replaced, flow) {
             (Some(nat), Flow::Normal) => Flow::Table {
                 width: crate::replaced::used_size(
@@ -3411,7 +3411,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let mut min = limits.0;
         if let Some(r) = child.replaced() {
             // A replaced box has its used width from the replaced sizing rules (§10.3.4).
-            let w = crate::replaced::used_size(style, r.natural(), Some(cb.width), cb.height).0;
+            let w =
+                crate::replaced::used_size(style, r.natural(style), Some(cb.width), cb.height).0;
             fixed = Some(w);
         }
         if style.display == Display::Table {
@@ -4609,9 +4610,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             // "semi-replaced" element) and a frame keep the equation of §10.3.7 instead:
             // their `auto` width stretches or shrinks between the offsets, and a control
             // without an intrinsic width would otherwise collapse to nothing.
-            r.image
-                .as_ref()
-                .map(|_| crate::replaced::used_size(style, r.natural(), Some(cbw), Some(cbh)).0)
+            r.image.as_ref().map(|_| {
+                crate::replaced::used_size(style, r.natural(style), Some(cbw), Some(cbh)).0
+            })
         });
         let fit_width = (pa.is_some() && !stretch_h && width_value.is_none())
             .then(|| shrink(cbw - ins_l - ins_r - ml.unwrap_or(0.0) - mr.unwrap_or(0.0) - hedges));

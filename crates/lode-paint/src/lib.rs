@@ -479,6 +479,19 @@ pub enum DisplayItem {
         image: std::sync::Arc<lode_image::DecodedImage>,
         radii: CornerRadii,
     },
+    /// A replaced element's image with an `object-view-box` (CSS Images 5 §5.1): like
+    /// [`DisplayItem::Image`], but only the part of the image inside `view` (a rectangle in
+    /// image pixels, which may extend past the image; outside the image is transparent) is
+    /// drawn. `dest` places the view box, whose size is the element's natural size for
+    /// `object-fit` and `object-position`. See the `image` module.
+    ImageView {
+        rect: Rect,
+        dest: Rect,
+        view: Rect,
+        rendering: lode_css::ImageRendering,
+        image: std::sync::Arc<lode_image::DecodedImage>,
+        radii: CornerRadii,
+    },
     /// A list bullet inside `rect`: a filled circle, a hollow circle (stroked
     /// inside `rect`) or a filled square.
     Bullet {
@@ -2251,25 +2264,64 @@ fn paint_head<'a>(
                 .inset(dims.border)
                 .inset(dims.padding)
                 .scaled_to_fit(content.width, content.height);
-            out.push(
-                DisplayItem::Image {
+            // The density of the image: the chosen `srcset` source's for a replaced element
+            // (the same clamp as layout), else the `content: image-set()` resolution.
+            let d = match b.replaced.as_ref() {
+                Some(r) if r.image.is_some() => {
+                    if r.density.is_finite() && r.density > 0.0 {
+                        r.density
+                            .clamp(lode_layout::MIN_DENSITY, lode_layout::MAX_DENSITY)
+                    } else {
+                        1.0
+                    }
+                }
+                _ => b.style.content_image_density(),
+            };
+            let d = if d.is_finite() && d > 0.0 { d } else { 1.0 };
+            let (nw, nh) = (image.width() as f32 / d, image.height() as f32 / d);
+            // `object-view-box`: the view box in image pixels; it replaces the natural size
+            // used for `object-fit` / `object-position`.
+            let view = b.style.object_view_box.as_ref().map(|vb| {
+                let (x, y, w, h) = vb.view_rect((nw, nh));
+                Rect {
+                    x: x * d,
+                    y: y * d,
+                    width: w * d,
+                    height: h * d,
+                }
+            });
+            let item = match view {
+                Some(v) if v.width > 0.0 && v.height > 0.0 => Some(DisplayItem::ImageView {
                     rect: content,
-                    dest: {
-                        let d = b.style.content_image_density();
-                        let d = if d.is_finite() && d > 0.0 { d } else { 1.0 };
-                        image::placement(
-                            content,
-                            (image.width() as f32 / d, image.height() as f32 / d),
-                            b.style.object_fit,
-                            b.style.object_position,
-                        )
-                    },
+                    dest: image::placement(
+                        content,
+                        (v.width / d, v.height / d),
+                        b.style.object_fit,
+                        b.style.object_position,
+                    ),
+                    view: v,
                     rendering: b.style.image_rendering,
                     image: std::sync::Arc::clone(image),
                     radii,
-                },
-                Extent::of_rect(content),
-            );
+                }),
+                // An empty view box shows nothing.
+                Some(_) => None,
+                None => Some(DisplayItem::Image {
+                    rect: content,
+                    dest: image::placement(
+                        content,
+                        (nw, nh),
+                        b.style.object_fit,
+                        b.style.object_position,
+                    ),
+                    rendering: b.style.image_rendering,
+                    image: std::sync::Arc::clone(image),
+                    radii,
+                }),
+            };
+            if let Some(item) = item {
+                out.push(item, Extent::of_rect(content));
+            }
         }
     }
     // The nested document of an `<iframe>` fills its content box.
@@ -6824,6 +6876,7 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
         | DisplayItem::BorderImageUrl { rect, .. }
         | DisplayItem::BackgroundImage { rect, .. }
         | DisplayItem::Image { rect, .. }
+        | DisplayItem::ImageView { rect, .. }
         | DisplayItem::Bullet { rect, .. } => Some((rect.y, rect.y + rect.height)),
         DisplayItem::BoxShadow {
             rect,
@@ -7616,10 +7669,56 @@ fn rasterize_inner(
                 match place(clip, d, surface) {
                     Place::Skip => {}
                     Place::Direct => {
-                        image::draw(target, ts, (*rect, *dest), image, radii, *rendering, flat);
+                        image::draw(
+                            target,
+                            ts,
+                            (*rect, *dest, None),
+                            image,
+                            radii,
+                            *rendering,
+                            flat,
+                        );
                     }
                     Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
-                        image::draw(pm, ts, (*rect, *dest), image, radii, *rendering, flat);
+                        image::draw(pm, ts, (*rect, *dest, None), image, radii, *rendering, flat);
+                    }),
+                }
+            }
+            DisplayItem::ImageView {
+                rect,
+                dest,
+                view,
+                rendering,
+                image,
+                radii,
+            } => {
+                if !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
+                    || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
+                {
+                    continue;
+                }
+                let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                match place(clip, d, surface) {
+                    Place::Skip => {}
+                    Place::Direct => image::draw(
+                        target,
+                        ts,
+                        (*rect, *dest, Some(*view)),
+                        image,
+                        radii,
+                        *rendering,
+                        flat,
+                    ),
+                    Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
+                        image::draw(
+                            pm,
+                            ts,
+                            (*rect, *dest, Some(*view)),
+                            image,
+                            radii,
+                            *rendering,
+                            flat,
+                        );
                     }),
                 }
             }
@@ -8175,6 +8274,7 @@ mod tests {
                 DisplayItem::PushMask { .. } => "pushmask".into(),
                 DisplayItem::PopMask => "popmask".into(),
                 DisplayItem::Image { .. } => "image".into(),
+                DisplayItem::ImageView { .. } => "image-view".into(),
                 DisplayItem::BackgroundImage { .. } => "bgimage".into(),
             })
             .collect();

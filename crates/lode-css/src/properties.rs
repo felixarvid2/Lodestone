@@ -13,6 +13,7 @@ use crate::custom::{CustomValue, PendingValue};
 use crate::filter::{SpecFilter, parse_backdrop_filter, parse_filter};
 use crate::gradient::{SpecAxis, SpecPoint, split_commas};
 use crate::mask;
+use crate::object_view_box::{SpecViewBox, parse_view_box};
 use crate::parser::skip_block;
 use crate::tokenizer::Token;
 use crate::transform::{SpecFn, parse_transform, parse_transform_origin};
@@ -244,6 +245,7 @@ pub(crate) enum Prop {
     TextOrientation,
     ObjectFit,
     ObjectPosition,
+    ObjectViewBox,
     ImageRendering,
     ImageOrientation,
     ScrollMarginTop,
@@ -476,6 +478,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::TextOrientation,
     Prop::ObjectFit,
     Prop::ObjectPosition,
+    Prop::ObjectViewBox,
     Prop::ImageRendering,
     Prop::ImageOrientation,
     Prop::ScrollMarginTop,
@@ -1057,6 +1060,8 @@ pub(crate) enum Value {
     ObjectFit(crate::ObjectFit),
     /// `object-position`.
     ObjectPosition(SpecPoint),
+    /// `object-view-box`: `None` for `none`.
+    ObjectViewBox(Option<SpecViewBox>),
     /// `image-rendering`.
     ImageRendering(crate::ImageRendering),
     /// `image-orientation`.
@@ -2267,6 +2272,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "aspect-ratio" => vec![Prop::AspectRatio],
         "object-fit" => vec![Prop::ObjectFit],
         "object-position" => vec![Prop::ObjectPosition],
+        "object-view-box" => vec![Prop::ObjectViewBox],
         "image-rendering" => vec![Prop::ImageRendering],
         "image-orientation" => vec![Prop::ImageOrientation],
         "accent-color" => vec![Prop::AccentColor],
@@ -5697,6 +5703,11 @@ fn parse_specified(
             out,
             Prop::ObjectPosition,
             Value::ObjectPosition(crate::gradient::parse_position(toks)?),
+        ),
+        "object-view-box" => spec(
+            out,
+            Prop::ObjectViewBox,
+            Value::ObjectViewBox(parse_view_box(toks)?),
         ),
         "image-rendering" => {
             // `smooth` and `high-quality` are hints for the default smoothing.

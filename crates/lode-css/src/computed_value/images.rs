@@ -435,6 +435,49 @@ pub(super) fn radii(r: &crate::BorderRadius, u: Option<&super::UsedValues>) -> S
     if x == y { x } else { format!("{x} / {y}") }
 }
 
+/// A computed `object-view-box` (CSS Images 5 §5.1): `none`, or the shape function with
+/// computed lengths and the percentages still in it (`rect()`'s `auto` is `0%` or `100%`).
+pub(super) fn view_box(s: &ComputedStyle) -> String {
+    let Some(vb) = &s.object_view_box else {
+        return "none".into();
+    };
+    match vb {
+        crate::ObjectViewBox::Inset {
+            top,
+            right,
+            bottom,
+            left,
+        } => {
+            let edges = quad([top, right, bottom, left].map(|p| lp(p.clone())));
+            format!("inset({edges})")
+        }
+        crate::ObjectViewBox::Rect {
+            top,
+            right,
+            bottom,
+            left,
+        } => format!(
+            "rect({} {} {} {})",
+            lp(top.clone()),
+            lp(right.clone()),
+            lp(bottom.clone()),
+            lp(left.clone())
+        ),
+        crate::ObjectViewBox::Xywh {
+            x,
+            y,
+            width,
+            height,
+        } => format!(
+            "xywh({} {} {} {})",
+            lp(x.clone()),
+            lp(y.clone()),
+            lp(width.clone()),
+            lp(height.clone())
+        ),
+    }
+}
+
 pub(super) fn clip(s: &ComputedStyle) -> String {
     let Some(clip) = &s.clip_path else {
         return "none".into();

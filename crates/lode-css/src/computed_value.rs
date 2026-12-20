@@ -1459,6 +1459,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         .into()
     }),
     ("object-position", |s, _| images::point(s.object_position)),
+    ("object-view-box", |s, _| images::view_box(s)),
     ("opacity", |s, _| number(f64::from(s.opacity))),
     ("order", |s, _| s.order.to_string()),
     ("outline-color", |s, _| color(s.outline_color)),
@@ -2103,6 +2104,7 @@ mod tests {
             ("mask-repeat", "repeat"),
             ("mask-size", "auto"),
             ("object-position", "50% 50%"),
+            ("object-view-box", "none"),
             ("overflow-clip-margin", "0px"),
             ("position-area", "none"),
             ("position-anchor", "auto"),

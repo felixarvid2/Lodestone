@@ -1074,6 +1074,55 @@ fn resolve_clip_path(c: &SpecClipPath, ctx: &Ctx) -> crate::ClipPath {
     }
 }
 
+/// The computed `object-view-box` shape (CSS Images 5 §5.1): lengths resolved, `rect()`'s
+/// `auto` as `0%` (top, left) or `100%` (right, bottom), percentages kept for layout and
+/// paint.
+fn resolve_view_box(v: &crate::object_view_box::SpecViewBox, ctx: &Ctx) -> crate::ObjectViewBox {
+    use crate::ObjectViewBox;
+    let l = |p: &Lp| resolve_lp(p, ctx);
+    match v {
+        crate::object_view_box::SpecViewBox::Inset {
+            top,
+            right,
+            bottom,
+            left,
+        } => ObjectViewBox::Inset {
+            top: l(top),
+            right: l(right),
+            bottom: l(bottom),
+            left: l(left),
+        },
+        crate::object_view_box::SpecViewBox::Rect {
+            top,
+            right,
+            bottom,
+            left,
+        } => {
+            let edge = |v: &Option<Lp>, auto: f32| match v {
+                Some(p) => l(p),
+                None => LengthPercentage::Percent(auto),
+            };
+            ObjectViewBox::Rect {
+                top: edge(top, 0.0),
+                right: edge(right, 100.0),
+                bottom: edge(bottom, 100.0),
+                left: edge(left, 0.0),
+            }
+        }
+        crate::object_view_box::SpecViewBox::Xywh {
+            x,
+            y,
+            width,
+            height,
+        } => ObjectViewBox::Xywh {
+            x: l(x),
+            y: l(y),
+            width: l(width),
+            height: l(height),
+        },
+    }
+}
+
 /// A corner radius: a computed length-percentage that is never negative. A `calc()` that
 /// mixes px and percentages stays a `Calc`; the paint stage floors it at 0 against the box.
 fn resolve_radius(v: &Lp, ctx: &Ctx) -> LengthPercentage {
@@ -3306,6 +3355,11 @@ fn compute_element_into(
             }
         }
         Act::Initial | Act::Value(_) => GradientPoint::CENTER,
+    };
+    s.object_view_box = match act(cascaded, Prop::ObjectViewBox) {
+        Act::Inherit => parent.object_view_box.clone(),
+        Act::Value(Value::ObjectViewBox(Some(v))) => Some(resolve_view_box(v, &ctx)),
+        Act::Initial | Act::Value(_) => None,
     };
     s.image_rendering = match act(cascaded, Prop::ImageRendering) {
         Act::Inherit => parent.image_rendering,

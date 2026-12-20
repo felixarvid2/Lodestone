@@ -735,7 +735,7 @@ fn atomic_width<T: TextSystem>(
     let style = &a.node.style;
     // A replaced element (`<img>`): CSS 2.2 §10.3.2, see [`crate::replaced`].
     if let Some(r) = a.node.replaced() {
-        return crate::replaced::used_size(style, r.natural(), Some(cbw), cb_height).0;
+        return crate::replaced::used_size(style, r.natural(style), Some(cbw), cb_height).0;
     }
     let edges = horizontal_edges(style, cbw);
     let margins = resolve_margin(&style.margin.left, cbw).unwrap_or(0.0)

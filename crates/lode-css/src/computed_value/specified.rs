@@ -96,6 +96,42 @@ fn shadows_and_filter_lists_keep_current_color() {
     ]);
 }
 #[test]
+fn object_view_box_shapes_serialize() {
+    check("object-view-box: none", &[("object-view-box", "none")]);
+    check(
+        "object-view-box: inset(10%)",
+        &[("object-view-box", "inset(10%)")],
+    );
+    check(
+        "object-view-box: inset(10px 20px 30px 40px)",
+        &[("object-view-box", "inset(10px 20px 30px 40px)")],
+    );
+    check(
+        "object-view-box: inset(5px round 3px)",
+        &[("object-view-box", "inset(5px)")],
+    );
+    check(
+        "object-view-box: rect(1px 10% 100px 50%)",
+        &[("object-view-box", "rect(1px 10% 100px 50%)")],
+    );
+    // `auto` computes to 0% (top, left) or 100% (right, bottom).
+    check(
+        "object-view-box: rect(auto 5px auto 10%)",
+        &[("object-view-box", "rect(0% 5px 100% 10%)")],
+    );
+    check(
+        "object-view-box: xywh(1px 10% 100px 50%)",
+        &[("object-view-box", "xywh(1px 10% 100px 50%)")],
+    );
+    // Pure length calc() serializes as px; mixed calc() stays a calc, and equal sides
+    // collapse like a margin.
+    check(
+        "object-view-box: inset(calc(1px + 2px) calc(50% - 10px))",
+        &[("object-view-box", "inset(3px calc(-10px + 50%))")],
+    );
+}
+
+#[test]
 fn clipping_and_mask_geometry() {
     check("clip-path:inset(5px 12% round 3px / 4px) content-box;object-position:25% 80%;
         mask-image:radial-gradient(circle at 30% 40%,red,blue), conic-gradient(from 20deg, black, white);

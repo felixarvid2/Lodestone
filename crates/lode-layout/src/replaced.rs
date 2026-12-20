@@ -44,6 +44,11 @@
 //! affected (the property applies to content images only). `object-fit`,
 //! `object-position` and `image-rendering` place and resample the image at paint time.
 //!
+//! `object-view-box` (CSS Images 5 §5.1) replaces the natural size of a loaded image with the
+//! view box's width and height, and its natural ratio with the view box's ratio; the view box
+//! is resolved against the upright (or stored, with `image-orientation: none`) natural size.
+//! The coefficients of the sizing rules above then work from that new natural size.
+//!
 //! Not supported: `loading`, `usemap`, and the
 //! size keywords (`min-content`, ...) on a replaced element, which act as `auto`.
 
@@ -215,7 +220,12 @@ impl PartialEq for ReplacedContent {
 impl ReplacedContent {
     /// The natural size in CSS px, if the image loaded: the pixel size divided by the density;
     /// 300 x 150 for a frame.
-    pub(crate) fn natural(&self) -> Option<Natural> {
+    ///
+    /// With a computed `object-view-box` (CSS Images 5 §5.1) a loaded image's natural size is
+    /// the view box's width and height instead (resolved against the natural size), and its
+    /// natural ratio is the view box's ratio (none when the view box has no area). Canvas,
+    /// frames and form controls are not affected: the property applies to content images.
+    pub(crate) fn natural(&self, style: &ComputedStyle) -> Option<Natural> {
         if let Some((w, h)) = self.canvas_size {
             return Some(Natural {
                 size: (w as f32, h as f32),
@@ -229,9 +239,21 @@ impl ReplacedContent {
             });
         }
         let d = sane_density(self.density);
-        self.image.as_ref().map(|i| Natural {
-            size: (i.width() as f32 / d, i.height() as f32 / d),
-            has_ratio: true,
+        self.image.as_ref().map(|i| {
+            let (w, h) = (i.width() as f32 / d, i.height() as f32 / d);
+            match &style.object_view_box {
+                Some(view) => {
+                    let (_, _, vw, vh) = view.view_rect((w, h));
+                    Natural {
+                        size: (vw, vh),
+                        has_ratio: vw > 0.0 && vh > 0.0,
+                    }
+                }
+                None => Natural {
+                    size: (w, h),
+                    has_ratio: true,
+                },
+            }
         })
     }
 }
