@@ -841,7 +841,7 @@ fn act<'a>(cascaded: &'a [Option<DeclValue>; PROP_COUNT], p: Prop) -> Act<'a> {
 fn resolve_animations(
     style: &mut ComputedStyle,
     base: &Cascaded,
-    important: &[Prop],
+    important: &Priority,
     index: &RuleIndex<'_>,
     v: &VarEnv<'_>,
     pextra: &Extra,
@@ -850,12 +850,13 @@ fn resolve_animations(
     var_budget: &mut Budget,
     left: &mut usize,
     marker: bool,
+    web: &[lode_dom::WebAnimation],
 ) {
-    use crate::animation::{Part, Track};
+    use crate::animation::{Part, Track, variables};
+    let vars = important.base.as_ref().unwrap_or(v.vars);
     use crate::transition::{is_animatable, read};
-    let Some(a) = style.animation.as_ref() else {
-        return;
-    };
+    let default = crate::AnimationStyle::default();
+    let a = style.animation.as_deref().unwrap_or(&default);
     let mut effects = Vec::new();
     let ctx =
         Ctx::with_ratios(style.font_size, v.rem, v.vp, unit_ratios(v.fonts, style)).with_cq(v.cq);
@@ -866,10 +867,35 @@ fn resolve_animations(
         attrs: Some((v.doc, v.el)),
     };
     let flow = crate::logical::flow_index(style.writing_mode, style.direction);
-    for mut spec in a.specs() {
-        let Some((_, rule)) = index.keyframes.get(&spec.name) else {
-            continue;
-        };
+    let web_frames: Vec<_> = web
+        .iter()
+        .filter(|w| w.css.is_none() && !w.cancelled)
+        .map(crate::animation::web_effect)
+        .collect();
+    let edited: Vec<_> = web
+        .iter()
+        .filter(|w| w.css.is_some() && w.edited && !w.cancelled && !w.transition)
+        .map(|w| (w.id, crate::animation::web_effect(w).1))
+        .collect();
+    let css = a.specs().filter_map(|mut e| {
+        let rule = index.keyframes.get(&e.name)?.1;
+        if let Some(w) = web.iter().find(|w| {
+            !w.transition
+                && w.css
+                    .as_ref()
+                    .is_some_and(|(n, i)| *i == e.slot && n == e.name.as_ref())
+        }) {
+            if w.cancelled {
+                return None;
+            }
+            e.apply_control(w);
+            if let Some((_, rule)) = edited.iter().find(|(id, _)| *id == w.id) {
+                return Some((e, rule));
+            }
+        }
+        Some((e, rule))
+    });
+    for (mut spec, rule) in css.chain(web_frames.iter().map(|(e, r)| (e.clone(), r))) {
         let cost = 1 + rule
             .frames
             .iter()
@@ -880,10 +906,12 @@ fn resolve_animations(
         }
         *left -= cost;
         let mut tracks: Vec<Track> = Vec::new();
+        let mut var_tracks: Vec<variables::VariableTrack> = Vec::new();
         let mut initial_timing = None;
         for group in rule.frames.chunk_by(|x, y| x.0 == y.0) {
             let offset = group[0].0;
             let mut c2 = base.clone();
+            let mut declared = Vec::new();
             let mut props = Vec::new();
             let mut timing = None;
             let mut pending_cache: PendingCache = Vec::new();
@@ -894,6 +922,10 @@ fn resolve_animations(
                     k => k,
                 };
                 let (p, val) = match k {
+                    DeclKind::Custom(name, value) => {
+                        declared.push((name, value));
+                        continue;
+                    }
                     DeclKind::Longhand(p, v) => (*p, v.clone()),
                     DeclKind::Pending(p, pending) => (
                         *p,
@@ -918,7 +950,7 @@ fn resolve_animations(
                     continue;
                 }
                 if !is_animatable(p)
-                    || important.contains(&p)
+                    || important.props.contains(&p)
                     || (marker && !MARKER_PROPS.contains(&p))
                 {
                     continue;
@@ -927,6 +959,26 @@ fn resolve_animations(
                     props.push(p);
                 }
                 c2[p as usize] = Some(val);
+            }
+            if !declared.is_empty() {
+                let resolved = compute_element_vars(vars, vars, &declared, &rc, hasher, var_budget);
+                for (name, _) in declared {
+                    let value = variables::value(&resolved, v.reg, hasher, name);
+                    let point = (offset, value, timing.clone());
+                    if let Some(track) = var_tracks.iter_mut().find(|t| t.prop.0 == *name) {
+                        if track.points.last().is_none_or(|last| last.0 != offset) {
+                            track.points.push(point);
+                        }
+                    } else {
+                        var_tracks.push(Track {
+                            prop: (name.clone(), variables::kind(v.reg, name)),
+                            base: None,
+                            implicit_start: false,
+                            implicit_end: false,
+                            points: vec![point],
+                        });
+                    }
+                }
             }
             if offset == 0. {
                 initial_timing = timing.clone();
@@ -952,6 +1004,7 @@ fn resolve_animations(
                     } else {
                         tracks.push(Track {
                             prop: p,
+                            base: None,
                             implicit_start: false,
                             implicit_end: false,
                             points: vec![point],
@@ -964,6 +1017,13 @@ fn resolve_animations(
             let Some(underlying) = read(style, track.prop) else {
                 return false;
             };
+            if spec
+                .control
+                .as_ref()
+                .is_some_and(|c| c.default_op != 0 || !c.composition.is_empty())
+            {
+                track.base = Some(Arc::new(underlying.clone()));
+            }
             if track.points[0].0 != 0. {
                 track.implicit_start = true;
                 track
@@ -976,13 +1036,25 @@ fn resolve_animations(
             }
             true
         });
+        for track in &mut var_tracks {
+            let value = variables::value(vars, v.reg, hasher, &track.prop.0);
+            if track.points[0].0 != 0. {
+                track.implicit_start = true;
+                track
+                    .points
+                    .insert(0, (0., value.clone(), initial_timing.clone()));
+            }
+            if track.points.last().is_some_and(|p| p.0 != 1.) {
+                track.implicit_end = true;
+                track.points.push((1., value, None));
+            }
+        }
+        spec.variables = var_tracks.into();
         spec.tracks = tracks.into();
         effects.push(spec);
     }
-    if !effects.is_empty()
-        && let Some(a) = style.animation.as_mut()
-    {
-        Arc::make_mut(a).effects = effects;
+    if !effects.is_empty() {
+        Arc::make_mut(style.animation.get_or_insert_with(Default::default)).effects = effects;
     }
 }
 
@@ -1839,6 +1911,7 @@ fn unit_ratios(
 /// What the custom properties of an element resolve against: the parent's, the
 /// registrations, the style of the parent and the root font size and viewport.
 struct VarEnv<'a> {
+    samples: Option<&'a crate::transition::VariableSamples>,
     /// The computed custom properties of the parent.
     vars: &'a VarMap,
     reg: &'a Registry,
@@ -4411,6 +4484,12 @@ fn roll_back<'a>(
     None
 }
 
+#[derive(Default)]
+struct Priority {
+    props: Vec<Prop>,
+    // Preserve the underlying values for implicit keyframe endpoints.
+    base: Option<VarMap>,
+}
 /// Sorts the declarations that apply to one element (or generated box) by cascade order and
 /// returns the winning value of every longhand plus the computed custom properties.
 /// `(hints, attr_decls)` are the presentational hints and the `style` attribute of the element.
@@ -4428,7 +4507,7 @@ fn cascade_declarations(
     hasher: &RandomState,
     var_budget: &mut Budget,
     pool: &mut CascadedPool,
-) -> (Cascaded, VarMap, Vec<Prop>) {
+) -> (Cascaded, VarMap, Priority) {
     // (level, specificity, sheet, rule, declaration index) -> declaration
     let count = matched
         .iter()
@@ -4533,7 +4612,8 @@ fn cascade_declarations(
     let mut steps = MAX_ROLLBACK_STEPS;
     // Presentational hints are the inline-flagged declarations with specificity 0.
     let is_hint = |key: &CascadeKey| key.1 && key.3 == (0, 0, 0);
-    let mut important = Vec::new();
+    let mut important = Priority::default();
+    let mut protected = std::collections::HashSet::new();
     let mut hint_winners = [false; PROP_COUNT];
     for (key, d, lo) in &applicable {
         let kind = match &d.kind {
@@ -4566,13 +4646,18 @@ fn cascade_declarations(
                     }
                     hist.push((pos, won, from_hint));
                 }
-                if d.important && !important.contains(p) {
-                    important.push(*p);
+                if d.important && !important.props.contains(p) {
+                    important.props.push(*p);
                 }
                 winners[*p as usize] = won;
                 hint_winners[*p as usize] = from_hint;
             }
-            DeclKind::Custom(name, v) => custom.push((name, v)),
+            DeclKind::Custom(name, v) => {
+                if d.important && env.samples.is_some() {
+                    protected.insert(name.as_ref());
+                }
+                custom.push((name, v));
+            }
             DeclKind::Logical(_) => {}
         }
     }
@@ -4591,7 +4676,7 @@ fn cascade_declarations(
         var_budget.start_element();
         reset_non_inherited(parent_vars, &rc, hasher, var_budget)
     };
-    let vars = if custom.is_empty() {
+    let vars = if custom.is_empty() && env.samples.is_none() {
         base
     } else {
         if !env.reg.is_empty() {
@@ -4609,6 +4694,20 @@ fn cascade_declarations(
             };
             rc.ctx = Some(
                 Ctx::with_ratios(fs, env.rem, env.vp, unit_ratios(env.fonts, p)).with_cq(env.cq),
+            );
+        }
+        if let Some((samples, transitions)) = env.samples {
+            important.base = Some(if custom.is_empty() {
+                base.clone()
+            } else {
+                compute_element_vars(parent_vars, &base, &custom, &rc, hasher, var_budget)
+            });
+            custom.extend(
+                samples
+                    .iter()
+                    .filter(|(k, _)| !protected.contains(k.as_ref()))
+                    .chain(transitions)
+                    .map(|(k, v)| (k, v)),
             );
         }
         compute_element_vars(parent_vars, &base, &custom, &rc, hasher, var_budget)
@@ -4821,6 +4920,7 @@ fn starting_pseudo(
         (&[], &[]),
         false,
         &VarEnv {
+            samples: None,
             vars,
             reg,
             parent,
@@ -5267,6 +5367,11 @@ impl<'a, 'o> Pass<'a, 'o> {
         // An element with animated values neither shares nor is shared (its result is not a
         // function of the cascade inputs alone).
         let animated = anim.and_then(|a| a.get(el));
+        let web = if doc.inline_styles_blocked() {
+            &[][..]
+        } else {
+            doc.web_animations(el)
+        };
         let parent_id = doc.node(el).parent();
         // Leave the elements whose subtrees are finished. Afterwards `path` holds exactly the
         // element ancestors of `el` (pre-order keeps them on the stack).
@@ -5286,7 +5391,9 @@ impl<'a, 'o> Pass<'a, 'o> {
             _ => None,
         };
         let shareable = *share
+            && web.is_empty()
             && animated.is_none()
+            && !anim.is_some_and(|a| a.variables.contains_key(&(el, None)))
             && parent_result.is_some()
             && Some(el) != *root_el
             && !index.has_first_line
@@ -5390,6 +5497,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     (&hints, &attr_decls),
                     field_sizing,
                     &VarEnv {
+                        samples: anim.and_then(|a| a.variables.get(&(el, None))),
                         vars: parent_vars,
                         reg: &*registry,
                         parent,
@@ -5425,13 +5533,19 @@ impl<'a, 'o> Pass<'a, 'o> {
                     false,
                     inside_svg,
                 );
-                if style.animation.is_some() {
+                style.transition_variables(
+                    important.base.as_ref().unwrap_or(&vars),
+                    registry,
+                    hasher,
+                );
+                if style.animation.is_some() || !web.is_empty() {
                     resolve_animations(
                         &mut style,
                         &cascaded,
                         &important,
                         index,
                         &VarEnv {
+                            samples: None,
                             vars: &vars,
                             reg: &*registry,
                             parent,
@@ -5449,6 +5563,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                         var_budget,
                         animation_left,
                         false,
+                        web,
                     );
                 }
                 *next_id += 1;
@@ -5636,6 +5751,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     (&hints, &attr_decls),
                     field_sizing,
                     &VarEnv {
+                        samples: None,
                         vars: parent_vars,
                         reg: &*registry,
                         parent,
@@ -5757,6 +5873,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     (&[], &[]),
                     false,
                     &VarEnv {
+                        samples: None,
                         vars: &vars,
                         reg: &*registry,
                         parent: &style,
@@ -5881,6 +5998,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 (&[], &[]),
                 false,
                 &VarEnv {
+                    samples: anim.and_then(|a| a.variables.get(&(el, Some(which)))),
                     vars: &vars,
                     reg: &*registry,
                     parent: &style,
@@ -5906,6 +6024,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 fonts,
                 palette_rules,
             );
+            ps.transition_variables(important.base.as_ref().unwrap_or(&pvars), registry, hasher);
             if ps.animation.is_some() {
                 resolve_animations(
                     &mut ps,
@@ -5913,6 +6032,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &important,
                     index,
                     &VarEnv {
+                        samples: None,
                         vars: &pvars,
                         reg: &*registry,
                         parent: &style,
@@ -5930,6 +6050,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     var_budget,
                     animation_left,
                     false,
+                    &[],
                 );
             }
 
@@ -6050,6 +6171,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                     (&[], &[]),
                     false,
                     &VarEnv {
+                        samples: anim
+                            .and_then(|a| a.variables.get(&(el, Some(PseudoElement::Marker)))),
                         vars: &vars,
                         reg: &*registry,
                         parent: &style,
@@ -6081,6 +6204,11 @@ impl<'a, 'o> Pass<'a, 'o> {
                     fonts,
                     palette_rules,
                 );
+                ps.transition_variables(
+                    important.base.as_ref().unwrap_or(&pvars),
+                    registry,
+                    hasher,
+                );
                 if ps.animation.is_some() {
                     resolve_animations(
                         &mut ps,
@@ -6088,6 +6216,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                         &important,
                         index,
                         &VarEnv {
+                            samples: None,
                             vars: &pvars,
                             reg: &*registry,
                             parent: &style,
@@ -6105,6 +6234,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                         var_budget,
                         animation_left,
                         true,
+                        &[],
                     );
                 }
 
@@ -6175,6 +6305,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     (&[], &[]),
                     false,
                     &VarEnv {
+                        samples: None,
                         vars: &vars,
                         reg: &*registry,
                         parent: &style,
@@ -6243,6 +6374,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     (&[], &[]),
                     false,
                     &VarEnv {
+                        samples: None,
                         vars: &vars,
                         reg: &*registry,
                         parent: &style,
@@ -6316,6 +6448,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     (&[], &[]),
                     false,
                     &VarEnv {
+                        samples: None,
                         vars: &vars,
                         reg: &*registry,
                         parent: &style,
@@ -6393,6 +6526,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     (&[], &[]),
                     false,
                     &VarEnv {
+                        samples: None,
                         vars: &vars,
                         reg: &*registry,
                         parent: &style,

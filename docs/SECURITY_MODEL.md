@@ -2012,6 +2012,22 @@ retains at most 1024 effects, including pseudo-elements, paused and finished eff
 advancing effects request frames. Events share the 16384-entry transition queue. Stylesheet
 edits use the existing origin-clean checks, size limits and rollback path.
 
+Web Animations keeps up to 256 tracked effects per document and 32 script inputs
+per element. Each input has up to 128 keyframes, 256 keys per dictionary, 1024
+code units for easing and property names, and 65536 bytes of serialized declarations. Script effects with more than 512 expanded
+declarations are ignored.
+Timing numbers and rates have magnitude at most 10^10, with infinite iteration counts
+allowed. CSS effect enumeration reads computed values, never stylesheet text. A query
+returns up to 256 effects with a combined 1 MiB budget for computed keyframe points.
+The lazy binding captures the document clock, frame callback and promise constructor.
+
+Composition combines transform lists up to 256 functions and falls back to replacement
+for larger lists. Variable interpolation compares at most 256 canonical tokens per endpoint and
+preserves the combined taint. Unsupported pairs switch discretely. A transition
+style retains up to 32 matching typed registrations in name order. Variable
+transitions share the normal running and event limits. Compositor promotion is
+limited to 32 groups and 64 tiles per scene within the existing layer limit.
+
 ### CSS transitions (`lode-css::transition`, `lodestone::transitions`)
 
 A page can start transitions on every element at every style change, and on its

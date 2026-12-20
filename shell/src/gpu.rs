@@ -112,13 +112,22 @@ impl Committer {
         let scene = match &self.scene {
             // The same page; at most the view moved its scrollbar thumb, which the scene's
             // thumb layer already follows.
-            Some(scene) if scene.shows_page(&s.list, s.scale, scroll, thumb) => scene.clone(),
+            Some(scene)
+                if s.motion.is_empty()
+                    && scene.motion_layers() == 0
+                    && scene.shows_page(&s.list, s.scale, scroll, thumb) =>
+            {
+                scene.clone()
+            }
             _ => {
                 let scene = Scene::new(s.list.clone(), s.scale, s.scroll_dependent, scroll);
-                Arc::new(match thumb {
-                    Some((items, ratio)) => scene.with_thumb(items, ratio),
-                    None => scene,
-                })
+                Arc::new(
+                    match thumb {
+                        Some((items, ratio)) => scene.with_thumb(items, ratio),
+                        None => scene,
+                    }
+                    .with_motion(s.motion),
+                )
             }
         };
         self.scene = Some(scene.clone());

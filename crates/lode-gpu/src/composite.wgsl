@@ -7,7 +7,8 @@
 
 struct Out {
     @builtin(position) pos: vec4<f32>,
-    @location(0) @interpolate(flat) origin: vec2<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) opacity: f32,
 }
 
 @vertex
@@ -15,6 +16,8 @@ fn vs(
     @builtin(vertex_index) v: u32,
     @location(0) rect: vec4<f32>,
     @location(1) target_size: vec2<f32>,
+    @location(2) affine: vec4<f32>,
+    @location(3) shift_alpha: vec3<f32>,
 ) -> Out {
     // Two triangles: (0,0) (1,0) (0,1) / (0,1) (1,0) (1,1).
     var corners = array<vec2<f32>, 6>(
@@ -22,17 +25,19 @@ fn vs(
         vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
     );
     let c = corners[v];
-    let p = rect.xy + c * rect.zw;
+    let local = rect.xy + c * rect.zw;
+    let p = mat2x2<f32>(affine.xy, affine.zw) * local + shift_alpha.xy;
     var out: Out;
     out.pos = vec4<f32>(p.x / target_size.x * 2.0 - 1.0, 1.0 - p.y / target_size.y * 2.0, 0.0, 1.0);
-    out.origin = rect.xy;
+    out.uv = c * rect.zw;
+    out.opacity = shift_alpha.z;
     return out;
 }
 
 @group(0) @binding(0) var tile: texture_2d<f32>;
 
 fn texel(in: Out) -> vec4<f32> {
-    return textureLoad(tile, vec2<i32>(floor(in.pos.xy - in.origin)), 0);
+    return textureLoad(tile, vec2<i32>(floor(in.uv)), 0) * in.opacity;
 }
 
 @fragment

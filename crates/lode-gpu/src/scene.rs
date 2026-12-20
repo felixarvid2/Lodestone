@@ -79,6 +79,7 @@ static GENERATION: AtomicU64 = AtomicU64::new(1);
 /// One display list, planned into layers, at one device scale.
 #[derive(Debug)]
 pub struct Scene {
+    motion: Vec<(usize, lode_paint::MotionLayer)>,
     list: Arc<DisplayList>,
     index: DisplayIndex,
     scale: f32,
@@ -98,6 +99,130 @@ pub struct Scene {
     generation: u64,
 }
 
+/// Split isolated top-level document groups into reusable untransformed tiles.
+/// Bigger or interdependent groups keep the original CPU paint stream.
+impl Scene {
+    pub fn with_motion(mut self, candidates: Vec<lode_paint::MotionLayer>) -> Self {
+        if !self.threaded() || !self.motion.is_empty() {
+            return self;
+        }
+        let mut budget = 64;
+        // Process in reverse paint order so inserted layers do not invalidate
+        // the indices of earlier groups. The final layer numbering is derived below.
+        let mut accepted: Vec<(lode_paint::MotionLayer, _)> = Vec::new();
+        for c in candidates.into_iter().rev().take(32) {
+            if self.plan.layers.len() + 2 > plan::MAX_LAYERS {
+                break;
+            }
+            if c.outer.start > c.inner.start || c.inner.end > c.outer.end || c.inner.is_empty() {
+                continue;
+            }
+            // Nested motion groups cannot be flattened independently. Keep
+            // the inner transform in the raster of its promoted ancestor.
+            if accepted.iter().any(|(other, _)| {
+                other.outer.start < c.outer.end && c.outer.start < other.outer.end
+            }) {
+                continue;
+            }
+            let Some(i) = self.plan.layers.iter().position(|l| {
+                l.kind == LayerKind::Document
+                    && l.opens.is_empty()
+                    && l.items.start <= c.outer.start
+                    && l.items.end >= c.outer.end
+            }) else {
+                continue;
+            };
+            let Some(items) = self.list.items.get(c.inner.clone()) else {
+                continue;
+            };
+            if items.iter().any(|d| {
+                matches!(
+                    d,
+                    lode_paint::DisplayItem::PushFixed | lode_paint::DisplayItem::PushSticky { .. }
+                )
+            }) {
+                continue;
+            }
+            let Some(bounds) = lode_paint::paint_bounds(items) else {
+                continue;
+            };
+            let rect = self.device_rect(bounds);
+            let (x, y, r, b) = rect;
+            if x >= r || y >= b || [x, y, r, b].iter().any(|v| v.unsigned_abs() > 16_777_216) {
+                continue;
+            }
+            let tile = i64::from(TILE_SIZE);
+            let cost = ((r - 1).div_euclid(tile) - x.div_euclid(tile) + 1)
+                * ((b - 1).div_euclid(tile) - y.div_euclid(tile) + 1);
+            if cost > budget {
+                continue;
+            }
+            budget -= cost;
+            let range = self.plan.layers[i].items.clone();
+            self.plan.layers[i].items.end = c.outer.start;
+            let layer = |items| Layer {
+                kind: LayerKind::Document,
+                items,
+                background: false,
+                opens: vec![],
+            };
+            self.plan.layers.insert(i + 1, layer(c.inner.clone()));
+            if c.outer.end < range.end {
+                self.plan
+                    .layers
+                    .insert(i + 2, layer(c.outer.end..range.end));
+            }
+            accepted.push((c, rect));
+        }
+        if !accepted.is_empty() {
+            self.bounds = self.layer_bounds();
+            for (c, bounds) in accepted {
+                if let Some(i) = self.plan.layers.iter().position(|l| l.items == c.inner) {
+                    self.bounds[i] = Some(bounds);
+                    self.motion.push((i, c));
+                }
+            }
+        }
+        self
+    }
+    /// Whether this scene can change while its owner is busy.
+    pub fn animating(&self, at: std::time::Instant) -> bool {
+        self.motion.iter().any(|(_, c)| c.motion.advancing(at))
+    }
+    pub fn motion_layers(&self) -> usize {
+        self.motion.len()
+    }
+    // Return matrix and opacity in viewport device pixels, including a
+    // scale-adjusted translation around the border box's transform origin.
+    pub(crate) fn placement(&self, i: usize, at: std::time::Instant, vp: Viewport) -> [f32; 7] {
+        let mut value = [1., 0., 0., 1., 0., 0., 1.];
+        if let Some((_, layer)) = self.motion.iter().find(|(n, _)| *n == i) {
+            let (alpha, functions) = layer.motion.sample(at);
+            if let Some(m) =
+                lode_paint::transform::layer_matrix(&functions, &layer.motion.origin, layer.rect)
+            {
+                let [a, b, c, d, tx, ty] = m.to_f32();
+                let x = vp.scroll_x as f32;
+                let y = vp.scroll_y as f32;
+                value = [
+                    a,
+                    b,
+                    c,
+                    d,
+                    tx * self.scale + (a - 1.) * x + c * y,
+                    ty * self.scale + b * x + (d - 1.) * y,
+                    alpha,
+                ];
+                if value.iter().any(|n| !n.is_finite()) {
+                    return [0.; 7];
+                }
+            } else {
+                value[6] = 0.;
+            }
+        }
+        value
+    }
+}
 impl Scene {
     /// Plans `list` for `scale` device pixels per CSS px. `scroll_dependent` says the list
     /// was built for one scroll offset (sticky boxes), `scroll` is that offset in device
@@ -116,6 +241,7 @@ impl Scene {
         let index = DisplayIndex::build(&list);
         let plan = plan::plan(&list, scroll_dependent);
         let mut scene = Scene {
+            motion: Vec::new(),
             list,
             index,
             scale,
@@ -162,6 +288,7 @@ impl Scene {
         if self.scroll_dependent || items == 0 || !ratio.is_finite() || ratio < 0.0 {
             return self;
         }
+        self.motion.clear();
         self.plan = plan::plan_with_thumb(&self.list, items);
         self.bounds = self.layer_bounds();
         self.thumb = Some((items, ratio));
@@ -390,6 +517,7 @@ impl Scene {
                         top + vp.height as i64 + m,
                     );
                     match self.bounds.get(i).copied().flatten() {
+                        Some(r) if self.motion.iter().any(|(n, _)| *n == i) => r,
                         Some((bx0, by0, bx1, by1)) => {
                             let r = (x0.max(bx0), y0.max(by0), x1.min(bx1), y1.min(by1));
                             if r.0 >= r.2 || r.1 >= r.3 {
@@ -455,7 +583,7 @@ impl Scene {
         };
         let full = lode_paint::rasterize_layer(
             &self.list,
-            Some(&self.index),
+            (!self.motion.iter().any(|(_, c)| c.inner == scope.items)).then_some(&self.index),
             fonts,
             w + 2 * m,
             h + 2 * m,

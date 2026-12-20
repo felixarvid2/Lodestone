@@ -402,6 +402,78 @@ struct MutationLog {
     overflowed: bool,
 }
 
+/// A bounded Web Animations input. Only the style engine interprets declarations.
+/// This is separate from the element's attributes and from author stylesheets.
+#[derive(Clone, Debug)]
+pub struct WebAnimation {
+    pub id: u32,
+    pub revision: u32,
+    pub css: Option<(String, usize)>,
+    pub time: f64,
+    pub rate: f64,
+    pub paused: bool,
+    pub cancelled: bool,
+    pub delay: f64,
+    pub duration: f64,
+    pub iterations: f64,
+    pub iteration_start: f64,
+    pub direction: String,
+    pub fill: String,
+    pub easing: String,
+    pub frames: Vec<(f32, String)>,
+    pub default_op: u8,
+    pub composition: Vec<(f32, u8)>,
+    pub end_delay: f64,
+    pub edited: bool,
+    pub transition: bool,
+    /// Readback only: offset, property name, computed value, easing.
+    pub computed: Vec<(f32, String, String, String)>,
+}
+impl Document {
+    pub fn web_animations(&self, id: NodeId) -> &[WebAnimation] {
+        self.motion.get(&id).map_or(&[], Vec::as_slice)
+    }
+    /// Keep the effect input independent of mutation observers. A changed input
+    /// requires a fresh style, including after its old target was detached.
+    pub fn set_web_animation(&mut self, el: NodeId, id: u32, value: Option<WebAnimation>) -> bool {
+        if self.element(el).is_none() {
+            return false;
+        }
+        if let Some(v) = &value {
+            if v.frames.len() > 128 || v.frames.iter().map(|(_, s)| s.len()).sum::<usize>() > 65536
+            {
+                return false;
+            }
+            let mut count = 0;
+            for list in self.motion.values() {
+                count += list.len();
+            }
+            if !self.web_animations(el).iter().any(|a| a.id == id)
+                && (count >= 256 || self.web_animations(el).len() >= 32)
+            {
+                return false;
+            }
+        }
+        if let Some(value) = value {
+            let list = self.motion.entry(el).or_default();
+            if let Some(a) = list.iter_mut().find(|a| a.id == id) {
+                *a = value;
+            } else {
+                list.push(value);
+            }
+        } else if let Some(list) = self.motion.get_mut(&el) {
+            list.retain(|a| a.id != id);
+            if list.is_empty() {
+                self.motion.remove(&el);
+            }
+        } else {
+            return true;
+        }
+        self.record(Mutation::Sheets { node: self.root() });
+        true
+    }
+}
+
 /// A document: the arena of nodes plus its root (the document node).
 #[derive(Clone, Debug)]
 pub struct Document {
@@ -451,6 +523,7 @@ pub struct Document {
     form: forms::FormState,
     /// A Content Security Policy forbids inline styles: `style` attributes are not applied.
     inline_styles_blocked: bool,
+    motion: HashMap<NodeId, Vec<WebAnimation>>,
     registered_properties: Vec<(String, String)>,
     adopted_styles: Vec<String>,
     quirks_mode: bool,
@@ -512,6 +585,7 @@ impl Document {
             focus_visible: false,
             form: forms::FormState::default(),
             inline_styles_blocked: false,
+            motion: HashMap::new(),
             registered_properties: Vec::new(),
             adopted_styles: Vec::new(),
             quirks_mode: false,
@@ -949,6 +1023,7 @@ impl Document {
     fn free_component(&mut self, root: NodeId) -> usize {
         let ids: Vec<NodeId> = self.descendants(root).collect();
         for &id in &ids {
+            self.motion.remove(&id);
             self.canvases.remove(&id);
             self.validation.forget(id);
             self.canvas_epochs.remove(&id);

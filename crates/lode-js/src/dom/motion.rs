@@ -1,0 +1,197 @@
+//! Web Animations. The binding owns JS identity and promises. Only bounded,
+//! validated timing data and keyframe declarations cross into the document.
+use super::{cssom, events, illegal, lazy, this_document, this_element, wrap};
+use boa_engine::{Context, JsResult, JsString, JsValue, object::builtins::JsArray};
+
+fn clock(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    Ok(crate::event_loop::clock_ms(ctx).into())
+}
+
+fn send(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (node, shared) = this_element(a.first().ok_or_else(illegal)?)?;
+    let num = |i: usize| a.get(i).and_then(JsValue::as_number).ok_or_else(illegal);
+    let text = |i: usize| {
+        a.get(i)
+            .and_then(JsValue::as_string)
+            .filter(|s| s.len() <= 65536)
+            .map(|s| s.to_std_string_lossy())
+            .ok_or_else(illegal)
+    };
+    let id = num(1)? as u32;
+    let quota = || shared.exc("QuotaExceededError", "Web Animations input limit");
+    let value = if a.len() == 2 {
+        None
+    } else {
+        let frames =
+            JsArray::from_object(a.get(16).and_then(JsValue::as_object).ok_or_else(illegal)?)?;
+        let len = frames.length(ctx)?;
+        if len > 256 || len % 2 != 0 {
+            return Err(quota());
+        }
+        let mut blocks = Vec::new();
+        let mut bytes = 0;
+        for i in (0..len as u32).step_by(2) {
+            let offset = frames.get(i, ctx)?.as_number().ok_or_else(illegal)? as f32;
+            let css = frames.get(i + 1, ctx)?.as_string().ok_or_else(illegal)?;
+            if css.len() > 65536 {
+                return Err(quota());
+            }
+            let css = css.to_std_string_lossy();
+            bytes += css.len();
+            if bytes > 65536 {
+                return Err(quota());
+            }
+            blocks.push((offset, css));
+        }
+        let css = if a[3].is_null() {
+            None
+        } else {
+            Some((text(3)?, num(4)? as usize))
+        };
+        Some(lode_dom::WebAnimation {
+            id,
+            revision: num(2)? as u32,
+            css,
+            time: num(5)? / 1000.,
+            rate: num(6)?,
+            paused: a[7].to_boolean(),
+            cancelled: a[8].to_boolean(),
+            delay: num(9)? / 1000.,
+            duration: num(10)? / 1000.,
+            iterations: num(11)?,
+            iteration_start: num(12)?,
+            direction: text(13)?,
+            fill: text(14)?,
+            easing: text(15)?,
+            default_op: num(20)? as u8,
+            composition: blocks
+                .iter()
+                .zip(text(21)?.bytes())
+                .filter_map(|((offset, _), op)| op.checked_sub(b'0').map(|v| (*offset, v)))
+                .collect(),
+            frames: blocks,
+            end_delay: num(17)? / 1000.,
+            edited: a[18].to_boolean(),
+            transition: a[19].to_boolean(),
+            computed: Vec::new(),
+        })
+    };
+    let mut doc = shared.doc_mut()?;
+    if !doc.set_web_animation(node, id, value) {
+        return Err(quota());
+    }
+    Ok(JsValue::undefined())
+}
+
+fn list(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let shared = events::shared_of(ctx)?;
+    let target = a.first().ok_or_else(illegal)?;
+    let root = if this_document(target).is_ok() {
+        None
+    } else {
+        Some(this_element(target)?.0)
+    };
+    let subtree = a.get(1).is_some_and(JsValue::to_boolean);
+    let rows = if shared.layout.borrow().is_none() {
+        vec![]
+    } else {
+        cssom::query(&shared, |host, doc| host.css_animations(doc))?
+    };
+    let mut out = Vec::new();
+    for (node, v) in rows {
+        let Some((name, slot)) = v.css else { continue };
+        if let Some(id) = root
+            && id != node
+            && (!subtree || !shared.doc()?.is_inclusive_ancestor(id, node))
+        {
+            continue;
+        }
+        let mut points = Vec::<JsValue>::new();
+        for (offset, property, value, easing) in v.computed {
+            points.extend([
+                f64::from(offset).into(),
+                JsString::from(property).into(),
+                JsString::from(value).into(),
+                JsString::from(easing).into(),
+            ]);
+        }
+        out.extend([
+            wrap(&shared, node)?,
+            JsString::from(name).into(),
+            (slot as u32).into(),
+            (v.time * 1000.).into(),
+            v.rate.into(),
+            v.paused.into(),
+            (v.delay * 1000.).into(),
+            (v.duration * 1000.).into(),
+            v.iterations.into(),
+            JsString::from(v.direction).into(),
+            JsString::from(v.fill).into(),
+            JsString::from(v.easing).into(),
+            v.transition.into(),
+            JsArray::from_iter(points, ctx).into(),
+        ]);
+    }
+    Ok(JsArray::from_iter(out, ctx).into())
+}
+
+fn valid(_: &JsValue, a: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    if a.len() == 1 {
+        this_element(&a[0])?;
+        return Ok(true.into());
+    }
+    let name = a
+        .first()
+        .and_then(JsValue::as_string)
+        .ok_or_else(illegal)?
+        .to_std_string_lossy();
+    let value = a
+        .get(1)
+        .and_then(JsValue::as_string)
+        .ok_or_else(illegal)?
+        .to_std_string_lossy();
+    Ok((!name.contains(['{', '}', ':', ';'])
+        && !value.contains(['{', '}', ';'])
+        && lode_css::css_supports(&name, Some(&value)))
+    .into())
+}
+fn ease(_: &JsValue, a: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let name = a
+        .first()
+        .and_then(JsValue::as_string)
+        .ok_or_else(illegal)?
+        .to_std_string_lossy();
+    let t = a.get(1).and_then(JsValue::as_number).ok_or_else(illegal)?;
+    Ok(lode_css::sample_easing(&name, t as f32)
+        .map_or_else(JsValue::null, |v| JsValue::from(f64::from(v))))
+}
+pub(super) static BINDING: lazy::Binding = lazy::Binding {
+    source: include_str!("motion.js"),
+    hooks: &[clock, send, list, valid, ease],
+};
+pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy, p: &super::Protos) -> JsResult<()> {
+    let g = ctx.global_object();
+    lazy.defer(
+        ctx,
+        &BINDING,
+        &[
+            (&g, "Animation", lazy::HIDDEN),
+            (&g, "AnimationEffect", lazy::HIDDEN),
+            (&g, "KeyframeEffect", lazy::HIDDEN),
+            (&g, "AnimationTimeline", lazy::HIDDEN),
+            (&g, "DocumentTimeline", lazy::HIDDEN),
+            (&g, "CSSAnimation", lazy::HIDDEN),
+            (&g, "CSSTransition", lazy::HIDDEN),
+            (&g, "AnimationPlaybackEvent", lazy::HIDDEN),
+            (&p.document, "timeline", lazy::READ_ONLY | lazy::ENUMERABLE),
+            (
+                &p.document,
+                "getAnimations",
+                lazy::METHOD | lazy::ENUMERABLE,
+            ),
+            (&p.element, "animate", lazy::METHOD | lazy::ENUMERABLE),
+            (&p.element, "getAnimations", lazy::METHOD | lazy::ENUMERABLE),
+        ],
+    )?;
+    Ok(())
+}

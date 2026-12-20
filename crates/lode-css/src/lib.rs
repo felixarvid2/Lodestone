@@ -62,9 +62,14 @@ mod text_stroke;
 mod tokenizer;
 mod transform;
 pub use animation::{AnimationStyle, keyframe_selector, keyframes_name, serialize_keyframes_name};
+/// Evaluate a Web Animations easing using the same grammar as CSS.
+pub fn sample_easing(name: &str, t: f32) -> Option<f32> {
+    transition::parse_timing(custom::trim_whitespace(&tokenizer::tokenize(name)))
+        .map(|e| e.apply(t))
+}
 mod transition;
 pub use transition::{
-    AnimValue, MAX_QUEUED_EVENTS, MAX_RUNNING_PER_DOCUMENT, MAX_RUNNING_PER_ELEMENT,
+    AnimValue, LayerMotion, MAX_QUEUED_EVENTS, MAX_RUNNING_PER_DOCUMENT, MAX_RUNNING_PER_ELEMENT,
     MAX_TRANSITION_LIST, Overrides, PropId, StepPosition, TimingFunction, TransitionEvent,
     TransitionEventKind, TransitionStyle, TransitionTarget, Transitions, interpolate,
     interpolate_color,

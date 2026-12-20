@@ -129,7 +129,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 ### CSS
 
-- CSS Animations Level 1 (M5, main thread). `@keyframes`, `animation` and the eight longhands
+- CSS Animations Level 1 (M5). `@keyframes`, `animation` and the eight longhands
   drive the same computed-value and layout path as transitions. Names are case-sensitive.
   The last definition in the winning origin and layer applies. Duplicate offsets cascade
   together. Each property has its own offsets and segment easing. Missing endpoints use the
@@ -139,9 +139,20 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   right to left. The clock comes from `View::pump`, including for iframe documents and
   `::before`, `::after` and `::marker`. Script can edit `CSSKeyframesRule` and
   `CSSKeyframeRule`, read the sampled style and listen for the four `AnimationEvent` types.
-  Interpolation covers the engine's transition property set. Keyframes can read variables
-  but cannot animate custom properties. Web Animations, scroll timelines and off-thread
-  animation sampling are separate work. See the [limits](SECURITY_MODEL.md#css-animations).
+  Registered custom properties animate by computed type in transitions and keyframes.
+  Unregistered custom properties switch discretely in keyframes. The sampled variables
+  feed substitution and inheritance before layout.
+- Web Animations (M5). Element.animate, document.timeline, DocumentTimeline, Animation,
+  KeyframeEffect, playback events and getAnimations on documents and elements share the
+  style and frame machinery. Scripts can seek, pause, reverse, edit keyframes, commit
+  styles and inspect computed timing. CSSAnimation and CSSTransition expose author effects.
+  Effects and individual keyframes can add numbers, linear lengths, colors and transforms
+  to the underlying value. Compatible transform lists can accumulate. Other values use
+  replacement. Iteration accumulation, script targeting of pseudo-elements and scroll
+  timelines remain open. See [limits](SECURITY_MODEL.md#css-animations).
+- The [GPU compositor](design/GPU_COMPOSITOR.md) can sample eligible opacity and transform
+  effects independently of the view. Layout, hit testing, events and script readback use
+  the document timeline. Mixed and unsupported effects stay on the normal paint path.
 
 - Paged media (parser only). Stylesheets keep named and pseudo-class page selectors, `size`,
   page margins and margin boxes. Screen layout ignores them. There is no print path.
@@ -2800,7 +2811,7 @@ Next, in order (the milestone each item serves in brackets):
 3. Process split and a Linux sandbox for the renderer (phase F, D12), and the wgpu compositor
    with off-thread scrolling (phase E, D13; steps 1 to 3, tiles composited on the GPU, presented
    in the shell's window and scrolled on a compositor thread, are done, see
-   [design/GPU_COMPOSITOR.md](design/GPU_COMPOSITOR.md)) (M5). Main-thread CSS animations are in place.
+   [design/GPU_COMPOSITOR.md](design/GPU_COMPOSITOR.md)) (M5). CSS animations and compositor sampling are in place.
 4. Reach 80 percent usable on the [100 archived pages](../tests/sites/) and deliver inline SVG
    (M5). The automated proxy reached 100/100. CI also runs four workflows for local search,
    form validation and navigation. Manual usability checks remain open. The progress site

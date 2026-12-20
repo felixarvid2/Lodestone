@@ -182,7 +182,12 @@ The keyframe tests in `crates/lodestone/tests/transitions.rs` use the same expli
 They check pixels during delays, alternating iterations, fractional fills, pause and resume,
 cancellation when hidden, idle wakeups, script edits, generated boxes and frame events.
 `crates/lode-css/tests/css.rs` covers list parsing, serialization and limits.
-`crates/lode-js/tests/platform.rs` exercises live keyframe lists and selector edits.
+`crates/lode-js/tests/platform.rs` exercises live keyframe lists, selector edits,
+timing, playback handles and quotas. View tests also cover registered and discrete
+variables, inheritance, priority, reversal, script controls and computed style.
+The GPU compositor test samples one scene at five instants, compares it with
+freshly pumped CPU frames and checks that tile uploads stay constant. A separate
+test covers fallback for layout changes and clipping.
 
 Transitions are timed only by the `now` given to `View::pump`, never by the clock, so their
 tests are deterministic: they take one `Instant::now()` as an origin and pump at explicit

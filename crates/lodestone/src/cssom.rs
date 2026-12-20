@@ -815,6 +815,16 @@ impl Snapshot<'_> {
 }
 
 impl LayoutHost for PageLease {
+    fn css_animations(
+        &mut self,
+        doc: &mut Document,
+    ) -> Result<Vec<(NodeId, lode_dom::WebAnimation)>, LayoutError> {
+        let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
+        Ok(slot
+            .as_mut()
+            .ok_or_else(gone)?
+            .with_fresh_page(doc, |h| h.page.transitions.css_animations()))
+    }
     fn font_rules(
         &mut self,
         doc: &mut Document,

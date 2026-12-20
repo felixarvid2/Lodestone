@@ -1,4 +1,5 @@
 //! CSS Animations 1. Keep lists independent until matching them to animation-name.
+pub(crate) mod variables;
 use crate::AnimValue;
 use crate::properties::{Declaration, Prop};
 use crate::tokenizer::Token;
@@ -244,14 +245,19 @@ pub(crate) fn keyframes(
 
 /// A sparse property track. Missing endpoints interpolate against the underlying style.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Track {
-    pub prop: Prop,
+pub(crate) struct Track<P = Prop, V = AnimValue> {
+    pub prop: P,
+    pub base: Option<Arc<V>>,
     pub implicit_start: bool,
     pub implicit_end: bool,
-    pub points: Vec<(f32, AnimValue, Option<TimingFunction>)>,
+    pub points: Vec<(f32, V, Option<TimingFunction>)>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Effect {
+    pub control: Option<Control>,
+    pub slot: usize,
+    pub end_delay: f64,
+    pub iteration_start: f64,
     pub name: Arc<str>,
     pub duration: f64,
     pub delay: f64,
@@ -261,6 +267,7 @@ pub(crate) struct Effect {
     pub fill: &'static str,
     pub paused: bool,
     pub tracks: Arc<[Track]>,
+    pub variables: Arc<[variables::VariableTrack]>,
 }
 /// Computed lists plus the keyframes resolved for this element.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -301,6 +308,10 @@ impl AnimationStyle {
                 return None;
             };
             Some(Effect {
+                control: None,
+                slot: j,
+                end_delay: 0.,
+                iteration_start: 0.,
                 name,
                 duration: seconds(1),
                 delay: seconds(3),
@@ -310,6 +321,7 @@ impl AnimationStyle {
                 fill: keyword(6),
                 paused: keyword(7) == "paused",
                 tracks: Arc::default(),
+                variables: Arc::default(),
             })
         })
     }
@@ -354,4 +366,98 @@ pub(crate) fn shorthand(s: &crate::ComputedStyle) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Control {
+    pub id: u32,
+    pub revision: u32,
+    pub default_op: u8,
+    pub composition: Arc<[(f32, u8)]>,
+    pub script: bool,
+    pub rate: f64,
+    pub time: f64,
+}
+
+impl Effect {
+    pub(crate) fn script(&self) -> bool {
+        self.control.as_ref().is_some_and(|c| c.script)
+    }
+    pub(crate) fn rate(&self) -> f64 {
+        self.control.as_ref().map_or(1., |c| c.rate)
+    }
+    pub(crate) fn apply_control(&mut self, a: &lode_dom::WebAnimation) {
+        self.control = Some(Control {
+            id: a.id,
+            revision: a.revision,
+            rate: a.rate,
+            default_op: a.default_op,
+            composition: a.composition.clone().into(),
+            script: a.css.is_none(),
+            time: a.time,
+        });
+        self.paused = a.paused || a.rate == 0.;
+        self.duration = a.duration;
+        self.delay = a.delay;
+        self.iterations = a.iterations;
+        self.iteration_start = a.iteration_start;
+        self.end_delay = a.end_delay;
+        self.fill = match a.fill.as_str() {
+            "both" => "both",
+            "backwards" => "backwards",
+            "forwards" => "forwards",
+            _ => "none",
+        };
+        self.direction = match a.direction.as_str() {
+            "reverse" => "reverse",
+            "alternate" => "alternate",
+            "alternate-reverse" => "alternate-reverse",
+            _ => "normal",
+        };
+        self.timing = parse_timing(crate::custom::trim_whitespace(&crate::tokenizer::tokenize(
+            &a.easing,
+        )))
+        .unwrap_or(TimingFunction::Linear);
+    }
+}
+pub(crate) fn web_effect(a: &lode_dom::WebAnimation) -> (Effect, Keyframes) {
+    let name: Arc<str> = Arc::from(format!("web-{}", a.id));
+    let mut effect = Effect {
+        name: name.clone(),
+        control: None,
+        slot: 0,
+        end_delay: 0.,
+        iteration_start: 0.,
+        duration: 0.,
+        delay: 0.,
+        iterations: 1.,
+        timing: TimingFunction::Linear,
+        paused: false,
+        direction: "normal",
+        fill: "none",
+        tracks: Arc::default(),
+        variables: Arc::default(),
+    };
+    effect.apply_control(a);
+    let mut frames = Vec::new();
+    let mut expanded = 0;
+    for (offset, block) in &a.frames {
+        let mut ds = crate::parse_declaration_list(block).declarations;
+        ds.retain(|d| !d.important);
+        expanded += ds.len();
+        if expanded > 512 {
+            frames.clear();
+            break;
+        }
+        frames.push((*offset, ds.into()));
+    }
+    (
+        effect,
+        Keyframes {
+            name,
+            frames,
+            media: None,
+            layer: None,
+        },
+    )
 }
