@@ -4855,11 +4855,33 @@ that grows past about 800 changed lines. Do not touch the test-count lines in `R
   floats on replaced boxes, `clear: inline-start | inline-end`. Tests:
   `crates/lode-css/tests/float.rs`, `crates/lode-layout/src/tests/floats.rs`,
   `crates/lode-layout/src/tests/vertical.rs`.
-- [ ] (claimed: claude) COLR v0 colour glyphs and `font-palette`
+- [x] (claimed: claude) COLR v0 colour glyphs and `font-palette`
   Draw COLR v0 glyph layers with the CPAL palette that `font-palette` and `@font-palette-values`
   choose (overrides applied), falling back to the monochrome glyph when a face has no COLR table.
   Bundle a small test font with a COLR v0 glyph. Pixel tests for the normal palette, a named
   palette with an override, and `currentColor` layers (palette index 0xFFFF).
+  Done: `lode-text` reads COLR v0 layer records (`FontContext::color_layers`, at most 256 layers
+  per glyph, more fall back to monochrome) and CPAL palettes (`FontContext::color_palette`:
+  default/light/dark/index selection by the v1 palette type flags, up to 4096 entries,
+  `override-colors` applied by index), with a robustness test over truncated and corrupted
+  COLR/CPAL tables. The cascade resolves the computed `font-palette` against the applicable
+  `@font-palette-values` rules (media-gated at the viewport and environment; the last rule with
+  the name whose `font-family` descriptor matches one of the element's families, ASCII
+  case-insensitive; no match is `normal`) into `ComputedStyle::font_palette_resolved`
+  (`ResolvedFontPalette`: base palette + shared overrides), threaded through
+  `TextFragment::font_palette` and `DisplayItem::Text::font_palette`. The painter draws each
+  layer's outline in order with its palette colour scaled by the element opacity and fade,
+  `0xFFFF` layers in the text colour, and keeps the monochrome outline for glyphs without COLR v0
+  layers, faces without COLR or CPAL, text shadows and text clipping. Not supported: COLR v1,
+  SVG and bitmap colour glyphs, `currentColor` in `override-colors`, colour-glyph shadows,
+  per-face palette selection inside a fallback run, and a transparent text colour hides the whole
+  colour glyph (layer alpha is scaled by the text colour's alpha, which includes `opacity`).
+  Bundled test font `crates/lode-text/fonts/ColrV0Test.ttf` (960 bytes). Tests:
+  `crates/lode-text/src/color_tests.rs` (3: layers/fallback, palette selection/overrides,
+  malformed tables), `crates/lode-css/tests/page_and_palette.rs`
+  (`palette_rules_resolve_by_family_media_and_overrides`), `crates/lodestone/tests/color_fonts.rs`
+  (5 pixel tests: normal palette and currentColor, light/dark, named palette with overrides,
+  changing text colour, monochrome fallback).
 
 ## JavaScript and web compatibility, part 30 (Astra)
 

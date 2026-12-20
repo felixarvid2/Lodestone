@@ -3094,7 +3094,10 @@ these facts:
   - Events (`lode-js` `dom/events.rs`, `lodestone::dom_events`): listeners are stored per node
     (keyed by `NodeId`, traced by the collector, dropped when the host frees the node) and per
     standalone `EventTarget`. Caps: `MAX_LISTENERS_PER_TARGET` = 1024 and `MAX_LISTENERS_TOTAL` =
-    100 000 per context (`addEventListener` past either throws `QuotaExceededError`),
+    100 000 per context. A single AbortSignal controls at most 1024 registrations across
+    targets. Weak references avoid pinning standalone targets and stale entries are
+    reclaimed before rejecting a registration. Exceeding any of these limits throws
+    `QuotaExceededError`. Additional bounds include
     `MAX_DISPATCH_DEPTH` = 16 nested `dispatchEvent` calls (`QuotaExceededError`),
     `MAX_EVENT_TYPE_BYTES` = 256 per listener type, `MAX_PENDING_REPORTS` = 64 listener
     exceptions queued for the host between two takes (the rest are only counted). Listeners run

@@ -235,6 +235,10 @@ pub struct TextFragment {
     pub font: FontId,
     pub font_size: f32,
     pub color: Color,
+    /// The font palette that applies to this fragment's text: `font-palette` resolved against
+    /// the matching `@font-palette-values` rule (CSS Fonts 4 §7.4). The painter draws COLR v0
+    /// colour glyph layers with it; the default is the `normal` palette.
+    pub font_palette: lode_css::ResolvedFontPalette,
     /// Pen start on the baseline, relative to the content-box origin of the box that holds the
     /// line.
     pub origin: Point,

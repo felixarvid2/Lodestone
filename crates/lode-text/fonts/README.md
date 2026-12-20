@@ -4,6 +4,13 @@ DejaVu fonts 2.37, taken from the Debian `fonts-dejavu-core` package:
 
 - `DejaVuSans.ttf`, `DejaVuSans-Bold.ttf`, `DejaVuSerif.ttf`, `DejaVuSansMono.ttf`
 
+`ColrV0Test.ttf` is a small test font made for this repository (960 bytes, no
+third-party data): 1000 units per em, six glyphs (`A` is a COLR v0 colour glyph
+with three layers, `B` a monochrome box), a CPAL table with four entries and
+three palettes (untagged, light, dark). It is used by the COLR v0 and
+`font-palette` tests (`crates/lode-text/src/color_tests.rs` and
+`crates/lodestone/tests/color_fonts.rs`).
+
 ## License
 
 The DejaVu fonts are derived from Bitstream Vera and are distributed under the

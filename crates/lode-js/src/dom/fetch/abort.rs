@@ -22,10 +22,16 @@ impl Signals {
         let cancel = NativeFunction::from_fn_ptr(cancel).to_js_function(ctx.realm());
         let handler = NativeFunction::from_fn_ptr(crate::dom::event_handlers::target_handler)
             .to_js_function(ctx.realm());
+        let remove = NativeFunction::from_fn_ptr(crate::dom::events::abort_listeners)
+            .to_js_function(ctx.realm());
         let parts = factory
             .as_callable()
             .ok_or_else(illegal)?
-            .call(&JsValue::undefined(), &[cancel.into(), handler.into()], ctx)?
+            .call(
+                &JsValue::undefined(),
+                &[cancel.into(), handler.into(), remove.into()],
+                ctx,
+            )?
             .as_object()
             .ok_or_else(illegal)?;
         for (i, name) in ["AbortController", "AbortSignal"].into_iter().enumerate() {
@@ -59,6 +65,19 @@ impl Signals {
             .as_object()
             .ok_or_else(illegal)
     }
+}
+
+/// Brand check against the private signal map, even without a fetch host.
+/// A signal can be reparented or have its public properties shadowed.
+pub(in crate::dom) fn listener_signal(value: &JsValue, ctx: &mut Context) -> JsResult<bool> {
+    let get = ctx
+        .get_data::<Signals>()
+        .ok_or_else(illegal)?
+        .reason
+        .clone();
+    Ok(get
+        .call(&JsValue::undefined(), std::slice::from_ref(value), ctx)?
+        .is_undefined())
 }
 
 /// Shared by stream pipes, uploads, scheduled jobs and queued locks. Resolve

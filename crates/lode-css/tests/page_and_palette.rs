@@ -1,5 +1,5 @@
-//! Page descriptors are separate from screen style rules. Palettes participate
-//! in the font cascade even when the rasterizer has no color glyph renderer.
+//! Page descriptors are separate from screen style rules. Palettes participate in the font
+//! cascade and resolve against the matching `@font-palette-values` rule.
 use lode_css::*;
 use lode_dom::Document;
 
@@ -148,4 +148,91 @@ fn palette_computes_inherits_and_serializes() {
             "{css}"
         );
     }
+}
+
+#[test]
+fn palette_rules_resolve_by_family_media_and_overrides() {
+    let mut doc = Document::new();
+    let root = doc.create_element("html", vec![]);
+    let a = doc.create_element("p", vec![lode_dom::Attribute::new("class", "a")]);
+    let child = doc.create_element("span", vec![]);
+    let b = doc.create_element("p", vec![lode_dom::Attribute::new("class", "b")]);
+    let c = doc.create_element("p", vec![lode_dom::Attribute::new("class", "c")]);
+    let d = doc.create_element("p", vec![lode_dom::Attribute::new("class", "d")]);
+    let e = doc.create_element("p", vec![lode_dom::Attribute::new("class", "e")]);
+    let f = doc.create_element("p", vec![lode_dom::Attribute::new("class", "f")]);
+    let g = doc.create_element("p", vec![lode_dom::Attribute::new("class", "g")]);
+    doc.append_child(doc.root(), root).unwrap();
+    for n in [a, child, b, c, d, e, f, g] {
+        doc.append_child(root, n).unwrap();
+    }
+    doc.append_child(a, child).unwrap();
+    let s = parse_stylesheet(
+        r#"
+        @font-palette-values --A { font-family: Demo; base-palette: 1; override-colors: 0 #0f0 }
+        @font-palette-values --A { font-family: Demo; base-palette: 2; override-colors: 0 #00f }
+        @font-palette-values --C {
+            font-family: "Demo Font", Demo;
+            base-palette: light;
+            override-colors: 0 #123456, 2 #abcdef;
+        }
+        @media (min-width: 1000px) {
+            @font-palette-values --Wide { font-family: Demo; base-palette: dark }
+        }
+        html { font-family: sans-serif }
+        .a { font-family: Demo, serif; font-palette: --A }
+        .a span { font-family: Other }
+        .b { font-family: Other; font-palette: --A }
+        .c { font-family: demo; font-palette: light }
+        .d { font-family: DEMO; font-palette: dark }
+        .e { font-family: Demo; font-palette: --C }
+        .f { font-family: Demo; font-palette: --Wide }
+        .g { font-family: Another, demo; font-palette: --C }
+    "#,
+        Origin::Author,
+    );
+    let small = Viewport {
+        width: 400.0,
+        ..Viewport::default()
+    };
+    let style = compute_styles_with_viewport(&doc, &[&s], small);
+    let res = |n| style.get(n).unwrap().font_palette_resolved.clone();
+    // The last matching rule wins; its overrides are kept in declaration order.
+    let ra = res(a);
+    assert_eq!(ra.base, BasePalette::Index(2));
+    assert_eq!(ra.overrides.as_ref(), [(0, Color::rgb(0, 0, 255))]);
+    // The child inherits `font-palette: --A` but its own family does not match the rule, so
+    // it uses the normal palette.
+    assert_eq!(
+        style.get(child).unwrap().font_palette,
+        FontPalette::Named("--A".into())
+    );
+    assert_eq!(res(child), ResolvedFontPalette::default());
+    // A named palette with no matching rule (or no family match) is the normal palette.
+    assert_eq!(res(b), ResolvedFontPalette::default());
+    assert_eq!(res(c).base, BasePalette::Light);
+    assert_eq!(res(c).overrides.as_ref(), []);
+    assert_eq!(res(d).base, BasePalette::Dark);
+    // Any family named in the rule's `font-family` list matches, ignoring ASCII case.
+    let re = res(e);
+    assert_eq!(re.base, BasePalette::Light);
+    assert_eq!(
+        re.overrides.as_ref(),
+        [
+            (0, Color::rgb(0x12, 0x34, 0x56)),
+            (2, Color::rgb(0xab, 0xcd, 0xef)),
+        ]
+    );
+    assert_eq!(res(g), re);
+    // A rule inside a non-matching `@media` block does not apply; at a wider viewport it does.
+    assert_eq!(res(f), ResolvedFontPalette::default());
+    let wide = Viewport {
+        width: 1200.0,
+        ..small
+    };
+    let style = compute_styles_with_viewport(&doc, &[&s], wide);
+    assert_eq!(
+        style.get(f).unwrap().font_palette_resolved.base,
+        BasePalette::Dark
+    );
 }

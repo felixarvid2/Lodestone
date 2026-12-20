@@ -302,6 +302,7 @@ fn new_handler(ty: &str, v: HandlerValue) -> Listener {
     Listener {
         ty: Rc::from(ty),
         cb: Cb::Handler(Gc::new(GcRefCell::new(v))),
+        registration: None,
         capture: false,
         once: false,
         passive: false,

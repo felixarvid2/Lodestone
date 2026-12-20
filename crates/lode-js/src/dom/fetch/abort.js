@@ -1,6 +1,6 @@
 // Trusted realm bootstrap. Only genuine signals can reach the cancellation
 // hook. A synthetic abort event never cancels a network request.
-(function (cancel, handler) {
+(function (cancel, handler, removeListeners) {
     "use strict";
     const Target = EventTarget;
     const signals = new WeakMap();
@@ -37,13 +37,17 @@
             });
             d.roots = null;
         });
+        removeListeners(signal);
         cancel(signal, s.reason);
         if (dependents) each(dependents, follower => cancel(follower, s.reason));
         const subscriptions = s.subscriptions;
         if (subscriptions) each(subscriptions, run => run(s.reason));
         dispatch(signal, new EventCtor("abort", {__proto__:null}));
-        if (dependents) each(dependents, follower =>
-            dispatch(follower, new EventCtor("abort", {__proto__:null})));
+        if (dependents) each(dependents, follower => {
+            // Each dependent runs its own abort steps after the source event.
+            removeListeners(follower);
+            dispatch(follower, new EventCtor("abort", {__proto__:null}));
+        });
     }
     // Allocate through the captured parent: a page can replace the class's [[Prototype]].
     function makeSignal() {

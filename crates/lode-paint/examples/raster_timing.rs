@@ -61,6 +61,7 @@ fn main() {
                 .shape(font, 18.0, "A line of body text for the timing page")
                 .glyphs
                 .into(),
+            font_palette: Default::default(),
             skew: 0.0,
             vertical: None,
         });

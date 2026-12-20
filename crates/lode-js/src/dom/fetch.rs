@@ -10,7 +10,7 @@ mod form_body;
 pub(crate) mod form_files;
 mod form_read;
 use abort::Signals;
-pub(super) use abort::watch_signal;
+pub(super) use abort::{listener_signal, watch_signal};
 pub use form_body::{
     FormPart, MAX_FORM_PARTS, MAX_REQUEST_BODY_BYTES, encode_form_data,
     encode_form_data_with_boundary,

@@ -420,10 +420,141 @@ fn argument_validation() {
                 .contains("not of type 'Event'")
         );
         assert!(thrown(&mut c, "byId('btn').dispatchEvent(null)").contains("not of type 'Event'"));
-        // `signal` is not supported: it is ignored, the listener works.
-        c.eval("var f = function () { log.push('s'); }; byId('btn').addEventListener('sig', f, { signal: {} }); byId('btn').dispatchEvent(new Event('sig'));")
-            .unwrap();
-        is(&mut c, "log.join()", "n,s");
+        assert!(
+            thrown(
+                &mut c,
+                "byId('btn').addEventListener('sig', () => {}, {signal:{}})"
+            )
+            .contains("TypeError")
+        );
+        is(&mut c, "log.join()", "n");
+    });
+}
+
+#[test]
+fn listener_signal_matches_chromium() {
+    big_stack(|| {
+        let (_f, mut c) = ready();
+        is(
+            &mut c,
+            include_str!("../../../tests/compat/event-signals.js"),
+            "root,dependent,source,dependent,any,object,during,TypeError,TypeError,TypeError,TypeError,capture,once,passive,signal",
+        );
+    });
+}
+
+#[test]
+fn listener_signal_removal_tracks_the_registration_and_capture() {
+    big_stack(|| {
+        let (_f, mut c) = ready();
+        c.eval(
+            r#"
+            const c = new AbortController(), d = new AbortController();
+            const btn = byId("btn"), f = e => log.push(e.currentTarget === window ? 'w':'b');
+            const old = {signal:c.signal}, live = {signal:d.signal};
+            btn.addEventListener("x", f, old);
+            btn.removeEventListener("x", f);
+            btn.addEventListener("x", f, live);
+            btn.addEventListener("x", f, {capture:true,signal:c.signal});
+            window.addEventListener("x", f, live);
+            c.abort();
+        "#,
+        )
+        .unwrap();
+        c.collect_garbage();
+        assert_eq!(c.tracked_listeners(), 2);
+        c.eval(
+            r#"
+            btn.dispatchEvent(new Event('x',{bubbles:true}));
+            d.abort();
+            btn.dispatchEvent(new Event('x',{bubbles:true}));
+        "#,
+        )
+        .unwrap();
+        is(&mut c, "log.join()", "b,w");
+        assert_eq!(c.tracked_listeners(), 0);
+    });
+}
+
+#[test]
+fn listener_signal_does_not_pin_a_collected_target() {
+    big_stack(|| {
+        let (_f, mut c) = ready();
+        c.eval(
+            r#"
+            const ctrl = new AbortController();
+            (() => {
+                const t = new EventTarget();
+                t.addEventListener('x', () => log.push(t), {signal:ctrl.signal});
+            })();
+        "#,
+        )
+        .unwrap();
+        c.collect_garbage();
+        c.collect_garbage();
+        assert_eq!(c.tracked_listeners(), 0);
+        c.eval("ctrl.abort()").unwrap();
+    });
+}
+
+#[test]
+fn listener_signal_private_steps_ignore_replaced_methods_and_getters() {
+    big_stack(|| {
+        let (_f, mut c) = ready();
+        c.eval(
+            r#"
+            const ctrl = new AbortController(), signal = ctrl.signal;
+            const trap = () => { throw Error("unexpected access") };
+            Object.defineProperties(signal, {
+                aborted:{get:trap}, reason:{get:trap}, addEventListener:{get:trap}
+            });
+            const b = byId("btn");
+            b.addEventListener("x", () => log.push(1), {signal});
+            b.addEventListener("x", () => log.push(2), {
+                get signal() {ctrl.abort(); return signal}
+            });
+            b.dispatchEvent(new Event("x"));
+        "#,
+        )
+        .unwrap();
+        is(&mut c, "log.join()", "");
+        assert_eq!(c.tracked_listeners(), 0);
+    });
+}
+
+#[test]
+fn listener_signal_cap_reuses_once_and_removed_slots() {
+    big_stack(|| {
+        let (_f, mut c) = ready();
+        let n = lode_js::dom::MAX_LISTENERS_PER_TARGET;
+        c.eval(
+            r#"
+            const a = new EventTarget(), b = new EventTarget();
+            const c = new AbortController(), o = {signal:c.signal}, f = () => {};
+            a.addEventListener("once", f, {once:true,signal:c.signal});
+            b.addEventListener("two", f, o);
+        "#,
+        )
+        .unwrap();
+        c.eval(&format!(
+            "for(let i=2;i<{n};i++)a.addEventListener('x',()=>{{}},o)"
+        ))
+        .unwrap();
+        c.eval("b.addEventListener('two', f, o)").unwrap();
+        assert!(thrown(&mut c, "b.addEventListener('more', f, o)").contains("QuotaExceededError"));
+        assert_eq!(c.tracked_listeners(), n);
+        c.eval(
+            r#"
+            a.dispatchEvent(new Event("once"));
+            b.addEventListener("more", f, o);
+            b.removeEventListener("two", f);
+            b.addEventListener("other", f, o);
+        "#,
+        )
+        .unwrap();
+        assert_eq!(c.tracked_listeners(), n);
+        c.eval("c.abort()").unwrap();
+        assert_eq!(c.tracked_listeners(), 0);
     });
 }
 

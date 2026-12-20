@@ -218,6 +218,7 @@ pub(crate) fn place_marker<T: TextSystem>(
                 font,
                 font_size: size,
                 color: style.color,
+                font_palette: style.font_palette_resolved.clone(),
                 origin: Point {
                     x: finite(if rtl { content_x } else { content_x - width }),
                     y: finite(baseline),

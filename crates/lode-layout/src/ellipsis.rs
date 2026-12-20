@@ -127,6 +127,7 @@ pub(crate) fn apply_ellipsis<T: TextSystem>(
         font,
         font_size: size,
         color: style.color,
+        font_palette: style.font_palette_resolved.clone(),
         origin: Point {
             x: end,
             y: baseline,
@@ -279,6 +280,7 @@ fn apply_ellipsis_rtl<T: TextSystem>(
         font,
         font_size: size,
         color: style.color,
+        font_palette: style.font_palette_resolved.clone(),
         origin: Point {
             x: finite(start - run.width),
             y: baseline,
