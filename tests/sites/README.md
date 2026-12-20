@@ -51,24 +51,27 @@ Font substitution, whitespace and small shifts can materially affect the score.
 A page passes the automated usability proxy when it scores **at least 80**
 and passes every applicable check. This provisional per-page threshold is
 separate from the M5 goal of 80 usable pages. The initial run on 20 December
-2026 passed 65 pages on functional checks alone, 23 on similarity alone and
-15 on both. Manual usability and full application workflows remain unmeasured.
+2026 passed 65 pages on functional checks and 15 on both measures. After fixing
+scripted checkbox activation and document height for overflowing pages, all 100
+pass the applicable functional checks and 23 meet the visual threshold as well.
+The inputs and all 100 similarity scores are unchanged. Manual usability and
+full application workflows remain unmeasured.
 
-| Check | Initial pass count | What is exercised |
+| Check | Baseline pass count | What is exercised |
 | --- | ---: | --- |
 | title, heading, paint | 100/100 each | Chromium title, first h1/h2 or paragraph text, nonuniform pixels |
 | box, link | 98/98, 99/99 | Nonempty boxes overlapping the viewport horizontally |
-| scroll | 85/93 | Scroll to 240 px, then read an offset over 20 px |
+| scroll | 93/93 | Scroll to 240 px, then read an offset over 20 px |
 | navigate | 74/74 | Focus a link to a different archived document, press Enter, verify destination URL |
 | form | 62/62 | Set a named search or text field and read the value via FormData |
-| checkbox | 0/27 | Click a checkbox twice, require change and restoration of its checked state |
+| checkbox | 27/27 | Click a checkbox twice, require change and restoration of its checked state |
 | search | 8/8 | Open and close the SQLite search menu via the site's own JavaScript |
 
 Chromium determines which controls and scroll checks apply. Keyboard navigation runs in a
 fresh document so pending focus timers from the form and search probes cannot
 intercept Enter. The test only navigates to another archived URL. Geometry alone
-cannot establish visibility or hit testing. The checkbox probe records a failure even if script activation
-throws. This happened in the pilot with an `Illegal invocation` error.
+cannot establish visibility or hit testing. The checkbox probe also fails if
+script activation throws. It exercises both initially checked and unchecked inputs.
 
 A full run fails on missing pages, runtime errors, mismatched inputs, changed
 coverage, any newly failing check, loss of a passing page or a drop of more

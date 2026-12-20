@@ -132,59 +132,70 @@ fn is_container(b: &LayoutBox) -> bool {
     b.node.is_some() && (scrolls(b.style.overflow_x) || scrolls(b.style.overflow_y))
 }
 
-/// Grows `acc` (`(x0, y0, x1, y1)`) by `r`; empty and non-finite rects are ignored.
-fn add(acc: &mut Option<(f32, f32, f32, f32)>, r: Rect) {
-    if !(r.x.is_finite() && r.y.is_finite() && r.width.is_finite() && r.height.is_finite()) {
-        return;
-    }
-    let (x1, y1) = (r.x + r.width, r.y + r.height);
-    *acc = Some(match *acc {
-        None => (r.x, r.y, x1, y1),
-        Some((a, b, c, d)) => (a.min(r.x), b.min(r.y), c.max(x1), d.max(y1)),
-    });
+/// Far edges in document coordinates. The viewport includes visible in-flow
+/// overflow below the root, while a container also scrolls its positioned content.
+pub(crate) struct Extent {
+    pub right: f32,
+    bottom: f32,
+    pub flow_bottom: f32,
 }
 
-/// The union of the descendants' extents, in document px (see the module documentation). `own`
-/// is the document position of the content-box origin of `root`; the root's own border box is not
-/// included.
-pub(crate) fn content_extent(root: &LayoutBox, own: Point) -> Option<(f32, f32, f32, f32)> {
-    let mut acc = None;
-    // (box, document position of its content-box origin)
-    let mut stack: Vec<(&LayoutBox, Point)> = vec![(root, own)];
-    while let Some((b, own)) = stack.pop() {
+/// Visit each descendant once. A clipped or out-of-flow subtree still contributes
+/// to the existing horizontal and container measurements, but cannot extend
+/// document height. The clipping box's own border still counts.
+pub(crate) fn content_extent(root: &LayoutBox, own: Point) -> Option<Extent> {
+    let mut acc: Option<Extent> = None;
+    let mut add = |r: Rect, flow: bool| {
+        if !(r.x.is_finite() && r.y.is_finite() && r.width.is_finite() && r.height.is_finite()) {
+            return;
+        }
+        let (right, bottom) = (r.x + r.width, r.y + r.height);
+        let edges = acc.get_or_insert(Extent {
+            right,
+            bottom,
+            flow_bottom: 0.,
+        });
+        edges.right = edges.right.max(right);
+        edges.bottom = edges.bottom.max(bottom);
+        if flow {
+            edges.flow_bottom = edges.flow_bottom.max(bottom);
+        }
+    };
+    let mut stack = vec![(root, own, true)];
+    while let Some((b, own, flow)) = stack.pop() {
         for line in &b.lines {
             for f in &line.fragments {
                 add(
-                    &mut acc,
                     Rect {
                         x: own.x + f.origin.x,
                         y: own.y + line.rect.y,
                         width: f.width,
                         height: line.rect.height,
                     },
+                    flow,
                 );
             }
             for ib in &line.inline_boxes {
                 add(
-                    &mut acc,
                     Rect {
                         x: own.x + ib.rect.x,
                         y: own.y + ib.rect.y,
                         ..ib.rect
                     },
+                    flow,
                 );
             }
-            for a in &line.atomics {
-                add(&mut acc, placed(&a.layout, own).border_box());
-                if !(a.layout.style.overflow_x.clips() && a.layout.style.overflow_y.clips()) {
-                    stack.push((&a.layout, content_origin(&a.layout, own)));
-                }
-            }
         }
-        for c in &b.children {
-            add(&mut acc, placed(c, own).border_box());
-            if !(c.style.overflow_x.clips() && c.style.overflow_y.clips()) {
-                stack.push((c, content_origin(c, own)));
+        let atomics = b
+            .lines
+            .iter()
+            .flat_map(|line| line.atomics.iter().map(|a| &a.layout));
+        for child in b.children.iter().chain(atomics) {
+            let in_flow = flow && !crate::box_gen::is_out_of_flow(&child.style);
+            add(placed(child, own).border_box(), in_flow);
+            let clip_y = child.style.overflow_y.clips();
+            if !(child.style.overflow_x.clips() && clip_y) {
+                stack.push((child, content_origin(child, own), in_flow && !clip_y));
             }
         }
     }
@@ -358,11 +369,11 @@ fn shifted_area(b: &LayoutBox, frame: Point, offset: (f32, f32)) -> Rect {
     let (gl, gr) = container_gutter(&b.style);
     let (x0, y0) = (finite(p.x + gl), p.y);
     let (mut x1, mut y1) = (non_negative(finite(p.width - gl - gr)) + x0, p.y + p.height);
-    if let Some((_, _, cx1, cy1)) = content_extent(b, content_origin(b, frame)) {
+    if let Some(edges) = content_extent(b, content_origin(b, frame)) {
         // The gutter is not end padding: only the padding right of the content extends it.
         let pr = non_negative(finite(d.padding.right - gr));
-        x1 = x1.max(cx1 + offset.0 + pr);
-        y1 = y1.max(cy1 + offset.1 + d.padding.bottom);
+        x1 = x1.max(edges.right + offset.0 + pr);
+        y1 = y1.max(edges.bottom + offset.1 + d.padding.bottom);
     }
 
     Rect {

@@ -2141,7 +2141,11 @@ impl<T: TextSystem> InlineContext<'_, T> {
             return None;
         }
         let o = self.open_item(open)?;
-        let s = self.open_style(open)?;
+        let s = if open >= self.items.len() {
+            o.first_line.as_ref().unwrap_or(&o.style)
+        } else {
+            &o.style
+        };
         let bw = s.border_width;
         let has_border = [bw.top, bw.right, bw.bottom, bw.left]
             .iter()
@@ -2149,7 +2153,12 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let outline = inline_outline(s);
         // A relatively positioned element is tracked for the out-of-flow boxes it contains.
         let tracked = self.track && s.position == lode_css::Position::Relative;
-        if s.background_color.is_transparent() && !has_border && outline.is_none() && !tracked {
+        if s.background_color.is_transparent()
+            && s.background_image.is_empty()
+            && !has_border
+            && outline.is_none()
+            && !tracked
+        {
             return None;
         }
         let f = vertical_metrics(self.text, s);
@@ -2187,6 +2196,15 @@ impl<T: TextSystem> InlineContext<'_, T> {
             },
             border,
             background_color: s.background_color,
+            gradients: (!s.background_image.is_empty()).then(|| {
+                (
+                    s.clone(),
+                    EdgeSizes {
+                        left: if first { padding.left } else { 0. },
+                        ..padding
+                    },
+                )
+            }),
             border_color: s.border_color,
             border_style: s.border_style,
             opacity: o.alpha.clamp(0.0, 1.0),
@@ -2365,7 +2383,11 @@ impl<T: TextSystem> InlineContext<'_, T> {
             let has_border = [b.border.top, b.border.right, b.border.bottom, b.border.left]
                 .iter()
                 .any(|w| *w > 0.0);
-            if b.background_color.is_transparent() && !has_border && b.outline.is_none() {
+            if b.background_color.is_transparent()
+                && b.gradients.is_none()
+                && !has_border
+                && b.outline.is_none()
+            {
                 silent[i] = true;
             }
             let rtl = s.direction == Direction::Rtl;
@@ -2891,6 +2913,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 }
             } else if let Some(b) = boxes.get_mut(slot) {
                 b.rect.width = finite(pen - b.rect.x);
+                if let Some((_, padding)) = &mut b.gradients {
+                    padding.right = 0.;
+                }
             }
         }
         // Bidi lines: the inline boxes span their own edges (and the line's content where an
@@ -3020,6 +3045,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     },
                     border: EdgeSizes::default(),
                     background_color: fl.style.background_color,
+                    gradients: None,
                     border_color: fl.style.border_color,
                     border_style: fl.style.border_style,
                     opacity: 1.0,

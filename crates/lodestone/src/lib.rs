@@ -3356,7 +3356,8 @@ impl View {
     /// committed under when redirects changed it: the entry stores that, not the requested URL.
     ///
     /// Also sets the scroll position of the committed page: back and forward restore the entry's
-    /// saved one, anything else starts at the top or at the URL's fragment target.
+    /// saved one. A fragment targets its element. Otherwise retain the position
+    /// already established by the parser and the page's load handlers.
     fn record_history(
         &mut self,
         target: NavTarget,
@@ -3429,16 +3430,16 @@ impl View {
             }
             NavTarget::Invalid { .. } => return,
         };
-        let initial = self
+        if let Some(y) = restore {
+            self.set_scroll(y);
+        } else if self
             .page
             .as_ref()
-            .filter(|p| p.url.fragment().is_none())
-            .and_then(|p| p.script.as_ref())
-            .map(|host| host.initial_scroll.take().y);
-        let y = restore
-            .or(initial)
-            .unwrap_or_else(|| self.fragment_scroll_y());
-        self.set_scroll(y);
+            .is_some_and(|p| p.url.fragment().is_some())
+        {
+            let y = self.fragment_scroll_y();
+            self.set_scroll(y);
+        }
         self.activate_script_history();
     }
 
@@ -3884,7 +3885,18 @@ impl View {
         self.pointer.reset();
         self.touches = Default::default();
         self.sel_input.reset();
-        self.scroll_y = 0.0;
+        // An immediate load handler can both read the parser's scroll and
+        // change it before record_history runs. Consume the initial offset once.
+        let initial = self
+            .page
+            .as_ref()
+            .and_then(|p| p.script.as_ref())
+            .map_or(0., |host| host.initial_scroll.take().y);
+        self.set_scroll(if url.fragment().is_none() {
+            initial
+        } else {
+            0.
+        });
         self.events.push_back(ViewEvent::UrlChanged {
             nav,
             url: url.clone(),
