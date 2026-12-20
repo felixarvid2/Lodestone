@@ -134,6 +134,8 @@ pub(crate) struct RuleIndex<'a> {
     /// pseudo-element and ending in `::before` / `::after` / `::marker`: they only take part in
     /// starting styles (see [`RuleIndex::matching_starting_rules`]); the others are not indexed.
     starting: [Buckets<'a>; 4],
+    /// Active keyframes by name, resolved by origin, layer and source order.
+    keyframes: KeyframeIndex<'a>,
     /// The active `@position-try` rules by name (the last one wins).
     position_tries: HashMap<Arc<str>, (usize, usize)>,
     /// Whether any `@starting-style` selector is indexed (most documents have none).
@@ -152,6 +154,8 @@ pub(crate) struct RuleIndex<'a> {
 /// outside `@scope` (infinite proximity).
 pub(crate) type Hit = (usize, usize, Specificity, u32);
 pub(crate) const NO_SCOPE: u32 = u32::MAX;
+
+type KeyframeIndex<'a> = HashMap<Arc<str>, ((u8, u32), &'a crate::animation::Keyframes)>;
 
 /// Cascade-layer sort keys: `(normal, important)`. Normal declarations: a larger key wins and
 /// unlayered styles are above every layer. Important ones: the order reverses (a larger key
@@ -309,6 +313,7 @@ impl<'a> RuleIndex<'a> {
             highlights: vec![],
             backdrop: Buckets::default(),
             starting: Default::default(),
+            keyframes: HashMap::new(),
             position_tries: HashMap::new(),
             has_starting: false,
             has_first_line: false,
@@ -381,6 +386,28 @@ impl<'a> RuleIndex<'a> {
                         }
                     };
                     buckets.insert(sel.rightmost(), e);
+                }
+            }
+            for rule in &sheet.keyframes {
+                if rule
+                    .media
+                    .is_some_and(|m| !active.get(m).copied().unwrap_or(false))
+                {
+                    continue;
+                }
+                let rank = (
+                    importance_level(sheet.origin, false),
+                    rule.layer
+                        .and_then(|l| ix.layer_keys[si].get(l).copied().flatten())
+                        .unwrap_or(UNLAYERED)
+                        .0,
+                );
+                if ix
+                    .keyframes
+                    .get(&rule.name)
+                    .is_none_or(|(old, _)| *old <= rank)
+                {
+                    ix.keyframes.insert(rule.name.clone(), (rank, rule));
                 }
             }
             for (ri, rule) in sheet.position_tries.iter().enumerate() {
@@ -805,6 +832,249 @@ fn act<'a>(cascaded: &'a [Option<DeclValue>; PROP_COUNT], p: Prop) -> Act<'a> {
         Some(DeclValue::Initial) => Act::Initial,
         Some(DeclValue::Specified(v)) => Act::Value(v),
     }
+}
+
+/// Compute sparse tracks against the non-animated cascade. Equal offsets form
+/// one declaration block. The animation origin sits below important declarations.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn resolve_animations(
+    style: &mut ComputedStyle,
+    base: &Cascaded,
+    important: &Priority,
+    index: &RuleIndex<'_>,
+    v: &VarEnv<'_>,
+    pextra: &Extra,
+    palette_rules: FontRules<'_>,
+    hasher: &RandomState,
+    var_budget: &mut Budget,
+    left: &mut usize,
+    marker: bool,
+    web: &[lode_dom::WebAnimation],
+) {
+    use crate::animation::{Part, Track, variables};
+    let vars = important.base.as_ref().unwrap_or(v.vars);
+    use crate::transition::{is_animatable, read};
+    let default = crate::AnimationStyle::default();
+    let a = style.animation.as_deref().unwrap_or(&default);
+    let mut effects = Vec::new();
+    let ctx =
+        Ctx::with_ratios(style.font_size, v.rem, v.vp, unit_ratios(v.fonts, style)).with_cq(v.cq);
+    let rc = RegCtx {
+        reg: v.reg,
+        ctx: Some(ctx),
+        env: v.env,
+        attrs: Some((v.doc, v.el)),
+    };
+    let flow = crate::logical::flow_index(style.writing_mode, style.direction);
+    let web_frames: Vec<_> = web
+        .iter()
+        .filter(|w| w.css.is_none() && !w.cancelled)
+        .map(crate::animation::web_effect)
+        .collect();
+    let edited: Vec<_> = web
+        .iter()
+        .filter(|w| w.css.is_some() && w.edited && !w.cancelled && !w.transition)
+        .map(|w| (w.id, crate::animation::web_effect(w).1))
+        .collect();
+    let css = a.specs().filter_map(|mut e| {
+        let rule = index.keyframes.get(&e.name)?.1;
+        if let Some(w) = web.iter().find(|w| {
+            !w.transition
+                && w.css
+                    .as_ref()
+                    .is_some_and(|(n, i)| *i == e.slot && n == e.name.as_ref())
+        }) {
+            if w.cancelled {
+                return None;
+            }
+            e.apply_control(w);
+            if let Some((_, rule)) = edited.iter().find(|(id, _)| *id == w.id) {
+                return Some((e, rule));
+            }
+        }
+        Some((e, rule))
+    });
+    for (mut spec, rule) in css.chain(web_frames.iter().map(|(e, r)| (e.clone(), r))) {
+        let cost = 1 + rule
+            .frames
+            .iter()
+            .map(|(_, ds)| 1 + ds.len())
+            .sum::<usize>();
+        if cost > *left {
+            continue;
+        }
+        *left -= cost;
+        let mut tracks: Vec<Track> = Vec::new();
+        let mut var_tracks: Vec<variables::VariableTrack> = Vec::new();
+        let mut initial_timing = None;
+        for group in rule.frames.chunk_by(|x, y| x.0 == y.0) {
+            let offset = group[0].0;
+            let mut c2 = base.clone();
+            let mut declared = Vec::new();
+            let mut props = Vec::new();
+            let mut timing = None;
+            let mut pending_cache: PendingCache = Vec::new();
+            var_budget.start_element();
+            for d in group.iter().flat_map(|(_, ds)| ds.iter()) {
+                let k = match &d.kind {
+                    DeclKind::Logical(xs) => &xs[flow],
+                    k => k,
+                };
+                let (p, val) = match k {
+                    DeclKind::Custom(name, value) => {
+                        declared.push((name, value));
+                        continue;
+                    }
+                    DeclKind::Longhand(p, v) => (*p, v.clone()),
+                    DeclKind::Pending(p, pending) => (
+                        *p,
+                        resolve_pending(
+                            *p,
+                            pending,
+                            v.vars,
+                            &rc,
+                            hasher,
+                            var_budget,
+                            &mut pending_cache,
+                        ),
+                    ),
+                    _ => continue,
+                };
+                if p == Prop::AnimationTimingFunction {
+                    if let DeclValue::Specified(Value::Animation(list)) = &val
+                        && let Some(Part::Timing(t)) = list.first()
+                    {
+                        timing = Some(t.clone())
+                    }
+                    continue;
+                }
+                if !is_animatable(p)
+                    || important.props.contains(&p)
+                    || (marker && !MARKER_PROPS.contains(&p))
+                {
+                    continue;
+                }
+                if !props.contains(&p) {
+                    props.push(p);
+                }
+                c2[p as usize] = Some(val);
+            }
+            if !declared.is_empty() {
+                let resolved = compute_element_vars(vars, vars, &declared, &rc, hasher, var_budget);
+                for (name, _) in declared {
+                    let value = variables::value(&resolved, v.reg, hasher, name);
+                    let point = (offset, value, timing.clone());
+                    if let Some(track) = var_tracks.iter_mut().find(|t| t.prop.0 == *name) {
+                        if track.points.last().is_none_or(|last| last.0 != offset) {
+                            track.points.push(point);
+                        }
+                    } else {
+                        var_tracks.push(Track {
+                            prop: (name.clone(), variables::kind(v.reg, name)),
+                            base: None,
+                            implicit_start: false,
+                            implicit_end: false,
+                            points: vec![point],
+                        });
+                    }
+                }
+            }
+            if offset == 0. {
+                initial_timing = timing.clone();
+            }
+            if props.is_empty() {
+                continue;
+            }
+            let (computed, _) = compute_element(
+                &c2,
+                v.parent,
+                pextra,
+                v.rem,
+                v.vp,
+                v.cq,
+                v.fonts,
+                palette_rules,
+            );
+            for p in props {
+                if let Some(value) = read(&computed, p) {
+                    let point = (offset, value, timing.clone());
+                    if let Some(track) = tracks.iter_mut().find(|t| t.prop == p) {
+                        track.points.push(point);
+                    } else {
+                        tracks.push(Track {
+                            prop: p,
+                            base: None,
+                            implicit_start: false,
+                            implicit_end: false,
+                            points: vec![point],
+                        });
+                    }
+                }
+            }
+        }
+        tracks.retain_mut(|track| {
+            let Some(underlying) = read(style, track.prop) else {
+                return false;
+            };
+            if spec
+                .control
+                .as_ref()
+                .is_some_and(|c| c.default_op != 0 || !c.composition.is_empty())
+            {
+                track.base = Some(Arc::new(underlying.clone()));
+            }
+            if track.points[0].0 != 0. {
+                track.implicit_start = true;
+                track
+                    .points
+                    .insert(0, (0., underlying.clone(), initial_timing.clone()));
+            }
+            if track.points.last().is_some_and(|p| p.0 != 1.) {
+                track.implicit_end = true;
+                track.points.push((1., underlying, None));
+            }
+            true
+        });
+        for track in &mut var_tracks {
+            let value = variables::value(vars, v.reg, hasher, &track.prop.0);
+            if track.points[0].0 != 0. {
+                track.implicit_start = true;
+                track
+                    .points
+                    .insert(0, (0., value.clone(), initial_timing.clone()));
+            }
+            if track.points.last().is_some_and(|p| p.0 != 1.) {
+                track.implicit_end = true;
+                track.points.push((1., value, None));
+            }
+        }
+        spec.variables = var_tracks.into();
+        spec.tracks = tracks.into();
+        effects.push(spec);
+    }
+    if !effects.is_empty() {
+        Arc::make_mut(style.animation.get_or_insert_with(Default::default)).effects = effects;
+    }
+}
+
+fn compute_animation(
+    cascaded: &[Option<DeclValue>; PROP_COUNT],
+    parent: &ComputedStyle,
+) -> Option<Arc<crate::AnimationStyle>> {
+    let mut out: Option<crate::AnimationStyle> = None;
+    for (i, p) in crate::animation::PROPS.into_iter().enumerate() {
+        let v = match act(cascaded, p) {
+            Act::Value(Value::Animation(v)) => v.clone(),
+            Act::Inherit => match parent.animation.as_ref().and_then(|a| a.lists[i].clone()) {
+                Some(v) => v,
+                None => continue,
+            },
+            _ => continue,
+        };
+        out.get_or_insert_with(Default::default).lists[i] = Some(v);
+    }
+    out.map(Arc::new)
 }
 
 /// The `transition-*` longhands (see `transition.rs`); `None` when all are initial.
@@ -1641,6 +1911,7 @@ fn unit_ratios(
 /// What the custom properties of an element resolve against: the parent's, the
 /// registrations, the style of the parent and the root font size and viewport.
 struct VarEnv<'a> {
+    samples: Option<&'a crate::transition::VariableSamples>,
     /// The computed custom properties of the parent.
     vars: &'a VarMap,
     reg: &'a Registry,
@@ -2704,6 +2975,7 @@ fn compute_element_into(
         },
     );
     s.transition = compute_transition(cascaded, parent);
+    s.animation = compute_animation(cascaded, parent);
     s.opacity = match act(cascaded, Prop::Opacity) {
         Act::Inherit => parent.opacity,
         Act::Initial => 1.0,
@@ -3734,7 +4006,7 @@ fn content_cost(i: &crate::ContentItem) -> usize {
 /// The properties that apply to `::marker` (CSS Pseudo-Elements 4 §4.4, CSS Lists 3 §3.1) among
 /// the supported ones. `direction`, `unicode-bidi` and `text-combine-upright` are not supported
 /// properties. Custom properties always apply.
-const MARKER_PROPS: [Prop; 31] = [
+const MARKER_PROPS: [Prop; 39] = [
     Prop::Display,
     Prop::Color,
     Prop::FontSize,
@@ -3762,6 +4034,14 @@ const MARKER_PROPS: [Prop; 31] = [
     Prop::WordSpacing,
     Prop::Content,
     // The transition properties apply too (CSS Pseudo-Elements 4 §4.4).
+    Prop::AnimationName,
+    Prop::AnimationDuration,
+    Prop::AnimationTimingFunction,
+    Prop::AnimationDelay,
+    Prop::AnimationIterationCount,
+    Prop::AnimationDirection,
+    Prop::AnimationFillMode,
+    Prop::AnimationPlayState,
     Prop::TransitionProperty,
     Prop::TransitionDuration,
     Prop::TransitionTimingFunction,
@@ -4204,6 +4484,12 @@ fn roll_back<'a>(
     None
 }
 
+#[derive(Default)]
+struct Priority {
+    props: Vec<Prop>,
+    // Preserve the underlying values for implicit keyframe endpoints.
+    base: Option<VarMap>,
+}
 /// Sorts the declarations that apply to one element (or generated box) by cascade order and
 /// returns the winning value of every longhand plus the computed custom properties.
 /// `(hints, attr_decls)` are the presentational hints and the `style` attribute of the element.
@@ -4221,7 +4507,7 @@ fn cascade_declarations(
     hasher: &RandomState,
     var_budget: &mut Budget,
     pool: &mut CascadedPool,
-) -> (Cascaded, VarMap) {
+) -> (Cascaded, VarMap, Priority) {
     // (level, specificity, sheet, rule, declaration index) -> declaration
     let count = matched
         .iter()
@@ -4326,6 +4612,8 @@ fn cascade_declarations(
     let mut steps = MAX_ROLLBACK_STEPS;
     // Presentational hints are the inline-flagged declarations with specificity 0.
     let is_hint = |key: &CascadeKey| key.1 && key.3 == (0, 0, 0);
+    let mut important = Priority::default();
+    let mut protected = std::collections::HashSet::new();
     let mut hint_winners = [false; PROP_COUNT];
     for (key, d, lo) in &applicable {
         let kind = match &d.kind {
@@ -4358,10 +4646,18 @@ fn cascade_declarations(
                     }
                     hist.push((pos, won, from_hint));
                 }
+                if d.important && !important.props.contains(p) {
+                    important.props.push(*p);
+                }
                 winners[*p as usize] = won;
                 hint_winners[*p as usize] = from_hint;
             }
-            DeclKind::Custom(name, v) => custom.push((name, v)),
+            DeclKind::Custom(name, v) => {
+                if d.important && env.samples.is_some() {
+                    protected.insert(name.as_ref());
+                }
+                custom.push((name, v));
+            }
             DeclKind::Logical(_) => {}
         }
     }
@@ -4380,7 +4676,7 @@ fn cascade_declarations(
         var_budget.start_element();
         reset_non_inherited(parent_vars, &rc, hasher, var_budget)
     };
-    let vars = if custom.is_empty() {
+    let vars = if custom.is_empty() && env.samples.is_none() {
         base
     } else {
         if !env.reg.is_empty() {
@@ -4398,6 +4694,20 @@ fn cascade_declarations(
             };
             rc.ctx = Some(
                 Ctx::with_ratios(fs, env.rem, env.vp, unit_ratios(env.fonts, p)).with_cq(env.cq),
+            );
+        }
+        if let Some((samples, transitions)) = env.samples {
+            important.base = Some(if custom.is_empty() {
+                base.clone()
+            } else {
+                compute_element_vars(parent_vars, &base, &custom, &rc, hasher, var_budget)
+            });
+            custom.extend(
+                samples
+                    .iter()
+                    .filter(|(k, _)| !protected.contains(k.as_ref()))
+                    .chain(transitions)
+                    .map(|(k, v)| (k, v)),
             );
         }
         compute_element_vars(parent_vars, &base, &custom, &rc, hasher, var_budget)
@@ -4444,7 +4754,7 @@ fn cascade_declarations(
             }
         }
     }
-    (cascaded, vars)
+    (cascaded, vars, important)
 }
 
 pub(crate) fn run(
@@ -4486,7 +4796,7 @@ fn animate_pseudo(
     (ps, cascaded, extra): (&mut ComputedStyle, &Cascaded, &Extra),
     old: Option<&crate::SharedStyle>,
 ) -> bool {
-    let has_transition = ps.transition.is_some();
+    let has_transition = ps.has_motion();
     if has_transition {
         out.note_transitions();
         if let Some(prev) = old {
@@ -4603,13 +4913,14 @@ fn starting_pseudo(
     *left -= 1;
     hits.extend_from_slice(matched);
     hits.sort_unstable();
-    let (mut sc, _) = cascade_declarations(
+    let (mut sc, _, _) = cascade_declarations(
         sheets,
         &hits,
         &index.layer_keys,
         (&[], &[]),
         false,
         &VarEnv {
+            samples: None,
             vars,
             reg,
             parent,
@@ -4833,6 +5144,8 @@ pub(crate) struct Pass<'a, 'o> {
     anim: Option<&'a crate::Overrides>,
     /// Starting styles this pass may still compute (see [`MAX_STARTING_STYLES_PER_PASS`]).
     starting_left: usize,
+    /// Remaining animation effects, offsets and declarations this pass may resolve.
+    animation_left: usize,
     /// Position try fallback styles this pass may still compute.
     try_left: usize,
     /// The `@font-palette-values` rules of `sheets` whose enclosing media conditions match this
@@ -4941,6 +5254,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             share_hits: 0,
             anim: None,
             starting_left: MAX_STARTING_STYLES_PER_PASS,
+            animation_left: 8192,
             try_left: MAX_POSITION_TRY_STYLES_PER_PASS,
         }
     }
@@ -5040,6 +5354,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             share_hits,
             anim,
             starting_left,
+            animation_left,
             try_left,
             ..
         } = self;
@@ -5052,6 +5367,11 @@ impl<'a, 'o> Pass<'a, 'o> {
         // An element with animated values neither shares nor is shared (its result is not a
         // function of the cascade inputs alone).
         let animated = anim.and_then(|a| a.get(el));
+        let web = if doc.inline_styles_blocked() {
+            &[][..]
+        } else {
+            doc.web_animations(el)
+        };
         let parent_id = doc.node(el).parent();
         // Leave the elements whose subtrees are finished. Afterwards `path` holds exactly the
         // element ancestors of `el` (pre-order keeps them on the stack).
@@ -5071,7 +5391,9 @@ impl<'a, 'o> Pass<'a, 'o> {
             _ => None,
         };
         let shareable = *share
+            && web.is_empty()
             && animated.is_none()
+            && !anim.is_some_and(|a| a.variables.contains_key(&(el, None)))
             && parent_result.is_some()
             && Some(el) != *root_el
             && !index.has_first_line
@@ -5168,13 +5490,14 @@ impl<'a, 'o> Pass<'a, 'o> {
                     var_budget.refusals,
                     var_budget.document_exhausted(),
                 );
-                let (cascaded, vars) = cascade_declarations(
+                let (cascaded, vars, important) = cascade_declarations(
                     sheets,
                     &matched,
                     &index.layer_keys,
                     (&hints, &attr_decls),
                     field_sizing,
                     &VarEnv {
+                        samples: anim.and_then(|a| a.variables.get(&(el, None))),
                         vars: parent_vars,
                         reg: &*registry,
                         parent,
@@ -5210,8 +5533,41 @@ impl<'a, 'o> Pass<'a, 'o> {
                     false,
                     inside_svg,
                 );
+                style.transition_variables(
+                    important.base.as_ref().unwrap_or(&vars),
+                    registry,
+                    hasher,
+                );
+                if style.animation.is_some() || !web.is_empty() {
+                    resolve_animations(
+                        &mut style,
+                        &cascaded,
+                        &important,
+                        index,
+                        &VarEnv {
+                            samples: None,
+                            vars: &vars,
+                            reg: &*registry,
+                            parent,
+                            rem,
+                            vp,
+                            cq: cq_units,
+                            fonts,
+                            env,
+                            doc,
+                            el,
+                        },
+                        pextra,
+                        palette_rules,
+                        hasher,
+                        var_budget,
+                        animation_left,
+                        false,
+                        web,
+                    );
+                }
                 *next_id += 1;
-                let source = (shareable && clean).then_some(var_used);
+                let source = (shareable && clean && style.animation.is_none()).then_some(var_used);
                 (Some(cascaded), style, extra, vars, *next_id, source)
             }
         };
@@ -5388,13 +5744,14 @@ impl<'a, 'o> Pass<'a, 'o> {
                     None => Vec::new(),
                 };
                 let hints = presentational_hints(&hint_css);
-                let (sc, _) = cascade_declarations(
+                let (sc, _, _) = cascade_declarations(
                     sheets,
                     &hits,
                     &index.layer_keys,
                     (&hints, &attr_decls),
                     field_sizing,
                     &VarEnv {
+                        samples: None,
                         vars: parent_vars,
                         reg: &*registry,
                         parent,
@@ -5439,18 +5796,15 @@ impl<'a, 'o> Pass<'a, 'o> {
         out.set_starting(el, starting);
         // The animations origin: running transitions replace their properties' values, and the
         // after-change values they replace are kept for `Transitions::after_style`.
-        let noted =
-            style.transition.is_some() || out.get(el).is_some_and(|p| p.transition.is_some());
+        let noted = style.has_motion() || out.get(el).is_some_and(|p| p.has_motion());
         if noted {
             out.note_restyled(el);
         }
         // The generated boxes that had a transition style: the element is examined for them.
-        let mut pseudo_noted = crate::transition::TRANSITION_PSEUDOS.into_iter().any(|w| {
-            pseudos_before
-                .get(w)
-                .is_some_and(|s| s.transition.is_some())
-        });
-        if style.transition.is_some() {
+        let mut pseudo_noted = crate::transition::TRANSITION_PSEUDOS
+            .into_iter()
+            .any(|w| pseudos_before.get(w).is_some_and(|s| s.has_motion()));
+        if style.has_motion() {
             out.note_transitions();
             // The before-change style (the stored one, with the animated values of the last
             // frame), for a transition that only the new style declares.
@@ -5512,13 +5866,14 @@ impl<'a, 'o> Pass<'a, 'o> {
             );
             cq.filter(sheets, &mut matched, vp, rem);
             if !matched.is_empty() {
-                let (mut pc, _) = cascade_declarations(
+                let (mut pc, _, _) = cascade_declarations(
                     sheets,
                     &matched,
                     &index.layer_keys,
                     (&[], &[]),
                     false,
                     &VarEnv {
+                        samples: None,
                         vars: &vars,
                         reg: &*registry,
                         parent: &style,
@@ -5636,13 +5991,14 @@ impl<'a, 'o> Pass<'a, 'o> {
             if matched.is_empty() {
                 continue;
             }
-            let (pc, _) = cascade_declarations(
+            let (pc, pvars, important) = cascade_declarations(
                 sheets,
                 &matched,
                 &index.layer_keys,
                 (&[], &[]),
                 false,
                 &VarEnv {
+                    samples: anim.and_then(|a| a.variables.get(&(el, Some(which)))),
                     vars: &vars,
                     reg: &*registry,
                     parent: &style,
@@ -5668,6 +6024,36 @@ impl<'a, 'o> Pass<'a, 'o> {
                 fonts,
                 palette_rules,
             );
+            ps.transition_variables(important.base.as_ref().unwrap_or(&pvars), registry, hasher);
+            if ps.animation.is_some() {
+                resolve_animations(
+                    &mut ps,
+                    &pc,
+                    &important,
+                    index,
+                    &VarEnv {
+                        samples: None,
+                        vars: &pvars,
+                        reg: &*registry,
+                        parent: &style,
+                        rem,
+                        vp,
+                        cq: cq.units(vp),
+                        fonts,
+                        env,
+                        doc,
+                        el,
+                    },
+                    &extra,
+                    palette_rules,
+                    hasher,
+                    var_budget,
+                    animation_left,
+                    false,
+                    &[],
+                );
+            }
+
             if which == PseudoElement::Backdrop {
                 spare.give(pc);
                 out.keep_pseudo(el, which, ps, pseudos_before.get(which));
@@ -5778,13 +6164,15 @@ impl<'a, 'o> Pass<'a, 'o> {
             );
             cq.filter(sheets, &mut matched, vp, rem);
             if !matched.is_empty() {
-                let (mut pc, _) = cascade_declarations(
+                let (mut pc, pvars, important) = cascade_declarations(
                     sheets,
                     &matched,
                     &index.layer_keys,
                     (&[], &[]),
                     false,
                     &VarEnv {
+                        samples: anim
+                            .and_then(|a| a.variables.get(&(el, Some(PseudoElement::Marker)))),
                         vars: &vars,
                         reg: &*registry,
                         parent: &style,
@@ -5816,6 +6204,40 @@ impl<'a, 'o> Pass<'a, 'o> {
                     fonts,
                     palette_rules,
                 );
+                ps.transition_variables(
+                    important.base.as_ref().unwrap_or(&pvars),
+                    registry,
+                    hasher,
+                );
+                if ps.animation.is_some() {
+                    resolve_animations(
+                        &mut ps,
+                        &allowed,
+                        &important,
+                        index,
+                        &VarEnv {
+                            samples: None,
+                            vars: &pvars,
+                            reg: &*registry,
+                            parent: &style,
+                            rem,
+                            vp,
+                            cq: cq.units(vp),
+                            fonts,
+                            env,
+                            doc,
+                            el,
+                        },
+                        &extra,
+                        palette_rules,
+                        hasher,
+                        var_budget,
+                        animation_left,
+                        true,
+                        &[],
+                    );
+                }
+
                 let starting = starting_pseudo(
                     (&mut *index, path, filter, &mut *budget, scopes),
                     (PseudoElement::Marker, &matched, &ps, &style, &extra),
@@ -5876,13 +6298,14 @@ impl<'a, 'o> Pass<'a, 'o> {
             );
             cq.filter(sheets, &mut matched, vp, rem);
             if !matched.is_empty() {
-                let (mut pc, _) = cascade_declarations(
+                let (mut pc, _, _) = cascade_declarations(
                     sheets,
                     &matched,
                     &index.layer_keys,
                     (&[], &[]),
                     false,
                     &VarEnv {
+                        samples: None,
                         vars: &vars,
                         reg: &*registry,
                         parent: &style,
@@ -5944,13 +6367,14 @@ impl<'a, 'o> Pass<'a, 'o> {
             );
             cq.filter(sheets, &mut matched, vp, rem);
             if !matched.is_empty() {
-                let (mut pc, _) = cascade_declarations(
+                let (mut pc, _, _) = cascade_declarations(
                     sheets,
                     &matched,
                     &index.layer_keys,
                     (&[], &[]),
                     false,
                     &VarEnv {
+                        samples: None,
                         vars: &vars,
                         reg: &*registry,
                         parent: &style,
@@ -6017,13 +6441,14 @@ impl<'a, 'o> Pass<'a, 'o> {
             );
             cq.filter(sheets, &mut matched, vp, rem);
             if !matched.is_empty() {
-                let (mut pc, _) = cascade_declarations(
+                let (mut pc, _, _) = cascade_declarations(
                     sheets,
                     &matched,
                     &index.layer_keys,
                     (&[], &[]),
                     false,
                     &VarEnv {
+                        samples: None,
                         vars: &vars,
                         reg: &*registry,
                         parent: &style,
@@ -6094,13 +6519,14 @@ impl<'a, 'o> Pass<'a, 'o> {
             );
             cq.filter(sheets, &mut matched, vp, rem);
             if !matched.is_empty() {
-                let (mut pc, _) = cascade_declarations(
+                let (mut pc, _, _) = cascade_declarations(
                     sheets,
                     &matched,
                     &index.layer_keys,
                     (&[], &[]),
                     false,
                     &VarEnv {
+                        samples: None,
                         vars: &vars,
                         reg: &*registry,
                         parent: &style,

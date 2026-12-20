@@ -129,6 +129,7 @@ mod positions;
 mod reflection;
 pub(crate) mod reporting;
 pub use reporting::PolicyViolation;
+mod motion;
 mod scripts;
 mod sheets;
 pub(crate) use sheets::module_sheet;
@@ -859,6 +860,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     web::install_context(ctx)?;
     fetch::install_signals(ctx)?;
     sheets::install(ctx, &lazy, &protos)?;
+    motion::install(ctx, &lazy, &protos)?;
     custom::install(ctx, &lazy, &protos)?;
     aria::install(ctx, &lazy, &protos.element, &custom::form_controls(ctx)?)?;
     markup::xml::install(ctx, &lazy, &protos)?;

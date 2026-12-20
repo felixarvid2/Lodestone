@@ -111,7 +111,7 @@ fn text(c: &mut Page, src: &str) -> String {
 /// Own property names, in order, of the global object and of the prototype of every global
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
-    const lazy = ["HTMLOptionsCollection","RadioNodeList","HTMLFormControlsCollection","Option",
+    const lazy = ["Animation","KeyframeEffect","AnimationEffect","CSSAnimation","CSSTransition","AnimationTimeline","DocumentTimeline","AnimationPlaybackEvent","HTMLOptionsCollection","RadioNodeList","HTMLFormControlsCollection","Option",
         "DOMTokenList","DOMStringMap","Image","Audio","MediaError","TimeRanges","DOMImplementation","XMLSerializer","ValidityState","CompositionEvent","SubmitEvent","ToggleEvent","CommandEvent","PromiseRejectionEvent", "Touch","TouchList","TouchEvent",
         "DragEvent","ClipboardEvent","DataTransfer","DataTransferItem","DataTransferItemList",
         "FileList","Notification",
@@ -125,7 +125,7 @@ const NAMES: &str = r#"(() => {
         "CSSSupportsRule", "CSSLayerBlockRule", "CSSLayerStatementRule", "CSSContainerRule",
         "CSSPageRule", "CSSStartingStyleRule", "CSSRule", "CSSRuleList",
         "StyleSheetList", "CSSStyleSheet", "CSSStyleRule", "CSSMediaRule", "CSSImportRule",
-        "CSSFontFaceRule", "CSSKeyframesRule", "MediaList", "IDBKeyRange", "IDBFactory",
+        "CSSFontFaceRule", "CSSKeyframesRule", "CSSKeyframeRule", "MediaList", "IDBKeyRange", "IDBFactory",
         "IDBVersionChangeEvent", "IDBDatabase", "IDBTransaction", "IDBObjectStore", "IDBIndex",
         "IDBRequest", "IDBOpenDBRequest", "IDBCursor", "IDBCursorWithValue", "IDBRecord", "URLPattern",
         "ReadableStream", "ReadableStreamDefaultReader", "ReadableStreamDefaultController",
@@ -252,6 +252,7 @@ fn touch(c: &mut Page) {
         "typeof TreeWalker",
         "typeof matchMedia",
         "typeof Range",
+        "typeof Animation",
         "typeof FileReader",
         "typeof XMLHttpRequest",
         "typeof EventSource",
@@ -951,6 +952,10 @@ const TRIGGERS: &[&str] = &[
     // A sink reads the brand through the binding's private record.
     "document.createElement('div').innerHTML = trustedTypes.emptyHTML",
     "Function(trustedTypes.createPolicy('h', {createScript: s => s}).createScript('1'))()",
+    "typeof Animation",
+    "typeof document.timeline",
+    "typeof CSSAnimation",
+    "typeof CSSTransition",
 ];
 
 /// The first use `trigger` installs its binding without calling the page's replacements.

@@ -1521,3 +1521,399 @@ fn generated_text_on_the_first_line_uses_the_running_color() {
         assert_eq!(v.pump(start + ms(1100)).next_wakeup, None);
     }
 }
+
+// CSS Animations share the frame clock and style overlay with transitions.
+#[test]
+fn animation_drives_paint_delay_fractional_repetitions_and_sleep() {
+    let mut v=load("<style>body{margin:0}div{height:50px;background:lime;animation:swatch 1s linear 250ms 2.5 alternate both}
+ @keyframes swatch{from{background:red}to{background:blue}}</style><div></div>",false);
+    let t = Instant::now();
+    for (time, color) in [
+        (0, [255, 0, 0, 255]),
+        (750, [128, 0, 128, 255]),
+        (1250, [0, 0, 255, 255]),
+        (2000, [191, 0, 64, 255]),
+        (2750, [128, 0, 128, 255]),
+        (4000, [128, 0, 128, 255]),
+    ] {
+        let wake = v.pump(t + ms(time)).next_wakeup;
+        let pixel = px(&v.render(), 12, 12);
+        assert!(near(pixel, color), "{time}: {pixel:?}");
+        assert_eq!(wake.is_some(), time < 2750, "{time}");
+    }
+}
+
+#[test]
+fn animation_pauses_resumes_and_cancels_without_moving_the_clock() {
+    let mut v=load("<style>body{margin:0}div{height:50px;background:lime;animation:swatch 1s linear -250ms infinite paused}
+ @keyframes swatch{from{background:red}to{background:blue}}</style><div id=a></div>",false);
+    let t = Instant::now();
+    for time in [0, 5000] {
+        assert_eq!(v.pump(t + ms(time)).next_wakeup, None);
+        assert!(near(px(&v.render(), 12, 12), [191, 0, 64, 255]));
+    }
+    set_style(&mut v, "a", "animation-play-state:running");
+    v.pump(t + ms(5000));
+    v.pump(t + ms(5500));
+    assert!(near(px(&v.render(), 12, 12), [64, 0, 191, 255]));
+    set_style(&mut v, "a", "animation-play-state:paused");
+    v.pump(t + ms(5500));
+    assert_eq!(v.pump(t + ms(9000)).next_wakeup, None);
+    assert!(near(px(&v.render(), 12, 12), [64, 0, 191, 255]));
+    set_style(&mut v, "a", "animation:none");
+    v.pump(t + ms(9010));
+    assert!(near(px(&v.render(), 12, 12), [0, 255, 0, 255]));
+}
+
+#[test]
+fn animation_events_include_elapsed_pseudo_and_constructor() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>@keyframes fade{to{opacity:0}}
+ #a::before{content:'a';animation:fade 1s linear -250ms 2}
+ </style><div id=a></div><script>
+ ['animationstart','animationiteration','animationend'].forEach(function(t){
+ document.addEventListener(t,function(e){
+ console.log([e instanceof AnimationEvent,e.type,e.animationName,e.elapsedTime,e.pseudoElement,e.target.id].join('/'));
+ });
+ });
+ setTimeout(function(){var e=new AnimationEvent('test',{animationName:'ctor',elapsedTime:2,pseudoElement:'::after'});
+ console.log([e.animationName,e.elapsedTime,e.pseudoElement].join('/'));},100);
+ </script>"#,
+            true,
+        );
+        let t = Instant::now();
+        let mut log = Vec::new();
+        for time in [0, 150, 760, 1750, 2500] {
+            v.pump(t + ms(time));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(
+            log,
+            [
+                "true/animationstart/fade/0.25/::before/a",
+                "ctor/2/::after",
+                "true/animationiteration/fade/1/::before/a",
+                "true/animationend/fade/2/::before/a"
+            ]
+        );
+    });
+}
+
+#[test]
+fn animation_lists_vars_important_and_duplicate_offsets() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>
+ @keyframes f{from{width:0px}to{width:20px}}
+ @media(min-width:100px){@keyframes f{0%,100%{width:0px;opacity:0;color:red}
+ 50%{width:4px}50%{width:var(--w);opacity:1;color:red !important}}}
+ @keyframes g{to{opacity:0}}
+ #a{--w:120px;color:blue!important;animation:f 1s linear -250ms paused,g 1s linear -250ms paused}
+ </style><div id=a></div><script>
+ setTimeout(function(){var s=getComputedStyle(document.getElementById('a'));
+ console.log([s.animationName,s.animationDuration,s.width,s.opacity,s.color].join('/'));},0);
+ </script>"#,
+            true,
+        );
+        let t = Instant::now();
+        v.pump(t);
+        v.pump(t + ms(50));
+        assert_eq!(
+            console(&v.drain_events()),
+            ["f, g/1s, 1s/60px/0.375/rgb(0, 0, 255)"]
+        );
+    });
+}
+
+#[test]
+fn animation_cancel_from_frame_has_the_local_time() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<iframe srcdoc="<style>@keyframes turn{to{opacity:0}}div{animation:turn 1s infinite}</style>
+ <div id=a></div><script>
+ document.addEventListener('animationcancel',function(e){console.log(e.animationName+' '+e.elapsedTime)});
+ setTimeout(function(){document.getElementById('a').style.animationName='none'},500);
+ </script>"></iframe>"#,
+            true,
+        );
+        let t = Instant::now();
+        let mut log = Vec::new();
+        for time in [0, 250, 500, 550, 1000] {
+            v.pump(t + ms(time));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(log, ["turn 0.5"]);
+    });
+}
+
+#[test]
+fn animation_live_rule_edits_retarget_a_paused_animation_without_restarting() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>@keyframes slide{from{width:0px}to{width:100px}}
+        div{animation:slide 2s linear -1s paused}</style><div id=a></div>
+        <script>
+        var a=document.getElementById('a');
+        a.onanimationstart=function(e){ console.log('start '+e.animationName); };
+        setTimeout(function(){
+          console.log(getComputedStyle(a).width);
+          document.styleSheets[0].cssRules[0].findRule('to').style.width='180px';
+        },50);
+        setTimeout(function(){ console.log(getComputedStyle(a).width); },200);
+        </script>"#,
+            true,
+        );
+        let t = Instant::now();
+        let mut log = Vec::new();
+        for time in [0, 50, 100, 200, 300] {
+            v.pump(t + ms(time));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(log, ["start slide", "50px", "90px"]);
+    });
+}
+
+#[test]
+fn animation_hiding_an_ancestor_cancels_then_starts_a_new_timeline() {
+    let mut v = load(
+        "<style>@keyframes grow{from{width:0px}to{width:100px}}
+        body{margin:0}div{background:blue;height:30px;animation:grow 1s linear forwards}
+        </style><section id=x><div></div></section>",
+        false,
+    );
+    let t = Instant::now();
+    v.pump(t);
+    v.pump(t + ms(500));
+    assert!(near(px(&v.render(), 30, 10), [0, 0, 255, 255]));
+    set_style(&mut v, "x", "display:none");
+    v.pump(t + ms(600));
+    assert_eq!(v.pump(t + ms(700)).next_wakeup, None);
+    set_style(&mut v, "x", "display:block");
+    v.pump(t + ms(800));
+    v.pump(t + ms(900));
+    assert!(near(px(&v.render(), 5, 10), [0, 0, 255, 255]));
+    assert!(!near(px(&v.render(), 30, 10), [0, 0, 255, 255]));
+}
+
+#[test]
+fn animation_steps_before_start_and_exact_decimal_end() {
+    let mut v = load(
+        "<style>body{margin:0}div{height:20px;animation:swatch 100ms step-start 100ms 3 both}
+ @keyframes swatch{from{background:red}to{background:blue}}</style><div></div>",
+        false,
+    );
+    let t = Instant::now();
+    v.pump(t);
+    assert!(near(px(&v.render(), 10, 10), [255, 0, 0, 255]));
+    v.pump(t + ms(100));
+    assert!(near(px(&v.render(), 10, 10), [0, 0, 255, 255]));
+    assert_eq!(v.pump(t + ms(400)).next_wakeup, None);
+}
+
+#[test]
+fn animation_variables_interpolate_then_resolve_var_and_inherit() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>
+ @property --w{syntax:'<length>';inherits:true;initial-value:10px}
+ @property --c{syntax:'<color>';inherits:false;initial-value:red}
+ @property --n{syntax:'<integer>';inherits:false;initial-value:0}
+ @keyframes grow{from{--label:red}to{--w:110px;--c:blue;--label:lime;--n:5}}
+ #a{animation:grow 1s linear -500ms paused;--size:var(--w);width:var(--size);background-color:var(--c);color:var(--label);z-index:var(--n)}
+ #b{width:var(--w);background-color:var(--c)}
+ #c{--w:21px!important;animation:grow 1s linear -500ms paused;width:var(--w)}
+ </style><div id=a><div id=b></div></div><div id=c></div><script>
+ setTimeout(function(){for(let id of ['a','b','c']){let s=getComputedStyle(document.getElementById(id));console.log([s.width,s.backgroundColor,s.color,s.zIndex].join('/'))}},0);
+ </script>"#,
+            true,
+        );
+        let t = Instant::now();
+        v.pump(t);
+        v.pump(t + ms(20));
+        let log = console(&v.drain_events());
+        assert_eq!(log[0], "60px/rgb(128, 0, 128)/rgb(0, 255, 0)/3", "{log:?}");
+        assert!(log[1].starts_with("60px/rgb(255, 0, 0)"), "{log:?}");
+        assert!(log[2].starts_with("21px/"), "{log:?}");
+    });
+}
+
+#[test]
+fn animation_api_seeks_controls_and_cancels_without_inline_mutations() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<div id=a style="width:10px"></div><script>
+ setTimeout(function(){
+ const a=document.getElementById("a");
+ let x=a.animate({width:["20px","100px"]},{duration:1000,fill:"both",id:"move"});
+ x.pause();x.currentTime=250;
+ console.log([x.id,x.playState,x.effect.getComputedTiming().progress,getComputedStyle(a).width,a.style.width].join("/"));
+ console.log([a.getAnimations()[0]===x,document.getAnimations()[0]===x,x.timeline===document.timeline].join("/"));
+ x.effect.setKeyframes([{width:"40px"},{width:"120px"}]);
+ console.log(getComputedStyle(a).width);
+ x.onfinish=e=>console.log(e.type);
+ x.finished.then(y=>console.log(y===x?"resolved":"bad"));
+ x.finish();
+ console.log(getComputedStyle(a).width);
+ setTimeout(function(){x.cancel();console.log([x.playState,a.getAnimations().length,getComputedStyle(a).width].join("/"));},50);
+ },0);
+ </script>"#,
+            true,
+        );
+        let t = Instant::now();
+        let mut log = Vec::new();
+        for time in [0, 20, 60, 120] {
+            v.pump(t + ms(time));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(
+            log,
+            [
+                "move/paused/0.25/40px/10px",
+                "true/true/true",
+                "60px",
+                "120px",
+                "resolved",
+                "finish",
+                "idle/0/10px"
+            ]
+        );
+    });
+}
+
+#[test]
+fn animation_api_controls_css_and_runs_on_the_pump() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>@keyframes grow{from{width:0px}to{width:100px}}div{animation:grow 1s linear both}</style><div id=a></div>
+ <script>setTimeout(function(){let a=document.getElementById("a"),x=a.getAnimations()[0];
+ x.pause();x.currentTime=750;console.log([x instanceof CSSAnimation,x.animationName,getComputedStyle(a).width].join('/'));
+ x.reverse();setTimeout(function(){x.pause();console.log(getComputedStyle(a).width);},250);
+ },0);</script>"#,
+            true,
+        );
+        let t = Instant::now();
+        let mut log = Vec::new();
+        for time in [0, 125, 250, 375] {
+            v.pump(t + ms(time));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(log, ["true/grow/75px", "50px"]);
+    });
+}
+
+#[test]
+fn registered_transition_case_priority_events_and_reversal() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>body{margin:0}
+        @property --Size { syntax:'<length>'; initial-value:20px; inherits:true }
+        #a { transition:--Size 1s linear;--size:5px }
+        #b { width:var(--Size);height:30px;background:red }
+        </style><div id=a><div id=b></div></div><script>
+        for (let k of ['run','start','cancel','end']) document.addEventListener('transition'+k,e=>console.log(k+e.propertyName));
+        </script>"#,
+            true,
+        );
+        let t = Instant::now();
+        v.pump(t);
+        set_style(&mut v, "a", "--Size:120px!important");
+        assert!(v.pump(t).next_wakeup.is_some());
+        v.pump(t + ms(500));
+        assert!(near(px(&v.render(), 65, 15), [255, 0, 0, 255]));
+        assert!(!near(px(&v.render(), 75, 15), [255, 0, 0, 255]));
+        set_style(&mut v, "a", "");
+        v.pump(t + ms(500));
+        v.pump(t + ms(750));
+        assert!(near(px(&v.render(), 40, 15), [255, 0, 0, 255]));
+        assert!(!near(px(&v.render(), 50, 15), [255, 0, 0, 255]));
+        assert!(v.pump(t + ms(1000)).next_wakeup.is_none());
+        assert_eq!(
+            console(&v.drain_events()),
+            [
+                "run--Size",
+                "start--Size",
+                "cancel--Size",
+                "run--Size",
+                "start--Size",
+                "end--Size"
+            ]
+        );
+    });
+}
+
+#[test]
+fn web_animations_control_css_transitions_and_edit_author_effects() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>
+        #a {width:20px;transition:width 1s linear}
+        #b {animation:move 1s linear both paused}
+        @keyframes move {from{margin-left:10px}to{margin-left:30px}}
+        </style><div id=a></div><div id=b></div><script>
+        setTimeout(()=>{
+            let a=document.getElementById("a"),b=document.getElementById("b");
+            let x=b.getAnimations()[0];
+            console.log(x.effect.getKeyframes().map(k=>k.marginLeft).join("/"));
+            x.effect.setKeyframes({marginLeft:["0px","100px"]});x.currentTime=750;
+            console.log(getComputedStyle(b).marginLeft);
+            a.style.width="120px";
+            setTimeout(()=>{
+                let t=a.getAnimations()[0];
+                console.log([t instanceof CSSTransition,t.transitionProperty,t.effect.getKeyframes()[1].width].join("/"));
+                t.pause();t.currentTime=500;
+                console.log(getComputedStyle(a).width);
+                setTimeout(()=>{console.log(getComputedStyle(a).width);t.cancel();console.log(getComputedStyle(a).width);},200);
+            },100);
+        },0);
+        </script>"#,
+            true,
+        );
+        let mut log = Vec::new();
+        let t = Instant::now();
+        for n in [0, 20, 100, 120, 300, 320, 500] {
+            v.pump(t + ms(n));
+            log.extend(console(&v.drain_events()));
+        }
+        assert_eq!(
+            log,
+            [
+                "10px/30px",
+                "75px",
+                "true/width/120px",
+                "70px",
+                "70px",
+                "120px"
+            ]
+        );
+    });
+}
+
+#[test]
+fn web_animations_compose_endpoints_and_typed_variables() {
+    big_stack(|| {
+        let mut v = load(
+            r#"<style>@property --distance{syntax:'<length>';initial-value:0px;inherits:false}
+        #a {width:50px;height:var(--distance)}</style><div id=a></div>
+        <script>setTimeout(()=>{
+            const a=document.getElementById("a");
+            const x=a.animate({width:["10px","30px"],"--distance":["5px","15px"]},{duration:1000,composite:"add",fill:"both"});
+            x.pause();x.currentTime=500;
+            console.log([getComputedStyle(a).width,getComputedStyle(a).height].join("/"));
+            x.effect.composite="replace";
+            console.log(getComputedStyle(a).width);
+            x.effect.setKeyframes([{width:"10px",composite:"add"},{width:"30px"}]);
+            console.log(getComputedStyle(a).width);
+            x.commitStyles();x.cancel();console.log(a.style.width);
+        },0);</script>"#,
+            true,
+        );
+        let t = Instant::now();
+        v.pump(t);
+        v.pump(t + ms(20));
+        assert_eq!(
+            console(&v.drain_events()),
+            ["70px/10px", "20px", "45px", "45px"]
+        );
+    });
+}

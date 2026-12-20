@@ -919,6 +919,8 @@ impl Frame {
 /// [`View::paint_snapshot`]. Positions are CSS px; multiply by `scale` for device pixels.
 #[derive(Clone)]
 pub struct PaintSnapshot {
+    /// Isolated animation groups in the display list.
+    pub motion: Vec<lode_paint::MotionLayer>,
     /// The display list (shared with the view until the page changes).
     pub list: Arc<lode_paint::DisplayList>,
     /// The fonts the list's text runs refer to.
@@ -3174,6 +3176,7 @@ impl View {
             .filter(|p| p.render_block.is_none())
             .map(|page| (page, page.wheel_regions().unwrap_or_default()))
             .map(|(page, regions)| PaintSnapshot {
+                motion: page.hit_map.motion_layers(&page.transitions, &page.styles),
                 list: page.display_list.clone(),
                 fonts: page.fonts.ctx.clone(),
                 width,

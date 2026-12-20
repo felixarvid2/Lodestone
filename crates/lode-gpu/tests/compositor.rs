@@ -1927,3 +1927,99 @@ fn a_scene_survives_the_view_moving_its_thumb() {
     let thumb = s.thumb.map(|t| (t.items, t.ratio));
     assert!(!scene.shows_page(&s.list, s.scale, (0, 0), thumb));
 }
+
+#[test]
+fn compositor_advances_keyframes_without_another_view_commit_or_tile_upload() {
+    use std::time::{Duration, Instant};
+    let mut v=view(160,80,1.,"<style>body{margin:0}div{width:24px;height:24px;background:red;animation:move 1s linear both}
+ @keyframes move{from{transform:translateX(0px);opacity:1}to{transform:translateX(100px);opacity:0}}</style><div></div>");
+    let t = Instant::now();
+    v.pump(t);
+    let s = v.paint_snapshot().unwrap();
+    let vp = Viewport {
+        width: s.width,
+        height: s.height,
+        scroll_x: 0,
+        scroll_y: 0,
+    };
+    let scene =
+        Arc::new(Scene::new(s.list, s.scale, s.scroll_dependent, (0, 0)).with_motion(s.motion));
+    assert_eq!(scene.motion_layers(), 1);
+    assert!(scene.animating(t));
+    let mut c = compositor();
+    c.set_scene(scene.clone());
+    let tiles = scene.raster(&s.fonts, &scene.tiles_for(vp, 0), vp);
+    c.upload(tiles).unwrap();
+    let uploads = c.stats().tiles_uploaded;
+    for dt in [0, 250, 500, 750, 1000] {
+        let at = t + Duration::from_millis(dt);
+        let f = c
+            .composite_at(vp, lode_gpu::wgpu::TextureFormat::Rgba8Unorm, at)
+            .unwrap();
+        assert!(f.missing.is_empty());
+        assert_eq!(c.stats().tiles_uploaded, uploads);
+        v.pump(at);
+        assert_same(&f.frame, &cpu(&mut v), 1, "sample without a new scene");
+    }
+    assert!(!scene.animating(t + Duration::from_secs(1)));
+}
+
+#[test]
+fn compositor_does_not_promote_a_layout_animation_or_a_clipped_child() {
+    let mut v=view(200,100,1.,"<style>@keyframes wide{to{width:90px;opacity:0}}@keyframes fade{to{opacity:0}}
+ body{margin:0}section{overflow:hidden;width:40px;height:30px}
+ div{background:red;width:80px;height:20px;animation:wide 1s linear}section div{animation-name:fade}</style>
+ <div></div><section><div></div></section>");
+    v.pump(std::time::Instant::now());
+    let s = v.paint_snapshot().unwrap();
+    let scene = Scene::new(s.list, s.scale, s.scroll_dependent, (0, 0)).with_motion(s.motion);
+    assert_eq!(scene.motion_layers(), 0);
+}
+
+#[test]
+fn compositor_samples_a_transition_at_device_scale_in_paint_order() {
+    use std::time::{Duration, Instant};
+    let mut v = view(
+        320,
+        160,
+        2.,
+        r#"<style>body{margin:0}
+        div{position:absolute;width:24px;height:24px;top:8px;left:8px;background:red}
+        #a{transform:translateX(0px);transition:transform 1s linear}
+        #cover{left:60px;background:blue}</style><div id=a></div><div id=cover></div>"#,
+    );
+    let t = Instant::now();
+    v.pump(t);
+    v.mutate(|d| {
+        let node = d.element_by_id("a").unwrap();
+        assert!(d.set_attribute(node, "style", "transform:translateX(80px)"));
+    });
+    v.pump(t);
+    let s = v.paint_snapshot().unwrap();
+    let vp = Viewport {
+        width: s.width,
+        height: s.height,
+        scroll_x: 0,
+        scroll_y: 0,
+    };
+    let scene =
+        Arc::new(Scene::new(s.list, s.scale, s.scroll_dependent, (0, 0)).with_motion(s.motion));
+    assert_eq!(scene.motion_layers(), 1);
+    let mut c = compositor();
+    c.set_scene(scene.clone());
+    c.upload(scene.raster(&s.fonts, &scene.tiles_for(vp, 0), vp))
+        .unwrap();
+    for dt in [0, 500, 1000] {
+        let at = t + Duration::from_millis(dt);
+        let f = c
+            .composite_at(vp, lode_gpu::wgpu::TextureFormat::Rgba8Unorm, at)
+            .unwrap();
+        v.pump(at);
+        assert_same(
+            &f.frame,
+            &cpu(&mut v),
+            1,
+            "scaled transition below a sibling",
+        );
+    }
+}

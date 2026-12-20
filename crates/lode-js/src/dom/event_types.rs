@@ -40,6 +40,7 @@ pub(super) enum Kind {
     Focus,
     Input,
     Transition,
+    Animation,
 }
 
 impl Kind {
@@ -202,6 +203,7 @@ pub(super) struct EventProtos {
     pub focus: JsObject,
     pub input: JsObject,
     pub transition: JsObject,
+    pub animation: JsObject,
 }
 
 impl EventProtos {
@@ -218,6 +220,7 @@ impl EventProtos {
             Kind::Focus => &self.focus,
             Kind::Input => &self.input,
             Kind::Transition => &self.transition,
+            Kind::Animation => &self.animation,
         }
     }
 }
@@ -290,6 +293,8 @@ pub struct HostEvent {
     /// A transition event's `propertyName` and `elapsedTime` (seconds): the event is a
     /// `TransitionEvent` (whatever `kind` says).
     pub transition: Option<(String, f64)>,
+    /// Animation name and elapsed seconds for an AnimationEvent.
+    pub animation: Option<(String, f64)>,
     /// A transition event's `pseudoElement` (`::before`, ...; empty for the element itself).
     pub pseudo_element: String,
 }
@@ -323,7 +328,9 @@ pub(super) fn create_host_event(
         HostEventKind::Focus => Kind::Focus,
         HostEventKind::Input => Kind::Input,
     };
-    let kind = if h.transition.is_some() {
+    let kind = if h.animation.is_some() {
+        Kind::Animation
+    } else if h.transition.is_some() {
         Kind::Transition
     } else {
         kind
@@ -378,7 +385,7 @@ pub(super) fn create_host_event(
         st.alt = h.alt;
         st.meta = h.meta;
     }
-    if let Some((name, elapsed)) = &h.transition {
+    if let Some((name, elapsed)) = h.animation.as_ref().or(h.transition.as_ref()) {
         st.property_name = name.clone();
         st.elapsed_time = *elapsed;
         st.pseudo_element.clone_from(&h.pseudo_element);
@@ -697,6 +704,11 @@ fn construct(
             }
         }
         // `TransitionEventInit`, in WebIDL order.
+        Kind::Animation => {
+            st.property_name = str_member(&d, "animationName", ctx)?.unwrap_or_default();
+            st.elapsed_time = finite_member(&d, "elapsedTime", 0., ctx)?;
+            st.pseudo_element = str_member(&d, "pseudoElement", ctx)?.unwrap_or_default();
+        }
         Kind::Transition => {
             st.elapsed_time = finite_member(&d, "elapsedTime", 0.0, ctx)?;
             st.property_name = str_member(&d, "propertyName", ctx)?.unwrap_or_default();
@@ -1243,6 +1255,30 @@ fn transition_event_members(b: &mut ConstructorBuilder<'_>) {
     });
 }
 
+fn animation_event_members(b: &mut ConstructorBuilder<'_>) {
+    getter(b, "animationName", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Animation,
+            |_, st| js_str(&st.property_name),
+        )
+    });
+    getter(b, "elapsedTime", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Animation,
+            |_, st| JsValue::from(st.elapsed_time),
+        )
+    });
+    getter(b, "pseudoElement", |this, _, _| {
+        with_kind(
+            this,
+            |k| k == Kind::Animation,
+            |_, st| js_str(&st.pseudo_element),
+        )
+    });
+}
+
 fn input_event_members(b: &mut ConstructorBuilder<'_>) {
     getter(b, "data", |this, _, _| {
         with_kind(
@@ -1384,6 +1420,14 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<EventProtos> {
         Some((&event_c, &event_p)),
         transition_event_members,
     )?;
+    let (_, animation_p) = define(
+        ctx,
+        "AnimationEvent",
+        ctor!(Kind::Animation, "AnimationEvent"),
+        1,
+        Some((&event_c, &event_p)),
+        animation_event_members,
+    )?;
     Ok(EventProtos {
         event: event_p,
         custom: custom_p,
@@ -1396,6 +1440,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<EventProtos> {
         focus: focus_p,
         input: input_p,
         transition: transition_p,
+        animation: animation_p,
     })
 }
 
