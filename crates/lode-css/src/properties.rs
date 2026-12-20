@@ -23,18 +23,18 @@ use crate::values::{
 };
 use crate::{
     AlignContent, AlignItems, BackgroundAttachment, BackgroundBox, BackgroundRepeat, BlendMode,
-    BorderCollapse, BorderStyle, BoxSizing, CaptionSide, Clear, Cursor, Direction, Display,
-    EmptyCells, FieldSizing, FlexDirection, FlexWrap, Float, FontFeatureSetting, FontKerning,
-    FontSizeAdjust, FontStyle, FontVariantAlternates, FontVariantCaps, FontVariantEastAsian,
-    FontVariantEmoji, FontVariantLigatures, FontVariantNumeric, FontVariantPosition, GenericFamily,
-    GridAutoFlow, GridLine, GridTemplateAreas, Hyphens, JustifyContent, LineBreak,
-    ListStylePosition, ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE,
-    MAX_GRID_LINE_NAMES, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow,
-    OverflowClipBox, OverflowWrap, PointerEvents, Position, ScrollbarGutter, ScrollbarWidth,
-    TableLayout, TextAlign, TextAlignLast, TextDecorationLine, TextDecorationStyle, TextJustify,
-    TextOrientation, TextOverflow, TextTransform, TextTransformExtra, TextWrapMode, TextWrapStyle,
-    UnicodeBidi, UserSelect, VerticalAlign, Visibility, WhiteSpace, WhiteSpaceCollapse, WordBreak,
-    WritingMode,
+    BorderCollapse, BorderStyle, BoxSizing, BreakBetween, BreakInside, CaptionSide, Clear, Cursor,
+    Direction, Display, EmptyCells, FieldSizing, FlexDirection, FlexWrap, Float,
+    FontFeatureSetting, FontKerning, FontSizeAdjust, FontStyle, FontVariantAlternates,
+    FontVariantCaps, FontVariantEastAsian, FontVariantEmoji, FontVariantLigatures,
+    FontVariantNumeric, FontVariantPosition, GenericFamily, GridAutoFlow, GridLine,
+    GridTemplateAreas, Hyphens, JustifyContent, LineBreak, ListStylePosition, ListStyleType,
+    MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES, MAX_GRID_SPAN,
+    MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowClipBox, OverflowWrap, PointerEvents,
+    Position, ScrollbarGutter, ScrollbarWidth, TableLayout, TextAlign, TextAlignLast,
+    TextDecorationLine, TextDecorationStyle, TextJustify, TextOrientation, TextOverflow,
+    TextTransform, TextTransformExtra, TextWrapMode, TextWrapStyle, UnicodeBidi, UserSelect,
+    VerticalAlign, Visibility, WhiteSpace, WhiteSpaceCollapse, WordBreak, WritingMode,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -84,6 +84,9 @@ pub(crate) enum Prop {
     ColumnRuleColor,
     ColumnFill,
     ColumnSpan,
+    BreakBefore,
+    BreakAfter,
+    BreakInside,
     Width,
     Height,
     MinWidth,
@@ -332,6 +335,9 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::ColumnRuleColor,
     Prop::ColumnFill,
     Prop::ColumnSpan,
+    Prop::BreakBefore,
+    Prop::BreakAfter,
+    Prop::BreakInside,
     Prop::Width,
     Prop::Height,
     Prop::MinWidth,
@@ -1051,6 +1057,8 @@ pub(crate) enum Value {
     ContainIntrinsic(bool, Option<Lp>),
     ColumnFill(crate::ColumnFill),
     ColumnSpan(crate::ColumnSpan),
+    BreakBetween(crate::BreakBetween),
+    BreakInside(crate::BreakInside),
     Order(i32),
     JustifyContent(JustifyContent),
     AlignItems(AlignItems),
@@ -2125,6 +2133,12 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         ],
         "column-fill" => vec![Prop::ColumnFill],
         "column-span" => vec![Prop::ColumnSpan],
+        "break-before" => vec![Prop::BreakBefore],
+        "break-after" => vec![Prop::BreakAfter],
+        "break-inside" => vec![Prop::BreakInside],
+        "page-break-before" => vec![Prop::BreakBefore],
+        "page-break-after" => vec![Prop::BreakAfter],
+        "page-break-inside" => vec![Prop::BreakInside],
         "border" => {
             // `border` resets the `border-image-*` longhands too (CSS Backgrounds 3 §4.4).
             let mut v = border_all();
@@ -2530,6 +2544,43 @@ fn parse_snap_align(toks: &[Token]) -> Option<crate::ScrollSnapAlign> {
         _ => return None,
     };
     Some(crate::ScrollSnapAlign { block, inline })
+}
+
+/// `break-before` / `break-after`, or the legacy `page-break-before` / `page-break-after`
+/// when `legacy` (CSS Fragmentation 3 §3.1): `legacy` accepts only `auto | always | avoid |
+/// left | right`, and `always` maps to `BreakBetween::Always` (a forced break on screen).
+fn parse_break_between(toks: &[Token], legacy: bool) -> Option<BreakBetween> {
+    let k = kw1(toks)?;
+    Some(match (k.as_str(), legacy) {
+        ("auto", _) => BreakBetween::Auto,
+        ("avoid", _) => BreakBetween::Avoid,
+        ("always", _) => BreakBetween::Always,
+        ("left", _) => BreakBetween::Left,
+        ("right", _) => BreakBetween::Right,
+        (_, true) => return None,
+        ("all", false) => BreakBetween::All,
+        ("avoid-page", false) => BreakBetween::AvoidPage,
+        ("page", false) => BreakBetween::Page,
+        ("recto", false) => BreakBetween::Recto,
+        ("verso", false) => BreakBetween::Verso,
+        ("avoid-column", false) => BreakBetween::AvoidColumn,
+        ("column", false) => BreakBetween::Column,
+        ("avoid-region", false) => BreakBetween::AvoidRegion,
+        ("region", false) => BreakBetween::Region,
+        _ => return None,
+    })
+}
+
+/// `break-inside` (CSS Fragmentation 3 §3.2).
+fn parse_break_inside(toks: &[Token]) -> Option<BreakInside> {
+    Some(match kw1(toks)?.as_str() {
+        "auto" => BreakInside::Auto,
+        "avoid" => BreakInside::Avoid,
+        "avoid-page" => BreakInside::AvoidPage,
+        "avoid-column" => BreakInside::AvoidColumn,
+        "avoid-region" => BreakInside::AvoidRegion,
+        _ => return None,
+    })
 }
 
 fn border_width_one(toks: &[Token]) -> Option<Lp> {
@@ -5350,6 +5401,34 @@ fn parse_specified(
                 _ => return None,
             };
             spec(out, Prop::ColumnSpan, Value::ColumnSpan(v));
+        }
+        "break-before" => {
+            let v = parse_break_between(toks, false)?;
+            spec(out, Prop::BreakBefore, Value::BreakBetween(v));
+        }
+        "break-after" => {
+            let v = parse_break_between(toks, false)?;
+            spec(out, Prop::BreakAfter, Value::BreakBetween(v));
+        }
+        "break-inside" => {
+            let v = parse_break_inside(toks)?;
+            spec(out, Prop::BreakInside, Value::BreakInside(v));
+        }
+        "page-break-before" => {
+            let v = parse_break_between(toks, true)?;
+            spec(out, Prop::BreakBefore, Value::BreakBetween(v));
+        }
+        "page-break-after" => {
+            let v = parse_break_between(toks, true)?;
+            spec(out, Prop::BreakAfter, Value::BreakBetween(v));
+        }
+        "page-break-inside" => {
+            let v = match kw(one()?)?.as_str() {
+                "auto" => BreakInside::Auto,
+                "avoid" => BreakInside::Avoid,
+                _ => return None,
+            };
+            spec(out, Prop::BreakInside, Value::BreakInside(v));
         }
         "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height" => {
             let (prop, max, block) = match name {

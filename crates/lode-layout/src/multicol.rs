@@ -9,7 +9,13 @@
 //!   clipped there) when it is a table, flex or grid container, clips its overflow, is
 //!   transformed or filtered, is an inline-block, a float, an out-of-flow box, an inner multicol
 //!   container, has no children and no lines, or is nested deeper than [`MAX_FRAG_DEPTH`] boxes
-//!   inside the container. No `break-*`, `orphans` or `widows`: every line gap is a break.
+//!   inside the container. `break-before` / `break-after` `column`, `always` and `all` force a
+//!   break before / after the box (a candidate marked `forced`; a forced break at the start of
+//!   the content is ignored, and one that needs more columns than `column-count` overflows into
+//!   additional columns, up to [`MAX_COLUMNS`]); `avoid*`, `break-inside`, `orphans` and
+//!   `widows` do not avoid anything yet, so every other line gap is a break. The page break
+//!   keywords (`page`, `left`, `right`, `recto`, `verso`, `avoid-page`) have no effect on
+//!   screen.
 //! * `column-fill: balance` (and `auto` with an auto height) searches the smallest column height
 //!   that fits the content in `column-count` columns (a bounded bisection over the break
 //!   opportunities). With a definite height (`height`, else `max-height`) the columns are at most
@@ -28,7 +34,8 @@
 use std::collections::BTreeMap;
 
 use lode_css::{
-    BorderRadius, ColumnFill, ComputedStyle, Display, Float, MAX_COLUMN_COUNT, Overflow, Position,
+    BorderRadius, BreakBetween, ColumnFill, ComputedStyle, Display, Float, MAX_COLUMN_COUNT,
+    Overflow, Position,
 };
 
 use crate::text_system::{finite, non_negative};
@@ -113,11 +120,13 @@ pub(crate) struct Output {
 }
 
 /// A place the column may break: before a block or line at `top`, after content reaching
-/// `prev_bottom`.
+/// `prev_bottom`. `forced` makes the break mandatory (a `break-before` / `break-after` of
+/// `column`, `always` or `all` on the box or the one before it).
 #[derive(Copy, Clone, Debug)]
 struct Candidate {
     top: f32,
     prev_bottom: f32,
+    forced: bool,
 }
 
 #[derive(Default)]
@@ -132,9 +141,17 @@ impl Collect {
         self.last_bottom = self.last_bottom.max(finite(bottom));
     }
 
-    fn candidate(&mut self, top: f32, floor: f32) {
+    fn candidate(&mut self, top: f32, floor: f32, forced: bool) {
         let prev = self.cands.last().map_or(floor, |c| c.top);
         if top <= prev + EPS {
+            // A forced break at the same place as an earlier candidate marks it; one at the
+            // start of the content is ignored.
+            if forced
+                && let Some(c) = self.cands.last_mut()
+                && (c.top - top).abs() <= EPS
+            {
+                c.forced = true;
+            }
             return;
         }
         let prev_bottom = self
@@ -144,8 +161,18 @@ impl Collect {
         self.cands.push(Candidate {
             top: finite(top),
             prev_bottom,
+            forced,
         });
     }
+}
+
+/// Whether `v` forces a column break: `column`, and the context-free `always` and `all`. The
+/// page break keywords have no effect on screen.
+fn forces_column(v: BreakBetween) -> bool {
+    matches!(
+        v,
+        BreakBetween::Column | BreakBetween::Always | BreakBetween::All
+    )
 }
 
 fn out_of_flow(b: &LayoutBox) -> bool {
@@ -176,30 +203,43 @@ fn splittable(b: &LayoutBox, depth: usize) -> bool {
     depth < MAX_FRAG_DEPTH && !monolithic(b)
 }
 
-/// Break opportunities among the lines and in-flow children of one box (and below).
-fn collect(lines: &[LineBox], children: &[LayoutBox], depth: usize, top: f32, acc: &mut Collect) {
+/// Break opportunities among the lines and in-flow children of one box (and below). Returns
+/// whether the content ends with a forced break after it (a `break-after` on the last child, or
+/// in its subtree), so that the next sibling outside the box starts a new column.
+fn collect(
+    lines: &[LineBox],
+    children: &[LayoutBox],
+    depth: usize,
+    top: f32,
+    acc: &mut Collect,
+) -> bool {
     for (i, l) in lines.iter().enumerate() {
         if i > 0 {
-            acc.candidate(l.rect.y, top);
+            acc.candidate(l.rect.y, top, false);
         }
         acc.leaf(l.rect.y + l.rect.height);
     }
     let mut seen = 0usize;
+    let mut forced_after = false;
     for c in children {
         let bb = c.dimensions.border_box();
         if c.style.float != Float::None || out_of_flow(c) {
             continue;
         }
-        if seen > 0 {
-            acc.candidate(bb.y, top);
+        let before = forces_column(c.style.break_before);
+        if seen > 0 || before {
+            acc.candidate(bb.y, top, before || forced_after);
         }
         seen += 1;
-        if splittable(c, depth + 1) {
-            collect(&c.lines, &c.children, depth + 1, top, acc);
+        let inside_after = if splittable(c, depth + 1) {
+            collect(&c.lines, &c.children, depth + 1, top, acc)
         } else {
             acc.leaf(bb.y + bb.height);
-        }
+            false
+        };
+        forced_after = forces_column(c.style.break_after) || inside_after;
     }
+    forced_after
 }
 
 /// The column starts for columns of at most `height`, filled in order: the first is `top`, each
@@ -210,21 +250,47 @@ struct Fill {
     breaks: Vec<f32>,
     /// Content bottom of every column.
     extent: f32,
+    /// Whether every forced break before the end of the content was taken.
+    forced_ok: bool,
 }
 
 fn fill(cands: &[Candidate], top: f32, bottom: f32, height: f32, max_cols: usize) -> Fill {
     let mut breaks = vec![top];
     let mut extent = 0.0f32;
+    let mut forced_ok = true;
     let mut s = top;
     loop {
         let rest = bottom - s;
         let next = cands.partition_point(|c| c.top <= s + EPS);
-        if rest <= height + EPS || next >= cands.len() || breaks.len() >= max_cols {
+        let forced = (next < cands.len())
+            .then(|| {
+                cands[next..]
+                    .iter()
+                    .position(|c| c.forced)
+                    .map(|i| next + i)
+            })
+            .flatten();
+        if breaks.len() >= max_cols {
+            // No more columns: content stays in the last one, and a forced break past the
+            // cap could not be taken.
+            if forced.is_some() {
+                forced_ok = false;
+            }
             extent = extent.max(rest);
             break;
         }
-        let fits = cands[next..].partition_point(|c| c.prev_bottom <= s + height + EPS);
-        let pick = next + fits.saturating_sub(1);
+        if next >= cands.len() {
+            extent = extent.max(rest);
+            break;
+        }
+        // A forced break must be taken even when the content fits in one column.
+        if forced.is_none() && rest <= height + EPS {
+            extent = extent.max(rest);
+            break;
+        }
+        let last = forced.unwrap_or(cands.len() - 1);
+        let fits = cands[next..=last].partition_point(|c| c.prev_bottom <= s + height + EPS);
+        let pick = if fits > 0 { next + fits - 1 } else { next };
         extent = extent.max(cands[pick].prev_bottom - s);
         s = cands[pick].top;
         breaks.push(s);
@@ -232,6 +298,7 @@ fn fill(cands: &[Candidate], top: f32, bottom: f32, height: f32, max_cols: usize
     Fill {
         breaks,
         extent: non_negative(finite(extent)),
+        forced_ok,
     }
 }
 
@@ -239,14 +306,21 @@ fn fill(cands: &[Candidate], top: f32, bottom: f32, height: f32, max_cols: usize
 fn plan(input: &Input, fill_mode: ColumnFill, cands: &[Candidate]) -> (Vec<f32>, f32) {
     let total = non_negative(input.bottom - input.top);
     let n = input.columns.count.max(1);
+    // Forced breaks require at least one column per segment; more than `column-count` overflows
+    // into additional columns (up to `MAX_COLUMNS`).
+    let forced = cands.iter().filter(|c| c.forced).count().saturating_add(1);
+    let limit = n.max(forced).min(MAX_COLUMNS);
+    // One more column lets `fill` report that the content does not fit in `limit`.
+    let fill_limit = limit.saturating_add(1).min(MAX_COLUMNS);
     if let (Some(h), ColumnFill::Auto) = (input.height, fill_mode) {
         let f = fill(cands, input.top, input.bottom, h, MAX_COLUMNS);
         return (f.breaks, h);
     }
-    // Balance: the smallest height whose columns fit in `n` columns without overflowing.
+    // Balance: the smallest height whose columns fit in `limit` columns without overflowing
+    // and with every forced break taken.
     let fits = |h: f32| {
-        let f = fill(cands, input.top, input.bottom, h, n + 1);
-        (f.breaks.len() <= n && f.extent <= h + EPS).then_some(f)
+        let f = fill(cands, input.top, input.bottom, h, fill_limit);
+        (f.breaks.len() <= limit && f.forced_ok && f.extent <= h + EPS).then_some(f)
     };
     let upper = input.height.map_or(total, |h| h.min(total));
     if input.height.is_some() && fits(upper).is_none() {
@@ -267,7 +341,7 @@ fn plan(input: &Input, fill_mode: ColumnFill, cands: &[Candidate]) -> (Vec<f32>,
             lo = mid;
         }
     }
-    let f = fits(hi).unwrap_or_else(|| fill(cands, input.top, input.bottom, hi, n));
+    let f = fits(hi).unwrap_or_else(|| fill(cands, input.top, input.bottom, hi, limit));
     let height = input.height.unwrap_or(f.extent);
     (f.breaks, height)
 }

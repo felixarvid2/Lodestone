@@ -204,17 +204,37 @@ fn invalid_values_leave_a_single_column() {
 }
 
 #[test]
-fn break_properties_are_not_supported_and_ignored() {
+fn break_before_column_starts_a_new_column() {
+    // Three 20px blocks: normally two fill column 0 and one column 1, but the forced break
+    // before the second block puts it and the third in column 1.
     let f = render(
         "<!DOCTYPE html><style>body{margin:0}#c{width:300px;columns:2;column-gap:0}\
-         #c div{height:20px;background:#f00;break-before:column}</style>\
-         <div id=c><div></div><div></div></div>",
+         #c div{height:20px;background:#f00}#c #b{background:#00f;break-before:column}\
+         #c #g{background:#008000}</style>\
+         <div id=c><div></div><div id=b></div><div id=g></div></div>",
         400,
         100,
     );
-    // Still two columns side by side: `break-before` has no effect.
     assert_eq!(px(&f, 10, 10), RED);
-    assert_eq!(px(&f, 160, 10), RED);
+    assert_eq!(px(&f, 10, 30), WHITE, "column 0 holds only the first block");
+    assert_eq!(px(&f, 160, 10), BLUE, "column 1");
+    assert_eq!(px(&f, 160, 30), GREEN);
+    // A page break has no effect on screen: column 0 holds the first two blocks.
+    let f = render(
+        "<!DOCTYPE html><style>body{margin:0}#c{width:300px;columns:2;column-gap:0}\
+         #c div{height:20px;background:#f00}#c #b{background:#00f;break-before:page}\
+         #c #g{background:#008000}</style>\
+         <div id=c><div></div><div id=b></div><div id=g></div></div>",
+        400,
+        100,
+    );
+    assert_eq!(px(&f, 10, 10), RED);
+    assert_eq!(
+        px(&f, 10, 30),
+        BLUE,
+        "balanced: the second block stays in column 0"
+    );
+    assert_eq!(px(&f, 160, 10), GREEN);
 }
 
 #[test]

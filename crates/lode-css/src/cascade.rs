@@ -2860,6 +2860,21 @@ fn compute_element_into(
         Act::Value(Value::ColumnSpan(v)) => *v,
         Act::Initial | Act::Value(_) => crate::ColumnSpan::None,
     };
+    s.break_before = match act(cascaded, Prop::BreakBefore) {
+        Act::Inherit => parent.break_before,
+        Act::Value(Value::BreakBetween(v)) => *v,
+        Act::Initial | Act::Value(_) => crate::BreakBetween::Auto,
+    };
+    s.break_after = match act(cascaded, Prop::BreakAfter) {
+        Act::Inherit => parent.break_after,
+        Act::Value(Value::BreakBetween(v)) => *v,
+        Act::Initial | Act::Value(_) => crate::BreakBetween::Auto,
+    };
+    s.break_inside = match act(cascaded, Prop::BreakInside) {
+        Act::Inherit => parent.break_inside,
+        Act::Value(Value::BreakInside(v)) => *v,
+        Act::Initial | Act::Value(_) => crate::BreakInside::Auto,
+    };
     s.column_rule_style = match act(cascaded, Prop::ColumnRuleStyle) {
         Act::Inherit => parent.column_rule_style,
         Act::Value(Value::BorderStyle(v)) => *v,

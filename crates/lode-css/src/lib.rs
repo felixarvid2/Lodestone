@@ -921,6 +921,60 @@ pub enum ColumnSpan {
     All,
 }
 
+/// `break-before` and `break-after` (CSS Fragmentation 3 §3.1). Not inherited. There is no
+/// paged media here, so the page break keywords (`page`, `left`, `right`, `recto`, `verso` and
+/// `avoid-page`) have no effect on layout; `lode-layout`'s multicol module honours `column`,
+/// `always` and `all` as forced column breaks.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum BreakBetween {
+    /// Neither force nor forbid a break (initial).
+    #[default]
+    Auto,
+    /// Avoid a break.
+    Avoid,
+    /// Force a break.
+    Always,
+    /// Force a break in every fragmentation context.
+    All,
+    /// Avoid a page break (no effect without paged media).
+    AvoidPage,
+    /// Force a page break (no effect without paged media).
+    Page,
+    /// Force page break(s) to a left page (no effect without paged media).
+    Left,
+    /// Force page break(s) to a right page (no effect without paged media).
+    Right,
+    /// Force page break(s) to a recto page (no effect without paged media).
+    Recto,
+    /// Force page break(s) to a verso page (no effect without paged media).
+    Verso,
+    /// Avoid a column break.
+    AvoidColumn,
+    /// Force a column break.
+    Column,
+    /// Avoid a region break (no effect: there are no regions).
+    AvoidRegion,
+    /// Force a region break (no effect: there are no regions).
+    Region,
+}
+
+/// `break-inside` (CSS Fragmentation 3 §3.2). Not inherited. The `avoid*` values are parsed
+/// and computed but `lode-layout`'s multicol module does not avoid breaks inside the box yet.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum BreakInside {
+    /// Breaks are allowed (initial).
+    #[default]
+    Auto,
+    /// Avoid a break inside the box.
+    Avoid,
+    /// Avoid a page break inside the box (no effect without paged media).
+    AvoidPage,
+    /// Avoid a column break inside the box.
+    AvoidColumn,
+    /// Avoid a region break inside the box (no effect: there are no regions).
+    AvoidRegion,
+}
+
 /// `justify-content` (the CSS Box Alignment 3 values that apply to flex and grid containers).
 /// `left`, `right` and the `safe` / `unsafe` keywords are not supported (invalid). `Start` / `End` are the start and end of the main axis in the
 /// writing direction (they differ from `FlexStart` / `FlexEnd` in the `-reverse` directions).
@@ -3350,6 +3404,12 @@ pub struct ComputedStyle {
     pub column_fill: ColumnFill,
     /// `column-span` (not inherited).
     pub column_span: ColumnSpan,
+    /// `break-before` (not inherited).
+    pub break_before: BreakBetween,
+    /// `break-after` (not inherited).
+    pub break_after: BreakBetween,
+    /// `break-inside` (not inherited; not applied in layout yet).
+    pub break_inside: BreakInside,
     /// `order` of a flex item (not inherited, initial 0).
     pub order: i32,
     /// `flex-grow`, a finite number >= 0 (not inherited; only used by flex items).
@@ -3821,6 +3881,9 @@ impl Default for ComputedStyle {
             column_rule_color: Color::BLACK,
             column_fill: ColumnFill::Balance,
             column_span: ColumnSpan::None,
+            break_before: BreakBetween::Auto,
+            break_after: BreakBetween::Auto,
+            break_inside: BreakInside::Auto,
             grid_template_columns: Vec::new(),
             grid_template_rows: Vec::new(),
             grid_columns_extra: None,

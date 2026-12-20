@@ -1,5 +1,7 @@
-//! Multi-column properties (CSS Multicol 1): `column-count`, `column-width`, `columns`,
-//! `column-rule*` and `column-fill`: parsing, invalid values, the shorthands and the cascade.
+//! Multi-column and fragmentation properties (CSS Multicol 1, CSS Fragmentation 3):
+//! `column-count`, `column-width`, `columns`, `column-rule*`, `column-fill`, `column-span`,
+//! `break-before` / `break-after` / `break-inside` (and the legacy `page-break-*` aliases):
+//! parsing, invalid values, the shorthands and the cascade.
 
 use lode_css::*;
 use lode_dom::{Attribute, Document, NodeId};
@@ -208,10 +210,12 @@ fn var_in_columns_shorthand() {
 }
 
 #[test]
-fn unsupported_multicol_properties_are_ignored() {
-    // `column-span`, `break-*`, `orphans` and `widows` are not implemented: unknown, so dropped.
+fn orphans_and_widows_are_still_ignored() {
+    // `orphans` and `widows` are not implemented: unknown, so dropped.
     let s = one("column-span: all; break-inside: avoid; orphans: 3; widows: 3; columns: 2");
     assert_eq!(s.column_count, Some(2));
+    assert_eq!(s.column_span, ColumnSpan::All);
+    assert_eq!(s.break_inside, BreakInside::Avoid);
 }
 
 #[test]
@@ -249,4 +253,284 @@ fn column_span_is_not_inherited_but_inherit_works() {
     let styles = compute_styles(&d, &[]);
     assert_eq!(styles.get(c).unwrap().column_span, ColumnSpan::None);
     assert_eq!(styles.get(i).unwrap().column_span, ColumnSpan::All);
+}
+
+#[test]
+fn break_between_values_parse_compute_and_serialize() {
+    let auto = one("color: red");
+    assert_eq!(auto.break_before, BreakBetween::Auto);
+    assert_eq!(auto.break_after, BreakBetween::Auto);
+    assert_eq!(auto.break_inside, BreakInside::Auto);
+    for (css, want) in [
+        ("auto", BreakBetween::Auto),
+        ("avoid", BreakBetween::Avoid),
+        ("always", BreakBetween::Always),
+        ("all", BreakBetween::All),
+        ("avoid-page", BreakBetween::AvoidPage),
+        ("page", BreakBetween::Page),
+        ("left", BreakBetween::Left),
+        ("right", BreakBetween::Right),
+        ("recto", BreakBetween::Recto),
+        ("verso", BreakBetween::Verso),
+        ("avoid-column", BreakBetween::AvoidColumn),
+        ("column", BreakBetween::Column),
+        ("avoid-region", BreakBetween::AvoidRegion),
+        ("region", BreakBetween::Region),
+    ] {
+        let s = one(&format!("break-before: {css}; break-after: {css}"));
+        assert_eq!(s.break_before, want, "break-before: {css}");
+        assert_eq!(s.break_after, want, "break-after: {css}");
+        let upper = css.to_ascii_uppercase();
+        let s = one(&format!("break-before: {upper}; break-after: {upper}"));
+        assert_eq!(s.break_before, want, "break-before: {upper}");
+        assert_eq!(s.break_after, want, "break-after: {upper}");
+        let name = match want {
+            BreakBetween::Auto => "auto",
+            BreakBetween::Avoid => "avoid",
+            BreakBetween::Always => "always",
+            BreakBetween::All => "all",
+            BreakBetween::AvoidPage => "avoid-page",
+            BreakBetween::Page => "page",
+            BreakBetween::Left => "left",
+            BreakBetween::Right => "right",
+            BreakBetween::Recto => "recto",
+            BreakBetween::Verso => "verso",
+            BreakBetween::AvoidColumn => "avoid-column",
+            BreakBetween::Column => "column",
+            BreakBetween::AvoidRegion => "avoid-region",
+            BreakBetween::Region => "region",
+        };
+        assert_eq!(
+            computed_property_value(&s, "break-before", None).as_deref(),
+            Some(name)
+        );
+        assert_eq!(
+            computed_property_value(&s, "break-after", None).as_deref(),
+            Some(name)
+        );
+    }
+    for bad in [
+        "within",
+        "avoid-line",
+        "always-page",
+        "auto avoid",
+        "page-break",
+        "",
+        "1",
+    ] {
+        let s = one(&format!("break-before: column; break-before: {bad}"));
+        assert_eq!(s.break_before, BreakBetween::Column, "break-before: {bad}");
+        let s = one(&format!("break-after: column; break-after: {bad}"));
+        assert_eq!(s.break_after, BreakBetween::Column, "break-after: {bad}");
+    }
+}
+
+#[test]
+fn break_inside_values_parse_compute_and_serialize() {
+    for (css, want, name) in [
+        ("auto", BreakInside::Auto, "auto"),
+        ("avoid", BreakInside::Avoid, "avoid"),
+        ("avoid-page", BreakInside::AvoidPage, "avoid-page"),
+        ("avoid-column", BreakInside::AvoidColumn, "avoid-column"),
+        ("avoid-region", BreakInside::AvoidRegion, "avoid-region"),
+    ] {
+        let s = one(&format!("break-inside: {css}"));
+        assert_eq!(s.break_inside, want, "{css}");
+        assert_eq!(
+            computed_property_value(&s, "break-inside", None).as_deref(),
+            Some(name)
+        );
+    }
+    for bad in [
+        "column",
+        "always",
+        "all",
+        "page",
+        "left",
+        "avoid-line",
+        "",
+        "1",
+    ] {
+        let s = one(&format!("break-inside: avoid; break-inside: {bad}"));
+        assert_eq!(s.break_inside, BreakInside::Avoid, "break-inside: {bad}");
+    }
+}
+
+#[test]
+fn legacy_page_break_aliases() {
+    for (css, want) in [
+        ("auto", BreakBetween::Auto),
+        ("always", BreakBetween::Always),
+        ("avoid", BreakBetween::Avoid),
+        ("left", BreakBetween::Left),
+        ("right", BreakBetween::Right),
+    ] {
+        let s = one(&format!(
+            "page-break-before: {css}; page-break-after: {css}"
+        ));
+        assert_eq!(s.break_before, want, "page-break-before: {css}");
+        assert_eq!(s.break_after, want, "page-break-after: {css}");
+    }
+    // The legacy properties accept only their own values.
+    for bad in [
+        "page",
+        "recto",
+        "verso",
+        "column",
+        "avoid-column",
+        "always page",
+        "",
+        "1",
+    ] {
+        let s = one(&format!(
+            "page-break-before: left; page-break-before: {bad}"
+        ));
+        assert_eq!(
+            s.break_before,
+            BreakBetween::Left,
+            "page-break-before: {bad}"
+        );
+    }
+    let s = one("page-break-inside: avoid");
+    assert_eq!(s.break_inside, BreakInside::Avoid);
+    assert_eq!(
+        one("page-break-inside: auto").break_inside,
+        BreakInside::Auto
+    );
+    for bad in ["column", "always", "left", "avoid-column", "1", ""] {
+        let s = one(&format!(
+            "page-break-inside: avoid; page-break-inside: {bad}"
+        ));
+        assert_eq!(
+            s.break_inside,
+            BreakInside::Avoid,
+            "page-break-inside: {bad}"
+        );
+    }
+    // `inherit` works on the aliases like on the canonical properties.
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let p = el(
+        &mut d,
+        body,
+        "div",
+        &[(
+            "style",
+            "break-before: column; break-after: avoid; break-inside: avoid-column",
+        )],
+    );
+    let c = el(
+        &mut d,
+        p,
+        "div",
+        &[(
+            "style",
+            "page-break-before: inherit; page-break-after: inherit; page-break-inside: inherit",
+        )],
+    );
+    let styles = compute_styles(&d, &[]);
+    let c = styles.get(c).unwrap();
+    assert_eq!(c.break_before, BreakBetween::Column);
+    assert_eq!(c.break_after, BreakBetween::Avoid);
+    assert_eq!(c.break_inside, BreakInside::AvoidColumn);
+}
+
+#[test]
+fn break_properties_are_not_inherited_but_inherit_works() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let p = el(
+        &mut d,
+        body,
+        "div",
+        &[(
+            "style",
+            "break-before: column; break-after: page; break-inside: avoid",
+        )],
+    );
+    let c = el(&mut d, p, "div", &[]);
+    let i = el(
+        &mut d,
+        p,
+        "div",
+        &[(
+            "style",
+            "break-before: inherit; break-after: inherit; break-inside: inherit",
+        )],
+    );
+    let styles = compute_styles(&d, &[]);
+    let c = styles.get(c).unwrap();
+    assert_eq!(c.break_before, BreakBetween::Auto);
+    assert_eq!(c.break_after, BreakBetween::Auto);
+    assert_eq!(c.break_inside, BreakInside::Auto);
+    let i = styles.get(i).unwrap();
+    assert_eq!(i.break_before, BreakBetween::Column);
+    assert_eq!(i.break_after, BreakBetween::Page);
+    assert_eq!(i.break_inside, BreakInside::Avoid);
+}
+
+#[test]
+fn break_properties_support_feature_queries() {
+    for query in [
+        "(break-before: auto)",
+        "(break-before: avoid)",
+        "(break-before: always)",
+        "(break-before: all)",
+        "(break-before: avoid-page)",
+        "(break-before: page)",
+        "(break-before: left)",
+        "(break-before: right)",
+        "(break-before: recto)",
+        "(break-before: verso)",
+        "(break-before: avoid-column)",
+        "(break-before: column)",
+        "(break-before: avoid-region)",
+        "(break-before: region)",
+        "(break-after: column)",
+        "(break-inside: auto)",
+        "(break-inside: avoid)",
+        "(break-inside: avoid-page)",
+        "(break-inside: avoid-column)",
+        "(break-inside: avoid-region)",
+        "(page-break-before: always)",
+        "(page-break-after: left)",
+        "(page-break-inside: avoid)",
+    ] {
+        assert!(css_supports(query, None), "{query}");
+    }
+    for query in [
+        "(break-before: within)",
+        "(break-after: avoid-line)",
+        "(break-inside: column)",
+        "(break-inside: always)",
+        "(page-break-before: page)",
+        "(page-break-before: column)",
+        "(page-break-inside: left)",
+        "(page-break-inside: always)",
+    ] {
+        assert!(!css_supports(query, None), "{query}");
+    }
+}
+
+#[test]
+fn break_property_parsing_is_bounded() {
+    // Many keywords, a long list of tokens and a huge identifier are all invalid and leave the
+    // previous value in place, without unbounded work.
+    let many = "column ".repeat(2000);
+    let s = one(&format!("break-before: column; break-before: {many}"));
+    assert_eq!(s.break_before, BreakBetween::Column);
+    let long = format!("a{}", "b".repeat(100_000));
+    let s = one(&format!(
+        "break-after: avoid; break-after: {long}; break-inside: avoid; break-inside: {long}"
+    ));
+    assert_eq!(s.break_after, BreakBetween::Avoid);
+    assert_eq!(s.break_inside, BreakInside::Avoid);
+    let s = one(&format!(
+        "page-break-before: right; page-break-before: {many}"
+    ));
+    assert_eq!(s.break_before, BreakBetween::Right);
 }
