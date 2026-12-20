@@ -578,7 +578,7 @@ impl Page {
             .script
             .as_ref()
             .is_some_and(|s| s.blocks_wheel(&self.document))
-            && !self.has_viewport_effects
+            && !self.paint_follows_scroll()
             && (self.bar_items == 0 || !self.viewport_bar_moves())
             && !self.snaps.snaps_viewport()
             && self.wheel_regions().is_some()
@@ -603,37 +603,107 @@ impl Page {
     /// px) of each scroll container the user can scroll, and the visible border box of each
     /// `<iframe>` (its document takes the wheel first). `None` when one is placed where a
     /// compositor cannot tell (under a transform or in a `position: fixed` box), or past
-    /// [`MAX_WHEEL_REGIONS`].
-    pub(crate) fn wheel_regions(&self) -> Option<Vec<lode_layout::Rect>> {
+    /// [`MAX_WHEEL_REGIONS`]. A container is left out when neither it nor a container around
+    /// it can take a vertical wheel ([`takes_vertical_wheel`](Self::takes_vertical_wheel)):
+    /// the view would pass such a wheel on to the page, and a compositor only takes vertical
+    /// wheels. A box in a sticky box the rasterizer places comes with that box's shift
+    /// ([`sticky_of`](Self::sticky_of)): it is that much lower.
+    pub(crate) fn wheel_regions(&self) -> Option<Vec<(lode_layout::Rect, RegionSpace)>> {
         let mut out = Vec::new();
         let boxes = self
             .scrollers
             .iter()
             .filter(|(_, c)| c.user_x || c.user_y)
+            .filter(|(node, _)| {
+                self.container_chain(**node, false)
+                    .into_iter()
+                    .any(|n| self.takes_vertical_wheel(n))
+            })
             .map(|(node, _)| (node, self.frames.get(node)));
         // An iframe without a box takes no wheel.
         let frames = self.frame_boxes.iter().map(|(node, f)| (node, Some(f)));
         for (node, f) in boxes.chain(frames) {
             let f = f?;
-            let fixed = std::iter::once(*node)
-                .chain(self.document.ancestors(*node))
-                .any(|n| {
-                    self.styles
-                        .get(n)
-                        .is_some_and(|s| s.position == lode_css::Position::Fixed)
-                });
-            if f.transformed || fixed || out.len() == MAX_WHEEL_REGIONS {
+            if out.len() == MAX_WHEEL_REGIONS {
                 return None;
             }
-            let r = match f.clip {
-                Some(clip) => intersect_rect(f.port, clip),
-                None => f.port,
+            let (r, space) = if f.transformed || self.in_fixed(*node) {
+                // The bounds of the transformed box, in the viewport for a fixed one; its
+                // clips are left out (they may be in another space), which can only give the
+                // view more wheels.
+                let (m, fixed) = (*self.region_spaces.get(node)?)?;
+                let r = m.bounds_rect(f.port)?;
+                let space = if fixed {
+                    RegionSpace::Viewport
+                } else {
+                    self.sticky_of(*node)
+                        .map_or(RegionSpace::Document, RegionSpace::Sticky)
+                };
+                (r, space)
+            } else {
+                let r = match f.clip {
+                    Some(clip) => intersect_rect(f.port, clip),
+                    None => f.port,
+                };
+                let space = self
+                    .sticky_of(*node)
+                    .map_or(RegionSpace::Document, RegionSpace::Sticky);
+                (r, space)
             };
             if r.width > 0.0 && r.height > 0.0 {
-                out.push(r);
+                out.push((r, space));
             }
         }
         Some(out)
+    }
+
+    /// Whether `node` or an ancestor is `position: fixed`.
+    pub(crate) fn in_fixed(&self, node: NodeId) -> bool {
+        std::iter::once(node)
+            .chain(self.document.ancestors(node))
+            .any(|n| {
+                self.styles
+                    .get(n)
+                    .is_some_and(|s| s.position == lode_css::Position::Fixed)
+            })
+    }
+
+    /// The shift of the sticky box around `node` (or `node` itself) when the rasterizer places
+    /// it ([`lode_layout::viewport_for_compositor`]): what it paints is that much lower than
+    /// the tree has it.
+    pub(crate) fn sticky_of(&self, node: NodeId) -> Option<lode_layout::StickyShift> {
+        if self.sticky_shifts.is_empty() {
+            return None;
+        }
+        std::iter::once(node)
+            .chain(self.document.ancestors(node))
+            .find_map(|n| self.sticky_shifts.get(&n).copied())
+    }
+
+    /// Whether a vertical wheel over scroll container `node` can stop there rather than chain on
+    /// to the page ([`View::scroll_chain`]): the user can scroll it vertically and it can move,
+    /// or its `overscroll-behavior-y` keeps the wheel at its end.
+    pub(crate) fn takes_vertical_wheel(&self, node: NodeId) -> bool {
+        self.scrollers.get(&node).is_some_and(|c| {
+            c.user_y
+                && (c.max_y() > 0.0
+                    || overscroll_of(&self.styles, node).1 != OverscrollBehavior::Auto)
+        })
+    }
+
+    /// Whether the embedder places something for `node` by the tree apart from its paint, so a
+    /// sticky box around it must be placed by the paint
+    /// ([`lode_layout::viewport_for_compositor`]): an `<iframe>` (its document, bars and wheel
+    /// region) or the focused element (a text field's caret). Scroll containers are not: their
+    /// bars and wheel regions move with the sticky box ([`sticky_of`](Self::sticky_of)).
+    pub(crate) fn placed_by_tree(&self, frames: &HashSet<NodeId>, node: NodeId) -> bool {
+        frames.contains(&node) || self.document.focus() == Some(node)
+    }
+
+    /// Whether the display list depends on the vertical scroll offset, so a scroll paints again:
+    /// sticky boxes the last paint placed for its offset, or `content-visibility: auto` boxes.
+    pub(crate) fn paint_follows_scroll(&self) -> bool {
+        self.has_viewport_effects && !self.sticky_on_raster
     }
 
     /// The viewport's scrollbar is painted for the current offset and a compositor cannot move
@@ -651,7 +721,7 @@ impl Page {
         if !(bar.vertical
             && bar.clip.is_none()
             && bar.track_color.a == 0
-            && !self.has_viewport_effects
+            && !self.paint_follows_scroll()
             && self.bar_items > 0)
         {
             return None;
@@ -742,6 +812,64 @@ impl Page {
         }
         out
     }
+}
+
+/// Where a wheel region ([`Page::wheel_regions`]) is: in the document, lower by a sticky box's
+/// shift, or in the viewport (in a fixed box).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum RegionSpace {
+    Document,
+    Sticky(lode_layout::StickyShift),
+    Viewport,
+}
+
+/// Where a box is painted: the matrix from the tree's coordinates to document px, or to
+/// viewport px when it is in a fixed box (`true`).
+pub(crate) type PaintSpace = (lode_paint::Matrix, bool);
+
+/// The [`PaintSpace`] of the box of each of `nodes` in `tree` (the last box of an element with
+/// several), `None` for one under a transform that cannot be painted.
+pub(crate) fn paint_spaces(
+    tree: &LayoutTree,
+    nodes: &HashSet<NodeId>,
+) -> HashMap<NodeId, Option<PaintSpace>> {
+    use lode_paint::Matrix;
+    let mut out = HashMap::new();
+    // (box, document position of its parent's content-box origin, the parent's space)
+    let mut stack: Vec<(&LayoutBox, Point, Option<PaintSpace>)> = tree
+        .root
+        .iter()
+        .map(|b| (b, Point::default(), Some((Matrix::IDENTITY, false))))
+        .collect();
+    while let Some((b, frame, parent)) = stack.pop() {
+        // A fixed box is placed against the viewport.
+        let base = if b.style.position == lode_css::Position::Fixed {
+            Some((Matrix::IDENTITY, true))
+        } else {
+            parent
+        };
+        let space = if b.style.transform.is_empty() {
+            base
+        } else {
+            let bb = lode_layout::placed(b, frame).border_box();
+            base.and_then(|(m, fixed)| {
+                lode_paint::transform::box_matrix(&b.style, bb).map(|t| (m.compose(t), fixed))
+            })
+        };
+        if let Some(n) = b.node.filter(|n| nodes.contains(n)) {
+            out.insert(n, space);
+        }
+        let own = lode_layout::content_origin(b, frame);
+        for line in b.lines.iter().rev() {
+            for a in line.atomics.iter().rev() {
+                stack.push((&a.layout, own, space));
+            }
+        }
+        for c in b.children.iter().rev() {
+            stack.push((c, own, space));
+        }
+    }
+    out
 }
 
 pub(crate) fn moves(off: f32, max: f32, delta: f32) -> bool {

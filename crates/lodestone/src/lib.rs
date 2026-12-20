@@ -142,6 +142,7 @@ pub use lode_html::Encoding;
 pub use lode_js::ConsoleLevel;
 pub use lode_layout::LayoutTimings;
 pub use lode_layout::Rect;
+pub use lode_layout::StickyShift;
 pub use pointer::{Cursor, Modifiers, OpenDisposition, PointerButton};
 pub use scroll::MAX_WHEEL_REGIONS;
 pub use scrollbar::{MAX_SCROLLBAR_BOXES, MIN_THUMB, ScrollbarInfo, THICKNESS, THIN_THICKNESS};
@@ -951,6 +952,14 @@ pub struct PaintSnapshot {
     /// containers the user can scroll, in document CSS px (they move with the page). A wheel
     /// over one goes to the view, which scrolls the box (or chains to the page).
     pub wheel_regions: Vec<Rect>,
+    /// Like [`wheel_regions`](Self::wheel_regions), for boxes inside a sticky box the
+    /// rasterizer places: each is lower by the shift for the offset the page is at
+    /// ([`StickyShift::at`]).
+    pub sticky_wheel_regions: Vec<(Rect, StickyShift)>,
+    /// Like [`wheel_regions`](Self::wheel_regions), for boxes in a `position: fixed` box, in
+    /// viewport CSS px (they stay where they are when the page scrolls). A box under a transform
+    /// is given by the bounds of its transformed padding box.
+    pub viewport_wheel_regions: Vec<Rect>,
     /// With a [`scroll_limit`](Self::scroll_limit): `Some(page)` when the scroll keys may
     /// scroll the page on the compositor too, `page` being the CSS px of PageDown and Space
     /// (ArrowDown is [`KEY_LINE_PX`], Home and End go to the ends). Nothing has focus, the
@@ -971,6 +980,8 @@ impl fmt::Debug for PaintSnapshot {
             .field("thumb", &self.thumb)
             .field("scroll_limit", &self.scroll_limit)
             .field("wheel_regions", &self.wheel_regions.len())
+            .field("sticky_wheel_regions", &self.sticky_wheel_regions.len())
+            .field("viewport_wheel_regions", &self.viewport_wheel_regions.len())
             .field("key_page", &self.key_page)
             .finish()
     }
@@ -1049,6 +1060,16 @@ struct Page {
     /// list, index and hit map are rebuilt from [`lode_layout::viewport_for_paint`] when the scroll
     /// position changes, so painting and hit testing see the same geometry.
     has_viewport_effects: bool,
+    /// The last paint left the sticky boxes to the rasterizer
+    /// ([`lode_layout::viewport_for_compositor`]): the display list, its index and the hit map
+    /// are right at any vertical scroll offset, and a scroll does not paint again.
+    sticky_on_raster: bool,
+    /// The shifts of the sticky boxes the rasterizer places (empty unless
+    /// `sticky_on_raster`), by element.
+    sticky_shifts: std::collections::HashMap<lode_dom::NodeId, lode_layout::StickyShift>,
+    /// For the scroll containers and `<iframe>` boxes under a transform or in a fixed box:
+    /// where they are painted ([`scroll::paint_spaces`]).
+    region_spaces: std::collections::HashMap<lode_dom::NodeId, Option<scroll::PaintSpace>>,
     /// The scroll containers of `layout` by element, see [`scroll`].
     smooth: smooth::Scrolls,
     scrollers: std::collections::HashMap<lode_dom::NodeId, lode_layout::ScrollContainer>,
@@ -1245,13 +1266,36 @@ impl Page {
         let scrolled = (!self.offsets.is_empty())
             .then(|| lode_layout::apply_scroll(&self.layout, &self.offsets));
         let tree = scrolled.as_ref().unwrap_or(&self.layout);
+        // Sticky boxes are left to the rasterizer when the layout allows it and no caret (which
+        // is placed by the tree, outside the box's paint) can be inside one: the focused
+        // element must be outside them (`Page::placed_by_tree`), and an editing host, whose
+        // caret can be anywhere in it, keeps them on the paint.
+        let mut shifts = None;
+        let deferrable = !self.document.design_mode()
+            && !self
+                .document
+                .focus()
+                .is_some_and(|f| self.document.edit_host(f).is_some());
         let sticky = self.has_viewport_effects.then(|| {
             let at = lode_layout::Point {
                 x: 0.0,
                 y: scroll_y,
             };
-            lode_layout::viewport_for_paint(tree, at)
+            let frames = self.subframes.nodes().collect();
+            let outside = |n| self.placed_by_tree(&frames, n);
+            match deferrable
+                .then(|| lode_layout::viewport_for_compositor(tree, at, &outside))
+                .flatten()
+            {
+                Some((tree, s)) => {
+                    shifts = Some(s);
+                    tree
+                }
+                None => lode_layout::viewport_for_paint(tree, at),
+            }
         });
+        self.sticky_on_raster = shifts.is_some();
+        self.sticky_shifts = shifts.unwrap_or_default();
         let tree = sticky.as_ref().unwrap_or(tree);
         // For the bars, and for a compositor's wheel regions (`Page::wheel_regions`).
         if !self.scroll_order.is_empty()
@@ -1266,10 +1310,24 @@ impl Page {
         } else {
             lode_layout::box_frames(tree, &self.subframes.nodes().collect())
         };
-        let (mut list, hits) = lode_paint::build_display_list_with_frames(
+        // Where the transformed and fixed boxes among them are painted.
+        let moved: std::collections::HashSet<lode_dom::NodeId> = self
+            .frames
+            .iter()
+            .chain(&self.frame_boxes)
+            .filter(|&(n, f)| f.transformed || self.in_fixed(*n))
+            .map(|(n, _)| *n)
+            .collect();
+        self.region_spaces = if moved.is_empty() {
+            Default::default()
+        } else {
+            scroll::paint_spaces(tree, &moved)
+        };
+        let (mut list, hits) = lode_paint::build_display_list_with_sticky(
             tree,
             &self.images.backgrounds,
             &self.subframes.paint_map(),
+            &self.sticky_shifts,
         );
         if let Some(item) = forms::caret_item(&self.document, &self.styles, tree)
             .or_else(|| interaction::edit_caret(&self.document, &self.styles, tree))
@@ -2414,16 +2472,31 @@ impl View {
         } else {
             lode_layout::apply_scroll(&expected, &page.offsets)
         };
-        let painted = if lode_layout::has_viewport_effects(&scrolled) {
-            let at = lode_layout::Point {
-                x: 0.0,
-                y: self.scroll_y,
-            };
-            lode_layout::viewport_for_paint(&scrolled, at)
-        } else {
-            scrolled
+        let at = lode_layout::Point {
+            x: 0.0,
+            y: self.scroll_y,
         };
-        let from_scratch = lode_paint::build_display_list(&painted);
+        let frames = page.subframes.nodes().collect();
+        let outside = |n| page.placed_by_tree(&frames, n);
+        let deferred = page
+            .sticky_on_raster
+            .then(|| lode_layout::viewport_for_compositor(&scrolled, at, &outside))
+            .flatten();
+        let from_scratch = match deferred {
+            Some((painted, shifts)) => {
+                lode_paint::build_display_list_with_sticky(
+                    &painted,
+                    &Default::default(),
+                    &Default::default(),
+                    &shifts,
+                )
+                .0
+            }
+            None if lode_layout::has_viewport_effects(&scrolled) => {
+                lode_paint::build_display_list(&lode_layout::viewport_for_paint(&scrolled, at))
+            }
+            None => lode_paint::build_display_list(&scrolled),
+        };
         if *page.display_list != from_scratch {
             return Err(format!(
                 "the kept display list differs from one built from scratch: {}",
@@ -2805,7 +2878,7 @@ impl View {
         if self.scroll_y != before {
             let scroll_y = self.scroll_y;
             if let Some(page) = self.page.as_mut() {
-                if page.has_viewport_effects {
+                if page.paint_follows_scroll() {
                     page.rebuild_paint(scroll_y);
                     self.counters.display_list_builds += 1;
                 } else {
@@ -3068,7 +3141,8 @@ impl View {
             .page
             .as_ref()
             .filter(|p| p.render_block.is_none())
-            .map(|page| PaintSnapshot {
+            .map(|page| (page, page.wheel_regions().unwrap_or_default()))
+            .map(|(page, regions)| PaintSnapshot {
                 list: page.display_list.clone(),
                 fonts: page.fonts.ctx.clone(),
                 width,
@@ -3078,10 +3152,26 @@ impl View {
                 scroll_y,
                 // Sticky boxes and scrollbars are placed in the list for this scroll offset,
                 // except a thumb the compositor can move.
-                scroll_dependent: page.has_viewport_effects || page.viewport_bar_moves(),
+                scroll_dependent: page.paint_follows_scroll() || page.viewport_bar_moves(),
                 thumb: page.viewport_thumb(),
                 scroll_limit: page.compositor_scrollable().then_some(max_scroll),
-                wheel_regions: page.wheel_regions().unwrap_or_default(),
+                wheel_regions: regions
+                    .iter()
+                    .filter(|(_, s)| *s == scroll::RegionSpace::Document)
+                    .map(|&(r, _)| r)
+                    .collect(),
+                sticky_wheel_regions: regions
+                    .iter()
+                    .filter_map(|&(r, s)| match s {
+                        scroll::RegionSpace::Sticky(shift) => Some((r, shift)),
+                        _ => None,
+                    })
+                    .collect(),
+                viewport_wheel_regions: regions
+                    .iter()
+                    .filter(|(_, s)| *s == scroll::RegionSpace::Viewport)
+                    .map(|&(r, _)| r)
+                    .collect(),
                 key_page: (page.compositor_scrollable() && page.compositor_keys())
                     .then(|| self.key_page_px(&[])),
             });
@@ -4345,6 +4435,9 @@ impl View {
             display_index: lode_paint::DisplayIndex::default(),
             hit_map: lode_paint::HitMap::default(),
             has_viewport_effects,
+            sticky_on_raster: false,
+            sticky_shifts: std::collections::HashMap::new(),
+            region_spaces: std::collections::HashMap::new(),
             scrollers: Default::default(),
             snaps: Default::default(),
             smooth: Default::default(),

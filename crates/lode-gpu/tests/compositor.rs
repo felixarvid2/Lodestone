@@ -303,11 +303,139 @@ fn a_fixed_header_stays_put_while_the_page_scrolls() {
 }
 
 #[test]
-fn sticky_boxes_make_the_page_paint_on_the_main_thread() {
+fn a_sticky_header_and_footer_stick_on_the_compositor() {
+    // A header that sticks to the top until its section ends, a footer that sticks to the
+    // bottom until its place in flow comes into view, and content painted above the header
+    // after it (a positioned box), so the layers keep the paint order.
+    let html = r#"<!doctype html>
+<style>
+  body { margin: 0; font: 14px sans-serif; background: #fff }
+  section { margin: 6px }
+  h2 { position: sticky; top: 4px; height: 30px; margin: 0; background: #36c; color: #fff }
+  .row { height: 70px; margin: 6px 0; background: linear-gradient(#fc3, #f63) }
+  .over { position: relative; z-index: 1; height: 20px; background: #0a0 }
+  footer { position: sticky; bottom: 0; height: 24px; background: #a3c8 }
+</style>
+<section><h2>First</h2><div class=row></div><div class=over></div><div class=row></div>
+<div class=row></div><div class=row></div></section>
+<section><h2>Second</h2><div class=row></div><div class=row></div><div class=row></div></section>
+<footer>Footer</footer><div class=row></div>
+"#;
+    sticky_page_scrolls_on_the_compositor(view(300, 200, 1.0, html), 3);
+    // In a box that clips only horizontally (`overflow-x: clip`, which keeps sticky boxes
+    // sticking to the viewport), with a fixed box too: the layers are drawn in the clip again.
+    let clipped = format!(
+        "<div style='overflow-x:clip'>{html}<div style='position:fixed;bottom:30px;left:20px;\
+         width:40px;height:20px;background:#0c0'></div></div>"
+    );
+    sticky_page_scrolls_on_the_compositor(view(300, 200, 1.0, &clipped), 3);
+}
+
+#[test]
+fn a_scrollable_box_in_a_sticky_header_moves_with_it_on_the_compositor() {
+    // The box's bar is painted in a sticky group of its own, with the header's shift (the page
+    // has no bar of its own, which the view would paint for each offset).
+    let html = "<!doctype html><html style='scrollbar-width:none'><body style='margin:0'>\
+        <div style='position:sticky;top:0;background:#36c;padding:4px'>\
+        <div style='overflow:auto;height:60px;width:150px;background:#fff'>\
+        <div style='height:300px;background:linear-gradient(#fc3,#f63)'>menu</div></div></div>\
+        <div style='height:900px;background:linear-gradient(#cfc,#99f)'></div></body></html>";
+    let engine = Engine::new(EngineConfig {
+        show_scrollbars: true,
+        ..EngineConfig::default()
+    });
+    let mut v = engine.create_view(
+        ViewConfig {
+            width: 300,
+            height: 200,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    v.load_html(html, Url::parse("https://gpu.test/").unwrap());
+    v.drain_events();
+    let s = v.paint_snapshot().expect("a page");
+    assert!(s.wheel_regions.is_empty(), "{s:?}");
+    assert_eq!(s.sticky_wheel_regions.len(), 1, "{s:?}");
+    let (r, _) = s.sticky_wheel_regions[0];
+    assert_eq!((r.x, r.y, r.width, r.height), (4.0, 4.0, 150.0, 60.0));
+    sticky_page_scrolls_on_the_compositor(v, 2);
+    // In a fixed box, the bar is in a fixed group of its own, a viewport layer.
+    let html = html.replace("position:sticky", "position:fixed;width:200px");
+    let mut v = engine.create_view(
+        ViewConfig {
+            width: 300,
+            height: 200,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    v.load_html(&html, Url::parse("https://gpu.test/").unwrap());
+    v.drain_events();
+    let s = v.paint_snapshot().expect("a page");
+    assert_eq!(s.viewport_wheel_regions.len(), 1, "{s:?}");
+    sticky_page_scrolls_on_the_compositor(v, 0);
+}
+
+/// Scrolls a page with `sticky` sticky layers through its offsets on the compositor, checking
+/// each frame against the view's and against the scene's reference frame, and that neither the
+/// view nor the compositor paints again.
+fn sticky_page_scrolls_on_the_compositor(mut v: View, sticky: usize) {
+    let (scene, vp, fonts) = scene_of(&mut v);
+    let kinds: Vec<_> = scene.plan().layers.iter().map(|l| l.kind).collect();
+    assert_eq!(scene.plan().mode, Mode::Threaded, "{kinds:?}");
+    assert_eq!(
+        kinds.iter().filter(|k| **k == LayerKind::Sticky).count(),
+        sticky,
+        "{kinds:?}"
+    );
+    let first = v.paint_snapshot().expect("a page");
+    let (list, max) = (
+        first.list,
+        first.scroll_limit.expect("a compositor page") as i32,
+    );
+    let mut c = compositor();
+    // Every layer's tiles for every offset, so that nothing is painted again.
+    c.set_tile_budget(1024);
+    c.set_scene(scene);
+    c.render(&fonts, vp, 4 * TILE_SIZE).unwrap();
+    let uploaded = c.stats().tiles_uploaded;
+    // The last offset is the bottom, where the footer is at its place in flow.
+    for dy in [0, 37, 120, 333, 410, 520, max] {
+        v.send_input(InputEvent::Wheel {
+            delta_y: dy as f32 - v.scroll_y(),
+        });
+        let reference = cpu(&mut v);
+        // The view scrolled without painting again: the list holds at every offset.
+        let now = v.paint_snapshot().expect("a page");
+        assert!(Arc::ptr_eq(&now.list, &list), "scroll {dy}");
+        assert!(!now.scroll_dependent && now.scroll_limit.is_some());
+        let at = Viewport { scroll_y: dy, ..vp };
+        let out = c.composite(at).unwrap();
+        assert!(out.missing.is_empty(), "scroll {dy}: {:?}", out.missing);
+        // The translucent footer blends on the GPU: rounding may differ by a unit or two.
+        assert_same(&out.frame, &reference, 2, &format!("scroll {dy}"));
+        let scene = c.scene().unwrap().clone();
+        assert_exact(
+            &out.frame,
+            &scene,
+            &fonts,
+            at,
+            2,
+            &format!("exact, scroll {dy}"),
+        );
+    }
+    assert_eq!(c.stats().tiles_uploaded, uploaded);
+}
+
+#[test]
+fn sticky_boxes_the_rasterizer_cannot_place_make_the_page_paint_on_the_main_thread() {
+    // A sticky box in a sticky box moves with the outer one's shift.
     let html = r#"<!doctype html>
 <style>body { margin: 0 } .s { position: sticky; top: 0; height: 30px; background: #36c }
+.s .s { top: 10px; height: 10px; background: #c63 }
 .tall { height: 2000px; background: linear-gradient(#eee, #999) }</style>
-<div class=s></div><div class=tall></div>"#;
+<div class=s><div class=s></div></div><div class=tall></div>"#;
     let mut v = view(200, 150, 1.0, html);
     let (scene, vp, fonts) = scene_of(&mut v);
     assert_eq!(
@@ -705,6 +833,8 @@ fn thread_for(v: &mut View) -> (CompositorThread, Commit, Viewport) {
         scroll_limit: s.scroll_limit.map(|m| (m * s.scale).floor() as i32),
         seen: 0,
         wheel_regions: Vec::new(),
+        sticky_wheel_regions: Vec::new(),
+        viewport_wheel_regions: Vec::new(),
     };
     let vp = Viewport {
         width: s.width,
@@ -824,6 +954,105 @@ fn a_wheel_over_a_scrollable_box_goes_back_to_the_view() {
 }
 
 #[test]
+fn a_wheel_over_a_scrollable_box_in_a_sticky_header_goes_back_to_the_view() {
+    let long = "<div style='height:2000px'></div>";
+    let mut v = view(
+        320,
+        240,
+        1.0,
+        &format!(
+            "<body style='margin:0'><div style='height:100px'></div>\
+             <div style='position:sticky;top:0'>\
+             <div style='overflow:auto;height:50px'>{long}</div></div>{long}</body>"
+        ),
+    );
+    let s = v.paint_snapshot().expect("a page");
+    let (t, commit, _) = thread_for(&mut v);
+    let (r, shift) = s.sticky_wheel_regions[0];
+    let commit = Commit {
+        sticky_wheel_regions: vec![(
+            (
+                r.x as i32,
+                r.y as i32,
+                (r.x + r.width) as i32,
+                (r.y + r.height) as i32,
+            ),
+            shift,
+        )],
+        ..commit
+    };
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    complete_frame(&t, 0, &mut scrolled);
+    let wheel = |t: &CompositorThread| loop {
+        if let CompositorEvent::Wheel { taken, .. } = next_event(t) {
+            return taken;
+        }
+    };
+    // Over the box at its place in flow (100..150): the view takes it.
+    t.wheel_at(10, 120, 40);
+    assert!(!wheel(&t), "the box takes the wheel");
+    // Above it, the page.
+    t.wheel_at(10, 50, 300);
+    assert!(wheel(&t));
+    complete_frame(&t, 300, &mut scrolled);
+    // The header sticks at the top: the box is at 0..50 of the viewport, not where the page
+    // took its place in flow.
+    t.wheel_at(10, 20, 40);
+    assert!(!wheel(&t), "the stuck box takes the wheel");
+    t.wheel_at(10, 120, 40);
+    assert!(wheel(&t));
+    complete_frame(&t, 340, &mut scrolled);
+    assert_eq!(scrolled, [300, 340]);
+}
+
+#[test]
+fn a_wheel_over_a_scrollable_box_in_a_fixed_box_goes_back_to_the_view() {
+    let long = "<div style='height:2000px'></div>";
+    let mut v = view(
+        320,
+        240,
+        1.0,
+        &format!(
+            "<body style='margin:0'><div style='position:fixed;top:100px;left:0;width:200px'>\
+             <div style='overflow:auto;height:50px'>{long}</div></div>{long}</body>"
+        ),
+    );
+    let s = v.paint_snapshot().expect("a page");
+    let (t, commit, _) = thread_for(&mut v);
+    let r = s.viewport_wheel_regions[0];
+    let commit = Commit {
+        viewport_wheel_regions: vec![(
+            r.x as i32,
+            r.y as i32,
+            (r.x + r.width) as i32,
+            (r.y + r.height) as i32,
+        )],
+        ..commit
+    };
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    complete_frame(&t, 0, &mut scrolled);
+    let wheel = |t: &CompositorThread| loop {
+        if let CompositorEvent::Wheel { taken, .. } = next_event(t) {
+            return taken;
+        }
+    };
+    t.wheel_at(10, 120, 40);
+    assert!(!wheel(&t), "the box takes the wheel");
+    t.wheel_at(10, 50, 300);
+    assert!(wheel(&t));
+    complete_frame(&t, 300, &mut scrolled);
+    // The box stayed in the viewport while the page moved.
+    t.wheel_at(10, 120, 40);
+    assert!(!wheel(&t), "the box still takes the wheel");
+    t.wheel_at(250, 120, 40);
+    assert!(wheel(&t));
+    complete_frame(&t, 340, &mut scrolled);
+    assert_eq!(scrolled, [300, 340]);
+}
+
+#[test]
 fn a_smooth_wheel_glides_to_its_offset_and_a_second_one_adds_to_it() {
     let mut v = view(320, 240, 1.0, PAGE);
     let (t, commit, vp) = thread_for(&mut v);
@@ -896,20 +1125,53 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
             true,
         ),
         (
-            "a scrollable box under a transform",
+            "a scrollable box under a transform (its bounds are the region)",
             format!(
                 "<div style='transform:rotate(3deg)'>\
+                 <div style='overflow:auto;height:50px'>{long}</div></div>{long}"
+            ),
+            true,
+        ),
+        (
+            "a scrollable box in a fixed box (a viewport region)",
+            format!(
+                "<div style='position:fixed;top:0'>\
+                 <div style='overflow:auto;height:50px'>{long}</div></div>{long}"
+            ),
+            true,
+        ),
+        (
+            "a scrollable box under a transform that cannot be painted",
+            format!(
+                "<div style='transform:scale(0)'>\
                  <div style='overflow:auto;height:50px'>{long}</div></div>{long}"
             ),
             false,
         ),
         (
-            "a scrollable box in a fixed box",
+            "a box in a fixed box that fits (the wheel goes on to the page)",
+            "<div style='position:fixed;top:0'>\
+             <div style='overflow:auto;height:50px'>short</div></div>\
+             <div style='height:2000px'></div>"
+                .to_string(),
+            true,
+        ),
+        (
+            "a box in a fixed box that scrolls only sideways",
             format!(
                 "<div style='position:fixed;top:0'>\
-                 <div style='overflow:auto;height:50px'>{long}</div></div>{long}"
+                 <div style='overflow-x:auto;overflow-y:hidden;width:100px'>\
+                 <div style='width:400px'>wide</div></div></div>{long}"
             ),
-            false,
+            true,
+        ),
+        (
+            "a box in a fixed box that fits but keeps the wheel (a viewport region)",
+            "<div style='position:fixed;top:0'>\
+             <div style='overflow:auto;overscroll-behavior:contain;height:50px'>short</div></div>\
+             <div style='height:2000px'></div>"
+                .to_string(),
+            true,
         ),
         (
             "a hidden overflow box (not user-scrollable)",
@@ -917,9 +1179,52 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
             true,
         ),
         (
-            "a sticky box",
+            "a sticky box (a layer of its own)",
             format!("<div style='position:sticky;top:0'>head</div>{long}"),
+            true,
+        ),
+        (
+            "a sticky box in a sticky box",
+            format!(
+                "<div style='position:sticky;top:0'>                 <div style='position:sticky;top:5px'>head</div></div>{long}"
+            ),
             false,
+        ),
+        (
+            "a scrollable box in a sticky box (its region moves with it)",
+            format!(
+                "<div style='position:sticky;top:0'>                 <div style='overflow:auto;height:50px'>{long}</div></div>{long}"
+            ),
+            true,
+        ),
+        (
+            "an iframe in a sticky box (its document is placed by the tree)",
+            format!(
+                "<div style='position:sticky;top:0'><iframe srcdoc='<p>x'></iframe></div>{long}"
+            ),
+            false,
+        ),
+        (
+            "a scrollable box that fits in a sticky box",
+            "<div style='position:sticky;top:0'>\
+             <div style='overflow:auto;height:50px'>short</div></div>\
+             <div style='height:2000px'></div>"
+                .to_string(),
+            true,
+        ),
+        (
+            "a sticky box in a transformed box",
+            format!(
+                "<div style='transform:translateX(1px)'>                 <div style='position:sticky;top:0'>head</div></div>{long}"
+            ),
+            false,
+        ),
+        (
+            "a sticky box in a scrollable box (it does not follow the page)",
+            format!(
+                "<div style='overflow:hidden;height:50px'>                 <div style='position:sticky;top:0'>head</div>{long}</div>{long}"
+            ),
+            true,
         ),
         (
             "viewport snapping",
@@ -932,11 +1237,11 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
             true,
         ),
         (
-            "an iframe under a transform",
+            "an iframe under a transform (its bounds are the region)",
             format!(
                 "<div style='transform:scale(0.5)'><iframe srcdoc='<p>x'></iframe></div>{long}"
             ),
-            false,
+            true,
         ),
     ];
     for (what, html, compositor) in cases {
@@ -961,6 +1266,30 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
     assert_eq!(s.wheel_regions.len(), 1, "{s:?}");
     let r = s.wheel_regions[0];
     assert_eq!((r.x, r.y, r.width, r.height), (0.0, 30.0, 300.0, 50.0));
+    // A box in a fixed box is a viewport region; under a transform, its transformed bounds
+    // (here a drawer moved out of view to the left).
+    let mut v = view(
+        300,
+        200,
+        1.0,
+        &format!(
+            "<body style='margin:0'><div style='position:fixed;top:30px;left:0;width:120px'>\
+             <div style='overflow:auto;height:50px'>{long}</div></div>\
+             <div style='position:fixed;top:0;left:0;width:100px;height:200px;\
+             transform:translateX(-100%);overflow:auto'>{long}</div>{long}</body>"
+        ),
+    );
+    v.send_input(InputEvent::Wheel { delta_y: 500.0 });
+    let s = v.paint_snapshot().expect("a page");
+    assert!(s.scroll_limit.is_some(), "{s:?}");
+    assert!(s.wheel_regions.is_empty(), "{s:?}");
+    let mut r: Vec<_> = s
+        .viewport_wheel_regions
+        .iter()
+        .map(|r| (r.x, r.y, r.width, r.height))
+        .collect();
+    r.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert_eq!(r, [(-100.0, 0.0, 100.0, 200.0), (0.0, 30.0, 120.0, 50.0)]);
     // So is an iframe's border box (its document takes the wheel first), clipped by the box
     // around it.
     let mut v = view(
@@ -1033,6 +1362,38 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
         let s = v.paint_snapshot().expect("a page");
         assert_eq!(s.scroll_limit.is_some(), compositor, "{what}: {s:?}");
     }
+    // A caret is placed by the tree, after the list: sticky boxes stay on the compositor while
+    // the focused element is outside them, but not with it inside one or with an editing host
+    // focused (its caret can be anywhere in it).
+    let long = "<div style='height:2000px'>long</div>";
+    let focused = [
+        (
+            "a focused field outside a sticky box",
+            format!("<input id=f autofocus><div style='position:sticky;top:0'>head</div>{long}"),
+            true,
+        ),
+        (
+            "a focused field in a sticky box",
+            format!("<div style='position:sticky;top:0'><input id=f autofocus></div>{long}"),
+            false,
+        ),
+        (
+            "a focused editing host",
+            format!(
+                "<div id=f contenteditable autofocus>\
+                 <div style='position:sticky;top:0'>head</div>{long}</div>"
+            ),
+            false,
+        ),
+    ];
+    for (what, html, compositor) in focused {
+        let mut v = scripted_view(&format!("{html}<script>1</script>"));
+        assert_eq!(v.focused_id().as_deref(), Some("f"), "{what}");
+        // Typing paints again, with the caret.
+        v.send_input(InputEvent::Text { text: "a".into() });
+        let s = v.paint_snapshot().expect("a page");
+        assert_eq!(s.scroll_limit.is_some(), compositor, "{what}: {s:?}");
+    }
     // A handler content attribute counts before its handler exists.
     let mut v =
         scripted_view("<div onwheel='return false' style='height:2000px'></div><script>1</script>");
@@ -1063,7 +1424,8 @@ fn a_main_thread_scene_ignores_scroll_deltas() {
         300,
         200,
         1.0,
-        "<div style='position:sticky;top:0'>head</div><div style='height:2000px'></div>",
+        "<div style='position:sticky;top:0'><div style='position:sticky;top:4px'>head</div></div>\
+         <div style='height:2000px'></div>",
     );
     let (t, commit, _) = thread_for(&mut v);
     assert_eq!(commit.scroll_limit, None);
@@ -1115,6 +1477,8 @@ fn commit_with_thumb(v: &mut View) -> (Commit, Viewport) {
         scroll_limit: s.scroll_limit.map(|m| (m * s.scale).floor() as i32),
         seen: 0,
         wheel_regions: Vec::new(),
+        sticky_wheel_regions: Vec::new(),
+        viewport_wheel_regions: Vec::new(),
     };
     let vp = Viewport {
         width: s.width,

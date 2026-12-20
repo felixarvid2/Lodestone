@@ -106,7 +106,7 @@ mod mask;
 mod png_encode;
 pub mod transform;
 
-pub use damage::{Damage, DamageRect, damage};
+pub use damage::{Damage, DamageRect, damage, paint_bounds};
 
 pub use background::MAX_TILE_SIZE;
 pub use border_image::MAX_BORDER_IMAGE_TILES;
@@ -601,6 +601,19 @@ pub enum DisplayItem {
     PushFixed,
     /// Ends the innermost open [`DisplayItem::PushFixed`]. An unmatched pop is ignored.
     PopFixed,
+    /// Starts a `position: sticky` group: everything painted until the matching
+    /// [`DisplayItem::PopSticky`] is a sticky box (its stacking context) at its place in flow,
+    /// which the rasterizer moves down by `shift` for the viewport's scroll offset (rounded to
+    /// whole device pixels), so one list is right at any vertical scroll offset. Clips opened
+    /// before the group still apply, where they are. Lists built by
+    /// [`build_display_list_with_sticky`] put one only around a box whose shift the layout left
+    /// to the painter ([`lode_layout::viewport_for_compositor`]): never inside a transform,
+    /// filter, fixed or other sticky group.
+    PushSticky {
+        shift: lode_layout::StickyShift,
+    },
+    /// Ends the innermost open [`DisplayItem::PushSticky`]. An unmatched pop is ignored.
+    PopSticky,
     /// Starts a filter group: everything painted until the matching
     /// [`DisplayItem::PopFilter`] (in the same coordinates as the items around it) is painted
     /// into an offscreen surface, run through `filters` in order (Filter Effects 1) and
@@ -845,6 +858,8 @@ struct ListBuilder {
     /// root box in the layout tree, so no `opacity`, `clip-path`, `mask` or `overflow` of an
     /// ancestor reaches it.)
     fixed_blocked: usize,
+    /// The vertical shifts of the sticky boxes the rasterizer places, by node.
+    sticky: HashMap<lode_dom::NodeId, lode_layout::StickyShift>,
 }
 
 /// Most outline rings painted for inline element fragments (one per line fragment of an inline
@@ -1078,6 +1093,20 @@ impl ListBuilder {
         self.items.push(DisplayItem::PushFixed);
     }
 
+    /// Opens a sticky group (see [`DisplayItem::PushSticky`]). The outer clips still apply when
+    /// it is rasterized, but no item inside is culled against them here: the shift can move it
+    /// into them.
+    fn push_sticky(&mut self, shift: lode_layout::StickyShift) {
+        self.saved_clips.push(std::mem::take(&mut self.clips));
+        if self.record_hits {
+            self.hit_open.push((self.hits.len(), None));
+            self.hits.push(DisplayItem::PushSticky { shift });
+            self.hit_owners.push(None);
+        }
+        self.open.push((self.items.len(), None));
+        self.items.push(DisplayItem::PushSticky { shift });
+    }
+
     /// Opens a filter group. Like a transform group it hides the outer clips from the items
     /// inside (they may blur into the clip from outside it); the clip applies to the result.
     /// Hit testing is unaffected (filters do not move content), so nothing is recorded.
@@ -1152,7 +1181,8 @@ impl ListBuilder {
         let Some((idx, extent)) = self.open.pop() else {
             return;
         };
-        if matches!(self.items.get(idx), Some(DisplayItem::PushFixed)) {
+        let sticky = matches!(self.items.get(idx), Some(DisplayItem::PushSticky { .. }));
+        if sticky || matches!(self.items.get(idx), Some(DisplayItem::PushFixed)) {
             self.clips = self.saved_clips.pop().unwrap_or_default();
             let hit_group = if self.record_hits {
                 self.hit_open.pop()
@@ -1164,9 +1194,14 @@ impl ListBuilder {
                 self.drop_hit_group(hit_group);
                 return;
             }
-            self.items.push(DisplayItem::PopFixed);
+            let pop = if sticky {
+                DisplayItem::PopSticky
+            } else {
+                DisplayItem::PopFixed
+            };
+            self.items.push(pop.clone());
             if self.record_hits {
-                self.hits.push(DisplayItem::PopFixed);
+                self.hits.push(pop);
                 self.hit_owners.push(None);
             }
             // The group paints anywhere the scroll can move it to, so the layers around it
@@ -1421,6 +1456,8 @@ enum Work<'a> {
     EndNoFixed,
     /// Ends a fixed group.
     PopFixed,
+    /// Ends a sticky group.
+    PopSticky,
     PopLayer,
     PopTransform,
     PopFilter,
@@ -1765,7 +1802,14 @@ fn collect_entries(
 /// open clips.
 /// Iterative, so arbitrarily deep trees cannot overflow the stack.
 pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
-    build_lists(tree, false, &BackgroundImages::new(), &FrameMap::new()).0
+    build_lists(
+        tree,
+        false,
+        &BackgroundImages::new(),
+        &FrameMap::new(),
+        &HashMap::new(),
+    )
+    .0
 }
 
 /// [`build_display_list`] together with the [`HitMap`] of the same paint order, for hit testing.
@@ -1820,7 +1864,20 @@ pub fn build_display_list_with_frames(
     images: &BackgroundImages,
     frames: &FrameMap,
 ) -> (DisplayList, HitMap) {
-    let (list, hits) = build_lists(tree, true, images, frames);
+    build_display_list_with_sticky(tree, images, frames, &HashMap::new())
+}
+
+/// [`build_display_list_with_frames`] for a tree from [`lode_layout::viewport_for_compositor`]:
+/// the boxes of `sticky`, at their place in flow, are each painted in a
+/// [`DisplayItem::PushSticky`] group that the rasterizer (and the hit map) moves by its shift
+/// for the scroll offset, so the list does not depend on the vertical scroll offset.
+pub fn build_display_list_with_sticky(
+    tree: &lode_layout::LayoutTree,
+    images: &BackgroundImages,
+    frames: &FrameMap,
+    sticky: &HashMap<lode_dom::NodeId, lode_layout::StickyShift>,
+) -> (DisplayList, HitMap) {
+    let (list, hits) = build_lists(tree, true, images, frames, sticky);
     (list, hits.unwrap_or_default())
 }
 
@@ -1829,6 +1886,7 @@ fn build_lists(
     record_hits: bool,
     images: &BackgroundImages,
     frames: &FrameMap,
+    sticky: &HashMap<lode_dom::NodeId, lode_layout::StickyShift>,
 ) -> (DisplayList, Option<HitMap>) {
     let mut out = ListBuilder {
         items: Vec::new(),
@@ -1850,6 +1908,7 @@ fn build_lists(
         no_fixed: 0,
         inline_stops: MAX_INLINE_GRADIENT_STOPS,
         fixed_blocked: 0,
+        sticky: sticky.clone(),
     };
     let mut stack: Vec<Work> = tree
         .root
@@ -1957,6 +2016,14 @@ fn build_lists(
                 // other group, is moved by the scroll at raster time. Inside a transformed or
                 // filtered ancestor (or another fixed box) it is placed relative to that
                 // ancestor and scrolls with it.
+                // A sticky box the layout left in flow is moved by the rasterizer: the group is
+                // outermost, around everything the box paints.
+                if b.style.position == lode_css::Position::Sticky
+                    && let Some(shift) = b.node.and_then(|n| out.sticky.get(&n)).copied()
+                {
+                    out.push_sticky(shift);
+                    stack.push(Work::PopSticky);
+                }
                 if b.style.position == lode_css::Position::Fixed
                     && out.fixed_blocked == 0
                     && canvas_of(b).is_none()
@@ -2140,6 +2207,7 @@ fn build_lists(
                 out.pop_group();
                 out.fixed_blocked -= 1;
             }
+            Work::PopSticky => out.pop_group(),
             Work::PopLayer
             | Work::PopTransform
             | Work::PopFilter
@@ -7125,7 +7193,11 @@ impl HitMap {
                     });
                     points.push(local);
                 }
-                DisplayItem::PopTransform => {
+                DisplayItem::PushSticky { shift } => {
+                    let dy = shift.at(sy);
+                    points.push(point.map(|(px, py)| (px, py - dy)));
+                }
+                DisplayItem::PopTransform | DisplayItem::PopSticky => {
                     if points.len() > 1 {
                         points.pop();
                     }
@@ -7255,6 +7327,8 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
         | DisplayItem::PopTransform
         | DisplayItem::PushFixed
         | DisplayItem::PopFixed
+        | DisplayItem::PushSticky { .. }
+        | DisplayItem::PopSticky
         | DisplayItem::PushFilter { .. }
         | DisplayItem::PopFilter
         | DisplayItem::PushBackdropFilter { .. }
@@ -7497,7 +7571,8 @@ fn transform_groups(items: &[DisplayItem]) -> Vec<TransformGroup> {
             }
             // A fixed group sits at its place in the viewport, wherever the page is scrolled to:
             // its items are always visited (the rasterizer culls them against the viewport).
-            DisplayItem::PushFixed => {
+            // So does a sticky group, anywhere its shift can move it to.
+            DisplayItem::PushFixed | DisplayItem::PushSticky { .. } => {
                 if depth == 0 {
                     start = i;
                     extent = UNKNOWN;
@@ -7508,6 +7583,7 @@ fn transform_groups(items: &[DisplayItem]) -> Vec<TransformGroup> {
             | DisplayItem::PopFilter
             | DisplayItem::PopBackdropFilter
             | DisplayItem::PopFixed
+            | DisplayItem::PopSticky
                 if depth > 0 =>
             {
                 depth -= 1;
@@ -7788,6 +7864,10 @@ pub struct RasterScope {
     /// the surface itself in a frame (`(0, 0)`). A compositor painting a margin around the
     /// viewport passes minus the margin. Non-finite components count as 0.
     pub canvas_offset: Point,
+    /// Clips the range starts inside: the indices of their `PushClip` items (before the range,
+    /// outermost first), applied before the range is painted. A compositor that cuts a layer out
+    /// of clip groups draws it in them this way; their pops may be in the range.
+    pub opens: Vec<usize>,
 }
 
 impl RasterScope {
@@ -7797,6 +7877,7 @@ impl RasterScope {
         background: true,
         premultiplied: false,
         canvas_offset: Point { x: 0.0, y: 0.0 },
+        opens: Vec::new(),
     };
 }
 
@@ -7820,12 +7901,27 @@ pub fn rasterize_layer(
     rasterize_inner(list, index, fonts, width, height, scale, scroll, scope).0
 }
 
-/// What a fixed group of [`rasterize_inner`] hides while it is open.
+/// What a fixed or sticky group of [`rasterize_inner`] hides while it is open (a sticky group
+/// keeps the clips).
 struct FixedOuter {
     scroll: (f32, f32),
     ts: Transform,
     view: [f32; 4],
-    clips: Vec<ClipEntry>,
+    clips: Option<Vec<ClipEntry>>,
+}
+
+/// How far down (CSS px, a whole number of device pixels at `scale`) a sticky group with
+/// `shift` is drawn for the viewport scrolled to `scroll_y` CSS px: what the rasterizer moves a
+/// [`DisplayItem::PushSticky`] group by, and what a compositor that draws the group's content
+/// as a layer of its own must move it by.
+pub fn sticky_shift_px(shift: &lode_layout::StickyShift, scroll_y: f32, scale: f32) -> f32 {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let px = (shift.at(scroll_y) * scale).round() / scale;
+    if px.is_finite() { px } else { 0.0 }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7895,13 +7991,20 @@ fn rasterize_inner(
 
     let range = scope.items.start.min(list.items.len())..scope.items.end.min(list.items.len());
     let visible = index.map(|ix| ix.query(qy0, qy1).items);
+    let opens = scope
+        .opens
+        .iter()
+        .filter_map(|&i| list.items.get(i))
+        .filter(|item| matches!(item, DisplayItem::PushClip { .. }));
     let items: Box<dyn Iterator<Item = &DisplayItem>> = match &visible {
         Some(v) => Box::new(
-            v.iter()
-                .filter(|&&i| range.contains(&(i as usize)))
-                .map(|&i| &list.items[i as usize]),
+            opens.chain(
+                v.iter()
+                    .filter(|&&i| range.contains(&(i as usize)))
+                    .map(|&i| &list.items[i as usize]),
+            ),
         ),
-        None => Box::new(list.items[range.clone()].iter()),
+        None => Box::new(opens.chain(list.items[range.clone()].iter())),
     };
     let mut items_visited = 0usize;
     for item in items {
@@ -7953,7 +8056,7 @@ fn rasterize_inner(
                     scroll: (sx, sy),
                     ts: base_ts,
                     view: [vx0, vy0, vx1, vy1],
-                    clips: std::mem::take(&mut clips.entries),
+                    clips: Some(std::mem::take(&mut clips.entries)),
                 });
                 let (vsx, vsy) = (sx - cox, sy - coy);
                 (vx0, vy0, vx1, vy1) = (vx0 - vsx, vy0 - vsy, vx1 - vsx, vy1 - vsy);
@@ -7961,12 +8064,29 @@ fn rasterize_inner(
                 base_ts = Transform::from_scale(scale, scale).pre_translate(-cox, -coy);
                 continue;
             }
-            DisplayItem::PopFixed => {
+            DisplayItem::PushSticky { shift } => {
+                // The group's items are at the box's place in flow: drawn lower by the shift
+                // for the viewport's scroll, the page is scrolled that much less for them.
+                let dy = sticky_shift_px(shift, sy - coy, scale);
+                fixed.push(FixedOuter {
+                    scroll: (sx, sy),
+                    ts: base_ts,
+                    view: [vx0, vy0, vx1, vy1],
+                    clips: None,
+                });
+                sy -= dy;
+                (vy0, vy1) = (vy0 - dy, vy1 - dy);
+                base_ts = base_ts.pre_translate(0.0, dy);
+                continue;
+            }
+            DisplayItem::PopFixed | DisplayItem::PopSticky => {
                 if let Some(outer) = fixed.pop() {
                     (sx, sy) = outer.scroll;
                     base_ts = outer.ts;
                     [vx0, vy0, vx1, vy1] = outer.view;
-                    clips.entries = outer.clips;
+                    if let Some(c) = outer.clips {
+                        clips.entries = c;
+                    }
                 }
                 continue;
             }
@@ -8084,6 +8204,8 @@ fn rasterize_inner(
             | DisplayItem::PopTransform
             | DisplayItem::PushFixed
             | DisplayItem::PopFixed
+            | DisplayItem::PushSticky { .. }
+            | DisplayItem::PopSticky
             | DisplayItem::PushFilter { .. }
             | DisplayItem::PopFilter
             | DisplayItem::PushBackdropFilter { .. }
@@ -8980,6 +9102,8 @@ mod tests {
                 DisplayItem::PopTransform => "poptransform".into(),
                 DisplayItem::PushFixed => "pushfixed".into(),
                 DisplayItem::PopFixed => "popfixed".into(),
+                DisplayItem::PushSticky { .. } => "pushsticky".into(),
+                DisplayItem::PopSticky => "popsticky".into(),
                 DisplayItem::PushFilter { .. } => "pushfilter".into(),
                 DisplayItem::PopFilter => "popfilter".into(),
                 DisplayItem::PushBackdropFilter { .. } => "pushbackdropfilter".into(),

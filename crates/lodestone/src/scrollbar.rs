@@ -81,7 +81,7 @@ pub struct ScrollbarInfo {
 }
 
 /// A scrollbar in document coordinates, as painted.
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) struct Bar {
     pub owner: Option<NodeId>,
     pub vertical: bool,
@@ -96,6 +96,23 @@ pub(crate) struct Bar {
     pub page: f32,
     pub thumb_color: Color,
     pub track_color: Color,
+    /// The shift of the sticky box the bar's box is in, when the rasterizer places that box
+    /// (`Page::sticky_of`): the bar is painted in a sticky group of its own and hit lower by it.
+    pub sticky: Option<lode_layout::StickyShift>,
+    /// The bar's box is in a `position: fixed` box (`Page::in_fixed`): its coordinates are the
+    /// viewport's, and the bar is painted in a fixed group of its own.
+    pub fixed: bool,
+}
+
+impl Bar {
+    /// How far down the bar is painted, in the document, from where its coordinates say, for
+    /// the viewport scrolled to `scroll_y` (CSS px).
+    pub(crate) fn shift(&self, scroll_y: f32) -> f32 {
+        if self.fixed {
+            return scroll_y;
+        }
+        self.sticky.map_or(0.0, |s| s.at(scroll_y))
+    }
 }
 
 /// A scrollbar under the pointer: the document it is in and the box it belongs to.
@@ -250,10 +267,17 @@ impl Bar {
     }
 
     pub(crate) fn items(&self, out: &mut Vec<DisplayItem>) {
+        if let Some(c) = self.clip
+            && (c.width <= 0.0 || c.height <= 0.0)
+        {
+            return;
+        }
+        if self.fixed {
+            out.push(DisplayItem::PushFixed);
+        } else if let Some(shift) = self.sticky {
+            out.push(DisplayItem::PushSticky { shift });
+        }
         if let Some(c) = self.clip {
-            if c.width <= 0.0 || c.height <= 0.0 {
-                return;
-            }
             out.push(DisplayItem::PushClip { rect: c });
         }
         if self.track_color.a > 0 {
@@ -276,6 +300,11 @@ impl Bar {
         });
         if self.clip.is_some() {
             out.push(DisplayItem::PopClip);
+        }
+        if self.fixed {
+            out.push(DisplayItem::PopFixed);
+        } else if self.sticky.is_some() {
+            out.push(DisplayItem::PopSticky);
         }
     }
 }
@@ -364,6 +393,8 @@ pub(crate) fn make_bar(
         page: visible,
         thumb_color: at.colors.0,
         track_color: at.colors.1,
+        sticky: None,
+        fixed: false,
     })
 }
 
@@ -414,11 +445,13 @@ impl Page {
                 thickness,
                 colors: colors(style.scrollbar_color),
             };
+            let (sticky, fixed) = (self.sticky_of(*node), self.in_fixed(*node));
+            let with = |b: Bar| Bar { sticky, fixed, ..b };
             if show_y {
-                bars.extend(make_bar(&at, true, show_x, oy, c.max_y()));
+                bars.extend(make_bar(&at, true, show_x, oy, c.max_y()).map(with));
             }
             if show_x {
-                bars.extend(make_bar(&at, false, show_y, ox, c.max_x()));
+                bars.extend(make_bar(&at, false, show_y, ox, c.max_x()).map(with));
             }
         }
         // The viewport, on top of everything.
@@ -465,9 +498,10 @@ impl Page {
         self.bar_items = list.items.len() - keep;
     }
 
-    /// The viewport scrolled: moves the viewport bar (a no-op without scrollbars).
+    /// The viewport scrolled: moves the viewport bar (a no-op without scrollbars, and when the
+    /// bars are the same, as the boxes' bars are: the list then stays as it is).
     pub(crate) fn scrolled_bars(&mut self, scroll_y: f32) {
-        if !self.bar_env.on {
+        if !self.bar_env.on || self.compute_bars(scroll_y) == self.bars {
             return;
         }
         let had = self.bar_items;
@@ -485,15 +519,18 @@ impl View {
         let Some(page) = self.page.as_ref() else {
             return Vec::new();
         };
-        let dy = self.scroll_y;
-        let shift = |r: Rect| Rect { y: r.y - dy, ..r };
+        let sy = self.scroll_y;
         page.bars
             .iter()
-            .map(|b| ScrollbarInfo {
-                owner: b.owner.map(NodeHandle::of),
-                vertical: b.vertical,
-                track: shift(b.track),
-                thumb: shift(b.thumb),
+            .map(|b| {
+                let dy = sy - b.shift(sy);
+                let shift = |r: Rect| Rect { y: r.y - dy, ..r };
+                ScrollbarInfo {
+                    owner: b.owner.map(NodeHandle::of),
+                    vertical: b.vertical,
+                    track: shift(b.track),
+                    thumb: shift(b.thumb),
+                }
             })
             .collect()
     }
@@ -518,12 +555,13 @@ impl View {
             let under = self
                 .locate(x, y)
                 .map(|(n, _, _)| page.container_chain(n, false));
+            let at = |b: &Bar| dy - b.shift(self.scroll_y);
             let found = page.bars.iter().rev().find(|b| {
-                if !contains(b.track, dx, dy) {
+                if !contains(b.track, dx, at(b)) {
                     return false;
                 }
                 if let Some(owner) = b.owner {
-                    if !b.clip.is_none_or(|c| contains(c, dx, dy)) {
+                    if !b.clip.is_none_or(|c| contains(c, dx, at(b))) {
                         return false;
                     }
                     // Only where the container's content is what is visible under the point.
@@ -539,7 +577,7 @@ impl View {
                     owner: b.owner,
                     vertical: b.vertical,
                 };
-                let pos = if b.vertical { dy } else { dx };
+                let pos = if b.vertical { at(b) } else { dx };
                 return Some((hit, pos));
             }
         }

@@ -21,12 +21,15 @@ View::paint_snapshot()  ->  Scene (plan + index)  ->  Scene::raster (CPU, main t
 - **`View::paint_snapshot`** (lodestone) returns the display list behind an `Arc`, so taking a
   snapshot does not copy it. A change to a list the compositor still holds copies it first
   (`Arc::make_mut`). The snapshot also carries the page's fonts, the device scale, the scroll
-  offset, and whether the list depends on the scroll offset. Sticky boxes and scrollbars are
-  placed in the list for the current offset. Lodestone itself does not depend on wgpu.
+  offset, and whether the list depends on the scroll offset. Sticky boxes are left to the
+  rasterizer when they can be (see "Sticky boxes" below), else placed in the list for the current
+  offset like the scrollbars. Lodestone itself does not depend on wgpu.
 - **The plan** (`lode_gpu::plan`) splits the list into layers:
   - Document content is tiled in document space and moved by the scroll offset.
   - Each top-level `position: fixed` group becomes a viewport layer. The items before and after
     it become separate document layers, so paint order is kept.
+  - Each top-level sticky group becomes a sticky layer the same way: tiled like document
+    content, only where its items paint, and drawn lower by the box's shift.
   - Anything else that depends on the scroll offset is painted on the main thread for each
     offset, as one viewport layer. That covers a scroll-dependent list, a fixed group nested in
     another group, a `background-attachment: fixed` layer, unbalanced groups, more than 32
@@ -97,12 +100,21 @@ of M5.
   before and the compositor shows the offset the view commits.
 - **Scrollable boxes**: `PaintSnapshot::wheel_regions` lists the visible padding box (document
   CSS px, clipped by the ancestors) of each box the user can scroll (`overflow: auto` or
-  `scroll`). The thread hit-tests each wheel (`CompositorThread::wheel_at`) against them at its
-  own offset. Over a box it hands the wheel back (`CompositorEvent::Wheel` with `taken: false`)
+  `scroll`) where a vertical wheel can stop: the box, or a box around it, can scroll vertically
+  or keeps the wheel with `overscroll-behavior-y`. Over any other box the view passes a vertical
+  wheel on to the page, and the compositor only takes vertical wheels. The thread hit-tests
+  each wheel (`CompositorThread::wheel_at`) against them at its own offset. Over a box it
+  hands the wheel back (`CompositorEvent::Wheel` with `taken: false`)
   and the shell gives it to the view, after the offset, so the box scrolls or chains to the page
   as before. An `<iframe>`'s visible border box is a region too: its document takes the wheel
-  first. A box or frame under a transform or in a `position: fixed` box, or more than 256 of
-  them, keep all wheels on the view. Keys go to the view while a frame's document has focus.
+  first. A box in a sticky box the rasterizer places is lower by that box's shift (see "Sticky
+  boxes"). One in a `position: fixed` box is a viewport region
+  (`PaintSnapshot::viewport_wheel_regions`), which stays where it is when the page scrolls, and
+  one under a transform is given by the bounds of its transformed padding box (`paint_spaces`,
+  without the clips around it, which can only give the view more wheels; a drawer moved out of
+  view with `translateX(-100%)` then takes none). Its bars, painted after the page, are drawn
+  in a fixed group of their own. A transform that cannot be painted, or more than 256 regions,
+  keep all wheels on the view. Keys go to the view while a frame's document has focus.
 - **Scripts**: a `wheel` or `mousewheel` listener on a node or `window` holds the wheel back unless
   it is passive; event handlers (`onwheel`, also as a content attribute whose handler was not
   created yet) are never passive. Listeners that leave `passive` out on `window`, the document,
@@ -166,6 +178,51 @@ dragging, script-driven smooth scrolling (`scroll-behavior`) and horizontal scro
 the view. Each view scroll that
 patches the scrollbar copies the display list while the compositor holds it.
 
+## Sticky boxes
+
+A sticky box moves with the scroll offset, so a page with one used to be painted on the main
+thread for every offset. Now the rasterizer places most of them, and the compositor draws them.
+
+- **Layout** (`lode_layout::viewport_for_compositor`): a sticky box whose scrollport is the
+  viewport and that has a `top` or `bottom` inset keeps its place in flow vertically. Its
+  vertical offset is a function of the scroll offset, `StickyShift::at`: the scroll plus the
+  `top` inset at least, the scroll plus the room left above the `bottom` inset at most, limited
+  by the containing block. Horizontal offsets and sticky boxes in scroll containers (which do not
+  follow the page) are applied as before. `compositor_sticky` says when the tree can be painted
+  this way: not for a sticky box inside another one or inside a transformed, filtered or fixed
+  box, the root, an element with several boxes, or a page with `content-visibility: auto`. Nor
+  for a box holding something the embedder places by the tree apart from the box's paint, which
+  it names to the layout (`Page::placed_by_tree`): an `<iframe>` or the focused element. A
+  scrollable box inside one moves with it: its bars are painted in a sticky group of their own
+  with the box's shift and hit lower by it, and its wheel region comes with the shift
+  (`PaintSnapshot::sticky_wheel_regions`, `Commit::sticky_wheel_regions`), which the
+  compositor thread applies at its own offset.
+- **Paint**: `lode_paint::build_display_list_with_sticky` wraps each such box in
+  `PushSticky { shift }` / `PopSticky`. The rasterizer draws the group lower by the shift for the
+  viewport's offset, rounded to whole device pixels (`sticky_shift_px`), and the hit map moves the
+  point up by it. The list is then right at every vertical offset: the view does not paint again
+  when it scrolls (`View::paint_snapshot` keeps the same `Arc`), and the CPU frame is unchanged.
+  A caret is placed by the tree after the list, so the view paints the old way while the focused
+  element is inside such a box (`Page::placed_by_tree`), while an editing host has focus (its
+  caret can be anywhere in it) and in design mode.
+- **Compositing**: the plan makes a top-level sticky group a `Sticky` layer without its push and
+  pop. Its tiles are painted at the box's place in flow, only within the rectangle its items paint
+  in (`lode_paint::paint_bounds`), and drawn lower by `Scene::layer_shift`. A sticky group inside
+  another group falls back to the main thread (`MainThreadReason::NestedSticky`), except inside
+  clips that span every row (`overflow-x: clip`, often used so that sticky boxes keep working):
+  a layer cut out of clip groups is drawn in them again (`Layer::opens`,
+  `RasterScope::opens`). Fixed groups inside clips are layers the same way.
+
+On a corpus of 100 pages saved from popular sites, 66 scrolled on the compositor before this (all
+34 others were held back by sticky boxes or `content-visibility: auto`), and 94 do now. The
+other 6 are one site whose buttons have a `backdrop-filter` above its sticky header
+(`MainThreadReason::BlendAcrossLayers`): the header passes under them as the page scrolls, so
+what they blur depends on the offset. Much of the gain after the first sticky layers came from
+one change: a box that neither it nor a box around it can scroll vertically (a navigation bar
+that fits, a strip that scrolls sideways) is
+not a wheel region, since the view passes a vertical wheel over it on to the page, so it no
+longer holds back a fixed header or a sticky box around it.
+
 ## Damage tracking
 
 A new display list (a script changed the DOM, an image loaded, a `:hover` style) makes a new
@@ -213,7 +270,8 @@ rotated box differs between a 240 and a 250 pixel tall frame at the same scroll 
 
 1. **More off-thread scrolling**: scrollable boxes scrolled on the compositor (a layer per box,
    instead of handing their wheels to the view), and frames scrolled on the compositor.
-2. **Compositor-side scrollbars and sticky boxes**, so those pages scroll off the main thread.
+2. **The remaining sticky boxes** (nested, in transformed boxes, with a caret) and
+   `content-visibility: auto` on the compositor, and horizontal scrolling there.
 3. **Layers for transforms and opacity**: transitions of `transform` and `opacity` animate on the
    compositor without painting (with CSS animations, phase E).
 4. **GPU rasterization** of the display list (the Vello question in COMPETITIVE_ENGINE_PLAN.md),
