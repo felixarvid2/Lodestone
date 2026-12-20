@@ -47,7 +47,11 @@
 //! The values are those of [`lode_css::computed_property_value`]: used values for `width`,
 //! `height`, margins, paddings and the insets of positioned boxes when the element has its own
 //! box, computed values otherwise; `::before`, `::after` and `::marker` read the generated box's
-//! computed style (no used values); custom properties come from the cascade's maps.
+//! computed style (no used values); custom properties come from the cascade's maps. Used values
+//! are unscaled by the element's effective zoom (CSS Viewport 1 §4.1). The geometry metrics
+//! (`offset*`, `client*`, `scroll*`) are unscaled too, `offsetParent` stops at an ancestor
+//! with a different effective zoom, and element scroll offsets are stored in layout px; the
+//! `getBoundingClientRect`/`getClientRects` rectangles keep the scaled (zoomed) lengths.
 //!
 //! # While the page parses
 //!
@@ -150,10 +154,13 @@ impl Snapshot<'_> {
         None
     }
 
-    /// The used values of `node`'s own box, if it has one.
+    /// The used values of `node`'s own box, if it has one. The layout stores lengths scaled
+    /// by the effective zoom; CSSOM reports them unscaled (CSS Viewport 1 §4.1).
     fn used_values(&self, node: NodeId, style: &ComputedStyle) -> Option<UsedValues> {
         let f = self.find_box(node)?;
         let d = lode_layout::placed(f.b, f.frame);
+        let z = zoom_factor(style.effective_zoom);
+        let inv = |v: f32| v / z;
         let bb = d.border_box();
         let (width, height) = if style.box_sizing == lode_css::BoxSizing::BorderBox {
             (bb.width, bb.height)
@@ -165,25 +172,27 @@ impl Snapshot<'_> {
             Position::Static => None,
             Position::Absolute | Position::Fixed => {
                 let mb = d.margin_box();
-                Some([
-                    mb.y - f.cb.y,
-                    (f.cb.x + f.cb.width) - (mb.x + mb.width),
-                    (f.cb.y + f.cb.height) - (mb.y + mb.height),
-                    mb.x - f.cb.x,
-                ])
+                Some(
+                    [
+                        mb.y - f.cb.y,
+                        (f.cb.x + f.cb.width) - (mb.x + mb.width),
+                        (f.cb.y + f.cb.height) - (mb.y + mb.height),
+                        mb.x - f.cb.x,
+                    ]
+                    .map(inv),
+                )
             }
-            Position::Relative | Position::Sticky => Some(relative_inset(
-                style,
-                f.parent_content.width,
-                f.parent_content.height,
-            )),
+            Position::Relative | Position::Sticky => Some(
+                relative_inset(&f.b.style, f.parent_content.width, f.parent_content.height)
+                    .map(inv),
+            ),
         };
         Some(UsedValues {
-            width,
-            height,
-            border_box: (bb.width, bb.height),
-            margin: edges(d.margin),
-            padding: edges(d.padding),
+            width: inv(width),
+            height: inv(height),
+            border_box: (inv(bb.width), inv(bb.height)),
+            margin: edges(d.margin).map(inv),
+            padding: edges(d.padding).map(inv),
             inset,
         })
     }
@@ -559,8 +568,11 @@ impl Snapshot<'_> {
             if let Some(style) = self.styles.get(id)
                 && let Some(bounds) = self.bounds(id, false)
             {
-                g.offset = bounds.map(|v| v as f32);
-                self.offset_parent(id, style.position, &mut g);
+                let z = zoom_factor(style.effective_zoom);
+                g.zoom = z;
+                let mut off = bounds.map(|v| v as f32);
+                self.offset_parent(id, style.position, z, &mut off, &mut g);
+                g.offset = off.map(|v| v / z);
             }
             return g;
         };
@@ -568,41 +580,52 @@ impl Snapshot<'_> {
         let port = d.padding_box();
         let bb = d.border_box();
         let style = &f.b.style;
+        let z = zoom_factor(style.effective_zoom);
+        if !is_view || Some(id) == self.doc.document_element() {
+            g.zoom = z;
+        }
         if style.content_visibility == lode_css::ContentVisibility::Auto {
             g.auto_skipped = self.auto_skipped(id);
         }
         g.content = [
-            d.padding.left,
-            d.padding.top,
-            d.content.width,
-            d.content.height,
+            d.padding.left / z,
+            d.padding.top / z,
+            d.content.width / z,
+            d.content.height / z,
         ];
         if !is_view {
             // Only a scroll container reserves the gutter (the root's is on the viewport,
             // handled above); `overflow: visible` or `clip` reserves none.
             let (gl, gr) = lode_layout::container_gutter(style);
             g.client = [
-                d.border.left,
-                d.border.top,
-                (port.width - gl - gr).max(0.0),
-                port.height,
+                d.border.left / z,
+                d.border.top / z,
+                (port.width - gl - gr).max(0.0) / z,
+                port.height / z,
             ];
             g.clips = [style.overflow_x.clips(), style.overflow_y.clips()];
             let area =
                 container.map_or_else(|| lode_layout::overflow_area(f.b, f.frame), |c| c.area);
-            g.scroll = [offset.0, offset.1, area.width, area.height];
+            g.scroll = [offset.0 / z, offset.1 / z, area.width / z, area.height / z];
         }
-        g.offset = [0., 0., bb.width, bb.height];
         if is_view || Some(id) == self.doc.body() {
+            g.offset = [0., 0., bb.width / z, bb.height / z];
             return g;
         }
-        g.offset[0] = bb.x;
-        g.offset[1] = bb.y;
-        self.offset_parent(id, style.position, &mut g);
+        let mut off = [bb.x, bb.y, bb.width, bb.height];
+        self.offset_parent(id, style.position, z, &mut off, &mut g);
+        g.offset = off.map(|v| v / z);
         g
     }
 
-    fn offset_parent(&self, id: NodeId, position: Position, g: &mut Geometry) {
+    fn offset_parent(
+        &self,
+        id: NodeId,
+        position: Position,
+        zoom: f32,
+        offset: &mut [f32; 4],
+        g: &mut Geometry,
+    ) {
         if position != Position::Fixed {
             let mut cur = self.doc.node(id).parent();
             while let Some(p) = cur {
@@ -611,18 +634,20 @@ impl Snapshot<'_> {
                         .doc
                         .element(p)
                         .is_some_and(|e| matches!(e.name.as_str(), "td" | "th" | "table"));
+                let style = self.styles.get(p);
                 if (table
                     || Some(p) == self.doc.body()
-                    || self
-                        .styles
-                        .get(p)
-                        .is_some_and(|s| s.position != Position::Static || !s.transform.is_empty()))
+                    || style.is_some_and(|s| {
+                        s.position != Position::Static
+                            || !s.transform.is_empty()
+                            || zoom_factor(s.effective_zoom) != zoom
+                    }))
                     && let Some(parent) = self.find_box(p)
                 {
                     let origin = lode_layout::placed(parent.b, parent.frame).padding_box();
                     g.offset_parent = Some(p);
-                    g.offset[0] -= origin.x;
-                    g.offset[1] -= origin.y;
+                    offset[0] -= origin.x;
+                    offset[1] -= origin.y;
                     break;
                 }
                 cur = self.doc.node(p).parent();
@@ -637,6 +662,11 @@ impl Snapshot<'_> {
             .for_each_box(|b, _| found |= b.node == Some(node));
         found
     }
+}
+
+/// A finite positive effective zoom, else 1 (a zero zoom is treated as 1).
+fn zoom_factor(z: f32) -> f32 {
+    if z.is_finite() && z > 0.0 { z } else { 1.0 }
 }
 
 /// The used `top`, `right`, `bottom`, `left` of a relatively positioned (or sticky) box: the
@@ -934,13 +964,23 @@ impl LayoutHost for PageLease {
                     .and_then(|n| p.styles.get(n))
                     .is_some_and(|s| s.smooth_scroll)
             });
-            if p.smooth.request(node.filter(|_| !viewport), smooth, (x, y)) {
+            // Script scroll offsets are unscaled CSS px; the layout stores them scaled.
+            let (tx, ty) = node
+                .filter(|_| !viewport)
+                .and_then(|id| p.styles.get(id))
+                .map_or((x, y), |s| {
+                    let z = zoom_factor(s.effective_zoom);
+                    (x * z, y * z)
+                });
+            if p.smooth
+                .request(node.filter(|_| !viewport), smooth, (tx, ty))
+            {
                 env.invalidate_frame(p);
                 return;
             }
             if let Some(id) = node.filter(|_| !viewport) {
                 let old = p.offset(id);
-                if p.set_offset(id, (x, y)).is_none_or(|v| v == old) {
+                if p.set_offset(id, (tx, ty)).is_none_or(|v| v == old) {
                     return;
                 }
             } else {
@@ -1300,23 +1340,32 @@ impl LayoutHost for ParseHost {
         let (styles, layout) = self.cache.as_ref().ok_or_else(gone)?;
         let mut scroll = self.scroll.borrow_mut();
         let root = doc.document_element();
+        let viewport = node.is_none() || node == root;
         let smooth = behavior.unwrap_or_else(|| {
             node.or(root)
                 .and_then(|n| styles.get(n))
                 .is_some_and(|s| s.smooth_scroll)
         });
+        // Script scroll offsets are unscaled CSS px; the layout stores them scaled.
+        let (tx, ty) = node
+            .filter(|_| !viewport)
+            .and_then(|id| styles.get(id))
+            .map_or((x, y), |s| {
+                let z = zoom_factor(s.effective_zoom);
+                (x * z, y * z)
+            });
         if scroll
             .smooth
-            .request(node.filter(|n| Some(*n) != root), smooth, (x, y))
+            .request(node.filter(|_| !viewport), smooth, (tx, ty))
         {
             return Ok(());
         }
-        if let Some(id) = node.filter(|&n| Some(n) != doc.document_element()) {
+        if let Some(id) = node.filter(|_| !viewport) {
             if let Some(c) = lode_layout::scroll_containers(layout)
                 .into_iter()
                 .find(|c| c.node == id)
             {
-                scroll.offsets.insert(id, c.clamp((x, y)));
+                scroll.offsets.insert(id, c.clamp((tx, ty)));
             }
         } else {
             scroll.y = y.clamp(

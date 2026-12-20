@@ -25,6 +25,7 @@
         }
     }
     property(proto, "offsetParent", function () { return metrics(this)[16]; });
+    property(proto, "currentCSSZoom", function () { return metrics(this)[20]; });
     const computed=P.computedStyle, read=P.computedGet;
     method(proto,"checkVisibility",function(options){
         if(!fragments(this).length)return false;

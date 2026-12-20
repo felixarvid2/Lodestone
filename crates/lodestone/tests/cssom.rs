@@ -401,6 +401,59 @@ fn root_scrollbar_gutter_narrows_the_root_client_width() {
 }
 
 #[test]
+fn zoomed_metrics_are_unscaled_and_rects_are_scaled() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<body style='margin:0;display:flow-root'>\
+             <div id=outer style='width:100px;height:100px;padding:5px;border:1px solid;margin:10px;zoom:2'>\
+               <div id=inner style='width:20px;height:10px;margin:3px;padding:2px;zoom:0.5'></div>\
+             </div>\
+             <div id=port style='width:50px;height:20px;overflow:auto;zoom:2'>\
+               <div style='width:200px;height:100px'></div></div>\
+             <div id=none style='display:none;zoom:3'></div>",
+        );
+        let m = one(
+            &mut v,
+            r#"var o=document.getElementById('outer'),i=document.getElementById('inner'),
+                p=document.getElementById('port'),n=document.getElementById('none');
+              var so=getComputedStyle(o),si=getComputedStyle(i),ro=o.getBoundingClientRect(),
+                  ri=i.getBoundingClientRect();
+              p.scrollLeft=30;p.scrollTop=10;
+              console.log([so.width,so.height,so.paddingTop,so.marginLeft,so.borderTopWidth,
+                si.width,si.paddingTop,si.marginTop,
+                ro.x,ro.y,ro.width,ro.height,ri.x,ri.y,ri.width,ri.height,
+                o.offsetLeft,o.offsetTop,o.offsetWidth,o.offsetHeight,
+                o.clientWidth,o.clientHeight,o.clientTop,o.clientLeft,
+                i.offsetParent===o,i.offsetWidth,i.offsetLeft,i.offsetTop,
+                p.scrollWidth,p.scrollHeight,p.scrollLeft,p.scrollTop,
+                o.currentCSSZoom,i.currentCSSZoom,p.currentCSSZoom,n.currentCSSZoom,
+                document.elementFromPoint(80,40)===o,
+                document.elementFromPoint(250,30)===o].join(','))"#,
+        );
+        assert_eq!(
+            m,
+            "100px,100px,5px,10px,1px,\
+             20px,2px,3px,\
+             20,20,224,224,35,35,24,14,\
+             10,10,112,112,\
+             110,110,1,1,\
+             true,24,13,13,\
+             200,100,30,10,\
+             2,1,2,1,\
+             true,false"
+        );
+        // The scroll offsets clamp in unscaled CSS px; the layout stores them scaled.
+        assert_eq!(
+            one(
+                &mut v,
+                "p.scrollTo(999,999);console.log([p.scrollLeft,p.scrollTop].join(','))"
+            ),
+            "150,80"
+        );
+    });
+}
+
+#[test]
 fn scroll_events_are_coalesced_after_layout() {
     big_stack(|| {
         let (mut v, _) = load(SCROLL_PAGE);

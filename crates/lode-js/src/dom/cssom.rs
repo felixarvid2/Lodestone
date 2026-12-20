@@ -16,7 +16,9 @@
 //! # What is and is not here
 //!
 //! - `getBoundingClientRect()`: a `DOMRect` in CSS px relative to the viewport (the host decides
-//!   the rules; `lodestone::cssom` documents them).
+//!   the rules; `lodestone::cssom` documents them); CSS `zoom` scales it as painted.
+//! - `Element.currentCSSZoom`: the element's effective zoom (1 when not rendered); the other
+//!   geometry metrics (`offset*`, `client*`, `scroll*`) are unscaled by it.
 //! - `DOMRectReadOnly` and `DOMRect`: constructible, with `x`, `y`, `width`, `height` (settable
 //!   on `DOMRect`), `top`, `right`, `bottom`, `left`, `toJSON()` and `DOMRect.fromRect()`.
 //! - `getComputedStyle(element, pseudo?)`: a live, read-only `CSSStyleDeclaration` with
@@ -47,21 +49,40 @@ use boa_engine::{
 use boa_gc::{Finalize, Trace};
 use lode_dom::{Document, NodeId};
 
-/// Metrics from a single layout snapshot in CSS pixels.
-#[derive(Debug, Default)]
+/// Metrics from a single layout snapshot in CSS pixels (unscaled by the element's
+/// effective zoom, except that `zoom` lets the observers restore the scaled client box).
+#[derive(Debug)]
 pub struct Geometry {
-    /// Left border, top border, padding-box width and height.
+    /// Left border, top border, padding-box width and height, unscaled.
     pub client: [f32; 4],
-    /// Current x and y offsets and total scrollable width and height.
+    /// Current x and y offsets and total scrollable width and height, unscaled.
     pub scroll: [f32; 4],
-    /// Position relative to offset_parent and border-box dimensions.
+    /// Position relative to offset_parent and border-box dimensions, unscaled.
     pub offset: [f32; 4],
     pub offset_parent: Option<NodeId>,
     /// Whether this box skips its contents in the current paint projection.
     pub auto_skipped: bool,
-    /// Content rect relative to the padding edge.
+    /// Content rect relative to the padding edge, unscaled.
     pub content: [f32; 4],
     pub clips: [bool; 2],
+    /// The element's effective zoom (1 for the viewport and the root's viewport metrics),
+    /// for the observers' scaled client boxes.
+    pub zoom: f32,
+}
+
+impl Default for Geometry {
+    fn default() -> Self {
+        Geometry {
+            client: [0.0; 4],
+            scroll: [0.0; 4],
+            offset: [0.0; 4],
+            offset_parent: None,
+            auto_skipped: false,
+            content: [0.0; 4],
+            clips: [false; 2],
+            zoom: 1.0,
+        }
+    }
 }
 
 use super::{

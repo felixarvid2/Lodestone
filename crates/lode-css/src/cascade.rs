@@ -2008,6 +2008,7 @@ fn compute_element_inner(
         fonts,
         palettes,
         initial_letter,
+        false,
     );
     (s, x)
 }
@@ -2027,6 +2028,7 @@ fn compute_element_into(
     fonts: &dyn crate::FontMetricsSource,
     palettes: &[crate::FontPaletteValues],
     initial_letter: bool,
+    inside_svg: bool,
 ) -> Extra {
     let mut x = Extra::default();
 
@@ -2625,6 +2627,11 @@ fn compute_element_into(
             }
         }
     };
+    // CSS `zoom` does not apply inside SVG content: the zoom of an SVG ancestor
+    // resets to 1 when entering its subtree (the SVG image is scaled as a whole).
+    if inside_svg {
+        s.effective_zoom = 1.0;
+    }
 
     s.position = match act(cascaded, Prop::Position) {
         Act::Inherit => parent.position,
@@ -4936,6 +4943,11 @@ impl<'a, 'o> Pass<'a, 'o> {
             },
             _ => (&*default_style, &*default_extra),
         };
+        // Elements in the subtree of an SVG element are inside SVG content, where
+        // `zoom` resets to 1 (the outer `<svg>` itself is still scaled by its ancestors).
+        let inside_svg = parent_id
+            .and_then(|p| doc.element(p))
+            .is_some_and(|e| e.namespace == lode_dom::Namespace::Svg);
         let cq_units = cq.units(vp);
         let cq_bits = (cq_units.w.to_bits(), cq_units.h.to_bits());
         let rem_bits = rem.to_bits();
@@ -5027,6 +5039,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     fonts,
                     palette_rules,
                     false,
+                    inside_svg,
                 );
                 *next_id += 1;
                 let source = (shareable && clean).then_some(var_used);
@@ -5175,6 +5188,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     fonts,
                     palette_rules,
                     false,
+                    inside_svg,
                 );
                 spare.give(c2);
                 if !f.tactic.is_none() {
@@ -5239,6 +5253,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     fonts,
                     palette_rules,
                     false,
+                    inside_svg,
                 );
                 // The root's box is blockified in its starting style too (the other display
                 // fix-ups, of floats and out-of-flow boxes, are in `compute_element_into`).

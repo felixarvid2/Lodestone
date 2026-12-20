@@ -22,7 +22,9 @@ Last updated: 2026-12-20
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
 - CSS `zoom` (CSS Viewport 1 §4) scales layout used lengths and replaced, background and
-  border-image natural sizes by the effective zoom; computed values stay unscaled.
+  border-image natural sizes by the effective zoom; computed values stay unscaled, script CSSOM
+  reports unscaled values (`getBoundingClientRect` uses the zoomed boxes and `currentCSSZoom`
+  the effective zoom), hit testing uses the zoomed boxes, and zoom resets to 1 inside SVG.
 - Test results (2026-12-17, Linux x86_64, Rust 1.97, `cargo test --workspace` on `main` at `9eb3c29`): 6280 passed, 0 failed, 13 ignored. `cargo fmt --all --check` and
   `cargo clippy --workspace --all-targets -- -D warnings` pass; `cargo deny check bans licenses
   sources` passes in CI.
