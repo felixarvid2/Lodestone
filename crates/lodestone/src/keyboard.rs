@@ -77,6 +77,21 @@ pub const LINE_PX: f32 = 40.0;
 pub(crate) const MAX_FOCUSABLE: usize = 10_000;
 
 /// A key of an [`InputEvent::Key`].
+/// Which scroll keys a focused element takes for itself instead of scrolling
+/// ([`crate::PaintSnapshot::keys_taken`]): a text field takes the arrows, Space, Home and End,
+/// a slider the arrows, PageUp / PageDown, Home and End, and so on.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScrollKeys {
+    /// ArrowUp and ArrowDown.
+    pub arrows: bool,
+    /// PageUp and PageDown.
+    pub pages: bool,
+    /// Space and Shift + Space.
+    pub space: bool,
+    /// Home and End.
+    pub ends: bool,
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Key {

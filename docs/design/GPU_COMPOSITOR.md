@@ -147,9 +147,9 @@ of M5.
   "Scrollable boxes") and hands every other one to the view, since the page does not scroll
   sideways on the compositor.
 - **Scroll keys**: `PaintSnapshot::key_page` is `Some(page)` when the page scrolls on the
-  compositor, the keys would scroll only the page (nothing has focus, or what has it is no form
-  control, `<summary>` or editable element and is in no box the user can scroll vertically, a
-  link focused by a click, say: `Page::keys_reach`), the document is not in design mode and no
+  compositor, the keys would scroll only the page (nothing has focus, or what has it is no
+  `<summary>` or editable element and is in no box the user can scroll vertically, a link
+  focused by a click, say: `Page::keys_reach`), the document is not in design mode and no
   script listener may
   cancel `keydown` or `keypress` (as for `wheel`, with the `onkeydown` and `onkeypress`
   attributes). The shell then sends ArrowUp and ArrowDown (40 px), PageUp, PageDown and Space
@@ -169,6 +169,12 @@ of M5.
   around the element, else to the frame's own scroll layer, by the same rules in that document
   (`FrameDoc::compositor_key_box`; a listener of the frame's own context that may cancel
   `keydown` or `keypress` keeps them on the view, since the frame's context gets its keys).
+  A focused form control lets through the keys it does not take: `PaintSnapshot::keys_taken`
+  lists the rest (`forms::taken_keys`: a text field's arrows, Space, Home and End, a slider's
+  arrows, PageUp, PageDown, Home and End, a drop-down's arrows, a check box's or button's
+  Space; a read-only field counts as an editable one), the shell sends those to the view
+  (`KeyScroll::taken_by`) and the others to the thread as above, so PageDown in a text field
+  glides the page there. A field in a frame still keeps all its keys on the view.
 - **Script glides**: with `View::set_compositor_glides` on (the shell turns it on with the GPU
   compositor), a smooth scroll of the page that script asks for while the page may scroll on
   the compositor is not animated by the view: `PaintSnapshot::glide` carries a count and the

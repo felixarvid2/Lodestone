@@ -788,13 +788,69 @@ fn scroll_keys_may_go_to_the_compositor_without_focus_or_key_listeners() {
             ),
             None
         );
-        // With focus the keys may move a caret or scroll a box: the view takes them.
+        // A focused field moves its caret with the arrows, Home and End and types Space: the
+        // view takes those, PageUp and PageDown still scroll the page on the compositor.
         let (mut v, _) = load(false, &format!("<input>{long}"));
-        assert!(v.paint_snapshot().expect("a page").key_page.is_some());
+        let s = v.paint_snapshot().expect("a page");
+        assert!(s.key_page.is_some());
+        assert_eq!(s.keys_taken, lodestone::ScrollKeys::default());
         click_row(&mut v, 0);
         settle(&mut v);
-        assert_eq!(v.paint_snapshot().expect("a page").key_page, None);
-        // A focused link or `tabindex` element lets them through to the page; a button, a
+        let s = v.paint_snapshot().expect("a page");
+        assert_eq!(s.key_page, Some(270.0));
+        let taken = lodestone::ScrollKeys {
+            arrows: true,
+            space: true,
+            ends: true,
+            pages: false,
+        };
+        assert_eq!(s.keys_taken, taken);
+        // PageDown there scrolls the page in the view too.
+        key(&mut v, Key::PageDown);
+        settle(&mut v);
+        assert_eq!(v.scroll_y(), 270.0);
+        // A slider takes PageUp and PageDown too, a check box or a button only Space, a
+        // drop-down the arrows.
+        for (html, taken) in [
+            (
+                "<input type=range>",
+                lodestone::ScrollKeys {
+                    arrows: true,
+                    pages: true,
+                    ends: true,
+                    space: false,
+                },
+            ),
+            (
+                "<input type=checkbox>",
+                lodestone::ScrollKeys {
+                    space: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "<button>b</button>",
+                lodestone::ScrollKeys {
+                    space: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "<select><option>a<option>b</select>",
+                lodestone::ScrollKeys {
+                    arrows: true,
+                    ..Default::default()
+                },
+            ),
+        ] {
+            let (mut v, _) = load(true, &format!("{html}{long}"));
+            v.evaluate_script("document.body.firstElementChild.focus()");
+            settle(&mut v);
+            let s = v.paint_snapshot().expect("a page");
+            assert!(s.key_page.is_some(), "{html}");
+            assert_eq!(s.keys_taken, taken, "{html}");
+        }
+        // A focused link, `tabindex` element or button lets them through to the page; a
         // `<summary>` or one in a box that scrolls does not.
         let row = "display:block;height:50px;margin:0";
         for (what, html, passes) in [
@@ -811,7 +867,7 @@ fn scroll_keys_may_go_to_the_compositor_without_focus_or_key_listeners() {
             (
                 "a button",
                 format!("<button style='{row};width:100%'>button</button>"),
-                false,
+                true,
             ),
             (
                 "a summary",
@@ -839,7 +895,7 @@ fn scroll_keys_may_go_to_the_compositor_without_focus_or_key_listeners() {
         }
         // A link in a box that scrolls lets them through to the box on the compositor, when
         // that box (and every box around it that scrolls) is a scroll layer: PageDown there is
-        // 90% of the box. Not for a box that snaps (the view scrolls it), nor for a button.
+        // 90% of the box. Not for a box that snaps (the view scrolls it).
         let boxed = |inner: &str, style: &str| {
             format!(
                 "<body style='margin:0'><div style='overflow:auto;height:100px;{style}'>{inner}\
@@ -866,9 +922,9 @@ fn scroll_keys_may_go_to_the_compositor_without_focus_or_key_listeners() {
                 false,
             ),
             (
-                "a button",
+                "a button (Space aside)",
                 boxed(&format!("<button style='{row};width:100%'>b</button>"), ""),
-                false,
+                true,
             ),
         ] {
             let (mut v, _) = load(false, &format!("{html}{long}"));

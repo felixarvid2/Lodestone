@@ -153,6 +153,36 @@ pub(crate) fn takes_keys(doc: &Document, node: NodeId) -> bool {
     classify(doc, node).is_some()
 }
 
+/// The scroll keys the form control `node` takes when focused (as the view's `forms_key` does,
+/// without Shift; a read-only text field counts as taking its editing keys): none for any
+/// other element.
+pub(crate) fn taken_keys(doc: &Document, node: NodeId) -> crate::ScrollKeys {
+    let none = crate::ScrollKeys::default();
+    match classify(doc, node) {
+        None => none,
+        Some(Control::Checkbox | Control::Radio | Control::Button) => crate::ScrollKeys {
+            space: true,
+            ..none
+        },
+        Some(Control::Select) => crate::ScrollKeys {
+            arrows: true,
+            ..none
+        },
+        Some(Control::Range) => crate::ScrollKeys {
+            arrows: true,
+            pages: true,
+            ends: true,
+            ..none
+        },
+        Some(Control::Text { .. }) => crate::ScrollKeys {
+            arrows: true,
+            space: true,
+            ends: true,
+            ..none
+        },
+    }
+}
+
 fn classify(doc: &Document, node: NodeId) -> Option<Control> {
     let d = doc.element(node)?;
     if !focusable_control(doc, node) {

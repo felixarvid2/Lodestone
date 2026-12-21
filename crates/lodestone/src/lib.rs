@@ -139,7 +139,7 @@ pub use fonts::FontStats;
 pub use frame_script::MAX_SCRIPTED_FRAMES;
 pub use frames::FrameHit;
 pub use images::ImageStats;
-pub use keyboard::{Key, LINE_PX as KEY_LINE_PX};
+pub use keyboard::{Key, LINE_PX as KEY_LINE_PX, ScrollKeys};
 pub use lode_html::Encoding;
 pub use lode_js::ConsoleLevel;
 pub use lode_layout::LayoutTimings;
@@ -982,6 +982,11 @@ pub struct PaintSnapshot {
     /// page, as for a wheel over it; Home and End move only that box. The other conditions of
     /// [`key_page`](Self::key_page) hold.
     pub key_box: Option<(lode_dom::NodeId, f32)>,
+    /// The scroll keys the focused form control takes itself (a text field's arrows, Space,
+    /// Home and End, say): with [`key_page`](Self::key_page) or [`key_box`](Self::key_box)
+    /// set, those go to the view and the others may scroll on the compositor (PageDown in a
+    /// text field). Empty without a focused control.
+    pub keys_taken: ScrollKeys,
     /// The last smooth scroll of the page a script asked for (`scrollTo` with `behavior:
     /// 'smooth'`, `scroll-behavior: smooth`) that the view left to the compositor
     /// ([`View::set_compositor_glides`]): a count from 1 (a new count is a new glide) and the
@@ -1015,6 +1020,7 @@ impl fmt::Debug for PaintSnapshot {
             .field("key_box", &self.key_box)
             .field("glide", &self.glide)
             .field("box_glide", &self.box_glide)
+            .field("keys_taken", &self.keys_taken)
             .finish()
     }
 }
@@ -3318,6 +3324,11 @@ impl View {
                     .compositor_scrollable()
                     .then(|| page.compositor_key_box())
                     .flatten(),
+                keys_taken: page
+                    .document
+                    .focus()
+                    .map(|n| forms::taken_keys(&page.document, n))
+                    .unwrap_or_default(),
                 glide: page.smooth.glide,
                 box_glide: page.smooth.box_glide,
             });

@@ -645,12 +645,12 @@ impl Page {
                 .is_some_and(|s| s.blocks_keys(&self.document))
     }
 
-    /// Whether the scroll keys scroll with `node` focused: it is no form control, `<summary>`
-    /// or editable element (which take keys of their own). A link or an element with
-    /// `tabindex` focused by a click, say.
+    /// Whether the scroll keys scroll with `node` focused: it is no `<summary>` or editable
+    /// element (which take keys of their own). A link or an element with `tabindex` focused by
+    /// a click, say, or a form control, which lets through the keys it does not take
+    /// ([`crate::forms::taken_keys`], `PaintSnapshot::keys_taken`).
     fn keys_reach(&self, node: NodeId) -> bool {
-        !crate::forms::takes_keys(&self.document, node)
-            && !crate::details::is_summary_widget(&self.document, node)
+        !crate::details::is_summary_widget(&self.document, node)
             && self.document.edit_host(node).is_none()
     }
 
