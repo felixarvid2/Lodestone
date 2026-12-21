@@ -1118,6 +1118,7 @@ struct Page {
     origin: Origin,
     /// The text selection (see the `selection` module); a new page starts without one.
     selection: Option<selection::Selection>,
+    browsing: Option<selection::Browsing>,
     /// Some fragment of `layout` carries a selection mark that must be cleared.
     selection_marked: bool,
     custom_marked: bool,
@@ -4554,6 +4555,7 @@ impl View {
             title,
             origin,
             selection: None,
+            browsing: None,
             selection_marked: false,
             custom_marked: false,
             find: None,

@@ -148,6 +148,13 @@ Scores, PNGs and both input reports go to `site-results/isolated`. The
 [review CSV](m5-review.csv) records a separate inspection of the first
 viewport. It is not a script that assigns readability from a similarity score.
 
+The broker also checks F7-style caret browsing on all 100 pages without
+instrumentation. Ctrl+Home and Ctrl+End go to opposite document edges.
+Shift+Arrow must produce a nonempty selection and a plain arrow must
+collapse it. Ctrl+C is checked through the copy event, with no system
+clipboard access. The test does not check the identity of
+the first or last glyph.
+
 ### Optional reading reflow
 
 Press F9 at the top of a page in the ordinary shell window (Ctrl+0 resets

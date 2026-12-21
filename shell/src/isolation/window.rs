@@ -230,6 +230,12 @@ impl ApplicationHandler<Result<(), String>> for App {
                     return;
                 }
                 let key = match event.logical_key {
+                    Key::Named(NamedKey::F7) => {
+                        if pressed && !event.repeat {
+                            let _ = self.tx.try_send(Command::Send(Message::ToggleCaret));
+                        }
+                        return;
+                    }
                     Key::Named(NamedKey::F9) => {
                         if pressed && !event.repeat {
                             let _ = self.tx.try_send(Command::Send(Message::FitReading));

@@ -180,7 +180,29 @@ def broker(binary, origin, queries):
             proc.terminate()
 
 
+def check_caret(binary):
+    # No probes, DOM queries or platform clipboard. Check both document
+    # edges and make sure a plain arrow collapses the selected range.
+    with serve() as origin, broker(binary, origin, []) as browser:
+        for key in inventory(100):
+            browser.goto(f"{origin}/{key}.html")
+            browser.exchange("caret")
+            for edge, arrow in (("Home", "ArrowRight"), ("End", "ArrowLeft")):
+                browser.exchange("ctrl " + edge)
+                browser.exchange("shift " + arrow)
+                copies = [s for s in browser.exchange("copy")
+                          if s.startswith("event: CopyRequested ")]
+                if len(copies) != 1 or not re.fullmatch(r'event: CopyRequested \{ text: ".+" \}', copies[0]):
+                    raise RuntimeError(f"{key} {edge}: expected one nonempty copy request")
+                browser.exchange("key " + arrow)
+                if any(s.startswith("event: CopyRequested ") for s in browser.exchange("copy")):
+                    raise RuntimeError(f"{key} {edge}: selection did not collapse")
+            browser.exchange("caret")
+    print("Keyboard selection passed at both edges of 100 sandboxed pages", flush=True)
+
+
 def exercise(binary, webdriver, out):
+    check_caret(binary)
     with serve(workflows=True) as origin, driver(webdriver, origin) as client:
         catalog = Catalog(client, origin)
         workflows.run(catalog)

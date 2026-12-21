@@ -61,8 +61,10 @@ use crate::keyboard::Key;
 use crate::pointer::{Modifiers, PointerButton};
 use crate::{Page, View, ViewEvent};
 
+mod caret;
 /// Most text fragments one document contributes to selection (the rest cannot be selected).
 mod highlight;
+pub(crate) use caret::Browsing;
 
 pub const MAX_RUNS: usize = 250_000;
 
@@ -143,7 +145,8 @@ struct Collector<'a> {
     doc: &'a Document,
     styles: &'a lode_css::StyledDocument,
     runs: Vec<Run<'a>>,
-    counts: HashMap<NodeId, usize>,
+    // Count rendered characters and check inert ancestors once per text node.
+    counts: HashMap<NodeId, (usize, bool)>,
     blocks: usize,
 }
 
@@ -164,13 +167,16 @@ impl<'a> Collector<'a> {
                 }
                 let is_text = matches!(self.doc.data(f.node), NodeData::Text(_));
                 let len = f.text.chars().count();
-                let start = if is_text {
-                    let c = self.counts.entry(f.node).or_insert(0);
-                    let s = *c;
-                    *c += len;
-                    s
+                let (start, inert) = if is_text {
+                    let (count, inert) = self
+                        .counts
+                        .entry(f.node)
+                        .or_insert_with(|| (0, self.doc.inert(f.node)));
+                    let start = *count;
+                    *count += len;
+                    (start, *inert)
                 } else {
-                    0
+                    (0, false)
                 };
                 let allowed = self
                     .doc
@@ -191,7 +197,7 @@ impl<'a> Collector<'a> {
                     len: if is_text { len } else { 0 },
                     block,
                     line_no,
-                    selectable: is_text && f.visible && allowed,
+                    selectable: is_text && f.visible && allowed && !inert,
                 });
             }
             for a in &line.atomics {
@@ -738,8 +744,14 @@ impl Page {
 
     /// The mark of every fragment of the layout (by order of [`collect_runs`]) for the selection.
     fn compute_marks(&self) -> Vec<Option<TextSelection>> {
-        let Some(sel) = crate::interaction::edit_selection(&self.document).or(self.selection)
-        else {
+        let edited = crate::interaction::edit_selection(&self.document);
+        if edited.is_none()
+            && self.browsing.is_some()
+            && let Some(s) = self.selection.filter(Selection::is_collapsed)
+        {
+            return self.caret_marks(s);
+        }
+        let Some(sel) = edited.or(self.selection) else {
             return Vec::new();
         };
         compute_marks(&self.document, &self.styles, &self.layout, sel)
@@ -998,7 +1010,11 @@ impl View {
         }
         let new_page = shown(page.selection);
         let new_frames = page.subframes.has_selection();
-        let repaint = old_page != new_page
+        if let Some(mode) = &mut page.browsing {
+            *mode = Browsing::default();
+        }
+        let repaint = (changed && page.browsing.is_some())
+            || old_page != new_page
             || old_frames != new_frames
             || (changed && (old_frames || new_frames));
         if repaint {
@@ -1146,6 +1162,12 @@ impl View {
 
     /// Ctrl or Meta + A and + C. Returns whether the key was taken.
     pub(crate) fn selection_key(&mut self, key: Key, modifiers: Modifiers) -> bool {
+        if self.caret_browsing()
+            && self.frame_key_target().is_none()
+            && self.caret_key(key, modifiers)
+        {
+            return true;
+        }
         if !(modifiers.ctrl || modifiers.meta) || modifiers.alt || modifiers.shift {
             return false;
         }
