@@ -117,6 +117,10 @@ fn run(options: &Options) -> Result<(), String> {
     };
     let mut view = load_view(options)?;
     pump_snapshot(&mut view, options)?;
+    if options.readable && view.fit_reading() {
+        eprintln!("reading zoom: {}", view.zoom());
+        pump_snapshot(&mut view, options)?;
+    }
     render_png(&mut view, options, out)
 }
 

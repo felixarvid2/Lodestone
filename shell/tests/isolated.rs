@@ -1136,3 +1136,37 @@ fn child_form_stays_subject_to_sandbox_csp_and_get_only_transport() {
         );
     }
 }
+
+#[test]
+fn reading_mode_matches_manual_reflow_in_both_process_models() {
+    let html = temp("reading.html");
+    let png = temp("reading.png");
+    fs::write(
+        &html,
+        r#"<!doctype html><style>
+      body,h1 {margin:0} h1 {font-size:40px}
+      div {position:absolute; inset:0; transform:rotate(3deg); background:navy}
+      @media (max-width:750px) { div {display:none} }
+    </style><h1>Large print</h1><div></div>"#,
+    )
+    .unwrap();
+    let capture = |args: &[&str]| {
+        let r = Command::new(env!("CARGO_BIN_EXE_lode-shell"))
+            .args(args)
+            .arg("--png")
+            .arg(&png)
+            .arg(&html)
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        fs::read(&png).unwrap()
+    };
+    let ordinary = capture(&[]);
+    let manual = capture(&["--scale", "1.1"]);
+    assert_ne!(ordinary, manual);
+    assert_eq!(capture(&["--readable"]), manual);
+    assert_eq!(capture(&["--isolated", "--readable"]), manual);
+    for path in [png, html] {
+        fs::remove_file(path).unwrap();
+    }
+}

@@ -16,6 +16,7 @@ Options:
   --width <px>    Viewport width in device pixels (default 800)
   --height <px>   Viewport height in device pixels (default 600)
   --scale <f>     Device scale factor (default 1.0)
+  --readable      With --png: try responsive reflow for obscured large text
   --full-page     With --png: use the document height (capped at 16384)
   --isolated      Linux sandboxed renderer, one origin per process,
                   local UTF-8 HTML or same-origin GET with --allow-network
@@ -72,6 +73,7 @@ pub struct Options {
     pub width: u32,
     pub height: u32,
     pub scale: f32,
+    pub readable: bool,
     pub full_page: bool,
     pub events: bool,
     /// `--gpu`: present through the wgpu compositor (window or isolated PNG).
@@ -117,6 +119,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     let mut png = None;
     let (mut width, mut height, mut scale) = (800u32, 600u32, 1.0f32);
     let (mut full_page, mut events, mut window) = (false, false, false);
+    let mut readable = false;
     let mut system_fonts = false;
     let mut isolated = false;
     let mut remote_frames = false;
@@ -140,6 +143,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             "--width" => width = number(value(&mut it, "--width")?, "--width")?,
             "--height" => height = number(value(&mut it, "--height")?, "--height")?,
             "--scale" => scale = number(value(&mut it, "--scale")?, "--scale")?,
+            "--readable" => readable = true,
             "--full-page" => full_page = true,
             "--window" => window = true,
             "--events" => events = true,
@@ -267,6 +271,9 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     if window && png.is_some() {
         return Err("--window and --png cannot be combined".into());
     }
+    if readable && (png.is_none() || full_page) {
+        return Err("--readable needs a viewport --png capture".into());
+    }
     if full_page && png.is_none() {
         return Err("--full-page needs --png".into());
     }
@@ -292,6 +299,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         height,
         scale,
         full_page,
+        readable,
         events,
         gpu,
         system_fonts,

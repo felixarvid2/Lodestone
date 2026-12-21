@@ -626,6 +626,12 @@ impl App {
             Key::Character(c) if ctrl && c.eq_ignore_ascii_case("q") => event_loop.exit(),
             Key::Character(c) if ctrl && c.eq_ignore_ascii_case("r") => self.reload(),
             Key::Named(NamedKey::F5) => self.reload(),
+            Key::Named(NamedKey::F9) => {
+                self.view.post(|v| {
+                    v.fit_reading();
+                });
+                self.sync_events();
+            }
             // Page zoom; handled here and never sent to the engine as text or `Char`.
             Key::Character(c) if zoom_command(c, ctrl, alt).is_some() => {
                 if let Some(cmd) = zoom_command(c, ctrl, alt) {

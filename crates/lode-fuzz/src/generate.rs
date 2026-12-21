@@ -2612,7 +2612,8 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
         url: "https://child.example/".into(),
         sandbox: Some("allow-scripts".into()),
     };
-    let (message, body) = match rng.below(16) {
+    let (message, body) = match rng.below(17) {
+        16 => (Message::FitReading, vec![]),
         14 => (Message::QueryCapture, vec![]),
         15 => (Message::Captured(rng.below(2) == 0), vec![]),
         8 => (Message::Advance(rng.below(2) == 0), vec![]),

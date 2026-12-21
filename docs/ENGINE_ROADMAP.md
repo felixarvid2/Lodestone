@@ -2478,7 +2478,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Page zoom (`View::set_zoom` / `zoom` / `effective_scale`): **Implemented**. Zoom 0.25 to 5.0 (non-finite ignored) multiplies the
   scale factor, so layout, `@media` (`width`, `resolution`), `vw`/`vh`, `srcset` density, raster and hit testing all use the effective scale and text is laid
   out again, not scaled. API coordinates are CSS px of the zoomed layout. The page scroll keeps its fraction of the document height; container
-  offsets keep their CSS px and are clamped. The shell maps Ctrl+= / Ctrl++ / Ctrl+- (steps of 1.1) and Ctrl+0. Not supported: text-only zoom,
+  offsets keep their CSS px and are clamped. The shell maps Ctrl+= / Ctrl++ / Ctrl+- (steps of 1.1) and Ctrl+0.
+  F9 in the ordinary window and `--readable` for viewport PNGs call
+  [`View::fit_reading`](../crates/lodestone/src/reading.rs).
+  Not supported: text-only zoom,
   per-site memory, pinch zoom, animation.
   (minimal scope; see [ENGINE_ARCHITECTURE.md](ENGINE_ARCHITECTURE.md))
 - Session history (back, forward, reload): **Implemented**. Each entry remembers its scroll
@@ -2995,7 +2998,7 @@ Next, in order (the milestone each item serves in brackets):
    frame arrives within 1/60 s at 1280 × 800 and at 390 × 844 @3, so the check is met there). CSS animations and compositor sampling are in place.
 4. [M5 verification](M5_VERIFICATION.md) covers bounded inline SVG and the
    [100 archived pages](../tests/sites/). All 100 tasks passed in isolation and
-   98 initial views passed visual review. Keep testing more diverse scripts,
+   98 initial views passed visual review at default zoom, 100 with reading reflow. Keep testing more diverse scripts,
    external services and accessibility with users.
 5. The remaining phase 6 gaps: HTTP `Content-Type` charsets, clipboard and download handling in
    the shell.
