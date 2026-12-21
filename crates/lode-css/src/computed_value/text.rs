@@ -153,6 +153,20 @@ pub(super) fn features(s: &ComputedStyle) -> String {
         .join(", ")
 }
 
+pub(super) fn variations(s: &ComputedStyle) -> String {
+    if s.font_variation_settings.is_empty() {
+        return "normal".into();
+    }
+    s.font_variation_settings
+        .iter()
+        .map(|v| {
+            let tag = string(&String::from_utf8_lossy(&v.tag));
+            format!("{tag} {}", scalar(v.value))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 pub(super) fn synthesis(s: &ComputedStyle) -> String {
     let mut values = Vec::new();
     if s.font_synthesis_weight {

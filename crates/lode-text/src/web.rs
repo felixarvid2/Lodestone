@@ -14,13 +14,17 @@
 //! contains the weight first; for a weight in 400..=500 the weights up to 500 above it, then
 //! those below, then those above 500; below 400 the lighter ones then the heavier ones; above 500
 //! the heavier ones then the lighter ones), and among equal faces the one declared last wins.
-//! `font-stretch` is not matched and variable axes are not applied (the default instance is
-//! used).
+//! `font-stretch` is not matched. Variable axes are applied through the variation-instance
+//! registry shared by the contexts of one page: each distinct normalized location gets its own
+//! id and `skrifa::Font` instance, at most [`MAX_VARIATION_INSTANCES`] per page (past the cap
+//! the default instance is used). The metric overrides (`ascent-override`, `descent-override`,
+//! `line-gap-override`) replace the face's vertical metrics in [`FontContext::metrics`].
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::sync::Arc;
 
-use crate::Face;
+use crate::{Face, FontId};
 
 /// Largest decoded web font (the `sfnt` after a WOFF container is unpacked), in bytes.
 pub const MAX_WEB_FONT_BYTES: usize = 64 * 1024 * 1024;
@@ -28,6 +32,12 @@ pub const MAX_WEB_FONT_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_WOFF_TABLES: usize = 64;
 /// Most web faces one [`FontContext`](crate::FontContext) holds.
 pub const MAX_WEB_FACES: usize = 256;
+/// Most variation instances one page (and its frames) can create; past it the default instance
+/// is used (documented in `docs/SECURITY_MODEL.md`).
+pub const MAX_VARIATION_INSTANCES: usize = 4096;
+/// First [`FontId`](crate::FontId) of the variation instances (the free gap between system ids
+/// `14..` and [`WEB_FONT_ID_BASE`]).
+pub(crate) const VARIATION_ID_BASE: u16 = 0x1000;
 /// The first [`FontId`](crate::FontId) of the web faces.
 pub(crate) const WEB_FONT_ID_BASE: u16 = 0x4000;
 /// Id ranges of [`MAX_WEB_FACES`] ids each that fit above [`WEB_FONT_ID_BASE`]: range 0 is the
@@ -41,6 +51,22 @@ pub(crate) const ID_RANGES: usize = (0x1_0000 - WEB_FONT_ID_BASE as usize) / MAX
 pub(crate) struct Linked {
     pub(crate) used: std::sync::Mutex<[bool; ID_RANGES]>,
     pub(crate) children: std::sync::RwLock<Vec<std::sync::Weak<crate::FontContext>>>,
+    pub(crate) variations: std::sync::Mutex<VariationRegistry>,
+}
+
+/// One varied instance of a face: the base face id (for web metadata and metric overrides) and
+/// the `skrifa::Font` at its normalized variation location.
+pub(crate) struct VariationEntry {
+    pub(crate) base: FontId,
+    pub(crate) face: Arc<Face>,
+}
+
+/// Variation instances shared by the contexts of one page, keyed by base face and normalized
+/// coordinates.
+#[derive(Default)]
+pub(crate) struct VariationRegistry {
+    pub(crate) entries: Vec<VariationEntry>,
+    pub(crate) map: HashMap<(u16, Vec<i16>), u16>,
 }
 
 impl std::fmt::Debug for Linked {
@@ -56,6 +82,7 @@ impl Linked {
         Linked {
             used: std::sync::Mutex::new(used),
             children: std::sync::RwLock::default(),
+            variations: std::sync::Mutex::default(),
         }
     }
 }
@@ -225,7 +252,7 @@ pub enum WebStyle {
 }
 
 /// How a web face is registered (the `@font-face` descriptors).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct WebFaceDesc {
     /// The family name; matching ignores ASCII case.
     pub family: String,
@@ -238,6 +265,12 @@ pub struct WebFaceDesc {
     /// the one with the higher value wins, as the later rule does in CSS. Equal values fall back
     /// to registration order.
     pub order: u32,
+    /// `ascent-override` as a ratio of the font size (`None`: the face's own metric).
+    pub ascent_override: Option<f32>,
+    /// `descent-override` as a ratio of the font size.
+    pub descent_override: Option<f32>,
+    /// `line-gap-override` as a ratio of the font size.
+    pub line_gap_override: Option<f32>,
 }
 
 pub(crate) struct WebFace {
@@ -247,6 +280,9 @@ pub(crate) struct WebFace {
     style: WebStyle,
     ranges: Vec<(u32, u32)>,
     pub(crate) order: u32,
+    pub(crate) ascent_override: Option<f32>,
+    pub(crate) descent_override: Option<f32>,
+    pub(crate) line_gap_override: Option<f32>,
     pub(crate) face: Arc<Face>,
 }
 
@@ -305,6 +341,9 @@ impl WebFonts {
             style: desc.style,
             ranges: desc.unicode_ranges,
             order: desc.order,
+            ascent_override: desc.ascent_override,
+            descent_override: desc.descent_override,
+            line_gap_override: desc.line_gap_override,
             face: Arc::clone(&font.face),
         });
         Ok(id)

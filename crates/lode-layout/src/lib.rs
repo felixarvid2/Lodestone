@@ -331,6 +331,9 @@ pub struct VerticalText {
     /// Physical x of the centre of the line box (the column) the fragment is in, for upright
     /// glyphs, px.
     pub center: f32,
+    /// `text-combine-upright: all`: scale of a horizontally combined run drawn in one em of
+    /// the vertical line, `None` for ordinary vertical text.
+    pub combined: Option<f32>,
 }
 
 /// The highlight behind a selected option row in a list box: the default document selection
@@ -890,6 +893,7 @@ pub fn background_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<str>
             .chain(marker)
             .chain(b.style.content_image())
             .chain(b.style.border_image.source_url.iter())
+            .chain(b.style.mask_border.source_url.iter())
             .chain(b.style.mask.iter().filter_map(|l| l.url.as_ref()))
         {
             if out.len() < max && seen.insert(std::sync::Arc::clone(url)) {

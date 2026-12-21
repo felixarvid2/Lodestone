@@ -169,3 +169,32 @@ fn hostile_values_render() {
     let f = frame(&format!("clip-path:polygon({})", many.join(",")));
     assert_eq!(px(&f, 55, 55), RED);
 }
+
+#[test]
+fn shape_triangle_and_arc_clip_the_box_and_its_child() {
+    // Triangle with vertices at the top-left, top-right and bottom-centre of the 130 x 130
+    // border box at (50, 50).
+    let f = frame("clip-path:shape(from 0 0, line to 100% 0, line to 50% 100%, close)");
+    assert_eq!(px(&f, 115, 100), RED, "inside the triangle");
+    assert_eq!(
+        px(&f, 115, 75),
+        BLUE,
+        "the child is clipped to the triangle"
+    );
+    assert_eq!(px(&f, 60, 150), WHITE, "outside the bottom-left corner");
+    assert_eq!(px(&f, 170, 150), WHITE, "outside the bottom-right corner");
+    assert_eq!(px(&f, 60, 100), WHITE);
+    // A full circle built from two arcs of radius 50%: centre (115, 115), radius 65.
+    let f = frame(
+        "clip-path:shape(from 50% 0, arc to 50% 100% of 50% 50% cw, \
+         arc to 50% 0 of 50% 50% cw, close)",
+    );
+    assert_eq!(px(&f, 115, 115), RED);
+    assert_eq!(px(&f, 115, 75), BLUE);
+    assert_eq!(px(&f, 55, 55), WHITE, "the corner is outside the circle");
+    assert_eq!(px(&f, 175, 175), WHITE);
+    // An invalid shape leaves the box unclipped.
+    let f = frame("clip-path:shape(from 0 0, line 1px 1px)");
+    assert_eq!(px(&f, 55, 55), RED);
+    assert_eq!(px(&f, 115, 115), RED);
+}

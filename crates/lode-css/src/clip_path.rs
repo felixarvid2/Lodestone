@@ -11,7 +11,7 @@
 //! invalid, and a polygon with more than [`MAX_CLIP_PATH_POINTS`] vertices is invalid.
 
 use crate::GeometryBox;
-use crate::gradient::split_commas;
+use crate::gradient::{parse_angle, split_commas};
 use crate::properties::border_radius_values;
 use crate::tokenizer::Token;
 use crate::transform::parse_position;
@@ -19,6 +19,64 @@ use crate::values::{Lp, components, parse_lp};
 
 /// A `polygon()` with more vertices than this is invalid (the declaration is dropped).
 pub const MAX_CLIP_PATH_POINTS: usize = 1024;
+/// A `shape()` with more commands than this is invalid (the declaration is dropped).
+pub const MAX_SHAPE_COMMANDS: usize = 1024;
+
+/// How a `shape()` control point is measured (specified values; see
+/// [`crate::ShapeControlFrom`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SpecControlFrom {
+    Absolute,
+    FromStart,
+    FromOrigin,
+    FromEnd,
+}
+
+/// One specified `<shape-command>` of `shape()`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SpecShapeCommand {
+    Move {
+        to: bool,
+        x: Lp,
+        y: Lp,
+    },
+    Line {
+        to: bool,
+        x: Lp,
+        y: Lp,
+    },
+    HLine {
+        to: bool,
+        x: Lp,
+    },
+    VLine {
+        to: bool,
+        y: Lp,
+    },
+    Curve {
+        to: bool,
+        x: Lp,
+        y: Lp,
+        controls: Vec<(Lp, Lp, SpecControlFrom)>,
+    },
+    Smooth {
+        to: bool,
+        x: Lp,
+        y: Lp,
+        control: Option<(Lp, Lp, SpecControlFrom)>,
+    },
+    Arc {
+        to: bool,
+        x: Lp,
+        y: Lp,
+        rx: Lp,
+        ry: Lp,
+        clockwise: bool,
+        large: bool,
+        rotate: f32,
+    },
+    Close,
+}
 
 /// A specified `<shape-radius>`.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,6 +106,11 @@ pub(crate) enum SpecShape {
     Polygon {
         evenodd: bool,
         points: Vec<(Lp, Lp)>,
+    },
+    Shape {
+        evenodd: bool,
+        from: (Lp, Lp),
+        commands: Vec<SpecShapeCommand>,
     },
 }
 
@@ -166,7 +229,267 @@ fn parse_polygon(inner: &[Token]) -> Option<SpecShape> {
     Some(SpecShape::Polygon { evenodd, points })
 }
 
-fn parse_shape(name: &str, inner: &[Token]) -> Option<SpecShape> {
+fn is_word(part: &[Token], name: &str) -> bool {
+    matches!(part, [Token::Ident(i)] if i.eq_ignore_ascii_case(name))
+}
+
+/// `[to | by]` at the start of `parts`, then the rest.
+fn direction<'a>(parts: &'a [&'a [Token]]) -> Option<(bool, &'a [&'a [Token]])> {
+    let first = parts.first()?;
+    if is_word(first, "to") {
+        Some((true, &parts[1..]))
+    } else if is_word(first, "by") {
+        Some((false, &parts[1..]))
+    } else {
+        None
+    }
+}
+
+/// A `<position>` given as components (`to` end points and `from` points).
+fn position_parts(parts: &[&[Token]]) -> Option<(Lp, Lp)> {
+    parse_position(parts)
+}
+
+/// A `<coordinate-pair>`: exactly two `<length-percentage>` values (no keywords).
+fn coordinate_pair(parts: &[&[Token]]) -> Option<(Lp, Lp)> {
+    Some((
+        parse_lp(*parts.first()?, true)?,
+        parse_lp(*parts.get(1)?, true)?,
+    ))
+    .filter(|_| parts.len() == 2)
+}
+
+/// An axis value for `hline`/`vline`: a `<length-percentage>` or an axis keyword.
+fn axis_value(part: &[Token], vertical: bool) -> Option<Lp> {
+    if let [Token::Ident(i)] = part {
+        let pct = match (i.to_ascii_lowercase().as_str(), vertical) {
+            ("left", false) | ("top", true) => Some(0.0),
+            ("center", _) => Some(50.0),
+            ("right", false) | ("bottom", true) => Some(100.0),
+            _ => None,
+        };
+        if let Some(p) = pct {
+            return Some(Lp::Percent(p));
+        }
+    }
+    parse_lp(part, true)
+}
+
+/// `<control-point>`: a `<coordinate-pair>` with an optional `from start | origin | end`.
+/// Without `from`, the point is absolute in the reference box.
+fn control_point(parts: &[&[Token]]) -> Option<(Lp, Lp, SpecControlFrom)> {
+    let (pair, rest) = match parts.iter().position(|p| is_word(p, "from")) {
+        Some(i) => (&parts[..i], &parts[i + 1..]),
+        None => (parts, &[][..]),
+    };
+    let (x, y) = coordinate_pair(pair)?;
+    let from = match rest {
+        [] => SpecControlFrom::Absolute,
+        [r] if is_word(r, "start") => SpecControlFrom::FromStart,
+        [r] if is_word(r, "origin") => SpecControlFrom::FromOrigin,
+        [r] if is_word(r, "end") => SpecControlFrom::FromEnd,
+        _ => return None,
+    };
+    Some((x, y, from))
+}
+
+fn parse_shape_arc(parts: &[&[Token]]) -> Option<SpecShapeCommand> {
+    let (to, rest) = direction(parts)?;
+    // `of <rx> [<ry>]` then optional flags and `rotate <angle>` in any order.
+    let of = rest.iter().position(|p| is_word(p, "of"))?;
+    let (end, radii) = (&rest[..of], &rest[of + 1..]);
+    let (x, y) = if to {
+        position_parts(end)?
+    } else {
+        coordinate_pair(end)?
+    };
+    let rad_count = if radii.len() >= 2 && parse_lp(radii[1], true).is_some() {
+        2
+    } else {
+        1
+    };
+    let rx = parse_lp(radii.first()?, true)?;
+    let ry = if rad_count == 2 {
+        parse_lp(&radii[1], true)?
+    } else {
+        rx.clone()
+    };
+    let (mut clockwise, mut large, mut rotate) = (None, None, None);
+    let mut i = rad_count;
+    while i < radii.len() {
+        let p = radii[i];
+        if is_word(p, "cw") && clockwise.is_none() {
+            clockwise = Some(true);
+            i += 1;
+        } else if is_word(p, "ccw") && clockwise.is_none() {
+            clockwise = Some(false);
+            i += 1;
+        } else if is_word(p, "large") && large.is_none() {
+            large = Some(true);
+            i += 1;
+        } else if is_word(p, "small") && large.is_none() {
+            large = Some(false);
+            i += 1;
+        } else if is_word(p, "rotate") && rotate.is_none() {
+            let [tok] = radii.get(i + 1)? else {
+                return None;
+            };
+            rotate = Some(parse_angle(tok)?);
+            i += 2;
+        } else {
+            return None;
+        }
+    }
+    Some(SpecShapeCommand::Arc {
+        to,
+        x,
+        y,
+        rx,
+        ry,
+        clockwise: clockwise.unwrap_or(false),
+        large: large.unwrap_or(false),
+        rotate: rotate.unwrap_or(0.0),
+    })
+}
+
+fn parse_shape_curve(parts: &[&[Token]], smooth: bool) -> Option<SpecShapeCommand> {
+    let (to, rest) = direction(parts)?;
+    let with = rest.iter().position(|p| is_word(p, "with"));
+    let (end, controls) = match with {
+        Some(i) => (&rest[..i], &rest[i + 1..]),
+        None => (rest, &[][..]),
+    };
+    let (x, y) = if to {
+        position_parts(end)?
+    } else {
+        coordinate_pair(end)?
+    };
+    let mut out = Vec::new();
+    if !controls.is_empty() {
+        // One or two control points separated by `/` (a single component token).
+        let mut current: Vec<&[Token]> = Vec::new();
+        for p in controls {
+            if matches!(p, [Token::Delim('/')]) {
+                if current.is_empty() || out.len() == 2 {
+                    return None;
+                }
+                out.push(control_point(&current)?);
+                current.clear();
+            } else {
+                current.push(p);
+            }
+        }
+        if current.is_empty() || out.len() == 2 {
+            return None;
+        }
+        out.push(control_point(&current)?);
+    }
+    if smooth {
+        if out.len() > 1 {
+            return None;
+        }
+        return Some(SpecShapeCommand::Smooth {
+            to,
+            x,
+            y,
+            control: out.pop(),
+        });
+    }
+    if out.is_empty() || out.len() > 2 {
+        return None;
+    }
+    Some(SpecShapeCommand::Curve {
+        to,
+        x,
+        y,
+        controls: out,
+    })
+}
+
+fn parse_shape_command(group: &[Token]) -> Option<SpecShapeCommand> {
+    let parts = components(group)?;
+    if parts.is_empty() {
+        return None;
+    }
+    if is_word(parts[0], "close") {
+        return (parts.len() == 1).then_some(SpecShapeCommand::Close);
+    }
+    let name = match parts[0] {
+        [Token::Ident(i)] => i.to_ascii_lowercase(),
+        _ => return None,
+    };
+    let rest = &parts[1..];
+    match name.as_str() {
+        "move" | "line" => {
+            let (to, args) = direction(rest)?;
+            let (x, y) = if to {
+                position_parts(args)?
+            } else {
+                coordinate_pair(args)?
+            };
+            Some(if name == "move" {
+                SpecShapeCommand::Move { to, x, y }
+            } else {
+                SpecShapeCommand::Line { to, x, y }
+            })
+        }
+        "hline" | "vline" => {
+            let (to, args) = direction(rest)?;
+            let [arg] = args else {
+                return None;
+            };
+            let vertical = name == "vline";
+            let v = if to {
+                axis_value(arg, vertical)?
+            } else {
+                parse_lp(arg, true)?
+            };
+            Some(if vertical {
+                SpecShapeCommand::VLine { to, y: v }
+            } else {
+                SpecShapeCommand::HLine { to, x: v }
+            })
+        }
+        "curve" => parse_shape_curve(rest, false),
+        "smooth" => parse_shape_curve(rest, true),
+        "arc" => parse_shape_arc(rest),
+        _ => None,
+    }
+}
+
+fn parse_shape_function(inner: &[Token]) -> Option<SpecShape> {
+    let groups = split_commas(inner);
+    if groups.len() < 2 || groups.len() - 1 > MAX_SHAPE_COMMANDS {
+        return None;
+    }
+    let mut head = components(groups[0])?;
+    let evenodd = match head.first() {
+        Some(p) if is_word(p, "evenodd") => {
+            head.remove(0);
+            true
+        }
+        Some(p) if is_word(p, "nonzero") => {
+            head.remove(0);
+            false
+        }
+        _ => false,
+    };
+    if !is_word(head.first().copied()?, "from") {
+        return None;
+    }
+    let from = position_parts(&head[1..])?;
+    let commands = groups[1..]
+        .iter()
+        .map(|g| parse_shape_command(g))
+        .collect::<Option<Vec<_>>>()?;
+    Some(SpecShape::Shape {
+        evenodd,
+        from,
+        commands,
+    })
+}
+
+fn parse_shape(name: &str, inner: &[Token], allow_shape: bool) -> Option<SpecShape> {
     match name {
         "inset" => parse_inset(inner),
         "polygon" => parse_polygon(inner),
@@ -186,6 +509,7 @@ fn parse_shape(name: &str, inner: &[Token]) -> Option<SpecShape> {
             };
             Some(SpecShape::Ellipse { radii, at })
         }
+        "shape" if allow_shape => parse_shape_function(inner),
         _ => None,
     }
 }
@@ -208,7 +532,7 @@ pub(crate) fn parse_clip_path(toks: &[Token]) -> Option<Option<SpecClipPath>> {
             if shape.is_some() {
                 return None;
             }
-            shape = Some(parse_shape(&name.to_ascii_lowercase(), inner)?);
+            shape = Some(parse_shape(&name.to_ascii_lowercase(), inner, true)?);
         } else {
             if gbox.is_some() {
                 return None;
@@ -241,7 +565,7 @@ pub(crate) fn parse_shape_outside(toks: &[Token]) -> Option<Option<SpecShapeOuts
             if shape.is_some() {
                 return None;
             }
-            shape = Some(parse_shape(&name.to_ascii_lowercase(), inner)?);
+            shape = Some(parse_shape(&name.to_ascii_lowercase(), inner, false)?);
         } else {
             if gbox.is_some() {
                 return None;
@@ -488,6 +812,162 @@ mod tests {
         // Malformed polygons and image shapes are still invalid for shape-outside.
         for v in ["polygon()", "polygon(0 0, 1px)", "url(#a)"] {
             assert_eq!(parse(v), None, "{v}");
+        }
+    }
+
+    #[test]
+    fn shape_function_parses_commands() {
+        let v = "shape(from 10% 20%, move by 5px 6px, line to right bottom, \
+                 hline to 50%, vline by 10px, curve to 80% 90% with 20% 20% / 30% 30% from start, \
+                 smooth by 10px 10px with 5px 5px from end, \
+                 arc to 100% 100% of 50% 25% cw large rotate 30deg, close)";
+        let c = parse(v).unwrap().unwrap();
+        assert_eq!(c.geometry_box, GeometryBox::BorderBox);
+        let Some(SpecShape::Shape {
+            evenodd,
+            from,
+            commands,
+        }) = c.shape
+        else {
+            panic!("not a shape");
+        };
+        assert!(!evenodd);
+        assert_eq!(from, (Lp::Percent(10.0), Lp::Percent(20.0)));
+        assert_eq!(commands.len(), 8);
+        assert_eq!(
+            commands[0],
+            SpecShapeCommand::Move {
+                to: false,
+                x: px(5.0),
+                y: px(6.0)
+            }
+        );
+        assert!(matches!(
+            commands[1],
+            SpecShapeCommand::Line { to: true, .. }
+        ));
+        assert_eq!(
+            commands[2],
+            SpecShapeCommand::HLine {
+                to: true,
+                x: Lp::Percent(50.0)
+            }
+        );
+        assert_eq!(
+            commands[3],
+            SpecShapeCommand::VLine {
+                to: false,
+                y: px(10.0)
+            }
+        );
+        let SpecShapeCommand::Curve { controls, .. } = &commands[4] else {
+            panic!("not a curve");
+        };
+        assert_eq!(controls.len(), 2);
+        assert_eq!(controls[0].2, SpecControlFrom::Absolute);
+        assert_eq!(controls[1].2, SpecControlFrom::FromStart);
+        let SpecShapeCommand::Smooth { control, .. } = &commands[5] else {
+            panic!("not a smooth");
+        };
+        assert_eq!(control.as_ref().unwrap().2, SpecControlFrom::FromEnd);
+        assert_eq!(
+            commands[6],
+            SpecShapeCommand::Arc {
+                to: true,
+                x: Lp::Percent(100.0),
+                y: Lp::Percent(100.0),
+                rx: Lp::Percent(50.0),
+                ry: Lp::Percent(25.0),
+                clockwise: true,
+                large: true,
+                rotate: 30.0,
+            }
+        );
+        assert_eq!(commands[7], SpecShapeCommand::Close);
+        // Fill rules and a reference box are accepted.
+        let c = parse("shape(evenodd from center, line by 1px 1px, close) content-box")
+            .unwrap()
+            .unwrap();
+        assert_eq!(c.geometry_box, GeometryBox::ContentBox);
+        assert!(matches!(
+            c.shape,
+            Some(SpecShape::Shape { evenodd: true, .. })
+        ));
+        let c = parse("shape(nonzero from 0 0, move by 1px 0, close)")
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            c.shape,
+            Some(SpecShape::Shape { evenodd: false, .. })
+        ));
+    }
+
+    #[test]
+    fn shape_function_invalid_values() {
+        for v in [
+            "shape()",
+            "shape(from 0 0)",
+            "shape(from 0 0,)",
+            "shape(0 0, line by 1px 1px)",
+            "shape(from)",
+            "shape(from 0 0 1px)",
+            "shape(from 0 0, lines by 1px 1px)",
+            "shape(from 0 0, line by 1px)",
+            "shape(from 0 0, line 1px 1px)",
+            "shape(from 0 0, line by left top)",
+            "shape(from 0 0, move to 10px 10px 1px)",
+            "shape(from 0 0, hline by 2px 3px)",
+            "shape(from 0 0, vline to)",
+            "shape(from 0 0, hline to 10px 20px)",
+            "shape(from 0 0, close now)",
+            "shape(from 0 0, curve by 1px 1px)",
+            "shape(from 0 0, curve to 1px 1px with)",
+            "shape(from 0 0, curve by 1px 1px with 0 0 / 0 0 / 0 0)",
+            "shape(from 0 0, curve by 1px 1px with 0 0 /)",
+            "shape(from 0 0, smooth by 1px 1px with 0 0 / 1px 1px)",
+            "shape(from 0 0, arc to 1px 1px)",
+            "shape(from 0 0, arc to 1px 1px of)",
+            "shape(from 0 0, arc to 1px 1px of 1px cw cw)",
+            "shape(from 0 0, arc to 1px 1px of 1px rotate)",
+            "shape(from 0 0, arc to 1px 1px of 1px bogus)",
+            "shape(from 0 0, curve by 1px 1px with 0 0 from middle)",
+            "shape(from 0 0, line by 1px 1px) shape(from 0 0, line by 1px 1px)",
+            "shape(from 0 0, line by 1px 1px) circle(5px)",
+        ] {
+            assert_eq!(parse(v), None, "{v}");
+        }
+        // `shape()` is not part of `shape-outside` in this engine.
+        let toks = toks("shape(from 0 0, line by 1px 1px, close)");
+        assert_eq!(parse_shape_outside(&toks), None);
+    }
+
+    #[test]
+    fn shape_command_cap() {
+        let cmds = |n: usize| vec!["line by 1px 1px"; n].join(", ");
+        assert!(
+            parse(&format!(
+                "shape(from 0 0, {}, close)",
+                cmds(MAX_SHAPE_COMMANDS - 1)
+            ))
+            .is_some()
+        );
+        assert_eq!(
+            parse(&format!(
+                "shape(from 0 0, {}, close)",
+                cmds(MAX_SHAPE_COMMANDS)
+            )),
+            None
+        );
+    }
+
+    #[test]
+    fn hostile_shape_values_do_not_panic() {
+        for v in [
+            "shape(from 1e999px -1e999%, line by 1e999px 1e999px)",
+            "shape(from 0 0, arc to 10px 10px of 1e999px -1e999px rotate 1e999deg)",
+            "shape(from 0 0, curve by 10px 10px with 0 0 from start / 0 0 from end)",
+        ] {
+            let _ = parse(v);
         }
     }
 }

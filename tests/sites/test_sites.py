@@ -12,6 +12,7 @@ from zipfile import ZipFile
 
 from PIL import Image
 
+from interactions import completed
 from run import BASE, HERE, inventory, measure, pixels, regressions, sha, similarity
 
 
@@ -46,6 +47,25 @@ class Markup(HTMLParser):
 
 
 class Sites(unittest.TestCase):
+    def test_local_task_gate(self):
+        for action in ("activate", "unknown", None):
+            self.assertFalse(completed(dict(path="/001.html", keyboard=True, action=action)))
+        for path, action, field, value in [
+            ("/036.html", "select", "label", "Cover your page."),
+            ("/038.html", "read", "section", "1,015 random tabular information text"),
+            ("/054.html", "navigate", "to", "/060.html"),
+            ("/094.html", "chapter", "to", "/094.html#getting-started"),
+        ]:
+            row = dict(path=path, keyboard=True, action=action)
+            self.assertFalse(completed(row))
+            row[field] = value
+            self.assertTrue(completed(row))
+            self.assertFalse(completed(dict(row, keyboard=False)))
+            self.assertFalse(completed(dict(row, action="activate")))
+            self.assertFalse(completed(dict(row, error="wrong result")))
+            row[field] = value[:-1]
+            self.assertFalse(completed(row))
+
     def test_inventory(self):
         baseline = json.loads(BASE.read_text())
         urls = inventory(100)

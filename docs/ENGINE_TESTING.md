@@ -23,7 +23,8 @@ Last updated: 2026-12-21
   No score fell. Four separate [input workflows](../tests/sites/workflows.py) cover local
   search, disclosure, validation and cross-page navigation with the same test host.
   A separate [100-page input check](../tests/sites/README.md#interaction-coverage)
-  records each task and distinguishes click delivery from a local result.
+  requires 100 verified local tasks, including chapter links, text selection,
+  a dashboard row and navigation to a release post below the fold.
   The archives, Chromium references and similarity threshold are unchanged. See the [per-page
   results](https://felixarvid2.github.io/Lodestone/#sites) for the latest run on main.
 - Module loading, part 32 (2026-12-19). Five groups passed with Chromium 156.0.8078.79

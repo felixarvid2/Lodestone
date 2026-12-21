@@ -6,8 +6,18 @@
 //! `author_stylesheets` and `compute_styles` must not change without the architect's
 //! agreement. Everything else in this crate is internal and may be organised freely.
 
+mod animation;
 mod aspect;
 mod background;
+pub use animation::{
+    AnimationDirection, AnimationFillMode, AnimationPlayState, AnimationRange, AnimationRangeName,
+    AnimationStyle, AnimationTimeline, AnimationValue, Keyframe, KeyframesRule, MAX_ANIMATION_LIST,
+    MAX_ANIMATIONS_PER_ELEMENT, MAX_KEYFRAMES_DECLS, MAX_KEYFRAMES_FRAMES, MAX_KEYFRAMES_RULES,
+    MAX_SCROLL_TIMELINE_NAMES, ScrollAxis, ScrollScroller, ScrollTimelineState,
+    ScrollTimelineStyle, ViewTimelineInset, ViewTimelineInsetValue, ViewTimelineState,
+    ViewTimelineStyle, keyframe_selector, keyframes_name, scroll_animation_overrides,
+    scroll_animation_overrides_with_views, serialize_keyframes_name,
+};
 mod bidi;
 mod border_image;
 mod calc;
@@ -40,11 +50,11 @@ pub use page::{
     MAX_PAGE_RULES, MarginBox, PageLength, PageOrientation, PagePseudo, PageRule, PageSelector,
     PageSize,
 };
-mod animation;
 mod gradient;
 mod image_set;
 mod logical;
 mod mask;
+mod mask_border;
 mod media;
 mod object_view_box;
 mod parser;
@@ -61,7 +71,6 @@ mod supports;
 mod text_stroke;
 mod tokenizer;
 mod transform;
-pub use animation::{AnimationStyle, keyframe_selector, keyframes_name, serialize_keyframes_name};
 /// Evaluate a Web Animations easing using the same grammar as CSS.
 pub fn sample_easing(name: &str, t: f32) -> Option<f32> {
     transition::parse_timing(custom::trim_whitespace(&tokenizer::tokenize(name)))
@@ -90,7 +99,7 @@ pub use cascade::MAX_FONT_SIZE;
 /// lengths and layout coordinates; documented in `docs/SECURITY_MODEL.md`).
 pub const MAX_ZOOM: f32 = 1e6;
 pub use change::{ChangeKind, PAINT_ONLY_PROPERTIES, classify, paints_background_image};
-pub use clip_path::MAX_CLIP_PATH_POINTS;
+pub use clip_path::{MAX_CLIP_PATH_POINTS, MAX_SHAPE_COMMANDS};
 pub use computed_value::{
     PROPERTIES as COMPUTED_PROPERTIES, UsedValues, camel_case, computed_property_names,
     computed_property_value, computed_shorthand_names, has_no_box,
@@ -112,7 +121,8 @@ pub use env::Environment;
 pub use filter::MAX_FILTER_FUNCTIONS;
 pub use font_face::{
     FontDisplay, FontFaceRule, FontFaceStyle, FontSource, MAX_FONT_FACE_RULES,
-    MAX_FONT_FACE_SOURCES, MAX_FONT_NAME_BYTES, MAX_UNICODE_RANGES, script_font_face,
+    MAX_FONT_FACE_SOURCES, MAX_FONT_NAME_BYTES, MAX_METRIC_OVERRIDE, MAX_UNICODE_RANGES,
+    script_font_face,
 };
 pub use font_feature_values::{
     FeatureValueMap, FeatureValueType, FontFeatureValues, FontVariantAlternates,
@@ -120,9 +130,10 @@ pub use font_feature_values::{
     MAX_FEATURE_NAME_BYTES, MAX_FEATURE_NAMES, MAX_FONT_FEATURE_VALUES_RULES,
 };
 pub use font_features::{
-    EastAsianVariant, EastAsianWidth, FontFeatureSetting, FontKerning, FontSizeAdjust,
-    FontVariantEastAsian, FontVariantEmoji, FontVariantLigatures, FontVariantNumeric,
-    FontVariantPosition, MAX_FONT_FEATURES, MAX_SIZE_ADJUST, NumericFigure, NumericFraction,
+    EastAsianVariant, EastAsianWidth, FontFeatureSetting, FontKerning, FontOpticalSizing,
+    FontSizeAdjust, FontVariantEastAsian, FontVariantEmoji, FontVariantLigatures,
+    FontVariantNumeric, FontVariantPosition, FontVariationSetting, MAX_FONT_FEATURES,
+    MAX_FONT_VARIATION_VALUE, MAX_FONT_VARIATIONS, MAX_SIZE_ADJUST, NumericFigure, NumericFraction,
     NumericSpacing,
 };
 pub use image_set::{ImageSet, ImageSetOption, MAX_IMAGE_SET_OPTIONS, MAX_IMAGE_SET_TYPE_BYTES};
@@ -593,6 +604,16 @@ pub enum Display {
     /// An atomic inline-level box whose contents form a block formatting
     /// context.
     InlineBlock,
+    /// A ruby container (CSS Display 3 §3, CSS Ruby 1): `ruby`.
+    Ruby,
+    /// A ruby base (`ruby-base`).
+    RubyBase,
+    /// A ruby annotation (`ruby-text`).
+    RubyText,
+    /// A container of ruby bases (`ruby-base-container`).
+    RubyBaseContainer,
+    /// A container of ruby annotations (`ruby-text-container`).
+    RubyTextContainer,
     /// A block-level table (CSS 2.1 §17; see `lode-layout`'s `table` module).
     Table,
     /// An atomic inline-level table.
@@ -652,6 +673,17 @@ impl Display {
     /// A list item (`list-item` or `flow-root list-item`).
     pub fn is_list_item(self) -> bool {
         matches!(self, Display::ListItem | Display::FlowRootListItem)
+    }
+
+    /// A ruby-internal display (`ruby-base`, `ruby-text`, their containers).
+    pub fn is_ruby_internal(self) -> bool {
+        matches!(
+            self,
+            Display::RubyBase
+                | Display::RubyText
+                | Display::RubyBaseContainer
+                | Display::RubyTextContainer
+        )
     }
 
     /// `table` or `inline-table`.
@@ -859,6 +891,8 @@ pub const MAX_GRID_SPAN: u32 = 1000;
 /// `column-count` (and `columns`) is clamped to this, and so is the number of columns a
 /// multicol container lays out (see `docs/SECURITY_MODEL.md`).
 pub const MAX_COLUMN_COUNT: u32 = 1000;
+/// `orphans` and `widows` are clamped to this (see `docs/SECURITY_MODEL.md`).
+pub const MAX_ORPHANS_WIDOWS: u32 = 10_000;
 
 /// The grid axis of a `grid-lanes` container (CSS Grid 3 §"Orienting Grid Lanes Layout"): the
 /// axis whose tracks are the lanes the items are placed into. The stacking axis is the other
@@ -1360,6 +1394,62 @@ pub enum TextOrientation {
     Mixed,
     Upright,
     Sideways,
+}
+
+/// `text-combine-upright` (CSS Writing Modes 4 §5.1; inherited). Only affects vertical writing modes.
+/// `Digits` is parsed and computed but treated as `None` (not combined).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextCombineUpright {
+    #[default]
+    None,
+    All,
+    Digits,
+}
+
+/// `text-autospace` (CSS Text 4 §6.1; inherited).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextAutospace {
+    /// Add 1/8 em between ideographs and non-ideographic letters or digits.
+    #[default]
+    Normal,
+    /// Add no automatic spacing.
+    NoAutospace,
+}
+
+/// `text-spacing-trim` (CSS Text 4 §6.2; inherited).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextSpacingTrim {
+    /// Trim between adjacent fullwidth punctuation; no opening trim at line start.
+    #[default]
+    Normal,
+    /// Never trim fullwidth punctuation.
+    SpaceAll,
+    /// Like `Normal`, but do not trim an opening punctuation at the block's first line.
+    SpaceFirst,
+    /// Like `Normal`, and trim an opening punctuation at the start of every line.
+    TrimStart,
+}
+
+/// `ruby-position` (CSS Ruby 1 §3.1; inherited). `InterCharacter` is parsed and computed but
+/// laid out as `over` (not supported).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum RubyPosition {
+    #[default]
+    Over,
+    Under,
+    Alternate,
+    InterCharacter,
+}
+
+/// `ruby-align` (CSS Ruby 1 §3.2; inherited).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum RubyAlign {
+    Start,
+    Center,
+    SpaceBetween,
+    /// The initial value: annotations are centred when narrower than the base.
+    #[default]
+    SpaceAround,
 }
 
 /// `unicode-bidi` (CSS Writing Modes 3 §2.4; not inherited).
@@ -2426,6 +2516,72 @@ pub enum ShapeRadius {
     FarthestSide,
 }
 
+/// How a `shape()` control point is measured (CSS Shapes 1 `shape()`): from the reference
+/// box's top-left corner, or as an offset from the curve's start, the shape's `from` point or
+/// the curve's end.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ShapeControlFrom {
+    Absolute,
+    FromStart,
+    FromOrigin,
+    FromEnd,
+}
+
+/// One Bézier control point of a `shape()` `curve` or `smooth` command.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShapeControl {
+    pub x: LengthPercentage,
+    pub y: LengthPercentage,
+    pub from: ShapeControlFrom,
+}
+
+/// One `<shape-command>` of `shape()`: computed lengths, percentages kept for the reference
+/// box. `to` is an absolute point or axis value; otherwise it is a relative offset.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ShapeCommand {
+    Move {
+        to: bool,
+        x: LengthPercentage,
+        y: LengthPercentage,
+    },
+    Line {
+        to: bool,
+        x: LengthPercentage,
+        y: LengthPercentage,
+    },
+    HLine {
+        to: bool,
+        x: LengthPercentage,
+    },
+    VLine {
+        to: bool,
+        y: LengthPercentage,
+    },
+    Curve {
+        to: bool,
+        x: LengthPercentage,
+        y: LengthPercentage,
+        controls: Vec<ShapeControl>,
+    },
+    Smooth {
+        to: bool,
+        x: LengthPercentage,
+        y: LengthPercentage,
+        control: Option<ShapeControl>,
+    },
+    Arc {
+        to: bool,
+        x: LengthPercentage,
+        y: LengthPercentage,
+        rx: LengthPercentage,
+        ry: LengthPercentage,
+        clockwise: bool,
+        large: bool,
+        rotate: f32,
+    },
+    Close,
+}
+
 /// A computed `<basic-shape>` of `clip-path`. Percentages are of the reference box and resolve
 /// at paint time; `x` and `y` of `circle()` / `ellipse()` are the centre, from the box's
 /// top-left corner.
@@ -2455,6 +2611,12 @@ pub enum BasicShape {
     Polygon {
         evenodd: bool,
         points: Vec<(LengthPercentage, LengthPercentage)>,
+    },
+    /// `shape()`: at most [`MAX_SHAPE_COMMANDS`] commands; `evenodd` is the fill rule.
+    Shape {
+        evenodd: bool,
+        from: (LengthPercentage, LengthPercentage),
+        commands: Vec<ShapeCommand>,
     },
 }
 
@@ -2882,6 +3044,53 @@ pub enum MaskComposite {
     Exclude,
 }
 
+/// `mask-border-mode` (CSS Masking 1 §8.6): whether a mask border image is read from its
+/// alpha channel or its luminance.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum MaskBorderMode {
+    #[default]
+    Alpha,
+    Luminance,
+}
+
+/// The computed `mask-border-*` properties (CSS Masking 1 §8; not inherited). Side arrays are
+/// in top, right, bottom, left order. The image is sliced into nine parts like a `border-image`
+/// and painted into the box's mask.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaskBorder {
+    /// `mask-border-source`: the gradient, if the source is a gradient. `None` is `none` or a
+    /// `url()` (see [`MaskBorder::source_url`]).
+    pub source: Option<Gradient>,
+    /// `mask-border-source`: the `url()` when the source is an image reference.
+    pub source_url: Option<std::sync::Arc<str>>,
+    pub slice: [BorderImageSlice; 4],
+    /// The `fill` keyword of `mask-border-slice`.
+    pub fill: bool,
+    pub width: [BorderImageWidth; 4],
+    pub outset: [BorderImageOutset; 4],
+    /// Horizontal and vertical `mask-border-repeat`.
+    pub repeat: [BorderImageRepeat; 2],
+    pub mode: MaskBorderMode,
+}
+
+/// The initial `mask-border`: `none 0 / auto / 0 stretch alpha`.
+static INITIAL_MASK_BORDER: MaskBorder = MaskBorder {
+    source: None,
+    source_url: None,
+    slice: [BorderImageSlice::Number(0.0); 4],
+    fill: false,
+    width: [const { BorderImageWidth::Auto }; 4],
+    outset: [BorderImageOutset::Number(0.0); 4],
+    repeat: [BorderImageRepeat::Stretch; 2],
+    mode: MaskBorderMode::Alpha,
+};
+
+impl Default for MaskBorder {
+    fn default() -> MaskBorder {
+        INITIAL_MASK_BORDER.clone()
+    }
+}
+
 /// One computed mask layer (CSS Masking 1 §6). The image is a gradient, a `url()` image
 /// reference or `none` (a transparent black layer); at most one of `image` and `url` is set,
 /// and neither is a `none` layer. The position is `percent * (area - image) + px` as for
@@ -3164,6 +3373,16 @@ pub struct ComputedStyle {
     pub writing_mode: WritingMode,
     /// `text-orientation`; computed and inherited.
     pub text_orientation: TextOrientation,
+    /// `text-combine-upright`; computed and inherited.
+    pub text_combine_upright: TextCombineUpright,
+    /// `text-autospace`; computed and inherited.
+    pub text_autospace: TextAutospace,
+    /// `text-spacing-trim`; computed and inherited.
+    pub text_spacing_trim: TextSpacingTrim,
+    /// `ruby-position`; computed and inherited.
+    pub ruby_position: RubyPosition,
+    /// `ruby-align`; computed and inherited.
+    pub ruby_align: RubyAlign,
     /// `white-space-collapse` (inherited): decides collapsing; the `white-space` shorthand sets
     /// it together with `text-wrap-mode`.
     pub white_space_collapse: WhiteSpaceCollapse,
@@ -3231,6 +3450,11 @@ pub struct ComputedStyle {
     pub font_feature_settings: Vec<FontFeatureSetting>,
     /// Inherited. `font-kerning` (see [`ComputedStyle::font_features`]).
     pub font_kerning: FontKerning,
+    /// Inherited. `font-optical-sizing`: with `auto`, an `opsz` axis follows the used size.
+    pub font_optical_sizing: FontOpticalSizing,
+    /// Inherited. `font-variation-settings`: explicit variation axis values, at most
+    /// [`MAX_FONT_VARIATIONS`] entries.
+    pub font_variation_settings: Vec<FontVariationSetting>,
     /// Inherited. `font-size-adjust`: layout scales the used `font-size` with it.
     pub font_size_adjust: FontSizeAdjust,
     /// Inherited. `font-synthesis-weight: auto` (the initial value) lets the engine embolden
@@ -3467,8 +3691,14 @@ pub struct ComputedStyle {
     pub break_before: BreakBetween,
     /// `break-after` (not inherited).
     pub break_after: BreakBetween,
-    /// `break-inside` (not inherited; not applied in layout yet).
+    /// `break-inside` (not inherited).
     pub break_inside: BreakInside,
+    /// `orphans` (inherited, initial 2): minimum lines left at the bottom of a column before a
+    /// break inside a block; clamped to 1..=[`MAX_ORPHANS_WIDOWS`].
+    pub orphans: u32,
+    /// `widows` (inherited, initial 2): minimum lines left at the top of the next column after
+    /// a break inside a block; clamped to 1..=[`MAX_ORPHANS_WIDOWS`].
+    pub widows: u32,
     /// `order` of a flex item (not inherited, initial 0).
     pub order: i32,
     /// `flex-grow`, a finite number >= 0 (not inherited; only used by flex items).
@@ -3520,7 +3750,14 @@ pub struct ComputedStyle {
     pub transform: Vec<TransformFunction>,
     /// The `transition-*` longhands (not inherited); `None` when all have their initial values.
     pub transition: Option<Arc<TransitionStyle>>,
+    /// The `animation-*` longhands (not inherited); `None` when all have their initial values.
     pub animation: Option<Arc<AnimationStyle>>,
+    /// The `scroll-timeline-*` longhands of a scroll container (not inherited); `None` when all
+    /// have their initial values.
+    pub scroll_timeline: Option<Arc<ScrollTimelineStyle>>,
+    /// The `view-timeline-*` longhands of a view-timeline subject (not inherited); `None` when
+    /// all have their initial values.
+    pub view_timeline: Option<Arc<ViewTimelineStyle>>,
     /// `transform-origin` (not inherited).
     pub transform_origin: TransformOrigin,
     /// `perspective` (CSS Transforms 2 §10): `None` for `none`, else the distance in px
@@ -3547,6 +3784,9 @@ pub struct ComputedStyle {
     /// The mask layers, top-most first (CSS Masking 1 §6); empty when no layer has an image
     /// (`mask-image: none`, the initial value). Not inherited.
     pub mask: Vec<MaskLayerStyle>,
+    /// `mask-border-*` (CSS Masking 1 §8): a nine-slice image mask in the box's border area. Not
+    /// inherited.
+    pub mask_border: MaskBorder,
     /// `mix-blend-mode` (not inherited).
     pub mix_blend_mode: BlendMode,
     /// `isolation: isolate` (not inherited).
@@ -3820,6 +4060,11 @@ impl Default for ComputedStyle {
             unicode_bidi: UnicodeBidi::Normal,
             writing_mode: WritingMode::HorizontalTb,
             text_orientation: TextOrientation::Mixed,
+            text_combine_upright: TextCombineUpright::None,
+            text_autospace: TextAutospace::Normal,
+            text_spacing_trim: TextSpacingTrim::Normal,
+            ruby_position: RubyPosition::Over,
+            ruby_align: RubyAlign::SpaceAround,
             white_space_collapse: WhiteSpaceCollapse::Collapse,
             text_wrap_mode: TextWrapMode::Wrap,
             text_wrap_style: TextWrapStyle::Auto,
@@ -3850,6 +4095,8 @@ impl Default for ComputedStyle {
             font_variant_emoji: FontVariantEmoji::Normal,
             font_feature_settings: Vec::new(),
             font_kerning: FontKerning::Auto,
+            font_optical_sizing: FontOpticalSizing::Auto,
+            font_variation_settings: Vec::new(),
             font_size_adjust: FontSizeAdjust::None,
             font_synthesis_weight: true,
             font_synthesis_style: true,
@@ -3959,6 +4206,8 @@ impl Default for ComputedStyle {
             break_before: BreakBetween::Auto,
             break_after: BreakBetween::Auto,
             break_inside: BreakInside::Auto,
+            orphans: 2,
+            widows: 2,
             grid_template_columns: Vec::new(),
             grid_template_rows: Vec::new(),
             grid_columns_extra: None,
@@ -3984,6 +4233,8 @@ impl Default for ComputedStyle {
             transform: Vec::new(),
             transition: None,
             animation: None,
+            scroll_timeline: None,
+            view_timeline: None,
             transform_origin: TransformOrigin::CENTER,
             perspective: None,
             perspective_origin: TransformOrigin::CENTER,
@@ -4000,6 +4251,7 @@ impl Default for ComputedStyle {
             container_type: ContainerType::Normal,
             container_name: Vec::new(),
             mask: Vec::new(),
+            mask_border: MaskBorder::default(),
             aspect_ratio: None,
             aspect_ratio_auto: false,
             aspect_ratio_terms: [0.0, 1.0],
@@ -4277,6 +4529,11 @@ impl ComputedStyle {
             direction: parent.direction,
             writing_mode: parent.writing_mode,
             text_orientation: parent.text_orientation,
+            text_combine_upright: parent.text_combine_upright,
+            text_autospace: parent.text_autospace,
+            text_spacing_trim: parent.text_spacing_trim,
+            ruby_position: parent.ruby_position,
+            ruby_align: parent.ruby_align,
             white_space_collapse: parent.white_space_collapse,
             text_wrap_mode: parent.text_wrap_mode,
             text_wrap_style: parent.text_wrap_style,
@@ -4301,6 +4558,8 @@ impl ComputedStyle {
             font_variant_emoji: parent.font_variant_emoji,
             font_feature_settings: parent.font_feature_settings.clone(),
             font_kerning: parent.font_kerning,
+            font_optical_sizing: parent.font_optical_sizing,
+            font_variation_settings: parent.font_variation_settings.clone(),
             font_size_adjust: parent.font_size_adjust,
             font_synthesis_weight: parent.font_synthesis_weight,
             font_synthesis_style: parent.font_synthesis_style,
@@ -4992,6 +5251,10 @@ impl StyledDocument {
                     s.font_feature_settings = fl.font_feature_settings.clone()
                 }
                 Prop::FontKerning => s.font_kerning = fl.font_kerning,
+                Prop::FontOpticalSizing => s.font_optical_sizing = fl.font_optical_sizing,
+                Prop::FontVariationSettings => {
+                    s.font_variation_settings = fl.font_variation_settings.clone()
+                }
                 Prop::FontSizeAdjust => s.font_size_adjust = fl.font_size_adjust,
                 Prop::FontSynthesisWeight => s.font_synthesis_weight = fl.font_synthesis_weight,
                 Prop::FontSynthesisStyle => s.font_synthesis_style = fl.font_synthesis_style,
@@ -5362,6 +5625,7 @@ pub struct Stylesheet {
     pub(crate) font_faces: Vec<font_face::SheetFontFace>,
     /// The valid `@position-try` rules in source order.
     pub(crate) position_tries: Vec<parser::SheetPositionTry>,
+    /// The valid `@keyframes` rules in source order.
     pub(crate) keyframes: Vec<animation::Keyframes>,
     pages: Vec<PageRule>,
     palettes: Vec<FontPaletteValues>,
@@ -5496,7 +5760,6 @@ impl Stylesheet {
     pub fn page_rules(&self) -> &[PageRule] {
         &self.pages
     }
-
     /// Page rules whose enclosing media conditions match the screen viewport.
     /// The screen renderer never applies them.
     pub fn matching_page_rules(&self, viewport: Viewport) -> Vec<&PageRule> {

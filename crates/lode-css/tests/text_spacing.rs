@@ -1,0 +1,213 @@
+//! `text-combine-upright`, `text-autospace` and `text-spacing-trim`: parsing, inheritance,
+//! computed values, `@supports` and parser robustness.
+
+use lode_css::*;
+use lode_dom::{Attribute, Document, NodeId};
+
+fn el(doc: &mut Document, parent: NodeId, name: &str, attrs: &[(&str, &str)]) -> NodeId {
+    let a = attrs.iter().map(|(k, v)| Attribute::new(*k, *v)).collect();
+    let n = doc.create_element(name, a);
+    doc.append_child(parent, n).unwrap();
+    n
+}
+
+fn one(decl: &str) -> ComputedStyle {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let n = el(&mut d, body, "div", &[("style", decl)]);
+    compute_styles(&d, &[]).get(n).unwrap().clone()
+}
+
+#[test]
+fn initial_values_and_keywords() {
+    let s = one("");
+    assert_eq!(s.text_combine_upright, TextCombineUpright::None);
+    assert_eq!(s.text_autospace, TextAutospace::Normal);
+    assert_eq!(s.text_spacing_trim, TextSpacingTrim::Normal);
+
+    assert_eq!(
+        one("text-combine-upright: ALL").text_combine_upright,
+        TextCombineUpright::All
+    );
+    assert_eq!(
+        one("text-combine-upright: digits").text_combine_upright,
+        TextCombineUpright::Digits
+    );
+    assert_eq!(
+        one("text-autospace: no-autospace").text_autospace,
+        TextAutospace::NoAutospace
+    );
+    for (v, want) in [
+        ("normal", TextSpacingTrim::Normal),
+        ("space-all", TextSpacingTrim::SpaceAll),
+        ("space-first", TextSpacingTrim::SpaceFirst),
+        ("trim-start", TextSpacingTrim::TrimStart),
+    ] {
+        assert_eq!(
+            one(&format!("text-spacing-trim: {v}")).text_spacing_trim,
+            want,
+            "{v}"
+        );
+    }
+}
+
+#[test]
+fn invalid_values_are_dropped() {
+    for bad in [
+        "",
+        "auto",
+        "all none",
+        "digits none",
+        "ALL, none",
+        "1",
+        "none!important-ish",
+    ] {
+        let s = one(&format!(
+            "text-combine-upright: all; text-combine-upright: {bad}"
+        ));
+        assert_eq!(s.text_combine_upright, TextCombineUpright::All, "{bad}");
+    }
+    for bad in ["", "auto", "ideograph-alpha", "normal no-autospace", "none"] {
+        let s = one(&format!(
+            "text-autospace: no-autospace; text-autospace: {bad}"
+        ));
+        assert_eq!(s.text_autospace, TextAutospace::NoAutospace, "{bad}");
+    }
+    for bad in [
+        "",
+        "auto",
+        "trim-both",
+        "trim-all",
+        "normal trim-start",
+        "none",
+    ] {
+        let s = one(&format!(
+            "text-spacing-trim: space-all; text-spacing-trim: {bad}"
+        ));
+        assert_eq!(s.text_spacing_trim, TextSpacingTrim::SpaceAll, "{bad}");
+    }
+}
+
+#[test]
+fn properties_are_inherited_and_serialize() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[(
+            "style",
+            "text-combine-upright: all; text-autospace: no-autospace; text-spacing-trim: trim-start",
+        )],
+    );
+    let inner = el(&mut d, outer, "p", &[]);
+    let inherit = el(
+        &mut d,
+        outer,
+        "p",
+        &[(
+            "style",
+            "text-combine-upright: inherit; text-autospace: inherit; text-spacing-trim: inherit",
+        )],
+    );
+    let reset = el(
+        &mut d,
+        outer,
+        "p",
+        &[(
+            "style",
+            "text-combine-upright: initial; text-autospace: initial; text-spacing-trim: initial",
+        )],
+    );
+    let st = compute_styles(&d, &[]);
+    for n in [outer, inner, inherit] {
+        let s = st.get(n).unwrap();
+        assert_eq!(s.text_combine_upright, TextCombineUpright::All);
+        assert_eq!(s.text_autospace, TextAutospace::NoAutospace);
+        assert_eq!(s.text_spacing_trim, TextSpacingTrim::TrimStart);
+    }
+    let s = st.get(reset).unwrap();
+    assert_eq!(s.text_combine_upright, TextCombineUpright::None);
+    assert_eq!(s.text_autospace, TextAutospace::Normal);
+    assert_eq!(s.text_spacing_trim, TextSpacingTrim::Normal);
+
+    let s = one(
+        "text-combine-upright: digits; text-autospace: no-autospace; text-spacing-trim: space-first",
+    );
+    assert_eq!(
+        computed_property_value(&s, "text-combine-upright", None).as_deref(),
+        Some("digits")
+    );
+    assert_eq!(
+        computed_property_value(&s, "text-autospace", None).as_deref(),
+        Some("no-autospace")
+    );
+    assert_eq!(
+        computed_property_value(&s, "text-spacing-trim", None).as_deref(),
+        Some("space-first")
+    );
+}
+
+#[test]
+fn supports_reports_the_supported_forms() {
+    let width = |q: &str| {
+        let mut d = Document::new();
+        let root = d.root();
+        let html = el(&mut d, root, "html", &[]);
+        let body = el(&mut d, html, "body", &[]);
+        let p = el(&mut d, body, "p", &[]);
+        let sheet = parse_stylesheet(
+            &format!("p {{ width: 1px }} @supports {q} {{ p {{ width: 2px }} }}"),
+            Origin::Author,
+        );
+        compute_styles(&d, &[&sheet]).get(p).unwrap().width.clone()
+    };
+    for q in [
+        "(text-combine-upright: none)",
+        "(text-combine-upright: all)",
+        "(text-combine-upright: digits)",
+        "(text-autospace: normal)",
+        "(text-autospace: no-autospace)",
+        "(text-spacing-trim: normal)",
+        "(text-spacing-trim: space-all)",
+        "(text-spacing-trim: space-first)",
+        "(text-spacing-trim: trim-start)",
+        "(text-autospace: var(--x))",
+    ] {
+        assert_eq!(width(q), LengthPercentageAuto::Px(2.0), "{q}");
+    }
+    for q in [
+        "(text-combine-upright: auto)",
+        "(text-autospace: auto)",
+        "(text-autospace: ideograph-alpha)",
+        "(text-spacing-trim: trim-both)",
+        "(text-spacing-trim: trim-all)",
+    ] {
+        assert_eq!(width(q), LengthPercentageAuto::Px(1.0), "{q}");
+    }
+}
+
+#[test]
+fn hostile_input_does_not_panic() {
+    for css in [
+        "text-combine-upright:",
+        "text-combine-upright: all all",
+        "text-autospace:",
+        "text-autospace: normal, no-autospace",
+        "text-spacing-trim:",
+        "text-spacing-trim: trim-start trim-start",
+        "text-combine-upright: 'all'",
+    ] {
+        let mut d = Document::new();
+        let root = d.root();
+        let html = el(&mut d, root, "html", &[]);
+        let body = el(&mut d, html, "body", &[]);
+        let _ = el(&mut d, body, "p", &[("style", css)]);
+        let _ = compute_styles(&d, &[]);
+    }
+}

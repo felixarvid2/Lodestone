@@ -41,17 +41,18 @@ use crate::{
     BorderImageWidth, BorderStyle, BoxShadow, BoxSizing, Calc, CalcSize, CalcSizeBasis,
     CaptionSide, Clear, Color, ColorScheme, ComputedStyle, CornerRadius, Cursor, Direction,
     Display, Edges, EmptyCells, FieldSizing, FilterFunction, FitTolerance, FlexBasis,
-    FlexDirection, FlexWrap, Float, FontKerning, FontSizeAdjust, FontStyle, FontVariantAlternates,
-    FontVariantCaps, FontVariantEastAsian, FontVariantEmoji, FontVariantLigatures,
-    FontVariantNumeric, FontVariantPosition, Gap, Gradient, GradientPoint, GridAutoFlow,
-    GridLanesDirection, GridLine, GridPlacement, Hyphens, ImageOrientation, ImageRendering,
-    JustifyContent, LengthPercentage, LengthPercentageAuto, LineBreak, LineHeight, Linear,
-    MaskComposite, MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin, Overflow, OverflowClipBox,
-    OverflowWrap, OverscrollBehavior, PointerEvents, Position, PositionTryTactic, PseudoElement,
-    ScrollbarColor, ScrollbarGutter, ScrollbarWidth, SelectionStyle, SizeKeyword, StyledDocument,
-    Stylesheet, TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine,
+    FlexDirection, FlexWrap, Float, FontKerning, FontOpticalSizing, FontSizeAdjust, FontStyle,
+    FontVariantAlternates, FontVariantCaps, FontVariantEastAsian, FontVariantEmoji,
+    FontVariantLigatures, FontVariantNumeric, FontVariantPosition, Gap, Gradient, GradientPoint,
+    GridAutoFlow, GridLanesDirection, GridLine, GridPlacement, Hyphens, ImageOrientation,
+    ImageRendering, JustifyContent, LengthPercentage, LengthPercentageAuto, LineBreak, LineHeight,
+    Linear, MaskComposite, MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin, Overflow,
+    OverflowClipBox, OverflowWrap, OverscrollBehavior, PointerEvents, Position, PositionTryTactic,
+    PseudoElement, RubyAlign, RubyPosition, ScrollbarColor, ScrollbarGutter, ScrollbarWidth,
+    SelectionStyle, SizeKeyword, StyledDocument, Stylesheet, TabSize, TableLayout, TemplateExtra,
+    TextAlign, TextAutospace, TextCombineUpright, TextDecoration, TextDecorationLine,
     TextDecorationSkipInk, TextDecorationStyle, TextDecorationThickness, TextEmphasisPosition,
-    TextEmphasisStyle, TextOrientation, TextOverflow, TextShadow, TextTransform,
+    TextEmphasisStyle, TextOrientation, TextOverflow, TextShadow, TextSpacingTrim, TextTransform,
     TextTransformExtra, TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle,
     TrackBreadth, TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, UserSelect,
     VerticalAlign, Viewport, Visibility, WhiteSpaceCollapse, WordBreak, accumulate_decorations,
@@ -865,6 +866,8 @@ fn resolve_animations(
         ctx: Some(ctx),
         env: v.env,
         attrs: Some((v.doc, v.el)),
+        siblings: Some(v.sibling_index),
+        vp: v.vp,
     };
     let flow = crate::logical::flow_index(style.writing_mode, style.direction);
     let web_frames: Vec<_> = web
@@ -1074,10 +1077,117 @@ fn compute_animation(
         };
         out.get_or_insert_with(Default::default).lists[i] = Some(v);
     }
+    match act(cascaded, Prop::AnimationTimeline) {
+        Act::Value(Value::ScrollAnimation(crate::AnimationValue::Timeline(v))) => {
+            out.get_or_insert_with(Default::default).timeline = v.clone();
+        }
+        Act::Inherit => {
+            if let Some(a) = &parent.animation {
+                out.get_or_insert_with(Default::default).timeline = a.timeline.clone();
+            }
+        }
+        _ => {}
+    }
+    match act(cascaded, Prop::AnimationRangeStart) {
+        Act::Value(Value::ScrollAnimation(crate::AnimationValue::RangeStart(v))) => {
+            out.get_or_insert_with(Default::default).range_start = v.clone();
+        }
+        Act::Inherit => {
+            if let Some(a) = &parent.animation {
+                out.get_or_insert_with(Default::default).range_start = a.range_start.clone();
+            }
+        }
+        _ => {}
+    }
+    match act(cascaded, Prop::AnimationRangeEnd) {
+        Act::Value(Value::ScrollAnimation(crate::AnimationValue::RangeEnd(v))) => {
+            out.get_or_insert_with(Default::default).range_end = v.clone();
+        }
+        Act::Inherit => {
+            if let Some(a) = &parent.animation {
+                out.get_or_insert_with(Default::default).range_end = a.range_end.clone();
+            }
+        }
+        _ => {}
+    }
     out.map(Arc::new)
 }
 
-/// The `transition-*` longhands (see `transition.rs`); `None` when all are initial.
+/// The `scroll-timeline-*` longhands; `None` when all are initial.
+fn compute_scroll_timeline(
+    cascaded: &[Option<DeclValue>; PROP_COUNT],
+    parent: &ComputedStyle,
+) -> Option<Arc<crate::ScrollTimelineStyle>> {
+    let mut out: Option<crate::ScrollTimelineStyle> = None;
+    match act(cascaded, Prop::ScrollTimelineName) {
+        Act::Inherit => {
+            if let Some(t) = &parent.scroll_timeline {
+                out.get_or_insert_with(Default::default).names = t.names.clone();
+            }
+        }
+        Act::Value(Value::ScrollAnimation(crate::AnimationValue::ScrollNames(n))) => {
+            out.get_or_insert_with(Default::default).names = n.clone();
+        }
+        _ => {}
+    }
+    match act(cascaded, Prop::ScrollTimelineAxis) {
+        Act::Inherit => {
+            if let Some(t) = &parent.scroll_timeline {
+                out.get_or_insert_with(Default::default).axes = t.axes.clone();
+            }
+        }
+        Act::Value(Value::ScrollAnimation(crate::AnimationValue::ScrollAxes(a))) => {
+            out.get_or_insert_with(Default::default).axes = a.clone();
+        }
+        _ => {}
+    }
+    out.filter(|t| *t != crate::ScrollTimelineStyle::default())
+        .map(Arc::new)
+}
+
+/// The `view-timeline-*` longhands; `None` when all are initial.
+fn compute_view_timeline(
+    cascaded: &[Option<DeclValue>; PROP_COUNT],
+    parent: &ComputedStyle,
+) -> Option<Arc<crate::ViewTimelineStyle>> {
+    let mut out: Option<crate::ViewTimelineStyle> = None;
+    match act(cascaded, Prop::ViewTimelineName) {
+        Act::Inherit => {
+            if let Some(t) = &parent.view_timeline {
+                out.get_or_insert_with(Default::default).names = t.names.clone();
+            }
+        }
+        Act::Value(Value::ScrollAnimation(crate::AnimationValue::ViewNames(n))) => {
+            out.get_or_insert_with(Default::default).names = n.clone();
+        }
+        _ => {}
+    }
+    match act(cascaded, Prop::ViewTimelineAxis) {
+        Act::Inherit => {
+            if let Some(t) = &parent.view_timeline {
+                out.get_or_insert_with(Default::default).axes = t.axes.clone();
+            }
+        }
+        Act::Value(Value::ScrollAnimation(crate::AnimationValue::ViewAxes(a))) => {
+            out.get_or_insert_with(Default::default).axes = a.clone();
+        }
+        _ => {}
+    }
+    match act(cascaded, Prop::ViewTimelineInset) {
+        Act::Inherit => {
+            if let Some(t) = &parent.view_timeline {
+                out.get_or_insert_with(Default::default).insets = t.insets.clone();
+            }
+        }
+        Act::Value(Value::ScrollAnimation(crate::AnimationValue::ViewInsets(i))) => {
+            out.get_or_insert_with(Default::default).insets = i.clone();
+        }
+        _ => {}
+    }
+    out.filter(|t| *t != crate::ViewTimelineStyle::default())
+        .map(Arc::new)
+}
+
 fn compute_transition(
     cascaded: &[Option<DeclValue>; PROP_COUNT],
     parent: &ComputedStyle,
@@ -1290,6 +1400,88 @@ fn compute_border_image(
     b
 }
 
+/// The computed `mask-border-*` longhands (CSS Masking 1 §8): like `border-image`, with the
+/// mask-border initial values (`slice` 0, `width` auto, `mode` alpha) and a mode.
+fn compute_mask_border(
+    cascaded: &[Option<DeclValue>; PROP_COUNT],
+    parent: &ComputedStyle,
+    ctx: &Ctx,
+    color: Color,
+    dark: bool,
+) -> crate::MaskBorder {
+    let mut b = crate::MaskBorder::default();
+    match act(cascaded, Prop::MaskBorderSource) {
+        Act::Inherit => {
+            b.source = parent.mask_border.source.clone();
+            b.source_url = parent.mask_border.source_url.clone();
+        }
+        Act::Value(Value::BorderImageSource(s)) => match s {
+            Some(crate::border_image::SpecSource::Gradient(g)) => {
+                b.source = Some(g.compute(ctx, color, dark));
+            }
+            Some(crate::border_image::SpecSource::Url(u)) => b.source_url = Some(u.as_str().into()),
+            None => {}
+        },
+        _ => {}
+    }
+    match act(cascaded, Prop::MaskBorderSlice) {
+        Act::Inherit => {
+            b.slice = parent.mask_border.slice;
+            b.fill = parent.mask_border.fill;
+        }
+        Act::Value(Value::BorderImageSlice(v)) => {
+            b.slice = v.sides.map(|n| match n {
+                BorderImageSlice::Number(v) => BorderImageSlice::Number(clamp_non_negative(v)),
+                BorderImageSlice::Percent(v) => BorderImageSlice::Percent(clamp_non_negative(v)),
+            });
+            b.fill = v.fill;
+        }
+        _ => {}
+    }
+    match act(cascaded, Prop::MaskBorderWidth) {
+        Act::Inherit => b.width = parent.mask_border.width.clone(),
+        Act::Value(Value::BorderImageWidth(v)) => {
+            b.width = v.each_ref().map(|w| match w {
+                SpecWidth::Number(n) => BorderImageWidth::Number(clamp_non_negative(*n)),
+                SpecWidth::Auto => BorderImageWidth::Auto,
+                SpecWidth::Lp(l) => BorderImageWidth::Length(match resolve_lp(l, ctx) {
+                    LengthPercentage::Px(p) => LengthPercentage::Px(clamp_non_negative(p)),
+                    LengthPercentage::Percent(p) => {
+                        LengthPercentage::Percent(clamp_non_negative(p))
+                    }
+                    c => c,
+                }),
+            });
+        }
+        _ => {}
+    }
+    match act(cascaded, Prop::MaskBorderOutset) {
+        Act::Inherit => b.outset = parent.mask_border.outset,
+        Act::Value(Value::BorderImageOutset(v)) => {
+            b.outset = v.each_ref().map(|o| match o {
+                SpecOutset::Number(n) => BorderImageOutset::Number(clamp_non_negative(*n)),
+                SpecOutset::Len(l) => BorderImageOutset::Px(clamp_non_negative(l.resolve(ctx))),
+                SpecOutset::Calc(Lp::Calc(c)) => {
+                    BorderImageOutset::Px(clamp_non_negative(calc_px(c, ctx, 0.0)))
+                }
+                SpecOutset::Calc(_) => BorderImageOutset::Px(0.0),
+            });
+        }
+        _ => {}
+    }
+    match act(cascaded, Prop::MaskBorderRepeat) {
+        Act::Inherit => b.repeat = parent.mask_border.repeat,
+        Act::Value(Value::BorderImageRepeat(v)) => b.repeat = *v,
+        _ => {}
+    }
+    match act(cascaded, Prop::MaskBorderMode) {
+        Act::Inherit => b.mode = parent.mask_border.mode,
+        Act::Value(Value::MaskBorderMode(v)) => b.mode = *v,
+        _ => {}
+    }
+    b
+}
+
 /// A computed `<basic-shape>`: lengths resolved to px, percentages kept for the layout or
 /// paint stage (they are of the reference box).
 fn resolve_basic_shape(shape: &SpecShape, ctx: &Ctx) -> crate::BasicShape {
@@ -1339,6 +1531,84 @@ fn resolve_basic_shape(shape: &SpecShape, ctx: &Ctx) -> crate::BasicShape {
                 .map(|(x, y)| (resolve_lp(x, ctx), resolve_lp(y, ctx)))
                 .collect(),
         },
+        SpecShape::Shape {
+            evenodd,
+            from,
+            commands,
+        } => {
+            use crate::clip_path::{SpecControlFrom, SpecShapeCommand as C};
+            use crate::{ShapeCommand as S, ShapeControl, ShapeControlFrom};
+            let cp = |(x, y, from): &(Lp, Lp, SpecControlFrom)| ShapeControl {
+                x: resolve_lp(x, ctx),
+                y: resolve_lp(y, ctx),
+                from: match from {
+                    SpecControlFrom::Absolute => ShapeControlFrom::Absolute,
+                    SpecControlFrom::FromStart => ShapeControlFrom::FromStart,
+                    SpecControlFrom::FromOrigin => ShapeControlFrom::FromOrigin,
+                    SpecControlFrom::FromEnd => ShapeControlFrom::FromEnd,
+                },
+            };
+            let commands = commands
+                .iter()
+                .map(|c| match c {
+                    C::Move { to, x, y } => S::Move {
+                        to: *to,
+                        x: resolve_lp(x, ctx),
+                        y: resolve_lp(y, ctx),
+                    },
+                    C::Line { to, x, y } => S::Line {
+                        to: *to,
+                        x: resolve_lp(x, ctx),
+                        y: resolve_lp(y, ctx),
+                    },
+                    C::HLine { to, x } => S::HLine {
+                        to: *to,
+                        x: resolve_lp(x, ctx),
+                    },
+                    C::VLine { to, y } => S::VLine {
+                        to: *to,
+                        y: resolve_lp(y, ctx),
+                    },
+                    C::Curve { to, x, y, controls } => S::Curve {
+                        to: *to,
+                        x: resolve_lp(x, ctx),
+                        y: resolve_lp(y, ctx),
+                        controls: controls.iter().map(cp).collect(),
+                    },
+                    C::Smooth { to, x, y, control } => S::Smooth {
+                        to: *to,
+                        x: resolve_lp(x, ctx),
+                        y: resolve_lp(y, ctx),
+                        control: control.as_ref().map(cp),
+                    },
+                    C::Arc {
+                        to,
+                        x,
+                        y,
+                        rx,
+                        ry,
+                        clockwise,
+                        large,
+                        rotate,
+                    } => S::Arc {
+                        to: *to,
+                        x: resolve_lp(x, ctx),
+                        y: resolve_lp(y, ctx),
+                        rx: resolve_lp(rx, ctx),
+                        ry: resolve_lp(ry, ctx),
+                        clockwise: *clockwise,
+                        large: *large,
+                        rotate: *rotate,
+                    },
+                    C::Close => S::Close,
+                })
+                .collect();
+            BasicShape::Shape {
+                evenodd: *evenodd,
+                from: (resolve_lp(&from.0, ctx), resolve_lp(&from.1, ctx)),
+                commands,
+            }
+        }
     }
 }
 
@@ -1925,6 +2195,8 @@ struct VarEnv<'a> {
     /// The document and element `attr()` reads attributes from.
     doc: &'a Document,
     el: lode_dom::NodeId,
+    /// The sibling positions of this style pass (`sibling-index()` / `sibling-count()`).
+    sibling_index: &'a SiblingIndex,
 }
 
 /// The properties a `@position-try` rule may set (CSS Anchor Positioning 1 §6.4): the inset,
@@ -2422,6 +2694,18 @@ fn compute_element_into(
         Act::Value(Value::FontKerning(v)) => *v,
         Act::Value(_) => parent.font_kerning,
     };
+    s.font_optical_sizing = match act(cascaded, Prop::FontOpticalSizing) {
+        Act::Inherit => parent.font_optical_sizing,
+        Act::Initial => FontOpticalSizing::Auto,
+        Act::Value(Value::FontOpticalSizing(v)) => *v,
+        Act::Value(_) => parent.font_optical_sizing,
+    };
+    s.font_variation_settings = match act(cascaded, Prop::FontVariationSettings) {
+        Act::Inherit => parent.font_variation_settings.clone(),
+        Act::Initial => Vec::new(),
+        Act::Value(Value::FontVariationSettings(v)) => v.clone(),
+        Act::Value(_) => parent.font_variation_settings.clone(),
+    };
     s.font_size_adjust = match act(cascaded, Prop::FontSizeAdjust) {
         Act::Inherit => parent.font_size_adjust,
         Act::Initial => FontSizeAdjust::None,
@@ -2509,6 +2793,31 @@ fn compute_element_into(
         Act::Initial => TextOrientation::Mixed,
         Act::Value(Value::TextOrientation(v)) => *v,
         Act::Inherit | Act::Value(_) => parent.text_orientation,
+    };
+    s.text_combine_upright = match act(cascaded, Prop::TextCombineUpright) {
+        Act::Initial => TextCombineUpright::None,
+        Act::Value(Value::TextCombineUpright(v)) => *v,
+        Act::Inherit | Act::Value(_) => parent.text_combine_upright,
+    };
+    s.text_autospace = match act(cascaded, Prop::TextAutospace) {
+        Act::Initial => TextAutospace::Normal,
+        Act::Value(Value::TextAutospace(v)) => *v,
+        Act::Inherit | Act::Value(_) => parent.text_autospace,
+    };
+    s.text_spacing_trim = match act(cascaded, Prop::TextSpacingTrim) {
+        Act::Initial => TextSpacingTrim::Normal,
+        Act::Value(Value::TextSpacingTrim(v)) => *v,
+        Act::Inherit | Act::Value(_) => parent.text_spacing_trim,
+    };
+    s.ruby_position = match act(cascaded, Prop::RubyPosition) {
+        Act::Initial => RubyPosition::Over,
+        Act::Value(Value::RubyPosition(v)) => *v,
+        Act::Inherit | Act::Value(_) => parent.ruby_position,
+    };
+    s.ruby_align = match act(cascaded, Prop::RubyAlign) {
+        Act::Initial => RubyAlign::SpaceAround,
+        Act::Value(Value::RubyAlign(v)) => *v,
+        Act::Inherit | Act::Value(_) => parent.ruby_align,
     };
     s.unicode_bidi = match act(cascaded, Prop::UnicodeBidi) {
         Act::Inherit => parent.unicode_bidi,
@@ -2981,6 +3290,8 @@ fn compute_element_into(
     );
     s.transition = compute_transition(cascaded, parent);
     s.animation = compute_animation(cascaded, parent);
+    s.scroll_timeline = compute_scroll_timeline(cascaded, parent);
+    s.view_timeline = compute_view_timeline(cascaded, parent);
     s.opacity = match act(cascaded, Prop::Opacity) {
         Act::Inherit => parent.opacity,
         Act::Initial => 1.0,
@@ -3039,6 +3350,11 @@ fn compute_element_into(
                 | Display::InlineGrid
                 | Display::InlineGridLanes
                 | Display::InlineTable
+                | Display::Ruby
+                | Display::RubyBase
+                | Display::RubyText
+                | Display::RubyBaseContainer
+                | Display::RubyTextContainer
         );
         match s.display {
             Display::Inline | Display::InlineBlock => s.display = Display::Block,
@@ -3046,7 +3362,8 @@ fn compute_element_into(
             Display::InlineGrid => s.display = Display::Grid,
             Display::InlineGridLanes => s.display = Display::GridLanes,
             Display::InlineTable => s.display = Display::Table,
-            d if d.is_table_internal() => s.display = Display::Block,
+            Display::Ruby => s.display = Display::Block,
+            d if d.is_table_internal() || d.is_ruby_internal() => s.display = Display::Block,
             _ => {}
         }
     }
@@ -3151,6 +3468,16 @@ fn compute_element_into(
         Act::Inherit => parent.break_inside,
         Act::Value(Value::BreakInside(v)) => *v,
         Act::Initial | Act::Value(_) => crate::BreakInside::Auto,
+    };
+    s.orphans = match act(cascaded, Prop::Orphans) {
+        Act::Inherit => parent.orphans,
+        Act::Value(Value::FragmentLines(v)) => *v,
+        Act::Initial | Act::Value(_) => 2,
+    };
+    s.widows = match act(cascaded, Prop::Widows) {
+        Act::Inherit => parent.widows,
+        Act::Value(Value::FragmentLines(v)) => *v,
+        Act::Initial | Act::Value(_) => 2,
     };
     s.column_rule_style = match act(cascaded, Prop::ColumnRuleStyle) {
         Act::Inherit => parent.column_rule_style,
@@ -3907,6 +4234,7 @@ fn compute_element_into(
         Act::Initial | Act::Value(_) => Vec::new(),
     };
     s.mask = compute_mask(cascaded, parent, &ctx, s.color, dark);
+    s.mask_border = compute_mask_border(cascaded, parent, &ctx, s.color, dark);
     s.clip_path = match act(cascaded, Prop::ClipPath) {
         Act::Inherit => parent.clip_path.clone(),
         Act::Value(Value::ClipPath(Some(c))) => Some(Arc::new(resolve_clip_path(c, &ctx))),
@@ -4044,9 +4372,9 @@ fn content_cost(i: &crate::ContentItem) -> usize {
 }
 
 /// The properties that apply to `::marker` (CSS Pseudo-Elements 4 §4.4, CSS Lists 3 §3.1) among
-/// the supported ones. `direction`, `unicode-bidi` and `text-combine-upright` are not supported
-/// properties. Custom properties always apply.
-const MARKER_PROPS: [Prop; 39] = [
+/// the supported ones. `direction` and `unicode-bidi` are not supported properties. Custom
+/// properties always apply.
+const MARKER_PROPS: [Prop; 41] = [
     Prop::Display,
     Prop::Color,
     Prop::FontSize,
@@ -4062,6 +4390,8 @@ const MARKER_PROPS: [Prop; 39] = [
     Prop::FontVariantEmoji,
     Prop::FontFeatureSettings,
     Prop::FontKerning,
+    Prop::FontOpticalSizing,
+    Prop::FontVariationSettings,
     Prop::FontSizeAdjust,
     Prop::FontSynthesisWeight,
     Prop::FontSynthesisStyle,
@@ -4105,7 +4435,7 @@ fn restrict_marker_display(pc: &mut Cascaded) {
 /// `text-decoration`, `text-decoration-skip-ink`, `text-shadow`, `vertical-align`,
 /// `text-transform`, `line-height`, `letter-spacing`, `word-spacing` and `initial-letter`.
 /// (`float` is not supported.)
-pub(crate) const FIRST_LETTER_PROPS: [Prop; 65] = [
+pub(crate) const FIRST_LETTER_PROPS: [Prop; 67] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -4118,6 +4448,8 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 65] = [
     Prop::FontVariantEmoji,
     Prop::FontFeatureSettings,
     Prop::FontKerning,
+    Prop::FontOpticalSizing,
+    Prop::FontVariationSettings,
     Prop::FontSizeAdjust,
     Prop::FontSynthesisWeight,
     Prop::FontSynthesisStyle,
@@ -4176,7 +4508,7 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 65] = [
 /// The properties that apply to `::placeholder` (CSS Pseudo-Elements 4 §3.4) among the supported
 /// ones: `color`, the font properties and `opacity`. Browsers also accept some other text and
 /// background properties; those are ignored here. Custom properties always apply.
-const PLACEHOLDER_PROPS: [Prop; 18] = [
+const PLACEHOLDER_PROPS: [Prop; 20] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -4189,6 +4521,8 @@ const PLACEHOLDER_PROPS: [Prop; 18] = [
     Prop::FontVariantEmoji,
     Prop::FontFeatureSettings,
     Prop::FontKerning,
+    Prop::FontOpticalSizing,
+    Prop::FontVariationSettings,
     Prop::FontSizeAdjust,
     Prop::FontSynthesisWeight,
     Prop::FontSynthesisStyle,
@@ -4203,7 +4537,7 @@ const PLACEHOLDER_PROPS: [Prop; 18] = [
 /// `line-height` and `text-shadow`. The
 /// other background properties and `vertical-align` are not supported on the first line
 /// (the first-line wrapper paints a background colour only), so they are ignored there.
-pub(crate) const FIRST_LINE_PROPS: [Prop; 29] = [
+pub(crate) const FIRST_LINE_PROPS: [Prop; 31] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -4216,6 +4550,8 @@ pub(crate) const FIRST_LINE_PROPS: [Prop; 29] = [
     Prop::FontVariantEmoji,
     Prop::FontFeatureSettings,
     Prop::FontKerning,
+    Prop::FontOpticalSizing,
+    Prop::FontVariationSettings,
     Prop::FontSizeAdjust,
     Prop::FontSynthesisWeight,
     Prop::FontSynthesisStyle,
@@ -4709,6 +5045,8 @@ fn cascade_declarations(
         ctx: None,
         env: env.env,
         attrs: Some((env.doc, env.el)),
+        siblings: Some(env.sibling_index),
+        vp: env.vp,
     };
     let base = if env.reg.non_inheriting().is_empty() {
         parent_vars.clone()
@@ -4879,7 +5217,8 @@ fn root_display(d: Display) -> Display {
         Display::InlineGrid => Display::Grid,
         Display::InlineGridLanes => Display::GridLanes,
         Display::InlineTable => Display::Table,
-        d if d.is_table_internal() => Display::Block,
+        Display::Ruby => Display::Block,
+        d if d.is_table_internal() || d.is_ruby_internal() => Display::Block,
         d => d,
     }
 }
@@ -4921,7 +5260,7 @@ fn starting_pseudo(
         &ComputedStyle,
         &Extra,
     ),
-    (sheets, font_rules, cq, vp, rem, fonts, env, doc, el): (
+    (sheets, font_rules, cq, vp, rem, fonts, env, doc, el, sibling_index): (
         &[&Stylesheet],
         FontRules<'_>,
         &mut crate::container::CqState<'_>,
@@ -4931,6 +5270,7 @@ fn starting_pseudo(
         Environment,
         &Document,
         lode_dom::NodeId,
+        &SiblingIndex,
     ),
     (vars, reg, hasher, var_budget, spare): (
         &VarMap,
@@ -4971,6 +5311,7 @@ fn starting_pseudo(
             env,
             doc,
             el,
+            sibling_index,
         },
         hasher,
         var_budget,
@@ -5457,16 +5798,20 @@ impl<'a, 'o> Pass<'a, 'o> {
         // (level, specificity, sheet, rule, declaration index) -> declaration
         let mut matched = index.matching_rules(path, filter, &mut *budget, scopes, None);
         cq.filter(sheets, &mut matched, vp, rem);
-        // `attr()` reads the element's own attributes, which are not sharing inputs: an
-        // element whose cascade uses it is computed on its own (see `ShareEntry`).
-        let uses_attr = matched.iter().any(|&(si, ri, _, _)| {
-            sheets[si].rules[ri]
-                .declarations
-                .iter()
-                .any(crate::custom::declaration_uses_attr)
-        }) || inline_css
-            .is_some_and(|s| crate::custom::contains_attr(&tokenize(s)));
-        let shareable = shareable && !uses_attr;
+        // `attr()` reads the element's own attributes and the sibling functions read its
+        // position among its siblings: neither is a sharing input, so an element whose cascade
+        // uses either is computed on its own (see `ShareEntry`).
+        let uses_element_data = matched.iter().any(|&(si, ri, _, _)| {
+            let decls = &sheets[si].rules[ri].declarations;
+            decls.iter().any(|d| {
+                crate::custom::declaration_uses_attr(d)
+                    || crate::custom::declaration_uses_sibling(d)
+            })
+        }) || inline_css.is_some_and(|s| {
+            let t = tokenize(s);
+            crate::custom::contains_attr(&t) || crate::custom::contains_sibling(&t)
+        });
+        let shareable = shareable && !uses_element_data;
         let (parent, pextra) = match parent_id {
             Some(p) if doc.element(p).is_some() => match out.get(p) {
                 Some(ps) => (ps, extra_path.last().unwrap_or(&*default_extra)),
@@ -5548,6 +5893,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                         env,
                         doc,
                         el,
+                        sibling_index,
                     },
                     &*hasher,
                     &mut *var_budget,
@@ -5596,6 +5942,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                             env,
                             doc,
                             el,
+                            sibling_index,
                         },
                         pextra,
                         palette_rules,
@@ -5642,6 +5989,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                 ctx: Some(ctx),
                 env,
                 attrs: Some((doc, el)),
+                siblings: Some(sibling_index),
+                vp,
             };
             let flow = crate::logical::flow_index(style.writing_mode, style.direction);
             for f in &fallbacks {
@@ -5802,6 +6151,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                         env,
                         doc,
                         el,
+                        sibling_index,
                     },
                     &*hasher,
                     &mut *var_budget,
@@ -5924,6 +6274,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                         env,
                         doc,
                         el,
+                        sibling_index,
                     },
                     &*hasher,
                     &mut *var_budget,
@@ -6049,6 +6400,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     env,
                     doc,
                     el,
+                    sibling_index,
                 },
                 &*hasher,
                 &mut *var_budget,
@@ -6083,6 +6435,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                         env,
                         doc,
                         el,
+                        sibling_index,
                     },
                     &extra,
                     palette_rules,
@@ -6176,6 +6529,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     env,
                     doc,
                     el,
+                    sibling_index,
                 ),
                 (&vars, &*registry, &*hasher, &mut *var_budget, &mut *spare),
                 &mut *starting_left,
@@ -6223,6 +6577,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                         env,
                         doc,
                         el,
+                        sibling_index,
                     },
                     &*hasher,
                     &mut *var_budget,
@@ -6267,6 +6622,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                             env,
                             doc,
                             el,
+                            sibling_index,
                         },
                         &extra,
                         palette_rules,
@@ -6291,6 +6647,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                         env,
                         doc,
                         el,
+                        sibling_index,
                     ),
                     (&vars, &*registry, &*hasher, &mut *var_budget, &mut *spare),
                     &mut *starting_left,
@@ -6356,6 +6713,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                         env,
                         doc,
                         el,
+                        sibling_index,
                     },
                     &*hasher,
                     &mut *var_budget,
@@ -6425,6 +6783,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                         env,
                         doc,
                         el,
+                        sibling_index,
                     },
                     &*hasher,
                     &mut *var_budget,
@@ -6499,6 +6858,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                         env,
                         doc,
                         el,
+                        sibling_index,
                     },
                     &*hasher,
                     &mut *var_budget,
@@ -6577,6 +6937,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                         env,
                         doc,
                         el,
+                        sibling_index,
                     },
                     &*hasher,
                     &mut *var_budget,

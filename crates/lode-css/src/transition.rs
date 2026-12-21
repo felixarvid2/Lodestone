@@ -855,7 +855,7 @@ pub(crate) fn parse(name: &str, toks: &[Token]) -> Option<Vec<(Prop, TransitionV
 // ---- values ----
 
 /// The properties that interpolate (see the module documentation).
-pub const ANIMATABLE_COUNT: usize = 43;
+pub const ANIMATABLE_COUNT: usize = 44;
 pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::Color,
     Prop::BackgroundColor,
@@ -898,6 +898,7 @@ pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::Order,
     Prop::ZIndex,
     Prop::Visibility,
+    Prop::ClipPath,
     // Discrete: only with `allow-discrete` (see `Run::value`).
     Prop::Display,
     Prop::ContentVisibility,
@@ -957,6 +958,7 @@ fn prop_name(p: Prop) -> &'static str {
         Prop::ContentVisibility => "content-visibility",
         Prop::Transform => "transform",
         Prop::BoxShadow => "box-shadow",
+        Prop::ClipPath => "clip-path",
         _ => "",
     }
 }
@@ -981,6 +983,7 @@ pub enum AnimValue {
     ContentVisibility(crate::ContentVisibility),
     Transform(Vec<TransformFunction>),
     Shadows(Vec<BoxShadow>),
+    ClipPath(Option<Arc<crate::ClipPath>>),
 }
 
 /// A computed sizing value (see [`AnimValue::Size`]).
@@ -1092,6 +1095,7 @@ pub(crate) fn read(s: &ComputedStyle, p: Prop) -> Option<AnimValue> {
         Prop::Display => V::Display(s.display),
         Prop::ContentVisibility => V::ContentVisibility(s.content_visibility),
         Prop::Transform => V::Transform(s.transform.clone()),
+        Prop::ClipPath => V::ClipPath(s.clip_path.clone()),
         Prop::BoxShadow => V::Shadows(
             s.box_shadow
                 .iter()
@@ -1211,6 +1215,7 @@ fn sanitize(v: &AnimValue) -> AnimValue {
                 })
                 .collect(),
         ),
+        V::ClipPath(c) => V::ClipPath(c.as_ref().map(|c| Arc::new(fin_clip_path(c)))),
         o => o.clone(),
     }
 }
@@ -1313,12 +1318,321 @@ pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
                 })
                 .collect()
         }
+        (Prop::ClipPath, V::ClipPath(c)) => s.clip_path = c.clone(),
         _ => {}
     }
 }
 
 fn lerp(a: f32, b: f32, p: f32) -> f32 {
     a + (b - a) * p
+}
+
+/// `clip-path`: interpolates two `shape()` shapes when their command lists match; anything else
+/// is not interpolable (discrete).
+fn interpolate_clip_path(
+    a: &Option<Arc<crate::ClipPath>>,
+    b: &Option<Arc<crate::ClipPath>>,
+    p: f32,
+) -> Option<Option<Arc<crate::ClipPath>>> {
+    match (a, b) {
+        (None, None) => Some(None),
+        (Some(x), Some(y)) if x.geometry_box == y.geometry_box => {
+            let shape = match (&x.shape, &y.shape) {
+                (Some(sx), Some(sy)) => interpolate_basic_shape(sx, sy, p)?,
+                (None, None) => None,
+                _ => return None,
+            };
+            Some(Some(Arc::new(crate::ClipPath {
+                shape,
+                geometry_box: x.geometry_box,
+            })))
+        }
+        _ => None,
+    }
+}
+
+fn interpolate_control(
+    a: &crate::ShapeControl,
+    b: &crate::ShapeControl,
+    p: f32,
+) -> Option<crate::ShapeControl> {
+    if a.from != b.from {
+        return None;
+    }
+    Some(crate::ShapeControl {
+        x: lerp_lp(&a.x, &b.x, p)?,
+        y: lerp_lp(&a.y, &b.y, p)?,
+        from: a.from,
+    })
+}
+
+fn interpolate_basic_shape(
+    a: &crate::BasicShape,
+    b: &crate::BasicShape,
+    p: f32,
+) -> Option<Option<crate::BasicShape>> {
+    use crate::ShapeCommand as C;
+    let (
+        crate::BasicShape::Shape {
+            evenodd: ea,
+            from: fa,
+            commands: ca,
+        },
+        crate::BasicShape::Shape {
+            evenodd: eb,
+            from: fb,
+            commands: cb,
+        },
+    ) = (a, b)
+    else {
+        return None;
+    };
+    if ea != eb || ca.len() != cb.len() {
+        return None;
+    }
+    let mut commands = Vec::with_capacity(ca.len());
+    for (x, y) in ca.iter().zip(cb) {
+        let lp = |a: &LengthPercentage, b: &LengthPercentage| lerp_lp(a, b, p);
+        let cmd = match (x, y) {
+            (
+                C::Move {
+                    to: ta,
+                    x: xa,
+                    y: ya,
+                },
+                C::Move {
+                    to: tb,
+                    x: xb,
+                    y: yb,
+                },
+            ) if ta == tb => C::Move {
+                to: *ta,
+                x: lp(xa, xb)?,
+                y: lp(ya, yb)?,
+            },
+            (
+                C::Line {
+                    to: ta,
+                    x: xa,
+                    y: ya,
+                },
+                C::Line {
+                    to: tb,
+                    x: xb,
+                    y: yb,
+                },
+            ) if ta == tb => C::Line {
+                to: *ta,
+                x: lp(xa, xb)?,
+                y: lp(ya, yb)?,
+            },
+            (C::HLine { to: ta, x: xa }, C::HLine { to: tb, x: xb }) if ta == tb => C::HLine {
+                to: *ta,
+                x: lp(xa, xb)?,
+            },
+            (C::VLine { to: ta, y: ya }, C::VLine { to: tb, y: yb }) if ta == tb => C::VLine {
+                to: *ta,
+                y: lp(ya, yb)?,
+            },
+            (
+                C::Curve {
+                    to: ta,
+                    x: xa,
+                    y: ya,
+                    controls: ka,
+                },
+                C::Curve {
+                    to: tb,
+                    x: xb,
+                    y: yb,
+                    controls: kb,
+                },
+            ) if ta == tb && ka.len() == kb.len() => C::Curve {
+                to: *ta,
+                x: lp(xa, xb)?,
+                y: lp(ya, yb)?,
+                controls: ka
+                    .iter()
+                    .zip(kb)
+                    .map(|(a, b)| interpolate_control(a, b, p))
+                    .collect::<Option<Vec<_>>>()?,
+            },
+            (
+                C::Smooth {
+                    to: ta,
+                    x: xa,
+                    y: ya,
+                    control: ka,
+                },
+                C::Smooth {
+                    to: tb,
+                    x: xb,
+                    y: yb,
+                    control: kb,
+                },
+            ) if ta == tb => {
+                let control = match (ka, kb) {
+                    (None, None) => None,
+                    (Some(a), Some(b)) => Some(interpolate_control(a, b, p)?),
+                    _ => return None,
+                };
+                C::Smooth {
+                    to: *ta,
+                    x: lp(xa, xb)?,
+                    y: lp(ya, yb)?,
+                    control,
+                }
+            }
+            (
+                C::Arc {
+                    to: ta,
+                    x: xa,
+                    y: ya,
+                    rx: rxa,
+                    ry: rya,
+                    clockwise: cwa,
+                    large: la,
+                    rotate: ra,
+                },
+                C::Arc {
+                    to: tb,
+                    x: xb,
+                    y: yb,
+                    rx: rxb,
+                    ry: ryb,
+                    clockwise: cwb,
+                    large: lb,
+                    rotate: rb,
+                },
+            ) if ta == tb && cwa == cwb && la == lb => C::Arc {
+                to: *ta,
+                x: lp(xa, xb)?,
+                y: lp(ya, yb)?,
+                rx: lp(rxa, rxb)?,
+                ry: lp(rya, ryb)?,
+                clockwise: *cwa,
+                large: *la,
+                rotate: lerp(*ra, *rb, p),
+            },
+            (C::Close, C::Close) => C::Close,
+            _ => return None,
+        };
+        commands.push(cmd);
+    }
+    Some(Some(crate::BasicShape::Shape {
+        evenodd: *ea,
+        from: (lerp_lp(&fa.0, &fb.0, p)?, lerp_lp(&fa.1, &fb.1, p)?),
+        commands,
+    }))
+}
+
+fn fin_clip_path(c: &crate::ClipPath) -> crate::ClipPath {
+    fn fin_shape(s: &crate::BasicShape) -> crate::BasicShape {
+        use crate::BasicShape as B;
+        use crate::ShapeCommand as C;
+        let cp = |c: &crate::ShapeControl| crate::ShapeControl {
+            x: fin_lp(&c.x),
+            y: fin_lp(&c.y),
+            from: c.from,
+        };
+        match s {
+            B::Inset {
+                top,
+                right,
+                bottom,
+                left,
+                radius,
+            } => B::Inset {
+                top: fin_lp(top),
+                right: fin_lp(right),
+                bottom: fin_lp(bottom),
+                left: fin_lp(left),
+                radius: radius.clone(),
+            },
+            B::Circle { radius, x, y } => B::Circle {
+                radius: radius.clone(),
+                x: fin_lp(x),
+                y: fin_lp(y),
+            },
+            B::Ellipse { rx, ry, x, y } => B::Ellipse {
+                rx: rx.clone(),
+                ry: ry.clone(),
+                x: fin_lp(x),
+                y: fin_lp(y),
+            },
+            B::Polygon { evenodd, points } => B::Polygon {
+                evenodd: *evenodd,
+                points: points.iter().map(|(x, y)| (fin_lp(x), fin_lp(y))).collect(),
+            },
+            B::Shape {
+                evenodd,
+                from,
+                commands,
+            } => B::Shape {
+                evenodd: *evenodd,
+                from: (fin_lp(&from.0), fin_lp(&from.1)),
+                commands: commands
+                    .iter()
+                    .map(|c| match c {
+                        C::Move { to, x, y } => C::Move {
+                            to: *to,
+                            x: fin_lp(x),
+                            y: fin_lp(y),
+                        },
+                        C::Line { to, x, y } => C::Line {
+                            to: *to,
+                            x: fin_lp(x),
+                            y: fin_lp(y),
+                        },
+                        C::HLine { to, x } => C::HLine {
+                            to: *to,
+                            x: fin_lp(x),
+                        },
+                        C::VLine { to, y } => C::VLine {
+                            to: *to,
+                            y: fin_lp(y),
+                        },
+                        C::Curve { to, x, y, controls } => C::Curve {
+                            to: *to,
+                            x: fin_lp(x),
+                            y: fin_lp(y),
+                            controls: controls.iter().map(cp).collect(),
+                        },
+                        C::Smooth { to, x, y, control } => C::Smooth {
+                            to: *to,
+                            x: fin_lp(x),
+                            y: fin_lp(y),
+                            control: control.as_ref().map(cp),
+                        },
+                        C::Arc {
+                            to,
+                            x,
+                            y,
+                            rx,
+                            ry,
+                            clockwise,
+                            large,
+                            rotate,
+                        } => C::Arc {
+                            to: *to,
+                            x: fin_lp(x),
+                            y: fin_lp(y),
+                            rx: fin_lp(rx),
+                            ry: fin_lp(ry),
+                            clockwise: *clockwise,
+                            large: *large,
+                            rotate: fin(*rotate),
+                        },
+                        C::Close => C::Close,
+                    })
+                    .collect(),
+            },
+        }
+    }
+    crate::ClipPath {
+        shape: c.shape.as_ref().map(fin_shape),
+        geometry_box: c.geometry_box,
+    }
 }
 
 fn fin_scalc(c: &crate::calc::SCalc) -> crate::calc::SCalc {
@@ -1544,6 +1858,7 @@ fn interpolate_with(
         (V::Size(x), V::Size(y)) => V::Size(interpolate_size(x, y, p, allow_keywords)?),
         (V::Transform(x), V::Transform(y)) => V::Transform(interpolate_transform(x, y, p)?),
         (V::Shadows(x), V::Shadows(y)) => V::Shadows(interpolate_shadows(x, y, p)?),
+        (V::ClipPath(x), V::ClipPath(y)) => V::ClipPath(interpolate_clip_path(x, y, p)?),
         _ => return None,
     })
 }
@@ -2039,9 +2354,9 @@ fn interpolate_shadows(a: &[BoxShadow], b: &[BoxShadow], p: f32) -> Option<Vec<B
 
 // ---- running transitions ----
 
-/// The animated values of the elements and generated boxes with running transitions, for the
-/// cascade.
-#[derive(Clone, Debug, Default)]
+/// The animated values of the elements and generated boxes with running transitions or
+/// scroll-driven animations, for the cascade.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Overrides {
     pub(crate) variables: HashMap<Target, VariableSamples>,
     map: HashMap<NodeId, Vec<(Prop, AnimValue)>>,
@@ -2051,6 +2366,13 @@ pub struct Overrides {
 impl Overrides {
     pub fn is_empty(&self) -> bool {
         self.map.is_empty() && self.pseudo.is_empty() && self.variables.is_empty()
+    }
+    /// The animated value of `property` (its CSS name) on `el`, if any.
+    pub fn value(&self, el: NodeId, property: &str) -> Option<&AnimValue> {
+        self.get(el)?
+            .iter()
+            .find(|(p, _)| prop_name(*p) == property)
+            .map(|(_, v)| v)
     }
     pub(crate) fn get(&self, el: NodeId) -> Option<&[(Prop, AnimValue)]> {
         if self.map.is_empty() {
@@ -2076,6 +2398,43 @@ impl Overrides {
             v.iter()
                 .any(|(p, v)| *p == Prop::Display && *v != AnimValue::Display(Display::None))
         })
+    }
+    /// Sets all animated properties of the element `el` (for animation modules).
+    pub(crate) fn set_plain(&mut self, el: NodeId, values: Vec<(Prop, AnimValue)>) {
+        self.set((el, None), Some(values));
+    }
+    /// Adds the entries of `other` on top of this map, merging property lists per element
+    /// (an entry of `other` replaces the same property, others are kept).
+    pub fn extend(&mut self, other: &Overrides) {
+        fn merge(
+            dest: &mut HashMap<NodeId, Vec<(Prop, AnimValue)>>,
+            src: &HashMap<NodeId, Vec<(Prop, AnimValue)>>,
+        ) {
+            for (el, vals) in src {
+                let list = dest.entry(*el).or_default();
+                for (p, v) in vals {
+                    if let Some(slot) = list.iter_mut().find(|(q, _)| q == p) {
+                        slot.1 = v.clone();
+                    } else {
+                        list.push((*p, v.clone()));
+                    }
+                }
+            }
+        }
+        merge(&mut self.map, &other.map);
+        for ((el, w), vals) in &other.pseudo {
+            let list = self.pseudo.entry((*el, *w)).or_default();
+            for (p, v) in vals {
+                if let Some(slot) = list.iter_mut().find(|(q, _)| q == p) {
+                    slot.1 = v.clone();
+                } else {
+                    list.push((*p, v.clone()));
+                }
+            }
+        }
+        for (t, vars) in &other.variables {
+            self.variables.insert(*t, vars.clone());
+        }
     }
     fn set(&mut self, t: Target, values: Option<Vec<(Prop, AnimValue)>>) {
         match (t.1, values) {
@@ -2390,6 +2749,10 @@ pub struct Transitions {
     records: HashMap<Target, Rec>,
     animations: keyframes::Animations,
     overrides: Overrides,
+    /// Scroll-driven animation values, merged under the transition overrides.
+    scroll: Overrides,
+    /// `scroll` with `overrides` merged on top, returned by [`Transitions::overrides`].
+    merged: Overrides,
     running: usize,
     events: Vec<TransitionEvent>,
     /// Elements examined by the last `after_style`.
@@ -2412,9 +2775,26 @@ impl Transitions {
         Self::default()
     }
 
-    /// The current animated values, for the cascade.
+    /// The current animated values (scroll-driven animations under transitions), for the
+    /// cascade.
     pub fn overrides(&self) -> &Overrides {
-        &self.overrides
+        &self.merged
+    }
+
+    /// Rebuilds the merged overrides after either map changed.
+    fn rebuild_merged(&mut self) {
+        self.merged = self.scroll.clone();
+        self.merged.extend(&self.overrides);
+    }
+
+    /// Replaces the scroll-driven animation overrides; returns whether they changed.
+    pub fn set_scroll_overrides(&mut self, scroll: Overrides) -> bool {
+        if self.scroll == scroll {
+            return false;
+        }
+        self.scroll = scroll;
+        self.rebuild_merged();
+        true
     }
 
     /// Running transitions and advancing animations, including their delays.
@@ -2488,6 +2868,7 @@ impl Transitions {
         self.records.clear();
         self.animations = keyframes::Animations::default();
         self.overrides = Overrides::default();
+        self.rebuild_merged();
         self.running = 0;
         self.events.clear();
         self.scanned = 0;
@@ -2517,6 +2898,9 @@ impl Transitions {
             .retain(|(id, _), _| doc.contains(*id));
         self.overrides.map.retain(|id, _| doc.contains(*id));
         self.overrides.pseudo.retain(|(id, _), _| doc.contains(*id));
+        self.scroll.map.retain(|id, _| doc.contains(*id));
+        self.scroll.pseudo.retain(|(id, _), _| doc.contains(*id));
+        self.rebuild_merged();
         self.inserted.retain(|id| doc.contains(*id));
     }
 
@@ -2572,6 +2956,7 @@ impl Transitions {
         }
         self.overrides
             .set(t, (!values.is_empty()).then_some(values));
+        self.rebuild_merged();
     }
 
     /// Compares the after-change styles in `styles` with the last ones and starts, reverses or
@@ -4037,5 +4422,155 @@ mod tests {
         let mut inset = s;
         inset.inset = true;
         assert!(interpolate_shadows(&[s], &[inset], 0.5).is_none());
+    }
+
+    #[test]
+    fn shapes_interpolate_when_commands_match() {
+        use crate::{BasicShape, ClipPath, GeometryBox, LengthPercentage as LP, ShapeCommand as C};
+        let shape = |commands: Vec<C>, box_: GeometryBox| {
+            Arc::new(ClipPath {
+                shape: Some(BasicShape::Shape {
+                    evenodd: false,
+                    from: (LP::Percent(0.0), LP::Percent(0.0)),
+                    commands,
+                }),
+                geometry_box: box_,
+            })
+        };
+        let px = |v: f32| LP::Px(v);
+        let a = shape(
+            vec![
+                C::Line {
+                    to: false,
+                    x: px(10.0),
+                    y: px(0.0),
+                },
+                C::HLine {
+                    to: false,
+                    x: px(10.0),
+                },
+                C::Arc {
+                    to: true,
+                    x: px(100.0),
+                    y: px(100.0),
+                    rx: px(50.0),
+                    ry: px(25.0),
+                    clockwise: true,
+                    large: false,
+                    rotate: 10.0,
+                },
+                C::Close,
+            ],
+            GeometryBox::BorderBox,
+        );
+        let b = shape(
+            vec![
+                C::Line {
+                    to: false,
+                    x: px(30.0),
+                    y: px(20.0),
+                },
+                C::HLine {
+                    to: false,
+                    x: px(30.0),
+                },
+                C::Arc {
+                    to: true,
+                    x: px(100.0),
+                    y: px(100.0),
+                    rx: px(50.0),
+                    ry: px(25.0),
+                    clockwise: true,
+                    large: false,
+                    rotate: 30.0,
+                },
+                C::Close,
+            ],
+            GeometryBox::BorderBox,
+        );
+        let Some(Some(out)) = interpolate(
+            &AnimValue::ClipPath(Some(a.clone())),
+            &AnimValue::ClipPath(Some(b.clone())),
+            0.5,
+        )
+        .and_then(|v| match v {
+            AnimValue::ClipPath(c) => Some(c),
+            _ => None,
+        }) else {
+            panic!("shape did not interpolate");
+        };
+        let Some(BasicShape::Shape { commands, .. }) = &out.shape else {
+            panic!("not a shape");
+        };
+        assert_eq!(
+            commands[0],
+            C::Line {
+                to: false,
+                x: px(20.0),
+                y: px(10.0)
+            }
+        );
+        assert_eq!(
+            commands[1],
+            C::HLine {
+                to: false,
+                x: px(20.0)
+            }
+        );
+        let C::Arc { x, rotate, .. } = &commands[2] else {
+            panic!("not an arc");
+        };
+        assert_eq!(*x, px(100.0));
+        assert!(close(*rotate, 20.0));
+        // A differing flag or a different command list makes the clip-path discrete.
+        let other = shape(
+            vec![C::Line {
+                to: true,
+                x: px(10.0),
+                y: px(0.0),
+            }],
+            GeometryBox::BorderBox,
+        );
+        assert!(
+            interpolate(
+                &AnimValue::ClipPath(Some(a.clone())),
+                &AnimValue::ClipPath(Some(other)),
+                0.5
+            )
+            .is_none()
+        );
+        let c = shape(
+            vec![
+                C::Line {
+                    to: false,
+                    x: px(10.0),
+                    y: px(0.0),
+                },
+                C::HLine {
+                    to: false,
+                    x: px(10.0),
+                },
+                C::Arc {
+                    to: true,
+                    x: px(100.0),
+                    y: px(100.0),
+                    rx: px(50.0),
+                    ry: px(25.0),
+                    clockwise: false,
+                    large: false,
+                    rotate: 10.0,
+                },
+                C::Close,
+            ],
+            GeometryBox::BorderBox,
+        );
+        assert!(
+            interpolate(
+                &AnimValue::ClipPath(Some(b)),
+                &AnimValue::ClipPath(Some(c)),
+                0.5
+            )
+            .is_none()
+        );
     }
 }

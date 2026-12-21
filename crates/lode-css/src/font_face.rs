@@ -6,9 +6,11 @@
 //! `font-weight` (`normal`, `bold`, `auto`, or one or two numbers in 1..=1000), `font-style`
 //! (`normal`, `italic`, `auto`, `oblique` with an optional angle range), `font-stretch` (a
 //! keyword or one or two percentages; parsed and validated but not used for matching),
-//! `unicode-range` (a list of `U+` ranges) and `font-display` (parsed; the engine always draws
-//! the fallback until the face arrives, which is what `swap` does). Other descriptors
-//! (`ascent-override`, `font-variation-settings`, ...) are dropped with a diagnostic.
+//! `unicode-range` (a list of `U+` ranges), `font-display` (parsed; the engine always draws
+//! the fallback until the face arrives, which is what `swap` does) and the metric overrides
+//! `ascent-override`, `descent-override` and `line-gap-override` (`normal | <percentage>`,
+//! clamped to [`MAX_METRIC_OVERRIDE`] times the font size). Other descriptors
+//! (`font-variation-settings`, `size-adjust`, ...) are dropped with a diagnostic.
 //!
 //! A descriptor with an invalid value is dropped and the default stays, except `font-family`
 //! and `src`, which make the rule invalid. `@font-face` follows `@media` and `@supports` (the
@@ -32,6 +34,9 @@ pub const MAX_FONT_FACE_SOURCES: usize = 16;
 pub const MAX_UNICODE_RANGES: usize = 256;
 /// Longest family name or `local()` name, in bytes; a longer one is invalid.
 pub const MAX_FONT_NAME_BYTES: usize = 256;
+/// Largest metric override ratio (`1000%` of the font size); larger percentages are clamped
+/// (documented in `docs/SECURITY_MODEL.md`).
+pub const MAX_METRIC_OVERRIDE: f32 = 10.0;
 
 /// One `src` entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,8 +57,9 @@ impl FontSource {
     /// Whether the engine can use this entry: a `url()` whose `format()` is `truetype`,
     /// `opentype`, `woff`, `woff2` or `truetype-variations` / `opentype-variations` (or absent: the
     /// bytes are sniffed) and whose `tech()` only names `features-opentype` or `variations`
-    /// (axes are not applied: the default instance is used). Entries with any other format are
-    /// skipped and a later fallback in the list is used. `local()` entries are usable (the loader decides whether the face exists).
+    /// (variable axes are applied through `font-variation-settings` and `font-optical-sizing`).
+    /// Entries with any other format are skipped and a later fallback in the list is used. `local()`
+    /// entries are usable (the loader decides whether the face exists).
     pub fn is_supported(&self) -> bool {
         match self {
             FontSource::Local(_) => true,
@@ -111,6 +117,12 @@ pub struct FontFaceRule {
     /// `U+0-10FFFF`).
     pub unicode_range: Vec<(u32, u32)>,
     pub display: FontDisplay,
+    /// `ascent-override` as a ratio of the font size; `None` is `normal`.
+    pub ascent_override: Option<f32>,
+    /// `descent-override` as a ratio of the font size; `None` is `normal`.
+    pub descent_override: Option<f32>,
+    /// `line-gap-override` as a ratio of the font size; `None` is `normal`.
+    pub line_gap_override: Option<f32>,
 }
 
 /// A rule of a stylesheet and the `@media` block it sits in.
@@ -409,6 +421,17 @@ fn parse_unicode_range(v: &[Token]) -> Option<Vec<(u32, u32)>> {
     (!out.is_empty()).then_some(out)
 }
 
+/// `normal | <percentage>` as a ratio of the font size, clamped to [`MAX_METRIC_OVERRIDE`].
+fn parse_metric_override(v: &[Token]) -> Option<Option<f32>> {
+    match v {
+        [Token::Ident(k)] if k.eq_ignore_ascii_case("normal") => Some(None),
+        [Token::Percentage(p)] if p.is_finite() && *p >= 0.0 => {
+            Some(Some(((*p as f32) / 100.0).min(MAX_METRIC_OVERRIDE)))
+        }
+        _ => None,
+    }
+}
+
 fn parse_display(v: &[Token]) -> Option<FontDisplay> {
     let [Token::Ident(k)] = v else { return None };
     Some(match k.to_ascii_lowercase().as_str() {
@@ -442,6 +465,9 @@ pub(crate) fn parse_font_face_rule(
         stretch: (100.0, 100.0),
         unicode_range: Vec::new(),
         display: FontDisplay::Auto,
+        ascent_override: None,
+        descent_override: None,
+        line_gap_override: None,
     };
     let mut i = 0;
     while i < body.len() {
@@ -480,6 +506,15 @@ pub(crate) fn parse_font_face_rule(
                 .map(|r| rule.unicode_range = r)
                 .is_some(),
             "font-display" => parse_display(v).map(|f| rule.display = f).is_some(),
+            "ascent-override" => parse_metric_override(v)
+                .map(|o| rule.ascent_override = o)
+                .is_some(),
+            "descent-override" => parse_metric_override(v)
+                .map(|o| rule.descent_override = o)
+                .is_some(),
+            "line-gap-override" => parse_metric_override(v)
+                .map(|o| rule.line_gap_override = o)
+                .is_some(),
             _ => {
                 diags.push(format!("unsupported @font-face descriptor `{d}`"));
                 continue;
@@ -526,6 +561,9 @@ pub fn script_font_face(
         // Tokenization of U+ ranges is enabled only inside this descriptor.
         unicode_range: parse_unicode_range(tokens(&format!("unicode-range:{range}")).get(2..)?)?,
         display: parse_display(&tokens(display))?,
+        ascent_override: None,
+        descent_override: None,
+        line_gap_override: None,
     })
 }
 
@@ -717,6 +755,55 @@ mod tests {
         assert!(r[0].unicode_range.is_empty());
         let long = "a".repeat(MAX_FONT_NAME_BYTES + 1);
         assert!(rules(&format!("@font-face{{font-family:{long};src:url(a)}}")).is_empty());
+    }
+
+    #[test]
+    fn metric_overrides_parse_and_clamp() {
+        let r = rules(
+            "@font-face{font-family:x;src:url(a);ascent-override:90%;\
+             descent-override:20%;line-gap-override:25%}",
+        );
+        assert_eq!(
+            (
+                r[0].ascent_override,
+                r[0].descent_override,
+                r[0].line_gap_override
+            ),
+            (Some(0.9), Some(0.2), Some(0.25))
+        );
+        // `normal` is the default; invalid values keep the default and drop only the descriptor.
+        let r = rules(
+            "@font-face{font-family:x;src:url(a);ascent-override:normal;\
+             descent-override:-10%;line-gap-override:0%}",
+        );
+        assert_eq!(r[0].ascent_override, None);
+        assert_eq!(r[0].descent_override, None);
+        assert_eq!(r[0].line_gap_override, Some(0.0));
+        for bad in [
+            "",
+            "10px",
+            "auto",
+            "-1%",
+            "calc(10%)",
+            "10% 20%",
+            "normal 10%",
+        ] {
+            let r = rules(&format!(
+                "@font-face{{font-family:x;src:url(a);ascent-override:50%;ascent-override:{bad}}}"
+            ));
+            assert_eq!(r[0].ascent_override, Some(0.5), "{bad}");
+        }
+        // Extreme percentages are clamped to the documented cap.
+        let r = rules(
+            "@font-face{font-family:x;src:url(a);ascent-override:99999999%;line-gap-override:1000%}",
+        );
+        assert_eq!(r[0].ascent_override, Some(MAX_METRIC_OVERRIDE));
+        assert_eq!(r[0].line_gap_override, Some(MAX_METRIC_OVERRIDE));
+        // The rule still needs its family and src; a bad override does not drop it.
+        assert_eq!(
+            rules("@font-face{font-family:x;src:url(a);bogus:1}")[0].ascent_override,
+            None
+        );
     }
 
     #[test]

@@ -179,11 +179,14 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(body.get("url"), str):
                     invalid("expected URL")
                 return session.call("navigate", url=body["url"])
-            if cmd == "lode/click":
-                x, y = body.get("x"), body.get("y")
-                if type(x) is not int or type(y) is not int or not (0 <= x < 800 and 0 <= y < 600):
-                    invalid("expected an integer point inside the viewport")
-                return session.call("click", x=x, y=y)
+            if cmd in ("lode/click", "lode/drag"):
+                limits = {"x": 800, "y": 600}
+                if cmd == "lode/drag":
+                    limits.update(toX=800, toY=600)
+                coords = {key: body.get(key) for key in limits}
+                if any(type(v) is not int or not 0 <= v < limits[k] for k, v in coords.items()):
+                    invalid("expected integer points inside the viewport")
+                return session.call(cmd.split("/")[1], **coords)
             if cmd == "lode/text":
                 text = body.get("text")
                 if not isinstance(text, str) or not text or len(text.encode("utf-8")) > 256:

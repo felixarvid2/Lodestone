@@ -234,6 +234,23 @@ fn sides(s: &ComputedStyle, u: Option<&UsedValues>, f: EdgeValue) -> String {
 pub(super) static SHORTHANDS: &[(&str, Serialize)] = &[
     ("animation", |s, _| crate::animation::shorthand(s)),
     ("margin", |s, u| sides(s, u, margin)),
+    ("animation-range", |s, _| {
+        let a = crate::animation::serialize_animation_range(s, 0);
+        let b = crate::animation::serialize_animation_range(s, 1);
+        if a == "normal" && b == "normal" {
+            "normal".into()
+        } else if b == "normal" {
+            a
+        } else {
+            format!("{a} {b}")
+        }
+    }),
+    ("scroll-timeline", |s, _| {
+        crate::animation::serialize_scroll_timeline_shorthand(s)
+    }),
+    ("view-timeline", |s, _| {
+        crate::animation::serialize_view_timeline_shorthand(s)
+    }),
     ("padding", |s, u| sides(s, u, padding)),
     ("inset", |s, u| sides(s, u, inset)),
     ("border", |s, _| border(s)),
@@ -262,6 +279,8 @@ pub(super) static SHORTHANDS: &[(&str, Serialize)] = &[
         images::background(s, images::Layer::All)
     }),
     ("mask", |s, _| images::mask(s, images::Layer::All)),
+    ("mask-border", |s, _| images::mask_border_all(s)),
+    ("-webkit-mask-box-image", |s, _| images::mask_border_all(s)),
     ("font", |s, _| font(s)),
     ("font-synthesis", |s, _| text::synthesis(s)),
     ("font-variant", |s, _| variant(s)),

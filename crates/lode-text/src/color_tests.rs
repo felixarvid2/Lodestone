@@ -21,6 +21,9 @@ fn context_with(data: &[u8]) -> Option<(FontContext, FontId)> {
             style: WebStyle::Normal,
             unicode_ranges: Vec::new(),
             order: 0,
+            ascent_override: None,
+            descent_override: None,
+            line_gap_override: None,
         },
         &face,
     )

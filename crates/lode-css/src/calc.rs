@@ -360,6 +360,78 @@ fn min_max(is_min: bool, args: Vec<CalcValue>) -> Option<CalcValue> {
     Some(CalcValue::Dim(c))
 }
 
+/// `progress(<value>, <start>, <end>)` of CSS Values 5: a number in 0..1, or 0 when the
+/// range is empty. Number arguments are folded here; length-percentage arguments are folded
+/// when the value is a scalar multiple of the range in the unit space (all px, all `em`, ...).
+/// A mix whose ratio is only known once the units resolve is invalid at parse time.
+fn progress_fn(args: Vec<CalcValue>) -> Option<CalcValue> {
+    let [value, start, end] = <[CalcValue; 3]>::try_from(args).ok()?;
+    let progress = |v: f64, s: f64, e: f64| -> f64 {
+        let range = e - s;
+        if range == 0.0 {
+            return 0.0;
+        }
+        let k = (v - s) / range;
+        if k.is_nan() { 0.0 } else { k.clamp(0.0, 1.0) }
+    };
+    match (value, start, end) {
+        (CalcValue::Number(v), CalcValue::Number(s), CalcValue::Number(e)) => {
+            Some(CalcValue::Number(progress(v, s, e)))
+        }
+        (CalcValue::Dim(v), CalcValue::Dim(s), CalcValue::Dim(e)) => {
+            if !v.is_plain() || !s.is_plain() || !e.is_plain() {
+                return None;
+            }
+            ratio_progress(&v.value, &s.value, &e.value).map(CalcValue::Number)
+        }
+        _ => None,
+    }
+}
+
+/// The ratio of `v - s` to `e - s` when the three linear combinations are collinear in the
+/// unit space; `None` otherwise. A zero range gives 0. Not allowed: `size` terms and
+/// percentages whose terms cancel (their basis dependence is lost).
+fn ratio_progress(v: &Lin, s: &Lin, e: &Lin) -> Option<f64> {
+    let all = [v, s, e];
+    let mut scale: f64 = 1.0;
+    for l in all {
+        if l.sz != 0.0 || (l.pct_seen - l.pct.abs()).abs() > 1e-9 * (1.0 + l.pct_seen.abs()) {
+            return None;
+        }
+        for c in l.coefs().into_iter().take(15) {
+            scale = scale.max(c.abs());
+        }
+    }
+    let eps = 1e-9 * scale;
+    let (vc, sc, ec) = (v.coefs(), s.coefs(), e.coefs());
+    let range: [f64; 15] = std::array::from_fn(|i| ec[i] - sc[i]);
+    if range.iter().all(|r| r.abs() <= eps) {
+        return Some(0.0);
+    }
+    let mut k: Option<f64> = None;
+    for i in 0..15 {
+        let r = range[i];
+        let d = vc[i] - sc[i];
+        if r.abs() <= eps {
+            if d.abs() > eps {
+                return None;
+            }
+            continue;
+        }
+        let ki = d / r;
+        match k {
+            Some(k0) if (ki - k0).abs() > 1e-9 * (1.0 + k0.abs()) => return None,
+            Some(_) => {}
+            None => k = Some(ki),
+        }
+    }
+    let k = k?;
+    if !k.is_finite() {
+        return None;
+    }
+    Some(if k.is_nan() { 0.0 } else { k.clamp(0.0, 1.0) })
+}
+
 fn clamp_fn(args: Vec<CalcValue>) -> Option<CalcValue> {
     let [lo, v, hi] = <[CalcValue; 3]>::try_from(args).ok()?;
     match (lo, v, hi) {
@@ -680,6 +752,7 @@ impl Parser<'_> {
                     "max" => min_max(false, args),
                     "clamp" => clamp_fn(args),
                     "round" | "mod" | "rem" | "abs" | "sign" => nl_function(&name, strategy, args),
+                    "progress" => progress_fn(args),
                     _ => None,
                 }
             }
