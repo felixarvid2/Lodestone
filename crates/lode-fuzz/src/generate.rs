@@ -2667,6 +2667,10 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
         ),
         13 if rng.below(3) == 0 => (Message::FontSet(vec![3, 4]), b"abcde12".to_vec()),
         13 if rng.below(2) == 0 => (Message::FontsReceived, vec![]),
+        13 if rng.below(2) == 0 => {
+            return br#"{"Update":{"zoom":1,"title":"","events":"","pending":false,
+                "download":["https://owner.example/file","data.txt"],"url":"https://owner.example/"}}"#.to_vec();
+        }
         13 => (Message::Survey, vec![]),
         4 => (Message::Surfaces(vec![surface]), vec![]),
         5 => (

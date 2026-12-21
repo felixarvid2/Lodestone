@@ -530,6 +530,7 @@ impl Page {
         let status = self.view.pump(Instant::now());
         let mut quiet = !status.wants_frame;
         let link = self.lock.link.lock().unwrap().take();
+        let mut download = None;
         let mut events = if reading {
             format!("reading zoom: {}\n", self.view.zoom())
         } else {
@@ -551,6 +552,18 @@ impl Page {
                 && self.view.url().is_none()
             {
                 return Err(format!("load failed: {error}").chars().take(1024).collect());
+            }
+            if let ViewEvent::DownloadRequested {
+                url,
+                suggested_filename,
+                ..
+            } = &e
+                && self.lock.child.is_none()
+                && network::allowed(url)
+                && url.origin() == self.lock.initial.origin()
+                && url.as_str().len() <= lode_ipc::MAX_URL
+            {
+                download = Some((url.to_string(), suggested_filename.clone()));
             }
             if events.len() >= 4096 {
                 continue;
@@ -591,6 +604,7 @@ impl Page {
                 events,
                 next_ms,
                 pending: self.view.pending_subresources() != 0,
+                download,
                 link,
                 url,
             },

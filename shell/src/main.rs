@@ -43,7 +43,7 @@ fn main() -> ExitCode {
         };
     }
     let options = match cli::parse(&args) {
-        Ok(Command::Run(options)) => options,
+        Ok(Command::Run(options)) => *options,
         Ok(Command::Help) => {
             print!("{}", cli::HELP);
             return ExitCode::SUCCESS;

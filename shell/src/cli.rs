@@ -28,6 +28,8 @@ Options:
                   local UTF-8 HTML or same-origin GET with --allow-network
   --remote-frames With --isolated --allow-network, run nested cross-origin HTTP(S)
                   frames in separate renderers (up to four)
+  --download-dir <DIR>  Offer downloads in an existing folder after confirmation
+                  (isolated network windows only, off by default)
   --window        Open a window (default when --png is not given)
   --gpu           Use wgpu for an ordinary window or an isolated PNG.
                   Isolated windows use wgpu by default and fall back to CPU
@@ -83,6 +85,7 @@ pub struct Options {
     pub remote_frames: bool,
     pub target: String,
     pub png: Option<PathBuf>,
+    pub download_dir: Option<PathBuf>,
     pub width: u32,
     pub height: u32,
     pub scale: f32,
@@ -118,7 +121,7 @@ pub struct Options {
 
 #[derive(Debug, PartialEq)]
 pub enum Command {
-    Run(Options),
+    Run(Box<Options>),
     Help,
     Version,
 }
@@ -135,6 +138,7 @@ fn number<T: std::str::FromStr>(text: &str, flag: &str) -> Result<T, String> {
 pub fn parse(args: &[String]) -> Result<Command, String> {
     let mut target = None;
     let mut png = None;
+    let mut download_dir = None;
     let (mut width, mut height, mut scale) = (800u32, 600u32, 1.0f32);
     let (mut full_page, mut events, mut window) = (false, false, false);
     let mut readable = false;
@@ -161,6 +165,9 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         match arg.as_str() {
             "-h" | "--help" => return Ok(Command::Help),
             "--version" => return Ok(Command::Version),
+            "--download-dir" => {
+                download_dir = Some(PathBuf::from(value(&mut it, "--download-dir")?))
+            }
             "--png" => png = Some(PathBuf::from(value(&mut it, "--png")?)),
             "--width" => width = number(value(&mut it, "--width")?, "--width")?,
             "--height" => height = number(value(&mut it, "--height")?, "--height")?,
@@ -282,6 +289,9 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     if enable_javascript && (bench.is_some() || timings.is_some()) {
         return Err("--enable-javascript cannot be combined with --bench or --timings".into());
     }
+    if download_dir.is_some() && (!isolated || !allow_network || png.is_some() || bench.is_some()) {
+        return Err("--download-dir requires --isolated --allow-network and a window".into());
+    }
     if cookies && !allow_network {
         return Err("--cookies needs --allow-network".into());
     }
@@ -345,8 +355,9 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     if remote_frames && !(isolated && allow_network) {
         return Err("--remote-frames requires --isolated and --allow-network".into());
     }
-    Ok(Command::Run(Options {
+    Ok(Command::Run(Box::new(Options {
         isolated,
+        download_dir,
         remote_frames,
         target,
         png,
@@ -376,7 +387,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         timings,
         resize_width,
         timings_iterations: timings_iterations.unwrap_or(timings::DEFAULT_ITERATIONS),
-    }))
+    })))
 }
 
 /// Turns a bare path into an absolute `file:` URL; URLs with a scheme pass through.
@@ -552,6 +563,39 @@ mod tests {
         assert!(o.no_cache);
         assert!(parse(&args(&["--allow-network", "--bench"])).is_err());
         assert!(parse(&args(&["--allow-network", "--timings"])).is_err());
+    }
+
+    #[test]
+    fn downloads_need_an_isolated_network_window() {
+        let Command::Run(o) = parse(&args(&[
+            "--isolated",
+            "--allow-network",
+            "--download-dir",
+            "folder",
+            "a.html",
+        ]))
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            o.download_dir.as_deref(),
+            Some(std::path::Path::new("folder"))
+        );
+        for argv in [
+            vec!["--isolated", "--download-dir", "folder", "a.html"],
+            vec!["--allow-network", "--download-dir", "folder", "a.html"],
+            vec![
+                "--isolated",
+                "--allow-network",
+                "--download-dir",
+                "folder",
+                "--png",
+                "a.png",
+                "a.html",
+            ],
+        ] {
+            assert!(parse(&args(&argv)).is_err());
+        }
     }
 
     #[test]

@@ -50,6 +50,7 @@ impl Source {
 impl Settings {
     fn from_options(o: &Options) -> io::Result<Self> {
         Ok(Self {
+            downloads: o.download_dir.is_some(),
             fonts: if o.system_fonts {
                 let files = fonts::snapshot();
                 if files.is_empty() {
@@ -133,6 +134,11 @@ pub(super) fn run(options: &Options) -> Result<(), String> {
         }
         std::fs::write(path, frame.to_png()).map_err(|e| e.to_string())
     } else {
-        window::run(source, settings, options.gpu)
+        window::run(
+            source,
+            settings,
+            options.gpu,
+            options.download_dir.as_deref(),
+        )
     }
 }
