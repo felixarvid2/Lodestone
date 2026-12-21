@@ -323,6 +323,10 @@ pub(crate) enum Prop {
     WillChange,
     /// `baseline-source` (CSS Inline Layout 3 §4.2.1).
     BaselineSource,
+    /// `alignment-baseline` (CSS Inline Layout 3 §4.2.2).
+    AlignmentBaseline,
+    /// `dominant-baseline` (CSS Inline Layout 3 §4.1).
+    DominantBaseline,
     RubyPosition,
     RubyAlign,
     Orphans,
@@ -611,6 +615,8 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::Zoom,
     Prop::WillChange,
     Prop::BaselineSource,
+    Prop::AlignmentBaseline,
+    Prop::DominantBaseline,
     Prop::RubyPosition,
     Prop::RubyAlign,
     Prop::Orphans,
@@ -792,6 +798,7 @@ impl Prop {
                 | Prop::WebkitTextStrokeColor
                 | Prop::WebkitTextFillColor
                 | Prop::PaintOrder
+                | Prop::DominantBaseline
         )
     }
 }
@@ -1266,6 +1273,10 @@ pub(crate) enum Value {
     WillChange(Vec<Arc<str>>),
     /// `baseline-source`.
     BaselineSource(crate::BaselineSource),
+    /// `alignment-baseline`.
+    AlignmentBaseline(crate::AlignmentBaseline),
+    /// `dominant-baseline`.
+    DominantBaseline(crate::DominantBaseline),
 }
 
 /// `will-change`: `auto | <animateable-feature>#` (CSS Will Change 1 §2), where
@@ -2431,6 +2442,8 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-indent" => vec![Prop::TextIndent],
         "vertical-align" => vec![Prop::VerticalAlign],
         "baseline-source" => vec![Prop::BaselineSource],
+        "alignment-baseline" => vec![Prop::AlignmentBaseline],
+        "dominant-baseline" => vec![Prop::DominantBaseline],
         "word-break" => vec![Prop::WordBreak],
         "flex-direction" => vec![Prop::FlexDirection],
         "flex-flow" => vec![Prop::FlexDirection, Prop::FlexWrap],
@@ -6787,6 +6800,36 @@ fn parse_specified(
                 _ => return None,
             };
             spec(out, Prop::BaselineSource, Value::BaselineSource(v));
+        }
+        "alignment-baseline" => {
+            let v = match kw(one()?)?.as_str() {
+                "baseline" => crate::AlignmentBaseline::Baseline,
+                "text-bottom" => crate::AlignmentBaseline::TextBottom,
+                "alphabetic" => crate::AlignmentBaseline::Alphabetic,
+                "ideographic" => crate::AlignmentBaseline::Ideographic,
+                "middle" => crate::AlignmentBaseline::Middle,
+                "central" => crate::AlignmentBaseline::Central,
+                "mathematical" => crate::AlignmentBaseline::Mathematical,
+                "hanging" => crate::AlignmentBaseline::Hanging,
+                "text-top" => crate::AlignmentBaseline::TextTop,
+                _ => return None,
+            };
+            spec(out, Prop::AlignmentBaseline, Value::AlignmentBaseline(v));
+        }
+        "dominant-baseline" => {
+            let v = match kw(one()?)?.as_str() {
+                "auto" => crate::DominantBaseline::Auto,
+                "text-bottom" => crate::DominantBaseline::TextBottom,
+                "alphabetic" => crate::DominantBaseline::Alphabetic,
+                "ideographic" => crate::DominantBaseline::Ideographic,
+                "middle" => crate::DominantBaseline::Middle,
+                "central" => crate::DominantBaseline::Central,
+                "mathematical" => crate::DominantBaseline::Mathematical,
+                "hanging" => crate::DominantBaseline::Hanging,
+                "text-top" => crate::DominantBaseline::TextTop,
+                _ => return None,
+            };
+            spec(out, Prop::DominantBaseline, Value::DominantBaseline(v));
         }
         "list-style-type" => {
             let t = parse_list_style_type_token(one()?, true)?;

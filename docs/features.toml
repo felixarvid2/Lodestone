@@ -314,6 +314,11 @@ status = "supported"
 note = "`auto | first | last` (not inherited) on `inline-block`, `inline-flex`, `inline-grid` and `inline-table` boxes: the first or last baseline of the box's contents is used to align it in its line (`auto`: the last line for an inline-block, the first baseline otherwise); a box without that baseline, and a scroll container, uses its bottom margin edge"
 
 [[category.feature]]
+name = "`alignment-baseline` and `dominant-baseline`"
+status = "partial"
+note = "`alignment-baseline: baseline | <baseline-metric>` (not inherited, initial `baseline`) and `dominant-baseline: auto | <baseline-metric>` (inherited, initial `auto`; `auto` is `alphabetic`, or `central` in vertical writing modes with mixed or upright `text-orientation`); `<baseline-metric>` is `text-bottom`, `alphabetic`, `ideographic`, `middle`, `central`, `mathematical`, `hanging` or `text-top`. On inline boxes and atomic inlines the matching baseline aligns with the parent's (`baseline` uses the parent's dominant baseline; an explicit `alignment-baseline` overrides it): `middle`/`mathematical` use the x-middle, `central` the content area midpoint, `hanging` the 0.6em fallback and `ideographic` the text-under baseline; atomic inlines synthesize baselines from the margin box. Not supported: the legacy SVG aliases `text-before-edge`/`text-after-edge`; `vertical-align` is not expanded into `alignment-baseline`/`baseline-shift` (its `top`/`bottom`, `sub`/`super` and lengths still apply, it does not reset `alignment-baseline`, and its `text-top`/`text-bottom`/`middle` keywords keep the CSS 2.1 offsets while `alignment-baseline` is `baseline`); table cells and flex/grid items ignore both"
+
+[[category.feature]]
 name = "Inline elements' own background, border and padding"
 status = "supported"
 note = "Per line fragment; `box-decoration-break: slice | clone` (clone: both edges on every fragment, reserved in line breaking, margins outside the painted box; sliced in bidi paragraphs and in multicol column fragments); rectangular (no `border-radius` on inline fragments)"
