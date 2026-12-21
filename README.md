@@ -1,3 +1,5 @@
+![A dark crystal floating above a mountain valley at sunset](.github/pages/lodestone.webp)
+
 # Lodestone
 
 Lodestone is a new browser engine written in Rust. HTML and CSS parsing, the DOM, style
