@@ -788,7 +788,7 @@ fn adjust_ruby_align(layout: &mut LayoutBox, annotation: usize, align: RubyAlign
     let f = &mut line.fragments[0];
     let span = f.width;
     let extra = width - span;
-    if !(extra > 1e-3) {
+    if extra.is_nan() || extra <= 1e-3 {
         return;
     }
     let n = f.glyphs.len();

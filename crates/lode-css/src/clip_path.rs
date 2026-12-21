@@ -252,11 +252,8 @@ fn position_parts(parts: &[&[Token]]) -> Option<(Lp, Lp)> {
 
 /// A `<coordinate-pair>`: exactly two `<length-percentage>` values (no keywords).
 fn coordinate_pair(parts: &[&[Token]]) -> Option<(Lp, Lp)> {
-    Some((
-        parse_lp(*parts.first()?, true)?,
-        parse_lp(*parts.get(1)?, true)?,
-    ))
-    .filter(|_| parts.len() == 2)
+    let [x, y] = parts else { return None };
+    Some((parse_lp(x, true)?, parse_lp(y, true)?))
 }
 
 /// An axis value for `hline`/`vline`: a `<length-percentage>` or an axis keyword.
@@ -310,7 +307,7 @@ fn parse_shape_arc(parts: &[&[Token]]) -> Option<SpecShapeCommand> {
     };
     let rx = parse_lp(radii.first()?, true)?;
     let ry = if rad_count == 2 {
-        parse_lp(&radii[1], true)?
+        parse_lp(radii[1], true)?
     } else {
         rx.clone()
     };
