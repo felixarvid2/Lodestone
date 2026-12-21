@@ -2845,10 +2845,12 @@ Next, in order (the milestone each item serves in brackets):
    incremental relayout for nested subtrees and moved boxes beyond plain containers and text (M5).
 3. Extend the [isolated Linux renderer](design/RENDERER_ISOLATION.md) to cross-origin frames
    (phase F, D12). The shell now supports a sandboxed renderer, an HTTP service and crash
-   recovery behind `--isolated`. Continue the wgpu compositor
-   with off-thread scrolling (phase E, D13; steps 1 to 3, tiles composited on the GPU, presented
-   in the shell's window and scrolled on a compositor thread, are done, see
-   [design/GPU_COMPOSITOR.md](design/GPU_COMPOSITOR.md)) (M5). CSS animations and compositor sampling are in place.
+   recovery behind `--isolated`. The wgpu compositor
+   with off-thread scrolling (phase E, D13) is in place for M5: tiles composited on the GPU,
+   presented in the shell's window and scrolled on a compositor thread, which scrolls every
+   corpus page with somewhere to scroll while the main thread is held (the M5 exit check, see
+   [design/GPU_COMPOSITOR.md](design/GPU_COMPOSITOR.md); display rate is still to be confirmed
+   on a machine with a hardware GPU). CSS animations and compositor sampling are in place.
 4. Reach 80 percent usable on the [100 archived pages](../tests/sites/) and deliver inline SVG
    (M5). The automated proxy reached 100/100. CI also runs four workflows for local search,
    form validation and navigation. Manual usability checks remain open. The progress site

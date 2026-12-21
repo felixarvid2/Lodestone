@@ -1,6 +1,7 @@
 # GPU compositor (`lode-gpu`)
 
-Status: steps 1 to 3 implemented (December 2026). Decision D13; phase E; milestone M5 ("GPU
+Status: steps 1 to 3 implemented (December 2026); the M5 exit check is measured (see
+"Scrolling at display rate"). Decision D13; phase E; milestone M5 ("GPU
 compositing with off-thread scrolling").
 
 ## What step 1 does
@@ -91,7 +92,10 @@ of M5.
   in batches, so a burst of wheel events makes one frame. Missing tiles (plus a tile of margin)
   are queued once each, those in view first, and drawn as each comes back; until then they show
   the background. A scroll drops the queued tiles it left behind, so a fast scroll does not
-  rasterize the pages it passed.
+  rasterize the pages it passed. Once the page has scrolled, the tiles of the next viewport in
+  the direction it moved are queued after those (`PREFETCH_AHEAD`), and a tile that comes back
+  for anything but the frame shown is uploaded without drawing a frame for it (a window would
+  present the same frame again and wait a display frame for it).
 - **When the compositor may scroll**: `PaintSnapshot::scroll_limit` is `Some(max)` when a wheel
   outside the page's scrollable boxes can only scroll the page. That means no script listener that
   may cancel `wheel` (see below), no box the user can scroll or `<iframe>` that the compositor
@@ -112,7 +116,8 @@ of M5.
   (`PaintSnapshot::viewport_wheel_regions`), which stays where it is when the page scrolls, and
   one under a transform is given by the bounds of its transformed padding box (`paint_spaces`,
   without the clips around it, which can only give the view more wheels; a drawer moved out of
-  view with `translateX(-100%)` then takes none). Its bars, painted after the page, are drawn
+  view with `translateX(-100%)` then takes none, and a viewport region out of view is left
+  out). Its bars, painted after the page, are drawn
   in a fixed group of their own. A transform that cannot be painted, or more than 256 regions,
   keep all wheels on the view. Keys go to the view while a frame's document has focus.
 - **Scripts**: a `wheel` or `mousewheel` listener on a node or `window` holds the wheel back unless
@@ -226,7 +231,10 @@ since the backdrops across layers below. Much of the gain after the first sticky
 one change: a box that neither it nor a box around it can scroll vertically (a navigation bar
 that fits, a strip that scrolls sideways) is
 not a wheel region, since the view passes a vertical wheel over it on to the page, so it no
-longer holds back a fixed header or a sticky box around it.
+longer holds back a fixed header or a sticky box around it. Nor is a box nothing in which the
+pointer can hit (`visibility: hidden` or `pointer-events: none` throughout, like a Bootstrap
+off-canvas menu), or a fixed box's region outside the viewport (a menu slid off to the side):
+on a phone-sized viewport that left no wheel region on the corpus pages that had one.
 
 ## Backdrops across layers
 
@@ -286,7 +294,11 @@ the compositor thread scrolls most of them itself.
   pixel. The clip path is an offscreen group on the CPU too (the content flattened, then
   multiplied by the coverage), so the frames agree within one level.
   A new list for another offset, on either axis, keeps the layer's tiles (`Scene::damage_from`
-  compares the groups without their offsets).
+  compares the groups without their offsets). A page with more scroll groups than the 32 layers
+  hold keeps the biggest containers (by scrollport area) that fit as layers, every group of
+  each, and paints the others' groups as content at their offsets (`plan::plan_at`): the view
+  scrolls those, as their wheel regions say. Three phone-sized corpus pages (15 groups of one
+  sidebar, or over a hundred small code boxes) no longer go to the main thread for it.
 - **The thread**: a wheel over a scroll layer's clip (`Scene::scroll_layer_at`: the topmost,
   unless a fixed or sticky layer above it paints there, or document content painted over the
   box does: `Scene::covers`, from `lode_paint::paint_rects_in` of the document layers above,
@@ -391,6 +403,38 @@ surface without anti-aliasing. When that surface sticks out of the target, tiny-
 edges with rounding, so the CPU frame itself depends on the target size: the same pixel of a
 rotated box differs between a 240 and a 250 pixel tall frame at the same scroll offset. A later
 `lode-paint` fix should make transform groups independent of the target size.
+
+## Scrolling at display rate (the M5 exit check)
+
+COMPETITIVE_ENGINE_PLAN.md sets M5's exit test as scrolling at display rate on the corpus while
+script runs. `scrolling_the_corpus_at_display_rate` in `crates/lode-gpu/tests/compositor.rs`
+(ignored; it needs `LODE_SITES`, the unzipped `tests/sites/pages.zip`) measures it. It loads
+each page with scripts on, commits it to a compositor thread once, and then never pumps the
+view again, as if a script held the main thread throughout. Every 1/60 s it sends a wheel of
+100 CSS px over the middle of the viewport, up to 40 wheels or the end of the page. It reports
+whether the thread took every wheel, how long each frame took to come back, and how many frames
+had tiles still missing.
+
+Results on December 21, 2026, from a 4-core cloud machine with no GPU: wgpu on Mesa's lavapipe,
+which runs the GPU's work on the same cores as the raster threads, plus a read-back of every
+frame. Release build.
+
+| Viewport | Pages the thread scrolls | Frames within 1/60 s | p50 / p95 frame | Frames with holes | Composite and read-back alone |
+|---|---|---|---|---|---|
+| 1280 × 800 @1 | 91 of 91 (9 fit the viewport) | 1283 of 1993 (64%) | 13.4 / 33.5 ms | 7 | 11.1 ms median |
+| 390 × 844 @3 | 100 of 100 | 2986 of 3621 (82%) | 7.0 / 42.9 ms | 157 | 5.1 ms median |
+
+Every page that has somewhere to scroll scrolls on the compositor thread at both sizes, while
+its main thread never runs: no page falls back to the main thread or hands a wheel in the
+middle of the viewport back to the view. On this machine the frame time is bounded by
+lavapipe. Compositing and reading back one 1280 × 800 frame alone takes about 11 ms of the
+16.7 ms, and the raster threads compete with it for the same four cores. The frames over 1/60 s
+are those. A hardware GPU composites the same frame in well under a millisecond without the
+read-back, so this measurement does not show display rate on real hardware; run it on a machine
+with one. Holes are the other limit: a wheel every frame at 3× is 18,000 device px a second,
+more than four cores rasterize. Fetching a viewport ahead in the direction of the scroll and
+not redrawing for tiles out of view cut the frames with holes at 3× from 672 to 157 and the
+p95 frame from 48.5 to 42.9 ms (at 1× from 48.6 to 33.5 ms).
 
 ## Next steps
 
