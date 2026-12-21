@@ -1577,7 +1577,8 @@ struct RootCtx {
 
 /// Whether a box with `transform-style: preserve-3d` still flattens its children into its
 /// plane because a grouping property applies (CSS Transforms 2 §9.1): opacity, a filter, a
-/// mask, a clip-path, blending or isolation, or an overflow clip.
+/// mask, a clip-path, blending or isolation, an overflow clip, or a `will-change` naming
+/// such a property.
 fn flattens_3d(style: &lode_css::ComputedStyle) -> bool {
     sane_opacity(style.opacity) < 1.0
         || !style.filter.is_empty()
@@ -1592,6 +1593,7 @@ fn flattens_3d(style: &lode_css::ComputedStyle) -> bool {
             style.position,
             lode_css::Position::Fixed | lode_css::Position::Sticky
         )
+        || style.will_change_flattens_3d()
 }
 
 /// Painting work still to do, in reverse order on a stack.
@@ -1658,9 +1660,10 @@ enum Work<'a> {
 /// (Filter Effects 1 §2) or a `backdrop-filter` other than `none` (Filter Effects 2 §3), or a
 /// `clip-path` other than `none` (CSS Masking 1 §5), `perspective` other than `none`
 /// (CSS Transforms 2 §10), or `mix-blend-mode` other than `normal` or `isolation: isolate`
-/// (Compositing and Blending 1 §3). `clip-path`, `mask`, blending and `isolation` are not
-/// containing blocks for positioned descendants (unlike `filter`, `backdrop-filter`,
-/// `transform` and `perspective`), so layout is unaffected by them.
+/// (Compositing and Blending 1 §3), or a `will-change` naming a property whose non-initial
+/// value would create one (CSS Will Change 1 §2.1). `clip-path`, `mask`, blending and
+/// `isolation` are not containing blocks for positioned descendants (unlike `filter`,
+/// `backdrop-filter`, `transform` and `perspective`), so layout is unaffected by them.
 fn is_stacking_context(b: &lode_layout::LayoutBox) -> bool {
     b.style.animated_layer()
         || sane_opacity(b.style.opacity) < 1.0
@@ -1672,6 +1675,7 @@ fn is_stacking_context(b: &lode_layout::LayoutBox) -> bool {
         || !b.style.mask.is_empty()
         || b.style.mix_blend_mode != lode_css::BlendMode::Normal
         || b.style.isolate
+        || b.style.will_change_stacking_context()
         || matches!(
             b.style.position,
             lode_css::Position::Sticky | lode_css::Position::Fixed
@@ -2426,6 +2430,7 @@ fn build_lists(
                     || !b.style.filter.is_empty()
                     || has_backdrop
                     || b.style.perspective.is_some()
+                    || b.style.will_change_containing_block()
                 {
                     out.no_fixed += 1;
                     out.fixed_blocked += 1;

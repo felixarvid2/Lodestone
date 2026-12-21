@@ -4587,11 +4587,18 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   §9.1; animated or transitioned 3D contexts stay on the CPU; `contain` and `will-change` are
   unsupported); `backface-visibility` uses the accumulated transform. Pixel tests in
   `lodestone/tests/transforms.rs`.
-- [ ] `will-change`: parse the property (`auto` or a list of custom idents, rejecting the reserved
+- [x] `will-change`: parse the property (`auto` or a list of custom idents, rejecting the reserved
   words) and apply its side effects: a stacking context for properties that would create one
   (`opacity`, `transform`, `filter`, `z-index`...), a containing block for fixed and absolute
   descendants for `transform`, `perspective`, `filter` and `contain`. Tests for paint order and the
   containing block of a fixed child.
+  Done: `lode-css` parses `auto` or up to 32 comma-separated features (`scroll-position`,
+  `contents`, property names; reserved words invalid), computes, serializes and answers
+  `@supports` / `getComputedStyle`; paint starts a stacking context for a property that would
+  create one and flattens 3D contexts for a grouping property; layout makes the box the
+  containing block of absolute and fixed descendants for `transform`, `perspective`, `filter`,
+  `backdrop-filter` and `contain`. Tests in `lode-css/tests/css.rs`,
+  `lodestone/tests/will_change.rs`; WPT `transform3d-backface-visibility-004.html` now passes.
 - [ ] `baseline-source: auto | first | last` on inline-level blocks
   An `inline-block`, inline flex or inline grid box aligns by its first or last line's baseline
   (`auto` keeps last for inline-block, first otherwise). Layout tests for the vertical position of

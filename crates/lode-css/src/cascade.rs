@@ -3842,6 +3842,11 @@ fn compute_element_into(
         Act::Value(Value::TransformStyle(v)) => *v,
         Act::Initial | Act::Value(_) => crate::TransformStyle::Flat,
     };
+    s.will_change = match act(cascaded, Prop::WillChange) {
+        Act::Inherit => parent.will_change.clone(),
+        Act::Value(Value::WillChange(v)) => v.clone(),
+        Act::Initial | Act::Value(_) => Vec::new(),
+    };
     s.container_type = match act(cascaded, Prop::ContainerType) {
         Act::Inherit => parent.container_type,
         Act::Value(Value::ContainerType(t)) => *t,

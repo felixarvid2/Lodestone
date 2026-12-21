@@ -307,9 +307,10 @@ pub(crate) enum Prop {
     Perspective,
     PerspectiveOrigin,
     Zoom,
+    WillChange,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::Zoom as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::WillChange as usize + 1;
 
 /// Every longhand, in declaration order (`ALL_PROPS[p as usize] == p`, checked by a test).
 pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
@@ -570,6 +571,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::Perspective,
     Prop::PerspectiveOrigin,
     Prop::Zoom,
+    Prop::WillChange,
 ];
 
 /// The `border-image` longhands.
@@ -1175,6 +1177,52 @@ pub(crate) enum Value {
     Appearance(crate::Appearance),
     /// `color-scheme`.
     ColorScheme(crate::ColorScheme),
+    /// `will-change`: empty for `auto`.
+    WillChange(Vec<Arc<str>>),
+}
+
+/// `will-change`: `auto | <animateable-feature>#` (CSS Will Change 1 §2), where
+/// `<animateable-feature>` is `scroll-position`, `contents` or a `<custom-ident>`. The
+/// custom ident excludes the CSS-wide keywords, `default`, `none`, `will-change`, `auto`,
+/// `scroll-position` and `contents`; here those words are rejected except that
+/// `scroll-position` and `contents` are accepted as the dedicated features they spell.
+/// An empty vector is `auto`.
+fn parse_will_change(toks: &[Token]) -> Option<Vec<Arc<str>>> {
+    if let [t] = toks
+        && kw(t).as_deref() == Some("auto")
+    {
+        return Some(Vec::new());
+    }
+    let parts = split_commas(toks);
+    if parts.is_empty() || parts.len() > MAX_WILL_CHANGE_FEATURES {
+        return None;
+    }
+    let mut features = Vec::with_capacity(parts.len());
+    for part in parts {
+        let [t] = part else {
+            return None;
+        };
+        let name = ident(t)?;
+        let lower = name.to_ascii_lowercase();
+        let special = matches!(lower.as_str(), "scroll-position" | "contents");
+        let reserved = matches!(
+            lower.as_str(),
+            "initial"
+                | "inherit"
+                | "unset"
+                | "revert"
+                | "revert-layer"
+                | "default"
+                | "none"
+                | "will-change"
+                | "auto"
+        );
+        if reserved || (!special && name.len() > MAX_WILL_CHANGE_NAME_BYTES) {
+            return None;
+        }
+        features.push(Arc::from(name));
+    }
+    Some(features)
 }
 
 /// Container names kept per element (`container-name: a b c ...`); a longer list is invalid.
@@ -2403,6 +2451,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "isolation" => vec![Prop::Isolation],
         "backface-visibility" => vec![Prop::BackfaceVisibility],
         "transform-style" => vec![Prop::TransformStyle],
+        "will-change" => vec![Prop::WillChange],
         "aspect-ratio" => vec![Prop::AspectRatio],
         "object-fit" => vec![Prop::ObjectFit],
         "object-position" => vec![Prop::ObjectPosition],
@@ -4699,6 +4748,12 @@ const UNIMPLEMENTED_KEYWORDS: &[(&str, &[&str])] = &[];
 /// cut at a character boundary (CSS has no limit; this bounds memory and layout work).
 pub const MAX_CONTENT_BYTES: usize = 64 * 1024;
 
+/// Features kept in one `will-change` list (`will-change: a, b, ...`); a longer list is invalid.
+pub const MAX_WILL_CHANGE_FEATURES: usize = 32;
+
+/// Bytes of one `will-change` feature name; a longer name is invalid.
+const MAX_WILL_CHANGE_NAME_BYTES: usize = 256;
+
 /// Whether `value` (the tokens after the colon, `!important` removed, whitespace allowed) is a
 /// single keyword listed in [`UNIMPLEMENTED_KEYWORDS`] for `name`.
 pub(crate) fn is_unimplemented_value(name: &str, value: &[Token]) -> bool {
@@ -6051,6 +6106,11 @@ fn parse_specified(
             };
             spec(out, Prop::TransformStyle, Value::TransformStyle(v));
         }
+        "will-change" => spec(
+            out,
+            Prop::WillChange,
+            Value::WillChange(parse_will_change(toks)?),
+        ),
         "container-type" => spec(
             out,
             Prop::ContainerType,
