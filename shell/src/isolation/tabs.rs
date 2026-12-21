@@ -14,7 +14,7 @@ use std::time::Duration;
 use winit::event_loop::EventLoopProxy;
 
 pub(super) const LIMIT: usize = 4;
-fn blank() -> Source {
+pub(in crate::isolation) fn blank() -> Source {
     Source {
         url: lodestone::Url::parse("file:///document.html").unwrap(),
         local: Some(include_bytes!("new_tab.html").to_vec()),
@@ -75,6 +75,8 @@ pub(super) struct Tab {
     pub(super) title: String,
     pub(super) url: String,
     pub(super) failed: Option<u64>,
+    /// Why it stopped, for the host only.
+    pub(super) reason: String,
 }
 
 impl Tab {
@@ -190,6 +192,7 @@ impl Tab {
             title: "Loading…".into(),
             url: String::new(),
             failed: None,
+            reason: String::new(),
         })
     }
 
@@ -221,6 +224,7 @@ impl Tab {
                 self.title = "Tab stopped".into();
                 self.url = address;
                 self.failed = Some(generation);
+                self.reason = error.to_string();
                 None
             }
         }
@@ -340,6 +344,7 @@ impl Drop for Tabs {
 fn apply(session: &mut Session, cmd: Command) -> std::io::Result<()> {
     match cmd {
         Command::Clipboard(gesture) => gesture.run(session)?,
+        Command::Ask(ask) => ask.run(session)?,
         Command::Refresh => {}
         Command::Restart { .. } => {}
         Command::Reload => session.start()?,

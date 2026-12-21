@@ -531,6 +531,22 @@ impl Session {
         Ok(String::from_utf8(bytes).ok().filter(|s| !s.is_empty()))
     }
 
+    /// What a person sees on the page. Only the agent host asks.
+    pub(super) fn read(&mut self, whole: bool) -> io::Result<lode_ipc::Content> {
+        match self.request(Message::Read { whole })? {
+            (Message::Content, bytes) => lode_ipc::Content::parse(&bytes),
+            _ => Err(invalid()),
+        }
+    }
+    /// Scrolls to a control of the last [`Session::read`]: where to click it.
+    pub(super) fn reveal(&mut self, index: u16) -> io::Result<Option<(f32, f32)>> {
+        let Message::Point(point) = self.request(Message::Reveal(index))?.0 else {
+            return Err(invalid());
+        };
+        self.step(Message::Tick)?;
+        Ok(point)
+    }
+
     pub(super) fn step(&mut self, cmd: Message) -> io::Result<()> {
         let reading = matches!(cmd, Message::FitReading);
         // Embedded Views receive a single combined scale, bounded by

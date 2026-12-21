@@ -26,6 +26,9 @@ Options:
   --full-page     With --png: use the document height (capped at 16384)
   --isolated      Linux sandboxed renderer, one origin per process,
                   local UTF-8 HTML or same-origin GET with --allow-network
+  --mcp           Isolated window driven by an AI agent: a Model Context Protocol server
+                  on stdin and stdout, with the tools a person at the window has
+                  (docs/MCP.md). The file or URL is optional
   --remote-frames With --isolated --allow-network, run nested cross-origin HTTP(S)
                   frames in separate renderers (up to four)
   --download-dir <DIR>  Offer downloads in an existing folder after confirmation
@@ -74,7 +77,7 @@ Options:
   --version       Show the version
 
 Window keys: Alt+Left/Right back/forward (single-process mode), F5 or Ctrl+R reload, arrows,
-Home/End/PageUp/PageDown scroll, Escape or Ctrl+Q quit.
+Home/End/PageUp/PageDown scroll, Ctrl+Q quits (Escape too, without --isolated).
 Ctrl+= / Ctrl+- zoom, Ctrl+0 reset, F9 try reading reflow at the top of a page.
 F7 toggles caret browsing. Move with arrows or Home/End, hold Shift to select.
 ";
@@ -82,6 +85,8 @@ F7 toggles caret browsing. Move with arrows or Home/End, hold Shift to select.
 #[derive(Debug, PartialEq)]
 pub struct Options {
     pub isolated: bool,
+    /// `--mcp`: an agent drives the isolated window over stdin and stdout.
+    pub mcp: bool,
     pub remote_frames: bool,
     pub target: String,
     pub png: Option<PathBuf>,
@@ -146,6 +151,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     let (mut case_sensitive, mut whole_word, mut ignore_accents) = (false, false, false);
     let mut system_fonts = false;
     let mut isolated = false;
+    let mut mcp = false;
     let mut remote_frames = false;
     let mut gpu = false;
     let mut cpu = false;
@@ -197,6 +203,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             "--window" => window = true,
             "--events" => events = true,
             "--isolated" => isolated = true,
+            "--mcp" => (mcp, isolated) = (true, true),
             "--remote-frames" => remote_frames = true,
             "--gpu" => gpu = true,
             "--cpu" => cpu = true,
@@ -314,7 +321,11 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     } else if timings_iterations.is_some() {
         return Err("--timings-iterations needs --timings".into());
     }
+    if mcp && png.is_some() {
+        return Err("--mcp needs a window".into());
+    }
     let target = match (target, bench, timings) {
+        (None, _, _) if mcp => String::new(),
         (Some(t), _, _) => t,
         (None, Some(_), _) | (None, _, Some(_)) => String::new(),
         (None, None, None) => return Err("missing <FILE.html | URL>".into()),
@@ -357,6 +368,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     }
     Ok(Command::Run(Box::new(Options {
         isolated,
+        mcp,
         download_dir,
         remote_frames,
         target,
@@ -504,6 +516,22 @@ mod tests {
             .is_err()
         );
         assert!(parse(&args(&["--cpu", "a.html"])).is_err());
+    }
+
+    #[test]
+    fn mcp_is_an_isolated_window_with_an_optional_page() {
+        let Command::Run(o) = parse(&args(&["--mcp"])).unwrap() else {
+            panic!()
+        };
+        assert!(o.mcp && o.isolated && o.gpu && o.target.is_empty());
+        let Command::Run(o) = parse(&args(&["--mcp", "a.html"])).unwrap() else {
+            panic!()
+        };
+        assert_eq!(o.target, "a.html");
+        for with in ["--png", "--bench"] {
+            assert!(parse(&args(&["--mcp", with, "9", "a.html"])).is_err());
+        }
+        assert!(parse(&args(&["--isolated"])).is_err());
     }
 
     #[test]

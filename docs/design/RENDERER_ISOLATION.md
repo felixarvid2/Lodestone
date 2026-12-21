@@ -10,6 +10,8 @@ cargo run -p lode-shell -- --isolated --window --allow-network --enable-javascri
 cargo run -p lode-shell -- --isolated --remote-frames --allow-network --gpu --window https://example.org/
 ```
 
+`--mcp` lets an AI agent drive the isolated window over stdin and stdout, see [MCP](../MCP.md).
+
 ## Trust and data flow
 
 - The parent owns the native window, input, output paths, navigation and child
@@ -443,3 +445,15 @@ presentation still rasterizes and combines frames on the CPU. Private fonts,
 authenticated requests, POST, benchmarking and non-Linux sandboxes are
 outside this mode. Further independent review is needed before general
 browsing or enabling scripts in Ferrite.
+
+## The agent host
+
+With `--mcp` a thread of the parent reads JSON-RPC lines from stdin and hands each request to the
+window's event loop, which calls the functions its own mouse and key events call. Two messages
+exist for it: `Read` returns the visible text and controls as `Content` (JSON in the payload, at
+most 8 MiB and 1,000 controls, checked by the parent), and `Reveal` scrolls to a control and returns
+the point where a click reaches it. Only the top renderer answers them, and it learns no more from
+them than that the page was read. The renderer is not trusted: a compromised one can lie about
+what is visible, as it can in its pixels. In this mode an offered download does not need the window
+to have the focus, since the agent's click is the gesture. Escape goes to the page in every isolated
+window; Ctrl+Q quits.

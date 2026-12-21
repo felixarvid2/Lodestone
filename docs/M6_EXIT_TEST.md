@@ -132,6 +132,11 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-21, late night: the MCP server for gate 7 exists: `lode-shell --mcp`
+  ([MCP.md](MCP.md)), with tests in CI that drive the real isolated window on Xvfb against local
+  pages. The agent runs themselves are not started; they need gate 1's release, and the login and
+  cookie scenarios need gate 4's POST and cookies in the sandbox.
+
 - 2026-12-21, night: the owner chose the separate release for gate 1 and AI agent runs over MCP
   for gate 7, and left the script bounds to us. The sandboxed renderer now uses
   `ScriptLimits::renderer()`: 5 s per task, 30 s per load, 4 MiB per script, 8 MiB per page and

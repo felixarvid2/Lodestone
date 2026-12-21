@@ -2,6 +2,7 @@
 //! across origins. The broker owns all navigation, paths and process handles.
 mod broker;
 mod fonts;
+mod mcp;
 mod network;
 mod renderer;
 mod service;
@@ -24,6 +25,9 @@ pub(super) fn child(args: &[String]) -> Option<io::Result<()>> {
 }
 impl Source {
     fn resolve(options: &Options) -> io::Result<Self> {
+        if options.mcp && options.target.is_empty() {
+            return Ok(window::start_page());
+        }
         let url = cli::resolve_target(&options.target).map_err(io::Error::other)?;
         if url.scheme() == "file" {
             let path = url
@@ -139,6 +143,7 @@ pub(super) fn run(options: &Options) -> Result<(), String> {
             settings,
             options.gpu,
             options.download_dir.as_deref(),
+            options.mcp,
         )
     }
 }

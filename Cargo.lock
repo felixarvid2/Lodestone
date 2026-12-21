@@ -1658,12 +1658,14 @@ dependencies = [
 name = "lode-shell"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "lode-gpu",
  "lode-ipc",
  "lode-net",
  "lode-sandbox",
  "lodestone",
  "rustix 1.1.6",
+ "serde_json",
  "softbuffer",
  "winit",
 ]

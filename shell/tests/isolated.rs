@@ -96,6 +96,31 @@ fn a_window_stops_at_the_first_crash_and_reloads_only_when_asked() {
 }
 
 #[test]
+fn the_agent_host_reads_what_is_visible_and_where_to_click() {
+    let source = broker::Source {
+        url: lodestone::Url::parse("file:///document.html").unwrap(),
+        local: Some(
+            b"<!doctype html><style>body{margin:0}</style><p>seen</p><p hidden>not</p>\
+              <div style='height:900px'></div><a href='https://a.test/'>Far</a>"
+                .to_vec(),
+        ),
+    };
+    let mut settings = history_settings(false);
+    settings.size.scale = 2.;
+    let mut page = broker::Session::new(source, settings.clone()).unwrap();
+    let seen = page.read(false).unwrap();
+    assert_eq!((seen.text.as_str(), seen.controls.len()), ("seen", 0));
+    assert!(seen.scroll.1 > 1800., "device pixels: {:?}", seen.scroll);
+    assert_eq!(page.reveal(0).unwrap(), None);
+    let all = page.read(true).unwrap();
+    assert_eq!(all.controls[0].link.as_deref(), Some("https://a.test/"));
+    assert_eq!(all.controls[0].point, None);
+    let (x, y) = page.reveal(0).unwrap().expect("scrolled to it");
+    assert!(x > 0. && y > 0. && y < settings.size.height as f32);
+    assert!(page.read(false).unwrap().scroll.0 > 0.);
+}
+
+#[test]
 fn a_killed_renderer_restarts_without_reusing_the_child() {
     let html = temp("recover.html");
     let png = temp("recover.png");

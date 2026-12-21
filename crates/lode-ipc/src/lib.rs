@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, ErrorKind::InvalidData, Read, Write};
 
-const MAGIC: [u8; 4] = *b"LD\0\x08";
+const MAGIC: [u8; 4] = *b"LD\0\x09";
 pub const MAX_META: usize = 64 * 1024;
 /// Raw UTF-8 bytes for a single physical copy or paste gesture.
 pub const MAX_CLIPBOARD: usize = 512 * 1024;
@@ -124,9 +124,45 @@ pub const MAX_QUERY: usize = 256;
 /// One-based active index (zero when empty) and total.
 pub type FindCount = (u16, u16);
 
+/// Bytes of the JSON [`Content`] in the payload of [`Message::Content`].
+pub const MAX_CONTENT: usize = 8 << 20;
+pub const MAX_CONTROLS: usize = 1000;
+/// What a person sees on the page, for the agent host. Everything in it comes from the page.
+/// Positions are device pixels from the top left of the page's area.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Content {
+    pub text: String,
+    pub truncated: bool,
+    pub controls: Vec<Control>,
+    /// The scroll offset and the document's height.
+    pub scroll: (f32, f32),
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Control {
+    pub role: String,
+    pub name: String,
+    pub value: Option<String>,
+    pub states: Vec<String>,
+    pub options: Vec<String>,
+    pub link: Option<String>,
+    /// Where a click reaches it now.
+    pub point: Option<(f32, f32)>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub enum Message {
+    /// Host request for the visible content (or the whole document's), answered by `Content`
+    /// with the JSON of a [`Content`] as its payload.
+    Read {
+        whole: bool,
+    },
+    Content,
+    /// Scrolls to a control of the last `Content`, answered by `Point` in device pixels.
+    Reveal(u16),
+    Point(Option<(f32, f32)>),
     /// Lengths in bytes. The payload is the concatenation of the files.
     FontSet(Vec<u32>),
     FontsReceived,
@@ -269,9 +305,10 @@ impl Message {
                     return Err(bad());
                 }
             }
+            Self::Content if len > MAX_CONTENT => return Err(bad()),
             Self::Paste if len > MAX_CLIPBOARD => return Err(bad()),
             Self::Update { .. } if len > MAX_CLIPBOARD => return Err(bad()),
-            _ if len != 0 && !matches!(self, Self::Paste | Self::Update { .. }) => {
+            _ if len != 0 && !matches!(self, Self::Paste | Self::Update { .. } | Self::Content) => {
                 return Err(bad());
             }
             Self::Update {
@@ -280,6 +317,7 @@ impl Message {
             } if index >= count => {
                 return Err(bad());
             }
+            Self::Point(Some((x, y))) if !(x.is_finite() && y.is_finite()) => return Err(bad()),
             Self::Find(Find::Select(i)) if !(1..=1000).contains(i) => return Err(bad()),
             Self::Zoom(z) | Self::Update { zoom: z, .. } if !(0.25..=5.).contains(z) => {
                 return Err(bad());
@@ -360,6 +398,53 @@ impl Message {
         Ok(())
     }
 }
+impl Content {
+    /// The checked payload of a [`Message::Content`].
+    pub fn parse(bytes: &[u8]) -> io::Result<Self> {
+        let content: Self = serde_json::from_slice(bytes).map_err(|_| bad())?;
+        let finite = |(x, y): (f32, f32)| x.is_finite() && y.is_finite();
+        if content.controls.len() > MAX_CONTROLS
+            || !finite(content.scroll)
+            || content.controls.iter().any(|c| {
+                !c.point.is_none_or(finite) || c.states.len() > 16 || c.options.len() > 100
+            })
+        {
+            return Err(bad());
+        }
+        Ok(content)
+    }
+    pub fn to_bytes(&self) -> Vec<u8> {
+        serde_json::to_vec(self).unwrap_or_default()
+    }
+}
+
+#[test]
+fn page_content_is_bounded_and_checked() {
+    let content = Content {
+        text: "a\nb".into(),
+        controls: vec![Control {
+            role: "link".into(),
+            point: Some((1., 2.)),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut pipe = vec![];
+    send(&mut pipe, &Message::Content, &content.to_bytes()).unwrap();
+    let (msg, body) = receive(pipe.as_slice()).unwrap();
+    assert_eq!(msg, Message::Content);
+    assert_eq!(Content::parse(&body).unwrap(), content);
+    let many = Content {
+        controls: vec![Control::default(); MAX_CONTROLS + 1],
+        ..Default::default()
+    };
+    assert!(Content::parse(&many.to_bytes()).is_err());
+    assert!(Content::parse(b"{}").is_err());
+    assert!(Message::Content.check(MAX_CONTENT + 1).is_err());
+    assert!(Message::Read { whole: true }.check(1).is_err());
+    assert!(Message::Point(Some((f32::NAN, 0.))).check(0).is_err());
+}
+
 fn check_text(msg: &Message, body: &[u8]) -> io::Result<()> {
     if matches!(msg, Message::Paste | Message::Update { .. })
         && (body.contains(&0) || std::str::from_utf8(body).is_err())

@@ -18,6 +18,9 @@ lode-gpu.workspace = true
 lode-net = { workspace = true, features = ["http-client"] }
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
 softbuffer = "0.4"
+# The MCP server of `--mcp`: JSON-RPC lines with screenshots in base64.
+serde_json.workspace = true
+base64.workspace = true
 lode-ipc = { path = "../crates/lode-ipc" }
 lode-sandbox = { path = "../crates/lode-sandbox" }
 

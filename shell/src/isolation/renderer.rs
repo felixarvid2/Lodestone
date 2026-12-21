@@ -263,6 +263,42 @@ fn event(input: Input) -> Option<InputEvent> {
     })
 }
 
+/// What a person sees, at most what fits the packet.
+fn content(view: &mut View, whole: bool) -> lode_ipc::Content {
+    let page = view.read_page(whole);
+    let scale = view.effective_scale();
+    let mut left = 4usize << 20;
+    let mut truncated = page.truncated;
+    let mut controls = Vec::new();
+    for c in page.controls {
+        let size = c.name.len() + c.options.iter().map(String::len).sum::<usize>();
+        if controls.len() == lode_ipc::MAX_CONTROLS || size > left {
+            truncated = true;
+            break;
+        }
+        left -= size;
+        controls.push(lode_ipc::Control {
+            role: c.role,
+            name: c.name,
+            value: c.value,
+            states: c.states.into_iter().map(str::to_owned).collect(),
+            options: c.options,
+            link: c
+                .link
+                .map(String::from)
+                .filter(|u| u.len() <= lode_ipc::MAX_URL)
+                .map(|u| u.chars().take(500).collect()),
+            point: c.point.map(|(x, y)| (x * scale, y * scale)),
+        });
+    }
+    lode_ipc::Content {
+        text: page.text,
+        truncated,
+        controls,
+        scroll: (view.scroll_y() * scale, view.document_height() * scale),
+    }
+}
+
 struct Page {
     embedded: Option<u64>,
     view: View,
@@ -491,6 +527,22 @@ impl Page {
                     return Err("no proxy".into());
                 };
                 return Ok((Message::Letters { loaded, mail }, vec![]));
+            }
+            Message::Read { whole } if self.embedded.is_none() => {
+                return Ok((Message::Content, content(&mut self.view, whole).to_bytes()));
+            }
+            Message::Reveal(i) if self.embedded.is_none() => {
+                let i = usize::from(i);
+                let scale = self.view.effective_scale();
+                let point = if self.view.reveal_control(i) {
+                    self.view.control_point(i)
+                } else {
+                    None
+                };
+                return Ok((
+                    Message::Point(point.map(|(x, y)| (x * scale, y * scale))),
+                    vec![],
+                ));
             }
             Message::Tick => {}
             Message::Resize(size) => {

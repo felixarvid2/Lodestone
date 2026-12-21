@@ -105,6 +105,7 @@ mod storage;
 mod stylesheets;
 mod submit;
 mod transitions;
+mod visible;
 mod windows;
 pub use lode_js::dom::permissions::{
     Decision as WebDecision, GamepadSnapshot, PickedFile, Request as WebRequest, SpeechVoice,
@@ -152,6 +153,7 @@ pub use scrollbar::{MAX_SCROLLBAR_BOXES, MIN_THUMB, ScrollbarInfo, THICKNESS, TH
 pub use stylesheets::StylesheetStats;
 pub use submit::SubmissionBlocked;
 pub use url::Url;
+pub use visible::{MAX_READ_CONTROLS, MAX_READ_TEXT, PageContent, PageControl};
 
 /// Engine-wide configuration.
 #[derive(Clone, Debug)]
@@ -285,6 +287,7 @@ impl Engine {
             windows: windows::WindowTree::new_tree(),
             frame_turn: 0,
             outer_origins: None,
+            controls_read: Vec::new(),
             focus_exit: false,
             hidden: false,
             compositor_glides: false,
@@ -1871,6 +1874,9 @@ impl PendingNavigation {
 pub struct View {
     // Only set by the isolated host, before loading an inert embedding page.
     outer_origins: Option<Vec<lode_net::Origin>>,
+    /// The controls of the last [`View::read_page`]: the iframes down to each one's document,
+    /// and its element there.
+    controls_read: Vec<(Vec<lode_dom::NodeId>, lode_dom::NodeId)>,
     focus_exit: bool,
     engine_config: EngineConfig,
     /// The `now` of the running [`View::pump`], `None` outside one: the start time of the

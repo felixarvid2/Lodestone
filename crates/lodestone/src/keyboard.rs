@@ -655,7 +655,7 @@ impl View {
     /// enclosing frame's (for the nested `<iframe>`), then the page's around the outermost
     /// `<iframe>` and the page itself (a documented simplification: the page aligns that
     /// iframe, not the exact element inside it).
-    fn reveal_stop(&mut self, stop: &TabStop) {
+    pub(crate) fn reveal_stop(&mut self, stop: &TabStop) {
         if stop.path.is_empty() {
             let rect = self.reveal_in_containers(stop.node, stop.rect, false);
             self.scroll_into_view(rect);
