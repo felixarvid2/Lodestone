@@ -400,6 +400,14 @@ fn truncated_function_input(source: &[u16], parameters: bool) -> bool {
     false
 }
 
+/// Remembers the words of code about to be compiled from strings (see the `global_names`
+/// module).
+fn note_compiled(ctx: &Context, parameters: &[boa_engine::JsString], body: &boa_engine::JsString) {
+    for text in parameters.iter().chain(std::iter::once(body)) {
+        crate::global_names::note_code(ctx, &text.to_std_string_lossy());
+    }
+}
+
 /// String conversions and policy checks have already run. A direct eval always
 /// uses the script parser. An indirect eval looks like a parameterless Function
 /// to the hook, but cannot legally leave a closing brace at top level either.
@@ -485,6 +493,9 @@ impl HostHooks for Rejections {
         direct: bool,
         ctx: &mut Context,
     ) -> JsResult<()> {
+        if crate::global_names::switching(ctx) {
+            return Ok(());
+        }
         // Content attribute handlers are compiled by the host and keep their own origin.
         if !ctx
             .get_data::<Compilation>()
@@ -494,10 +505,14 @@ impl HostHooks for Rejections {
         }
         let Some(policy) = ctx.get_data::<Compilation>() else {
             crate::dom::trusted::compilation(ctx, parameters, body)?;
-            return check_function_input(parameters, body, direct);
+            check_function_input(parameters, body, direct)?;
+            note_compiled(ctx, parameters, body);
+            return Ok(());
         };
         if policy.handler.replace(false) {
-            return check_function_input(parameters, body, direct);
+            check_function_input(parameters, body, direct)?;
+            note_compiled(ctx, parameters, body);
+            return Ok(());
         }
         if !policy.enabled {
             crate::dom::reporting::eval_denied(ctx, body);
@@ -526,7 +541,9 @@ impl HostHooks for Rejections {
         // Trusted Types only after 'unsafe-eval' and the size limits: a TrustedScript never
         // lifts those refusals, and the default policy never sees an oversized source.
         crate::dom::trusted::compilation(ctx, parameters, body)?;
-        check_function_input(parameters, body, direct)
+        check_function_input(parameters, body, direct)?;
+        note_compiled(ctx, parameters, body);
+        Ok(())
     }
 
     fn promise_rejection_tracker(

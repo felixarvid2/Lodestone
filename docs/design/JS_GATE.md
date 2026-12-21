@@ -17,7 +17,12 @@ are wired into `lodestone` behind an opt-in flag (see "Wired in (D16)" below).
   everything below ran without them, so `Date` works at its basic level but there is no `Temporal`.
   The `intl*` features are off too (no `Intl`). `annex-b` is on since M6: real sites call
   `substr`, `escape`/`unescape`, `trimLeft` and the like, which exist only with it (test262: 1,004
-  more passes, the same 27 crashes). Dev-dependency for the benchmark example only:
+  more passes, the same 27 crashes). A Boa 0.22 gap is worked around in `src/global_names.rs`:
+  a function compiled by an earlier script misses a top-level `let`, `const` or `class` that a later
+  script declares ("x is not defined"; Skatteverket's menu script). When a later script declares a
+  name that earlier code mentioned, the context runs one sloppy top-level `eval('')`, which makes Boa
+  check the realm's declarations at such lookups from then on. It is not done up front because it
+  slows name lookups by a fifth to a third in closure-heavy code. Dev-dependency for the benchmark example only:
   `boa_gc` 0.22.0 (already in the tree, for the `Trace` derive).
 - API (`src/lib.rs`): `JsContext::new(Limits)`, `JsContext::eval(&str) -> Result<Value, JsError>`.
   `Value` is plain Rust data; no engine handle leaves the crate. Errors: `SourceTooLarge`,
