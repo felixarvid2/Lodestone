@@ -4644,10 +4644,22 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   depth decreases, exponent capped at 512, clamped to `MAX_FONT_SIZE`; the OpenType MATH table
   constants are not read). Parsed, cascaded, serialized and answered by `@supports` /
   `getComputedStyle` (`lode-css/tests/css.rs`).
-- [ ] (after: math-depth) `math-style` and the MathML script-depth UA rules
+- [x] (after: math-depth) `math-style` and the MathML script-depth UA rules
   `math-style` and the UA sheet rules of MathML Core that set `math-depth` on `msup`, `msub` and
   `mfrac` children. Tests for computed font sizes of nested scripts and a pixel test of a
   superscript.
+  Done: `math-style: normal | compact` (inherited, initial `normal`) parses, cascades,
+  serializes and answers `@supports` / `getComputedStyle`; `math-depth: auto-add` adds one
+  when the inherited `math-style` is `compact` (saturating). The UA sheet sets `math-style:
+  compact`, `math-depth: 0` and `font-size: inherit` on `math`, `font-size: math` on its
+  descendants, `math-depth: add(1)` and `math-style: compact` on the non-first children of
+  `msub`/`msup`/`msubsup`/`mmultiscripts`/`munder`/`mover`/`munderover`, `math-depth:
+  auto-add` and `math-style: compact` on `mfrac` children and `math-depth: add(2)` and
+  `math-style: compact` on the `mroot` index; the rules are scoped to `math` descendants
+  because selectors have no namespaces. Not supported: MathML layout (`display: block math`
+  / `inline math`, raised superscripts), `math-shift`, `text-transform: math-auto`,
+  `font-family: math`, transitions and the OpenType MATH table constants. Tests:
+  `lode-css/tests/css.rs` and `lodestone/tests/mathml.rs`.
 
 ## Freebuff, part 29
 

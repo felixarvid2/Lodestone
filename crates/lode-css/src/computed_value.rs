@@ -1568,6 +1568,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("mask-repeat", |s, _| images::mask(s, images::Layer::Repeat)),
     ("mask-size", |s, _| images::mask(s, images::Layer::Size)),
     ("math-depth", |s, _| s.math_depth.to_string()),
+    ("math-style", |s, _| s.math_style.to_css().into()),
     ("max-height", |s, _| {
         size_keyword(s.size_keywords.max_height.clone()).unwrap_or_else(|| {
             match s.max_height.clone() {
@@ -2460,6 +2461,7 @@ mod tests {
             ("max-width", "none"),
             ("margin-top", "0px"),
             ("math-depth", "0"),
+            ("math-style", "normal"),
             ("padding-left", "0px"),
             ("border-top-width", "0px"),
             ("border-top-style", "none"),
