@@ -444,6 +444,8 @@ pub(crate) struct ScriptNet {
     /// The URL of the top-level page, for a frame's requests: cookies are sent and stored only
     /// for a request same-site with it. `None` for the page itself, whose document URL it is.
     pub(crate) top_level: Option<Url>,
+    /// The engine's script bounds, which a frame's scripts share with the page's.
+    pub(crate) limits: crate::ScriptLimits,
 }
 
 /// The per-view networking state.
@@ -505,6 +507,7 @@ impl NetState {
             fetcher: self.fetcher.clone(),
             policy: self.policy.clone(),
             top_level: None,
+            limits: crate::ScriptLimits::default(),
         }
     }
 

@@ -382,6 +382,7 @@ impl FrameScript {
         (parsed, sheets): (Vec<ParsedScript>, Rc<RefCell<FrameSheets>>),
     ) -> Self {
         let mut host = ScriptHost::new(header_csp);
+        host.limits = net.limits;
         let fetch = std::rc::Rc::new(ScriptFetch::new(net, origin.clone(), referrer));
         // `blob:` scripts resolve in the frame document's own store.
         host.loader = Loader::new(net, origin.clone(), referrer).map(|mut loader| {

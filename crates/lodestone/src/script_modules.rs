@@ -33,7 +33,6 @@ use crate::{
     ResourcePolicy,
     net::{ScriptNet, WakeHub, WorkerPool},
     referrer,
-    script::MAX_SCRIPT_BYTES_PER_PAGE,
     script_fetch::valid_url,
     script_loader::{Outcome, Request, TIMEOUT},
 };
@@ -161,6 +160,8 @@ pub(crate) struct Modules {
     in_flight: usize,
     fetched: usize,
     bytes: usize,
+    /// Bytes of module source this page may run (the engine's [`crate::ScriptLimits`]).
+    max_bytes: usize,
     inline: usize,
     graphs: Vec<Graph>,
     ready: VecDeque<NodeId>,
@@ -194,6 +195,7 @@ fn is_blob(url: &Url) -> bool {
 
 impl Modules {
     pub(crate) fn new(net: &ScriptNet, origin: Origin, referrer: ReferrerPolicy) -> Self {
+        let limits = net.limits.script_bytes;
         let net = (!origin.is_opaque())
             .then(|| net.fetcher.clone())
             .flatten()
@@ -226,6 +228,7 @@ impl Modules {
             in_flight: 0,
             fetched: 0,
             bytes: 0,
+            max_bytes: limits,
             inline: 0,
             graphs: Vec::new(),
             ready: VecDeque::new(),
@@ -663,7 +666,7 @@ impl Modules {
                 mut url,
                 timing,
                 ..
-            } if self.bytes.saturating_add(source.len()) <= MAX_SCRIPT_BYTES_PER_PAGE => {
+            } if self.bytes.saturating_add(source.len()) <= self.max_bytes => {
                 self.bytes += source.len();
                 // A module graph fetch is a `script` fetch; a `modulepreload` link is a
                 // `link` fetch. Both are named by the requested URL.

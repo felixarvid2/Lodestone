@@ -4,12 +4,12 @@
 //! 256 MiB stack (the JavaScript parser and VM recurse on the native stack).
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use lode_net::MockFetcher;
 use lodestone::{
-    AllowAll, ConsoleLevel, Destination, Engine, EngineConfig, Frame, Url, View, ViewConfig,
-    ViewEvent, ViewServices,
+    AllowAll, ConsoleLevel, Destination, Engine, EngineConfig, Frame, ScriptLimits, Url, View,
+    ViewConfig, ViewEvent, ViewServices,
 };
 
 const RED: [u8; 4] = [255, 0, 0, 255];
@@ -205,6 +205,52 @@ fn markup_insertion_paints_and_does_not_run_fragment_scripts() {
         assert!(messages(&events).is_empty());
         assert!(!has_color(&off.render(), BLUE));
     });
+}
+
+#[test]
+fn the_engine_sets_the_script_limits_of_its_pages() {
+    big_stack(|| {
+        let engine = Engine::new(EngineConfig {
+            scripting: true,
+            script_limits: ScriptLimits {
+                scripts: 2,
+                task_deadline: Duration::from_millis(1),
+                ..ScriptLimits::default()
+            },
+            ..Default::default()
+        });
+        let mut v = engine.create_view(config(), Box::new(AllowAll));
+        v.load_html(
+            "<script>console.log('a')</script><script>console.log('b')</script>\
+             <script>console.log('c')</script>",
+            url(),
+        );
+        let events = v.drain_events();
+        assert_eq!(messages(&events), ["a", "b"]);
+        assert_eq!(
+            errors(&events),
+            ["script not run: a page may run at most 2 scripts and 4194304 bytes of script"]
+        );
+        v.load_html(
+            "<script>for (var i = 0; i < 500000; i++) Math.sqrt(i); console.log('done')</script>",
+            url(),
+        );
+        let events = v.drain_events();
+        assert!(messages(&events).is_empty(), "{events:?}");
+        assert!(
+            errors(&events)[0].starts_with("script stopped: deadline exceeded"),
+            "{events:?}"
+        );
+    });
+    assert_eq!(
+        ScriptLimits::default(),
+        ScriptLimits {
+            task_deadline: Duration::from_secs(1),
+            load_time: Duration::from_secs(5),
+            scripts: 1000,
+            script_bytes: 4 << 20,
+        }
+    );
 }
 
 #[test]
