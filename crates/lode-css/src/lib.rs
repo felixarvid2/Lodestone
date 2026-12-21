@@ -1561,6 +1561,27 @@ impl AlignmentBaseline {
     }
 }
 
+/// `math-style` (MathML Core §4.3; inherited): whether math layout uses normal or compact
+/// style. The initial value is `normal`; the user-agent sheet sets `compact` on `math`.
+/// `math-depth: auto-add` adds one level when the inherited value is `compact`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum MathStyle {
+    /// `normal`: normal math layout (display math).
+    #[default]
+    Normal,
+    /// `compact`: compact math layout (inline math, scripts and fraction children).
+    Compact,
+}
+
+impl MathStyle {
+    pub fn to_css(self) -> &'static str {
+        match self {
+            MathStyle::Normal => "normal",
+            MathStyle::Compact => "compact",
+        }
+    }
+}
+
 /// `vertical-align` (CSS 2.1 §10.8.1; not inherited). `Length` is the computed
 /// `<length>` / `<percentage>` (a percentage is of the element's own `line-height`), raising the
 /// box when positive and lowering it when negative.
@@ -3425,6 +3446,9 @@ pub struct ComputedStyle {
     pub font_size: f32,
     /// `math-depth` (MathML Core §4.5); inherited, initial `0`. Used by `font-size: math`.
     pub math_depth: i32,
+    /// `math-style` (MathML Core §4.3); inherited, initial `normal`. Used by `math-depth:
+    /// auto-add`.
+    pub math_style: MathStyle,
     /// 100..=900
     pub font_weight: u16,
     pub font_style: FontStyle,
@@ -4128,6 +4152,7 @@ impl Default for ComputedStyle {
             font_family_names: Arc::from([]),
             font_size: 16.0,
             math_depth: 0,
+            math_style: MathStyle::Normal,
             font_weight: 400,
             font_style: FontStyle::Normal,
             line_height: LineHeight::Normal,
@@ -4601,6 +4626,7 @@ impl ComputedStyle {
             font_family_names: parent.font_family_names.clone(),
             font_size: parent.font_size,
             math_depth: parent.math_depth,
+            math_style: parent.math_style,
             font_weight: parent.font_weight,
             font_style: parent.font_style,
             line_height: parent.line_height,

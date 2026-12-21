@@ -779,15 +779,27 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `math-depth` and `font-size: math` (MathML Core §4.5): **Partial**. `math-depth: auto-add |
   add(<integer>) | <integer>` (inherited, initial `0`; integers clamped to the `i32` range,
   `add()` saturating) computes to an integer: `add(n)` adds to the inherited depth, `<integer>`
-  is absolute and `auto-add` keeps the inherited depth (`math-style` is not supported yet, so
-  its inherited value is always `normal`). `font-size: math` computes the parent's font size
-  times 0.71 per level of depth difference (inverted when the depth decreases, clamped like
-  any font size). Parsed, cascaded, serialized and answered by `@supports` /
-  `getComputedStyle`. Not supported: transitions of `math-depth` (it changes discretely), the
-  OpenType MATH table's `scriptPercentScaleDown` and
-  `scriptScriptPercentScaleDown` (the fallback constants 0.71 and 0.5041 apply), the exponent
-  is capped at 512 steps, and the MathML UA sheet rules that use these properties are not
-  implemented yet. Tests in `lode-css/tests/css.rs`.
+  is absolute and `auto-add` adds one when the inherited `math-style` is `compact`. `font-size:
+  math` computes the parent's font size times 0.71 per level of depth difference (inverted
+  when the depth decreases, clamped like any font size). Parsed, cascaded, serialized and
+  answered by `@supports` / `getComputedStyle`. Not supported: transitions of `math-depth`
+  (it changes discretely), the OpenType MATH table's `scriptPercentScaleDown` and
+  `scriptScriptPercentScaleDown` (the fallback constants 0.71 and 0.5041 apply) and the
+  exponent capped at 512 steps. Tests in `lode-css/tests/css.rs`.
+- `math-style` and the MathML script-depth UA rules (MathML Core §4.3, §4.5, Appendix A):
+  **Partial**. `math-style: normal | compact` (inherited, initial `normal`) parses,
+  cascades, serializes and answers `@supports` / `getComputedStyle`; `math-depth: auto-add`
+  adds one when the inherited `math-style` is `compact`. The UA sheet sets `math-style:
+  compact`, `math-depth: 0` and `font-size: inherit` on `math`, `font-size: math` on its
+  descendants, `math-depth: add(1)` and `math-style: compact` on the non-first children of
+  `msub`, `msup`, `msubsup`, `mmultiscripts`, `munder`, `mover` and `munderover`,
+  `math-depth: auto-add` and `math-style: compact` on `mfrac` children and `math-depth:
+  add(2)` and `math-style: compact` on the `mroot` index. The rules are scoped to `math`
+  descendants because selectors have no namespaces (HTML descendants inside MathML
+  integration points are matched too). Not supported: MathML layout (`display: block math` /
+  `inline math`, raising superscripts), `math-shift`, `text-transform: math-auto`,
+  `font-family: math` and the OpenType MATH table. Tests in `lode-css/tests/css.rs` and
+  `lodestone/tests/mathml.rs`.
 - `font-optical-sizing` and `font-variation-settings`: **Implemented** (partial; inherited).
   `font-optical-sizing: auto | none` and `font-variation-settings: normal | [<string> <number>]#`
   (four printable ASCII tag characters, at most 32 settings, values clamped to ±1 000 000) parse,

@@ -4,6 +4,14 @@
 //!
 //! Limitations: `details` / `summary` rendering is partly in box generation (closed details); links use `a[href]` rather than `:any-link` (same match, no `:visited`); `sub`/`sup`
 //! the presentational table attributes `border`, `align`, `valign` and `bgcolor` are not mapped (`cellspacing`, `cellpadding`, `width`, `height` are, in `cascade.rs`); `big`/`small` use `larger`/`smaller` (x1.2).
+//!
+//! MathML gets `math-style: compact` and `math-depth: 0` on `math`, `font-size: math` on its
+//! descendants, and the script-depth rules of MathML Core Appendix A (`math-depth: add(1)` on
+//! the non-first children of scripts and `auto-add` on fraction children). Selectors have no
+//! namespaces, so the rules are scoped to `math` descendants: an HTML descendant inside a
+//! MathML integration point is matched too, and a MathML fragment outside `math` is not.
+//! MathML layout (`display: block math` / `inline math`), `math-shift`, `text-transform:
+//! math-auto`, `font-family: math` and the OpenType MATH table are not modelled.
 
 pub(crate) const UA_CSS: &str = r#"
 head, script, style, title, meta, link, base, template, noscript, [hidden]:not([hidden="until-found" i]) { display: none }
@@ -154,4 +162,15 @@ input:disabled, textarea:disabled, select:disabled { color: #545454; background-
 button:disabled, input[type=submit i]:disabled, input[type=reset i]:disabled, input[type=button i]:disabled {
   color: #545454; background-color: #efefef; border-color: #cfcfcf; cursor: default
 }
+
+/* MathML (MathML Core §4.3, §4.5, Appendix A). `math` comes after `math *` so a nested
+   `math` resets `font-size` to `inherit` (same specificity, later rule). */
+math * { font-size: math }
+math { font-size: inherit; math-style: compact; math-depth: 0 }
+math msub > :not(:first-child), math msup > :not(:first-child),
+math msubsup > :not(:first-child), math mmultiscripts > :not(:first-child),
+math munder > :not(:first-child), math mover > :not(:first-child),
+math munderover > :not(:first-child) { math-depth: add(1); math-style: compact }
+math mfrac > * { math-depth: auto-add; math-style: compact }
+math mroot > :not(:first-child) { math-depth: add(2); math-style: compact }
 "#;

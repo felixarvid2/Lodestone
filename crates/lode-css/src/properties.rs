@@ -341,9 +341,11 @@ pub(crate) enum Prop {
     ViewTimelineInset,
     /// `math-depth` (MathML Core §4.5).
     MathDepth,
+    /// `math-style` (MathML Core §4.3).
+    MathStyle,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::MathDepth as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::MathStyle as usize + 1;
 
 /// Every longhand, in declaration order (`ALL_PROPS[p as usize] == p`, checked by a test).
 pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
@@ -632,6 +634,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::ViewTimelineAxis,
     Prop::ViewTimelineInset,
     Prop::MathDepth,
+    Prop::MathStyle,
 ];
 
 /// The `mask-border` longhands.
@@ -803,6 +806,7 @@ impl Prop {
                 | Prop::PaintOrder
                 | Prop::DominantBaseline
                 | Prop::MathDepth
+                | Prop::MathStyle
         )
     }
 }
@@ -1294,6 +1298,8 @@ pub(crate) enum Value {
     DominantBaseline(crate::DominantBaseline),
     /// `math-depth`.
     MathDepth(MathDepthValue),
+    /// `math-style`.
+    MathStyle(crate::MathStyle),
 }
 
 /// `will-change`: `auto | <animateable-feature>#` (CSS Will Change 1 §2), where
@@ -2462,6 +2468,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "alignment-baseline" => vec![Prop::AlignmentBaseline],
         "dominant-baseline" => vec![Prop::DominantBaseline],
         "math-depth" => vec![Prop::MathDepth],
+        "math-style" => vec![Prop::MathStyle],
         "word-break" => vec![Prop::WordBreak],
         "flex-direction" => vec![Prop::FlexDirection],
         "flex-flow" => vec![Prop::FlexDirection, Prop::FlexWrap],
@@ -5948,6 +5955,14 @@ fn parse_specified(
             Prop::MathDepth,
             Value::MathDepth(parse_math_depth(toks)?),
         ),
+        "math-style" => {
+            let v = match kw(one()?)?.as_str() {
+                "normal" => crate::MathStyle::Normal,
+                "compact" => crate::MathStyle::Compact,
+                _ => return None,
+            };
+            spec(out, Prop::MathStyle, Value::MathStyle(v));
+        }
         "font-weight" => spec(
             out,
             Prop::FontWeight,

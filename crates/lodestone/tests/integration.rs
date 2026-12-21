@@ -227,6 +227,8 @@ mod mask;
 mod mask_border;
 #[path = "math_round.rs"]
 mod math_round;
+#[path = "mathml.rs"]
+mod mathml;
 #[path = "media_features.rs"]
 mod media_features;
 #[path = "multicol.rs"]

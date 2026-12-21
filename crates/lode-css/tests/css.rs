@@ -1,9 +1,17 @@
 use lode_css::*;
-use lode_dom::{Attribute, Document, NodeId};
+use lode_dom::{Attribute, Document, Namespace, NodeId};
 
 fn el(doc: &mut Document, parent: NodeId, name: &str, attrs: &[(&str, &str)]) -> NodeId {
     let a = attrs.iter().map(|(k, v)| Attribute::new(*k, *v)).collect();
     let n = doc.create_element(name, a);
+    doc.append_child(parent, n).unwrap();
+    n
+}
+
+/// An element in the MathML namespace, as the HTML parser creates inside `<math>`.
+fn m_el(doc: &mut Document, parent: NodeId, name: &str, attrs: &[(&str, &str)]) -> NodeId {
+    let a = attrs.iter().map(|(k, v)| Attribute::new(*k, *v)).collect();
+    let n = doc.create_element_in(name, Namespace::MathMl, a);
     doc.append_child(parent, n).unwrap();
     n
 }
@@ -9581,7 +9589,7 @@ fn math_depth_parses_computes_and_is_inherited() {
     assert_eq!(st.get(forced).unwrap().math_depth, 3);
     assert_eq!(st.get(reset).unwrap().math_depth, 0);
     assert_eq!(st.get(unset).unwrap().math_depth, 3);
-    // `auto-add` keeps the inherited depth because `math-style` is not supported.
+    // `auto-add` keeps the inherited depth because the inherited `math-style` is `normal`.
     assert_eq!(st.get(auto).unwrap().math_depth, 3);
     assert_eq!(st.get(added).unwrap().math_depth, 5);
     assert_eq!(st.get(abs).unwrap().math_depth, 1);
@@ -9742,4 +9750,267 @@ fn math_depth_and_math_font_size_are_reported_by_supports() {
     assert!(red("(font-size: math)"));
     assert!(!red("(font-size: math 1px)"));
     assert!(!red("(font-size: mathx)"));
+}
+
+#[test]
+fn math_style_parses_computes_and_is_inherited() {
+    assert_eq!(one("").math_style, MathStyle::Normal);
+    assert_eq!(one("color: red").math_style, MathStyle::Normal);
+    for (css, want) in [
+        ("normal", MathStyle::Normal),
+        ("compact", MathStyle::Compact),
+        ("NORMAL", MathStyle::Normal),
+        ("COMPACT", MathStyle::Compact),
+        ("Compact", MathStyle::Compact),
+    ] {
+        assert_eq!(one(&format!("math-style: {css}")).math_style, want, "{css}");
+    }
+    assert_eq!(
+        one("math-style: compact; math-style: normal").math_style,
+        MathStyle::Normal
+    );
+    assert_eq!(
+        one("--s: compact; math-style: var(--s)").math_style,
+        MathStyle::Compact
+    );
+    // Invalid values drop the declaration.
+    for bad in [
+        "",
+        "auto",
+        "math",
+        "none",
+        "1",
+        "normal compact",
+        "compact normal",
+        "compact()",
+        "compact,",
+        "compact 1",
+        "normal!",
+        "--x",
+    ] {
+        let s = one(&format!("math-style: compact; math-style: {bad}"));
+        assert_eq!(s.math_style, MathStyle::Compact, "{bad}");
+    }
+    // Long and empty inputs stay bounded and invalid.
+    let long = "x".repeat(10000);
+    assert_eq!(
+        one(&format!("math-style: {long}")).math_style,
+        MathStyle::Normal
+    );
+    assert_eq!(one("math-style:").math_style, MathStyle::Normal);
+
+    // Inherited; `initial` resets to `normal`; `unset` and `inherit` copy the parent.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "math-style: compact")]);
+    let inner = el(&mut d, outer, "div", &[]);
+    let forced = el(&mut d, outer, "div", &[("style", "math-style: inherit")]);
+    let reset = el(&mut d, outer, "div", &[("style", "math-style: initial")]);
+    let unset = el(&mut d, outer, "div", &[("style", "math-style: unset")]);
+    let own = el(&mut d, outer, "div", &[("style", "math-style: normal")]);
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(outer).unwrap().math_style, MathStyle::Compact);
+    assert_eq!(st.get(inner).unwrap().math_style, MathStyle::Compact);
+    assert_eq!(st.get(forced).unwrap().math_style, MathStyle::Compact);
+    assert_eq!(st.get(reset).unwrap().math_style, MathStyle::Normal);
+    assert_eq!(st.get(unset).unwrap().math_style, MathStyle::Compact);
+    assert_eq!(st.get(own).unwrap().math_style, MathStyle::Normal);
+    assert_eq!(
+        one("math-style: compact; all: initial").math_style,
+        MathStyle::Normal
+    );
+
+    // `auto-add` reads the inherited (parent's) `math-style`, not the element's own.
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "math-style: compact; math-depth: 3")],
+    );
+    let auto = el(&mut d, outer, "div", &[("style", "math-depth: auto-add")]);
+    let over = el(
+        &mut d,
+        outer,
+        "div",
+        &[("style", "math-style: normal; math-depth: auto-add")],
+    );
+    let normal_parent = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "math-style: normal; math-depth: 3")],
+    );
+    let auto_normal = el(
+        &mut d,
+        normal_parent,
+        "div",
+        &[("style", "math-depth: auto-add")],
+    );
+    let max = el(&mut d, outer, "div", &[("style", "math-depth: 2147483647")]);
+    let max_auto = el(&mut d, max, "div", &[("style", "math-depth: auto-add")]);
+    let min = el(
+        &mut d,
+        outer,
+        "div",
+        &[("style", "math-depth: -2147483648")],
+    );
+    let min_auto = el(&mut d, min, "div", &[("style", "math-depth: auto-add")]);
+    // `font-size: math` uses the depth computed from `auto-add`.
+    let compact = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "font-size: 16px; math-style: compact")],
+    );
+    let scaled = el(
+        &mut d,
+        compact,
+        "span",
+        &[("style", "math-depth: auto-add; font-size: math")],
+    );
+    let plain = el(
+        &mut d,
+        normal_parent,
+        "span",
+        &[("style", "font-size: 16px; math-depth: 0")],
+    );
+    let unscaled = el(
+        &mut d,
+        plain,
+        "span",
+        &[("style", "math-depth: auto-add; font-size: math")],
+    );
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(auto).unwrap().math_depth, 4);
+    assert_eq!(st.get(over).unwrap().math_depth, 4);
+    assert_eq!(st.get(over).unwrap().math_style, MathStyle::Normal);
+    assert_eq!(st.get(auto_normal).unwrap().math_depth, 3);
+    assert_eq!(st.get(max_auto).unwrap().math_depth, i32::MAX);
+    assert_eq!(st.get(min_auto).unwrap().math_depth, i32::MIN + 1);
+    assert_eq!(st.get(scaled).unwrap().math_depth, 1);
+    assert!((st.get(scaled).unwrap().font_size - 16.0 * 0.71).abs() < 1e-3);
+    assert_eq!(st.get(unscaled).unwrap().math_depth, 0);
+    assert!((st.get(unscaled).unwrap().font_size - 16.0).abs() < 1e-3);
+
+    // `getComputedStyle` reports the keyword.
+    for (css, want) in [
+        ("", "normal"),
+        ("math-style: compact", "compact"),
+        ("math-style: normal", "normal"),
+        ("--s: compact; math-style: var(--s)", "compact"),
+    ] {
+        assert_eq!(
+            computed_property_value(&one(css), "math-style", None).as_deref(),
+            Some(want),
+            "{css}"
+        );
+    }
+}
+
+#[test]
+fn mathm_script_ua_rules_scale_nested_scripts() {
+    let (mut d, _, _, body) = skeleton("math { font-size: 100px }");
+    let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    let math = m_el(&mut d, body, "math", &[]);
+    let msup = m_el(&mut d, math, "msup", &[]);
+    let base = m_el(&mut d, msup, "mi", &[]);
+    let inner = m_el(&mut d, msup, "msup", &[]);
+    let inner_base = m_el(&mut d, inner, "mi", &[]);
+    let inner_sup = m_el(&mut d, inner, "mn", &[]);
+    let msub = m_el(&mut d, math, "msub", &[]);
+    let sub_base = m_el(&mut d, msub, "mi", &[]);
+    let sub_script = m_el(&mut d, msub, "mn", &[]);
+    let mfrac = m_el(&mut d, math, "mfrac", &[]);
+    let frac_inner = m_el(&mut d, mfrac, "mfrac", &[]);
+    let fnum = m_el(&mut d, frac_inner, "mi", &[]);
+    let fden = m_el(&mut d, frac_inner, "mn", &[]);
+    let outer_den = m_el(&mut d, mfrac, "mn", &[]);
+    let mroot = m_el(&mut d, math, "mroot", &[]);
+    let root_base = m_el(&mut d, mroot, "mi", &[]);
+    let root_index = m_el(&mut d, mroot, "mn", &[]);
+    // An HTML `<msup>` outside `math` is not matched by the scoped UA rules.
+    let html_msup = el(&mut d, body, "msup", &[]);
+    let html_first = el(&mut d, html_msup, "span", &[]);
+    let html_second = el(&mut d, html_msup, "span", &[]);
+
+    let st = styled(&d);
+    let g = |n: NodeId| st.get(n).unwrap();
+    assert_eq!(g(math).font_size, 100.0);
+    assert_eq!(g(math).math_depth, 0);
+    assert_eq!(g(math).math_style, MathStyle::Compact);
+    // The first child of a script inherits the base depth and style.
+    assert_eq!(g(msup).math_depth, 0);
+    assert_eq!(g(base).math_depth, 0);
+    assert!(close(g(base).font_size, 100.0));
+    assert_eq!(g(base).math_style, MathStyle::Compact);
+    // The superscript and subscript children add one level and scale by 0.71.
+    assert_eq!(g(inner).math_depth, 1);
+    assert!(close(g(inner).font_size, 71.0));
+    assert_eq!(g(inner_base).math_depth, 1);
+    assert!(close(g(inner_base).font_size, 71.0));
+    assert_eq!(g(inner_sup).math_depth, 2);
+    assert!(close(g(inner_sup).font_size, 100.0 * 0.71 * 0.71));
+    assert_eq!(g(sub_base).math_depth, 0);
+    assert!(close(g(sub_base).font_size, 100.0));
+    assert_eq!(g(sub_script).math_depth, 1);
+    assert!(close(g(sub_script).font_size, 71.0));
+    // Fraction children `auto-add`: one level in compact style, and nested fractions one
+    // more in the inner fraction.
+    assert_eq!(g(mfrac).math_depth, 0);
+    assert_eq!(g(mfrac).math_style, MathStyle::Compact);
+    assert_eq!(g(frac_inner).math_depth, 1);
+    assert!(close(g(frac_inner).font_size, 71.0));
+    assert_eq!(g(fnum).math_depth, 2);
+    assert!(close(g(fnum).font_size, 100.0 * 0.71 * 0.71));
+    assert_eq!(g(fden).math_depth, 2);
+    assert!(close(g(fden).font_size, 100.0 * 0.71 * 0.71));
+    assert_eq!(g(outer_den).math_depth, 1);
+    assert!(close(g(outer_den).font_size, 71.0));
+    // The root index increments by two.
+    assert_eq!(g(root_base).math_depth, 0);
+    assert!(close(g(root_base).font_size, 100.0));
+    assert_eq!(g(root_index).math_depth, 2);
+    assert!(close(g(root_index).font_size, 100.0 * 0.71 * 0.71));
+    // HTML elements with MathML tag names outside `math` keep the initial values.
+    assert_eq!(g(html_first).math_depth, 0);
+    assert!(close(g(html_first).font_size, 16.0));
+    assert_eq!(g(html_second).math_depth, 0);
+    assert!(close(g(html_second).font_size, 16.0));
+
+    // `math-style: normal` makes the outer fraction children stay at depth 0, while the
+    // `math-style: compact` that the rule sets on them makes the inner fraction add one.
+    let (mut d, _, _, body) = skeleton("math { font-size: 100px }");
+    let math = m_el(&mut d, body, "math", &[("style", "math-style: normal")]);
+    let frac = m_el(&mut d, math, "mfrac", &[]);
+    let inner = m_el(&mut d, frac, "mfrac", &[]);
+    let num = m_el(&mut d, inner, "mi", &[]);
+    let den = m_el(&mut d, frac, "mn", &[]);
+    let st = styled(&d);
+    let g = |n: NodeId| st.get(n).unwrap();
+    assert_eq!(g(math).math_style, MathStyle::Normal);
+    assert_eq!(g(frac).math_style, MathStyle::Normal);
+    assert_eq!(g(inner).math_depth, 0);
+    assert!(close(g(inner).font_size, 100.0));
+    assert_eq!(g(inner).math_style, MathStyle::Compact);
+    assert_eq!(g(num).math_depth, 1);
+    assert!(close(g(num).font_size, 71.0));
+    assert_eq!(g(den).math_depth, 0);
+    assert!(close(g(den).font_size, 100.0));
+}
+
+#[test]
+fn math_style_is_reported_by_supports() {
+    let v = vp(800.0, 600.0);
+    let red = |q: &str| {
+        p_color(
+            &format!("p {{ color: blue }} @supports {q} {{ p {{ color: red }} }}"),
+            v,
+        ) == RED
+    };
+    assert!(red("(math-style: normal)"));
+    assert!(red("(math-style: compact)"));
+    assert!(red("(math-style: COMPACT)"));
+    assert!(!red("(math-style: auto)"));
+    assert!(!red("(math-style: normal compact)"));
+    assert!(!red("(math-style: 1)"));
+    assert!(!red("(math-style: compact())"));
 }

@@ -2171,12 +2171,14 @@ fn font_size_value(
 }
 
 /// The computed integer of a specified `math-depth` (MathML Core §4.5), given the inherited
-/// (parent's) depth. `auto-add` adds one only when the inherited `math-style` is `compact`;
-/// `math-style` is not supported, so its inherited value is always `normal` and `auto-add`
-/// keeps the inherited depth.
-fn math_depth_value(v: &MathDepthValue, inherited: i32) -> i32 {
+/// (parent's) depth and `math-style`. `auto-add` adds one when the inherited `math-style`
+/// is `compact`, saturating at the `i32` bounds.
+fn math_depth_value(v: &MathDepthValue, inherited: i32, inherited_style: crate::MathStyle) -> i32 {
     match v {
-        MathDepthValue::AutoAdd => inherited,
+        MathDepthValue::AutoAdd => match inherited_style {
+            crate::MathStyle::Compact => inherited.saturating_add(1),
+            crate::MathStyle::Normal => inherited,
+        },
         MathDepthValue::Add(n) => inherited.saturating_add(*n),
         MathDepthValue::Absolute(n) => *n,
     }
@@ -2647,11 +2649,20 @@ fn compute_element_into(
     let mut x = Extra::default();
 
     // font-size first: every other length may depend on it. `ch`/`ex` in it use the parent's font.
-    // `math-depth` comes before `font-size` because `font-size: math` scales by the depth.
+    // `math-style` and `math-depth` come before `font-size` because `font-size: math` scales
+    // by the depth; `auto-add` reads the inherited `math-style` (the parent's).
+    s.math_style = match act(cascaded, Prop::MathStyle) {
+        Act::Inherit => parent.math_style,
+        Act::Initial => crate::MathStyle::Normal,
+        Act::Value(Value::MathStyle(v)) => *v,
+        Act::Value(_) => parent.math_style,
+    };
     s.math_depth = match act(cascaded, Prop::MathDepth) {
         Act::Inherit => parent.math_depth,
         Act::Initial => 0,
-        Act::Value(Value::MathDepth(d)) => math_depth_value(d, parent.math_depth),
+        Act::Value(Value::MathDepth(d)) => {
+            math_depth_value(d, parent.math_depth, parent.math_style)
+        }
         Act::Value(_) => parent.math_depth,
     };
     let parent_ctx =
@@ -5138,7 +5149,7 @@ fn cascade_declarations(
             // the parent's and `font-size: math` uses the parent's depth.
             let depth = match winners[Prop::MathDepth as usize] {
                 Some(DeclKind::Longhand(_, DeclValue::Specified(Value::MathDepth(d)))) => {
-                    math_depth_value(d, p.math_depth)
+                    math_depth_value(d, p.math_depth, p.math_style)
                 }
                 Some(DeclKind::Longhand(_, DeclValue::Initial)) => 0,
                 _ => p.math_depth,
