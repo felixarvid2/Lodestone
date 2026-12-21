@@ -332,6 +332,9 @@ impl Page {
             show_scrollbars: window,
             system_fonts: false,
             allow_file_urls: false,
+            // The browser can stop this process, so pages get the larger bounds real sites need
+            // under Boa (docs/SECURITY_MODEL.md, "Script bounds").
+            script_limits: lodestone::ScriptLimits::renderer(),
             ..Default::default()
         });
         let mut view = engine.create_view_with(viewport(size), services);

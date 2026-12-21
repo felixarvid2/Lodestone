@@ -33,7 +33,6 @@ use crate::{
 };
 
 const MAX_PENDING: usize = 16;
-const MAX_REQUESTS: usize = 64;
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) enum Outcome {
@@ -70,6 +69,8 @@ pub(crate) struct Request {
     /// The fallback encoding of a classic script (the element's `charset` attribute, else the
     /// document's encoding); a module is always UTF-8.
     pub(crate) encoding: Encoding,
+    /// The body cap (`ScriptLimits::source_bytes`).
+    pub(crate) max_bytes: usize,
 }
 
 impl Request {
@@ -144,10 +145,7 @@ impl Request {
         }
         let mut policy = PolicyContext::new(Initiator::Document(&self.document));
         policy.referrer_source = Some(&self.document);
-        let mut limits = FetchLimits::new(
-            lode_js::Limits::default().max_source_bytes as u64,
-            token.clone(),
-        );
+        let mut limits = FetchLimits::new(self.max_bytes as u64, token.clone());
         limits.timeout = TIMEOUT;
         let mut blocked = None;
         let requested = req.url.clone();
@@ -226,7 +224,7 @@ impl Request {
         }
         let Some(entry) = blobs
             .and_then(|store| store.lock().ok()?.resolve(&url, &self.origin))
-            .filter(|e| e.bytes.len() <= lode_js::Limits::default().max_source_bytes)
+            .filter(|e| e.bytes.len() <= self.max_bytes)
         else {
             return Outcome::Failed;
         };
@@ -278,7 +276,7 @@ pub(crate) struct Loader {
     rx: Receiver<Completion>,
     waiting: HashMap<NodeId, Pending>,
     /// Asynchronous scripts started while `MAX_PENDING` others were waiting: their fetch is
-    /// submitted when one of those is taken. They count toward `MAX_REQUESTS`.
+    /// submitted when one of those is taken. They count toward `ScriptLimits::fetches`.
     queued: VecDeque<Box<Queued>>,
     /// Why the last [`Loader::start`] refused its script, when a cap was the reason.
     refusal: Option<String>,
@@ -293,6 +291,8 @@ pub(crate) struct Loader {
     blobs: Option<SharedBlobStore>,
     /// The document's encoding: the fallback of a classic script without a valid `charset`.
     encoding: Encoding,
+    /// The page's bounds (`fetches` and `source_bytes` apply here).
+    limits: crate::ScriptLimits,
 }
 
 impl Loader {
@@ -323,6 +323,7 @@ impl Loader {
             wait_left: TIMEOUT,
             blobs: None,
             encoding: Encoding::Utf8,
+            limits: net.limits,
         })
     }
 
@@ -337,7 +338,7 @@ impl Loader {
     }
 
     /// Why the last [`start`](Self::start) refused its script, if a cap was the reason: a page
-    /// may start `MAX_REQUESTS` script fetches in all, and a parser-inserted script that is not
+    /// may start `ScriptLimits::fetches` script fetches in all, and a parser-inserted script that is not
     /// `async` cannot wait for a slot while `MAX_PENDING` others are waiting.
     pub(crate) fn take_refusal(&mut self) -> Option<String> {
         self.refusal.take()
@@ -351,9 +352,10 @@ impl Loader {
         csp: &Csp,
         inserted: Option<bool>,
     ) -> Result<Option<Completion>, ()> {
-        if self.started >= MAX_REQUESTS {
+        if self.started >= self.limits.fetches {
             self.refusal = Some(format!(
-                "script not loaded: a page may fetch at most {MAX_REQUESTS} classic scripts"
+                "script not loaded: a page may fetch at most {} classic scripts",
+                self.limits.fetches
             ));
             return Err(());
         }
@@ -393,6 +395,7 @@ impl Loader {
                 .attr("charset")
                 .and_then(Encoding::from_label)
                 .unwrap_or(self.encoding),
+            max_bytes: self.limits.source_bytes,
         };
         let asynchronous = inserted.is_some() || el.attr("async").is_some();
         let ordered = inserted == Some(false) && el.attr("async").is_none();

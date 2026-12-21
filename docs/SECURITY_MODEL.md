@@ -1574,9 +1574,9 @@ scripts at the next `View::pump`. A script a frame inserts later (from a timer, 
 promise job) is prepared after that run or event in the frame, with the page's checks (CSP and
 nonces, Trusted Types, SRI and `crossorigin`, `blob:` from the frame's own store, module CORS and
 MIME) under the frame's own policy. Caps: 16 frame documents per page run scripts (later ones
-render without); each frame context has the per-document limits of a page (1000 scripts, 4 MiB
-of source, 5 s of script time while loading, the 1 s per-task deadline, the microtask and console
-caps), counted on its own, so a page with frames can use at most 17 times those. A runaway frame
+render without); each frame context has the per-document limits of a page (by default 1000
+scripts, 4 MiB of source, 5 s of script time while loading, the 1 s per-task deadline, the
+microtask and console caps; `ScriptLimits` sets them), counted on its own, so a page with frames can use at most 17 times those. A runaway frame
 script ends scripting for that frame only. Removing or replacing a frame, `View::stop` and a page
 that goes away cancel the frame's script, module and `fetch()` requests. The contexts share one
 process and one thread with the page: this is isolation of script-visible state, not a security
@@ -3132,7 +3132,8 @@ these facts:
   A cross-origin no-CORS response cannot satisfy SRI. Its evaluation errors and immediate
   unhandled rejections report only `Script error.` to the embedder.
 - **Script bounds.** Each page can start 64 external loads with 16 pending at once and
-  1 MiB per body. A script started while 16 are pending is queued (it counts toward the 64)
+  1 MiB per body (512 and 4 MiB in the sandboxed renderer, `ScriptLimits`). A script started
+  while 16 are pending is queued (it counts toward the 64)
   and fetched when one of them is taken, or at once when the parser waits on it, so at most
   17 bodies are held. A `blob:` script resolves at once. A script refused by the count or
   over the body cap fires `error` and logs a console warning. Parser-blocking and deferred waits share 10 seconds. Each async
@@ -3242,12 +3243,19 @@ these facts:
   - 1000 scripts, 4 MiB of script source and 5 s of script time per page. The time budget is
     checked after each script: a script is stopped by its own 1 s deadline, so the page may
     overshoot by one script.
-  - These four (scripts, source bytes, time per load and the per-task deadline) are the
-    defaults of `EngineConfig::script_limits` (`ScriptLimits`), which an embedder can raise or
-    lower; frames share the page's values. Every embedder in this repository uses the defaults.
-    A host that runs pages in a renderer process it can stop may choose larger values, because
-    sites written for faster engines can need several seconds in one task under Boa.
-  - Per script: the `lode-js` limits (1 MiB source, nesting 128, 1 000 000 loop iterations, recursion
+  - These four, the 1 MiB cap on one script's source and the 64 classic script fetches (see
+    "Script bounds") are the defaults of `EngineConfig::script_limits` (`ScriptLimits`), which
+    an embedder can raise or lower; frames share the page's values. The single-process shell
+    uses the defaults. The sandboxed renderer (D12), a process the browser can stop, uses
+    `ScriptLimits::renderer()`: 5 s per task, 30 s of script time per load, 4 MiB per script,
+    8 MiB of script per page and 512 classic script fetches, with the same 1000 scripts. Sites
+    written for faster engines can need several seconds in one task under Boa and ship bundles
+    over 1 MiB (7 of the 9 live-corpus sites stopped by the defaults finish within these). A
+    4 MiB script peaks at about 650 MB and 3.3 s in a release build, so a page can hold the
+    renderer's memory at a few GB at worst; that process has no memory cap of its own yet.
+    Worker sources keep the 1 MiB cap in both.
+  - Per script: the `lode-js` limits (1 MiB source unless `ScriptLimits::source_bytes` says
+    otherwise, nesting 128, 1 000 000 loop iterations, recursion
     256, 1 s deadline). A script that reaches the loop limit, the deadline or a microtask cap
     **ends scripting for the page** ("script stopped: ...; scripting is disabled for this page");
     the context is dropped with the page and the page still renders.

@@ -132,6 +132,12 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-21, night: the owner chose the separate release for gate 1 and AI agent runs over MCP
+  for gate 7, and left the script bounds to us. The sandboxed renderer now uses
+  `ScriptLimits::renderer()`: 5 s per task, 30 s per load, 4 MiB per script, 8 MiB per page and
+  512 classic script fetches (the single-process shell keeps 1 s, 5 s, 1 MiB, 4 MiB and 64). The
+  gate 2 runs must use the sandbox to see them; `run.py --in-process` still has the defaults.
+
 - 2026-12-21, late evening: gate 2 again, in process, after `document.defaultView`, the script
   queue and sort without panics. 44 of 50 loads finish, and 42 show a nonblank first view. More
   scripts now run: no site loses scripts to the 16-pending cap any more, which six did, and none
