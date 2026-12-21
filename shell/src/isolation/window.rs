@@ -22,48 +22,9 @@ use winit::{
 };
 
 type Buffer = softbuffer::Surface<Arc<Window>, Arc<Window>>;
-enum Presenter {
-    Cpu(Box<Buffer>),
-    Gpu(Box<(lode_gpu::Compositor, lode_gpu::WindowSurface)>),
-}
-impl Presenter {
-    fn new(win: Arc<Window>, gpu: bool) -> Result<Self, String> {
-        if gpu {
-            let (device, surface) = lode_gpu::GpuContext::for_window(Default::default(), win)
-                .map_err(|e| e.to_string())?;
-            let compositor =
-                lode_gpu::Compositor::new(Arc::new(device)).map_err(|e| e.to_string())?;
-            return Ok(Self::Gpu(Box::new((compositor, surface))));
-        }
-        let ctx = softbuffer::Context::new(win.clone()).map_err(|e| e.to_string())?;
-        Ok(Self::Cpu(Box::new(
-            softbuffer::Surface::new(&ctx, win).map_err(|e| e.to_string())?,
-        )))
-    }
-    fn draw(&mut self, win: &Window, frame: &Frame) -> Result<(), String> {
-        let size = win.inner_size();
-        if size.width == 0 || size.height == 0 {
-            return Ok(());
-        }
-        match self {
-            Self::Cpu(surface) => crate::window::blit(surface, size, frame),
-            Self::Gpu(pair) => {
-                let (compositor, surface) = pair.as_mut();
-                let vp = compositor
-                    .upload_bitmap(frame.width, frame.height, &frame.rgba)
-                    .map_err(|e| e.to_string())?;
-                surface.resize(compositor, size.width, size.height);
-                if matches!(
-                    surface.present(compositor, vp).map_err(|e| e.to_string())?,
-                    lode_gpu::Presented::Skipped
-                ) {
-                    win.request_redraw();
-                }
-            }
-        }
-        Ok(())
-    }
-}
+#[path = "presentation.rs"]
+mod presentation;
+use presentation::Presenter;
 struct Update {
     title: String,
     url: String,
@@ -123,13 +84,7 @@ impl App {
                 self.size.height + strip::HEIGHT,
             ));
         let win = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
-        let surface = Presenter::new(win.clone(), self.gpu).or_else(|e| {
-            if !self.gpu {
-                return Err(e);
-            }
-            eprintln!("GPU unavailable ({e}), using isolated CPU display");
-            Presenter::new(win.clone(), false)
-        })?;
+        let surface = Presenter::new(win.clone(), self.gpu, self.tabs.settings.events)?;
         self.scale = (win.scale_factor() as f32).clamp(1., 3.);
         if self.scale != 1. {
             self.resize(PhysicalSize::new(
@@ -175,7 +130,7 @@ impl App {
                 )
             });
             chrome.compose(&mut self.output, self.size.height, self.frame.as_ref());
-            surface.draw(win, &self.output)?;
+            surface.draw(win, &mut self.output)?;
         }
         Ok(())
     }
@@ -318,6 +273,7 @@ impl ApplicationHandler<()> for App {
                 }
             }
             WindowEvent::Resized(p) => self.resize(p),
+            WindowEvent::Occluded(false) => self.refresh(),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.scale = (scale_factor as f32).clamp(1., 3.);
                 self.chrome = None;

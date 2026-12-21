@@ -72,7 +72,7 @@ def exercise(shell, log):
         raise AssertionError("closing the last tab failed")
 
 
-def run(binary):
+def run(binary, options=(), expected=None):
     with tempfile.TemporaryDirectory() as work:
         page = Path(work) / "first.html"
         page.write_text("""<!doctype html><title>First tab</title>
@@ -82,7 +82,7 @@ def run(binary):
             </script>""")
         log = Path(work) / "events.log"
         with log.open("w") as stream, subprocess.Popen(
-            [binary, "--isolated", "--window", "--events", "--enable-javascript",
+            [binary, "--isolated", *options, "--window", "--events", "--enable-javascript",
              "--width", "900", "--height", "560", page], stderr=stream
         ) as shell:
             try:
@@ -90,7 +90,21 @@ def run(binary):
             finally:
                 if shell.poll() is None:
                     shell.terminate()
-    print("PASS isolated tab input, renderer identity, switching and cleanup")
+        messages = log.read_text().splitlines()
+        backend = next((line for line in messages
+                        if line.startswith(("isolated GPU:", "GPU unavailable", "isolated CPU display"))), None)
+        if not backend or (expected and not backend.startswith(expected)):
+            raise AssertionError(f"unexpected display selection: {backend!r}")
+    print("PASS isolated tab input, renderer identity, switching and cleanup", backend)
+
+
+def verify(binary):
+    run(binary)
+    run(binary, ["--cpu"], "isolated CPU display")
+    # DX12 cannot create a Linux window surface. Make sure a failed
+    # adapter request still presents a working, interactive CPU window.
+    os.environ["WGPU_BACKEND"] = "dx12"
+    run(binary, expected="GPU unavailable")
 
 
 if __name__ == "__main__":
@@ -101,6 +115,6 @@ if __name__ == "__main__":
     env.update(XDG_SESSION_TYPE="x11", WINIT_X11_SCALE_FACTOR="1")
     subprocess.run(["xvfb-run", "-a", "-s", "-screen 0 1280x900x24 -nolisten tcp",
                     sys.executable, "-B", "-c",
-                    "from isolated_tabs import run; import sys; run(sys.argv[1])",
+                    "from isolated_tabs import verify; import sys; verify(sys.argv[1])",
                     str(Path(sys.argv[1]).resolve())],
                    cwd=Path(__file__).parent, env=env, check=True, timeout=60)

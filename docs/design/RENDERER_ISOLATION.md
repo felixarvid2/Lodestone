@@ -245,11 +245,22 @@ A failed child leaves an empty slot. It does not get an automatic restart.
 
 ## Presentation and security review
 
-`--isolated --gpu` presents the broker's checked CPU bitmap through wgpu in
-the parent. The parent creates the device, converts pixels to premultiplied
-tiles and clears old scene state on replacement. Renderers supply no GPU
-commands, handles, shaders or display lists. A window falls back to CPU
-display on GPU setup failure. GPU PNG capture requires successful readback.
+Isolated windows use wgpu by default. Pass `--cpu` for direct CPU display.
+The parent starts a dedicated presentation thread. It creates the device,
+converts the checked CPU bitmap to premultiplied tiles and clears old
+scene state on replacement. One pending frame and its window dimensions
+replace older pending work. One frame can be in flight and one allocation
+is kept for reuse. The combined bitmap limit applies to each. Renderers
+supply no GPU commands, handles, shaders or display lists.
+
+The window keeps the latest page and host controls on the CPU. Adapter
+or surface failure, lost devices and incomplete frames switch the same
+window to CPU display without reloading the document or replaying input.
+A skipped swapchain frame requests another redraw after 32 ms. Use
+`--events` to see the selected adapter and any fallback. The offline tab
+test exercises the default path, explicit CPU mode and an unavailable
+backend. PNG output still uses CPU by default. An explicit `--gpu` PNG
+capture requires successful readback.
 
 The broker, services and GPU stack are trusted. A compromised top renderer
 can request allowed frame origins with the extra opt-in, choose placement

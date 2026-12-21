@@ -184,7 +184,8 @@ and highlighting does not change it.
   `lode-shell --isolated --events --png page.png example.html` for a separate CPU renderer,
   a mandatory syscall filter and origin-restricted networking. With `--allow-network`,
   add `--remote-frames` for nested cross-origin iframes in separate processes (four slots total).
-  Add `--gpu` for bitmap presentation in the parent. See the
+  Isolated windows use wgpu in the parent with CPU fallback. Use `--cpu` for CPU display
+  or `--gpu` to request GPU readback for an isolated PNG. See the
   [limits and threat model](docs/design/RENDERER_ISOLATION.md) before use.
 - Loads are synchronous. Input: wheel scrolling and pointer events (hover, `:hover` / `:active`,
   cursor, link clicks, new-view requests); keyboard scrolling, Tab / Shift+Tab focus over links and `tabindex` elements with
