@@ -918,6 +918,96 @@ fn the_wheel_scrolls_the_frame_first_then_the_page() {
     assert_eq!(v.scroll_y(), 50.0);
 }
 
+/// The scroll groups of the page's display list: their element and offset.
+fn scroll_groups(v: &mut View) -> Vec<lode_paint::ScrollLayer> {
+    let s = v.paint_snapshot().expect("a page");
+    s.list
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            lode_paint::DisplayItem::PushScroll { scroll } => Some(*scroll),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A frame whose document only ever scrolls itself is painted unscrolled in a scroll group,
+/// for a compositor to scroll: what is shown and hit is the scrolled document all the same,
+/// and [`View::scroll_layer_to`] scrolls the frame's document.
+#[test]
+fn a_scrolling_frame_document_is_a_scroll_group() {
+    let mut v = scroll_page();
+    let groups = scroll_groups(&mut v);
+    assert_eq!(groups.len(), 1, "{groups:?}");
+    let g = groups[0];
+    assert_eq!((g.offset.x, g.offset.y), (0.0, 0.0));
+    assert_eq!((g.max_x, g.max_y, g.chain), (0.0, 210.0, true));
+    assert_eq!((g.port.width, g.port.height), (100.0, 100.0));
+    // The wheel scrolls the frame, and the group follows.
+    v.send_input(InputEvent::WheelAt {
+        x: 10.0,
+        y: 10.0,
+        delta_x: 0.0,
+        delta_y: 100.0,
+    });
+    assert_eq!(scroll_groups(&mut v)[0].offset.y, 100.0);
+    let f = v.render();
+    assert_px(&f, 10, 10, [0, 255, 0, 255]);
+    // A compositor's scroll goes to the frame's document, clamped.
+    v.scroll_layer_to(g.node, 0.0, 150.0);
+    assert_eq!(frame_of(&v, 10.0, 10.0).unwrap().scroll_y, 150.0);
+    assert_eq!(scroll_groups(&mut v)[0].offset.y, 150.0);
+    let f = v.render();
+    assert_px(&f, 10, 10, [0, 255, 0, 255]);
+    assert_px(&f, 10, 60, BLUE);
+    assert_eq!(
+        frame_of(&v, 10.0, 60.0).unwrap().id.as_deref(),
+        Some("bottom")
+    );
+    v.scroll_layer_to(g.node, 0.0, 5000.0);
+    assert_eq!(frame_of(&v, 10.0, 10.0).unwrap().scroll_y, 210.0);
+    assert_eq!(v.scroll_y(), 0.0);
+}
+
+/// A frame stays on the view's paint when a wheel over it may need more than its document's
+/// own scroll: a box in it that scrolls, a scrollable box around it (which takes what the
+/// frame passes on) or a frame that fits.
+#[test]
+fn a_frame_whose_wheels_need_the_view_is_no_scroll_group() {
+    let iframe = |doc: &str| {
+        format!(
+            "<iframe style='border:0;width:100px;height:100px;display:block' srcdoc=\"{doc}\">\
+             </iframe>"
+        )
+    };
+    let boxed = "<div style='overflow:auto;height:50px'><div style='height:200px'></div></div>\
+                 <div style='height:300px'></div>";
+    for (what, body) in [
+        ("a box in it scrolls", iframe(boxed)),
+        (
+            "a box around it scrolls",
+            format!(
+                "<div style='overflow:auto;height:150px'>{}<div style='height:300px'></div></div>",
+                iframe(SCROLL_DOC)
+            ),
+        ),
+        ("it fits", iframe("<p>x")),
+    ] {
+        let mut v = page(
+            &html_doc(&format!("{body}<div style='height:1000px'></div>")),
+            200,
+            200,
+        );
+        let groups = scroll_groups(&mut v);
+        assert!(
+            groups
+                .iter()
+                .all(|g| g.port.width != 100.0 || g.port.height != 100.0),
+            "{what}: {groups:?}"
+        );
+    }
+}
+
 #[test]
 fn hit_testing_reports_the_element_inside_the_frame() {
     let mut v = scroll_page();

@@ -318,6 +318,16 @@ the compositor thread scrolls most of them itself.
   outermost layer's around it (it holds the inner box wherever it is scrolled). The hit list
   keeps a scroll group that paints nothing when a box inside can be hit (an empty wrapper used
   to drop the hits of everything in it).
+- **Frames**: an `<iframe>` whose document a wheel only ever scrolls as a whole is a scroll
+  layer too (`FrameSet::scroll_layer`): a local document that can scroll, with no frames, no
+  box that takes wheels (one with something to scroll, or an `overscroll-behavior` that keeps
+  them), no snapping, no sticky or `content-visibility: auto` box and no bars, in no box of the
+  page that takes wheels (the thread passes what the frame does not take on to the page).
+  `push_frame` paints its document unscrolled in a `PushScroll` group right inside the content
+  box's clip, with the content box as the port and the document's scroll offset and range, and
+  `View::scroll_layer_to` with the iframe element scrolls the frame's document. The frame's
+  wheel region stays, but the thread takes a wheel over a scroll layer first. Other frames go
+  to the view as before.
 - **The thread**: a wheel over a scroll layer's clip (`Scene::scroll_layer_at`: the topmost,
   unless a fixed or sticky layer above it paints there, or document content painted over the
   box does: `Scene::covers`, from `lode_paint::paint_rects_in` of the document layers above,
@@ -458,8 +468,8 @@ p95 frame from 48.5 to 42.9 ms (at 1× from 48.6 to 33.5 ms).
 
 ## Next steps
 
-1. **More off-thread scrolling**: frames scrolled on the compositor, and the boxes that still
-   go to the view (with scrollbars on, a box with one inside).
+1. **More off-thread scrolling**: the frames and boxes that still go to the view (frames with
+   scrolling boxes or frames inside, a box with one inside with scrollbars on).
 2. **The remaining sticky boxes** (nested, in transformed boxes, with the focused element or an
    `<iframe>` inside) and `content-visibility: auto` on the compositor, and horizontal scrolling
    there.

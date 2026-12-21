@@ -1021,7 +1021,10 @@ impl ListBuilder {
     }
 
     /// Paints a nested document into `content` (see [`build_display_list_with_frames`]).
-    fn push_frame(&mut self, content: Rect, frame: &FrameContent) {
+    /// Paints the nested document `frame` into the iframe content box `content`; with `layer`
+    /// (the iframe is one of the builder's `scrollers`), unscrolled in a scroll group that
+    /// moves it by the frame's scroll offset.
+    fn push_frame(&mut self, content: Rect, frame: &FrameContent, layer: Option<ScrollLayer>) {
         let (Some(area), true) = (
             Extent::of_rect(content),
             content.width > 0.0
@@ -1039,22 +1042,41 @@ impl ListBuilder {
             },
             Some(area),
         );
-        let matrix = [
-            1.0,
-            0.0,
-            0.0,
-            1.0,
-            (content.x - frame.scroll_x).round(),
-            (content.y - frame.scroll_y).round(),
-        ];
-        self.push_transform(matrix);
-        // The group covers the visible region of the nested document.
-        let visible = Rect {
-            x: frame.scroll_x,
-            y: frame.scroll_y,
-            width: content.width,
-            height: content.height,
+        // In a scroll group the document is at its unscrolled place, and the group covers all
+        // of it (the scroll can show any part); otherwise it is moved by the scroll and the
+        // group covers its visible region.
+        let (shift, visible) = match layer {
+            Some(layer) => {
+                self.push_scroll(ScrollLayer {
+                    offset: Point {
+                        x: frame.scroll_x,
+                        y: frame.scroll_y,
+                    },
+                    port: content,
+                    ..layer
+                });
+                let whole = Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: content.width + layer.max_x.max(0.0),
+                    height: content.height + layer.max_y.max(0.0),
+                };
+                ((content.x.round(), content.y.round()), whole)
+            }
+            None => (
+                (
+                    (content.x - frame.scroll_x).round(),
+                    (content.y - frame.scroll_y).round(),
+                ),
+                Rect {
+                    x: frame.scroll_x,
+                    y: frame.scroll_y,
+                    width: content.width,
+                    height: content.height,
+                },
+            ),
         };
+        self.push_transform([1.0, 0.0, 0.0, 1.0, shift.0, shift.1]);
         if let Some(top) = self.open.last_mut() {
             top.1 = Extent::of_rect(visible);
         }
@@ -1076,6 +1098,9 @@ impl ListBuilder {
                 }),
         );
         self.pop_group();
+        if layer.is_some() {
+            self.pop_group();
+        }
         self.pop_clip();
     }
 
@@ -2100,7 +2125,10 @@ pub fn build_display_list_with_images(
 /// content box (the shift is rounded to whole px so that the frame's text stays sharp). The
 /// frame is one offscreen group
 /// (a translation, see [`DisplayItem::PushTransform`]). Hit targets of the frame's content are
-/// not recorded: a hit inside the box is a hit on the iframe element.
+/// not recorded: a hit inside the box is a hit on the iframe element. An iframe among the
+/// `scrollers` of [`build_display_list_with_layers`] has its document painted unscrolled in a
+/// [`DisplayItem::PushScroll`] group right inside the content box's clip, at the frame's scroll
+/// offset, with the content box as its port.
 pub fn build_display_list_with_frames(
     tree: &lode_layout::LayoutTree,
     doc: Option<&lode_dom::Document>,
@@ -2878,7 +2906,8 @@ fn paint_head<'a>(
         && b.replaced.as_ref().and_then(|r| r.control) == Some(lode_layout::ControlMark::Frame)
         && let Some(content) = b.node.and_then(|n| frames.get(&n))
     {
-        out.push_frame(dims.content, content);
+        let layer = b.node.and_then(|n| out.scrollers.get(&n)).copied();
+        out.push_frame(dims.content, content, layer);
     }
     // The mark of a checkbox, radio button or select arrow paints over the box.
     if visible

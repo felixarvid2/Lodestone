@@ -1409,6 +1409,68 @@ fn a_box_in_a_scrollable_box_scrolls_with_it_on_the_compositor() {
     }
 }
 
+/// An iframe at (20, 20) whose document (a band, a gradient with text, wider than the frame)
+/// scrolls both ways, above a long page.
+const FRAME_PAGE: &str = "<!doctype html><body style='margin:0'>\
+    <iframe style='display:block;margin:20px;width:240px;height:160px;border:2px solid #333' \
+    srcdoc=\"<body style='margin:0;background:#eef'><div style='height:40px;background:#c33'>\
+    </div><div style='height:700px;width:400px;background:linear-gradient(#fc3,#36c)'>\
+    <p>one</p><p>two</p><p>three</p></div></body>\"></iframe>\
+    <div style='height:2000px;background:linear-gradient(#fcf,#9f9)'></div></body>";
+
+#[test]
+fn an_iframe_document_scrolls_on_the_compositor() {
+    let mut v = view(320, 260, 1.0, FRAME_PAGE);
+    let (t, commit, _) = thread_for(&mut v);
+    let scene = commit.scene.clone();
+    assert_eq!(scene.plan().mode, Mode::Threaded);
+    let frame = (0..scene.plan().layers.len())
+        .map(|i| {
+            scene
+                .scroll_chain(i)
+                .iter()
+                .map(|s| s.node)
+                .collect::<Vec<_>>()
+        })
+        .find(|c| !c.is_empty())
+        .expect("the frame's document is a scroll layer");
+    assert_eq!(frame.len(), 1);
+    let frame = frame[0];
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    complete_frame(&t, 0, &mut scrolled);
+    let check = |t: &CompositorThread, v: &mut View, scroll_y: i32, what: &str| {
+        t.redraw();
+        let shown = complete_frame(t, scroll_y, &mut Vec::new());
+        assert_same(&shown, &cpu(v), 1, what);
+    };
+    // Over the frame its document scrolls, both ways, on the thread.
+    t.wheel_at(100, 100, 50);
+    assert_eq!(box_scrolled_to(&t), (frame, (0, 50)));
+    v.scroll_layer_to(frame, 0.0, 50.0);
+    check(&t, &mut v, 0, "the frame scrolled down");
+    t.wheel(100, 100, 30, 0, false);
+    assert_eq!(box_scrolled_to(&t), (frame, (30, 50)));
+    v.scroll_layer_to(frame, 30.0, 50.0);
+    check(&t, &mut v, 0, "the frame scrolled sideways");
+    // Beside it, the page scrolls.
+    t.wheel_at(300, 240, 20);
+    assert_eq!(next_wheel(&t), ((0, 20), true));
+    complete_frame(&t, 20, &mut scrolled);
+    assert_eq!(scrolled, [20]);
+    // At its end the frame hands the wheel on to the page.
+    t.wheel_at(100, 100, 5000);
+    let (node, (_, max)) = box_scrolled_to(&t);
+    assert_eq!(node, frame);
+    t.wheel_at(100, 100, 30);
+    assert_eq!(next_wheel(&t), ((0, 30), true));
+    complete_frame(&t, 50, &mut scrolled);
+    assert_eq!(scrolled, [20, 50]);
+    v.scroll_layer_to(frame, 30.0, max as f32);
+    v.scroll_page_to(50.0);
+    check(&t, &mut v, 50, "the frame at its end, the page scrolled");
+}
+
 #[test]
 fn a_smooth_wheel_over_a_scroll_layer_glides_the_box() {
     let mut v = view(320, 240, 1.0, BOX_PAGE);

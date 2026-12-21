@@ -687,13 +687,34 @@ impl Page {
     /// the user can scroll that is not one of them itself (the view must take its wheels) or
     /// that shows a bar (painted where the tree has it). Containers inside one move with it.
     /// Each comes with its offset; `offsets` must leave them out of the tree that is painted.
+    /// So do the `<iframe>` elements of `frames` whose document a compositor can scroll
+    /// (`FrameSet::scroll_layer`), when no container around one takes wheels: the paint puts
+    /// their documents in scroll groups, and [`View::scroll_layer_to`](crate::View::scroll_layer_to)
+    /// scrolls the document.
     pub(crate) fn scroll_layers(
         &self,
         frames: &HashSet<NodeId>,
     ) -> HashMap<NodeId, lode_paint::ScrollLayer> {
-        let mut out = HashMap::new();
         let scrolls =
             |c: &ScrollContainer| (c.user_x && c.max_x() > 0.0) || (c.user_y && c.max_y() > 0.0);
+        let takes_wheels = |c: &ScrollContainer| {
+            scrolls(c)
+                || ((c.user_x || c.user_y)
+                    && overscroll_of(&self.styles, c.node)
+                        != (OverscrollBehavior::Auto, OverscrollBehavior::Auto))
+        };
+        // A frame whose document a compositor can scroll, in no box that takes the wheels it
+        // passes on (the compositor passes them to the page).
+        let mut out: HashMap<NodeId, lode_paint::ScrollLayer> = frames
+            .iter()
+            .filter(|&&n| {
+                !self
+                    .document
+                    .ancestors(n)
+                    .any(|a| self.scrollers.get(&a).is_some_and(takes_wheels))
+            })
+            .filter_map(|&n| Some((n, self.subframes.scroll_layer(n)?)))
+            .collect();
         if !self.scrollers.values().any(scrolls) {
             return out;
         }
@@ -1367,13 +1388,21 @@ impl View {
 
     /// Adopts the offset `(x, y)` (CSS px) a compositor scrolled the container of a scroll
     /// layer (`lode_paint::ScrollLayer::node`, from `PaintSnapshot::display_list`) to, as the
-    /// user's wheel would have; a non-finite axis keeps its offset. Nothing happens for a node
-    /// that is no longer a scroll container of this page.
+    /// user's wheel would have; a non-finite axis keeps its offset. For an `<iframe>`, its
+    /// document scrolls. Nothing happens for a node that is no longer a scroll container or
+    /// iframe of this page.
     pub fn scroll_layer_to(&mut self, node: NodeId, x: f32, y: f32) {
         let Some(page) = self.page.as_mut() else {
             return;
         };
         if !page.document.contains(node) {
+            return;
+        }
+        // An `<iframe>` whose document is the layer.
+        if !page.scrollers.contains_key(&node) {
+            if page.subframes.scroll_layer_to(node, x, y) {
+                self.offsets_changed();
+            }
             return;
         }
         let before = page.offset(node);
