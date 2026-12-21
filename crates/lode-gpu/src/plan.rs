@@ -134,7 +134,12 @@ fn nest(item: &DisplayItem) -> Nest {
     match item {
         D::PushLayer { .. } => Nest::Push(Group::Layer),
         D::PopLayer => Nest::Pop(Group::Layer),
-        D::PushTransform { .. } => Nest::Push(Group::Transform),
+        // A projective 3D transform is a group like a 2D one: it never splits the page into
+        // layers, and its items stay in the layer where `lode_paint` rasterizes them through
+        // the homography (the compositor's layers are drawn with an affine matrix). A fixed
+        // or scroll layer cannot be split out inside it: `plan_prefix` paints such a page on
+        // the main thread instead of treating the projective group as affine.
+        D::PushTransform { .. } | D::PushTransform3d { .. } => Nest::Push(Group::Transform),
         D::PopTransform => Nest::Pop(Group::Transform),
         D::PushFixed => Nest::Push(Group::Fixed),
         D::PopFixed => Nest::Pop(Group::Fixed),
@@ -531,6 +536,49 @@ mod tests {
                 chain: true,
             },
         }
+    }
+
+    fn transform3d() -> DisplayItem {
+        DisplayItem::PushTransform3d {
+            bounds: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            },
+            matrix: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.001, 0.0, 1.0],
+        }
+    }
+
+    #[test]
+    fn a_projective_transform_is_never_a_layer_boundary() {
+        // The projective group stays inside the document layer, where `lode_paint`
+        // rasterizes it through its homography; a scroll group inside it is content, not a
+        // compositor layer.
+        let l = list(vec![
+            rect(),
+            transform3d(),
+            scroll(),
+            rect(),
+            DisplayItem::PopScroll,
+            DisplayItem::PopTransform,
+            rect(),
+        ]);
+        let p = plan(&l, false);
+        assert_eq!(p.mode, Mode::Threaded);
+        assert_eq!(p.layers.len(), 1);
+        assert_eq!(p.layers[0].items, 0..7);
+        // A fixed group inside it cannot become a viewport layer: compositor layers are
+        // drawn with an affine matrix and cannot apply the homography.
+        let l = list(vec![
+            transform3d(),
+            DisplayItem::PushFixed,
+            rect(),
+            DisplayItem::PopFixed,
+            DisplayItem::PopTransform,
+        ]);
+        let p = plan(&l, false);
+        assert_eq!(p.mode, Mode::MainThread(MainThreadReason::NestedFixed));
     }
 
     #[test]

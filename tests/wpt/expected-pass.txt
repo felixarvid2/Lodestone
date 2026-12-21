@@ -556,6 +556,7 @@ css/css-cascade/all-prop-unset-color.html
 css/css-cascade/all-prop-unset-visited.html
 css/css-cascade/import-conditional-001.html
 css/css-cascade/import-conditional-002.html
+css/css-cascade/important-prop.html
 css/css-cascade/initial-background-color.html
 css/css-cascade/initial-color-background-001.html
 css/css-cascade/layer-stylesheet-sharing-important.html
@@ -715,6 +716,10 @@ css/css-grid/layout-algorithm/grid-auto-track-item-with-border-001.html
 css/css-grid/placement/grid-placement-using-named-grid-lines-005.html
 css/css-grid/subgrid/standalone-axis-size-003.html
 css/css-grid/subgrid/writing-directions-002.html
+css/css-position/multicol/static-position/vrl-ltr-ltr-in-multicol.html
+css/css-position/multicol/static-position/vrl-ltr-rtl-in-multicol.tentative.html
+css/css-position/multicol/vlr-ltr-rtl-in-multicols.tentative.html
+css/css-position/multicol/vrl-ltr-ltr-in-multicols.html
 css/css-position/overlay/backdrop-outside-top-layer.html
 css/css-position/position-absolute-center-001.html
 css/css-position/position-absolute-center-003.html
@@ -794,6 +799,7 @@ css/css-text/word-break/word-break-keep-all-u002d.html
 css/css-text/word-space-transform/word-space-transform-028.html
 css/css-text/writing-system/writing-system-text-transform-001.html
 css/css-transforms/3d-rendering-context-and-fixpos.html
+css/css-transforms/backface-visibility-hidden-002.html
 css/css-transforms/document-styles/svg-document-styles-014.html
 css/css-transforms/external-styles/svg-external-styles-002.html
 css/css-transforms/gradientTransform/svg-gradientTransform-001.html
@@ -803,6 +809,8 @@ css/css-transforms/group/svg-transform-nested-027.html
 css/css-transforms/matrix/svg-matrix-023.html
 css/css-transforms/matrix/svg-matrix-040.html
 css/css-transforms/perspective-children-only-fixpos.html
+css/css-transforms/perspective-origin-005.html
+css/css-transforms/perspective-origin-006.html
 css/css-transforms/preserve3d-nested-perspective.html
 css/css-transforms/scale/svg-scale-004.html
 css/css-transforms/scale/svg-scale-008.html
@@ -817,6 +825,7 @@ css/css-transforms/transform-origin/svg-origin-relative-length-005.html
 css/css-transforms/transform-transformable-table.html
 css/css-transforms/transform-translatex-004.html
 css/css-transforms/transform3d-perspective-003.html
+css/css-transforms/transformed-rotateY-1.html
 css/css-transforms/transforms-rotate-translate-scale.html
 css/css-transforms/z-index-does-not-apply.html
 css/css-values/attr-color-invalid-cast.html
@@ -842,6 +851,7 @@ css/css-values/html-attr-case-insensitivity.html
 css/css-values/lh-unit-same-element-font-size-dependency.html
 css/css-values/min-length-percent-001.html
 css/css-values/vh-em-inherit.html
+css/css-values/vh-interpolate-pct.html
 css/css-values/vh-zero-support.html
 css/css-values/viewport-units-scrollbars-custom-001.html
 css/css-values/viewport-units-scrollbars-scroll-vw-002.html
@@ -854,6 +864,7 @@ css/selectors/has-style-sharing-pseudo-001.html
 css/selectors/has-style-sharing-pseudo-003.html
 css/selectors/has-style-sharing-pseudo-006.html
 css/selectors/not-default-ns-001.html
+css/selectors/not-links.html
 css/selectors/nth-child-and-nth-last-child.html
 css/selectors/nth-child-of-complex-selector-many-children.html
 css/selectors/nth-child-of-complex-selector.html

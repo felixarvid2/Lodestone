@@ -1,7 +1,13 @@
-//! 2D transform matrices (CSS Transforms 1): composition of the computed `transform` list of a
-//! box and `transform-origin` into one matrix in document coordinates.
+//! Transform matrices (CSS Transforms 1, 2): composition of the computed `transform` list of
+//! a box and `transform-origin` into a matrix in document coordinates. A matrix whose
+//! perspective row is not `0 0 0 1` (or a box under the `perspective` property of its
+//! parent) projects its plane through a homography (`Homography`).
+//!
+//! Deliberate limits: `transform-origin`'s z component is ignored; `transform-style:
+//! preserve-3d` is not supported (flat: parents flatten their children). A box with a
+//! corner on or behind the viewer plane (`w <= 0`) paints nothing.
 
-use lode_css::{ComputedStyle, LengthPercentage, TransformFunction};
+use lode_css::{ComputedStyle, LengthPercentage, TransformFunction, TransformOrigin};
 use lode_layout::Rect;
 
 /// Matrix entries `a`..`d` larger than this make the transform invalid (the box paints
@@ -207,7 +213,7 @@ pub fn function_matrix(f: &TransformFunction, w: f32, h: f32) -> Matrix {
         TransformFunction::Rotate(a) => Matrix::rotate(f64::from(a)),
         TransformFunction::Skew(x, y) => Matrix::skew(f64::from(x), f64::from(y)),
         // Orthographic projection (z dropped) of this function alone; lists with 3D
-        // functions are composed in 4x4 by `compose_4x4` instead.
+        // functions are composed in 4x4 by `matrix4` instead.
         TransformFunction::Matrix3d(m) => project(&m.map(f64::from)),
     }
 }
@@ -224,76 +230,456 @@ fn project(m: &[f64; 16]) -> Matrix {
     }
 }
 
-/// `a * b` for column-major 4x4 matrices: `b` applies first.
-fn mul4(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
-    let mut r = [0.0; 16];
-    for col in 0..4 {
-        for row in 0..4 {
-            r[col * 4 + row] = (0..4).map(|k| a[k * 4 + row] * b[col * 4 + k]).sum();
-        }
-    }
-    r
-}
-
 fn lift(m: Matrix) -> [f64; 16] {
     [
         m.a, m.b, 0.0, 0.0, m.c, m.d, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, m.e, m.f, 0.0, 1.0,
     ]
 }
 
-/// The 4x4 composition of a transform list (2D functions lifted), for a `w` x `h` border box.
-fn compose_4x4(functions: &[TransformFunction], w: f32, h: f32) -> [f64; 16] {
-    let mut m = lift(Matrix::IDENTITY);
+/// A column-major 4x4 matrix (the CSS `matrix3d()` order): `p' = M * p` for column vectors.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Matrix4 {
+    pub m: [f64; 16],
+}
+
+impl Matrix4 {
+    pub const IDENTITY: Matrix4 = Matrix4 {
+        m: [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ],
+    };
+
+    fn translate(x: f64, y: f64, z: f64) -> Matrix4 {
+        let mut m = Matrix4::IDENTITY;
+        (m.m[12], m.m[13], m.m[14]) = (x, y, z);
+        m
+    }
+
+    /// `self * o`: `o` applies first.
+    pub fn compose(self, o: Matrix4) -> Matrix4 {
+        let mut r = [0.0; 16];
+        for c in 0..4 {
+            for row in 0..4 {
+                r[c * 4 + row] = (0..4).map(|k| self.m[k * 4 + row] * o.m[c * 4 + k]).sum();
+            }
+        }
+        Matrix4 { m: r }
+    }
+
+    fn is_finite(&self) -> bool {
+        self.m.iter().all(|v| v.is_finite())
+    }
+
+    /// The z component of the normal of the plane transformed by this matrix (the
+    /// inverse-transpose applied to `(0, 0, 1, 0)`): the cofactor `C[2][2]`, the determinant
+    /// of the rows and columns 0, 1 and 3. Negative when the front face points away.
+    fn normal_z(&self) -> f64 {
+        let a = |r: usize, c: usize| self.m[c * 4 + r];
+        let m = [
+            a(0, 0),
+            a(0, 1),
+            a(0, 3),
+            a(1, 0),
+            a(1, 1),
+            a(1, 3),
+            a(3, 0),
+            a(3, 1),
+            a(3, 3),
+        ];
+        m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6])
+            + m[2] * (m[3] * m[7] - m[4] * m[6])
+    }
+}
+
+/// A projective map of the plane `z = 0` (3x3, row-major): `(x, y)` maps to
+/// `((a*x + b*y + c) / w, (d*x + e*y + f) / w)` with `w = g*x + h*y + i`. Points with
+/// `w <= 0` are on or behind the viewer plane and paint nothing.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Homography {
+    pub m: [f64; 9],
+}
+
+impl Homography {
+    pub const IDENTITY: Homography = Homography {
+        m: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+    };
+
+    pub fn from_f32(m: [f32; 9]) -> Homography {
+        Homography {
+            m: m.map(f64::from),
+        }
+    }
+
+    pub fn to_f32(self) -> [f32; 9] {
+        self.m.map(|v| v as f32)
+    }
+
+    fn from_matrix4(m: &Matrix4) -> Homography {
+        // Columns 0, 1 and 3 of the 4x4: the plane `z = 0` (column 2 is multiplied by 0).
+        let a = |row: usize, col: usize| m.m[col * 4 + row];
+        Homography {
+            m: [
+                a(0, 0),
+                a(0, 1),
+                a(0, 3),
+                a(1, 0),
+                a(1, 1),
+                a(1, 3),
+                a(3, 0),
+                a(3, 1),
+                a(3, 3),
+            ],
+        }
+    }
+
+    /// `self * o`: `o` applies first.
+    pub fn compose(self, o: Homography) -> Homography {
+        let mut r = [0.0; 9];
+        for row in 0..3 {
+            for c in 0..3 {
+                r[row * 3 + c] = (0..3).map(|k| self.m[row * 3 + k] * o.m[k * 3 + c]).sum();
+            }
+        }
+        Homography { m: r }
+    }
+
+    pub fn invert(self) -> Option<Homography> {
+        let m = self.m;
+        let det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6])
+            + m[2] * (m[3] * m[7] - m[4] * m[6]);
+        if !det.is_finite() || det.abs() < 1e-12 {
+            return None;
+        }
+        let inv = Homography {
+            m: [
+                (m[4] * m[8] - m[5] * m[7]) / det,
+                (m[2] * m[7] - m[1] * m[8]) / det,
+                (m[1] * m[5] - m[2] * m[4]) / det,
+                (m[5] * m[6] - m[3] * m[8]) / det,
+                (m[0] * m[8] - m[2] * m[6]) / det,
+                (m[2] * m[3] - m[0] * m[5]) / det,
+                (m[3] * m[7] - m[4] * m[6]) / det,
+                (m[1] * m[6] - m[0] * m[7]) / det,
+                (m[0] * m[4] - m[1] * m[3]) / det,
+            ],
+        };
+        inv.m.iter().all(|v| v.is_finite()).then_some(inv)
+    }
+
+    pub fn is_identity(self) -> bool {
+        self.m == Homography::IDENTITY.m
+    }
+
+    /// Whether entries are finite and bounded and the homography is invertible.
+    pub fn is_paintable(self) -> bool {
+        let m = self.m;
+        m.iter().all(|v| v.is_finite())
+            && [m[0], m[1], m[3], m[4], m[6], m[7]]
+                .iter()
+                .all(|v| v.abs() <= MAX_LINEAR)
+            && [m[2], m[5]].iter().all(|v| v.abs() <= MAX_TRANSLATION)
+            && self.invert().is_some()
+    }
+
+    /// Maps `(x, y)` with `w > 0`; `None` on or behind the viewer plane or not finite.
+    pub fn project(self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let m = self.m;
+        let w = m[6] * x + m[7] * y + m[8];
+        if w <= 0.0 || !w.is_finite() {
+            return None;
+        }
+        let px = (m[0] * x + m[1] * y + m[2]) / w;
+        let py = (m[3] * x + m[4] * y + m[5]) / w;
+        (px.is_finite() && py.is_finite()).then_some((px, py))
+    }
+
+    /// Maps a point through the inverse without requiring the forward denominator's sign
+    /// (for hit testing: the caller checks the sign of the inverse denominator).
+    pub fn project_inverse(self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let inv = self.invert()?;
+        let m = inv.m;
+        let w = m[6] * x + m[7] * y + m[8];
+        if w <= 0.0 || !w.is_finite() {
+            return None;
+        }
+        let px = (m[0] * x + m[1] * y + m[2]) / w;
+        let py = (m[3] * x + m[4] * y + m[5]) / w;
+        (px.is_finite() && py.is_finite()).then_some((px, py))
+    }
+
+    /// The bounding box `(x0, y0, x1, y1)` of the image of a rectangle, `None` when any
+    /// corner is on or behind the viewer plane (`w <= 0`), not finite or absurdly far.
+    pub fn bounds_of(self, x0: f64, y0: f64, x1: f64, y1: f64) -> Option<(f64, f64, f64, f64)> {
+        let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+        let mut out: Option<(f64, f64, f64, f64)> = None;
+        for (x, y) in corners {
+            let (px, py) = self.project(x, y)?;
+            out = Some(match out {
+                None => (px, py, px, py),
+                Some((a, b, c, d)) => (a.min(px), b.min(py), c.max(px), d.max(py)),
+            });
+        }
+        let (a, b, c, d) = out?;
+        (c.abs() <= MAX_TRANSLATION * 10.0
+            && d.abs() <= MAX_TRANSLATION * 10.0
+            && a.abs() <= MAX_TRANSLATION * 10.0
+            && b.abs() <= MAX_TRANSLATION * 10.0)
+            .then_some(out?)
+    }
+
+    /// The bounding box of the image of `rect`.
+    pub fn bounds_rect(self, rect: Rect) -> Option<Rect> {
+        let (x0, y0, x1, y1) = self.bounds_of(
+            f64::from(rect.x),
+            f64::from(rect.y),
+            f64::from(rect.x) + f64::from(rect.width),
+            f64::from(rect.y) + f64::from(rect.height),
+        )?;
+        let r = Rect {
+            x: x0 as f32,
+            y: y0 as f32,
+            width: (x1 - x0) as f32,
+            height: (y1 - y0) as f32,
+        };
+        [r.x, r.y, r.width, r.height]
+            .iter()
+            .all(|v| v.is_finite())
+            .then_some(r)
+    }
+
+    /// The bounding box of the part of `rect` (source coordinates) whose image is inside
+    /// `dest` (x0, y0, x1, y1) and has `w > 0`: a convex polygon clipped by five linear
+    /// half-planes. `None` when it is empty or not finite.
+    pub fn preimage_bounds(
+        self,
+        rect: Rect,
+        dest: (f64, f64, f64, f64),
+    ) -> Option<(f64, f64, f64, f64)> {
+        let (x0, y0) = (f64::from(rect.x), f64::from(rect.y));
+        let (x1, y1) = (x0 + f64::from(rect.width), y0 + f64::from(rect.height));
+        self.preimage_bounds_f64(x0, y0, x1, y1, dest)
+    }
+
+    /// [`Homography::preimage_bounds`] with source coordinates as f64.
+    pub fn preimage_bounds_f64(
+        self,
+        x0: f64,
+        y0: f64,
+        x1: f64,
+        y1: f64,
+        dest: (f64, f64, f64, f64),
+    ) -> Option<(f64, f64, f64, f64)> {
+        let (dx0, dy0, dx1, dy1) = dest;
+        if ![dx0, dy0, dx1, dy1].iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        if ![x0, y0, x1, y1].iter().all(|v| v.is_finite()) || x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let m = self.m;
+        let mut pts = vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+        let planes = [
+            (m[6], m[7], m[8]),
+            (m[0] - dx0 * m[6], m[1] - dx0 * m[7], m[2] - dx0 * m[8]),
+            (dx1 * m[6] - m[0], dx1 * m[7] - m[1], dx1 * m[8] - m[2]),
+            (m[3] - dy0 * m[6], m[4] - dy0 * m[7], m[5] - dy0 * m[8]),
+            (dy1 * m[6] - m[3], dy1 * m[7] - m[4], dy1 * m[8] - m[5]),
+        ];
+        for plane in planes {
+            pts = clip_polygon(pts, plane);
+            if pts.is_empty() {
+                return None;
+            }
+        }
+        if pts.len() < 3 {
+            return None;
+        }
+        let (mut a, mut b, mut c, mut d) = (pts[0].0, pts[0].1, pts[0].0, pts[0].1);
+        for (x, y) in &pts[1..] {
+            (a, b, c, d) = (a.min(*x), b.min(*y), c.max(*x), d.max(*y));
+        }
+        [a, b, c, d]
+            .iter()
+            .all(|v| v.is_finite())
+            .then_some((a, b, c, d))
+    }
+}
+
+fn clip_polygon(pts: Vec<(f64, f64)>, (a, b, c): (f64, f64, f64)) -> Vec<(f64, f64)> {
+    if pts.is_empty() {
+        return pts;
+    }
+    let mut out = Vec::with_capacity(pts.len() + 2);
+    for i in 0..pts.len() {
+        let p = pts[i];
+        let q = pts[(i + 1) % pts.len()];
+        let (dp, dq) = (a * p.0 + b * p.1 + c, a * q.0 + b * q.1 + c);
+        if dp >= 0.0 {
+            out.push(p);
+        }
+        if (dp >= 0.0) != (dq >= 0.0) {
+            let denom = dp - dq;
+            if denom != 0.0 {
+                let t = dp / denom;
+                out.push((p.0 + t * (q.0 - p.0), p.1 + t * (q.1 - p.1)));
+            }
+        }
+    }
+    out
+}
+
+/// The projection of a box's composed transform: an affine 2D matrix when the bottom row
+/// is `0 0 0 1`, else a homography.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum BoxTransform {
+    Affine(Matrix),
+    Projective(Homography),
+}
+
+impl BoxTransform {
+    pub fn is_identity(self) -> bool {
+        match self {
+            BoxTransform::Affine(m) => m.is_identity(),
+            BoxTransform::Projective(h) => h.is_identity(),
+        }
+    }
+
+    pub fn bounds_rect(self, rect: Rect) -> Option<Rect> {
+        match self {
+            BoxTransform::Affine(m) => m.bounds_rect(rect),
+            BoxTransform::Projective(h) => h.bounds_rect(rect),
+        }
+    }
+}
+
+/// The 4x4 matrix of a transform list applied around `origin` in `border_box`.
+pub fn matrix4(
+    functions: &[TransformFunction],
+    origin: &TransformOrigin,
+    border_box: Rect,
+) -> Option<Matrix4> {
+    if functions.is_empty() {
+        return Some(Matrix4::IDENTITY);
+    }
+    let (w, h) = (border_box.width, border_box.height);
+    let mut m = Matrix4::IDENTITY;
     for f in functions {
         let g = match f {
-            TransformFunction::Matrix3d(g) => g.map(f64::from),
-            f => lift(function_matrix(f, w, h)),
+            TransformFunction::Matrix3d(v) => Matrix4 {
+                m: v.map(f64::from),
+            },
+            f => Matrix4 {
+                m: lift(function_matrix(f, w, h)),
+            },
         };
-        m = mul4(&m, &g);
-    }
-    m
-}
-
-/// Whether the box's own transform turns its front face away from the viewer (CSS Transforms 2
-/// §11.1, `backface-visibility: hidden`): the z component of the transformed normal is
-/// negative, which for the orthographic projection used here is a negative determinant of the
-/// xy block of the composed 4x4 (so `rotateY(180deg)` and `scaleX(-1)` both face away). A
-/// degenerate (zero-determinant, edge-on) box faces the viewer.
-pub fn faces_away(style: &ComputedStyle) -> bool {
-    let m = compose_4x4(&style.transform, 0.0, 0.0);
-    m[0] * m[5] - m[1] * m[4] < 0.0
-}
-
-/// The transform of a box with border box `border_box` in document coordinates: the functions
-/// of `style.transform` composed left to right, applied around the point `transform-origin`
-/// names in the border box (CSS Transforms 1 §6, `transform-box: border-box`). `None` when the
-/// result is not invertible, not finite or absurdly large; such a box paints nothing.
-pub fn box_matrix(style: &ComputedStyle, border_box: Rect) -> Option<Matrix> {
-    layer_matrix(&style.transform, &style.transform_origin, border_box)
-}
-/// Motion layers and CPU painting use the same local coordinates and pivot.
-pub fn layer_matrix(
-    functions: &[TransformFunction],
-    origin: &lode_css::TransformOrigin,
-    border_box: Rect,
-) -> Option<Matrix> {
-    let (w, h) = (border_box.width, border_box.height);
-    let mut m = Matrix::IDENTITY;
-    if functions
-        .iter()
-        .any(|f| matches!(f, TransformFunction::Matrix3d(_)))
-    {
-        // z cannot be dropped per function: `rotateY() rotateX()` mixes it into x and y.
-        m = project(&compose_4x4(functions, w, h));
-    } else {
-        for f in functions {
-            m = m.compose(function_matrix(f, w, h));
-        }
+        m = m.compose(g);
     }
     let ox = f64::from(border_box.x) + resolve(&origin.x, w);
     let oy = f64::from(border_box.y) + resolve(&origin.y, h);
-    let full = Matrix::translate(ox, oy)
+    if ![ox, oy].iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let full = Matrix4::translate(ox, oy, 0.0)
         .compose(m)
-        .compose(Matrix::translate(-ox, -oy));
-    full.is_paintable().then_some(full)
+        .compose(Matrix4::translate(-ox, -oy, 0.0));
+    full.is_finite().then_some(full)
+}
+
+/// The 4x4 matrix of the `perspective` property of a box with `border_box` (CSS
+/// Transforms 2 §10): `T(origin) * perspective(d) * T(-origin)`, or `None` when the
+/// property is `none`.
+pub fn perspective_matrix4(style: &ComputedStyle, border_box: Rect) -> Option<Matrix4> {
+    let d = style.perspective?;
+    let (w, h) = (border_box.width, border_box.height);
+    let ox = f64::from(border_box.x) + resolve(&style.perspective_origin.x, w);
+    let oy = f64::from(border_box.y) + resolve(&style.perspective_origin.y, h);
+    if ![ox, oy].iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let d = f64::from(if d.is_finite() { d.max(1.0) } else { 1.0 });
+    let mut p = Matrix4::IDENTITY;
+    p.m[11] = -1.0 / d;
+    let full = Matrix4::translate(ox, oy, 0.0)
+        .compose(p)
+        .compose(Matrix4::translate(-ox, -oy, 0.0));
+    full.is_finite().then_some(full)
+}
+
+/// Projects a box's 4x4 transform to the plane `z = 0`, `None` when the result is not
+/// finite, not invertible or absurdly large.
+pub fn project_matrix(m: &Matrix4) -> Option<BoxTransform> {
+    let v = m.m;
+    if !v.iter().all(|x| x.is_finite()) {
+        return None;
+    }
+    let affine = v[3].abs() < 1e-12
+        && v[7].abs() < 1e-12
+        && v[11].abs() < 1e-12
+        && (v[15] - 1.0).abs() < 1e-12;
+    if affine {
+        let m = Matrix {
+            a: v[0],
+            b: v[1],
+            c: v[4],
+            d: v[5],
+            e: v[12],
+            f: v[13],
+        };
+        m.is_paintable().then_some(BoxTransform::Affine(m))
+    } else {
+        let h = Homography::from_matrix4(m);
+        h.is_paintable().then_some(BoxTransform::Projective(h))
+    }
+}
+
+/// Whether `m` turns the front face away (the z component of the transformed normal is
+/// negative; the inverse-transpose of the full 4x4 handles a perspective row).
+pub fn matrix4_faces_away(m: &Matrix4) -> bool {
+    if !m.is_finite() {
+        return false;
+    }
+    let z = m.normal_z();
+    z < 0.0 && z.abs() > 1e-12
+}
+
+/// Whether the box's own transform turns its front face away from the viewer (CSS Transforms
+/// 2 §11.1, `backface-visibility: hidden`). A degenerate (zero-determinant, edge-on) box
+/// faces the viewer.
+pub fn faces_away(style: &ComputedStyle) -> bool {
+    if style.transform.is_empty() {
+        return false;
+    }
+    match matrix4(
+        &style.transform,
+        &TransformOrigin::CENTER,
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+        },
+    ) {
+        Some(m) => matrix4_faces_away(&m),
+        None => false,
+    }
+}
+
+/// The affine projection of a box's transform, or `None` when it is projective or not
+/// paintable.
+pub fn box_matrix(style: &ComputedStyle, border_box: Rect) -> Option<Matrix> {
+    layer_matrix(&style.transform, &style.transform_origin, border_box)
+}
+
+/// Motion layers and CPU painting use the same local coordinates and pivot; only affine
+/// projections are returned (a projective group paints on the CPU).
+pub fn layer_matrix(
+    functions: &[TransformFunction],
+    origin: &TransformOrigin,
+    border_box: Rect,
+) -> Option<Matrix> {
+    let m = matrix4(functions, origin, border_box)?;
+    match project_matrix(&m)? {
+        BoxTransform::Affine(m) => Some(m),
+        BoxTransform::Projective(_) => None,
+    }
 }

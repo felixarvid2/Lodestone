@@ -3760,6 +3760,9 @@ fn compute_element_into(
                 SpecFn::TranslateZ(z) => TransformFunction::Matrix3d(
                     crate::transform::translate_z_matrix(clamp_length(z.resolve(&ctx))),
                 ),
+                SpecFn::Perspective(d) => TransformFunction::Matrix3d(
+                    crate::transform::perspective_matrix(clamp_length(d.resolve(&ctx))),
+                ),
             })
             .collect(),
         Act::Initial | Act::Value(_) => Vec::new(),
@@ -3767,6 +3770,19 @@ fn compute_element_into(
     s.transform_origin = match act(cascaded, Prop::TransformOrigin) {
         Act::Inherit => parent.transform_origin.clone(),
         Act::Value(Value::TransformOrigin(x, y)) => TransformOrigin {
+            x: resolve_lp(x, &ctx),
+            y: resolve_lp(y, &ctx),
+        },
+        Act::Initial | Act::Value(_) => TransformOrigin::CENTER,
+    };
+    s.perspective = match act(cascaded, Prop::Perspective) {
+        Act::Inherit => parent.perspective,
+        Act::Value(Value::Perspective(Some(d))) => Some(clamp_length(d.resolve(&ctx)).max(1.0)),
+        Act::Initial | Act::Value(_) => None,
+    };
+    s.perspective_origin = match act(cascaded, Prop::PerspectiveOrigin) {
+        Act::Inherit => parent.perspective_origin.clone(),
+        Act::Value(Value::PerspectiveOrigin(x, y)) => TransformOrigin {
             x: resolve_lp(x, &ctx),
             y: resolve_lp(y, &ctx),
         },

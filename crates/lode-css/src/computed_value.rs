@@ -108,8 +108,8 @@ use crate::{
     Hyphens, JustifyContent, LengthPercentage, LengthPercentageAuto, LineHeight, ListStylePosition,
     ListStyleType, ObjectFit, Overflow, OverflowWrap, PointerEvents, Position, SizeKeyword,
     TabSize, TextAlign, TextDecorationSkipInk, TextDecorationStyle, TextJustify, TextOrientation,
-    TextOverflow, TextTransform, TransformFunction, UnicodeBidi, UserSelect, VerticalAlign,
-    Visibility, WhiteSpaceCollapse, WordBreak, WritingMode,
+    TextOverflow, TextTransform, TransformFunction, TransformOrigin, UnicodeBidi, UserSelect,
+    VerticalAlign, Visibility, WhiteSpaceCollapse, WordBreak, WritingMode,
 };
 
 /// The used values of a box (CSSOM §6.5: `width`, `height`, the margins, the paddings and the
@@ -678,18 +678,22 @@ fn transform(s: &ComputedStyle, used: Option<&UsedValues>) -> String {
     format!("matrix({})", parts.join(", "))
 }
 
-fn transform_origin(s: &ComputedStyle, used: Option<&UsedValues>) -> String {
+fn origin_string(origin: &TransformOrigin, used: Option<&UsedValues>) -> String {
     let (w, h) = used.map_or((0.0, 0.0), |u| u.border_box);
     let one = |v: LengthPercentage, base: f32| match (used, v) {
         (Some(_), LengthPercentage::Percent(p)) => px(p / 100.0 * base),
         (Some(_), LengthPercentage::Calc(c)) => px(c.resolve(base)),
         (_, v) => lp(v),
     };
-    format!(
-        "{} {}",
-        one(s.transform_origin.x.clone(), w),
-        one(s.transform_origin.y.clone(), h)
-    )
+    format!("{} {}", one(origin.x.clone(), w), one(origin.y.clone(), h))
+}
+
+fn transform_origin(s: &ComputedStyle, used: Option<&UsedValues>) -> String {
+    origin_string(&s.transform_origin, used)
+}
+
+fn perspective_origin(s: &ComputedStyle, used: Option<&UsedValues>) -> String {
+    origin_string(&s.perspective_origin, used)
 }
 
 fn list_style_type(t: &ListStyleType) -> String {
@@ -1609,6 +1613,11 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("padding-right", |s, u| padding(s, u, 1)),
     ("padding-top", |s, u| padding(s, u, 0)),
     ("paint-order", |s, _| s.paint_order.to_css()),
+    ("perspective", |s, _| match s.perspective {
+        Some(d) => px(d),
+        None => "none".into(),
+    }),
+    ("perspective-origin", |s, u| perspective_origin(s, u)),
     ("pointer-events", |s, _| {
         match s.pointer_events {
             PointerEvents::Auto => "auto",
@@ -2334,6 +2343,7 @@ mod tests {
             ("line-height", "normal"),
             ("text-align", "start"),
             ("transform", "none"),
+            ("perspective", "none"),
             ("transition-property", "all"),
             ("transition-duration", "0s"),
             ("transition-timing-function", "ease"),
