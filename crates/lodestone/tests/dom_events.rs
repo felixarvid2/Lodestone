@@ -1868,6 +1868,21 @@ fn a_smooth_scroll_of_the_page_is_left_to_a_compositor_that_glides() {
         v.pump(now + Duration::from_millis(300));
         assert_eq!(v.scroll_y(), 200.);
         assert_eq!(v.paint_snapshot().expect("a page").glide, None);
+        // A glide handed over before the page stopped scrolling on the compositor is taken
+        // back by the view at the next paint.
+        let (mut v, _) = load(
+            true,
+            r#"<style>html{scroll-behavior:smooth}</style><section style="height:1300px"></section>"#,
+        );
+        v.set_compositor_glides(true);
+        v.paint_snapshot().expect("a page");
+        v.evaluate_script("scrollTo(0,200)");
+        v.evaluate_script("addEventListener('wheel', e => {}, {passive: false})");
+        assert_eq!(v.paint_snapshot().expect("a page").scroll_limit, None);
+        let now = Instant::now();
+        v.pump(now);
+        v.pump(now + Duration::from_millis(300));
+        assert_eq!(v.scroll_y(), 200.);
     })
 }
 

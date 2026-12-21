@@ -108,6 +108,12 @@ impl View {
                     ),
                 )
             };
+            if m.handed && !p.smooth.handoff {
+                // The page may no longer scroll on the compositor (the last paint said so):
+                // the view glides it from here after all.
+                m.handed = false;
+                m.start = None;
+            }
             let (start, from) = *m.start.get_or_insert((now, current));
             if m.handed {
                 // The compositor glides; done once the view has adopted the target.
