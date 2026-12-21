@@ -287,13 +287,18 @@ the compositor thread scrolls most of them itself.
 - **Which boxes** (`Page::scroll_layers`): a box the user can scroll vertically or sideways (a
   carousel) that can move, without scroll snapping or a `background-attachment: local` layer, and
   with nothing inside that is placed by the tree apart from its paint: a box with a bar (with
-  scrollbars on), one that keeps a wheel it cannot use (`overscroll-behavior` with nothing to
+  scrollbars on) in more than four scrollable boxes or in a box that clips between two of them,
+  one that keeps a wheel it cannot use (`overscroll-behavior` with nothing to
   scroll), one the user can scroll that is not such a box itself (the view takes its wheels), an
   `<iframe>`, the focused element (its caret), a sticky box (placed for the box's offset) or,
   when the page is painted for its offset, a `content-visibility: auto` box. A box inside such a box is one too, and moves with it (see
   "Boxes inside boxes"); one with nothing to scroll, such as a code block that fits, is content
   like any other. Not while an editing host has focus or in design mode. Others are painted
-  scrolled, as before.
+  scrolled, as before. With scrollbars on, the bars of a box inside scroll layers are painted
+  in their scroll groups after the page (`Bar::scrolls`, `Page::bar_scrolls`), cut to the
+  clips between them, so the thread moves them with the content; the view moves the pointer
+  into the same coordinates to hit them. A layer of the outer box's content above an inner
+  box's (its runs, those bars) takes a wheel only where it paints.
 - **Paint**: the tree leaves these boxes unscrolled (`lode_layout::apply_scroll` without them)
   and `lode_paint::build_display_list_with_layers` puts each run of their content (the block
   backgrounds, the inline content, each positioned descendant) in a `PushScroll` / `PopScroll`
@@ -390,9 +395,8 @@ the compositor thread scrolls most of them itself.
 Limits: the thread does not snap a box. Of a diagonal wheel that moves a box on one axis only,
 the vertical part goes on to the boxes around it and the page (a diagonal stroke over a carousel
 scrolls both) but a sideways part is dropped; a sideways wheel at a box's end goes to the view.
-A box inside a transform or another offscreen group in a scroll layer, a rounded one with a
-scrollport over 2048 device px, and with scrollbars on a box with a box inside it, still hand
-their wheels to the view.
+A box inside a transform or another offscreen group in a scroll layer and a rounded one with a
+scrollport over 2048 device px still hand their wheels to the view.
 
 ## Damage tracking
 
@@ -530,8 +534,8 @@ comes out of system memory.
 
 ## Next steps
 
-1. **More off-thread scrolling**: the frames and boxes that still go to the view (frames with
-   scrolling boxes or frames inside, a box with one inside with scrollbars on).
+1. **More off-thread scrolling**: the frames that still go to the view (frames with scrolling
+   boxes or frames inside).
 2. **The remaining sticky boxes** (in transformed boxes, which need layers with a transform,
    and nesting deeper than four) on the compositor, and horizontal scrolling there.
 3. **Backdrops over moving layers**: frosted fixed and sticky layers are live layers (see

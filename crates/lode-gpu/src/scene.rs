@@ -490,9 +490,18 @@ impl Scene {
                     }
                     // A box inside this one, below, under the point: this layer takes the
                     // point only where it paints.
+                    // (By the boxes: one box's content can be in several scroll groups, its
+                    // runs and the bars of the boxes inside it.)
+                    let nodes = |l: &Layer| {
+                        l.scrolls
+                            .iter()
+                            .map(|&j| self.scroll_item(j).map(|s| s.node))
+                            .collect::<Vec<_>>()
+                    };
+                    let own = nodes(l);
                     let inner_below = layers[..i].iter().enumerate().any(|(k, b)| {
                         b.scrolls.len() > l.scrolls.len()
-                            && b.scrolls.starts_with(&l.scrolls)
+                            && nodes(b).starts_with(&own)
                             && self
                                 .scroll_clip_at(k, boxes)
                                 .is_some_and(|c| inside(c, px, py))

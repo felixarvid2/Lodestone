@@ -1506,6 +1506,91 @@ fn a_box_in_a_scrollable_box_scrolls_with_it_on_the_compositor() {
     }
 }
 
+#[test]
+fn a_box_with_a_bar_in_a_scrollable_box_scrolls_with_it_on_the_compositor() {
+    // With the window's bars on, the inner box's bar is painted in the pane's scroll group, so
+    // the pane is still a layer, and the thread moves the bar with its content.
+    let mut v = view_with_bars(320, 260, &nested_page(""));
+    let bars = v.scrollbars();
+    assert_eq!(
+        bars.len(),
+        3,
+        "the inner box's, the pane's and the page's: {bars:?}"
+    );
+    let (commit, vp) = commit_with_thumb(&mut v);
+    let scene = commit.scene.clone();
+    assert_eq!(scene.plan().mode, Mode::Threaded);
+    let chains: Vec<Vec<lode_gpu::NodeId>> = (0..scene.plan().layers.len())
+        .map(|i| scene.scroll_chain(i).iter().map(|s| s.node).collect())
+        .filter(|c: &Vec<_>| !c.is_empty())
+        .collect();
+    let deep = chains
+        .iter()
+        .find(|c| c.len() == 2)
+        .unwrap_or_else(|| panic!("{chains:?}"))
+        .clone();
+    let (pane, boxed) = (deep[0], deep[1]);
+    // The inner box's bar is in a layer the pane moves.
+    assert!(
+        chains.iter().filter(|c| c.as_slice() == [pane]).count() >= 2,
+        "{chains:?}"
+    );
+    let t = CompositorThread::spawn(
+        compositor(),
+        Output::Offscreen,
+        (vp.width, vp.height),
+        Arc::new(|| {}),
+    )
+    .expect("the threads start");
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    let first = complete_frame(&t, 0, &mut scrolled);
+    assert_same(&first, &cpu(&mut v), 1, "first frame");
+    // The pane's own bar (x 288..300) is outside its group: the view paints its thumb again
+    // where the compositor's frame still has the old one.
+    let check = |t: &CompositorThread, v: &mut View, what: &str| {
+        t.redraw();
+        let frame = complete_frame(t, 0, &mut Vec::new());
+        let want = cpu(v);
+        let (bar, rest): (Vec<_>, Vec<_>) = differences(&frame, &want, 1, EDGE)
+            .into_iter()
+            .partition(|(x, ..)| (286..302).contains(x));
+        assert!(rest.len() <= OUTLIERS, "{what}: {rest:?}");
+        assert!(
+            bar.len() <= 400,
+            "{what}: the pane's bar differs: {}",
+            bar.len()
+        );
+    };
+    // Over the inner box, its bar's layer above takes the wheel only where it paints.
+    let boxes: std::collections::HashMap<_, _> = [(pane, (0, 40))].into_iter().collect();
+    let at = scene.scroll_layer_at(100, 60, (0, 0), &boxes);
+    let at = at.map(|i| {
+        scene
+            .scroll_chain(i)
+            .iter()
+            .map(|s| s.node)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(at, Some(vec![pane, boxed]));
+    t.wheel_at(270, 120, 40);
+    assert_eq!(box_scrolled_to(&t), (pane, (0, 40)));
+    v.scroll_layer_to(pane, 0.0, 40.0);
+    check(&t, &mut v, "the pane scrolled");
+    // The inner box's own bar is outside its group, which the view paints again too.
+    t.wheel_at(100, 60, 30);
+    assert_eq!(box_scrolled_to(&t), (boxed, (0, 30)));
+    v.scroll_layer_to(boxed, 0.0, 30.0);
+    // A press on the moved bar finds it where the screen shows it.
+    let inner = v
+        .scrollbars()
+        .into_iter()
+        .find(|b| b.owner.is_some() && b.track.width < 20.0 && b.track.x < 250.0)
+        .expect("the inner box's bar");
+    assert!(inner.track.y >= 39.0 && inner.track.y <= 41.0, "{inner:?}");
+    assert!(scrolled.is_empty(), "{scrolled:?}");
+}
+
 /// An iframe at (20, 20) whose document (a band, a gradient with text, wider than the frame)
 /// scrolls both ways, above a long page.
 const FRAME_PAGE: &str = "<!doctype html><body style='margin:0'>\

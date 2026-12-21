@@ -512,8 +512,8 @@ fn a_box_that_scrolls_sideways_is_painted_unscrolled_too() {
 }
 
 /// A scrollable box inside another is a scroll group inside the outer one's: each moves what
-/// is painted and hit, and the outer one carries the inner one along. With scrollbars shown
-/// (the inner box's bar is painted where the tree has it), the outer box paints scrolled.
+/// is painted and hit, and the outer one carries the inner one along. With scrollbars shown,
+/// the inner box's bar is painted in the outer one's scroll group and moves with it too.
 #[test]
 fn a_scrollable_box_inside_another_is_a_scroll_group_in_it() {
     let html = "<body style='margin:0'><div id=b style='overflow:auto;height:150px'>\
@@ -547,18 +547,70 @@ fn a_scrollable_box_inside_another_is_a_scroll_group_in_it() {
     assert_eq!(offset(&mut v, "c"), Some((0.0, 200.0)));
     wheel(&mut v, 50.0, 20.0, 0.0, 30.0);
     assert_eq!(offset(&mut v, "b"), Some((0.0, 90.0)));
-    // With scrollbars, only the inner box is a scroll group.
+    // With scrollbars, both are scroll groups still.
     let engine = Engine::new(EngineConfig {
         show_scrollbars: true,
         ..EngineConfig::default()
     });
     let mut v = engine.create_view(cfg(200), Box::new(AllowAll));
-    v.load_html(html, Url::parse("https://example.test/").unwrap());
+    // Narrower, so that the three bars are apart.
+    let html = html
+        .replace("height:150px'", "height:150px;width:170px'")
+        .replace("height:100px'>", "height:100px;width:140px'>");
+    v.load_html(&html, Url::parse("https://example.test/").unwrap());
     v.drain_events();
     let (b, c) = (handle(&mut v, "b").index(), handle(&mut v, "c").index());
     let groups = scroll_groups(&mut v);
-    assert!(groups.iter().all(|&(n, _)| n != b), "{groups:?}");
+    assert!(groups.iter().any(|&(n, _)| n == b), "{groups:?}");
     assert!(groups.iter().any(|&(n, _)| n == c), "{groups:?}");
+    let inner_bar = |v: &View| {
+        v.scrollbars()
+            .into_iter()
+            .find(|bar| bar.owner.map(|o| o.index()) == Some(c))
+            .expect("the inner box's bar")
+    };
+    // The inner box scrolled to its end, then the outer one below it: the inner box's bar
+    // goes along, and is shown and painted where the box is (its thumb over the blue).
+    wheel(&mut v, 50.0, 50.0, 0.0, 200.0);
+    assert_eq!(offset(&mut v, "c"), Some((0.0, 200.0)));
+    let before = inner_bar(&v);
+    wheel(&mut v, 50.0, 120.0, 0.0, 60.0);
+    assert_eq!(offset(&mut v, "b"), Some((0.0, 60.0)));
+    let after = inner_bar(&v);
+    assert_eq!(after.thumb.y, before.thumb.y - 60.0, "{before:?} {after:?}");
+    let groups = scroll_groups(&mut v);
+    assert!(
+        groups.iter().filter(|&&(n, _)| n == b).count() >= 2,
+        "{groups:?}"
+    );
+    let f = v.render();
+    let (tx, ty) = (
+        (after.thumb.x + after.thumb.width / 2.0) as u32,
+        (after.thumb.y + after.thumb.height / 2.0) as u32,
+    );
+    assert!(after.thumb.y > 0.0, "{after:?}");
+    assert_ne!(px(&f, tx, ty), BLUE, "the thumb at ({tx}, {ty})");
+    assert_eq!(px(&f, tx - 20, ty), BLUE);
+    // Dragging the thumb there scrolls the inner box back.
+    v.send_input(InputEvent::PointerDown {
+        x: tx as f32,
+        y: ty as f32,
+        button: lodestone::PointerButton::Primary,
+        modifiers: Modifiers::default(),
+    });
+    v.send_input(InputEvent::PointerMove {
+        x: tx as f32,
+        y: ty as f32 - 20.0,
+    });
+    v.send_input(InputEvent::PointerUp {
+        x: tx as f32,
+        y: ty as f32 - 20.0,
+        button: lodestone::PointerButton::Primary,
+        modifiers: Modifiers::default(),
+    });
+    let (_, y) = offset(&mut v, "c").expect("an offset");
+    assert!(y < 200.0, "the drag scrolled the inner box: {y}");
+    assert_eq!(offset(&mut v, "b"), Some((0.0, 60.0)));
 }
 
 /// Boxes whose content the tree places apart from the paint (a scrollable box the view scrolls,
