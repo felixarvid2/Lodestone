@@ -279,7 +279,7 @@ pub(crate) struct Loader {
     waiting: HashMap<NodeId, Pending>,
     /// Asynchronous scripts started while `MAX_PENDING` others were waiting: their fetch is
     /// submitted when one of those is taken. They count toward `MAX_REQUESTS`.
-    queued: VecDeque<Queued>,
+    queued: VecDeque<Box<Queued>>,
     /// Why the last [`Loader::start`] refused its script, when a cap was the reason.
     refusal: Option<String>,
     /// When to submit `queued` again after the pool was busy.
@@ -421,12 +421,12 @@ impl Loader {
                 self.hub.wake();
             }
         } else {
-            self.queued.push_back(Queued {
+            self.queued.push_back(Box::new(Queued {
                 id,
                 request,
                 req,
                 asynchronous,
-            });
+            }));
             self.fill();
         }
         if !asynchronous {
@@ -440,7 +440,7 @@ impl Loader {
 
     /// Fetches `queued` on the pool and waits on it. A busy pool gives it back; a pool that
     /// cannot run anything fails it like a fetch that failed.
-    fn submit(&mut self, queued: Queued) -> Result<(), Queued> {
+    fn submit(&mut self, queued: Box<Queued>) -> Result<(), Box<Queued>> {
         let token = CancelToken::new();
         let (tx, hub, cancel) = (self.tx.clone(), self.hub.clone(), token.clone());
         let (id, asynchronous) = (queued.id, queued.asynchronous);
