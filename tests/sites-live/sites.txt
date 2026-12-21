@@ -1,0 +1,61 @@
+# M6 live-site corpus (docs/M6_EXIT_TEST.md, gate 2): 50 public sites, one task each.
+# Format: id | category | URL | task. Categories and counts are fixed by the exit test:
+# 10 news, 10 docs, 8 shop, 6 reference, 6 search (search or forum), 5 login, 5 gov.
+# A site that disappears, or that refuses every automated client, is replaced by one of the
+# same category; note the change at the end of this file with the date and the reason.
+001 | news | https://www.bbc.com/news | Open the first headline; the article shows its headline and text.
+002 | news | https://www.aljazeera.com/ | Open the first headline; the article shows its headline and text.
+003 | news | https://www.svt.se/nyheter/ | Open the first headline; the article shows its headline and text.
+004 | news | https://www.lemonde.fr/ | Open the first headline; the article shows its headline and text.
+005 | news | https://arstechnica.com/ | Open the first headline; the article shows its headline and text.
+006 | news | https://www.theverge.com/ | Open the first headline; the article shows its headline and text.
+007 | news | https://www.dw.com/en/ | Open the first headline; the article shows its headline and text.
+008 | news | https://www.nrk.no/ | Open the first headline; the article shows its headline and text.
+009 | news | https://www.tagesschau.de/ | Open the first headline; the article shows its headline and text.
+010 | news | https://www.cbc.ca/news | Open the first headline; the article shows its headline and text.
+011 | docs | https://developer.mozilla.org/en-US/docs/Web/HTML | Follow the link to the HTML elements reference; its heading shows.
+012 | docs | https://doc.rust-lang.org/std/ | Search for "HashMap" in the page's search field; the result list links std::collections::HashMap.
+013 | docs | https://docs.python.org/3/ | Follow "Library Reference"; its heading shows.
+014 | docs | https://nodejs.org/docs/latest/api/ | Follow the "File system" link; its heading shows.
+015 | docs | https://react.dev/learn | Follow "Thinking in React" in the sidebar; its heading shows.
+016 | docs | https://kubernetes.io/docs/home/ | Follow "Concepts"; its heading shows.
+017 | docs | https://go.dev/doc/ | Follow "Effective Go"; its heading shows.
+018 | docs | https://docs.github.com/en | Follow "Get started"; its heading shows.
+019 | docs | https://www.postgresql.org/docs/current/ | Follow "SQL Commands"; the command list shows.
+020 | docs | https://learn.microsoft.com/en-us/dotnet/ | Follow the first "Learn to code" or "Get started" link; its heading shows.
+021 | shop | https://www.ikea.com/se/sv/ | Open a product from the front page; its name and price show; add it to the cart (no purchase).
+022 | shop | https://store.steampowered.com/ | Open a game from the front page; its name and price show; add it to the cart (no purchase).
+023 | shop | https://www.apple.com/store | Open a product page; its name and price show.
+024 | shop | https://www.target.com/ | Search for "mug"; open a result; its name and price show; add it to the cart (no purchase).
+025 | shop | https://www.webhallen.com/se | Search for "mus"; open a result; its name and price show; add it to the cart (no purchase).
+026 | shop | https://www.biltema.se/ | Search for "lampa"; open a result; its name and price show; add it to the cart (no purchase).
+027 | shop | https://www.kjell.com/se/ | Search for "kabel"; open a result; its name and price show; add it to the cart (no purchase).
+028 | shop | https://www.elgiganten.se/ | Search for "mus"; open a result; its name and price show; add it to the cart (no purchase).
+029 | reference | https://en.wikipedia.org/wiki/Web_browser | Follow the "History" entry in the contents; the section heading scrolls into view.
+030 | reference | https://sv.wikipedia.org/wiki/Webbl%C3%A4sare | Search for "Mosaic" with the site's search field; the article shows.
+031 | reference | https://www.merriam-webster.com/dictionary/browser | The definition shows; search for "engine"; its definition shows.
+032 | reference | https://www.wikidata.org/wiki/Q6368 | The item's statements show; follow the "instance of" value; its page shows.
+033 | reference | https://plato.stanford.edu/entries/computing-history/ | Follow the first entry in the table of contents; the section shows.
+034 | reference | https://www.dictionary.com/browse/browser | The definition shows; search for "engine"; its definition shows.
+035 | search | https://www.bing.com/ | Search for "lodestone"; a result list shows.
+036 | search | https://www.mojeek.com/ | Search for "lodestone"; a result list shows.
+037 | search | https://news.ycombinator.com/ | Open the comments of the first story; the comment tree shows.
+038 | search | https://lobste.rs/ | Open the comments of the first story; the comments show.
+039 | search | https://users.rust-lang.org/ | Open the first topic; its posts show.
+040 | search | https://discuss.python.org/ | Open the first topic; its posts show.
+041 | login | https://www.linkedin.com/login | Submit the form empty; a validation message shows (no account is used).
+042 | login | https://discord.com/login | Submit the form empty; a validation message shows (no account is used).
+043 | login | https://accounts.spotify.com/en/login | Submit the form empty; a validation message shows (no account is used).
+044 | login | https://www.dropbox.com/login | Submit the form empty; a validation message shows (no account is used).
+045 | login | https://login.yahoo.com/ | Submit the form empty; a validation message shows (no account is used).
+046 | gov | https://www.gov.uk/ | Search for "passport"; a result list shows.
+047 | gov | https://www.usa.gov/ | Follow a topic link; its heading shows.
+048 | gov | https://www.skatteverket.se/ | Search for "deklaration"; a result list shows.
+049 | gov | https://www.krisinformation.se/ | Follow a link to a current-events page; its heading shows.
+050 | gov | https://europa.eu/ | Follow a link to a topic page; its heading shows.
+# Changes:
+# 2026-12-21: first list. Before it was checked in, these candidates answered 403 or 429 to a
+# plain client from a cloud host and were replaced in their category: theguardian.com,
+# apnews.com, npr.org (news); adlibris.com, lego.com, zalando.se, clasohlson.com (shop);
+# britannica.com (reference); duckduckgo.com, stackoverflow.com (search); github.com/login,
+# gitlab.com, codeberg.org (login).

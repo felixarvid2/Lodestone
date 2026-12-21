@@ -32,9 +32,23 @@
         if (!finite(n) || n < 0) throw new Invalid("Invalid time");
         return n;
     }
+    // The read-only attributes of PerformanceTiming. Lodestone keeps no navigation timing
+    // values, so only navigationStart (time 0) resolves; the others act as "not yet happened".
+    const timing = new Set(["navigationStart", "unloadEventStart", "unloadEventEnd",
+        "redirectStart", "redirectEnd", "fetchStart", "domainLookupStart", "domainLookupEnd",
+        "connectStart", "connectEnd", "secureConnectionStart", "requestStart", "responseStart",
+        "responseEnd", "domLoading", "domInteractive", "domContentLoadedEventStart",
+        "domContentLoadedEventEnd", "domComplete", "loadEventStart", "loadEventEnd"]);
+    const has = Function.call.bind(Set.prototype.has);
+    const window = () => typeof document !== "undefined";
     function resolve(value) {
         if (typeof value === "number") return time(value);
         const name = string(value);
+        if (has(timing, name)) {
+            if (!window()) throw new Invalid("Navigation timing names need a window");
+            if (name === "navigationStart") return 0;
+            throw new Exception(`${name} has no value`, "InvalidAccessError");
+        }
         for (let i = entries.length - 1; i >= 0; --i) {
             const e = entries[i];
             if (e.entryType === "mark" && e.name === name) return e.startTime;
@@ -49,7 +63,10 @@
         return store(name, "mark", start === undefined ? now() : time(start), 0, detail, record);
     }
     function mark(name, options = undefined) {
-        return buildMark(required(name, arguments.length), options, true);
+        name = required(name, arguments.length);
+        if (window() && has(timing, name))
+            throw new Exception(`${name} is a navigation timing name`, "SyntaxError");
+        return buildMark(name, options, true);
     }
     function measure(name, from = undefined, to = undefined) {
         name = required(name, arguments.length);
@@ -112,5 +129,10 @@
         define(performance, { [key]: {__proto__: null, value: methods[key], configurable: true, writable: true} });
     // The DOM constructor uses the same conversions, limits and clone
     // operation but never records the result in the User Timing buffer.
-    return (name, options) => buildMark(string(name), options, false);
+    return (name, options) => {
+        name = string(name);
+        if (window() && has(timing, name))
+            throw new Exception(`${name} is a navigation timing name`, "SyntaxError");
+        return buildMark(name, options, false);
+    };
 })(performance);

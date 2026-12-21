@@ -39,8 +39,10 @@ pub const MAX_HEADER_BYTES: usize = 16 * 1024;
 pub const MAX_POLICIES: usize = 16;
 /// Directives per policy; a policy with more is a block-all policy.
 pub const MAX_DIRECTIVES: usize = 32;
-/// Source expressions per directive; a directive with more is `'none'`.
-pub const MAX_SOURCES: usize = 64;
+/// Source expressions per directive; a directive with more is `'none'`. Real policies list
+/// many hosts (Wikipedia's `script-src` has about 90), so the cap is well above that; a list
+/// this long still fits in [`MAX_HEADER_BYTES`].
+pub const MAX_SOURCES: usize = 1024;
 /// Longest single token (source expression, nonce); a directive containing a longer one is
 /// `'none'`.
 pub const MAX_TOKEN_BYTES: usize = 1024;
@@ -1575,6 +1577,12 @@ mod tests {
         // At the caps it still works.
         let ok = format!("img-src {}", vec!["https://a.test"; MAX_SOURCES].join(" "));
         assert!(img(&csp(&ok), "https://a.test/x"));
+        // A long list of hosts like a large site's (here 120) is a policy, not a block-all.
+        let hosts: Vec<String> = (0..120).map(|i| format!("*.site{i}.test")).collect();
+        let long = format!("img-src 'self' {}", hosts.join(" "));
+        assert!(img(&csp(&long), "https://a.test/x"));
+        assert!(img(&csp(&long), "https://cdn.site119.test/x"));
+        assert!(!img(&csp(&long), "https://other.test/x"));
     }
 
     #[test]
@@ -1705,7 +1713,7 @@ mod tests {
             "https://b.test/",
             &["https://a.test/"]
         ));
-        let many: Vec<String> = (0..70).map(|i| format!("h{i}.test")).collect();
+        let many: Vec<String> = (0..=MAX_SOURCES).map(|i| format!("h{i}.test")).collect();
         let c = csp(&format!("frame-ancestors {}", many.join(" ")));
         assert!(!ancestors(&c, "https://b.test/", &["https://h0.test/"]));
         let dirs: Vec<String> = (0..40).map(|i| format!("x{i} y")).collect();

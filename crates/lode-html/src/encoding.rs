@@ -548,6 +548,16 @@ pub fn decode_with_encoding_hint(bytes: &[u8], hint: Option<Encoding>) -> (Strin
     (decode_as(&bytes[bom_len..], encoding), encoding)
 }
 
+/// Decodes `bytes` by Encoding "decode": a UTF-8, UTF-16LE or UTF-16BE BOM picks the encoding
+/// (and is removed), otherwise `fallback`. Returns the text and the encoding that was used.
+/// Never fails: malformed input becomes U+FFFD. Classic scripts decode this way, with the
+/// HTTP charset or the element's and document's encoding as `fallback`.
+pub fn decode_with_bom(bytes: &[u8], fallback: Encoding) -> (String, Encoding) {
+    let (bom, bom_len) = sniff_bom(bytes);
+    let encoding = bom.unwrap_or(fallback);
+    (decode_as(&bytes[bom_len..], encoding), encoding)
+}
+
 /// Decodes `body` (no BOM) as `encoding`. Never fails: malformed input becomes U+FFFD.
 pub fn decode_as(body: &[u8], encoding: Encoding) -> String {
     match encoding {
@@ -952,6 +962,26 @@ mod tests {
         assert_eq!(dec(b""), (String::new(), Encoding::Utf8));
         assert_eq!(dec(b"plain"), ("plain".into(), Encoding::Utf8));
         assert_eq!(dec("é".as_bytes()), ("é".into(), Encoding::Utf8));
+    }
+
+    #[test]
+    fn decode_with_bom_uses_the_fallback_without_a_bom() {
+        use super::decode_with_bom;
+        let w = Encoding::Windows1252;
+        assert_eq!(decode_with_bom(b"caf\xE9", w), ("café".into(), w));
+        // A BOM wins over the fallback and is stripped; a meta is not looked at.
+        assert_eq!(
+            decode_with_bom(b"\xEF\xBB\xBFcaf\xC3\xA9", w),
+            ("café".into(), Encoding::Utf8)
+        );
+        assert_eq!(
+            decode_with_bom(b"\xFE\xFF\x00a", w),
+            ("a".into(), Encoding::Utf16Be)
+        );
+        assert_eq!(
+            decode_with_bom(b"<meta charset=koi8-r>", Encoding::Utf8).1,
+            Encoding::Utf8
+        );
     }
 
     #[test]

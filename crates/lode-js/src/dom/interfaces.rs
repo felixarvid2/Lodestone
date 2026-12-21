@@ -268,6 +268,11 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         event_handlers::handler_members(b);
     })?;
     let xml_document = define(ctx, "XMLDocument", Some(&document), |_| {})?;
+    // An HTML document's prototype; its members are all on `Document.prototype`.
+    let html_document = define(ctx, "HTMLDocument", Some(&document), |_| {})?;
+    // The prototype of the global object (`window instanceof Window`); its members are own
+    // properties of the global.
+    let window = define(ctx, "Window", Some(&event_target), |_| {})?;
     let fragment = define(ctx, "DocumentFragment", Some(&node), |b| {
         node::parent_members(b);
         lookup::fragment_members(b);
@@ -313,6 +318,8 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         comment: comment.proto,
         document: document.proto,
         xml_document: xml_document.proto,
+        html_document: html_document.proto,
+        window: window.proto,
         doctype: doctype.proto,
         fragment: fragment.proto,
         template: template.proto,

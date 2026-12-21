@@ -297,7 +297,7 @@ fn prototype_chains_and_instanceof() {
             "!(com instanceof Text)",
             "document instanceof Document && document instanceof Node && !(document instanceof Element)",
             "dt instanceof DocumentType && dt instanceof Node && dt.nodeType === 10",
-            "Object.getPrototypeOf(document) === Document.prototype",
+            "Object.getPrototypeOf(document) === HTMLDocument.prototype && Object.getPrototypeOf(HTMLDocument.prototype) === Document.prototype",
             // Members sit on the right prototype and nowhere else.
             "Node.prototype.hasOwnProperty('nodeType') && !Element.prototype.hasOwnProperty('nodeType')",
             "Element.prototype.hasOwnProperty('getAttribute') && !HTMLElement.prototype.hasOwnProperty('getAttribute')",

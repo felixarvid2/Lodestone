@@ -46,7 +46,7 @@
 //! # Not supported (yet)
 //! * SVG and MathML layout and rendering (the elements are parsed but laid out
 //!   as ordinary boxes).
-//! * Encoding sniffing is partial, see [`encoding`]: BOM, HTTP charset (`decode_with_encoding_hint`)
+//! * Encoding sniffing is partial, see [`encoding`]: BOM, HTTP charset (`decode_with_encoding_hint`; `decode_with_bom` for classic scripts)
 //!   and `<meta>` prescan for UTF-8, UTF-16, the WHATWG single-byte and multi-byte encodings
 //!   (decoders only, no encoders); the late "change the encoding" algorithm is not supported.
 //! * Template contents are a [`lode_dom::NodeData::TemplateContents`] node in

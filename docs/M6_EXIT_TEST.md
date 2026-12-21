@@ -105,6 +105,21 @@ On the same machine as Chromium, over the live corpus:
   rule that Windows starts no later than M6).
 - **Pass:** that CI job is green on the tested commit.
 
+## Status
+
+Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
+checked on the tested commit.
+
+- 2026-12-21: gate 8 has its CI job (`windows` in `ci.yml`): the workspace builds on
+  `windows-latest` and 2881 unit tests across 18 binaries pass. Gate 2 has its list and runner
+  ([tests/sites-live](../tests/sites-live/README.md)). A development run from an agent
+  container found the CSP source cap (fixed) and two sandbox limits that block the gate:
+  cross-origin subresources, and top-level redirects to another origin. Gate 4: the
+  `Content-Type` charset now covers external classic scripts (documents and style sheets
+  already had it), with tests. Cookies can be kept across runs (`CookieJar::save` / `load`,
+  `lode-shell --cookie-file`), in one process only; the sandboxed network process has no jar
+  yet.
+
 ## Not part of M6
 
 The following are left to later milestones: Windows and macOS releases with a sandbox (M8);

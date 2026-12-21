@@ -4369,6 +4369,7 @@ impl View {
                 // `blob:` scripts resolve in the document's own store.
                 if let Some(loader) = host.loader.as_mut() {
                     loader.set_blobs(fetch.blob_store());
+                    loader.set_encoding(encoding);
                 }
                 if let Some(modules) = host.modules.as_mut() {
                     modules.set_blobs(fetch.blob_store());

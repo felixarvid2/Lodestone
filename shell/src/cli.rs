@@ -39,6 +39,10 @@ Options:
                   makes no network access and an http(s) URL is refused
   --cookies       With --allow-network: keep cookies in memory for this run (RFC 6265bis;
                   third-party cookies are blocked; nothing is written to disk)
+  --cookie-file <path>
+                  With --allow-network: like --cookies, and keep the persistent cookies in
+                  this file across runs (read at start, written at exit; it holds login
+                  sessions, so it is created readable by the owner only)
   --no-cache      With --allow-network: turn the in-memory HTTP cache off (the cache
                   follows RFC 9111 as a private cache; reload revalidates; at most 8 MiB
                   per response and 64 MiB in total; nothing is written to disk)
@@ -97,6 +101,9 @@ pub struct Options {
     pub allow_network: bool,
     /// `--cookies`: the `HttpFetcher` gets an in-memory cookie jar (needs `--allow-network`).
     pub cookies: bool,
+    /// `--cookie-file`: the persistent cookies are read from and written to this file (implies
+    /// `cookies`).
+    pub cookie_file: Option<PathBuf>,
     /// `--no-cache`: no HTTP memory cache around the fetcher (needs `--allow-network`).
     pub no_cache: bool,
     /// `--bench`: element count of the generated page.
@@ -140,6 +147,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     let mut wait_ms = None;
     let mut allow_network = false;
     let mut cookies = false;
+    let mut cookie_file = None;
     let mut no_cache = false;
     let mut bench = None;
     let mut bench_iterations = None;
@@ -187,6 +195,10 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             "--wait" => wait_ms = Some(number(value(&mut it, "--wait")?, "--wait")?),
             "--allow-network" => allow_network = true,
             "--cookies" => cookies = true,
+            "--cookie-file" => {
+                cookie_file = Some(PathBuf::from(value(&mut it, "--cookie-file")?));
+                cookies = true;
+            }
             "--no-cache" => no_cache = true,
             "--bench" => {
                 // The count is optional: only a purely numeric next argument is taken.
@@ -352,6 +364,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         wait_ms,
         allow_network,
         cookies,
+        cookie_file,
         no_cache,
         bench,
         bench_iterations: bench_iterations.unwrap_or(bench::DEFAULT_ITERATIONS),
@@ -511,6 +524,28 @@ mod tests {
         };
         assert!(!o.cookies);
         assert!(parse(&args(&["--cookies", "http://a.test/"])).is_err());
+        let Command::Run(o) = parse(&args(&[
+            "--allow-network",
+            "--cookie-file",
+            "c.txt",
+            "http://a.test/",
+        ]))
+        .unwrap() else {
+            panic!()
+        };
+        assert!(o.cookies);
+        assert_eq!(o.cookie_file, Some(PathBuf::from("c.txt")));
+        assert!(parse(&args(&["--cookie-file", "c.txt", "http://a.test/"])).is_err());
+        assert!(
+            parse(&args(&[
+                "--isolated",
+                "--allow-network",
+                "--cookie-file",
+                "c.txt",
+                "http://a.test/"
+            ]))
+            .is_err()
+        );
     }
 
     #[test]

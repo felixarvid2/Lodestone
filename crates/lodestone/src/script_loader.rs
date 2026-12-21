@@ -13,6 +13,7 @@ use std::{
 };
 
 use lode_dom::{Document, NodeId};
+use lode_html::Encoding;
 use lode_net::blob::SharedBlobStore;
 use lode_net::{
     CancelToken, CredentialsMode, Csp, Destination, FetchRequest, Fetcher, Initiator, Origin,
@@ -63,6 +64,9 @@ pub(crate) struct Request {
     pub(crate) mode: RequestMode,
     /// Only classic scripts may load without a MIME type.
     pub(crate) module: Option<lode_js::modules::ModuleType>,
+    /// The fallback encoding of a classic script (the element's `charset` attribute, else the
+    /// document's encoding); a module is always UTF-8.
+    pub(crate) encoding: Encoding,
 }
 
 impl Request {
@@ -75,6 +79,21 @@ impl Request {
             Some(ModuleType::Css) => ty == "text/css",
             _ => is_javascript_type(ty),
         }
+    }
+
+    /// The source text of a script body (HTML "fetch a classic script" and "fetch a single
+    /// module script"): a classic script decodes by its BOM, then the `charset` parameter of
+    /// `content_type` (Encoding "legacy extract an encoding"), then [`Self::encoding`]; a
+    /// module decodes as UTF-8 (a UTF-8 BOM removed).
+    fn source(&self, bytes: &[u8], content_type: Option<&str>) -> String {
+        if self.module.is_some() {
+            let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+            return String::from_utf8_lossy(bytes).into_owned();
+        }
+        let fallback = content_type
+            .and_then(crate::net::charset_from_content_type)
+            .unwrap_or(self.encoding);
+        lode_html::encoding::decode_with_bom(bytes, fallback).0
     }
 
     fn allowed(&self, url: &Url, redirected: bool) -> bool {
@@ -168,9 +187,9 @@ impl Request {
         if !script_integrity::matches(&self.hashes, &bytes) {
             return Outcome::Failed;
         }
-        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+        let content_type = result.content_type().map(str::to_owned);
         Outcome::Loaded {
-            source: String::from_utf8_lossy(bytes).into_owned(),
+            source: self.source(&bytes, content_type.as_deref()),
             muted,
             url: result.url.clone(),
             timing: Some(Box::new(result.timing().clone())),
@@ -209,12 +228,11 @@ impl Request {
         if !typed || !script_integrity::matches(&self.hashes, &entry.bytes) {
             return Outcome::Failed;
         }
-        let bytes = entry
-            .bytes
-            .strip_prefix(b"\xef\xbb\xbf")
-            .unwrap_or(&entry.bytes);
         Outcome::Loaded {
-            source: String::from_utf8_lossy(bytes).into_owned(),
+            source: self.source(
+                &entry.bytes,
+                (!entry.content_type.is_empty()).then_some(entry.content_type.as_str()),
+            ),
             muted: false,
             url,
             timing: None,
@@ -249,6 +267,8 @@ pub(crate) struct Loader {
     wait_left: Duration,
     /// The document's `blob:` URL store (that of its script Fetch host).
     blobs: Option<SharedBlobStore>,
+    /// The document's encoding: the fallback of a classic script without a valid `charset`.
+    encoding: Encoding,
 }
 
 impl Loader {
@@ -275,7 +295,13 @@ impl Loader {
             started: 0,
             wait_left: TIMEOUT,
             blobs: None,
+            encoding: Encoding::Utf8,
         })
+    }
+
+    /// The document's encoding, which classic scripts fall back to (see `Request::source`).
+    pub(crate) fn set_encoding(&mut self, encoding: Encoding) {
+        self.encoding = encoding;
     }
 
     /// Lets `blob:` scripts resolve in the document's own store.
@@ -327,6 +353,10 @@ impl Loader {
             hashes: script_integrity::parse(el.attr("integrity").unwrap_or("")).ok_or(())?,
             mode: req.mode,
             module: None,
+            encoding: el
+                .attr("charset")
+                .and_then(Encoding::from_label)
+                .unwrap_or(self.encoding),
         };
         let asynchronous = inserted.is_some() || el.attr("async").is_some();
         let ordered = inserted == Some(false) && el.attr("async").is_none();

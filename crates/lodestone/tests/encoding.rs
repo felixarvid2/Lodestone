@@ -369,3 +369,121 @@ fn http_charset_decodes_a_frame_and_wins_over_its_meta() {
         std::thread::sleep(Duration::from_millis(2));
     }
 }
+
+/// The title a page's script sets: the page `https://example.test/page` is served with
+/// `page_type` and `page`, the script `https://example.test/s.js` with `script_type` and
+/// `script`. Scripts are on; the view is pumped until a title appears (or five seconds pass).
+fn script_title(page_type: &str, page: &[u8], script_type: &str, script: &[u8]) -> Option<String> {
+    let mock = Arc::new(MockFetcher::new());
+    mock.respond(
+        "https://example.test/page",
+        200,
+        &[("Content-Type", page_type)],
+        page,
+    );
+    mock.respond(
+        "https://example.test/s.js",
+        200,
+        &[("Content-Type", script_type)],
+        script,
+    );
+    let engine = Engine::new(EngineConfig {
+        scripting: true,
+        ..EngineConfig::default()
+    });
+    let mut v = engine.create_view_with(
+        ViewConfig {
+            width: 200,
+            height: 80,
+            scale_factor: 1.0,
+        },
+        ViewServices {
+            delegate: Box::new(AllowAll),
+            fetcher: Some(mock),
+            policy: None,
+        },
+    );
+    v.load_url("https://example.test/page");
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        v.pump(Instant::now());
+        if let Some(title) = v.title().filter(|t| !t.is_empty()) {
+            return Some(title);
+        }
+        if Instant::now() >= end {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+const SCRIPT_1252: &[u8] = b"document.title = 'caf\xE9'";
+
+#[test]
+fn http_charset_decodes_a_classic_script() {
+    // The script's header charset wins over the page's UTF-8.
+    let title = script_title(
+        "text/html; charset=utf-8",
+        b"<script src=/s.js></script>",
+        "text/javascript; charset=windows-1252",
+        SCRIPT_1252,
+    );
+    assert_eq!(title.as_deref(), Some("café"));
+    // ... and over the element's `charset` attribute.
+    let title = script_title(
+        "text/html; charset=utf-8",
+        b"<script src=/s.js charset=utf-8></script>",
+        "text/javascript; charset=windows-1252",
+        SCRIPT_1252,
+    );
+    assert_eq!(title.as_deref(), Some("café"));
+    // A BOM wins over the header.
+    let mut bom = b"\xEF\xBB\xBF".to_vec();
+    bom.extend_from_slice("document.title = 'é'".as_bytes());
+    let title = script_title(
+        "text/html",
+        b"<script src=/s.js></script>",
+        "text/javascript; charset=windows-1252",
+        &bom,
+    );
+    assert_eq!(title.as_deref(), Some("é"));
+}
+
+#[test]
+fn a_classic_script_without_a_charset_falls_back_to_its_element_then_its_document() {
+    // No header charset: the `charset` attribute decides.
+    let title = script_title(
+        "text/html; charset=utf-8",
+        b"<script src=/s.js charset=windows-1252></script>",
+        "text/javascript",
+        SCRIPT_1252,
+    );
+    assert_eq!(title.as_deref(), Some("café"));
+    // An unknown header label and no attribute: the document's encoding (here from its header).
+    let title = script_title(
+        "text/html; charset=windows-1252",
+        b"<script src=/s.js></script>",
+        "text/javascript; charset=x-bogus",
+        SCRIPT_1252,
+    );
+    assert_eq!(title.as_deref(), Some("café"));
+    // An unknown attribute label: the document's encoding (UTF-8), so the byte is U+FFFD.
+    let title = script_title(
+        "text/html; charset=utf-8",
+        b"<script src=/s.js charset=x-bogus></script>",
+        "text/javascript",
+        SCRIPT_1252,
+    );
+    assert_eq!(title.as_deref(), Some("caf\u{FFFD}"));
+}
+
+#[test]
+fn a_module_script_is_always_utf8() {
+    let title = script_title(
+        "text/html; charset=windows-1252",
+        b"<script type=module src=/s.js charset=windows-1252></script>",
+        "text/javascript; charset=windows-1252",
+        SCRIPT_1252,
+    );
+    assert_eq!(title.as_deref(), Some("caf\u{FFFD}"));
+}

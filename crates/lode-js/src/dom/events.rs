@@ -1026,12 +1026,12 @@ pub(super) fn install_interfaces(ctx: &mut Context) -> JsResult<(Interface, Even
     Ok((event_target, protos))
 }
 
-/// Finishes installation once the shared state exists: the host-data handle, `window` as an
-/// `EventTarget` and the `on*` accessors of `window`.
+/// Finishes installation once the shared state exists: the host-data handle, `window` as a
+/// `Window` (an `EventTarget`) and the `on*` accessors of `window`.
 pub(super) fn finish_install(ctx: &mut Context, shared: &Rc<Shared>) -> JsResult<()> {
     ctx.insert_data(SharedHandle(shared.clone()));
     let global = ctx.global_object();
-    global.set_prototype(Some(shared.protos.event_target.clone()));
+    global.set_prototype(Some(shared.protos.window.clone()));
     event_handlers::install_window(ctx, &global)
 }
 

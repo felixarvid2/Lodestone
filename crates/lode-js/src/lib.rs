@@ -969,40 +969,178 @@ impl JsContext {
 }
 
 /// Cheap lexical guard against parser stack overflow: `false` when `source` may nest deeper than
-/// `max_nesting` brackets (`(`, `[` and `{` count, `)` `]` `}` pop, never below zero) or has a
-/// run of more than `max_operator_run` prefix-operator characters.
+/// `max_nesting` brackets (`(`, `[`, `{` and a template's `${` count, their closers pop, never
+/// below zero) or has a run of more than `max_operator_run` prefix-operator characters.
 ///
-/// It deliberately over-approximates: it does not skip strings, comments or regular expressions
-/// (skipping them correctly needs a full lexer, and a wrong skip would let hostile source hide
-/// nesting from the guard), so a string with many unmatched `(` is refused too. It does **not**
-/// bound every recursive construct of the parser (`a?b:a?b:...`, `a=a=a=...`, `new new ...`,
-/// `**` chains): see `docs/design/JS_GATE.md` for the measured costs. Phase 7 needs a real depth
-/// limit in the parser, or a sandboxed process.
+/// Brackets and operators inside string literals, template text, comments and regular
+/// expression literals do not count: minified bundles carry parser tables and similar data in
+/// strings with hundreds of unmatched brackets (CodeMirror's grammars count to about 950).
+/// Whether a `/` starts a regular expression or divides is decided from the token before it,
+/// the usual approximation of the lexer's goal symbol (after `)`, `]`, a name or a number it
+/// divides, otherwise, and after keywords such as `return`, it starts a regular expression).
+/// Source that defeats that approximation can hide brackets from the guard. So could closers in
+/// strings before (`((")))"((`), and the guard is a stack-safety mitigation for honest code,
+/// not a boundary: hostile script can abort an in-process engine anyway (see
+/// `docs/design/JS_GATE.md`). It does **not** bound every recursive construct of the parser
+/// (`a?b:a?b:...`, `a=a=a=...`, `new new ...`, `**` chains). Phase 7 needs a real depth limit in
+/// the parser, or a sandboxed process.
 pub fn check_nesting(source: &str, max_nesting: usize, max_operator_run: usize) -> bool {
-    let mut depth = 0usize;
+    /// Keywords after which a `/` starts a regular expression.
+    const BEFORE_REGEX: [&[u8]; 15] = [
+        b"return",
+        b"typeof",
+        b"case",
+        b"do",
+        b"else",
+        b"in",
+        b"instanceof",
+        b"new",
+        b"delete",
+        b"void",
+        b"throw",
+        b"yield",
+        b"await",
+        b"of",
+        b"extends",
+    ];
+    let b = source.as_bytes();
+    // Open brackets; `true` marks a template substitution, whose `}` resumes the template text.
+    let mut open: Vec<bool> = Vec::new();
     let mut run = 0usize;
-    for b in source.bytes() {
-        match b {
+    // Whether a `/` here would start a regular expression.
+    let mut regex_ok = true;
+    let mut i = 0;
+    // Skips template text from `i` (just after a backtick or a substitution's `}`); returns
+    // `true` when it stopped at a `${`.
+    let template = |i: &mut usize| -> bool {
+        while *i < b.len() {
+            match b[*i] {
+                b'\\' => *i += 2,
+                b'`' => {
+                    *i += 1;
+                    return false;
+                }
+                b'$' if b.get(*i + 1) == Some(&b'{') => {
+                    *i += 2;
+                    return true;
+                }
+                _ => *i += 1,
+            }
+        }
+        false
+    };
+    while i < b.len() {
+        let c = b[i];
+        match c {
+            b' ' | b'\t' | b'\n' | b'\r' => {
+                i += 1;
+                continue;
+            }
+            b'\'' | b'"' => {
+                // A string ends at its quote or, malformed, at a line break.
+                i += 1;
+                while i < b.len() && b[i] != c && b[i] != b'\n' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+                run = 0;
+                regex_ok = false;
+                continue;
+            }
+            b'`' => {
+                i += 1;
+                if template(&mut i) {
+                    open.push(true);
+                    if open.len() > max_nesting {
+                        return false;
+                    }
+                    regex_ok = true;
+                } else {
+                    regex_ok = false;
+                }
+                run = 0;
+                continue;
+            }
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i < b.len() && !(b[i] == b'*' && b.get(i + 1) == Some(&b'/')) {
+                    i += 1;
+                }
+                i += 2;
+                continue;
+            }
+            b'/' if regex_ok => {
+                // A regular expression ends at its unescaped `/` outside a class, or,
+                // malformed, at a line break.
+                i += 1;
+                let mut class = false;
+                while i < b.len() && b[i] != b'\n' {
+                    match b[i] {
+                        b'\\' => i += 1,
+                        b'[' => class = true,
+                        b']' => class = false,
+                        b'/' if !class => break,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                i += 1;
+                run = 0;
+                regex_ok = false;
+                continue;
+            }
             b'(' | b'[' | b'{' => {
-                depth += 1;
-                if depth > max_nesting {
+                open.push(false);
+                if open.len() > max_nesting {
                     return false;
                 }
                 run = 0;
+                regex_ok = true;
             }
             b')' | b']' | b'}' => {
-                depth = depth.saturating_sub(1);
                 run = 0;
+                regex_ok = c == b'}';
+                if open.pop() == Some(true) && c == b'}' {
+                    i += 1;
+                    if template(&mut i) {
+                        open.push(true);
+                        regex_ok = true;
+                    } else {
+                        regex_ok = false;
+                    }
+                    continue;
+                }
             }
             b'!' | b'~' | b'+' | b'-' => {
                 run += 1;
                 if run > max_operator_run {
                     return false;
                 }
+                regex_ok = true;
             }
-            b' ' | b'\t' | b'\n' | b'\r' => {}
-            _ => run = 0,
+            c if c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80 => {
+                let word = i;
+                while i < b.len()
+                    && (b[i].is_ascii_alphanumeric() || matches!(b[i], b'_' | b'$') || b[i] >= 0x80)
+                {
+                    i += 1;
+                }
+                run = 0;
+                regex_ok = BEFORE_REGEX.contains(&&b[word..i]);
+                continue;
+            }
+            _ => {
+                run = 0;
+                regex_ok = true;
+            }
         }
+        i += 1;
     }
     true
 }
@@ -1569,6 +1707,37 @@ mod tests {
         assert!(!check_nesting("!!!!!!!!!!", 8, 8));
         // Closers pop, so long sequences of balanced groups are fine.
         assert!(check_nesting(&"(a)".repeat(10_000), 2, 8));
+    }
+
+    #[test]
+    fn nesting_guard_skips_strings_templates_comments_and_regexps() {
+        let deep = "((((((((((";
+        for quiet in [
+            format!("x = '{deep}' + \"{deep}\""),
+            format!("x = `{deep}`"),
+            format!("// {deep}\nx = 1"),
+            format!("/* {deep} */ x = 1"),
+            format!("x = /{deep}/.test(y)"),
+            format!("x = /[/]{deep}/g"),
+            format!("return /\\/{deep}/"),
+            format!("x = '\\'{deep}'"),
+            "// ------------------------------\nx = 1".into(),
+        ] {
+            assert!(check_nesting(&quiet, 8, 8), "{quiet}");
+        }
+        for loud in [
+            // Division, not a regular expression: what follows is code.
+            format!("x = a / 2 + {deep} / 3"),
+            format!("x = (a) / 2 {deep}"),
+            // A template substitution is code and nests.
+            "x = `${(((`${((((((`}`}`".into(),
+            // A string ends at a line break, so a stray quote hides at most its line.
+            format!("x = '\n{deep}"),
+        ] {
+            assert!(!check_nesting(&loud, 8, 8), "{loud}");
+        }
+        // Template text after a substitution is skipped again.
+        assert!(check_nesting(&format!("x = `${{a}}{deep}`"), 8, 8));
     }
 
     #[test]
