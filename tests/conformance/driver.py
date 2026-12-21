@@ -2,11 +2,19 @@
 import argparse
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from urllib.parse import unquote
 import resource
 import secrets
 import signal
 import subprocess
 import time
+
+ELEMENTS = Path(__file__).with_name("elements.js").read_text(encoding="utf-8")
+ELEMENT_ERRORS = {
+    "invalid element state": 400, "invalid selector": 400, "no such element": 404, "stale element reference": 404,
+    "element click intercepted": 400, "element not interactable": 400,
+}
 
 MAX_BODY = 1 << 20
 MAX_RESULT = 12 << 20
@@ -30,6 +38,7 @@ def alarm(*_):
 class Session:
     def __init__(self, binary, port):
         self.id = secrets.token_hex(16)
+        self.element_slot = "__wdElements" + secrets.token_hex(16)
         self.timeout = {"implicit": 0, "pageLoad": 15000, "script": 10000}
         self.command = [binary, str(port)]
         self.proc = None
@@ -82,26 +91,31 @@ class Session:
         # console marker, which can be truncated or emitted by another task.
         source = """
         (() => {
-          const key = %s, args = JSON.parse(%s);
+          const key = %s, wd = %s(%s, %s);
           const async = %s;
+          const failed = e => {
+            window[key] = JSON.stringify({error:true, value:String(e), code:e?.driverError});
+          };
           const finish = (error, value) => {
             if (window[key] === null) {
-              try { window[key] = JSON.stringify({error, value}); }
-              catch (e) { window[key] = JSON.stringify({error:true, value:String(e)}); }
+              try { window[key] = JSON.stringify({error, value}, wd.replace); }
+              catch (e) { failed(e); }
             }
           };
           window[key] = null;
-          if (async) args.push(v => finish(false, v));
           try {
+            const args = JSON.parse(%s, wd.revive);
+            if (async) args.push(v => finish(false, v));
             const result = (function() {
         %s
             }).apply(window, args);
             if (!async || (result && typeof result.then === 'function'))
               Promise.resolve(result).then(v => finish(false,v), e => finish(true,String(e)));
-          } catch(e) { finish(true,String(e)); }
+          } catch(e) { if (window[key] === null) failed(e); }
           return "null";
         })()
-        """ % (json.dumps(key), json.dumps(json.dumps(args)), json.dumps(asynchronous), script)
+        """ % (json.dumps(key), ELEMENTS, json.dumps(self.element_slot), json.dumps(secrets.token_hex(16)),
+               json.dumps(asynchronous), json.dumps(json.dumps(args)), script)
         self.call("evaluate", source=source)
         while True:
             result = self.call("evaluate", source=(
@@ -111,12 +125,87 @@ class Session:
                 if not isinstance(result, dict) or type(result.get("error")) is not bool:
                     raise Error(500, "javascript error", "invalid result envelope")
                 if result["error"]:
+                    code = result.get("code")
+                    if isinstance(code, str) and code in ELEMENT_ERRORS:
+                        raise Error(ELEMENT_ERRORS[code], code, code)
+                    if code == "element limit exceeded":
+                        raise Error(500, "unknown error", code)
                     raise Error(500, "javascript error", str(result.get("value")))
                 return result.get("value")
             if time.monotonic() >= deadline:
                 self.call("evaluate", source=f"delete window.{key};'null'")
                 raise Error(500, "script timeout", "callback did not complete")
             time.sleep(.01)
+
+    def element(self, op, node=None, name=None, selector=None):
+        data = {"op": op, "id": node, "name": name, "selector": selector}
+        return self.execute({"script": "return wd.run(arguments[0]);", "args": [data]}, False)
+
+    def find(self, op, node, body):
+        selector = body.get("value")
+        if (body.get("using") != "css selector" or not isinstance(selector, str)
+                or len(selector.encode("utf-8")) > 4096):
+            invalid("expected CSS selector up to 4096 bytes")
+        deadline = time.monotonic() + self.timeout["implicit"] / 1000
+        while True:
+            result = self.element(op, node, selector=selector)
+            if result:
+                return result
+            if time.monotonic() >= deadline:
+                if op == "elements":
+                    return []
+                raise Error(404, "no such element", "no element matched")
+            time.sleep(.02)
+
+    def element_command(self, method, parts, body):
+        if method == "POST" and len(parts) == 1 and parts[0] in ("element", "elements"):
+            return self.find(parts[0], None, body)
+        if method == "GET" and parts == ["element", "active"]:
+            return self.element("active")
+        if len(parts) >= 3 and parts[0] == "element":
+            node, op = parts[1:3]
+            if method == "POST" and len(parts) == 3:
+                if op in ("element", "elements"):
+                    return self.find(op, node, body)
+                if op in ("clear", "value"):
+                    if op == "value":
+                        text = body.get("text")
+                        if (not isinstance(text, str) or len(text.encode("utf-8")) > 256
+                                or any("\ue000" <= c <= "\uf8ff" for c in text)):
+                            invalid("expected plain text up to 256 bytes")
+                    # Focus handlers can redirect focus or navigate. Check again
+                    # after pumping before sending input to the actual View.
+                    target = self.element(op, node)
+                    if target != self.element("active"):
+                        raise Error(400, "element not interactable", "focus changed")
+                    if op == "clear":
+                        return self.call("backspace")
+                    return self.call("text", text=text) if text else None
+                if op == "click":
+                    x, y = checked_geometry(self.element("click", node), 2)
+                    return self.call("click", x=x, y=y)
+            if method == "GET":
+                if len(parts) == 3 and op in ("name", "text", "rect", "enabled", "selected"):
+                    return self.element(op, node)
+                if len(parts) == 3 and op == "screenshot":
+                    clip = checked_geometry(self.element(op, node), 4)
+                    return self.call("screenshot", clip=clip)
+                if len(parts) == 4 and op in ("attribute", "property", "css"):
+                    name = unquote(parts[3], errors="strict")
+                    if not name or len(name.encode("utf-8")) > 256:
+                        invalid("expected a name up to 256 bytes")
+                    return self.element(op, node, name)
+        raise Error(404, "unknown command", "unsupported element command")
+
+
+def checked_geometry(values, count):
+    if (not isinstance(values, list) or len(values) != count
+            or any(type(v) is not int or v < 0 for v in values)
+            or values[0] >= 800 or values[1] >= 600
+            or count == 4 and not (0 < values[2] <= 800 - values[0]
+                                   and 0 < values[3] <= 600 - values[1])):
+        raise Error(400, "element not interactable", "invalid viewport geometry")
+    return values
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -149,6 +238,8 @@ class Handler(BaseHTTPRequestHandler):
         if not session or len(parts) < 3 or parts[1:3] != ["session", session.id]:
             raise Error(404, "invalid session id", "no such session")
         cmd = "/".join(parts[3:])
+        if len(parts) >= 4 and parts[3] in ("element", "elements"):
+            return session.element_command(method, parts[3:], body)
         if (method, cmd) in (("DELETE", ""), ("DELETE", "window")):
             session.close()
             server.session = None

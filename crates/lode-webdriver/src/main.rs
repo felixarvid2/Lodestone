@@ -64,8 +64,51 @@ fn page(engine: &Engine, local: Arc<Local>) -> View {
     )
 }
 
-fn screenshot(view: &mut View) -> Result<String, String> {
+/// Element geometry comes from the test page. Accept only integer
+/// subrectangles of this exact framebuffer, including at the right/bottom.
+fn crop(frame: &lodestone::Frame, clip: &Value) -> Result<lodestone::Frame, String> {
+    let values = clip
+        .as_array()
+        .filter(|v| v.len() == 4)
+        .ok_or("invalid clip")?;
+    let read = |i: usize| {
+        values[i]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or("invalid clip")
+    };
+    let (x, y, width, height) = (read(0)?, read(1)?, read(2)?, read(3)?);
+    if width == 0
+        || height == 0
+        || x >= frame.width
+        || y >= frame.height
+        || width > frame.width - x
+        || height > frame.height - y
+    {
+        return Err("clip outside viewport".into());
+    }
+    let stride = frame.width as usize * 4;
+    let left = x as usize * 4;
+    let right = left + width as usize * 4;
+    let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+    for row in frame
+        .rgba
+        .chunks_exact(stride)
+        .skip(y as usize)
+        .take(height as usize)
+    {
+        rgba.extend_from_slice(&row[left..right]);
+    }
+    Ok(lodestone::Frame {
+        width,
+        height,
+        rgba,
+    })
+}
+
+fn screenshot(view: &mut View, clip: Option<&Value>) -> Result<String, String> {
     let f = view.render();
+    let f = if let Some(c) = clip { crop(&f, c)? } else { f };
     let mut out = vec![];
     let mut enc = png::Encoder::new(&mut out, f.width, f.height);
     enc.set_color(png::ColorType::Rgba);
@@ -197,11 +240,11 @@ fn command(
             view.pump(Instant::now());
             Ok(Value::Null)
         }
-        "enter" | "tab" => {
-            let key = if req["op"] == "tab" {
-                Key::Tab
-            } else {
-                Key::Enter
+        "enter" | "tab" | "backspace" => {
+            let key = match req["op"].as_str() {
+                Some("tab") => Key::Tab,
+                Some("backspace") => Key::Backspace,
+                _ => Key::Enter,
             };
             for pressed in [true, false] {
                 view.send_input(InputEvent::Key {
@@ -222,7 +265,7 @@ fn command(
         }
         "url" => Ok(json!(view.url().map_or("about:blank", Url::as_str))),
         "title" => Ok(json!(view.title().unwrap_or_default())),
-        "screenshot" => screenshot(view).map(Value::String),
+        "screenshot" => screenshot(view, req.get("clip")).map(Value::String),
         "evaluate" => {
             let src = req["source"].as_str().ok_or("missing script")?;
             view.pump(Instant::now());
@@ -282,6 +325,30 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn element_clip_is_checked_and_copies_only_its_pixels() {
+        let f = lodestone::Frame {
+            width: 3,
+            height: 2,
+            rgba: (0..24).collect(),
+        };
+        let part = crop(&f, &json!([1, 0, 2, 2])).unwrap();
+        assert_eq!((part.width, part.height), (2, 2));
+        assert_eq!(part.rgba, [&f.rgba[4..12], &f.rgba[16..24]].concat());
+        for rect in [
+            json!([0, 0, 4, 1]),
+            json!([0, 0, 0, 2]),
+            json!([1, 0, u32::MAX, 1]),
+            json!([0, 1, 1, 2]),
+            json!([-1, 0, 1, 1]),
+            json!([0, 0, 1.1, 1]),
+            json!([0, 0, 1]),
+            json!(null),
+        ] {
+            assert!(crop(&f, &rect).is_err());
+        }
+    }
+
     #[test]
     fn restrict_transport() {
         for s in [
