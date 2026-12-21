@@ -34,12 +34,46 @@ cargo run -p lode-shell -- --isolated --remote-frames --allow-network --gpu --wi
 - The process boundary uses **scheme, host and effective port**. By default
   each renderer refuses cross-origin network frames. Cross-origin subresource
   fetches and redirects remain blocked even with `--remote-frames`. Local data and
-  inline frames use the engine's existing rules. Only a link offered during
-  primary release or Enter can request a new top-level origin. The parent
+  inline frames use the engine's existing rules. The renderer can request
+  a new top-level origin only by offering a link during primary release
+  or Enter. The parent
   validates the URL and requires network opt-in, reaps the old children,
   then starts a fresh pair. It sends no old document, history, storage or
   script state. Link destination and page title remain untrusted. A gesture
   does not authenticate which link was under the pointer.
+
+## Location and history in isolated windows
+
+Ctrl+L opens a separate native location window. Its local View uses fixed
+markup without scripts or a network loader. The broker supplies the current
+validated web URL as an editable value. It leaves local file paths blank.
+Type an HTTP(S) URL or a host (defaults to HTTPS) and press Enter or Go.
+The host applies the existing URL, port and credential checks. Invalid
+addresses never trigger a search.
+
+Ctrl+K starts an empty DuckDuckGo search. Only Enter or Search submits the
+query as a URL-encoded parameter over HTTPS. Both modes require
+`--allow-network` for submission. Typing, switching modes and Escape send
+nothing. Treat submitted searches as URLs visible to the destination,
+session history and potentially `--events`. Input is limited to 8192
+characters and both the trimmed input and final URL to 8192 UTF-8 bytes.
+
+Use Alt+Left and Alt+Right, browser keys, mouse back/forward buttons or
+the location window controls to traverse history. F5 or Ctrl+R reloads.
+Within the live top View, traversal uses the engine's history, including
+same-document state and popstate. Only the broker can switch between
+processes. It tracks up to 128 observed top-level web URLs for the live
+View and up to 128 entries per direction outside it. A renderer reports
+an index strictly below its count. Neither number controls allocation.
+Script changes between reports can be missing after a process switch.
+
+After a switch or reload, the broker revalidates the target and starts
+fresh children for a new GET or reuses the original immutable local bytes.
+It never reopens a local file from a URL. It does not restore scroll or
+script state from a discarded process or send its history to the next
+renderer. New visits clear the forward branch. Failed web loads in the
+top window use the engine's opaque error page so Back remains available.
+Frame delegation and cross-origin redirect restrictions still apply.
 
 ## Linux restrictions
 
@@ -58,7 +92,7 @@ syscall filter applies even when the kernel lacks Landlock.
 
 - Address space up to 2 GiB including the 256 MiB View stack, 32 file
   descriptors, zero-sized core and regular-file writes. Lower host limits stay.
-- IPC v6 begins with `LD 00 06` and two little-endian u32 lengths. Typed
+- IPC v7 begins with `LD 00 07` and two little-endian u32 lengths. Typed
   JSON metadata is at most 64 KiB. URLs are at most 8192 bytes. A local
   document or response is at most 16 MiB, with up to 256 response headers.
   Frames must exactly match their declared RGBA size, at most 16,777,216
@@ -202,7 +236,7 @@ The Linux integration tests use separate loopback origins for relay, focus,
 transformed input and rejection by an outer CSP ancestor. A listening
 endpoint checks that no connection reaches a fifth level or a child of a
 sandboxed host. IPC tests reject duplicate IDs, inconsistent focus, invalid
-matrices and oversized ancestor chains. Both fuzz drivers exercise the v5
+matrices and oversized ancestor chains. Both fuzz drivers exercise the v7
 decoder and inverse mapping. These are engineering checks, not an external
 sandbox audit.
 
@@ -210,7 +244,7 @@ sandbox audit.
 
 Changing the locked origin during frame navigation, delegating an owner's
 CSP, perspective transforms, partial coverage and blending, touch capture,
-cross-process history and complete structured cloning remain open. Script
+cross-process restoration of script state and complete structured cloning remain open. Script
 cannot grant keyboard routing to a different process. GPU
 presentation still rasterizes and combines frames on the CPU. System fonts,
 authenticated requests, POST, benchmarking and non-Linux sandboxes are

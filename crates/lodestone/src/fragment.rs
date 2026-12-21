@@ -349,6 +349,13 @@ impl View {
         page.document.set_target(wanted)
     }
 
+    /// Index and length of this View's committed session history. A host
+    /// switching renderers can distinguish traversal from URL replacement
+    /// without inspecting the state or URLs of inactive documents.
+    pub fn history_position(&self) -> Option<(usize, usize)> {
+        self.history_index.map(|index| (index, self.history.len()))
+    }
+
     /// Stores the current scroll position in the current history entry.
     pub(crate) fn save_scroll(&mut self) {
         let y = self.scroll_y;
