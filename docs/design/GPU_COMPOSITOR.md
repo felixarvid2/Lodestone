@@ -292,7 +292,11 @@ the compositor thread scrolls most of them itself.
   rasterizer places in two ways) and the boxes that stay scrolled by the tree. Of the 100 corpus
   pages at 800 x 600, 18 have scroll layers (code blocks that scroll sideways), and none hands a
   wheel to the view but a sideways one over the page (the 5 Python pages keep a region for a
-  sidebar off screen). Scrolling 8 of them under Xvfb (55 wheel steps each) made 15 frames with a
+  sidebar off screen). Code blocks far down a page used to overflow by an `f32` rounding error
+  (0.0001 px): the view scrolled such a box by that much and swallowed a wheel step, on the CPU
+  path too, and under Xvfb 2 to 10 wheels per page went to the view. A scroll container now
+  ignores overflow under 1/64 px (`lode_layout::MIN_OVERFLOW`, the fixed-point layout unit of
+  other engines), and none does. Scrolling 8 of them under Xvfb (55 wheel steps each) made 15 frames with a
   hole in all, against 34 while a box below the fold got no tiles until it showed and the
   thumb vanished at each commit; all but one are the first frames, before any tile is painted.
   Tests check that such a box needs no new tile and that the old thumb stands in. Under Xvfb a box of a

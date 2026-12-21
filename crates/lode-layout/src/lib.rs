@@ -120,9 +120,9 @@ pub use replaced::{
     MIN_DENSITY, ReplacedContent,
 };
 pub use scroll::{
-    SCROLLBAR_GUTTER, ScrollContainer, ScrollFrame, THIN_SCROLLBAR_GUTTER, apply_scroll,
-    box_frames, container_gutter, overflow_area, scroll_containers, scroll_frames, scrollable_area,
-    scrollbar_gutter,
+    MIN_OVERFLOW, SCROLLBAR_GUTTER, ScrollContainer, ScrollFrame, THIN_SCROLLBAR_GUTTER,
+    apply_scroll, box_frames, container_gutter, overflow_area, scroll_containers, scroll_frames,
+    scrollable_area, scrollbar_gutter,
 };
 pub use sticky::{
     StickyShift, apply_sticky, compositor_sticky, has_sticky, has_viewport_effects,
