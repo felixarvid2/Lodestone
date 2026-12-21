@@ -34,7 +34,9 @@
 //!   `scroll-padding` (the root element's for the viewport).
 //! - **Snapping** (CSS Scroll Snap 1 §2, §6): after wheel, scroll-key, Tab-focus and fragment
 //!   scrolling, a scroll container whose `scroll-snap-type` is not `none` (and the viewport,
-//!   from the root element's) settles on the nearest snap position. Its snap targets are the
+//!   from the root element's) settles on the nearest snap position; a wheel step or a scroll
+//!   key takes the nearest one past where it started in its direction, when there is one (so
+//!   a short step still reaches the next position). Its snap targets are the
 //!   descendants whose nearest scroll container ancestor it is, at most
 //!   [`MAX_SNAP_TARGETS`] per document in tree order; each target's border box grown by
 //!   `scroll-margin` is aligned by `scroll-snap-align` (`start` / `end` follow `direction`
@@ -388,10 +390,26 @@ fn snap_axis(
             return p;
         }
     }
+    // A directional scroll (a wheel step, a scroll key) picks among the positions past
+    // `before` in its direction when there are any, so a step shorter than half the gap
+    // to the next position still gets there instead of snapping back.
+    let ahead = |p: f32| {
+        !directional
+            || before == after
+            || if after > before {
+                p > before
+            } else {
+                p < before
+            }
+    };
+    let any_ahead = positions.iter().any(|&(p, _)| ahead(p));
     let mut best = after;
     let mut best_d = f32::INFINITY;
     let mut found = false;
     for &(p, _) in positions {
+        if any_ahead && !ahead(p) {
+            continue;
+        }
         let d = (p - after).abs();
         if !found || d < best_d || (d == best_d && p < best) {
             best = p;
