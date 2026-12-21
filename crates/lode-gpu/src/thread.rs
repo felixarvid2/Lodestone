@@ -785,64 +785,86 @@ impl State {
             dy,
             taken,
         };
-        // A scroll layer under the pointer scrolls first, on this thread; at its end the wheel
-        // goes on to the page unless the box keeps it.
+        // A scroll layer under the pointer scrolls first, on this thread, then the boxes it is
+        // inside; past their ends the wheel goes on to the page unless a box keeps it.
         if self.limit.is_some()
             && let Some(scene) = self.compositor.scene().cloned()
-            && let Some(layer) = scene.scroll_layer_at(x, y, self.scroll)
-            && let Some(box_) = scene.scroll_layer(layer).copied()
+            && let Some(layer) = scene.scroll_layer_at(x, y, self.scroll, &self.boxes)
         {
-            // Another box's glide ends where it was going.
             let mut moved = false;
-            if self.box_glide.is_some_and(|b| b.node != box_.node) {
-                moved = self.finish_box_glide();
-            }
-            let now = scene.box_offset(layer, &self.boxes);
-            let from = self.box_glide.map_or(now, |b| b.to());
-            let (max_x, max_y) = scene.box_max(layer);
-            let to = (
-                from.0.saturating_add(dx).clamp(0, max_x),
-                from.1.saturating_add(dy).clamp(0, max_y),
-            );
-            if to != from {
-                let _ = self.events.send(wheel(true));
-                if smooth {
-                    let start = Instant::now();
-                    let glide = |from, to| Glide { from, to, start };
-                    self.box_glide = Some(BoxGlide {
-                        node: box_.node,
-                        x: glide(now.0, to.0),
-                        y: glide(now.1, to.1),
-                        last: now,
-                    });
-                } else {
-                    self.box_glide = None;
-                    moved |= self.set_box(box_.node, to);
+            // What is left of the wheel, and whether a box took some of it.
+            let mut rest = (dx, dy);
+            let mut taken = false;
+            for box_ in scene.scroll_chain(layer).iter().rev() {
+                // Another box's glide ends where it was going.
+                if self.box_glide.is_some_and(|b| b.node != box_.node) {
+                    moved |= self.finish_box_glide();
                 }
-                // The vertical part of a diagonal wheel that the box cannot take (a carousel)
-                // goes on to the page, as browsers chain each axis; a sideways part the box
-                // cannot take is dropped (the page does not scroll sideways here).
-                if dy != 0 && to.1 == from.1 && box_.chain && !over_box && scene.threaded() {
+                let now = scene.scroll_box_offset(box_, &self.boxes);
+                let from = self.box_glide.map_or(now, |b| b.to());
+                let (max_x, max_y) = scene.scroll_box_max(box_);
+                let to = (
+                    from.0.saturating_add(rest.0).clamp(0, max_x),
+                    from.1.saturating_add(rest.1).clamp(0, max_y),
+                );
+                if to != from {
+                    if !taken {
+                        let _ = self.events.send(wheel(true));
+                        taken = true;
+                    }
                     if smooth {
-                        self.glide_by(dy);
+                        let start = Instant::now();
+                        let glide = |from, to| Glide { from, to, start };
+                        self.box_glide = Some(BoxGlide {
+                            node: box_.node,
+                            x: glide(now.0, to.0),
+                            y: glide(now.1, to.1),
+                            last: now,
+                        });
                     } else {
-                        moved |= self.scroll_by(dy);
+                        self.box_glide = None;
+                        moved |= self.set_box(box_.node, to);
+                    }
+                    // The vertical part of a diagonal wheel that the box cannot take (a
+                    // carousel) goes on to the boxes around it and the page, as browsers chain
+                    // each axis; a sideways part the box cannot take is dropped (the page does
+                    // not scroll sideways here).
+                    if rest.1 != 0 && to.1 == from.1 && box_.chain {
+                        rest = (0, rest.1);
+                        continue;
+                    }
+                    return moved;
+                }
+                if taken {
+                    // The vertical rest stops at a box that keeps it.
+                    if !box_.chain {
+                        return moved;
+                    }
+                    continue;
+                }
+                // The page does not scroll sideways on this thread: the view takes a sideways
+                // wheel the box cannot move with (and follows `overscroll-behavior-x`).
+                if rest.0 != 0 {
+                    let _ = self.events.send(wheel(false));
+                    return moved;
+                }
+                if !box_.chain {
+                    let _ = self.events.send(wheel(true));
+                    return moved;
+                }
+            }
+            if taken {
+                if rest.1 != 0 && !over_box && scene.threaded() {
+                    if smooth {
+                        self.glide_by(rest.1);
+                    } else {
+                        moved |= self.scroll_by(rest.1);
                     }
                 }
                 return moved;
             }
-            // The page does not scroll sideways on this thread: the view takes a sideways
-            // wheel the box cannot move with (and follows `overscroll-behavior-x`).
-            if dx != 0 {
-                let _ = self.events.send(wheel(false));
-                return moved;
-            }
-            if !box_.chain {
-                let _ = self.events.send(wheel(true));
-                return moved;
-            }
-            // At its end the wheel chains on as if there were no layer: to the view when a
-            // region is under the pointer (the box's own, whose chain the view follows).
+            // At their ends the wheel chains on as if there were no layer: to the view when a
+            // region is under the pointer (a box's own, whose chain the view follows).
             return self.page_wheel(x, y, (0, dy), smooth, over_box) | moved;
         }
         self.page_wheel(x, y, (dx, dy), smooth, over_box)

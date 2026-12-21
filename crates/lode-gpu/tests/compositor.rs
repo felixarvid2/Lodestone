@@ -1332,6 +1332,83 @@ fn a_rounded_box_is_a_scroll_layer_drawn_through_its_mask() {
     assert_exact(&out.frame, &next, &fonts, vp, 1, "the next list");
 }
 
+/// A scrollable pane (x 20..300, y 20..220) holding a red band, a scrollable box (x 40..240,
+/// y 80..180 while the pane is not scrolled) with a gradient and text, and a long block; `inner`
+/// is added to the inner box's style.
+fn nested_page(inner: &str) -> String {
+    format!(
+        "<!doctype html><body style='margin:0'>\
+        <div style='overflow:auto;height:200px;width:280px;margin:20px 0 0 20px;\
+        background:#eee'>\
+        <div style='height:60px;background:#c33'></div>\
+        <div style='overflow:auto;height:100px;width:200px;margin-left:20px;\
+        background:#ddf;{inner}'>\
+        <div style='height:500px;background:linear-gradient(#fc3,#36c)'>\
+        <p>one</p><p>two</p><p>three</p><p>four</p></div></div>\
+        <div style='height:600px;background:linear-gradient(#cfc,#99f)'>\
+        <p>five</p><p>six</p></div></div>\
+        <div style='height:2000px;background:linear-gradient(#fcf,#9f9)'></div></body>"
+    )
+}
+
+#[test]
+fn a_box_in_a_scrollable_box_scrolls_with_it_on_the_compositor() {
+    // Text over a gradient in another layer rounds a unit differently.
+    for (inner, tolerance) in [("", 1), ("border-radius:16px", 1)] {
+        let mut v = view(320, 260, 1.0, &nested_page(inner));
+        let (t, commit, _) = thread_for(&mut v);
+        let scene = commit.scene.clone();
+        assert_eq!(scene.plan().mode, Mode::Threaded);
+        // The pane's content around the inner box's groups (its backgrounds, its text) is
+        // split into layers moved by the pane; the inner box's are moved by both.
+        let chains: Vec<Vec<lode_gpu::NodeId>> = (0..scene.plan().layers.len())
+            .map(|i| scene.scroll_chain(i).iter().map(|s| s.node).collect())
+            .filter(|c: &Vec<_>| !c.is_empty())
+            .collect();
+        let deep = chains
+            .iter()
+            .find(|c| c.len() == 2)
+            .unwrap_or_else(|| panic!("{inner}: {chains:?}"))
+            .clone();
+        let (pane, boxed) = (deep[0], deep[1]);
+        t.commit(commit);
+        let mut scrolled = Vec::new();
+        complete_frame(&t, 0, &mut scrolled);
+        let check = |t: &CompositorThread, v: &mut View, what: &str| {
+            t.redraw();
+            let frame = complete_frame(t, 0, &mut Vec::new());
+            assert_same(&frame, &cpu(v), tolerance, &format!("{inner}: {what}"));
+        };
+        // Over the inner box, it scrolls; beside it, the pane does, and takes the box along.
+        t.wheel_at(100, 120, 50);
+        assert_eq!(box_scrolled_to(&t), (boxed, (0, 50)));
+        v.scroll_layer_to(boxed, 0.0, 50.0);
+        check(&t, &mut v, "the inner box scrolled");
+        t.wheel_at(270, 120, 40);
+        assert_eq!(box_scrolled_to(&t), (pane, (0, 40)));
+        v.scroll_layer_to(pane, 0.0, 40.0);
+        check(&t, &mut v, "the pane scrolled");
+        // The inner box is now at y 40..140: a wheel goes to what is under the pointer.
+        t.wheel_at(100, 60, 10);
+        assert_eq!(box_scrolled_to(&t), (boxed, (0, 60)));
+        t.wheel_at(100, 160, 10);
+        assert_eq!(box_scrolled_to(&t), (pane, (0, 50)));
+        v.scroll_layer_to(boxed, 0.0, 60.0);
+        v.scroll_layer_to(pane, 0.0, 50.0);
+        check(&t, &mut v, "both scrolled");
+        // At its end the inner box hands the wheel to the pane, on the thread.
+        t.wheel_at(100, 60, 5000);
+        let (node, (_, max)) = box_scrolled_to(&t);
+        assert_eq!(node, boxed);
+        t.wheel_at(100, 60, 30);
+        assert_eq!(box_scrolled_to(&t), (pane, (0, 80)));
+        v.scroll_layer_to(boxed, 0.0, max as f32);
+        v.scroll_layer_to(pane, 0.0, 80.0);
+        check(&t, &mut v, "chained to the pane");
+        assert!(scrolled.is_empty(), "{scrolled:?}");
+    }
+}
+
 #[test]
 fn a_smooth_wheel_over_a_scroll_layer_glides_the_box() {
     let mut v = view(320, 240, 1.0, BOX_PAGE);

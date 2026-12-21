@@ -264,11 +264,14 @@ the compositor thread scrolls most of them itself.
 
 - **Which boxes** (`Page::scroll_layers`): a box the user can scroll vertically or sideways (a
   carousel) that can move, without scroll snapping or a `background-attachment: local` layer, and
-  with nothing inside that is placed by the tree apart from its paint: another box the user can
-  scroll, or that shows a bar or keeps the wheel (`overscroll-behavior`) (one with nothing to
-  scroll, such as a code block that fits, is content like any other), an `<iframe>`, the focused
-  element (its caret), or a sticky or `content-visibility: auto` box (placed for the box's offset).
-  Not while an editing host has focus or in design mode. Others are painted scrolled, as before.
+  with nothing inside that is placed by the tree apart from its paint: a box with a bar (with
+  scrollbars on), one that keeps a wheel it cannot use (`overscroll-behavior` with nothing to
+  scroll), one the user can scroll that is not such a box itself (the view takes its wheels), an
+  `<iframe>`, the focused element (its caret), or a sticky or `content-visibility: auto` box
+  (placed for the box's offset). A box inside such a box is one too, and moves with it (see
+  "Boxes inside boxes"); one with nothing to scroll, such as a code block that fits, is content
+  like any other. Not while an editing host has focus or in design mode. Others are painted
+  scrolled, as before.
 - **Paint**: the tree leaves these boxes unscrolled (`lode_layout::apply_scroll` without them)
   and `lode_paint::build_display_list_with_layers` puts each run of their content (the block
   backgrounds, the inline content, each positioned descendant) in a `PushScroll` / `PopScroll`
@@ -299,6 +302,22 @@ the compositor thread scrolls most of them itself.
   each, and paints the others' groups as content at their offsets (`plan::plan_at`): the view
   scrolls those, as their wheel regions say. Three phone-sized corpus pages (15 groups of one
   sidebar, or over a hundred small code boxes) no longer go to the main thread for it.
+- **Boxes inside boxes**: a scroll group inside a scroll layer's group is a layer too
+  (`Layer::scrolls` lists the groups around it, its own last). The outer box's content around
+  it becomes scroll layers before and after it (the one after starts inside the inner box's
+  clip, which it pops; `Layer::opens` past its own group are painted with it). Its tiles are of
+  the content with every box unscrolled; it is drawn up by the sum of the offsets, and each
+  clip around it moves with the boxes it is inside (`Scene::scroll_clip_at`); a rounded inner
+  box's mask moves with the outer box (`Scene::mask_shift`; the clip paths must all move with
+  the same box). An inner group the compositor cannot cut out (in an opacity group, say) would
+  take the outer box's wheels, so the plan paints the outer box as content then
+  (`plan_prefix` returns the boxes to demote). A wheel goes to the topmost layer whose clip
+  holds the point, but an outer box's layer above an inner box's takes it only where it paints
+  (`Scene::paints`); a box at its end hands the wheel to the box around it, on the thread, and
+  past the outermost one to the page or the view as before. An inner box's wheel region is the
+  outermost layer's around it (it holds the inner box wherever it is scrolled). The hit list
+  keeps a scroll group that paints nothing when a box inside can be hit (an empty wrapper used
+  to drop the hits of everything in it).
 - **The thread**: a wheel over a scroll layer's clip (`Scene::scroll_layer_at`: the topmost,
   unless a fixed or sticky layer above it paints there, or document content painted over the
   box does: `Scene::covers`, from `lode_paint::paint_rects_in` of the document layers above,
@@ -337,10 +356,11 @@ the compositor thread scrolls most of them itself.
   hole (36 of 59 while a sideways offset still dropped the layer's tiles).
 
 Limits: the thread does not snap a box. Of a diagonal wheel that moves a box on one axis only,
-the vertical part goes on to the page (a diagonal stroke over a carousel scrolls both) but a
-sideways part is dropped; a box
-inside a scroll layer, or a rounded one with a scrollport over 2048 device px, still hands its
-wheels to the view.
+the vertical part goes on to the boxes around it and the page (a diagonal stroke over a carousel
+scrolls both) but a sideways part is dropped; a sideways wheel at a box's end goes to the view.
+A box inside a transform or another offscreen group in a scroll layer, a rounded one with a
+scrollport over 2048 device px, and with scrollbars on a box with a box inside it, still hand
+their wheels to the view.
 
 ## Damage tracking
 
@@ -438,9 +458,8 @@ p95 frame from 48.5 to 42.9 ms (at 1× from 48.6 to 33.5 ms).
 
 ## Next steps
 
-1. **More off-thread scrolling**: the scrollable boxes that still go to the view (nested ones),
-   the page's own horizontal scrolling, and frames scrolled
-   on the compositor.
+1. **More off-thread scrolling**: frames scrolled on the compositor, and the boxes that still
+   go to the view (with scrollbars on, a box with one inside).
 2. **The remaining sticky boxes** (nested, in transformed boxes, with the focused element or an
    `<iframe>` inside) and `content-visibility: auto` on the compositor, and horizontal scrolling
    there.

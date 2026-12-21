@@ -1301,11 +1301,6 @@ impl ListBuilder {
             } else {
                 None
             };
-            if extent.is_none() {
-                self.items.truncate(idx);
-                self.drop_hit_group(hit_group);
-                return;
-            }
             let pop = if sticky {
                 DisplayItem::PopSticky
             } else if scroll {
@@ -1313,6 +1308,19 @@ impl ListBuilder {
             } else {
                 DisplayItem::PopFixed
             };
+            if extent.is_none() {
+                self.items.truncate(idx);
+                // Boxes that paint nothing (a scroll container's empty wrapper, a box inside
+                // it) can still be hit: the hit list keeps the group around them.
+                match hit_group {
+                    Some((start, _)) if self.hit_owners[start..].iter().any(Option::is_some) => {
+                        self.hits.push(pop);
+                        self.hit_owners.push(None);
+                    }
+                    _ => self.drop_hit_group(hit_group),
+                }
+                return;
+            }
             self.items.push(pop.clone());
             if self.record_hits {
                 self.hits.push(pop);
