@@ -34,8 +34,8 @@ View::paint_snapshot()  ->  Scene (plan + index)  ->  Scene::raster (CPU, main t
   - Anything else that depends on the scroll offset is painted on the main thread for each
     offset, as one viewport layer. That covers a scroll-dependent list, a fixed group nested in
     another group, a `background-attachment: fixed` layer, unbalanced groups, more than 32
-    layers, and a `mix-blend-mode` or `backdrop-filter` group above a fixed, sticky or scroll
-    layer that can pass under it (see "Backdrops across layers").
+    layers, and a `mix-blend-mode` or `backdrop-filter` group in a document layer above a
+    fixed, sticky or scroll layer that can pass under it (see "Backdrops across layers").
 - **Tiles** are painted with a 16 px margin that is then dropped (`RASTER_MARGIN`). tiny-skia
   covers a path a little differently in the rows next to the edge of the surface it is cut at.
   With the margin no shown pixel is next to a cut, so tiles meet without seams.
@@ -253,10 +253,23 @@ layer that meets one of the rectangles is painted over those layers (`Scene::ras
 layer, opaque, as one frame would paint it, and elsewhere only the layer. Damage in a document
 layer below reaches the tiles of the layer above where it meets the rectangles
 (`Scene::damage_from`). A group inside a transform, or in a fixed, sticky or scroll layer,
-and a page where a moving layer can pass under a group, are still painted on the main thread;
-so is a page with motion layers (`Scene::with_motion` leaves it alone). A blurring backdrop is
-read within its tile's surface, margin included, as for one in the bottom layer, so a blur can
-differ slightly where it crosses a tile edge.
+and a page where a moving layer can pass under a group of a document layer, are still painted
+on the main thread; so is a page with motion layers (`Scene::with_motion` leaves it alone). A
+blurring backdrop is read within its tile's surface, margin included, as for one in the bottom
+layer, so a blur can differ slightly where it crosses a tile edge.
+
+**Live layers.** A frosted header is the common case the other way round: the backdrop group is
+inside the fixed or sticky layer, and the page scrolls under it. Such a layer (not isolated by
+another offscreen group, not in a scroll layer) is marked `Layer::live`. Its tiles are in
+viewport space, as for a viewport layer, and keyed by the scroll offset they were painted at
+(`TileKey::at`): each holds everything up to the end of the layer at that offset
+(`Scene::raster_live`), opaque inside the layer's place (`Scene::live_rect`) and transparent
+outside it, so the document layers below show through there. The thread paints a live layer as
+one unit, like a viewport layer, so the frame for an offset is never half old and half new.
+While the tiles for a new offset are painted, the newest tiles of the same place stand in, so
+the header lags the scroll by a frame or two rather than leaving holes; `Compositor::upload`
+drops the older offsets of a place when a new tile arrives. Any change to the display list
+repaints a live layer whole.
 
 ## Scrollable boxes
 
@@ -474,9 +487,10 @@ p95 frame from 48.5 to 42.9 ms (at 1× from 48.6 to 33.5 ms).
    scrolling boxes or frames inside, a box with one inside with scrollbars on).
 2. **The remaining sticky boxes** (nested, in transformed boxes) on the compositor, and
    horizontal scrolling there.
-3. **Backdrops over moving layers**: a `backdrop-filter` or `mix-blend-mode` group that a
-   fixed, sticky or scroll layer can pass under needs that layer at the offset drawn: blend on
-   the GPU, or rasterize the group per offset as a layer of its own.
+3. **Backdrops over moving layers**: frosted fixed and sticky layers are live layers (see
+   "Backdrops across layers"). Still on the main thread: a backdrop group in a document layer
+   that a fixed, sticky or scroll layer can pass under, and one inside a scroll layer or a
+   transform. Blending on the GPU would cover both and drop the per-offset paints.
 4. **GPU rasterization** of the display list (the Vello question in COMPETITIVE_ENGINE_PLAN.md),
    checked against tiny-skia with the same reference frames.
 

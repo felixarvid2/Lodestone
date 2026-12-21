@@ -79,6 +79,11 @@ pub struct Layer {
     /// outermost first: the last is its own container's, the others those of the scroll
     /// layers around it, which move it too. Empty for the others.
     pub scrolls: Vec<usize>,
+    /// A fixed or sticky layer with a `backdrop-filter` or `mix-blend-mode` group inside that
+    /// reads what is behind it: what moves under it changes it at every offset, so its tiles
+    /// are rasterized for each offset, in the viewport, with everything below it
+    /// (`Scene::raster`), and stand in for one another while the next is painted.
+    pub live: bool,
 }
 
 /// Why a page must be painted on the main thread for each scroll offset.
@@ -200,6 +205,7 @@ fn main_thread(list: &DisplayList, reason: MainThreadReason) -> Plan {
             opens: Vec::new(),
             backdrop: Vec::new(),
             scrolls: Vec::new(),
+            live: false,
         }],
     }
 }
@@ -289,6 +295,7 @@ pub fn plan_with_thumb_at(list: &DisplayList, thumb_items: usize, scale: f32) ->
             opens: Vec::new(),
             backdrop: Vec::new(),
             scrolls: Vec::new(),
+            live: false,
         });
     }
     p
@@ -338,6 +345,8 @@ fn plan_prefix(
     let mut segment = 0usize;
     let mut segment_opens: Vec<usize> = Vec::new();
     let mut group_start: Option<usize> = None;
+    // Whether the fixed or sticky group open now reads what is behind it.
+    let mut live = false;
     // The backdrop-reading groups of the open document segment (see `Layer::backdrop`).
     let mut segment_backdrops: Vec<lode_layout::Rect> = Vec::new();
     // The open scroll groups that are layers (their pushes, outermost first), and for the
@@ -417,15 +426,25 @@ fn plan_prefix(
                     && let Some(bounds) = reads_backdrop(item)
                     && !stack.iter().any(|&(g, _)| isolates(g))
                 {
-                    if stack.iter().any(|&(g, _)| {
+                    // In a fixed or sticky layer (outside scroll groups) it reads what moves
+                    // under the layer: the layer is painted for each offset (`Layer::live`).
+                    if group_start.is_some()
+                        && stack
+                            .iter()
+                            .any(|&(g, _)| matches!(g, Group::Fixed | Group::Sticky))
+                        && !stack.iter().any(|&(g, _)| g == Group::Scroll)
+                    {
+                        live = true;
+                    } else if stack.iter().any(|&(g, _)| {
                         matches!(
                             g,
                             Group::Transform | Group::Fixed | Group::Sticky | Group::Scroll
                         )
                     }) {
                         return Ok(main_thread(list, MainThreadReason::BlendAcrossLayers));
+                    } else {
+                        segment_backdrops.push(bounds);
                     }
-                    segment_backdrops.push(bounds);
                 }
                 // A scroll group becomes a layer only with nothing but clips and scroll layers
                 // around it (see `can_layer`); elsewhere it is content like any other, painted
@@ -446,6 +465,7 @@ fn plan_prefix(
                             opens: std::mem::take(&mut scroll_opens),
                             backdrop: Vec::new(),
                             scrolls: chain.clone(),
+                            live: false,
                         });
                         if let Some(e) = emitted.last_mut() {
                             *e = true;
@@ -476,6 +496,7 @@ fn plan_prefix(
                             opens: segment_opens.clone(),
                             backdrop: std::mem::take(&mut segment_backdrops),
                             scrolls: Vec::new(),
+                            live: false,
                         });
                     } else if layers.is_empty() {
                         // A group at the very start still needs the background below it.
@@ -486,6 +507,7 @@ fn plan_prefix(
                             opens: Vec::new(),
                             backdrop: Vec::new(),
                             scrolls: Vec::new(),
+                            live: false,
                         });
                     }
                     group_start = Some(i);
@@ -515,6 +537,7 @@ fn plan_prefix(
                             opens: std::mem::take(&mut scroll_opens),
                             backdrop: Vec::new(),
                             scrolls: chain.clone(),
+                            live: false,
                         });
                     }
                     chain.pop();
@@ -533,6 +556,7 @@ fn plan_prefix(
                     // layer of its own.
                     let start = group_start.take().unwrap_or(i);
                     let around = opens(&stack);
+                    let live = std::mem::take(&mut live);
                     layers.push(match group {
                         Group::Fixed => Layer {
                             kind: LayerKind::Viewport,
@@ -541,6 +565,7 @@ fn plan_prefix(
                             opens: Vec::new(),
                             backdrop: Vec::new(),
                             scrolls: Vec::new(),
+                            live,
                         },
                         // Without the push and pop: the layer is painted at the box's place
                         // in flow (where the container is not scrolled), and the compositor
@@ -552,6 +577,7 @@ fn plan_prefix(
                             opens: around.clone(),
                             backdrop: Vec::new(),
                             scrolls: Vec::new(),
+                            live,
                         },
                     });
                     segment = i + 1;
@@ -575,6 +601,7 @@ fn plan_prefix(
             opens: segment_opens,
             backdrop: segment_backdrops,
             scrolls: Vec::new(),
+            live: false,
         });
     }
     if layers.len() > limit {
@@ -767,6 +794,7 @@ mod tests {
                 opens: Vec::new(),
                 backdrop: Vec::new(),
                 scrolls: Vec::new(),
+                live: false,
             }]
         );
     }
@@ -1233,6 +1261,47 @@ mod tests {
             plan(&list(after), false).mode,
             Mode::MainThread(MainThreadReason::BlendAcrossLayers)
         );
+    }
+
+    #[test]
+    fn a_blend_in_a_fixed_layer_makes_it_live() {
+        // A frosted header reads the page that scrolls under it: its layer is painted for each
+        // offset.
+        let items = vec![
+            rect(),
+            DisplayItem::PushFixed,
+            blend(0.0),
+            rect(),
+            DisplayItem::PopBlend,
+            DisplayItem::PopFixed,
+            rect(),
+        ];
+        let p = plan(&list(items), false);
+        assert_eq!(p.mode, Mode::Threaded);
+        let kinds: Vec<_> = p.layers.iter().map(|l| (l.kind, l.live)).collect();
+        assert_eq!(
+            kinds,
+            [
+                (LayerKind::Document, false),
+                (LayerKind::Viewport, true),
+                (LayerKind::Document, false)
+            ]
+        );
+        // Isolated (in an opacity group) it reads only that group.
+        let items = vec![
+            rect(),
+            DisplayItem::PushFixed,
+            DisplayItem::PushLayer {
+                bounds: at(0.0),
+                opacity: 0.5,
+            },
+            blend(0.0),
+            DisplayItem::PopBlend,
+            DisplayItem::PopLayer,
+            DisplayItem::PopFixed,
+        ];
+        let p = plan(&list(items), false);
+        assert!(p.layers.iter().all(|l| !l.live));
     }
 
     #[test]

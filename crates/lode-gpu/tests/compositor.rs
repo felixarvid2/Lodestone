@@ -2547,6 +2547,78 @@ fn a_blend_beside_a_sticky_sidebar_reads_the_layers_below_on_the_compositor() {
     );
 }
 
+/// A frosted header (`backdrop-filter` over the page) that is `position` `pos`, over stripes
+/// and text that scroll under it.
+fn frosted_page(pos: &str) -> String {
+    format!(
+        "<!doctype html><body style='margin:0;font:14px sans-serif'>\
+         <div style='height:30px;background:#36c'></div>\
+         <header style='position:{pos};top:0;height:48px;margin:0 10px;border-radius:10px;\
+         backdrop-filter:blur(6px) saturate(160%);background:#fff6'>Frosted</header>\
+         <div style='height:1600px;background:repeating-linear-gradient(#c33 0 20px,#3c3 20px \
+         40px,#33c 40px 60px)'><p>one</p><p>two</p><p>three</p></div></body>"
+    )
+}
+
+#[test]
+fn a_frosted_header_is_painted_for_each_offset_on_the_compositor() {
+    for pos in ["fixed", "sticky"] {
+        let mut v = view(300, 200, 1.0, &frosted_page(pos));
+        let (scene, vp, fonts) = scene_of(&mut v);
+        let live: Vec<_> = scene
+            .plan()
+            .layers
+            .iter()
+            .map(|l| (l.kind, l.live))
+            .collect();
+        assert_eq!(scene.plan().mode, Mode::Threaded, "{pos}: {live:?}");
+        assert_eq!(live.iter().filter(|l| l.1).count(), 1, "{pos}: {live:?}");
+        let first = v.paint_snapshot().expect("a page");
+        assert!(first.scroll_limit.is_some(), "{pos}");
+        let list = first.list;
+        let mut c = compositor();
+        c.set_scene(scene);
+        for dy in [0, 13, 40, 157, 600] {
+            v.send_input(InputEvent::Wheel {
+                delta_y: dy as f32 - v.scroll_y(),
+            });
+            let reference = cpu(&mut v);
+            // The view does not paint again: the header is painted for the offset by the
+            // compositor.
+            let now = v.paint_snapshot().expect("a page");
+            assert!(Arc::ptr_eq(&now.list, &list), "{pos}: scroll {dy}");
+            let at = Viewport { scroll_y: dy, ..vp };
+            let out = c.render(&fonts, at, 0).unwrap();
+            assert!(
+                out.missing.is_empty(),
+                "{pos}: scroll {dy}: {:?}",
+                out.missing
+            );
+            assert_same(&out.frame, &reference, 1, &format!("{pos}: scroll {dy}"));
+            // Scrolled on without its tiles for the new offset, the header shows the last
+            // ones and asks for new ones.
+            let next = Viewport {
+                scroll_y: dy + 7,
+                ..vp
+            };
+            let stale = c.composite(next).unwrap();
+            assert!(!stale.missing.is_empty(), "{pos}: scroll {dy}");
+        }
+        // The compositor thread paints the header for each offset it scrolls to.
+        v.scroll_page_to(0.0);
+        let (t, commit, _) = thread_for(&mut v);
+        t.commit(commit);
+        let mut scrolled = Vec::new();
+        complete_frame(&t, 0, &mut scrolled);
+        for dy in [40, 95] {
+            t.wheel_at(150, 150, dy - scrolled.last().copied().unwrap_or(0));
+            let frame = complete_frame(&t, dy, &mut scrolled);
+            v.scroll_page_to(dy as f32);
+            assert_same(&frame, &cpu(&mut v), 1, &format!("{pos}: thread at {dy}"));
+        }
+    }
+}
+
 #[test]
 fn a_page_with_more_carousels_than_layers_keeps_the_biggest_on_the_compositor() {
     // Twenty carousels, each a scroll layer and the document layer after it: more than the

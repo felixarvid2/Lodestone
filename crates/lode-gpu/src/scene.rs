@@ -30,7 +30,8 @@ pub type BoxScroll = std::collections::HashMap<lode_dom::NodeId, (i32, i32)>;
 
 /// A tile of one layer. For a [`LayerKind::Document`] layer `col` and `row` count
 /// [`TILE_SIZE`] steps from the document origin in device pixels; for a
-/// [`LayerKind::Viewport`] layer they count them from the viewport's top-left.
+/// [`LayerKind::Viewport`] layer and a live layer ([`Layer::live`]) they count them from the
+/// viewport's top-left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TileKey {
     /// The layer, an index into [`Plan::layers`].
@@ -39,6 +40,9 @@ pub struct TileKey {
     pub col: i32,
     /// The tile row.
     pub row: i32,
+    /// For a live layer, the vertical scroll offset (device px) it was painted for; 0 for the
+    /// others, whose tiles hold at every offset.
+    pub at: i32,
 }
 
 /// The part of the page shown: its size and scroll offset, in device pixels.
@@ -189,6 +193,7 @@ impl Scene {
                 opens: vec![],
                 backdrop: vec![],
                 scrolls: Vec::new(),
+                live: false,
             };
             self.plan.layers.insert(i + 1, layer(c.inner.clone()));
             if c.outer.end < range.end {
@@ -871,6 +876,12 @@ impl Scene {
                 if !fits || new.kind != was.kind || new.background != was.background {
                     return None;
                 }
+                // A live layer shows what is below it too: its tiles stand in for the new
+                // ones while they are painted.
+                if new.live || was.live {
+                    return (new.live && was.live)
+                        .then(|| vec![(i64::MIN, i64::MIN, i64::MAX, i64::MAX)]);
+                }
                 let opens = |scene: &Scene, l: &Layer| {
                     l.opens
                         .iter()
@@ -1149,7 +1160,13 @@ impl Scene {
         let mut keys = Vec::new();
         for (i, layer) in self.plan.layers.iter().enumerate() {
             let Ok(li) = u16::try_from(i) else { break };
+            let at = if layer.live { vp.scroll_y } else { 0 };
             let (x0, y0, x1, y1) = match layer.kind {
+                // What the layer covers in the viewport, painted for this offset.
+                _ if layer.live => match self.live_rect(i, vp) {
+                    Some(r) => r,
+                    None => continue,
+                },
                 LayerKind::Scroll => {
                     let Some((cx0, cy0, cx1, cy1)) = self.scroll_clip_at(i, boxes) else {
                         continue;
@@ -1232,11 +1249,129 @@ impl Scene {
                         layer: li,
                         col: col.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
                         row: row.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+                        at,
                     });
                 }
             }
         }
         keys
+    }
+
+    /// The device rectangle (half-open) live layer `layer` ([`Layer::live`]) covers in the
+    /// viewport `vp`, within it; `None` when it is out of view. A sticky layer is moved by its
+    /// shift for the offset.
+    pub fn live_rect(&self, layer: usize, vp: Viewport) -> Option<DeviceRect> {
+        let l = self.plan.layers.get(layer).filter(|l| l.live)?;
+        let (w, h) = (vp.width as i64, vp.height as i64);
+        let r = match (l.kind, self.bounds.get(layer).copied().flatten()) {
+            (LayerKind::Viewport, Some(r)) => r,
+            (LayerKind::Sticky, Some((x0, y0, x1, y1))) => {
+                let dy = self.layer_shift(layer, vp.scroll_y) as i64 - vp.scroll_y as i64;
+                let dx = -(vp.scroll_x as i64);
+                (x0 + dx, y0 + dy, x1 + dx, y1 + dy)
+            }
+            _ => (0, 0, w, h),
+        };
+        let r = (r.0.max(0), r.1.max(0), r.2.min(w), r.3.min(h));
+        (r.0 < r.2 && r.1 < r.3).then_some(r)
+    }
+
+    /// The tiles `keys` (all of live layer `li` for the offset `at`) of the viewport `vp`:
+    /// everything up to the end of the layer painted for that offset, as a frame would show it
+    /// there, inside the layer's rectangle ([`live_rect`](Self::live_rect)) and transparent
+    /// outside it, so it hides the layers below where it is drawn.
+    fn raster_live(
+        &self,
+        fonts: &lode_text::FontContext,
+        li: usize,
+        keys: &[TileKey],
+        vp: Viewport,
+        at: i32,
+    ) -> Vec<RasteredTile> {
+        let Some(layer) = self.plan.layers.get(li) else {
+            return Vec::new();
+        };
+        let vp = Viewport { scroll_y: at, ..vp };
+        let Some(rect) = self.live_rect(li, vp) else {
+            return Vec::new();
+        };
+        let t = TILE_SIZE as i64;
+        let (w, h) = (vp.width as i64, vp.height as i64);
+        // The tiles' rectangle in the viewport.
+        let (mut x0, mut y0, mut x1, mut y1) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
+        for k in keys {
+            x0 = x0.min(k.col as i64 * t);
+            y0 = y0.min(k.row as i64 * t);
+            x1 = x1.max(((k.col as i64 + 1) * t).min(w));
+            y1 = y1.max(((k.row as i64 + 1) * t).min(h));
+        }
+        if x0 >= x1 || y0 >= y1 {
+            return Vec::new();
+        }
+        // The layer's items end with its group's pop.
+        let end = match layer.kind {
+            LayerKind::Sticky => layer.items.end + 1,
+            _ => layer.items.end,
+        };
+        let m = RASTER_MARGIN as i64;
+        let scale = self.scale;
+        let scope = RasterScope {
+            items: 0..end,
+            background: true,
+            premultiplied: true,
+            // The surface starts the margin up and left of the tiles' corner in the viewport.
+            canvas_offset: lode_layout::Point {
+                x: (x0 - m) as f32 / scale,
+                y: (y0 - m) as f32 / scale,
+            },
+            opens: Vec::new(),
+        };
+        let scroll = lode_layout::Point {
+            x: (vp.scroll_x as i64 + x0 - m) as f32 / scale,
+            y: (at as i64 + y0 - m) as f32 / scale,
+        };
+        let (sw, sh) = (
+            (x1 - x0) as u32 + 2 * RASTER_MARGIN,
+            (y1 - y0) as u32 + 2 * RASTER_MARGIN,
+        );
+        let full = lode_paint::rasterize_layer(
+            &self.list,
+            Some(&self.index),
+            fonts,
+            sw,
+            sh,
+            scale,
+            scroll,
+            &scope,
+        );
+        let Some(mut full) = crop(&full, m, m, (x1 - x0) as u32, (y1 - y0) as u32) else {
+            return Vec::new();
+        };
+        // Only the layer's rectangle hides what is below.
+        let fw = full.width as i64;
+        for (i, px) in full.rgba.chunks_exact_mut(4).enumerate() {
+            let (x, y) = (x0 + i as i64 % fw, y0 + i as i64 / fw);
+            if !(rect.0 <= x && x < rect.2 && rect.1 <= y && y < rect.3) {
+                px.fill(0);
+            }
+        }
+        keys.iter()
+            .filter_map(|&key| {
+                let image = crop(
+                    &full,
+                    key.col as i64 * t - x0,
+                    key.row as i64 * t - y0,
+                    TILE_SIZE,
+                    TILE_SIZE,
+                )?;
+                Some(RasteredTile {
+                    generation: self.generation,
+                    key,
+                    viewport: Some((vp.width, vp.height)),
+                    image,
+                })
+            })
+            .collect()
     }
 
     /// Rasterizes the `w` x `h` device-pixel region at (`x0`, `y0`) (device px of the space
@@ -1420,10 +1555,21 @@ impl Scene {
         let vp = viewport.clamped();
         let mut out = Vec::with_capacity(keys.len());
         let mut viewport_layers: Vec<(u16, Vec<TileKey>)> = Vec::new();
+        let mut live_layers: Vec<((u16, i32), Vec<TileKey>)> = Vec::new();
         for &key in keys {
             let Some(layer) = self.plan.layers.get(key.layer as usize) else {
                 continue;
             };
+            if layer.live {
+                match live_layers
+                    .iter_mut()
+                    .find(|(l, _)| *l == (key.layer, key.at))
+                {
+                    Some((_, ks)) => ks.push(key),
+                    None => live_layers.push(((key.layer, key.at), vec![key])),
+                }
+                continue;
+            }
             match layer.kind {
                 LayerKind::Document | LayerKind::Sticky | LayerKind::Scroll => {
                     let t = TILE_SIZE as i64;
@@ -1464,6 +1610,9 @@ impl Scene {
                     }
                 }
             }
+        }
+        for ((li, at), ks) in live_layers {
+            out.extend(self.raster_live(fonts, li as usize, &ks, vp, at));
         }
         for (li, ks) in viewport_layers {
             let layer = &self.plan.layers[li as usize];
@@ -1590,7 +1739,8 @@ mod tests {
         assert!(more.contains(&TileKey {
             layer: 0,
             col: -1,
-            row: 0
+            row: 0,
+            at: 0,
         }));
         assert_eq!(more.len(), 3 * 3);
     }
