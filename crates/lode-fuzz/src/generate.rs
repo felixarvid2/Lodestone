@@ -2595,18 +2595,50 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
         height: 2,
         scale: 1.,
     };
-    let (message, body) = match rng.below(8) {
-        4 => (
-            Message::Surfaces(vec![lode_ipc::Surface {
-                id: 1,
-                x: -5,
-                y: 1,
-                size,
-                url: "https://child.example/".into(),
-                sandbox: Some("allow-scripts".into()),
-            }]),
+    let surface = lode_ipc::Surface {
+        id: 1,
+        pointer: rng.below(2) == 0,
+        inert: rng.below(2) == 0,
+        linear: match rng.below(4) {
+            0 => [0., 1., -1., 0.],
+            1 => [2., 0.5, -1., 0.25],
+            2 => [-1., 0., 0., 1.],
+            _ => [1., 0., 0., 1.],
+        },
+        x: rng.below(2_000_001) as i32 - 1_000_000,
+        y: 1,
+        size,
+        url: "https://child.example/".into(),
+        sandbox: Some("allow-scripts".into()),
+    };
+    let (message, body) = match rng.below(14) {
+        8 => (Message::Advance(rng.below(2) == 0), vec![]),
+        9 => (Message::SetFocus(Some(1)), vec![]),
+        10 => (Message::QueryFocus, vec![]),
+        11 => (
+            Message::Focused {
+                id: None,
+                exit: true,
+            },
             vec![],
         ),
+        12 => (
+            Message::Open {
+                url: "https://owner.example/".into(),
+                size,
+                local: false,
+                remote: false,
+                container: Some(surface),
+                ancestors: vec!["https://top.example".into(); rng.below(4) as usize],
+                scripts: true,
+                full: false,
+                events: false,
+                window: false,
+            },
+            vec![],
+        ),
+        13 => (Message::Survey, vec![]),
+        4 => (Message::Surfaces(vec![surface]), vec![]),
         5 => (
             Message::Exchange {
                 id: 2,

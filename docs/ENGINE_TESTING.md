@@ -6,9 +6,11 @@ Last updated: 2026-12-21
 
 - [Isolated renderer](design/RENDERER_ISOLATION.md). Linux tests exercise restricted
   threads, script timers and PNG parity, cross-origin input and navigation, denied loads,
-  malformed IPC and recovery after killing the renderer. Two local origins exercise
+  malformed IPC and recovery after killing the renderer. Local origins exercise
   separate renderer IDs, iframe composition under overlays, postMessage, sandbox and
-  embedding restrictions, navigation lifetime and focus loss. The `ipc` target runs in
+  embedding restrictions, navigation lifetime and focus loss. Three-origin tests
+  exercise nesting, outer ancestor checks and keyboard traversal. Other cases cover
+  affine input mapping, inert slots, pointer transparency and the shared slot budget. The `ipc` target runs in
   both fuzz suites.
 - [Site corpus v1](../tests/sites/) (2026-12-20). CI replays 100 pages from 14 hosts
   with scripting enabled. Fixes for checkbox activation and viewport scrolling raised
@@ -20,7 +22,9 @@ Last updated: 2026-12-21
   brought the combined result to **100/100**. Mean similarity rose from 92.65 to 93.66.
   No score fell. Four separate [input workflows](../tests/sites/workflows.py) cover local
   search, disclosure, validation and cross-page navigation with the same test host.
-  The archives, Chromium references, checks and threshold are unchanged. See the [per-page
+  A separate [100-page input check](../tests/sites/README.md#interaction-coverage)
+  records each task and distinguishes click delivery from a local result.
+  The archives, Chromium references and similarity threshold are unchanged. See the [per-page
   results](https://felixarvid2.github.io/Lodestone/#sites) for the latest run on main.
 - Module loading, part 32 (2026-12-19). Five groups passed with Chromium 156.0.8078.79
   and Lodestone using the same files in `tests/compat/modules/`. Run

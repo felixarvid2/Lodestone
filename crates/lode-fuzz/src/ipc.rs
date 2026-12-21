@@ -10,7 +10,7 @@ pub fn fuzz_ipc(data: &[u8]) {
         assert!(lode_js::dom::windows::Message::from_remote(&wire).is_some());
     }
     if data.len() <= MAX_META {
-        let mut wire = b"LD\0\x02".to_vec();
+        let mut wire = b"LD\0\x03".to_vec();
         wire.extend_from_slice(&(data.len() as u32).to_le_bytes());
         wire.extend_from_slice(&0u32.to_le_bytes());
         wire.extend_from_slice(data);
@@ -20,6 +20,18 @@ pub fn fuzz_ipc(data: &[u8]) {
 
 fn check(data: &[u8]) {
     if let Ok((message, body)) = receive(data) {
+        let surfaces = match &message {
+            lode_ipc::Message::Surfaces(list) => list.as_slice(),
+            lode_ipc::Message::Open {
+                container: Some(s), ..
+            } => std::slice::from_ref(s),
+            _ => &[],
+        };
+        for s in surfaces {
+            let (x, y) = s.local(0.5, 0.5);
+            assert!(x.is_finite() && y.is_finite());
+            assert_eq!(s.local(f64::from(s.x), f64::from(s.y)), (0., 0.));
+        }
         let mut bytes = Vec::new();
         // Escaping can push the normalized metadata above the wire limit.
         if send(&mut bytes, &message, &body).is_ok() {

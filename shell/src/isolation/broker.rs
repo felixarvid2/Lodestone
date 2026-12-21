@@ -165,6 +165,7 @@ impl Session {
         let msg = Message::Open {
             remote: self.settings.remote && self.source.local.is_none(),
             container: None,
+            ancestors: vec![],
             url: self.source.url.to_string(),
             size,
             scripts,
@@ -260,9 +261,18 @@ impl Session {
             self.settings.size = size;
         }
         let cmd = if let Message::Input(ref event) = cmd
-            && self.children.route(event)
+            && self.settings.remote
+            && self.source.local.is_none()
         {
-            Message::Tick
+            match self.children.route(
+                self.site.as_mut().ok_or_else(invalid)?,
+                &self.source.url,
+                event,
+            ) {
+                Ok(true) => Message::Tick,
+                Ok(false) => cmd,
+                Err(e) => return self.recover(e),
+            }
         } else {
             cmd
         };

@@ -1168,7 +1168,8 @@ fn containers_with_inline_boxes_are_reused_whole() {
     }
     // The later sections move when the paragraph first grows. Their
     // local layout is reusable immediately, even at a new position.
-    assert_eq!(reused[..6], [3; 6], "{reused:?}");
+    // Three whole sections plus the unchanged heading and two sibling paragraphs.
+    assert_eq!(reused[..6], [6; 6], "{reused:?}");
     assert!(reused[9] >= 2, "{reused:?}");
 }
 
@@ -1211,7 +1212,8 @@ fn containers_with_breaks_and_atomic_inlines_are_reused_whole() {
         verify(&v, step);
         reused.push(reused_containers(&v) - before);
     }
-    assert_eq!(reused, [3; 6]);
+    // Three whole sections and both untouched mixed paragraphs in section 1.
+    assert_eq!(reused, [5; 6]);
     // Edits inside section 2 (its third paragraph): each is laid out again with its section, then
     // the section is reused when the first paragraph's text changes again.
     for step in 0..7 {
@@ -3476,5 +3478,39 @@ fn moving_sections_with_mixed_content_match_full_layout() {
             v.pump(Instant::now());
             verify(&v, step);
         }
+    }
+}
+
+#[test]
+fn moved_mixed_runs_and_decorated_subtrees_skip_reflow() {
+    let mut html = String::from(
+        "<style>p{margin:2.5px}section{background:#eee;padding:1.75px} b{padding:1px}i{display:inline-block} </style><body><header>change</header>",
+    );
+    for n in 0..32 {
+        html.push_str(&format!("<p>flat <b>mixed {n}</b> text</p><section><div><p>nested <i>item {n}</i> end</p></div></section>"));
+    }
+    let mut v = loaded(&html);
+    for (step, height) in ["4.25", "74.7", "11.13", "101.31"].iter().enumerate() {
+        v.mutate(|d| {
+            let header = d.elements_by_tag("header")[0];
+            d.set_attribute(header, "style", &format!("height:{height}px"));
+        });
+        v.pump(Instant::now());
+        let work = v.debug_counters().last_laid_out_blocks;
+        eprintln!("mixed flow {step}: {work} blocks");
+        verify(&v, step);
+        if step > 0 {
+            assert!(work <= 5, "{work} blocks after moving unchanged siblings");
+        }
+    }
+    for (step, width) in [240, 350, 460].into_iter().enumerate() {
+        v.mutate(|d| {
+            let bold = d.elements_by_tag("b")[9];
+            d.set_text(d.children(bold)[0], &format!("changed {step}"));
+            let child = d.elements_by_tag("i")[7];
+            d.set_attribute(child, "style", &format!("width:{width}px"));
+        });
+        v.pump(Instant::now());
+        verify(&v, step + 4);
     }
 }

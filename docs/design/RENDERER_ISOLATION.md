@@ -58,7 +58,7 @@ syscall filter applies even when the kernel lacks Landlock.
 
 - Address space up to 2 GiB including the 256 MiB View stack, 32 file
   descriptors, zero-sized core and regular-file writes. Lower host limits stay.
-- IPC v2 begins with `LD 00 02` and two little-endian u32 lengths. Typed
+- IPC v3 begins with `LD 00 03` and two little-endian u32 lengths. Typed
   JSON metadata is at most 64 KiB. URLs are at most 8192 bytes. A local
   document or response is at most 16 MiB, with up to 256 response headers.
   Frames must exactly match their declared RGBA size, at most 16,777,216
@@ -82,32 +82,51 @@ syscall filter applies even when the kernel lacks Landlock.
 
 ## Direct cross-origin frames
 
-`--remote-frames` requires both `--isolated` and `--allow-network`. A top-level
-HTTP(S) page can delegate a direct cross-origin iframe src. Same-origin
-frames stay local. The owner checks frame-src before offering a slot. The
+`--remote-frames` requires both `--isolated` and `--allow-network`. The top
+HTTP(S) page and a delegated document can each delegate a direct cross-origin
+iframe src. Same-origin children of the top page stay local. An intervening
+local frame cannot delegate. Sandboxed and opaque owners cannot delegate.
+A sandboxed remote child can still run as a leaf. The owner checks frame-src before offering a slot. The
 broker checks the scheme, credentials, origin difference and core frame
 policy, including mixed content. It starts another sandbox and a fresh GET
 service locked to the target origin. No response bytes or child pixels go
 back to the embedding renderer.
 
 The child shell generates an inert container at the parent origin with
-the escaped iframe URL and sandbox attribute. It receives no parent page,
-path, query or cookie data. The ordinary frame loader applies X-Frame-Options,
+the escaped iframe URL and sandbox attribute. The broker supplies up to
+three earlier origins from its own admitted tree. The child checks canonical
+HTTP(S) origins and includes them before the immediate parent in the loader's
+ancestor list. It receives no parent page, path, query or cookie data.
+The ordinary frame loader applies X-Frame-Options,
 frame-ancestors and iframe sandbox restrictions. It must commit the expected
 URL. The child binding expires when that document changes. The broker
 retires removed slots and rejects changes of URL or sandbox under a live ID.
 A failed child leaves an empty slot. It does not get an automatic restart.
 
-- Up to four simultaneous remote frames, 16 start attempts per top renderer
-  including failures. Each has at most 1,048,576 pixels (4 MiB), coordinates
+- Up to four simultaneous slots and 16 start attempts across the whole tree
+  per top renderer including failures. Depth is also capped at four delegated
+  edges. A child cannot obtain a fresh budget by requesting grandchildren.
+  Each has at most 1,048,576 pixels (4 MiB), coordinates
   within ±1,000,000 device pixels, the parent scale and at most 512 bytes
   of sandbox tokens. The ordinary URL, IPC and per-process limits also apply.
   Commands are sequential, so delays and resource use add up across children.
 - The broker compares a white placeholder against a black paint pass per
   slot and copies pixels only where both colours match exactly. It routes
-  pointer and wheel input through that same exposure mask. A press selects
-  the keyboard destination. If that child disappears or becomes fully
-  covered, key and text events are dropped until a new press.
+  pointer and wheel input through the same destination mask (one byte per
+  parent pixel per slot, at most 16 MiB per slot). Both sampling and input
+  invert the same 2D affine matrix at device pixel centres. The translation
+  rounds to device pixels. Linear coefficients are finite with magnitude at
+  most 10⁷ and the determinant has magnitude at least 10⁻¹⁰. Inert and
+  `pointer-events:none` slots receive no pointer input.
+- A press selects a path of iframe owners. Tab and Shift-Tab traverse local
+  tab orders and continue at process boundaries without replaying keydown.
+  The broker refreshes coverage after a Tab scroll and rechecks the focus
+  path before forwarding text or keys. A script can revoke that path but
+  cannot redirect keystrokes to another renderer.
+  Empty slots are skipped with at most one wrap per owner. Leaving a path
+  clears its focus. A removed, inert, failed or fully covered destination
+  loses keyboard routing until another press or Tab. Only the broker routes
+  user input. A message from a document cannot select a sibling process.
 - Direct parent/child postMessage checks the requested target origin before
   export. The receiver derives event.source and event.origin from its own
   window registration. Opaque frames require a wildcard and report "null".
@@ -136,10 +155,29 @@ origin even when script sees an opaque origin. Message contents are untrusted
 even for a matching origin. This design does not prevent clickjacking, timing
 channels, resource exhaustion or compromise of the trusted processes.
 
+### Review of the nested boundary
+
+The broker validates every target independently against the immediate origin.
+An unsandboxed compromised child can request allowed descendants just as a
+compromised parent can. It cannot provide the outer origin chain, expand
+the shared process budget or open another slot through a broker-known
+sandbox. CSP checks made in a compromised owner are not a broker guarantee.
+A malicious renderer can lie about what is visible inside its own rectangle.
+The masks restrict destination pixels at each boundary, not the meaning
+of those pixels. Conservative clipping can leave edge pixels blank.
+
+The Linux integration tests use separate loopback origins for relay, focus,
+transformed input and rejection by an outer CSP ancestor. A listening
+endpoint checks that no connection reaches a fifth level or a child of a
+sandboxed host. IPC tests reject duplicate IDs, inconsistent focus, invalid
+matrices and oversized ancestor chains. Both fuzz drivers exercise the v3
+decoder and inverse mapping. These are engineering checks, not an external
+sandbox audit.
+
 ## Remaining work
 
-Nested remote frames, frame redirects and remote form navigation, transformed
-surfaces, partial coverage and blending, full DOM focus and input capture,
+Frame redirects and remote form navigation, perspective transforms, partial
+coverage and blending, script-initiated cross-process focus and pointer capture,
 cross-process history and complete structured cloning remain open. GPU
 presentation still rasterizes and combines frames on the CPU. System fonts,
 authenticated requests, POST, benchmarking and non-Linux sandboxes are

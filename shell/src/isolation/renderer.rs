@@ -138,13 +138,18 @@ impl EmbedderDelegate for Lock {
 }
 impl ResourcePolicy for Lock {
     fn isolate_frame(&self, owner: &Url, target: &Url) -> bool {
-        self.remote && owner.origin() == self.initial.origin() && network::can_frame(owner, target)
+        (self.remote || self.child.is_some())
+            && owner.origin() == self.child.as_ref().unwrap_or(&self.initial).origin()
+            && network::can_frame(owner, target)
     }
     fn resource_request(&self, r: &ResourceRequest) -> ResourceDecision {
         if r.destination == Destination::Frame
             && let Some(child) = &self.child
         {
-            return if !r.redirected && r.url == *child && r.document_url == self.initial {
+            return if !r.redirected
+                && ((r.url == *child && r.document_url == self.initial)
+                    || self.isolate_frame(&r.document_url, &r.url))
+            {
                 ResourceDecision::Allow
             } else {
                 ResourceDecision::Block
@@ -266,6 +271,7 @@ impl Page {
                 local,
                 remote,
                 container,
+                ancestors,
                 scripts,
                 full,
                 events,
@@ -317,6 +323,19 @@ impl Page {
             ..Default::default()
         });
         let mut view = engine.create_view_with(viewport(size), services);
+        if lock.child.is_some() {
+            let origins = ancestors
+                .iter()
+                .map(|s| {
+                    let url = Url::parse(s).map_err(|_| "invalid ancestor")?;
+                    if !network::allowed(&url) || url.origin().ascii_serialization() != *s {
+                        return Err("invalid ancestor");
+                    }
+                    Ok(lode_net::Origin::of(&url))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            view.configure_embedded(origins);
+        }
         if local {
             let html =
                 String::from_utf8(bytes).map_err(|_| "isolated local page requires UTF-8")?;
@@ -349,7 +368,15 @@ impl Page {
             return Err("embedded document replaced".into());
         }
         match cmd {
-            Message::Survey if self.lock.remote => {
+            Message::SetFocus(id) => {
+                self.view.select_remote(id).ok_or("stale focus target")?;
+            }
+            Message::Advance(forward) => self.view.advance_remote(forward),
+            Message::QueryFocus => {
+                let (id, exit) = self.view.remote_focus();
+                return Ok((Message::Focused { id, exit }, vec![]));
+            }
+            Message::Survey if self.lock.remote || self.embedded.is_some() => {
                 let scale = self.size.scale;
                 let list = self
                     .view
@@ -357,6 +384,9 @@ impl Page {
                     .into_iter()
                     .map(|f| lode_ipc::Surface {
                         id: f.id,
+                        linear: f.linear,
+                        pointer: f.pointer,
+                        inert: f.inert,
                         url: f.url.to_string(),
                         sandbox: f.sandbox,
                         x: (f.rect.x * scale).round() as i32,
@@ -372,16 +402,16 @@ impl Page {
                     .collect();
                 return Ok((Message::Surfaces(list), vec![]));
             }
-            Message::Mask(id) if self.lock.remote => {
+            Message::Mask(id) if self.lock.remote || self.embedded.is_some() => {
                 let frame = self.view.remote_mask(id).ok_or("stale frame")?;
                 return Ok((Message::Frame(self.size), frame.rgba));
             }
             Message::Exchange { id, loaded, mail } => {
-                let (loaded, mail) = if let Some(token) = self.embedded {
+                let (loaded, mail) = if let Some(token) = self.embedded.filter(|_| id == 0) {
                     self.view
                         .embedded_messages(token, &mail)
                         .ok_or("frame replaced")?
-                } else if self.lock.remote {
+                } else if self.lock.remote || self.embedded.is_some() {
                     (
                         false,
                         self.view

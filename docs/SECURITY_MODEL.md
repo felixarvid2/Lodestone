@@ -8,8 +8,10 @@ Last updated: 2026-12-21
 - The default engine runs in the host process. The Linux shell has an opt-in
   [isolated renderer](design/RENDERER_ISOLATION.md) with separate HTTP service, an origin
   lock, mandatory seccomp and optional Landlock. Cross-origin network subframes are blocked
-  by default. With `--remote-frames --allow-network`, a compromised top renderer can
-  request direct frames at permitted origins. Each has a separate renderer and GET service.
+  by default. With `--remote-frames --allow-network`, a compromised unsandboxed renderer
+  can request frames at permitted origins. Each has a separate renderer and GET service.
+  The broker limits the tree to four slots and 16 starts, supplies the outer origin
+  chain and refuses delegation through sandboxed slots.
   The service, broker and optional GPU presentation stack are trusted. A compromised
   renderer retains GET access to its network origin. Treat messages and geometry as untrusted.
 - No network access (opt-in), no JavaScript by default: **Implemented** (by design today). Scripting is an

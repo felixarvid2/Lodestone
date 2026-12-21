@@ -170,10 +170,26 @@ fn command(
         }
         // Exercise the same activation path as the shell. Navigation still
         // goes through the delegate, the View and the loopback transport.
-        "enter" => {
+        "wheel" => {
+            let delta_y = req["delta"]
+                .as_i64()
+                .filter(|n| (-600..=600).contains(n))
+                .ok_or("invalid wheel delta")?;
+            view.send_input(InputEvent::Wheel {
+                delta_y: delta_y as f32,
+            });
+            view.pump(Instant::now());
+            Ok(Value::Null)
+        }
+        "enter" | "tab" => {
+            let key = if req["op"] == "tab" {
+                Key::Tab
+            } else {
+                Key::Enter
+            };
             for pressed in [true, false] {
                 view.send_input(InputEvent::Key {
-                    key: Key::Enter,
+                    key,
                     modifiers: Modifiers::default(),
                     pressed,
                 });
