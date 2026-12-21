@@ -960,7 +960,7 @@ pub struct PaintSnapshot {
     pub sticky_wheel_regions: Vec<(Rect, StickyShift)>,
     /// Like [`wheel_regions`](Self::wheel_regions), for boxes in a `position: fixed` box, in
     /// viewport CSS px (they stay where they are when the page scrolls). A box under a transform
-    /// is given by the bounds of its transformed padding box.
+    /// is given by the bounds of its transformed padding box. None is outside the viewport.
     pub viewport_wheel_regions: Vec<Rect>,
     /// With a [`scroll_limit`](Self::scroll_limit): `Some(page)` when the scroll keys may
     /// scroll the page on the compositor too, `page` being the CSS px of PageDown and Space
@@ -3172,6 +3172,7 @@ impl View {
         let (width, height) = (self.viewport.width, self.viewport.height);
         let scroll_y = self.scroll_y;
         let max_scroll = (self.document_height() - self.viewport.css_size().height).max(0.0);
+        let view = self.viewport.css_size();
         let snapshot = self
             .page
             .as_ref()
@@ -3203,10 +3204,18 @@ impl View {
                         _ => None,
                     })
                     .collect(),
+                // A fixed box's region stays where it is in the viewport: one outside it (a
+                // menu slid off to the side) never meets a wheel.
                 viewport_wheel_regions: regions
                     .iter()
                     .filter(|(_, s)| *s == scroll::RegionSpace::Viewport)
                     .map(|&(r, _)| r)
+                    .filter(|r| {
+                        r.x < view.width
+                            && r.y < view.height
+                            && r.x + r.width > 0.0
+                            && r.y + r.height > 0.0
+                    })
                     .collect(),
                 key_page: (page.compositor_scrollable() && page.compositor_keys())
                     .then(|| self.key_page_px(&[])),

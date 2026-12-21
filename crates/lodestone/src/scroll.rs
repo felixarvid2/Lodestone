@@ -555,6 +555,9 @@ pub(crate) fn viewing_region(styles: &StyledDocument, c: &ScrollContainer) -> Re
 /// scrolls through the view.
 pub const MAX_WHEEL_REGIONS: usize = 256;
 
+/// The most nodes [`Page::may_be_hit`] looks at in one scroll container.
+const MAX_HIT_WALK: usize = 4096;
+
 fn intersect_rect(a: lode_layout::Rect, b: lode_layout::Rect) -> lode_layout::Rect {
     let (x0, y0) = (a.x.max(b.x), a.y.max(b.y));
     let (x1, y1) = (
@@ -608,7 +611,9 @@ impl Page {
     /// [`MAX_WHEEL_REGIONS`]. A container is left out when neither it nor a container around
     /// it can take a vertical wheel ([`takes_vertical_wheel`](Self::takes_vertical_wheel)):
     /// the view would pass such a wheel on to the page, and a compositor only takes vertical
-    /// wheels. A box in a sticky box the rasterizer places comes with that box's shift
+    /// wheels. So is one nothing in which the pointer can hit
+    /// ([`may_be_hit`](Self::may_be_hit): a hidden off-canvas menu). A box in a sticky box the
+    /// rasterizer places comes with that box's shift
     /// ([`sticky_of`](Self::sticky_of)): it is that much lower.
     pub(crate) fn wheel_regions(&self) -> Option<Vec<(lode_layout::Rect, RegionSpace)>> {
         let mut out = Vec::new();
@@ -621,6 +626,7 @@ impl Page {
                     .into_iter()
                     .any(|n| self.takes_vertical_wheel(n))
             })
+            .filter(|(node, _)| self.may_be_hit(**node))
             .map(|(node, _)| (node, self.frames.get(node)));
         // An iframe without a box takes no wheel.
         let frames = self.frame_boxes.iter().map(|(node, f)| (node, Some(f)));
@@ -748,6 +754,21 @@ impl Page {
             );
         }
         out
+    }
+
+    /// Whether a pointer can be over `node` or a box inside it: the hit map leaves out
+    /// `visibility: hidden` and `pointer-events: none` boxes, so a wheel over a hidden
+    /// off-canvas menu reaches what is under it. Past [`MAX_HIT_WALK`] nodes, assumed so.
+    fn may_be_hit(&self, node: NodeId) -> bool {
+        let mut seen = 0;
+        self.document.descendants(node).any(|n| {
+            seen += 1;
+            seen > MAX_HIT_WALK
+                || self.styles.get(n).is_some_and(|s| {
+                    s.visibility == lode_css::Visibility::Visible
+                        && s.pointer_events == lode_css::PointerEvents::Auto
+                })
+        })
     }
 
     /// Whether `node` or an ancestor is `position: fixed`.
