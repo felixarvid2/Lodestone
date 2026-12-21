@@ -86,6 +86,9 @@ class Driver(unittest.TestCase):
     def test_view_input_bounds(self):
         for x, y in [(-1, 0), (800, 0), (0, 600), (0, True), (1.5, 0)]:
             self.request("POST", self.session + "/lode/click", {"x": x, "y": y}, 400)
+            for coords in (dict(x=x, y=y, toX=0, toY=0), dict(x=0, y=0, toX=x, toY=y)):
+                self.request("POST", self.session + "/lode/drag", coords, 400)
+        self.request("POST", self.session + "/lode/drag", {"x": 1, "y": 2}, 400)
         for text in ["", None, "é" * 129]:
             self.request("POST", self.session + "/lode/text", {"text": text}, 400)
         self.request("POST", self.session + "/url", {"url": self.url})
@@ -95,6 +98,17 @@ class Driver(unittest.TestCase):
         self.script("document.body.innerHTML='<input>'; document.querySelector('input').focus()")
         self.request("POST", self.session + "/lode/text", {"text": "é" * 128})
         self.assertEqual(self.script("return document.activeElement.value"), "é" * 128)
+
+    def test_pointer_selection(self):
+        self.request("POST", self.session + "/url", {"url": self.url})
+        self.script("document.body.innerHTML='<p style=line-height:40px>Select me</p>'")
+        coords = dict(x=9, y=35, toX=300, toY=35)
+        self.assertEqual(self.request("POST", self.session + "/lode/drag", coords), "Select me")
+        self.script("document.body.innerHTML='<div style=font-size:10px;line-height:20px>'"
+                    "+ 'é '.repeat(120) + '</div>'")
+        coords = dict(x=8, y=16, toX=770, toY=100)
+        error = self.request("POST", self.session + "/lode/drag", coords, 500)
+        self.assertIn("256 bytes", error["message"])
 
     def test_link_activation(self):
         self.request("POST", self.session + "/url", {"url": self.url})

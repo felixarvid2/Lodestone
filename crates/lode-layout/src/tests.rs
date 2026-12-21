@@ -2880,7 +2880,10 @@ fn inline_decoration_applies_to_its_text_only_and_nested_text_keeps_ancestors() 
 /// `FakeText` with ink: every glyph's ink spans `0.1` to `0.4` of its advance and from
 /// `-0.9` (above the baseline) to `0.25` of the size (below it), which crosses the fake
 /// underline (`0.15` to `0.25` of the size below the baseline) and its ascent (`0.8`).
-struct InkText;
+#[derive(Default)]
+struct InkText {
+    measurements: std::cell::Cell<usize>,
+}
 
 /// Ink from `-0.9` to `0.25` of the size, `0.1` to `0.4` of the first half of the advance.
 fn ink(size: f32) -> crate::text_system::InkBox {
@@ -2914,6 +2917,7 @@ impl TextSystem for InkText {
         _glyph: u16,
         size: f32,
     ) -> Option<crate::text_system::InkBox> {
+        self.measurements.set(self.measurements.get() + 1);
         Some(ink(size))
     }
 }
@@ -2943,7 +2947,16 @@ fn ink_segments(
         },
     );
     d.text(p, "AB");
-    let tree = layout_with(&d.doc, &d.styles, &InkText, VIEWPORT, None).into_absolute();
+    let text = InkText::default();
+    let tree = layout_with(&d.doc, &d.styles, &text, VIEWPORT, None).into_absolute();
+    // FakeText maps both characters to one glyph. Measure it once when skipping ink,
+    // but cut both gaps at their own pen positions. Solid lines do no outline work.
+    let skips = match skip_ink {
+        lode_css::TextDecorationSkipInk::None => false,
+        lode_css::TextDecorationSkipInk::Auto => kind != DecorationKind::LineThrough,
+        lode_css::TextDecorationSkipInk::All => true,
+    };
+    assert_eq!(text.measurements.get(), usize::from(skips));
     let f = first_fragment(get(&tree, p));
     f.decorations
         .iter()

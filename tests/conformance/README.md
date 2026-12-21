@@ -142,10 +142,14 @@ Both commands accept `--record` for explicit local updates. Review the raw repor
 and commit an explanation for any reduced floor or changed selection. Keep the
 revision constants and CI checkout steps in sync. Never record during CI.
 
-The [site corpus](../sites/) uses five test-only vendor commands under
+The [site corpus](../sites/) uses six test-only vendor commands under
 `POST /session/{id}/lode/`. The `enter` and `tab` commands send the corresponding key
 down and up. The `wheel` command accepts a signed integer `delta` from −600 to
 600 CSS pixels. The `click` command takes integer CSS coordinates `x` and `y`
 in the 800 × 600 viewport and sends a pointer move, primary press and release.
+The `drag` command validates the same start point plus `toX` and `toY` inside
+that viewport before pressing. It moves to the endpoint with the primary
+button held, releases it and returns the View's selected text. A response
+over 256 UTF-8 bytes fails the command. No system clipboard is involved.
 The `text` command inserts 1–256 UTF-8 bytes from the `text` field. All use
 View input and the same loopback transport limits. W3C Actions remain unsupported.
