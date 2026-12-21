@@ -193,6 +193,7 @@ impl Scene {
                 opens: vec![],
                 backdrop: vec![],
                 scrolls: Vec::new(),
+                stickies: Vec::new(),
                 live: false,
             };
             self.plan.layers.insert(i + 1, layer(c.inner.clone()));
@@ -755,16 +756,18 @@ impl Scene {
         match l.kind {
             LayerKind::Thumb => self.thumb_shift(scroll_y),
             LayerKind::Sticky => {
-                let Some(lode_paint::DisplayItem::PushSticky { shift }) = l
-                    .items
-                    .start
-                    .checked_sub(1)
-                    .and_then(|i| self.list.items.get(i))
-                else {
-                    return 0;
-                };
-                let css =
-                    lode_paint::sticky_shift_px(shift, scroll_y as f32 / self.scale, self.scale);
+                // Each group moves relative to the ones around it, by whole device pixels, as
+                // the rasterizer moves them.
+                let s = scroll_y as f32 / self.scale;
+                let mut css = 0.0f32;
+                for &j in &l.stickies {
+                    let Some(lode_paint::DisplayItem::PushSticky { shift }) =
+                        self.list.items.get(j)
+                    else {
+                        return 0;
+                    };
+                    css += lode_paint::sticky_shift_px(shift, s - css, self.scale);
+                }
                 (css as f64 * self.scale as f64)
                     .round()
                     .clamp(i32::MIN as f64, i32::MAX as f64) as i32
@@ -1656,13 +1659,12 @@ fn meet_all(rects: impl Iterator<Item = DeviceRect>) -> DeviceRect {
     (c.0, c.1, c.2.max(c.0), c.3.max(c.1))
 }
 
-/// The push item of a sticky layer's group (just before the layer's items).
-fn sticky_marker<'a>(list: &'a DisplayList, layer: &Layer) -> Option<&'a lode_paint::DisplayItem> {
-    layer
-        .items
-        .start
-        .checked_sub(1)
-        .and_then(|i| list.items.get(i))
+/// The push items of the sticky groups a sticky layer is in ([`Layer::stickies`]).
+fn sticky_marker<'a>(
+    list: &'a DisplayList,
+    layer: &Layer,
+) -> Vec<Option<&'a lode_paint::DisplayItem>> {
+    layer.stickies.iter().map(|&j| list.items.get(j)).collect()
 }
 
 /// The part of `full` under the viewport tile `key`, or `None` when it lies outside.

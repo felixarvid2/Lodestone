@@ -17,8 +17,11 @@
 //! - A top-level `position: sticky` group ([`DisplayItem::PushSticky`]) is document content
 //!   that the rasterizer moves down by the box's shift for the scroll offset. It becomes a
 //!   sticky layer of its own, tiled like a document layer at the box's place in flow and drawn
-//!   lower by the shift. A sticky group inside another group is painted on the main thread,
-//!   except inside clips that span every row (`overflow-x: clip`).
+//!   lower by the shift. A sticky group inside a sticky layer (with at most clips that span
+//!   every row between them) splits it: the outer group's items before and after it are
+//!   sticky layers of their own, and the inner one is a layer that both shifts move
+//!   ([`Layer::stickies`]). A sticky group inside any other group is painted on the main
+//!   thread, except inside clips that span every row (`overflow-x: clip`).
 //!
 //! - A scroll group ([`DisplayItem::PushScroll`]) with only clips around it is a scroll layer
 //!   the compositor moves by the container's offset. So is one inside a scroll layer, which
@@ -79,6 +82,11 @@ pub struct Layer {
     /// outermost first: the last is its own container's, the others those of the scroll
     /// layers around it, which move it too. Empty for the others.
     pub scrolls: Vec<usize>,
+    /// For a sticky layer, the `PushSticky` items of the sticky groups its items are in,
+    /// outermost first: the last is its own box's, the others those of the sticky boxes around
+    /// it, which move it too (each relative to the ones around it, see
+    /// `lode_layout::StickyShift`). Empty for the others.
+    pub stickies: Vec<usize>,
     /// A fixed or sticky layer with a `backdrop-filter` or `mix-blend-mode` group inside that
     /// reads what is behind it: what moves under it changes it at every offset, so its tiles
     /// are rasterized for each offset, in the viewport, with everything below it
@@ -205,6 +213,7 @@ fn main_thread(list: &DisplayList, reason: MainThreadReason) -> Plan {
             opens: Vec::new(),
             backdrop: Vec::new(),
             scrolls: Vec::new(),
+            stickies: Vec::new(),
             live: false,
         }],
     }
@@ -295,6 +304,7 @@ pub fn plan_with_thumb_at(list: &DisplayList, thumb_items: usize, scale: f32) ->
             opens: Vec::new(),
             backdrop: Vec::new(),
             scrolls: Vec::new(),
+            stickies: Vec::new(),
             live: false,
         });
     }
@@ -347,6 +357,21 @@ fn plan_prefix(
     let mut group_start: Option<usize> = None;
     // Whether the fixed or sticky group open now reads what is behind it.
     let mut live = false;
+    // The open sticky groups of a sticky layer (their pushes, outermost first), the start of the
+    // open part of the innermost one's content, the clips open there, and how many sticky
+    // groups the outermost has inside (a sticky group inside another splits the outer one's
+    // content around it, like a scroll group inside a scroll layer).
+    let mut stuck: Vec<usize> = Vec::new();
+    let mut stuck_segment = 0usize;
+    let mut stuck_opens: Vec<usize> = Vec::new();
+    let mut stuck_parts = 0usize;
+    let clip_opens = |stack: &[(Group, usize)]| {
+        stack
+            .iter()
+            .filter(|&&(g, _)| g == Group::Clip)
+            .map(|&(_, i)| i)
+            .collect::<Vec<_>>()
+    };
     // The backdrop-reading groups of the open document segment (see `Layer::backdrop`).
     let mut segment_backdrops: Vec<lode_layout::Rect> = Vec::new();
     // The open scroll groups that are layers (their pushes, outermost first), and for the
@@ -455,6 +480,40 @@ fn plan_prefix(
                 if group == Group::Scroll && !scroll_layer && !chain.is_empty() {
                     return Err(chain.iter().filter_map(|&j| node(j)).collect());
                 }
+                if group == Group::Sticky && !stuck.is_empty() {
+                    // A sticky group inside a sticky layer is a layer of its own too, moved by
+                    // the boxes around it: only clips that span every row may be open in between
+                    // (it moves relative to them), and the outer layer must not be live.
+                    let fits = !live
+                        && stack.iter().all(|&(g, j)| {
+                            g == Group::Sticky
+                                || (g == Group::Clip && vertically_unbounded(&list.items[j]))
+                        });
+                    if !fits {
+                        return Ok(main_thread(list, MainThreadReason::NestedSticky));
+                    }
+                    if stuck_segment < i {
+                        layers.push(Layer {
+                            kind: LayerKind::Sticky,
+                            items: stuck_segment..i,
+                            background: false,
+                            opens: std::mem::take(&mut stuck_opens),
+                            backdrop: Vec::new(),
+                            scrolls: Vec::new(),
+                            stickies: stuck.clone(),
+                            live: false,
+                        });
+                    }
+                    stuck_parts += 1;
+                    stuck.push(i);
+                    stuck_segment = i + 1;
+                    stuck_opens = clip_opens(&stack);
+                    stack.push((group, i));
+                    if layers.len() > limit {
+                        return Ok(main_thread(list, MainThreadReason::TooManyLayers));
+                    }
+                    continue;
+                }
                 if scroll_layer && !chain.is_empty() {
                     // The outer box's content so far is a layer of its own.
                     if scroll_segment < i {
@@ -465,6 +524,7 @@ fn plan_prefix(
                             opens: std::mem::take(&mut scroll_opens),
                             backdrop: Vec::new(),
                             scrolls: chain.clone(),
+                            stickies: Vec::new(),
                             live: false,
                         });
                         if let Some(e) = emitted.last_mut() {
@@ -496,6 +556,7 @@ fn plan_prefix(
                             opens: segment_opens.clone(),
                             backdrop: std::mem::take(&mut segment_backdrops),
                             scrolls: Vec::new(),
+                            stickies: Vec::new(),
                             live: false,
                         });
                     } else if layers.is_empty() {
@@ -507,10 +568,17 @@ fn plan_prefix(
                             opens: Vec::new(),
                             backdrop: Vec::new(),
                             scrolls: Vec::new(),
+                            stickies: Vec::new(),
                             live: false,
                         });
                     }
                     group_start = Some(i);
+                    if group == Group::Sticky {
+                        stuck = vec![i];
+                        stuck_segment = i + 1;
+                        stuck_opens = opens(&stack);
+                        stuck_parts = 0;
+                    }
                 }
                 if scroll_layer {
                     scroll_opens = opens(&stack);
@@ -537,6 +605,7 @@ fn plan_prefix(
                             opens: std::mem::take(&mut scroll_opens),
                             backdrop: Vec::new(),
                             scrolls: chain.clone(),
+                            stickies: Vec::new(),
                             live: false,
                         });
                     }
@@ -551,6 +620,24 @@ fn plan_prefix(
                         segment = i + 1;
                         segment_opens = opens(&stack);
                     }
+                } else if group == Group::Sticky && stuck.len() > 1 {
+                    // The inner box's content (all of it but its own inner boxes'); the outer
+                    // box's content goes on in a layer of its own.
+                    if stuck_segment < i {
+                        layers.push(Layer {
+                            kind: LayerKind::Sticky,
+                            items: stuck_segment..i,
+                            background: false,
+                            opens: std::mem::take(&mut stuck_opens),
+                            backdrop: Vec::new(),
+                            scrolls: Vec::new(),
+                            stickies: stuck.clone(),
+                            live: false,
+                        });
+                    }
+                    stuck.pop();
+                    stuck_segment = i + 1;
+                    stuck_opens = clip_opens(&stack);
                 } else if matches!(group, Group::Fixed | Group::Sticky) {
                     // A fixed or sticky group only opens with clips around it, so this one is a
                     // layer of its own.
@@ -565,21 +652,39 @@ fn plan_prefix(
                             opens: Vec::new(),
                             backdrop: Vec::new(),
                             scrolls: Vec::new(),
+                            stickies: Vec::new(),
                             live,
                         },
                         // Without the push and pop: the layer is painted at the box's place
                         // in flow (where the container is not scrolled), and the compositor
-                        // moves it.
-                        _ => Layer {
-                            kind: LayerKind::Sticky,
-                            items: start + 1..i,
-                            background: false,
-                            opens: around.clone(),
-                            backdrop: Vec::new(),
-                            scrolls: Vec::new(),
-                            live,
-                        },
+                        // moves it. After sticky boxes inside, the rest of the content.
+                        _ => {
+                            if live && stuck_parts > 0 {
+                                return Ok(main_thread(list, MainThreadReason::BlendAcrossLayers));
+                            }
+                            Layer {
+                                kind: LayerKind::Sticky,
+                                items: if stuck_parts > 0 {
+                                    stuck_segment
+                                } else {
+                                    start + 1
+                                }..i,
+                                background: false,
+                                opens: if stuck_parts > 0 {
+                                    std::mem::take(&mut stuck_opens)
+                                } else {
+                                    around.clone()
+                                },
+                                backdrop: Vec::new(),
+                                scrolls: Vec::new(),
+                                stickies: vec![start],
+                                live,
+                            }
+                        }
                     });
+                    if group == Group::Sticky {
+                        stuck.clear();
+                    }
                     segment = i + 1;
                     segment_opens = around;
                 }
@@ -601,6 +706,7 @@ fn plan_prefix(
             opens: segment_opens,
             backdrop: segment_backdrops,
             scrolls: Vec::new(),
+            stickies: Vec::new(),
             live: false,
         });
     }
@@ -794,6 +900,7 @@ mod tests {
                 opens: Vec::new(),
                 backdrop: Vec::new(),
                 scrolls: Vec::new(),
+                stickies: Vec::new(),
                 live: false,
             }]
         );
@@ -1059,6 +1166,7 @@ mod tests {
                 bottom: None,
                 lo: 0.0,
                 hi: 100.0,
+                outer: Default::default(),
             },
         }
     }
@@ -1107,6 +1215,52 @@ mod tests {
         assert_eq!(
             plan(&fixed_inside, false).mode,
             Mode::MainThread(MainThreadReason::NestedFixed)
+        );
+    }
+
+    #[test]
+    fn a_sticky_group_in_a_sticky_group_splits_it_into_layers_that_name_both() {
+        let l = list(vec![
+            rect(),
+            sticky(),
+            rect(),
+            sticky(),
+            rect(),
+            DisplayItem::PopSticky,
+            rect(),
+            DisplayItem::PopSticky,
+            rect(),
+        ]);
+        let p = plan(&l, false);
+        assert_eq!(p.mode, Mode::Threaded);
+        let kinds: Vec<_> = p
+            .layers
+            .iter()
+            .map(|l| (l.kind, l.items.clone(), l.stickies.clone()))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                (LayerKind::Document, 0..1, vec![]),
+                (LayerKind::Sticky, 2..3, vec![1]),
+                (LayerKind::Sticky, 4..5, vec![1, 3]),
+                (LayerKind::Sticky, 6..7, vec![1]),
+                (LayerKind::Document, 8..9, vec![]),
+            ]
+        );
+        // In a clip that bounds it vertically, the inner group is painted on the main thread.
+        let clipped = list(vec![
+            sticky(),
+            clip(),
+            sticky(),
+            rect(),
+            DisplayItem::PopSticky,
+            DisplayItem::PopClip,
+            DisplayItem::PopSticky,
+        ]);
+        assert_eq!(
+            plan(&clipped, false).mode,
+            Mode::MainThread(MainThreadReason::NestedSticky)
         );
     }
 

@@ -1216,6 +1216,13 @@ impl ListBuilder {
     /// it is rasterized, but no item inside is culled against them here: the shift can move it
     /// into them.
     fn push_sticky(&mut self, shift: lode_layout::StickyShift) {
+        // Inside another sticky group the rasterizer has moved the boxes around this one
+        // already: the group moves by its own step (`StickyShift::own`).
+        let nested = self
+            .open
+            .iter()
+            .any(|&(i, _)| matches!(self.items.get(i), Some(DisplayItem::PushSticky { .. })));
+        let shift = if nested { shift.own() } else { shift };
         self.saved_clips.push(std::mem::take(&mut self.clips));
         if self.record_hits {
             self.hit_open.push((self.hits.len(), None));
@@ -7901,6 +7908,9 @@ impl HitMap {
         // Query points, innermost last: the document point, then one per open transform group
         // (`None` for a group that cannot be hit).
         let mut points: Vec<Option<(f32, f32)>> = vec![Some((x, y))];
+        // How far the open sticky groups have moved their content, innermost last: a group
+        // inside another moves relative to it (`StickyShift::own`).
+        let mut stuck: Vec<f32> = Vec::new();
         // Clips we are inside of (`depth`) and clips whose rectangle misses the point (`out`).
         let (mut depth, mut out) = (0usize, 0usize);
         // The clip state outside each open fixed group, which the group does not see.
@@ -7962,7 +7972,9 @@ impl HitMap {
                     points.push(local);
                 }
                 DisplayItem::PushSticky { shift } => {
-                    let dy = shift.at(sy);
+                    let outer = stuck.last().copied().unwrap_or(0.0);
+                    let dy = shift.at(sy - outer);
+                    stuck.push(outer + dy);
                     points.push(point.map(|(px, py)| (px, py - dy)));
                 }
                 DisplayItem::PushScroll { scroll } => {
@@ -7972,6 +7984,9 @@ impl HitMap {
                 DisplayItem::PopTransform | DisplayItem::PopSticky | DisplayItem::PopScroll => {
                     if points.len() > 1 {
                         points.pop();
+                        if matches!(self.list.items[i], DisplayItem::PopSticky) {
+                            stuck.pop();
+                        }
                     }
                 }
                 DisplayItem::SolidRect { rect, .. } => {
@@ -8769,8 +8784,16 @@ pub fn sticky_shift_px(shift: &lode_layout::StickyShift, scroll_y: f32, scale: f
     } else {
         1.0
     };
-    let px = (shift.at(scroll_y) * scale).round() / scale;
-    if px.is_finite() { px } else { 0.0 }
+    // Each sticky box around this one is moved by whole device pixels first, as the
+    // rasterizer moves their groups; this one moves relative to them.
+    let mut total = 0.0f32;
+    for step in shift.steps() {
+        let px = (step.at(scroll_y - total) * scale).round() / scale;
+        if px.is_finite() {
+            total += px;
+        }
+    }
+    if total.is_finite() { total } else { 0.0 }
 }
 
 #[allow(clippy::too_many_arguments)]

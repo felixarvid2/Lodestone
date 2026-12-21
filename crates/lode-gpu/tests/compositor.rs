@@ -402,6 +402,40 @@ fn a_caret_in_a_sticky_header_moves_with_it_on_the_compositor() {
 }
 
 #[test]
+fn nested_sticky_boxes_stick_on_the_compositor() {
+    // A sticky box that scrolls up 150 px before it sticks, a sticky heading in it that
+    // sticks within its parent as the outer box moves, and a sticky mark in the heading: each
+    // moves by the outer boxes' offset and then by its own step.
+    let html = r#"<!doctype html>
+<style>
+  body { margin: 0; font: 14px sans-serif }
+  section { height: 700px; background: linear-gradient(#eef, #99c) }
+  .o { position: sticky; top: -150px; height: 300px; background: #fc3 }
+  .b { height: 220px; padding-top: 20px; background: #cfc }
+  .h { position: sticky; top: 10px; height: 100px; background: #36c; color: #fff }
+  .hb { height: 80px; padding-top: 10px }
+  i { position: sticky; top: 40px; display: block; height: 8px; width: 60px; background: #000 }
+  .after { height: 60px; background: #c63 }
+</style>
+<section><div class=o><div class=b><div class=h>Head<div class=hb><i></i></div></div>
+</div><div class=after></div></div></section><div style="height:150px"></div>
+"#;
+    let mut v = view(300, 200, 1.0, html);
+    // The pointer finds the mark where the screen shows it.
+    v.send_input(InputEvent::Wheel { delta_y: 300.0 });
+    let frame = cpu(&mut v);
+    let y = (0..frame.height)
+        .find(|&y| frame.rgba[(y * frame.width * 4 + 4 * 10) as usize..][..3] == [0, 0, 0])
+        .expect("the mark is on screen") as f32;
+    let hit = v.hit_test(10.0, y + 2.0).expect("a hit");
+    assert_eq!(hit.tag, "i", "at {y}: {hit:?}");
+    v.send_input(InputEvent::Wheel { delta_y: -300.0 });
+    // The outer box before the heading, the heading before the mark, the mark, and the
+    // outer box after the heading: four sticky layers.
+    sticky_page_scrolls_on_the_compositor(v, 4);
+}
+
+#[test]
 fn an_iframe_in_a_sticky_header_moves_with_it_on_the_compositor() {
     let html = "<!doctype html><body style='margin:0'>\
         <div style='position:sticky;top:0;background:#36c;padding:6px'>\
@@ -521,12 +555,12 @@ fn sticky_page_scrolls_on_the_compositor(mut v: View, sticky: usize) {
 
 #[test]
 fn sticky_boxes_the_rasterizer_cannot_place_make_the_page_paint_on_the_main_thread() {
-    // A sticky box in a sticky box moves with the outer one's shift.
+    // A sticky box in a transformed box: its layer would need the transform.
     let html = r#"<!doctype html>
 <style>body { margin: 0 } .s { position: sticky; top: 0; height: 30px; background: #36c }
-.s .s { top: 10px; height: 10px; background: #c63 }
+.t { transform: translateX(3px) }
 .tall { height: 2000px; background: linear-gradient(#eee, #999) }</style>
-<div class=s><div class=s></div></div><div class=tall></div>"#;
+<div class=t><div class=s></div><div class=tall></div></div>"#;
     let mut v = view(200, 150, 1.0, html);
     let (scene, vp, fonts) = scene_of(&mut v);
     assert_eq!(
@@ -1911,9 +1945,18 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
             true,
         ),
         (
-            "a sticky box in a sticky box",
+            "a sticky box in a sticky box (layers of their own)",
             format!(
                 "<div style='position:sticky;top:0'>                 <div style='position:sticky;top:5px'>head</div></div>{long}"
+            ),
+            true,
+        ),
+        (
+            "sticky boxes nested deeper than the compositor composes",
+            format!(
+                "{}head{}{long}",
+                "<div style='position:sticky;top:0'>".repeat(5),
+                "</div>".repeat(5)
             ),
             false,
         ),
@@ -2151,7 +2194,7 @@ fn a_main_thread_scene_ignores_scroll_deltas() {
         300,
         200,
         1.0,
-        "<div style='position:sticky;top:0'><div style='position:sticky;top:4px'>head</div></div>\
+        "<div style='transform:translateX(1px)'><div style='position:sticky;top:4px'>head</div></div>\
          <div style='height:2000px'></div>",
     );
     let (t, commit, _) = thread_for(&mut v);

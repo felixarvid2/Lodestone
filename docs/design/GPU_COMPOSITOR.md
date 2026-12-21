@@ -199,8 +199,10 @@ thread for every offset. Now the rasterizer places most of them, and the composi
   `top` inset at least, the scroll plus the room left above the `bottom` inset at most, limited
   by the containing block. Horizontal offsets and sticky boxes in scroll containers (which do not
   follow the page) are applied as before. `compositor_sticky` says when the tree can be painted
-  this way: not for a sticky box inside another one or inside a transformed, filtered or fixed
-  box, the root or an element with several boxes. The layout also takes a test for boxes the
+  this way: not for a sticky box inside a transformed, filtered or fixed box, nested more than
+  `MAX_STICKY_DEPTH` (4) deep, the root or an element with several boxes. A sticky box inside
+  another moves with it: its shift holds the outer boxes' steps too (`StickyShift::outer`), and
+  its offset is its own step at the scroll less what they moved, added to theirs. The layout also takes a test for boxes the
   embedder places by the tree apart from the box's paint; Lodestone names none. A scrollable
   box or an `<iframe>` inside one moves with it: its document is in the box's paint, its bars
   are painted in a sticky group of their own with the box's shift and hit lower by it, and its
@@ -211,8 +213,9 @@ thread for every offset. Now the rasterizer places most of them, and the composi
   the same, so the list holds at every offset.
 - **Paint**: `lode_paint::build_display_list_with_sticky` wraps each such box in
   `PushSticky { shift }` / `PopSticky`. The rasterizer draws the group lower by the shift for the
-  viewport's offset, rounded to whole device pixels (`sticky_shift_px`), and the hit map moves the
-  point up by it. The list is then right at every vertical offset: the view does not paint again
+  viewport's offset, rounded to whole device pixels per level (`sticky_shift_px`), and the hit map
+  moves the point up by it. A group inside another applies only its own step there, since the
+  outer group has moved it already. The list is then right at every vertical offset: the view does not paint again
   when it scrolls (`View::paint_snapshot` keeps the same `Arc`), and the CPU frame is unchanged.
   A text field's caret is placed by the tree after the list; in such a box it is painted in a
   sticky group with the box's shift (`Page::sticky_of`). The view paints the old way while an
@@ -220,7 +223,11 @@ thread for every offset. Now the rasterizer places most of them, and the composi
 - **Compositing**: the plan makes a top-level sticky group a `Sticky` layer without its push and
   pop. Its tiles are painted at the box's place in flow, only within the rectangle its items paint
   in (`lode_paint::paint_bounds`), and drawn lower by `Scene::layer_shift`. A sticky group inside
-  another group falls back to the main thread (`MainThreadReason::NestedSticky`), except inside
+  a sticky layer splits it into the outer box's items before it, the inner group and the outer
+  box's items after it; each is a sticky layer, drawn lower by the shifts of every group it is in
+  (`Layer::stickies`), so it matches the rasterizer's rounding per level. A frosted sticky layer
+  with sticky groups inside paints on the main thread. A sticky group inside another kind of
+  group falls back to the main thread (`MainThreadReason::NestedSticky`), except inside
   clips that span every row (`overflow-x: clip`, often used so that sticky boxes keep working):
   a layer cut out of clip groups is drawn in them again (`Layer::opens`,
   `RasterScope::opens`). Fixed groups inside clips are layers the same way.
@@ -525,8 +532,8 @@ comes out of system memory.
 
 1. **More off-thread scrolling**: the frames and boxes that still go to the view (frames with
    scrolling boxes or frames inside, a box with one inside with scrollbars on).
-2. **The remaining sticky boxes** (nested, in transformed boxes) on the compositor, and
-   horizontal scrolling there.
+2. **The remaining sticky boxes** (in transformed boxes, which need layers with a transform,
+   and nesting deeper than four) on the compositor, and horizontal scrolling there.
 3. **Backdrops over moving layers**: frosted fixed and sticky layers are live layers (see
    "Backdrops across layers"). Still on the main thread: a backdrop group in a document layer
    that a fixed, sticky or scroll layer can pass under, and one inside a scroll layer or a
