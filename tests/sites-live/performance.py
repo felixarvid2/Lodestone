@@ -146,6 +146,35 @@ def chromium(binary, url, png):
             browser.close()
 
 
+def adopt_orphans():
+    """Take responsibility for detached grandchildren in this Linux runner.
+
+    Minimal containers may have no init process that waits for Chromium's
+    crash handlers. This affects only descendants of this process.
+    """
+    import ctypes
+    pr_set_child_subreaper = 36  # linux/prctl.h
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(pr_set_child_subreaper, 1, 0, 0, 0) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+
+def reap():
+    # Trials are serial. The worker has already been waited for, and
+    # the fixture server uses threads, so only adopted descendants remain.
+    deadline = time.monotonic() + 3
+    while True:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return
+        if not pid:
+            if time.monotonic() >= deadline:
+                raise RuntimeError("browser child still running after worker shutdown")
+            time.sleep(0.01)
+
+
 def trial(engine, binary, url, png):
     # Bound even startup and shutdown. A worker owns one fresh browser tree.
     cmd = [sys.executable, "-B", __file__, "--worker", engine, str(binary), url, str(png)]
@@ -189,7 +218,10 @@ def compare(sites, binaries, out, reverse):
             row = {"id": site["id"], "first": order[0]}
             for engine in order:
                 png = out / f"{site['id']}-{engine}.png"
-                result = trial(engine, binaries[engine], site["url"], png)
+                try:
+                    result = trial(engine, binaries[engine], site["url"], png)
+                finally:
+                    reap()
                 row.update({f"{engine}_{k}": result.get(k) for k in FIELDS})
                 print(site["id"], engine, result["status"], result.get("fcp_ms"), flush=True)
             rows.append(row)
@@ -218,6 +250,7 @@ def main():
         import playwright.sync_api
     except ImportError:
         parser.error("install psutil and playwright for this measurement")
+    adopt_orphans()
     sites = run.parse(run.SITES.read_text())
     run.check(sites)
     serve = nullcontext

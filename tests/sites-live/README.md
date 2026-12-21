@@ -62,7 +62,8 @@ about the engine and does not count for the exit test.
 
 Use a release build on Linux, a system Chromium with its sandbox available, and
 Python with Playwright and psutil. The runner needs read access to the child
-processes' RSS via procfs. Use an ordinary network connection for the live run.
+processes' RSS via procfs. It registers as a child subreaper so detached
+browser helpers can be reaped even in a container without a reaping init. Use an ordinary network connection for the live run.
 The optional dependencies below are needed only to make measurements.
 
 ```sh

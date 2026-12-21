@@ -25,14 +25,22 @@ class Measurements(unittest.TestCase):
         with self.assertRaises(ValueError):
             perf.shell_report({}, 'console: {"first_contentful_paint_us":123}')
 
+    def test_reap_waits_for_adopted_children(self):
+        with patch.object(perf.os, "waitpid", side_effect=[(0, 0), (12, 0), (20, 0),
+                                                          ChildProcessError()]) as wait:
+            perf.reap()
+        self.assertEqual(wait.call_count, 4)
+
     def test_failed_pairs_remain_in_csv_and_out_of_both_medians(self):
         cases = [self.shell(ms=6000), self.shell(ms=3000), self.shell(ms=2000),
                  self.shell(ms=1000), self.shell(ms=500000), {"status": "timeout"}]
-        with tempfile.TemporaryDirectory() as out, patch.object(perf, "trial", side_effect=cases):
+        with tempfile.TemporaryDirectory() as out, patch.object(perf, "trial", side_effect=cases), \
+                patch.object(perf, "reap") as reap:
             sites = [{"id": i, "url": "https://example.test/"} for i in ("001", "002", "003")]
             report = perf.compare(sites, dict.fromkeys(perf.ENGINES), Path(out), False)
             with (Path(out) / "pairs.csv").open(newline="") as stream:
                 rows = list(csv.DictReader(stream))
+        self.assertEqual(reap.call_count, 6)
         self.assertEqual(report["sites"], 3)
         self.assertEqual(report["paired"], 2)
         self.assertEqual([r["first"] for r in rows], ["lodestone", "chromium", "lodestone"])
