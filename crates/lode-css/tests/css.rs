@@ -8931,6 +8931,140 @@ fn transform_style_parses_and_is_not_inherited() {
 }
 
 #[test]
+fn will_change_parses_computed_and_is_not_inherited() {
+    use std::sync::Arc;
+    let names = |s: &ComputedStyle| s.will_change.clone();
+    assert!(one("color: red").will_change.is_empty());
+    assert!(one("will-change: auto").will_change.is_empty());
+    assert!(one("will-change: AUTO").will_change.is_empty());
+    assert_eq!(
+        names(&one("will-change: transform")),
+        vec![Arc::from("transform")]
+    );
+    assert_eq!(
+        names(&one("will-change: opacity, transform")),
+        vec![Arc::from("opacity"), Arc::from("transform")]
+    );
+    assert_eq!(
+        names(&one("will-change: scroll-position, contents")),
+        vec![Arc::from("scroll-position"), Arc::from("contents")]
+    );
+    assert_eq!(
+        names(&one(
+            "will-change: transform, opacity; will-change: contents"
+        )),
+        vec![Arc::from("contents")]
+    );
+    for bad in [
+        "",
+        "none",
+        "will-change",
+        "default",
+        "auto, transform",
+        "transform, auto",
+        "initial, transform",
+        "inherit, transform",
+        "transform, default",
+        "transform, none",
+        "transform, will-change",
+        "transform opacity",
+        "transform,",
+        ", transform",
+        "transform,,opacity",
+        "transform, 1",
+        "transform, 50%",
+        "transform, (opacity)",
+    ] {
+        let s = one(&format!("will-change: transform; will-change: {bad}"));
+        assert_eq!(s.will_change, vec![Arc::from("transform")], "{bad}");
+    }
+    // A long list and a long name are rejected without unbounded work.
+    let many = "transform, ".repeat(2000);
+    assert_eq!(
+        names(&one(&format!("will-change: {many}transform"))),
+        Vec::<Arc<str>>::new()
+    );
+    let long = format!("will-change: {}", "a".repeat(300));
+    assert_eq!(names(&one(&long)), Vec::<Arc<str>>::new());
+    // Not inherited; `inherit` copies the parent and `initial` resets it.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "will-change: transform, opacity")],
+    );
+    let inner = el(&mut d, outer, "div", &[]);
+    let inh = el(&mut d, outer, "div", &[("style", "will-change: inherit")]);
+    let init = el(&mut d, outer, "div", &[("style", "will-change: initial")]);
+    let st = styled_only_style(&d);
+    assert_eq!(
+        st.get(outer).unwrap().will_change,
+        vec![Arc::from("transform"), Arc::from("opacity")]
+    );
+    assert!(st.get(inner).unwrap().will_change.is_empty());
+    assert_eq!(
+        st.get(inh).unwrap().will_change,
+        vec![Arc::from("transform"), Arc::from("opacity")]
+    );
+    assert!(st.get(init).unwrap().will_change.is_empty());
+    // The helpers apply to property names ASCII case-insensitively.
+    let s = one("will-change: TRANSFORM, Opacity, contain");
+    assert!(s.will_changes("transform"));
+    assert!(s.will_changes("OPACITY"));
+    assert!(!s.will_changes("filter"));
+    assert!(s.will_change_stacking_context());
+    assert!(s.will_change_containing_block());
+    assert!(!one("will-change: contents").will_change_stacking_context());
+    assert!(one("will-change: transform").will_change_containing_block());
+    assert!(one("will-change: perspective").will_change_containing_block());
+    assert!(one("will-change: filter").will_change_containing_block());
+    assert!(one("will-change: contain").will_change_containing_block());
+    assert!(!one("will-change: opacity").will_change_containing_block());
+    assert!(one("will-change: opacity").will_change_stacking_context());
+    assert!(one("will-change: z-index").will_change_stacking_context());
+    assert!(!one("will-change: transform").will_change_flattens_3d());
+    assert!(one("will-change: opacity").will_change_flattens_3d());
+    // Serialization: comma-separated identifiers, or `auto`.
+    let s = one("will-change: transform, opacity");
+    assert_eq!(
+        computed_property_value(&s, "will-change", None).as_deref(),
+        Some("transform, opacity")
+    );
+    let s = one("will-change: auto");
+    assert_eq!(
+        computed_property_value(&s, "will-change", None).as_deref(),
+        Some("auto")
+    );
+    let s = one("color: red");
+    assert_eq!(
+        computed_property_value(&s, "will-change", None).as_deref(),
+        Some("auto")
+    );
+}
+
+#[test]
+fn will_change_is_reported_by_supports() {
+    let v = vp(800.0, 600.0);
+    let red = |q: &str| {
+        p_color(
+            &format!("p {{ color: blue }} @supports {q} {{ p {{ color: red }} }}"),
+            v,
+        ) == RED
+    };
+    assert!(red("(will-change: auto)"));
+    assert!(red("(will-change: transform)"));
+    assert!(red("(will-change: transform, opacity)"));
+    assert!(red("(will-change: scroll-position, contents)"));
+    assert!(!red("(will-change: will-change)"));
+    assert!(!red("(will-change: none)"));
+    assert!(!red("(will-change: auto, transform)"));
+    assert!(!red("(will-change: default)"));
+    assert!(!red("(will-change: transform opacity)"));
+    assert!(!red("(will-change: transform,)"));
+}
+
+#[test]
 fn transform_style_is_reported_by_supports() {
     let v = vp(800.0, 600.0);
     let red = |q: &str| {

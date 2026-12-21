@@ -290,6 +290,7 @@ fn other_lists(s: &ComputedStyle) -> bool {
         && s.filter.is_empty()
         && s.backdrop_filter.is_empty()
         && s.perspective.is_none()
+        && s.will_change.is_empty()
         && s.mask.is_empty()
         && s.container_name.is_empty()
         && s.counter_reset.is_empty()

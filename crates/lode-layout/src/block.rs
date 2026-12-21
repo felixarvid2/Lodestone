@@ -1014,11 +1014,14 @@ fn geometry(
     // A `filter` (Filter Effects 1 §2) or `backdrop-filter` (Filter Effects 2 §3) also makes
     // the box the containing block of absolute and fixed descendants.
     // Layout containment keeps positioned descendants inside an auto subtree.
+    // `will-change` creates the same containing block when it names one of those properties
+    // (CSS Will Change 1 §2.1).
     let transformed = !style.transform.is_empty()
         || !style.filter.is_empty()
         || !style.backdrop_filter.is_empty()
         || style.perspective.is_some()
-        || style.content_visibility != lode_css::ContentVisibility::Visible;
+        || style.content_visibility != lode_css::ContentVisibility::Visible
+        || style.will_change_containing_block();
     g.claims = match flow {
         // The root element is a containing block when it is positioned (CSS 2.1 §10.1).
         Flow::Root

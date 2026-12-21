@@ -304,6 +304,7 @@ fn blocks_deferral(b: &LayoutBox) -> bool {
         || !b.style.filter.is_empty()
         || !b.style.backdrop_filter.is_empty()
         || b.style.perspective.is_some()
+        || b.style.will_change_containing_block()
         || b.style.position == Position::Fixed
 }
 

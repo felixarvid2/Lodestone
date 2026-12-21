@@ -1979,6 +1979,17 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         Some(u) => px(u.width),
         None => size_keyword(s.size_keywords.width.clone()).unwrap_or_else(|| lpa(s.width.clone())),
     }),
+    ("will-change", |s, _| {
+        if s.will_change.is_empty() {
+            "auto".into()
+        } else {
+            s.will_change
+                .iter()
+                .map(|n| ident(n))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    }),
     ("word-break", |s, _| {
         match s.word_break {
             WordBreak::Normal => "normal",
@@ -2321,6 +2332,7 @@ mod tests {
             ("background-color", "rgba(0, 0, 0, 0)"),
             ("opacity", "1"),
             ("width", "auto"),
+            ("will-change", "auto"),
             ("height", "auto"),
             ("min-width", "auto"),
             ("max-width", "none"),

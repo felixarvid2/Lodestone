@@ -126,7 +126,9 @@ pub use font_features::{
     NumericSpacing,
 };
 pub use image_set::{ImageSet, ImageSetOption, MAX_IMAGE_SET_OPTIONS, MAX_IMAGE_SET_TYPE_BYTES};
-pub use properties::{Declaration, MAX_BOX_SHADOWS, MAX_CONTAINER_NAMES, MAX_CONTENT_BYTES};
+pub use properties::{
+    Declaration, MAX_BOX_SHADOWS, MAX_CONTAINER_NAMES, MAX_CONTENT_BYTES, MAX_WILL_CHANGE_FEATURES,
+};
 pub use query::{QUERY_BUDGET_BASE, QUERY_BUDGET_PER_NODE, QueryError, SelectorList};
 pub use registered::{MAX_INITIAL_TOKENS, MAX_PROPERTY_RULES, MAX_REGISTRATIONS, MAX_SYNTAX_BYTES};
 pub use restyle::{
@@ -3525,6 +3527,10 @@ pub struct ComputedStyle {
     pub backface_hidden: bool,
     /// `transform-style` (CSS Transforms 2 §9, not inherited).
     pub transform_style: TransformStyle,
+    /// `will-change` (CSS Will Change 1 §2, not inherited): the properties the element
+    /// expects to animate or change soon; empty for `auto`, else the named features
+    /// (`scroll-position`, `contents` or a property name) in declared order.
+    pub will_change: Vec<Arc<str>>,
     /// `container-type` (not inherited).
     pub container_type: ContainerType,
     /// `container-name`: the names of the container; empty for `none` (not inherited).
@@ -3961,6 +3967,7 @@ impl Default for ComputedStyle {
             isolate: false,
             backface_hidden: false,
             transform_style: TransformStyle::Flat,
+            will_change: Vec::new(),
             container_type: ContainerType::Normal,
             container_name: Vec::new(),
             mask: Vec::new(),
@@ -4097,6 +4104,78 @@ impl ComputedStyle {
     /// Soft wrapping is allowed (`text-wrap-mode: wrap`).
     pub fn wraps(&self) -> bool {
         self.text_wrap_mode == TextWrapMode::Wrap
+    }
+
+    /// Whether `will-change` names `property` (CSS property names are ASCII
+    /// case-insensitive).
+    pub fn will_changes(&self, property: &str) -> bool {
+        self.will_change
+            .iter()
+            .any(|f| f.eq_ignore_ascii_case(property))
+    }
+
+    /// Whether `will-change` makes the box a stacking context (CSS Will Change 1 §2.1):
+    /// it names a property whose non-initial value would create one. `z-index` is listed
+    /// because an integer creates a context on a positioned box or an item, and `position`
+    /// because `fixed` and `sticky` do.
+    pub fn will_change_stacking_context(&self) -> bool {
+        const CREATES: &[&str] = &[
+            "opacity",
+            "transform",
+            "perspective",
+            "filter",
+            "backdrop-filter",
+            "clip-path",
+            "mask",
+            "mask-image",
+            "mix-blend-mode",
+            "isolation",
+            "z-index",
+            "position",
+            "contain",
+        ];
+        self.will_change
+            .iter()
+            .any(|f| CREATES.iter().any(|n| f.eq_ignore_ascii_case(n)))
+    }
+
+    /// Whether `will-change` makes the box the containing block of `absolute` and `fixed`
+    /// descendants (CSS Will Change 1 §2.1): it names a property whose non-initial value
+    /// would. `contain` is listed although the `contain` property itself is not supported
+    /// yet: `will-change: contain` still makes the containing block.
+    pub fn will_change_containing_block(&self) -> bool {
+        const CREATES: &[&str] = &[
+            "transform",
+            "perspective",
+            "filter",
+            "backdrop-filter",
+            "contain",
+        ];
+        self.will_change
+            .iter()
+            .any(|f| CREATES.iter().any(|n| f.eq_ignore_ascii_case(n)))
+    }
+
+    /// Whether `will-change` names a grouping property, which flattens a
+    /// `transform-style: preserve-3d` box's children (CSS Transforms 2 §9.1).
+    pub fn will_change_flattens_3d(&self) -> bool {
+        const FLATTENS: &[&str] = &[
+            "opacity",
+            "filter",
+            "backdrop-filter",
+            "clip-path",
+            "mask",
+            "mask-image",
+            "mix-blend-mode",
+            "isolation",
+            "overflow",
+            "overflow-x",
+            "overflow-y",
+            "contain",
+        ];
+        self.will_change
+            .iter()
+            .any(|f| FLATTENS.iter().any(|n| f.eq_ignore_ascii_case(n)))
     }
 
     /// The number of lines this box clamps its content to, if it is a clamping block container:

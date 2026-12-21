@@ -379,6 +379,8 @@ mod vertical_flow;
 mod visibility_canvas;
 #[path = "web_fonts.rs"]
 mod web_fonts;
+#[path = "will_change.rs"]
+mod will_change;
 #[path = "wpt_css.rs"]
 mod wpt_css;
 #[path = "xhtml.rs"]

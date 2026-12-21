@@ -1276,8 +1276,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   group and follow it. A fixed box inside a `transform`ed or `filter`ed ancestor (its containing
   block, CSS Transforms 1 §2) scrolls with that ancestor and is not grouped, as is a fixed box
   inside another fixed box (one group). Deviations: a fixed box inside an `<iframe>` document
-  scrolls with that frame's document, not with the frame's viewport; `will-change` and
-  `contain: paint` are not parsed, so they do not make a containing block; pointer selection that is
+  scrolls with that frame's document, not with the frame's viewport; `will-change` naming a
+  containing-block property makes a containing block, while `contain` itself is not parsed;
+  pointer selection that is
   not over text (nearest-fragment mode) and scrolling a find match into view use document
   coordinates and are wrong for text in a fixed box; the rasteriser has no horizontal page scroll in
   `View` (the group handles an x scroll when a caller rasterises with one).
@@ -1362,7 +1363,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `overflow` clips of ancestors apply to the layered descendants. A flex or grid item (a child of a `flex`, `inline-flex`, `grid` or
   `inline-grid` container, in order-modified document order) with an integer `z-index` starts a stacking context even with
   `position: static` (Flexbox §4.3, Grid §9.5); `z-index: auto` items paint in flow like inline-blocks, and
-  `position: absolute | fixed` children are not items. Hit testing follows the same display list. Not supported: stacking contexts from `will-change` etc. (not implemented; `transform` and `filter` do start one),
+  `position: absolute | fixed` children are not items. Hit testing follows the same display list. Not supported: stacking contexts from other triggers such as `contain` (not parsed); `transform`, `filter` and `will-change` do start one,
   floats' paint step.
 - Tables (CSS 2.1 §17): **Partial**. `display: table | inline-table | table-row-group |
   table-header-group | table-footer-group | table-row | table-column-group | table-column |
@@ -1903,8 +1904,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `perspective` applies only to its direct children when the parent is not in a 3D rendering
   context; an edge-on box paints nothing anyway; a box that establishes a 3D rendering context
   is not peeled off into compositor motion layers (its animated or transitioned descendants
-  stay on the CPU); `contain` and `will-change` are unsupported, so they never create a
-  grouping property.
+  stay on the CPU); `will-change` naming a grouping property flattens, and `contain` is
+  not parsed, so it never creates a grouping property.
   `transform-origin` takes one to three values (keywords, lengths, percentages; the z length is parsed
   and ignored) relative to the border box. Applies to block-level boxes and `inline-block`; non-replaced
   inline boxes ignore it. Painted by compositing an offscreen surface of the box and its descendants
