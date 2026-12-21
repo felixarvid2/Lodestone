@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, ErrorKind::InvalidData, Read, Write};
 
-const MAGIC: [u8; 4] = *b"LD\0\x03";
+const MAGIC: [u8; 4] = *b"LD\0\x04";
 pub const MAX_META: usize = 64 * 1024;
 pub const MAX_BODY: usize = 16 << 20;
 pub const MAX_PIXELS: usize = 16 << 20;
@@ -72,6 +72,7 @@ pub struct Surface {
     /// CSS matrix linear terms. Translation is in parent device pixels.
     pub linear: [f32; 4],
     pub pointer: bool,
+    pub allow_navigation: bool,
     pub inert: bool,
     pub x: i32,
     pub y: i32,
@@ -105,6 +106,8 @@ pub enum Message {
     SetFocus(Option<u64>),
     Advance(bool),
     QueryFocus,
+    QueryCapture,
+    Captured(bool),
     Focused {
         id: Option<u64>,
         exit: bool,
@@ -154,6 +157,7 @@ pub enum Message {
         title: String,
         events: String,
         next_ms: Option<u32>,
+        pending: bool,
         link: Option<String>,
         url: String,
     },
@@ -303,6 +307,7 @@ mod tests {
         let mut s = Surface {
             id: 1,
             pointer: true,
+            allow_navigation: false,
             inert: false,
             linear: [1., 0., 0., 1.],
             x: 0,
@@ -430,6 +435,6 @@ mod tests {
             .bytes()
             .is_err()
         );
-        assert!(receive(&b"LD\0\x03\xff\xff\xff\xff"[..]).is_err());
+        assert!(receive(&b"LD\0\x04\xff\xff\xff\xff"[..]).is_err());
     }
 }

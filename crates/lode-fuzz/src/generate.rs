@@ -2598,6 +2598,7 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
     let surface = lode_ipc::Surface {
         id: 1,
         pointer: rng.below(2) == 0,
+        allow_navigation: rng.below(2) == 0,
         inert: rng.below(2) == 0,
         linear: match rng.below(4) {
             0 => [0., 1., -1., 0.],
@@ -2611,7 +2612,9 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
         url: "https://child.example/".into(),
         sandbox: Some("allow-scripts".into()),
     };
-    let (message, body) = match rng.below(14) {
+    let (message, body) = match rng.below(16) {
+        14 => (Message::QueryCapture, vec![]),
+        15 => (Message::Captured(rng.below(2) == 0), vec![]),
         8 => (Message::Advance(rng.below(2) == 0), vec![]),
         9 => (Message::SetFocus(Some(1)), vec![]),
         10 => (Message::QueryFocus, vec![]),

@@ -128,6 +128,7 @@ pub(super) struct Session {
     source: Source,
     settings: Settings,
     recovered: bool,
+    pub(super) pending: bool,
     pub(super) title: String,
     pub(super) next: Option<Duration>,
 }
@@ -140,6 +141,7 @@ impl Session {
             settings,
             recovered: false,
             title: String::new(),
+            pending: false,
             next: None,
         };
         if let Err(e) = s.start() {
@@ -205,6 +207,7 @@ impl Session {
             title,
             events,
             next_ms,
+            pending,
             link,
             url,
         } = reply
@@ -242,6 +245,7 @@ impl Session {
             eprintln!("title: {title}");
         }
         self.title = title;
+        self.pending = pending;
         for line in events.lines() {
             eprintln!("{}", clean(line));
         }

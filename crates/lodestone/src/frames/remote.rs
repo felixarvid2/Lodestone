@@ -159,6 +159,23 @@ impl View {
     pub fn configure_embedded(&mut self, ancestors: Vec<lode_net::Origin>) {
         self.outer_origins = Some(ancestors);
     }
+    /// The inert wrapper has no copy of the owner's CSP. Only delegate
+    /// further same-origin GET navigations when there is no policy to copy.
+    pub fn remote_navigation_unrestricted(&self) -> bool {
+        self.page.as_ref().is_some_and(|page| {
+            if self.outer_origins.is_none() {
+                page.in_force.unrestricted()
+            } else {
+                page.subframes
+                    .slots
+                    .values()
+                    .next()
+                    .and_then(|s| s.doc.as_ref())
+                    .is_some_and(|frame| frame.in_force.unrestricted())
+            }
+        })
+    }
+
     /// Enumerate the slots explicitly delegated by the embedder policy.
     pub fn remote_frames(&self) -> Vec<RemoteFrame> {
         let Some(page) = &self.page else {
@@ -210,6 +227,34 @@ impl View {
         Some(frame)
     }
 
+    /// A broker-created wrapper places its only iframe at (0,0), filling
+    /// the viewport. Its renderer can therefore use local coordinates even
+    /// while a captured pointer is outside the viewport.
+    pub(crate) fn embedded_capture(&self) -> Option<(NodeId, NodeId)> {
+        self.outer_origins.as_ref()?;
+        let page = self.page.as_ref()?;
+        let (node, slot) = page.subframes.slots.iter().next()?;
+        let frame = slot.doc.as_ref()?;
+        let target = frame.script.as_ref()?.mouse_capture()?;
+        (slot.current(&page.document, *node)
+            && frame
+                .document
+                .is_inclusive_ancestor(frame.document.root(), target))
+        .then_some((*node, target))
+    }
+
+    /// The broker may query capture only along the current press route.
+    pub fn remote_mouse_capture(&self) -> bool {
+        self.embedded_capture().is_some()
+            || self.page.as_ref().is_some_and(|page| {
+                page.script
+                    .as_ref()
+                    .and_then(|s| s.el.as_ref())
+                    .and_then(|el| el.js().pointer_override(1))
+                    .is_some_and(|n| page.document.is_inclusive_ancestor(page.document.root(), n))
+            })
+    }
+
     /// Select a delegated slot on a broker-routed press, or blur the outgoing view.
     pub fn select_remote(&mut self, id: Option<u64>) -> Option<()> {
         self.focus_exit = false;
@@ -246,9 +291,27 @@ impl View {
     /// Bind the one child of a broker-created container to its remote parent.
     /// The child must have committed through the normal FrameDoc loader.
     pub fn bind_embedded_frame(&mut self, target: &Url) -> Option<u64> {
+        self.bind_container(target, false)
+    }
+
+    /// Rebind only a committed HTTP(S) document at the exact same tuple.
+    /// The surrounding broker and network service keep their origin lock.
+    pub fn bind_embedded_origin(&mut self, target: &Url) -> Option<u64> {
+        self.bind_container(target, true)
+    }
+
+    fn bind_container(&mut self, target: &Url, same_origin: bool) -> Option<u64> {
         let page = self.page.as_ref()?;
-        let frame = page.subframes.slots.values().next()?.doc.as_ref()?;
-        if page.subframes.slots.len() != 1 || frame.url != *target {
+        let (node, slot) = page.subframes.slots.iter().next()?;
+        let frame = slot.doc.as_ref()?;
+        if page.subframes.slots.len() != 1
+            || !slot.current(&page.document, *node)
+            || (frame.url != *target
+                && !(same_origin
+                    && self.outer_origins.is_some()
+                    && matches!(frame.url.scheme(), "http" | "https")
+                    && frame.url.origin() == target.origin()))
+        {
             return None;
         }
         if let Some((parent, child)) = page.window.as_ref().zip(frame.window.as_ref()) {
