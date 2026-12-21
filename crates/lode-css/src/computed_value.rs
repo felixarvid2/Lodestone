@@ -1919,6 +1919,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     }),
     ("transform", |s, u| transform(s, u)),
     ("transform-origin", |s, u| transform_origin(s, u)),
+    ("transform-style", |s, _| s.transform_style.to_css().into()),
     ("transition-behavior", |s, _| {
         crate::transition::serialize(s, 4)
     }),

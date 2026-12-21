@@ -3,9 +3,10 @@
 //! perspective row is not `0 0 0 1` (or a box under the `perspective` property of its
 //! parent) projects its plane through a homography (`Homography`).
 //!
-//! Deliberate limits: `transform-origin`'s z component is ignored; `transform-style:
-//! preserve-3d` is not supported (flat: parents flatten their children). A box with a
-//! corner on or behind the viewer plane (`w <= 0`) paints nothing.
+//! Deliberate limits: `transform-origin`'s z component is ignored; 3D rendering contexts
+//! (`transform-style: preserve-3d`) are not depth sorted, and an animated or transitioned box
+//! that establishes one stays on the CPU. A box with a corner on or behind the viewer plane
+//! (`w <= 0`) paints nothing.
 
 use lode_css::{ComputedStyle, LengthPercentage, TransformFunction, TransformOrigin};
 use lode_layout::Rect;

@@ -1882,15 +1882,29 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   pixel centres through the inverse homography, bounded by `MAX_TRANSFORM_PIXELS` source and
   destination pixels. A box with a corner on or behind the viewer plane (`w <= 0`) paints nothing.
   `perspective` and `perspective-origin` (one or two position values, initial `50% 50%`) apply to
-  the direct children of the element (not its own background or content), create a stacking context
-  and the containing block of absolute and fixed descendants. `transform-style: preserve-3d` and the
-  individual `translate`/`rotate`/`scale` properties are unsupported (invalid or ignored).
+  the children of the element (not its own background or content), create a stacking context
+  and the containing block of absolute and fixed descendants.
+  `transform-style: flat | preserve-3d` (not inherited, initial `flat`): with `preserve-3d` on a
+  box that is in a 3D rendering context, has a transform or has `perspective`, and with no
+  grouping property (`opacity < 1`, `filter`, `backdrop-filter`, `clip-path`, `mask`,
+  `mix-blend-mode`, `isolation`, an `overflow` clip, or `position: fixed`/`sticky`, which all
+  flatten as in CSS Transforms 2 §9.1), children stay in the box's 3D space: each descendant in
+  the context accumulates the 4x4 matrices and `perspective` matrices of the context root
+  through its ancestors, and each plane is projected once through its accumulated matrix
+  (painted in paint order, no depth sorting). With `flat` (or a flattened box) children are
+  flattened into the box's plane as before. The individual `translate`/`rotate`/`scale` properties
+  are unsupported (invalid or ignored).
   `backface-visibility: visible | hidden` (not inherited): a `hidden` box whose projected normal has
   a negative z component (`rotateY(180deg)`, `rotateX(180deg)`, `scaleX(-1)`, also through a
-  perspective row; the inverse-transpose normal) paints nothing, nor does anything in it.
-  **Deviation:** ancestors' transforms do not count (no `preserve-3d`, so each box is flattened
-  and a parent's `perspective` applies only to its direct children), and an edge-on box paints
-  nothing anyway.
+  perspective row or the accumulated transform of a 3D rendering context; the inverse-transpose
+  normal) paints nothing, nor does anything in it.
+  **Deviations:** 3D rendering contexts are not depth sorted (paint order is kept); a flattened
+  descendant's backface check ignores ancestors outside its own context, and a parent's
+  `perspective` applies only to its direct children when the parent is not in a 3D rendering
+  context; an edge-on box paints nothing anyway; a box that establishes a 3D rendering context
+  is not peeled off into compositor motion layers (its animated or transitioned descendants
+  stay on the CPU); `contain` and `will-change` are unsupported, so they never create a
+  grouping property.
   `transform-origin` takes one to three values (keywords, lengths, percentages; the z length is parsed
   and ignored) relative to the border box. Applies to block-level boxes and `inline-block`; non-replaced
   inline boxes ignore it. Painted by compositing an offscreen surface of the box and its descendants
