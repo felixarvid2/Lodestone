@@ -135,6 +135,24 @@ pub fn has_sticky(tree: &LayoutTree) -> bool {
     any_box(tree, is_sticky)
 }
 
+/// The elements of the tree's `position: sticky` boxes that [`apply_sticky`] can move.
+pub fn sticky_nodes(tree: &LayoutTree) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    let mut stack: Vec<&LayoutBox> = tree.root.iter().collect();
+    while let Some(b) = stack.pop() {
+        if is_sticky(b) {
+            out.extend(b.node);
+        }
+        stack.extend(b.children.iter());
+        stack.extend(
+            b.lines
+                .iter()
+                .flat_map(|l| l.atomics.iter().map(|a| &a.layout)),
+        );
+    }
+    out
+}
+
 /// Whether scrolling the viewport can move boxes or change which subtrees paint.
 pub fn has_viewport_effects(tree: &LayoutTree) -> bool {
     any_box(tree, |b| is_sticky(b) || is_auto(b))

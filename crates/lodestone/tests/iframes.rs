@@ -1019,6 +1019,14 @@ fn a_frame_whose_wheels_need_the_view_is_no_scroll_group() {
                  <div style='height:200px'></div></div>{tall}"
             )),
         ),
+        (
+            "a box in it scrolls around a sticky box",
+            iframe(&format!(
+                "<div style='overflow:auto;height:50px'>\
+                 <div style='position:sticky;top:0;height:10px'></div>\
+                 <div style='height:200px'></div></div>{tall}"
+            )),
+        ),
         ("it fits", iframe("<p>x")),
     ] {
         let mut v = page(
@@ -1149,6 +1157,56 @@ fn a_frame_in_a_frame_is_a_scroll_group_inside_it() {
         frame_of(&v, 10.0, 60.0).and_then(|h| h.id).as_deref(),
         Some("green")
     );
+}
+
+/// A frame whose document has a sticky header is a scroll group: the header is painted in a
+/// sticky group inside it that moves with the frame's scroll, and paint and hit testing keep it
+/// at the top of the frame.
+#[test]
+fn a_frame_with_a_sticky_header_is_a_scroll_group() {
+    let doc = "<body style='margin:0'><div id=head style='position:sticky;top:0;height:20px;\
+               background:#f00'></div><div id=body style='height:400px;background:#00f'></div>";
+    let html = html_doc(&format!(
+        "<iframe style='border:0;width:100px;height:100px;display:block' srcdoc=\"{}\">\
+         </iframe><div style='height:1000px'></div>",
+        esc(doc)
+    ));
+    let mut v = page(&html, 200, 200);
+    let s = v.paint_snapshot().expect("a page");
+    let (mut depth, mut sticky_in_scroll) = (0, false);
+    for item in &s.list.items {
+        match item {
+            lode_paint::DisplayItem::PushScroll { .. } => depth += 1,
+            lode_paint::DisplayItem::PopScroll => depth -= 1,
+            lode_paint::DisplayItem::PushSticky { .. } => sticky_in_scroll |= depth > 0,
+            _ => {}
+        }
+    }
+    assert!(sticky_in_scroll, "{:?}", s.list.items);
+    let frame = scroll_groups(&mut v)
+        .into_iter()
+        .find(|g| g.port.width == 100.0)
+        .expect("the frame is a scroll group");
+    for y in [0.0, 100.0, 300.0] {
+        v.scroll_layer_to(frame.node, 0.0, y);
+        let f = v.render();
+        let at = |x: u32, y: u32| {
+            let i = ((y * f.width + x) * 4) as usize;
+            [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2], f.rgba[i + 3]]
+        };
+        assert_eq!(at(10, 10), [255, 0, 0, 255], "the header at {y}");
+        assert_eq!(at(10, 50), [0, 0, 255, 255], "the body at {y}");
+        assert_eq!(
+            frame_of(&v, 10.0, 10.0).and_then(|h| h.id).as_deref(),
+            Some("head"),
+            "at {y}"
+        );
+        assert_eq!(
+            frame_of(&v, 10.0, 50.0).and_then(|h| h.id).as_deref(),
+            Some("body"),
+            "at {y}"
+        );
+    }
 }
 
 #[test]

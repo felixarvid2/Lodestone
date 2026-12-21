@@ -349,8 +349,8 @@ the compositor thread scrolls most of them itself.
   keeps a scroll group that paints nothing when a box inside can be hit (an empty wrapper used
   to drop the hits of everything in it).
 - **Frames**: an `<iframe>` whose document can scroll is a scroll layer too
-  (`FrameSet::scroll_layer`): a local document with no snapping and no sticky or
-  `content-visibility: auto` box, whose boxes and frames that take wheels can each be a scroll
+  (`FrameSet::scroll_layer`): a local document with no snapping, no
+  `content-visibility: auto` box and only sticky boxes the compositor can move (below), whose boxes and frames that take wheels can each be a scroll
   layer inside it (`FrameDoc::inner_layers`: no box keeps a wheel it cannot use, has a `local`
   background, holds the focused element or scrolls around a frame, with scrollbars on every
   box's bars can follow its groups, `BarTree::bars_follow`, and every frame that may take a
@@ -370,6 +370,19 @@ the compositor thread scrolls most of them itself.
   document with such groups is moved to its place item by item (`translated_item`) rather than
   in a translate group, which a scroll layer cannot be inside; one with an item that cannot be
   moved (a clip path, a mask) keeps the group, and the compositor paints it as content.
+- **Sticky boxes in scroll groups**: a frame's document with viewport-sticky boxes is painted
+  as on the page (`viewport_for_compositor`: sticky groups at their place in flow) when it is a
+  scroll layer (`FrameDoc::sticky_layers`: none in a box that scrolls, around a nested frame
+  or around the focused element). The rasterizer and the hit map place a sticky group inside
+  a scroll group for that group's offset, less what the sticky groups around it inside it
+  moved (`sticky_base`, `HitMap::hit_sticky`), not the page's. The plan cuts such a group out
+  of its scroll layer as a scroll layer of its own whose `stickies` name it: the compositor
+  moves it by the box's offset less the group's shift for that offset (`box_sticky_shift`).
+  Only translations, clips that span every row and sticky groups may be open between the
+  scroll group and the sticky group (the frame's document sits in a translation); a sticky
+  group in a scroll group that is content stays content. Layer ranges may now start and end
+  inside translations: `RasterScope::opens` applies a translating `PushTransform` as it does
+  clips, and `Scene::whole_items` closes it.
   `push_frame` paints its document unscrolled in a `PushScroll` group right inside the content
   box's clip, with the content box as the port and the document's scroll offset and range, and
   `View::scroll_layer_to` with the iframe element scrolls the frame's document. The frame's

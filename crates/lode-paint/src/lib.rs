@@ -8152,14 +8152,24 @@ impl HitMap {
     /// `point` of such a target are in the box's own (unscrolled layout) coordinates.
     pub fn hit_scrolled(&self, x: f32, y: f32, scroll: Point) -> Option<HitRegion> {
         let mut top = None;
-        self.visit_hits(x, y, scroll, |hit| top = hit);
+        self.visit_hits(x, y, scroll, None, |hit| top = hit);
+        top
+    }
+
+    /// [`HitMap::hit`] with the sticky groups outside every scroll group moved for a viewport
+    /// scrolled down by `sticky_y` (CSS px), the targets of `position: fixed` boxes left at
+    /// `(x, y)`: the list of an iframe's document, whose fixed boxes are painted at the top
+    /// of the document and whose sticky groups move with the frame's scroll.
+    pub fn hit_sticky(&self, x: f32, y: f32, sticky_y: f32) -> Option<HitRegion> {
+        let mut top = None;
+        self.visit_hits(x, y, Point::default(), Some(sticky_y), |hit| top = hit);
         top
     }
 
     /// All hit owners in front-to-back paint order, including repeated fragments.
     pub fn hit_stack_scrolled(&self, x: f32, y: f32, scroll: Point) -> Vec<lode_dom::NodeId> {
         let mut hits = vec![];
-        self.visit_hits(x, y, scroll, |hit| {
+        self.visit_hits(x, y, scroll, None, |hit| {
             if let Some(h) = hit {
                 hits.push(h.node)
             }
@@ -8168,19 +8178,29 @@ impl HitMap {
         hits
     }
 
-    fn visit_hits(&self, x: f32, y: f32, scroll: Point, mut visit: impl FnMut(Option<HitRegion>)) {
+    fn visit_hits(
+        &self,
+        x: f32,
+        y: f32,
+        scroll: Point,
+        sticky_y: Option<f32>,
+        mut visit: impl FnMut(Option<HitRegion>),
+    ) {
         if !(x.is_finite() && y.is_finite()) {
             return;
         }
         let sx = if scroll.x.is_finite() { scroll.x } else { 0.0 };
         let sy = if scroll.y.is_finite() { scroll.y } else { 0.0 };
+        let sticky_y = sticky_y.filter(|v| v.is_finite()).unwrap_or(sy);
         let q = self.index.query(y, y);
         // Query points, innermost last: the document point, then one per open transform group
         // (`None` for a group that cannot be hit).
         let mut points: Vec<Option<(f32, f32)>> = vec![Some((x, y))];
-        // How far the open sticky groups have moved their content, innermost last: a group
-        // inside another moves relative to it (`StickyShift::own`).
-        let mut stuck: Vec<f32> = Vec::new();
+        // The scroll offset each open sticky or scroll group's sticky groups take their shift
+        // at, innermost last: a scroll group's own offset (its scrollport moves with it), less
+        // what the sticky groups inside it moved (a group inside another moves relative to it,
+        // `StickyShift::own`); the page's outside every scroll group.
+        let mut bases: Vec<f32> = Vec::new();
         // Clips we are inside of (`depth`) and clips whose rectangle misses the point (`out`).
         let (mut depth, mut out) = (0usize, 0usize);
         // The clip state outside each open fixed group, which the group does not see.
@@ -8242,20 +8262,21 @@ impl HitMap {
                     points.push(local);
                 }
                 DisplayItem::PushSticky { shift } => {
-                    let outer = stuck.last().copied().unwrap_or(0.0);
-                    let dy = shift.at(sy - outer);
-                    stuck.push(outer + dy);
+                    let at = bases.last().copied().unwrap_or(sticky_y);
+                    let dy = shift.at(at);
+                    bases.push(at - dy);
                     points.push(point.map(|(px, py)| (px, py - dy)));
                 }
                 DisplayItem::PushScroll { scroll } => {
                     let (dx, dy) = scroll_offset(scroll);
+                    bases.push(dy);
                     points.push(point.map(|(px, py)| (px + dx, py + dy)));
                 }
                 DisplayItem::PopTransform | DisplayItem::PopSticky | DisplayItem::PopScroll => {
                     if points.len() > 1 {
                         points.pop();
-                        if matches!(self.list.items[i], DisplayItem::PopSticky) {
-                            stuck.pop();
+                        if !matches!(self.list.items[i], DisplayItem::PopTransform) {
+                            bases.pop();
                         }
                     }
                 }
@@ -8957,10 +8978,10 @@ pub struct RasterScope {
     /// the surface itself in a frame (`(0, 0)`). A compositor painting a margin around the
     /// viewport passes minus the margin. Non-finite components count as 0.
     pub canvas_offset: Point,
-    /// Clips the range starts inside: the indices of their `PushClip` and `PushClipPath` items
-    /// (before the range, outermost first), applied before the range is painted. A compositor
-    /// that cuts a layer out of clip groups draws it in them this way; their pops may be in the
-    /// range.
+    /// Clips and translations the range starts inside: the indices of their `PushClip`,
+    /// `PushClipPath` and translating `PushTransform` items (before the range, outermost first;
+    /// other groups are skipped), applied before the range is painted. A compositor that cuts a
+    /// layer out of such groups draws it in them this way; their pops may be in the range.
     pub opens: Vec<usize>,
 }
 
@@ -9036,6 +9057,9 @@ struct FixedOuter {
     ts: Transform,
     view: [f32; 4],
     clips: Option<Vec<ClipEntry>>,
+    /// The scroll offset sticky groups take their shift at outside the group (`None`: the
+    /// page's).
+    base: Option<f32>,
 }
 
 /// The offset a scroll group moves its content by (CSS px), 0 for a non-finite one.
@@ -9139,6 +9163,10 @@ fn rasterize_inner(
     let mut clips = ClipStack::default();
     // The scroll, transform, visible region and clips outside each open fixed group.
     let mut fixed: Vec<FixedOuter> = Vec::new();
+    // The scroll offset (CSS px) a sticky group's shift is taken at: the innermost open scroll
+    // group's (its scrollport moves with that box), less what the sticky groups inside it have
+    // moved; `None` outside every scroll group, where it is the page's.
+    let mut sticky_base: Option<f32> = None;
 
     let range = scope.items.start.min(list.items.len())..scope.items.end.min(list.items.len());
     let visible = index.map(|ix| ix.query(qy0, qy1).items);
@@ -9150,7 +9178,8 @@ fn rasterize_inner(
             matches!(
                 item,
                 DisplayItem::PushClip { .. } | DisplayItem::PushClipPath { .. }
-            )
+            ) || matches!(item, DisplayItem::PushTransform { matrix: [a, b, c, d, ..], .. }
+                if *a == 1.0 && *b == 0.0 && *c == 0.0 && *d == 1.0)
         });
     let items: Box<dyn Iterator<Item = &DisplayItem>> = match &visible {
         Some(v) => Box::new(
@@ -9213,6 +9242,7 @@ fn rasterize_inner(
                     ts: base_ts,
                     view: [vx0, vy0, vx1, vy1],
                     clips: Some(std::mem::take(&mut clips.entries)),
+                    base: sticky_base.take(),
                 });
                 let (vsx, vsy) = (sx - cox, sy - coy);
                 (vx0, vy0, vx1, vy1) = (vx0 - vsx, vy0 - vsy, vx1 - vsx, vy1 - vsy);
@@ -9222,13 +9252,16 @@ fn rasterize_inner(
             }
             DisplayItem::PushSticky { shift } => {
                 // The group's items are at the box's place in flow: drawn lower by the shift
-                // for the viewport's scroll, the page is scrolled that much less for them.
-                let dy = sticky_shift_px(shift, sy - coy, scale);
+                // for the scroll of its scrollport (the viewport's, or a scroll group's), the
+                // page is scrolled that much less for them.
+                let at = sticky_base.unwrap_or(sy - coy);
+                let dy = sticky_shift_px(shift, at, scale);
                 fixed.push(FixedOuter {
                     scroll: (sx, sy),
                     ts: base_ts,
                     view: [vx0, vy0, vx1, vy1],
                     clips: None,
+                    base: sticky_base.replace(at - dy),
                 });
                 sy -= dy;
                 (vy0, vy1) = (vy0 - dy, vy1 - dy);
@@ -9246,6 +9279,7 @@ fn rasterize_inner(
                     ts: base_ts,
                     view: [vx0, vy0, vx1, vy1],
                     clips: None,
+                    base: sticky_base.replace(dy),
                 });
                 (sx, sy) = (sx + dx, sy + dy);
                 (vx0, vy0, vx1, vy1) = (vx0 + dx, vy0 + dy, vx1 + dx, vy1 + dy);
@@ -9257,6 +9291,7 @@ fn rasterize_inner(
                     (sx, sy) = outer.scroll;
                     base_ts = outer.ts;
                     [vx0, vy0, vx1, vy1] = outer.view;
+                    sticky_base = outer.base;
                     if let Some(c) = outer.clips {
                         clips.entries = c;
                     }

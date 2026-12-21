@@ -85,7 +85,9 @@ pub struct Layer {
     /// For a sticky layer, the `PushSticky` items of the sticky groups its items are in,
     /// outermost first: the last is its own box's, the others those of the sticky boxes around
     /// it, which move it too (each relative to the ones around it, see
-    /// `lode_layout::StickyShift`). Empty for the others.
+    /// `lode_layout::StickyShift`). For a scroll layer, those of the sticky groups inside its
+    /// own container that its items are in, which move it down for the container's offset
+    /// (their scrollport is that box). Empty for the others.
     pub stickies: Vec<usize>,
     /// A fixed or sticky layer with a `backdrop-filter` or `mix-blend-mode` group inside that
     /// reads what is behind it: what moves under it changes it at every offset, so its tiles
@@ -381,6 +383,10 @@ fn plan_prefix(
     let mut scroll_segment = 0usize;
     let mut scroll_opens: Vec<usize> = Vec::new();
     let mut emitted: Vec<bool> = Vec::new();
+    // The sticky groups open in the innermost scroll layer, outermost first (see below).
+    let mut scroll_stuck: Vec<usize> = Vec::new();
+    // The sticky groups open in scroll groups that are content: content too.
+    let mut content_stuck: Vec<usize> = Vec::new();
     let clips_only = |stack: &[(Group, usize)]| stack.iter().all(|&(g, _)| g == Group::Clip);
     let port = |i: usize| match list.items.get(i) {
         Some(DisplayItem::PushScroll { scroll }) => Some(scroll.port),
@@ -479,6 +485,67 @@ fn plan_prefix(
                     && chosen(item, !chain.is_empty());
                 if group == Group::Scroll && !scroll_layer && !chain.is_empty() {
                     return Err(chain.iter().filter_map(|&j| node(j)).collect());
+                }
+                // The open groups a layer of a scroll layer's content is drawn in again: all but
+                // the box's own scroll group and the sticky groups (the compositor moves the
+                // layer by them).
+                let inner_opens = |stack: &[(Group, usize)], own: Option<usize>| {
+                    stack
+                        .iter()
+                        .filter(|&&(g, j)| Some(j) != own && g != Group::Sticky)
+                        .map(|&(_, j)| j)
+                        .collect::<Vec<_>>()
+                };
+                if group == Group::Sticky
+                    && stack
+                        .iter()
+                        .any(|&(g, j)| g == Group::Scroll && !chain.contains(&j))
+                {
+                    // In a scroll group that is content, painted at its offset: content too.
+                    content_stuck.push(i);
+                    stack.push((group, i));
+                    continue;
+                }
+                if group == Group::Sticky
+                    && let Some(&own) = chain.last()
+                {
+                    // A sticky group inside a scroll layer moves with that box's scroll: its
+                    // content is a scroll layer of its own, moved by the box less the group's
+                    // shift for the box's offset (`Layer::stickies`). Only clips that span every
+                    // row (it moves relative to them), translations (a frame's document is placed
+                    // by one) and sticky groups may be open between; otherwise the boxes are
+                    // content.
+                    let fits = stack.iter().filter(|&&(_, j)| j > own).all(|&(g, j)| {
+                        g == Group::Sticky
+                            || (g == Group::Clip && vertically_unbounded(&list.items[j]))
+                            || translation(&list.items[j])
+                    });
+                    if !fits {
+                        return Err(chain.iter().filter_map(|&j| node(j)).collect());
+                    }
+                    if scroll_segment < i {
+                        layers.push(Layer {
+                            kind: LayerKind::Scroll,
+                            items: scroll_segment..i,
+                            background: false,
+                            opens: std::mem::take(&mut scroll_opens),
+                            backdrop: Vec::new(),
+                            scrolls: chain.clone(),
+                            stickies: scroll_stuck.clone(),
+                            live: false,
+                        });
+                        if let Some(e) = emitted.last_mut() {
+                            *e = true;
+                        }
+                    }
+                    scroll_stuck.push(i);
+                    scroll_segment = i + 1;
+                    stack.push((group, i));
+                    scroll_opens = inner_opens(&stack, Some(own));
+                    if layers.len() > limit {
+                        return Ok(main_thread(list, MainThreadReason::TooManyLayers));
+                    }
+                    continue;
                 }
                 if group == Group::Sticky && !stuck.is_empty() {
                     // A sticky group inside a sticky layer is a layer of its own too, moved by
@@ -620,6 +687,32 @@ fn plan_prefix(
                         segment = i + 1;
                         segment_opens = opens(&stack);
                     }
+                } else if group == Group::Sticky && content_stuck.last() == Some(&pushed) {
+                    content_stuck.pop();
+                } else if group == Group::Sticky && scroll_stuck.last() == Some(&pushed) {
+                    // The group's content; the box's content goes on in a layer of its own.
+                    if scroll_segment < i {
+                        layers.push(Layer {
+                            kind: LayerKind::Scroll,
+                            items: scroll_segment..i,
+                            background: false,
+                            opens: std::mem::take(&mut scroll_opens),
+                            backdrop: Vec::new(),
+                            scrolls: chain.clone(),
+                            stickies: scroll_stuck.clone(),
+                            live: false,
+                        });
+                        if let Some(e) = emitted.last_mut() {
+                            *e = true;
+                        }
+                    }
+                    scroll_stuck.pop();
+                    scroll_segment = i + 1;
+                    scroll_opens = stack
+                        .iter()
+                        .filter(|&&(g, j)| Some(&j) != chain.last() && g != Group::Sticky)
+                        .map(|&(_, j)| j)
+                        .collect();
                 } else if group == Group::Sticky && stuck.len() > 1 {
                     // The inner box's content (all of it but its own inner boxes'); the outer
                     // box's content goes on in a layer of its own.
@@ -795,6 +888,13 @@ fn isolates(group: Group) -> bool {
         group,
         Group::Layer | Group::Filter | Group::Backdrop | Group::Blend | Group::BackgroundBlend
     )
+}
+
+/// Whether `item` is a 2D transform group that only translates: a box shifted up or down in
+/// it moves by as much on the page.
+fn translation(item: &DisplayItem) -> bool {
+    matches!(item, DisplayItem::PushTransform { matrix: [a, b, c, d, ..], .. }
+        if *a == 1.0 && *b == 0.0 && *c == 0.0 && *d == 1.0)
 }
 
 /// Whether `item` is a clip that spans every row a page can have (`overflow-x: clip` and the
