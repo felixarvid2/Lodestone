@@ -1,7 +1,7 @@
 # GPU compositor (`lode-gpu`)
 
-Status: steps 1 to 3 implemented (December 2026); the M5 exit check is measured (see
-"Scrolling at display rate"). Decision D13; phase E; milestone M5 ("GPU
+Status: steps 1 to 3 implemented (December 2026); the M5 exit check is met on an integrated
+Intel GPU (see "Scrolling at display rate"). Decision D13; phase E; milestone M5 ("GPU
 compositing with off-thread scrolling").
 
 ## What step 1 does
@@ -450,11 +450,51 @@ middle of the viewport back to the view. On this machine the frame time is bound
 lavapipe. Compositing and reading back one 1280 × 800 frame alone takes about 11 ms of the
 16.7 ms, and the raster threads compete with it for the same four cores. The frames over 1/60 s
 are those. A hardware GPU composites the same frame in well under a millisecond without the
-read-back, so this measurement does not show display rate on real hardware; run it on a machine
-with one. Holes are the other limit: a wheel every frame at 3× is 18,000 device px a second,
+read-back, so this measurement does not show display rate on real hardware (see "On a
+hardware GPU" below). Holes are the other limit: a wheel every frame at 3× is 18,000 device px a second,
 more than four cores rasterize. Fetching a viewport ahead in the direction of the scroll and
 not redrawing for tiles out of view cut the frames with holes at 3× from 672 to 157 and the
 p95 frame from 48.5 to 42.9 ms (at 1× from 48.6 to 33.5 ms).
+
+### On a hardware GPU
+
+Results on December 21, 2026, from a laptop with an integrated GPU: Intel Core i5-1335U
+(12 threads), Intel Graphics (RPL-U) through Vulkan on Mesa 26.2.4, on battery with the
+balanced power profile. Release build of 158612f1, the same corpus and the same test.
+
+| Viewport | Pages the thread scrolls | Pages at display rate | Frames within 1/60 s | p50 / p95 frame | Frames with holes | Composite and read-back alone |
+|---|---|---|---|---|---|---|
+| 1280 × 800 @1 | 98 of 98 (2 fit the viewport) | 62 of 98 | 2568 of 2604 (98.6%) | 4.8 / 6.6 ms | 0 | 4.0 ms median |
+| 390 × 844 @3 | 100 of 100 | 12 of 100 | 3635 of 3734 (97.3%) | 3.0 / 5.3 ms | 0 | 1.9 ms median |
+
+The frame time is not the limit: the p95 frame is a third of the 16.7 ms, and no frame has
+holes at either size. But the exit check counts a page only when every one of its frames
+arrives within 1/60 s, and most pages had exactly one late frame (36 pages at 1×; 77 pages
+with one and 11 with two at 3×), at the same wheel on every page: the 3rd or 5th at 1×
+(17 to 24 ms), the 9th or 31st at 3× (17 to 40 ms; the 31st on 86 of the 100 pages).
+
+The cause was GPU memory. wgpu suballocates the tile textures from blocks of device memory,
+and the device asked for `MemoryHints::MemoryUsage`, whose blocks start at 8 MiB and double
+as they fill. Mesa's Intel driver binds and clears a new block at the first submit that uses
+it, and that `queue.submit` took 12 to 30 ms instead of under 1 ms: the late frame. The tile
+count at which a block fills is the same on every page (past 64 tiles at 1×, about 176 at 3×),
+hence the same wheel. It was neither tile eviction (with a budget of 4096 tiles the 31st wheel
+at 3× was just as late) nor the texture writes queued since the last frame (7 tiles, as in
+frames on time). `MemoryHints::Performance` starts with a block of 128 MiB, which holds the
+tile budget (256 tiles of 256 KiB) and the frame target at 3×, and is made before the first
+frame. A first block of 64 MiB was not enough: at 3× it filled at the 36th wheel, and the next
+one cost up to 60 ms.
+
+With `Performance`, two runs on the same machine, still on battery:
+
+| Viewport | Pages at display rate | Frames within 1/60 s | p50 / p95 frame | Slowest frame per page, p95 | Frames with holes |
+|---|---|---|---|---|---|
+| 1280 × 800 @1 | 98 of 98, both runs | 2604 of 2604 | 5.0 / 7.6 ms | 10.0 and 10.3 ms | 0 |
+| 390 × 844 @3 | 100 of 100, both runs | 3734 of 3734 | 3.2 / 5.5 ms | 8.5 and 8.1 ms | 0 |
+
+M5's exit check, scrolling at display rate on the corpus while script runs, is met on this
+machine. The price is device memory: the first block is 128 MiB, which on an integrated GPU
+comes out of system memory.
 
 ## Next steps
 

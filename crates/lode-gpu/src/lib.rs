@@ -238,7 +238,12 @@ impl GpuContext {
             label: Some("lode-gpu"),
             required_features: wgpu::Features::empty(),
             required_limits: limits,
-            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            // Tiles are suballocated from blocks of device memory, and a new block costs its
+            // first submit 12 to 60 ms on an integrated GPU (the driver binds and clears it
+            // then). `MemoryUsage` starts at 8 MiB and doubles, so a block came mid-scroll at
+            // the same wheel on every page; a first block of 128 MiB holds the tile budget and
+            // the frame target at 3×, and is made before the first frame.
+            memory_hints: wgpu::MemoryHints::Performance,
             ..Default::default()
         }))
         .map_err(|e| GpuError::Device(e.to_string()))?;
