@@ -2714,24 +2714,42 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         if cs.is_row_lanes() {
             return self.layout_row_lanes(container, boxes, area);
         }
-        let cbw = area.width;
         let rtl = cs.direction == lode_css::Direction::Rtl;
         let mut setup = self.grid_setup(container, boxes, &container.abs, cs, area);
-        {
-            let env = SubgridEnv {
-                col_lines: &setup.col_lines,
-                row_lines: &setup.row_lines,
-                lead: setup.lead,
-                gaps: setup.gaps,
-                rtl,
-            };
-            self.grid_measure_items(&mut setup.items, &setup.col_sizes, &setup.col_pos, &env);
-        }
+        // The measuring and the final pass are out of line, each with its own locals: this frame
+        // is on the stack once per nesting level.
+        self.grid_measure(&mut setup, rtl);
         let rows = self.grid_rows(&mut setup, cs, area);
+        self.grid_final(&mut setup, &rows, cs, area)
+    }
 
+    /// Measures the items of `setup` in their columns (see [`Self::layout_grid`]).
+    #[inline(never)]
+    fn grid_measure(&self, setup: &mut GridSetup<'_>, rtl: bool) {
+        let env = SubgridEnv {
+            col_lines: &setup.col_lines,
+            row_lines: &setup.row_lines,
+            lead: setup.lead,
+            gaps: setup.gaps,
+            rtl,
+        };
+        self.grid_measure_items(&mut setup.items, &setup.col_sizes, &setup.col_pos, &env);
+    }
+
+    /// The final pass of [`Self::layout_grid`]: lays the items of `setup` out in their areas,
+    /// with the rows sized.
+    #[inline(never)]
+    fn grid_final<'b>(
+        &self,
+        setup: &mut GridSetup<'b>,
+        rows: &GridRows,
+        cs: &ComputedStyle,
+        area: FlexArea,
+    ) -> FlexOutput<'b> {
+        let rtl = cs.direction == lode_css::Direction::Rtl;
         let child_cb = ContainingBlock {
             x: area.x,
-            width: cbw,
+            width: area.width,
             height: area.height,
             rtl: false,
             trim_start: false,
@@ -2748,7 +2766,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 (&setup.col_sizes, &setup.col_pos),
                 (&rows.sizes, &rows.pos),
                 area,
-                cs.direction == lode_css::Direction::Rtl,
+                rtl,
             ),
         };
         let env = SubgridEnv {

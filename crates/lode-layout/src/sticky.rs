@@ -233,8 +233,11 @@ impl StickyShift {
 /// [`StickyShift`] of each such box by its node. Every sticky box whose scrollport is the
 /// viewport and that has a `top` or `bottom` inset keeps its place in flow vertically (its
 /// horizontal offset is applied for `scroll`); other sticky boxes are moved as
-/// [`apply_sticky`] moves them, for `scroll`, which they do not depend on. `None` when the tree
-/// cannot be painted that way (see [`compositor_sticky`]).
+/// [`apply_sticky`] moves them, for `scroll`, which they do not depend on. The contents of
+/// `content-visibility: auto` boxes are kept wherever the box is ([`viewport_for_paint`] leaves
+/// out those far from the viewport): skipping them only saves paint, since they are laid out
+/// all the same, so the list then holds at every offset. `None` when the tree cannot be painted
+/// that way (see [`compositor_sticky`]).
 pub fn viewport_for_compositor(
     tree: &LayoutTree,
     scroll: Point,
@@ -248,16 +251,13 @@ pub fn viewport_for_compositor(
     Some((out, shifts))
 }
 
-/// Whether [`viewport_for_compositor`] can paint `tree`: no `content-visibility: auto` box,
-/// and every sticky box that moves with the viewport's vertical scroll is an element box (one
+/// Whether [`viewport_for_compositor`] can paint `tree`: every sticky box that moves with the
+/// viewport's vertical scroll is an element box (one
 /// box per element), not the root, and outside other such boxes and outside transformed,
 /// filtered and fixed boxes (which would move it in a space of their own). Nor may one hold a
 /// box the embedder places by the tree apart from the box's paint, which `placed_outside` names
 /// (the box of a scrollbar it paints after the page, a wheel region, an `<iframe>`).
 pub fn compositor_sticky(tree: &LayoutTree, placed_outside: &dyn Fn(NodeId) -> bool) -> bool {
-    if any_box(tree, is_auto) {
-        return false;
-    }
     let mut seen = std::collections::HashSet::new();
     // (box, scrollport is the viewport, inside a box that stops deferral, inside a deferred
     // box, is the root)

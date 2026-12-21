@@ -11324,6 +11324,11 @@ fn content_visibility_auto_omits_contents_only_from_the_distant_paint_tree() {
     assert!(find(root, child).is_none());
     assert!(find(near.root.as_ref().unwrap(), child).is_some());
     assert_eq!(tree, near);
+    // A compositor's tree keeps the contents at every offset.
+    let (kept, shifts) = crate::viewport_for_compositor(&tree, crate::Point::default(), &|_| false)
+        .expect("a tree for the compositor");
+    assert!(shifts.is_empty());
+    assert_eq!(kept, tree);
 }
 
 #[test]

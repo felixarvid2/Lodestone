@@ -615,6 +615,22 @@ pub(crate) struct AbsFlow {
     height: Option<f32>,
 }
 
+/// Where an in-flow child goes in [`BlockLayout::flow_blocks_range`] (see
+/// [`BlockLayout::place_child`]): kept small, it is on the stack once per nesting level.
+#[derive(Copy, Clone, Debug)]
+struct ChildPlace {
+    cb: ContainingBlock,
+    clearance: f32,
+    /// The clearance before the box avoided floats.
+    clear0: f32,
+    hypothetical: f32,
+    avoiding: bool,
+    y: f32,
+    incoming: CollapsedMargin,
+    flow: Flow,
+    adjoin: Adjoin,
+}
+
 /// How a box takes part in layout.
 #[derive(Copy, Clone, Debug)]
 pub(crate) enum Flow {
@@ -1189,6 +1205,53 @@ pub(crate) struct BlockResult<'b> {
     pub abs: Vec<PendingAbs<'b>>,
 }
 
+/// The pending out-of-flow boxes of [`BlockLayout::claim`], in flat tree order.
+struct ClaimQueue<'b> {
+    work: Vec<Option<PendingAbs<'b>>>,
+    heap: BinaryHeap<Reverse<(u32, usize)>>,
+    /// The `fixed` boxes passed up to the caller.
+    rest: Vec<PendingAbs<'b>>,
+    /// Built when the first box that needs it is resolved.
+    index: Option<AnchorIndex>,
+}
+
+impl<'b> ClaimQueue<'b> {
+    fn new(pending: Vec<PendingAbs<'b>>) -> Self {
+        let work: Vec<Option<PendingAbs<'b>>> = pending.into_iter().map(Some).collect();
+        let heap = work
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| p.as_ref().map(|p| Reverse((p.node.order, i))))
+            .collect();
+        ClaimQueue {
+            work,
+            heap,
+            rest: Vec::new(),
+            index: None,
+        }
+    }
+
+    fn push(&mut self, p: PendingAbs<'b>) {
+        let i = self.work.len();
+        self.heap.push(Reverse((p.node.order, i)));
+        self.work.push(Some(p));
+    }
+
+    /// The next box to lay out; `fixed` boxes go to `rest` unless `take_fixed`.
+    fn next(&mut self, take_fixed: bool) -> Option<PendingAbs<'b>> {
+        while let Some(Reverse((_, w))) = self.heap.pop() {
+            let Some(p) = self.work[w].take() else {
+                continue;
+            };
+            if p.node.style.position == Position::Fixed && !take_fixed {
+                self.rest.push(p);
+                continue;
+            }
+            return Some(p);
+        }
+        None
+    }
+}
 /// Where a `claim` call appends the out-of-flow boxes it lays out.
 pub(crate) enum ClaimTarget<'a> {
     /// The containing block's own box: appended to its `children`, and its subtree (with
@@ -2705,56 +2768,106 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         flow: Flow,
         adjoin: Adjoin,
     ) -> Box<BlockResult<'b>> {
-        if matches!(flow, Flow::Normal)
-            && let Some(mode) = self.vertical_mode.get()
+        // Each route is out of line: this frame is on the stack once or twice per nesting level,
+        // and in a debug build it would hold the locals of every route.
+        if matches!(flow, Flow::Normal) {
+            if let Some(result) = self.layout_in_writing_mode(b, cb, y, incoming) {
+                return result;
+            }
+            if self.vertical_depth.get() == 0 && !self.overridden(b) {
+                if let Some(leaf) = crate::block_cache::own_frame(self, b) {
+                    return self.layout_leaf(b, leaf, cb, y, incoming, adjoin);
+                }
+                // A mixed inline run is a complete layout unit too. A changed ancestor need not
+                // rebreak all unchanged sibling paragraphs.
+                let mixed = matches!(&b.content, BoxContent::Inline(items)
+                    if items.len() > 1 && items.len() <= crate::box_reuse::MAX_ITEMS);
+                if matches!(b.content, BoxContent::Blocks(_)) || mixed {
+                    return self.layout_container(b, cb, y, incoming, adjoin);
+                }
+            }
+        }
+        self.block_pass(b, cb, y, incoming, flow, adjoin)
+    }
+
+    /// One layout of `b` with its margin box after content ending at `y` (see
+    /// [`Self::layout_block_adjoining`]).
+    #[inline(never)]
+    fn block_pass<'b>(
+        &self,
+        b: &'b BoxNode,
+        cb: ContainingBlock,
+        y: f32,
+        incoming: CollapsedMargin,
+        flow: Flow,
+        adjoin: Adjoin,
+    ) -> Box<BlockResult<'b>> {
+        let mut state = self.begin_block(b, cb, y, incoming, flow, adjoin);
+        self.flow_content(b, &mut state, y);
+        self.finish_and_position(b, state, y)
+    }
+
+    /// `b` in normal flow laid out in an orthogonal or vertical writing mode, when it is one.
+    #[inline(never)]
+    fn layout_in_writing_mode<'b>(
+        &self,
+        b: &'b BoxNode,
+        cb: ContainingBlock,
+        y: f32,
+        incoming: CollapsedMargin,
+    ) -> Option<Box<BlockResult<'b>>> {
+        if let Some(mode) = self.vertical_mode.get()
             && matches!(b.extra.as_deref(), Some(BoxExtra::Orthogonal))
             && let Some(result) = self.layout_orthogonal(b, mode, cb, y, incoming)
         {
-            return result;
+            return Some(result);
         }
-        if matches!(flow, Flow::Normal)
-            && self.style_of(b).writing_mode.is_vertical()
-            && let Some(result) = self.layout_vertical(b, cb, y, incoming)
-        {
-            return result;
+        if self.style_of(b).writing_mode.is_vertical() {
+            return self.layout_vertical(b, cb, y, incoming);
         }
-        let pass = |y: f32| {
-            let mut state = self.begin_block(b, cb, y, incoming, flow, adjoin);
-            self.flow_content(b, &mut state, y);
-            self.finish_and_position(b, state, y)
-        };
-        let cacheable = self.vertical_depth.get() == 0 && !self.overridden(b);
-        if matches!(flow, Flow::Normal)
-            && cacheable
-            && let Some(leaf) = crate::block_cache::own_frame(self, b)
-        {
-            let local = || pass(0.0);
-            return match self.cache.and_then(|cache| cache.blocks.as_ref()) {
-                Some(blocks) => {
-                    let placement = crate::block_cache::Placement {
-                        cb,
-                        incoming,
-                        adjoin,
-                    };
-                    crate::block_cache::layout(self, blocks, b, leaf, placement, y, local)
-                }
-                None => {
-                    let mut result = local();
-                    crate::block_cache::place(&mut result, y);
-                    result
-                }
-            };
+        None
+    }
+
+    /// The text block `b` in normal flow, from the block cache when it has one (`leaf`).
+    #[inline(never)]
+    fn layout_leaf<'b>(
+        &self,
+        b: &'b BoxNode,
+        leaf: crate::block_cache::Leaf<'_>,
+        cb: ContainingBlock,
+        y: f32,
+        incoming: CollapsedMargin,
+        adjoin: Adjoin,
+    ) -> Box<BlockResult<'b>> {
+        let local = || self.block_pass(b, cb, 0.0, incoming, Flow::Normal, adjoin);
+        match self.cache.and_then(|cache| cache.blocks.as_ref()) {
+            Some(blocks) => {
+                let placement = crate::block_cache::Placement {
+                    cb,
+                    incoming,
+                    adjoin,
+                };
+                crate::block_cache::layout(self, blocks, b, leaf, placement, y, local)
+            }
+            None => {
+                let mut result = local();
+                crate::block_cache::place(&mut result, y);
+                result
+            }
         }
-        // A mixed inline run is a complete layout unit too. A changed
-        // ancestor need not rebreak all unchanged sibling paragraphs.
-        let mixed = matches!(&b.content, BoxContent::Inline(items)
-            if items.len() > 1 && items.len() <= crate::box_reuse::MAX_ITEMS);
-        if !matches!(flow, Flow::Normal)
-            || !cacheable
-            || (!matches!(b.content, BoxContent::Blocks(_)) && !mixed)
-        {
-            return pass(y);
-        }
+    }
+
+    /// The block container `b` in normal flow, from the block cache when it has one.
+    #[inline(never)]
+    fn layout_container<'b>(
+        &self,
+        b: &'b BoxNode,
+        cb: ContainingBlock,
+        y: f32,
+        incoming: CollapsedMargin,
+        adjoin: Adjoin,
+    ) -> Box<BlockResult<'b>> {
+        let pass = |y: f32| self.block_pass(b, cb, y, incoming, Flow::Normal, adjoin);
         // The parent has already narrowed the containing block and applied
         // clearance. Isolate a formatting context's floats before the lookup,
         // just as begin_block does on a miss. Ordinary blocks still see every
@@ -3028,6 +3141,21 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 max_height: g.max_h,
             },
         );
+        self.take_grid(b, g, st, start, first_abs, out);
+    }
+
+    /// Takes the grid layout `out` of `b` into `st` and aligns its out-of-flow children (see
+    /// [`Self::flow_grid`]). Out of line: its locals stay off the recursive frame.
+    #[inline(never)]
+    fn take_grid<'b>(
+        &self,
+        b: &'b BoxNode,
+        g: &Geometry,
+        st: &mut Flowed<'b>,
+        start: f32,
+        first_abs: usize,
+        out: crate::flex::FlexOutput<'b>,
+    ) {
         let content = Rect {
             x: g.h.content_x,
             y: start,
@@ -3307,110 +3435,186 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let mut trim_start = g.trim_start;
         // A float laid out ahead of its turn, with the index of its box.
         let mut ready: Option<(usize, Box<BlockResult<'b>>)> = None;
-        for (i, child) in boxes.iter().enumerate().take(range.end).skip(range.start) {
+        // Only the child's placement, its result (boxed) and the loop state stay in this frame
+        // while the child is laid out: the steps around the recursive call are out of line.
+        for i in range.start..range.end.min(boxes.len()) {
+            let child = &boxes[i];
             st.record_abs(b, g, i, finite(st.cursor + st.pending.resolve()));
-            let floated = is_float(child) && self.floats.borrow().len() < MAX_FLOATS;
-            // `clear` moves the box below the floats it clears (CSS 2.1 §9.5.2). Its
-            // hypothetical top border edge is where it would be without `clear`: its top
-            // margin collapses with the preceding margins in flow, but not around a float.
-            let mt = resolve_margin(&child.style.margin.top, child_cb.width).unwrap_or(0.0);
-            let hypothetical = if floated {
-                finite(st.cursor + st.pending.resolve() + mt)
-            } else {
-                finite(st.cursor + st.pending.join(mt).resolve())
-            };
-            let clearance = if child.style.clear == Clear::None {
-                0.0
-            } else {
-                self.floats
-                    .borrow()
-                    .clearance(child.style.clear, hypothetical)
-            };
-            if floated {
-                let early = match ready.take() {
-                    Some((j, r)) if j == i => Some(r),
-                    _ => None,
-                };
-                self.flow_float(child, child_cb, clearance, early, st);
+            if is_float(child) && self.floats.borrow().len() < MAX_FLOATS {
+                self.flow_float_child(child, child_cb, i, &mut ready, st);
                 continue;
             }
-            // A block that establishes a block formatting context does not overlap the floats
-            // beside it (CSS 2.1 §9.5): it is narrowed to the space beside them or moved below.
-            let mut cb = child_cb;
-            let mut clearance = clearance;
-            let avoiding = avoids_floats(child) && !self.floats.borrow().is_empty();
-            let clear0 = clearance;
-            if avoiding {
-                (cb, clearance) = self.avoid_floats_at(child, child_cb, hypothetical, clearance);
-            }
-            if clearance > 0.0 && st.content_y.is_none() {
-                // The clearance is inside this flow: the content starts above it (the
-                // parent's own top margins resolve there), not at the moved child.
-                st.content_y = Some(finite(st.cursor + st.pending.resolve()));
-            }
-            let in_flow = !floated;
-            cb.trim_start = in_flow && trim_start && may_have_line(child);
-            cb.trim_end = in_flow && g.trim_end && last_flow == Some(i);
-            let mut flow = self.child_flow(child, cb);
-            let mut y = finite(st.cursor + clearance);
-            // Whether the box's start/end margin would collapse with its parent's if the
-            // parent's sizing properties were initial (CSS Box Sizing 4 §4.2).
-            let adjoin = Adjoin {
-                top: i == 0 && !floated && clearance == 0.0 && !g.bfc && g.pt == 0.0 && g.bt == 0.0,
-                bottom: !floated
-                    && !g.bfc
-                    && g.pb == 0.0
-                    && g.bb == 0.0
-                    && !boxes[i + 1..].iter().any(|c| !is_float(c)),
-            };
-            // Positive clearance separates the preceding margins from this box
-            // (CSS 2.1 §8.3.1). Keep its hypothetical border edge, but consume
-            // the preceding set here. Otherwise a zero-height clearing block
-            // passes those margins on a second time to the following box.
-            let incoming = if clearance > 0.0 && !avoiding {
-                y = finite(hypothetical + clearance - mt);
-                CollapsedMargin::default()
-            } else {
-                st.pending
-            };
-            let mut r = self.layout_block_adjoining(child, cb, y, incoming, flow, adjoin);
-            if avoiding
-                && self.float_relayouts.get() > 0
-                && let Some((cb2, clearance2)) = self.replace_beside_floats(
-                    &mut r,
-                    child,
-                    child_cb,
-                    (cb, clearance),
-                    (hypothetical, clear0),
-                    (st.cursor, st.pending, adjoin),
-                )
-            {
-                (cb, clearance) = (cb2, clearance2);
-                flow = self.child_flow(child, cb);
-                y = finite(st.cursor + clearance);
-            }
-            if in_flow && trim_start && r.first_baseline.is_some() {
+            let trim = (trim_start, g.trim_end && last_flow == Some(i));
+            let place = self.place_child(boxes, i, child_cb, g, trim, st);
+            let r = self.layout_block_adjoining(
+                child,
+                place.cb,
+                place.y,
+                place.incoming,
+                place.flow,
+                place.adjoin,
+            );
+            if self.finish_child(r, boxes, i, child_cb, place, &mut ready, st) {
                 trim_start = false;
             }
-            if child.kind == crate::BoxKind::AnonymousBlock
-                && let Some(next) = boxes.get(i + 1)
-                && is_float(next)
-                && let Some(f) = self.float_beside_text(
-                    &mut r,
-                    (child, next),
-                    (cb, child_cb),
-                    y,
-                    st.pending,
-                    flow,
-                )
-            {
-                ready = Some((i + 1, f));
-            }
-            st.absorb(r, child_cb, clearance, child.inline_relative.as_deref());
         }
         if last_range {
             st.record_abs(b, g, usize::MAX, finite(st.cursor + st.pending.resolve()));
         }
+    }
+
+    /// The float `child`, box `i` of [`Self::flow_blocks_range`]: its clearance, then placed by
+    /// [`Self::flow_float`] (with the result in `ready` when it was laid out ahead of its turn).
+    #[inline(never)]
+    fn flow_float_child<'b>(
+        &self,
+        child: &'b BoxNode,
+        child_cb: ContainingBlock,
+        i: usize,
+        ready: &mut Option<(usize, Box<BlockResult<'b>>)>,
+        st: &mut Flowed<'b>,
+    ) {
+        // A float's margins do not collapse with the preceding ones in flow.
+        let mt = resolve_margin(&child.style.margin.top, child_cb.width).unwrap_or(0.0);
+        let hypothetical = finite(st.cursor + st.pending.resolve() + mt);
+        let clearance = self.clearance_at(child, hypothetical);
+        let early = match ready.take() {
+            Some((j, r)) if j == i => Some(r),
+            _ => None,
+        };
+        self.flow_float(child, child_cb, clearance, early, st);
+    }
+
+    /// How far `clear` on `child` moves it down from the hypothetical top border edge `edge`.
+    fn clearance_at(&self, child: &BoxNode, edge: f32) -> f32 {
+        if child.style.clear == Clear::None {
+            0.0
+        } else {
+            self.floats.borrow().clearance(child.style.clear, edge)
+        }
+    }
+
+    /// Where the in-flow box `i` of `boxes` goes in [`Self::flow_blocks_range`]: its clearance,
+    /// its containing block (beside the floats when it avoids them) and the margins that adjoin
+    /// it. `trim` is whether `text-box-trim` applies to its first and last line.
+    #[inline(never)]
+    fn place_child(
+        &self,
+        boxes: &[BoxNode],
+        i: usize,
+        child_cb: ContainingBlock,
+        g: &Geometry,
+        trim: (bool, bool),
+        st: &mut Flowed<'_>,
+    ) -> ChildPlace {
+        let child = &boxes[i];
+        // `clear` moves the box below the floats it clears (CSS 2.1 §9.5.2). Its hypothetical
+        // top border edge is where it would be without `clear`: its top margin collapses with
+        // the preceding margins in flow.
+        let mt = resolve_margin(&child.style.margin.top, child_cb.width).unwrap_or(0.0);
+        let hypothetical = finite(st.cursor + st.pending.join(mt).resolve());
+        let mut clearance = self.clearance_at(child, hypothetical);
+        // A block that establishes a block formatting context does not overlap the floats
+        // beside it (CSS 2.1 §9.5): it is narrowed to the space beside them or moved below.
+        let mut cb = child_cb;
+        let avoiding = avoids_floats(child) && !self.floats.borrow().is_empty();
+        let clear0 = clearance;
+        if avoiding {
+            (cb, clearance) = self.avoid_floats_at(child, child_cb, hypothetical, clearance);
+        }
+        if clearance > 0.0 && st.content_y.is_none() {
+            // The clearance is inside this flow: the content starts above it (the parent's own
+            // top margins resolve there), not at the moved child.
+            st.content_y = Some(finite(st.cursor + st.pending.resolve()));
+        }
+        cb.trim_start = trim.0 && may_have_line(child);
+        cb.trim_end = trim.1;
+        let flow = self.child_flow(child, cb);
+        let mut y = finite(st.cursor + clearance);
+        // Whether the box's start/end margin would collapse with its parent's if the parent's
+        // sizing properties were initial (CSS Box Sizing 4 §4.2).
+        let adjoin = Adjoin {
+            top: i == 0 && clearance == 0.0 && !g.bfc && g.pt == 0.0 && g.bt == 0.0,
+            bottom: !g.bfc
+                && g.pb == 0.0
+                && g.bb == 0.0
+                && !boxes[i + 1..].iter().any(|c| !is_float(c)),
+        };
+        // Positive clearance separates the preceding margins from this box (CSS 2.1 §8.3.1).
+        // Keep its hypothetical border edge, but consume the preceding set here. Otherwise a
+        // zero-height clearing block passes those margins on a second time to the following box.
+        let incoming = if clearance > 0.0 && !avoiding {
+            y = finite(hypothetical + clearance - mt);
+            CollapsedMargin::default()
+        } else {
+            st.pending
+        };
+        ChildPlace {
+            cb,
+            clearance,
+            clear0,
+            hypothetical,
+            avoiding,
+            y,
+            incoming,
+            flow,
+            adjoin,
+        }
+    }
+
+    /// Takes the result `r` of the in-flow box `i` placed at `place` into `st` (see
+    /// [`Self::flow_blocks_range`]): laid out again beside floats found below its top edge, a
+    /// float after its text laid out ahead into `ready`. Whether the box has a first line.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn finish_child<'b>(
+        &self,
+        mut r: Box<BlockResult<'b>>,
+        boxes: &'b [BoxNode],
+        i: usize,
+        child_cb: ContainingBlock,
+        mut place: ChildPlace,
+        ready: &mut Option<(usize, Box<BlockResult<'b>>)>,
+        st: &mut Flowed<'b>,
+    ) -> bool {
+        let child = &boxes[i];
+        if place.avoiding
+            && self.float_relayouts.get() > 0
+            && let Some((cb2, clearance2)) = self.replace_beside_floats(
+                &mut r,
+                child,
+                child_cb,
+                (place.cb, place.clearance),
+                (place.hypothetical, place.clear0),
+                (st.cursor, st.pending, place.adjoin),
+            )
+        {
+            (place.cb, place.clearance) = (cb2, clearance2);
+            place.flow = self.child_flow(child, place.cb);
+            place.y = finite(st.cursor + place.clearance);
+        }
+        let has_line = r.first_baseline.is_some();
+        if child.kind == crate::BoxKind::AnonymousBlock
+            && let Some(next) = boxes.get(i + 1)
+            && is_float(next)
+            && let Some(f) = self.float_beside_text(
+                &mut r,
+                (child, next),
+                (place.cb, child_cb),
+                place.y,
+                st.pending,
+                place.flow,
+            )
+        {
+            *ready = Some((i + 1, f));
+        }
+        st.absorb(
+            r,
+            child_cb,
+            place.clearance,
+            child.inline_relative.as_deref(),
+        );
+        has_line
     }
 
     /// Places the float `child` of [`Self::flow_blocks_range`] (laid out now, or `early` when it
@@ -3984,74 +4188,89 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         mut target: ClaimTarget<'_>,
         take_fixed: bool,
     ) -> Vec<PendingAbs<'b>> {
-        let mut rest = Vec::new();
-        let mut work: Vec<Option<PendingAbs<'b>>> = pending.into_iter().map(Some).collect();
-        let mut heap: BinaryHeap<Reverse<(u32, usize)>> = work
-            .iter()
-            .enumerate()
-            .filter_map(|(i, p)| p.as_ref().map(|p| Reverse((p.node.order, i))))
-            .collect();
-        let mut index: Option<AnchorIndex> = None;
-        while let Some(Reverse((_, w))) = heap.pop() {
-            let Some(p) = work[w].take() else {
-                continue;
-            };
-            if p.node.style.position == Position::Fixed && !take_fixed {
-                rest.push(p);
-                continue;
-            }
-            let [l, r, t, b] = p.area;
-            let cb = if p.area == [None; 4] {
-                cb
-            } else {
-                let (left, top) = (l.unwrap_or(cb.x), t.unwrap_or(cb.y));
-                Rect {
-                    x: left,
-                    y: top,
-                    width: finite(r.unwrap_or(cb.x + cb.width) - left),
-                    height: finite(b.unwrap_or(cb.y + cb.height) - top),
-                }
-            };
-            // The anchor index is built only when a box with `anchor()` or `anchor-size()`
-            // is resolved.
-            let fallback_anchors = p.node.node.is_some_and(|n| {
-                self.styles.position_try_styles(n).is_some_and(|list| {
-                    list.iter().any(|s| {
-                        has_anchor_inset(s)
-                            || has_anchor_size(s)
-                            || s.position_area != PositionArea::None
-                    })
-                })
-            });
-            if (has_anchor_inset(&p.node.style)
-                || has_anchor_size(&p.node.style)
-                || p.node.style.position_area != PositionArea::None
-                || fallback_anchors)
-                && index.is_none()
-                && let ClaimTarget::Box(root) = &target
-            {
-                index = Some(AnchorIndex::build(root, owner, &self.anchor_work));
-            }
+        // The queue is boxed and the steps around the recursive layout are out of line: this
+        // frame is on the stack once per level of out-of-flow nesting.
+        let mut queue = Box::new(ClaimQueue::new(pending));
+        while let Some(p) = queue.next(take_fixed) {
+            let area = self.claim_area(&p, cb, owner, &target, &mut queue.index);
             let anchors = match &target {
-                ClaimTarget::Box(_) => index.as_ref(),
+                ClaimTarget::Box(_) => queue.index.as_ref(),
                 ClaimTarget::Children(_) => None,
             };
-            if let Some(result) = self.resolve_abs(p, cb, owner, anchors) {
-                if let (Some(idx), ClaimTarget::Box(_)) = (index.as_mut(), &target) {
-                    idx.add_subtree(&result.layout, &self.anchor_work);
-                }
-                match &mut target {
-                    ClaimTarget::Box(root) => root.children.push(result.layout),
-                    ClaimTarget::Children(children) => children.push(result.layout),
-                }
-                for q in result.abs {
-                    let i = work.len();
-                    heap.push(Reverse((q.node.order, i)));
-                    work.push(Some(q));
-                }
+            if let Some(result) = self.resolve_abs(p, area, owner, anchors) {
+                Self::claim_take(result, &mut target, &mut queue, &self.anchor_work);
             }
         }
-        rest
+        queue.rest
+    }
+
+    /// The containing block of the pending box `p` of [`Self::claim`] (`cb`, or the grid area
+    /// its placement names), with the anchor index built in `index` when the box is the first
+    /// to need it.
+    #[inline(never)]
+    fn claim_area(
+        &self,
+        p: &PendingAbs<'_>,
+        cb: Rect,
+        owner: Option<NodeId>,
+        target: &ClaimTarget<'_>,
+        index: &mut Option<AnchorIndex>,
+    ) -> Rect {
+        let [l, r, t, b] = p.area;
+        let area = if p.area == [None; 4] {
+            cb
+        } else {
+            let (left, top) = (l.unwrap_or(cb.x), t.unwrap_or(cb.y));
+            Rect {
+                x: left,
+                y: top,
+                width: finite(r.unwrap_or(cb.x + cb.width) - left),
+                height: finite(b.unwrap_or(cb.y + cb.height) - top),
+            }
+        };
+        // The anchor index is built only when a box with `anchor()` or `anchor-size()` is
+        // resolved.
+        let fallback_anchors = p.node.node.is_some_and(|n| {
+            self.styles.position_try_styles(n).is_some_and(|list| {
+                list.iter().any(|s| {
+                    has_anchor_inset(s)
+                        || has_anchor_size(s)
+                        || s.position_area != PositionArea::None
+                })
+            })
+        });
+        if (has_anchor_inset(&p.node.style)
+            || has_anchor_size(&p.node.style)
+            || p.node.style.position_area != PositionArea::None
+            || fallback_anchors)
+            && index.is_none()
+            && let ClaimTarget::Box(root) = target
+        {
+            *index = Some(AnchorIndex::build(root, owner, &self.anchor_work));
+        }
+        area
+    }
+
+    /// Appends the box laid out by [`Self::claim`] to `target` (and the anchor index) and queues
+    /// the out-of-flow boxes it passed up.
+    #[inline(never)]
+    fn claim_take<'b>(
+        result: Box<BlockResult<'b>>,
+        target: &mut ClaimTarget<'_>,
+        queue: &mut ClaimQueue<'b>,
+        work: &Cell<usize>,
+    ) {
+        let BlockResult { layout, abs, .. } = *result;
+        if let (Some(idx), ClaimTarget::Box(_)) = (queue.index.as_mut(), &*target) {
+            idx.add_subtree(&layout, work);
+        }
+        match target {
+            ClaimTarget::Box(root) => root.children.push(layout),
+            ClaimTarget::Children(children) => children.push(layout),
+        }
+        for q in abs {
+            queue.push(q);
+        }
     }
 
     /// CSS 2.1 §10.3.7 and §10.6.4: sizes and places one out-of-flow box against the padding
@@ -4073,11 +4292,35 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             return None;
         }
         self.abs_count.set(self.abs_count.get() + 1);
+        let (base, imcb) = self.layout_abs(&p, cb, owner, anchors);
+        // `position-try-fallbacks` are tried out of line: their locals stay off the stack of
+        // the nested layout.
+        let has_fallbacks = p
+            .node
+            .node
+            .and_then(|n| self.styles.position_try_styles(n))
+            .is_some_and(|f| !f.is_empty());
+        if !has_fallbacks {
+            return Some(base);
+        }
+        Some(self.position_try(p, cb, owner, anchors, base, imcb))
+    }
+
+    /// The out-of-flow box `p` laid out with its own style (see [`Self::resolve_abs`]), with its
+    /// inset-modified containing block.
+    #[inline(never)]
+    fn layout_abs<'b>(
+        &self,
+        p: &PendingAbs<'b>,
+        cb: Rect,
+        owner: Option<NodeId>,
+        anchors: Option<&AnchorIndex>,
+    ) -> (Box<BlockResult<'b>>, Rect) {
         let node = p.node;
         // The geometry is solved out of line: its locals would otherwise stay on the stack
         // through the nested layout, once per level of out-of-flow nesting.
         let (flow, cbk, known_y, vertical, imcb) =
-            self.abs_geometry(&p, cb, owner, anchors, &node.style);
+            self.abs_geometry(p, cb, owner, anchors, &node.style);
         let mut base = self.layout_block(
             node,
             cbk,
@@ -4086,6 +4329,23 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             flow,
         );
         adjust_abs_y(&mut base, known_y, &vertical);
+        (base, imcb)
+    }
+
+    /// `position-try-fallbacks` for the out-of-flow box `p` laid out as `base` (see
+    /// [`Self::resolve_abs`]): the first fallback whose margin box fits its inset-modified
+    /// containing block, tried in the order of `position-try-order`.
+    #[inline(never)]
+    fn position_try<'b>(
+        &self,
+        p: PendingAbs<'b>,
+        cb: Rect,
+        owner: Option<NodeId>,
+        anchors: Option<&AnchorIndex>,
+        base: Box<BlockResult<'b>>,
+        imcb: Rect,
+    ) -> Box<BlockResult<'b>> {
+        let node = p.node;
         // The margin box fits the inset-modified containing block (CSS Anchor Positioning 1
         // §6.5).
         let fits = |r: &BlockResult<'_>, area: Rect| -> bool {
@@ -4105,7 +4365,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             .filter(|f| !f.is_empty())
         {
             Some(f) => f.iter().map(crate::zoom::layout_shared).collect(),
-            None => return Some(base),
+            None => return base,
         };
         let order = node.style.position_try_order;
         // Logical sizes of `position-try-order` use the containing block's writing mode.
@@ -4156,7 +4416,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         };
         if matches!(order, lode_css::PositionTryOrder::Normal) {
             if fits(&base, imcb) {
-                return Some(base);
+                return base;
             }
             let mut last = None;
             for style in &fallbacks {
@@ -4164,11 +4424,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     break;
                 };
                 if fits(&res, im) {
-                    return Some(res);
+                    return res;
                 }
                 last = Some(res);
             }
-            return Some(last.unwrap_or(base));
+            return last.unwrap_or(base);
         }
         // Other orders sort the whole position options list (the fallback base styles
         // first, then the fallback options) by the inset-modified containing block size
@@ -4181,7 +4441,6 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         }
         options.sort_by(|a, b| b.1.total_cmp(&a.1));
         let base_fits = fits(&base, imcb);
-        let base = Some(base);
         let mut last = None;
         let mut exhausted = false;
         for (i, _) in options {
@@ -4196,7 +4455,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 break;
             };
             if fits(&res, im) {
-                return Some(res);
+                return res;
             }
             last = Some(res);
         }
@@ -4205,7 +4464,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             return base;
         }
         // None fit: the last fallback tried, else the base layout.
-        last.or(base)
+        last.unwrap_or(base)
     }
 
     /// Resolves `position-area` (CSS Anchor Positioning 1 §3.1) for the positioned box

@@ -34,8 +34,8 @@ View::paint_snapshot()  ->  Scene (plan + index)  ->  Scene::raster (CPU, main t
   - Anything else that depends on the scroll offset is painted on the main thread for each
     offset, as one viewport layer. That covers a scroll-dependent list, a fixed group nested in
     another group, a `background-attachment: fixed` layer, unbalanced groups, more than 32
-    layers, and a `mix-blend-mode` or `backdrop-filter` group above a fixed, sticky or scroll
-    layer that can pass under it (see "Backdrops across layers").
+    layers, and a `mix-blend-mode` or `backdrop-filter` group in a document layer above a
+    fixed, sticky or scroll layer that can pass under it (see "Backdrops across layers").
 - **Tiles** are painted with a 16 px margin that is then dropped (`RASTER_MARGIN`). tiny-skia
   covers a path a little differently in the rows next to the edge of the surface it is cut at.
   With the margin no shown pixel is next to a cut, so tiles meet without seams.
@@ -200,21 +200,23 @@ thread for every offset. Now the rasterizer places most of them, and the composi
   by the containing block. Horizontal offsets and sticky boxes in scroll containers (which do not
   follow the page) are applied as before. `compositor_sticky` says when the tree can be painted
   this way: not for a sticky box inside another one or inside a transformed, filtered or fixed
-  box, the root, an element with several boxes, or a page with `content-visibility: auto`. Nor
-  for a box holding something the embedder places by the tree apart from the box's paint, which
-  it names to the layout (`Page::placed_by_tree`): an `<iframe>` or the focused element. A
-  scrollable box inside one moves with it: its bars are painted in a sticky group of their own
-  with the box's shift and hit lower by it, and its wheel region comes with the shift
-  (`PaintSnapshot::sticky_wheel_regions`, `Commit::sticky_wheel_regions`), which the
-  compositor thread applies at its own offset.
+  box, the root or an element with several boxes. The layout also takes a test for boxes the
+  embedder places by the tree apart from the box's paint; Lodestone names none. A scrollable
+  box or an `<iframe>` inside one moves with it: its document is in the box's paint, its bars
+  are painted in a sticky group of their own with the box's shift and hit lower by it, and its
+  wheel region comes with the shift (`PaintSnapshot::sticky_wheel_regions`,
+  `Commit::sticky_wheel_regions`), which the compositor thread applies at its own offset. The
+  tree keeps the contents of every `content-visibility: auto` box (`viewport_for_paint` leaves
+  out those far from the viewport): skipping them only saves paint, since they are laid out all
+  the same, so the list holds at every offset.
 - **Paint**: `lode_paint::build_display_list_with_sticky` wraps each such box in
   `PushSticky { shift }` / `PopSticky`. The rasterizer draws the group lower by the shift for the
   viewport's offset, rounded to whole device pixels (`sticky_shift_px`), and the hit map moves the
   point up by it. The list is then right at every vertical offset: the view does not paint again
   when it scrolls (`View::paint_snapshot` keeps the same `Arc`), and the CPU frame is unchanged.
-  A caret is placed by the tree after the list, so the view paints the old way while the focused
-  element is inside such a box (`Page::placed_by_tree`), while an editing host has focus (its
-  caret can be anywhere in it) and in design mode.
+  A text field's caret is placed by the tree after the list; in such a box it is painted in a
+  sticky group with the box's shift (`Page::sticky_of`). The view paints the old way while an
+  editing host has focus (its caret can be anywhere in it) and in design mode.
 - **Compositing**: the plan makes a top-level sticky group a `Sticky` layer without its push and
   pop. Its tiles are painted at the box's place in flow, only within the rectangle its items paint
   in (`lode_paint::paint_bounds`), and drawn lower by `Scene::layer_shift`. A sticky group inside
@@ -251,10 +253,23 @@ layer that meets one of the rectangles is painted over those layers (`Scene::ras
 layer, opaque, as one frame would paint it, and elsewhere only the layer. Damage in a document
 layer below reaches the tiles of the layer above where it meets the rectangles
 (`Scene::damage_from`). A group inside a transform, or in a fixed, sticky or scroll layer,
-and a page where a moving layer can pass under a group, are still painted on the main thread;
-so is a page with motion layers (`Scene::with_motion` leaves it alone). A blurring backdrop is
-read within its tile's surface, margin included, as for one in the bottom layer, so a blur can
-differ slightly where it crosses a tile edge.
+and a page where a moving layer can pass under a group of a document layer, are still painted
+on the main thread; so is a page with motion layers (`Scene::with_motion` leaves it alone). A
+blurring backdrop is read within its tile's surface, margin included, as for one in the bottom
+layer, so a blur can differ slightly where it crosses a tile edge.
+
+**Live layers.** A frosted header is the common case the other way round: the backdrop group is
+inside the fixed or sticky layer, and the page scrolls under it. Such a layer (not isolated by
+another offscreen group, not in a scroll layer) is marked `Layer::live`. Its tiles are in
+viewport space, as for a viewport layer, and keyed by the scroll offset they were painted at
+(`TileKey::at`): each holds everything up to the end of the layer at that offset
+(`Scene::raster_live`), opaque inside the layer's place (`Scene::live_rect`) and transparent
+outside it, so the document layers below show through there. The thread paints a live layer as
+one unit, like a viewport layer, so the frame for an offset is never half old and half new.
+While the tiles for a new offset are painted, the newest tiles of the same place stand in, so
+the header lags the scroll by a frame or two rather than leaving holes; `Compositor::upload`
+drops the older offsets of a place when a new tile arrives. Any change to the display list
+repaints a live layer whole.
 
 ## Scrollable boxes
 
@@ -267,8 +282,8 @@ the compositor thread scrolls most of them itself.
   with nothing inside that is placed by the tree apart from its paint: a box with a bar (with
   scrollbars on), one that keeps a wheel it cannot use (`overscroll-behavior` with nothing to
   scroll), one the user can scroll that is not such a box itself (the view takes its wheels), an
-  `<iframe>`, the focused element (its caret), or a sticky or `content-visibility: auto` box
-  (placed for the box's offset). A box inside such a box is one too, and moves with it (see
+  `<iframe>`, the focused element (its caret), a sticky box (placed for the box's offset) or,
+  when the page is painted for its offset, a `content-visibility: auto` box. A box inside such a box is one too, and moves with it (see
   "Boxes inside boxes"); one with nothing to scroll, such as a code block that fits, is content
   like any other. Not while an editing host has focus or in design mode. Others are painted
   scrolled, as before.
@@ -318,6 +333,16 @@ the compositor thread scrolls most of them itself.
   outermost layer's around it (it holds the inner box wherever it is scrolled). The hit list
   keeps a scroll group that paints nothing when a box inside can be hit (an empty wrapper used
   to drop the hits of everything in it).
+- **Frames**: an `<iframe>` whose document a wheel only ever scrolls as a whole is a scroll
+  layer too (`FrameSet::scroll_layer`): a local document that can scroll, with no frames, no
+  box that takes wheels (one with something to scroll, or an `overscroll-behavior` that keeps
+  them), no snapping, no sticky or `content-visibility: auto` box and no bars, in no box of the
+  page that takes wheels (the thread passes what the frame does not take on to the page).
+  `push_frame` paints its document unscrolled in a `PushScroll` group right inside the content
+  box's clip, with the content box as the port and the document's scroll offset and range, and
+  `View::scroll_layer_to` with the iframe element scrolls the frame's document. The frame's
+  wheel region stays, but the thread takes a wheel over a scroll layer first. Other frames go
+  to the view as before.
 - **The thread**: a wheel over a scroll layer's clip (`Scene::scroll_layer_at`: the topmost,
   unless a fixed or sticky layer above it paints there, or document content painted over the
   box does: `Scene::covers`, from `lode_paint::paint_rects_in` of the document layers above,
@@ -498,14 +523,14 @@ comes out of system memory.
 
 ## Next steps
 
-1. **More off-thread scrolling**: frames scrolled on the compositor, and the boxes that still
-   go to the view (with scrollbars on, a box with one inside).
-2. **The remaining sticky boxes** (nested, in transformed boxes, with the focused element or an
-   `<iframe>` inside) and `content-visibility: auto` on the compositor, and horizontal scrolling
-   there.
-3. **Backdrops over moving layers**: a `backdrop-filter` or `mix-blend-mode` group that a
-   fixed, sticky or scroll layer can pass under needs that layer at the offset drawn: blend on
-   the GPU, or rasterize the group per offset as a layer of its own.
+1. **More off-thread scrolling**: the frames and boxes that still go to the view (frames with
+   scrolling boxes or frames inside, a box with one inside with scrollbars on).
+2. **The remaining sticky boxes** (nested, in transformed boxes) on the compositor, and
+   horizontal scrolling there.
+3. **Backdrops over moving layers**: frosted fixed and sticky layers are live layers (see
+   "Backdrops across layers"). Still on the main thread: a backdrop group in a document layer
+   that a fixed, sticky or scroll layer can pass under, and one inside a scroll layer or a
+   transform. Blending on the GPU would cover both and drop the per-offset paints.
 4. **GPU rasterization** of the display list (the Vello question in COMPETITIVE_ENGINE_PLAN.md),
    checked against tiny-skia with the same reference frames.
 

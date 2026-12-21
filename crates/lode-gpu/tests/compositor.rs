@@ -360,6 +360,69 @@ fn a_sticky_header_and_footer_stick_on_the_compositor() {
 }
 
 #[test]
+fn content_visibility_auto_sections_scroll_on_the_compositor() {
+    // Sections far below the viewport skip their contents on the main thread's paint; the
+    // compositor's paint keeps them, so every offset shows them without painting again.
+    let html = r#"<!doctype html>
+<style>
+  body { margin: 0; font: 14px sans-serif }
+  h1 { position: sticky; top: 0; height: 24px; margin: 0; background: #36c; color: #fff }
+  section { content-visibility: auto; contain-intrinsic-size: auto 150px }
+  .row { height: 140px; margin: 5px; background: linear-gradient(#fc3, #f63) }
+</style>
+<h1>Head</h1>
+<section><div class=row>one</div></section><section><div class=row>two</div></section>
+<section><div class=row>three</div></section><section><div class=row>four</div></section>
+<section><div class=row>five</div></section><section><div class=row>six</div></section>
+"#;
+    let mut v = view(300, 150, 1.0, html);
+    assert!(v.paint_snapshot().expect("a page").scroll_limit.is_some());
+    sticky_page_scrolls_on_the_compositor(v, 1);
+}
+
+#[test]
+fn a_caret_in_a_sticky_header_moves_with_it_on_the_compositor() {
+    let html = "<!doctype html><body style='margin:0'>\
+        <div style='position:sticky;top:0;background:#36c;padding:6px'>\
+        <input id=f autofocus style='width:150px;font:14px sans-serif'></div>\
+        <div style='height:900px;background:linear-gradient(#cfc,#99f)'></div>\
+        <script>1</script></body>";
+    let mut v = scripted_view(html);
+    assert_eq!(v.focused_id().as_deref(), Some("f"));
+    v.send_input(InputEvent::Text { text: "ab".into() });
+    // The stuck header (38 px tall) shows its field with the caret at every offset.
+    let header = |f: &Image| f.rgba[..(f.width * 36 * 4) as usize].to_vec();
+    let top = header(&cpu(&mut v));
+    v.send_input(InputEvent::Wheel { delta_y: 300.0 });
+    assert_eq!(v.scroll_y(), 300.0);
+    assert!(header(&cpu(&mut v)) == top, "the header at 300 differs");
+    v.send_input(InputEvent::Wheel { delta_y: -300.0 });
+    // The header and the caret, each a sticky layer with the header's shift.
+    sticky_page_scrolls_on_the_compositor(v, 2);
+}
+
+#[test]
+fn an_iframe_in_a_sticky_header_moves_with_it_on_the_compositor() {
+    let html = "<!doctype html><body style='margin:0'>\
+        <div style='position:sticky;top:0;background:#36c;padding:6px'>\
+        <iframe style='display:block;width:200px;height:40px;border:1px solid #000' \
+        srcdoc=\"<body style='margin:0;background:#fc3'><p style='margin:4px'>frame</p>\
+        <div style='height:200px'></div>\"></iframe></div>\
+        <div style='height:900px;background:linear-gradient(#cfc,#99f)'></div></body>";
+    let mut v = view(300, 200, 1.0, html);
+    let s = v.paint_snapshot().expect("a page");
+    assert!(s.wheel_regions.is_empty(), "{s:?}");
+    assert_eq!(s.sticky_wheel_regions.len(), 1, "{s:?}");
+    // The frame stays in the header, for the eye and for the pointer.
+    v.send_input(InputEvent::Wheel { delta_y: 300.0 });
+    let hit = v.hit_test(20.0, 20.0).expect("a hit");
+    assert_eq!(hit.tag, "iframe");
+    assert!(hit.frame.is_some(), "{hit:?}");
+    v.send_input(InputEvent::Wheel { delta_y: -300.0 });
+    sticky_page_scrolls_on_the_compositor(v, 1);
+}
+
+#[test]
 fn a_scrollable_box_in_a_sticky_header_moves_with_it_on_the_compositor() {
     // The box's bar is painted in a sticky group of its own, with the header's shift (the page
     // has no bar of its own, which the view would paint for each offset).
@@ -1409,6 +1472,68 @@ fn a_box_in_a_scrollable_box_scrolls_with_it_on_the_compositor() {
     }
 }
 
+/// An iframe at (20, 20) whose document (a band, a gradient with text, wider than the frame)
+/// scrolls both ways, above a long page.
+const FRAME_PAGE: &str = "<!doctype html><body style='margin:0'>\
+    <iframe style='display:block;margin:20px;width:240px;height:160px;border:2px solid #333' \
+    srcdoc=\"<body style='margin:0;background:#eef'><div style='height:40px;background:#c33'>\
+    </div><div style='height:700px;width:400px;background:linear-gradient(#fc3,#36c)'>\
+    <p>one</p><p>two</p><p>three</p></div></body>\"></iframe>\
+    <div style='height:2000px;background:linear-gradient(#fcf,#9f9)'></div></body>";
+
+#[test]
+fn an_iframe_document_scrolls_on_the_compositor() {
+    let mut v = view(320, 260, 1.0, FRAME_PAGE);
+    let (t, commit, _) = thread_for(&mut v);
+    let scene = commit.scene.clone();
+    assert_eq!(scene.plan().mode, Mode::Threaded);
+    let frame = (0..scene.plan().layers.len())
+        .map(|i| {
+            scene
+                .scroll_chain(i)
+                .iter()
+                .map(|s| s.node)
+                .collect::<Vec<_>>()
+        })
+        .find(|c| !c.is_empty())
+        .expect("the frame's document is a scroll layer");
+    assert_eq!(frame.len(), 1);
+    let frame = frame[0];
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    complete_frame(&t, 0, &mut scrolled);
+    let check = |t: &CompositorThread, v: &mut View, scroll_y: i32, what: &str| {
+        t.redraw();
+        let shown = complete_frame(t, scroll_y, &mut Vec::new());
+        assert_same(&shown, &cpu(v), 1, what);
+    };
+    // Over the frame its document scrolls, both ways, on the thread.
+    t.wheel_at(100, 100, 50);
+    assert_eq!(box_scrolled_to(&t), (frame, (0, 50)));
+    v.scroll_layer_to(frame, 0.0, 50.0);
+    check(&t, &mut v, 0, "the frame scrolled down");
+    t.wheel(100, 100, 30, 0, false);
+    assert_eq!(box_scrolled_to(&t), (frame, (30, 50)));
+    v.scroll_layer_to(frame, 30.0, 50.0);
+    check(&t, &mut v, 0, "the frame scrolled sideways");
+    // Beside it, the page scrolls.
+    t.wheel_at(300, 240, 20);
+    assert_eq!(next_wheel(&t), ((0, 20), true));
+    complete_frame(&t, 20, &mut scrolled);
+    assert_eq!(scrolled, [20]);
+    // At its end the frame hands the wheel on to the page.
+    t.wheel_at(100, 100, 5000);
+    let (node, (_, max)) = box_scrolled_to(&t);
+    assert_eq!(node, frame);
+    t.wheel_at(100, 100, 30);
+    assert_eq!(next_wheel(&t), ((0, 30), true));
+    complete_frame(&t, 50, &mut scrolled);
+    assert_eq!(scrolled, [20, 50]);
+    v.scroll_layer_to(frame, 30.0, max as f32);
+    v.scroll_page_to(50.0);
+    check(&t, &mut v, 50, "the frame at its end, the page scrolled");
+}
+
 #[test]
 fn a_smooth_wheel_over_a_scroll_layer_glides_the_box() {
     let mut v = view(320, 240, 1.0, BOX_PAGE);
@@ -1777,6 +1902,15 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
             true,
         ),
         (
+            "content-visibility: auto (the compositor's paint keeps every box's contents)",
+            format!(
+                "<div style='position:sticky;top:0'>head</div>\
+                 <section style='content-visibility:auto'>{long}</section>\
+                 <section style='content-visibility:auto'>{long}</section>"
+            ),
+            true,
+        ),
+        (
             "a sticky box in a sticky box",
             format!(
                 "<div style='position:sticky;top:0'>                 <div style='position:sticky;top:5px'>head</div></div>{long}"
@@ -1791,11 +1925,11 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
             true,
         ),
         (
-            "an iframe in a sticky box (its document is placed by the tree)",
+            "an iframe in a sticky box (its document and wheel region move with it)",
             format!(
                 "<div style='position:sticky;top:0'><iframe srcdoc='<p>x'></iframe></div>{long}"
             ),
-            false,
+            true,
         ),
         (
             "a scrollable box that fits in a sticky box",
@@ -1955,9 +2089,9 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
         let s = v.paint_snapshot().expect("a page");
         assert_eq!(s.scroll_limit.is_some(), compositor, "{what}: {s:?}");
     }
-    // A caret is placed by the tree, after the list: sticky boxes stay on the compositor while
-    // the focused element is outside them, but not with it inside one or with an editing host
-    // focused (its caret can be anywhere in it).
+    // A caret is placed by the tree, after the list: sticky boxes stay on the compositor with
+    // the focused field outside them or inside one (its caret is in a sticky group with the
+    // box's shift), but not with an editing host focused (its caret can be anywhere in it).
     let long = "<div style='height:2000px'>long</div>";
     let focused = [
         (
@@ -1968,7 +2102,7 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
         (
             "a focused field in a sticky box",
             format!("<div style='position:sticky;top:0'><input id=f autofocus></div>{long}"),
-            false,
+            true,
         ),
         (
             "a focused editing host",
@@ -2411,6 +2545,78 @@ fn a_blend_beside_a_sticky_sidebar_reads_the_layers_below_on_the_compositor() {
         scene.plan().mode,
         Mode::MainThread(MainThreadReason::BlendAcrossLayers)
     );
+}
+
+/// A frosted header (`backdrop-filter` over the page) that is `position` `pos`, over stripes
+/// and text that scroll under it.
+fn frosted_page(pos: &str) -> String {
+    format!(
+        "<!doctype html><body style='margin:0;font:14px sans-serif'>\
+         <div style='height:30px;background:#36c'></div>\
+         <header style='position:{pos};top:0;height:48px;margin:0 10px;border-radius:10px;\
+         backdrop-filter:blur(6px) saturate(160%);background:#fff6'>Frosted</header>\
+         <div style='height:1600px;background:repeating-linear-gradient(#c33 0 20px,#3c3 20px \
+         40px,#33c 40px 60px)'><p>one</p><p>two</p><p>three</p></div></body>"
+    )
+}
+
+#[test]
+fn a_frosted_header_is_painted_for_each_offset_on_the_compositor() {
+    for pos in ["fixed", "sticky"] {
+        let mut v = view(300, 200, 1.0, &frosted_page(pos));
+        let (scene, vp, fonts) = scene_of(&mut v);
+        let live: Vec<_> = scene
+            .plan()
+            .layers
+            .iter()
+            .map(|l| (l.kind, l.live))
+            .collect();
+        assert_eq!(scene.plan().mode, Mode::Threaded, "{pos}: {live:?}");
+        assert_eq!(live.iter().filter(|l| l.1).count(), 1, "{pos}: {live:?}");
+        let first = v.paint_snapshot().expect("a page");
+        assert!(first.scroll_limit.is_some(), "{pos}");
+        let list = first.list;
+        let mut c = compositor();
+        c.set_scene(scene);
+        for dy in [0, 13, 40, 157, 600] {
+            v.send_input(InputEvent::Wheel {
+                delta_y: dy as f32 - v.scroll_y(),
+            });
+            let reference = cpu(&mut v);
+            // The view does not paint again: the header is painted for the offset by the
+            // compositor.
+            let now = v.paint_snapshot().expect("a page");
+            assert!(Arc::ptr_eq(&now.list, &list), "{pos}: scroll {dy}");
+            let at = Viewport { scroll_y: dy, ..vp };
+            let out = c.render(&fonts, at, 0).unwrap();
+            assert!(
+                out.missing.is_empty(),
+                "{pos}: scroll {dy}: {:?}",
+                out.missing
+            );
+            assert_same(&out.frame, &reference, 1, &format!("{pos}: scroll {dy}"));
+            // Scrolled on without its tiles for the new offset, the header shows the last
+            // ones and asks for new ones.
+            let next = Viewport {
+                scroll_y: dy + 7,
+                ..vp
+            };
+            let stale = c.composite(next).unwrap();
+            assert!(!stale.missing.is_empty(), "{pos}: scroll {dy}");
+        }
+        // The compositor thread paints the header for each offset it scrolls to.
+        v.scroll_page_to(0.0);
+        let (t, commit, _) = thread_for(&mut v);
+        t.commit(commit);
+        let mut scrolled = Vec::new();
+        complete_frame(&t, 0, &mut scrolled);
+        for dy in [40, 95] {
+            t.wheel_at(150, 150, dy - scrolled.last().copied().unwrap_or(0));
+            let frame = complete_frame(&t, dy, &mut scrolled);
+            v.scroll_page_to(dy as f32);
+            assert_same(&frame, &cpu(&mut v), 1, &format!("{pos}: thread at {dy}"));
+        }
+    }
 }
 
 #[test]

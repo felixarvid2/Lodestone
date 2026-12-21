@@ -177,10 +177,11 @@ struct Frame {
 
 /// A tile a frame draws.
 struct Draw {
+    /// The tile drawn (for a live layer, maybe one of another offset).
     key: TileKey,
     /// The viewport rectangle `(x, y, width, height)` it is cut to (a scroll layer's clip).
     clip: Option<[u32; 4]>,
-    /// It is a stale tile standing in for the scene's own.
+    /// It is a stale tile (of [`Compositor::stale`]) standing in for the scene's own.
     stale: bool,
     /// The layer whose mask it is drawn through.
     mask: Option<usize>,
@@ -517,6 +518,31 @@ impl Compositor {
         &self.boxes
     }
 
+    /// For a tile of a live layer ([`Layer::live`](crate::Layer::live)) the compositor does
+    /// not have, the newest one it has of the same place for another offset: whether it is
+    /// among the current tiles (else the stale ones), and its key.
+    fn live_stand_in(&self, key: &TileKey, vp: &Viewport) -> Option<(bool, TileKey)> {
+        let scene = self.scene.as_ref()?;
+        if !scene.plan().layers.get(key.layer as usize)?.live {
+            return None;
+        }
+        let near = |k: &&TileKey, t: &GpuTile| {
+            k.layer == key.layer
+                && k.col == key.col
+                && k.row == key.row
+                && t.viewport.is_none_or(|s| s == (vp.width, vp.height))
+        };
+        let pick = |m: &HashMap<TileKey, GpuTile>| {
+            m.iter()
+                .filter(|(k, t)| near(k, t))
+                .max_by_key(|(_, t)| t.last_used)
+                .map(|(k, _)| *k)
+        };
+        pick(&self.tiles)
+            .map(|k| (true, k))
+            .or_else(|| pick(&self.stale).map(|k| (false, k)))
+    }
+
     fn usable(&self, key: &TileKey, vp: &Viewport) -> bool {
         self.tiles
             .get(key)
@@ -620,6 +646,20 @@ impl Compositor {
                 || tile.image.rgba.len() != (w * h * 4) as usize
             {
                 continue;
+            }
+            // A live layer keeps one tile per place: the newest offset's.
+            if self
+                .scene
+                .as_ref()
+                .and_then(|s| s.plan().layers.get(tile.key.layer as usize))
+                .is_some_and(|l| l.live)
+            {
+                let k = tile.key;
+                let other = |o: &TileKey| {
+                    o.layer == k.layer && o.col == k.col && o.row == k.row && o.at != k.at
+                };
+                self.tiles.retain(|o, _| !other(o));
+                self.stale.retain(|o, _| !other(o));
             }
             let bind_group = texture_bind_group(&gpu, &self.layout, &tile.image, "lode-gpu tile");
             self.tiles.insert(
@@ -727,7 +767,8 @@ impl Compositor {
                             })
                         });
                         (
-                            l.kind,
+                            // A live layer's tiles are painted in the viewport.
+                            if l.live { LayerKind::Viewport } else { l.kind },
                             scene.layer_offset(i, vp.scroll_y, &self.boxes),
                             clip,
                             mask,
@@ -754,18 +795,29 @@ impl Compositor {
             if !fresh {
                 missing.push(key);
             }
-            let tile = match fresh {
-                true => self.tiles.get_mut(&key).expect("usable tiles are held"),
-                false => match self.stale.get_mut(&key) {
+            // A live layer's tile for another offset stands in for this one.
+            let other = (!fresh).then(|| self.live_stand_in(&key, &vp)).flatten();
+            // The tile drawn, and whether it is among the stale ones.
+            let (drawn, from_stale) = match (fresh, other) {
+                (true, _) => (key, false),
+                (false, Some(found)) => {
+                    self.stats.tiles_stale += 1;
+                    (found.1, !found.0)
+                }
+                (false, None) => match self.stale.get(&key) {
                     Some(t) if t.viewport.is_none_or(|s| s == (vp.width, vp.height)) => {
                         self.stats.tiles_stale += 1;
-                        t
+                        (key, true)
                     }
                     _ => {
                         holes += 1;
                         continue;
                     }
                 },
+            };
+            let tile = match from_stale {
+                true => self.stale.get_mut(&drawn).expect("found above"),
+                false => self.tiles.get_mut(&drawn).expect("found above"),
             };
             tile.last_used = frame;
             let (mut x, mut y) = (key.col as i64 * t, key.row as i64 * t);
@@ -816,9 +868,9 @@ impl Compositor {
                 bytes.extend_from_slice(&v.to_le_bytes());
             }
             draws.push(Draw {
-                key,
+                key: drawn,
                 clip,
-                stale: !fresh,
+                stale: from_stale,
                 mask: mask.1,
             });
         }

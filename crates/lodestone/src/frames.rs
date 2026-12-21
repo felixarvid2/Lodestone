@@ -2512,6 +2512,71 @@ impl FrameSet {
         }
         frame.wheel_at(x + frame.scroll_x, y + frame.scroll_y, dx, dy)
     }
+
+    /// The document of the iframe `node` as a scroll layer for a compositor to scroll (the
+    /// page paints it unscrolled in a [`lode_paint::DisplayItem::PushScroll`] group, see
+    /// `Page::scroll_layers`): a local document that can scroll and in which a wheel only
+    /// ever scrolls the document itself, as [`FrameSet::wheel`] would. That rules out a frame
+    /// with frames inside, with a container that takes wheels (one with something to scroll,
+    /// or with an `overscroll-behavior` that keeps them), with scroll snapping, with sticky or
+    /// `content-visibility: auto` boxes (placed for its scroll offset) and with bars
+    /// (painted where its scroll offset puts them). The port is left for the paint to fill.
+    pub(crate) fn scroll_layer(&self, node: NodeId) -> Option<lode_paint::ScrollLayer> {
+        let slot = self.slots.get(&node)?;
+        if slot.remote.is_some() {
+            return None;
+        }
+        let d = slot.doc.as_ref()?;
+        let (max_x, max_y) = (d.max_scroll_x(), d.max_scroll());
+        let takes_wheels = d.scrollers.values().any(|c| {
+            (c.user_x && c.max_x() > 0.0)
+                || (c.user_y && c.max_y() > 0.0)
+                || ((c.user_x || c.user_y)
+                    && scroll::overscroll_of(&d.styles, c.node)
+                        != (OverscrollBehavior::Auto, OverscrollBehavior::Auto))
+        });
+        let usable = (max_x > 0.0 || max_y > 0.0)
+            && d.scroll_x.is_finite()
+            && d.scroll_y.is_finite()
+            && d.frames.is_empty()
+            && !d.has_viewport_effects
+            && d.bars.is_empty()
+            && !d.snaps.snaps_viewport()
+            && d.snaps.container_nodes().next().is_none()
+            && !takes_wheels;
+        usable.then_some(lode_paint::ScrollLayer {
+            node,
+            offset: Point {
+                x: d.scroll_x,
+                y: d.scroll_y,
+            },
+            port: Rect::default(),
+            max_x,
+            max_y,
+            chain: true,
+        })
+    }
+
+    /// Scrolls the document of the iframe `node` to `(x, y)` (clamped; a non-finite axis keeps
+    /// its offset), as a compositor scrolled its scroll layer. Returns whether it moved.
+    pub(crate) fn scroll_layer_to(&mut self, node: NodeId, x: f32, y: f32) -> bool {
+        let Some(frame) = self.slots.get_mut(&node).and_then(|s| s.doc.as_mut()) else {
+            return false;
+        };
+        let x = if x.is_finite() { x } else { frame.scroll_x };
+        let y = if y.is_finite() { y } else { frame.scroll_y };
+        let to = (
+            x.clamp(0.0, frame.max_scroll_x()),
+            y.clamp(0.0, frame.max_scroll()),
+        );
+        if to == (frame.scroll_x, frame.scroll_y) {
+            return false;
+        }
+        (frame.scroll_x, frame.scroll_y) = to;
+        frame.stale = true;
+        frame.rebuild_paint();
+        true
+    }
 }
 
 /// The source `el` asks for.

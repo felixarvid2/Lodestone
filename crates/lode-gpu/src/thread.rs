@@ -178,7 +178,8 @@ struct Pending {
     /// The job the units belong to.
     job: Option<Job>,
     /// Each unit is rasterized in one go: a document tile, or the tiles of a viewport layer
-    /// (painted once for the whole viewport). The most urgent first.
+    /// (painted once for the whole viewport) or of a live layer for one offset. The most
+    /// urgent first.
     units: VecDeque<Vec<TileKey>>,
     stop: bool,
 }
@@ -231,11 +232,21 @@ impl RasterQueue {
             if !requested.insert(key) {
                 continue;
             }
+            // A live layer's tiles are painted together for their offset, as a viewport
+            // layer's are.
             let kind = job.0.plan().layers.get(key.layer as usize).map(|l| l.kind);
-            if matches!(
-                kind,
-                Some(LayerKind::Document | LayerKind::Sticky | LayerKind::Scroll)
-            ) {
+            let live = job
+                .0
+                .plan()
+                .layers
+                .get(key.layer as usize)
+                .is_some_and(|l| l.live);
+            if !live
+                && matches!(
+                    kind,
+                    Some(LayerKind::Document | LayerKind::Sticky | LayerKind::Scroll)
+                )
+            {
                 if visible.contains(&key) {
                     front.push(vec![key]);
                 } else {
@@ -1031,7 +1042,12 @@ mod tests {
     use lode_paint::DisplayList;
 
     fn key(col: i32, row: i32) -> TileKey {
-        TileKey { layer: 0, col, row }
+        TileKey {
+            layer: 0,
+            col,
+            row,
+            at: 0,
+        }
     }
 
     #[test]
