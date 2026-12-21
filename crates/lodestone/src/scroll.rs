@@ -614,7 +614,9 @@ impl Page {
     /// wheels. So is one nothing in which the pointer can hit
     /// ([`may_be_hit`](Self::may_be_hit): a hidden off-canvas menu). A box in a sticky box the
     /// rasterizer places comes with that box's shift
-    /// ([`sticky_of`](Self::sticky_of)): it is that much lower.
+    /// ([`sticky_of`](Self::sticky_of)): it is that much lower. A box inside a scroll layer
+    /// ([`scroll_layers`](Self::scroll_layers)) moves with it, so it stands for the region of
+    /// the outermost such layer around it, which holds it wherever it is scrolled.
     pub(crate) fn wheel_regions(&self) -> Option<Vec<(lode_layout::Rect, RegionSpace)>> {
         let mut out = Vec::new();
         let boxes = self
@@ -627,7 +629,17 @@ impl Page {
                     .any(|n| self.takes_vertical_wheel(n))
             })
             .filter(|(node, _)| self.may_be_hit(**node))
-            .map(|(node, _)| (node, self.frames.get(node)));
+            .map(|(node, _)| {
+                let outer = self
+                    .document
+                    .ancestors(*node)
+                    .filter(|a| self.scroll_layers.contains_key(a))
+                    .last();
+                let node = outer
+                    .and_then(|a| self.scrollers.get_key_value(&a))
+                    .map_or(node, |(a, _)| a);
+                (node, self.frames.get(node))
+            });
         // An iframe without a box takes no wheel.
         let frames = self.frame_boxes.iter().map(|(node, f)| (node, Some(f)));
         for (node, f) in boxes.chain(frames) {
@@ -658,7 +670,8 @@ impl Page {
                     .map_or(RegionSpace::Document, RegionSpace::Sticky);
                 (r, space)
             };
-            if r.width > 0.0 && r.height > 0.0 {
+            // The boxes inside one scroll layer share its region.
+            if r.width > 0.0 && r.height > 0.0 && !out.contains(&(r, space)) {
                 out.push((r, space));
             }
         }
@@ -666,13 +679,14 @@ impl Page {
     }
 
     /// The scroll containers whose content is painted unscrolled, for the rasterizer or a
-    /// compositor to move ([`lode_paint::ScrollLayer`]): those the user can scroll vertically
-    /// and that can move, with no `background-attachment: local` layer, and with nothing inside
-    /// that the embedder or the layout places by the tree: another container the user can
-    /// scroll (its bar and wheel region), an `<iframe>` or the focused element
-    /// ([`placed_by_tree`](Self::placed_by_tree)), a sticky or `content-visibility: auto` box
-    /// (placed for the container's offset), and no scroll snapping. Each comes with its offset; `offsets` must leave
-    /// them out of the tree that is painted.
+    /// compositor to move ([`lode_paint::ScrollLayer`]): those the user can scroll and that
+    /// can move, with no `background-attachment: local` layer, no scroll snapping, and nothing
+    /// inside that the embedder or the layout places by the tree: an `<iframe>` or the focused
+    /// element ([`placed_by_tree`](Self::placed_by_tree)), a sticky or
+    /// `content-visibility: auto` box (placed for the container's offset), or another container
+    /// the user can scroll that is not one of them itself (the view must take its wheels) or
+    /// that shows a bar (painted where the tree has it). Containers inside one move with it.
+    /// Each comes with its offset; `offsets` must leave them out of the tree that is painted.
     pub(crate) fn scroll_layers(
         &self,
         frames: &HashSet<NodeId>,
@@ -685,18 +699,19 @@ impl Page {
         }
         let mut blockers: Vec<NodeId> = frames.iter().copied().collect();
         blockers.extend(self.document.focus());
-        // A box inside that the user could scroll, that shows a bar or that keeps a wheel
-        // (`overscroll-behavior`) needs the tree; one with nothing to scroll (a code block that
-        // fits) is content like any other.
+        // A box inside that shows a bar, or that keeps a wheel it cannot use
+        // (`overscroll-behavior` with nothing to scroll), needs the tree; one with nothing to
+        // scroll (a code block that fits) is content like any other, and one that is a scroll
+        // layer itself moves with this one (see below for one that is not).
+        let bars = self.bar_env.on;
         blockers.extend(
             self.scrollers
                 .values()
                 .filter(|c| {
-                    scrolls(c)
-                        || c.always_x
-                        || c.always_y
-                        || overscroll_of(&self.styles, c.node)
-                            != (OverscrollBehavior::Auto, OverscrollBehavior::Auto)
+                    (bars && (scrolls(c) || c.always_x || c.always_y))
+                        || (!scrolls(c)
+                            && overscroll_of(&self.styles, c.node)
+                                != (OverscrollBehavior::Auto, OverscrollBehavior::Auto))
                 })
                 .map(|c| c.node),
         );
@@ -725,19 +740,34 @@ impl Page {
             }
         }
         // A compositor scrolls without snapping.
-        blocked.extend(self.snaps.container_nodes());
-        for (&node, c) in &self.scrollers {
-            if !scrolls(c) || blocked.contains(&node) {
-                continue;
+        let snapping: HashSet<NodeId> = self.snaps.container_nodes().collect();
+        let local = |node: NodeId| {
+            self.styles.get(node).is_none_or(|style| {
+                style
+                    .background_layers
+                    .iter()
+                    .any(|l| l.attachment == lode_css::BackgroundAttachment::Local)
+            })
+        };
+        // A box the user can scroll that is no scroll layer takes its wheels on the view, so
+        // the boxes around it cannot be layers either (their compositor would take them).
+        let kept: Vec<NodeId> = self
+            .scrollers
+            .iter()
+            .filter(|&(&n, c)| {
+                scrolls(c) && (blocked.contains(&n) || snapping.contains(&n) || local(n))
+            })
+            .map(|(&n, _)| n)
+            .collect();
+        for n in kept {
+            for a in self.document.ancestors(n) {
+                if self.scrollers.contains_key(&a) && !blocked.insert(a) {
+                    break;
+                }
             }
-            let Some(style) = self.styles.get(node) else {
-                continue;
-            };
-            if style
-                .background_layers
-                .iter()
-                .any(|l| l.attachment == lode_css::BackgroundAttachment::Local)
-            {
+        }
+        for (&node, c) in &self.scrollers {
+            if !scrolls(c) || blocked.contains(&node) || snapping.contains(&node) || local(node) {
                 continue;
             }
             let (x, y) = c.clamp(self.offset(node));

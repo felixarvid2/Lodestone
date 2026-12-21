@@ -511,24 +511,69 @@ fn a_box_that_scrolls_sideways_is_painted_unscrolled_too() {
     assert_eq!(hit(&v, 10.0, 50.0), "blue");
 }
 
-/// Boxes whose content the tree places apart from the paint (a scrollable box, an iframe, the
-/// focused field), or that snap or have a `local` background, keep painting scrolled.
+/// A scrollable box inside another is a scroll group inside the outer one's: each moves what
+/// is painted and hit, and the outer one carries the inner one along. With scrollbars shown
+/// (the inner box's bar is painted where the tree has it), the outer box paints scrolled.
+#[test]
+fn a_scrollable_box_inside_another_is_a_scroll_group_in_it() {
+    let html = "<body style='margin:0'><div id=b style='overflow:auto;height:150px'>\
+        <div id=c style='overflow:auto;height:100px'>\
+        <div id=red style='height:100px;background:#f00'></div>\
+        <div id=blue style='height:200px;background:#00f'></div></div>\
+        <div id=yellow style='height:300px;background:#ff0'></div></div>\
+        <div style='height:1000px'></div></body>";
+    let mut v = view(html);
+    let (b, c) = (handle(&mut v, "b").index(), handle(&mut v, "c").index());
+    let groups = scroll_groups(&mut v);
+    assert!(groups.iter().any(|&(n, _)| n == b), "{groups:?}");
+    assert!(groups.iter().any(|&(n, _)| n == c), "{groups:?}");
+    // The inner box scrolls under the pointer.
+    wheel(&mut v, 50.0, 50.0, 0.0, 100.0);
+    assert_eq!(offset(&mut v, "c"), Some((0.0, 100.0)));
+    assert_eq!(offset(&mut v, "b"), Some((0.0, 0.0)));
+    let f = v.render();
+    assert_eq!(px(&f, 50, 50), BLUE);
+    assert_eq!(hit(&v, 50.0, 50.0), "blue");
+    // Below it the outer box scrolls, and takes it along: it is at y -60..40 now.
+    wheel(&mut v, 50.0, 120.0, 0.0, 60.0);
+    assert_eq!(offset(&mut v, "b"), Some((0.0, 60.0)));
+    let f = v.render();
+    assert_eq!(px(&f, 50, 20), BLUE);
+    assert_eq!(hit(&v, 50.0, 20.0), "blue");
+    assert_eq!(px(&f, 50, 100), YELLOW);
+    assert_eq!(hit(&v, 50.0, 100.0), "yellow");
+    // The inner box at its end hands the wheel to the outer one.
+    wheel(&mut v, 50.0, 20.0, 0.0, 1000.0);
+    assert_eq!(offset(&mut v, "c"), Some((0.0, 200.0)));
+    wheel(&mut v, 50.0, 20.0, 0.0, 30.0);
+    assert_eq!(offset(&mut v, "b"), Some((0.0, 90.0)));
+    // With scrollbars, only the inner box is a scroll group.
+    let engine = Engine::new(EngineConfig {
+        show_scrollbars: true,
+        ..EngineConfig::default()
+    });
+    let mut v = engine.create_view(cfg(200), Box::new(AllowAll));
+    v.load_html(html, Url::parse("https://example.test/").unwrap());
+    v.drain_events();
+    let (b, c) = (handle(&mut v, "b").index(), handle(&mut v, "c").index());
+    let groups = scroll_groups(&mut v);
+    assert!(groups.iter().all(|&(n, _)| n != b), "{groups:?}");
+    assert!(groups.iter().any(|&(n, _)| n == c), "{groups:?}");
+}
+
+/// Boxes whose content the tree places apart from the paint (a scrollable box the view scrolls,
+/// an iframe, the focused field), or that snap or have a `local` background, keep painting
+/// scrolled.
 #[test]
 fn some_boxes_stay_scrolled_by_the_tree() {
     let inner = "<div style='height:300px;background:#00f'></div>";
     for (what, html) in [
         (
-            "a scrollable box inside",
+            "a scrollable box inside that snaps (the view scrolls it)",
             format!(
                 "<div id=b style='overflow:auto;height:100px'>\
-                 <div style='overflow:auto;height:50px'>{inner}</div>{inner}</div>"
-            ),
-        ),
-        (
-            "a box inside that always shows its bar",
-            format!(
-                "<div id=b style='overflow:auto;height:100px'>\
-                 <div style='overflow-y:scroll;height:50px'>x</div>{inner}</div>"
+                 <div style='overflow:auto;height:50px;scroll-snap-type:y mandatory'>{inner}\
+                 </div>{inner}</div>"
             ),
         ),
         (
@@ -577,7 +622,7 @@ fn some_boxes_stay_scrolled_by_the_tree() {
         assert!(groups.iter().all(|&(n, _)| n != b), "{what}: {groups:?}");
     }
     // A box inside with nothing to scroll (a code block that fits) is content like any other;
-    // once it overflows, the tree places it again.
+    // once it overflows, it is a scroll group of its own inside this one.
     let mut v = view(&format!(
         "<body style='margin:0'><div id=b style='overflow:auto;height:100px'>\
          <pre id=code style='overflow:auto;margin:0;height:40px'>fits</pre>{inner}</div></body>"
@@ -591,7 +636,10 @@ fn some_boxes_stay_scrolled_by_the_tree() {
         let code = e.element_by_id("code").unwrap();
         e.set_attribute(code, "style", "overflow:auto;margin:0;height:10px");
     });
-    assert!(scroll_groups(&mut v).iter().all(|&(n, _)| n != b));
+    let code = handle(&mut v, "code").index();
+    let groups = scroll_groups(&mut v);
+    assert!(groups.iter().any(|&(n, _)| n == b), "{groups:?}");
+    assert!(groups.iter().any(|&(n, _)| n == code), "{groups:?}");
     // The focused field: its caret is placed by the tree.
     let mut v = view(&format!(
         "<body style='margin:0'><div id=b style='overflow:auto;height:100px'>\

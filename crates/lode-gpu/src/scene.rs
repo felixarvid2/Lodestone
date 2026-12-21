@@ -100,14 +100,20 @@ pub struct Scene {
     /// painting space) its items paint in when that is known for a sticky or scroll layer: its
     /// tiles are only those. `None` for the other layers.
     bounds: Vec<Option<DeviceRect>>,
-    /// For each scroll layer, the document device-pixel rectangle it is cut to (its
-    /// scrollport within the clips around it); `None` for the other layers.
-    clips: Vec<Option<DeviceRect>>,
+    /// For each scroll layer, the device-pixel rectangles it is cut to (its scrollport and
+    /// the clips around it), each with how many of the boxes around the layer
+    /// ([`Layer::scrolls`]) it moves with: 0 for one in the document. `None` for the other
+    /// layers.
+    clips: Vec<Option<Vec<(usize, DeviceRect)>>>,
     /// For each scroll layer, the device rectangles (document px) in its clip where a document
     /// layer above it may paint: a wheel there is not the layer's. `None` when that is not
     /// known (anywhere). Measured on the first wheel over a scroll layer (on the compositor
     /// thread).
     covers: std::sync::OnceLock<Vec<Option<Vec<DeviceRect>>>>,
+    /// For each scroll layer, the device rectangles (in its unscrolled content) where its items
+    /// may paint; `None` when that is not known (anywhere). Measured on the first wheel over a
+    /// scroll layer inside another, for the outer box's layers above the inner one.
+    paints: std::sync::OnceLock<Vec<Option<Vec<DeviceRect>>>>,
     generation: u64,
 }
 
@@ -182,6 +188,7 @@ impl Scene {
                 background: false,
                 opens: vec![],
                 backdrop: vec![],
+                scrolls: Vec::new(),
             };
             self.plan.layers.insert(i + 1, layer(c.inner.clone()));
             if c.outer.end < range.end {
@@ -196,6 +203,7 @@ impl Scene {
             // Scroll layers after the new ones moved up the plan.
             self.clips = self.layer_clips();
             self.covers = std::sync::OnceLock::new();
+            self.paints = std::sync::OnceLock::new();
             for (c, bounds) in accepted {
                 if let Some(i) = self.plan.layers.iter().position(|l| l.items == c.inner) {
                     self.bounds[i] = Some(bounds);
@@ -273,6 +281,7 @@ impl Scene {
             bounds: Vec::new(),
             clips: Vec::new(),
             covers: std::sync::OnceLock::new(),
+            paints: std::sync::OnceLock::new(),
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
         };
         scene.bounds = scene.layer_bounds();
@@ -285,8 +294,9 @@ impl Scene {
     fn layer_covers(&self) -> Vec<Option<Vec<DeviceRect>>> {
         let n = self.plan.layers.len();
         let mut covers: Vec<Option<Vec<DeviceRect>>> = vec![Some(Vec::new()); n];
+        // Where each scroll layer can be: within the clips in the document.
         let clips: Vec<(usize, DeviceRect)> = (0..n)
-            .filter_map(|i| Some((i, self.scroll_clip(i)?)))
+            .filter_map(|i| Some((i, self.document_clip(i)?)))
             .collect();
         if clips.is_empty() {
             return covers;
@@ -334,6 +344,28 @@ impl Scene {
         covers
     }
 
+    /// See [`Scene::paints`].
+    fn layer_paints(&self) -> Vec<Option<Vec<DeviceRect>>> {
+        let all = lode_paint::DamageRect {
+            left: f32::NEG_INFINITY,
+            top: f32::NEG_INFINITY,
+            right: f32::INFINITY,
+            bottom: f32::INFINITY,
+        };
+        self.plan
+            .layers
+            .iter()
+            .map(|l| {
+                if l.kind != LayerKind::Scroll {
+                    return None;
+                }
+                let items = self.whole_items(l)?;
+                let rects = lode_paint::paint_rects_in(&items, all)?;
+                Some(rects.into_iter().map(|r| self.device_rect(r)).collect())
+            })
+            .collect()
+    }
+
     /// See [`Scene::bounds`]: sticky and scroll layers are usually a small part of the page.
     fn layer_bounds(&self) -> Vec<Option<DeviceRect>> {
         self.plan
@@ -341,7 +373,13 @@ impl Scene {
             .iter()
             .map(|l| {
                 let items = match l.kind {
-                    LayerKind::Sticky | LayerKind::Scroll => l.items.clone(),
+                    LayerKind::Sticky => l.items.clone(),
+                    // Whole with the clips it starts and ends in (a part of a box's content
+                    // around an inner box's).
+                    LayerKind::Scroll => {
+                        let r = lode_paint::paint_bounds(&self.whole_items(l)?)?;
+                        return Some(self.device_rect(r));
+                    }
                     // A fixed group's content, in the viewport (for hit testing wheels).
                     LayerKind::Viewport if self.plan.mode == Mode::Threaded => {
                         l.items.start + 1..l.items.end.saturating_sub(1)
@@ -354,9 +392,9 @@ impl Scene {
             .collect()
     }
 
-    /// See [`Scene::clips`]: the scrollport and the rectangle clips the plan found around the
-    /// group, with their edges on whole device pixels.
-    fn layer_clips(&self) -> Vec<Option<DeviceRect>> {
+    /// See [`Scene::clips`]: the scrollports of the boxes and the rectangle clips the plan
+    /// found around the layer, with their edges on whole device pixels.
+    fn layer_clips(&self) -> Vec<Option<Vec<(usize, DeviceRect)>>> {
         let round = |v: f32| (v as f64 * self.scale as f64).round() as i64;
         let of = |r: &lode_layout::Rect| {
             if !(r.x.is_finite() && r.y.is_finite() && r.width >= 0.0 && r.height >= 0.0) {
@@ -369,40 +407,62 @@ impl Scene {
                 round(r.y + r.height),
             )
         };
-        let meet =
-            |a: DeviceRect, b: DeviceRect| (a.0.max(b.0), a.1.max(b.1), a.2.min(b.2), a.3.min(b.3));
         self.plan
             .layers
             .iter()
             .enumerate()
             .map(|(i, l)| {
-                let port = self.scroll_layer(i)?.port;
-                let mut clip = of(&port);
-                for &j in &l.opens {
+                self.scroll_layer(i)?;
+                let depth = |j: usize| l.scrolls.iter().filter(|&&c| c < j).count();
+                let mut parts = Vec::new();
+                for (k, &j) in l.scrolls.iter().enumerate() {
+                    if let Some(lode_paint::DisplayItem::PushScroll { scroll }) =
+                        self.list.items.get(j)
+                    {
+                        parts.push((k, of(&scroll.port)));
+                    }
+                }
+                for &j in self.around(l) {
                     match self.list.items.get(j) {
                         Some(lode_paint::DisplayItem::PushClip { rect }) => {
-                            clip = meet(clip, of(rect))
+                            parts.push((depth(j), of(rect)))
                         }
                         // A rounded box: its mask cuts the corners.
                         Some(lode_paint::DisplayItem::PushClipPath { shape, .. }) => {
                             if let lode_paint::ClipShape::Rect { rect, .. } = &**shape {
-                                clip = meet(clip, of(rect));
+                                parts.push((depth(j), of(rect)));
                             }
                         }
                         _ => {}
                     }
                 }
-                // Empty when the clips miss each other.
-                Some((clip.0, clip.1, clip.2.max(clip.0), clip.3.max(clip.1)))
+                Some(parts)
             })
             .collect()
     }
 
+    /// The groups open around scroll layer `l`'s own scroll group (outermost first): the
+    /// clips it is cut to and the scroll groups of the boxes around it. The rest of
+    /// [`Layer::opens`] are inside its box, and painted with it.
+    fn around<'a>(&self, l: &'a Layer) -> &'a [usize] {
+        match l.scrolls.last() {
+            Some(&own) => &l.opens[..l.opens.partition_point(|&j| j < own)],
+            None => &l.opens,
+        }
+    }
+
     /// The scroll layer whose clip holds the viewport point `(x, y)` (device px, the page
-    /// scrolled to `scroll`): the topmost, unless a fixed or sticky layer, or document content
-    /// ([`Scene::covers`]), above it may paint there (then `None`, as where there is no scroll
-    /// layer).
-    pub fn scroll_layer_at(&self, x: i32, y: i32, scroll: (i32, i32)) -> Option<usize> {
+    /// scrolled to `scroll`, the scroll layers at `boxes`): the topmost, unless a fixed or
+    /// sticky layer, or document content ([`Scene::covers`]), above it may paint there (then
+    /// `None`, as where there is no scroll layer). A layer of an outer box's content above an
+    /// inner box's takes the point only where it paints.
+    pub fn scroll_layer_at(
+        &self,
+        x: i32,
+        y: i32,
+        scroll: (i32, i32),
+        boxes: &BoxScroll,
+    ) -> Option<usize> {
         if !self.threaded() {
             return None;
         }
@@ -411,20 +471,46 @@ impl Scene {
         let inside = |(x0, y0, x1, y1): DeviceRect, x: i64, y: i64| {
             (x0..x1).contains(&x) && (y0..y1).contains(&y)
         };
-        for (i, l) in self.plan.layers.iter().enumerate().rev() {
+        let layers = &self.plan.layers;
+        for (i, l) in layers.iter().enumerate().rev() {
             let bounds = self.bounds.get(i).copied().flatten();
             match l.kind {
                 LayerKind::Scroll => {
-                    if self.scroll_clip(i).is_some_and(|c| inside(c, px, py)) {
-                        // Document content painted over the box (a menu, its bar) takes the
-                        // wheel as if there were no layer.
-                        let covers = self.covers.get_or_init(|| self.layer_covers());
-                        let covered = match covers.get(i) {
-                            Some(Some(rects)) => rects.iter().any(|&r| inside(r, px, py)),
+                    if !self
+                        .scroll_clip_at(i, boxes)
+                        .is_some_and(|c| inside(c, px, py))
+                    {
+                        continue;
+                    }
+                    // A box inside this one, below, under the point: this layer takes the
+                    // point only where it paints.
+                    let inner_below = layers[..i].iter().enumerate().any(|(k, b)| {
+                        b.scrolls.len() > l.scrolls.len()
+                            && b.scrolls.starts_with(&l.scrolls)
+                            && self
+                                .scroll_clip_at(k, boxes)
+                                .is_some_and(|c| inside(c, px, py))
+                    });
+                    if inner_below {
+                        let (dx, dy) = self.layer_offset(i, scroll.1, boxes);
+                        let (cx, cy) = (px - dx as i64, py - dy as i64);
+                        let paints = self.paints.get_or_init(|| self.layer_paints());
+                        let paints_here = match paints.get(i) {
+                            Some(Some(rects)) => rects.iter().any(|&r| inside(r, cx, cy)),
                             _ => true,
                         };
-                        return (!covered).then_some(i);
+                        if !paints_here {
+                            continue;
+                        }
                     }
+                    // Document content painted over the box (a menu, its bar) takes the
+                    // wheel as if there were no layer.
+                    let covers = self.covers.get_or_init(|| self.layer_covers());
+                    let covered = match covers.get(i) {
+                        Some(Some(rects)) => rects.iter().any(|&r| inside(r, px, py)),
+                        _ => true,
+                    };
+                    return (!covered).then_some(i);
                 }
                 // Unknown bounds may be anywhere.
                 LayerKind::Viewport => {
@@ -451,24 +537,91 @@ impl Scene {
         if l.kind != LayerKind::Scroll {
             return None;
         }
-        match sticky_marker(&self.list, l) {
+        self.scroll_item(*l.scrolls.last()?)
+    }
+
+    /// The containers that move scroll layer `layer`, outermost first: the boxes it is inside,
+    /// then its own. Empty for another layer.
+    pub fn scroll_chain(&self, layer: usize) -> Vec<lode_paint::ScrollLayer> {
+        match self.plan.layers.get(layer) {
+            Some(l) if l.kind == LayerKind::Scroll => l
+                .scrolls
+                .iter()
+                .filter_map(|&j| self.scroll_item(j).copied())
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn scroll_item(&self, i: usize) -> Option<&lode_paint::ScrollLayer> {
+        match self.list.items.get(i) {
             Some(lode_paint::DisplayItem::PushScroll { scroll }) => Some(scroll),
             _ => None,
         }
     }
 
-    /// The document device-pixel rectangle `(x0, y0, x1, y1)` scroll layer `layer` is cut to:
-    /// its scrollport within the clips around it. `None` for another layer.
+    /// The document device-pixel rectangle `(x0, y0, x1, y1)` scroll layer `layer` is cut to
+    /// with the boxes at the offsets the list was painted with
+    /// ([`scroll_clip_at`](Self::scroll_clip_at)). `None` for another layer.
     pub fn scroll_clip(&self, layer: usize) -> Option<DeviceRect> {
-        self.clips.get(layer).copied().flatten()
+        self.scroll_clip_at(layer, &BoxScroll::new())
     }
 
-    /// The offset `(x, y)` (device px) scroll layer `layer` is drawn at: what `boxes` has for
-    /// its container, else what the list was painted with. `(0, 0)` for another layer.
+    /// The document device-pixel rectangle `(x0, y0, x1, y1)` scroll layer `layer` is cut to
+    /// with the boxes at `boxes`: its scrollport within the clips around it, each moved by the
+    /// boxes it is inside. `None` for another layer.
+    pub fn scroll_clip_at(&self, layer: usize, boxes: &BoxScroll) -> Option<DeviceRect> {
+        let parts = self.clips.get(layer)?.as_ref()?;
+        let moved = self.chain_moves(layer, boxes);
+        Some(meet_all(parts.iter().map(|&(depth, r)| {
+            let (dx, dy) = moved.get(depth).copied().unwrap_or((0, 0));
+            (
+                r.0 - dx as i64,
+                r.1 - dy as i64,
+                r.2 - dx as i64,
+                r.3 - dy as i64,
+            )
+        })))
+    }
+
+    /// The part of [`scroll_clip`](Self::scroll_clip) that does not move with any box: where
+    /// scroll layer `layer` can be. `None` for another layer.
+    fn document_clip(&self, layer: usize) -> Option<DeviceRect> {
+        let parts = self.clips.get(layer)?.as_ref()?;
+        Some(meet_all(
+            parts.iter().filter(|&&(d, _)| d == 0).map(|&(_, r)| r),
+        ))
+    }
+
+    /// How far the content inside the first `k` boxes of scroll layer `layer`'s
+    /// [`scroll_chain`](Self::scroll_chain) is moved up and left, for each `k` from 0 to the
+    /// chain's length (device px, the boxes at `boxes`).
+    fn chain_moves(&self, layer: usize, boxes: &BoxScroll) -> Vec<(i32, i32)> {
+        let mut at = (0i32, 0i32);
+        let mut out = vec![at];
+        for s in self.scroll_chain(layer) {
+            let (x, y) = self.scroll_box_offset(&s, boxes);
+            at = (at.0.saturating_add(x), at.1.saturating_add(y));
+            out.push(at);
+        }
+        out
+    }
+
+    /// The offset `(x, y)` (device px) scroll layer `layer` is drawn at within its own box:
+    /// what `boxes` has for its container, else what the list was painted with. `(0, 0)` for
+    /// another layer.
     pub fn box_offset(&self, layer: usize, boxes: &BoxScroll) -> (i32, i32) {
-        let Some(scroll) = self.scroll_layer(layer) else {
-            return (0, 0);
-        };
+        self.scroll_layer(layer)
+            .map_or((0, 0), |s| self.scroll_box_offset(s, boxes))
+    }
+
+    /// The offset `(x, y)` (device px) of the scroll layers of container `scroll`: what `boxes`
+    /// has for it, else what the list was painted with.
+    pub fn scroll_box_offset(
+        &self,
+        scroll: &lode_paint::ScrollLayer,
+        boxes: &BoxScroll,
+    ) -> (i32, i32) {
         match boxes.get(&scroll.node) {
             Some(&at) => at,
             None => {
@@ -481,12 +634,16 @@ impl Scene {
     /// The greatest offset `(x, y)` (device px) of scroll layer `layer`'s container; `(0, 0)`
     /// for another layer.
     pub fn box_max(&self, layer: usize) -> (i32, i32) {
-        self.scroll_layer(layer).map_or((0, 0), |s| {
-            (
-                self.device_px(s.max_x).max(0),
-                self.device_px(s.max_y).max(0),
-            )
-        })
+        self.scroll_layer(layer)
+            .map_or((0, 0), |s| self.scroll_box_max(s))
+    }
+
+    /// The greatest offset `(x, y)` (device px) of container `scroll`.
+    pub fn scroll_box_max(&self, s: &lode_paint::ScrollLayer) -> (i32, i32) {
+        (
+            self.device_px(s.max_x).max(0),
+            self.device_px(s.max_y).max(0),
+        )
     }
 
     /// CSS px in whole device pixels, as the rasterizer rounds a scroll group's offset.
@@ -500,12 +657,16 @@ impl Scene {
     /// How far layer `layer` is drawn right and down from where its tiles are, beyond the
     /// page's own scroll, for a viewport scrolled to `scroll_y` device px with scroll layers
     /// at `boxes`: [`layer_shift`](Self::layer_shift) down, and a scroll layer up and left by
-    /// its container's offset.
+    /// the offsets of its container and of the boxes it is inside.
     pub fn layer_offset(&self, layer: usize, scroll_y: i32, boxes: &BoxScroll) -> (i32, i32) {
         match self.scroll_layer(layer) {
             Some(_) => {
-                let (x, y) = self.box_offset(layer, boxes);
-                (-x, -y)
+                let (x, y) = self
+                    .chain_moves(layer, boxes)
+                    .last()
+                    .copied()
+                    .unwrap_or((0, 0));
+                (x.saturating_neg(), y.saturating_neg())
             }
             None => (0, self.layer_shift(layer, scroll_y)),
         }
@@ -532,6 +693,7 @@ impl Scene {
         self.bounds = self.layer_bounds();
         self.clips = self.layer_clips();
         self.covers = std::sync::OnceLock::new();
+        self.paints = std::sync::OnceLock::new();
         self.thumb = Some((items, ratio));
         let start = self.list.items.len().saturating_sub(items);
         let mut span: Option<(f32, f32)> = None;
@@ -733,20 +895,17 @@ impl Scene {
                 {
                     return None;
                 }
-                // A scroll layer keeps its tiles at any offset (they are of the unscrolled
-                // content) while it is the same container with the same port.
+                // A scroll layer keeps its tiles at any offsets (they are of the unscrolled
+                // content) while it is in the same containers with the same ports.
                 if new.kind == LayerKind::Scroll {
-                    let same = match (
-                        sticky_marker(&self.list, new),
-                        sticky_marker(&old.list, was),
-                    ) {
-                        (
-                            Some(lode_paint::DisplayItem::PushScroll { scroll: a }),
-                            Some(lode_paint::DisplayItem::PushScroll { scroll: b }),
-                        ) => a.node == b.node && a.port == b.port,
-                        _ => false,
+                    let boxes = |scene: &Scene, l: &Layer| {
+                        l.scrolls
+                            .iter()
+                            .map(|&j| scene.scroll_item(j).map(|s| (s.node, s.port)))
+                            .collect::<Option<Vec<_>>>()
                     };
-                    if !same {
+                    let a = boxes(self, new);
+                    if a.is_none() || a != boxes(old, was) {
                         return None;
                     }
                 }
@@ -803,8 +962,12 @@ impl Scene {
     fn whole_items(&self, l: &Layer) -> Option<std::borrow::Cow<'_, [lode_paint::DisplayItem]>> {
         use lode_paint::DisplayItem as D;
         let items = self.list.items.get(l.items.clone())?;
-        let opens = l
-            .opens
+        // A scroll layer's items are in its unscrolled content, inside the clips there.
+        let opens = match l.scrolls.last() {
+            Some(&own) => &l.opens[l.opens.partition_point(|&j| j < own)..],
+            None => &l.opens[..],
+        };
+        let opens = opens
             .iter()
             .map(|&i| self.list.items.get(i))
             .collect::<Option<Vec<_>>>()?;
@@ -842,26 +1005,55 @@ impl Scene {
     /// Whether scroll layer `layer` is inside clip paths (a box with rounded corners), so that
     /// it is drawn through [`scroll_mask`](Self::scroll_mask).
     pub fn needs_mask(&self, layer: usize) -> bool {
-        self.scroll_layer(layer).is_some()
-            && self.plan.layers[layer].opens.iter().any(|&i| {
+        self.mask_depth(layer).is_some()
+    }
+
+    /// How many of the boxes around scroll layer `layer` its clip paths move with (the plan
+    /// keeps them all in one box's content); `None` without clip paths.
+    fn mask_depth(&self, layer: usize) -> Option<usize> {
+        self.scroll_layer(layer)?;
+        let l = &self.plan.layers[layer];
+        self.around(l)
+            .iter()
+            .find(|&&j| {
                 matches!(
-                    self.list.items.get(i),
+                    self.list.items.get(j),
                     Some(lode_paint::DisplayItem::PushClipPath { .. })
                 )
             })
+            .map(|&j| l.scrolls.iter().filter(|&&c| c < j).count())
     }
 
-    /// The coverage of the clips around scroll layer `layer` over its clip rectangle
-    /// ([`scroll_clip`](Self::scroll_clip)), as premultiplied white (the alpha is the coverage),
+    /// The device rectangle [`scroll_mask`](Self::scroll_mask) covers: the clips of scroll layer
+    /// `layer` that move with its clip paths, where they are when those boxes are not scrolled.
+    /// `None` when the layer needs no mask.
+    pub fn mask_rect(&self, layer: usize) -> Option<DeviceRect> {
+        let d = self.mask_depth(layer)?;
+        let parts = self.clips.get(layer)?.as_ref()?;
+        Some(meet_all(
+            parts.iter().filter(|&&(e, _)| e == d).map(|&(_, r)| r),
+        ))
+    }
+
+    /// How far up and left the mask of scroll layer `layer` is drawn from
+    /// [`mask_rect`](Self::mask_rect), with the boxes at `boxes` (device px).
+    pub fn mask_shift(&self, layer: usize, boxes: &BoxScroll) -> (i32, i32) {
+        self.mask_depth(layer).map_or((0, 0), |d| {
+            self.chain_moves(layer, boxes)
+                .get(d)
+                .copied()
+                .unwrap_or((0, 0))
+        })
+    }
+
+    /// The coverage of the clips around scroll layer `layer` over its mask rectangle
+    /// ([`mask_rect`](Self::mask_rect)), as premultiplied white (the alpha is the coverage),
     /// painted as the rasterizer paints the clip paths; `None` when the layer needs no mask or
-    /// its clip is empty. The same clips at the same place make the same mask
+    /// the rectangle is empty. The same clips at the same place make the same mask
     /// ([`mask_key`](Self::mask_key)).
     pub fn scroll_mask(&self, layer: usize, fonts: &lode_text::FontContext) -> Option<Image> {
         use lode_paint::DisplayItem as D;
-        if !self.needs_mask(layer) {
-            return None;
-        }
-        let (x0, y0, x1, y1) = self.scroll_clip(layer)?;
+        let (x0, y0, x1, y1) = self.mask_rect(layer)?;
         let (w, h) = (u32::try_from(x1 - x0).ok()?, u32::try_from(y1 - y0).ok()?);
         if w == 0 || h == 0 || w as f32 > plan::MAX_MASK + 2.0 || h as f32 > plan::MAX_MASK + 2.0 {
             return None;
@@ -899,19 +1091,22 @@ impl Scene {
     }
 
     /// What [`scroll_mask`](Self::scroll_mask) paints for scroll layer `layer`: the clips
-    /// around it (outermost first) and their pops (innermost first).
+    /// around it that move with its clip paths (outermost first) and their pops (innermost
+    /// first).
     pub fn mask_key(
         &self,
         layer: usize,
     ) -> (Vec<lode_paint::DisplayItem>, Vec<lode_paint::DisplayItem>) {
         use lode_paint::DisplayItem as D;
-        let Some(l) = self.plan.layers.get(layer) else {
+        let (Some(l), Some(d)) = (self.plan.layers.get(layer), self.mask_depth(layer)) else {
             return (Vec::new(), Vec::new());
         };
-        let opens: Vec<D> = l
-            .opens
+        let opens: Vec<D> = self
+            .around(l)
             .iter()
-            .filter_map(|&i| self.list.items.get(i).cloned())
+            .filter(|&&j| l.scrolls.iter().filter(|&&c| c < j).count() == d)
+            .filter_map(|&j| self.list.items.get(j).cloned())
+            .filter(|i| matches!(i, D::PushClip { .. } | D::PushClipPath { .. }))
             .collect();
         let pops = opens
             .iter()
@@ -956,7 +1151,7 @@ impl Scene {
             let Ok(li) = u16::try_from(i) else { break };
             let (x0, y0, x1, y1) = match layer.kind {
                 LayerKind::Scroll => {
-                    let Some((cx0, cy0, cx1, cy1)) = self.scroll_clip(i) else {
+                    let Some((cx0, cy0, cx1, cy1)) = self.scroll_clip_at(i, boxes) else {
                         continue;
                     };
                     let m = margin.min(MAX_VIEWPORT) as i64;
@@ -974,7 +1169,11 @@ impl Scene {
                     }
                     let (dx, dy) = self.layer_offset(i, vp.scroll_y, boxes);
                     // The margin goes sideways too for a box that scrolls sideways.
-                    let (mx, my) = (if self.box_max(i).0 > 0 { m } else { 0 }, m);
+                    let sideways = self
+                        .scroll_chain(i)
+                        .iter()
+                        .any(|s| self.scroll_box_max(s).0 > 0);
+                    let (mx, my) = (if sideways { m } else { 0 }, m);
                     let r = (
                         v.0 - dx as i64 - mx,
                         v.1 - dy as i64 - my,
@@ -1229,10 +1428,11 @@ impl Scene {
                 LayerKind::Document | LayerKind::Sticky | LayerKind::Scroll => {
                     let t = TILE_SIZE as i64;
                     let mut scope = Self::scope(layer);
-                    // The clips around a scroll layer are in the document: the compositor cuts
-                    // the moved layer to them.
-                    if layer.kind == LayerKind::Scroll {
-                        scope.opens.clear();
+                    // The clips around a scroll layer's box are outside its content: the
+                    // compositor cuts the moved layer to them. Those inside (of an outer box's
+                    // content after an inner box) are painted with it.
+                    if let Some(&own) = layer.scrolls.last() {
+                        scope.opens.retain(|&j| j > own);
                     }
                     let over = match layer.kind {
                         LayerKind::Document if !layer.backdrop.is_empty() => {
@@ -1295,6 +1495,16 @@ impl Scene {
         }
         out
     }
+}
+
+/// The intersection of rectangles, empty (but placed) when they miss each other; everything
+/// for none.
+fn meet_all(rects: impl Iterator<Item = DeviceRect>) -> DeviceRect {
+    let c = rects.fold(
+        (i64::MIN, i64::MIN, i64::MAX, i64::MAX),
+        |a: DeviceRect, b| (a.0.max(b.0), a.1.max(b.1), a.2.min(b.2), a.3.min(b.3)),
+    );
+    (c.0, c.1, c.2.max(c.0), c.3.max(c.1))
 }
 
 /// The push item of a sticky layer's group (just before the layer's items).

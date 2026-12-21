@@ -20,6 +20,12 @@
 //!   lower by the shift. A sticky group inside another group is painted on the main thread,
 //!   except inside clips that span every row (`overflow-x: clip`).
 //!
+//! - A scroll group ([`DisplayItem::PushScroll`]) with only clips around it is a scroll layer
+//!   the compositor moves by the container's offset. So is one inside a scroll layer, which
+//!   the outer box's offset moves too; the outer box's content around it is split into scroll
+//!   layers before and after it. When an inner one cannot be a layer (in a transform, say),
+//!   the outer box is painted as content too: a wheel over the inner box must not move it.
+//!
 //! The embedder can also say the list itself depends on the scroll offset (sticky boxes are
 //! placed for it), which forces the main-thread mode.
 
@@ -38,10 +44,12 @@ pub enum LayerKind {
     /// content at the box's place in flow, and drawn lower by the group's shift for the scroll
     /// offset (see [`crate::Scene::layer_shift`]).
     Sticky,
-    /// The content of a top-level scroll group ([`DisplayItem::PushScroll`]), without its push
-    /// and pop: tiled like document content where the container is not scrolled, and drawn
-    /// higher by the container's offset, cut to its scrollport and the clips around it (see
-    /// [`crate::Scene::scroll_clip`]). The compositor can scroll it by itself.
+    /// The content of a scroll group ([`DisplayItem::PushScroll`]), without its push and pop,
+    /// or the part of it before or after a scroll group inside: tiled like document content
+    /// where the containers are not scrolled, and drawn higher by the offsets of its container
+    /// and of the scroll layers around it ([`Layer::scrolls`]), cut to the scrollports and the
+    /// clips around it, each moved by the boxes it is in (see
+    /// [`crate::Scene::scroll_clip_at`]). The compositor can scroll it by itself.
     Scroll,
     /// The page's scrollbar thumb (the list's last items): painted once for the whole
     /// viewport at the scene's scroll offset and moved vertically by a fraction of the scroll
@@ -67,6 +75,10 @@ pub struct Layer {
     /// above other layers: what is behind them is partly in the document layers below, which
     /// the layer's tiles there are painted over (`Scene::raster`). Empty for the others.
     pub backdrop: Vec<lode_layout::Rect>,
+    /// For a scroll layer, the `PushScroll` items of the scroll groups its items are in,
+    /// outermost first: the last is its own container's, the others those of the scroll
+    /// layers around it, which move it too. Empty for the others.
+    pub scrolls: Vec<usize>,
 }
 
 /// Why a page must be painted on the main thread for each scroll offset.
@@ -187,6 +199,7 @@ fn main_thread(list: &DisplayList, reason: MainThreadReason) -> Plan {
             background: true,
             opens: Vec::new(),
             backdrop: Vec::new(),
+            scrolls: Vec::new(),
         }],
     }
 }
@@ -212,7 +225,7 @@ pub fn plan_at(list: &DisplayList, scroll_dependent: bool, scale: f32) -> Plan {
 /// `PaintSnapshot::wheel_regions` when it can take a vertical wheel, and a sideways wheel goes
 /// to the view anyway) instead of the whole page going to the main thread.
 fn plan_fitting(list: &DisplayList, end: usize, scale: f32, limit: usize) -> Plan {
-    let all = plan_prefix(list, end, scale, limit, None);
+    let all = plan_demoting(list, end, scale, limit, None);
     if all.mode != Mode::MainThread(MainThreadReason::TooManyLayers) {
         return all;
     }
@@ -228,7 +241,7 @@ fn plan_fitting(list: &DisplayList, end: usize, scale: f32, limit: usize) -> Pla
     nodes.sort_by(|a, b| b.1.total_cmp(&a.1));
     let nodes: Vec<lode_dom::NodeId> = nodes.into_iter().map(|(n, _)| n).collect();
     let fits = |p: &Plan| p.mode != Mode::MainThread(MainThreadReason::TooManyLayers);
-    let none = plan_prefix(list, end, scale, limit, Some(&[]));
+    let none = plan_demoting(list, end, scale, limit, Some(&[]));
     if !fits(&none) {
         return all;
     }
@@ -236,7 +249,7 @@ fn plan_fitting(list: &DisplayList, end: usize, scale: f32, limit: usize) -> Pla
     let (mut lo, mut hi, mut best) = (0, nodes.len(), none);
     while lo < hi {
         let mid = (lo + hi).div_ceil(2);
-        let p = plan_prefix(list, end, scale, limit, Some(&nodes[..mid]));
+        let p = plan_demoting(list, end, scale, limit, Some(&nodes[..mid]));
         if fits(&p) {
             (lo, best) = (mid, p);
         } else {
@@ -275,21 +288,48 @@ pub fn plan_with_thumb_at(list: &DisplayList, thumb_items: usize, scale: f32) ->
             background: false,
             opens: Vec::new(),
             backdrop: Vec::new(),
+            scrolls: Vec::new(),
         });
     }
     p
 }
 
-/// Plans the first `end` items of `list` (a main-thread fallback still covers the whole list)
-/// in at most `limit` layers. With `scrolls`, only the scroll groups of those containers may
-/// be layers.
-fn plan_prefix(
+/// [`plan_prefix`], demoting the scroll layers that a scroll group inside them cannot join
+/// (see [`plan_prefix`]) until it plans.
+fn plan_demoting(
     list: &DisplayList,
     end: usize,
     scale: f32,
     limit: usize,
     scrolls: Option<&[lode_dom::NodeId]>,
 ) -> Plan {
+    let mut demoted: Vec<lode_dom::NodeId> = Vec::new();
+    loop {
+        match plan_prefix(list, end, scale, limit, scrolls, &demoted) {
+            Ok(plan) => return plan,
+            // Each round demotes containers that were layers, so this ends.
+            Err(nodes) => demoted.extend(nodes),
+        }
+    }
+}
+
+/// Plans the first `end` items of `list` (a main-thread fallback still covers the whole list)
+/// in at most `limit` layers. With `scrolls`, only the scroll groups of those containers (and
+/// the groups inside them) may be layers; those of `demoted` never are.
+///
+/// A scroll group inside a scroll layer is a layer of its own too, moved by the containers
+/// around it: the content of the outer container around it is split into one scroll layer
+/// before and one after it. When it cannot be one (inside a transform, say), a wheel over it
+/// would move the outer box instead: `Err` names the containers of the scroll layers around
+/// it, to plan again with those painted as content.
+fn plan_prefix(
+    list: &DisplayList,
+    end: usize,
+    scale: f32,
+    limit: usize,
+    scrolls: Option<&[lode_dom::NodeId]>,
+    demoted: &[lode_dom::NodeId],
+) -> Result<Plan, Vec<lode_dom::NodeId>> {
     // The open groups: kind and index of the push.
     let mut stack: Vec<(Group, usize)> = Vec::new();
     let mut layers: Vec<Layer> = Vec::new();
@@ -300,30 +340,72 @@ fn plan_prefix(
     let mut group_start: Option<usize> = None;
     // The backdrop-reading groups of the open document segment (see `Layer::backdrop`).
     let mut segment_backdrops: Vec<lode_layout::Rect> = Vec::new();
+    // The open scroll groups that are layers (their pushes, outermost first), and for the
+    // innermost the start of its open segment, the groups open there but its own, and whether
+    // it has a layer yet.
+    let mut chain: Vec<usize> = Vec::new();
+    let mut scroll_segment = 0usize;
+    let mut scroll_opens: Vec<usize> = Vec::new();
+    let mut emitted: Vec<bool> = Vec::new();
     let clips_only = |stack: &[(Group, usize)]| stack.iter().all(|&(g, _)| g == Group::Clip);
-    // A scroll layer may be inside clip paths too: the compositor draws it through a mask.
-    let clips_and_paths = |stack: &[(Group, usize)]| {
-        stack
+    let port = |i: usize| match list.items.get(i) {
+        Some(DisplayItem::PushScroll { scroll }) => Some(scroll.port),
+        _ => None,
+    };
+    let node = |i: usize| match list.items.get(i) {
+        Some(DisplayItem::PushScroll { scroll }) => Some(scroll.node),
+        _ => None,
+    };
+    // Whether the scroll group pushed at `i` can be a layer: only rectangle clips, clip paths
+    // and the scroll layers around it are open (the compositor cuts the layer to the clips and
+    // moves it with the boxes); the clip paths all move with the same box, and their mask (the
+    // scrollport of that box) is small enough.
+    let can_layer = |stack: &[(Group, usize)], chain: &[usize], i: usize| {
+        let depth = |j: usize| chain.iter().filter(|&&c| c < j).count();
+        let mut paths = stack
             .iter()
-            .all(|&(g, _)| matches!(g, Group::Clip | Group::ClipPath))
-    };
-    let mask_fits = |stack: &[(Group, usize)], item: &DisplayItem| {
-        let paths = stack.iter().any(|&(g, _)| g == Group::ClipPath);
-        let port = match item {
-            DisplayItem::PushScroll { scroll } => scroll.port,
-            _ => return false,
+            .filter(|&&(g, _)| g == Group::ClipPath)
+            .map(|&(_, j)| depth(j));
+        let in_reach = stack.iter().all(|&(g, j)| match g {
+            Group::Clip | Group::ClipPath => true,
+            Group::Scroll => chain.contains(&j),
+            _ => false,
+        });
+        let mask = match paths.next() {
+            None => true,
+            Some(d) => {
+                paths.all(|e| e == d)
+                    && chain
+                        .iter()
+                        .copied()
+                        .chain([i])
+                        .nth(d)
+                        .and_then(port)
+                        .is_some_and(|p| {
+                            p.width * scale <= MAX_MASK && p.height * scale <= MAX_MASK
+                        })
+            }
         };
-        !paths || (port.width * scale <= MAX_MASK && port.height * scale <= MAX_MASK)
+        in_reach && mask
     };
-    let chosen = |item: &DisplayItem| match (item, scrolls) {
-        (_, None) => true,
-        (DisplayItem::PushScroll { scroll }, Some(nodes)) => nodes.contains(&scroll.node),
+    let chosen = |item: &DisplayItem, nested: bool| match item {
+        DisplayItem::PushScroll { scroll } => {
+            !demoted.contains(&scroll.node)
+                && (nested || scrolls.is_none_or(|nodes| nodes.contains(&scroll.node)))
+        }
         _ => false,
     };
     let opens = |stack: &[(Group, usize)]| stack.iter().map(|&(_, i)| i).collect::<Vec<_>>();
+    let all_but = |stack: &[(Group, usize)], own: Option<usize>| {
+        stack
+            .iter()
+            .map(|&(_, i)| i)
+            .filter(|&i| Some(i) != own)
+            .collect::<Vec<_>>()
+    };
     for (i, item) in list.items[..end].iter().enumerate() {
         if fixed_background(item) {
-            return main_thread(list, MainThreadReason::FixedBackground);
+            return Ok(main_thread(list, MainThreadReason::FixedBackground));
         }
         match nest(item) {
             Nest::Push(group) => {
@@ -341,18 +423,35 @@ fn plan_prefix(
                             Group::Transform | Group::Fixed | Group::Sticky | Group::Scroll
                         )
                     }) {
-                        return main_thread(list, MainThreadReason::BlendAcrossLayers);
+                        return Ok(main_thread(list, MainThreadReason::BlendAcrossLayers));
                     }
                     segment_backdrops.push(bounds);
                 }
-                // A scroll group becomes a layer only with nothing but rectangle clips around it
-                // (the compositor cuts the layer to them); elsewhere it is content like any
-                // other, painted at its offset.
+                // A scroll group becomes a layer only with nothing but clips and scroll layers
+                // around it (see `can_layer`); elsewhere it is content like any other, painted
+                // at its offset. Inside a scroll layer, content would take that box's wheels.
                 let scroll_layer = group == Group::Scroll
-                    && clips_and_paths(&stack)
-                    && mask_fits(&stack, item)
-                    && chosen(item);
-                if matches!(group, Group::Fixed | Group::Sticky) || scroll_layer {
+                    && can_layer(&stack, &chain, i)
+                    && chosen(item, !chain.is_empty());
+                if group == Group::Scroll && !scroll_layer && !chain.is_empty() {
+                    return Err(chain.iter().filter_map(|&j| node(j)).collect());
+                }
+                if scroll_layer && !chain.is_empty() {
+                    // The outer box's content so far is a layer of its own.
+                    if scroll_segment < i {
+                        layers.push(Layer {
+                            kind: LayerKind::Scroll,
+                            items: scroll_segment..i,
+                            background: false,
+                            opens: std::mem::take(&mut scroll_opens),
+                            backdrop: Vec::new(),
+                            scrolls: chain.clone(),
+                        });
+                        if let Some(e) = emitted.last_mut() {
+                            *e = true;
+                        }
+                    }
+                } else if matches!(group, Group::Fixed | Group::Sticky) || scroll_layer {
                     // Only clips may be open around a layer group: the layers are drawn in
                     // them again (`Layer::opens`). A fixed group ignores them; a sticky layer
                     // moves, so its clips must not bound it vertically.
@@ -367,7 +466,7 @@ fn plan_prefix(
                         } else {
                             MainThreadReason::NestedSticky
                         };
-                        return main_thread(list, reason);
+                        return Ok(main_thread(list, reason));
                     }
                     if segment < i {
                         layers.push(Layer {
@@ -376,6 +475,7 @@ fn plan_prefix(
                             background: layers.is_empty(),
                             opens: segment_opens.clone(),
                             backdrop: std::mem::take(&mut segment_backdrops),
+                            scrolls: Vec::new(),
                         });
                     } else if layers.is_empty() {
                         // A group at the very start still needs the background below it.
@@ -385,25 +485,52 @@ fn plan_prefix(
                             background: true,
                             opens: Vec::new(),
                             backdrop: Vec::new(),
+                            scrolls: Vec::new(),
                         });
                     }
                     group_start = Some(i);
+                }
+                if scroll_layer {
+                    scroll_opens = opens(&stack);
+                    scroll_segment = i + 1;
+                    chain.push(i);
+                    emitted.push(false);
                 }
                 stack.push((group, i));
             }
             Nest::Pop(group) => {
                 if stack.last().map(|&(g, _)| g) != Some(group) {
-                    return main_thread(list, MainThreadReason::Unbalanced);
+                    return Ok(main_thread(list, MainThreadReason::Unbalanced));
                 }
                 let (_, pushed) = stack.pop().expect("checked above");
-                // A fixed or sticky group only opens with clips around it, so this one is a
-                // layer of its own; so is a scroll group that opened as one.
-                let layered = match group {
-                    Group::Fixed | Group::Sticky => true,
-                    Group::Scroll => group_start == Some(pushed),
-                    _ => false,
-                };
-                if layered {
+                if group == Group::Scroll && chain.last() == Some(&pushed) {
+                    // The rest of the box's content (all of it for a box without scroll layers
+                    // inside); a box keeps one layer even when it has nothing to paint, for its
+                    // wheels.
+                    if scroll_segment < i || emitted.last() == Some(&false) {
+                        layers.push(Layer {
+                            kind: LayerKind::Scroll,
+                            items: scroll_segment..i,
+                            background: false,
+                            opens: std::mem::take(&mut scroll_opens),
+                            backdrop: Vec::new(),
+                            scrolls: chain.clone(),
+                        });
+                    }
+                    chain.pop();
+                    emitted.pop();
+                    if !chain.is_empty() {
+                        // The outer box's content goes on in a layer of its own.
+                        scroll_segment = i + 1;
+                        scroll_opens = all_but(&stack, chain.last().copied());
+                    } else {
+                        group_start = None;
+                        segment = i + 1;
+                        segment_opens = opens(&stack);
+                    }
+                } else if matches!(group, Group::Fixed | Group::Sticky) {
+                    // A fixed or sticky group only opens with clips around it, so this one is a
+                    // layer of its own.
                     let start = group_start.take().unwrap_or(i);
                     let around = opens(&stack);
                     layers.push(match group {
@@ -413,23 +540,18 @@ fn plan_prefix(
                             background: false,
                             opens: Vec::new(),
                             backdrop: Vec::new(),
+                            scrolls: Vec::new(),
                         },
                         // Without the push and pop: the layer is painted at the box's place
                         // in flow (where the container is not scrolled), and the compositor
                         // moves it.
-                        Group::Sticky => Layer {
+                        _ => Layer {
                             kind: LayerKind::Sticky,
                             items: start + 1..i,
                             background: false,
                             opens: around.clone(),
                             backdrop: Vec::new(),
-                        },
-                        _ => Layer {
-                            kind: LayerKind::Scroll,
-                            items: start + 1..i,
-                            background: false,
-                            opens: around.clone(),
-                            backdrop: Vec::new(),
+                            scrolls: Vec::new(),
                         },
                     });
                     segment = i + 1;
@@ -439,11 +561,11 @@ fn plan_prefix(
             Nest::Leaf => {}
         }
         if layers.len() > limit {
-            return main_thread(list, MainThreadReason::TooManyLayers);
+            return Ok(main_thread(list, MainThreadReason::TooManyLayers));
         }
     }
     if !stack.is_empty() {
-        return main_thread(list, MainThreadReason::Unbalanced);
+        return Ok(main_thread(list, MainThreadReason::Unbalanced));
     }
     if segment < end || layers.is_empty() {
         layers.push(Layer {
@@ -452,25 +574,26 @@ fn plan_prefix(
             background: layers.is_empty(),
             opens: segment_opens,
             backdrop: segment_backdrops,
+            scrolls: Vec::new(),
         });
     }
     if layers.len() > limit {
-        return main_thread(list, MainThreadReason::TooManyLayers);
+        return Ok(main_thread(list, MainThreadReason::TooManyLayers));
     }
     if !backdrops_clear(list, &layers, scale) {
-        return main_thread(list, MainThreadReason::BlendAcrossLayers);
+        return Ok(main_thread(list, MainThreadReason::BlendAcrossLayers));
     }
-    Plan {
+    Ok(Plan {
         mode: Mode::Threaded,
         layers,
-    }
+    })
 }
 
 /// Whether no layer that moves on its own ever paints under a [`Layer::backdrop`] of a layer
 /// above it: then what is behind such a group is only the document layers below, which
 /// `Scene::raster` paints in. A fixed layer can be anywhere down the page and right of where
 /// it is in the viewport (the page scrolls to `x >= 0`), a sticky one anywhere down its
-/// column, a scroll layer's content anywhere in its scrollport. A CSS and a device pixel of
+/// column, a scroll layer's content anywhere in the scrollport of the outermost box it is in. A CSS and a device pixel of
 /// slack on every side cover the rounding to device pixels (`Scene::backdrop_regions`).
 fn backdrops_clear(list: &DisplayList, layers: &[Layer], scale: f32) -> bool {
     let slack = 1.0 + 1.0 / scale.max(1.0 / 64.0);
@@ -497,13 +620,9 @@ fn backdrops_clear(list: &DisplayList, layers: &[Layer], scale: f32) -> bool {
                         Some(b) => !empty(&b) && b.left < right && left < b.right,
                         None => true,
                     },
+                    // The outermost box it is in bounds where it can be.
                     LayerKind::Scroll => {
-                        match below
-                            .items
-                            .start
-                            .checked_sub(1)
-                            .and_then(|i| list.items.get(i))
-                        {
+                        match below.scrolls.first().and_then(|&i| list.items.get(i)) {
                             Some(DisplayItem::PushScroll { scroll }) => {
                                 let p = scroll.port;
                                 p.x < right
@@ -647,6 +766,7 @@ mod tests {
                 background: true,
                 opens: Vec::new(),
                 backdrop: Vec::new(),
+                scrolls: Vec::new(),
             }]
         );
     }
@@ -829,6 +949,74 @@ mod tests {
             DisplayItem::PopScroll,
             DisplayItem::PopClip,
             DisplayItem::PopLayer,
+        ]);
+        let p = plan(&l, false);
+        assert_eq!(p.mode, Mode::Threaded);
+        assert_eq!(p.layers.len(), 1);
+        assert_eq!(p.layers[0].kind, LayerKind::Document);
+    }
+
+    /// The scroll group of a container of its own.
+    fn scroll_of(doc: &mut lode_dom::Document) -> DisplayItem {
+        let DisplayItem::PushScroll { mut scroll } = scroll() else {
+            unreachable!()
+        };
+        scroll.node = doc.create_element("div", Vec::new());
+        DisplayItem::PushScroll { scroll }
+    }
+
+    #[test]
+    fn a_scroll_group_in_a_scroll_layer_is_a_layer_moved_by_both_boxes() {
+        let mut doc = lode_dom::Document::new();
+        let (outer, inner) = (scroll_of(&mut doc), scroll_of(&mut doc));
+        let l = list(vec![
+            rect(),
+            clip(),
+            outer.clone(),
+            rect(),
+            clip(),
+            inner.clone(),
+            rect(),
+            DisplayItem::PopScroll,
+            DisplayItem::PopClip,
+            rect(),
+            DisplayItem::PopScroll,
+            DisplayItem::PopClip,
+            rect(),
+        ]);
+        let p = plan(&l, false);
+        assert_eq!(p.mode, Mode::Threaded);
+        let layers: Vec<_> = p
+            .layers
+            .iter()
+            .map(|l| (l.kind, l.items.clone(), l.opens.clone(), l.scrolls.clone()))
+            .collect();
+        // The outer box's content before and after the inner box is a layer of its own; the
+        // one after starts inside the inner box's clip, which it pops.
+        assert_eq!(
+            layers,
+            vec![
+                (LayerKind::Document, 0..2, vec![], vec![]),
+                (LayerKind::Scroll, 3..5, vec![1], vec![2]),
+                (LayerKind::Scroll, 6..7, vec![1, 2, 4], vec![2, 5]),
+                (LayerKind::Scroll, 8..10, vec![1, 4], vec![2]),
+                (LayerKind::Document, 11..13, vec![1], vec![]),
+            ]
+        );
+        // An inner box the compositor cannot cut out (in an opacity group) would take the
+        // outer box's wheels: both are painted as content then.
+        let l = list(vec![
+            clip(),
+            outer,
+            layer(),
+            clip(),
+            inner,
+            rect(),
+            DisplayItem::PopScroll,
+            DisplayItem::PopClip,
+            DisplayItem::PopLayer,
+            DisplayItem::PopScroll,
+            DisplayItem::PopClip,
         ]);
         let p = plan(&l, false);
         assert_eq!(p.mode, Mode::Threaded);

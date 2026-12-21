@@ -555,7 +555,7 @@ impl Compositor {
                 if !scene.needs_mask(i) {
                     return None;
                 }
-                let rect = scene.scroll_clip(i)?;
+                let rect = scene.mask_rect(i)?;
                 let key = scene.mask_key(i).0;
                 if let Some(m) = old
                     .iter()
@@ -699,15 +699,17 @@ impl Compositor {
                     .iter()
                     .enumerate()
                     .map(|(i, l)| {
-                        let clip = scene.scroll_clip(i).map(|(x0, y0, x1, y1)| {
-                            // In the viewport, within the target.
-                            let (sx, sy) = (vp.scroll_x as i64, vp.scroll_y as i64);
-                            let x0 = (x0 - sx).clamp(0, vp.width as i64);
-                            let y0 = (y0 - sy).clamp(0, vp.height as i64);
-                            let x1 = (x1 - sx).clamp(x0, vp.width as i64);
-                            let y1 = (y1 - sy).clamp(y0, vp.height as i64);
-                            [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32]
-                        });
+                        let clip = scene
+                            .scroll_clip_at(i, &self.boxes)
+                            .map(|(x0, y0, x1, y1)| {
+                                // In the viewport, within the target.
+                                let (sx, sy) = (vp.scroll_x as i64, vp.scroll_y as i64);
+                                let x0 = (x0 - sx).clamp(0, vp.width as i64);
+                                let y0 = (y0 - sy).clamp(0, vp.height as i64);
+                                let x1 = (x1 - sx).clamp(x0, vp.width as i64);
+                                let y1 = (y1 - sy).clamp(y0, vp.height as i64);
+                                [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32]
+                            });
                         // A layer inside a rounded box is drawn through its mask, placed in
                         // the viewport; not at all until the mask is made.
                         let mask = scene.needs_mask(i).then(|| {
@@ -715,10 +717,12 @@ impl Compositor {
                                 true => self.masks.1.get(i).and_then(Option::as_ref),
                                 false => None,
                             };
+                            // Moved with the boxes its clip paths are inside.
+                            let (dx, dy) = scene.mask_shift(i, &self.boxes);
                             m.map(|m| {
                                 [
-                                    (m.rect.0 - vp.scroll_x as i64) as f32,
-                                    (m.rect.1 - vp.scroll_y as i64) as f32,
+                                    (m.rect.0 - dx as i64 - vp.scroll_x as i64) as f32,
+                                    (m.rect.1 - dy as i64 - vp.scroll_y as i64) as f32,
                                 ]
                             })
                         });
