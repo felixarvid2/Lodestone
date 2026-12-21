@@ -1,6 +1,6 @@
 # Long-term plan
 
-Last updated: 2026-12-17
+Last updated: 2026-12-21
 
 This plan runs from where Lodestone is today (a rendering pipeline with a large CSS feature set,
 loading over the network, interaction and opt-in JavaScript that runs TodoMVC-style applications;
@@ -51,7 +51,7 @@ Status on 2026-12-17 (6280 tests pass, 13 ignored; details in [ENGINE_ROADMAP.md
   `MutationObserver`, `ResizeObserver` and `IntersectionObserver`, autonomous custom elements,
   canvas 2D, an in-memory IndexedDB and many smaller APIs (backlog parts 17 to 27).
 - Missing: workers, WebSocket, shadow DOM,
-  WebAssembly, CSS animations, GPU rendering, process isolation, Ferrite integration.
+  WebAssembly, CSS animations, GPU rasterization, process isolation, Ferrite integration.
 
 ## Phases
 
@@ -116,12 +116,12 @@ Milestone **M4, scripted basics**: TodoMVC-style applications work.
 
 ### E. GPU rendering and animation (about 3 to 6 weeks at the measured pace)
 
-CSS transitions, keyframes and Web Animations use the document timeline. The wgpu compositor supports independent opacity and transform layers
-(`lode-gpu`: CPU-rastered tiles composited on the GPU, presented in `lode-shell --window --gpu`,
-and scrolled on a compositor thread for pages without non-passive `wheel` listeners; every
-corpus page with somewhere to scroll scrolls there while the main thread is held; see
-[design/GPU_COMPOSITOR.md](design/GPU_COMPOSITOR.md)). GPU rasterization (Vello) is not part
-of M5.
+CSS transitions, keyframes and Web Animations use the document timeline. For M5, tiny-skia
+rasterizes tiles on the CPU and `lode-gpu` composites them with wgpu in `lode-shell --window --gpu`.
+The compositor animates eligible opacity and transform layers independently. It can scroll
+while the main thread is busy when script cannot cancel the wheel event.
+It passed the [scrolling check on an integrated Intel GPU](design/GPU_COMPOSITOR.md#on-a-hardware-gpu)
+at both 1× and 3×. GPU rasterization stays outside M5.
 
 - wgpu backend (D13): layers, compositing, tiling, scrolling without repaint.
 - CSS transitions and animations, transforms on the compositor, `requestAnimationFrame`.
@@ -142,6 +142,11 @@ bitmaps with `--gpu`. Other hosts still run in one process.
 Milestone **M5, modern sites**: common news, documentation and shop sites render and work with
 scripts, in a sandboxed renderer. Estimated February to April 2027 (see
 [Pace and timeline](#pace-and-timeline)).
+
+**After M5**, run the [GPU rasterization evaluation](design/GPU_RASTER_GATE.md) once a
+released `vello_gpu` can share the compositor's wgpu device. Try it before building a tile
+rasterizer in-house. Keep tiny-skia as the CPU fallback and reftest reference (D13).
+The evaluation adds no dependency now and does not block M6.
 
 ### G. Conformance (continuous)
 
