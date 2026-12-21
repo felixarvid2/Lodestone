@@ -82,8 +82,33 @@ The endpoint is a test-only Classic subset. For manual use on a dedicated local
 test server, run `python tests/conformance/driver.py --binary target/release/lode-webdriver --port 4444 --wpt-port 8000`.
 It supports status, one session, one 800×600 window, URL, title, timeouts, JSON
 script arguments and results, async callbacks, promises and PNG screenshots.
-Navigation resets page state including origin storage. No element handles, input
-actions, secondary windows, BiDi, workers or testdriver automation are provided.
+Navigation resets page state including origin storage. There are no action
+sequences, secondary windows, BiDi, workers or testdriver automation.
+
+The Classic element subset operates in the top document. Find one or many with
+`{"using":"css selector","value":"main a"}` at `POST /session/{id}/element` or
+`/elements`, or relative to a previously returned element. The implicit timeout
+applies to empty results. Handles round-trip in nested script arguments and
+results, including callbacks. Detached nodes and handles from previous documents
+are stale. The fixture shares the script realm with the driver and must be
+trusted. It can observe or modify the document's handle table.
+
+Under `/element/{handle}`, GET supports name, text (innerText with a textContent
+fallback), attribute, property, css, enabled, selected, rect (document CSS
+pixels) and screenshot. `GET /element/active` returns the focused element.
+POST click sends a View click at the visible center after hit testing. Click
+and screenshot try to scroll offscreen elements into view. Screenshots crop
+the actual viewport PNG area, including occluders, to the outward-rounded
+visible bounds. A covered center blocks clicks. Empty bounds fail both commands.
+POST value with a text field sends up to 256 UTF-8 bytes as plain View input.
+POST clear selects the field and sends Backspace. Both respect input event
+cancellation. Supported controls are textarea and text, password, search, tel
+and url inputs. File uploads and WebDriver special keys are excluded.
+
+CSS selectors are limited to 4096 UTF-8 bytes, property/attribute/style names to
+256 bytes, plural queries to 512 results and each document to 4096 distinct
+handles, retained until navigation. Exceeding a limit fails the command.
+
 The reftest executor waits for the upstream completion signal before comparison.
 Harness transport waits two seconds beyond the WPT timeout, up to 30 seconds,
 so a harness timeout can still deliver its subtests.

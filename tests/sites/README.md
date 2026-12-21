@@ -27,6 +27,11 @@ python -B tests/sites/run.py target/release/lode-webdriver --pilot
 python -B tests/sites/run.py target/release/lode-webdriver
 ```
 
+For an independent check of Classic element screenshots, run
+`python -B tests/sites/elements.py target/release/lode-webdriver`. This compares
+one heading or header inside each of the 100 viewports against a crop of the
+full screenshot, including alpha. It does not update the baseline.
+
 Replay needs only loopback access. The server serves an in-memory archive
 (capped at 32 MiB uncompressed) on an ephemeral port. The WebDriver transport
 only connects to that port on loopback. Each navigation starts a fresh View

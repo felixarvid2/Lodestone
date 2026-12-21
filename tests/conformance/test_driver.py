@@ -116,6 +116,159 @@ class Driver(unittest.TestCase):
         self.request("POST", self.session + "/lode/enter", {})
         self.assertEqual(self.request("GET", self.session + "/url"), self.url + "next")
 
+    def find(self, selector, root="", plural=False, status=200):
+        path = self.session + root + ("/elements" if plural else "/element")
+        return self.request("POST", path, {"using": "css selector", "value": selector}, status)
+
+    @staticmethod
+    def node(ref):
+        return "/element/" + ref["element-6066-11e4-a52e-4f735466cecf"]
+
+    def test_elements_and_script_identity(self):
+        self.request("POST", self.session + "/url", {"url": self.url})
+        root = self.node(self.find("body"))
+        link = self.find("a", root)
+        path = self.session + self.node(link)
+        self.assertEqual(self.find("a", plural=True), [link])
+        self.assertEqual(self.find("aside", plural=True), [])
+        self.assertEqual(self.find("aside", status=404)["error"], "no such element")
+        self.assertEqual(self.find("[", status=400)["error"], "invalid selector")
+        self.assertEqual(self.request("GET", path + "/name"), "a")
+        self.assertEqual(self.request("GET", path + "/text"), "Next")
+        self.assertEqual(self.request("GET", path + "/attribute/href"), "/next")
+        self.assertIsNone(self.request("GET", path + "/attribute/missing"))
+        self.assertEqual(self.request("GET", path + "/property/href"), self.url + "next")
+        self.assertEqual(self.request("GET", path + "/css/display"), "inline")
+        self.assertTrue(self.request("GET", path + "/enabled"))
+        self.assertFalse(self.request("GET", path + "/selected"))
+        self.assertEqual(self.script("return [document.querySelector('a')]"), [link])
+        self.assertEqual(self.script("return arguments[0].nested[0].textContent",
+                                     [{"nested": [link]}]), "Next")
+        self.assertEqual(self.script("arguments[0](document.querySelector('a'))",
+                                     mode="async"), link)
+        self.request("POST", path + "/click", {})
+        self.assertEqual(self.request("GET", self.session + "/url"), self.url + "next")
+
+    def test_stale_detached_or_replaced(self):
+        self.request("POST", self.session + "/url", {"url": self.url})
+        link = self.find("a")
+        path = self.session + self.node(link)
+        self.script("window.old = arguments[0]; old.remove()", [link])
+        self.assertEqual(self.request("GET", path + "/rect", status=404)["error"],
+                         "stale element reference")
+        self.script("document.body.append(old)")
+        self.assertEqual(self.find("a"), link)
+        self.request("POST", self.session + "/url", {"url": self.url})
+        self.assertNotEqual(self.find("a"), link)
+        self.assertEqual(self.script("return 1", [link], status=404)["error"],
+                         "stale element reference")
+        self.assertEqual(self.request("GET", path + "/name", status=404)["error"],
+                         "stale element reference")
+        self.request("GET", self.session + "/element/bad/text", status=404)
+
+    def test_element_geometry_and_interception(self):
+        self.request("POST", self.session + "/url", {"url": self.url})
+        self.script("""
+          document.body.innerHTML='<div id="target" style="position:absolute;left:777px;top:50px;width:50px;height:20px;background:red"></div>';
+        """)
+        path = self.session + self.node(self.find("#target"))
+        self.assertEqual(self.request("GET", path + "/rect"),
+                         {"x": 777, "y": 50, "width": 50, "height": 20})
+        png = base64.b64decode(self.request("GET", path + "/screenshot"), validate=True)
+        self.assertEqual(int.from_bytes(png[16:20], "big"), 23)
+        self.assertEqual(int.from_bytes(png[20:24], "big"), 20)
+        self.script("""
+          const cover=document.createElement('div');
+          cover.style.cssText='position:fixed;inset:0;background:blue;z-index:10';
+          document.body.append(cover);
+        """)
+        self.assertEqual(self.request("POST", path + "/click", {}, 400)["error"],
+                         "element click intercepted")
+        self.script("document.getElementById('target').style.display='none'")
+        self.request("GET", path + "/screenshot", status=400)
+
+    def test_element_scrolling_focus_and_implicit_wait(self):
+        self.request("POST", self.session + "/url", {"url": self.url})
+        self.request("POST", self.session + "/timeouts", {"implicit": 1200})
+        self.script("""
+          setTimeout(() => {
+            document.body.innerHTML='<div style="height:1200px"></div><input id="late"><input id="off" disabled>';
+          },80)
+        """)
+        late = self.find("#late")
+        disabled = self.session + self.node(self.find("#off"))
+        self.assertFalse(self.request("GET", disabled + "/enabled"))
+        self.assertEqual(self.request("GET", disabled + "/attribute/disabled"), "true")
+        path = self.session + self.node(late)
+        self.request("POST", path + "/click", {})
+        self.assertEqual(self.request("GET", self.session + "/element/active"), late)
+        self.assertGreater(self.script("return scrollY"), 0)
+
+    def test_element_limits_and_literal_selector(self):
+        self.request("POST", self.session + "/url", {"url": self.url})
+        self.find("a" * 4097, status=400)
+        self.request("POST", self.session + "/element", {"using": "xpath", "value": "*"}, 400)
+        self.find("a'],window.count=50,//", status=400)
+        self.assertEqual(self.script("return count"), 17)
+        self.script("document.body.innerHTML='<b>z</b>'.repeat(513)")
+        self.assertEqual(self.find("b", plural=True, status=500)["error"], "unknown error")
+        self.assertEqual(self.script("return count"), 17)
+
+    def test_text_entry_and_clear_use_view(self):
+        self.request("POST", self.session + "/url", {"url": self.url})
+        self.script("""
+          document.body.innerHTML='<input id="a" value="hi" maxlength="5"><textarea></textarea>' +
+            '<input id="b" readonly><input id="c" disabled><input type="file">';
+          window.events = [];
+          document.addEventListener('input', e => events.push(e.inputType));
+        """)
+        path = self.session + self.node(self.find("#a"))
+        self.request("POST", path + "/value", {"text": " där!"})
+        self.assertEqual(self.request("GET", path + "/property/value"), "hi dä")
+        self.request("POST", path + "/clear", {})
+        self.assertEqual(self.request("GET", path + "/property/value"), "")
+        self.assertEqual(self.script("return events"), ["insertText", "deleteContentBackward"])
+        for text in ("ä" * 129, "\ue006", 0):
+            self.request("POST", path + "/value", {"text": text}, 400)
+        for selector in ("#b", "#c", "input[type=file]"):
+            field = self.session + self.node(self.find(selector))
+            self.request("POST", field + "/value", {"text": "no"}, 400)
+            self.request("POST", field + "/clear", {}, 400)
+        area = self.session + self.node(self.find("textarea"))
+        self.request("POST", area + "/value", {"text": "line 1\nline 2"})
+        self.assertEqual(self.request("GET", area + "/property/value"), "line 1\nline 2")
+        self.script("document.querySelector('textarea').onbeforeinput = e => e.preventDefault()")
+        self.request("POST", area + "/clear", {})
+        self.assertEqual(self.request("GET", area + "/property/value"), "line 1\nline 2")
+
+    def test_focus_redirect_and_checked_state(self):
+        self.request("POST", self.session + "/url", {"url": self.url})
+        self.script("""
+          document.body.innerHTML='<input id="from"><input id="to"><input type="checkbox">';
+          document.getElementById("from").onfocus = () => document.getElementById("to").focus();
+        """)
+        src = self.session + self.node(self.find("#from"))
+        self.request("POST", src + "/value", {"text": "wrong target"}, 400)
+        self.assertEqual(self.script("return document.getElementById('to').value"), "")
+        check = self.session + self.node(self.find("input[type=checkbox]"))
+        self.assertFalse(self.request("GET", check + "/selected"))
+        self.request("POST", check + "/click", {})
+        self.assertTrue(self.request("GET", check + "/selected"))
+        self.assertIsNone(self.request("GET", check + "/attribute/checked"))
+        self.assertTrue(self.request("GET", check + "/property/checked"))
+
+    def test_document_handle_cap(self):
+        self.request("POST", self.session + "/url", {"url": self.url})
+        for _ in range(8):
+            self.script("document.body.innerHTML='<i></i>'.repeat(512)")
+            items = self.find("i", plural=True)
+            self.assertEqual(len(items), 512)
+        self.assertEqual(self.find("i"), items[0])
+        self.assertIn("element limit", self.find("body", status=500)["message"])
+        self.assertEqual(self.find("i"), items[0])
+        self.request("POST", self.session + "/url", {"url": self.url})
+        self.assertTrue(self.find("body"))
+
     def test_classic(self):
         self.request("POST", self.session + "/url", {"url": self.url})
         self.assertEqual(self.request("GET", self.session + "/url"), self.url)
