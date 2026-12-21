@@ -29,10 +29,10 @@ Options:
   --remote-frames With --isolated --allow-network, run nested cross-origin HTTP(S)
                   frames in separate renderers (up to four)
   --window        Open a window (default when --png is not given)
-  --gpu           With --isolated: present checked bitmaps via wgpu (PNG or window).
-                  In a window: composite with the GPU (wgpu, the low-power adapter or a
-                  software one); scrolling moves tiles instead of painting the page again.
-                  Without a usable GPU the window falls back to the CPU frame
+  --gpu           Use wgpu for an ordinary window or an isolated PNG.
+                  Isolated windows use wgpu by default and fall back to CPU
+                  display if the compositor fails.
+  --cpu           Use CPU display for an isolated window
   --events        Print view events to stderr
   --allow-network Allow http(s) URLs (built-in HTTP client with TLS certificate
                   verification, redirects, no cookies, in-memory HTTP cache); without it the shell
@@ -90,7 +90,7 @@ pub struct Options {
     pub find_index: Option<u16>,
     pub full_page: bool,
     pub events: bool,
-    /// `--gpu`: present through the wgpu compositor (window or isolated PNG).
+    /// Present through wgpu (default for isolated windows only).
     pub gpu: bool,
     /// `--system-fonts`: also use the operating system's fonts.
     pub system_fonts: bool,
@@ -143,6 +143,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     let mut isolated = false;
     let mut remote_frames = false;
     let mut gpu = false;
+    let mut cpu = false;
     let mut enable_javascript = false;
     let mut wait_ms = None;
     let mut allow_network = false;
@@ -190,6 +191,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             "--isolated" => isolated = true,
             "--remote-frames" => remote_frames = true,
             "--gpu" => gpu = true,
+            "--cpu" => cpu = true,
             "--system-fonts" => system_fonts = true,
             "--enable-javascript" => enable_javascript = true,
             "--wait" => wait_ms = Some(number(value(&mut it, "--wait")?, "--wait")?),
@@ -327,6 +329,10 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     if full_page && png.is_none() {
         return Err("--full-page needs --png".into());
     }
+    if cpu && (gpu || !isolated || png.is_some()) {
+        return Err("--cpu requires an isolated window without --gpu".into());
+    }
+    gpu |= isolated && png.is_none() && !cpu;
     if gpu && ((png.is_some() && !isolated) || bench.is_some() || timings.is_some()) {
         return Err(
             "--gpu with --png requires --isolated and cannot be used with benchmarks".into(),
@@ -445,7 +451,7 @@ mod tests {
     }
 
     #[test]
-    fn gpu_flag_is_opt_in_and_only_for_the_window() {
+    fn gpu_is_opt_in_for_ordinary_windows() {
         let Command::Run(o) = parse(&args(&["a.html"])).unwrap() else {
             panic!()
         };
@@ -456,6 +462,38 @@ mod tests {
         assert!(o.gpu);
         assert!(parse(&args(&["--gpu", "--png", "o.png", "a.html"])).is_err());
         assert!(parse(&args(&["--gpu", "--bench"])).is_err());
+    }
+
+    #[test]
+    fn only_isolated_windows_default_to_gpu() {
+        let gpu = |args_list: &[&str]| {
+            let Command::Run(o) = parse(&args(args_list)).unwrap() else {
+                panic!()
+            };
+            o.gpu
+        };
+        assert!(gpu(&["--isolated", "a.html"]));
+        assert!(gpu(&[
+            "--window",
+            "--isolated",
+            "--enable-javascript",
+            "a.html"
+        ]));
+        assert!(!gpu(&["--cpu", "--isolated", "a.html"]));
+        assert!(!gpu(&["--isolated", "--png", "out.png", "a.html"]));
+        assert!(gpu(&["--isolated", "--gpu", "--png", "out.png", "a.html"]));
+        assert!(parse(&args(&["--isolated", "--cpu", "--gpu", "a.html"])).is_err());
+        assert!(
+            parse(&args(&[
+                "--cpu",
+                "--isolated",
+                "--png",
+                "out.png",
+                "a.html"
+            ]))
+            .is_err()
+        );
+        assert!(parse(&args(&["--cpu", "a.html"])).is_err());
     }
 
     #[test]
