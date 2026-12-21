@@ -1,7 +1,7 @@
 //! Present a bounded CPU snapshot without importing a remote display list,
 //! shader, adapter or texture handle.
-use crate::{Compositor, GpuError, MAX_VIEWPORT, RasteredTile, Scene, TILE_SIZE, Viewport};
-use lode_paint::{DisplayList, Image};
+use crate::{Compositor, GpuError, MAX_VIEWPORT, Scene, Viewport};
+use lode_paint::DisplayList;
 use std::sync::Arc;
 
 impl Compositor {
@@ -35,37 +35,43 @@ impl Compositor {
             true,
             (0, 0),
         ));
-        self.clear_scene();
-        self.set_scene(scene.clone());
-        let mut tiles = Vec::new();
-        for key in scene.tiles_for(vp, 0) {
-            let (x, y) = (key.col as u32 * TILE_SIZE, key.row as u32 * TILE_SIZE);
-            let (w, h) = (TILE_SIZE.min(width - x), TILE_SIZE.min(height - y));
-            let mut data = Vec::with_capacity((4 * w * h) as usize);
-            for row in y..y + h {
-                let off = ((row * width + x) * 4) as usize;
-                data.extend_from_slice(&rgba[off..off + 4 * w as usize]);
-            }
-            for px in data.chunks_exact_mut(4) {
-                let a = px[3] as u16;
-                if a < 255 {
-                    for c in &mut px[..3] {
-                        *c = ((*c as u16 * a + 127) / 255) as u8;
-                    }
-                }
-            }
-            tiles.push(RasteredTile {
-                generation: scene.generation(),
-                key,
-                viewport: Some((width, height)),
-                image: Image {
-                    width: w,
-                    height: h,
-                    rgba: data,
-                },
-            });
-        }
-        self.upload(tiles)?;
+        self.replace_bitmap(scene, vp, rgba)?;
         Ok(vp)
     }
+}
+
+/// Most window frames are opaque. Let wgpu copy those directly from the
+/// original rows. For transparency, pack and premultiply at most one tile
+/// at a time, keeping the rasterizer's rounding.
+pub(crate) fn premultiplied<'a>(
+    src: &'a [u8],
+    width: u32,
+    w: u32,
+    h: u32,
+    scratch: &'a mut Vec<u8>,
+) -> (&'a [u8], u32) {
+    let stride = width * 4;
+    let rows = src
+        .chunks(stride as usize)
+        .take(h as usize)
+        .map(|row| &row[..(4 * w) as usize]);
+    if rows
+        .clone()
+        .all(|row| row.chunks_exact(4).fold(255, |a, p| a & p[3]) == 255)
+    {
+        return (src, stride);
+    }
+    scratch.clear();
+    for row in rows {
+        scratch.extend_from_slice(row);
+    }
+    for px in scratch.chunks_exact_mut(4) {
+        let a = px[3] as u16;
+        if a < 255 {
+            for c in &mut px[..3] {
+                *c = ((*c as u16 * a + 127) / 255) as u8;
+            }
+        }
+    }
+    (scratch, 4 * w)
 }

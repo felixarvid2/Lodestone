@@ -3371,3 +3371,130 @@ fn scrolling_the_corpus_at_display_rate() {
         );
     }
 }
+
+/// The isolated presenter receives straight-alpha bitmaps. Time the CPU side of
+/// preparing and queuing one, and separately the cost including a synchronous
+/// draw and readback. A real window does not wait for that readback.
+#[test]
+#[ignore = "a measurement of the isolated bitmap path"]
+fn isolated_bitmap_frame_times() {
+    use std::time::Instant;
+
+    for (width, height) in [(1280, 800), (1170, 2532)] {
+        let mut c = compositor();
+        let mut rgba = [0x12, 0x78, 0x90, 255].repeat((width * height) as usize);
+        let mut uploads = Vec::new();
+        let mut frames = Vec::new();
+        for n in 0..110 {
+            // Every frame differs, including the last partial row of tiles.
+            for row in rgba.chunks_exact_mut(4 * width as usize) {
+                row[0] = n;
+            }
+            let start = Instant::now();
+            let vp = c.upload_bitmap(width, height, &rgba).unwrap();
+            let queued = start.elapsed();
+            let result = c.composite(vp).unwrap();
+            let elapsed = start.elapsed();
+            assert!(result.missing.is_empty());
+            assert!(result.frame.rgba == rgba);
+            if n >= 10 {
+                uploads.push(queued.as_micros());
+                frames.push(elapsed.as_micros());
+            }
+        }
+        uploads.sort_unstable();
+        frames.sort_unstable();
+        println!(
+            "{width}x{height} us p50/p95 upload {}/{} with readback {}/{}",
+            uploads[49], uploads[94], frames[49], frames[94]
+        );
+    }
+}
+
+#[test]
+fn isolated_bitmaps_overwrite_all_texels_through_resizes_and_alpha_changes() {
+    let mut c = compositor();
+    let t = TILE_SIZE;
+    let mut uploaded = 0;
+    for (n, (w, h)) in [
+        (2 * t + 3, t + 7),
+        (2 * t + 3, t + 7),
+        (t + 1, t),
+        (t + 1, 2 * t + 1),
+        (1, 1),
+        (2 * t + 3, t + 7),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut src = Vec::new();
+        let mut expected = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let rgb = [(x + y) as u8, (x ^ y) as u8, (n * 43) as u8];
+                let alpha = if n % 2 == 1 && x / t != 1 {
+                    (y + x) as u8
+                } else {
+                    255
+                };
+                src.extend(rgb);
+                src.push(alpha);
+                for channel in rgb {
+                    let premul = (channel as u16 * alpha as u16 + 127) / 255;
+                    expected.push((premul + 255 - alpha as u16) as u8);
+                }
+                expected.push(255);
+            }
+        }
+        let vp = c.upload_bitmap(w, h, &src).unwrap();
+        let count = w.div_ceil(t) * h.div_ceil(t);
+        uploaded += u64::from(count);
+        assert_eq!(c.tile_count(), count as usize);
+        assert_eq!(c.stats().tiles_uploaded, uploaded);
+        assert_eq!(c.stats().tiles_kept, 0);
+        // Rejected input must not disturb the last good presentation.
+        assert!(c.upload_bitmap(w, h, &src[1..]).is_err());
+        let result = c.composite(vp).unwrap();
+        assert!(result.missing.is_empty());
+        assert_eq!(result.frame.rgba.len(), expected.len());
+        for (i, (got, want)) in result.frame.rgba.iter().zip(expected).enumerate() {
+            assert!(
+                got.abs_diff(want) <= 1,
+                "frame {n}, byte {i}: {got} vs {want}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_isolated_bitmap_cannot_supply_a_later_scene() {
+    let mut c = compositor();
+    let vp = c
+        .upload_bitmap(256, 256, &[220, 35, 90, 255].repeat(256 * 256))
+        .unwrap();
+    let old = c.scene().unwrap().generation();
+    let next = Arc::new(Scene::new(
+        Arc::new(DisplayList {
+            background: lode_css::Color::WHITE,
+            items: vec![],
+        }),
+        1.,
+        true,
+        (0, 0),
+    ));
+    c.set_scene(next.clone());
+    c.upload(vec![lode_gpu::RasteredTile {
+        generation: old,
+        key: next.tiles_for(vp, 0)[0],
+        viewport: Some((256, 256)),
+        image: Image {
+            width: 256,
+            height: 256,
+            rgba: [0, 0, 0, 255].repeat(256 * 256),
+        },
+    }])
+    .unwrap();
+    let shown = c.composite(vp).unwrap();
+    assert_eq!(shown.missing.len(), 1);
+    assert!(shown.frame.rgba.iter().all(|&b| b == 255));
+}
