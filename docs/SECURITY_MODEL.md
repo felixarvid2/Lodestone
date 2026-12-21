@@ -9,11 +9,13 @@ Last updated: 2026-12-21
   [isolated renderer](design/RENDERER_ISOLATION.md) with separate HTTP service, an origin
   lock, mandatory seccomp and optional Landlock. Cross-origin network subframes are blocked
   by default. With `--remote-frames --allow-network`, a compromised unsandboxed renderer
-  can request frames at permitted origins. Each has a separate renderer and GET service.
+  can request frames at permitted origins. Each has a separate renderer and GET service without
+  cookies.
   The broker limits the tree to four slots and 16 starts, supplies the outer origin
   chain and refuses delegation through sandboxed slots.
   The service, broker and optional GPU presentation stack are trusted. A compromised
-  renderer retains GET access to its network origin. Treat messages and geometry as untrusted.
+  renderer retains access to its network origin with that origin's cookies, except that it cannot
+  read the HttpOnly ones ([requests and cookies](design/RENDERER_ISOLATION.md#requests-and-cookies)). Treat messages and geometry as untrusted.
 - No network access (opt-in), no JavaScript by default: **Implemented** (by design today). Scripting is an
   opt-in engine flag (`EngineConfig::scripting`, off) and is **not a security boundary**, see
   "Scripting in `lodestone`" below
@@ -1137,12 +1139,12 @@ documents is not consulted, by design).
   stored, and `Set-Cookie` is not kept in entries (a cache hit sets no cookies). A stale entry is
   never served, also not when validation fails; `Range` and conditional requests bypass it.
 - Cookies (`lode_net::CookieJar`, opt-in through `HttpFetcher::with_cookie_jar`; `lode-shell
-  --cookies`): in memory, gone with the process, `clear()` empties it. Persistence is a
+  --cookies`, and always in the parent process of `--isolated --allow-network`): in memory, gone with the process, `clear()` empties it. Persistence is a
   separate opt-in: `CookieJar::save` writes the persistent (expiring) cookies as text and
   `CookieJar::load` reads them back, checking every line again as if it came from
   `Set-Cookie` (size cap, prefixes, `SameSite=None` without `Secure`, the 400-day lifetime,
   the per-domain and total caps); session cookies are never saved. `lode-shell --cookie-file`
-  (not in `--isolated` mode yet) uses them: read at start, written at exit through a temporary
+  uses them: read at start, written at exit through a temporary
   file created with mode 0600 on Unix and renamed over the old one. The file holds login
   sessions in plain text, like a browser profile. RFC 6265bis parsing and matching (domain, default-path, path, `Secure`, `__Secure-` and
   `__Host-` prefixes, `SameSite`, `HttpOnly`, no CHIPS). `document.cookie` sees only the

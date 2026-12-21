@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, ErrorKind::InvalidData, Read, Write};
 
-const MAGIC: [u8; 4] = *b"LD\0\x09";
+pub const MAGIC: [u8; 4] = *b"LD\0\x09";
 pub const MAX_META: usize = 64 * 1024;
 /// Raw UTF-8 bytes for a single physical copy or paste gesture.
 pub const MAX_CLIPBOARD: usize = 512 * 1024;
@@ -124,6 +124,32 @@ pub const MAX_QUERY: usize = 256;
 /// One-based active index (zero when empty) and total.
 pub type FindCount = (u16, u16);
 
+/// Bytes of a request body.
+pub const MAX_REQUEST: usize = 1 << 20;
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Head,
+    Post,
+    Put,
+    Patch,
+    Delete,
+}
+/// A cookie that scripts may see.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Cookie {
+    pub name: String,
+    pub value: String,
+    /// `None` for the host alone.
+    pub domain: Option<String>,
+    pub path: String,
+    pub secure: bool,
+    pub expires: Option<i64>,
+    /// `S`, `L` or `N`.
+    pub same_site: char,
+}
+
 /// Bytes of the JSON [`Content`] in the payload of [`Message::Content`].
 pub const MAX_CONTENT: usize = 8 << 20;
 pub const MAX_CONTROLS: usize = 1000;
@@ -221,10 +247,29 @@ pub enum Message {
     },
     Tick,
     Render,
+    /// A request; its body is the payload. The service adds what it takes from nobody else:
+    /// `Origin`, the framing and its own `User-Agent`.
     Fetch {
         url: String,
         kind: Kind,
+        method: Method,
+        headers: Vec<(String, String)>,
+        content_type: Option<String>,
+        /// Whether cookies may go with it and be stored from the answer.
+        credentials: bool,
+        /// The `Cookie` header, from the broker to the service only.
+        cookie: Option<String>,
     },
+    /// What `document.cookie` shows for a URL, answered by `CookieList`.
+    Cookies {
+        url: String,
+    },
+    /// An assignment to `document.cookie`, answered by the new `CookieList`.
+    SetCookie {
+        url: String,
+        value: String,
+    },
+    CookieList(Vec<Cookie>),
     Response {
         status: u16,
         headers: Vec<(String, String)>,
@@ -256,7 +301,8 @@ fn bad() -> io::Error {
     io::Error::new(InvalidData, "invalid renderer IPC message")
 }
 impl Message {
-    fn check(&self, len: usize) -> io::Result<()> {
+    /// Whether the message with a payload of `len` bytes is within the limits.
+    pub fn check(&self, len: usize) -> io::Result<()> {
         match self {
             Self::FontSet(sizes) => {
                 if sizes.is_empty()
@@ -306,9 +352,15 @@ impl Message {
                 }
             }
             Self::Content if len > MAX_CONTENT => return Err(bad()),
+            Self::Fetch { .. } if len > MAX_REQUEST => return Err(bad()),
             Self::Paste if len > MAX_CLIPBOARD => return Err(bad()),
             Self::Update { .. } if len > MAX_CLIPBOARD => return Err(bad()),
-            _ if len != 0 && !matches!(self, Self::Paste | Self::Update { .. } | Self::Content) => {
+            _ if len != 0
+                && !matches!(
+                    self,
+                    Self::Paste | Self::Update { .. } | Self::Content | Self::Fetch { .. }
+                ) =>
+            {
                 return Err(bad());
             }
             Self::Update {
@@ -376,7 +428,31 @@ impl Message {
             Self::Resize(s) => {
                 s.bytes()?;
             }
-            Self::Fetch { url, .. } if url.len() > MAX_URL => return Err(bad()),
+            Self::Fetch {
+                url,
+                method,
+                headers,
+                content_type,
+                cookie,
+                ..
+            } if url.len() > MAX_URL
+                || (len != 0 && matches!(method, Method::Get | Method::Head))
+                || headers.len() > 64
+                || headers
+                    .iter()
+                    .map(|(n, v)| n.len() + v.len())
+                    .sum::<usize>()
+                    > 16 << 10
+                || content_type.as_ref().is_some_and(|t| t.len() > 1024)
+                || cookie.as_ref().is_some_and(|c| c.len() > 8 << 10) =>
+            {
+                return Err(bad());
+            }
+            Self::Cookies { url } if url.len() > MAX_URL => return Err(bad()),
+            Self::SetCookie { url, value } if url.len() > MAX_URL || value.len() > 4096 => {
+                return Err(bad());
+            }
+            Self::CookieList(list) if list.len() > 100 => return Err(bad()),
             Self::Update {
                 download: Some((url, name)),
                 ..
@@ -416,6 +492,39 @@ impl Content {
     pub fn to_bytes(&self) -> Vec<u8> {
         serde_json::to_vec(self).unwrap_or_default()
     }
+}
+
+#[test]
+fn requests_are_bounded() {
+    let fetch = |method, headers: Vec<(String, String)>| Message::Fetch {
+        url: "https://a.test/".into(),
+        kind: Kind::Document,
+        method,
+        headers,
+        content_type: None,
+        credentials: true,
+        cookie: None,
+    };
+    let mut pipe = vec![];
+    send(&mut pipe, &fetch(Method::Post, vec![]), b"a=1").unwrap();
+    assert_eq!(receive(pipe.as_slice()).unwrap().1, b"a=1");
+    assert!(fetch(Method::Post, vec![]).check(MAX_REQUEST + 1).is_err());
+    assert!(fetch(Method::Get, vec![]).check(1).is_err());
+    assert!(
+        fetch(Method::Get, vec![Default::default(); 65])
+            .check(0)
+            .is_err()
+    );
+    assert!(
+        fetch(Method::Get, vec![("a".into(), "b".repeat(17 << 10))])
+            .check(0)
+            .is_err()
+    );
+    let set = |n| Message::SetCookie {
+        url: "https://a.test/".into(),
+        value: "x".repeat(n),
+    };
+    assert!(set(4096).check(0).is_ok() && set(4097).check(0).is_err());
 }
 
 #[test]
@@ -646,7 +755,7 @@ mod tests {
             .bytes()
             .is_err()
         );
-        assert!(receive(&b"LD\0\x08\xff\xff\xff\xff"[..]).is_err());
+        assert!(receive(&b"LD\0\x09\xff\xff\xff\xff"[..]).is_err());
     }
 }
 
@@ -752,5 +861,5 @@ fn zoom_requires_a_bounded_finite_factor_and_no_payload() {
     for z in [f32::NAN, f32::INFINITY, 0.249, 5.001, -1.] {
         assert!(Message::Zoom(z).check(0).is_err());
     }
-    assert!(receive(&b"LD\0\x07\x06\0\0\0\0\0\0\0\"Tick\""[..]).is_err());
+    assert!(receive(&b"LD\0\x08\x06\0\0\0\0\0\0\0\"Tick\""[..]).is_err());
 }

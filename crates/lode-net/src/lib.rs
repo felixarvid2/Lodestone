@@ -59,7 +59,7 @@ pub mod sniff;
 pub mod timing;
 
 pub use cache::{CacheLimits, CacheStats, CachingFetcher, HttpCache};
-pub use cookies::{CookieJar, SameSite, SiteContext};
+pub use cookies::{Cookie, CookieJar, SameSite, SiteContext};
 pub use csp::{Csp, InlineStyle, TrustedTypesViolation};
 #[cfg(feature = "http-client")]
 pub use http::HttpFetcher;

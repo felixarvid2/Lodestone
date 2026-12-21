@@ -69,6 +69,7 @@ fn a_window_stops_at_the_first_crash_and_reloads_only_when_asked() {
     let source = broker::Source {
         url: lodestone::Url::parse("file:///document.html").unwrap(),
         local: Some(b"<title>original</title>".to_vec()),
+        foreign: false,
     };
     let settings = history_settings(false);
     let mut size = settings.size;
@@ -104,6 +105,7 @@ fn the_agent_host_reads_what_is_visible_and_where_to_click() {
               <div style='height:900px'></div><a href='https://a.test/'>Far</a>"
                 .to_vec(),
         ),
+        foreign: false,
     };
     let mut settings = history_settings(false);
     settings.size.scale = 2.;
@@ -188,7 +190,10 @@ fn broker_enforces_network_opt_in_and_blocks_foreign_hops() {
                 if h.is_empty() {
                     break;
                 }
-                assert!(!h.to_ascii_lowercase().starts_with("cookie:"));
+                // The page's own cookie goes back to its origin, never to `foreign`.
+                if h.to_ascii_lowercase().starts_with("cookie:") {
+                    assert!(path != "/" && h.ends_with(": hidden=x"), "{path} {h}");
+                }
             }
             let (status,headers,body)=match path.as_str(){
                 "/"=>("200 OK","Content-Type: text/html\r\nSet-Cookie: hidden=x\r\nContent-Security-Policy: connect-src 'none'\r\n".into(),
@@ -285,6 +290,7 @@ fn only_a_user_navigation_switches_the_renderer_and_network_origin() {
         full: false,
         window: true,
         network: true,
+        cookies: None,
     };
     let mut s = Session::new(Source::remote(first, true).unwrap(), settings).unwrap();
     assert_eq!(s.title, "first");
@@ -338,6 +344,11 @@ fn service_rejects_foreign_requests_even_without_a_broker() {
             &Message::Fetch {
                 url: url.into(),
                 kind: Kind::Document,
+                method: lode_ipc::Method::Post,
+                headers: vec![],
+                content_type: None,
+                credentials: true,
+                cookie: Some("a=b".into()),
             },
             &[],
         )
@@ -354,6 +365,7 @@ fn isolated_named_fonts_use_only_the_supplied_snapshot() {
     let source = broker::Source {
         url: lodestone::Url::parse("file:///document.html").unwrap(),
         local: Some(br#"<body style="margin:0;font:24px 'OpszTest',sans-serif">HH H"#.to_vec()),
+        foreign: false,
     };
     let mut settings = history_settings(false);
     let render = |s: broker::Settings| {
@@ -399,8 +411,8 @@ fn isolated_renderer_accepts_at_most_one_font_snapshot_before_open() {
 fn renderer_rejects_truncated_or_oversized_packets() {
     use lode_ipc::{Message, receive};
     for packet in [
-        &b"LD\0\x08\xff\xff\xff\xff"[..],
-        &b"LD\0\x08\x06\0\0\0\0\0\0\0\"Ti"[..],
+        &b"LD\0\x09\xff\xff\xff\xff"[..],
+        &b"LD\0\x09\x06\0\0\0\0\0\0\0\"Ti"[..],
     ] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_lode-shell"))
             .arg("--renderer-process")
@@ -435,6 +447,7 @@ fn remote(top: lodestone::Url) -> broker::Session {
         window: false,
         full: false,
         network: true,
+        cookies: None,
     };
     broker::Session::new(broker::Source::remote(top, true).unwrap(), settings).unwrap()
 }
@@ -985,6 +998,7 @@ fn corpus_input() {
                 window: false,
                 full: false,
                 network: true,
+                cookies: None,
             };
             session = Some(
                 broker::Session::new(broker::Source::remote(url, true).unwrap(), settings).unwrap(),
@@ -1424,10 +1438,12 @@ fn isolated_zoom_reflows_and_restores_across_restart() {
         window: true,
         full: false,
         network: false,
+        cookies: None,
     };
     let source = broker::Source {
         url: lodestone::Url::parse("file:///document.html").unwrap(),
         local: Some(br"<!doctype html><style>body{background:blue}@media(max-width:100px){body{background:lime}}</style><body>".to_vec()),
+        foreign: false,
     };
     let mut s = broker::Session::new(source, settings).unwrap();
     let blue = [0, 0, 255, 255];
@@ -1718,6 +1734,7 @@ fn history_settings(network: bool) -> broker::Settings {
         window: true,
         full: false,
         network,
+        cookies: None,
     }
 }
 
@@ -1726,6 +1743,7 @@ fn isolated_history_preserves_only_the_original_local_bytes_and_requires_network
     let source = || broker::Source {
         url: lodestone::Url::parse("file:///document.html").unwrap(),
         local: Some(b"<title>local buffer</title>".to_vec()),
+        foreign: false,
     };
     let web = fixture("<title>web</title>".into());
     let mut offline = broker::Session::new(source(), history_settings(false)).unwrap();
@@ -1907,4 +1925,276 @@ fn isolated_clipboard_remote_password_is_never_copied() {
     s.frame().unwrap();
     select_all(&mut s);
     assert_eq!(s.clipboard(None).unwrap(), None);
+}
+
+/// A server with a login: what it saw, one line per request with its method, path, `Cookie`,
+/// `Origin`, content type and body.
+struct Accounts {
+    url: lodestone::Url,
+    seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+impl Accounts {
+    fn new(host: &str, answer: fn(&str, &str) -> String) -> Self {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let url = lodestone::Url::parse(&format!("http://{host}:{port}/")).unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for stream in server.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut first, mut line) = (String::new(), String::new());
+                reader.read_line(&mut first).unwrap();
+                let mut kept = std::collections::BTreeMap::new();
+                while reader.read_line(&mut line).unwrap() > 2 {
+                    if let Some((n, v)) = line.trim().split_once(": ") {
+                        kept.insert(n.to_ascii_lowercase(), v.to_owned());
+                    }
+                    line.clear();
+                }
+                let len = kept.get("content-length").map_or(0, |n| n.parse().unwrap());
+                let mut body = vec![0; len];
+                std::io::Read::read_exact(&mut reader, &mut body).unwrap();
+                let get = |n: &str| kept.get(n).map_or("-", String::as_str);
+                let request = first.trim_end_matches(" HTTP/1.1\r\n").to_owned();
+                log.lock().unwrap().push(format!(
+                    "{request} | {} | {} | {} | {} | {}",
+                    get("cookie"),
+                    get("origin"),
+                    get("content-type"),
+                    get("x-token"),
+                    String::from_utf8_lossy(&body)
+                ));
+                let _ = stream.write_all(answer(&request, get("cookie")).as_bytes());
+            }
+        });
+        Self { url, seen }
+    }
+    fn seen(&self, start: &str) -> Vec<String> {
+        let seen = self.seen.lock().unwrap();
+        seen.iter()
+            .filter(|l| l.starts_with(start))
+            .cloned()
+            .collect()
+    }
+}
+fn page(headers: &str, html: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nConnection: close\r\n{headers}Content-Type: text/html\r\n\
+         Content-Length: {}\r\n\r\n{html}",
+        html.len()
+    )
+}
+fn cookie_settings(jar: &lode_net::CookieJar) -> broker::Settings {
+    broker::Settings {
+        cookies: Some(jar.clone()),
+        ..history_settings(true)
+    }
+}
+fn click(s: &mut broker::Session, x: f32, y: f32) {
+    use lode_ipc::{Input, Message};
+    s.step(Message::Input(Input::Move(x, y))).unwrap();
+    for down in [true, false] {
+        s.step(Message::Input(Input::Button {
+            x,
+            y,
+            down,
+            button: 0,
+            modifiers: 0,
+        }))
+        .unwrap();
+    }
+}
+fn until(s: &mut broker::Session, title: &str) {
+    for _ in 0..200 {
+        if s.title == title {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        s.step(lode_ipc::Message::Tick).unwrap();
+    }
+    panic!("title is {:?}, not {title:?}", s.title);
+}
+
+#[test]
+fn a_login_form_posts_and_its_cookies_come_back_without_reaching_scripts() {
+    let site = Accounts::new("127.0.0.1", |request, cookie| match request {
+        "GET /" => page(
+            "Set-Cookie: csrf=t1; HttpOnly\r\n",
+            "<title>login</title><body style='margin:0'><form method=post action=/login>
+             <input type=hidden name=user value='Å b'>
+             <button style='display:block;width:120px;height:80px'>Log in</button></form>",
+        ),
+        "POST /login" => "HTTP/1.1 303 See Other\r\nConnection: close\r\nLocation: /home\r\n\
+             Set-Cookie: sid=s3cret; HttpOnly; SameSite=Lax\r\nSet-Cookie: theme=dark\r\n\
+             Content-Length: 0\r\n\r\n"
+            .into(),
+        "GET /home" if cookie.contains("sid=s3cret") => page(
+            "",
+            "<script>
+             const before=document.cookie;document.cookie='mine=1';document.cookie='sid=stolen';
+             const hidden=document.cookie;
+             fetch('/api',{method:'PUT',headers:{'X-Token':'k','Content-Type':'application/json'},
+               body:'{\"a\":1}'}).then(r=>r.text()).then(async t=>{
+               const plain=await (await fetch('/api?omit',{credentials:'omit'})).text();
+               document.title=[before,hidden,t,plain,document.cookie].join('|')})</script>",
+        ),
+        "PUT /api" => page("Set-Cookie: late=2\r\n", "put"),
+        "GET /api?omit" => page("Set-Cookie: never=3\r\n", "omitted"),
+        _ => page("", "<title>refused</title>"),
+    });
+    let jar = lode_net::CookieJar::new();
+    let source = broker::Source::remote(site.url.clone(), true).unwrap();
+    let mut s = broker::Session::new(source, cookie_settings(&jar)).unwrap();
+    until(&mut s, "login");
+    click(&mut s, 20., 20.);
+    until(
+        &mut s,
+        "theme=dark|theme=dark; mine=1|put|omitted|theme=dark; mine=1; late=2",
+    );
+    let origin = site.url.origin().ascii_serialization();
+    assert_eq!(
+        site.seen("POST"),
+        [format!(
+            "POST /login | csrf=t1 | {origin} | application/x-www-form-urlencoded | - | \
+             user=%C3%85+b"
+        )]
+    );
+    assert_eq!(
+        site.seen("GET /home"),
+        ["GET /home | csrf=t1; sid=s3cret; theme=dark | - | - | - | "]
+    );
+    assert_eq!(
+        site.seen("PUT"),
+        [format!(
+            "PUT /api | csrf=t1; sid=s3cret; theme=dark; mine=1 | {origin} | application/json \
+             | k | {{\"a\":1}}"
+        )]
+    );
+    assert_eq!(
+        site.seen("GET /api?omit"),
+        ["GET /api?omit | - | - | - | - | "]
+    );
+    let sid = jar.list().into_iter().find(|c| c.name == "sid").unwrap();
+    assert_eq!(
+        sid.value, "s3cret",
+        "a script cannot replace an HttpOnly cookie"
+    );
+
+    // Another tab of the window has the login.
+    let source = broker::Source::remote(site.url.join("/home").unwrap(), true).unwrap();
+    let mut tab = broker::Session::new(source, cookie_settings(&jar)).unwrap();
+    until(
+        &mut tab,
+        "theme=dark; mine=1; late=2|theme=dark; mine=1; late=2|put|omitted|theme=dark; mine=1; \
+         late=2",
+    );
+}
+
+#[test]
+fn a_link_from_another_site_withholds_strict_cookies_and_a_foreign_frame_has_none() {
+    let site = Accounts::new("127.0.0.1", |request, _| match request {
+        "GET /" => "HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: /in\r\n\
+             Content-Length: 0\r\n\r\n"
+            .into(),
+        "GET /in" => page(
+            "",
+            "<title>in</title><body style='margin:0'>
+             <a style='display:block;width:120px;height:80px' href=/own>own</a>",
+        ),
+        "GET /frame" => page(
+            "Set-Cookie: third=1\r\n",
+            "<script>let c='none';try{c=document.cookie}catch(e){c=e.name}fetch('/told?'+c)</script>",
+        ),
+        _ => page("", "<title>own</title>"),
+    });
+    let jar = lode_net::CookieJar::new();
+    jar.store_response(&site.url, &["strict=1; SameSite=Strict", "lax=1"]);
+    static TARGET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TARGET.set(site.url.to_string()).unwrap();
+    // `localhost` and 127.0.0.1 are different sites.
+    let other = Accounts::new("localhost", |_, _| {
+        let to = TARGET.get().unwrap();
+        page(
+            "",
+            &format!(
+                "<title>other</title><body style='margin:0'>
+                 <a style='display:block;width:120px;height:60px' href='{to}'>go</a>
+                 <iframe style='width:50px;height:15px;border:0' src='{to}frame'></iframe>"
+            ),
+        )
+    });
+    let source = broker::Source::remote(other.url.clone(), true).unwrap();
+    let mut settings = cookie_settings(&jar);
+    settings.remote = true;
+    let mut s = broker::Session::new(source, settings).unwrap();
+    until(&mut s, "other");
+    for _ in 0..300 {
+        if !site.seen("GET /told").is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        s.step(lode_ipc::Message::Tick).unwrap();
+    }
+    assert_eq!(site.seen("GET /frame"), ["GET /frame | - | - | - | - | "]);
+    assert_eq!(
+        site.seen("GET /told"),
+        ["GET /told?SecurityError | - | - | - | - | "]
+    );
+    assert_eq!(jar.len(), 2);
+
+    click(&mut s, 20., 20.);
+    until(&mut s, "in");
+    assert_eq!(site.seen("GET / "), ["GET / | lax=1 | - | - | - | "]);
+    assert_eq!(site.seen("GET /in"), ["GET /in | lax=1 | - | - | - | "]);
+    click(&mut s, 20., 20.);
+    until(&mut s, "own");
+    assert_eq!(
+        site.seen("GET /own"),
+        ["GET /own | strict=1; lax=1 | - | - | - | "]
+    );
+}
+
+#[test]
+fn the_service_checks_methods_and_headers_itself() {
+    use lode_ipc::{Kind, Message, Method, receive, send};
+    let site = Accounts::new("127.0.0.1", |_, _| page("", "ok"));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lode-shell"))
+        .args(["--network-service", "--allow-network"])
+        .arg(site.url.origin().ascii_serialization())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = child.stdout.take().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    receive(&mut out).unwrap();
+    let mut ask = |kind, method, header: (&str, &str)| {
+        let message = Message::Fetch {
+            url: site.url.to_string(),
+            kind,
+            method,
+            headers: vec![(header.0.into(), header.1.into())],
+            content_type: None,
+            credentials: true,
+            cookie: None,
+        };
+        send(&mut input, &message, &[]).unwrap();
+        matches!(receive(&mut out).unwrap().0, Message::Response { .. })
+    };
+    assert!(ask(Kind::Connect, Method::Delete, ("X-A", "1")));
+    assert!(!ask(Kind::Document, Method::Delete, ("X-A", "1")));
+    assert!(!ask(Kind::Image, Method::Post, ("X-A", "1")));
+    for header in [
+        ("Host", "b"),
+        ("Cookie", "a=b"),
+        ("Origin", "x"),
+        ("X-A", "1\r\nb: 2"),
+    ] {
+        assert!(!ask(Kind::Connect, Method::Get, header), "{header:?}");
+    }
+    assert_eq!(site.seen("").len(), 1);
+    drop(input);
+    child.wait().unwrap();
 }

@@ -23,7 +23,7 @@ A client starts it as a stdio server. In the `mcpServers` form that many clients
 ```
 
 `--mcp` implies `--isolated`. The other options of an isolated window apply: `--allow-network` (without
-it nothing can be opened), `--enable-javascript`, `--download-dir`, `--remote-frames`,
+it nothing can be opened), `--enable-javascript`, `--cookie-file` (logins last across restarts), `--download-dir`, `--remote-frames`,
 `--system-fonts`, `--cpu`. A file or URL to start with is optional. The window needs a display;
 `xvfb-run -a lode-shell --mcp --cpu …` works without one. The browser closes when the client closes
 its end of the pipe.

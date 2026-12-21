@@ -135,7 +135,12 @@ checked on the tested commit.
 - 2026-12-21, late night: the MCP server for gate 7 exists: `lode-shell --mcp`
   ([MCP.md](MCP.md)), with tests in CI that drive the real isolated window on Xvfb against local
   pages. The agent runs themselves are not started; they need gate 1's release, and the login and
-  cookie scenarios need gate 4's POST and cookies in the sandbox.
+  cookie scenarios need gate 4's POST and cookies in the sandbox (the next entry).
+- 2026-12-21, late night: gate 4, forms and cookies in the sandbox. Same-origin POST, `fetch()` with
+  a body and page headers, and cookies kept by the parent process, shared by the tabs, blocked for
+  third parties, and kept across restarts with `--cookie-file`. Tests in `shell/tests/isolated.rs`
+  (a login round trip, HttpOnly, SameSite, a foreign frame) and `shell/tests/mcp.rs` (an agent logs
+  in and is still logged in after a restart). Left: a form that posts to another origin.
 
 - 2026-12-21, night: the owner chose the separate release for gate 1 and AI agent runs over MCP
   for gate 7, and left the script bounds to us. The sandboxed renderer now uses

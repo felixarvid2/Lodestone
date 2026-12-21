@@ -148,6 +148,56 @@ impl Drop for Agent {
     }
 }
 
+/// A login that ends in a persistent cookie, over the real form path.
+fn accounts() -> String {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", server.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in server.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") && reader.read_line(&mut head).unwrap() > 0 {}
+            let lower = head.to_ascii_lowercase();
+            let len = lower
+                .split("content-length: ")
+                .nth(1)
+                .map_or(0, |v| v.lines().next().unwrap().parse().unwrap());
+            let mut body = vec![0; len];
+            reader.read_exact(&mut body).unwrap();
+            let (extra, html) = if head.starts_with("POST /login") {
+                assert_eq!(body, b"user=eva&word=hemligt");
+                (
+                    "Set-Cookie: sid=42; Max-Age=3600; HttpOnly\r\nLocation: /\r\n",
+                    String::new(),
+                )
+            } else if lower.contains("cookie: sid=42") {
+                ("", "<!doctype html><title>Account</title>Hello eva".into())
+            } else {
+                (
+                    "",
+                    "<!doctype html><title>Log in</title><form method=post action=/login>\
+                     <input name=user aria-label=User><input name=word type=password \
+                     aria-label=Password><button>Log in</button></form>"
+                        .into(),
+                )
+            };
+            let status = if extra.is_empty() {
+                "200 OK"
+            } else {
+                "303 See Other"
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+                 {extra}Connection: close\r\n\r\n{html}",
+                html.len()
+            );
+        }
+    });
+    origin
+}
+
 fn serve(page: fn(&str) -> Option<(&'static str, String)>) -> String {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = format!("http://{}", server.local_addr().unwrap());
@@ -348,6 +398,40 @@ fn an_agent_uses_tabs_and_answers_a_download() {
     }
     let saved = dir.join("lodestone-notes.txt.download");
     assert_eq!(std::fs::read(saved).unwrap(), b"payload");
+    a.finish();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_agent_logs_in_and_stays_logged_in_across_a_restart_when_cookies_are_kept() {
+    let url = accounts();
+    let dir = folder("cookies");
+    let file = dir.join("cookies.txt");
+    let kept = ["--allow-network", "--cookie-file", file.to_str().unwrap()];
+    let mut a = Agent::start(&kept);
+    a.call("open_url", json!({"url": url}));
+    let user = a.control("\"User\"");
+    a.call("type", json!({"control": user, "text": "eva"}));
+    let word = a.control("\"Password\"");
+    a.call("type", json!({"control": word, "text": "hemligt"}));
+    // The password is not read back.
+    assert!(!a.read().1.contains("hemligt"));
+    let button = a.control("button \"Log in\"");
+    a.call("click", json!({"control": button}));
+    assert!(a.read().0.contains("Hello eva"));
+    // A new tab has the same cookies.
+    a.call("new_tab", json!({"url": url}));
+    assert!(a.read().0.contains("Hello eva"));
+    a.finish();
+
+    let mut a = Agent::start(&kept);
+    a.call("open_url", json!({"url": url}));
+    assert!(a.read().0.contains("Hello eva"));
+    a.finish();
+    // Without the file nothing is kept.
+    let mut a = Agent::start(&["--allow-network"]);
+    let place = a.call("open_url", json!({"url": url}));
+    assert!(place[0].contains("Log in"), "{place:?}");
     a.finish();
     std::fs::remove_dir_all(dir).unwrap();
 }

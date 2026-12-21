@@ -190,6 +190,45 @@ pub fn site_context(req: &FetchRequest) -> SiteContext {
     }
 }
 
+/// The script-visible cookies of a document (`document.cookie`, `cookieStore`): a [`CookieJar`] in
+/// this process, or a proxy for one that another process keeps. HttpOnly cookies are never part
+/// of it, and the caller only asks for URLs of the active document's origin.
+pub trait DocumentCookies: Send + Sync {
+    /// The cookies `document.cookie` shows for `url`, in its order.
+    fn list(&self, url: &Url) -> Vec<Cookie>;
+    /// Assigns one cookie; an invalid one is ignored.
+    fn set(&self, url: &Url, value: &str);
+}
+
+impl DocumentCookies for CookieJar {
+    fn list(&self, url: &Url) -> Vec<Cookie> {
+        self.document_cookies(url)
+    }
+    fn set(&self, url: &Url, value: &str) {
+        self.set_document_cookie(url, value);
+    }
+}
+
+impl Cookie {
+    /// A script-visible cookie as another process describes it (see [`DocumentCookies`]). `domain`
+    /// is `None` for a host-only cookie of `host`.
+    pub fn visible(name: String, value: String, host: &str, domain: Option<String>) -> Cookie {
+        Cookie {
+            name,
+            value,
+            host_only: domain.is_none(),
+            domain: domain.unwrap_or_else(|| host.to_owned()),
+            path: "/".into(),
+            secure: false,
+            http_only: false,
+            same_site: SameSite::Lax,
+            expires: None,
+            created: 0,
+            seq: 0,
+        }
+    }
+}
+
 type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 struct Inner {

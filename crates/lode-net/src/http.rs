@@ -173,7 +173,8 @@ impl Fetcher for HttpFetcher {
             .map(|jar| (jar, site_context(req)));
         let cookie = jar_ctx
             .as_ref()
-            .and_then(|(jar, ctx)| jar.cookie_header(&url, *ctx));
+            .and_then(|(jar, ctx)| jar.cookie_header(&url, *ctx))
+            .or_else(|| req.cookie.clone().filter(|_| self.jar.is_none()));
         let response = match req.method {
             Method::Post | Method::Put | Method::Patch | Method::Delete => {
                 let body = req.body.as_deref().unwrap_or_default();

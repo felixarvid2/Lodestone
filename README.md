@@ -145,7 +145,7 @@ and highlighting does not change it.
   enabled by the shell) and HTML strings passed in by the embedder are loaded. `http(s)` documents
   load when the embedder supplies a `Fetcher` (`ViewServices`; `lode-shell --allow-network` supplies
   the built-in `HttpFetcher`): redirects are followed (20 hops, URL policy per hop), the type is
-  sniffed, `text/html` renders and `text/plain` renders as preformatted text, a BMP, PNG, JPEG, GIF or WebP response as an image document; attachments and other types (SVG included) are reported as downloads (`ViewEvent::DownloadRequested`, the engine saves nothing). Cookies only with the opt-in `--cookies` (in memory, third-party blocked); an in-memory HTTP cache (RFC 9111, private; `--no-cache` turns it off); no
+  sniffed, `text/html` renders and `text/plain` renders as preformatted text, a BMP, PNG, JPEG, GIF or WebP response as an image document; attachments and other types (SVG included) are reported as downloads (`ViewEvent::DownloadRequested`, the engine saves nothing). Cookies only with the opt-in `--cookies` (in memory, third-party blocked), in `--isolated` mode always; an in-memory HTTP cache (RFC 9111, private; `--no-cache` turns it off); no
   proxy; HTTP/1.1 only. Without a fetcher `http(s)` fails with `UnsupportedScheme`; `data` and
   other schemes fail the same way.
 - JavaScript is **off by default** (`EngineConfig::scripting`, `lode-shell --enable-javascript`). When on, inline

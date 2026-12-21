@@ -43,7 +43,8 @@ Options:
                   verification, redirects, no cookies, in-memory HTTP cache); without it the shell
                   makes no network access and an http(s) URL is refused
   --cookies       With --allow-network: keep cookies in memory for this run (RFC 6265bis;
-                  third-party cookies are blocked; nothing is written to disk)
+                  third-party cookies are blocked; nothing is written to disk).
+                  Isolated mode with --allow-network always does this
   --cookie-file <path>
                   With --allow-network: like --cookies, and keep the persistent cookies in
                   this file across runs (read at start, written at exit; it holds login
@@ -360,8 +361,8 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             "--gpu with --png requires --isolated and cannot be used with benchmarks".into(),
         );
     }
-    if isolated && (cookies || bench.is_some() || timings.is_some()) {
-        return Err("--isolated does not support --cookies, --bench or --timings".into());
+    if isolated && (bench.is_some() || timings.is_some()) {
+        return Err("--isolated does not support --bench or --timings".into());
     }
     if remote_frames && !(isolated && allow_network) {
         return Err("--remote-frames requires --isolated and --allow-network".into());
@@ -550,6 +551,14 @@ mod tests {
         };
         assert!(o.isolated && o.system_fonts);
         assert!(parse(&args(&["--isolated", "--cookies", "a.html"])).is_err());
+        let with = [
+            "--isolated",
+            "--allow-network",
+            "--cookie-file",
+            "c",
+            "a.html",
+        ];
+        assert!(parse(&args(&with)).is_ok());
     }
 
     #[test]
@@ -659,7 +668,7 @@ mod tests {
                 "c.txt",
                 "http://a.test/"
             ]))
-            .is_err()
+            .is_ok()
         );
     }
 

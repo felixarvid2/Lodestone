@@ -913,6 +913,10 @@ impl<F: Fetcher> Fetcher for CachingFetcher<F> {
         self.inner.cookie_jar()
     }
 
+    fn document_cookies(&self) -> Option<std::sync::Arc<dyn crate::cookies::DocumentCookies>> {
+        self.inner.document_cookies()
+    }
+
     fn fetch(&self, req: &FetchRequest, cancel: &CancelToken) -> Result<FetchResponse, FetchError> {
         if cancel.is_cancelled() {
             return Err(FetchError::Cancelled);

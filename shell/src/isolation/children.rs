@@ -65,7 +65,7 @@ impl Child {
         ancestors: &[String],
     ) -> io::Result<Site> {
         let source = Source::remote(target.clone(), settings.network)?;
-        let mut site = Site::start(&source, settings)?;
+        let mut site = Site::start(&source, settings, false)?;
         // Give the child only the embedding origin. The original path,
         // query, DOM and any parent capabilities stay in the top renderer.
         let msg = Message::Open {

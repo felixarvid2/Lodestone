@@ -419,6 +419,10 @@ impl Fetcher for NoReferrer {
         self.0.cookie_jar()
     }
 
+    fn document_cookies(&self) -> Option<Arc<dyn lode_net::cookies::DocumentCookies>> {
+        self.0.document_cookies()
+    }
+
     fn fetch(
         &self,
         req: &FetchRequest,

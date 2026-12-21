@@ -46,6 +46,7 @@ impl Source {
             return Ok(Self {
                 url: Url::parse("file:///document.html").unwrap(),
                 local: Some(data),
+                foreign: false,
             });
         }
         Self::remote(url, options.allow_network)
@@ -82,6 +83,15 @@ impl Settings {
             full: o.full_page,
             window: o.png.is_none(),
             network: o.allow_network,
+            cookies: if o.allow_network {
+                let jar = lode_net::CookieJar::new();
+                if let Some(path) = &o.cookie_file {
+                    crate::cookie_file::open(&jar, path).map_err(io::Error::other)?;
+                }
+                Some(jar)
+            } else {
+                None
+            },
         })
     }
 }
