@@ -1068,6 +1068,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("background-size", |s, _| {
         images::background(s, images::Layer::Size)
     }),
+    ("baseline-source", |s, _| s.baseline_source.to_css().into()),
     ("border-bottom-color", |s, _| color(s.border_color.bottom)),
     ("border-bottom-left-radius", |s, u| {
         radius(s.border_radius.bottom_left.clone(), u)
@@ -2221,6 +2222,7 @@ mod tests {
             ("background-position-y", "0%"),
             ("background-repeat", "repeat"),
             ("background-size", "auto"),
+            ("baseline-source", "auto"),
             ("border-image-outset", "0"),
             ("border-image-repeat", "stretch"),
             ("border-image-slice", "100%"),

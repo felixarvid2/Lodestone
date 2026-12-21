@@ -1379,6 +1379,31 @@ pub enum UnicodeBidi {
     Plaintext,
 }
 
+/// `baseline-source` (CSS Inline Layout 3 §4.2.1; not inherited): which baseline of an
+/// inline-level box's contents is used when it is aligned in a line box. `auto` uses the last
+/// baseline of an `inline-block` and the first baseline of an `inline-flex`, `inline-grid` or
+/// `inline-table` box.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum BaselineSource {
+    /// `auto`: the last baseline for an inline-block, the first otherwise.
+    #[default]
+    Auto,
+    /// `first`: the first baseline of the contents.
+    First,
+    /// `last`: the last baseline of the contents.
+    Last,
+}
+
+impl BaselineSource {
+    pub fn to_css(self) -> &'static str {
+        match self {
+            BaselineSource::Auto => "auto",
+            BaselineSource::First => "first",
+            BaselineSource::Last => "last",
+        }
+    }
+}
+
 /// `vertical-align` (CSS 2.1 §10.8.1; not inherited). `Length` is the computed
 /// `<length>` / `<percentage>` (a percentage is of the element's own `line-height`), raising the
 /// box when positive and lowering it when negative.
@@ -3254,6 +3279,9 @@ pub struct ComputedStyle {
     pub text_indent_each_line: bool,
     /// `vertical-align` (not inherited).
     pub vertical_align: VerticalAlign,
+    /// `baseline-source` (CSS Inline Layout 3 §4.2.1, not inherited): the baseline of an
+    /// inline-level box's contents used to align the box in its line.
+    pub baseline_source: BaselineSource,
     pub list_style_type: ListStyleType,
     pub list_style_image: Option<Arc<str>>,
     /// The computed `image-set()` of `list-style-image` when it is one, for serialization;
@@ -3845,6 +3873,7 @@ impl Default for ComputedStyle {
             text_indent_hanging: false,
             text_indent_each_line: false,
             vertical_align: VerticalAlign::Baseline,
+            baseline_source: BaselineSource::Auto,
             list_style_type: ListStyleType::Disc,
             list_style_image: None,
             list_style_image_set: None,

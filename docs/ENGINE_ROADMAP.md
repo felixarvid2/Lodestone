@@ -1069,6 +1069,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `display: inline-block`: **Implemented**. Atomic inline with shrink-to-fit width from intrinsic
   min-content and max-content sizes (memoized, linear). Aligned with `vertical-align` (below); its baseline is that of its last line box, or its bottom margin edge when it has none or `overflow` is not `visible`. The content
   shares the counters in scope (CSS counters scope like any other box). An `inline-grid` is atomic like it.
+- `baseline-source: auto | first | last` (CSS Inline Layout 3 §4.2.1): **Implemented** on
+  `inline-block`, `inline-flex`, `inline-grid` and `inline-table` boxes. `auto` keeps the last
+  line for an `inline-block` and the first baseline for the others; `first` / `last` pick the
+  first / last baseline of the box's contents, or its bottom margin edge when it has none (scroll
+  containers keep the bottom margin edge). Parsed, inherited as no, computed, serialized and
+  answered by `@supports` / `getComputedStyle`.
 
 - Flexbox (CSS Flexbox 1 §9): **Partial**. `display: flex | inline-flex`;
   `flex-direction` (all four values), `flex-grow`, `flex-shrink`, `flex-basis` and the `flex`

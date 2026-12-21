@@ -308,9 +308,11 @@ pub(crate) enum Prop {
     PerspectiveOrigin,
     Zoom,
     WillChange,
+    /// `baseline-source` (CSS Inline Layout 3 §4.2.1).
+    BaselineSource,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::WillChange as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::BaselineSource as usize + 1;
 
 /// Every longhand, in declaration order (`ALL_PROPS[p as usize] == p`, checked by a test).
 pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
@@ -572,6 +574,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::PerspectiveOrigin,
     Prop::Zoom,
     Prop::WillChange,
+    Prop::BaselineSource,
 ];
 
 /// The `border-image` longhands.
@@ -1179,6 +1182,8 @@ pub(crate) enum Value {
     ColorScheme(crate::ColorScheme),
     /// `will-change`: empty for `auto`.
     WillChange(Vec<Arc<str>>),
+    /// `baseline-source`.
+    BaselineSource(crate::BaselineSource),
 }
 
 /// `will-change`: `auto | <animateable-feature>#` (CSS Will Change 1 §2), where
@@ -2332,6 +2337,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "empty-cells" => vec![Prop::EmptyCells],
         "text-indent" => vec![Prop::TextIndent],
         "vertical-align" => vec![Prop::VerticalAlign],
+        "baseline-source" => vec![Prop::BaselineSource],
         "word-break" => vec![Prop::WordBreak],
         "flex-direction" => vec![Prop::FlexDirection],
         "flex-flow" => vec![Prop::FlexDirection, Prop::FlexWrap],
@@ -6481,6 +6487,15 @@ fn parse_specified(
                 _ => Value::Lp(parse_calc_lp(toks, true)?),
             };
             spec(out, Prop::VerticalAlign, v);
+        }
+        "baseline-source" => {
+            let v = match kw(one()?)?.as_str() {
+                "auto" => crate::BaselineSource::Auto,
+                "first" => crate::BaselineSource::First,
+                "last" => crate::BaselineSource::Last,
+                _ => return None,
+            };
+            spec(out, Prop::BaselineSource, Value::BaselineSource(v));
         }
         "list-style-type" => {
             let t = parse_list_style_type_token(one()?, true)?;

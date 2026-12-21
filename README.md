@@ -235,7 +235,10 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   block axis (`height`, `min-height`, `max-height`, also through `block-size`) but not the inline
   axis (`width: stretch` and `width: stretch()` are invalid). `@media`
   has no `scripting`, `update` or `display-mode` features. See the roadmap for the full list.
-- Layout: floats are placed (`float: left | right` for block boxes, at most 128 per block formatting
+- Layout: `baseline-source: auto | first | last` picks the first or last baseline of an
+  `inline-block`, `inline-flex`, `inline-grid` or `inline-table` box for alignment in its line
+  (`auto`: the last line for an inline-block, the first baseline otherwise). Floats are placed
+  (`float: left | right` for block boxes, at most 128 per block formatting
   context), lines are shortened around them (also in nested blocks), boxes that establish a block
   formatting context are narrowed to fit beside them and are as tall as the floats they contain
   (unless the height is definite or size-contained), and `clear` moves a box below the floats it
