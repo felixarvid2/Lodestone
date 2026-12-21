@@ -206,6 +206,23 @@ impl Dialog {
         }
     }
 
+    pub(super) fn open_address(&mut self, el: &ActiveEventLoop) {
+        self.open(el, Mode::Address);
+    }
+
+    fn open(&mut self, el: &ActiveEventLoop, mode: Mode) {
+        if self.bar.is_none() {
+            match Bar::new(el) {
+                Ok(bar) => self.bar = Some(bar),
+                Err(e) => eprintln!("Cannot open location window: {e}"),
+            }
+        }
+        if let Some(bar) = &mut self.bar {
+            bar.set(mode, &self.address, self.network);
+            bar.window.focus_window();
+        }
+    }
+
     pub(super) fn handle(
         &mut self,
         el: &ActiveEventLoop,
@@ -241,16 +258,7 @@ impl Dialog {
                 } else {
                     Mode::Address
                 };
-                if self.bar.is_none() {
-                    match Bar::new(el) {
-                        Ok(bar) => self.bar = Some(bar),
-                        Err(e) => eprintln!("Cannot open location window: {e}"),
-                    }
-                }
-                if let Some(bar) = &mut self.bar {
-                    bar.set(mode, address, network);
-                    bar.window.focus_window();
-                }
+                self.open(el, mode);
             }
             return (true, None);
         }

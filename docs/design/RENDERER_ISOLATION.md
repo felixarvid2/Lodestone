@@ -42,6 +42,44 @@ cargo run -p lode-shell -- --isolated --remote-frames --allow-network --gpu --wi
   script state. Link destination and page title remain untrusted. A gesture
   does not authenticate which link was under the pointer.
 
+## Tabs in isolated windows
+
+Ctrl+T or the plus button opens a new tab with a built-in local start page.
+Use Ctrl+L for a URL or Ctrl+K for a web search. Opening a tab makes no
+network request. Click a tab, use Ctrl+Tab or Ctrl+Shift+Tab to cycle, or
+use Ctrl+1 through Ctrl+4 to select by number and Ctrl+9 for the last tab.
+Ctrl+W, the close button and middle-click close a tab. Closing the last
+tab exits. At narrow widths some buttons disappear. The shortcuts still
+work in the main window.
+
+Each tab has a separate broker thread, renderer, history, zoom, input
+queue and frame mailbox, even when two tabs have the same origin. Each
+web tab also has its own origin-locked network service. The window caps
+the number of tabs at four, including closing workers until their children
+have exited. The per-tab process, frame and command limits below apply
+independently. A slow request in one tab does not block dispatch to another.
+Closing discards queued input. An exchange that has already started can
+run to its deadline. Window shutdown waits for child cleanup.
+
+The parent paints the tab strip above the page in a separate non-scripted
+View. The strip takes 42 logical pixels at a host scale clamped to 1–3.
+The combined output stays within the 16,777,216 pixel budget. At the
+limit, the strip takes space from the page. Labels contain up to 48
+characters of untrusted plain text. Page zoom does
+not change control placement. Page input excludes the strip. Switching
+clears the previously displayed bitmap and closes the location and find
+dialogs. Background tabs continue running with at least 250 ms between
+timer polls and skip frame requests until selected. A tab with an
+unrecoverable broker error shows a host error notice and can be closed
+without stopping the others. Script-created tabs and sharing state between
+tabs are outside this mode.
+
+The Linux test `isolated_tabs_keep_separate_renderers_and_live_history_on_the_same_origin`
+checks simultaneous scripted sessions. For the actual window, run
+`python3 shell/tests/isolated_tabs.py target/release/lode-shell` after a
+release build. This uses Xvfb, xauth and xdotool on a private display.
+It checks live renderer PIDs, switching, input offsets and cleanup offline.
+
 ## Location and history in isolated windows
 
 Ctrl+L opens a separate native location window. Its local View uses fixed
@@ -121,7 +159,7 @@ syscall filter applies even when the kernel lacks Landlock.
   The renderer cannot supply markup or request the dialog be opened.
 - One outstanding exchange per child, 1024 fetch requests per renderer,
   10 seconds for a handshake, 30 seconds for a command including nested
-  fetches. The window queues up to 64 commands and one pending bitmap.
+  fetches. Each tab queues up to 64 commands and one pending bitmap.
   Saturated input may be dropped. The View channel holds one command and
   the reply channel up to eight messages. The parent clamps scheduled
   wakeups to 1–60000 ms and polls remote loads at least every 50 ms when
@@ -132,7 +170,7 @@ syscall filter applies even when the kernel lacks Landlock.
 - EOF, broken pipes or timeout cause at most one automatic restart per
   session until a new origin is selected. Reopen the last accepted GET URL
   or immutable local document. Never replay the interrupted input. A second
-  failure stops the session. F5 explicitly starts new children.
+  failure stops the affected tab. F5 explicitly starts new children in a live tab.
 
 ## Direct cross-origin frames
 

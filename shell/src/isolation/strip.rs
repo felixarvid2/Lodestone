@@ -1,0 +1,199 @@
+//! Host chrome. Render a separate, fixed document above the page bitmap.
+//! The only input from a page is a bounded plain-text label.
+use super::tabs::LIMIT;
+use lodestone::{AllowAll, Engine, Frame, Url, View, ViewConfig};
+use std::fmt::Write;
+use winit::keyboard::{Key, NamedKey};
+
+pub(super) const HEIGHT: u32 = 42;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Action {
+    Open,
+    Select(usize),
+    Close(usize),
+    Address,
+}
+
+pub(super) fn shortcut(key: &Key, mods: u8, active: usize, count: usize) -> Option<Action> {
+    use Action::*;
+    match key {
+        Key::Named(NamedKey::Tab) if mods == 1 => Some(Select((active + 1) % count)),
+        Key::Named(NamedKey::Tab) if mods == 3 => Some(Select((active + count - 1) % count)),
+        Key::Character(c) if mods == 1 => match c.as_str() {
+            "t" | "T" => Some(Open),
+            "w" | "W" => Some(Close(active)),
+            _ if matches!(c.as_bytes(), [b'1'..=b'8']) => {
+                Some(Select((c.as_bytes()[0] - b'1') as usize))
+            }
+            "9" => Some(Select(count - 1)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub(super) struct Strip {
+    ui: Box<View>,
+    scale: f32,
+    pub(super) image: Frame,
+}
+
+impl Strip {
+    pub(super) fn new(
+        width: u32,
+        scale: f32,
+        titles: &[&str],
+        active: usize,
+        failed: bool,
+    ) -> Self {
+        let config = ViewConfig {
+            width,
+            height: (scale * (if failed { HEIGHT + 96 } else { HEIGHT }) as f32).round() as u32,
+            scale_factor: scale,
+        };
+        let mut ui =
+            Box::new(Engine::new(Default::default()).create_view(config, Box::new(AllowAll)));
+        let mut html = include_str!("strip.html").to_string();
+        let available = (width as f32 / scale) as usize;
+        let address = available >= 440;
+        let count = titles.len();
+        let space = available.saturating_sub(if address { 186 } else { 52 });
+        let step = (space / count).min(210);
+        for i in 0..count {
+            let left = 6 + i * step;
+            let class = if i == active { "selected" } else { "tab" };
+            let close = step >= 76;
+            let pad = if close { 32 } else { 4 };
+            write!(html, r#"<div class="{class}" id="tab{i}" style="left:{left}px;width:{}px;padding-right:{pad}px">{}</div>"#,step.saturating_sub(4),i+1).unwrap();
+            if close {
+                write!(
+                    html,
+                    r#"<div class="close" id="close{i}" style="left:{}px">×</div>"#,
+                    left + step - 34
+                )
+                .unwrap();
+            }
+        }
+        if count < LIMIT {
+            write!(
+                html,
+                r#"<div class="plus" id="new" style="left:{}px">+</div>"#,
+                6 + count * step
+            )
+            .unwrap();
+        }
+        if address {
+            html.push_str(r#"<div id="address">Address · Ctrl+L</div>"#);
+        }
+        if failed {
+            html.push_str(
+                "<p>This tab stopped. Close it with Ctrl+W or open another with Ctrl+T.</p>",
+            );
+        }
+        ui.load_html(&html, Url::parse("about:blank").unwrap());
+        ui.mutate(|doc| {
+            for (i, title) in titles.iter().enumerate() {
+                let label: String = title
+                    .chars()
+                    .filter(|c| {
+                        !c.is_control()
+                            && !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+                    })
+                    .take(48)
+                    .collect();
+                let node = doc.element_by_id(&format!("tab{i}")).unwrap();
+                let text = doc.create_text(&format!("   {label}"));
+                doc.append_child(node, text);
+            }
+        });
+        let image = ui.render();
+        Self { ui, scale, image }
+    }
+
+    pub(super) fn hit(&self, x: f32, y: f32) -> Option<Action> {
+        let id = self.ui.hit_test(x / self.scale, y / self.scale)?.id?;
+        match id.as_str() {
+            "new" => Some(Action::Open),
+            "address" => Some(Action::Address),
+            _ if id.starts_with("close") => Some(Action::Close(id[5..].parse().ok()?)),
+            _ => Some(Action::Select(id.strip_prefix("tab")?.parse().ok()?)),
+        }
+    }
+
+    /// The page never owns pixels in the host row. During resize or a
+    /// switch show an empty viewport until a matching frame arrives.
+    pub(super) fn compose(&self, out: &mut Frame, height: u32, page: Option<&Frame>) {
+        out.width = self.image.width;
+        out.height = height + (HEIGHT as f32 * self.scale).round() as u32;
+        let len = out.height as usize * out.width as usize * 4;
+        out.rgba.clear();
+        out.rgba
+            .extend_from_slice(&self.image.rgba[..len.min(self.image.rgba.len())]);
+        if let Some(frame) = page
+            && frame.width == out.width
+            && frame.height == height
+            && out.rgba.len() + frame.rgba.len() == len
+        {
+            out.rgba.extend_from_slice(&frame.rgba);
+        }
+        out.rgba.resize(len, 255);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn strip_controls_use_host_coordinates_and_plain_text() {
+        for scale in [1., 1.5, 2.] {
+            let s = Strip::new(
+                (800. * scale) as u32,
+                scale,
+                &["</div><div id=new>", "Second"],
+                1,
+                false,
+            );
+            for (x, a) in [
+                (31., Action::Select(0)),
+                (192., Action::Close(0)),
+                (257., Action::Select(1)),
+                (441., Action::Open),
+                (720., Action::Address),
+            ] {
+                assert_eq!(s.hit(x * scale, 21. * scale), Some(a), "{x} at {scale}");
+            }
+            assert_eq!(s.hit(40., 44. * scale), None);
+        }
+    }
+    #[test]
+    fn a_page_can_only_draw_below_the_strip() {
+        let s = Strip::new(640, 1., &["A", "B", "C", "D"], 0, false);
+        let mut out = Frame {
+            width: 0,
+            height: 0,
+            rgba: vec![],
+        };
+        let page = Frame {
+            width: 640,
+            height: 4,
+            rgba: vec![7; 640 * 4 * 4],
+        };
+        s.compose(&mut out, 4, Some(&page));
+        let top = s.image.rgba.len();
+        assert_eq!(&out.rgba[..top], &s.image.rgba);
+        assert_eq!(&out.rgba[top..], &page.rgba);
+        s.compose(&mut out, 4, None);
+        assert!(out.rgba[top..].iter().all(|n| *n == 255));
+    }
+    #[test]
+    fn shortcuts_wrap_and_ignore_plain_tab() {
+        let tab = Key::Named(NamedKey::Tab);
+        assert_eq!(shortcut(&tab, 0, 1, 3), None);
+        assert_eq!(shortcut(&tab, 1, 2, 3), Some(Action::Select(0)));
+        assert_eq!(shortcut(&tab, 3, 0, 3), Some(Action::Select(2)));
+        assert_eq!(
+            shortcut(&Key::Character("9".into()), 1, 0, 3),
+            Some(Action::Select(2))
+        );
+    }
+}
