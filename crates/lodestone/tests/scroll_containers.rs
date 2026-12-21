@@ -82,6 +82,23 @@ fn page(overflow: &str) -> String {
 }
 
 #[test]
+fn a_box_that_overflows_by_a_rounding_error_does_not_scroll() {
+    // Content 0.004 px taller than the box: what adding up lengths far down a page leaves.
+    let mut v = view(
+        "<!DOCTYPE html><style>body{margin:0}\
+         #box{width:100px;height:100px;overflow:auto;background:#fff}\
+         #a{height:100.004px;background:#f00}#tail{height:500px;background:#0f0}</style>\
+         <div id=box><div id=a></div></div><div id=tail></div>",
+    );
+    // The wheel over it scrolls the page at once, and the box has no bar.
+    wheel(&mut v, 10.0, 10.0, 0.0, 30.0);
+    assert_eq!(offset(&mut v, "box"), Some((0.0, 0.0)));
+    assert_eq!(v.scroll_y(), 30.0);
+    let s = v.paint_snapshot().expect("a page");
+    assert!(s.wheel_regions.is_empty(), "{:?}", s.wheel_regions);
+}
+
+#[test]
 fn wheel_over_a_scroll_container_moves_its_content_not_the_page() {
     let mut v = view(&page("auto"));
     let f = v.render();

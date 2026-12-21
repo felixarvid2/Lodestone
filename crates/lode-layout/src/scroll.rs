@@ -94,9 +94,10 @@ pub struct ScrollContainer {
 
 impl ScrollContainer {
     /// The largest horizontal scroll offset (0 when the axis does not scroll or has no overflow).
+    /// Overflow under [`MIN_OVERFLOW`] is rounding, not overflow.
     pub fn max_x(&self) -> f32 {
         if self.scrolls_x {
-            finite((self.area.x + self.area.width - (self.port.x + self.port.width)).max(0.0))
+            overflow(self.area.x + self.area.width - (self.port.x + self.port.width))
         } else {
             0.0
         }
@@ -105,7 +106,7 @@ impl ScrollContainer {
     /// The largest vertical scroll offset.
     pub fn max_y(&self) -> f32 {
         if self.scrolls_y {
-            finite((self.area.y + self.area.height - (self.port.y + self.port.height)).max(0.0))
+            overflow(self.area.y + self.area.height - (self.port.y + self.port.height))
         } else {
             0.0
         }
@@ -118,6 +119,17 @@ impl ScrollContainer {
             finite(y).clamp(0.0, self.max_y()),
         )
     }
+}
+
+/// The smallest overflow a scroll container scrolls by, in CSS px: 1/64 px, the layout unit of
+/// engines that lay out in fixed point. Less is the error of adding up `f32` lengths far down a
+/// page (a code block 4000 px down comes out 0.0001 px taller than its port), and a box that
+/// counted it would take a wheel step to scroll by it and show a bar for it.
+pub const MIN_OVERFLOW: f32 = 1.0 / 64.0;
+
+fn overflow(by: f32) -> f32 {
+    let by = finite(by);
+    if by < MIN_OVERFLOW { 0.0 } else { by }
 }
 
 fn scrolls(o: Overflow) -> bool {
@@ -470,6 +482,24 @@ mod tests {
             width: w,
             height: h,
         }
+    }
+
+    #[test]
+    fn overflow_under_a_64th_of_a_pixel_is_none() {
+        let c = container(
+            r(0.0, 4000.0, 100.0, 81.6),
+            r(0.0, 4000.0, 100.000_01, 81.600_12),
+            true,
+            true,
+        );
+        assert_eq!((c.max_x(), c.max_y()), (0.0, 0.0));
+        let c = container(
+            r(0.0, 0.0, 100.0, 100.0),
+            r(0.0, 0.0, 100.0, 100.5),
+            true,
+            true,
+        );
+        assert_eq!(c.max_y(), 0.5);
     }
 
     #[test]

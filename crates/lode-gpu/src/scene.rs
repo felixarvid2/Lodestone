@@ -554,11 +554,23 @@ impl Scene {
     /// How far the thumb layer is drawn from where it was painted, for a viewport scrolled to
     /// `scroll_y` device px.
     pub fn thumb_shift(&self, scroll_y: i32) -> i32 {
+        self.thumb_shift_from(scroll_y, self.painted_scroll.1)
+    }
+
+    /// [`thumb_shift`](Self::thumb_shift) for a thumb painted at `painted_y` device px (the
+    /// tiles of an earlier scene's thumb with the same ratio).
+    pub fn thumb_shift_from(&self, scroll_y: i32, painted_y: i32) -> i32 {
         let Some((_, ratio)) = self.thumb else {
             return 0;
         };
         let at = |y: i32| (y as f64 * ratio as f64).round() as i64;
-        (at(scroll_y) - at(self.painted_scroll.1)).clamp(i32::MIN as i64, i32::MAX as i64) as i32
+        (at(scroll_y) - at(painted_y)).clamp(i32::MIN as i64, i32::MAX as i64) as i32
+    }
+
+    /// How far the thumb moves for a device pixel of scroll, when the scene has its scrollbar
+    /// thumb as a layer of its own ([`with_thumb`](Self::with_thumb)).
+    pub fn thumb_ratio(&self) -> Option<f32> {
+        self.thumb.map(|(_, ratio)| ratio)
     }
 
     /// How far layer `layer` is drawn below where it was painted, for a viewport scrolled to
@@ -895,8 +907,10 @@ impl Scene {
     }
 
     /// [`tiles_for`](Self::tiles_for) with scroll layers at `boxes`. A scroll layer's tiles
-    /// are those of its unscrolled content under the visible part of its clip, grown by
-    /// `margin` vertically (what scrolling the box a little will show).
+    /// are those of its unscrolled content under the part of its clip in the viewport grown by
+    /// `margin` (what scrolling the page a little will show), grown by `margin` again
+    /// vertically, and sideways for a box that scrolls sideways (what scrolling the box a
+    /// little will show).
     pub fn tiles_for_boxes(
         &self,
         viewport: Viewport,
@@ -912,18 +926,20 @@ impl Scene {
                     let Some((cx0, cy0, cx1, cy1)) = self.scroll_clip(i) else {
                         continue;
                     };
-                    let (sx, sy) = (vp.scroll_x as i64, vp.scroll_y as i64);
+                    let m = margin.min(MAX_VIEWPORT) as i64;
+                    // The part of the box in the viewport grown by the margin, as for the
+                    // document: a box just below the fold is ready when the page scrolls to it.
+                    let (sx, sy) = (vp.scroll_x as i64 - m, vp.scroll_y as i64 - m);
                     let v = (
                         cx0.max(sx),
                         cy0.max(sy),
-                        cx1.min(sx + vp.width as i64),
-                        cy1.min(sy + vp.height as i64),
+                        cx1.min(sx + vp.width as i64 + 2 * m),
+                        cy1.min(sy + vp.height as i64 + 2 * m),
                     );
                     if v.0 >= v.2 || v.1 >= v.3 {
                         continue;
                     }
                     let (dx, dy) = self.layer_offset(i, vp.scroll_y, boxes);
-                    let m = margin.min(MAX_VIEWPORT) as i64;
                     // The margin goes sideways too for a box that scrolls sideways.
                     let (mx, my) = (if self.box_max(i).0 > 0 { m } else { 0 }, m);
                     let r = (
