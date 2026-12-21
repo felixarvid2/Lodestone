@@ -14,15 +14,16 @@ Progress page: <https://felixarvid2.github.io/Lodestone/> (backlog, tests, agent
 
 ## Status
 
-Last updated: 2026-12-20
+Last updated: 2026-12-21
 
 - Milestones: **M1 (minimal pipeline)** is functionally complete; most of **M2 (static web)** and
   **M3 (interactive static web)** is implemented; **M4 (scripted basics)** passes both
-  application tests with scripting enabled. CI measures [Test262 and selected upstream WPT
+  application tests with scripting enabled; **M5 (modern sites)** was reached on 2026-12-21 on
+  Linux ([M5 verification](docs/M5_VERIFICATION.md), with its limits). CI measures [Test262 and selected upstream WPT
   pages](tests/conformance/README.md) through the script host and WebDriver Classic.
   The [100-page site corpus](tests/sites/) measures rendering against Chromium and checks
   interactions on local snapshots.
-  Timeline: M5 from February to April 2027 and M6 (Ferrite beta) from April to June 2027,
+  Timeline: M6 (Ferrite beta) from April to June 2027,
   estimated from the pace so far ([LONG_TERM_PLAN.md](docs/LONG_TERM_PLAN.md#pace-and-timeline)).
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
@@ -49,7 +50,7 @@ Last updated: 2026-12-20
 | `lode-net` | URL policy, origins, fetch types, limits, `data:` and `file:` loading, opt-in cookie jar (no transport of its own) | **Implemented** (minimal scope; 250 tests) |
 | `lode-js` | Boa evaluation gate (D11): bounded context, limits, benchmarks; phase 7 groundwork (event loop, DOM wrappers, core DOM bindings: interfaces, lookup, selectors, tree mutation, `DOMException`, D17). Wired into `lodestone` behind the opt-in `EngineConfig::scripting` (off by default, D16): classic scripts | **Partial** (648 tests; inline and external scripts, core DOM, timers, events, navigation, storage, Fetch and CSSOM basics) (see [docs/design/JS_GATE.md](docs/design/JS_GATE.md)) |
 | `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 427 tests) |
-| `lode-gpu` | wgpu compositor: CPU-rastered tiles composited on the GPU on a thread of its own, scrolling without painting, tiles kept across display lists (D13, steps 1–3) | **Partial** (90 tests; used by `lode-shell --window --gpu`) |
+| `lode-gpu` | wgpu compositor: CPU-rastered tiles composited on the GPU on a thread of its own, scrolling without painting, tiles kept across display lists (D13, steps 1–3) | **Partial** (91 tests; used by `lode-shell --window --gpu`) |
 | `lodestone` | Public embedding API | **Implemented** (minimal scope; 2393 tests) |
 | `lode-shell` | Test host (render a file to PNG, or show it in a window) | **Implemented** (minimal scope; 35 tests) |
 | `lode-fuzz` | Fuzzing entry points, generators and a stable-toolchain fuzz driver | **Implemented** (45 tests) |
@@ -100,6 +101,19 @@ the page again. Most scrollable boxes are scrolled there too, as layers of their
 Without a usable GPU it falls back to the CPU frame. It was checked the same way on lavapipe,
 with wheel input sent through XTest. Wheel handling in the window has not been
 exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
+
+### Read and select with the keyboard
+
+Press **F7** in either window to place a caret in the top document. Use
+the arrow keys or Home and End. Hold Shift to select. Ctrl or Meta with
+Home or End goes to the first or last selectable text. Press F7 again to
+turn the caret off and keep the selection. A new document starts with it
+off. Form controls, editors and focused frames keep their normal keys.
+
+Shift-click on text to extend the selection. Double-click and drag for
+whole words, or triple-click and drag for whole blocks. To keep selecting
+below or above the viewport, hold the pointer just inside its lower or
+upper edge. This scrolls the top page.
 
 ### Find in page
 

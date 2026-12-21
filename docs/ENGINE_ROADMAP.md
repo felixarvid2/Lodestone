@@ -16,8 +16,8 @@ Last updated: 2026-12-20
   against measured floors. Whole-suite WPT coverage remains open.
 - Conformance: html5lib 1877 pass; WPT CSS reftest subset 871 of 1000 (CI floor 869).
 - Test results (2026-12-17, Linux x86_64, Rust 1.97, `cargo test --workspace` on `main` at `9eb3c29`): 6280 passed, 0 failed, 13 ignored. Per crate: lode-css 1008, lode-dom 76, lode-fuzz 45, lode-html 135, lode-image 16, lode-js 648, lode-layout 1165, lode-net 250, lode-paint 427, lode-shell 35, lode-svg 8, lode-text 74, lodestone 2393.
-- The pace so far and the timeline it gives (M5 from February to April 2027, M6 from April to
-  June 2027) are in [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md#pace-and-timeline).
+- M5 (modern sites) was reached on 2026-12-21 ([M5 verification](M5_VERIFICATION.md)). The pace
+  so far and the timeline it gives (M6 from April to June 2027) are in [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md#pace-and-timeline).
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -2524,8 +2524,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   scale factor, so layout, `@media` (`width`, `resolution`), `vw`/`vh`, `srcset` density, raster and hit testing all use the effective scale and text is laid
   out again, not scaled. API coordinates are CSS px of the zoomed layout. The page scroll keeps its fraction of the document height; container
   offsets keep their CSS px and are clamped. The shell maps Ctrl+= / Ctrl++ / Ctrl+- (steps of 1.1) and Ctrl+0.
-  F9 in the ordinary window and `--readable` for viewport PNGs call
+  F9 in either window and `--readable` for viewport PNGs call
   [`View::fit_reading`](../crates/lodestone/src/reading.rs).
+  In isolated windows zoom survives reload and is limited to a combined scale of 0.25 to 8.
   Not supported: text-only zoom,
   per-site memory, pinch zoom, animation.
   (minimal scope; see [ENGINE_ARCHITECTURE.md](ENGINE_ARCHITECTURE.md))
@@ -2664,9 +2665,28 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `ViewEvent::CopyRequested` (no clipboard access); `View::selected_text()` (blocks and `<br>` are `\n`, soft
   wraps a space, collapsed white space stays collapsed). Painted as a translucent `#3390FF` highlight behind
   the glyphs (text colour unchanged); `::selection { color; background-color }`; `user-select: auto | none |
-  text` (`all` is invalid). Offsets are chars of a node's rendered text. Selection inside form fields is separate
-  (form controls part 4, below) and exclusive with it. Not done: auto-scroll while dragging, dragging to another window, list markers and generated content in the copy,
+  text | all` and `-webkit-user-select`. A press in selectable text under
+  `all` selects the outermost contiguous element with that used value.
+  Dragging into it or extending a keyboard selection includes the whole
+  unit. Explicit `none` descendants and inert content are skipped.
+  Offsets count characters of a node's rendered text. Form field selection is separate
+  (form controls part 4, below) and exclusive with it. Shift-click extends a
+  selection in its own document. Double- and triple-click drags keep whole
+  words and blocks in either direction. A top-document drag inside the
+  top or bottom 24 CSS px (at most one quarter of the viewport) scrolls
+  the page by up to 16 CSS px per frame at most 60 times a second.
+  Not done: drag scrolling inside nested scrollports and frames, dragging to another window, list markers and generated content in the copy,
   paragraph spacing in the copy, bidi-aware visual selection across runs of a mixed line.
+  Caret browsing (**partial**) uses the top document's rendered text and
+  the existing 250,000 fragment selection limit. F7 and `View::set_caret_browsing`
+  toggle a steady caret. Horizontal steps follow logical graphemes within
+  a fragment, Ctrl or Meta steps by Unicode word segments. Up and Down
+  target the nearest boundary to the preferred column on the next line
+  with text. Home and End use the line or, with Ctrl or Meta, the document.
+  Shift extends a range. Movement reveals the destination through enclosing
+  scroll containers. Inert text is skipped. The mode resets on document
+  replacement. Cross-frame movement, vertical writing, visual bidi movement
+  and grapheme clusters split between fragments are outside this subset.
   Find in page: **Implemented** (partial, `crates/lodestone/src/find.rs`). `View::find(query, FindOptions)` ->
   `FindResult { matches, active }`, `find_next`, `find_previous` (wrap-around), `stop_finding`. Searches the
   rendered text (collapsed white space, `text-transform` applied, a soft wrap is a space) per block; matches span

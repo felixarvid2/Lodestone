@@ -2008,6 +2008,40 @@ fn scroll_keys_for_a_focused_element_in_a_box_glide_the_box_then_the_page() {
 }
 
 #[test]
+fn a_box_glides_to_the_offset_script_asked_for() {
+    let mut v = view(320, 240, 1.0, BOX_PAGE);
+    let (t, commit, _) = thread_for(&mut v);
+    let scene = commit.scene.clone();
+    let layer = (0..scene.plan().layers.len())
+        .find_map(|i| scene.scroll_layer(i))
+        .expect("a scroll layer");
+    let (node, max) = (layer.node, scene.scroll_box_max(layer).1);
+    t.commit(commit);
+    complete_frame(&t, 0, &mut Vec::new());
+    // The box glides to the offset, step by step, and the page stays.
+    t.glide_box_to(node, 0, 90);
+    let mut steps = Vec::new();
+    while steps.last() != Some(&90) {
+        let (n, y, _) = box_scrolled(&t);
+        assert_eq!(n, node);
+        steps.push(y);
+    }
+    assert!(
+        steps.len() > 1 && steps.windows(2).all(|w| w[0] < w[1]),
+        "{steps:?}"
+    );
+    // Back up, and past its end only as far as the end.
+    t.glide_box_to(node, 0, 30);
+    while box_scrolled(&t).1 != 30 {}
+    t.glide_box_to(node, 0, 1_000_000);
+    while box_scrolled(&t).1 != max {}
+    // A box the scene does not have moves nothing.
+    t.glide_box_to(lode_gpu::NodeId::alias(9_999), 0, 40);
+    t.redraw();
+    complete_frame(&t, 0, &mut Vec::new());
+}
+
+#[test]
 fn a_scroll_layer_keeps_its_tiles_when_the_view_scrolls_the_box() {
     let mut v = view(320, 240, 1.0, BOX_PAGE);
     let (scene, vp, fonts) = scene_of(&mut v);
@@ -2233,6 +2267,13 @@ fn a_smooth_wheel_glides_to_its_offset_and_a_second_one_adds_to_it() {
     t.smooth_scroll_by(-10_000);
     complete_frame(&t, 0, &mut scrolled);
     assert_eq!(scrolled.last(), Some(&0));
+    // So does a smooth scroll script asked for, to its target, step by step.
+    scrolled.clear();
+    t.glide_to(180);
+    complete_frame(&t, 180, &mut scrolled);
+    assert_eq!(scrolled.last(), Some(&180));
+    assert!(scrolled.len() > 1, "{scrolled:?}");
+    assert!(scrolled.windows(2).all(|w| w[0] < w[1]), "{scrolled:?}");
 }
 
 #[test]

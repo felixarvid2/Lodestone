@@ -27,6 +27,11 @@ python -B tests/sites/run.py target/release/lode-webdriver --pilot
 python -B tests/sites/run.py target/release/lode-webdriver
 ```
 
+For an independent check of Classic element screenshots, run
+`python -B tests/sites/elements.py target/release/lode-webdriver`. This compares
+one heading or header inside each of the 100 viewports against a crop of the
+full screenshot, including alpha. It does not update the baseline.
+
 Replay needs only loopback access. The server serves an in-memory archive
 (capped at 32 MiB uncompressed) on an ephemeral port. The WebDriver transport
 only connects to that port on loopback. Each navigation starts a fresh View
@@ -147,6 +152,13 @@ pending resources per step. Only use the reviewed corpus with this harness.
 Scores, PNGs and both input reports go to `site-results/isolated`. The
 [review CSV](m5-review.csv) records a separate inspection of the first
 viewport. It is not a script that assigns readability from a similarity score.
+
+The broker also checks F7-style caret browsing on all 100 pages without
+instrumentation. Ctrl+Home and Ctrl+End go to opposite document edges.
+Shift+Arrow must produce a nonempty selection and a plain arrow must
+collapse it. Ctrl+C is checked through the copy event, with no system
+clipboard access. The test does not check the identity of
+the first or last glyph.
 
 ### Optional reading reflow
 

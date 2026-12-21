@@ -82,6 +82,30 @@ fn mandatory_page_snaps_after_wheel_and_arrow_keys() {
 }
 
 #[test]
+fn a_wheel_step_shorter_than_half_the_gap_moves_on_to_the_next_position() {
+    let blocks = PAGE_BLOCKS
+        .replace("%1", "mandatory")
+        .replace("height:60px", "height:100px");
+    let mut v = view(&blocks);
+    // 40 px is nearer to a (0) than to b (100), but the wheel goes down: b.
+    wheel_y(&mut v, 40.0);
+    assert_eq!(v.scroll_y(), 100.0);
+    wheel_y(&mut v, 40.0);
+    assert_eq!(v.scroll_y(), 200.0);
+    // And back up.
+    wheel_y(&mut v, -40.0);
+    assert_eq!(v.scroll_y(), 100.0);
+    // A box too.
+    let mut v = view(
+        &CONTAINER
+            .replace("%1", "")
+            .replace("height:60px", "height:100px"),
+    );
+    wheel(&mut v, 10.0, 10.0, 0.0, 30.0);
+    assert_eq!(offset(&mut v, "box"), Some((0.0, 80.0)));
+}
+
+#[test]
 fn proximity_page_snaps_only_within_the_threshold() {
     let html = "<!DOCTYPE html><style>body{margin:0}\
         html{scroll-snap-type:y proximity}\

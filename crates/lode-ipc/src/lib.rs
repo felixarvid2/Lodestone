@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, ErrorKind::InvalidData, Read, Write};
 
-const MAGIC: [u8; 4] = *b"LD\0\x05";
+const MAGIC: [u8; 4] = *b"LD\0\x06";
 pub const MAX_META: usize = 64 * 1024;
 pub const MAX_BODY: usize = 16 << 20;
 pub const MAX_PIXELS: usize = 16 << 20;
@@ -128,7 +128,9 @@ pub enum Message {
     Advance(bool),
     QueryFocus,
     QueryCapture,
+    ToggleCaret,
     FitReading,
+    Zoom(f32),
     Captured(bool),
     Focused {
         id: Option<u64>,
@@ -149,6 +151,7 @@ pub enum Message {
         landlock: bool,
     },
     Open {
+        zoom: f32,
         url: String,
         size: Size,
         local: bool,
@@ -176,6 +179,7 @@ pub enum Message {
     Refused,
     // Events are plain text. The broker decides what, if anything, to display.
     Update {
+        zoom: f32,
         find: Option<FindCount>,
         title: String,
         events: String,
@@ -194,6 +198,7 @@ impl Message {
     fn check(&self, len: usize) -> io::Result<()> {
         match self {
             Self::Open {
+                zoom,
                 url,
                 size,
                 local,
@@ -203,7 +208,9 @@ impl Message {
                 ..
             } => {
                 size.bytes()?;
-                if (*remote && *local)
+                if !(0.25..=5.).contains(zoom)
+                    || (container.is_some() && *zoom != 1.)
+                    || (*remote && *local)
                     || (!ancestors.is_empty() && container.is_none())
                     || ancestors.len() >= MAX_SURFACES
                     || ancestors.iter().any(|a| a.len() > MAX_URL)
@@ -229,6 +236,9 @@ impl Message {
             }
             _ if len != 0 => return Err(bad()),
             Self::Find(Find::Select(i)) if !(1..=1000).contains(i) => return Err(bad()),
+            Self::Zoom(z) | Self::Update { zoom: z, .. } if !(0.25..=5.).contains(z) => {
+                return Err(bad());
+            }
             Self::Find(Find::Set { query, .. })
                 if query.chars().count() > MAX_QUERY || query.chars().any(char::is_control) =>
             {
@@ -377,6 +387,7 @@ mod tests {
             assert!(command.check(0).is_err());
         }
         let open = |n| Message::Open {
+            zoom: 1.,
             url: "https://owner.example/".into(),
             size: s.size,
             local: false,
@@ -470,7 +481,7 @@ mod tests {
             .bytes()
             .is_err()
         );
-        assert!(receive(&b"LD\0\x05\xff\xff\xff\xff"[..]).is_err());
+        assert!(receive(&b"LD\0\x06\xff\xff\xff\xff"[..]).is_err());
     }
 }
 
@@ -489,6 +500,7 @@ fn find_queries_and_reports_have_bounds() {
     assert!(set("a\nb".into()).check(0).is_err());
     assert!(set("x".into()).check(1).is_err());
     let report = |active, total| Message::Update {
+        zoom: 1.,
         find: Some((active, total)),
         title: String::new(),
         events: String::new(),
@@ -505,4 +517,19 @@ fn find_queries_and_reports_have_bounds() {
     for (active, total) in [(0, 1), (1, 0), (2, 1), (1, 1001)] {
         assert!(report(active, total).check(0).is_err());
     }
+}
+
+#[test]
+fn zoom_requires_a_bounded_finite_factor_and_no_payload() {
+    for z in [0.25, 1., 1.1, 1.5, 5.] {
+        let msg = Message::Zoom(z);
+        let mut bytes = vec![];
+        send(&mut bytes, &msg, &[]).unwrap();
+        assert_eq!(receive(bytes.as_slice()).unwrap().0, msg);
+        assert!(msg.check(1).is_err());
+    }
+    for z in [f32::NAN, f32::INFINITY, 0.249, 5.001, -1.] {
+        assert!(Message::Zoom(z).check(0).is_err());
+    }
+    assert!(receive(&b"LD\0\x05\x06\0\0\0\0\0\0\0\"Tick\""[..]).is_err());
 }

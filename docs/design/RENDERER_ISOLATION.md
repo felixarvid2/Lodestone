@@ -58,7 +58,7 @@ syscall filter applies even when the kernel lacks Landlock.
 
 - Address space up to 2 GiB including the 256 MiB View stack, 32 file
   descriptors, zero-sized core and regular-file writes. Lower host limits stay.
-- IPC v5 begins with `LD 00 05` and two little-endian u32 lengths. Typed
+- IPC v6 begins with `LD 00 06` and two little-endian u32 lengths. Typed
   JSON metadata is at most 64 KiB. URLs are at most 8192 bytes. A local
   document or response is at most 16 MiB, with up to 256 response headers.
   Frames must exactly match their declared RGBA size, at most 16,777,216
@@ -68,6 +68,15 @@ syscall filter applies even when the kernel lacks Landlock.
   the parent polls pending top-view resources for up to five seconds by
   default. Explicit `--wait` takes precedence. The per-command deadline
   still applies to an exchange that has already started.
+- Ctrl+= / Ctrl++ and Ctrl+- reflow the top document in steps of 1.1.
+  Ctrl+0 resets zoom. The broker keeps zoom across a restart or navigation
+  in this window. It accepts 0.25 to 5 with combined scale 0.25 to 8, the
+  range a child viewport can reproduce. F9 and --readable only try a
+  reflow from 100% when both presets fit. Only a response to this request
+  may report a changed zoom of 110% or 150%. The broker requires child
+  surfaces to use the combined scale and still enforces the 4 MiB limit
+  per surface. Pointer coordinates and pixel deltas are converted in queue
+  order. Line deltas remain in CSS units.
 - The native find dialog owns its input. Only the top renderer receives
   a find command (at most 256 Unicode scalars, no control characters).
   It sees the query, so avoid sensitive input. The broker never forwards

@@ -1,7 +1,8 @@
 # M5 verification on Linux
 
 The [modern sites milestone](COMPETITIVE_ENGINE_PLAN.md) meets its 80-page
-target on version 1 of the controlled corpus. This assessment applies to
+target on version 1 of the controlled corpus. On this evidence the owner
+declared M5 reached on 2026-12-21; the limits below still apply. This assessment applies to
 the specified desktop viewport and local tasks. Live services and general
 browsing safety remain unverified.
 

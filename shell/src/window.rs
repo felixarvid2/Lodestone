@@ -83,6 +83,7 @@ struct Shared {
 
 /// What the view had to say after a batch of operations (what `sync_events` reads).
 struct Report {
+    caret: bool,
     find: Option<lode_ipc::FindCount>,
     next_wakeup: Option<Instant>,
     title: String,
@@ -95,6 +96,7 @@ impl Report {
     fn of(view: &mut View) -> Report {
         let status = view.pump(Instant::now());
         Report {
+            caret: view.caret_browsing(),
             find: crate::find::count(view),
             next_wakeup: status.next_wakeup,
             title: view.title().unwrap_or_default(),
@@ -396,6 +398,7 @@ fn show(mut view: WindowView, options: &crate::Options) -> Result<(), String> {
         }))
     });
     let mut app = App {
+        caret: false,
         find: Default::default(),
         proxy: event_loop.create_proxy(),
         view,
@@ -433,6 +436,7 @@ fn cpu_presenter(window: &Arc<Window>) -> Result<Presenter, String> {
 }
 
 struct App {
+    caret: bool,
     find: crate::find::Dialog,
     proxy: winit::event_loop::EventLoopProxy<Wake>,
     view: WindowView,
@@ -493,7 +497,9 @@ impl App {
 
     fn apply_report(&mut self, report: Report) {
         self.find.report(report.find);
+        self.caret = report.caret;
         let Report {
+            caret: _,
             find: _,
             next_wakeup,
             title,
@@ -526,6 +532,11 @@ impl App {
             eprintln!("lode-shell: {e}");
         }
         if let Some(gfx) = &self.gfx {
+            let title = if self.caret {
+                format!("{title} [Caret browsing]")
+            } else {
+                title
+            };
             gfx.window.set_title(&format!("{title} \u{2014} Lodestone"));
             // A worker commits to the compositor by itself after each batch.
             let worker_commits =
@@ -632,6 +643,12 @@ impl App {
             Key::Character(c) if ctrl && c.eq_ignore_ascii_case("q") => event_loop.exit(),
             Key::Character(c) if ctrl && c.eq_ignore_ascii_case("r") => self.reload(),
             Key::Named(NamedKey::F5) => self.reload(),
+            Key::Named(NamedKey::F7) => {
+                self.caret = !self.caret;
+                self.view
+                    .post(|v| v.set_caret_browsing(!v.caret_browsing()));
+                self.sync_events();
+            }
             Key::Named(NamedKey::F9) => {
                 self.view.post(|v| {
                     v.fit_reading();
@@ -674,7 +691,13 @@ impl App {
                     text: c.to_string(),
                 });
             }
-            Key::Named(named) if self.compositor_key(*named) => {}
+            Key::Named(named)
+                if !(self.caret
+                    && matches!(
+                        named,
+                        NamedKey::ArrowUp | NamedKey::ArrowDown | NamedKey::Home | NamedKey::End
+                    ))
+                    && self.compositor_key(*named) => {}
             Key::Named(named) => {
                 let key = match named {
                     NamedKey::Backspace => EngineKey::Backspace,
@@ -740,7 +763,7 @@ impl App {
             NamedKey::ArrowUp if !shift => KeyScroll::Lines(-1.0),
             NamedKey::PageDown if !shift => KeyScroll::Pages(1.0),
             NamedKey::PageUp if !shift => KeyScroll::Pages(-1.0),
-            NamedKey::Space => KeyScroll::Pages(if shift { -1.0 } else { 1.0 }),
+            NamedKey::Space => KeyScroll::Space(if shift { -1.0 } else { 1.0 }),
             NamedKey::Home if !shift => KeyScroll::Edge { end: false },
             NamedKey::End if !shift => KeyScroll::Edge { end: true },
             _ => return false,
@@ -840,7 +863,7 @@ pub(crate) fn blit(
 const ZOOM_STEP: f32 = 1.1;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum ZoomCommand {
+pub(crate) enum ZoomCommand {
     In,
     Out,
     Reset,
@@ -849,7 +872,7 @@ enum ZoomCommand {
 impl ZoomCommand {
     /// The zoom after the command; values within 1% of 1.0 snap to 1.0 so the steps return
     /// to exactly 100%. The engine clamps to its limits.
-    fn apply(self, zoom: f32) -> f32 {
+    pub(crate) fn apply(self, zoom: f32) -> f32 {
         let next = match self {
             ZoomCommand::In => zoom * ZOOM_STEP,
             ZoomCommand::Out => zoom / ZOOM_STEP,
@@ -860,7 +883,7 @@ impl ZoomCommand {
 }
 
 /// Ctrl+= or Ctrl++ (zoom in), Ctrl+- (out), Ctrl+0 (reset), without Alt.
-fn zoom_command(key: &str, ctrl: bool, alt: bool) -> Option<ZoomCommand> {
+pub(crate) fn zoom_command(key: &str, ctrl: bool, alt: bool) -> Option<ZoomCommand> {
     if !ctrl || alt {
         return None;
     }
@@ -985,6 +1008,8 @@ impl ApplicationHandler<Wake> for App {
                 let size = gfx.window.inner_size();
                 if let Presenter::Gpu(gpu) = &gfx.presenter {
                     self.view.set_committer(Some(gpu.committer()));
+                    // Smooth scrolls of the page that script asks for glide on the thread.
+                    self.view.call(|v| v.set_compositor_glides(true));
                 }
                 self.gfx = Some(gfx);
                 self.resize(size);
@@ -1065,7 +1090,10 @@ impl ApplicationHandler<Wake> for App {
                     },
                 });
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed
+                    && !(event.repeat && event.logical_key == Key::Named(NamedKey::F7)) =>
+            {
                 self.key(&event.logical_key, event_loop);
             }
             _ => {}
@@ -1076,6 +1104,22 @@ impl ApplicationHandler<Wake> for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_focused_field_keeps_its_keys_but_page_down_scrolls_on_the_compositor() {
+        let field = lodestone::ScrollKeys {
+            arrows: true,
+            space: true,
+            ends: true,
+            pages: false,
+        };
+        assert!(KeyScroll::Lines(1.0).taken_by(field));
+        assert!(KeyScroll::Space(1.0).taken_by(field));
+        assert!(KeyScroll::Edge { end: true }.taken_by(field));
+        assert!(!KeyScroll::Pages(1.0).taken_by(field));
+        let none = lodestone::ScrollKeys::default();
+        assert!(!KeyScroll::Space(-1.0).taken_by(none));
+    }
 
     #[test]
     fn a_nearly_vertical_wheel_scrolls_vertically() {

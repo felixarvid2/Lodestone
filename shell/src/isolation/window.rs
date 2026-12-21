@@ -60,6 +60,26 @@ type Latest = Arc<Mutex<Option<(String, Frame, Option<lode_ipc::FindCount>)>>>;
 enum Command {
     Send(Message),
     Reload,
+    Zoom(crate::window::ZoomCommand),
+    Pointer(Input),
+    ScrollLines(f32, f32, f32, f32),
+}
+
+// Keep coordinates physical until earlier resize and zoom commands have
+// completed. A stationary mouse must also point at the reflowed content.
+fn css_pointer(mut event: Input, scale: f32) -> Input {
+    match &mut event {
+        Input::Move(x, y) | Input::Button { x, y, .. } | Input::Wheel(x, y, ..) => {
+            *x /= scale;
+            *y /= scale;
+        }
+        _ => {}
+    }
+    if let Input::Wheel(_, _, dx, dy) = &mut event {
+        *dx /= scale;
+        *dy /= scale;
+    }
+    event
 }
 struct App {
     find: crate::find::Dialog,
@@ -90,7 +110,11 @@ impl App {
         Ok(())
     }
     fn input(&self, e: Input) {
-        let _ = self.tx.try_send(Command::Send(Message::Input(e)));
+        let cmd = match e {
+            Input::Move(..) | Input::Button { .. } | Input::Wheel(..) => Command::Pointer(e),
+            _ => Command::Send(Message::Input(e)),
+        };
+        let _ = self.tx.try_send(cmd);
     }
     fn mods(&self) -> u8 {
         u8::from(self.modifiers.control_key())
@@ -163,7 +187,7 @@ impl ApplicationHandler<Result<(), String>> for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.cursor = (position.x as f32 / scale, position.y as f32 / scale);
+                self.cursor = (position.x as f32, position.y as f32);
                 self.input(Input::Move(self.cursor.0, self.cursor.1));
             }
             WindowEvent::CursorLeft { .. } => self.input(Input::Leave),
@@ -183,16 +207,41 @@ impl ApplicationHandler<Result<(), String>> for App {
                     modifiers,
                 });
             }
-            WindowEvent::MouseWheel { delta, .. } => {
-                let (dx, dy) = match delta {
-                    MouseScrollDelta::LineDelta(dx, dy) => (-dx * 40., -dy * 40.),
-                    MouseScrollDelta::PixelDelta(p) => (-p.x as f32 / scale, -p.y as f32 / scale),
-                };
-                self.input(Input::Wheel(x, y, dx, dy));
-            }
+            WindowEvent::MouseWheel { delta, .. } => match delta {
+                MouseScrollDelta::LineDelta(dx, dy) => {
+                    let _ = self.tx.try_send(Command::ScrollLines(x, y, dx, dy));
+                }
+                MouseScrollDelta::PixelDelta(p) => {
+                    self.input(Input::Wheel(x, y, -p.x as f32, -p.y as f32))
+                }
+            },
             WindowEvent::KeyboardInput { event, .. } => {
                 let pressed = event.state.is_pressed();
+                if let Key::Character(c) = &event.logical_key
+                    && let Some(cmd) = crate::window::zoom_command(
+                        c,
+                        self.modifiers.control_key(),
+                        self.modifiers.alt_key(),
+                    )
+                {
+                    if pressed {
+                        let _ = self.tx.try_send(Command::Zoom(cmd));
+                    }
+                    return;
+                }
                 let key = match event.logical_key {
+                    Key::Named(NamedKey::F7) => {
+                        if pressed && !event.repeat {
+                            let _ = self.tx.try_send(Command::Send(Message::ToggleCaret));
+                        }
+                        return;
+                    }
+                    Key::Named(NamedKey::F9) => {
+                        if pressed && !event.repeat {
+                            let _ = self.tx.try_send(Command::Send(Message::FitReading));
+                        }
+                        return;
+                    }
                     Key::Named(NamedKey::Escape) if pressed => {
                         el.exit();
                         return;
@@ -259,10 +308,15 @@ pub(super) fn run(source: Source, settings: Settings, gpu: bool) -> Result<(), S
                 let mut session = Session::new(source, settings)?;
                 loop {
                     let frame = session.frame()?;
+                    let title = if session.zoom == 1. {
+                        session.title.clone()
+                    } else {
+                        format!("{:.0}% — {}", session.zoom * 100., session.title)
+                    };
                     if latest
                         .lock()
                         .unwrap()
-                        .replace((session.title.clone(), frame, session.find))
+                        .replace((title, frame, session.find))
                         .is_none()
                         && wake.send_event(Ok(())).is_err()
                     {
@@ -279,6 +333,24 @@ pub(super) fn run(source: Source, settings: Settings, gpu: bool) -> Result<(), S
                     };
                     match cmd {
                         Command::Reload => session.start()?,
+                        Command::Zoom(cmd) => {
+                            let z = cmd.apply(session.zoom).clamp(0.25, 5.);
+                            if session.accepts_zoom(z) && z != session.zoom {
+                                session.step(Message::Zoom(z))?;
+                            }
+                        }
+                        Command::Pointer(e) => {
+                            session.step(Message::Input(css_pointer(e, session.scale())))?
+                        }
+                        Command::ScrollLines(x, y, dx, dy) => {
+                            let scale = session.scale();
+                            session.step(Message::Input(Input::Wheel(
+                                x / scale,
+                                y / scale,
+                                -dx * 40.,
+                                -dy * 40.,
+                            )))?;
+                        }
                         Command::Send(msg) => session.step(msg)?,
                     }
                 }
@@ -293,4 +365,24 @@ pub(super) fn run(source: Source, settings: Settings, gpu: bool) -> Result<(), S
     drop(app.tx);
     worker.join().map_err(|_| "renderer broker stopped")?;
     result.and(app.error.map_or(Ok(()), Err))
+}
+
+#[test]
+fn pointer_and_pixel_deltas_follow_queued_zoom() {
+    assert_eq!(
+        css_pointer(Input::Move(15., 30.), 1.5),
+        Input::Move(10., 20.)
+    );
+    assert_eq!(
+        css_pointer(Input::Wheel(15., 30., -3., 6.), 3.),
+        Input::Wheel(5., 10., -1., 2.)
+    );
+    let press = |x, y| Input::Button {
+        x,
+        y,
+        down: true,
+        button: 0,
+        modifiers: 1,
+    };
+    assert_eq!(css_pointer(press(15., 30.), 0.5), press(30., 60.));
 }

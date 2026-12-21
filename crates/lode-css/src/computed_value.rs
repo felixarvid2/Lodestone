@@ -2038,6 +2038,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             UserSelect::Auto => "auto",
             UserSelect::None => "none",
             UserSelect::Text => "text",
+            UserSelect::All => "all",
         }
         .into()
     }),

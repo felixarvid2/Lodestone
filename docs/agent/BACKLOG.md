@@ -1120,9 +1120,9 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   rendered text), press/drag, double-click word (UAX #29) and triple-click block, Ctrl/Meta+A,
   Ctrl/Meta+C as `ViewEvent::CopyRequested`, `View::selected_text` / `has_selection` /
   `select_all` / `clear_selection`, highlight `#3390FF` at 0.4 alpha behind the glyphs,
-  `::selection` (`color`, `background-color`), `user-select: auto | none | text`; the shell
-  forwards Ctrl+A and Ctrl+C. Not done: selection in form fields, Shift+arrows, auto-scroll while
-  dragging, drag and drop, `user-select: all`, the OS clipboard in the shell, list markers and
+  `::selection` (`color`, `background-color`), `user-select: auto | none | text | all`, Shift-click,
+  word and block drags, page edge scrolling and F7 caret browsing with Shift+arrows.
+  Remaining gaps include drag scrolling inside frames, the OS clipboard in the shell, list markers and
   generated content in copied text, visual-order highlight across mixed bidi runs.
 - [x] `@font-face`, part 2: WOFF2 (Brotli, transformed `glyf`/`loca`/`hmtx`) with
   caps and a fuzz target.

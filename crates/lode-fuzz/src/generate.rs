@@ -2612,11 +2612,12 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
         url: "https://child.example/".into(),
         sandbox: Some("allow-scripts".into()),
     };
-    let (message, body) = match rng.below(19) {
+    let (message, body) = match rng.below(20) {
         18 => (
             Message::Find(lode_ipc::Find::Select(1 + rng.below(1000) as u16)),
             vec![],
         ),
+        19 => (Message::Zoom((1 + rng.below(20)) as f32 * 0.25), vec![]),
         17 => (
             Message::Find(lode_ipc::Find::Set {
                 query: "Lodestone".repeat(rng.below(29) as usize),
@@ -2641,6 +2642,7 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
         ),
         12 => (
             Message::Open {
+                zoom: 1.,
                 url: "https://owner.example/".into(),
                 size,
                 local: false,

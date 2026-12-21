@@ -305,10 +305,12 @@ impl View {
 
     fn pointer_move(&mut self, x: f32, y: f32) {
         if self.scrollbar_dragging() {
+            self.sel_input.pause_scroll();
             self.scrollbar_drag(x, y);
             return;
         }
         if self.over_scrollbar(x, y) {
+            self.sel_input.pause_scroll();
             self.update_boundaries(None, (x, y));
             // A scrollbar is no link or text: the default cursor, nothing hovered.
             self.set_hover(None);
@@ -323,6 +325,7 @@ impl View {
                 .filter(|(p, _, _)| p.is_empty())
                 .map(|(_, n, _)| n);
             if self.move_drag(hit, (x, y)) {
+                self.selection_release(PointerButton::Primary);
                 return;
             }
         }
@@ -354,6 +357,9 @@ impl View {
     }
 
     fn pointer_down(&mut self, x: f32, y: f32, button: PointerButton, modifiers: Modifiers) {
+        // Retire any interrupted selection gesture, even if a scrollbar
+        // or a canceled mousedown takes this new primary press.
+        self.selection_release(button);
         // A scrollbar is above the content: the press is its own, whatever is under it.
         if self.scrollbar_press(x, y, button == PointerButton::Primary) {
             self.pointer.press = None;
@@ -398,7 +404,11 @@ impl View {
             return;
         }
         if pressed {
-            self.selection_press(x, y, button, target.as_ref());
+            let extend = modifiers.shift
+                && target
+                    .as_ref()
+                    .is_some_and(|t| t.link.is_none() && t.frame_link.is_none());
+            self.selection_press(x, y, button, target.as_ref(), extend);
             self.focus_for_press(
                 target.as_ref().map(|t| t.element),
                 target.as_ref().and_then(|t| t.frame.as_ref()),

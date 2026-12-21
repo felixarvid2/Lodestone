@@ -289,8 +289,8 @@ fn service_rejects_foreign_requests_even_without_a_broker() {
 fn renderer_rejects_truncated_or_oversized_packets() {
     use lode_ipc::{Message, receive};
     for packet in [
-        &b"LD\0\x05\xff\xff\xff\xff"[..],
-        &b"LD\0\x05\x06\0\0\0\0\0\0\0\"Ti"[..],
+        &b"LD\0\x06\xff\xff\xff\xff"[..],
+        &b"LD\0\x06\x06\0\0\0\0\0\0\0\"Ti"[..],
     ] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_lode-shell"))
             .arg("--renderer-process")
@@ -884,11 +884,16 @@ fn corpus_input() {
             };
             let mut input = |event| s.step(Message::Input(event)).unwrap();
             match fields.as_slice() {
-                ["key", key] => {
+                ["caret"] => s.step(Message::ToggleCaret).unwrap(),
+                [mode @ ("key" | "shift" | "ctrl"), key] => {
                     for pressed in [true, false] {
                         input(Input::Key {
                             key: key.to_string(),
-                            modifiers: 0,
+                            modifiers: match *mode {
+                                "ctrl" => 1,
+                                "shift" => 2,
+                                _ => 0,
+                            },
                             pressed,
                         });
                     }
@@ -1247,4 +1252,137 @@ fn indexed_find_snapshots_agree_and_invalid_index_never_writes() {
     for path in [a, b, html] {
         fs::remove_file(path).unwrap();
     }
+}
+
+#[test]
+fn isolated_zoom_reflows_and_restores_across_restart() {
+    use lode_ipc::{Message, Size};
+    let size = Size {
+        width: 240,
+        height: 100,
+        scale: 1.5,
+    };
+    let settings = broker::Settings {
+        executable: env!("CARGO_BIN_EXE_lode-shell").into(),
+        size,
+        remote: false,
+        scripts: false,
+        events: false,
+        window: true,
+        full: false,
+        network: false,
+    };
+    let source = broker::Source {
+        url: lodestone::Url::parse("file:///document.html").unwrap(),
+        local: Some(br"<!doctype html><style>body{background:blue}@media(max-width:100px){body{background:lime}}</style><body>".to_vec()),
+    };
+    let mut s = broker::Session::new(source, settings).unwrap();
+    let blue = [0, 0, 255, 255];
+    let green = [0, 255, 0, 255];
+    assert_eq!(pixel(&s.frame().unwrap(), 40, 40), blue);
+    for z in [0., f32::NAN, 5.1] {
+        assert!(s.step(Message::Zoom(z)).is_err());
+        assert_eq!(s.scale(), 1.5);
+    }
+    s.step(Message::Zoom(2.)).unwrap();
+    assert_eq!(s.scale(), 3.);
+    assert_eq!(pixel(&s.frame().unwrap(), 40, 40), green);
+    s.step(Message::FitReading).unwrap();
+    assert_eq!(s.zoom, 2.);
+    s.start().unwrap();
+    assert_eq!(pixel(&s.frame().unwrap(), 40, 40), green);
+    s.step(Message::Resize(Size { width: 360, ..size }))
+        .unwrap();
+    assert_eq!(pixel(&s.frame().unwrap(), 40, 40), blue);
+    s.step(Message::Resize(size)).unwrap();
+    assert_eq!(pixel(&s.frame().unwrap(), 40, 40), green);
+    s.step(Message::Zoom(1.)).unwrap();
+    assert_eq!(pixel(&s.frame().unwrap(), 40, 40), blue);
+}
+
+#[test]
+fn isolated_zoom_scales_remote_frames_and_preserves_input() {
+    use lode_ipc::Message;
+    let child = fixture(
+        r#"<body style="background:lime"><script>
+        document.addEventListener('click',()=>parent.postMessage('clicked','*'))
+        </script>"#
+            .into(),
+    );
+    let owner = fixture(format!(
+        r#"{}<script>
+        addEventListener('message', e=>document.title=e.data);
+        </script>"#,
+        embed(&child, "")
+    ));
+    let mut s = remote(owner);
+    advance(&mut s);
+    assert_eq!(pixel(&s.frame().unwrap(), 15, 15), [0, 255, 0, 255]);
+    s.step(Message::Zoom(2.)).unwrap();
+    advance(&mut s);
+    let frame = s.frame().unwrap();
+    assert_eq!(pixel(&frame, 15, 15), [255; 4]);
+    assert_eq!(pixel(&frame, 30, 30), [0, 255, 0, 255]);
+    press(&mut s, 7.5, 7.5);
+    assert_ne!(s.title, "clicked");
+    press(&mut s, 15., 15.);
+    assert_eq!(s.title, "clicked");
+    s.step(Message::Zoom(1.)).unwrap();
+    advance(&mut s);
+    assert_eq!(pixel(&s.frame().unwrap(), 15, 15), [0, 255, 0, 255]);
+}
+
+#[test]
+fn isolated_reading_reflows_a_page_with_a_remote_frame() {
+    use lode_ipc::{Message, Size};
+    let child = fixture(r#"<body style="background:lime">"#.into());
+    let owner = fixture(format!(
+        r#"<!doctype html><style>
+        body,h1 {{margin:0}} h1 {{font-size:40px}}
+        div {{position:absolute; inset:0; transform:rotate(3deg); background:navy}}
+        @media (max-width:750px) {{ div {{display:none}} }}
+        </style><h1>Large print</h1><iframe style="border:0;width:90px;height:60px;position:absolute;left:100px;top:100px" src="{child}"></iframe><div></div>"#
+    ));
+    let mut s = remote(owner);
+    s.step(Message::Resize(Size {
+        width: 800,
+        height: 600,
+        scale: 1.,
+    }))
+    .unwrap();
+    advance(&mut s);
+    s.step(Message::FitReading).unwrap();
+    advance(&mut s);
+    assert_eq!(s.zoom, 1.1);
+    let f = s.frame().unwrap();
+    assert_eq!(pixel(&f, 105, 105), [255; 4]);
+    assert_eq!(pixel(&f, 115, 115), [0, 255, 0, 255]);
+}
+
+#[test]
+fn isolated_caret_is_a_host_command_and_respects_canceled_keys() {
+    use lode_ipc::{Input, Message};
+    let mut s=remote(fixture(r#"<title>start</title><p>abc</p><script>
+    addEventListener('keydown',e=>{document.title=e.key; if(e.key==='ArrowRight') e.preventDefault()});
+    </script>"#.into()));
+    advance(&mut s);
+    let initial = s.frame().unwrap().rgba;
+    s.step(Message::ToggleCaret).unwrap();
+    let start = s.frame().unwrap().rgba;
+    assert_eq!(s.title, "start");
+    assert!(start != initial);
+    let key = |key: &str| {
+        Message::Input(Input::Key {
+            key: key.into(),
+            modifiers: 0,
+            pressed: true,
+        })
+    };
+    s.step(key("ArrowRight")).unwrap();
+    assert_eq!(s.title, "ArrowRight");
+    assert!(s.frame().unwrap().rgba == start);
+    s.step(key("End")).unwrap();
+    assert!(s.frame().unwrap().rgba != start);
+    s.step(Message::ToggleCaret).unwrap();
+    assert!(s.frame().unwrap().rgba == initial);
 }
