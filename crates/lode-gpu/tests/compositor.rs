@@ -2235,3 +2235,86 @@ fn compositor_samples_a_transition_at_device_scale_in_paint_order() {
         );
     }
 }
+
+/// A banner across the page, a sticky sidebar, and blend and backdrop-filter boxes over the
+/// banner beside the sidebar (after it in paint order, so in a document layer above it).
+fn backdrop_page(banner: &str, left: u32) -> String {
+    format!(
+        r#"<!doctype html>
+<style>
+  body {{ margin: 0; font: 14px sans-serif; background: #f4f1ea }}
+  .banner {{ height: 140px; background: linear-gradient(90deg, {banner}, #26a) }}
+  .wrap {{ display: flex; align-items: flex-start }}
+  aside {{ position: sticky; top: 0; width: 90px; height: 120px; background: #c33 }}
+  main {{ flex: 1 }}
+  .row {{ height: 110px; margin: 8px; background: linear-gradient(#fc3, #f63) }}
+  .mul {{ position: absolute; top: 30px; left: {left}px; width: 120px; height: 160px;
+          background: #8c8; mix-blend-mode: multiply }}
+  .frost {{ position: absolute; top: 60px; left: 280px; width: 90px; height: 50px;
+            backdrop-filter: grayscale(1) brightness(1.3); border-radius: 8px }}
+</style>
+<div class=banner></div>
+<div class=wrap><aside>Side</aside><main>
+<div class=row></div><div class=row></div><div class=row></div><div class=row></div>
+<div class=row></div><div class=row></div></main></div>
+<div class=mul>Multiply</div><div class=frost></div>
+"#
+    )
+}
+
+#[test]
+fn a_blend_beside_a_sticky_sidebar_reads_the_layers_below_on_the_compositor() {
+    let mut v = view(400, 260, 1.0, &backdrop_page("#2a6", 150));
+    let (scene, vp, fonts) = scene_of(&mut v);
+    let kinds: Vec<_> = scene.plan().layers.iter().map(|l| l.kind).collect();
+    assert_eq!(scene.plan().mode, Mode::Threaded, "{kinds:?}");
+    assert!(kinds.contains(&LayerKind::Sticky), "{kinds:?}");
+    let backdrops: Vec<_> = scene
+        .plan()
+        .layers
+        .iter()
+        .map(|l| l.backdrop.len())
+        .collect();
+    assert!(backdrops.iter().sum::<usize>() >= 2, "{backdrops:?}");
+    let mut c = compositor();
+    c.set_tile_budget(1024);
+    c.set_scene(scene);
+    c.render(&fonts, vp, 4 * TILE_SIZE).unwrap();
+    let uploaded = c.stats().tiles_uploaded;
+    for dy in [0, 45, 130, 300] {
+        v.send_input(InputEvent::Wheel {
+            delta_y: dy as f32 - v.scroll_y(),
+        });
+        let reference = cpu(&mut v);
+        let at = Viewport { scroll_y: dy, ..vp };
+        let out = c.composite(at).unwrap();
+        assert!(out.missing.is_empty(), "scroll {dy}: {:?}", out.missing);
+        assert_same(&out.frame, &reference, 2, &format!("scroll {dy}"));
+        let scene = c.scene().unwrap().clone();
+        assert_exact(
+            &out.frame,
+            &scene,
+            &fonts,
+            at,
+            2,
+            &format!("exact, scroll {dy}"),
+        );
+    }
+    assert_eq!(c.stats().tiles_uploaded, uploaded);
+    // The banner changes colour: the blend's tiles over it are painted again even though the
+    // blend's own items did not change.
+    let mut w = view(400, 260, 1.0, &backdrop_page("#a26", 150));
+    let (changed, _, _) = scene_of(&mut w);
+    c.set_scene(changed.clone());
+    let out = c.render(&fonts, vp, 0).unwrap();
+    assert!(out.missing.is_empty());
+    assert_exact(&out.frame, &changed, &fonts, vp, 2, "a new banner");
+    // Over the sidebar's column the blend would read a layer that moves: the main thread
+    // paints the page.
+    let mut over = view(400, 260, 1.0, &backdrop_page("#2a6", 40));
+    let (scene, _, _) = scene_of(&mut over);
+    assert_eq!(
+        scene.plan().mode,
+        Mode::MainThread(MainThreadReason::BlendAcrossLayers)
+    );
+}

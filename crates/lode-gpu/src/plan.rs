@@ -50,7 +50,7 @@ pub enum LayerKind {
 }
 
 /// One compositor layer: a range of display items painted onto a surface of their own.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Layer {
     /// How the layer moves.
     pub kind: LayerKind,
@@ -63,6 +63,10 @@ pub struct Layer {
     /// `PushClipPath` items around a scroll layer, outermost first), which it is painted in
     /// (`lode_paint::RasterScope::opens`).
     pub opens: Vec<usize>,
+    /// The bounds (document CSS px) of the blend and backdrop-filter groups of a document layer
+    /// above other layers: what is behind them is partly in the document layers below, which
+    /// the layer's tiles there are painted over (`Scene::raster`). Empty for the others.
+    pub backdrop: Vec<lode_layout::Rect>,
 }
 
 /// Why a page must be painted on the main thread for each scroll offset.
@@ -76,7 +80,8 @@ pub enum MainThreadReason {
     NestedSticky,
     /// A `background-attachment: fixed` layer.
     FixedBackground,
-    /// A `mix-blend-mode` or `backdrop-filter` group above a fixed layer.
+    /// A `mix-blend-mode` or `backdrop-filter` group above a fixed, sticky or scroll layer that
+    /// can paint under it, or inside a transform or one of those layers.
     BlendAcrossLayers,
     /// Groups that do not open and close in order.
     Unbalanced,
@@ -94,7 +99,7 @@ pub enum Mode {
 }
 
 /// The layers of a page, bottom first.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
     /// Whether the compositor may scroll by itself.
     pub mode: Mode,
@@ -181,6 +186,7 @@ fn main_thread(list: &DisplayList, reason: MainThreadReason) -> Plan {
             items: 0..list.items.len(),
             background: true,
             opens: Vec::new(),
+            backdrop: Vec::new(),
         }],
     }
 }
@@ -227,6 +233,7 @@ pub fn plan_with_thumb_at(list: &DisplayList, thumb_items: usize, scale: f32) ->
             items: start..len,
             background: false,
             opens: Vec::new(),
+            backdrop: Vec::new(),
         });
     }
     p
@@ -242,7 +249,8 @@ fn plan_prefix(list: &DisplayList, end: usize, scale: f32) -> Plan {
     let mut segment = 0usize;
     let mut segment_opens: Vec<usize> = Vec::new();
     let mut group_start: Option<usize> = None;
-    let mut blend_needs_backdrop = false;
+    // The backdrop-reading groups of the open document segment (see `Layer::backdrop`).
+    let mut segment_backdrops: Vec<lode_layout::Rect> = Vec::new();
     let clips_only = |stack: &[(Group, usize)]| stack.iter().all(|&(g, _)| g == Group::Clip);
     // A scroll layer may be inside clip paths too: the compositor draws it through a mask.
     let clips_and_paths = |stack: &[(Group, usize)]| {
@@ -265,8 +273,23 @@ fn plan_prefix(list: &DisplayList, end: usize, scale: f32) -> Plan {
         }
         match nest(item) {
             Nest::Push(group) => {
-                if matches!(group, Group::Blend | Group::Backdrop) && !layers.is_empty() {
-                    blend_needs_backdrop = true;
+                // A blend or backdrop-filter group above other layers reads what they paint
+                // under it. Inside an offscreen group it reads only that group's surface; in a
+                // document layer the scene paints the document layers below into its tiles
+                // there (`Scene::raster`), which needs the group where the document puts it.
+                if !layers.is_empty()
+                    && let Some(bounds) = reads_backdrop(item)
+                    && !stack.iter().any(|&(g, _)| isolates(g))
+                {
+                    if stack.iter().any(|&(g, _)| {
+                        matches!(
+                            g,
+                            Group::Transform | Group::Fixed | Group::Sticky | Group::Scroll
+                        )
+                    }) {
+                        return main_thread(list, MainThreadReason::BlendAcrossLayers);
+                    }
+                    segment_backdrops.push(bounds);
                 }
                 // A scroll group becomes a layer only with nothing but rectangle clips around it
                 // (the compositor cuts the layer to them); elsewhere it is content like any
@@ -296,6 +319,7 @@ fn plan_prefix(list: &DisplayList, end: usize, scale: f32) -> Plan {
                             items: segment..i,
                             background: layers.is_empty(),
                             opens: segment_opens.clone(),
+                            backdrop: std::mem::take(&mut segment_backdrops),
                         });
                     } else if layers.is_empty() {
                         // A group at the very start still needs the background below it.
@@ -304,6 +328,7 @@ fn plan_prefix(list: &DisplayList, end: usize, scale: f32) -> Plan {
                             items: 0..0,
                             background: true,
                             opens: Vec::new(),
+                            backdrop: Vec::new(),
                         });
                     }
                     group_start = Some(i);
@@ -331,6 +356,7 @@ fn plan_prefix(list: &DisplayList, end: usize, scale: f32) -> Plan {
                             items: start..i + 1,
                             background: false,
                             opens: Vec::new(),
+                            backdrop: Vec::new(),
                         },
                         // Without the push and pop: the layer is painted at the box's place
                         // in flow (where the container is not scrolled), and the compositor
@@ -340,12 +366,14 @@ fn plan_prefix(list: &DisplayList, end: usize, scale: f32) -> Plan {
                             items: start + 1..i,
                             background: false,
                             opens: around.clone(),
+                            backdrop: Vec::new(),
                         },
                         _ => Layer {
                             kind: LayerKind::Scroll,
                             items: start + 1..i,
                             background: false,
                             opens: around.clone(),
+                            backdrop: Vec::new(),
                         },
                     });
                     segment = i + 1;
@@ -353,9 +381,6 @@ fn plan_prefix(list: &DisplayList, end: usize, scale: f32) -> Plan {
                 }
             }
             Nest::Leaf => {}
-        }
-        if blend_needs_backdrop {
-            return main_thread(list, MainThreadReason::BlendAcrossLayers);
         }
         if layers.len() > MAX_LAYERS {
             return main_thread(list, MainThreadReason::TooManyLayers);
@@ -370,15 +395,98 @@ fn plan_prefix(list: &DisplayList, end: usize, scale: f32) -> Plan {
             items: segment..end,
             background: layers.is_empty(),
             opens: segment_opens,
+            backdrop: segment_backdrops,
         });
     }
     if layers.len() > MAX_LAYERS {
         return main_thread(list, MainThreadReason::TooManyLayers);
     }
+    if !backdrops_clear(list, &layers, scale) {
+        return main_thread(list, MainThreadReason::BlendAcrossLayers);
+    }
     Plan {
         mode: Mode::Threaded,
         layers,
     }
+}
+
+/// Whether no layer that moves on its own ever paints under a [`Layer::backdrop`] of a layer
+/// above it: then what is behind such a group is only the document layers below, which
+/// `Scene::raster` paints in. A fixed layer can be anywhere down the page and right of where
+/// it is in the viewport (the page scrolls to `x >= 0`), a sticky one anywhere down its
+/// column, a scroll layer's content anywhere in its scrollport. A CSS and a device pixel of
+/// slack on every side cover the rounding to device pixels (`Scene::backdrop_regions`).
+fn backdrops_clear(list: &DisplayList, layers: &[Layer], scale: f32) -> bool {
+    let slack = 1.0 + 1.0 / scale.max(1.0 / 64.0);
+    let bounds = |items: Range<usize>| list.items.get(items).and_then(lode_paint::paint_bounds);
+    let empty = |b: &lode_paint::DamageRect| b.right <= b.left || b.bottom <= b.top;
+    for (k, layer) in layers.iter().enumerate() {
+        for r in &layer.backdrop {
+            let (left, top) = (r.x - slack, r.y - slack);
+            let (right, bottom) = (r.x + r.width + slack, r.y + r.height + slack);
+            if !(left.is_finite() && top.is_finite() && right.is_finite() && bottom.is_finite()) {
+                return false;
+            }
+            for below in &layers[..k] {
+                let meets = match below.kind {
+                    LayerKind::Document | LayerKind::Thumb => false,
+                    LayerKind::Viewport => {
+                        let items = below.items.start + 1..below.items.end.saturating_sub(1);
+                        match bounds(items) {
+                            Some(b) => !empty(&b) && b.left < right,
+                            None => true,
+                        }
+                    }
+                    LayerKind::Sticky => match bounds(below.items.clone()) {
+                        Some(b) => !empty(&b) && b.left < right && left < b.right,
+                        None => true,
+                    },
+                    LayerKind::Scroll => {
+                        match below
+                            .items
+                            .start
+                            .checked_sub(1)
+                            .and_then(|i| list.items.get(i))
+                        {
+                            Some(DisplayItem::PushScroll { scroll }) => {
+                                let p = scroll.port;
+                                p.x < right
+                                    && left < p.x + p.width
+                                    && p.y < bottom
+                                    && top < p.y + p.height
+                            }
+                            _ => true,
+                        }
+                    }
+                };
+                if meets {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// The bounds of a group that reads what is painted behind it: a backdrop filter, or a blend
+/// in any mode but `normal` (which only isolates).
+fn reads_backdrop(item: &DisplayItem) -> Option<lode_layout::Rect> {
+    match item {
+        DisplayItem::PushBackdropFilter { bounds, .. } => Some(*bounds),
+        DisplayItem::PushBlend { bounds, mode } if *mode != lode_css::BlendMode::Normal => {
+            Some(*bounds)
+        }
+        _ => None,
+    }
+}
+
+/// Whether a group paints into an offscreen surface of its own, which a blend or backdrop
+/// filter inside it reads instead of the page.
+fn isolates(group: Group) -> bool {
+    matches!(
+        group,
+        Group::Layer | Group::Filter | Group::Backdrop | Group::Blend | Group::BackgroundBlend
+    )
 }
 
 /// Whether `item` is a clip that spans every row a page can have (`overflow-x: clip` and the
@@ -482,6 +590,7 @@ mod tests {
                 items: 0..2,
                 background: true,
                 opens: Vec::new(),
+                backdrop: Vec::new(),
             }]
         );
     }
@@ -834,34 +943,88 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_blend_above_a_fixed_layer_is_painted_on_the_main_thread() {
-        let blend = DisplayItem::PushBlend {
-            bounds: Rect {
-                x: 0.0,
-                y: 0.0,
-                width: 5.0,
-                height: 5.0,
-            },
+    fn at(x: f32) -> Rect {
+        Rect {
+            x,
+            y: 0.0,
+            width: 5.0,
+            height: 5.0,
+        }
+    }
+
+    fn blend(x: f32) -> DisplayItem {
+        DisplayItem::PushBlend {
+            bounds: at(x),
             mode: lode_css::BlendMode::Multiply,
-        };
-        let before = list(vec![
-            blend.clone(),
-            rect(),
-            DisplayItem::PopBlend,
+        }
+    }
+
+    fn fixed_at(x: f32) -> [DisplayItem; 3] {
+        [
             DisplayItem::PushFixed,
+            DisplayItem::SolidRect {
+                rect: at(x),
+                color: Color::BLACK,
+            },
             DisplayItem::PopFixed,
+        ]
+    }
+
+    #[test]
+    fn a_blend_above_a_fixed_layer_that_can_reach_it_is_painted_on_the_main_thread() {
+        let mut before = vec![blend(0.0), rect(), DisplayItem::PopBlend];
+        before.extend(fixed_at(0.0));
+        let p = plan(&list(before), false);
+        assert_eq!(p.mode, Mode::Threaded);
+        assert!(p.layers.iter().all(|l| l.backdrop.is_empty()));
+        // The fixed box is right of the blend: scrolling only moves it further right.
+        let mut beside = fixed_at(20.0).to_vec();
+        beside.extend([blend(0.0), rect(), DisplayItem::PopBlend]);
+        let p = plan(&list(beside), false);
+        assert_eq!(p.mode, Mode::Threaded);
+        assert_eq!(p.layers[2].backdrop, vec![at(0.0)]);
+        let mut after = fixed_at(0.0).to_vec();
+        after.extend([blend(30.0), rect(), DisplayItem::PopBlend]);
+        assert_eq!(
+            plan(&list(after), false).mode,
+            Mode::MainThread(MainThreadReason::BlendAcrossLayers)
+        );
+    }
+
+    #[test]
+    fn only_a_blend_that_reads_the_page_is_recorded() {
+        let mut items = fixed_at(20.0).to_vec();
+        // Normal blending only isolates; a blend in a filter group reads the group's surface.
+        items.extend([
+            DisplayItem::PushBlend {
+                bounds: at(0.0),
+                mode: lode_css::BlendMode::Normal,
+            },
+            DisplayItem::PopBlend,
+            DisplayItem::PushFilter {
+                bounds: at(0.0),
+                filters: Vec::new(),
+            },
+            blend(0.0),
+            DisplayItem::PopBlend,
+            DisplayItem::PopFilter,
         ]);
-        assert_eq!(plan(&before, false).mode, Mode::Threaded);
-        let after = list(vec![
-            DisplayItem::PushFixed,
-            DisplayItem::PopFixed,
-            blend,
-            rect(),
+        let p = plan(&list(items.clone()), false);
+        assert_eq!(p.mode, Mode::Threaded);
+        assert!(p.layers.iter().all(|l| l.backdrop.is_empty()));
+        // In a transform the group is not where the bounds say.
+        let mut turned = fixed_at(20.0).to_vec();
+        turned.extend([
+            DisplayItem::PushTransform {
+                bounds: at(0.0),
+                matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            },
+            blend(0.0),
             DisplayItem::PopBlend,
+            DisplayItem::PopTransform,
         ]);
         assert_eq!(
-            plan(&after, false).mode,
+            plan(&list(turned), false).mode,
             Mode::MainThread(MainThreadReason::BlendAcrossLayers)
         );
     }
