@@ -139,8 +139,8 @@ bitmaps with `--gpu`. Other hosts still run in one process.
 - Site isolation rules, CSP, `Referrer-Policy`, mixed content blocking, CORS.
 - Fuzzing extended to the network parsers and the IPC layer.
 
-Milestone **M5, modern sites**: common news, documentation and shop sites render and work with
-scripts, in a sandboxed renderer. [M5 verification](M5_VERIFICATION.md) records
+Milestone **M5, modern sites**, reached on 2026-12-21: common news, documentation and shop sites
+render and work with scripts, in a sandboxed renderer. [M5 verification](M5_VERIFICATION.md) records
 98/100 readable first views at default zoom and 100/100 with reading reflow on Linux.
 
 ### G. Conformance (continuous)
@@ -155,7 +155,9 @@ selection including scripted DOM, Fetch and HTML tests. Whole-suite WPT measurem
 
 ### H. Ferrite integration (from M3)
 
-Status: not started; waits for the owner's approval (D14).
+Status: Lodestone ships to Ferrite users as a separate alpha download (D19). The opt-in engine
+inside Ferrite (D14) waits for the owner's approval; D19's condition for revisiting that, a
+renderer sandbox (D12), is met with M5.
 
 - An opt-in experimental engine in Ferrite behind a setting, for static sites first (D14).
 - CEF stays the default and is never removed.
@@ -217,7 +219,7 @@ What the slope does not carry over to:
 | Milestone | What remains for its exit test (COMPETITIVE_ENGINE_PLAN section 8) | Estimate | Estimate of 2026-12-07/08 |
 |---|---|---|---|
 | M4 Scripted basics | Test262 in CI and a WebDriver baseline for selected WPT pages | December 2026 | within M4 to M6 |
-| M5 Modern sites | incremental relayout (step 7); a renderer process with a Linux sandbox; a wgpu compositor with off-thread scrolling; CSS animations; inline SVG; a 100-page site corpus at 80 percent usable | February to April 2027 | July to September 2027 |
+| M5 Modern sites | Reached 2026-12-21 ([M5 verification](M5_VERIFICATION.md)); open within it: incremental layout beyond normal flow, an outside review of the sandbox, Landlock on a host that has it | February to April 2027 | July to September 2027 |
 | M6 Ferrite beta | the opt-in engine in Ferrite (D14, needs the owner's approval) | April to June 2027 | September to December 2027 |
 | M7 Application web | workers, service workers, WebSocket, shadow DOM, editing; an async network service with HTTP/2; WPT at 75 percent of all subtests; test262 at 90 percent; a 1000-page corpus at 85 percent | late 2027 to early 2028 | 2 to 3 years |
 | M8 Graphics and media | WebGL, WebGPU, WebAssembly, audio and video, full SVG, HTTP/3; Windows and macOS builds with sandbox | 2028 | 2 to 3 years |
