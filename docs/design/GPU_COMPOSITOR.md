@@ -191,8 +191,7 @@ of M5.
   `View::scroll_layer_to`. A box is not handed over when the glide moves it along an axis the
   user cannot scroll (the layer's range is 0 there). If the offsets have not moved half a
   second after the handover (the scene had no layer for the box), or the next paint no longer
-  allows it, the view performs the glide itself. Smooth scrolls inside frames are still
-  animated by the view.
+  allows it, the view performs the glide itself. (A frame's scripts cannot scroll yet.)
 - **The scrollbar thumb**: the shell's overlay scrollbars would make every long page depend on
   the offset. When the viewport's bar (the last one painted) is unclipped and has a transparent
   track, `PaintSnapshot::thumb` names its items and how far it moves per pixel of scroll. The
@@ -610,8 +609,7 @@ comes out of system memory.
 ## Next steps
 
 1. **More off-thread scrolling**: scroll snapping on the thread (the page, boxes and frames
-   that snap still go to the view; the thread would need each layer's snap positions), and
-   smooth scrolls script asks for inside frames.
+   that snap still go to the view; the thread would need each layer's snap positions).
 2. **The remaining sticky boxes** (in transformed boxes, which need layers with a transform,
    and nesting deeper than four) on the compositor, and horizontal scrolling there.
 3. **Backdrops over moving layers**: frosted fixed and sticky layers are live layers (see
