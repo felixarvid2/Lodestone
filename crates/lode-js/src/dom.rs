@@ -185,8 +185,9 @@ pub const MAX_TEXT_BYTES: usize = 1 << 24;
 pub const MAX_TREE_DEPTH: usize = 512;
 /// Longest selector text `querySelector` and `querySelectorAll` accept, in bytes.
 pub const MAX_SELECTOR_BYTES: usize = 1 << 16;
-/// Maximum UTF-8 input to one HTML fragment insertion.
-pub const MAX_MARKUP_BYTES: usize = 1 << 14;
+/// Maximum UTF-8 input to one HTML fragment insertion or `DOMParser` call. Templating code on
+/// real sites inserts well over 16 KiB at once; node, depth and expanded-data caps still apply.
+pub const MAX_MARKUP_BYTES: usize = 1 << 20;
 /// Maximum bytes in one serialized HTML string or the expanded data of one fragment.
 pub const MAX_FRAGMENT_BYTES: usize = 1 << 20;
 /// Maximum live documents created by DOMParser in one realm.

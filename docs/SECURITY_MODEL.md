@@ -2551,7 +2551,7 @@ cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers
   Individual URL inputs, generated expressions and match components have a limit of
   8192 units. Each expression allows 32 captures, nesting 24 and a 64 KiB compiled
   size limit in regex-lite.
-- Script XML uses the 16 KiB markup input and 1 MiB serialization budgets. It accepts
+- Script XML uses the 1 MiB markup input and 1 MiB serialization budgets. It accepts
   4096 XML nodes, depth 128, 128 attributes per element including new namespace declarations,
   1024-byte names and 4096-byte namespace URIs on creation. Up to 16 inert documents share
   the parser registry. DTDs are disabled. The XML parser has no resolver or scripting hook.
@@ -2791,7 +2791,7 @@ independent of the requested step count. Existing control size limits apply.
 
 ### Document and hyperlink bindings
 
-HTML parsing and replacement reuse the 16 KiB input, tree depth, document and
+HTML parsing and replacement reuse the 1 MiB input, tree depth, document and
 node limits. Serialization retains the 1 MiB output limit, including escaping
 and XML namespace declarations. Rel lists use the class token limits.
 The final request's already-filtered referrer is passed to the document.
@@ -2860,7 +2860,7 @@ coalescing changes to the same node and style kind. Missing or over-limit metada
 omitted. A document retains 64 recent reports and 32 observers, each
 with 32 type filters and 64 pending reports. No report transmission runs. Trusted Types
 factories take 64 policies of up to 256 name units and 1,048,576 units per value. Brands grant
-no privileges. HTML sanitization uses the parser's 16 KiB input bound and up to 256 configuration
+no privileges. HTML sanitization uses the parser's 1 MiB input bound and up to 256 configuration
 names, including per-element attribute lists. Each name or namespace takes up to 128 UTF-16
 units within a 16,384-unit serialized configuration. The isolated tree is cleaned before
 import. No configuration enables foreign content, active markup, event attributes or script URLs.
@@ -2999,7 +2999,7 @@ on the documents that scripts can create and modify.
   `defaultValue` uses the 16 MiB text limit, including when reading multiple text nodes.
   A nonempty assignment to a file input raises `InvalidStateError`.
 - `innerHTML`, `outerHTML`, `insertAdjacentHTML` and `DOMParser.parseFromString` accept up to
-  16 KiB of UTF-8 per call (`MAX_MARKUP_BYTES`). Parsing uses `lode-html` without a script
+  1 MiB of UTF-8 per call (`MAX_MARKUP_BYTES`; 16 KiB until M6, too little for real sites). Parsing uses `lode-html` without a script
   hook. Before importing a fragment, the binding checks depth, live node capacity and the
   1 MiB budget for expanded node data (`MAX_FRAGMENT_BYTES`). Serialization enforces the same
   byte limit as it writes, including character escapes. Size violations throw `QuotaExceededError`.

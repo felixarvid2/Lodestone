@@ -221,15 +221,25 @@ fn conversions_can_run_script_before_the_mutation() {
     });
 }
 
+/// A JS expression for `unit` repeated `n` times, built in two steps so that no single
+/// `repeat` call runs into the loop-iteration limit.
+fn over(unit: &str, n: usize) -> String {
+    format!(
+        "'{unit}'.repeat(1024).repeat({}) + '{unit}'.repeat({})",
+        n / 1024,
+        n % 1024
+    )
+}
+
 #[test]
 fn excessive_input_and_depth_leave_the_original_children_and_log_untouched() {
     page(|c, doc, _| {
         for src in [
-            format!("m.innerHTML = 'x'.repeat({})", MAX_MARKUP_BYTES + 1),
-            format!("m.outerHTML = 'å'.repeat({})", MAX_MARKUP_BYTES),
+            format!("m.innerHTML = {}", over("x", MAX_MARKUP_BYTES + 1)),
+            format!("m.outerHTML = {}", over("å", MAX_MARKUP_BYTES)),
             format!(
-                "m.insertAdjacentHTML('beforeend', 'x'.repeat({}))",
-                MAX_MARKUP_BYTES + 1
+                "m.insertAdjacentHTML('beforeend', {})",
+                over("x", MAX_MARKUP_BYTES + 1)
             ),
             "m.innerHTML = '<p ' + 'x'.repeat(1025) + '=v>'".to_string(),
         ] {
@@ -248,7 +258,10 @@ fn excessive_input_and_depth_leave_the_original_children_and_log_untouched() {
         );
         is(
             c,
-            &format!("m.innerHTML = 'x'.repeat({MAX_MARKUP_BYTES}); String(m.innerHTML.length)"),
+            &format!(
+                "m.innerHTML = {}; String(m.innerHTML.length)",
+                over("x", MAX_MARKUP_BYTES)
+            ),
             &MAX_MARKUP_BYTES.to_string(),
         );
     });
@@ -298,8 +311,8 @@ fn dom_parser_rejects_bad_receivers_types_and_oversized_input() {
         exception(
             c,
             &format!(
-                "new DOMParser().parseFromString('x'.repeat({}), 'text/html')",
-                MAX_MARKUP_BYTES + 1
+                "new DOMParser().parseFromString({}, 'text/html')",
+                over("x", MAX_MARKUP_BYTES + 1)
             ),
             "QuotaExceededError",
         );

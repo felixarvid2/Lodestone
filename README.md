@@ -156,7 +156,7 @@ and highlighting does not change it.
   the shell listens for Fetch and XHR replies for the full interval. Offline it exits early when idle.
   Without `--wait`, snapshots drain only work already due, with a 100 ms limit on repeated pumps.
   Scripts can read and write `innerHTML` and `outerHTML`, insert adjacent nodes, and parse separate
-  inert HTML documents with `DOMParser` (16 KiB of HTML per call). Scripts parsed from HTML fragments stay inert.
+  inert HTML documents with `DOMParser` (1 MiB of HTML per call). Scripts parsed from HTML fragments stay inert.
   Scripts can also read and set live input and textarea values and input checkedness.
   `location`, `history`, `popstate` and `hashchange` support client-side routing. History edits take
   effect immediately. `View::pump` runs pending loads, traversals and form submissions. Forms expose
