@@ -4633,10 +4633,17 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   is not expanded into `alignment-baseline` / `baseline-shift` (it does not reset
   `alignment-baseline`). Layout tests in `lode-layout/src/tests.rs` and
   `lode-layout/src/tests/vertical.rs`.
-- [ ] (tag: math-depth) `math-depth` and `font-size: math`
+- [x] (tag: math-depth) `math-depth` and `font-size: math`
   `math-depth: auto-add | add(<integer>) | <integer>` and `font-size: math`, which scales the
   inherited size by the spec's factor (0.71 per level, bounded). Computed font sizes at depths 0
   to 4 in `lode-css`.
+  Done: `math-depth` (inherited, initial `0`; integers clamped to `i32`, `add()` saturated)
+  computes to an integer: `add(n)` adds to the inherited depth, `<integer>` is absolute and
+  `auto-add` keeps the inherited depth because `math-style` is not supported yet. `font-size:
+  math` scale the parent's font size by 0.71 per level of depth difference (inverted when the
+  depth decreases, exponent capped at 512, clamped to `MAX_FONT_SIZE`; the OpenType MATH table
+  constants are not read). Parsed, cascaded, serialized and answered by `@supports` /
+  `getComputedStyle` (`lode-css/tests/css.rs`).
 - [ ] (after: math-depth) `math-style` and the MathML script-depth UA rules
   `math-style` and the UA sheet rules of MathML Core that set `math-depth` on `msup`, `msub` and
   `mfrac` children. Tests for computed font sizes of nested scripts and a pixel test of a

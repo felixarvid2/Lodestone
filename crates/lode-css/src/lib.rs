@@ -3422,6 +3422,8 @@ pub struct ComputedStyle {
     pub font_family_names: Arc<[String]>,
     /// px
     pub font_size: f32,
+    /// `math-depth` (MathML Core §4.5); inherited, initial `0`. Used by `font-size: math`.
+    pub math_depth: i32,
     /// 100..=900
     pub font_weight: u16,
     pub font_style: FontStyle,
@@ -4124,6 +4126,7 @@ impl Default for ComputedStyle {
             font_family: GenericFamily::SansSerif,
             font_family_names: Arc::from([]),
             font_size: 16.0,
+            math_depth: 0,
             font_weight: 400,
             font_style: FontStyle::Normal,
             line_height: LineHeight::Normal,
@@ -4596,6 +4599,7 @@ impl ComputedStyle {
             font_family: parent.font_family,
             font_family_names: parent.font_family_names.clone(),
             font_size: parent.font_size,
+            math_depth: parent.math_depth,
             font_weight: parent.font_weight,
             font_style: parent.font_style,
             line_height: parent.line_height,

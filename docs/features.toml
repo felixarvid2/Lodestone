@@ -9,7 +9,7 @@
 #   unsupported - not implemented and not planned for the current milestone
 # `demo` names a page in .github/pages/demo/ that shows the feature, rendered by Lodestone in CI.
 
-updated = "2026-12-20"
+updated = "2026-12-21"
 
 [[category]]
 name = "HTML parsing"
@@ -477,6 +477,11 @@ name = "`font` shorthand, `font-size`, `font-weight`, `font-family`, `line-heigh
 status = "supported"
 note = "Families map to serif, sans-serif and monospace (bundled faces); named families are also matched against system fonts when the embedder opts in"
 demo = "text"
+
+[[category.feature]]
+name = "`math-depth` and `font-size: math`"
+status = "partial"
+note = "`math-depth: auto-add | add(<integer>) | <integer>` (inherited, initial `0`; integers clamped to `i32`, `add()` saturating) computes to an integer: `add(n)` adds to the inherited depth, `<integer>` is absolute and `auto-add` keeps the inherited depth because `math-style` is not supported yet; `font-size: math` scales the parent's font size by 0.71 per level of computed `math-depth` difference (divided by 0.71 per level when the depth decreases, exponent capped at 512, clamped to `MAX_FONT_SIZE`). Parsed, cascaded, serialized and answered by `@supports` / `getComputedStyle`. Not supported: transitions of `math-depth` (it changes discretely), the OpenType MATH table's `scriptPercentScaleDown` / `scriptScriptPercentScaleDown` (the fallback constants 0.71 and 0.5041 apply), `math-style` and the MathML UA sheet rules that set `math-depth` and `font-size: math` on MathML elements"
 
 [[category.feature]]
 name = "Synthesized bold (serif and monospace) and `font-synthesis`"

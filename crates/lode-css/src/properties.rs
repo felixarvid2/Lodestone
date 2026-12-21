@@ -339,9 +339,11 @@ pub(crate) enum Prop {
     ViewTimelineName,
     ViewTimelineAxis,
     ViewTimelineInset,
+    /// `math-depth` (MathML Core §4.5).
+    MathDepth,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::ViewTimelineInset as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::MathDepth as usize + 1;
 
 /// Every longhand, in declaration order (`ALL_PROPS[p as usize] == p`, checked by a test).
 pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
@@ -629,6 +631,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::ViewTimelineName,
     Prop::ViewTimelineAxis,
     Prop::ViewTimelineInset,
+    Prop::MathDepth,
 ];
 
 /// The `mask-border` longhands.
@@ -799,6 +802,7 @@ impl Prop {
                 | Prop::WebkitTextFillColor
                 | Prop::PaintOrder
                 | Prop::DominantBaseline
+                | Prop::MathDepth
         )
     }
 }
@@ -812,6 +816,17 @@ pub(crate) enum FontSizeValue {
     Absolute(f32),
     Smaller,
     Larger,
+    /// `math`.
+    Math,
+}
+
+/// A specified `math-depth` (MathML Core §4.5): `auto-add`, `add(<integer>)` or an
+/// integer. The computed value is an integer.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MathDepthValue {
+    AutoAdd,
+    Add(i32),
+    Absolute(i32),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -1277,6 +1292,8 @@ pub(crate) enum Value {
     AlignmentBaseline(crate::AlignmentBaseline),
     /// `dominant-baseline`.
     DominantBaseline(crate::DominantBaseline),
+    /// `math-depth`.
+    MathDepth(MathDepthValue),
 }
 
 /// `will-change`: `auto | <animateable-feature>#` (CSS Will Change 1 §2), where
@@ -2444,6 +2461,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "baseline-source" => vec![Prop::BaselineSource],
         "alignment-baseline" => vec![Prop::AlignmentBaseline],
         "dominant-baseline" => vec![Prop::DominantBaseline],
+        "math-depth" => vec![Prop::MathDepth],
         "word-break" => vec![Prop::WordBreak],
         "flex-direction" => vec![Prop::FlexDirection],
         "flex-flow" => vec![Prop::FlexDirection, Prop::FlexWrap],
@@ -3175,6 +3193,7 @@ fn parse_font_size(toks: &[Token]) -> Option<FontSizeValue> {
             "xxx-large" => 48.0,
             "smaller" => return Some(FontSizeValue::Smaller),
             "larger" => return Some(FontSizeValue::Larger),
+            "math" => return Some(FontSizeValue::Math),
             _ => return None,
         };
         return Some(FontSizeValue::Absolute(px));
@@ -3184,6 +3203,27 @@ fn parse_font_size(toks: &[Token]) -> Option<FontSizeValue> {
         Lp::Percent(p) => FontSizeValue::Percent(p),
         Lp::Calc(c) => FontSizeValue::Calc(c),
     })
+}
+
+/// `math-depth`: `auto-add | add(<integer>) | <integer>` (MathML Core §4.5). Integers are
+/// clamped to the `i32` range; fractions and exponents are invalid.
+fn parse_math_depth(toks: &[Token]) -> Option<MathDepthValue> {
+    let integer = |tok: &Token| match tok {
+        Token::Number { value, is_int } if *is_int && value.is_finite() => {
+            Some((*value).clamp(i32::MIN as f64, i32::MAX as f64) as i32)
+        }
+        _ => None,
+    };
+    match toks {
+        [t] => match kw(t).as_deref() {
+            Some("auto-add") => Some(MathDepthValue::AutoAdd),
+            _ => integer(t).map(MathDepthValue::Absolute),
+        },
+        [Token::Function(name), t, Token::RParen] if name.eq_ignore_ascii_case("add") => {
+            integer(t).map(MathDepthValue::Add)
+        }
+        _ => None,
+    }
 }
 
 fn parse_font_weight(tok: &Token) -> Option<FontWeightValue> {
@@ -5903,6 +5943,11 @@ fn parse_specified(
             spec(out, p, Value::FontSynthesis(on));
         }
         "font-size" => spec(out, Prop::FontSize, Value::FontSize(parse_font_size(toks)?)),
+        "math-depth" => spec(
+            out,
+            Prop::MathDepth,
+            Value::MathDepth(parse_math_depth(toks)?),
+        ),
         "font-weight" => spec(
             out,
             Prop::FontWeight,
