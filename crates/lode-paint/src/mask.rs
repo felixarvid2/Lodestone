@@ -114,7 +114,7 @@ fn layer_coverage(
         if let Some((shape, repeat, stops)) = &b.gradient {
             crate::border_image::BorderImageDraw {
                 geometry,
-                shape: shape.clone(),
+                shape: *shape,
                 repeat: *repeat,
                 stops,
                 flat: 1.0,

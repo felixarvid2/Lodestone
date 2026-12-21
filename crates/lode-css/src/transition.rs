@@ -2776,7 +2776,8 @@ impl Transitions {
     }
 
     /// The current animated values (scroll-driven animations under transitions), for the
-    /// cascade.
+    /// cascade. Returns the merged map on purpose, not the `overrides` field alone.
+    #[allow(clippy::misnamed_getters)]
     pub fn overrides(&self) -> &Overrides {
         &self.merged
     }

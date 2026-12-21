@@ -538,20 +538,15 @@ pub enum ScrollScroller {
 }
 
 /// One `view-timeline-inset` value (CSS Scroll-driven Animations 1 §3.1).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum ViewTimelineInsetValue {
     /// No inset on this side.
+    #[default]
     Auto,
     /// A length in px (relative units and `calc()` are not supported).
     Px(f32),
     /// A percentage of the scrollport size on the timeline's axis.
     Percent(f32),
-}
-
-impl Default for ViewTimelineInsetValue {
-    fn default() -> Self {
-        ViewTimelineInsetValue::Auto
-    }
 }
 
 impl ViewTimelineInsetValue {
@@ -630,9 +625,10 @@ impl AnimationRangeName {
 }
 
 /// One `animation-range-start` / `animation-range-end` value.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum AnimationRange {
     /// The initial value: start of `cover` for a range start, end of `cover` for a range end.
+    #[default]
     Normal,
     /// A named range, optionally at a percentage between its start and end.
     Named {
@@ -641,12 +637,6 @@ pub enum AnimationRange {
     },
     /// A bare percentage of the `cover` range.
     Percent(f32),
-}
-
-impl Default for AnimationRange {
-    fn default() -> Self {
-        AnimationRange::Normal
-    }
 }
 
 impl AnimationRange {
@@ -959,12 +949,11 @@ fn parse_timeline(c: &[Token]) -> Option<AnimationTimeline> {
                 if scroller.replace(s).is_some() {
                     return None;
                 }
-            } else if let Some(a) = parse_axis_word(&k) {
+            } else {
+                let a = parse_axis_word(&k)?;
                 if axis.replace(a).is_some() {
                     return None;
                 }
-            } else {
-                return None;
             }
         }
         return Some(AnimationTimeline::Scroll {
@@ -1113,12 +1102,12 @@ fn parse_name(toks: &[Token]) -> Option<Vec<Option<Arc<str>>>> {
             };
             if s.eq_ignore_ascii_case("none") {
                 Some(None)
-            } else if matches!(
-                s.to_ascii_lowercase().as_str(),
-                "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "default"
-            ) {
-                None
-            } else if s.len() > 256 {
+            } else if s.len() > 256
+                || matches!(
+                    s.to_ascii_lowercase().as_str(),
+                    "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "default"
+                )
+            {
                 None
             } else {
                 Some(Some(Arc::from(s)))
@@ -1661,8 +1650,6 @@ fn value_to_anim(p: Prop, v: &Value) -> Option<AnimValue> {
     })
 }
 
-/// Parses one `@keyframes` rule body: `name_toks` is the prelude, `body` the block contents.
-
 fn writing_axis(style: &crate::ComputedStyle, axis: Option<ScrollAxis>) -> usize {
     match axis.unwrap_or(ScrollAxis::Block) {
         ScrollAxis::X => 0,
@@ -1697,10 +1684,10 @@ fn timeline_for_scroller(
         if guard > 4096 {
             break;
         }
-        if let Some(s) = find(Some(n)) {
-            if scroller != ScrollScroller::SelfScroller || n == target {
-                return Some(s);
-            }
+        if let Some(s) = find(Some(n))
+            && (scroller != ScrollScroller::SelfScroller || n == target)
+        {
+            return Some(s);
         }
         if scroller == ScrollScroller::SelfScroller && n == target {
             return None;
@@ -1759,7 +1746,7 @@ struct ViewSpans {
 }
 
 fn scroll_spans(range: f32) -> Option<ViewSpans> {
-    if !(range > 0.0) || !range.is_finite() {
+    if range <= 0.0 || !range.is_finite() {
         return None;
     }
     let span = (0.0, range);
@@ -1803,10 +1790,10 @@ fn view_spans(
             state.range_y,
         )
     };
-    if !(range > 0.0)
+    if range <= 0.0
         || !range.is_finite()
         || !offset.is_finite()
-        || !(port_len > 0.0)
+        || port_len <= 0.0
         || !port_len.is_finite()
         || !subj_len.is_finite()
         || !port_start.is_finite()
@@ -1817,7 +1804,7 @@ fn view_spans(
     let inset_start = inset_px(inset.start, port_len);
     let inset_end = inset_px(inset.end, port_len);
     let view_len = port_len - inset_start - inset_end;
-    if !(view_len > 0.0) || !view_len.is_finite() {
+    if view_len <= 0.0 || !view_len.is_finite() {
         return None;
     }
     let t = subj_start - port_start;
@@ -1873,7 +1860,7 @@ fn range_progress(
 ) -> Option<f32> {
     let s = range_point(start, false, spans)?;
     let e = range_point(end, true, spans)?;
-    if !(e > s) || !offset.is_finite() || s.is_nan() || e.is_nan() {
+    if s.is_nan() || e.is_nan() || e <= s || !offset.is_finite() {
         return None;
     }
     Some(((offset - s) / (e - s)).clamp(0.0, 1.0))

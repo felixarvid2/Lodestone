@@ -131,11 +131,14 @@ fn view_page(range: &str) -> String {
     )
 }
 
+/// A view-timeline range name and the points sampled in it.
+type RangeCase<'a> = (&'a str, &'a [(f32, f32, u32, u32)]);
+
 #[test]
 fn view_timeline_ranges_drive_the_animation_from_subject_position() {
     // Viewport 200px high; the subject is at document y 300..400 and the page scrolls to 500.
     // cover 100..400, entry 100..200, contain 200..300, exit 300..400.
-    let cases: [(&str, &[(f32, f32, u32, u32)]); 4] = [
+    let cases: [RangeCase; 4] = [
         (
             "cover",
             &[

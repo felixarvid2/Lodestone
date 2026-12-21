@@ -955,7 +955,7 @@ impl FontContext {
         let Some(face) = self.face(base) else {
             return base;
         };
-        if face.font.axes().len() == 0 {
+        if face.font.axes().is_empty() {
             return base;
         }
         let vars: Vec<(skrifa::Tag, f32)> = settings
