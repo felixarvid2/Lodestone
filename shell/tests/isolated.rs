@@ -180,7 +180,8 @@ mod network;
 fn fixture(html: String) -> lodestone::Url {
     with_headers(html, "")
 }
-fn with_headers(html: String, headers: &'static str) -> lodestone::Url {
+fn with_headers(html: String, headers: &str) -> lodestone::Url {
+    let headers = headers.to_owned();
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = lodestone::Url::parse(&format!("http://{}/", server.local_addr().unwrap())).unwrap();
     std::thread::spawn(move || {
@@ -288,8 +289,8 @@ fn service_rejects_foreign_requests_even_without_a_broker() {
 fn renderer_rejects_truncated_or_oversized_packets() {
     use lode_ipc::{Message, receive};
     for packet in [
-        &b"LD\0\x02\xff\xff\xff\xff"[..],
-        &b"LD\0\x02\x06\0\0\0\0\0\0\0\"Ti"[..],
+        &b"LD\0\x03\xff\xff\xff\xff"[..],
+        &b"LD\0\x03\x06\0\0\0\0\0\0\0\"Ti"[..],
     ] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_lode-shell"))
             .arg("--renderer-process")
@@ -582,4 +583,259 @@ fn remote_frames_are_explicit_and_keep_working_without_script() {
         "{log}"
     );
     fs::remove_file(file).unwrap();
+}
+
+fn press(s: &mut broker::Session, x: f32, y: f32) {
+    for down in [true, false] {
+        s.step(lode_ipc::Message::Input(lode_ipc::Input::Button {
+            x,
+            y,
+            down,
+            button: 0,
+            modifiers: 0,
+        }))
+        .unwrap();
+    }
+    advance(s);
+}
+
+#[test]
+fn nested_renderers_compose_and_route_input_and_messages_one_hop_at_a_time() {
+    let inner = fixture(
+        r#"<body style="margin:0;background:lime"><script>
+        document.addEventListener("click",()=>parent.postMessage('inside','*'));
+    </script>"#
+            .into(),
+    );
+    let middle = fixture(format!(
+        r#"{}<script>
+        addEventListener("message",e=>{{if(e.origin==='{}' && e.source===document.querySelector('iframe').contentWindow)
+          parent.postMessage(e.data+' relayed','*')}});
+        </script>"#,
+        embed(&inner, ""),
+        inner.origin().ascii_serialization()
+    ));
+    let mut s = remote(fixture(format!(
+        "{}<script>onmessage=e=>document.title=e.data</script>",
+        embed(&middle, "")
+    )));
+    advance(&mut s);
+    let frame = s.frame().unwrap();
+    assert_eq!(pixel(&frame, 14, 14), [255; 4]);
+    assert_eq!(pixel(&frame, 37, 44), [0, 255, 0, 255]);
+    press(&mut s, 37., 44.);
+    assert_eq!(s.title, "inside relayed");
+}
+
+#[test]
+fn nested_csp_checks_the_outer_origin_even_when_the_immediate_parent_matches() {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let middle =
+        lodestone::Url::parse(&format!("http://{}/", server.local_addr().unwrap())).unwrap();
+    let headers = format!(
+        "Content-Security-Policy: frame-ancestors {}\r\n",
+        middle.origin().ascii_serialization()
+    );
+    let inner = with_headers("<body style='background:lime'>".into(), &headers);
+    std::thread::spawn(move || {
+        let (mut stream, _) = server.accept().unwrap();
+        for line in BufReader::new(&stream).lines() {
+            if line.unwrap().is_empty() {
+                break;
+            }
+        }
+        let html = embed(&inner, "");
+        write!(stream,"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{html}",html.len()).unwrap();
+    });
+    let mut s = remote(fixture(embed(&middle, "")));
+    advance(&mut s);
+    assert_eq!(pixel(&s.frame().unwrap(), 40, 40), [255; 4]);
+}
+
+#[test]
+fn transformed_iframe_uses_the_same_inverse_for_pixels_and_input() {
+    let child=fixture(r#"<body style="margin:0;background:blue"><div style="width:12px;height:12px;background:lime" onclick="parent.postMessage('hit','*')"></div>"#.into());
+    let mut s = remote(fixture(format!(
+        r#"<body style="margin:0"><iframe style="border:0;width:40px;height:30px;transform-origin:0 0;transform:translate(80px,10px) rotate(90deg) scale(1.5)" src="{child}"></iframe><script>onmessage=e=>document.title=e.data</script>"#
+    )));
+    advance(&mut s);
+    let frame = s.frame().unwrap();
+    assert_eq!(pixel(&frame, 6, 6), [255; 4]);
+    assert_eq!(pixel(&frame, 50, 45), [0, 0, 255, 255]);
+    assert_eq!(pixel(&frame, 73, 18), [0, 255, 0, 255]);
+    press(&mut s, 50., 45.);
+    assert!(s.title.is_empty());
+    press(&mut s, 73., 18.);
+    assert_eq!(s.title, "hit");
+}
+
+#[test]
+fn tab_and_shift_tab_cross_process_boundaries_without_replaying_keys() {
+    let inner = fixture(
+        r#"<body style="margin:0"><button onfocus="parent.postMessage('child','*')">in</button>"#
+            .into(),
+    );
+    let mut s = remote(fixture(format!(
+        r#"<body style="margin:0"><button onfocus="document.title='first'">a</button><iframe style="width:48px;height:35px;border:0" src="{inner}"></iframe><button onfocus="document.title='last'">b</button><script>onmessage=e=>document.title=e.data</script>"#
+    )));
+    advance(&mut s);
+    s.frame().unwrap();
+    for (modifiers, want) in [
+        (0, "first"),
+        (0, "child"),
+        (0, "last"),
+        (2, "child"),
+        (2, "first"),
+    ] {
+        s.step(lode_ipc::Message::Input(lode_ipc::Input::Key {
+            key: "Tab".into(),
+            pressed: true,
+            modifiers,
+        }))
+        .unwrap();
+        advance(&mut s);
+        s.frame().unwrap();
+        assert_eq!(s.title, want);
+    }
+}
+
+#[test]
+fn inert_or_pointer_transparent_frames_show_pixels_but_do_not_get_clicks() {
+    for attrs in ["inert", ""] {
+        let child = fixture(
+            r#"<body style="background:lime"><script>
+            addEventListener("click",()=>parent.postMessage('child','*'))
+        </script>"#
+                .into(),
+        );
+        let css = if attrs.is_empty() {
+            "<style>#slot{pointer-events:none}</style>"
+        } else {
+            ""
+        };
+        let mut s = remote(fixture(format!(
+            r#"{}{}<script>onmessage=e=>document.title=e.data;onclick=()=>document.title="parent"</script>"#,
+            css,
+            embed(&child, attrs)
+        )));
+        advance(&mut s);
+        assert_eq!(pixel(&s.frame().unwrap(), 48, 34), [0, 255, 0, 255]);
+        press(&mut s, 48., 34.);
+        assert_ne!(s.title, "child");
+        if attrs.is_empty() {
+            assert_eq!(s.title, "parent");
+        }
+    }
+}
+
+#[test]
+fn global_slot_budget_and_sandbox_block_descendants_before_network() {
+    for (depth, attrs) in [
+        (lode_ipc::MAX_SURFACES, ""),
+        (1, "sandbox='allow-scripts allow-same-origin'"),
+    ] {
+        let blocked = TcpListener::bind("127.0.0.1:0").unwrap();
+        blocked.set_nonblocking(true).unwrap();
+        let mut url =
+            lodestone::Url::parse(&format!("http://{}/", blocked.local_addr().unwrap())).unwrap();
+        for _ in 0..depth {
+            url = fixture(format!(
+                "<style>body{{background:lime}}</style>{}",
+                embed(&url, "")
+            ));
+        }
+        let mut s = remote(fixture(embed(&url, attrs)));
+        advance(&mut s);
+        let frame = s.frame().unwrap();
+        assert_eq!(
+            pixel(&frame, depth * 10 + 4, depth * 10 + 4),
+            [0, 255, 0, 255]
+        );
+        assert!(matches!(blocked.accept(), Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
+    }
+}
+
+#[test]
+fn nested_tab_tracks_owner_focus_and_blurs_on_exit() {
+    use lode_ipc::{Input, Message};
+    let nested = fixture(r#"<body style="margin:0"><input style="width:35px" onfocus="parent.postMessage('focus','*')" oninput="parent.postMessage(this.value,'*')" onblur="parent.postMessage('blur','*')">"#.into());
+    let middle = fixture(format!(
+        r#"{}<script>
+        addEventListener('message',e=>parent.postMessage(e.data+':'+document.activeElement.id,'*'))
+    </script>"#,
+        embed(&nested, "")
+    ));
+    let mut s = remote(fixture(format!(
+        r#"{}<button id="outside">out</button>
+        <script>onmessage=e=>document.title=e.data+':'+document.activeElement.id</script>"#,
+        embed(&middle, "")
+    )));
+    advance(&mut s);
+    s.frame().unwrap();
+    let tab = Message::Input(Input::Key {
+        key: "Tab".into(),
+        pressed: true,
+        modifiers: 0,
+    });
+    s.step(tab.clone()).unwrap();
+    advance(&mut s);
+    assert_eq!(s.title, "focus:slot:slot");
+    s.step(Message::Input(Input::Text("inner".into()))).unwrap();
+    advance(&mut s);
+    assert_eq!(s.title, "inner:slot:slot");
+    s.step(tab).unwrap();
+    advance(&mut s);
+    assert_eq!(s.title, "blur::outside");
+}
+
+#[test]
+fn tab_rechecks_coverage_after_scrolling_and_skips_fully_covered_slots() {
+    use lode_ipc::{Input, Message};
+    let hidden = fixture(r#"<input onfocus="parent.postMessage('covered','*')">"#.into());
+    let below = fixture(r#"<input onfocus="parent.postMessage('below','*')">"#.into());
+    let mut s = remote(fixture(format!(
+        r#"<style>body{{margin:0}}iframe{{display:block;border:0;width:75px;height:40px}}</style>
+        <iframe src="{hidden}"></iframe>
+        <div style="background:red;position:absolute;top:0;left:0;width:80px;height:45px"></div>
+        <div style="height:180px"></div>
+        <iframe src="{below}"></iframe>
+        <script>onmessage=e=>document.title+=e.data</script>"#
+    )));
+    advance(&mut s);
+    assert_eq!(pixel(&s.frame().unwrap(), 10, 10), [255, 0, 0, 255]);
+    s.step(Message::Input(Input::Key {
+        key: "Tab".into(),
+        pressed: true,
+        modifiers: 0,
+    }))
+    .unwrap();
+    advance(&mut s);
+    assert_eq!(s.title, "below");
+}
+
+#[test]
+fn script_focus_change_cannot_redirect_typing_across_processes() {
+    use lode_ipc::{Input, Message};
+    let child = fixture(
+        r#"<body style="margin:0"><input style="width:60px"
+        onfocus="parent.postMessage('ready','*')" oninput="parent.postMessage('child','*')">"#
+            .into(),
+    );
+    let mut s = remote(fixture(format!(
+        r#"{}
+        <input id="local" oninput="document.title='parent'">
+        <script>onmessage=e=>{{
+            document.title=e.data;
+            document.getElementById('local').focus();
+        }}</script>"#,
+        embed(&child, "")
+    )));
+    advance(&mut s);
+    s.frame().unwrap();
+    press(&mut s, 24., 18.);
+    assert_eq!(s.title, "ready");
+    s.step(Message::Input(Input::Text("private".into())))
+        .unwrap();
+    advance(&mut s);
+    assert_eq!(s.title, "ready");
 }

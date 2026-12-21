@@ -55,82 +55,192 @@ pub struct RemoteFrame {
     pub url: Url,
     pub sandbox: Option<String>,
     pub rect: crate::Rect,
+    pub linear: [f32; 4],
+    pub pointer: bool,
+    pub inert: bool,
 }
-impl View {
-    /// Enumerate the slots explicitly delegated by the embedder policy.
-    pub fn remote_frames(&self) -> Vec<RemoteFrame> {
-        let Some(page) = &self.page else {
-            return Vec::new();
-        };
+impl super::FrameSet {
+    pub(super) fn is_remote(&self, n: NodeId) -> bool {
+        self.slots.get(&n).is_some_and(|s| s.remote.is_some())
+    }
+
+    fn mask(&mut self, id: u64, black: bool) -> Option<()> {
+        self.slots
+            .values_mut()
+            .filter_map(|s| s.remote.as_mut())
+            .find(|p| p.id == id)?
+            .black = black;
+        Some(())
+    }
+
+    fn surfaces(
+        &self,
+        doc: &lode_dom::Document,
+        layout: &lode_layout::LayoutTree,
+        boxes: &std::collections::HashMap<NodeId, lode_layout::ScrollFrame>,
+        spaces: &std::collections::HashMap<NodeId, Option<crate::scroll::PaintSpace>>,
+        offset: impl Fn(NodeId) -> (f32, f32),
+    ) -> Vec<RemoteFrame> {
         let mut frames = Vec::new();
-        if !page.subframes.slots.values().any(|s| s.remote.is_some()) {
+        if !self.slots.values().any(|s| s.remote.is_some()) {
             return frames;
         }
-        page.layout.for_each_box(|b, f| {
+        layout.for_each_box(|b, f| {
             let Some(node) = b.node else { return };
-            let Some(slot) = page.subframes.slots.get(&node) else {
+            let Some(slot) = self.slots.get(&node) else {
                 return;
             };
             let Some(proxy) = &slot.remote else { return };
-            if !slot.current(&page.document, node) {
-                return;
-            }
-            let Some(info) = page.frame_boxes.get(&node) else {
-                return;
-            };
-            if info.transformed
+            let Some(info) = boxes.get(&node) else { return };
+            if !slot.current(doc, node)
                 || frames
                     .iter()
                     .any(|other: &RemoteFrame| other.id == proxy.id)
             {
                 return;
             }
-            let mut rect = lode_layout::placed(b, f).content;
-            rect.x = info.port.x + slot.inset.0;
-            rect.y = info.port.y + slot.inset.1;
-            if page.in_fixed(node) {
-                let Some(Some((matrix, true))) = page.region_spaces.get(&node) else {
-                    return;
-                };
-                let Some(bounds) = matrix.bounds_rect(rect) else {
-                    return;
-                };
-                rect = bounds;
-            } else {
-                rect.y += page.sticky_of(node).map_or(0., |s| s.at(self.scroll_y)) - self.scroll_y;
+            let space = match spaces.get(&node) {
+                Some(Some(space)) => *space,
+                Some(None) => return,
+                None if info.transformed => return,
+                None => (lode_paint::Matrix::IDENTITY, false),
+            };
+            let (m, fixed) = space;
+            if !m.is_paintable() || m.invert().is_none() {
+                return;
             }
+            let (x, y) = m.apply(
+                (info.port.x + slot.inset.0).into(),
+                (info.port.y + slot.inset.1).into(),
+            );
+            let (dx, dy) = if fixed { (0., 0.) } else { offset(node) };
+            let mut rect = lode_layout::placed(b, f).content;
+            rect.x = x as f32 + dx;
+            rect.y = y as f32 + dy;
             frames.push(RemoteFrame {
                 id: proxy.id,
                 url: proxy.url.clone(),
                 sandbox: proxy.sandbox.clone(),
                 rect,
+                pointer: b.style.pointer_events == lode_css::PointerEvents::Auto,
+                inert: doc.inert(node),
+                linear: [m.a as f32, m.b as f32, m.c as f32, m.d as f32],
             });
         });
         frames
     }
+}
+
+impl crate::Page {
+    fn delegated(&self) -> Option<(&lode_dom::Document, &super::FrameSet, Vec<NodeId>)> {
+        if self.frame_env.outer_origins.is_none() {
+            return Some((&self.document, &self.subframes, vec![]));
+        }
+        let (node, slot) = self.subframes.slots.iter().next()?;
+        let frame = slot.doc.as_ref()?;
+        Some((&frame.document, &frame.frames, vec![*node]))
+    }
+    fn paint_mask(&mut self, id: u64, black: bool, scroll: f32) -> Option<()> {
+        if self.frame_env.outer_origins.is_some() {
+            let frame = self.subframes.slots.values_mut().next()?.doc.as_mut()?;
+            frame.frames.mask(id, black)?;
+            frame.rebuild_paint();
+        } else {
+            self.subframes.mask(id, black)?;
+        }
+        self.rebuild_paint(scroll);
+        Some(())
+    }
+}
+
+impl View {
+    /// Configure an inert embedding wrapper before loading. The broker supplies
+    /// only the ancestors above the wrapper, which is the immediate parent.
+    pub fn configure_embedded(&mut self, ancestors: Vec<lode_net::Origin>) {
+        self.outer_origins = Some(ancestors);
+    }
+    /// Enumerate the slots explicitly delegated by the embedder policy.
+    pub fn remote_frames(&self) -> Vec<RemoteFrame> {
+        let Some(page) = &self.page else {
+            return vec![];
+        };
+        if self.outer_origins.is_none() {
+            return page.subframes.surfaces(
+                &page.document,
+                &page.layout,
+                &page.frame_boxes,
+                &page.region_spaces,
+                |node| {
+                    (
+                        0.,
+                        page.sticky_of(node).map_or(0., |s| s.at(self.scroll_y)) - self.scroll_y,
+                    )
+                },
+            );
+        }
+        let Some(frame) = page
+            .subframes
+            .slots
+            .values()
+            .next()
+            .and_then(|s| s.doc.as_ref())
+        else {
+            return vec![];
+        };
+        if frame.frames.is_empty() {
+            return vec![];
+        }
+        frame.with_paint_tree(|tree| {
+            let nodes = frame.frames.nodes().collect();
+            let boxes = lode_layout::box_frames(tree, &nodes);
+            let spaces = crate::scroll::paint_spaces(tree, &nodes);
+            frame
+                .frames
+                .surfaces(&frame.document, tree, &boxes, &spaces, |_| {
+                    (-frame.scroll_x, -frame.scroll_y)
+                })
+        })
+    }
 
     /// The broker compares this black pass to the ordinary white placeholder.
-    /// Only fully exposed pixels are eligible for replacement. No foreign pixels
-    /// are ever imported, even temporarily, into this View.
     pub fn remote_mask(&mut self, id: u64) -> Option<Frame> {
-        let page = self.page.as_mut()?;
-        page.subframes
-            .slots
-            .values_mut()
-            .filter_map(|s| s.remote.as_mut())
-            .find(|p| p.id == id)?
-            .black = true;
-        page.rebuild_paint(self.scroll_y);
+        self.page.as_mut()?.paint_mask(id, true, self.scroll_y)?;
         let frame = self.render();
-        let page = self.page.as_mut()?;
-        page.subframes
-            .slots
-            .values_mut()
-            .filter_map(|s| s.remote.as_mut())
-            .find(|p| p.id == id)?
-            .black = false;
-        page.rebuild_paint(self.scroll_y);
+        self.page.as_mut()?.paint_mask(id, false, self.scroll_y)?;
         Some(frame)
+    }
+
+    /// Select a delegated slot on a broker-routed press, or blur the outgoing view.
+    pub fn select_remote(&mut self, id: Option<u64>) -> Option<()> {
+        self.focus_exit = false;
+        if let Some(id) = id {
+            let (doc, slots, path) = self.page.as_ref()?.delegated()?;
+            let (&node, _) = slots.slots.iter().find(|(node, s)| {
+                s.current(doc, **node) && s.remote.as_ref().is_some_and(|p| p.id == id)
+            })?;
+            self.focus_stop(&super::TabStop {
+                path,
+                node,
+                rect: Default::default(),
+            });
+        } else {
+            self.set_focus(None, false);
+        }
+        Some(())
+    }
+    /// Continue a user Tab traversal without synthesizing another keydown.
+    pub fn advance_remote(&mut self, forward: bool) {
+        self.move_focus(forward);
+    }
+    /// Return a local slot ID only, never a document or a foreign focus target.
+    pub fn remote_focus(&mut self) -> (Option<u64>, bool) {
+        let exit = std::mem::take(&mut self.focus_exit);
+        let remote = self.focused_position().and_then(|(path, node)| {
+            let (doc, slots, expected) = self.page.as_ref()?.delegated()?;
+            let slot = slots.slots.get(&node)?;
+            (path == expected && slot.current(doc, node)).then_some(slot.remote.as_ref()?.id)
+        });
+        (remote, exit)
     }
 
     /// Bind the one child of a broker-created container to its remote parent.
@@ -190,12 +300,17 @@ impl View {
         input: &[String],
     ) -> Option<Vec<String>> {
         let page = self.page.as_mut()?;
-        let (node, slot) = page
-            .subframes
+        let (doc, slots) = if page.frame_env.outer_origins.is_some() {
+            let frame = page.subframes.slots.values_mut().next()?.doc.as_mut()?;
+            (&frame.document, &mut frame.frames)
+        } else {
+            (&page.document, &mut page.subframes)
+        };
+        let (node, slot) = slots
             .slots
             .iter_mut()
             .find(|(_, s)| s.remote.as_ref().is_some_and(|p| p.id == id))?;
-        if !slot.current(&page.document, *node) {
+        if !slot.current(doc, *node) {
             return None;
         }
         let proxy = slot.remote.as_mut()?;

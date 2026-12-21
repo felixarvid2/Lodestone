@@ -4,16 +4,26 @@ use super::{Settings, Site, Source, invalid, network};
 use lode_ipc::{Input, Message, Size, Surface};
 use lodestone::{Frame, Url};
 use std::io;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
+const MAX_STARTS: usize = 16;
 
 #[derive(Default)]
 pub(super) struct Children {
     list: Vec<Child>,
     focused: Focus,
     hover: Option<u64>,
-    starts: usize,
+    canvas: Option<Size>,
+    // One strong reference per admitted slot and one in the root.
+    // Attempts are charged to the entire tree even after a process exits.
+    starts: Arc<AtomicUsize>,
+    ancestors: Vec<String>,
 }
 // Do not redirect typing to another origin when a focused surface
-// disappears, fails, or becomes fully covered. Require a fresh click.
+// disappears, fails, or becomes fully covered. Require a fresh click or Tab.
 #[derive(Default, PartialEq)]
 enum Focus {
     #[default]
@@ -26,6 +36,9 @@ struct Child {
     target: Url,
     site: Option<Site>,
     exposed: Vec<bool>,
+    stride: usize,
+    rows: usize,
+    children: Children,
 }
 fn letters(
     site: &mut Site,
@@ -43,7 +56,13 @@ fn letters(
 }
 
 impl Child {
-    fn open(owner: &Url, settings: &Settings, surface: &Surface, target: &Url) -> io::Result<Site> {
+    fn open(
+        owner: &Url,
+        settings: &Settings,
+        surface: &Surface,
+        target: &Url,
+        ancestors: &[String],
+    ) -> io::Result<Site> {
         let source = Source::remote(target.clone(), settings.network)?;
         let mut site = Site::start(&source, settings)?;
         // Give the child only the embedding origin. The original path,
@@ -54,6 +73,7 @@ impl Child {
             local: false,
             remote: false,
             container: Some(surface.clone()),
+            ancestors: ancestors.to_vec(),
             scripts: settings.scripts,
             full: false,
             events: false,
@@ -75,6 +95,7 @@ impl Child {
         Ok(())
     }
     fn disable(&mut self) {
+        self.children = Children::default();
         self.site = None;
         self.exposed.clear();
     }
@@ -89,22 +110,55 @@ impl Child {
         self.command(Message::Tick)
     }
     fn hit(&self, x: f32, y: f32) -> bool {
-        let s = &self.surface;
-        let px = (x * s.size.scale).floor() as i64;
-        let py = (y * s.size.scale).floor() as i64;
+        let scale = f64::from(self.surface.size.scale);
         let (x, y) = (
-            px.saturating_sub(i64::from(s.x)),
-            py.saturating_sub(i64::from(s.y)),
+            (f64::from(x) * scale).floor(),
+            (f64::from(y) * scale).floor(),
         );
-        x >= 0
-            && y >= 0
-            && x < i64::from(s.size.width)
-            && y < i64::from(s.size.height)
-            && self
-                .exposed
-                .get(y as usize * s.size.width as usize + x as usize)
-                == Some(&true)
+        self.surface.pointer
+            && !self.surface.inert
+            && x >= 0.
+            && y >= 0.
+            && x < self.stride as f64
+            && y < self.rows as f64
+            && self.exposed.get(y as usize * self.stride + x as usize) == Some(&true)
     }
+
+    // Revealing a tab stop may scroll the owner. Never use a mask from
+    // before that scroll or admit a replacement document during traversal.
+    fn revealed(&mut self, parent: &mut Site, owner: &Url, canvas: Size) -> io::Result<bool> {
+        let (Message::Surfaces(list), _) = parent.request(owner, (Message::Survey, vec![]))? else {
+            return Err(invalid());
+        };
+        let Some(s) = list.into_iter().find(|s| s.id == self.surface.id) else {
+            return Ok(false);
+        };
+        if s.url != self.surface.url
+            || s.sandbox != self.surface.sandbox
+            || s.size != self.surface.size
+            || s.inert
+        {
+            return Ok(false);
+        }
+        let (Message::Frame(size), rgba) = parent.request(owner, (Message::Render, vec![]))? else {
+            return Err(invalid());
+        };
+        if size != canvas {
+            return Ok(false);
+        }
+        self.surface = s;
+        let mut frame = Frame {
+            width: size.width,
+            height: size.height,
+            rgba,
+        };
+        if self.draw(parent, owner, size, &mut frame).is_err() {
+            self.disable();
+            return Ok(false);
+        }
+        Ok(self.exposed.contains(&true))
+    }
+
     fn draw(
         &mut self,
         parent: &mut Site,
@@ -122,6 +176,13 @@ impl Child {
         if viewport != s.size {
             return Err(invalid());
         }
+        let mut inner = Frame {
+            width: viewport.width,
+            height: viewport.height,
+            rgba,
+        };
+        self.children
+            .compose(child, &self.target, viewport, &mut inner)?;
         let (Message::Frame(canvas), mask) =
             parent.request(owner, (Message::Mask(s.id), vec![]))?
         else {
@@ -130,19 +191,33 @@ impl Child {
         if canvas != size {
             return Err(invalid());
         }
+        // Destination coverage, not source coverage: a magnified source
+        // pixel may be visible on one side of an overlay and hidden on the other.
+        self.stride = frame.width as usize;
+        self.rows = frame.height as usize;
         self.exposed.clear();
-        self.exposed.resize(rgba.len() / 4, false);
-        for (i, pixel) in rgba.chunks_exact(4).enumerate() {
-            let x = s.x + (i % s.size.width as usize) as i32;
-            let y = s.y + (i / s.size.width as usize) as i32;
-            if x < 0 || y < 0 || x >= frame.width as i32 || y >= frame.height as i32 {
-                continue;
-            }
-            let j = 4 * (y as usize * frame.width as usize + x as usize);
-            // Require a completely visible placeholder. Rounded clips, opaque
-            // siblings and covered input regions stay owned by the parent.
-            if frame.rgba[j..j + 4] == [255, 255, 255, 255] && mask[j..j + 4] == [0, 0, 0, 255] {
-                frame.rgba[j..j + 4].copy_from_slice(pixel);
+        self.exposed.resize(self.stride * self.rows, false);
+        let [a, b, c, d] = s.linear.map(f64::from);
+        let (w, h) = (f64::from(inner.width), f64::from(inner.height));
+        let bounds = |origin: i32, u: f64, v: f64, end: u32| {
+            let lo = f64::from(origin) + u.min(0.) + v.min(0.);
+            let hi = f64::from(origin) + u.max(0.) + v.max(0.);
+            (lo.floor() as u32).min(end)..(hi.ceil() as u32).min(end)
+        };
+        let xs = bounds(s.x, a * w, c * h, frame.width);
+        for y in bounds(s.y, b * w, d * h, frame.height) {
+            for x in xs.clone() {
+                let i = y as usize * self.stride + x as usize;
+                let j = 4 * i;
+                if frame.rgba[j..j + 4] != [255; 4] || mask[j..j + 4] != [0, 0, 0, 255] {
+                    continue;
+                }
+                let (u, v) = s.local(f64::from(x) + 0.5, f64::from(y) + 0.5);
+                if !(0.0..w).contains(&u) || !(0.0..h).contains(&v) {
+                    continue;
+                }
+                let k = 4 * (v as usize * inner.width as usize + u as usize);
+                frame.rgba[j..j + 4].copy_from_slice(&inner.rgba[k..k + 4]);
                 self.exposed[i] = true;
             }
         }
@@ -186,11 +261,13 @@ impl Children {
                 }
                 c
             } else {
-                if self.starts >= 16 {
+                if self.starts.load(Ordering::Relaxed) >= MAX_STARTS
+                    || Arc::strong_count(&self.starts) > lode_ipc::MAX_SURFACES
+                {
                     continue;
                 }
-                self.starts += 1;
-                let site = Child::open(owner, settings, &s, &target)
+                self.starts.fetch_add(1, Ordering::Relaxed);
+                let site = Child::open(owner, settings, &s, &target, &self.ancestors)
                     .inspect_err(|e| {
                         if settings.events {
                             eprintln!("iframe {} unavailable: {}", s.id, e);
@@ -202,9 +279,30 @@ impl Children {
                     site,
                     surface: s,
                     exposed: vec![],
+                    stride: 0,
+                    rows: 0,
+                    children: Children {
+                        starts: Arc::clone(&self.starts),
+                        ancestors: self
+                            .ancestors
+                            .iter()
+                            .cloned()
+                            .chain(std::iter::once(owner.origin().ascii_serialization()))
+                            .collect(),
+                        ..Default::default()
+                    },
                 }
             };
             if child.site.is_some() && child.pump(owner, parent).is_err() {
+                child.disable();
+            }
+            // The broker supplies the real ancestor chain, never a renderer.
+            // A sandboxed host cannot export a descendant with weaker flags.
+            if child.surface.sandbox.is_none()
+                && child.children.ancestors.len() < lode_ipc::MAX_SURFACES
+                && let Some(site) = child.site.as_mut()
+                && child.children.sync(site, &child.target, settings).is_err()
+            {
                 child.disable();
             }
             next.push(child);
@@ -214,8 +312,9 @@ impl Children {
             && !self
                 .list
                 .iter()
-                .any(|c| c.surface.id == id && c.site.is_some())
+                .any(|c| c.surface.id == id && !c.surface.inert && c.site.is_some())
         {
+            self.blur(parent, owner)?;
             self.focused = Focus::Lost;
         }
         Ok(())
@@ -227,22 +326,131 @@ impl Children {
         size: Size,
         frame: &mut Frame,
     ) -> io::Result<()> {
+        self.canvas = Some(size);
         for c in &mut self.list {
             if c.site.is_some() && c.draw(parent, owner, size, frame).is_err() {
                 c.disable();
             }
-            if self.focused == Focus::Child(c.surface.id) && !c.exposed.contains(&true) {
-                self.focused = Focus::Lost;
-            }
+        }
+        if self.list.iter().any(|c| {
+            self.focused == Focus::Child(c.surface.id)
+                && (c.surface.inert || !c.exposed.contains(&true))
+        }) {
+            self.blur(parent, owner)?;
+            self.focused = Focus::Lost;
         }
         Ok(())
     }
-    pub(super) fn route(&mut self, event: &Input) -> bool {
+    fn blur(&mut self, site: &mut Site, url: &Url) -> io::Result<()> {
+        if let Focus::Child(id) = self.focused
+            && let Some(c) = self.list.iter_mut().find(|c| c.surface.id == id)
+            && let Some(child) = c.site.as_mut()
+            && c.children.blur(child, &c.target).is_err()
+        {
+            c.disable();
+        }
+        self.focused = Focus::Parent;
+        control(site, url, Message::SetFocus(None))
+    }
+
+    /// Only a physical Tab may traverse the process tree. Each renderer
+    /// decides its own order. A boundary continues the same traversal in
+    /// the owner without dispatching a second keydown.
+    fn tab(
+        &mut self,
+        site: &mut Site,
+        url: &Url,
+        forward: bool,
+        input: Option<&Input>,
+    ) -> io::Result<bool> {
+        let mut next = input.map_or(Message::Advance(forward), |e| Message::Input(e.clone()));
+        if let Focus::Child(id) = self.focused {
+            let Some(c) = self.list.iter_mut().find(|c| c.surface.id == id) else {
+                return Ok(false);
+            };
+            let Some(child) = c.site.as_mut() else {
+                return Ok(false);
+            };
+            match c.children.tab(child, &c.target, forward, input) {
+                Ok(false) => return Ok(false),
+                Err(_) => {
+                    c.disable();
+                    self.focused = Focus::Lost;
+                    return Ok(false);
+                }
+                Ok(true) => {}
+            }
+            self.focused = Focus::Parent;
+            next = Message::Advance(forward);
+        }
+        // A chain of slots with no stops must not spin on wraparound.
+        for _ in 0..=self.list.len() {
+            control(site, url, next)?;
+            let (Message::Focused { id, exit }, _) =
+                site.request(url, (Message::QueryFocus, vec![]))?
+            else {
+                return Err(invalid());
+            };
+            self.focused = Focus::Parent;
+            if exit {
+                return Ok(true);
+            }
+            let Some(id) = id else { return Ok(false) };
+            if let Some(c) = self
+                .list
+                .iter_mut()
+                .find(|c| c.surface.id == id && c.site.is_some())
+                && let Some(canvas) = self.canvas
+                && c.revealed(site, url, canvas)?
+                && let Some(child) = c.site.as_mut()
+            {
+                match c.children.tab(child, &c.target, forward, None) {
+                    Ok(false) => {
+                        self.focused = Focus::Child(id);
+                        return Ok(false);
+                    }
+                    Ok(true) => {}
+                    Err(_) => c.disable(),
+                }
+            }
+            next = Message::Advance(forward);
+        }
+        control(site, url, Message::SetFocus(None))?;
+        Ok(false)
+    }
+
+    pub(super) fn route(&mut self, site: &mut Site, url: &Url, event: &Input) -> io::Result<bool> {
+        // Script can move DOM focus after a press. It may revoke delivery,
+        // but cannot redirect the next keystroke into another process.
+        if matches!(event, Input::Key { .. } | Input::Text(_))
+            && let Focus::Child(id) = self.focused
+        {
+            let (Message::Focused { id: current, .. }, _) =
+                site.request(url, (Message::QueryFocus, vec![]))?
+            else {
+                return Err(invalid());
+            };
+            if current != Some(id) {
+                self.blur(site, url)?;
+                self.focused = Focus::Lost;
+            }
+        }
+        if let Input::Key {
+            key,
+            modifiers,
+            pressed: true,
+        } = event
+            && key == "Tab"
+            && modifiers & !2 == 0
+        {
+            self.tab(site, url, modifiers & 2 == 0, Some(event))?;
+            return Ok(true);
+        }
         let id = match event {
             Input::Key { .. } | Input::Text(_) => match self.focused {
-                Focus::Parent => return false,
+                Focus::Parent => return Ok(false),
                 Focus::Child(id) => Some(id),
-                Focus::Lost => return true,
+                Focus::Lost => return Ok(true),
             },
             Input::Leave => None,
             Input::Move(x, y) | Input::Wheel(x, y, ..) | Input::Button { x, y, .. } => self
@@ -252,7 +460,16 @@ impl Children {
                 .map(|c| c.surface.id),
         };
         if matches!(event, Input::Button { down: true, .. }) {
-            self.focused = id.map_or(Focus::Parent, Focus::Child);
+            let next = id.map_or(Focus::Parent, Focus::Child);
+            if self.focused != next {
+                if matches!(self.focused, Focus::Child(_)) {
+                    self.blur(site, url)?;
+                }
+                if id.is_some() {
+                    control(site, url, Message::SetFocus(id))?;
+                }
+                self.focused = next;
+            }
         }
         if matches!(event, Input::Move(..) | Input::Leave) && self.hover != id {
             if let Some(c) = self
@@ -260,22 +477,46 @@ impl Children {
                 .iter_mut()
                 .find(|c| Some(c.surface.id) == self.hover)
             {
-                let _ = c.command(Message::Input(Input::Leave));
+                c.dispatch(Input::Leave);
             }
             self.hover = id;
         }
         let Some(c) = self.list.iter_mut().find(|c| Some(c.surface.id) == id) else {
-            return false;
+            return Ok(id.is_some());
         };
         let mut input = event.clone();
         if let Input::Move(x, y) | Input::Wheel(x, y, ..) | Input::Button { x, y, .. } = &mut input
         {
-            *x -= c.surface.x as f32 / c.surface.size.scale;
-            *y -= c.surface.y as f32 / c.surface.size.scale;
+            let scale = f64::from(c.surface.size.scale);
+            let (u, v) = c.surface.local(
+                (f64::from(*x) * scale).floor() + 0.5,
+                (f64::from(*y) * scale).floor() + 0.5,
+            );
+            *x = (u / scale) as f32;
+            *y = (v / scale) as f32;
         }
-        if c.command(Message::Input(input)).is_err() {
-            c.disable();
+        c.dispatch(input);
+        Ok(true)
+    }
+}
+
+fn control(site: &mut Site, url: &Url, cmd: Message) -> io::Result<()> {
+    let (Message::Update { .. }, _) = site.request(url, (cmd, vec![]))? else {
+        return Err(invalid());
+    };
+    Ok(())
+}
+
+impl Child {
+    fn dispatch(&mut self, input: Input) {
+        let Some(site) = self.site.as_mut() else {
+            return;
+        };
+        let routed = self.children.route(site, &self.target, &input);
+        if routed.is_err()
+            || (matches!(routed, Ok(false)) && self.command(Message::Input(input)).is_err())
+        {
+            self.disable();
         }
-        true
     }
 }
