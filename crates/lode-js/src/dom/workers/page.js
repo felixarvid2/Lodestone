@@ -1,7 +1,7 @@
 (function(P, expose, extra, start, post, stop, take, handler) {
     "use strict";
     const messages = extra[0], ErrorEvent = extra[1];
-    const active = new P.Map(), ids = new P.WeakMap();
+    const active = new P.Map(), ids = new P.WeakMap(), isArray = Array.isArray;
     function id(target) {
         const key = P.weakMapGet(ids, target);
         if (!key) throw new P.TypeError("Illegal invocation");
@@ -27,7 +27,11 @@
         }
         postMessage(value, transfer) {
             if (!arguments.length) throw new P.TypeError("Expected data");
-            if (transfer !== undefined) throw new P.DOMException("No transfers", "DataCloneError");
+            // An empty transfer list (or options without one) is the same as none.
+            const list = typeof transfer === "object" && transfer !== null && !isArray(transfer)
+                ? transfer.transfer : transfer;
+            if (list != null && !(isArray(list) && list.length === 0))
+                throw new P.DOMException("No transfers", "DataCloneError");
             post(id(this), value);
         }
     }

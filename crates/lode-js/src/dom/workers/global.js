@@ -2,7 +2,8 @@
 // graphs can be consumed, once, at the beginning of a host turn.
 (function(g, send, close, take) {
     "use strict";
-    const create = Object.create, define = Object.defineProperty, apply = Reflect.apply, Exception = DOMException;
+    const create = Object.create, define = Object.defineProperty, apply = Reflect.apply, Exception = DOMException,
+        isArray = Array.isArray;
     const entries = new Map(), get = Function.call.bind(Map.prototype.get);
     const set = Function.call.bind(Map.prototype.set), remove = Function.call.bind(Map.prototype.delete);
     const each = Function.call.bind(Map.prototype.forEach);
@@ -14,7 +15,10 @@
     g.close = close;
     g.postMessage = function(value, transfer) {
         if (!arguments.length) throw new TypeError("Expected data");
-        if (transfer !== undefined) throw new Exception("No transfers","DataCloneError");
+        const list = typeof transfer === "object" && transfer !== null && !isArray(transfer)
+            ? transfer.transfer : transfer;
+        if (list != null && !(isArray(list) && list.length === 0))
+            throw new Exception("No transfers","DataCloneError");
         send(value);
     };
     g.addEventListener = function(type, fn, options) {
