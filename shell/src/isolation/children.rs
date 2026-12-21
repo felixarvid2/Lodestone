@@ -69,6 +69,7 @@ impl Child {
         // Give the child only the embedding origin. The original path,
         // query, DOM and any parent capabilities stay in the top renderer.
         let msg = Message::Open {
+            zoom: 1., // Already included in the child surface scale.
             url: format!("{}/", owner.origin().ascii_serialization()),
             size: surface.size,
             local: false,
@@ -232,6 +233,7 @@ impl Children {
         parent: &mut Site,
         owner: &Url,
         settings: &Settings,
+        scale: f32,
     ) -> io::Result<()> {
         let (Message::Surfaces(list), _) = parent.request(owner, (Message::Survey, vec![]))? else {
             return Err(invalid());
@@ -241,7 +243,7 @@ impl Children {
             .retain(|c| list.iter().any(|s| s.id == c.surface.id));
         let mut next = Vec::<Child>::new();
         for s in list {
-            if s.size.scale != settings.size.scale || next.iter().any(|c| c.surface.id == s.id) {
+            if s.size.scale != scale || next.iter().any(|c| c.surface.id == s.id) {
                 return Err(invalid());
             }
             let target = Url::parse(&s.url).map_err(|_| invalid())?;
@@ -306,7 +308,10 @@ impl Children {
             if child.surface.sandbox.is_none()
                 && child.children.ancestors.len() < lode_ipc::MAX_SURFACES
                 && let Some(site) = child.site.as_mut()
-                && child.children.sync(site, &child.target, settings).is_err()
+                && child
+                    .children
+                    .sync(site, &child.target, settings, scale)
+                    .is_err()
             {
                 child.disable();
             }

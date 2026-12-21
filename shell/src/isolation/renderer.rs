@@ -275,6 +275,7 @@ impl Page {
     fn open(packet: Packet, out: SyncSender<Out>) -> Result<Self, String> {
         let (
             Message::Open {
+                zoom,
                 url,
                 size,
                 local,
@@ -333,6 +334,7 @@ impl Page {
             ..Default::default()
         });
         let mut view = engine.create_view_with(viewport(size), services);
+        view.set_zoom(zoom);
         if lock.child.is_some() {
             let origins = ancestors
                 .iter()
@@ -405,6 +407,9 @@ impl Page {
         match cmd {
             Message::Find(action) if self.embedded.is_none() => {
                 crate::find::apply(&mut self.view, action);
+            }
+            Message::Zoom(zoom) if self.embedded.is_none() && !self.full => {
+                self.view.set_zoom(zoom)
             }
             Message::FitReading if self.embedded.is_none() && !self.full => {
                 reading = self.view.fit_reading();
@@ -536,6 +541,7 @@ impl Page {
         });
         Ok((
             Message::Update {
+                zoom: self.view.zoom(),
                 find: crate::find::count(&self.view),
                 title,
                 events,

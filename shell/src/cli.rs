@@ -68,6 +68,7 @@ Options:
 
 Window keys: Alt+Left/Right back/forward (single-process mode), F5 or Ctrl+R reload, arrows,
 Home/End/PageUp/PageDown scroll, Escape or Ctrl+Q quit.
+Ctrl+= / Ctrl+- zoom, Ctrl+0 reset, F9 try reading reflow at the top of a page.
 ";
 
 #[derive(Debug, PartialEq)]
