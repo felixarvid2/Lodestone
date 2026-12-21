@@ -2657,7 +2657,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   frame's own display list, revealed through the frame and the page); see the `<iframe>` entry.
   `View::current_find` returns the latest result or None after close or navigation.
   Ctrl+F opens a separate shell window. Remote renderer documents are excluded.
-  Not done: regular expressions, diacritic-insensitive matching and form field values.
+  `FindOptions::ignore_accents` optionally ignores marks with a nonzero Unicode
+  canonical combining class. Single-base canonical decompositions compare by base.
+  A decomposed input needs at most one extra u32 index per cell, bounded by the
+  4,000,000 cell cap per document including wrap separators. Highlight offsets
+  still include trailing combining marks. No transliteration or compatibility folding.
+  `View::find_at` selects a zero-based match without stepping through earlier ones.
+  Not done: regular expressions or form field values.
   `<base href>`: **Implemented** (`crates/lodestone/src/base_url.rs`). The base is the first `<base>` with an `href`
   in tree order (not inside `<template>`), resolved against the document URL; a value that does not parse or whose
   scheme is `data` or `javascript` leaves the document URL as the base (later `<base>` elements are not tried).

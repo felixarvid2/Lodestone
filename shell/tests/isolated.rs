@@ -1186,6 +1186,7 @@ fn find_is_not_page_input_and_does_not_query_remote_renderers() {
             query: "oak".into(),
             case_sensitive,
             whole_word,
+            ignore_accents: false,
         })
     };
     s.step(search(false, false)).unwrap();
@@ -1201,4 +1202,49 @@ fn find_is_not_page_input_and_does_not_query_remote_renderers() {
     s.step(Message::Find(Find::Close)).unwrap();
     assert_eq!(s.find, None);
     assert_eq!(s.title, "safe");
+}
+
+#[test]
+fn indexed_find_snapshots_agree_and_invalid_index_never_writes() {
+    let html = temp("match.html");
+    let a = temp("match-a.png");
+    let b = temp("match-b.png");
+    fs::write(
+        &html,
+        "<!doctype html><meta charset=utf-8><p>Café</p><p style='margin-top:1000px'>Café</p>",
+    )
+    .unwrap();
+    let run = |iso: bool, i: &str, out: &PathBuf| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_lode-shell"));
+        if iso {
+            cmd.arg("--isolated");
+        }
+        cmd.args([
+            "--find",
+            "cafe",
+            "--find-word",
+            "--find-ignore-accents",
+            "--find-index",
+            i,
+            "--png",
+        ])
+        .arg(out)
+        .arg(&html)
+        .output()
+        .unwrap()
+    };
+    for (isolated, path) in [(true, &a), (false, &b)] {
+        let r = run(isolated, "2", path);
+        let log = String::from_utf8_lossy(&r.stderr);
+        assert!(r.status.success() && log.contains("find: 2 of 2"), "{log}");
+        let bytes = fs::read(path).unwrap();
+        assert!(!run(isolated, "3", path).status.success());
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+    assert_eq!(fs::read(&a).unwrap(), fs::read(&b).unwrap());
+    assert!(run(true, "1", &a).status.success());
+    assert_ne!(fs::read(&a).unwrap(), fs::read(&b).unwrap());
+    for path in [a, b, html] {
+        fs::remove_file(path).unwrap();
+    }
 }

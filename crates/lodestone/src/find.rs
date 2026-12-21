@@ -18,7 +18,8 @@
 //!   text) counts as a plain space, and a run of white space in the *query* is one space. Case
 //!   folding (unless [`FindOptions::case_sensitive`]) is the simple one-to-one Unicode
 //!   lowercase mapping: a char whose lowercase form is several chars (`İ`) is left as it is, and
-//!   no diacritics are folded (`e` does not match `é`). Matches do not overlap: the search goes
+//!   accents matter by default. With `ignore_accents` canonical combining marks are skipped.
+//!   Highlights still cover the original spelling. Matches do not overlap: the search goes
 //!   on after the end of a match. With [`FindOptions::whole_word`], the chars next to the match
 //!   must not be alphanumeric or `_` (the edge of the text, a space or a block boundary are
 //!   fine).
@@ -51,8 +52,7 @@
 //!   exists, else it is the last match. A navigation to a new document drops the find, and so
 //!   does a frame that loads another document; [`View::stop_finding`] clears it.
 //!
-//! Not supported: regular expressions, diacritic-insensitive matching, find inside form field
-//! values, find across blocks, and a find prompt in the shell (it has no text input).
+//! Not supported: regular expressions, form field values or matches across blocks.
 
 use std::collections::{HashMap, HashSet};
 
@@ -94,6 +94,9 @@ pub struct FindOptions {
     pub case_sensitive: bool,
     /// Only match whole words (see the `find` module documentation).
     pub whole_word: bool,
+    /// Compare base characters, skipping marks with nonzero canonical
+    /// combining class. No compatibility folding or transliteration.
+    pub ignore_accents: bool,
 }
 
 /// The outcome of a find command.
@@ -185,11 +188,33 @@ struct Cell {
 
 const VIRTUAL: u32 = u32::MAX;
 
-fn fold(c: char, case_sensitive: bool) -> char {
+fn accent(c: char) -> bool {
+    !c.is_ascii() && icu_normalizer::properties::CanonicalCombiningClassMap::new().get_u8(c) != 0
+}
+
+// One cell per original character. Keep multi-starter decompositions
+// (e.g. Hangul) intact. A combining mark in its own cell is skipped
+// during comparison, but remains in the source range for highlighting.
+fn base(c: char) -> char {
+    if c.is_ascii() || accent(c) {
+        return c;
+    }
+    let nfd = icu_normalizer::DecomposingNormalizer::new_nfd();
+    let mut bases = nfd
+        .normalize_iter(std::iter::once(c))
+        .filter(|&ch| !accent(ch));
+    match (bases.next(), bases.next()) {
+        (Some(ch), None) => ch,
+        _ => c,
+    }
+}
+
+fn fold(c: char, options: FindOptions) -> char {
+    let c = if options.ignore_accents { base(c) } else { c };
     if c.is_whitespace() {
         return ' ';
     }
-    if case_sensitive {
+    if options.case_sensitive {
         return c;
     }
     let mut lower = c.to_lowercase();
@@ -201,10 +226,13 @@ fn fold(c: char, case_sensitive: bool) -> char {
 
 /// The query as chars to compare (white space runs collapsed); empty when it is empty or over
 /// [`MAX_QUERY_CHARS`].
-fn normalize_query(query: &str, case_sensitive: bool) -> Vec<char> {
+fn normalize_query(query: &str, options: FindOptions) -> Vec<char> {
     let mut out: Vec<char> = Vec::new();
     for c in query.chars() {
-        let c = fold(c, case_sensitive);
+        let c = fold(c, options);
+        if options.ignore_accents && accent(c) {
+            continue;
+        }
         if c == ' ' && out.last() == Some(&' ') {
             continue;
         }
@@ -221,12 +249,32 @@ fn is_word(c: char) -> bool {
 }
 
 /// Matches of `needle` in `text` (KMP: linear, non-overlapping), at most `room`, as index ranges.
-fn search(text: &[Cell], needle: &[char], whole_word: bool, room: usize) -> Vec<(usize, usize)> {
+fn search(
+    text: &[Cell],
+    needle: &[char],
+    options: FindOptions,
+    room: usize,
+) -> Vec<(usize, usize)> {
     let m = needle.len();
     let mut out = Vec::new();
     if m == 0 || text.len() < m || room == 0 {
         return out;
     }
+    // Only decomposed input needs an index (one u32 per original cell
+    // at most). A match ends at the next base, including trailing marks.
+    let indices = (options.ignore_accents && text.iter().any(|c| accent(c.ch))).then(|| {
+        text.iter()
+            .enumerate()
+            .filter(|(_, c)| !accent(c.ch))
+            .map(|(i, _)| i as u32)
+            .collect::<Vec<_>>()
+    });
+    let len = indices.as_ref().map_or(text.len(), Vec::len);
+    let source = |i: usize| {
+        indices
+            .as_ref()
+            .map_or(i, |map| map.get(i).map_or(text.len(), |&p| p as usize))
+    };
     let mut fail = vec![0usize; m];
     let mut k = 0;
     for i in 1..m {
@@ -239,7 +287,8 @@ fn search(text: &[Cell], needle: &[char], whole_word: bool, room: usize) -> Vec<
         fail[i] = k;
     }
     let mut k = 0;
-    for (i, cell) in text.iter().enumerate() {
+    for i in 0..len {
+        let cell = &text[source(i)];
         while k > 0 && cell.ch != needle[k] {
             k = fail[k - 1];
         }
@@ -248,11 +297,11 @@ fn search(text: &[Cell], needle: &[char], whole_word: bool, room: usize) -> Vec<
         }
         if k == m {
             let start = i + 1 - m;
-            let ok = !whole_word
-                || ((start == 0 || !is_word(text[start - 1].ch))
-                    && text.get(i + 1).is_none_or(|c| !is_word(c.ch)));
+            let ok = !options.whole_word
+                || ((start == 0 || !is_word(text[source(start - 1)].ch))
+                    && (i + 1 == len || !is_word(text[source(i + 1)].ch)));
             if ok {
-                out.push((start, i + 1));
+                out.push((source(start), source(i + 1)));
                 if out.len() >= room {
                     break;
                 }
@@ -321,6 +370,7 @@ fn find_matches(
             && last.ch != ' '
             && !text.starts_with(char::is_whitespace)
         {
+            total += 1;
             entry.1.push(Cell {
                 ch: ' ',
                 node: last.node,
@@ -328,9 +378,9 @@ fn find_matches(
             });
         }
         entry.2 = r.line_no;
-        for (k, c) in text.chars().enumerate() {
+        for (k, c) in text.chars().take(MAX_CELLS - total).enumerate() {
             entry.1.push(Cell {
-                ch: fold(c, options.case_sensitive),
+                ch: fold(c, options),
                 node: r.node,
                 off: (r.start + k).min(VIRTUAL as usize - 1) as u32,
             });
@@ -342,7 +392,7 @@ fn find_matches(
     let mut out: Vec<Match> = Vec::new();
     for (_, cells) in &done {
         let left = room - out.len();
-        for (a, b) in search(cells, needle, options.whole_word, left) {
+        for (a, b) in search(cells, needle, options, left) {
             out.push(pieces(&cells[a..b]));
         }
         if out.len() >= room {
@@ -465,7 +515,7 @@ impl Page {
     /// The matches of the page and of every frame's document for `query`, in tree order, and
     /// the documents themselves.
     fn find_documents(&self, query: &str, options: FindOptions) -> (Vec<Spot>, Vec<DocMatches>) {
-        let needle = normalize_query(query, options.case_sensitive);
+        let needle = normalize_query(query, options);
         if needle.is_empty() {
             return (Vec::new(), Vec::new());
         }
@@ -860,6 +910,17 @@ impl View {
         page.find.as_ref().map(|_| page.find_result())
     }
 
+    /// Select a match by its zero-based index in document order. An
+    /// invalid index leaves the highlights and scroll position unchanged.
+    pub fn find_at(&mut self, index: usize) -> Option<FindResult> {
+        let page = self.page.as_mut()?;
+        let state = page.find.as_mut()?;
+        state.spots.get(index)?;
+        state.active = Some(index);
+        page.apply_find_active();
+        Some(self.find_changed())
+    }
+
     /// Makes the next match active (the first one after the last), scrolls it into view.
     /// Without a find in progress, or without matches, nothing happens.
     pub fn find_next(&mut self) -> FindResult {
@@ -946,12 +1007,12 @@ mod tests {
         lode_dom::Document::new().create_text("x")
     }
 
-    fn cells(s: &str, cs: bool) -> Vec<Cell> {
+    fn cells(s: &str, opts: FindOptions) -> Vec<Cell> {
         let n = node();
         s.chars()
             .enumerate()
             .map(|(i, c)| Cell {
-                ch: fold(c, cs),
+                ch: fold(c, opts),
                 node: n,
                 off: i as u32,
             })
@@ -959,13 +1020,43 @@ mod tests {
     }
 
     fn find(hay: &str, q: &str, opts: FindOptions) -> Vec<(usize, usize)> {
-        let needle = normalize_query(q, opts.case_sensitive);
-        search(
-            &cells(hay, opts.case_sensitive),
-            &needle,
-            opts.whole_word,
-            MAX_MATCHES,
-        )
+        let needle = normalize_query(q, opts);
+        search(&cells(hay, opts), &needle, opts, MAX_MATCHES)
+    }
+
+    #[test]
+    fn accent_folding_keeps_the_source_offsets() {
+        let o = FindOptions {
+            ignore_accents: true,
+            ..Default::default()
+        };
+        assert_eq!(find("Å A\u{30a} a", "á", o), vec![(0, 1), (2, 4), (5, 6)]);
+        assert_eq!(
+            find("Cafe\u{301} café cÅfe", "CAFE", o),
+            vec![(0, 5), (6, 10), (11, 15)]
+        );
+        assert_eq!(find("가각", "가", o), vec![(0, 1)]);
+        assert_eq!(find("가각", "ᄀ", o), vec![]);
+        assert_eq!(find("Ø Ł ß", "o l ss", o), vec![]);
+        assert!(find("A\u{301}", "\u{301}", o).is_empty());
+        assert_eq!(find("ññn\u{301}", "n", o), vec![(0, 1), (1, 2), (2, 4)]);
+        let whole = FindOptions {
+            whole_word: true,
+            ..o
+        };
+        assert_eq!(find("e\u{301}cole e\u{301}", "e", whole), vec![(7, 9)]);
+        assert_eq!(find("e\u{301}cole", "cole", whole), vec![]);
+        assert_eq!(
+            find(
+                "E\u{301} é",
+                "e",
+                FindOptions {
+                    case_sensitive: true,
+                    ..o
+                }
+            ),
+            vec![(3, 4)]
+        );
     }
 
     #[test]
@@ -1007,14 +1098,17 @@ mod tests {
     fn whitespace_in_query_collapses() {
         let o = FindOptions::default();
         assert_eq!(find("a b\u{a0}c", "a  b c", o), vec![(0, 5)]);
-        assert!(normalize_query("", false).is_empty());
+        assert!(normalize_query("", FindOptions::default()).is_empty());
     }
 
     #[test]
     fn long_queries_find_nothing_and_matches_are_capped() {
         let q = "a".repeat(MAX_QUERY_CHARS + 1);
-        assert!(normalize_query(&q, false).is_empty());
-        assert_eq!(normalize_query(&q[1..], false).len(), MAX_QUERY_CHARS);
+        assert!(normalize_query(&q, FindOptions::default()).is_empty());
+        assert_eq!(
+            normalize_query(&q[1..], FindOptions::default()).len(),
+            MAX_QUERY_CHARS
+        );
         let hay = "a".repeat(MAX_MATCHES * 3);
         assert_eq!(find(&hay, "a", FindOptions::default()).len(), MAX_MATCHES);
     }

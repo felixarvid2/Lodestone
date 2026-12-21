@@ -105,11 +105,25 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 
 Press **Ctrl+F** (or Cmd+F) in either window mode. Type to highlight matches.
 Enter or F3 moves forward, Shift+Enter or Shift+F3 moves back. Use Alt+C for
-match case and Alt+W for whole words. Escape closes the find window and
+match case, Alt+W for whole words and Alt+I to ignore accents. Escape closes the find window and
 clears the highlights. A click in the search field selects the query.
 The dialog accepts up to 256 Unicode characters and reports up to 1000
 matches. The page receives no search keystrokes. The top renderer processes
 the query, including in isolation. Separate remote renderers are excluded.
+
+The same search can highlight a specific match in a viewport PNG.
+
+```sh
+cargo run -p lode-shell -- --find cafe --find-ignore-accents --find-word --find-index 2 --png result.png page.html
+```
+
+The example finds the second whole word matching “cafe” or “café”.
+Add `--find-case` for case-sensitive comparison. Match numbers start at
+1 and follow document order. Without an explicit index, search starts
+at the viewport and reports 0 of 0 on a miss. An unavailable explicit
+index fails before writing the PNG. The query is a command-line argument,
+so avoid private text. As in the window, matching uses the original text
+and highlighting does not change it.
 
 ## Limitations
 

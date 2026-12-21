@@ -425,3 +425,35 @@ fn current_result_distinguishes_an_empty_search_from_a_closed_one() {
     );
     assert_eq!(v.current_find(), None);
 }
+
+#[test]
+fn accent_option_and_direct_selection_survive_relayout() {
+    let mut v = view(&page(
+        "<p>Café</p><div style='height:700px'></div><p>caf<b>é</b> cafeteria</p>",
+    ));
+    assert_eq!(v.find("cafe", opts()).matches, 1);
+    let options = with(|o| {
+        o.ignore_accents = true;
+        o.whole_word = true;
+    });
+    // The initial search scrolled down to "cafeteria". Replacing the
+    // search starts there. Indexed selection always uses document order.
+    assert!(v.scroll_y() > 0.);
+    assert_eq!(v.find("cafe", options), result(2, Some(1)));
+    assert_eq!(v.find_at(0), Some(result(2, Some(0))));
+    assert_eq!(v.scroll_y(), 0.);
+    assert_eq!(v.find_at(1), Some(result(2, Some(1))));
+    let y = v.scroll_y();
+    assert!(y > 0.);
+    for index in [2, usize::MAX] {
+        assert_eq!(v.find_at(index), None);
+        assert_eq!(v.current_find(), Some(result(2, Some(1))));
+        assert_eq!(v.scroll_y(), y);
+    }
+    v.set_zoom(1.1);
+    assert_eq!(v.current_find(), Some(result(2, Some(1))));
+    assert_eq!(v.find_at(0), Some(result(2, Some(0))));
+    assert_eq!(v.scroll_y(), 0.);
+    v.stop_finding();
+    assert!(v.find_at(0).is_none());
+}

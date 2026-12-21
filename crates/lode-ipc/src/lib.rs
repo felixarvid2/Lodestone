@@ -106,7 +106,10 @@ pub enum Find {
         query: String,
         case_sensitive: bool,
         whole_word: bool,
+        #[serde(default)]
+        ignore_accents: bool,
     },
+    Select(u16),
     Next,
     Previous,
     Close,
@@ -225,6 +228,7 @@ impl Message {
                 }
             }
             _ if len != 0 => return Err(bad()),
+            Self::Find(Find::Select(i)) if !(1..=1000).contains(i) => return Err(bad()),
             Self::Find(Find::Set { query, .. })
                 if query.chars().count() > MAX_QUERY || query.chars().any(char::is_control) =>
             {
@@ -477,6 +481,7 @@ fn find_queries_and_reports_have_bounds() {
             query,
             case_sensitive: true,
             whole_word: false,
+            ignore_accents: false,
         })
     };
     assert!(set("🍏".repeat(MAX_QUERY)).check(0).is_ok());
@@ -492,6 +497,9 @@ fn find_queries_and_reports_have_bounds() {
         link: None,
         url: "about:blank".into(),
     };
+    for i in [0, 1001, u16::MAX] {
+        assert!(Message::Find(Find::Select(i)).check(0).is_err());
+    }
     assert!(report(0, 0).check(0).is_ok());
     assert!(report(1000, 1000).check(0).is_ok());
     for (active, total) in [(0, 1), (1, 0), (2, 1), (1, 1001)] {
