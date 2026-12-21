@@ -440,6 +440,17 @@ pub(super) fn document_members(b: &mut Builder<'_>) {
         let current = shared.scripts.borrow().current;
         wrap_opt(&shared, current)
     });
+    // Only the page document has a browsing context; inert documents (DOMParser and the like)
+    // answer null, as in browsers.
+    getter(b, "defaultView", |this, _, ctx| {
+        let (id, shared) = this_document(this)?;
+        let page = shared.parsed.is_some() && read(&shared, id, |doc| doc.root() == id)?;
+        Ok(if page {
+            ctx.global_object().into()
+        } else {
+            JsValue::null()
+        })
+    });
     getter(b, "documentElement", |this, _, _| {
         let (id, shared) = this_document(this)?;
         let el = read(&shared, id, |doc| {

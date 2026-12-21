@@ -1817,3 +1817,22 @@ fn repeated_queries_stay_correct_and_a_runaway_loop_is_stopped() {
         );
     });
 }
+
+#[test]
+fn the_page_document_has_the_window_as_its_default_view() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    yes(&mut c, "document.defaultView === window");
+    yes(
+        &mut c,
+        "document.body.ownerDocument.defaultView === globalThis",
+    );
+    // jQuery's offset() reads the scroll offsets through it.
+    yes(&mut c, "'pageYOffset' in document.defaultView");
+    // An inert document has no browsing context.
+    yes(
+        &mut c,
+        "new DOMParser().parseFromString('<p>x</p>', 'text/html').defaultView === null",
+    );
+    yes(&mut c, "'defaultView' in Document.prototype");
+}
