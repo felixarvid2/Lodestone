@@ -250,6 +250,7 @@ fn only_a_user_navigation_switches_the_renderer_and_network_origin() {
         scale: 1.0,
     };
     let settings = Settings {
+        downloads: false,
         fonts: Default::default(),
         remote: false,
         size,
@@ -395,6 +396,7 @@ fn renderer_rejects_truncated_or_oversized_packets() {
 
 fn remote(top: lodestone::Url) -> broker::Session {
     let settings = broker::Settings {
+        downloads: false,
         fonts: Default::default(),
         executable: env!("CARGO_BIN_EXE_lode-shell").into(),
         size: lode_ipc::Size {
@@ -944,6 +946,7 @@ fn corpus_input() {
             let url =
                 lodestone::Url::parse(&format!("http://127.0.0.1:{port}/{path}.html")).unwrap();
             let settings = broker::Settings {
+                downloads: false,
                 fonts: Default::default(),
                 executable: env!("CARGO_BIN_EXE_lode-shell").into(),
                 size: lode_ipc::Size {
@@ -1088,6 +1091,43 @@ fn routes(responses: Vec<(&'static str, String)>) -> lodestone::Url {
     });
     url
 }
+#[test]
+fn isolated_download_only_offers_the_confirmed_navigation_response() {
+    for (enabled, status, expected) in [(true, 200, true), (false, 200, false), (true, 404, false)]
+    {
+        let root = routes(vec![
+            (
+                "/",
+                response(
+                    r#"<body style="margin:0"><a style="display:block;width:100px;height:40px" download="hint" href="/data">File</a>"#,
+                ),
+            ),
+            (
+                "/data",
+                format!(
+                    "{status} Status\r\nConnection: close\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=proof.txt\r\nContent-Length: 5\r\n\r\nhello"
+                ),
+            ),
+        ]);
+        let mut settings = history_settings(true);
+        settings.downloads = enabled;
+        let mut s = broker::Session::new(
+            broker::Source::remote(root.clone(), true).unwrap(),
+            settings,
+        )
+        .unwrap();
+        assert!(s.download.is_none());
+        press(&mut s, 9., 9.);
+        assert_eq!(s.download.is_some(), expected);
+        if let Some(item) = s.download.take() {
+            assert_eq!(item.name, "proof.txt");
+            assert_eq!(item.body, b"hello");
+            assert_eq!(item.origin, root.origin().ascii_serialization());
+            assert_eq!(s.address(), root.as_str());
+        }
+    }
+}
+
 fn response(html: &str) -> String {
     format!(
         "200 OK\r\nConnection: close\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{html}",
@@ -1349,6 +1389,7 @@ fn isolated_zoom_reflows_and_restores_across_restart() {
         scale: 1.5,
     };
     let settings = broker::Settings {
+        downloads: false,
         fonts: Default::default(),
         executable: env!("CARGO_BIN_EXE_lode-shell").into(),
         size,
@@ -1609,6 +1650,7 @@ fn isolated_history_typed_navigation_checks_policy_and_preserves_back() {
 
 fn history_settings(network: bool) -> broker::Settings {
     broker::Settings {
+        downloads: false,
         fonts: Default::default(),
         executable: env!("CARGO_BIN_EXE_lode-shell").into(),
         size: lode_ipc::Size {

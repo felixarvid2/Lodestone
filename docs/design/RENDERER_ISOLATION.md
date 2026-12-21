@@ -71,6 +71,45 @@ uses a repository fixture for pixel comparisons. Run a local page with
 `--isolated --system-fonts --events --png output.png` to see the file count
 and byte total selected on a specific machine.
 
+## Downloads in isolated Linux windows
+
+Choose an existing folder on the host when starting the window.
+
+```sh
+lode-shell --isolated --window --allow-network --download-dir "$HOME/Downloads" https://example.org/
+```
+
+By default downloads stay off. With this flag, activate a top-level
+same-origin download link or attachment with a primary click or Enter.
+A separate host window shows the origin, byte count, proposed name and
+folder. The origin and filename wrap at 56 characters. If they need
+more than eight lines together the host refuses the prompt. Click Save
+to confirm that file. Enter does not accept. Cancel,
+Escape or closing an unconfirmed dialog discards the offer. A tab switch,
+address change or renderer restart also dismisses it. Already confirmed
+writes finish independently. There is at most one prompt and one writer
+per window. The user must check downloaded files before opening them.
+
+The broker considers only an HTTP 200 document response returned by the
+existing network service within five seconds of activation. Each tab
+can retain one candidate (at most 16 MiB). A matching DownloadRequested
+event must contain exactly the final response URL, which the broker also
+checks against the top-level origin and the URL policy. A renderer can
+lie about the event and proposed filename. It cannot provide file contents,
+select a path, confirm the prompt or observe the save result. Saving
+does not repeat the GET. Redirect checks, the request limit, GET-only
+transport, cookie exclusions and frame restrictions remain in force.
+Automatic, embedded, data URL and headless downloads are outside this mode.
+
+Names have the prefix `lodestone-`, up to 64 ASCII letters, digits,
+underscores, dots or hyphens, and the suffix `.download`. The host pins
+the folder at startup. It uses Linux /proc/self/fd and exclusive creation
+with mode 0600. It neither overwrites nor launches files. A write failure
+can leave a partial .download file. Run
+`python3 shell/tests/isolated_downloads.py target/release/lode-shell` with
+the X11 test tools to verify cancellation, confirmation, no second fetch
+and no overwrite against a loopback fixture.
+
 ## Tabs in isolated windows
 
 Ctrl+T or the plus button opens a new tab with a built-in local start page.

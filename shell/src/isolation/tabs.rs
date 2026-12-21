@@ -26,6 +26,25 @@ struct Mailbox {
     closed: AtomicBool,
 }
 
+impl Mailbox {
+    fn publish(&self, mut update: Update) -> bool {
+        // Keep an offer if a newer bitmap from this same page
+        // replaces it before the event loop sees the first one.
+        let mut slot = self.latest.lock().unwrap();
+        let mut pending = slot.take();
+        if update.download.is_none()
+            && let Some(Ok(previous)) = pending.as_mut()
+            && previous.page_id == update.page_id
+            && previous.url == update.url
+        {
+            update.download = previous.download.take();
+        }
+        *slot = Some(Ok(update));
+        drop(slot);
+        pending.is_none()
+    }
+}
+
 struct Stopped {
     error: std::io::Error,
     generation: u64,
@@ -83,12 +102,14 @@ impl Tab {
                                 url: session.address().to_owned(),
                                 frame,
                                 find: session.find,
+                                download: session.download.take(),
+                                page_id: session.renderer_id(),
                             };
-                            if shared.latest.lock().unwrap().replace(Ok(update)).is_none()
-                                && wake.send_event(()).is_err()
-                            {
+                            if shared.publish(update) && wake.send_event(()).is_err() {
                                 break;
                             }
+                        } else {
+                            session.download = None;
                         }
                         let wait = session
                             .next

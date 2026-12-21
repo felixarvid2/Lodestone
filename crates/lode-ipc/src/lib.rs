@@ -197,6 +197,9 @@ pub enum Message {
         events: String,
         next_ms: Option<u32>,
         pending: bool,
+        /// Untrusted (URL, suggested basename). No paths or file bytes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        download: Option<(String, String)>,
         link: Option<String>,
         url: String,
     },
@@ -322,6 +325,17 @@ impl Message {
                 s.bytes()?;
             }
             Self::Fetch { url, .. } if url.len() > MAX_URL => return Err(bad()),
+            Self::Update {
+                download: Some((url, name)),
+                ..
+            } if url.len() > MAX_URL
+                || name.is_empty()
+                || name.len() > 200
+                || name.contains(['/', '\\'])
+                || name.chars().any(char::is_control) =>
+            {
+                return Err(bad());
+            }
             Self::Update { url, link, .. }
                 if url.len() > MAX_URL || link.as_ref().is_some_and(|s| s.len() > MAX_URL) =>
             {
@@ -535,11 +549,26 @@ fn find_queries_and_reports_have_bounds() {
         events: String::new(),
         next_ms: None,
         pending: false,
+        download: None,
         link: None,
         url: "about:blank".into(),
     };
     for i in [0, 1001, u16::MAX] {
         assert!(Message::Find(Find::Select(i)).check(0).is_err());
+    }
+    for value in [
+        "../file",
+        "dir/file",
+        r"dir\file",
+        "",
+        "a\nb",
+        &"x".repeat(201),
+    ] {
+        let mut bad = report(0, 0);
+        if let Message::Update { download, .. } = &mut bad {
+            *download = Some(("https://a.test/".into(), value.into()));
+        }
+        assert!(bad.check(0).is_err());
     }
     let mut invalid = report(0, 0);
     if let Message::Update { history, .. } = &mut invalid {

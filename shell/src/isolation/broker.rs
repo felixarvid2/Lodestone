@@ -31,6 +31,7 @@ impl Source {
 }
 #[derive(Clone)]
 pub(super) struct Settings {
+    pub(super) downloads: bool,
     pub(super) fonts: std::sync::Arc<[Vec<u8>]>,
     pub(super) remote: bool,
     pub(super) executable: std::path::PathBuf,
@@ -42,7 +43,67 @@ pub(super) struct Settings {
     pub(super) network: bool,
 }
 type Packet = (Message, Vec<u8>);
+/// Only the trusted service supplies file bytes. A renderer can at most
+/// nominate the most recent response to a top-level user navigation.
+pub(super) struct Download {
+    pub(super) origin: String,
+    pub(super) name: String,
+    pub(super) body: Vec<u8>,
+}
+
+struct Candidate {
+    expires: Instant,
+    response: Option<(String, Vec<u8>)>,
+}
+
+impl Candidate {
+    fn offer(self, url: String, name: String, root: &Url) -> Option<Download> {
+        let (actual, body) = self.response?;
+        if Instant::now() >= self.expires
+            || url != actual
+            || network::authorize(root, &url, lode_ipc::Kind::Document).is_none()
+        {
+            return None;
+        }
+        Some(Download {
+            origin: root.origin().ascii_serialization(),
+            name,
+            body,
+        })
+    }
+}
+
+#[test]
+fn download_requires_a_live_exact_same_origin_response() {
+    let root = Url::parse("https://a.example/").unwrap();
+    let candidate = |url: &str| Candidate {
+        expires: Instant::now() + Duration::from_secs(5),
+        response: Some((url.to_owned(), vec![1])),
+    };
+    let allowed = "https://a.example/file";
+    let foreign = "https://b.example/file";
+    assert!(
+        candidate(allowed)
+            .offer(allowed.into(), "a".into(), &root)
+            .is_some()
+    );
+    assert!(
+        candidate(allowed)
+            .offer(root.to_string(), "a".into(), &root)
+            .is_none()
+    );
+    assert!(
+        candidate(foreign)
+            .offer(foreign.into(), "a".into(), &root)
+            .is_none()
+    );
+    let mut stale = candidate(allowed);
+    stale.expires = Instant::now();
+    assert!(stale.offer(allowed.into(), "a".into(), &root).is_none());
+}
+
 struct Site {
+    candidate: Option<Candidate>,
     renderer: Process,
     service: Option<Process>,
     requests: usize,
@@ -89,6 +150,7 @@ impl Site {
         Ok(Self {
             renderer,
             service,
+            candidate: None,
             requests: 0,
         })
     }
@@ -102,12 +164,34 @@ impl Site {
                     if self.requests > 1024 {
                         return Err(io::Error::other("renderer request limit"));
                     }
+                    if self
+                        .candidate
+                        .as_ref()
+                        .is_some_and(|c| Instant::now() >= c.expires)
+                    {
+                        self.candidate = None;
+                    }
+                    let document = if matches!(kind, lode_ipc::Kind::Document)
+                        && let Some(candidate) = self.candidate.as_mut()
+                    {
+                        candidate.response = None;
+                        Some(url.clone())
+                    } else {
+                        None
+                    };
                     packet = if let Some(net) = &mut self.service
                         && network::authorize(root, url, kind).is_some()
                     {
                         let reply = net.exchange((msg, vec![]), deadline)?;
                         if !matches!(reply.0, Message::Response { .. } | Message::Refused) {
                             return Err(invalid());
+                        }
+                        if let Some(url) = document
+                            && let Some(candidate) = self.candidate.as_mut()
+                            && matches!(reply.0, Message::Response { status: 200, .. })
+                            && Instant::now() < candidate.expires
+                        {
+                            candidate.response = Some((url, reply.1.clone()));
                         }
                         reply
                     } else {
@@ -156,6 +240,7 @@ fn crashed(e: &io::Error) -> bool {
 }
 
 pub(super) struct Session {
+    pub(super) download: Option<Download>,
     children: children::Children,
     site: Option<Site>,
     source: Source,
@@ -178,6 +263,7 @@ impl Session {
     }
     pub(super) fn unstarted(source: Source, settings: Settings) -> Self {
         Self {
+            download: None,
             children: Default::default(),
             site: None,
             source,
@@ -228,6 +314,7 @@ impl Session {
         self.history.detach();
         self.children = Default::default();
         self.site = None;
+        self.download = None;
         self.find = None;
         self.pending = false;
         self.next = None;
@@ -309,6 +396,7 @@ impl Session {
             events,
             next_ms,
             pending,
+            download,
             link,
             url,
         } = reply
@@ -325,6 +413,22 @@ impl Session {
             }
         } else if !network::allowed(&current) || current.origin() != self.source.url.origin() {
             return Err(invalid());
+        }
+        if let Some(site) = self.site.as_mut() {
+            if current != self.source.url
+                || site
+                    .candidate
+                    .as_ref()
+                    .is_some_and(|c| Instant::now() >= c.expires)
+            {
+                site.candidate = None;
+                self.download = None;
+            }
+            if let Some((url, name)) = download
+                && let Some(candidate) = site.candidate.take()
+            {
+                self.download = candidate.offer(url, name, &current);
+            }
         }
         self.zoom = zoom;
         self.source.url = current;
@@ -416,6 +520,18 @@ impl Session {
                 ..
             })
         ) || matches!(&cmd,Message::Input(Input::Key{key,pressed:true,..}) if key=="Enter");
+        if user_click
+            && self.settings.window
+            && self.settings.downloads
+            && self.settings.network
+            && self.source.local.is_none()
+            && let Some(site) = self.site.as_mut()
+        {
+            site.candidate = Some(Candidate {
+                expires: Instant::now() + Duration::from_secs(5),
+                response: None,
+            });
+        }
         // Never replay an input after a crash. Only reopen the committed GET
         // or the immutable local page supplied by the caller.
         if let Err(e) = self

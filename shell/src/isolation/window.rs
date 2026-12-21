@@ -22,6 +22,8 @@ use winit::{
 };
 
 type Buffer = softbuffer::Surface<Arc<Window>, Arc<Window>>;
+#[path = "downloads.rs"]
+mod downloads;
 #[path = "presentation.rs"]
 mod presentation;
 use presentation::Presenter;
@@ -30,6 +32,8 @@ struct Update {
     url: String,
     frame: Frame,
     find: Option<lode_ipc::FindCount>,
+    download: Option<super::broker::Download>,
+    page_id: Option<u32>,
 }
 enum Command {
     Refresh,
@@ -79,6 +83,8 @@ struct App {
     output: Frame,
     frame: Option<Frame>,
     error: Option<String>,
+    downloads: downloads::Host,
+    page_id: Option<u32>,
 }
 impl App {
     fn create(&mut self, el: &ActiveEventLoop) -> Result<(), String> {
@@ -209,6 +215,8 @@ impl App {
         }
         // Never keep a stale page bitmap or forward a dialog to the new tab.
         self.frame = None;
+        self.downloads.dismiss();
+        self.page_id = None;
         self.chrome = None;
         self.location = address::Dialog::new(self.tabs.settings.network);
         self.find = Default::default();
@@ -224,17 +232,35 @@ impl ApplicationHandler<()> for App {
             el.exit();
         }
     }
-    fn user_event(&mut self, _: &ActiveEventLoop, _: ()) {
+    fn user_event(&mut self, el: &ActiveEventLoop, _: ()) {
+        self.downloads.poll();
         let mut redraw = false;
         for (i, tab) in self.tabs.items.iter_mut().enumerate() {
             let previous = tab.title.clone();
             let failed = tab.failed;
-            let update = tab.poll();
+            let mut update = tab.poll();
             if tab.title != previous || failed != tab.failed {
                 self.chrome = None;
                 redraw = true;
             }
             if i == self.tabs.active {
+                if tab.failed.is_some()
+                    || self.location.address != tab.url
+                    || update.as_ref().is_some_and(|u| u.page_id != self.page_id)
+                {
+                    self.page_id = None;
+                    self.downloads.dismiss();
+                }
+                if let Some(u) = &mut update {
+                    if self.gfx.as_ref().is_some_and(|(w, _)| w.has_focus())
+                        && self.page_id.is_some()
+                        && self.page_id == u.page_id
+                        && let Some(file) = u.download.take()
+                    {
+                        self.downloads.offer(el, file);
+                    }
+                    self.page_id = u.page_id;
+                }
                 if let Some(u) = update {
                     self.frame = Some(u.frame);
                     self.find.report(u.find);
@@ -253,6 +279,9 @@ impl ApplicationHandler<()> for App {
         }
     }
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if self.downloads.handle(id, &event) {
+            return;
+        }
         if let Some((owner, _)) = &self.gfx {
             let (handled, action) = self.location.handle(el, owner, self.modifiers, id, &event);
             if let Some(action) = action {
@@ -375,6 +404,9 @@ impl ApplicationHandler<()> for App {
                 ..
             } => {
                 let pressed = event.state.is_pressed();
+                if is_synthetic && event.logical_key == Key::Named(NamedKey::Enter) {
+                    return;
+                }
                 if let Some(action) = strip::shortcut(
                     &event.logical_key,
                     modifiers,
@@ -480,7 +512,12 @@ fn fit_window(mut size: Size, header: u32, gpu: bool) -> std::io::Result<Size> {
     Ok(size)
 }
 
-pub(super) fn run(source: Source, mut settings: Settings, gpu: bool) -> Result<(), String> {
+pub(super) fn run(
+    source: Source,
+    mut settings: Settings,
+    gpu: bool,
+    directory: Option<&std::path::Path>,
+) -> Result<(), String> {
     settings.size = fit_window(settings.size, strip::HEIGHT, gpu).map_err(|e| e.to_string())?;
     let events = EventLoop::<()>::with_user_event()
         .build()
@@ -505,6 +542,9 @@ pub(super) fn run(source: Source, mut settings: Settings, gpu: bool) -> Result<(
         },
         frame: None,
         error: None,
+        downloads: downloads::Host::new(directory, events.create_proxy())
+            .map_err(|e| e.to_string())?,
+        page_id: None,
     };
     events.run_app(&mut app).map_err(|e| e.to_string())?;
     app.error.map_or(Ok(()), Err)
