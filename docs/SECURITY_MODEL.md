@@ -3239,7 +3239,7 @@ these facts:
   - 1000 scripts, 4 MiB of script source and 5 s of script time per page. The time budget is
     checked after each script: a script is stopped by its own 1 s deadline, so the page may
     overshoot by one script.
-  - Per script: the `lode-js` limits (1 MiB source, nesting 64, 1 000 000 loop iterations, recursion
+  - Per script: the `lode-js` limits (1 MiB source, nesting 128, 1 000 000 loop iterations, recursion
     256, 1 s deadline). A script that reaches the loop limit, the deadline or a microtask cap
     **ends scripting for the page** ("script stopped: ...; scripting is disabled for this page");
     the context is dropped with the page and the page still renders.

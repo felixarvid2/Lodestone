@@ -1513,7 +1513,8 @@ fn a_blocked_handler_is_reported_and_not_compiled() {
 fn handler_source_limits() {
     big_stack(|| {
         let (f, mut c) = ready();
-        let deep = format!("{}1{}", "(".repeat(100), ")".repeat(100));
+        let n = Limits::default().max_nesting + 1;
+        let deep = format!("{}1{}", "(".repeat(n), ")".repeat(n));
         f.doc.borrow_mut().set_attribute(f.btn, "onclick", deep);
         c.eval("byId('btn').dispatchEvent(new Event('click'));")
             .unwrap();
