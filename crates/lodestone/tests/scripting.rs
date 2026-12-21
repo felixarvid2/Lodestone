@@ -1245,3 +1245,71 @@ fn scripts_past_the_pending_cap_wait_for_a_slot_and_past_the_request_cap_fail() 
         );
     });
 }
+
+#[test]
+fn deferred_and_blocking_scripts_past_the_pending_cap_run_in_order() {
+    big_stack(|| {
+        let mock = Arc::new(MockFetcher::new());
+        let mut html = String::from("<body>");
+        // Twenty async scripts hold every slot, then twenty deferred and one blocking script.
+        for i in 0..20 {
+            html += &format!("<script async src='https://a.test/a{i}.js'></script>");
+        }
+        for i in 0..20 {
+            html += &format!("<script defer src='https://a.test/d{i}.js'></script>");
+        }
+        html += "<script src='https://a.test/b.js'></script>";
+        mock.respond(
+            "https://a.test/page",
+            200,
+            &[("Content-Type", "text/html")],
+            html.as_bytes(),
+        );
+        for (name, count) in [("a", 20), ("d", 20)] {
+            for i in 0..count {
+                mock.respond(
+                    &format!("https://a.test/{name}{i}.js"),
+                    200,
+                    &[("Content-Type", "text/javascript")],
+                    format!("console.log('{name}{i}')").as_bytes(),
+                );
+            }
+        }
+        mock.respond(
+            "https://a.test/b.js",
+            200,
+            &[("Content-Type", "text/javascript")],
+            b"console.log('blocking')",
+        );
+        let engine = Engine::new(EngineConfig {
+            scripting: true,
+            ..Default::default()
+        });
+        let mut v = engine.create_view_with(
+            config(),
+            ViewServices {
+                delegate: Box::new(AllowAll),
+                fetcher: Some(mock),
+                policy: None,
+            },
+        );
+        v.load_url("https://a.test/page");
+        let mut events = Vec::new();
+        let end = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < end && messages(&events).len() < 41 {
+            v.pump(Instant::now());
+            events.extend(v.drain_events());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let messages = messages(&events);
+        assert_eq!(messages.len(), 41, "{messages:?}");
+        assert!(messages.contains(&"blocking".to_string()), "{messages:?}");
+        let deferred: Vec<_> = messages.iter().filter(|m| m.starts_with('d')).collect();
+        let want: Vec<_> = (0..20).map(|i| format!("d{i}")).collect();
+        assert_eq!(deferred, want.iter().collect::<Vec<_>>());
+        let blocking = messages.iter().position(|m| m == "blocking").unwrap();
+        let first_deferred = messages.iter().position(|m| m == "d0").unwrap();
+        assert!(blocking < first_deferred, "{messages:?}");
+        assert!(errors(&events).is_empty(), "{events:?}");
+    });
+}
