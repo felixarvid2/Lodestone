@@ -814,102 +814,27 @@ impl Page {
         out
     }
 
-    /// Whether the bars of the scroll container `node` can be painted in the scroll groups of
-    /// the containers around it (`Page::bar_scrolls`), up to a `position: fixed` box: there
-    /// are at most [`MAX_BAR_SCROLLS`](crate::scrollbar::MAX_BAR_SCROLLS) of them, and no box
-    /// that clips without being one is between two of them (its clip would move with the
-    /// outer one's scroll in a way the bar's clips cannot say).
-    fn bars_follow(&self, node: NodeId) -> bool {
-        let (mut around, mut clipped) = (0, false);
-        for a in self.document.ancestors(node) {
-            let Some(style) = self.styles.get(a) else {
-                continue;
-            };
-            if style.position == lode_css::Position::Fixed {
-                break;
-            }
-            if self.scrollers.contains_key(&a) {
-                around += 1;
-                if clipped || around > crate::scrollbar::MAX_BAR_SCROLLS {
-                    return false;
-                }
-            } else if style.overflow_x.clips() || style.overflow_y.clips() {
-                clipped = true;
-            }
+    /// The page's boxes as [`BarTree`] sees them.
+    pub(crate) fn bar_tree(&self) -> BarTree<'_> {
+        BarTree {
+            document: &self.document,
+            styles: &self.styles,
+            scrollers: &self.scrollers,
+            frames: &self.frames,
+            layers: &self.scroll_layers,
         }
-        true
     }
 
-    /// The scroll layers the scroll container `node` is in, outermost first, each with the
-    /// clip painted around its scroll group, and the clip inside the innermost one: where its
-    /// bars are painted (`Bar::scrolls`). `None` when it is in none, or in more than
-    /// [`MAX_BAR_SCROLLS`](crate::scrollbar::MAX_BAR_SCROLLS). The clips are the padding boxes
-    /// of the containers between them (`Page::bars_follow` keeps other clipping boxes out), in
-    /// the tree that is painted, where the layers are not scrolled.
+    fn bars_follow(&self, node: NodeId) -> bool {
+        self.bar_tree().bars_follow(node)
+    }
+
+    /// See [`BarTree::bar_scrolls`].
     pub(crate) fn bar_scrolls(
         &self,
         node: NodeId,
     ) -> Option<(crate::scrollbar::BarScrolls, Option<lode_layout::Rect>)> {
-        let meet = |a: Option<lode_layout::Rect>, b: lode_layout::Rect| {
-            Some(a.map_or(b, |a| {
-                let (x0, y0) = (a.x.max(b.x), a.y.max(b.y));
-                let (x1, y1) = (
-                    (a.x + a.width).min(b.x + b.width),
-                    (a.y + a.height).min(b.y + b.height),
-                );
-                lode_layout::Rect {
-                    x: x0,
-                    y: y0,
-                    width: (x1 - x0).max(0.0),
-                    height: (y1 - y0).max(0.0),
-                }
-            }))
-        };
-        // Innermost first: each layer with the clip of the containers between it and the next
-        // one out (its own port included).
-        let mut levels: Vec<(Option<lode_layout::Rect>, lode_paint::ScrollLayer)> = Vec::new();
-        let (mut acc, mut inner) = (None, None);
-        let mut outermost = None;
-        for a in self.document.ancestors(node) {
-            if self
-                .styles
-                .get(a)
-                .is_some_and(|s| s.position == lode_css::Position::Fixed)
-            {
-                break;
-            }
-            let Some(f) = self.frames.get(&a) else {
-                continue;
-            };
-            match self.scroll_layers.get(&a) {
-                Some(layer) if self.scrollers.contains_key(&a) => {
-                    match levels.last_mut() {
-                        Some(last) => last.0 = acc,
-                        None => inner = acc,
-                    }
-                    levels.push((None, *layer));
-                    acc = Some(f.port);
-                    outermost = Some(f);
-                }
-                _ => acc = meet(acc, f.port),
-            }
-        }
-        let f = outermost?;
-        if levels.len() > crate::scrollbar::MAX_BAR_SCROLLS {
-            return None;
-        }
-        if let Some(last) = levels.last_mut() {
-            // Around the outermost one, every clip of the boxes around it.
-            last.0 = match f.clip {
-                Some(c) => meet(Some(c), f.port),
-                None => Some(f.port),
-            };
-        }
-        let mut out: crate::scrollbar::BarScrolls = Default::default();
-        for (slot, level) in out.iter_mut().zip(levels.into_iter().rev()) {
-            *slot = Some(level);
-        }
-        Some((out, inner))
+        self.bar_tree().bar_scrolls(node)
     }
 
     /// Whether a pointer can be over `node` or a box inside it: the hit map leaves out
@@ -1673,5 +1598,118 @@ pub(crate) fn delta(start: f32, len: f32, p_start: f32, p_len: f32, align_start:
         start + len - (p_start + p_len)
     } else {
         0.0
+    }
+}
+
+/// What places the bars of a document's scroll containers in the scroll groups around them
+/// (`Bar::scrolls`): the page's, or an iframe document's whose containers are scroll layers
+/// inside it (`FrameSet::set_layers`).
+pub(crate) struct BarTree<'a> {
+    pub document: &'a lode_dom::Document,
+    pub styles: &'a lode_css::StyledDocument,
+    pub scrollers: &'a HashMap<NodeId, ScrollContainer>,
+    /// The containers' ports and clips in the tree that is painted.
+    pub frames: &'a HashMap<NodeId, lode_layout::ScrollFrame>,
+    /// The containers painted in scroll groups.
+    pub layers: &'a HashMap<NodeId, lode_paint::ScrollLayer>,
+}
+
+impl BarTree<'_> {
+    /// Whether the bars of the scroll container `node` can be painted in the scroll groups of
+    /// the containers around it (`BarTree::bar_scrolls`), up to a `position: fixed` box: there
+    /// are at most [`MAX_BAR_SCROLLS`](crate::scrollbar::MAX_BAR_SCROLLS) of them, and no box
+    /// that clips without being one is between two of them (its clip would move with the
+    /// outer one's scroll in a way the bar's clips cannot say).
+    pub(crate) fn bars_follow(&self, node: NodeId) -> bool {
+        let (mut around, mut clipped) = (0, false);
+        for a in self.document.ancestors(node) {
+            let Some(style) = self.styles.get(a) else {
+                continue;
+            };
+            if style.position == lode_css::Position::Fixed {
+                break;
+            }
+            if self.scrollers.contains_key(&a) {
+                around += 1;
+                if clipped || around > crate::scrollbar::MAX_BAR_SCROLLS {
+                    return false;
+                }
+            } else if style.overflow_x.clips() || style.overflow_y.clips() {
+                clipped = true;
+            }
+        }
+        true
+    }
+
+    /// The scroll layers the scroll container `node` is in, outermost first, each with the
+    /// clip painted around its scroll group, and the clip inside the innermost one: where its
+    /// bars are painted (`Bar::scrolls`). `None` when it is in none, or in more than
+    /// [`MAX_BAR_SCROLLS`](crate::scrollbar::MAX_BAR_SCROLLS). The clips are the padding boxes
+    /// of the containers between them (`BarTree::bars_follow` keeps other clipping boxes out), in
+    /// the tree that is painted, where the layers are not scrolled.
+    pub(crate) fn bar_scrolls(
+        &self,
+        node: NodeId,
+    ) -> Option<(crate::scrollbar::BarScrolls, Option<lode_layout::Rect>)> {
+        let meet = |a: Option<lode_layout::Rect>, b: lode_layout::Rect| {
+            Some(a.map_or(b, |a| {
+                let (x0, y0) = (a.x.max(b.x), a.y.max(b.y));
+                let (x1, y1) = (
+                    (a.x + a.width).min(b.x + b.width),
+                    (a.y + a.height).min(b.y + b.height),
+                );
+                lode_layout::Rect {
+                    x: x0,
+                    y: y0,
+                    width: (x1 - x0).max(0.0),
+                    height: (y1 - y0).max(0.0),
+                }
+            }))
+        };
+        // Innermost first: each layer with the clip of the containers between it and the next
+        // one out (its own port included).
+        let mut levels: Vec<(Option<lode_layout::Rect>, lode_paint::ScrollLayer)> = Vec::new();
+        let (mut acc, mut inner) = (None, None);
+        let mut outermost = None;
+        for a in self.document.ancestors(node) {
+            if self
+                .styles
+                .get(a)
+                .is_some_and(|s| s.position == lode_css::Position::Fixed)
+            {
+                break;
+            }
+            let Some(f) = self.frames.get(&a) else {
+                continue;
+            };
+            match self.layers.get(&a) {
+                Some(layer) if self.scrollers.contains_key(&a) => {
+                    match levels.last_mut() {
+                        Some(last) => last.0 = acc,
+                        None => inner = acc,
+                    }
+                    levels.push((None, *layer));
+                    acc = Some(f.port);
+                    outermost = Some(f);
+                }
+                _ => acc = meet(acc, f.port),
+            }
+        }
+        let f = outermost?;
+        if levels.len() > crate::scrollbar::MAX_BAR_SCROLLS {
+            return None;
+        }
+        if let Some(last) = levels.last_mut() {
+            // Around the outermost one, every clip of the boxes around it.
+            last.0 = match f.clip {
+                Some(c) => meet(Some(c), f.port),
+                None => Some(f.port),
+            };
+        }
+        let mut out: crate::scrollbar::BarScrolls = Default::default();
+        for (slot, level) in out.iter_mut().zip(levels.into_iter().rev()) {
+            *slot = Some(level);
+        }
+        Some((out, inner))
     }
 }

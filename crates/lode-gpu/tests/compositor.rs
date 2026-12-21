@@ -1662,6 +1662,69 @@ fn a_box_in_an_iframe_document_scrolls_on_the_compositor() {
 }
 
 #[test]
+fn an_iframe_with_scrollbars_scrolls_on_the_compositor() {
+    // With scrollbars on, the frame and the box in it show bars: the frame's stay outside its
+    // scroll group and the box's are in the frame's, so both are still scroll layers.
+    let mut v = view_with_bars(320, 260, FRAME_BOX_PAGE);
+    let (commit, vp) = commit_with_thumb(&mut v);
+    let scene = commit.scene.clone();
+    let deep = (0..scene.plan().layers.len())
+        .map(|i| {
+            scene
+                .scroll_chain(i)
+                .iter()
+                .map(|s| s.node)
+                .collect::<Vec<_>>()
+        })
+        .find(|c| c.len() == 2)
+        .expect("the box in the frame is a scroll layer in the frame's");
+    let (frame, boxed) = (deep[0], deep[1]);
+    let t = CompositorThread::spawn(
+        compositor(),
+        Output::Offscreen,
+        (vp.width, vp.height),
+        Arc::new(|| {}),
+    )
+    .expect("the threads start");
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    let first = complete_frame(&t, 0, &mut scrolled);
+    assert_same(&first, &cpu(&mut v), 1, "first frame");
+    // The view adopts the thread's offset and commits what it paints then (the bars' thumbs
+    // where the offset puts them), as the shell does.
+    let check = |t: &CompositorThread, v: &mut View, what: &str| {
+        t.commit(commit_with_thumb(v).0);
+        let shown = complete_frame(t, 0, &mut Vec::new());
+        assert_same(&shown, &cpu(v), 1, what);
+    };
+    t.wheel_at(100, 100, 50);
+    assert_eq!(box_scrolled_to(&t), (boxed, (0, 50)));
+    // The frame the wheel drew, with the old scene.
+    complete_frame(&t, 0, &mut scrolled);
+    v.scroll_layer_to(boxed, 0.0, 50.0);
+    check(&t, &mut v, "the box in the frame scrolled");
+    t.wheel_at(220, 100, 30);
+    assert_eq!(box_scrolled_to(&t), (frame, (0, 30)));
+    complete_frame(&t, 0, &mut scrolled);
+    v.scroll_layer_to(frame, 0.0, 30.0);
+    check(&t, &mut v, "the frame scrolled, the box's bar with it");
+    // Scrolled on the thread alone, the frame's bar stays where the frame is: only the
+    // thumbs' places differ from the main thread's paint for the new offset.
+    t.wheel_at(220, 100, 20);
+    assert_eq!(box_scrolled_to(&t), (frame, (0, 50)));
+    t.redraw();
+    let shown = complete_frame(&t, 0, &mut Vec::new());
+    v.scroll_layer_to(frame, 0.0, 50.0);
+    let want = cpu(&mut v);
+    let (bars, rest): (Vec<_>, Vec<_>) = differences(&shown, &want, 1, EDGE)
+        .into_iter()
+        .partition(|(x, ..)| (174..184).contains(x) || (254..264).contains(x));
+    assert!(rest.len() <= OUTLIERS, "{rest:?}");
+    assert!(bars.len() <= 600, "{}", bars.len());
+    assert!(scrolled.is_empty(), "{scrolled:?}");
+}
+
+#[test]
 fn an_iframe_document_scrolls_on_the_compositor() {
     let mut v = view(320, 260, 1.0, FRAME_PAGE);
     let (t, commit, _) = thread_for(&mut v);

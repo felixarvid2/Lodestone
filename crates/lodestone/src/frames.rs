@@ -849,6 +849,9 @@ pub(crate) struct FrameDoc {
     /// The frame's bars, in the frame's document coordinates; their items are the last items
     /// of `list`, so they paint above the frame's content.
     bars: Vec<crate::scrollbar::Bar>,
+    /// How many of the last items of `list` paint the frame's viewport bars
+    /// ([`lode_paint::FrameContent::overlay`]).
+    overlay: usize,
     /// The text selection of the frame's document (see the `selection` module); only one
     /// document of the page and its frames has one.
     selection: Option<Selection>,
@@ -2372,6 +2375,7 @@ impl FrameSet {
                             },
                             scroll_x: 0.,
                             scroll_y: 0.,
+                            overlay: 0,
                         },
                     ));
                 }
@@ -2383,6 +2387,7 @@ impl FrameSet {
                         background: d.list.background,
                         scroll_x: d.scroll_x,
                         scroll_y: d.scroll_y,
+                        overlay: d.overlay,
                     },
                 ))
             })
@@ -2525,8 +2530,9 @@ impl FrameSet {
     /// `Page::scroll_layers`): a local document that can scroll and in which a wheel scrolls
     /// what [`FrameSet::wheel`] would. That rules out a frame with frames inside, with scroll
     /// snapping, with sticky or `content-visibility: auto` boxes (placed for its scroll
-    /// offset), with bars (painted where its scroll offset puts them) and with a container
-    /// that takes wheels but cannot be a scroll layer inside it ([`FrameDoc::inner_layers`]).
+    /// offset) and with a container that takes wheels but cannot be a scroll layer inside it
+    /// ([`FrameDoc::inner_layers`]). The frame's own bars are painted outside the scroll group
+    /// ([`lode_paint::FrameContent::overlay`]), its containers' in the groups around them.
     /// The port is left for the paint to fill.
     pub(crate) fn scroll_layer(&self, node: NodeId) -> Option<lode_paint::ScrollLayer> {
         let slot = self.slots.get(&node)?;
@@ -2540,7 +2546,6 @@ impl FrameSet {
             && d.scroll_y.is_finite()
             && d.frames.is_empty()
             && !d.has_viewport_effects
-            && d.bars.is_empty()
             && !d.snaps.snaps_viewport()
             && d.snaps.container_nodes().next().is_none()
             && d.inner_layers().is_some();
@@ -4149,6 +4154,7 @@ impl FrameDoc {
             dirty: crate::dirty::DirtySet::default(),
             show_scrollbars: env.show_scrollbars,
             bars: Vec::new(),
+            overlay: 0,
             selection: None,
             selection_marked: false,
             field_marked: None,
@@ -4705,10 +4711,15 @@ impl FrameDoc {
         } else {
             HashMap::new()
         };
-        let bars = self.compute_bars(&scroll_frames);
+        let bars = self.compute_bars(&scroll_frames, &layers);
+        let mut viewport_start = None;
         for b in &bars {
+            if b.owner.is_none() && viewport_start.is_none() {
+                viewport_start = Some(self.list.items.len());
+            }
             b.items(&mut self.list.items);
         }
+        self.overlay = viewport_start.map_or(0, |at| self.list.items.len() - at);
         self.bars = bars;
         self.stale = false;
     }
@@ -4717,11 +4728,34 @@ impl FrameDoc {
     /// document's own (see [`FrameSet::set_layers`]): `None` when one cannot, because it
     /// keeps a wheel it has no use for (`overscroll-behavior` with nothing to scroll), has a
     /// `background-attachment: local` layer, or holds the focused element (its caret is
-    /// placed by the tree). A box inside a transform is a layer too: the compositor paints the
-    /// frame's document as content then (`lode_gpu::plan`), and the view takes the wheels.
+    /// placed by the tree), or because a box inside it shows a bar its scroll groups cannot
+    /// carry ([`crate::scroll::BarTree::bars_follow`]). A box inside a transform is a layer
+    /// too: the compositor paints the frame's document as content then (`lode_gpu::plan`), and
+    /// the view takes the wheels.
     fn inner_layers(&self) -> Option<Vec<NodeId>> {
         let mut out = Vec::new();
         let focus = self.document.focus();
+        if self.show_scrollbars {
+            let none = HashMap::new();
+            let tree = crate::scroll::BarTree {
+                document: &self.document,
+                styles: &self.styles,
+                scrollers: &self.scrollers,
+                frames: &none,
+                layers: &HashMap::new(),
+            };
+            let shows = |c: &ScrollContainer| {
+                (c.user_x && (c.always_x || c.max_x() > 0.0))
+                    || (c.user_y && (c.always_y || c.max_y() > 0.0))
+            };
+            if self
+                .scrollers
+                .values()
+                .any(|c| shows(c) && !tree.bars_follow(c.node))
+            {
+                return None;
+            }
+        }
         for c in self.scrollers.values() {
             let scrolls = (c.user_x && c.max_x() > 0.0) || (c.user_y && c.max_y() > 0.0);
             let keeps = (c.user_x || c.user_y)
@@ -4783,6 +4817,7 @@ impl FrameDoc {
     fn compute_bars(
         &self,
         scroll_frames: &HashMap<NodeId, ScrollFrame>,
+        layers: &HashMap<NodeId, lode_paint::ScrollLayer>,
     ) -> Vec<crate::scrollbar::Bar> {
         use crate::scrollbar::{Bar, MAX_SCROLLBAR_BOXES, Place, colors, make_bar, thickness_of};
         let mut bars: Vec<Bar> = Vec::new();
@@ -4806,18 +4841,34 @@ impl FrameDoc {
             let show_y = c.user_y && (c.always_y || c.max_y() > 0.0);
             let show_x = c.user_x && (c.always_x || c.max_x() > 0.0);
             let (ox, oy) = self.offset(*node);
+            // In the scroll layers inside the frame's document, the bars are painted in their
+            // groups, as the page's are.
+            let (scrolls, clip) = if layers.is_empty() {
+                (Default::default(), f.clip)
+            } else {
+                crate::scroll::BarTree {
+                    document: &self.document,
+                    styles: &self.styles,
+                    scrollers: &self.scrollers,
+                    frames: scroll_frames,
+                    layers,
+                }
+                .bar_scrolls(*node)
+                .unwrap_or((Default::default(), f.clip))
+            };
             let at = Place {
                 owner: Some(*node),
                 port: f.port,
-                clip: f.clip,
+                clip,
                 thickness,
                 colors: colors(style.scrollbar_color),
             };
+            let with = |b: Bar| Bar { scrolls, ..b };
             if show_y {
-                bars.extend(make_bar(&at, true, show_x, oy, c.max_y()));
+                bars.extend(make_bar(&at, true, show_x, oy, c.max_y()).map(with));
             }
             if show_x {
-                bars.extend(make_bar(&at, false, show_y, ox, c.max_x()));
+                bars.extend(make_bar(&at, false, show_y, ox, c.max_x()).map(with));
             }
         }
         // The viewport, on top of everything.
@@ -4879,6 +4930,8 @@ impl FrameDoc {
             Vec::new()
         });
         self.bars.iter().rev().find_map(|b| {
+            // The point where the scroll layers the bar is in are not scrolled.
+            let (x, y) = (x + b.moved().0, y + b.moved().1);
             if !crate::scrollbar::contains(b.track, x, y) {
                 return None;
             }

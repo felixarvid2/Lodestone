@@ -551,3 +551,100 @@ fn hostile_frame_sizes_and_pointer_values_do_not_panic() {
     let _ = v.render();
     assert!(frame_scroll(&v).is_finite());
 }
+
+/// The scroll groups of the view's paint and, for each item, how many scroll groups it is in.
+fn scroll_depths(
+    v: &mut View,
+) -> (
+    Vec<lode_paint::ScrollLayer>,
+    Vec<(usize, lode_paint::DisplayItem)>,
+) {
+    let s = v.paint_snapshot().expect("a page");
+    let (mut groups, mut items, mut depth) = (Vec::new(), Vec::new(), 0usize);
+    for item in &s.list.items {
+        match item {
+            lode_paint::DisplayItem::PushScroll { scroll } => {
+                groups.push(*scroll);
+                depth += 1;
+            }
+            lode_paint::DisplayItem::PopScroll => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        items.push((depth, item.clone()));
+    }
+    (groups, items)
+}
+
+/// A frame with bars is a scroll layer: its own bar is painted outside its scroll group (it
+/// stays where the frame is while a compositor scrolls the document), and the bar of a box
+/// inside another box is painted in the scroll groups of the frame and of the outer box, where
+/// a press and a drag find it.
+#[test]
+fn a_frame_with_bars_is_a_scroll_layer_and_its_boxes_bars_move_with_their_groups() {
+    let doc = "<!DOCTYPE html><body style='margin:0'>\
+               <div id=b style='overflow:auto;width:90px;height:80px'>\
+               <div id=c style='overflow:auto;width:60px;height:50px'>\
+               <div id=red style='height:50px;background:red'></div>\
+               <div id=blue style='height:150px;background:blue'></div></div>\
+               <div style='height:200px;background:#0f0'></div></div>\
+               <div style='height:300px'></div>";
+    let mut v = view(&framed(doc, ""));
+    let (groups, items) = scroll_depths(&mut v);
+    let frame = groups
+        .iter()
+        .find(|g| !g.node.is_alias() && g.port.width == 100.0 && g.port.height == 100.0)
+        .copied()
+        .unwrap_or_else(|| panic!("the frame is a scroll group: {groups:?}"));
+    let b = groups
+        .iter()
+        .find(|g| g.node.is_alias() && g.port.height == 80.0)
+        .copied()
+        .unwrap_or_else(|| panic!("{groups:?}"));
+    assert!(
+        groups
+            .iter()
+            .any(|g| g.node.is_alias() && g.port.height == 50.0),
+        "{groups:?}"
+    );
+    // The thumbs: the last is the frame's own (outside every group); the box c's is in the
+    // frame's group and b's.
+    let thumbs: Vec<(usize, lode_layout::Rect)> = items
+        .iter()
+        .filter_map(|(d, i)| match i {
+            lode_paint::DisplayItem::RoundedRect { rect, .. } => Some((*d, *rect)),
+            _ => None,
+        })
+        .collect();
+    let (depth, own) = *thumbs.last().expect("thumbs");
+    assert_eq!(depth, 0, "{thumbs:?}");
+    assert!(own.x >= 92.0, "{own:?}");
+    assert!(
+        thumbs
+            .iter()
+            .any(|&(d, r)| d == 2 && r.x >= 52.0 && r.x < 60.0),
+        "{thumbs:?}"
+    );
+    // A compositor scrolls the frame: the main thread paints it scrolled, its bar in place.
+    v.scroll_layer_to(frame.node, 0.0, 40.0);
+    assert_eq!(frame_scroll(&v), 40.0);
+    let f = v.render();
+    let p = px(&f, 96, 20);
+    assert!(p[0] < 200 && p[0] > 60, "the frame's thumb {p:?}");
+    v.scroll_layer_to(frame.node, 0.0, 0.0);
+    // b scrolled by 10: c's thumb (2..26 in c) is at -8..16 in the frame.
+    v.scroll_layer_to(b.node, 0.0, 10.0);
+    let f = v.render();
+    let p = px(&f, 56, 10);
+    assert!(p[0] < 200 && p[0] > 60, "c's thumb over the red {p:?}");
+    assert_eq!(px(&f, 10, 10), RED);
+    // Dragging it scrolls c, not b.
+    down(&mut v, 56.0, 10.0);
+    mv(&mut v, 56.0, 30.0);
+    up(&mut v, 56.0, 30.0);
+    let f = v.render();
+    assert_eq!(px(&f, 10, 10), BLUE, "c scrolled");
+    assert_eq!(frame_scroll(&v), 0.0);
+    let (groups, _) = scroll_depths(&mut v);
+    let b_now = groups.iter().find(|g| g.node == b.node).expect("b's group");
+    assert_eq!(b_now.offset.y, 10.0);
+}

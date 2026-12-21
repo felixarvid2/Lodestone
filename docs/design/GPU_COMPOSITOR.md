@@ -346,11 +346,18 @@ the compositor thread scrolls most of them itself.
   keeps a scroll group that paints nothing when a box inside can be hit (an empty wrapper used
   to drop the hits of everything in it).
 - **Frames**: an `<iframe>` whose document can scroll is a scroll layer too
-  (`FrameSet::scroll_layer`): a local document with no frames, no snapping, no sticky or
-  `content-visibility: auto` box and no bars, whose boxes that take wheels can each be a scroll
-  layer inside it (`FrameDoc::inner_layers`: none keeps a wheel it cannot use, has a `local`
-  background or holds the focused element), in no box of the page that takes wheels (the
-  thread passes what the frame does not take on to the page). Those boxes are painted
+  (`FrameSet::scroll_layer`): a local document with no frames, no snapping and no sticky or
+  `content-visibility: auto` box, whose boxes that take wheels can each be a scroll layer
+  inside it (`FrameDoc::inner_layers`: none keeps a wheel it cannot use, has a `local`
+  background or holds the focused element, and with scrollbars on every box's bars can follow
+  its groups, `BarTree::bars_follow`), in no box of the page that takes wheels (the thread
+  passes what the frame does not take on to the page). With scrollbars on, the frame's own
+  bars are the last items of its list (`FrameContent::overlay`): `push_frame` paints them
+  after the frame's scroll group, where the frame's offset puts them, so they stay in place
+  while the thread scrolls the document and the view paints them again when it adopts the
+  offset; its boxes' bars are painted in the groups around them as the page's are
+  (`BarTree::bar_scrolls` over the frame's tree), and the frame's bar hit test moves the
+  point into their coordinates (`Bar::moved`). Those boxes are painted
   unscrolled in scroll groups of their own inside the frame's (`FrameSet::set_layers`, after
   the page chose its layers), named by aliases (`NodeId::alias`) that stay with them, and
   `View::scroll_layer_to` with an alias scrolls the box (`FrameSet::scroll_inner_to`). A

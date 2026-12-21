@@ -1080,8 +1080,13 @@ impl ListBuilder {
         };
         // The frame's `fixed` background layers and fixed boxes are relative to its own
         // viewport, which is the top of its document here: they scroll with it.
-        let items = frame
-            .items
+        let overlay = if layer.is_some() {
+            frame.overlay.min(frame.items.len())
+        } else {
+            0
+        };
+        let (body, bars) = frame.items.split_at(frame.items.len() - overlay);
+        let items = body
             .iter()
             .filter(|item| !matches!(item, DisplayItem::PushFixed | DisplayItem::PopFixed))
             .cloned()
@@ -1097,8 +1102,7 @@ impl ListBuilder {
         // item by item, so that a compositor can scroll those groups inside it (it cannot in a
         // transform group); one it cannot move that way is painted in a transform group.
         let moved: Option<Vec<DisplayItem>> = (layer.is_some()
-            && frame
-                .items
+            && body
                 .iter()
                 .any(|i| matches!(i, DisplayItem::PushScroll { .. })))
         .then(|| {
@@ -1130,6 +1134,33 @@ impl ListBuilder {
         }
         if layer.is_some() {
             self.pop_group();
+        }
+        // The frame's bars, where its scroll offset puts them.
+        if !bars.is_empty() {
+            let shift = (
+                (content.x - frame.scroll_x).round(),
+                (content.y - frame.scroll_y).round(),
+            );
+            let moved: Option<Vec<DisplayItem>> = bars
+                .iter()
+                .map(|item| translated_item(item, shift.0, shift.1))
+                .collect();
+            match moved {
+                Some(moved) => self.items.extend(moved),
+                None => {
+                    self.push_transform([1.0, 0.0, 0.0, 1.0, shift.0, shift.1]);
+                    if let Some(top) = self.open.last_mut() {
+                        top.1 = Extent::of_rect(Rect {
+                            x: frame.scroll_x,
+                            y: frame.scroll_y,
+                            width: content.width,
+                            height: content.height,
+                        });
+                    }
+                    self.items.extend(bars.iter().cloned());
+                    self.pop_group();
+                }
+            }
         }
         self.pop_clip();
     }
@@ -2144,6 +2175,11 @@ pub struct FrameContent {
     /// The nested document's horizontal scroll offset: the frame shows the region of its
     /// document that starts this far right.
     pub scroll_x: f32,
+    /// How many of the last `items` are the frame's own scrollbars, which stay where the frame
+    /// is: in a scroll layer (see [`ScrollLayer`]) they are painted after its scroll group, at
+    /// the place `scroll_x` / `scroll_y` give them, so that a compositor scrolling the
+    /// document leaves them in place.
+    pub overlay: usize,
 }
 
 /// The nested documents to paint into `<iframe>` boxes, by the iframe element.
