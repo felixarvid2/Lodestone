@@ -298,3 +298,18 @@ fn parameter_append_at_the_pair_limit_retains_values_and_can_recover() {
         "2048,RangeError,2048,end,true",
     );
 }
+
+#[test]
+fn sort_with_a_comparator_that_is_no_total_order_does_not_panic() {
+    let mut c = lode_js::JsContext::new(lode_js::Limits::default());
+    // Shuffles and comparators that return booleans are common on the web: the order is
+    // implementation-defined, but the call must return.
+    let r = c.eval(
+        "var a = []; for (var i = 0; i < 300; i++) a.push(i);\
+         for (var k = 0; k < 40; k++) a.sort(function () { return Math.random() - 0.5; });\
+         var b = a.slice(); b.sort(function (x, y) { return x < y; });\
+         var t = new Float64Array(a); t.sort(function () { return Math.random() - 0.5; });\
+         a.length + b.length + t.length",
+    );
+    assert_eq!(r, Ok(lode_js::Value::Number(900.0)));
+}
