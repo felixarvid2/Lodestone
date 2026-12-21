@@ -853,6 +853,13 @@ impl View {
         self.find_changed()
     }
 
+    /// Current find counts, including changes after relayout. Returns
+    /// `None` if no search is active, including after a document change.
+    pub fn current_find(&self) -> Option<FindResult> {
+        let page = self.page.as_ref()?;
+        page.find.as_ref().map(|_| page.find_result())
+    }
+
     /// Makes the next match active (the first one after the last), scrolls it into view.
     /// Without a find in progress, or without matches, nothing happens.
     pub fn find_next(&mut self) -> FindResult {

@@ -2655,8 +2655,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   Matches are recomputed after every relayout. The page's and every `<iframe>` document's text is
   searched in one tree order (a frame's matches at its `<iframe>`, counted together, painted in that
   frame's own display list, revealed through the frame and the page); see the `<iframe>` entry.
-  Not done: regular expressions, diacritic-insensitive matching,
-  find in form field values, a shell prompt (Ctrl+F; the shell has no text input).
+  `View::current_find` returns the latest result or None after close or navigation.
+  Ctrl+F opens a separate shell window. Remote renderer documents are excluded.
+  Not done: regular expressions, diacritic-insensitive matching and form field values.
   `<base href>`: **Implemented** (`crates/lodestone/src/base_url.rs`). The base is the first `<base>` with an `href`
   in tree order (not inside `<template>`), resolved against the document URL; a value that does not parse or whose
   scheme is `data` or `javascript` leaves the document URL as the base (later `<base>` elements are not tried).

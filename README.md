@@ -101,6 +101,16 @@ Without a usable GPU it falls back to the CPU frame. It was checked the same way
 with wheel input sent through XTest. Wheel handling in the window has not been
 exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 
+### Find in page
+
+Press **Ctrl+F** (or Cmd+F) in either window mode. Type to highlight matches.
+Enter or F3 moves forward, Shift+Enter or Shift+F3 moves back. Use Alt+C for
+match case and Alt+W for whole words. Escape closes the find window and
+clears the highlights. A click in the search field selects the query.
+The dialog accepts up to 256 Unicode characters and reports up to 1000
+matches. The page receives no search keystrokes. The top renderer processes
+the query, including in isolation. Separate remote renderers are excluded.
+
 ## Limitations
 
 - Networking is opt-in. By default only `about:blank`, `file:` URLs (off by default in the engine,
