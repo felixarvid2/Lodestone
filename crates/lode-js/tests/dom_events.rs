@@ -164,7 +164,7 @@ fn event_target_is_constructible_and_subclassable() {
             "Object.getPrototypeOf(Node.prototype) === EventTarget.prototype \
              && Object.getPrototypeOf(Node) === EventTarget \
              && document instanceof EventTarget && byId('btn') instanceof EventTarget \
-             && window instanceof EventTarget && Object.getPrototypeOf(window) === EventTarget.prototype",
+             && window instanceof EventTarget && Object.getPrototypeOf(window) === Window.prototype && Object.getPrototypeOf(Window.prototype) === EventTarget.prototype",
         );
         // The standard's arity.
         num(&mut c, "EventTarget.prototype.addEventListener.length", 2.0);

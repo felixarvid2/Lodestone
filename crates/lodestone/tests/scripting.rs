@@ -208,6 +208,28 @@ fn markup_insertion_paints_and_does_not_run_fragment_scripts() {
 }
 
 #[test]
+fn the_global_is_a_window_and_the_document_an_html_document() {
+    big_stack(|| {
+        let html = r#"<script>
+            const xml = new DOMParser().parseFromString('<a/>', 'text/xml');
+            let illegal = false;
+            try { new Window(); } catch (e) { illegal = e instanceof TypeError; }
+            console.log([typeof Window, window instanceof Window, window instanceof EventTarget,
+                window.constructor === Window, typeof window.addEventListener,
+                document instanceof HTMLDocument, document instanceof Document,
+                Object.getPrototypeOf(document) === HTMLDocument.prototype,
+                xml instanceof XMLDocument, xml instanceof HTMLDocument, illegal].join());
+        </script>"#;
+        let (_, events) = load(true, html);
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(
+            messages(&events),
+            ["function,true,true,true,function,true,true,true,true,false,true"]
+        );
+    });
+}
+
+#[test]
 fn dom_parser_does_not_run_scripts_or_replace_the_active_document() {
     big_stack(|| {
         let html = r#"<main>live</main><script>

@@ -290,6 +290,9 @@ struct Protos {
     comment: JsObject,
     document: JsObject,
     xml_document: JsObject,
+    html_document: JsObject,
+    /// `Window.prototype`, the prototype of the global object.
+    window: JsObject,
     doctype: JsObject,
     fragment: JsObject,
     template: JsObject,
@@ -713,7 +716,7 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
             Some(NodeData::Text(_)) => &p.text,
             Some(NodeData::Comment(_)) => &p.comment,
             Some(NodeData::Document) if shared.xml.get().is_some() => &p.xml_document,
-            Some(NodeData::Document) => &p.document,
+            Some(NodeData::Document) => &p.html_document,
             Some(NodeData::Doctype { .. }) => &p.doctype,
             Some(NodeData::ProcessingInstruction { .. }) => &p.node,
             Some(NodeData::TemplateContents) => &p.fragment,
