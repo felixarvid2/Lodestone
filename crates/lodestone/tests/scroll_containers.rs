@@ -99,6 +99,46 @@ fn a_box_that_overflows_by_a_rounding_error_does_not_scroll() {
 }
 
 #[test]
+fn a_hidden_or_off_screen_menu_is_no_wheel_region() {
+    // Off-canvas menus: a fixed panel slid off to the left, one hidden in place (as Bootstrap
+    // does), and one hidden in place with a visible link inside.
+    let menu = |style: &str, inner: &str| {
+        format!(
+            "<div style='position:fixed;top:0;width:120px;height:100px;overflow:auto;{style}'>\
+             <div style='height:400px{inner}'>menu</div></div>"
+        )
+    };
+    let page = |menus: &str| {
+        format!(
+            "<!DOCTYPE html><style>body{{margin:0}}</style>{menus}\
+             <div style='height:2000px;background:#0f0'></div>"
+        )
+    };
+    let mut v = view(&page(&format!(
+        "{}{}",
+        menu("left:-130px", ""),
+        menu("left:20px;visibility:hidden", "")
+    )));
+    let s = v.paint_snapshot().expect("a page");
+    assert!(s.scroll_limit.is_some());
+    assert!(
+        s.viewport_wheel_regions.is_empty(),
+        "{:?}",
+        s.viewport_wheel_regions
+    );
+    // A wheel over the hidden one scrolls the page, as the compositor would.
+    wheel(&mut v, 40.0, 40.0, 0.0, 30.0);
+    assert_eq!(v.scroll_y(), 30.0);
+    // What is visible inside a hidden box can be hit, so its box keeps the wheel.
+    let mut v = view(&page(&menu(
+        "left:20px;visibility:hidden",
+        ";visibility:visible",
+    )));
+    let s = v.paint_snapshot().expect("a page");
+    assert_eq!(s.viewport_wheel_regions.len(), 1);
+}
+
+#[test]
 fn wheel_over_a_scroll_container_moves_its_content_not_the_page() {
     let mut v = view(&page("auto"));
     let f = v.render();

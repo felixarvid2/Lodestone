@@ -1765,8 +1765,8 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
     assert_eq!(s.wheel_regions.len(), 1, "{s:?}");
     let r = s.wheel_regions[0];
     assert_eq!((r.x, r.y, r.width, r.height), (0.0, 30.0, 300.0, 50.0));
-    // A box in a fixed box is a viewport region; under a transform, its transformed bounds
-    // (here a drawer moved out of view to the left).
+    // A box in a fixed box is a viewport region; under a transform, its transformed bounds,
+    // and none when those are out of view (a drawer moved out to the left).
     let mut v = view(
         300,
         200,
@@ -1788,7 +1788,7 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
         .map(|r| (r.x, r.y, r.width, r.height))
         .collect();
     r.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    assert_eq!(r, [(-100.0, 0.0, 100.0, 200.0), (0.0, 30.0, 120.0, 50.0)]);
+    assert_eq!(r, [(0.0, 30.0, 120.0, 50.0)]);
     // So is an iframe's border box (its document takes the wheel first), clipped by the box
     // around it.
     let mut v = view(
@@ -2317,4 +2317,272 @@ fn a_blend_beside_a_sticky_sidebar_reads_the_layers_below_on_the_compositor() {
         scene.plan().mode,
         Mode::MainThread(MainThreadReason::BlendAcrossLayers)
     );
+}
+
+#[test]
+fn a_page_with_more_carousels_than_layers_keeps_the_biggest_on_the_compositor() {
+    // Twenty carousels, each a scroll layer and the document layer after it: more than the
+    // plan's 32 layers. The widest ones are layers, the others content at their offsets.
+    let row = |w: u32| {
+        format!(
+            "<div style='overflow-x:auto;overflow-y:hidden;width:{w}px;height:30px;margin:4px;\
+             white-space:nowrap;font-size:0'><div style='display:inline-block;width:900px;\
+             height:30px;background:linear-gradient(90deg,#fc3,#36c)'></div></div>"
+        )
+    };
+    let rows: String = (0..20).map(|i| row(100 + 7 * i)).collect();
+    let mut v = view(
+        320,
+        240,
+        1.0,
+        &format!("<!doctype html><body style='margin:0'>{rows}</body>"),
+    );
+    let (scene, vp, fonts) = scene_of(&mut v);
+    let kinds: Vec<_> = scene.plan().layers.iter().map(|l| l.kind).collect();
+    assert_eq!(scene.plan().mode, Mode::Threaded, "{kinds:?}");
+    let layers = kinds.iter().filter(|k| **k == LayerKind::Scroll).count();
+    assert!((8..20).contains(&layers), "{kinds:?}");
+    let mut c = compositor();
+    c.set_scene(scene.clone());
+    for dy in [0, 150] {
+        let at = Viewport { scroll_y: dy, ..vp };
+        let out = c.render(&fonts, at, 0).unwrap();
+        assert!(out.missing.is_empty());
+        assert_exact(&out.frame, &scene, &fonts, at, 0, &format!("scroll {dy}"));
+    }
+}
+
+/// The M5 exit check, "scrolling at display rate on the corpus while script runs", measured:
+/// run with `LODE_SITES` set to the pages of `tests/sites/pages.zip` unzipped (and optionally
+/// `LODE_SIZES`, e.g. `1280x800@1,390x844@3`, and `LODE_PAGES`, e.g. `1-10,75`):
+///
+/// ```sh
+/// LODE_SITES=/tmp/sites cargo test --release -p lode-gpu --test compositor \
+///     scrolling_the_corpus -- --ignored --nocapture
+/// ```
+///
+/// Each page is loaded with scripts on and committed to a compositor thread once; the view is
+/// then never pumped again, as if a script held the main thread for the whole scroll. A wheel
+/// of 100 CSS px is sent every 1/60 s over the middle of the viewport, down to the end of the
+/// page or 40 wheels. A page scrolls at display rate when the thread takes every wheel and each
+/// frame arrives within the 1/60 s; the report counts frames with tiles still missing (shown as
+/// the background) and the slowest frame.
+#[test]
+#[ignore = "a measurement over the site corpus; needs LODE_SITES"]
+fn scrolling_the_corpus_at_display_rate() {
+    use std::time::{Duration, Instant};
+    let Ok(dir) = std::env::var("LODE_SITES") else {
+        panic!("set LODE_SITES to the unzipped tests/sites/pages.zip");
+    };
+    let sizes: Vec<(u32, u32, f32)> = std::env::var("LODE_SIZES")
+        .unwrap_or_else(|_| "1280x800@1,390x844@3".into())
+        .split(',')
+        .map(|s| {
+            let (wh, scale) = s.split_once('@').unwrap_or((s, "1"));
+            let (w, h) = wh.split_once('x').expect("WIDTHxHEIGHT@SCALE");
+            (
+                w.parse().unwrap(),
+                h.parse().unwrap(),
+                scale.parse().unwrap(),
+            )
+        })
+        .collect();
+    let pages: Vec<u32> = std::env::var("LODE_PAGES")
+        .unwrap_or_else(|_| "1-100".into())
+        .split(',')
+        .flat_map(|r| match r.split_once('-') {
+            Some((a, b)) => (a.parse::<u32>().unwrap()..=b.parse().unwrap()).collect::<Vec<_>>(),
+            None => vec![r.parse().unwrap()],
+        })
+        .collect();
+    let tick = Duration::from_micros(16_667);
+    for &(width, height, scale) in &sizes {
+        let (mut fluid, mut measured, mut holes, mut frames, mut fits) = (0, 0, 0, 0, 0);
+        let (mut slow, mut floors): (Vec<Duration>, Vec<Duration>) = (Vec::new(), Vec::new());
+        let mut times: Vec<Duration> = Vec::new();
+        for &i in &pages {
+            let engine = Engine::new(EngineConfig {
+                allow_file_urls: true,
+                scripting: true,
+                show_scrollbars: true,
+                ..EngineConfig::default()
+            });
+            let mut v = engine.create_view(
+                ViewConfig {
+                    width,
+                    height,
+                    scale_factor: scale,
+                },
+                Box::new(AllowAll),
+            );
+            v.set_load_mode(lodestone::LoadMode::Immediate);
+            v.load_url(&format!("file://{dir}/{i:03}.html"));
+            for _ in 0..5 {
+                v.pump(Instant::now());
+            }
+            v.drain_events();
+            let Some(s) = v.paint_snapshot() else {
+                println!("{width}x{height}@{scale} {i:03} no page");
+                continue;
+            };
+            measured += 1;
+            let device = |r: lodestone::Rect| {
+                (
+                    (r.x * s.scale).floor() as i32,
+                    (r.y * s.scale).floor() as i32,
+                    ((r.x + r.width) * s.scale).ceil() as i32,
+                    ((r.y + r.height) * s.scale).ceil() as i32,
+                )
+            };
+            let scene = Scene::new(s.list.clone(), s.scale, s.scroll_dependent, (0, 0));
+            let scene = match s.thumb {
+                Some(t) => scene.with_thumb(t.items, t.ratio),
+                None => scene,
+            }
+            .with_motion(s.motion.clone());
+            let mode = scene.plan().mode;
+            let limit = s.scroll_limit.map(|m| (m * s.scale).floor() as i32);
+            let scene = Arc::new(scene);
+            // What compositing and reading back one frame costs on this adapter, all tiles
+            // ready: the floor under the thread's frame times.
+            let floor = {
+                let mut c = compositor();
+                c.set_tile_budget(4096);
+                c.set_scene(scene.clone());
+                let vp = Viewport {
+                    width: s.width,
+                    height: s.height,
+                    scroll_x: 0,
+                    scroll_y: 0,
+                };
+                c.render(&s.fonts, vp, 0).expect("a frame");
+                let t0 = Instant::now();
+                for _ in 0..5 {
+                    c.composite(vp).expect("a frame");
+                }
+                t0.elapsed() / 5
+            };
+            let commit = Commit {
+                scene: scene.clone(),
+                fonts: Some(s.fonts.clone()),
+                scroll: (0, 0),
+                scroll_limit: limit,
+                seen: 0,
+                wheel_regions: s.wheel_regions.iter().map(|&r| device(r)).collect(),
+                sticky_wheel_regions: Vec::new(),
+                viewport_wheel_regions: s
+                    .viewport_wheel_regions
+                    .iter()
+                    .map(|&r| device(r))
+                    .collect(),
+            };
+            let t = CompositorThread::spawn(
+                compositor(),
+                Output::Offscreen,
+                (s.width, s.height),
+                Arc::new(|| {}),
+            )
+            .expect("the threads start");
+            t.commit(commit);
+            let mut scrolled = Vec::new();
+            complete_frame(&t, 0, &mut scrolled);
+            let (x, y) = (s.width as i32 / 2, s.height as i32 / 2);
+            let step = (100.0 * s.scale).round() as i32;
+            let (mut at, mut taken_all) = (0, limit.is_some_and(|m| m > 0));
+            let (mut page_holes, mut page_frames, mut worst) = (0, 0, Duration::ZERO);
+            let mut late = 0;
+            let start = Instant::now();
+            for n in 0..40u32 {
+                let Some(max) = limit else { break };
+                if at >= max {
+                    break;
+                }
+                // One wheel per display frame.
+                let due = start + tick * n;
+                std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                let sent = Instant::now();
+                let target = (at + step).min(max);
+                t.wheel_at(x, y, step);
+                t.redraw();
+                let mut done = false;
+                while !done {
+                    match next_event(&t) {
+                        CompositorEvent::Wheel { taken: false, .. } => {
+                            taken_all = false;
+                            done = true;
+                        }
+                        CompositorEvent::Frame {
+                            composited,
+                            viewport,
+                        } if viewport.scroll_y == target => {
+                            page_frames += 1;
+                            page_holes += usize::from(!composited.missing.is_empty());
+                            worst = worst.max(sent.elapsed());
+                            late += usize::from(sent.elapsed() > tick);
+                            times.push(sent.elapsed());
+                            done = true;
+                        }
+                        CompositorEvent::Failed(e) => panic!("{e}"),
+                        _ => {}
+                    }
+                }
+                if !taken_all {
+                    break;
+                }
+                at = target;
+            }
+            if limit == Some(0) {
+                fits += 1;
+                println!("{width}x{height}@{scale} {i:03} fits the viewport");
+                continue;
+            }
+            let ok = taken_all && worst <= tick;
+            fluid += usize::from(ok);
+            floors.push(floor);
+            holes += page_holes;
+            frames += page_frames;
+            slow.push(worst);
+            println!(
+                "{width}x{height}@{scale} {i:03} {mode:?} limit={limit:?} regions={} \
+                 thread={taken_all} frames={page_frames} late={late} holes={page_holes} slowest={:.1}ms \
+                 composite={:.1}ms{}",
+                s.wheel_regions.len() + s.viewport_wheel_regions.len(),
+                worst.as_secs_f64() * 1000.0,
+                floor.as_secs_f64() * 1000.0,
+                if ok { "" } else { " NOT AT DISPLAY RATE" }
+            );
+        }
+        slow.sort();
+        let p95 = slow
+            .get((slow.len() * 95 / 100).min(slow.len().saturating_sub(1)))
+            .copied()
+            .unwrap_or_default();
+        floors.sort();
+        times.sort();
+        let at = |q: usize| {
+            times
+                .get((times.len() * q / 100).min(times.len().saturating_sub(1)))
+                .copied()
+                .unwrap_or_default()
+                .as_secs_f64()
+                * 1000.0
+        };
+        let on_time = times.iter().filter(|t| **t <= tick).count();
+        println!(
+            "FRAMES {width}x{height}@{scale}: {on_time} of {} within 1/60 s, p50 {:.1}ms, \
+             p95 {:.1}ms",
+            times.len(),
+            at(50),
+            at(95)
+        );
+        let median = floors.get(floors.len() / 2).copied().unwrap_or_default();
+        println!(
+            "TOTAL {width}x{height}@{scale}: {fluid}/{} scrolling pages at display rate ({fits} \
+             fit the viewport), {holes} of {frames} frames with holes, slowest frame per page \
+             p95 {:.1}ms, composite and read back median {:.1}ms",
+            measured - fits,
+            p95.as_secs_f64() * 1000.0,
+            median.as_secs_f64() * 1000.0
+        );
+    }
 }
