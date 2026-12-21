@@ -8851,3 +8851,96 @@ fn backface_visibility_is_reported_by_supports() {
     assert!(!red("(perspective: -1px)"));
     assert!(!red("(perspective-origin: 10px 20px 30px)"));
 }
+
+#[test]
+fn transform_style_parses_and_is_not_inherited() {
+    use lode_css::TransformStyle;
+    assert_eq!(one("color: red").transform_style, TransformStyle::Flat);
+    assert_eq!(
+        one("transform-style: flat").transform_style,
+        TransformStyle::Flat
+    );
+    assert_eq!(
+        one("transform-style: preserve-3d").transform_style,
+        TransformStyle::Preserve3d
+    );
+    assert_eq!(
+        one("transform-style: PRESERVE-3D").transform_style,
+        TransformStyle::Preserve3d
+    );
+    assert_eq!(
+        one("transform-style: preserve-3d; transform-style: flat").transform_style,
+        TransformStyle::Flat
+    );
+    for bad in [
+        "",
+        "preserve",
+        "3d",
+        "preserve 3d",
+        "preserve-3d flat",
+        "1",
+        "auto",
+        "initial-x",
+    ] {
+        let s = one(&format!(
+            "transform-style: preserve-3d; transform-style: {bad}"
+        ));
+        assert_eq!(s.transform_style, TransformStyle::Preserve3d, "{bad}");
+    }
+    // A long hostile value is rejected without unbounded work.
+    let long = "preserve-3d ".repeat(2000);
+    assert_eq!(
+        one(&format!("transform-style: {long}")).transform_style,
+        TransformStyle::Flat
+    );
+    // Not inherited; `inherit` copies the parent.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "transform-style: preserve-3d")],
+    );
+    let inner = el(&mut d, outer, "div", &[]);
+    let inh = el(
+        &mut d,
+        outer,
+        "div",
+        &[("style", "transform-style: inherit")],
+    );
+    let st = styled_only_style(&d);
+    assert_eq!(
+        st.get(outer).unwrap().transform_style,
+        TransformStyle::Preserve3d
+    );
+    assert_eq!(st.get(inner).unwrap().transform_style, TransformStyle::Flat);
+    assert_eq!(
+        st.get(inh).unwrap().transform_style,
+        TransformStyle::Preserve3d
+    );
+    let s = one("transform-style: preserve-3d");
+    assert_eq!(
+        lode_css::computed_property_value(&s, "transform-style", None).as_deref(),
+        Some("preserve-3d")
+    );
+    let s = one("color: red");
+    assert_eq!(
+        lode_css::computed_property_value(&s, "transform-style", None).as_deref(),
+        Some("flat")
+    );
+}
+
+#[test]
+fn transform_style_is_reported_by_supports() {
+    let v = vp(800.0, 600.0);
+    let red = |q: &str| {
+        p_color(
+            &format!("p {{ color: blue }} @supports {q} {{ p {{ color: red }} }}"),
+            v,
+        ) == RED
+    };
+    assert!(red("(transform-style: flat)"));
+    assert!(red("(transform-style: preserve-3d)"));
+    assert!(!red("(transform-style: preserve)"));
+    assert!(!red("(transform-style: auto)"));
+}

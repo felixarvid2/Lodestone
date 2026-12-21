@@ -229,6 +229,7 @@ pub(crate) enum Prop {
     MixBlendMode,
     Isolation,
     BackfaceVisibility,
+    TransformStyle,
     AspectRatio,
     ClipPath,
     ShapeOutside,
@@ -491,6 +492,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::MixBlendMode,
     Prop::Isolation,
     Prop::BackfaceVisibility,
+    Prop::TransformStyle,
     Prop::AspectRatio,
     Prop::ClipPath,
     Prop::ShapeOutside,
@@ -1151,6 +1153,8 @@ pub(crate) enum Value {
     Isolation(bool),
     /// `backface-visibility`: whether the box is `hidden` when it faces away.
     BackfaceVisibility(bool),
+    /// `transform-style`.
+    TransformStyle(crate::TransformStyle),
     /// `object-fit`.
     ObjectFit(crate::ObjectFit),
     /// `object-position`.
@@ -2398,6 +2402,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "mix-blend-mode" => vec![Prop::MixBlendMode],
         "isolation" => vec![Prop::Isolation],
         "backface-visibility" => vec![Prop::BackfaceVisibility],
+        "transform-style" => vec![Prop::TransformStyle],
         "aspect-ratio" => vec![Prop::AspectRatio],
         "object-fit" => vec![Prop::ObjectFit],
         "object-position" => vec![Prop::ObjectPosition],
@@ -6037,6 +6042,14 @@ fn parse_specified(
                 _ => return None,
             };
             spec(out, Prop::BackfaceVisibility, Value::BackfaceVisibility(v));
+        }
+        "transform-style" => {
+            let v = match kw(one()?)?.as_str() {
+                "flat" => crate::TransformStyle::Flat,
+                "preserve-3d" => crate::TransformStyle::Preserve3d,
+                _ => return None,
+            };
+            spec(out, Prop::TransformStyle, Value::TransformStyle(v));
         }
         "container-type" => spec(
             out,
