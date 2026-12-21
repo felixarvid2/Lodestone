@@ -9498,3 +9498,248 @@ fn alignment_and_dominant_baseline_are_reported_by_supports() {
     assert!(!red("(dominant-baseline: baseline)"));
     assert!(!red("(dominant-baseline: normal)"));
 }
+
+// ---------- math-depth and font-size: math ----------
+
+#[test]
+fn math_depth_parses_computes_and_is_inherited() {
+    assert_eq!(one("").math_depth, 0);
+    assert_eq!(one("color: red").math_depth, 0);
+    for (css, want) in [
+        ("0", 0),
+        ("2", 2),
+        ("-3", -3),
+        ("add(1)", 1),
+        ("add(-2)", -2),
+        ("ADD(3)", 3),
+        ("auto-add", 0),
+        ("AUTO-ADD", 0),
+        ("999999999999999999999", i32::MAX),
+        ("-999999999999999999999", i32::MIN),
+        ("add(999999999999999999999)", i32::MAX),
+        ("add(-999999999999999999999)", i32::MIN),
+    ] {
+        assert_eq!(one(&format!("math-depth: {css}")).math_depth, want, "{css}");
+    }
+    assert_eq!(one("math-depth: 2; math-depth: 4").math_depth, 4);
+    assert_eq!(one("--d: add(2); math-depth: var(--d)").math_depth, 2);
+    // Invalid values drop the declaration.
+    for bad in [
+        "",
+        "auto",
+        "none",
+        "normal",
+        "add",
+        "add()",
+        "add(1.5)",
+        "add(1e2)",
+        "add(1px)",
+        "add(1%)",
+        "add(1, 2)",
+        "add(1) add(1)",
+        "add(add(1))",
+        "add(1",
+        "1.5",
+        "1e2",
+        "1px",
+        "1 2",
+        "auto-add 1",
+        "1 auto-add",
+        "auto-add-x",
+    ] {
+        let s = one(&format!("math-depth: 2; math-depth: {bad}"));
+        assert_eq!(s.math_depth, 2, "{bad}");
+    }
+    // Long token lists and deeply nested functions stay bounded and invalid.
+    let long = "add(1) ".repeat(2000);
+    assert_eq!(one(&format!("math-depth: {long}")).math_depth, 0);
+    let nested = format!("math-depth: {}1{}", "add(".repeat(1000), ")".repeat(1000));
+    assert_eq!(one(&nested).math_depth, 0);
+
+    // Inherited; `initial` resets to 0; `unset` and `inherit` copy the parent.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "math-depth: 3")]);
+    let inner = el(&mut d, outer, "div", &[]);
+    let forced = el(&mut d, outer, "div", &[("style", "math-depth: inherit")]);
+    let reset = el(&mut d, outer, "div", &[("style", "math-depth: initial")]);
+    let unset = el(&mut d, outer, "div", &[("style", "math-depth: unset")]);
+    let auto = el(&mut d, outer, "div", &[("style", "math-depth: auto-add")]);
+    let added = el(&mut d, outer, "div", &[("style", "math-depth: add(2)")]);
+    let abs = el(&mut d, outer, "div", &[("style", "math-depth: 1")]);
+    let max = el(&mut d, outer, "div", &[("style", "math-depth: 2147483647")]);
+    let over = el(&mut d, max, "div", &[("style", "math-depth: add(5)")]);
+    let min = el(
+        &mut d,
+        outer,
+        "div",
+        &[("style", "math-depth: -2147483648")],
+    );
+    let under = el(&mut d, min, "div", &[("style", "math-depth: add(-1)")]);
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(outer).unwrap().math_depth, 3);
+    assert_eq!(st.get(inner).unwrap().math_depth, 3);
+    assert_eq!(st.get(forced).unwrap().math_depth, 3);
+    assert_eq!(st.get(reset).unwrap().math_depth, 0);
+    assert_eq!(st.get(unset).unwrap().math_depth, 3);
+    // `auto-add` keeps the inherited depth because `math-style` is not supported.
+    assert_eq!(st.get(auto).unwrap().math_depth, 3);
+    assert_eq!(st.get(added).unwrap().math_depth, 5);
+    assert_eq!(st.get(abs).unwrap().math_depth, 1);
+    assert_eq!(st.get(over).unwrap().math_depth, i32::MAX);
+    assert_eq!(st.get(under).unwrap().math_depth, i32::MIN);
+    // `getComputedStyle` reports the computed integer.
+    for (css, want) in [
+        ("", "0"),
+        ("math-depth: 2", "2"),
+        ("math-depth: -2", "-2"),
+        ("math-depth: add(2)", "2"),
+        ("math-depth: auto-add", "0"),
+    ] {
+        assert_eq!(
+            computed_property_value(&one(css), "math-depth", None).as_deref(),
+            Some(want),
+            "{css}"
+        );
+    }
+    assert_eq!(one("math-depth: 3; all: initial").math_depth, 0);
+}
+
+#[test]
+fn font_size_math_scales_by_math_depth() {
+    let (mut d, _, _, body) = skeleton("");
+    let base = el(&mut d, body, "div", &[("style", "font-size: 16px")]);
+    let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    let want = |n: i32| 16.0 * 0.71_f32.powi(n);
+    let mut depths = Vec::new();
+    for n in 0..=4 {
+        depths.push(el(
+            &mut d,
+            base,
+            "span",
+            &[("style", &format!("math-depth: {n}; font-size: math"))],
+        ));
+    }
+    let down = el(
+        &mut d,
+        depths[3],
+        "span",
+        &[("style", "math-depth: 0; font-size: math")],
+    );
+    let up = el(
+        &mut d,
+        base,
+        "span",
+        &[("style", "math-depth: -2; font-size: math")],
+    );
+    let shorthand = el(
+        &mut d,
+        base,
+        "span",
+        &[("style", "math-depth: 2; font: math serif")],
+    );
+    let sf = el(&mut d, base, "span", &[("style", "font: math serif")]);
+    // Relative depths: `add(1)` adds to the parent's depth; the depth is inherited while
+    // `font-size: math` is repeated at the same depth.
+    let rel0 = el(&mut d, body, "div", &[("style", "font-size: 16px")]);
+    let rel1 = el(
+        &mut d,
+        rel0,
+        "span",
+        &[("style", "math-depth: add(1); font-size: math")],
+    );
+    let rel2 = el(&mut d, rel1, "span", &[("style", "font-size: math")]);
+    let rel3 = el(
+        &mut d,
+        rel2,
+        "span",
+        &[("style", "math-depth: add(1); font-size: math")],
+    );
+    // Other parent sizes scale from the parent's size.
+    let other = el(&mut d, body, "div", &[("style", "font-size: 20px")]);
+    let same = el(&mut d, other, "span", &[("style", "font-size: math")]);
+    // Bounded at huge depths and with a zero parent size.
+    let max = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "font-size: 16px; math-depth: 2147483647")],
+    );
+    let max_down = el(
+        &mut d,
+        max,
+        "span",
+        &[("style", "math-depth: 0; font-size: math")],
+    );
+    let min = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "font-size: 16px; math-depth: -2147483648")],
+    );
+    let min_up = el(
+        &mut d,
+        min,
+        "span",
+        &[("style", "math-depth: 0; font-size: math")],
+    );
+    let zero = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "font-size: 0; math-depth: 2")],
+    );
+    let zero_up = el(
+        &mut d,
+        zero,
+        "span",
+        &[("style", "math-depth: 0; font-size: math")],
+    );
+    let st = styled_only_style(&d);
+    for (n, node) in depths.iter().enumerate() {
+        assert!(
+            close(st.get(*node).unwrap().font_size, want(n as i32)),
+            "depth {n}: {}",
+            st.get(*node).unwrap().font_size
+        );
+    }
+    assert!(close(st.get(down).unwrap().font_size, 16.0));
+    assert!(close(
+        st.get(up).unwrap().font_size,
+        16.0 / 0.71_f32.powi(2)
+    ));
+    assert!(close(st.get(shorthand).unwrap().font_size, want(2)));
+    assert_eq!(st.get(shorthand).unwrap().font_family, GenericFamily::Serif);
+    assert!(close(st.get(sf).unwrap().font_size, 16.0));
+    assert!(close(st.get(rel1).unwrap().font_size, want(1)));
+    assert!(close(st.get(rel2).unwrap().font_size, want(1)));
+    assert!(close(st.get(rel3).unwrap().font_size, want(2)));
+    assert!(close(st.get(same).unwrap().font_size, 20.0));
+    assert_eq!(st.get(max_down).unwrap().font_size, MAX_FONT_SIZE);
+    assert_eq!(st.get(min_up).unwrap().font_size, 0.0);
+    assert_eq!(st.get(zero_up).unwrap().font_size, 0.0);
+}
+
+#[test]
+fn math_depth_and_math_font_size_are_reported_by_supports() {
+    let v = vp(800.0, 600.0);
+    let red = |q: &str| {
+        p_color(
+            &format!("p {{ color: blue }} @supports {q} {{ p {{ color: red }} }}"),
+            v,
+        ) == RED
+    };
+    assert!(red("(math-depth: auto-add)"));
+    assert!(red("(math-depth: 0)"));
+    assert!(red("(math-depth: -2)"));
+    assert!(red("(math-depth: add(1))"));
+    assert!(red("(math-depth: add(-2))"));
+    assert!(red("(math-depth: ADD(2))"));
+    assert!(!red("(math-depth: auto)"));
+    assert!(!red("(math-depth: add(1.5))"));
+    assert!(!red("(math-depth: add(1px))"));
+    assert!(!red("(math-depth: add())"));
+    assert!(!red("(math-depth: 1.5)"));
+    assert!(red("(font-size: math)"));
+    assert!(!red("(font-size: math 1px)"));
+    assert!(!red("(font-size: mathx)"));
+}

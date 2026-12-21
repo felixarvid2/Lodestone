@@ -776,6 +776,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   leaves the size alone). The used size is capped at `MAX_FONT_SIZE` (10 000 px) and is what
   shaping, metrics, decorations, `text-overflow: ellipsis`, list markers and emphasis marks use;
   `em` lengths (`text-indent`, `column-gap: normal`, ...) keep the computed `font-size`.
+- `math-depth` and `font-size: math` (MathML Core §4.5): **Partial**. `math-depth: auto-add |
+  add(<integer>) | <integer>` (inherited, initial `0`; integers clamped to the `i32` range,
+  `add()` saturating) computes to an integer: `add(n)` adds to the inherited depth, `<integer>`
+  is absolute and `auto-add` keeps the inherited depth (`math-style` is not supported yet, so
+  its inherited value is always `normal`). `font-size: math` computes the parent's font size
+  times 0.71 per level of depth difference (inverted when the depth decreases, clamped like
+  any font size). Parsed, cascaded, serialized and answered by `@supports` /
+  `getComputedStyle`. Not supported: transitions of `math-depth` (it changes discretely), the
+  OpenType MATH table's `scriptPercentScaleDown` and
+  `scriptScriptPercentScaleDown` (the fallback constants 0.71 and 0.5041 apply), the exponent
+  is capped at 512 steps, and the MathML UA sheet rules that use these properties are not
+  implemented yet. Tests in `lode-css/tests/css.rs`.
 - `font-optical-sizing` and `font-variation-settings`: **Implemented** (partial; inherited).
   `font-optical-sizing: auto | none` and `font-variation-settings: normal | [<string> <number>]#`
   (four printable ASCII tag characters, at most 32 settings, values clamped to ±1 000 000) parse,

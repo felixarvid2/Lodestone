@@ -21,8 +21,8 @@ use crate::font_feature_values::FontFeatureValues;
 use crate::parser::{MAX_LAYERS, parse_declarations};
 use crate::properties::{
     CORNER_PROPS, DeclKind, DeclValue, Declaration, FontSizeValue, FontWeightValue,
-    LineHeightValue, PROP_COUNT, Prop, SIDES, Side, SpecBreadth, SpecCalcSize, SpecCalcSizeBasis,
-    SpecSize, SpecTemplate, SpecTrack, ThicknessValue, Value,
+    LineHeightValue, MathDepthValue, PROP_COUNT, Prop, SIDES, Side, SpecBreadth, SpecCalcSize,
+    SpecCalcSizeBasis, SpecSize, SpecTemplate, SpecTrack, ThicknessValue, Value,
 };
 use crate::registered::Registry;
 use crate::scope::ScopeTracker;
@@ -2150,8 +2150,15 @@ fn lighter(w: u16) -> u16 {
     }
 }
 
-/// A specified `font-size` in px, before clamping, given the parent's.
-fn font_size_value(v: &FontSizeValue, parent_size: f32, parent_ctx: &Ctx) -> f32 {
+/// A specified `font-size` in px, before clamping, given the parent's and the element's and
+/// its parent's `math-depth`.
+fn font_size_value(
+    v: &FontSizeValue,
+    parent_size: f32,
+    parent_ctx: &Ctx,
+    parent_depth: i32,
+    depth: i32,
+) -> f32 {
     match v {
         FontSizeValue::Length(l) => l.resolve(parent_ctx),
         FontSizeValue::Calc(c) => calc_px(c, parent_ctx, parent_size),
@@ -2159,6 +2166,46 @@ fn font_size_value(v: &FontSizeValue, parent_size: f32, parent_ctx: &Ctx) -> f32
         FontSizeValue::Absolute(px) => *px,
         FontSizeValue::Smaller => parent_size / 1.2,
         FontSizeValue::Larger => parent_size * 1.2,
+        FontSizeValue::Math => math_font_size(parent_size, parent_depth, depth),
+    }
+}
+
+/// The computed integer of a specified `math-depth` (MathML Core §4.5), given the inherited
+/// (parent's) depth. `auto-add` adds one only when the inherited `math-style` is `compact`;
+/// `math-style` is not supported, so its inherited value is always `normal` and `auto-add`
+/// keeps the inherited depth.
+fn math_depth_value(v: &MathDepthValue, inherited: i32) -> i32 {
+    match v {
+        MathDepthValue::AutoAdd => inherited,
+        MathDepthValue::Add(n) => inherited.saturating_add(*n),
+        MathDepthValue::Absolute(n) => *n,
+    }
+}
+
+/// `font-size: math` (MathML Core §4.5): the inherited font size is multiplied by 0.71 per
+/// level of `math-depth` difference, inverted when the depth decreases. The OpenType MATH
+/// table's `scriptPercentScaleDown` and `scriptScriptPercentScaleDown` are not read; the
+/// fallback constants 0.71 and 0.5041 (= 0.71²) reduce to the same power. The exponent is
+/// capped at 512 steps: beyond that the scale underflows to 0 (or overflows, clamped by the
+/// caller).
+fn math_font_size(parent_size: f32, parent_depth: i32, depth: i32) -> f32 {
+    const FACTOR: f32 = 0.71;
+    const MAX_STEPS: u64 = 512;
+    let diff = i64::from(depth) - i64::from(parent_depth);
+    if diff == 0 || parent_size == 0.0 {
+        return parent_size;
+    }
+    let steps = diff.unsigned_abs();
+    if steps > MAX_STEPS {
+        return if diff > 0 { 0.0 } else { f32::INFINITY };
+    }
+    let scale = FACTOR.powi(steps as i32);
+    if diff > 0 {
+        parent_size * scale
+    } else if scale == 0.0 {
+        f32::INFINITY
+    } else {
+        parent_size / scale
     }
 }
 
@@ -2600,12 +2647,25 @@ fn compute_element_into(
     let mut x = Extra::default();
 
     // font-size first: every other length may depend on it. `ch`/`ex` in it use the parent's font.
+    // `math-depth` comes before `font-size` because `font-size: math` scales by the depth.
+    s.math_depth = match act(cascaded, Prop::MathDepth) {
+        Act::Inherit => parent.math_depth,
+        Act::Initial => 0,
+        Act::Value(Value::MathDepth(d)) => math_depth_value(d, parent.math_depth),
+        Act::Value(_) => parent.math_depth,
+    };
     let parent_ctx =
         Ctx::with_ratios(parent.font_size, rem, vp, unit_ratios(fonts, parent)).with_cq(cq);
     let fs = match act(cascaded, Prop::FontSize) {
         Act::Inherit => parent.font_size,
         Act::Initial => MEDIUM_FONT_SIZE,
-        Act::Value(Value::FontSize(v)) => font_size_value(v, parent.font_size, &parent_ctx),
+        Act::Value(Value::FontSize(v)) => font_size_value(
+            v,
+            parent.font_size,
+            &parent_ctx,
+            parent.math_depth,
+            s.math_depth,
+        ),
         Act::Value(_) => parent.font_size,
     };
     let fs = clamp_font_size(fs);
@@ -5072,10 +5132,24 @@ fn cascade_declarations(
             let parent_ctx =
                 Ctx::with_ratios(p.font_size, env.rem, env.vp, unit_ratios(env.fonts, p))
                     .with_cq(env.cq);
-            // A `font-size` set with `var()` is not known yet: its em is the parent's.
+            // A `font-size` or `math-depth` set with `var()` is not known yet: its em is
+            // the parent's and `font-size: math` uses the parent's depth.
+            let depth = match winners[Prop::MathDepth as usize] {
+                Some(DeclKind::Longhand(_, DeclValue::Specified(Value::MathDepth(d)))) => {
+                    math_depth_value(d, p.math_depth)
+                }
+                Some(DeclKind::Longhand(_, DeclValue::Initial)) => 0,
+                _ => p.math_depth,
+            };
             let fs = match winners[Prop::FontSize as usize] {
                 Some(DeclKind::Longhand(_, DeclValue::Specified(Value::FontSize(v)))) => {
-                    clamp_font_size(font_size_value(v, p.font_size, &parent_ctx))
+                    clamp_font_size(font_size_value(
+                        v,
+                        p.font_size,
+                        &parent_ctx,
+                        p.math_depth,
+                        depth,
+                    ))
                 }
                 Some(DeclKind::Longhand(_, DeclValue::Initial)) => MEDIUM_FONT_SIZE,
                 _ => p.font_size,
