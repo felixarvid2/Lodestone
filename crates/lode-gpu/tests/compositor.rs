@@ -360,6 +360,69 @@ fn a_sticky_header_and_footer_stick_on_the_compositor() {
 }
 
 #[test]
+fn content_visibility_auto_sections_scroll_on_the_compositor() {
+    // Sections far below the viewport skip their contents on the main thread's paint; the
+    // compositor's paint keeps them, so every offset shows them without painting again.
+    let html = r#"<!doctype html>
+<style>
+  body { margin: 0; font: 14px sans-serif }
+  h1 { position: sticky; top: 0; height: 24px; margin: 0; background: #36c; color: #fff }
+  section { content-visibility: auto; contain-intrinsic-size: auto 150px }
+  .row { height: 140px; margin: 5px; background: linear-gradient(#fc3, #f63) }
+</style>
+<h1>Head</h1>
+<section><div class=row>one</div></section><section><div class=row>two</div></section>
+<section><div class=row>three</div></section><section><div class=row>four</div></section>
+<section><div class=row>five</div></section><section><div class=row>six</div></section>
+"#;
+    let mut v = view(300, 150, 1.0, html);
+    assert!(v.paint_snapshot().expect("a page").scroll_limit.is_some());
+    sticky_page_scrolls_on_the_compositor(v, 1);
+}
+
+#[test]
+fn a_caret_in_a_sticky_header_moves_with_it_on_the_compositor() {
+    let html = "<!doctype html><body style='margin:0'>\
+        <div style='position:sticky;top:0;background:#36c;padding:6px'>\
+        <input id=f autofocus style='width:150px;font:14px sans-serif'></div>\
+        <div style='height:900px;background:linear-gradient(#cfc,#99f)'></div>\
+        <script>1</script></body>";
+    let mut v = scripted_view(html);
+    assert_eq!(v.focused_id().as_deref(), Some("f"));
+    v.send_input(InputEvent::Text { text: "ab".into() });
+    // The stuck header (38 px tall) shows its field with the caret at every offset.
+    let header = |f: &Image| f.rgba[..(f.width * 36 * 4) as usize].to_vec();
+    let top = header(&cpu(&mut v));
+    v.send_input(InputEvent::Wheel { delta_y: 300.0 });
+    assert_eq!(v.scroll_y(), 300.0);
+    assert!(header(&cpu(&mut v)) == top, "the header at 300 differs");
+    v.send_input(InputEvent::Wheel { delta_y: -300.0 });
+    // The header and the caret, each a sticky layer with the header's shift.
+    sticky_page_scrolls_on_the_compositor(v, 2);
+}
+
+#[test]
+fn an_iframe_in_a_sticky_header_moves_with_it_on_the_compositor() {
+    let html = "<!doctype html><body style='margin:0'>\
+        <div style='position:sticky;top:0;background:#36c;padding:6px'>\
+        <iframe style='display:block;width:200px;height:40px;border:1px solid #000' \
+        srcdoc=\"<body style='margin:0;background:#fc3'><p style='margin:4px'>frame</p>\
+        <div style='height:200px'></div>\"></iframe></div>\
+        <div style='height:900px;background:linear-gradient(#cfc,#99f)'></div></body>";
+    let mut v = view(300, 200, 1.0, html);
+    let s = v.paint_snapshot().expect("a page");
+    assert!(s.wheel_regions.is_empty(), "{s:?}");
+    assert_eq!(s.sticky_wheel_regions.len(), 1, "{s:?}");
+    // The frame stays in the header, for the eye and for the pointer.
+    v.send_input(InputEvent::Wheel { delta_y: 300.0 });
+    let hit = v.hit_test(20.0, 20.0).expect("a hit");
+    assert_eq!(hit.tag, "iframe");
+    assert!(hit.frame.is_some(), "{hit:?}");
+    v.send_input(InputEvent::Wheel { delta_y: -300.0 });
+    sticky_page_scrolls_on_the_compositor(v, 1);
+}
+
+#[test]
 fn a_scrollable_box_in_a_sticky_header_moves_with_it_on_the_compositor() {
     // The box's bar is painted in a sticky group of its own, with the header's shift (the page
     // has no bar of its own, which the view would paint for each offset).
@@ -1839,6 +1902,15 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
             true,
         ),
         (
+            "content-visibility: auto (the compositor's paint keeps every box's contents)",
+            format!(
+                "<div style='position:sticky;top:0'>head</div>\
+                 <section style='content-visibility:auto'>{long}</section>\
+                 <section style='content-visibility:auto'>{long}</section>"
+            ),
+            true,
+        ),
+        (
             "a sticky box in a sticky box",
             format!(
                 "<div style='position:sticky;top:0'>                 <div style='position:sticky;top:5px'>head</div></div>{long}"
@@ -1853,11 +1925,11 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
             true,
         ),
         (
-            "an iframe in a sticky box (its document is placed by the tree)",
+            "an iframe in a sticky box (its document and wheel region move with it)",
             format!(
                 "<div style='position:sticky;top:0'><iframe srcdoc='<p>x'></iframe></div>{long}"
             ),
-            false,
+            true,
         ),
         (
             "a scrollable box that fits in a sticky box",
@@ -2017,9 +2089,9 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
         let s = v.paint_snapshot().expect("a page");
         assert_eq!(s.scroll_limit.is_some(), compositor, "{what}: {s:?}");
     }
-    // A caret is placed by the tree, after the list: sticky boxes stay on the compositor while
-    // the focused element is outside them, but not with it inside one or with an editing host
-    // focused (its caret can be anywhere in it).
+    // A caret is placed by the tree, after the list: sticky boxes stay on the compositor with
+    // the focused field outside them or inside one (its caret is in a sticky group with the
+    // box's shift), but not with an editing host focused (its caret can be anywhere in it).
     let long = "<div style='height:2000px'>long</div>";
     let focused = [
         (
@@ -2030,7 +2102,7 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
         (
             "a focused field in a sticky box",
             format!("<div style='position:sticky;top:0'><input id=f autofocus></div>{long}"),
-            false,
+            true,
         ),
         (
             "a focused editing host",

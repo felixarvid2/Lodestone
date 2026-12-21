@@ -200,21 +200,23 @@ thread for every offset. Now the rasterizer places most of them, and the composi
   by the containing block. Horizontal offsets and sticky boxes in scroll containers (which do not
   follow the page) are applied as before. `compositor_sticky` says when the tree can be painted
   this way: not for a sticky box inside another one or inside a transformed, filtered or fixed
-  box, the root, an element with several boxes, or a page with `content-visibility: auto`. Nor
-  for a box holding something the embedder places by the tree apart from the box's paint, which
-  it names to the layout (`Page::placed_by_tree`): an `<iframe>` or the focused element. A
-  scrollable box inside one moves with it: its bars are painted in a sticky group of their own
-  with the box's shift and hit lower by it, and its wheel region comes with the shift
-  (`PaintSnapshot::sticky_wheel_regions`, `Commit::sticky_wheel_regions`), which the
-  compositor thread applies at its own offset.
+  box, the root or an element with several boxes. The layout also takes a test for boxes the
+  embedder places by the tree apart from the box's paint; Lodestone names none. A scrollable
+  box or an `<iframe>` inside one moves with it: its document is in the box's paint, its bars
+  are painted in a sticky group of their own with the box's shift and hit lower by it, and its
+  wheel region comes with the shift (`PaintSnapshot::sticky_wheel_regions`,
+  `Commit::sticky_wheel_regions`), which the compositor thread applies at its own offset. The
+  tree keeps the contents of every `content-visibility: auto` box (`viewport_for_paint` leaves
+  out those far from the viewport): skipping them only saves paint, since they are laid out all
+  the same, so the list holds at every offset.
 - **Paint**: `lode_paint::build_display_list_with_sticky` wraps each such box in
   `PushSticky { shift }` / `PopSticky`. The rasterizer draws the group lower by the shift for the
   viewport's offset, rounded to whole device pixels (`sticky_shift_px`), and the hit map moves the
   point up by it. The list is then right at every vertical offset: the view does not paint again
   when it scrolls (`View::paint_snapshot` keeps the same `Arc`), and the CPU frame is unchanged.
-  A caret is placed by the tree after the list, so the view paints the old way while the focused
-  element is inside such a box (`Page::placed_by_tree`), while an editing host has focus (its
-  caret can be anywhere in it) and in design mode.
+  A text field's caret is placed by the tree after the list; in such a box it is painted in a
+  sticky group with the box's shift (`Page::sticky_of`). The view paints the old way while an
+  editing host has focus (its caret can be anywhere in it) and in design mode.
 - **Compositing**: the plan makes a top-level sticky group a `Sticky` layer without its push and
   pop. Its tiles are painted at the box's place in flow, only within the rectangle its items paint
   in (`lode_paint::paint_bounds`), and drawn lower by `Scene::layer_shift`. A sticky group inside
@@ -267,8 +269,8 @@ the compositor thread scrolls most of them itself.
   with nothing inside that is placed by the tree apart from its paint: a box with a bar (with
   scrollbars on), one that keeps a wheel it cannot use (`overscroll-behavior` with nothing to
   scroll), one the user can scroll that is not such a box itself (the view takes its wheels), an
-  `<iframe>`, the focused element (its caret), or a sticky or `content-visibility: auto` box
-  (placed for the box's offset). A box inside such a box is one too, and moves with it (see
+  `<iframe>`, the focused element (its caret), a sticky box (placed for the box's offset) or,
+  when the page is painted for its offset, a `content-visibility: auto` box. A box inside such a box is one too, and moves with it (see
   "Boxes inside boxes"); one with nothing to scroll, such as a code block that fits, is content
   like any other. Not while an editing host has focus or in design mode. Others are painted
   scrolled, as before.
@@ -470,9 +472,8 @@ p95 frame from 48.5 to 42.9 ms (at 1× from 48.6 to 33.5 ms).
 
 1. **More off-thread scrolling**: the frames and boxes that still go to the view (frames with
    scrolling boxes or frames inside, a box with one inside with scrollbars on).
-2. **The remaining sticky boxes** (nested, in transformed boxes, with the focused element or an
-   `<iframe>` inside) and `content-visibility: auto` on the compositor, and horizontal scrolling
-   there.
+2. **The remaining sticky boxes** (nested, in transformed boxes) on the compositor, and
+   horizontal scrolling there.
 3. **Backdrops over moving layers**: a `backdrop-filter` or `mix-blend-mode` group that a
    fixed, sticky or scroll layer can pass under needs that layer at the offset drawn: blend on
    the GPU, or rasterize the group per offset as a layer of its own.

@@ -682,8 +682,9 @@ impl Page {
     /// compositor to move ([`lode_paint::ScrollLayer`]): those the user can scroll and that
     /// can move, with no `background-attachment: local` layer, no scroll snapping, and nothing
     /// inside that the embedder or the layout places by the tree: an `<iframe>` or the focused
-    /// element ([`placed_by_tree`](Self::placed_by_tree)), a sticky or
-    /// `content-visibility: auto` box (placed for the container's offset), or another container
+    /// element (its caret), a sticky box (placed for the container's offset) or a
+    /// `content-visibility: auto` one (whose contents the paint leaves out for the offset unless
+    /// the paint is the compositor's, [`lode_layout::compositor_sticky`]), or another container
     /// the user can scroll that is not one of them itself (the view must take its wheels) or
     /// that shows a bar (painted where the tree has it). Containers inside one move with it.
     /// Each comes with its offset; `offsets` must leave them out of the tree that is painted.
@@ -737,10 +738,13 @@ impl Page {
                 .map(|c| c.node),
         );
         if self.has_viewport_effects {
+            // The contents of a `content-visibility: auto` box are left out for the offset
+            // unless the paint is the compositor's, which keeps them all.
+            let skips = !lode_layout::compositor_sticky(&self.layout, &|_| false);
             let mut stack: Vec<&LayoutBox> = self.layout.root.iter().collect();
             while let Some(b) = stack.pop() {
                 if b.style.position == lode_css::Position::Sticky
-                    || b.style.content_visibility == lode_css::ContentVisibility::Auto
+                    || (skips && b.style.content_visibility == lode_css::ContentVisibility::Auto)
                 {
                     blockers.extend(b.node);
                 }
@@ -854,15 +858,6 @@ impl Page {
                 && (c.max_y() > 0.0
                     || overscroll_of(&self.styles, node).1 != OverscrollBehavior::Auto)
         })
-    }
-
-    /// Whether the embedder places something for `node` by the tree apart from its paint, so a
-    /// sticky box around it must be placed by the paint
-    /// ([`lode_layout::viewport_for_compositor`]): an `<iframe>` (its document, bars and wheel
-    /// region) or the focused element (a text field's caret). Scroll containers are not: their
-    /// bars and wheel regions move with the sticky box ([`sticky_of`](Self::sticky_of)).
-    pub(crate) fn placed_by_tree(&self, frames: &HashSet<NodeId>, node: NodeId) -> bool {
-        frames.contains(&node) || self.document.focus() == Some(node)
     }
 
     /// Whether the display list depends on the vertical scroll offset, so a scroll paints again:

@@ -1268,8 +1268,9 @@ impl Page {
         self.apply_find_marks();
         self.apply_field_marks();
         // Sticky boxes and scroll containers are left to the rasterizer when the layout allows
-        // it and no caret (which is placed by the tree, outside their paint) can be inside one:
-        // the focused element must be outside them (`Page::placed_by_tree`), and an editing
+        // it and no caret (which is placed by the tree, outside their paint) can be inside one
+        // unseen: a text field's caret in a sticky box moves with it (see below), the focused
+        // element must be outside the scroll containers (`Page::scroll_layers`), and an editing
         // host, whose caret can be anywhere in it, keeps them on the paint.
         let deferrable = !self.document.design_mode()
             && !self
@@ -1304,9 +1305,11 @@ impl Page {
                 x: 0.0,
                 y: scroll_y,
             };
-            let outside = |n| self.placed_by_tree(&frames, n);
+            // Nothing inside a sticky box is placed apart from its paint: a caret moves with
+            // it (see below), and its scroll containers' and iframes' bars and wheel regions
+            // with it too (`Page::sticky_of`).
             match deferrable
-                .then(|| lode_layout::viewport_for_compositor(tree, at, &outside))
+                .then(|| lode_layout::viewport_for_compositor(tree, at, &|_| false))
                 .flatten()
             {
                 Some((tree, s)) => {
@@ -1356,7 +1359,15 @@ impl Page {
         if let Some(item) = forms::caret_item(&self.document, &self.styles, tree)
             .or_else(|| interaction::edit_caret(&self.document, &self.styles, tree))
         {
-            list.items.push(item);
+            // In a sticky box the rasterizer places, the caret moves with the box.
+            match self.document.focus().and_then(|f| self.sticky_of(f)) {
+                Some(shift) => list.items.extend([
+                    lode_paint::DisplayItem::PushSticky { shift },
+                    item,
+                    lode_paint::DisplayItem::PopSticky,
+                ]),
+                None => list.items.push(item),
+            }
         }
         self.display_list = Arc::new(list);
         self.hit_map = hits;
@@ -2523,11 +2534,9 @@ impl View {
             x: 0.0,
             y: self.scroll_y,
         };
-        let frames = page.subframes.nodes().collect();
-        let outside = |n| page.placed_by_tree(&frames, n);
         let deferred = page
             .sticky_on_raster
-            .then(|| lode_layout::viewport_for_compositor(&scrolled, at, &outside))
+            .then(|| lode_layout::viewport_for_compositor(&scrolled, at, &|_| false))
             .flatten();
         let from_scratch = match deferred {
             Some((painted, shifts)) => paint(&painted, &shifts),
