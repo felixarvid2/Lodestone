@@ -58,7 +58,7 @@ syscall filter applies even when the kernel lacks Landlock.
 
 - Address space up to 2 GiB including the 256 MiB View stack, 32 file
   descriptors, zero-sized core and regular-file writes. Lower host limits stay.
-- IPC v4 begins with `LD 00 04` and two little-endian u32 lengths. Typed
+- IPC v5 begins with `LD 00 05` and two little-endian u32 lengths. Typed
   JSON metadata is at most 64 KiB. URLs are at most 8192 bytes. A local
   document or response is at most 16 MiB, with up to 256 response headers.
   Frames must exactly match their declared RGBA size, at most 16,777,216
@@ -68,6 +68,14 @@ syscall filter applies even when the kernel lacks Landlock.
   the parent polls pending top-view resources for up to five seconds by
   default. Explicit `--wait` takes precedence. The per-command deadline
   still applies to an exchange that has already started.
+- The native find dialog owns its input. Only the top renderer receives
+  a find command (at most 256 Unicode scalars, no control characters).
+  It sees the query, so avoid sensitive input. The broker never forwards
+  it to remote frames or replays it on renderer restart. A report contains
+  only the one-based active index and count (0/0 if unmatched, at most
+  1000), or no search. Direct selection accepts indices from 1 to 1000.
+  Missing indices never wrap. The dialog uses its own non-scripted local View.
+  The renderer cannot supply markup or request the dialog be opened.
 - One outstanding exchange per child, 1024 fetch requests per renderer,
   10 seconds for a handshake, 30 seconds for a command including nested
   fetches. The window queues up to 64 commands and one pending bitmap.
@@ -185,7 +193,7 @@ The Linux integration tests use separate loopback origins for relay, focus,
 transformed input and rejection by an outer CSP ancestor. A listening
 endpoint checks that no connection reaches a fifth level or a child of a
 sandboxed host. IPC tests reject duplicate IDs, inconsistent focus, invalid
-matrices and oversized ancestor chains. Both fuzz drivers exercise the v4
+matrices and oversized ancestor chains. Both fuzz drivers exercise the v5
 decoder and inverse mapping. These are engineering checks, not an external
 sandbox audit.
 

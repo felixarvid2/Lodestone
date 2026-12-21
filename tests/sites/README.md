@@ -148,6 +148,37 @@ Scores, PNGs and both input reports go to `site-results/isolated`. The
 [review CSV](m5-review.csv) records a separate inspection of the first
 viewport. It is not a script that assigns readability from a similarity score.
 
+### Optional reading reflow
+
+Press F9 at the top of a page in the ordinary shell window (Ctrl+0 resets
+zoom). For a viewport PNG, including in isolation, pass `--readable`.
+The [engine](../../crates/lodestone/src/reading.rs) checks large text for
+overlap with missing-image labels or empty, transformed, absolutely
+positioned decoration. It tries page zoom 1.1 and then 1.5, keeping the
+first layout where the same text node is exposed and no sampled overlap
+remains. If neither works the original zoom is restored. Existing zoom
+and vertical scrolling suppress the command. Like manual zoom, trials
+can fire resize events and reload responsive resources.
+
+This heuristic uses the selection collector (250,000 fragments maximum),
+up to 32 image label runs and 16 text runs of at least 24 CSS px font size
+and 12 CSS px width. It samples four points per run, at most three passes.
+Hit stacks do not measure pixel contrast, and small or transformed text,
+pointer-transparent covers or embedded documents can escape detection.
+
+The isolated test also writes `site-results/isolated/reading`. It checks
+that only 033 and 046 change and that each matches manual reflow. Review
+new differences visually. The separate default pass keeps the full
+Chromium comparison and the original task gates.
+
+### Find in archived text
+
+The isolated pass also searches for the longest word of each recorded
+Chromium heading (the first in a tie). It uses `--find-ignore-accents` and
+requires `--find-index 1` to succeed. The word can occur anywhere in the
+rendered text. This verifies a selectable match on each page, not its
+specific location. Inspect `site-results/isolated/find` for screenshots.
+
 ## Interaction coverage
 
 ```sh
@@ -198,7 +229,7 @@ Both runs moved 93 scrollable views. The action is selected from each
 host's visible controls. Page 093 exposed a checkbox in Lodestone and a
 local link in Chromium.
 These are reduced captures. A review of the viewports found overlapping
-content on 033 and 046 in both hosts. A successful input check does not
+content on 033 and 046 in both hosts at default zoom. Reading reflow resolves both. A successful input check does not
 guarantee legibility, live-site compatibility, backend operations or
 usability for a person with assistive technology.
 

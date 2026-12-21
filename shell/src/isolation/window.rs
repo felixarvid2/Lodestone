@@ -56,12 +56,13 @@ impl Presenter {
         Ok(())
     }
 }
-type Latest = Arc<Mutex<Option<(String, Frame)>>>;
+type Latest = Arc<Mutex<Option<(String, Frame, Option<lode_ipc::FindCount>)>>>;
 enum Command {
     Send(Message),
     Reload,
 }
 struct App {
+    find: crate::find::Dialog,
     gpu: bool,
     gfx: Option<(Arc<Window>, Presenter)>,
     size: Size,
@@ -113,7 +114,8 @@ impl ApplicationHandler<Result<(), String>> for App {
             el.exit();
             return;
         }
-        if let Some((title, frame)) = self.latest.lock().unwrap().take() {
+        if let Some((title, frame, find)) = self.latest.lock().unwrap().take() {
+            self.find.report(find);
             self.frame = Some(frame);
             if let Some((w, _)) = &self.gfx {
                 w.set_title(&format!("Lodestone (isolated) — {title}"));
@@ -121,11 +123,21 @@ impl ApplicationHandler<Result<(), String>> for App {
             }
         }
     }
-    fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if let Some((owner, _)) = &self.gfx {
+            let (handled, action) = self.find.handle(el, owner, self.modifiers, id, &event);
+            if let Some(action) = action {
+                let _ = self.tx.try_send(Command::Send(Message::Find(action)));
+            }
+            if handled {
+                return;
+            }
+        }
         let (x, y) = self.cursor;
         let modifiers = self.mods();
         let scale = self.size.scale;
         match event {
+            WindowEvent::Focused(false) => self.modifiers = ModifiersState::empty(),
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::RedrawRequested => {
                 if let (Some((win, surface)), Some(frame)) = (&mut self.gfx, &self.frame)
@@ -181,7 +193,7 @@ impl ApplicationHandler<Result<(), String>> for App {
             WindowEvent::KeyboardInput { event, .. } => {
                 let pressed = event.state.is_pressed();
                 let key = match event.logical_key {
-                    Key::Named(NamedKey::Escape) => {
+                    Key::Named(NamedKey::Escape) if pressed => {
                         el.exit();
                         return;
                     }
@@ -229,6 +241,7 @@ pub(super) fn run(source: Source, settings: Settings, gpu: bool) -> Result<(), S
     let (tx, rx) = mpsc::sync_channel(64);
     let latest = Latest::default();
     let mut app = App {
+        find: Default::default(),
         gpu,
         gfx: None,
         size: settings.size,
@@ -249,7 +262,7 @@ pub(super) fn run(source: Source, settings: Settings, gpu: bool) -> Result<(), S
                     if latest
                         .lock()
                         .unwrap()
-                        .replace((session.title.clone(), frame))
+                        .replace((session.title.clone(), frame, session.find))
                         .is_none()
                         && wake.send_event(Ok(())).is_err()
                     {

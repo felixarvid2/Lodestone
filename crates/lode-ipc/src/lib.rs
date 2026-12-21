@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, ErrorKind::InvalidData, Read, Write};
 
-const MAGIC: [u8; 4] = *b"LD\0\x04";
+const MAGIC: [u8; 4] = *b"LD\0\x05";
 pub const MAX_META: usize = 64 * 1024;
 pub const MAX_BODY: usize = 16 << 20;
 pub const MAX_PIXELS: usize = 16 << 20;
@@ -101,12 +101,34 @@ impl Surface {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
+pub enum Find {
+    Set {
+        query: String,
+        case_sensitive: bool,
+        whole_word: bool,
+        #[serde(default)]
+        ignore_accents: bool,
+    },
+    Select(u16),
+    Next,
+    Previous,
+    Close,
+}
+/// Query limit in Unicode scalar values. The engine has the same limit.
+pub const MAX_QUERY: usize = 256;
+/// One-based active index (zero when empty) and total.
+pub type FindCount = (u16, u16);
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub enum Message {
+    Find(Find),
     Survey,
     SetFocus(Option<u64>),
     Advance(bool),
     QueryFocus,
     QueryCapture,
+    FitReading,
     Captured(bool),
     Focused {
         id: Option<u64>,
@@ -154,6 +176,7 @@ pub enum Message {
     Refused,
     // Events are plain text. The broker decides what, if anything, to display.
     Update {
+        find: Option<FindCount>,
         title: String,
         events: String,
         next_ms: Option<u32>,
@@ -205,6 +228,18 @@ impl Message {
                 }
             }
             _ if len != 0 => return Err(bad()),
+            Self::Find(Find::Select(i)) if !(1..=1000).contains(i) => return Err(bad()),
+            Self::Find(Find::Set { query, .. })
+                if query.chars().count() > MAX_QUERY || query.chars().any(char::is_control) =>
+            {
+                return Err(bad());
+            }
+            Self::Update {
+                find: Some((active, count)),
+                ..
+            } if *count > 1000 || *active > *count || (*count != 0 && *active == 0) => {
+                return Err(bad());
+            }
             Self::SetFocus(Some(0))
             | Self::Mask(0)
             | Self::Focused { id: Some(0), .. }
@@ -435,6 +470,39 @@ mod tests {
             .bytes()
             .is_err()
         );
-        assert!(receive(&b"LD\0\x04\xff\xff\xff\xff"[..]).is_err());
+        assert!(receive(&b"LD\0\x05\xff\xff\xff\xff"[..]).is_err());
+    }
+}
+
+#[test]
+fn find_queries_and_reports_have_bounds() {
+    let set = |query| {
+        Message::Find(Find::Set {
+            query,
+            case_sensitive: true,
+            whole_word: false,
+            ignore_accents: false,
+        })
+    };
+    assert!(set("🍏".repeat(MAX_QUERY)).check(0).is_ok());
+    assert!(set("x".repeat(MAX_QUERY + 1)).check(0).is_err());
+    assert!(set("a\nb".into()).check(0).is_err());
+    assert!(set("x".into()).check(1).is_err());
+    let report = |active, total| Message::Update {
+        find: Some((active, total)),
+        title: String::new(),
+        events: String::new(),
+        next_ms: None,
+        pending: false,
+        link: None,
+        url: "about:blank".into(),
+    };
+    for i in [0, 1001, u16::MAX] {
+        assert!(Message::Find(Find::Select(i)).check(0).is_err());
+    }
+    assert!(report(0, 0).check(0).is_ok());
+    assert!(report(1000, 1000).check(0).is_ok());
+    for (active, total) in [(0, 1), (1, 0), (2, 1), (1, 1001)] {
+        assert!(report(active, total).check(0).is_err());
     }
 }

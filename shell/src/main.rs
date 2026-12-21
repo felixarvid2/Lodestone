@@ -10,6 +10,7 @@
 
 mod bench;
 mod cli;
+mod find;
 mod gpu;
 mod isolation;
 mod timings;
@@ -117,6 +118,16 @@ fn run(options: &Options) -> Result<(), String> {
     };
     let mut view = load_view(options)?;
     pump_snapshot(&mut view, options)?;
+    if options.readable && view.fit_reading() {
+        eprintln!("reading zoom: {}", view.zoom());
+        pump_snapshot(&mut view, options)?;
+    }
+    find::capture(options, |action| {
+        find::apply(&mut view, action);
+        view.pump(Instant::now());
+        report_events(view.drain_events(), options.events)?;
+        Ok(find::count(&view))
+    })?;
     render_png(&mut view, options, out)
 }
 

@@ -2511,7 +2511,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Page zoom (`View::set_zoom` / `zoom` / `effective_scale`): **Implemented**. Zoom 0.25 to 5.0 (non-finite ignored) multiplies the
   scale factor, so layout, `@media` (`width`, `resolution`), `vw`/`vh`, `srcset` density, raster and hit testing all use the effective scale and text is laid
   out again, not scaled. API coordinates are CSS px of the zoomed layout. The page scroll keeps its fraction of the document height; container
-  offsets keep their CSS px and are clamped. The shell maps Ctrl+= / Ctrl++ / Ctrl+- (steps of 1.1) and Ctrl+0. Not supported: text-only zoom,
+  offsets keep their CSS px and are clamped. The shell maps Ctrl+= / Ctrl++ / Ctrl+- (steps of 1.1) and Ctrl+0.
+  F9 in the ordinary window and `--readable` for viewport PNGs call
+  [`View::fit_reading`](../crates/lodestone/src/reading.rs).
+  Not supported: text-only zoom,
   per-site memory, pinch zoom, animation.
   (minimal scope; see [ENGINE_ARCHITECTURE.md](ENGINE_ARCHITECTURE.md))
 - Session history (back, forward, reload): **Implemented**. Each entry remembers its scroll
@@ -2664,8 +2667,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   Matches are recomputed after every relayout. The page's and every `<iframe>` document's text is
   searched in one tree order (a frame's matches at its `<iframe>`, counted together, painted in that
   frame's own display list, revealed through the frame and the page); see the `<iframe>` entry.
-  Not done: regular expressions, diacritic-insensitive matching,
-  find in form field values, a shell prompt (Ctrl+F; the shell has no text input).
+  `View::current_find` returns the latest result or None after close or navigation.
+  Ctrl+F opens a separate shell window. Remote renderer documents are excluded.
+  `FindOptions::ignore_accents` optionally ignores marks with a nonzero Unicode
+  canonical combining class. Single-base canonical decompositions compare by base.
+  A decomposed input needs at most one extra u32 index per cell, bounded by the
+  4,000,000 cell cap per document including wrap separators. Highlight offsets
+  still include trailing combining marks. No transliteration or compatibility folding.
+  `View::find_at` selects a zero-based match without stepping through earlier ones.
+  Not done: regular expressions or form field values.
   `<base href>`: **Implemented** (`crates/lodestone/src/base_url.rs`). The base is the first `<base>` with an `href`
   in tree order (not inside `<template>`), resolved against the document URL; a value that does not parse or whose
   scheme is `data` or `javascript` leaves the document URL as the base (later `<base>` elements are not tried).
@@ -3028,7 +3038,7 @@ Next, in order (the milestone each item serves in brackets):
    frame arrives within 1/60 s at 1280 × 800 and at 390 × 844 @3, so the check is met there). CSS animations and compositor sampling are in place.
 4. [M5 verification](M5_VERIFICATION.md) covers bounded inline SVG and the
    [100 archived pages](../tests/sites/). All 100 tasks passed in isolation and
-   98 initial views passed visual review. Keep testing more diverse scripts,
+   98 initial views passed visual review at default zoom, 100 with reading reflow. Keep testing more diverse scripts,
    external services and accessibility with users.
 5. The remaining phase 6 gaps: HTTP `Content-Type` charsets, clipboard and download handling in
    the shell.

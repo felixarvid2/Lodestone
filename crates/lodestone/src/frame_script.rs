@@ -327,6 +327,12 @@ pub(crate) struct FrameRun {
 }
 
 impl FrameScript {
+    /// Whether a listener of the frame's context may cancel `keydown` or `keypress`
+    /// ([`ScriptHost::blocks_keys`]).
+    pub(crate) fn blocks_keys(&self, doc: &lode_dom::Document) -> bool {
+        self.host.blocks_keys(doc)
+    }
+
     pub(crate) fn mouse_capture(&self) -> Option<NodeId> {
         self.host.el.as_ref()?.js().pointer_override(1)
     }

@@ -141,7 +141,7 @@ bitmaps with `--gpu`. Other hosts still run in one process.
 
 Milestone **M5, modern sites**: common news, documentation and shop sites render and work with
 scripts, in a sandboxed renderer. [M5 verification](M5_VERIFICATION.md) records
-98/100 usable local pages on Linux and the limits of that result.
+98/100 readable first views at default zoom and 100/100 with reading reflow on Linux.
 
 ### G. Conformance (continuous)
 

@@ -16,6 +16,13 @@ Options:
   --width <px>    Viewport width in device pixels (default 800)
   --height <px>   Viewport height in device pixels (default 600)
   --scale <f>     Device scale factor (default 1.0)
+  --readable      With --png: try responsive reflow for obscured large text
+  --find <text>   Highlight text in a viewport PNG and print the match count
+  --find-index N  Select the Nth match, 1..1000 (requires --find)
+  --find-case     Match case (requires --find)
+  --find-word     Match whole words (requires --find)
+  --find-ignore-accents
+                  Ignore combining accents (requires --find)
   --full-page     With --png: use the document height (capped at 16384)
   --isolated      Linux sandboxed renderer, one origin per process,
                   local UTF-8 HTML or same-origin GET with --allow-network
@@ -72,6 +79,9 @@ pub struct Options {
     pub width: u32,
     pub height: u32,
     pub scale: f32,
+    pub readable: bool,
+    pub find: Option<lode_ipc::Find>,
+    pub find_index: Option<u16>,
     pub full_page: bool,
     pub events: bool,
     /// `--gpu`: present through the wgpu compositor (window or isolated PNG).
@@ -117,6 +127,9 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     let mut png = None;
     let (mut width, mut height, mut scale) = (800u32, 600u32, 1.0f32);
     let (mut full_page, mut events, mut window) = (false, false, false);
+    let mut readable = false;
+    let (mut query, mut find_index) = (None, None);
+    let (mut case_sensitive, mut whole_word, mut ignore_accents) = (false, false, false);
     let mut system_fonts = false;
     let mut isolated = false;
     let mut remote_frames = false;
@@ -140,6 +153,27 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             "--width" => width = number(value(&mut it, "--width")?, "--width")?,
             "--height" => height = number(value(&mut it, "--height")?, "--height")?,
             "--scale" => scale = number(value(&mut it, "--scale")?, "--scale")?,
+            "--find" => {
+                let text = value(&mut it, "--find")?;
+                if text.is_empty()
+                    || text.chars().count() > lode_ipc::MAX_QUERY
+                    || text.chars().any(char::is_control)
+                {
+                    return Err("--find expects 1 to 256 characters without controls".into());
+                }
+                query = Some(text.to_string());
+            }
+            "--find-index" => {
+                let index = number(value(&mut it, "--find-index")?, "--find-index")?;
+                if !(1..=1000).contains(&index) {
+                    return Err("--find-index expects 1 to 1000".into());
+                }
+                find_index = Some(index);
+            }
+            "--find-case" => case_sensitive = true,
+            "--find-word" => whole_word = true,
+            "--find-ignore-accents" => ignore_accents = true,
+            "--readable" => readable = true,
             "--full-page" => full_page = true,
             "--window" => window = true,
             "--events" => events = true,
@@ -267,6 +301,15 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     if window && png.is_some() {
         return Err("--window and --png cannot be combined".into());
     }
+    if query.is_none() && (find_index.is_some() || case_sensitive || whole_word || ignore_accents) {
+        return Err("find options require --find".into());
+    }
+    if query.is_some() && (png.is_none() || full_page) {
+        return Err("--find needs a viewport --png capture".into());
+    }
+    if readable && (png.is_none() || full_page) {
+        return Err("--readable needs a viewport --png capture".into());
+    }
     if full_page && png.is_none() {
         return Err("--full-page needs --png".into());
     }
@@ -292,6 +335,14 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         height,
         scale,
         full_page,
+        readable,
+        find: query.map(|query| lode_ipc::Find::Set {
+            query,
+            case_sensitive,
+            whole_word,
+            ignore_accents,
+        }),
+        find_index,
         events,
         gpu,
         system_fonts,
@@ -327,6 +378,46 @@ mod tests {
 
     fn args(s: &[&str]) -> Vec<String> {
         s.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn find_requires_a_bounded_query_and_viewport() {
+        let whole = [
+            "--find",
+            "Åland",
+            "--find-word",
+            "--find-ignore-accents",
+            "--find-index",
+            "3",
+            "--png",
+            "out.png",
+            "doc.html",
+        ];
+        let Command::Run(o) = parse(&args(&whole)).unwrap() else {
+            panic!()
+        };
+        assert_eq!(o.find_index, Some(3));
+        assert!(matches!(
+            o.find,
+            Some(lode_ipc::Find::Set {
+                case_sensitive: false,
+                whole_word: true,
+                ignore_accents: true,
+                ..
+            })
+        ));
+        assert!(parse(&args(&["--find", "test", "doc.html"])).is_err());
+        assert!(parse(&args(&["--find-word", "--png", "out", "doc.html"])).is_err());
+        for ix in ["0", "1001", "-1", "bad"] {
+            let mut query = args(&whole);
+            query[5] = ix.into();
+            assert!(parse(&query).is_err());
+        }
+        for q in ["".into(), "a\nb".into(), "x".repeat(257)] {
+            let mut query = args(&whole);
+            query[1] = q;
+            assert!(parse(&query).is_err());
+        }
     }
 
     #[test]

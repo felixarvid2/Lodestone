@@ -289,8 +289,8 @@ fn service_rejects_foreign_requests_even_without_a_broker() {
 fn renderer_rejects_truncated_or_oversized_packets() {
     use lode_ipc::{Message, receive};
     for packet in [
-        &b"LD\0\x04\xff\xff\xff\xff"[..],
-        &b"LD\0\x04\x06\0\0\0\0\0\0\0\"Ti"[..],
+        &b"LD\0\x05\xff\xff\xff\xff"[..],
+        &b"LD\0\x05\x06\0\0\0\0\0\0\0\"Ti"[..],
     ] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_lode-shell"))
             .arg("--renderer-process")
@@ -1134,5 +1134,117 @@ fn child_form_stays_subject_to_sandbox_csp_and_get_only_transport() {
             listener.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
+    }
+}
+
+#[test]
+fn reading_mode_matches_manual_reflow_in_both_process_models() {
+    let html = temp("reading.html");
+    let png = temp("reading.png");
+    fs::write(
+        &html,
+        r#"<!doctype html><style>
+      body,h1 {margin:0} h1 {font-size:40px}
+      div {position:absolute; inset:0; transform:rotate(3deg); background:navy}
+      @media (max-width:750px) { div {display:none} }
+    </style><h1>Large print</h1><div></div>"#,
+    )
+    .unwrap();
+    let capture = |args: &[&str]| {
+        let r = Command::new(env!("CARGO_BIN_EXE_lode-shell"))
+            .args(args)
+            .arg("--png")
+            .arg(&png)
+            .arg(&html)
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        fs::read(&png).unwrap()
+    };
+    let ordinary = capture(&[]);
+    let manual = capture(&["--scale", "1.1"]);
+    assert_ne!(ordinary, manual);
+    assert_eq!(capture(&["--readable"]), manual);
+    assert_eq!(capture(&["--isolated", "--readable"]), manual);
+    for path in [png, html] {
+        fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn find_is_not_page_input_and_does_not_query_remote_renderers() {
+    use lode_ipc::{Find, Message};
+    let child = fixture("<p>oak</p>".into());
+    let top = fixture(format!(
+        "<title>safe</title><input autofocus><p>Oak oakwood oak</p><script>for (const name of ['keydown','keyup','beforeinput','input']) addEventListener(name,()=>document.title='leaked')</script>{}",
+        embed(&child, "")
+    ));
+    let mut s = remote(top);
+    advance(&mut s);
+    let search = |case_sensitive, whole_word| {
+        Message::Find(Find::Set {
+            query: "oak".into(),
+            case_sensitive,
+            whole_word,
+            ignore_accents: false,
+        })
+    };
+    s.step(search(false, false)).unwrap();
+    assert_eq!(s.find, Some((1, 3)));
+    s.step(Message::Find(Find::Previous)).unwrap();
+    assert_eq!(s.find, Some((3, 3)));
+    s.step(Message::Find(Find::Next)).unwrap();
+    assert_eq!(s.find, Some((1, 3)));
+    s.step(search(false, true)).unwrap();
+    assert_eq!(s.find.unwrap().1, 2);
+    s.step(search(true, true)).unwrap();
+    assert_eq!(s.find, Some((1, 1)));
+    s.step(Message::Find(Find::Close)).unwrap();
+    assert_eq!(s.find, None);
+    assert_eq!(s.title, "safe");
+}
+
+#[test]
+fn indexed_find_snapshots_agree_and_invalid_index_never_writes() {
+    let html = temp("match.html");
+    let a = temp("match-a.png");
+    let b = temp("match-b.png");
+    fs::write(
+        &html,
+        "<!doctype html><meta charset=utf-8><p>Café</p><p style='margin-top:1000px'>Café</p>",
+    )
+    .unwrap();
+    let run = |iso: bool, i: &str, out: &PathBuf| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_lode-shell"));
+        if iso {
+            cmd.arg("--isolated");
+        }
+        cmd.args([
+            "--find",
+            "cafe",
+            "--find-word",
+            "--find-ignore-accents",
+            "--find-index",
+            i,
+            "--png",
+        ])
+        .arg(out)
+        .arg(&html)
+        .output()
+        .unwrap()
+    };
+    for (isolated, path) in [(true, &a), (false, &b)] {
+        let r = run(isolated, "2", path);
+        let log = String::from_utf8_lossy(&r.stderr);
+        assert!(r.status.success() && log.contains("find: 2 of 2"), "{log}");
+        let bytes = fs::read(path).unwrap();
+        assert!(!run(isolated, "3", path).status.success());
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+    assert_eq!(fs::read(&a).unwrap(), fs::read(&b).unwrap());
+    assert!(run(true, "1", &a).status.success());
+    assert_ne!(fs::read(&a).unwrap(), fs::read(&b).unwrap());
+    for path in [a, b, html] {
+        fs::remove_file(path).unwrap();
     }
 }

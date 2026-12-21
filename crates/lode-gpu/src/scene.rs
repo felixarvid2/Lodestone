@@ -193,6 +193,7 @@ impl Scene {
                 opens: vec![],
                 backdrop: vec![],
                 scrolls: Vec::new(),
+                stickies: Vec::new(),
                 live: false,
             };
             self.plan.layers.insert(i + 1, layer(c.inner.clone()));
@@ -489,9 +490,18 @@ impl Scene {
                     }
                     // A box inside this one, below, under the point: this layer takes the
                     // point only where it paints.
+                    // (By the boxes: one box's content can be in several scroll groups, its
+                    // runs and the bars of the boxes inside it.)
+                    let nodes = |l: &Layer| {
+                        l.scrolls
+                            .iter()
+                            .map(|&j| self.scroll_item(j).map(|s| s.node))
+                            .collect::<Vec<_>>()
+                    };
+                    let own = nodes(l);
                     let inner_below = layers[..i].iter().enumerate().any(|(k, b)| {
                         b.scrolls.len() > l.scrolls.len()
-                            && b.scrolls.starts_with(&l.scrolls)
+                            && nodes(b).starts_with(&own)
                             && self
                                 .scroll_clip_at(k, boxes)
                                 .is_some_and(|c| inside(c, px, py))
@@ -665,16 +675,40 @@ impl Scene {
     /// the offsets of its container and of the boxes it is inside.
     pub fn layer_offset(&self, layer: usize, scroll_y: i32, boxes: &BoxScroll) -> (i32, i32) {
         match self.scroll_layer(layer) {
-            Some(_) => {
+            Some(own) => {
                 let (x, y) = self
                     .chain_moves(layer, boxes)
                     .last()
                     .copied()
                     .unwrap_or((0, 0));
-                (x.saturating_neg(), y.saturating_neg())
+                let down = self.box_sticky_shift(layer, self.scroll_box_offset(own, boxes).1);
+                (x.saturating_neg(), y.saturating_neg().saturating_add(down))
             }
             None => (0, self.layer_shift(layer, scroll_y)),
         }
+    }
+
+    /// How far down the sticky groups a scroll layer's content is in move it (device px), for
+    /// its box scrolled to `box_y` device px: each group's shift for the box's offset less what
+    /// the groups around it moved, by whole device pixels, as the rasterizer moves them (their
+    /// scrollport is the box). 0 for a layer in no sticky group.
+    fn box_sticky_shift(&self, layer: usize, box_y: i32) -> i32 {
+        let Some(l) = self.plan.layers.get(layer) else {
+            return 0;
+        };
+        let mut at = box_y as f32 / self.scale;
+        let mut css = 0.0f32;
+        for &j in &l.stickies {
+            let Some(lode_paint::DisplayItem::PushSticky { shift }) = self.list.items.get(j) else {
+                return 0;
+            };
+            let dy = lode_paint::sticky_shift_px(shift, at, self.scale);
+            css += dy;
+            at -= dy;
+        }
+        (css as f64 * self.scale as f64)
+            .round()
+            .clamp(i32::MIN as f64, i32::MAX as f64) as i32
     }
 
     /// A CSS px rectangle in device pixels, grown by two pixels on each side for anti-aliased
@@ -755,16 +789,18 @@ impl Scene {
         match l.kind {
             LayerKind::Thumb => self.thumb_shift(scroll_y),
             LayerKind::Sticky => {
-                let Some(lode_paint::DisplayItem::PushSticky { shift }) = l
-                    .items
-                    .start
-                    .checked_sub(1)
-                    .and_then(|i| self.list.items.get(i))
-                else {
-                    return 0;
-                };
-                let css =
-                    lode_paint::sticky_shift_px(shift, scroll_y as f32 / self.scale, self.scale);
+                // Each group moves relative to the ones around it, by whole device pixels, as
+                // the rasterizer moves them.
+                let s = scroll_y as f32 / self.scale;
+                let mut css = 0.0f32;
+                for &j in &l.stickies {
+                    let Some(lode_paint::DisplayItem::PushSticky { shift }) =
+                        self.list.items.get(j)
+                    else {
+                        return 0;
+                    };
+                    css += lode_paint::sticky_shift_px(shift, s - css, self.scale);
+                }
                 (css as f64 * self.scale as f64)
                     .round()
                     .clamp(i32::MIN as f64, i32::MAX as f64) as i32
@@ -966,10 +1002,10 @@ impl Scene {
         damage
     }
 
-    /// Layer `l`'s items as a list of whole groups, for [`lode_paint::damage`]: the clips it
-    /// starts inside, its items, and a `PopClip` for each clip it leaves open (a layer next to a
-    /// sticky or scroll layer starts or ends inside the clips around that layer). `None` when
-    /// its items are not in the list or close more clips than are open.
+    /// Layer `l`'s items as a list of whole groups, for [`lode_paint::damage`]: the clips and
+    /// translations it starts inside, its items, and a pop for each of those it leaves open (a
+    /// layer next to a sticky or scroll layer starts or ends inside the groups around that
+    /// layer). `None` when its items are not in the list or close more groups than are open.
     fn whole_items(&self, l: &Layer) -> Option<std::borrow::Cow<'_, [lode_paint::DisplayItem]>> {
         use lode_paint::DisplayItem as D;
         let items = self.list.items.get(l.items.clone())?;
@@ -982,22 +1018,21 @@ impl Scene {
             .iter()
             .map(|&i| self.list.items.get(i))
             .collect::<Option<Vec<_>>>()?;
-        // Whether each open clip is a clip path.
-        let mut open: Vec<bool> = opens
-            .iter()
-            .map(|i| matches!(i, D::PushClipPath { .. }))
-            .collect();
+        // The pop that closes each open group.
+        let pop = |item: &D| match item {
+            D::PushClip { .. } => Some(D::PopClip),
+            D::PushClipPath { .. } => Some(D::PopClipPath),
+            D::PushTransform { .. } | D::PushTransform3d { .. } => Some(D::PopTransform),
+            _ => None,
+        };
+        let mut open: Vec<D> = opens.iter().filter_map(|i| pop(i)).collect();
         for item in items {
-            match item {
-                D::PushClip { .. } => open.push(false),
-                D::PushClipPath { .. } => open.push(true),
-                D::PopClip | D::PopClipPath => {
-                    let path = open.pop()?;
-                    if path != matches!(item, D::PopClipPath) {
-                        return None;
-                    }
-                }
-                _ => {}
+            if let Some(p) = pop(item) {
+                open.push(p);
+            } else if matches!(item, D::PopClip | D::PopClipPath | D::PopTransform)
+                && std::mem::discriminant(&open.pop()?) != std::mem::discriminant(item)
+            {
+                return None;
             }
         }
         // Whole already (most layers): no copy.
@@ -1006,10 +1041,7 @@ impl Scene {
         }
         let mut out: Vec<D> = opens.into_iter().cloned().collect();
         out.extend_from_slice(items);
-        out.extend(open.into_iter().rev().map(|path| match path {
-            true => D::PopClipPath,
-            false => D::PopClip,
-        }));
+        out.extend(open.into_iter().rev());
         Some(std::borrow::Cow::Owned(out))
     }
 
@@ -1656,13 +1688,12 @@ fn meet_all(rects: impl Iterator<Item = DeviceRect>) -> DeviceRect {
     (c.0, c.1, c.2.max(c.0), c.3.max(c.1))
 }
 
-/// The push item of a sticky layer's group (just before the layer's items).
-fn sticky_marker<'a>(list: &'a DisplayList, layer: &Layer) -> Option<&'a lode_paint::DisplayItem> {
-    layer
-        .items
-        .start
-        .checked_sub(1)
-        .and_then(|i| list.items.get(i))
+/// The push items of the sticky groups a sticky layer is in ([`Layer::stickies`]).
+fn sticky_marker<'a>(
+    list: &'a DisplayList,
+    layer: &Layer,
+) -> Vec<Option<&'a lode_paint::DisplayItem>> {
+    layer.stickies.iter().map(|&j| list.items.get(j)).collect()
 }
 
 /// The part of `full` under the viewport tile `key`, or `None` when it lies outside.

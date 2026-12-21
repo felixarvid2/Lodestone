@@ -794,6 +794,98 @@ fn scroll_keys_may_go_to_the_compositor_without_focus_or_key_listeners() {
         click_row(&mut v, 0);
         settle(&mut v);
         assert_eq!(v.paint_snapshot().expect("a page").key_page, None);
+        // A focused link or `tabindex` element lets them through to the page; a button, a
+        // `<summary>` or one in a box that scrolls does not.
+        let row = "display:block;height:50px;margin:0";
+        for (what, html, passes) in [
+            (
+                "a link",
+                format!("<a href='#x' style='{row}'>link</a>"),
+                true,
+            ),
+            (
+                "an element with tabindex",
+                format!("<div tabindex=0 style='{row}'>div</div>"),
+                true,
+            ),
+            (
+                "a button",
+                format!("<button style='{row};width:100%'>button</button>"),
+                false,
+            ),
+            (
+                "a summary",
+                format!("<details><summary style='{row}'>more</summary>x</details>"),
+                false,
+            ),
+            (
+                "a link in a box that scrolls",
+                format!(
+                    "<div style='overflow:auto;height:100px'><a href='#x' style='{row}'>link</a>\
+                     <div style='height:300px'></div></div>"
+                ),
+                false,
+            ),
+        ] {
+            let (mut v, _) = load(false, &format!("<body style='margin:0'>{html}{long}"));
+            click_row(&mut v, 0);
+            settle(&mut v);
+            assert!(v.has_focus(), "{what}: focused");
+            assert_eq!(
+                v.paint_snapshot().expect("a page").key_page.is_some(),
+                passes,
+                "{what}"
+            );
+        }
+        // A link in a box that scrolls lets them through to the box on the compositor, when
+        // that box (and every box around it that scrolls) is a scroll layer: PageDown there is
+        // 90% of the box. Not for a box that snaps (the view scrolls it), nor for a button.
+        let boxed = |inner: &str, style: &str| {
+            format!(
+                "<body style='margin:0'><div style='overflow:auto;height:100px;{style}'>{inner}\
+                 <div style='height:300px'></div></div>"
+            )
+        };
+        for (what, html, layered) in [
+            (
+                "a link",
+                boxed(&format!("<a href='#x' style='{row}'>link</a>"), ""),
+                true,
+            ),
+            (
+                "an element with tabindex",
+                boxed(&format!("<div tabindex=0 style='{row}'>div</div>"), ""),
+                true,
+            ),
+            (
+                "a link in a box that snaps",
+                boxed(
+                    &format!("<a href='#x' style='{row}'>link</a>"),
+                    "scroll-snap-type:y mandatory",
+                ),
+                false,
+            ),
+            (
+                "a button",
+                boxed(&format!("<button style='{row};width:100%'>b</button>"), ""),
+                false,
+            ),
+        ] {
+            let (mut v, _) = load(false, &format!("{html}{long}"));
+            click_row(&mut v, 0);
+            settle(&mut v);
+            assert!(v.has_focus(), "{what}: focused");
+            let s = v.paint_snapshot().expect("a page");
+            assert_eq!(s.key_page, None, "{what}");
+            let layer = s.list.items.iter().find_map(|i| match i {
+                lode_paint::DisplayItem::PushScroll { scroll } => Some(scroll.node),
+                _ => None,
+            });
+            match layered {
+                true => assert_eq!(s.key_box, Some((layer.expect(what), 90.0)), "{what}"),
+                false => assert_eq!(s.key_box, None, "{what}"),
+            }
+        }
         // So with a frame's field focused.
         let (mut v, _) = load(
             false,
@@ -806,6 +898,52 @@ fn scroll_keys_may_go_to_the_compositor_without_focus_or_key_listeners() {
         click_at(&mut v, 10.0, 10.0);
         settle(&mut v);
         assert_eq!(v.paint_snapshot().expect("a page").key_page, None);
+        // A frame's document focused by a press (or a link in it) sends them to the frame's
+        // scroll layer: PageDown there is 90% of the frame. Not with a field focused in it, nor
+        // when a listener of the frame's context may cancel them.
+        let framed = |doc: &str| {
+            format!(
+                "<body style='margin:0'><iframe srcdoc=\"<body style='margin:0'>{doc}\
+                 <div style='height:600px'></div>\" style='display:block;border:0;\
+                 width:200px;height:100px'></iframe>{long}"
+            )
+        };
+        for (what, scripting, doc, layered) in [
+            (
+                "the document",
+                false,
+                "<p style='margin:0;height:50px'>x</p>",
+                true,
+            ),
+            (
+                "a listener that may cancel keydown",
+                true,
+                "<p style='margin:0;height:50px'>x</p>\
+                 <script>addEventListener('keydown', e => {})</script>",
+                false,
+            ),
+            (
+                "a field",
+                false,
+                "<input style='display:block;height:50px;border:0;padding:0'>",
+                false,
+            ),
+        ] {
+            let (mut v, _) = load(scripting, &framed(doc));
+            settle(&mut v);
+            click_at(&mut v, 10.0, 10.0);
+            settle(&mut v);
+            let s = v.paint_snapshot().expect("a page");
+            assert_eq!(s.key_page, None, "{what}");
+            let layer = s.list.items.iter().find_map(|i| match i {
+                lode_paint::DisplayItem::PushScroll { scroll } => Some(scroll.node),
+                _ => None,
+            });
+            match layered {
+                true => assert_eq!(s.key_box, Some((layer.expect(what), 90.0)), "{what}"),
+                false => assert_eq!(s.key_box, None, "{what}"),
+            }
+        }
     });
 }
 

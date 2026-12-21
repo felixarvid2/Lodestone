@@ -2612,7 +2612,21 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
         url: "https://child.example/".into(),
         sandbox: Some("allow-scripts".into()),
     };
-    let (message, body) = match rng.below(16) {
+    let (message, body) = match rng.below(19) {
+        18 => (
+            Message::Find(lode_ipc::Find::Select(1 + rng.below(1000) as u16)),
+            vec![],
+        ),
+        17 => (
+            Message::Find(lode_ipc::Find::Set {
+                query: "Lodestone".repeat(rng.below(29) as usize),
+                case_sensitive: rng.below(2) == 0,
+                whole_word: rng.below(2) == 0,
+                ignore_accents: rng.below(2) == 0,
+            }),
+            vec![],
+        ),
+        16 => (Message::FitReading, vec![]),
         14 => (Message::QueryCapture, vec![]),
         15 => (Message::Captured(rng.below(2) == 0), vec![]),
         8 => (Message::Advance(rng.below(2) == 0), vec![]),

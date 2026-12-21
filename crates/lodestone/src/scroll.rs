@@ -590,18 +590,76 @@ impl Page {
     }
 
     /// Whether the scroll keys may scroll the page on a compositor that may scroll it for
-    /// wheels: nothing has focus (the keys then scroll only the page), the document is not in
-    /// design mode (they would move its caret) and no script listener may cancel `keydown` or
-    /// `keypress`.
+    /// wheels: they scroll only the page, because nothing has focus or what has it lets them
+    /// through ([`keys_pass`](Self::keys_pass)), the document is not in design mode (they
+    /// would move its caret) and no script listener may cancel `keydown` or `keypress`.
     pub(crate) fn compositor_keys(&self) -> bool {
-        self.document.focus().is_none()
-            && self.focused_frame.is_none()
+        self.document
+            .focus()
+            .is_none_or(|n| self.keys_reach(n) && self.key_boxes(n).is_empty())
+            && self.keys_free()
+    }
+
+    /// The scroll layer the scroll keys move on a compositor, and the CSS px of PageDown there
+    /// (90% of its height): the innermost box the user can scroll vertically around the focused
+    /// element, when the element lets the keys through ([`keys_reach`](Self::keys_reach)), every
+    /// such box around it is a scroll layer (the view's key chain is the compositor's) and
+    /// nothing else stops the keys ([`compositor_keys`](Self::compositor_keys)).
+    pub(crate) fn compositor_key_box(&self) -> Option<(NodeId, f32)> {
+        let Some(f) = self.document.focus() else {
+            // A frame's document has the focus: its keys go to its own scroll layers.
+            let path = self
+                .subframes
+                .focused_position()
+                .map(|(path, _)| path)
+                .or_else(|| self.focused_frame.clone())?;
+            if self.document.design_mode() {
+                return None;
+            }
+            let own = self.scroll_layers.get(path.first()?).map(|l| l.node);
+            return self.subframes.compositor_key_box(&path, own);
+        };
+        if !self.keys_reach(f) || !self.keys_free() {
+            return None;
+        }
+        let chain = self.key_boxes(f);
+        let first = *chain.first()?;
+        if !chain.iter().all(|n| self.scroll_layers.contains_key(n)) {
+            return None;
+        }
+        Some((
+            self.scroll_layers.get(&first)?.node,
+            self.scrollers.get(&first)?.port.height * 0.9,
+        ))
+    }
+
+    /// No frame has the focus, the document is not in design mode and no script listener may
+    /// cancel `keydown` or `keypress`.
+    fn keys_free(&self) -> bool {
+        self.focused_frame.is_none()
             && !self.subframes.has_focus()
             && !self.document.design_mode()
             && !self
                 .script
                 .as_ref()
                 .is_some_and(|s| s.blocks_keys(&self.document))
+    }
+
+    /// Whether the scroll keys scroll with `node` focused: it is no form control, `<summary>`
+    /// or editable element (which take keys of their own). A link or an element with
+    /// `tabindex` focused by a click, say.
+    fn keys_reach(&self, node: NodeId) -> bool {
+        !crate::forms::takes_keys(&self.document, node)
+            && !crate::details::is_summary_widget(&self.document, node)
+            && self.document.edit_host(node).is_none()
+    }
+
+    /// The boxes the user can scroll vertically around `node`, innermost first: what the scroll
+    /// keys scroll before the page.
+    fn key_boxes(&self, node: NodeId) -> Vec<NodeId> {
+        let mut chain = self.container_chain(node, false);
+        chain.retain(|n| self.scrollers.get(n).is_some_and(|c| c.user_y));
+        chain
     }
 
     /// Where a wheel goes to a box rather than the page: the visible padding box (document CSS
@@ -681,12 +739,15 @@ impl Page {
     /// The scroll containers whose content is painted unscrolled, for the rasterizer or a
     /// compositor to move ([`lode_paint::ScrollLayer`]): those the user can scroll and that
     /// can move, with no `background-attachment: local` layer, no scroll snapping, and nothing
-    /// inside that the embedder or the layout places by the tree: an `<iframe>` or the focused
-    /// element (its caret), a sticky box (placed for the container's offset) or a
+    /// inside that the embedder or the layout places by the tree: an `<iframe>`, a focused
+    /// control or editable element (its caret), a sticky box the rasterizer cannot place for
+    /// the container's offset ([`lode_layout::scroller_stickies`]: one in a transformed box,
+    /// placed sideways in a box that scrolls sideways, or holding a container) or a
     /// `content-visibility: auto` one (whose contents the paint leaves out for the offset unless
-    /// the paint is the compositor's, [`lode_layout::compositor_sticky`]), or another container
-    /// the user can scroll that is not one of them itself (the view must take its wheels) or
-    /// that shows a bar (painted where the tree has it). Containers inside one move with it.
+    /// the paint is the compositor's, [`lode_layout::compositor_sticky`]), another container
+    /// the user can scroll that is not one of them itself (the view must take its wheels), or
+    /// one that shows a bar its scroll groups cannot carry (`Page::bars_follow`; the others are
+    /// painted in them, `Page::bar_scrolls`). Containers inside one move with it.
     /// Each comes with its offset; `offsets` must leave them out of the tree that is painted.
     /// So do the `<iframe>` elements of `frames` whose document a compositor can scroll
     /// (`FrameSet::scroll_layer`), when no container around one takes wheels: the paint puts
@@ -720,17 +781,23 @@ impl Page {
             return out;
         }
         let mut blockers: Vec<NodeId> = frames.iter().copied().collect();
-        blockers.extend(self.document.focus());
+        // A focused control or editable element has a caret or a popup placed by the tree; a
+        // link or an element with `tabindex` is painted with its focus ring like any other.
+        blockers.extend(self.document.focus().filter(|&f| {
+            crate::forms::takes_keys(&self.document, f) || self.document.edit_host(f).is_some()
+        }));
         // A box inside that shows a bar, or that keeps a wheel it cannot use
         // (`overscroll-behavior` with nothing to scroll), needs the tree; one with nothing to
         // scroll (a code block that fits) is content like any other, and one that is a scroll
         // layer itself moves with this one (see below for one that is not).
+        // A bar is painted in the scroll groups of the layers its box is in (`Bar::scrolls`),
+        // unless the box is in too many or in a box that clips between them.
         let bars = self.bar_env.on;
         blockers.extend(
             self.scrollers
                 .values()
                 .filter(|c| {
-                    (bars && (scrolls(c) || c.always_x || c.always_y))
+                    (bars && (scrolls(c) || c.always_x || c.always_y) && !self.bars_follow(c.node))
                         || (!scrolls(c)
                             && overscroll_of(&self.styles, c.node)
                                 != (OverscrollBehavior::Auto, OverscrollBehavior::Auto))
@@ -741,11 +808,30 @@ impl Page {
             // The contents of a `content-visibility: auto` box are left out for the offset
             // unless the paint is the compositor's, which keeps them all.
             let skips = !lode_layout::compositor_sticky(&self.layout, &|_| false);
+            // A sticky box in a container is painted for the container's offset in its scroll
+            // group when the paint is the compositor's and the rasterizer can move it
+            // (`lode_layout::viewport_for_compositor_in`): not for a horizontal offset, and with
+            // nothing inside placed apart from its paint (bars and wheel regions of containers,
+            // which are placed for the page's offset, `Page::sticky_of`).
+            for st in lode_layout::scroller_stickies(&self.layout) {
+                let movable = !skips
+                    && st.movable
+                    && !(st.sideways
+                        && self
+                            .scrollers
+                            .get(&st.scroller)
+                            .is_some_and(|c| c.max_x() > 0.0))
+                    && !self
+                        .scrollers
+                        .keys()
+                        .any(|&c| self.document.ancestors(c).any(|a| a == st.node));
+                if !movable {
+                    blockers.push(st.node);
+                }
+            }
             let mut stack: Vec<&LayoutBox> = self.layout.root.iter().collect();
             while let Some(b) = stack.pop() {
-                if b.style.position == lode_css::Position::Sticky
-                    || (skips && b.style.content_visibility == lode_css::ContentVisibility::Auto)
-                {
+                if skips && b.style.content_visibility == lode_css::ContentVisibility::Auto {
                     blockers.extend(b.node);
                 }
                 stack.extend(b.children.iter());
@@ -809,6 +895,29 @@ impl Page {
             );
         }
         out
+    }
+
+    /// The page's boxes as [`BarTree`] sees them.
+    pub(crate) fn bar_tree(&self) -> BarTree<'_> {
+        BarTree {
+            document: &self.document,
+            styles: &self.styles,
+            scrollers: &self.scrollers,
+            frames: &self.frames,
+            layers: &self.scroll_layers,
+        }
+    }
+
+    fn bars_follow(&self, node: NodeId) -> bool {
+        self.bar_tree().bars_follow(node)
+    }
+
+    /// See [`BarTree::bar_scrolls`].
+    pub(crate) fn bar_scrolls(
+        &self,
+        node: NodeId,
+    ) -> Option<(crate::scrollbar::BarScrolls, Option<lode_layout::Rect>)> {
+        self.bar_tree().bar_scrolls(node)
     }
 
     /// Whether a pointer can be over `node` or a box inside it: the hit map leaves out
@@ -1526,12 +1635,20 @@ impl View {
     /// Adopts the offset `(x, y)` (CSS px) a compositor scrolled the container of a scroll
     /// layer (`lode_paint::ScrollLayer::node`, from `PaintSnapshot::display_list`) to, as the
     /// user's wheel would have; a non-finite axis keeps its offset. For an `<iframe>`, its
-    /// document scrolls. Nothing happens for a node that is no longer a scroll container or
-    /// iframe of this page.
+    /// document scrolls; for an alias ([`NodeId::is_alias`]), the scroll container of a
+    /// frame's document it names. Nothing happens for a node that is no longer a scroll
+    /// container or iframe of this page, or an alias that names none.
     pub fn scroll_layer_to(&mut self, node: NodeId, x: f32, y: f32) {
         let Some(page) = self.page.as_mut() else {
             return;
         };
+        // A scroll container in a frame's document (`FrameSet::set_layers`).
+        if node.is_alias() {
+            if page.subframes.scroll_inner_to(node, x, y) {
+                self.offsets_changed();
+            }
+            return;
+        }
         if !page.document.contains(node) {
             return;
         }
@@ -1564,5 +1681,118 @@ pub(crate) fn delta(start: f32, len: f32, p_start: f32, p_len: f32, align_start:
         start + len - (p_start + p_len)
     } else {
         0.0
+    }
+}
+
+/// What places the bars of a document's scroll containers in the scroll groups around them
+/// (`Bar::scrolls`): the page's, or an iframe document's whose containers are scroll layers
+/// inside it (`FrameSet::set_layers`).
+pub(crate) struct BarTree<'a> {
+    pub document: &'a lode_dom::Document,
+    pub styles: &'a lode_css::StyledDocument,
+    pub scrollers: &'a HashMap<NodeId, ScrollContainer>,
+    /// The containers' ports and clips in the tree that is painted.
+    pub frames: &'a HashMap<NodeId, lode_layout::ScrollFrame>,
+    /// The containers painted in scroll groups.
+    pub layers: &'a HashMap<NodeId, lode_paint::ScrollLayer>,
+}
+
+impl BarTree<'_> {
+    /// Whether the bars of the scroll container `node` can be painted in the scroll groups of
+    /// the containers around it (`BarTree::bar_scrolls`), up to a `position: fixed` box: there
+    /// are at most [`MAX_BAR_SCROLLS`](crate::scrollbar::MAX_BAR_SCROLLS) of them, and no box
+    /// that clips without being one is between two of them (its clip would move with the
+    /// outer one's scroll in a way the bar's clips cannot say).
+    pub(crate) fn bars_follow(&self, node: NodeId) -> bool {
+        let (mut around, mut clipped) = (0, false);
+        for a in self.document.ancestors(node) {
+            let Some(style) = self.styles.get(a) else {
+                continue;
+            };
+            if style.position == lode_css::Position::Fixed {
+                break;
+            }
+            if self.scrollers.contains_key(&a) {
+                around += 1;
+                if clipped || around > crate::scrollbar::MAX_BAR_SCROLLS {
+                    return false;
+                }
+            } else if style.overflow_x.clips() || style.overflow_y.clips() {
+                clipped = true;
+            }
+        }
+        true
+    }
+
+    /// The scroll layers the scroll container `node` is in, outermost first, each with the
+    /// clip painted around its scroll group, and the clip inside the innermost one: where its
+    /// bars are painted (`Bar::scrolls`). `None` when it is in none, or in more than
+    /// [`MAX_BAR_SCROLLS`](crate::scrollbar::MAX_BAR_SCROLLS). The clips are the padding boxes
+    /// of the containers between them (`BarTree::bars_follow` keeps other clipping boxes out), in
+    /// the tree that is painted, where the layers are not scrolled.
+    pub(crate) fn bar_scrolls(
+        &self,
+        node: NodeId,
+    ) -> Option<(crate::scrollbar::BarScrolls, Option<lode_layout::Rect>)> {
+        let meet = |a: Option<lode_layout::Rect>, b: lode_layout::Rect| {
+            Some(a.map_or(b, |a| {
+                let (x0, y0) = (a.x.max(b.x), a.y.max(b.y));
+                let (x1, y1) = (
+                    (a.x + a.width).min(b.x + b.width),
+                    (a.y + a.height).min(b.y + b.height),
+                );
+                lode_layout::Rect {
+                    x: x0,
+                    y: y0,
+                    width: (x1 - x0).max(0.0),
+                    height: (y1 - y0).max(0.0),
+                }
+            }))
+        };
+        // Innermost first: each layer with the clip of the containers between it and the next
+        // one out (its own port included).
+        let mut levels: Vec<(Option<lode_layout::Rect>, lode_paint::ScrollLayer)> = Vec::new();
+        let (mut acc, mut inner) = (None, None);
+        let mut outermost = None;
+        for a in self.document.ancestors(node) {
+            if self
+                .styles
+                .get(a)
+                .is_some_and(|s| s.position == lode_css::Position::Fixed)
+            {
+                break;
+            }
+            let Some(f) = self.frames.get(&a) else {
+                continue;
+            };
+            match self.layers.get(&a) {
+                Some(layer) if self.scrollers.contains_key(&a) => {
+                    match levels.last_mut() {
+                        Some(last) => last.0 = acc,
+                        None => inner = acc,
+                    }
+                    levels.push((None, *layer));
+                    acc = Some(f.port);
+                    outermost = Some(f);
+                }
+                _ => acc = meet(acc, f.port),
+            }
+        }
+        let f = outermost?;
+        if levels.len() > crate::scrollbar::MAX_BAR_SCROLLS {
+            return None;
+        }
+        if let Some(last) = levels.last_mut() {
+            // Around the outermost one, every clip of the boxes around it.
+            last.0 = match f.clip {
+                Some(c) => meet(Some(c), f.port),
+                None => Some(f.port),
+            };
+        }
+        let mut out: crate::scrollbar::BarScrolls = Default::default();
+        for (slot, level) in out.iter_mut().zip(levels.into_iter().rev()) {
+            *slot = Some(level);
+        }
+        Some((out, inner))
     }
 }

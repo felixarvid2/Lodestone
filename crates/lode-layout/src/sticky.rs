@@ -135,6 +135,34 @@ pub fn has_sticky(tree: &LayoutTree) -> bool {
     any_box(tree, is_sticky)
 }
 
+/// The elements of the tree's `position: sticky` boxes that [`apply_sticky`] can move.
+pub fn sticky_nodes(tree: &LayoutTree) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    let mut stack: Vec<&LayoutBox> = tree.root.iter().collect();
+    while let Some(b) = stack.pop() {
+        if is_sticky(b) {
+            out.extend(b.node);
+        }
+        stack.extend(b.children.iter());
+        stack.extend(
+            b.lines
+                .iter()
+                .flat_map(|l| l.atomics.iter().map(|a| &a.layout)),
+        );
+    }
+    out
+}
+
+/// Whether the tree has a sticky box with a `left` or `right` inset (placed for a horizontal
+/// scroll offset).
+pub fn sideways_sticky(tree: &LayoutTree) -> bool {
+    any_box(tree, |b| {
+        is_sticky(b)
+            && (b.style.inset.left != LengthPercentageAuto::Auto
+                || b.style.inset.right != LengthPercentageAuto::Auto)
+    })
+}
+
 /// Whether scrolling the viewport can move boxes or change which subtrees paint.
 pub fn has_viewport_effects(tree: &LayoutTree) -> bool {
     any_box(tree, |b| is_sticky(b) || is_auto(b))
@@ -186,22 +214,25 @@ fn is_scroll_container(b: &LayoutBox) -> bool {
 /// A copy of `tree` with every sticky box moved for the viewport scrolled to `scroll` (CSS px;
 /// non-finite components count as 0). The document height is unchanged.
 pub fn apply_sticky(tree: &LayoutTree, scroll: Point) -> LayoutTree {
-    project(tree, scroll, false, None)
+    project(tree, scroll, false, None, &|_| false)
 }
 
 /// Project after scroll container offsets. Keep the original layout for geometry,
 /// document sizing, fragment lookup and search. Only paint and hit tests see
 /// the copy with skipped contents removed.
 pub fn viewport_for_paint(tree: &LayoutTree, scroll: Point) -> LayoutTree {
-    project(tree, scroll, true, None)
+    project(tree, scroll, true, None, &|_| false)
 }
 
-/// How a sticky box whose scrollport is the viewport moves down with the viewport's vertical
-/// scroll: the vertical part of [`apply_sticky`]'s offset as a function of the scroll offset,
-/// for a painter that places the box when it rasterizes (see [`viewport_for_compositor`]). All
-/// values are CSS px relative to the box's place in flow.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct StickyShift {
+/// The most sticky boxes that move with the viewport a box may be inside of (itself included)
+/// for [`viewport_for_compositor`]; deeper nesting is placed for one offset.
+pub const MAX_STICKY_DEPTH: usize = 4;
+
+/// How one sticky box moves relative to the sticky boxes around it (see [`StickyShift`]): CSS
+/// px relative to its place in flow, for the viewport scrolled by `s` less what those boxes
+/// moved.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct StickyStep {
     /// The `top` inset less the border box's top: the box is at least `scroll + top` down.
     pub top: Option<f32>,
     /// The viewport height less the `bottom` inset and the border box's bottom: the box is at
@@ -213,9 +244,20 @@ pub struct StickyShift {
     pub hi: f32,
 }
 
-impl StickyShift {
+impl StickyStep {
+    /// The step with every length multiplied by `k` (CSS px to device px, say).
+    pub fn scaled(&self, k: f32) -> StickyStep {
+        StickyStep {
+            top: self.top.map(|v| v * k),
+            bottom: self.bottom.map(|v| v * k),
+            lo: self.lo * k,
+            hi: self.hi * k,
+        }
+    }
+
     /// How far down the box is for the viewport scrolled to `scroll_y` (CSS px; non-finite
-    /// counts as 0). Always finite, and within `lo..=hi` when `lo <= hi`.
+    /// counts as 0), relative to the boxes around it. Always finite, and within `lo..=hi`
+    /// when `lo <= hi`.
     pub fn at(&self, scroll_y: f32) -> f32 {
         let s = finite(scroll_y);
         let mut off = 0.0f32;
@@ -226,6 +268,92 @@ impl StickyShift {
             off = off.max(s + finite(b));
         }
         finite(off.max(finite(self.lo)).min(finite(self.hi)))
+    }
+}
+
+/// How a sticky box whose scrollport is the viewport moves down with the viewport's vertical
+/// scroll: the vertical part of [`apply_sticky`]'s offset as a function of the scroll offset,
+/// for a painter that places the box when it rasterizes (see [`viewport_for_compositor`]). All
+/// values are CSS px relative to the box's place in flow.
+///
+/// A box inside other such boxes moves with them: its containing block and its place move by
+/// their offset `o`, so its own offset is its step at `scroll - o` ([`StickyShift::at`] adds
+/// them up). `outer` holds their steps, outermost first.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct StickyShift {
+    /// The `top` inset less the border box's top: the box is at least `scroll + top` down.
+    pub top: Option<f32>,
+    /// The viewport height less the `bottom` inset and the border box's bottom: the box is at
+    /// most `scroll + bottom` (and 0) down.
+    pub bottom: Option<f32>,
+    /// The least offset the containing block allows (0 or less).
+    pub lo: f32,
+    /// The greatest offset the containing block allows (0 or more).
+    pub hi: f32,
+    /// The steps of the sticky boxes around this one that move with the viewport, outermost
+    /// first; the rest are `None`.
+    pub outer: [Option<StickyStep>; MAX_STICKY_DEPTH - 1],
+}
+
+impl StickyShift {
+    /// The box's own step.
+    pub fn step(&self) -> StickyStep {
+        StickyStep {
+            top: self.top,
+            bottom: self.bottom,
+            lo: self.lo,
+            hi: self.hi,
+        }
+    }
+
+    /// The box's own move, relative to the sticky boxes around it: what a painter that has
+    /// moved those already applies.
+    pub fn own(&self) -> StickyShift {
+        StickyShift {
+            outer: Default::default(),
+            ..*self
+        }
+    }
+
+    /// The shift with every length multiplied by `k` (CSS px to device px, say).
+    pub fn scaled(&self, k: f32) -> StickyShift {
+        let own = self.step().scaled(k);
+        StickyShift {
+            top: own.top,
+            bottom: own.bottom,
+            lo: own.lo,
+            hi: own.hi,
+            outer: self.outer.map(|o| o.map(|step| step.scaled(k))),
+        }
+    }
+
+    /// The steps of the boxes around this one, outermost first, then its own.
+    pub fn steps(&self) -> impl Iterator<Item = StickyStep> + '_ {
+        self.outer.iter().flatten().copied().chain([self.step()])
+    }
+
+    /// The shift of a box inside this one with its own move `inner`, or `None` when that
+    /// nests deeper than [`MAX_STICKY_DEPTH`].
+    pub fn nest(&self, inner: StickyShift) -> Option<StickyShift> {
+        let mut outer: [Option<StickyStep>; MAX_STICKY_DEPTH - 1] = Default::default();
+        for (slot, step) in outer.iter_mut().zip(self.steps()) {
+            *slot = Some(step);
+        }
+        (self.steps().count() < MAX_STICKY_DEPTH).then_some(StickyShift {
+            outer,
+            ..inner.own()
+        })
+    }
+
+    /// How far down the box is for the viewport scrolled to `scroll_y` (CSS px; non-finite
+    /// counts as 0), with the boxes around it. Always finite.
+    pub fn at(&self, scroll_y: f32) -> f32 {
+        let s = finite(scroll_y);
+        let mut o = 0.0f32;
+        for step in self.steps() {
+            o = finite(o + step.at(s - o));
+        }
+        o
     }
 }
 
@@ -246,47 +374,129 @@ pub fn viewport_for_compositor(
     if !compositor_sticky(tree, placed_outside) {
         return None;
     }
+    viewport_for_compositor_in(tree, scroll, placed_outside, &|_| false)
+}
+
+/// [`viewport_for_compositor`] for a tree whose scroll containers that `layered` names are
+/// unscrolled (their content is painted in scroll groups the rasterizer moves): a sticky box
+/// with a `top` or `bottom` inset whose scrollport is one of them keeps its place in flow
+/// vertically too, and its [`StickyShift`] is taken at that container's vertical offset (the
+/// rasterizer's base inside its scroll group). The caller makes sure such boxes can be moved
+/// that way ([`scroller_stickies`]).
+pub fn viewport_for_compositor_in(
+    tree: &LayoutTree,
+    scroll: Point,
+    placed_outside: &dyn Fn(NodeId) -> bool,
+    layered: &dyn Fn(NodeId) -> bool,
+) -> Option<(LayoutTree, HashMap<NodeId, StickyShift>)> {
+    if !compositor_sticky(tree, placed_outside) {
+        return None;
+    }
     let mut shifts = HashMap::new();
-    let out = project(tree, scroll, false, Some(&mut shifts));
+    let out = project(tree, scroll, false, Some(&mut shifts), layered);
     Some((out, shifts))
 }
 
+/// A sticky box inside a scroll container ([`scroller_stickies`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScrollerSticky {
+    /// The sticky box's element.
+    pub node: NodeId,
+    /// The innermost scroll container around it, its scrollport.
+    pub scroller: NodeId,
+    /// Whether [`viewport_for_compositor_in`] can leave it to the rasterizer when `scroller` is
+    /// layered: an element box (one per element) with a `top` or `bottom` inset or none at
+    /// all, inside at most [`MAX_STICKY_DEPTH`] such boxes of that container (itself included)
+    /// and no transformed, filtered or fixed box below the container.
+    pub movable: bool,
+    /// Whether it has a `left` or `right` inset: placed for the container's horizontal offset.
+    pub sideways: bool,
+}
+
+/// The sticky boxes of the tree that are inside a scroll container.
+pub fn scroller_stickies(tree: &LayoutTree) -> Vec<ScrollerSticky> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    // (box, innermost scroller, blocked below it, sticky boxes of it around)
+    let mut stack: Vec<(&LayoutBox, Option<NodeId>, bool, usize)> =
+        tree.root.iter().map(|r| (r, None, false, 0)).collect();
+    while let Some((b, scroller, blocked, depth)) = stack.pop() {
+        let mut depth = depth;
+        if is_sticky(b)
+            && let Some(sc) = scroller
+        {
+            let i = &b.style.inset;
+            let sideways =
+                i.left != LengthPercentageAuto::Auto || i.right != LengthPercentageAuto::Auto;
+            depth += usize::from(has_vertical_inset(b));
+            let movable =
+                !blocked && depth <= MAX_STICKY_DEPTH && b.node.is_some_and(|n| seen.insert(n));
+            if let Some(node) = b.node {
+                out.push(ScrollerSticky {
+                    node,
+                    scroller: sc,
+                    movable,
+                    sideways,
+                });
+            }
+        }
+        let (scroller, blocked, depth) = if is_scroll_container(b) {
+            (b.node, false, 0)
+        } else {
+            (scroller, blocked || blocks_deferral(b), depth)
+        };
+        stack.extend(b.children.iter().map(|c| (c, scroller, blocked, depth)));
+        stack.extend(
+            b.lines
+                .iter()
+                .flat_map(|l| l.atomics.iter())
+                .map(|a| (&a.layout, scroller, blocked, depth)),
+        );
+    }
+    out
+}
+
 /// Whether [`viewport_for_compositor`] can paint `tree`: every sticky box that moves with the
-/// viewport's vertical scroll is an element box (one
-/// box per element), not the root, and outside other such boxes and outside transformed,
-/// filtered and fixed boxes (which would move it in a space of their own). Nor may one hold a
-/// box the embedder places by the tree apart from the box's paint, which `placed_outside` names
-/// (the box of a scrollbar it paints after the page, a wheel region, an `<iframe>`).
+/// viewport's vertical scroll is an element box (one box per element), not the root, inside at
+/// most [`MAX_STICKY_DEPTH`] such boxes (itself included) and outside transformed, filtered and
+/// fixed boxes (which would move it in a space of their own). Nor may one hold a box the
+/// embedder places by the tree apart from the box's paint, which `placed_outside` names (the box
+/// of a scrollbar it paints after the page, a wheel region, an `<iframe>`).
 pub fn compositor_sticky(tree: &LayoutTree, placed_outside: &dyn Fn(NodeId) -> bool) -> bool {
     let mut seen = std::collections::HashSet::new();
-    // (box, scrollport is the viewport, inside a box that stops deferral, inside a deferred
-    // box, is the root)
-    let mut stack: Vec<(&LayoutBox, bool, bool, bool, bool)> = tree
+    // (box, scrollport is the viewport, inside a box that stops deferral, deferred boxes it is
+    // inside of, is the root)
+    let mut stack: Vec<(&LayoutBox, bool, bool, usize, bool)> = tree
         .root
         .iter()
-        .map(|r| (r, true, false, false, true))
+        .map(|r| (r, true, false, 0, true))
         .collect();
-    while let Some((b, on_viewport, blocked, inside, root)) = stack.pop() {
+    while let Some((b, on_viewport, blocked, depth, root)) = stack.pop() {
         let defers = is_sticky(b) && on_viewport && has_vertical_inset(b);
-        if defers && (blocked || root || !b.node.is_some_and(|n| seen.insert(n))) {
+        if defers
+            && (blocked
+                || root
+                || depth >= MAX_STICKY_DEPTH
+                || !b.node.is_some_and(|n| seen.insert(n)))
+        {
             return false;
         }
-        let inside = inside || defers;
-        if inside && b.node.is_some_and(placed_outside) {
+        let depth = depth + usize::from(defers);
+        if depth > 0 && b.node.is_some_and(placed_outside) {
             return false;
         }
         let on_viewport = on_viewport && !is_scroll_container(b);
-        let blocked = blocked || defers || blocks_deferral(b);
+        let blocked = blocked || blocks_deferral(b);
         stack.extend(
             b.children
                 .iter()
-                .map(|c| (c, on_viewport, blocked, inside, false)),
+                .map(|c| (c, on_viewport, blocked, depth, false)),
         );
         stack.extend(
             b.lines
                 .iter()
                 .flat_map(|l| l.atomics.iter())
-                .map(|a| (&a.layout, on_viewport, blocked, inside, false)),
+                .map(|a| (&a.layout, on_viewport, blocked, depth, false)),
         );
     }
     true
@@ -308,11 +518,35 @@ fn blocks_deferral(b: &LayoutBox) -> bool {
         || b.style.position == Position::Fixed
 }
 
+/// The containing block a scroll container gives the sticky boxes it holds: its scrollable
+/// overflow less its padding (no less than its content box), where its content is scrolled to
+/// in `tree` (`LayoutTree::scroll_offsets`), so that a sticky box directly in it sticks all the
+/// way through its scroll, as in browsers.
+fn scroller_block(b: &LayoutBox, frame: Point, tree: &LayoutTree) -> Rect {
+    let d = placed(b, frame);
+    let offset = b
+        .node
+        .and_then(|n| tree.scroll_offsets.get(&n).copied())
+        .unwrap_or_default();
+    let Some(area) = crate::scrollable_area(b, frame, offset) else {
+        return d.content;
+    };
+    let p = d.padding;
+    let (x, y) = (finite(area.x + p.left), finite(area.y + p.top));
+    Rect {
+        x,
+        y,
+        width: finite(area.width - p.left - p.right).max(d.content.width),
+        height: finite(area.height - p.top - p.bottom).max(d.content.height),
+    }
+}
+
 fn project(
     tree: &LayoutTree,
     scroll: Point,
     paint: bool,
     mut defer: Option<&mut HashMap<NodeId, StickyShift>>,
+    layered: &dyn Fn(NodeId) -> bool,
 ) -> LayoutTree {
     let mut out = tree.clone();
     let viewport = Rect {
@@ -322,36 +556,58 @@ fn project(
         height: tree.viewport.height,
     };
     // (box, containing block content box, scrollport, document position of the parent's
-    // content-box origin, after the moves above it, and whether the scrollport is the
-    // viewport); all in document px.
-    let mut stack: Vec<(&mut LayoutBox, Rect, Rect, Point, bool)> = Vec::new();
+    // content-box origin, after the moves above it, whether the scrollport is the viewport or
+    // a layered container's, and the shift of the innermost deferred sticky box around it in
+    // that scrollport); all in document px.
+    type Entry<'a> = (
+        &'a mut LayoutBox,
+        Rect,
+        Rect,
+        Point,
+        (bool, bool),
+        Option<StickyShift>,
+    );
+    let mut stack: Vec<Entry<'_>> = Vec::new();
     if let Some(root) = out.root.as_mut() {
-        stack.push((root, viewport, viewport, Point::default(), true));
+        stack.push((
+            root,
+            viewport,
+            viewport,
+            Point::default(),
+            (true, false),
+            None,
+        ));
     }
-    while let Some((b, cb, port, frame, on_viewport)) = stack.pop() {
+    while let Some((b, cb, port, frame, (on_viewport, in_layer), mut around)) = stack.pop() {
         if is_sticky(b) {
             let d = placed(b, frame);
             let insets = insets_of(b, port);
             let (border, margin) = (d.border_box(), sticky_margin_box(b, d));
             let (dx, mut dy) = sticky_offset(port, insets, border, margin, cb);
             if let Some(shifts) = defer.as_deref_mut()
-                && on_viewport
+                && (on_viewport || in_layer)
                 && has_vertical_inset(b)
                 && let Some(node) = b.node
             {
                 // The vertical offset is left to the painter (the scrollport moves with the
-                // scroll; its height and the containing block do not).
-                shifts.insert(
-                    node,
-                    StickyShift {
-                        top: insets.top.map(|t| finite(t) - border.y),
-                        bottom: insets
-                            .bottom
-                            .map(|e| finite(port.height) - finite(e) - (border.y + border.height)),
-                        lo: (cb.y - margin.y).min(0.0),
-                        hi: ((cb.y + cb.height) - (margin.y + margin.height)).max(0.0),
-                    },
-                );
+                // scroll; its height and the containing block do not). Inside another such box
+                // it is relative to that box's place in flow, where this box is here too. The
+                // viewport's scrollport is at the scroll offset; a layered container's is its
+                // unscrolled padding box moved by its offset.
+                let base = if on_viewport { 0.0 } else { finite(port.y) };
+                let own = StickyShift {
+                    top: insets.top.map(|t| base + finite(t) - border.y),
+                    bottom: insets.bottom.map(|e| {
+                        base + finite(port.height) - finite(e) - (border.y + border.height)
+                    }),
+                    lo: (cb.y - margin.y).min(0.0),
+                    hi: ((cb.y + cb.height) - (margin.y + margin.height)).max(0.0),
+                    outer: Default::default(),
+                };
+                // `compositor_sticky` bounds the depth.
+                let shift = around.and_then(|a| a.nest(own)).unwrap_or(own);
+                shifts.insert(node, shift);
+                around = Some(shift);
                 dy = 0.0;
             }
             if dx != 0.0 || dy != 0.0 {
@@ -367,23 +623,33 @@ fn project(
             b.marker = None;
             continue;
         }
-        let content = placed(b, frame).content;
-        let own = content_origin(b, frame);
         let scroller = is_scroll_container(b);
+        let content = if scroller {
+            scroller_block(b, frame, tree)
+        } else {
+            placed(b, frame).content
+        };
+        let own = content_origin(b, frame);
         let port = if scroller {
             placed(b, frame).padding_box()
         } else {
             port
         };
         let on_viewport = on_viewport && !scroller;
+        // A layered container's sticky boxes are placed for its offset, from its scroll group.
+        let (in_layer, around) = match scroller {
+            true => (b.node.is_some_and(layered), None),
+            false => (in_layer, around),
+        };
+        let flags = (on_viewport, in_layer);
         let LayoutBox {
             children, lines, ..
         } = b;
         for c in children.iter_mut() {
-            stack.push((c, content, port, own, on_viewport));
+            stack.push((c, content, port, own, flags, around));
         }
         for a in lines.atomics_mut() {
-            stack.push((&mut a.layout, content, port, own, on_viewport));
+            stack.push((&mut a.layout, content, port, own, flags, around));
         }
     }
     out
@@ -516,6 +782,7 @@ mod tests {
                     bottom: bottom.map(|e: f32| 100.0 - e - (b.y + b.height)),
                     lo: (cb.y - m.y).min(0.0),
                     hi: ((cb.y + cb.height) - (m.y + m.height)).max(0.0),
+                    outer: Default::default(),
                 };
                 let i = Insets {
                     top,
@@ -539,8 +806,47 @@ mod tests {
             bottom: Some(f32::INFINITY),
             lo: 5.0,
             hi: -5.0,
+            outer: Default::default(),
         };
         assert!(bad.at(f32::NAN).is_finite());
+    }
+
+    #[test]
+    fn a_nested_shift_moves_by_the_outer_offset_and_then_its_own_step() {
+        // The outer box scrolls up 150 px before it sticks, and stops 400 px down; the inner
+        // one is 20 px down in it, sticks 10 px from the top and moves at most 120 px in it.
+        let outer = StickyShift {
+            top: Some(-150.0),
+            hi: 400.0,
+            ..Default::default()
+        };
+        let inner = StickyShift {
+            top: Some(10.0 - 20.0),
+            hi: 120.0,
+            ..Default::default()
+        };
+        let nested = outer.nest(inner).expect("two levels nest");
+        assert_eq!(nested.own(), inner);
+        assert_eq!(
+            nested.steps().collect::<Vec<_>>(),
+            [outer.step(), inner.step()]
+        );
+        for s in (-40..700).step_by(13).map(|s| s as f32) {
+            let o = (s - 150.0).clamp(0.0, 400.0);
+            // In the outer box at `o`, the inner box's place is `o + 20` down the page.
+            let want = o + ((s + 10.0) - (o + 20.0)).clamp(0.0, 120.0);
+            assert!((nested.at(s) - want).abs() < 1e-3, "{s}: {}", nested.at(s));
+        }
+        // Scaled, every level scales.
+        let k = nested.scaled(2.0);
+        assert!((k.at(600.0) - 2.0 * nested.at(300.0)).abs() < 1e-3);
+        // The deepest box the compositor composes, and no deeper.
+        let mut deep = inner;
+        for _ in 1..MAX_STICKY_DEPTH {
+            deep = deep.nest(inner).expect("within the depth");
+        }
+        assert_eq!(deep.steps().count(), MAX_STICKY_DEPTH);
+        assert!(deep.nest(inner).is_none());
     }
 
     #[test]
