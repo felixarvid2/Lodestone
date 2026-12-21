@@ -1406,6 +1406,10 @@ sinks. Writes to attached attributes through `Attr.value`, `Node.nodeValue` and
 `Node.textContent` use the same sink check as `setAttribute` before updating the DOM.
 After value conversion and any default policy callback the engine checks the original
 attribute's identity again. A detached write can only update the detached value.
+`setAttributeNode` (and `setNamedItem`) puts a detached Attr's value through the same sink
+check, checks again afterwards that the Attr is still detached, and refuses an Attr in use by
+another element (`InUseAttributeError`) or a namespaced one (`NotSupportedError`).
+`createAttribute` names pass the `setAttribute` name check.
 `toggleAttribute` can only set an empty value. `setAttribute('src')` on a script is checked when the script is
 prepared, not when it is set. `Function` without parameters reaches
 the default policy as `eval` with its body. Reports carry a sample (sink name and 40 characters,
@@ -2551,7 +2555,7 @@ cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers
   Individual URL inputs, generated expressions and match components have a limit of
   8192 units. Each expression allows 32 captures, nesting 24 and a 64 KiB compiled
   size limit in regex-lite.
-- Script XML uses the 16 KiB markup input and 1 MiB serialization budgets. It accepts
+- Script XML uses the 1 MiB markup input and 1 MiB serialization budgets. It accepts
   4096 XML nodes, depth 128, 128 attributes per element including new namespace declarations,
   1024-byte names and 4096-byte namespace URIs on creation. Up to 16 inert documents share
   the parser registry. DTDs are disabled. The XML parser has no resolver or scripting hook.
@@ -2791,7 +2795,7 @@ independent of the requested step count. Existing control size limits apply.
 
 ### Document and hyperlink bindings
 
-HTML parsing and replacement reuse the 16 KiB input, tree depth, document and
+HTML parsing and replacement reuse the 1 MiB input, tree depth, document and
 node limits. Serialization retains the 1 MiB output limit, including escaping
 and XML namespace declarations. Rel lists use the class token limits.
 The final request's already-filtered referrer is passed to the document.
@@ -2860,7 +2864,7 @@ coalescing changes to the same node and style kind. Missing or over-limit metada
 omitted. A document retains 64 recent reports and 32 observers, each
 with 32 type filters and 64 pending reports. No report transmission runs. Trusted Types
 factories take 64 policies of up to 256 name units and 1,048,576 units per value. Brands grant
-no privileges. HTML sanitization uses the parser's 16 KiB input bound and up to 256 configuration
+no privileges. HTML sanitization uses the parser's 1 MiB input bound and up to 256 configuration
 names, including per-element attribute lists. Each name or namespace takes up to 128 UTF-16
 units within a 16,384-unit serialized configuration. The isolated tree is cleaned before
 import. No configuration enables foreign content, active markup, event attributes or script URLs.
@@ -2999,7 +3003,7 @@ on the documents that scripts can create and modify.
   `defaultValue` uses the 16 MiB text limit, including when reading multiple text nodes.
   A nonempty assignment to a file input raises `InvalidStateError`.
 - `innerHTML`, `outerHTML`, `insertAdjacentHTML` and `DOMParser.parseFromString` accept up to
-  16 KiB of UTF-8 per call (`MAX_MARKUP_BYTES`). Parsing uses `lode-html` without a script
+  1 MiB of UTF-8 per call (`MAX_MARKUP_BYTES`; 16 KiB until M6, too little for real sites). Parsing uses `lode-html` without a script
   hook. Before importing a fragment, the binding checks depth, live node capacity and the
   1 MiB budget for expanded node data (`MAX_FRAGMENT_BYTES`). Serialization enforces the same
   byte limit as it writes, including character escapes. Size violations throw `QuotaExceededError`.
@@ -3235,7 +3239,7 @@ these facts:
   - 1000 scripts, 4 MiB of script source and 5 s of script time per page. The time budget is
     checked after each script: a script is stopped by its own 1 s deadline, so the page may
     overshoot by one script.
-  - Per script: the `lode-js` limits (1 MiB source, nesting 64, 1 000 000 loop iterations, recursion
+  - Per script: the `lode-js` limits (1 MiB source, nesting 128, 1 000 000 loop iterations, recursion
     256, 1 s deadline). A script that reaches the loop limit, the deadline or a microtask cap
     **ends scripting for the page** ("script stopped: ...; scripting is disabled for this page");
     the context is dropped with the page and the page still renders.

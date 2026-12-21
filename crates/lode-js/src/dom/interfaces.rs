@@ -280,7 +280,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
     let template = define(ctx, "HTMLTemplateElement", Some(&html_element), |b| {
         super::getter(b, "content", tree::template_content)
     })?;
-    let attributes = super::traversal::install(ctx, &element.proto)?;
+    let attributes = super::traversal::install(ctx, &element.proto, &document.proto)?;
     let doctype = define(ctx, "DocumentType", Some(&node), tree::child_node_members)?;
     let html_collection = define(
         ctx,

@@ -32,7 +32,7 @@
 
     // Private attribute state is shared with XPath even when the page
     // replaces a public descriptor before the first attribute lookup.
-    return Object.freeze({__proto__:null,Node,E:Element.prototype,create:Object.create,has:Reflect.has,
+    return Object.freeze({__proto__:null,Node,E:Element.prototype,D:Document.prototype,create:Object.create,has:Reflect.has,
         names:bind(Element.prototype.getAttributeNames),read:bind(Element.prototype.getAttribute),
         attrs});
 })()

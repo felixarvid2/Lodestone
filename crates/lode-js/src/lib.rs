@@ -73,7 +73,9 @@ use boa_engine::{Context, JsError as BoaError, JsValue, Script, Source};
 pub struct Limits {
     /// Largest accepted source, in bytes. Checked before parsing. Default 1 MiB.
     pub max_source_bytes: usize,
-    /// Deepest bracket nesting accepted, counted lexically (see [`check_nesting`]). Default 64.
+    /// Deepest bracket nesting accepted, counted lexically (see [`check_nesting`]). Default 128:
+    /// obfuscated reCAPTCHA code nests 112 deep, and 128 levels of the costliest constructs parse
+    /// on a 64 MiB thread (a worker's) in a debug build.
     pub max_nesting: usize,
     /// Longest run of prefix-operator characters (`! ~ + -`, whitespace ignored) accepted.
     /// Default 128.
@@ -94,7 +96,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             max_source_bytes: 1 << 20,
-            max_nesting: 64,
+            max_nesting: 128,
             max_operator_run: 128,
             loop_iteration_limit: 1_000_000,
             recursion_limit: 256,
@@ -1697,6 +1699,43 @@ mod tests {
         assert_eq!(quick().eval(&unary), Err(JsError::TooDeeplyNested));
         let spaced = format!("{}1", "- ".repeat(100_000));
         assert_eq!(quick().eval(&spaced), Err(JsError::TooDeeplyNested));
+    }
+
+    #[test]
+    fn the_costliest_nesting_at_the_limit_fits_a_worker_stack() {
+        // Workers run on 64 MiB threads, the smallest that script runs on.
+        thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(|| {
+                let limits = Limits::default();
+                let depth = limits.max_nesting / 2;
+                for (open, close) in [("({a:", "})"), ("(function(){return ", "})()")] {
+                    // Each of these opens two brackets per level.
+                    let src = format!("{}1{}", open.repeat(depth), close.repeat(depth));
+                    assert!(check_nesting(&src, limits.max_nesting, 8), "{open}");
+                    assert!(JsContext::new(limits).eval(&src).is_ok(), "{open}");
+                }
+                // One bracket per level.
+                let n = limits.max_nesting;
+                for (open, close) in [
+                    ("(", ")"),
+                    ("[", "]"),
+                    ("f(", ")"),
+                    ("{a:", "}"),
+                    ("`${", "}`"),
+                ] {
+                    let src = format!(
+                        "function f(x) {{ return x }} var x = {}1{}",
+                        open.repeat(n),
+                        close.repeat(n)
+                    );
+                    assert!(check_nesting(&src, n, 8), "{open}");
+                    assert!(JsContext::new(limits).eval(&src).is_ok(), "{open}");
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

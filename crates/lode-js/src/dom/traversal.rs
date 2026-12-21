@@ -2,7 +2,7 @@
 mod watch;
 pub(super) use watch::{AttrNode, Watched};
 
-use super::{illegal, lazy, markup::xml, string_or_null, this_element};
+use super::{illegal, lazy, markup::xml, string_or_null, this_document, this_element};
 use boa_engine::{Context, JsObject, JsResult, JsValue};
 
 /// Private lookup for the lazy Attr binding. The script has already converted
@@ -54,9 +54,81 @@ fn remove(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::undefined())
 }
 
+/// `createAttribute`: a detached Attr of the document (the first argument) named by the second
+/// (case-folded in an HTML document), with the third argument as its prototype.
+fn detached(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (root, owner) = this_document(args.first().ok_or_else(illegal)?)?;
+    let name = args
+        .get(1)
+        .and_then(JsValue::as_string)
+        .ok_or_else(illegal)?
+        .to_std_string_escaped();
+    super::node::valid_attr_name(&name).map_err(|m| super::invalid_character(&owner, m))?;
+    let name = if owner.xml.get().is_some() {
+        name
+    } else {
+        name.to_ascii_lowercase()
+    };
+    let proto = args
+        .get(2)
+        .and_then(JsValue::as_object)
+        .ok_or_else(illegal)?;
+    Ok(watch::detached(owner, root, &name, &proto).into())
+}
+
+/// `setAttributeNode`: sets the attribute of the element (the first argument) from a detached
+/// Attr (the second) and makes that Attr the element's; the third argument is the Attr it
+/// replaces, or `null`. The value goes through the same Trusted Types check as `setAttribute`.
+fn attach(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let [element, attr, old, ..] = args else {
+        return Err(illegal());
+    };
+    let (id, shared) = this_element(element)?;
+    let node = AttrNode::from_value(attr).ok_or_else(illegal)?;
+    if node.element().is_some() {
+        return Err(shared.exc(
+            "InUseAttributeError",
+            "The attribute is in use by another element",
+        ));
+    }
+    if node.namespace.is_some() || node.local() != &*node.name {
+        return Err(shared.exc(
+            "NotSupportedError",
+            "Namespaced attributes cannot be set from a node",
+        ));
+    }
+    let text = boa_engine::JsString::from(node.value()?.as_str());
+    let value = super::node::attribute_value(&shared, id, &node.name, &text.into(), ctx)?;
+    // A default policy can run script: resolve both again.
+    let (id, shared) = this_element(element)?;
+    let node = AttrNode::from_value(attr).ok_or_else(illegal)?;
+    if node.element().is_some() {
+        return Err(shared.exc(
+            "InUseAttributeError",
+            "The attribute is in use by another element",
+        ));
+    }
+    let old_value = super::read(&shared, id, |d| {
+        d.element(id)
+            .and_then(|e| e.qualified_attribute(&node.name))
+            .map(|a| a.value.clone())
+    })?;
+    super::node::set_named_attribute(&shared, id, &node.name, &value)?;
+    watch::attach(&shared, element, id, attr, old, old_value)?;
+    Ok(JsValue::undefined())
+}
+
 pub(super) static ATTRIBUTES: lazy::Binding = lazy::Binding {
     source: include_str!("attributes.js"),
-    hooks: &[lookup, watch::watch, watch::status, remove, watch::write],
+    hooks: &[
+        lookup,
+        watch::watch,
+        watch::status,
+        remove,
+        watch::write,
+        detached,
+        attach,
+    ],
 };
 
 pub(super) struct Attributes {
@@ -66,7 +138,11 @@ pub(super) struct Attributes {
     next_serial: std::cell::Cell<u64>,
 }
 
-pub(super) fn install(ctx: &mut Context, element: &JsObject) -> JsResult<Attributes> {
+pub(super) fn install(
+    ctx: &mut Context,
+    element: &JsObject,
+    document: &JsObject,
+) -> JsResult<Attributes> {
     let captured = lazy::capture(ctx, include_str!("traversal.js"))?;
     let global = ctx.global_object();
     let ensure = lazy::Lazy::of(ctx)?.defer_with(
@@ -85,6 +161,13 @@ pub(super) fn install(ctx: &mut Context, element: &JsObject) -> JsResult<Attribu
                 "getAttributeNodeNS",
                 lazy::ENUMERABLE | lazy::METHOD,
             ),
+            (element, "setAttributeNode", lazy::ENUMERABLE | lazy::METHOD),
+            (
+                element,
+                "setAttributeNodeNS",
+                lazy::ENUMERABLE | lazy::METHOD,
+            ),
+            (document, "createAttribute", lazy::ENUMERABLE | lazy::METHOD),
             (&global, "NamedNodeMap", lazy::HIDDEN),
             (&global, "Attr", lazy::HIDDEN),
         ],

@@ -1289,7 +1289,7 @@ impl ScriptHost {
             }
         };
         if let Err(e) = result {
-            self.report_script_failure(e, poisoned, false, muted);
+            self.report_script_failure(e, poisoned, false, muted, Some(filename));
         }
         for message in rejections {
             self.out.task_error(if muted {
@@ -1305,16 +1305,20 @@ impl ScriptHost {
     /// poisoned context end scripting for the page; `after_parse` routes the message through the
     /// capped error channel of timers and frames.
     pub(crate) fn report_failure(&mut self, e: JsError, poisoned: bool, after_parse: bool) {
-        self.report_script_failure(e, poisoned, after_parse, false);
+        self.report_script_failure(e, poisoned, after_parse, false, None);
     }
 
+    /// `location` is the script that ran, named in the errors that carry no position of their
+    /// own (the limits checked before parsing and the runaways).
     fn report_script_failure(
         &mut self,
         e: JsError,
         poisoned: bool,
         after_parse: bool,
         muted: bool,
+        location: Option<&str>,
     ) {
+        let place = location.map_or(String::new(), |l| format!(" in {l}"));
         let report = |out: &Out, m: String| {
             let m = if muted { "Script error.".into() } else { m };
             if after_parse {
@@ -1340,7 +1344,9 @@ impl ScriptHost {
                     self.cancel_workers();
                     report(
                         &self.out,
-                        format!("script stopped: {why}; scripting is disabled for this page"),
+                        format!(
+                            "script stopped: {why}{place}; scripting is disabled for this page"
+                        ),
                     );
                 }
                 None if poisoned => {
@@ -1350,6 +1356,15 @@ impl ScriptHost {
                         &self.out,
                         format!("script stopped: {e}; scripting is disabled for this page"),
                     );
+                }
+                None if matches!(
+                    e,
+                    JsError::TooDeeplyNested
+                        | JsError::SourceTooLarge { .. }
+                        | JsError::LimitExceeded(_)
+                ) =>
+                {
+                    report(&self.out, format!("{e}{place}"))
                 }
                 None => report(&self.out, e.to_string()),
             }

@@ -231,13 +231,18 @@ fn the_global_is_a_window_and_the_document_an_html_document() {
 
 #[test]
 fn user_timing_measures_from_navigation_start() {
-    // Next.js measures `performance.measure(name, "navigationStart", mark)` before hydration.
+    // Next.js measures `performance.measure(name, "navigationStart", mark)` before hydration;
+    // Bing reads `performance.timing.navigationStart`.
     big_stack(|| {
         let html = r#"<script>
             performance.mark("beforeRender");
             const m = performance.measure("before", "navigationStart", "beforeRender");
             const name = f => { try { f(); return "none"; } catch (e) { return e.name; } };
+            const t = performance.timing;
             console.log([m.startTime === 0, m.duration >= 0,
+                t.navigationStart === Math.round(performance.timeOrigin),
+                t.fetchStart === t.navigationStart, t.loadEventEnd, performance.navigation.type,
+                Object.keys(t.toJSON()).length,
                 name(() => performance.measure("x", "domComplete")),
                 name(() => performance.mark("navigationStart")),
                 name(() => new PerformanceMark("fetchStart"))].join());
@@ -246,7 +251,7 @@ fn user_timing_measures_from_navigation_start() {
         assert!(errors(&events).is_empty(), "{events:?}");
         assert_eq!(
             messages(&events),
-            ["true,true,InvalidAccessError,SyntaxError,SyntaxError"]
+            ["true,true,true,true,0,0,21,InvalidAccessError,SyntaxError,SyntaxError"]
         );
     });
 }
@@ -430,7 +435,9 @@ fn a_script_that_passes_the_deadline_poisons_the_page() {
         let (_v, events) = load(true, html);
         assert_eq!(
             errors(&events),
-            ["script stopped: deadline exceeded; scripting is disabled for this page"]
+            [
+                "script stopped: deadline exceeded in https://a.test/; scripting is disabled for this page"
+            ]
         );
         assert!(messages(&events).is_empty());
     });
@@ -446,9 +453,10 @@ fn an_endless_promise_chain_ends_scripting_for_the_page() {
         let errs = errors(&events);
         assert_eq!(errs.len(), 1, "{errs:?}");
         assert!(
-            errs[0] == "script stopped: too many promise jobs; scripting is disabled for this page"
+            errs[0]
+                == "script stopped: too many promise jobs in https://a.test/; scripting is disabled for this page"
                 || errs[0]
-                    == "script stopped: deadline exceeded; scripting is disabled for this page",
+                    == "script stopped: deadline exceeded in https://a.test/; scripting is disabled for this page",
             "{}",
             errs[0]
         );

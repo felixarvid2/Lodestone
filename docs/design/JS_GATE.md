@@ -15,7 +15,9 @@ are wired into `lodestone` behind an opt-in flag (see "Wired in (D16)" below).
 - Dependency: `boa_engine` **0.22.0** (the newest 0.x on crates.io; licence `Unlicense OR MIT`,
   so MIT is taken), `default-features = false`. The defaults (`float16`, `xsum`, `temporal`) are off;
   everything below ran without them, so `Date` works at its basic level but there is no `Temporal`.
-  The `intl*` features are off too (no `Intl`). Dev-dependency for the benchmark example only:
+  The `intl*` features are off too (no `Intl`). `annex-b` is on since M6: real sites call
+  `substr`, `escape`/`unescape`, `trimLeft` and the like, which exist only with it (test262: 1,004
+  more passes, the same 27 crashes). Dev-dependency for the benchmark example only:
   `boa_gc` 0.22.0 (already in the tree, for the `Trace` derive).
 - API (`src/lib.rs`): `JsContext::new(Limits)`, `JsContext::eval(&str) -> Result<Value, JsError>`.
   `Value` is plain Rust data; no engine handle leaves the crate. Errors: `SourceTooLarge`,
@@ -291,7 +293,7 @@ What the limits are and are not:
   builds overflow at roughly 30 to 50 levels of `({a:` or `(function(){return` per 2 MiB (about 40 KiB
   per level), ~3 KB per `!` in a prefix chain; **debug builds need roughly 100 to 250 KiB per level** (40
   levels of `({a:` do not fit in 8 MiB). An overflow is a process abort, not a panic. `lode-js` refuses source that
-  nests more than `max_nesting` = 64 brackets or has more than `max_operator_run` = 128 prefix
+  nests more than `max_nesting` = 128 brackets (64 until M6; obfuscated reCAPTCHA code nests 112 deep, and 128 levels of the costliest constructs parse on a 16 MiB thread in a debug build) or has more than `max_operator_run` = 128 prefix
   operator characters (a lexical scan that skips string literals, template text, comments and
   regular expression literals; minified bundles keep parser tables with hundreds of unmatched
   brackets in strings. Whether a `/` starts a regular expression is guessed from the token before
@@ -305,7 +307,7 @@ What the limits are and are not:
 | Cap | Default | Notes |
 |---|---|---|
 | source size | 1 MiB | checked before parsing, counts bytes |
-| bracket nesting | 64 | lexical guard |
+| bracket nesting | 128 | lexical guard |
 | prefix operator run | 128 | lexical guard |
 | loop iterations per call frame | 1 000 000 | Boa `RuntimeLimits` |
 | recursion depth | 256 | Boa `RuntimeLimits` (Boa's own default is 512) |
