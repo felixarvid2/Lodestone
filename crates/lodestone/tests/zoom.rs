@@ -228,3 +228,67 @@ fn srcset_is_reselected_on_zoom() {
     assert_eq!(px(&f, 39, 2), GREEN);
     assert_ne!(px(&f, 41, 2), GREEN);
 }
+
+#[test]
+fn reading_reflow_uses_responsive_rules_and_keeps_user_zoom() {
+    let (_, mut view) = make(
+        800,
+        600,
+        1.,
+        r#"<!doctype html><style>
+      body {margin:0} h1 {margin:0; font-size:42px}
+      .cover {position:absolute; top:0; left:0; width:350px; height:100px;
+        background:navy; transform:rotate(3deg)}
+      @media(max-width:750px) { .cover {display:none} }
+      </style><h1>Read this heading</h1><div class="cover"></div>"#,
+    );
+    assert_eq!(view.hit_test(70., 20.).unwrap().tag, "div");
+    assert!(view.fit_reading());
+    assert_eq!(view.zoom(), 1.1);
+    assert_eq!(view.hit_test(70., 20.).unwrap().tag, "h1");
+    assert!(!view.fit_reading());
+    view.set_zoom(0.9);
+    assert!(!view.fit_reading());
+    assert_eq!(view.zoom(), 0.9);
+}
+
+#[test]
+fn reading_reflow_does_not_hide_text_or_remove_controls() {
+    for (attr, rule) in [
+        ("", ""),
+        ("", "h1{display:none}"),
+        ("role=button", "div{display:none}"),
+        ("tabindex=0", "div{display:none}"),
+    ] {
+        let (_, mut view) = make(
+            800,
+            600,
+            1.,
+            &format!(
+                r#"<!doctype html><style>
+        body,h1{{margin:0}} h1{{font-size:42px}}
+        div{{position:absolute;inset:0;background:red;transform:translateX(1px)}}
+        @media(max-width:750px){{{rule}}}</style><h1>Readable words</h1><div {attr}></div>"#
+            ),
+        );
+        assert!(!view.fit_reading());
+        assert_eq!(view.zoom(), 1.);
+    }
+}
+
+#[test]
+fn reading_reflow_preserves_the_label_and_exposes_the_heading() {
+    let (_, mut view) = make(
+        800,
+        600,
+        1.,
+        r#"<!doctype html><style>
+      body,h1 {margin:0} header {height:25px} img,h1 {font-size:44px;line-height:50px}
+      @media(max-width:600px) {header {height:100px}}
+      </style><header><img alt="Missing label"></header><h1>Another heading</h1>"#,
+    );
+    assert!(view.fit_reading());
+    assert_eq!(view.zoom(), 1.5);
+    assert_eq!(view.hit_test(50., 20.).unwrap().tag, "img");
+    assert_eq!(view.hit_test(50., 120.).unwrap().tag, "h1");
+}

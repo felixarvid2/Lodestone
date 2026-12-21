@@ -107,6 +107,7 @@ pub enum Message {
     Advance(bool),
     QueryFocus,
     QueryCapture,
+    FitReading,
     Captured(bool),
     Focused {
         id: Option<u64>,

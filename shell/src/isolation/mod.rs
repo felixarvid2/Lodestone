@@ -80,6 +80,17 @@ pub(super) fn run(options: &Options) -> Result<(), String> {
             std::thread::sleep(delay.min(deadline.saturating_duration_since(Instant::now())));
             s.step(Message::Tick).map_err(|e| e.to_string())?;
         }
+        if options.readable {
+            s.step(Message::FitReading).map_err(|e| e.to_string())?;
+            let limit = Instant::now() + Duration::from_secs(5);
+            while s.pending
+                && Instant::now() < limit
+                && let Some(delay) = s.next
+            {
+                std::thread::sleep(delay.min(limit.saturating_duration_since(Instant::now())));
+                s.step(Message::Tick).map_err(|e| e.to_string())?;
+            }
+        }
         // Only a checked raw frame crosses IPC. Encoding and choosing the
         // output file are exclusively the broker's operations.
         let mut frame = s.frame().map_err(|e| e.to_string())?;

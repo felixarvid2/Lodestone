@@ -15,23 +15,40 @@ from replay import HERE, driver, serve
 from run import BASE, MARGIN, MIN_SCORE, inventory, pixels, similarity
 
 
+def snapshot(shell, url, dest, *options):
+    result = subprocess.run([shell, "--isolated", "--allow-network", "--remote-frames",
+                             "--enable-javascript", "--events", "--width", "800",
+                             "--height", "600", *options, "--png", dest, url],
+                            capture_output=True, timeout=60, text=True)
+    log = result.stderr
+    if (result.returncode or "seccomp active" not in log or "restarting" in log
+            or "script error:" in log):
+        raise RuntimeError(f"{url}: {log}")
+    return pixels(dest.read_bytes())
+
+
 def capture(shell, out):
-    # No instrumentation in the screenshot pass.
-    out.mkdir(parents=True, exist_ok=True)
+    # No instrumentation in either screenshot pass.
+    reading = out / "reading"
+    reading.mkdir(parents=True, exist_ok=True)
     scores = {}
+    changed = []
     baseline = json.loads(BASE.read_text())["pages"]
     with serve() as origin, ZipFile(HERE / "reference.zip") as refs:
         for key in inventory(100):
-            dest = out / (key + ".png")
-            result = subprocess.run([shell, "--isolated", "--allow-network", "--remote-frames",
-                                     "--enable-javascript", "--events", "--width", "800",
-                                     "--height", "600", "--png", dest, f"{origin}/{key}.html"],
-                                    capture_output=True, timeout=60, text=True)
-            log = result.stderr
-            if (result.returncode or "seccomp active" not in log or "restarting" in log
-                    or "script error:" in log):
-                raise RuntimeError(f"{key}: {log}")
-            image = pixels(dest.read_bytes())
+            url = f"{origin}/{key}.html"
+            image = snapshot(shell, url, out / (key + ".png"))
+            refit = snapshot(shell, url, reading / (key + ".png"), "--readable")
+            if image.tobytes() != refit.tobytes():
+                changed.append(key)
+                print("Reading reflow", key, flush=True)
+                # Compare the result with an independent, manually scaled
+                # render. The ordinary Chromium comparison below still runs.
+                scale = {"033": "1.1", "046": "1.5"}.get(key)
+                if scale:
+                    manual = snapshot(shell, url, out / (key + "-manual.png"), "--scale", scale)
+                    if refit.tobytes() != manual.tobytes():
+                        raise RuntimeError(f"{key}: reading and manual reflow differ")
             score = similarity(pixels(refs.read(key + ".png")), image)
             if not any(lo != hi for lo, hi in image.getextrema()):
                 raise RuntimeError(f"{key}: blank viewport")
@@ -39,6 +56,8 @@ def capture(shell, out):
             print(key, score, flush=True)
     (out / "scores.json").write_text(json.dumps(scores, indent=2) + "\n")
     bad = [k for k, v in scores.items() if v < max(MIN_SCORE, baseline[k]["score"] - MARGIN)]
+    if changed != ["033", "046"]:
+        raise SystemExit(f"review changed reading reflows: {changed}")
     if bad:
         raise SystemExit(f"isolated screenshot regressions: {bad}")
 

@@ -12,7 +12,7 @@ browsing safety remain unverified.
 | Transitions and animations | [Animation and compositor coverage](design/GPU_COMPOSITOR.md#transform-and-opacity-animation) | CSS transitions, keyframes, document timeline and independent transform and opacity layers. |
 | Inline SVG | [SVG subset](../crates/lode-svg/README.md) | Bounded inline snapshots, including icons. No interactive SVG document. |
 | Off-thread GPU scrolling | [Recorded GPU measurements](design/GPU_COMPOSITOR.md) | Integrated Intel GPU, main thread held, 60 Hz on 98/98 scrollable desktop and 100/100 mobile views. Separate from the CPU sandbox replay. |
-| 80 usable pages out of 100 | [Per-page observations](../tests/sites/m5-review.csv) | 100 completed tasks and 100 passing visual scores. 98 also passed the initial viewport review. |
+| 80 usable pages out of 100 | [Per-page observations](../tests/sites/m5-review.csv) | 100 completed tasks and 100 passing visual scores. 98 passed visual review at default zoom, 100 with reading reflow. |
 
 ## Corpus review, 2026-12-21
 
@@ -37,6 +37,27 @@ especially on Jekyll, PostgreSQL and Django. The product examples have
 placeholder photography. The [archive](../tests/sites/README.md) removes
 most site scripts, and many tasks check a local action such as typing or
 reaching an article section. Recheck the images when inputs change.
+
+## Reading reflow, 2026-12-21
+
+**100/100 first viewports were readable with reading reflow enabled.**
+The default remains 98/100. Both passes used the same archived pages,
+scripts, 800 × 600 device pixels, base scale 1 and Linux sandbox. Default
+captures matched the earlier review byte for byte. Of the 100 captures
+made with `--readable`, 98 were identical to the defaults. Visual review
+of the other two confirmed the following changes.
+
+- **033 at 110%**. The phones disappear at the narrower CSS viewport.
+  “Designed for engineers”, the subheading and both links are unobstructed.
+- **046 at 150%**. The missing logo's label and navigation stack above the
+  full introduction. The logo asset remains absent.
+
+Each new image also matched a separate manual scale capture pixel for
+pixel. CI checks the set of changed pages and those pixel comparisons.
+The [CSV](../tests/sites/m5-review.csv) keeps both reviews separate.
+Scores and interactive tasks are still measured at default zoom. A narrower
+layout can collapse navigation or hide a search field. No claim is made
+about input coverage at the adjusted zoom.
 
 ## Additional flows
 

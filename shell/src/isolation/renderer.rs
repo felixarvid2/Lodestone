@@ -401,7 +401,11 @@ impl Page {
                 ));
             }
         }
+        let mut reading = false;
         match cmd {
+            Message::FitReading if self.embedded.is_none() && !self.full => {
+                reading = self.view.fit_reading();
+            }
             Message::SetFocus(id) => {
                 self.view.select_remote(id).ok_or("stale focus target")?;
             }
@@ -414,7 +418,7 @@ impl Page {
                 return Ok((Message::Focused { id, exit }, vec![]));
             }
             Message::Survey if self.lock.remote || self.embedded.is_some() => {
-                let scale = self.size.scale;
+                let scale = self.view.effective_scale();
                 let allow_navigation = self.view.remote_navigation_unrestricted();
                 let list = self
                     .view
@@ -490,7 +494,11 @@ impl Page {
         }
         let status = self.view.pump(Instant::now());
         let link = self.lock.link.lock().unwrap().take();
-        let mut events = String::new();
+        let mut events = if reading {
+            format!("reading zoom: {}\n", self.view.zoom())
+        } else {
+            String::new()
+        };
         for e in self.view.drain_events() {
             if let ViewEvent::LoadFailed { ref error, .. } = e
                 && link.is_none()
