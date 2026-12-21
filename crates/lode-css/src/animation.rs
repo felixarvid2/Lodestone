@@ -192,6 +192,7 @@ pub fn serialize_keyframes_name(name: &str) -> Option<String> {
     (name.len() <= 1024).then(|| Part::Name(Some(Arc::from(name))).css())
 }
 
+/// Parse the prelude and block contents of one `@keyframes` rule.
 pub(crate) fn keyframes(
     prelude: &[Token],
     body: &[Token],
@@ -538,7 +539,7 @@ pub enum ScrollScroller {
 }
 
 /// One `view-timeline-inset` value (CSS Scroll-driven Animations 1 §3.1).
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum ViewTimelineInsetValue {
     /// No inset on this side.
     #[default]
@@ -625,7 +626,7 @@ impl AnimationRangeName {
 }
 
 /// One `animation-range-start` / `animation-range-end` value.
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum AnimationRange {
     /// The initial value: start of `cover` for a range start, end of `cover` for a range end.
     #[default]
@@ -949,11 +950,8 @@ fn parse_timeline(c: &[Token]) -> Option<AnimationTimeline> {
                 if scroller.replace(s).is_some() {
                     return None;
                 }
-            } else {
-                let a = parse_axis_word(&k)?;
-                if axis.replace(a).is_some() {
-                    return None;
-                }
+            } else if axis.replace(parse_axis_word(&k)?).is_some() {
+                return None;
             }
         }
         return Some(AnimationTimeline::Scroll {
@@ -1102,11 +1100,10 @@ fn parse_name(toks: &[Token]) -> Option<Vec<Option<Arc<str>>>> {
             };
             if s.eq_ignore_ascii_case("none") {
                 Some(None)
-            } else if s.len() > 256
-                || matches!(
-                    s.to_ascii_lowercase().as_str(),
-                    "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "default"
-                )
+            } else if matches!(
+                s.to_ascii_lowercase().as_str(),
+                "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "default"
+            ) || s.len() > 256
             {
                 None
             } else {
@@ -1860,7 +1857,7 @@ fn range_progress(
 ) -> Option<f32> {
     let s = range_point(start, false, spans)?;
     let e = range_point(end, true, spans)?;
-    if s.is_nan() || e.is_nan() || e <= s || !offset.is_finite() {
+    if e <= s || !offset.is_finite() || s.is_nan() || e.is_nan() {
         return None;
     }
     Some(((offset - s) / (e - s)).clamp(0.0, 1.0))

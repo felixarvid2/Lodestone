@@ -231,6 +231,24 @@ impl View {
                 cursor: Cursor::Default,
             });
         }
+        if x.is_finite()
+            && y.is_finite()
+            && let Some((element, node)) = self.embedded_capture()
+        {
+            return Some(Target {
+                element,
+                local: (x, y),
+                link: None,
+                frame: Some(FramePoint {
+                    path: vec![element],
+                    node,
+                    client: (x, y),
+                }),
+                frame_link: None,
+                in_frame: true,
+                cursor: Cursor::Default,
+            });
+        }
         let (element, local, text) = self.locate(x, y)?;
         // A point in a frame belongs to the frame's document, never to a link around the iframe.
         let inside = page.subframes.inside(element, local);

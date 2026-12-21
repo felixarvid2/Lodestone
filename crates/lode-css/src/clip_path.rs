@@ -252,10 +252,8 @@ fn position_parts(parts: &[&[Token]]) -> Option<(Lp, Lp)> {
 
 /// A `<coordinate-pair>`: exactly two `<length-percentage>` values (no keywords).
 fn coordinate_pair(parts: &[&[Token]]) -> Option<(Lp, Lp)> {
-    if parts.len() != 2 {
-        return None;
-    }
-    Some((parse_lp(parts[0], true)?, parse_lp(parts[1], true)?))
+    let [x, y] = parts else { return None };
+    Some((parse_lp(x, true)?, parse_lp(y, true)?))
 }
 
 /// An axis value for `hline`/`vline`: a `<length-percentage>` or an axis keyword.

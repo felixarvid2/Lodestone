@@ -281,7 +281,6 @@ fn splittable(b: &LayoutBox, depth: usize) -> bool {
 /// whether the content ends with a forced and / or avoided break after it (a `break-after` on
 /// the last child, or in its subtree under its `break-inside`), so that the next sibling
 /// outside the box starts a new column or avoids a break.
-#[allow(clippy::too_many_arguments)]
 fn collect(
     lines: &[LineBox],
     children: &[LayoutBox],
@@ -289,8 +288,7 @@ fn collect(
     top: f32,
     acc: &mut Collect,
     avoid_inside: bool,
-    orphans: usize,
-    widows: usize,
+    (orphans, widows): (usize, usize),
 ) -> (bool, bool) {
     let block = if lines.len() > 1 {
         let id = acc.line_blocks;
@@ -342,8 +340,7 @@ fn collect(
                 top,
                 acc,
                 avoid_inside || avoids_inside(c.style.break_inside),
-                c.style.orphans as usize,
-                c.style.widows as usize,
+                (c.style.orphans as usize, c.style.widows as usize),
             )
         } else {
             acc.leaf(bb.y + bb.height);
@@ -715,8 +712,7 @@ pub(crate) fn layout_columns(style: &ComputedStyle, input: Input) -> Output {
         input.top,
         &mut acc,
         false,
-        style.orphans as usize,
-        style.widows as usize,
+        (style.orphans as usize, style.widows as usize),
     );
     acc.trim_end();
     let (breaks, height) = plan(&input, style.column_fill, &acc.cands, acc.line_blocks);

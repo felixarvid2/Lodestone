@@ -289,8 +289,8 @@ fn service_rejects_foreign_requests_even_without_a_broker() {
 fn renderer_rejects_truncated_or_oversized_packets() {
     use lode_ipc::{Message, receive};
     for packet in [
-        &b"LD\0\x03\xff\xff\xff\xff"[..],
-        &b"LD\0\x03\x06\0\0\0\0\0\0\0\"Ti"[..],
+        &b"LD\0\x04\xff\xff\xff\xff"[..],
+        &b"LD\0\x04\x06\0\0\0\0\0\0\0\"Ti"[..],
     ] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_lode-shell"))
             .arg("--renderer-process")
@@ -838,4 +838,301 @@ fn script_focus_change_cannot_redirect_typing_across_processes() {
         .unwrap();
     advance(&mut s);
     assert_eq!(s.title, "ready");
+}
+
+// Test-only pipe for tests/sites/isolated.py. Only viewport input and a
+// numbered archive path cross it. There is no script evaluation IPC.
+#[test]
+#[ignore = "requires tests/sites/isolated.py and a loopback archive"]
+fn corpus_input() {
+    use lode_ipc::{Input, Message};
+    let port: u16 = std::env::var("LODE_CORPUS_PORT").unwrap().parse().unwrap();
+    let mut session = None;
+    eprintln!("M5 READY");
+    for line in std::io::stdin().lock().lines() {
+        let line = line.unwrap();
+        let fields: Vec<_> = line.split_whitespace().collect();
+        if let ["open", path] = fields.as_slice() {
+            assert!(
+                *path == "search" || (path.len() == 3 && path.bytes().all(|b| b.is_ascii_digit()))
+            );
+            let url =
+                lodestone::Url::parse(&format!("http://127.0.0.1:{port}/{path}.html")).unwrap();
+            let settings = broker::Settings {
+                executable: env!("CARGO_BIN_EXE_lode-shell").into(),
+                size: lode_ipc::Size {
+                    width: 800,
+                    height: 600,
+                    scale: 1.,
+                },
+                remote: true,
+                scripts: true,
+                events: true,
+                window: false,
+                full: false,
+                network: true,
+            };
+            session = Some(
+                broker::Session::new(broker::Source::remote(url, true).unwrap(), settings).unwrap(),
+            );
+        } else {
+            let s = session.as_mut().unwrap();
+            let point = |n: &str, max: u16| {
+                let v: u16 = n.parse().unwrap();
+                assert!(v < max);
+                f32::from(v)
+            };
+            let mut input = |event| s.step(Message::Input(event)).unwrap();
+            match fields.as_slice() {
+                ["key", key] => {
+                    for pressed in [true, false] {
+                        input(Input::Key {
+                            key: key.to_string(),
+                            modifiers: 0,
+                            pressed,
+                        });
+                    }
+                }
+                ["copy"] => {
+                    for pressed in [true, false] {
+                        input(Input::Key {
+                            key: "c".into(),
+                            modifiers: 1,
+                            pressed,
+                        });
+                    }
+                }
+                ["text", text] => input(Input::Text(text.to_string())),
+                ["wheel", dy] => {
+                    let delta: i16 = dy.parse().unwrap();
+                    assert!((-600..=600).contains(&delta));
+                    input(Input::Wheel(400., 300., 0., f32::from(delta)));
+                }
+                ["move", x, y] => input(Input::Move(point(x, 800), point(y, 600))),
+                [op @ ("down" | "up"), x, y] => input(Input::Button {
+                    x: point(x, 800),
+                    y: point(y, 600),
+                    down: *op == "down",
+                    button: 0,
+                    modifiers: 0,
+                }),
+                _ => panic!("unexpected corpus command"),
+            }
+        }
+        let s = session.as_mut().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        s.step(Message::Tick).unwrap();
+        while s.pending {
+            assert!(std::time::Instant::now() < deadline, "load timeout");
+            std::thread::sleep(Duration::from_millis(5));
+            s.step(Message::Tick).unwrap();
+        }
+        eprintln!("M5 READY");
+    }
+}
+
+#[test]
+fn captured_mouse_follows_the_press_outside_the_surface_until_release() {
+    use lode_ipc::{Input, Message};
+    let child = fixture(
+        r#"<body style="margin:0;height:100vh"><script>
+        document.onpointerdown=e=>{document.body.setPointerCapture(e.pointerId)};
+        document.onpointermove=e=>{if(e.clientX>=90)parent.postMessage('move','*')};
+        document.onpointerup=e=>{if(e.clientX>=90)parent.postMessage('up','*')};
+        document.onlostpointercapture=()=>parent.postMessage('lost','*');
+    </script>"#
+            .into(),
+    );
+    let mut s = remote(fixture(format!(
+        r#"{}<script>
+         onmessage=e=>document.title+=e.data;
+         onpointermove=()=>document.title+='owner';
+    </script>"#,
+        embed(&child, "")
+    )));
+    advance(&mut s);
+    s.frame().unwrap();
+    let button = |x, down| {
+        Message::Input(Input::Button {
+            x,
+            y: 18.,
+            down,
+            button: 0,
+            modifiers: 0,
+        })
+    };
+    s.step(button(25., true)).unwrap();
+    s.step(Message::Input(Input::Move(108., 18.))).unwrap();
+    s.step(button(108., false)).unwrap();
+    advance(&mut s);
+    assert_eq!(s.title, "moveuplost");
+    s.step(Message::Input(Input::Move(109., 18.))).unwrap();
+    advance(&mut s);
+    assert_eq!(s.title, "moveuplostowner");
+}
+
+fn routes(responses: Vec<(&'static str, String)>) -> lodestone::Url {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = lodestone::Url::parse(&format!("http://{}/", server.local_addr().unwrap())).unwrap();
+    std::thread::spawn(move || {
+        for (path, response) in responses {
+            let (mut stream, _) = server.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut lines = BufReader::new(&stream).lines();
+            assert_eq!(
+                lines.next().unwrap().unwrap(),
+                format!("GET {path} HTTP/1.1")
+            );
+            for line in lines {
+                let line = line.unwrap();
+                if line.is_empty() {
+                    break;
+                }
+                assert!(!line.to_ascii_lowercase().starts_with("referer:"));
+            }
+            write!(stream, "HTTP/1.1 {response}").unwrap();
+        }
+    });
+    url
+}
+fn response(html: &str) -> String {
+    format!(
+        "200 OK\r\nConnection: close\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{html}",
+        html.len()
+    )
+}
+fn redirect(path: &str) -> String {
+    format!("302 Found\r\nLocation: {path}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+}
+#[test]
+fn remote_form_and_redirect_stay_on_the_child_origin() {
+    let child = routes(vec![
+        ("/", redirect("/search")),
+        (
+            "/search",
+            response(
+                r#"<body style="margin:0;background:lime"><form action="/find">
+        <input type=hidden name=q value=docs><button style="width:60px;height:40px">Go</button></form>"#,
+            ),
+        ),
+        ("/find?q=docs", redirect("/result")),
+        (
+            "/result",
+            response(
+                r#"<body style="background:blue"><script>
+          document.onclick=()=>parent.postMessage('result','*')
+        </script>"#,
+            ),
+        ),
+    ]);
+    let mut s = remote(fixture(format!(
+        "{}<script>onmessage=e=>document.title=e.data</script>",
+        embed(&child, "")
+    )));
+    advance(&mut s);
+    assert_eq!(pixel(&s.frame().unwrap(), 90, 55), [0, 255, 0, 255]);
+    press(&mut s, 25., 25.);
+    assert_eq!(pixel(&s.frame().unwrap(), 90, 55), [0, 0, 255, 255]);
+    press(&mut s, 25., 25.);
+    assert_eq!(s.title, "result");
+}
+#[test]
+fn remote_redirect_cannot_change_origin_or_bypass_ancestor_policy() {
+    let sink = TcpListener::bind("127.0.0.1:0").unwrap();
+    sink.set_nonblocking(true).unwrap();
+    let child = routes(vec![(
+        "/",
+        redirect(&format!("http://{}/leak", sink.local_addr().unwrap())),
+    )]);
+    let mut s = remote(fixture(embed(&child, "")));
+    advance(&mut s);
+    assert_eq!(
+        sink.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    for header in [
+        "X-Frame-Options: DENY",
+        "Content-Security-Policy: frame-ancestors 'none'",
+    ] {
+        let child = routes(vec![
+            ("/", redirect("/private")),
+            (
+                "/private",
+                response("<body style='background:red'>").replacen(
+                    "200 OK",
+                    &format!("200 OK\r\n{header}"),
+                    1,
+                ),
+            ),
+        ]);
+        let mut s = remote(fixture(embed(&child, "")));
+        advance(&mut s);
+        assert_ne!(pixel(&s.frame().unwrap(), 15, 15), [255, 0, 0, 255]);
+    }
+}
+
+#[test]
+fn script_focus_revokes_child_before_any_new_keystroke() {
+    let child = fixture(
+        r#"<body style="margin:0"><input style="width:60px"
+        onfocus="parent.postMessage('ready','*')" onblur="parent.postMessage('blur','*')">"#
+            .into(),
+    );
+    let mut s = remote(fixture(format!(
+        r#"{}<input id=local><script>
+      onmessage=e=>{{
+        if(e.data==='ready')document.getElementById('local').focus();
+        if(e.data==='blur')document.title=document.activeElement.id;
+      }}
+    </script>"#,
+        embed(&child, "")
+    )));
+    advance(&mut s);
+    s.frame().unwrap();
+    press(&mut s, 24., 18.);
+    advance(&mut s);
+    assert_eq!(s.title, "local");
+}
+
+#[test]
+fn child_form_stays_subject_to_sandbox_csp_and_get_only_transport() {
+    for (attrs, headers, method) in [
+        ("sandbox='allow-scripts'", "", "get"),
+        ("", "Content-Security-Policy: form-action 'none'\r\n", "get"),
+        ("", "", "post"),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url =
+            lodestone::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = listener.try_clone().unwrap();
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            for line in BufReader::new(&stream).lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            let html = format!(
+                r#"<body style="margin:0;background:lime"><form method="{method}" action="/forbidden"><button style="width:60px;height:40px">Go</button></form>"#
+            );
+            write!(
+                stream,
+                "HTTP/1.1 {}",
+                response(&html).replacen("200 OK\r\n", &format!("200 OK\r\n{headers}"), 1)
+            )
+            .unwrap();
+        });
+        let mut s = remote(fixture(embed(&url, attrs)));
+        advance(&mut s);
+        assert_eq!(pixel(&s.frame().unwrap(), 90, 55), [0, 255, 0, 255]);
+        worker.join().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        press(&mut s, 25., 25.);
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
 }

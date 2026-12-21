@@ -64,7 +64,7 @@ lists, float clearance and closed disclosure margins raised it to 97 of 100.
 line in the Rust Book. On Jekyll the fallback icon and alternative text now
 wrap within the avatar box and the showcase grid fits two columns. With
 identical inputs mean similarity rose from 92.65 to 93.66. Scores improved on
-24 pages and held steady on 76. Manual usability remains unmeasured.
+24 pages and held steady on 76. See the [separate M5 review](../../docs/M5_VERIFICATION.md) for readability.
 
 | Page | Previous | Current |
 | --- | ---: | ---: |
@@ -110,10 +110,43 @@ Enter. The harness reads the DOM for targets and assertions.
 - Try an invalid email in the Bootstrap sign-in example, correct it, toggle
   the checkbox and check that only the valid form emits a submit event.
 - Follow Jekyll links from News to Docs and back.
+- Check the product title and sale price, scroll to the quantity field, enter
+  three and check the value on the Add to cart click. The observer stops
+  at the button. The example has no cart backend.
 
 The local index is only served for these workflows. It has no remote search
 backend. A submit listener cancels the Bootstrap request after validation.
 These tests do not check authentication, external services or live websites.
+
+## Linux sandbox replay
+
+After building lode-webdriver, run the following from the repository root
+on Linux x86-64 or AArch64. The test binary uses the same shell broker as
+the window and launches the real renderer and network service.
+
+```sh
+cargo test --locked --release -p lode-shell --test isolated --no-run --message-format=json > target/isolated.jsonl
+test_binary=$(jq -ser '[.[] | select(.target.name=="isolated" and .executable!=null) | .executable] | select(length==1) | .[0]' target/isolated.jsonl)
+python -B tests/sites/isolated.py --shell target/release/lode-shell \
+  --webdriver target/release/lode-webdriver --test-binary "$test_binary"
+```
+
+The screenshot pass uses untouched archives and requires seccomp, nonblank
+800 × 600 output, the same Chromium score threshold and the existing per-page
+regression margin. The shell waits for pending resources before capture.
+The second pass collects the expressions in the authored tests on WebDriver.
+Only those fixed functions are appended to the in-memory local copies. A
+private-use key selects each probe and a console message carries its result.
+No script evaluation endpoint is added to the shell. Probe key events can
+affect activation, so these checks cannot establish user-activation security.
+The local driver sends pointer and keyboard input through the broker, checks
+the selection via a copy request without touching the clipboard and requires
+the same task outcomes. The test-only pipe waits up to ten seconds for
+pending resources per step. Only use the reviewed corpus with this harness.
+
+Scores, PNGs and both input reports go to `site-results/isolated`. The
+[review CSV](m5-review.csv) records a separate inspection of the first
+viewport. It is not a script that assigns readability from a similarity score.
 
 ## Interaction coverage
 

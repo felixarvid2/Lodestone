@@ -327,6 +327,10 @@ pub(crate) struct FrameRun {
 }
 
 impl FrameScript {
+    pub(crate) fn mouse_capture(&self) -> Option<NodeId> {
+        self.host.el.as_ref()?.js().pointer_override(1)
+    }
+
     /// The form submission the frame's scripts queued, if any.
     pub(crate) fn take_submit(&self) -> Option<crate::submit::Plan> {
         self.host.navigation.as_ref()?.take_submit()

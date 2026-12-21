@@ -2748,10 +2748,10 @@ pub struct Transitions {
     /// By element, and by generated box.
     records: HashMap<Target, Rec>,
     animations: keyframes::Animations,
-    overrides: Overrides,
+    transition_values: Overrides,
     /// Scroll-driven animation values, merged under the transition overrides.
     scroll: Overrides,
-    /// `scroll` with `overrides` merged on top, returned by [`Transitions::overrides`].
+    /// `scroll` with `transition_values` merged on top, returned by [`Transitions::overrides`].
     merged: Overrides,
     running: usize,
     events: Vec<TransitionEvent>,
@@ -2776,8 +2776,7 @@ impl Transitions {
     }
 
     /// The current animated values (scroll-driven animations under transitions), for the
-    /// cascade. Returns the merged map on purpose, not the `overrides` field alone.
-    #[allow(clippy::misnamed_getters)]
+    /// cascade.
     pub fn overrides(&self) -> &Overrides {
         &self.merged
     }
@@ -2785,7 +2784,7 @@ impl Transitions {
     /// Rebuilds the merged overrides after either map changed.
     fn rebuild_merged(&mut self) {
         self.merged = self.scroll.clone();
-        self.merged.extend(&self.overrides);
+        self.merged.extend(&self.transition_values);
     }
 
     /// Replaces the scroll-driven animation overrides; returns whether they changed.
@@ -2868,7 +2867,7 @@ impl Transitions {
     pub fn clear_for_first_style(&mut self) {
         self.records.clear();
         self.animations = keyframes::Animations::default();
-        self.overrides = Overrides::default();
+        self.transition_values = Overrides::default();
         self.rebuild_merged();
         self.running = 0;
         self.events.clear();
@@ -2894,11 +2893,13 @@ impl Transitions {
         self.records.retain(|(id, _), _| doc.contains(*id));
         let after: usize = self.records.values().map(Rec::count).sum();
         self.running -= before - after;
-        self.overrides
+        self.transition_values
             .variables
             .retain(|(id, _), _| doc.contains(*id));
-        self.overrides.map.retain(|id, _| doc.contains(*id));
-        self.overrides.pseudo.retain(|(id, _), _| doc.contains(*id));
+        self.transition_values.map.retain(|id, _| doc.contains(*id));
+        self.transition_values
+            .pseudo
+            .retain(|(id, _), _| doc.contains(*id));
         self.scroll.map.retain(|id, _| doc.contains(*id));
         self.scroll.pseudo.retain(|(id, _), _| doc.contains(*id));
         self.rebuild_merged();
@@ -2933,11 +2934,11 @@ impl Transitions {
             .map(|v| (v.prop.0.clone(), v.current.clone()))
             .collect();
         if !animations.is_empty() || !transitions.is_empty() {
-            self.overrides
+            self.transition_values
                 .variables
                 .insert(t, (animations, transitions));
         } else {
-            self.overrides.variables.remove(&t);
+            self.transition_values.variables.remove(&t);
         }
         let mut values = self
             .animations
@@ -2955,7 +2956,7 @@ impl Transitions {
                 }
             }
         }
-        self.overrides
+        self.transition_values
             .set(t, (!values.is_empty()).then_some(values));
         self.rebuild_merged();
     }
