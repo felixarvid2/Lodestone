@@ -276,7 +276,8 @@ fn frames_where(
         .map(|b| (b, None, false, Point::default()))
         .collect();
     while let Some((b, clip, transformed, frame)) = stack.pop() {
-        let transformed = transformed || !b.style.transform.is_empty();
+        let transformed =
+            transformed || !b.style.transform.is_empty() || b.style.perspective.is_some();
         if let Some((node, port)) = pick(b, frame) {
             out.insert(
                 node,

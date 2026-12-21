@@ -211,6 +211,17 @@ impl SCalc {
         }
     }
 
+    /// Whether every non-negative value of the units makes this expression negative: a
+    /// constant part below zero with no positive unit coefficient (so a negative length
+    /// written as `calc(-10px)` is rejected at parse time).
+    pub(crate) fn definitely_negative(&self) -> bool {
+        if !self.is_plain() {
+            return false;
+        }
+        let c = self.value.coefs();
+        c[0] < 0.0 && c[1..15].iter().all(|v| *v <= 0.0)
+    }
+
     /// The single coefficient this expression equals, when it is that simple.
     pub(crate) fn single_unit(&self) -> Option<(usize, f64)> {
         if !self.is_plain() || self.value.sz != 0.0 {

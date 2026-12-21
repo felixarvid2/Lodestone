@@ -4421,11 +4421,11 @@ fn transform_invalid_values_are_dropped() {
         "rotate3d(1, 0, 0, 10deg, 1)",
         "scale3d(1, 2)",
         "scaleZ(1px)",
-        "perspective(10px)",
-        // A perspective row is not supported.
-        "matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,2)",
-        "matrix3d(1,0,0,0,0,1,0,0,0,0,1,0.1,0,0,0,1)",
-        "matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0)",
+        "perspective()",
+        "perspective(10%)",
+        "perspective(-10px)",
+        "perspective(calc(-10px))",
+        "perspective(10px, 20px)",
         "translate()",
         "translate(1px, 2px, 3px)",
         "translate(10)",
@@ -8709,6 +8709,103 @@ fn transform_3d_functions_compute_to_matrix3d() {
 }
 
 #[test]
+fn perspective_functions_parse_and_compute() {
+    // `perspective(d)` computes to a matrix3d with the perspective row `-1/d`, clamped to 1px.
+    close(m3(&one("transform: perspective(200px)").transform), {
+        let mut m = [0.0; 16];
+        (m[0], m[5], m[10], m[11], m[15]) = (1.0, 1.0, 1.0, -0.005, 1.0);
+        m
+    });
+    close(m3(&one("transform: perspective(0.25px)").transform), {
+        let mut m = [0.0; 16];
+        (m[0], m[5], m[10], m[11], m[15]) = (1.0, 1.0, 1.0, -1.0, 1.0);
+        m
+    });
+    // A perspective row in matrix3d is kept as written.
+    let src = "matrix3d(1,0,0,0, 0,1,0,0, 0,0,1,0.001, 0,0,0,1)";
+    let m = m3(&one(&format!("transform: {src}")).transform);
+    assert_eq!(m[11], 0.001);
+    // The transform list matrix includes the perspective row in its resolved value.
+    let s = one("transform: perspective(200px) rotateY(45deg)");
+    let value =
+        lode_css::computed_property_value(&s, "transform", Some(&lode_css::UsedValues::default()))
+            .unwrap();
+    assert!(value.starts_with("matrix3d("), "{value}");
+}
+
+#[test]
+fn perspective_property_parses_and_is_not_inherited() {
+    assert_eq!(one("color: red").perspective, None);
+    assert_eq!(
+        one("color: red").perspective_origin,
+        TransformOrigin::CENTER
+    );
+    assert_eq!(one("perspective: none").perspective, None);
+    assert_eq!(one("perspective: 200px").perspective, Some(200.0));
+    assert_eq!(one("perspective: 2em").perspective, Some(32.0));
+    assert_eq!(one("perspective: 0px").perspective, Some(1.0));
+    assert_eq!(one("perspective: 0.25px").perspective, Some(1.0));
+    // Negative, percentage and malformed values are invalid.
+    for bad in [
+        "-1px",
+        "10%",
+        "calc(-10px)",
+        "auto",
+        "200px 300px",
+        "",
+        "none 200px",
+    ] {
+        let s = one(&format!("perspective: 300px; perspective: {bad}"));
+        assert_eq!(s.perspective, Some(300.0), "{bad}");
+    }
+    // Not inherited; `inherit` copies the parent.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "perspective: 200px; perspective-origin: 10px 20px")],
+    );
+    let inner = el(&mut d, outer, "div", &[]);
+    let inh = el(
+        &mut d,
+        outer,
+        "div",
+        &[("style", "perspective: inherit; perspective-origin: inherit")],
+    );
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(outer).unwrap().perspective, Some(200.0));
+    assert_eq!(st.get(inner).unwrap().perspective, None);
+    assert_eq!(st.get(inh).unwrap().perspective, Some(200.0));
+    assert_eq!(
+        st.get(inh).unwrap().perspective_origin,
+        st.get(outer).unwrap().perspective_origin
+    );
+}
+
+#[test]
+fn perspective_origin_forms() {
+    let o = |v: &str| {
+        let s = one(&format!("perspective-origin: {v}"));
+        (s.perspective_origin.x, s.perspective_origin.y)
+    };
+    assert_eq!(o("left"), (pct_lp(0.0), pct_lp(50.0)));
+    assert_eq!(o("top"), (pct_lp(50.0), pct_lp(0.0)));
+    assert_eq!(o("10px 20px"), (px_lp(10.0), px_lp(20.0)));
+    assert_eq!(o("top left"), (pct_lp(0.0), pct_lp(0.0)));
+    for bad in ["", "left right", "10px 20px 30px", "bogus"] {
+        let s = one(&format!(
+            "perspective-origin: 1px 2px; perspective-origin: {bad}"
+        ));
+        assert_eq!(
+            (s.perspective_origin.x, s.perspective_origin.y),
+            (px_lp(1.0), px_lp(2.0)),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
 fn backface_visibility_parses_and_is_not_inherited() {
     assert!(!one("color: red").backface_hidden);
     assert!(one("backface-visibility: hidden").backface_hidden);
@@ -8738,5 +8835,10 @@ fn backface_visibility_is_reported_by_supports() {
     assert!(red("(backface-visibility: visible)"));
     assert!(!red("(backface-visibility: none)"));
     assert!(red("(transform: rotateY(10deg))"));
-    assert!(!red("(transform: perspective(10px))"));
+    assert!(red("(transform: perspective(10px))"));
+    assert!(red("(perspective: 200px)"));
+    assert!(red("(perspective: none)"));
+    assert!(red("(perspective-origin: left top)"));
+    assert!(!red("(perspective: -1px)"));
+    assert!(!red("(perspective-origin: 10px 20px 30px)"));
 }

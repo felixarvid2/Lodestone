@@ -1346,6 +1346,7 @@ impl Page {
         };
         let (mut list, hits) = lode_paint::build_display_list_with_layers(
             tree,
+            Some(&self.document),
             &self.images.backgrounds,
             &self.subframes.paint_map(),
             &self.sticky_shifts,
@@ -2505,6 +2506,7 @@ impl View {
         let paint = |tree: &lode_layout::LayoutTree, shifts| {
             lode_paint::build_display_list_with_layers(
                 tree,
+                Some(&page.document),
                 &Default::default(),
                 &Default::default(),
                 shifts,

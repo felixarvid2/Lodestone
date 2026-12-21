@@ -659,9 +659,9 @@ note = "Offscreen layers (32 deep, 2^27 px); on an inline element it is applied 
 demo = "effects"
 
 [[category.feature]]
-name = "Transforms (`transform`, `transform-origin`, `backface-visibility`)"
+name = "Transforms (`transform`, `transform-origin`, `perspective`, `perspective-origin`, `backface-visibility`)"
 status = "partial"
-note = "matrix, translate, scale, rotate, skew and the 3D functions (`translateZ()`, `translate3d()`, `scaleZ()`, `scale3d()`, `rotateX/Y/Z()`, `rotate3d()`, `matrix3d()` without a perspective row), composed in 4x4 and projected orthographically; `backface-visibility: hidden` hides a box whose own transform faces away; painted through an offscreen surface; creates a stacking context and a containing block for absolute/fixed boxes; no `perspective()` or `transform-style: preserve-3d`, 3D matrices do not interpolate, upscaled content is resampled"
+note = "matrix, translate, scale, rotate, skew, the 3D functions (`translateZ()`, `translate3d()`, `scaleZ()`, `scale3d()`, `rotateX/Y/Z()`, `rotate3d()`, `matrix3d()` with a perspective row) and `perspective()`, composed in 4x4 and projected orthographically or through a homography (bilinear per pixel, boxes with a corner on or behind the viewer plane paint nothing); `perspective` and `perspective-origin` on a parent apply to its direct children, create a stacking context and a containing block for absolute/fixed boxes; `backface-visibility: hidden` hides a box whose projected normal faces away; painted through an offscreen surface; no `transform-style: preserve-3d`, 3D matrices do not interpolate, upscaled content is resampled"
 demo = "layout"
 
 [[category.feature]]

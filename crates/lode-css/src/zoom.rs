@@ -476,6 +476,11 @@ impl ComputedStyle {
         }
         scale_lp(&mut s.transform_origin.x, zoom);
         scale_lp(&mut s.transform_origin.y, zoom);
+        if let Some(d) = &mut s.perspective {
+            *d = scale_len(*d, zoom);
+        }
+        scale_lp(&mut s.perspective_origin.x, zoom);
+        scale_lp(&mut s.perspective_origin.y, zoom);
         for f in &mut s.filter {
             scale_filter(f, zoom);
         }

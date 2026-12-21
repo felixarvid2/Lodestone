@@ -1870,16 +1870,26 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `transform` and `transform-origin` (2D): **Implemented** (not inherited). `matrix()`, `translate()`,
   `translateX/Y()`, `scale()`, `scaleX/Y()`, `rotate()`, `skew()`, `skewX/Y()`; angles in deg, rad, grad
   and turn; percentages in `translate` are of the border box; at most 32 functions per value. The 3D
-  functions `translateZ()`, `translate3d()`, `scaleZ()`, `scale3d()`, `rotateX/Y/Z()`, `rotate3d()`
-  and `matrix3d()` (CSS Transforms 2 §13; a zero `rotate3d()` axis is no rotation; a `matrix3d()` with
-  a perspective row is invalid) compute to a 4x4 `matrix3d()` and are composed in 4x4 before the
-  painter projects orthographically (z dropped: no foreshortening); 3D matrices do not interpolate
-  (a transition or animation between them is discrete). `perspective()`, `transform-style:
-  preserve-3d` and the individual `translate`/`rotate`/`scale` properties are unsupported (invalid or
-  ignored). `backface-visibility: visible | hidden` (not inherited): a `hidden` box whose own
-  transform has a negative xy determinant (`rotateY(180deg)`, `rotateX(180deg)`, also `scaleX(-1)`)
-  paints nothing, nor does anything in it; **deviation:** ancestors' transforms do not count (no
-  `preserve-3d`, so each box is flattened), and an edge-on box paints nothing anyway.
+  functions `translateZ()`, `translate3d()`, `scaleZ()`, `scale3d()`, `rotateX/Y/Z()`, `rotate3d()`,
+  `matrix3d()` (CSS Transforms 2 §13; a zero `rotate3d()` axis is no rotation) and `perspective()`
+  (distance clamped to at least 1px; negative, percentage and malformed values invalid) compute to a
+  4x4 `matrix3d()` and are composed in 4x4 before projecting; 3D matrices do not interpolate (a
+  transition or animation between them is discrete). When the plane `z = 0` projects without a
+  perspective row the painter projects orthographically (z dropped); with a perspective row (or a
+  parent's `perspective`, a length clamped to at least 1px, not inherited) it composites the box's
+  offscreen surface through a homography: bilinear sampling of premultiplied pixels at destination
+  pixel centres through the inverse homography, bounded by `MAX_TRANSFORM_PIXELS` source and
+  destination pixels. A box with a corner on or behind the viewer plane (`w <= 0`) paints nothing.
+  `perspective` and `perspective-origin` (one or two position values, initial `50% 50%`) apply to
+  the direct children of the element (not its own background or content), create a stacking context
+  and the containing block of absolute and fixed descendants. `transform-style: preserve-3d` and the
+  individual `translate`/`rotate`/`scale` properties are unsupported (invalid or ignored).
+  `backface-visibility: visible | hidden` (not inherited): a `hidden` box whose projected normal has
+  a negative z component (`rotateY(180deg)`, `rotateX(180deg)`, `scaleX(-1)`, also through a
+  perspective row; the inverse-transpose normal) paints nothing, nor does anything in it.
+  **Deviation:** ancestors' transforms do not count (no `preserve-3d`, so each box is flattened
+  and a parent's `perspective` applies only to its direct children), and an edge-on box paints
+  nothing anyway.
   `transform-origin` takes one to three values (keywords, lengths, percentages; the z length is parsed
   and ignored) relative to the border box. Applies to block-level boxes and `inline-block`; non-replaced
   inline boxes ignore it. Painted by compositing an offscreen surface of the box and its descendants

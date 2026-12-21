@@ -377,7 +377,16 @@ pub(crate) fn parse_lp(toks: &[Token], allow_negative: bool) -> Option<Lp> {
 /// when `allow_negative`. A `calc()` that mixes in a percentage is rejected.
 pub(crate) fn parse_length_only(toks: &[Token], allow_negative: bool) -> Option<Lp> {
     let [tok] = toks else {
-        return parse_calc_lp(toks, false);
+        let lp = parse_calc_lp(toks, false)?;
+        let neg = match &lp {
+            Lp::Len(l) => l.is_negative(),
+            Lp::Percent(p) => *p < 0.0,
+            Lp::Calc(c) => c.definitely_negative(),
+        };
+        if neg && !allow_negative {
+            return None;
+        }
+        return Some(lp);
     };
     let l = parse_length(tok)?;
     if l.is_negative() && !allow_negative {

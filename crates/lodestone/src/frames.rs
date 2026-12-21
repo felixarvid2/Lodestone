@@ -4463,6 +4463,7 @@ impl FrameDoc {
         let tree = sticky.as_ref().unwrap_or(tree);
         (self.list, self.hits) = lode_paint::build_display_list_with_frames(
             tree,
+            Some(&self.document),
             &self.images.backgrounds,
             &self.frames.paint_map(),
         );

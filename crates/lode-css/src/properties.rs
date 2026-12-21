@@ -16,7 +16,7 @@ use crate::mask;
 use crate::object_view_box::{SpecViewBox, parse_view_box};
 use crate::parser::skip_block;
 use crate::tokenizer::Token;
-use crate::transform::{SpecFn, parse_transform, parse_transform_origin};
+use crate::transform::{SpecFn, parse_perspective_origin, parse_transform, parse_transform_origin};
 use crate::values::{
     ColorValue, Length, Lp, Lpa, components, finite, parse_calc_lp, parse_calc_number, parse_color,
     parse_length, parse_length_only, parse_lp, parse_lpa, parse_single_color,
@@ -303,6 +303,8 @@ pub(crate) enum Prop {
     WebkitTextStrokeColor,
     WebkitTextFillColor,
     PaintOrder,
+    Perspective,
+    PerspectiveOrigin,
     Zoom,
 }
 
@@ -563,6 +565,8 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::WebkitTextStrokeColor,
     Prop::WebkitTextFillColor,
     Prop::PaintOrder,
+    Prop::Perspective,
+    Prop::PerspectiveOrigin,
     Prop::Zoom,
 ];
 
@@ -1123,6 +1127,10 @@ pub(crate) enum Value {
     Transform(Vec<SpecFn>),
     /// `transform-origin` (x, y).
     TransformOrigin(Lp, Lp),
+    /// `perspective`: `None` for `none`, else the distance (non-negative length).
+    Perspective(Option<Length>),
+    /// `perspective-origin` (x, y).
+    PerspectiveOrigin(Lp, Lp),
     /// `filter` / `backdrop-filter`: empty for `none`.
     Filter(Vec<SpecFilter>),
     /// `mask-mode` layers.
@@ -2362,6 +2370,8 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "opacity" => vec![Prop::Opacity],
         "transform" => vec![Prop::Transform],
         "transform-origin" => vec![Prop::TransformOrigin],
+        "perspective" => vec![Prop::Perspective],
+        "perspective-origin" => vec![Prop::PerspectiveOrigin],
         "filter" => vec![Prop::Filter],
         "backdrop-filter" => vec![Prop::BackdropFilter],
         "clip-path" => vec![Prop::ClipPath],
@@ -6102,6 +6112,20 @@ fn parse_specified(
         "transform-origin" => {
             let (x, y) = parse_transform_origin(toks)?;
             spec(out, Prop::TransformOrigin, Value::TransformOrigin(x, y));
+        }
+        "perspective" => {
+            let v = match toks {
+                [Token::Ident(i)] if i.eq_ignore_ascii_case("none") => None,
+                _ => match parse_length_only(toks, false)? {
+                    Lp::Len(len) => Some(len),
+                    _ => return None,
+                },
+            };
+            spec(out, Prop::Perspective, Value::Perspective(v));
+        }
+        "perspective-origin" => {
+            let (x, y) = parse_perspective_origin(toks)?;
+            spec(out, Prop::PerspectiveOrigin, Value::PerspectiveOrigin(x, y));
         }
         "box-shadow" => spec(
             out,

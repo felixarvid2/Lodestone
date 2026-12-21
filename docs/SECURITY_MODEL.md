@@ -397,10 +397,18 @@ In place or being built:
   - `transform`: at most 32 functions per value (more makes the declaration invalid); a transform
     group's offscreen surface is limited to 2^25 pixels (larger groups paint nothing) and counts
     against the layer depth and pixel budget; matrices that are not finite, not invertible or have
-    entries beyond 1e7 (translation 1e9) paint nothing for the box. 3D functions compute to one
-    fixed-size 4x4 each (at most 64 after `translate3d()` splits in two), composed with 64
-    multiplications of 4x4 matrices per box; `backface-visibility` adds one such composition per
-    transformed box and no allocation.
+    entries beyond 1e7 (translation 1e9) paint nothing for the box. 3D functions and
+    `perspective()` compute to one fixed-size 4x4 each (at most 64 after `translate3d()` splits in
+    two), composed with 64 multiplications of 4x4 matrices per box; a parent's `perspective`
+    combines with each direct child's own 4x4; `backface-visibility` computes a 3x3 cofactor of
+    that matrix and no allocation. A projective transform group (`PushTransform3d`) allocates its
+    offscreen surface within the same `MAX_TRANSFORM_PIXELS` (2^25) and live-layer budget and
+    composites by scanning at most `MAX_TRANSFORM_PIXELS` destination pixels (each sampled with
+    one inverse homography and four texels, all in f64, clamped to the surface and the frame),
+    so a frame does at most two such scans per projective group and none crosses the viewer
+    plane (`w <= 0`) or has a non-finite or non-invertible homography.
+    `perspective` is clamped to 1px..1e7px; `perspective-origin` is two length-percentages
+    resolved against the border box.
   - `overflow-clip-margin`: the computed length is clamped to 1e7 px (non-negative, NaN is 0), so the
     grown clip rectangle and corner radii stay finite; no loops or allocation.
   - `word-spacing` (like `letter-spacing`): the computed length is clamped to +-1e9 px

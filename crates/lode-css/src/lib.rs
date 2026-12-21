@@ -2358,8 +2358,9 @@ pub enum TransformFunction {
     Rotate(f32),
     /// Degrees (x, y).
     Skew(f32, f32),
-    /// `matrix3d()` (CSS Transforms 2 §13), column-major with the last row `0 0 0 1`. The 3D
-    /// functions (`rotateX()`, `scale3d()`, `translateZ()`, ...) compute to this form.
+    /// `matrix3d()` (CSS Transforms 2 §13), column-major (its last row may be a perspective
+    /// row). The 3D functions (`rotateX()`, `scale3d()`, `translateZ()`, `perspective()`, ...)
+    /// compute to this form.
     Matrix3d([f32; 16]),
 }
 
@@ -3474,6 +3475,12 @@ pub struct ComputedStyle {
     pub animation: Option<Arc<AnimationStyle>>,
     /// `transform-origin` (not inherited).
     pub transform_origin: TransformOrigin,
+    /// `perspective` (CSS Transforms 2 §10): `None` for `none`, else the distance in px
+    /// (clamped to at least 1px, not inherited). Applies to the children of the element.
+    pub perspective: Option<f32>,
+    /// `perspective-origin` (CSS Transforms 2 §10): the origin of `perspective` relative
+    /// to the border box (not inherited). Initial `50% 50%`.
+    pub perspective_origin: TransformOrigin,
     /// `filter` (Filter Effects 1) as a list of functions applied in order; empty for `none`
     /// (not inherited). At most [`MAX_FILTER_FUNCTIONS`] entries.
     pub filter: Vec<FilterFunction>,
@@ -3923,6 +3930,8 @@ impl Default for ComputedStyle {
             transition: None,
             animation: None,
             transform_origin: TransformOrigin::CENTER,
+            perspective: None,
+            perspective_origin: TransformOrigin::CENTER,
             filter: Vec::new(),
             backdrop_filter: Vec::new(),
             clip_path: None,

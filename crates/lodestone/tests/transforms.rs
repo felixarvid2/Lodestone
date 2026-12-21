@@ -217,9 +217,12 @@ fn degenerate_and_invalid_transforms() {
     // skewX(90deg) has an infinite tangent: nothing paints either.
     let f = render(&page("transform:skewX(90deg)"));
     assert_eq!(count(&f, RED), 0);
-    // `perspective()` and malformed lists are invalid: the declaration is dropped.
+    // Malformed lists and invalid `perspective()` values are dropped.
     for bad in [
-        "perspective(100px)",
+        "perspective(10%)",
+        "perspective(-10px)",
+        "perspective(calc(-10px))",
+        "perspective(100px, 200px)",
         "translate3d(10px, 0, 50%)",
         "scale(1,2,3)",
         "rotate(10)",
@@ -229,6 +232,133 @@ fn degenerate_and_invalid_transforms() {
         assert_eq!(px(&f, 49, 70), WHITE, "{bad}");
         assert_eq!(px(&f, 91, 70), WHITE, "{bad}");
     }
+}
+
+#[test]
+fn perspective_foreshortens_a_rotated_card() {
+    // `perspective()` alone leaves the z = 0 plane unchanged.
+    let f = render(&page("transform:perspective(200px)"));
+    assert_eq!(px(&f, 52, 52), RED);
+    assert_eq!(px(&f, 48, 52), WHITE);
+    // rotateY(45deg) with perspective(200px): the right side turns away and is smaller,
+    // the left side comes closer and is larger (x ~54.8..83.2 instead of 55.9..84.1).
+    let f = render(&page("transform:perspective(200px) rotateY(45deg)"));
+    assert_eq!(px(&f, 70, 70), RED);
+    assert_eq!(px(&f, 55, 70), RED);
+    assert_eq!(px(&f, 54, 70), WHITE);
+    assert_eq!(px(&f, 82, 70), RED);
+    assert_eq!(px(&f, 83, 70), WHITE);
+    assert_eq!(px(&f, 70, 52), RED);
+    // Without the perspective the projection is orthographic (x ~55.9..84.1).
+    let f = render(&page("transform:rotateY(45deg)"));
+    assert_eq!(px(&f, 55, 70), WHITE);
+    assert_eq!(px(&f, 83, 70), RED);
+    // A perspective distance below 1px is clamped to 1px, not rejected.
+    let f = render(&page("transform:perspective(0.25px) rotateY(1deg)"));
+    assert_eq!(px(&f, 70, 70), RED);
+}
+
+#[test]
+fn perspective_property_applies_to_children_only() {
+    // The `perspective` property on a parent foreshortens its transformed child.
+    let html = |p: &str, c: &str| {
+        format!(
+            "<!DOCTYPE html><style>body{{margin:0;background:#fff}}             #p{{position:relative;left:50px;top:50px;width:40px;height:40px;{p}}}             #b{{position:relative;width:40px;height:40px;background:red;{c}}}             </style><div id=p><div id=b></div></div>"
+        )
+    };
+    let f = render(&html("perspective:200px", "transform:rotateY(45deg)"));
+    assert_eq!(px(&f, 70, 70), RED);
+    assert_eq!(px(&f, 55, 70), RED);
+    assert_eq!(px(&f, 54, 70), WHITE);
+    assert_eq!(px(&f, 82, 70), RED);
+    assert_eq!(px(&f, 83, 70), WHITE);
+    // The parent's own background is not transformed by its `perspective` property.
+    let mut with_bg = html(
+        "perspective:200px;background:blue",
+        "transform:rotateY(45deg)",
+    );
+    with_bg = with_bg.replace(
+        "width:40px;height:40px;perspective",
+        "width:80px;height:80px;perspective",
+    );
+    let f = render(&with_bg);
+    assert_eq!(px(&f, 52, 52), BLUE);
+    // No perspective: orthographic.
+    let f = render(&html("", "transform:rotateY(45deg)"));
+    assert_eq!(px(&f, 55, 70), WHITE);
+    assert_eq!(px(&f, 83, 70), RED);
+    // `perspective-origin` moves the vanishing point.
+    let f = render(&html(
+        "perspective:200px;perspective-origin:left top",
+        "transform:rotateY(45deg)",
+    ));
+    assert_eq!(px(&f, 55, 70), WHITE);
+    assert_eq!(px(&f, 56, 70), RED);
+    assert_eq!(px(&f, 81, 70), RED);
+    assert_eq!(px(&f, 82, 70), WHITE);
+    assert_eq!(px(&f, 81, 60), RED);
+    // The child comes closer on the left (bigger) and goes away on the right (smaller).
+    assert_eq!(px(&f, 81, 89), WHITE);
+    assert_eq!(px(&f, 57, 91), RED);
+}
+
+#[test]
+fn perspective_applies_only_to_dom_children_of_the_perspective_box() {
+    const GREEN: [u8; 4] = [0, 255, 0, 255];
+    let html = |inner: &str| {
+        format!(
+            "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+             #outer{{position:relative;width:100px;height:100px;background:red;\
+             transform:scale(1);perspective:100px}}\
+             #inner{{position:fixed;left:0;top:0;width:100px;height:100px;background:#0f0;\
+             transform:translateZ(-100px)}}</style>\
+             <div id=outer>{inner}</div>"
+        )
+    };
+    // A direct DOM child of the perspective box is scaled by its translateZ.
+    let f = render(&html("<div id=inner></div>"));
+    assert_eq!(px(&f, 5, 5), RED);
+    assert_eq!(px(&f, 50, 50), GREEN);
+    // A fixed grandchild is reparented to the transformed containing block in layout, but
+    // perspective applies only to DOM children: it paints the full 100x100 box.
+    let f = render(&html("<div><div id=inner></div></div>"));
+    assert_eq!(px(&f, 5, 5), GREEN);
+    assert_eq!(px(&f, 95, 95), GREEN);
+}
+
+#[test]
+fn perspective_property_creates_a_containing_block() {
+    let f = render(
+        "<!DOCTYPE html><style>body{margin:0;background:#fff}         #p{margin:60px 0 0 60px;width:100px;height:100px;perspective:200px}         #a{position:absolute;left:10px;top:20px;width:20px;height:20px;background:red}         </style><div id=p><div id=a></div></div>",
+    );
+    assert_eq!(px(&f, 80, 90), RED);
+    assert_eq!(px(&f, 15, 25), WHITE);
+}
+
+#[test]
+fn backface_visibility_with_perspective_uses_the_projected_normal() {
+    for hidden in [
+        "transform:perspective(200px) rotateY(180deg);backface-visibility:hidden",
+        "transform:rotateY(180deg) perspective(200px);backface-visibility:hidden",
+        "transform:matrix3d(0.5,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1);backface-visibility:visible",
+    ] {
+        let f = render(&page(hidden));
+        if hidden.contains("visible") {
+            assert!(count(&f, RED) > 0, "{hidden}");
+        } else {
+            assert_eq!(count(&f, RED), 0, "{hidden}");
+        }
+    }
+    // A hidden child turned away under a parent's perspective is hidden.
+    let f = render(
+        "<!DOCTYPE html><style>body{margin:0;background:#fff}         #p{perspective:200px}         #b{width:40px;height:40px;background:red;transform:rotateY(180deg);            backface-visibility:hidden}</style><div id=p><div id=b></div></div>",
+    );
+    assert_eq!(count(&f, RED), 0);
+    // A box that crosses the viewer plane (a corner at w <= 0) paints nothing.
+    let f = render(
+        "<!DOCTYPE html><style>body{margin:0;background:#fff}         #b{position:absolute;left:0;top:0;width:200px;height:40px;background:red;            transform-origin:center;transform:perspective(50px) rotateY(80deg)}         </style><div id=b></div>",
+    );
+    assert_eq!(count(&f, RED), 0);
 }
 
 #[test]
@@ -419,6 +549,10 @@ fn hostile_3d_transforms_do_not_panic() {
         "scale3d(1e38,1e38,1e38)",
         "translate3d(1e30px,1e30px,1e30px)",
         "rotateY(1e30deg) rotateX(-1e30deg)",
+        "perspective(1e30px) rotateY(45deg)",
+        "perspective(1px) rotateY(89.9deg)",
+        "matrix3d(1,0,0,0.001,0,1,0,0.001,0,0,1,0,0,0,0,1)",
+        "perspective(100px) matrix3d(1e30,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1)",
     ] {
         render(&page(&format!("transform:{t};backface-visibility:hidden")));
     }

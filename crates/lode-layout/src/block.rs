@@ -1017,6 +1017,7 @@ fn geometry(
     let transformed = !style.transform.is_empty()
         || !style.filter.is_empty()
         || !style.backdrop_filter.is_empty()
+        || style.perspective.is_some()
         || style.content_visibility != lode_css::ContentVisibility::Visible;
     g.claims = match flow {
         // The root element is a containing block when it is positioned (CSS 2.1 §10.1).

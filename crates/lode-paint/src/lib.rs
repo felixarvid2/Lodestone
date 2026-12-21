@@ -12,11 +12,15 @@
 //! layer applies to that layer's content. Display-list building also drops items wholly
 //! outside the open clips.
 //!
-//! Transforms: a box with a 2D `transform` is wrapped in `PushTransform`/`PopTransform`. The
-//! rasterizer paints the group untransformed into an offscreen surface (so text, clips and
-//! nested groups work unchanged) and composites it with the matrix; clips of ancestors apply
-//! to the composited result. The group counts as a stacking context: it paints as one unit at
-//! the box's place in tree order. See [`transform`] for the matrix maths and its limits.
+//! Transforms: a box with a 2D `transform` is wrapped in `PushTransform`/`PopTransform`; a
+//! transform with a perspective row (or a direct child of a `perspective` element) is wrapped
+//! in `PushTransform3d`/`PopTransform` with a homography. The rasterizer paints the group
+//! untransformed into an offscreen surface (so text, clips and nested groups work unchanged)
+//! and composites it with the matrix (or samples it per destination pixel bilinearly through
+//! the inverse homography); clips of ancestors apply to the composited result. A box with a
+//! corner on or behind the viewer plane paints nothing. The group counts as a stacking
+//! context: it paints as one unit at the box's place in tree order. See [`transform`] for
+//! the matrix maths and its limits.
 //!
 //! Filters: a box with a `filter` is wrapped in `PushFilter`/`PopFilter` (innermost of its opacity
 //! layer and transform group, so the filter runs in the box's own coordinates). The rasterizer
@@ -603,8 +607,21 @@ pub enum DisplayItem {
         bounds: Rect,
         matrix: [f32; 6],
     },
-    /// Ends the innermost open [`DisplayItem::PushTransform`] (or layer: groups share one
-    /// stack, and lists built by [`build_display_list`] nest them properly).
+    /// Starts a projective transform group: like [`DisplayItem::PushTransform`], but its
+    /// matrix is a homography (`[a, b, c, d, e, f, g, h, i]`, row-major) mapping local
+    /// document px to document px with `(x', y') = ((a x + b y + c) / w, (d x + e y + f) / w)`,
+    /// `w = g x + h y + i`. Points with `w <= 0` are on or behind the viewer plane and paint
+    /// nothing; a box with a corner on or behind it paints nothing. The rasterizer samples
+    /// the offscreen surface per pixel (bilinearly, premultiplied) inside the visible region,
+    /// bounded by [`MAX_TRANSFORM_PIXELS`] source pixels and the same number of destination
+    /// pixels per group. Ends with [`DisplayItem::PopTransform`].
+    PushTransform3d {
+        bounds: Rect,
+        matrix: [f32; 9],
+    },
+    /// Ends the innermost open [`DisplayItem::PushTransform`] or
+    /// [`DisplayItem::PushTransform3d`] (or layer: groups share one stack, and lists built
+    /// by [`build_display_list`] nest them properly).
     PopTransform,
     /// Starts a `position: fixed` group: everything painted until the matching
     /// [`DisplayItem::PopFixed`] is positioned relative to the viewport, not the page (CSS
@@ -901,6 +918,22 @@ struct ListBuilder {
 /// element with an `outline`) in one display list; later fragments get no outline.
 pub const MAX_INLINE_OUTLINES: usize = 4096;
 
+/// The matrix of a transform group for hit testing.
+#[derive(Copy, Clone)]
+enum HitTransform {
+    Affine([f32; 6]),
+    Projective([f32; 9]),
+}
+
+impl HitTransform {
+    fn bounds_rect(self, rect: Rect) -> Option<Rect> {
+        match self {
+            HitTransform::Affine(m) => transform::Matrix::from_f32(m).bounds_rect(rect),
+            HitTransform::Projective(m) => transform::Homography::from_f32(m).bounds_rect(rect),
+        }
+    }
+}
+
 impl ListBuilder {
     /// Records the area `rect` (rounded by `radii`) of `node` as a hit target at the current
     /// paint position. Empty and non-finite areas are skipped.
@@ -1115,6 +1148,24 @@ impl ListBuilder {
         });
     }
 
+    /// Opens a projective transform group (see [`DisplayItem::PushTransform3d`]).
+    fn push_transform3d(&mut self, matrix: [f32; 9]) {
+        self.saved_clips.push(std::mem::take(&mut self.clips));
+        if self.record_hits {
+            self.hit_open.push((self.hits.len(), None));
+            self.hits.push(DisplayItem::PushTransform3d {
+                bounds: Rect::default(),
+                matrix,
+            });
+            self.hit_owners.push(None);
+        }
+        self.open.push((self.items.len(), None));
+        self.items.push(DisplayItem::PushTransform3d {
+            bounds: Rect::default(),
+            matrix,
+        });
+    }
+
     /// Opens a fixed group (see [`DisplayItem::PushFixed`]). The outer clips do not apply to
     /// it, in the hit list either.
     fn push_fixed(&mut self) {
@@ -1201,21 +1252,24 @@ impl ListBuilder {
     /// `DisplayIndex` culls it like the display list's group), and it adds its transformed
     /// extent to the enclosing hit group. A group without targets, or whose bounds cannot be
     /// transformed, is removed.
-    fn close_hit_group(&mut self, group: Option<(usize, Option<Extent>)>, matrix: [f32; 6]) {
+    fn close_hit_group(&mut self, group: Option<(usize, Option<Extent>)>, kind: HitTransform) {
         let Some((start, extent)) = group else {
             return;
         };
-        let matrix = transform::Matrix::from_f32(matrix);
         let moved = extent.and_then(|e| {
-            let r = matrix.bounds_rect(e.rect())?;
+            let r = kind.bounds_rect(e.rect())?;
             Some((e.rect(), Extent::of_rect(r)?))
         });
         let Some((local, moved)) = moved else {
             self.drop_hit_group(group);
             return;
         };
-        if let Some(DisplayItem::PushTransform { bounds, .. }) = self.hits.get_mut(start) {
-            *bounds = local;
+        match (self.hits.get_mut(start), kind) {
+            (Some(DisplayItem::PushTransform { bounds, .. }), HitTransform::Affine(_))
+            | (Some(DisplayItem::PushTransform3d { bounds, .. }), HitTransform::Projective(_)) => {
+                *bounds = local;
+            }
+            _ => {}
         }
         self.hits.push(DisplayItem::PopTransform);
         self.hit_owners.push(None);
@@ -1269,7 +1323,10 @@ impl ListBuilder {
             }
             return;
         }
-        let transform = matches!(self.items.get(idx), Some(DisplayItem::PushTransform { .. }));
+        let transform = matches!(
+            self.items.get(idx),
+            Some(DisplayItem::PushTransform { .. } | DisplayItem::PushTransform3d { .. })
+        );
         let filter = matches!(self.items.get(idx), Some(DisplayItem::PushFilter { .. }));
         let backdrop = matches!(
             self.items.get(idx),
@@ -1397,7 +1454,11 @@ impl ListBuilder {
             }
             Some(DisplayItem::PushTransform { bounds, matrix }) => {
                 *bounds = e.rect();
-                Some(*matrix)
+                Some(HitTransform::Affine(*matrix))
+            }
+            Some(DisplayItem::PushTransform3d { bounds, matrix }) => {
+                *bounds = e.rect();
+                Some(HitTransform::Projective(*matrix))
             }
             Some(DisplayItem::PushBlend { bounds, .. }) => {
                 *bounds = e.rect();
@@ -1422,17 +1483,15 @@ impl ListBuilder {
                 self.items.push(DisplayItem::PopLayer);
                 Some(e)
             }
-            Some(matrix) => {
-                let moved = transform::Matrix::from_f32(matrix)
-                    .bounds_rect(e.rect())
-                    .and_then(Extent::of_rect);
+            Some(kind) => {
+                let moved = kind.bounds_rect(e.rect()).and_then(Extent::of_rect);
                 let visible = match (moved, self.clips.last()) {
                     (Some(m), Some(&(_, clip))) => m.intersect(clip),
                     (m, _) => m,
                 };
                 if visible.is_some() {
                     self.items.push(DisplayItem::PopTransform);
-                    self.close_hit_group(hit_group, matrix);
+                    self.close_hit_group(hit_group, kind);
                 } else {
                     self.items.truncate(idx);
                     self.drop_hit_group(hit_group);
@@ -1473,6 +1532,11 @@ struct Entry<'a> {
     /// The padding-box clips of the `overflow` ancestors between the context's root and the box
     /// (outermost first); they still apply to it.
     clips: Vec<OverflowClip>,
+    /// Whether this box is a direct child of the box whose context collected it.
+    direct: bool,
+    /// The 4x4 perspective matrix of the parent when this is a direct child of a box with
+    /// `perspective` (CSS Transforms 2 §10), combined with its own transform.
+    incoming: Option<Box<[f64; 16]>>,
 }
 
 /// Painting work still to do, in reverse order on a stack.
@@ -1492,7 +1556,8 @@ enum Work<'a> {
     /// children's content, and its outline.
     Inline(&'a lode_layout::LayoutBox, Point),
     /// A stacking context: its own items, negative layers, in-flow content, then layers 0 and up.
-    Context(&'a lode_layout::LayoutBox, Point),
+    /// The last value is the parent's 4x4 perspective matrix when the box is its direct child.
+    Context(&'a lode_layout::LayoutBox, Point, Option<Box<[f64; 16]>>),
     /// A layered box of the context being painted: its ancestors' clips, then the box.
     Entry(Entry<'a>),
     /// A text fragment and the rectangle of the line it sits on (in document px).
@@ -1527,14 +1592,16 @@ enum Work<'a> {
 /// `position: fixed` or `sticky` box (CSS Positioned Layout 3 §3.4, §4), or any box with `opacity < 1` or a
 /// `transform` other than `none` (CSS Transforms 1 §3), or a `filter` other than `none`
 /// (Filter Effects 1 §2) or a `backdrop-filter` other than `none` (Filter Effects 2 §3), or a
-/// `clip-path` other than `none` (CSS Masking 1 §5), or `mix-blend-mode` other than `normal` or `isolation: isolate`
+/// `clip-path` other than `none` (CSS Masking 1 §5), `perspective` other than `none`
+/// (CSS Transforms 2 §10), or `mix-blend-mode` other than `normal` or `isolation: isolate`
 /// (Compositing and Blending 1 §3). `clip-path`, `mask`, blending and `isolation` are not
-/// containing blocks for positioned descendants (unlike `filter`, `backdrop-filter` and
-/// `transform`), so layout is unaffected by them.
+/// containing blocks for positioned descendants (unlike `filter`, `backdrop-filter`,
+/// `transform` and `perspective`), so layout is unaffected by them.
 fn is_stacking_context(b: &lode_layout::LayoutBox) -> bool {
     b.style.animated_layer()
         || sane_opacity(b.style.opacity) < 1.0
         || !b.style.transform.is_empty()
+        || b.style.perspective.is_some()
         || !b.style.filter.is_empty()
         || !b.style.backdrop_filter.is_empty()
         || b.style.clip_path.is_some()
@@ -1692,11 +1759,12 @@ struct Collected<'a> {
 /// own floats). With `want_layered` false (for a box that paints atomically: its layered
 /// descendants belong to an outer context) only the floats are collected and the search does not
 /// enter the boxes that paint their own content. Iterative; each box is visited once.
-fn collect_entries(
-    root: &lode_layout::LayoutBox,
+fn collect_entries<'a>(
+    root: &'a lode_layout::LayoutBox,
     root_frame: Point,
     want_layered: bool,
-) -> Collected<'_> {
+    doc: Option<&lode_dom::Document>,
+) -> Collected<'a> {
     // The `overflow` clips met on the way down as a tree in an arena (no recursive drop):
     // (padding box, parent index).
     let mut arena: Vec<(OverflowClip, Option<usize>)> = Vec::new();
@@ -1753,6 +1821,14 @@ fn collect_entries(
                     },
                     stacking,
                     clips: clips_of(&arena),
+                    direct: std::ptr::eq(parent, root)
+                        && match (doc, root.node, b.node) {
+                            (Some(doc), Some(pn), Some(bn)) => {
+                                bn == pn || doc.node(bn).parent() == Some(pn)
+                            }
+                            _ => true,
+                        },
+                    incoming: None,
                 });
                 if stacking {
                     continue;
@@ -1767,6 +1843,8 @@ fn collect_entries(
                         z: 0,
                         stacking: false,
                         clips: clips_of(&arena),
+                        direct: false,
+                        incoming: None,
                     });
                 }
                 if !want_layered {
@@ -1861,6 +1939,7 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
     build_lists(
         tree,
         false,
+        None,
         &BackgroundImages::new(),
         &FrameMap::new(),
         &HashMap::new(),
@@ -1905,7 +1984,7 @@ pub fn build_display_list_with_images(
     tree: &lode_layout::LayoutTree,
     images: &BackgroundImages,
 ) -> (DisplayList, HitMap) {
-    build_display_list_with_frames(tree, images, &FrameMap::new())
+    build_display_list_with_frames(tree, None, images, &FrameMap::new())
 }
 
 /// [`build_display_list_with_images`] that also paints nested documents into the content boxes
@@ -1918,10 +1997,11 @@ pub fn build_display_list_with_images(
 /// not recorded: a hit inside the box is a hit on the iframe element.
 pub fn build_display_list_with_frames(
     tree: &lode_layout::LayoutTree,
+    doc: Option<&lode_dom::Document>,
     images: &BackgroundImages,
     frames: &FrameMap,
 ) -> (DisplayList, HitMap) {
-    build_display_list_with_sticky(tree, images, frames, &HashMap::new())
+    build_display_list_with_sticky(tree, doc, images, frames, &HashMap::new())
 }
 
 /// [`build_display_list_with_frames`] for a tree from [`lode_layout::viewport_for_compositor`]:
@@ -1930,11 +2010,12 @@ pub fn build_display_list_with_frames(
 /// for the scroll offset, so the list does not depend on the vertical scroll offset.
 pub fn build_display_list_with_sticky(
     tree: &lode_layout::LayoutTree,
+    doc: Option<&lode_dom::Document>,
     images: &BackgroundImages,
     frames: &FrameMap,
     sticky: &HashMap<lode_dom::NodeId, lode_layout::StickyShift>,
 ) -> (DisplayList, HitMap) {
-    build_display_list_with_layers(tree, images, frames, sticky, &HashMap::new())
+    build_display_list_with_layers(tree, doc, images, frames, sticky, &HashMap::new())
 }
 
 /// [`build_display_list_with_sticky`] that also paints the content of each container in
@@ -1943,18 +2024,20 @@ pub fn build_display_list_with_sticky(
 /// unscrolled ([`lode_layout::apply_scroll`] without them).
 pub fn build_display_list_with_layers(
     tree: &lode_layout::LayoutTree,
+    doc: Option<&lode_dom::Document>,
     images: &BackgroundImages,
     frames: &FrameMap,
     sticky: &HashMap<lode_dom::NodeId, lode_layout::StickyShift>,
     scrollers: &HashMap<lode_dom::NodeId, ScrollLayer>,
 ) -> (DisplayList, HitMap) {
-    let (list, hits) = build_lists(tree, true, images, frames, sticky, scrollers);
+    let (list, hits) = build_lists(tree, true, doc, images, frames, sticky, scrollers);
     (list, hits.unwrap_or_default())
 }
 
 fn build_lists(
     tree: &lode_layout::LayoutTree,
     record_hits: bool,
+    doc: Option<&lode_dom::Document>,
     images: &BackgroundImages,
     frames: &FrameMap,
     sticky: &HashMap<lode_dom::NodeId, lode_layout::StickyShift>,
@@ -1987,7 +2070,7 @@ fn build_lists(
     let mut stack: Vec<Work> = tree
         .root
         .iter()
-        .map(|b| Work::Context(b, Point::default()))
+        .map(|b| Work::Context(b, Point::default(), None))
         .collect();
     // The root box's background images cover the whole canvas (CSS Backgrounds 3 §2.11.2) while
     // being positioned in the root box.
@@ -2015,7 +2098,7 @@ fn build_lists(
                     (images, frames),
                     canvas_of(b),
                 );
-                let floats = collect_entries(b, frame, false).floats;
+                let floats = collect_entries(b, frame, false, doc).floats;
                 push_flow(&mut stack, b, frame, floats);
             }
             Work::Block(b, frame) => {
@@ -2042,26 +2125,40 @@ fn build_lists(
                 );
                 push_content(&mut stack, b, frame, Phase::Inline);
             }
-            Work::Context(b, frame) => {
+            Work::Context(b, frame, incoming) => {
                 let d = lode_layout::placed(b, frame);
+                let border = d.border_box();
                 let opacity = sane_opacity(b.style.opacity);
                 if opacity <= 0.0 && !b.style.animated_layer() {
                     continue;
                 }
-                // A transform that is not invertible (or not finite) paints the box and
-                // everything inside it as nothing; the identity needs no group.
-                let matrix = if b.style.transform.is_empty() {
-                    None
+                // A transform or parent perspective that is not invertible (or not finite)
+                // paints the box and everything inside it as nothing; the identity needs no
+                // group. A parent's perspective combines with the box's own transform in 4x4
+                // before the plane is projected.
+                let own = if b.style.transform.is_empty() {
+                    transform::Matrix4::IDENTITY
                 } else {
-                    match transform::box_matrix(&b.style, d.border_box()) {
-                        Some(m) => (!m.is_identity()).then_some(m),
+                    match transform::matrix4(&b.style.transform, &b.style.transform_origin, border)
+                    {
+                        Some(m) => m,
                         None => continue,
                     }
                 };
-                // `backface-visibility: hidden`: a box turned away from the viewer by its own
-                // transform (no `transform-style: preserve-3d`, so ancestors do not count)
+                let total = match &incoming {
+                    Some(p) => transform::Matrix4 { m: **p }.compose(own),
+                    None => own,
+                };
+                let projection = match transform::project_matrix(&total) {
+                    Some(p) if !p.is_identity() => Some(p),
+                    Some(_) => None,
+                    None => continue,
+                };
+                // `backface-visibility: hidden`: a box turned away from the viewer (the z
+                // component of the projected normal, with a perspective row in the inverse
+                // transpose; no `transform-style: preserve-3d`, so ancestors are flattened)
                 // paints nothing, nor does anything inside it.
-                if b.style.backface_hidden && transform::faces_away(&b.style) {
+                if b.style.backface_hidden && transform::matrix4_faces_away(&total) {
                     continue;
                 }
                 // The blend group is outermost: the faded, transformed and filtered result is
@@ -2087,7 +2184,7 @@ fn build_lists(
                 };
                 let has_backdrop = !b.style.backdrop_filter.is_empty();
                 let grouped = opacity < 1.0
-                    || matrix.is_some()
+                    || projection.is_some()
                     || !b.style.filter.is_empty()
                     || has_backdrop
                     || clip_shape.is_some()
@@ -2113,7 +2210,11 @@ fn build_lists(
                     stack.push(Work::PopFixed);
                 }
                 let outermost = out.no_fixed == 0 && out.fixed_blocked == 0;
-                if !b.style.transform.is_empty() || !b.style.filter.is_empty() || has_backdrop {
+                if !b.style.transform.is_empty()
+                    || !b.style.filter.is_empty()
+                    || has_backdrop
+                    || b.style.perspective.is_some()
+                {
                     out.no_fixed += 1;
                     out.fixed_blocked += 1;
                     stack.push(Work::EndNoFixed);
@@ -2140,14 +2241,17 @@ fn build_lists(
                     && !has_backdrop
                     && b.style.mix_blend_mode == lode_css::BlendMode::Normal
                     && !b.style.isolate
+                    && b.style.perspective.is_none()
+                    && incoming.is_none()
+                    && !matches!(projection, Some(transform::BoxTransform::Projective(_)))
                     && (b.style.animated_layer() || b.style.transition.is_some())
                     && let Some(node) = b.node
                 {
                     stack.push(Work::EndMotion(
                         node,
                         out.items.len(),
-                        usize::from(opacity < 1.) + usize::from(matrix.is_some()),
-                        d.border_box(),
+                        usize::from(opacity < 1.) + usize::from(projection.is_some()),
+                        border,
                     ));
                 }
                 let mode = b.style.mix_blend_mode;
@@ -2161,8 +2265,11 @@ fn build_lists(
                 }
                 // The group wraps the whole stacking context: its own items, the negative and
                 // positive z layers and the in-flow content.
-                if let Some(m) = matrix {
-                    out.push_transform(m.to_f32());
+                if let Some(p) = projection {
+                    match p {
+                        transform::BoxTransform::Affine(m) => out.push_transform(m.to_f32()),
+                        transform::BoxTransform::Projective(h) => out.push_transform3d(h.to_f32()),
+                    }
                     stack.push(Work::PopTransform);
                 }
                 // The mask applies to the clipped, filtered result (Masking 1 §6.1).
@@ -2193,7 +2300,14 @@ fn build_lists(
                 let Collected {
                     layered: mut entries,
                     floats,
-                } = collect_entries(b, frame, true);
+                } = collect_entries(b, frame, true, doc);
+                if let Some(p) = transform::perspective_matrix4(&b.style, border) {
+                    for e in &mut entries {
+                        if e.direct && e.stacking {
+                            e.incoming = Some(Box::new(p.m));
+                        }
+                    }
+                }
                 // By layer, then by tree order (`LayoutBox::order`): layout puts out-of-flow
                 // boxes after the in-flow siblings, so the order of the tree is not the document
                 // order. One sort per context; stable for boxes without a key.
@@ -2215,7 +2329,7 @@ fn build_lists(
                 }
                 // The clips pop after the box: the box runs first (it is on top).
                 stack.push(if e.stacking {
-                    Work::Context(e.b, e.frame)
+                    Work::Context(e.b, e.frame, e.incoming)
                 } else {
                     Work::Pseudo(e.b, e.frame)
                 });
@@ -5180,14 +5294,23 @@ struct Surface {
 
 /// How the surface of a transform group is composited onto the one below.
 struct Composite {
-    /// Surface device px (main-frame, untransformed) to main-frame device px.
-    matrix: transform::Matrix,
-    /// Whether the matrix maps pixels onto pixels, so no filtering is needed.
-    aligned: bool,
+    kind: CompositeKind,
     /// The clip that was open outside the group, applied to the composited result.
     clip: Option<IRect>,
     /// The visible region (document px) to restore when the group closes.
     view: [f32; 4],
+}
+
+enum CompositeKind {
+    /// Affine transform: surface device px (main-frame, untransformed) to main-frame
+    /// device px, and whether it maps pixels onto pixels (no filtering needed).
+    Affine {
+        matrix: transform::Matrix,
+        aligned: bool,
+    },
+    /// Projective transform: surface device px (main-frame, untransformed) to main-frame
+    /// device px through a homography, sampled bilinearly per destination pixel.
+    Projective { homography: transform::Homography },
 }
 
 enum Group {
@@ -5738,8 +5861,133 @@ impl LayerStack {
             oy: rect.y0,
             opacity: 1.0,
             composite: Some(Composite {
-                matrix: device,
-                aligned,
+                kind: CompositeKind::Affine {
+                    matrix: device,
+                    aligned,
+                },
+                clip,
+                view,
+            }),
+            filter: None,
+            blend: tiny_skia::BlendMode::SourceOver,
+            clip_path: None,
+            mask: None,
+        });
+        self.groups.push(Group::Layer);
+        Some(rect)
+    }
+
+    /// Opens a projective transform group: allocates its untransformed surface (the part of
+    /// `bounds` whose image can reach the visible region with `w > 0`, grown by a pixel for
+    /// bilinear sampling) and returns its device rectangle, or `None` when the group paints
+    /// nothing (and opens a skipping group). The homography stored is conjugated to surface
+    /// device px to main-frame device px. `view` is the visible region to restore on close.
+    #[allow(clippy::too_many_arguments)]
+    fn push_transform3d(
+        &mut self,
+        main: &Pixmap,
+        bounds: Rect,
+        matrix: [f32; 9],
+        scale: f32,
+        scroll: (f32, f32),
+        clip: Option<IRect>,
+        view: [f32; 4],
+    ) -> Option<IRect> {
+        if self.skipping > 0 {
+            return self.skip();
+        }
+        if ![bounds.x, bounds.y, bounds.width, bounds.height]
+            .iter()
+            .all(|v| v.is_finite())
+        {
+            return self.skip();
+        }
+        let k = f64::from(scale);
+        if !k.is_finite() || k <= 0.0 {
+            return self.skip();
+        }
+        let (sx, sy) = (f64::from(scroll.0), f64::from(scroll.1));
+        let to_dev = transform::Homography {
+            m: [k, 0.0, -k * sx, 0.0, k, -k * sy, 0.0, 0.0, 1.0],
+        };
+        let from_dev = transform::Homography {
+            m: [1.0 / k, 0.0, sx, 0.0, 1.0 / k, sy, 0.0, 0.0, 1.0],
+        };
+        let h = transform::Homography::from_f32(matrix);
+        let h = to_dev.compose(h).compose(from_dev);
+        if h.m.iter().any(|v| !v.is_finite()) || h.invert().is_none() {
+            return self.skip();
+        }
+        let (px0, py0, px1, py1) = match self.surfaces.last() {
+            Some(s) => (
+                s.ox,
+                s.oy,
+                s.ox.saturating_add(s.pm.width() as i32),
+                s.oy.saturating_add(s.pm.height() as i32),
+            ),
+            None => (0, 0, main.width() as i32, main.height() as i32),
+        };
+        let (px0, py0, px1, py1) = match clip {
+            Some(c) => (px0.max(c.x0), py0.max(c.y0), px1.min(c.x1), py1.min(c.y1)),
+            None => (px0, py0, px1, py1),
+        };
+        if px1 <= px0 || py1 <= py0 {
+            return self.skip();
+        }
+        let ux0 = k * (f64::from(bounds.x) - sx);
+        let uy0 = k * (f64::from(bounds.y) - sy);
+        let ux1 = k * (f64::from(bounds.x) + f64::from(bounds.width) - sx);
+        let uy1 = k * (f64::from(bounds.y) + f64::from(bounds.height) - sy);
+        if ![ux0, uy0, ux1, uy1].iter().all(|v| v.is_finite()) {
+            return self.skip();
+        }
+        let Some((a, b, c, d)) = h.preimage_bounds_f64(
+            ux0,
+            uy0,
+            ux1,
+            uy1,
+            (
+                f64::from(px0),
+                f64::from(py0),
+                f64::from(px1),
+                f64::from(py1),
+            ),
+        ) else {
+            return self.skip();
+        };
+        let snap = |v: f64| v.clamp(-1e9, 1e9) as i32;
+        let bx0 = snap(ux0.floor());
+        let by0 = snap(uy0.floor());
+        let bx1 = snap(ux1.ceil());
+        let by1 = snap(uy1.ceil());
+        if bx1 <= bx0 || by1 <= by0 {
+            return self.skip();
+        }
+        let rect = IRect {
+            x0: snap(a.floor() - 1.0).max(bx0).min(bx1),
+            y0: snap(b.floor() - 1.0).max(by0).min(by1),
+            x1: snap(c.ceil() + 1.0).max(bx0).min(bx1),
+            y1: snap(d.ceil() + 1.0).max(by0).min(by1),
+        };
+        if rect.is_empty() {
+            return self.skip();
+        }
+        let (w, hgt) = ((rect.x1 - rect.x0) as u32, (rect.y1 - rect.y0) as u32);
+        let pixels = u64::from(w) * u64::from(hgt);
+        let fits = self.surfaces.len() < MAX_LAYER_DEPTH
+            && pixels <= MAX_TRANSFORM_PIXELS
+            && self.live_pixels.saturating_add(pixels) <= MAX_LAYER_PIXELS;
+        let Some(pm) = fits.then(|| Pixmap::new(w, hgt)).flatten() else {
+            return self.skip();
+        };
+        self.live_pixels += pixels;
+        self.surfaces.push(Surface {
+            pm,
+            ox: rect.x0,
+            oy: rect.y0,
+            opacity: 1.0,
+            composite: Some(Composite {
+                kind: CompositeKind::Projective { homography: h },
                 clip,
                 view,
             }),
@@ -5827,8 +6075,10 @@ impl LayerStack {
             oy: rect.y0,
             opacity: 1.0,
             composite: Some(Composite {
-                matrix: transform::Matrix::scale(1.0, 1.0),
-                aligned: true,
+                kind: CompositeKind::Affine {
+                    matrix: transform::Matrix::scale(1.0, 1.0),
+                    aligned: true,
+                },
                 clip,
                 view,
             }),
@@ -6129,9 +6379,20 @@ fn blend_mode(m: lode_css::BlendMode) -> tiny_skia::BlendMode {
 /// Draws the surface of a transform group onto `parent` (whose origin is `origin` in main-frame
 /// device px) through the group's matrix, limited to the clip that was open outside the group.
 fn composite_transformed(parent: &mut Pixmap, origin: (i32, i32), layer: &Surface, c: &Composite) {
-    let m = c.matrix;
+    let (matrix, aligned) = match c.kind {
+        CompositeKind::Affine { matrix, aligned } => (matrix, aligned),
+        CompositeKind::Projective { homography } => {
+            composite_homography(parent, origin, layer, homography, c.clip);
+            return;
+        }
+    };
     let ts = Transform::from_row(
-        m.a as f32, m.b as f32, m.c as f32, m.d as f32, m.e as f32, m.f as f32,
+        matrix.a as f32,
+        matrix.b as f32,
+        matrix.c as f32,
+        matrix.d as f32,
+        matrix.e as f32,
+        matrix.f as f32,
     )
     .post_translate(-(origin.0 as f32), -(origin.1 as f32));
     let mask = match c.clip {
@@ -6160,7 +6421,7 @@ fn composite_transformed(parent: &mut Pixmap, origin: (i32, i32), layer: &Surfac
     let paint = tiny_skia::PixmapPaint {
         opacity: 1.0,
         blend_mode: tiny_skia::BlendMode::SourceOver,
-        quality: if c.aligned {
+        quality: if aligned {
             tiny_skia::FilterQuality::Nearest
         } else {
             tiny_skia::FilterQuality::Bilinear
@@ -6174,6 +6435,118 @@ fn composite_transformed(parent: &mut Pixmap, origin: (i32, i32), layer: &Surfac
         ts,
         mask.as_ref(),
     );
+}
+
+/// Draws a projective transform group onto `parent` by sampling its surface at each destination
+/// pixel centre through the inverse homography (bilinear on premultiplied RGBA), limited to the
+/// clip outside the group and to the image of its surface. A source point on or behind the
+/// viewer plane (`w <= 0`) paints nothing. Work is bounded by [`MAX_TRANSFORM_PIXELS`]
+/// destination pixels: a larger result paints nothing.
+fn composite_homography(
+    parent: &mut Pixmap,
+    origin: (i32, i32),
+    layer: &Surface,
+    homography: transform::Homography,
+    clip: Option<IRect>,
+) {
+    let (sw, sh) = (layer.pm.width(), layer.pm.height());
+    if sw == 0 || sh == 0 {
+        return;
+    }
+    // Surface local pixels -> source device px (untransformed main-frame) -> main-frame dest px.
+    let at = transform::Homography {
+        m: [
+            1.0,
+            0.0,
+            f64::from(layer.ox),
+            0.0,
+            1.0,
+            f64::from(layer.oy),
+            0.0,
+            0.0,
+            1.0,
+        ],
+    };
+    let h = homography.compose(at);
+    let Some(inv) = h.invert() else {
+        return;
+    };
+    let (pw, ph) = (parent.width() as i32, parent.height() as i32);
+    let (mut x0, mut y0) = (origin.0, origin.1);
+    let (mut x1, mut y1) = (origin.0.saturating_add(pw), origin.1.saturating_add(ph));
+    if let Some(c) = clip {
+        (x0, y0, x1, y1) = (x0.max(c.x0), y0.max(c.y0), x1.min(c.x1), y1.min(c.y1));
+    }
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    if let Some((a, b, c, d)) = h.bounds_of(0.0, 0.0, f64::from(sw), f64::from(sh)) {
+        let snap = |v: f64| v.clamp(-1e9, 1e9) as i32;
+        x0 = x0.max(snap(a.floor() - 1.0));
+        y0 = y0.max(snap(b.floor() - 1.0));
+        x1 = x1.min(snap(c.ceil() + 1.0));
+        y1 = y1.min(snap(d.ceil() + 1.0));
+    }
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let pixels = i64::from(x1 - x0).saturating_mul(i64::from(y1 - y0));
+    if pixels <= 0 || pixels as u64 > MAX_TRANSFORM_PIXELS {
+        return;
+    }
+    let (swu, shu) = (sw as usize, sh as usize);
+    let pwu = parent.width() as usize;
+    let src = layer.pm.data();
+    let dst = parent.data_mut();
+    let inv = inv.m;
+    let (fw, fh) = (f64::from(sw), f64::from(sh));
+    for dy in y0..y1 {
+        for dx in x0..x1 {
+            // Destination pixel centre, back through the inverse homography.
+            let cx = f64::from(dx) + 0.5;
+            let cy = f64::from(dy) + 0.5;
+            let w = inv[6] * cx + inv[7] * cy + inv[8];
+            if w <= 0.0 || !w.is_finite() {
+                continue;
+            }
+            let ux = (inv[0] * cx + inv[1] * cy + inv[2]) / w;
+            let uy = (inv[3] * cx + inv[4] * cy + inv[5]) / w;
+            if !(ux >= 0.0 && ux <= fw && uy >= 0.0 && uy <= fh) {
+                continue;
+            }
+            // Bilinear filter between pixel centres (`+0.5`), clamped to the surface edge.
+            let fx = ux - 0.5;
+            let fy = uy - 0.5;
+            let (ix0, iy0) = (fx.floor(), fy.floor());
+            let (tx, ty) = (fx - ix0, fy - iy0);
+            let xa = ix0.clamp(0.0, (swu - 1) as f64) as usize;
+            let xb = (ix0 + 1.0).clamp(0.0, (swu - 1) as f64) as usize;
+            let ya = iy0.clamp(0.0, (shu - 1) as f64) as usize;
+            let yb = (iy0 + 1.0).clamp(0.0, (shu - 1) as f64) as usize;
+            let mut c = [0.0f64; 4];
+            let w00 = (1.0 - tx) * (1.0 - ty);
+            let w10 = tx * (1.0 - ty);
+            let w01 = (1.0 - tx) * ty;
+            let w11 = tx * ty;
+            for (ch, v) in c.iter_mut().enumerate() {
+                let p = |x: usize, y: usize| f64::from(src[(y * swu + x) * 4 + ch]);
+                *v = p(xa, ya) * w00 + p(xb, ya) * w10 + p(xa, yb) * w01 + p(xb, yb) * w11;
+                *v = v.clamp(0.0, 255.0);
+            }
+            let alpha = (c[3] / 255.0).clamp(0.0, 1.0);
+            if alpha <= 0.0 {
+                continue;
+            }
+            let row = (dy - origin.1) as usize;
+            let col = (dx - origin.0) as usize;
+            let i = (row * pwu + col) * 4;
+            for (ch, s) in c.iter().enumerate() {
+                let s = s.min(c[3]);
+                let d = f64::from(dst[i + ch]);
+                dst[i + ch] = (s + d * (1.0 - alpha)).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
 }
 
 /// How to paint an item with device bounds `d` under an optional clip.
@@ -7325,6 +7698,15 @@ impl HitMap {
                     });
                     points.push(local);
                 }
+                DisplayItem::PushTransform3d { matrix, .. } => {
+                    let local = point.filter(|_| out == 0).and_then(|(px, py)| {
+                        let (lx, ly) = transform::Homography::from_f32(*matrix)
+                            .project_inverse(f64::from(px), f64::from(py))?;
+                        let (lx, ly) = (lx as f32, ly as f32);
+                        (lx.is_finite() && ly.is_finite()).then_some((lx, ly))
+                    });
+                    points.push(local);
+                }
                 DisplayItem::PushSticky { shift } => {
                     let dy = shift.at(sy);
                     points.push(point.map(|(px, py)| (px, py - dy)));
@@ -7460,6 +7842,7 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
         DisplayItem::PushLayer { .. }
         | DisplayItem::PopLayer
         | DisplayItem::PushTransform { .. }
+        | DisplayItem::PushTransform3d { .. }
         | DisplayItem::PopTransform
         | DisplayItem::PushFixed
         | DisplayItem::PopFixed
@@ -7687,6 +8070,16 @@ fn transform_groups(items: &[DisplayItem]) -> Vec<TransformGroup> {
                 if depth == 0 {
                     start = i;
                     extent = match Matrix::from_f32(*matrix).bounds_rect(*bounds) {
+                        Some(r) => of(r),
+                        None => UNKNOWN,
+                    };
+                }
+                depth += 1;
+            }
+            DisplayItem::PushTransform3d { bounds, matrix } => {
+                if depth == 0 {
+                    start = i;
+                    extent = match transform::Homography::from_f32(*matrix).bounds_rect(*bounds) {
                         Some(r) => of(r),
                         None => UNKNOWN,
                     };
@@ -8308,6 +8701,19 @@ fn rasterize_inner(
                 }
                 continue;
             }
+            DisplayItem::PushTransform3d { bounds, matrix } => {
+                let clip = clips.current(layers.surfaces.len());
+                let view = [vx0, vy0, vx1, vy1];
+                if let Some(r) =
+                    layers.push_transform3d(&pm, *bounds, *matrix, scale, (sx, sy), clip, view)
+                {
+                    vx0 = r.x0 as f32 / scale + sx;
+                    vy0 = r.y0 as f32 / scale + sy;
+                    vx1 = r.x1 as f32 / scale + sx;
+                    vy1 = r.y1 as f32 / scale + sy;
+                }
+                continue;
+            }
             DisplayItem::PushBackdropFilter {
                 bounds,
                 rect,
@@ -8388,6 +8794,7 @@ fn rasterize_inner(
             DisplayItem::PushLayer { .. }
             | DisplayItem::PopLayer
             | DisplayItem::PushTransform { .. }
+            | DisplayItem::PushTransform3d { .. }
             | DisplayItem::PopTransform
             | DisplayItem::PushFixed
             | DisplayItem::PopFixed
@@ -9288,6 +9695,7 @@ mod tests {
                 DisplayItem::BorderImage { .. } => "border-image".into(),
                 DisplayItem::BorderImageUrl { .. } => "border-image-url".into(),
                 DisplayItem::PushTransform { .. } => "pushtransform".into(),
+                DisplayItem::PushTransform3d { .. } => "pushtransform3d".into(),
                 DisplayItem::PopTransform => "poptransform".into(),
                 DisplayItem::PushFixed => "pushfixed".into(),
                 DisplayItem::PopFixed => "popfixed".into(),

@@ -168,6 +168,7 @@ fn inline_style_ok(s: &ComputedStyle, mode: WritingMode) -> bool {
         && s.transform.is_empty()
         && s.filter.is_empty()
         && s.backdrop_filter.is_empty()
+        && s.perspective.is_none()
         && s.text_overflow == TextOverflow::Clip
 }
 
@@ -248,6 +249,7 @@ fn eligible_atomic(
         && s.transform.is_empty()
         && s.filter.is_empty()
         && s.backdrop_filter.is_empty()
+        && s.perspective.is_none()
         && s.content_visibility == ContentVisibility::Visible
         && s.container_type == ContainerType::Normal
         && crate::block::size_containment(s) == (false, false)
@@ -319,6 +321,7 @@ fn eligible(
         && s.transform.is_empty()
         && s.filter.is_empty()
         && s.backdrop_filter.is_empty()
+        && s.perspective.is_none()
         && s.content_visibility == ContentVisibility::Visible
         && s.container_type == ContainerType::Normal
         && crate::block::size_containment(s) == (false, false)

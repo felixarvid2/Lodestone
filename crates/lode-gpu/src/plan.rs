@@ -134,7 +134,7 @@ fn nest(item: &DisplayItem) -> Nest {
     match item {
         D::PushLayer { .. } => Nest::Push(Group::Layer),
         D::PopLayer => Nest::Pop(Group::Layer),
-        D::PushTransform { .. } => Nest::Push(Group::Transform),
+        D::PushTransform { .. } | D::PushTransform3d { .. } => Nest::Push(Group::Transform),
         D::PopTransform => Nest::Pop(Group::Transform),
         D::PushFixed => Nest::Push(Group::Fixed),
         D::PopFixed => Nest::Pop(Group::Fixed),
