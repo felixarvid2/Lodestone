@@ -606,7 +606,16 @@ fn rejects_bad_status_mime_nosniff_oversize_and_non_network_sources() {
         );
         check(
             mock.clone(),
-            &["missing", "nosniff", "html", "big", "data blocked", "ok"],
+            &[
+                "missing",
+                "nosniff",
+                "html",
+                // An oversize body says why in the console.
+                "script not loaded: https://a.test/dir/big is over 1048576 bytes",
+                "big",
+                "data blocked",
+                "ok",
+            ],
         );
         assert_eq!(mock.calls().len(), 6);
     });

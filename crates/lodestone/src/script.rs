@@ -593,14 +593,14 @@ impl ScriptHost {
                     && doc
                         .element(script)
                         .is_some_and(|e| e.attr("defer").is_some() && e.attr("async").is_none());
-                let full = loader.full();
                 let result = loader.start(doc, &url, script, &policy, inserted);
+                let refusal = loader.take_refusal();
                 match result {
                     Ok(Some(done)) => self.completed(doc, done),
                     Ok(None) if deferred => self.deferred.push_back((script, false)),
                     Ok(None) => {}
                     Err(()) => {
-                        if let Some(message) = full {
+                        if let Some(message) = refusal {
                             self.out.console(ConsoleLevel::Warn, message);
                         }
                         self.script_event(doc, script, "error");
@@ -837,6 +837,16 @@ impl ScriptHost {
                     .events
                     .borrow_mut()
                     .push(ScriptEvent::ExternalBlocked(url));
+                "error"
+            }
+            Outcome::TooLarge(url) => {
+                self.out.console(
+                    ConsoleLevel::Warn,
+                    format!(
+                        "script not loaded: {url} is over {} bytes",
+                        lode_js::Limits::default().max_source_bytes
+                    ),
+                );
                 "error"
             }
             Outcome::Failed => "error",

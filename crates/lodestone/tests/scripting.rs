@@ -1165,26 +1165,29 @@ fn inline_style_uses_the_cascade_and_live_computed_values() {
 }
 
 #[test]
-fn a_classic_script_past_the_pending_cap_warns_and_fires_error() {
+fn scripts_past_the_pending_cap_wait_for_a_slot_and_past_the_request_cap_fail() {
     big_stack(|| {
         let mock = Arc::new(MockFetcher::new());
         mock.respond(
             "https://a.test/page",
             200,
             &[("Content-Type", "text/html")],
-            b"<body><script>for (let i = 0; i < 17; i++) {\
+            b"<body><script>for (let i = 0; i < 66; i++) {\
                 const s = document.createElement('script');\
-                s.src = 'https://a.test/s.js';\
+                s.src = 'https://a.test/s.js?' + i;\
+                s.async = i % 2 === 0;\
                 s.onerror = () => console.log('error ' + i);\
                 document.body.append(s);\
               }</script>",
         );
-        mock.respond(
-            "https://a.test/s.js",
-            200,
-            &[("Content-Type", "text/javascript")],
-            b"",
-        );
+        for i in 0..66 {
+            mock.respond(
+                &format!("https://a.test/s.js?{i}"),
+                200,
+                &[("Content-Type", "text/javascript")],
+                format!("console.log('ran {i}')").as_bytes(),
+            );
+        }
         let engine = Engine::new(EngineConfig {
             scripting: true,
             ..Default::default()
@@ -1198,24 +1201,46 @@ fn a_classic_script_past_the_pending_cap_warns_and_fires_error() {
             },
         );
         v.load_url("https://a.test/page");
-        v.pump(Instant::now());
-        let events = v.drain_events();
-        let console = console(&events);
-        // Sixteen wait; the seventeenth is refused, says why and fires `error`.
+        let mut events = Vec::new();
+        let end = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < end {
+            v.pump(Instant::now());
+            events.extend(v.drain_events());
+            if messages(&events)
+                .iter()
+                .filter(|m| m.starts_with("ran "))
+                .count()
+                == 64
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let messages = messages(&events);
+        // Sixteen wait at once and the rest queue behind them: the first 64 all run, and the
+        // ones not marked async (odd i) in the order they were inserted.
+        for i in 0..64 {
+            assert!(messages.contains(&format!("ran {i}")), "{i}: {messages:?}");
+        }
+        let odd: Vec<_> = messages
+            .iter()
+            .filter_map(|m| m.strip_prefix("ran ")?.parse::<u32>().ok())
+            .filter(|i| i % 2 == 1)
+            .collect();
+        assert!(odd.is_sorted(), "{odd:?}");
+        // The 65th and 66th pass the per-page request cap: they say why and fire `error`.
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|m| m.starts_with("error "))
+                .collect::<Vec<_>>(),
+            ["error 64", "error 65"]
+        );
         assert!(
-            console.contains(&(
+            console(&events).contains(&(
                 ConsoleLevel::Warn,
-                "script not loaded: a page may wait on at most 16 classic scripts at a time"
-                    .to_string()
+                "script not loaded: a page may fetch at most 64 classic scripts".to_string()
             )),
-            "{console:?}"
-        );
-        assert!(
-            messages(&events).contains(&"error 16".to_string()),
-            "{events:?}"
-        );
-        assert!(
-            !messages(&events).contains(&"error 15".to_string()),
             "{events:?}"
         );
     });

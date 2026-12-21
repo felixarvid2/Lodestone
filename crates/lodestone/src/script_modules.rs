@@ -699,7 +699,7 @@ impl Modules {
                 self.blocked.push(url);
                 Entry::Failed
             }
-            Outcome::Loaded { .. } | Outcome::Failed => Entry::Failed,
+            Outcome::Loaded { .. } | Outcome::TooLarge(_) | Outcome::Failed => Entry::Failed,
         };
         self.entries.insert(key, entry);
     }
