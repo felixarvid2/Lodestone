@@ -51,6 +51,7 @@ pub mod event_loop;
 mod global_names;
 pub mod modules;
 mod origin;
+mod sort;
 
 pub use console::ConsoleLevel;
 pub use dom::cssom::{Geometry, LayoutError, LayoutHost, LayoutSlot, Pseudo};
@@ -286,6 +287,7 @@ impl JsContext {
         dom::web::install(&mut ctx).expect("installing the web globals on a fresh context");
         origin::install(&mut ctx);
         global_names::install(&mut ctx);
+        sort::install(&mut ctx).expect("the sort methods install on a fresh context");
         let base = base_frame::BaseFrame::install(&mut ctx).expect("the base frame installs");
         ctx.insert_data(PaddingLeft(std::cell::Cell::new(MAX_START_PADDING)));
         let rt = ctx.runtime_limits_mut();

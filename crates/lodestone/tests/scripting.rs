@@ -1163,3 +1163,153 @@ fn inline_style_uses_the_cascade_and_live_computed_values() {
         assert!(is(&v.render(), 10, 10, BLUE));
     });
 }
+
+#[test]
+fn scripts_past_the_pending_cap_wait_for_a_slot_and_past_the_request_cap_fail() {
+    big_stack(|| {
+        let mock = Arc::new(MockFetcher::new());
+        mock.respond(
+            "https://a.test/page",
+            200,
+            &[("Content-Type", "text/html")],
+            b"<body><script>for (let i = 0; i < 66; i++) {\
+                const s = document.createElement('script');\
+                s.src = 'https://a.test/s.js?' + i;\
+                s.async = i % 2 === 0;\
+                s.onerror = () => console.log('error ' + i);\
+                document.body.append(s);\
+              }</script>",
+        );
+        for i in 0..66 {
+            mock.respond(
+                &format!("https://a.test/s.js?{i}"),
+                200,
+                &[("Content-Type", "text/javascript")],
+                format!("console.log('ran {i}')").as_bytes(),
+            );
+        }
+        let engine = Engine::new(EngineConfig {
+            scripting: true,
+            ..Default::default()
+        });
+        let mut v = engine.create_view_with(
+            config(),
+            ViewServices {
+                delegate: Box::new(AllowAll),
+                fetcher: Some(mock),
+                policy: None,
+            },
+        );
+        v.load_url("https://a.test/page");
+        let mut events = Vec::new();
+        let end = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < end {
+            v.pump(Instant::now());
+            events.extend(v.drain_events());
+            if messages(&events)
+                .iter()
+                .filter(|m| m.starts_with("ran "))
+                .count()
+                == 64
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let messages = messages(&events);
+        // Sixteen wait at once and the rest queue behind them: the first 64 all run, and the
+        // ones not marked async (odd i) in the order they were inserted.
+        for i in 0..64 {
+            assert!(messages.contains(&format!("ran {i}")), "{i}: {messages:?}");
+        }
+        let odd: Vec<_> = messages
+            .iter()
+            .filter_map(|m| m.strip_prefix("ran ")?.parse::<u32>().ok())
+            .filter(|i| i % 2 == 1)
+            .collect();
+        assert!(odd.is_sorted(), "{odd:?}");
+        // The 65th and 66th pass the per-page request cap: they say why and fire `error`.
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|m| m.starts_with("error "))
+                .collect::<Vec<_>>(),
+            ["error 64", "error 65"]
+        );
+        assert!(
+            console(&events).contains(&(
+                ConsoleLevel::Warn,
+                "script not loaded: a page may fetch at most 64 classic scripts".to_string()
+            )),
+            "{events:?}"
+        );
+    });
+}
+
+#[test]
+fn deferred_and_blocking_scripts_past_the_pending_cap_run_in_order() {
+    big_stack(|| {
+        let mock = Arc::new(MockFetcher::new());
+        let mut html = String::from("<body>");
+        // Twenty async scripts hold every slot, then twenty deferred and one blocking script.
+        for i in 0..20 {
+            html += &format!("<script async src='https://a.test/a{i}.js'></script>");
+        }
+        for i in 0..20 {
+            html += &format!("<script defer src='https://a.test/d{i}.js'></script>");
+        }
+        html += "<script src='https://a.test/b.js'></script>";
+        mock.respond(
+            "https://a.test/page",
+            200,
+            &[("Content-Type", "text/html")],
+            html.as_bytes(),
+        );
+        for (name, count) in [("a", 20), ("d", 20)] {
+            for i in 0..count {
+                mock.respond(
+                    &format!("https://a.test/{name}{i}.js"),
+                    200,
+                    &[("Content-Type", "text/javascript")],
+                    format!("console.log('{name}{i}')").as_bytes(),
+                );
+            }
+        }
+        mock.respond(
+            "https://a.test/b.js",
+            200,
+            &[("Content-Type", "text/javascript")],
+            b"console.log('blocking')",
+        );
+        let engine = Engine::new(EngineConfig {
+            scripting: true,
+            ..Default::default()
+        });
+        let mut v = engine.create_view_with(
+            config(),
+            ViewServices {
+                delegate: Box::new(AllowAll),
+                fetcher: Some(mock),
+                policy: None,
+            },
+        );
+        v.load_url("https://a.test/page");
+        let mut events = Vec::new();
+        let end = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < end && messages(&events).len() < 41 {
+            v.pump(Instant::now());
+            events.extend(v.drain_events());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let messages = messages(&events);
+        assert_eq!(messages.len(), 41, "{messages:?}");
+        assert!(messages.contains(&"blocking".to_string()), "{messages:?}");
+        let deferred: Vec<_> = messages.iter().filter(|m| m.starts_with('d')).collect();
+        let want: Vec<_> = (0..20).map(|i| format!("d{i}")).collect();
+        assert_eq!(deferred, want.iter().collect::<Vec<_>>());
+        let blocking = messages.iter().position(|m| m == "blocking").unwrap();
+        let first_deferred = messages.iter().position(|m| m == "d0").unwrap();
+        assert!(blocking < first_deferred, "{messages:?}");
+        assert!(errors(&events).is_empty(), "{events:?}");
+    });
+}

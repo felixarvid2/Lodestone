@@ -366,3 +366,37 @@ fn a_worker_created_in_a_delayed_load_handler_schedules_its_first_turn() {
         assert_eq!(console(&events), ["created", "42"]);
     });
 }
+
+#[test]
+fn an_empty_transfer_list_is_the_same_as_none() {
+    big_stack(|| {
+        check(
+            r#"
+        const u = url(`
+            addEventListener("message",e=>{
+                postMessage(e.data, []);
+                postMessage(e.data + "+", {transfer: []});
+                postMessage(e.data + "!", {});
+                try { postMessage(1, [new ArrayBuffer(1)]); } catch (x) { postMessage(x.name); }
+            });
+        `);
+        const w=watch(new Worker(u));
+        w.postMessage("a", []);
+        w.postMessage("b", {transfer: []});
+        try { w.postMessage("c", [new ArrayBuffer(1)]); } catch (x) { console.log(x.name); }
+    "#,
+            "",
+            &[
+                "DataCloneError",
+                "a",
+                "a+",
+                "a!",
+                "DataCloneError",
+                "b",
+                "b+",
+                "b!",
+                "DataCloneError",
+            ],
+        )
+    });
+}

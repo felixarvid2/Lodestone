@@ -16,8 +16,8 @@ use lode_dom::{Document, NodeId};
 use lode_html::Encoding;
 use lode_net::blob::SharedBlobStore;
 use lode_net::{
-    CancelToken, CredentialsMode, Csp, Destination, FetchRequest, Fetcher, Initiator, Origin,
-    ReferrerPolicy, RequestMode, Url,
+    CancelToken, CredentialsMode, Csp, Destination, FetchError, FetchRequest, Fetcher, Initiator,
+    Origin, ReferrerPolicy, RequestMode, Url,
     redirect::{FetchLimits, HopDecision, PolicyContext, fetch_with_redirects},
     sniff::mime_essence,
 };
@@ -25,7 +25,7 @@ use lode_net::{
 use crate::{
     ResourceDecision, ResourcePolicy, ResourceRequest,
     base_url::document_base,
-    net::{ScriptNet, WakeHub, WorkerPool},
+    net::{POOL_RETRY_DELAY, ScriptNet, SubmitError, WakeHub, WorkerPool},
     referrer,
     script::is_javascript_type,
     script_fetch::valid_url,
@@ -46,12 +46,15 @@ pub(crate) enum Outcome {
         timing: Option<Box<lode_net::timing::ResourceTiming>>,
     },
     Blocked(Url),
+    /// The body was over the source cap of the engine (`lode_js::Limits::max_source_bytes`).
+    TooLarge(Url),
     Failed,
 }
 
 pub(crate) type Completion = (NodeId, Outcome);
 
 /// One script fetch, classic or module, as a worker runs it.
+#[derive(Clone)]
 pub(crate) struct Request {
     pub(crate) reports: crate::csp::Reports,
     pub(crate) document: Url,
@@ -147,6 +150,7 @@ impl Request {
         );
         limits.timeout = TIMEOUT;
         let mut blocked = None;
+        let requested = req.url.clone();
         let result = fetch_with_redirects(
             &*self.fetcher,
             req,
@@ -161,8 +165,12 @@ impl Request {
             },
             &limits,
         );
-        let Ok(mut result) = result else {
-            return blocked.map_or(Outcome::Failed, Outcome::Blocked);
+        let mut result = match result {
+            Ok(result) => result,
+            Err(FetchError::TooLarge { .. }) if blocked.is_none() => {
+                return Outcome::TooLarge(requested);
+            }
+            Err(_) => return blocked.map_or(Outcome::Failed, Outcome::Blocked),
         };
         let muted = self.mode == RequestMode::NoCors
             && result
@@ -181,8 +189,10 @@ impl Request {
         {
             return Outcome::Failed;
         }
-        let Ok(bytes) = result.read_body() else {
-            return Outcome::Failed;
+        let bytes = match result.read_body() {
+            Ok(bytes) => bytes,
+            Err(FetchError::TooLarge { .. }) => return Outcome::TooLarge(requested),
+            Err(_) => return Outcome::Failed,
         };
         if !script_integrity::matches(&self.hashes, &bytes) {
             return Outcome::Failed;
@@ -240,6 +250,13 @@ impl Request {
     }
 }
 
+struct Queued {
+    id: NodeId,
+    request: Request,
+    req: FetchRequest,
+    asynchronous: bool,
+}
+
 struct Pending {
     token: CancelToken,
     deadline: Instant,
@@ -260,6 +277,13 @@ pub(crate) struct Loader {
     tx: Sender<Completion>,
     rx: Receiver<Completion>,
     waiting: HashMap<NodeId, Pending>,
+    /// Asynchronous scripts started while `MAX_PENDING` others were waiting: their fetch is
+    /// submitted when one of those is taken. They count toward `MAX_REQUESTS`.
+    queued: VecDeque<Box<Queued>>,
+    /// Why the last [`Loader::start`] refused its script, when a cap was the reason.
+    refusal: Option<String>,
+    /// When to submit `queued` again after the pool was busy.
+    retry_at: Option<Instant>,
     deferred: VecDeque<NodeId>,
     ordered: VecDeque<NodeId>,
     ready: VecDeque<NodeId>,
@@ -289,6 +313,9 @@ impl Loader {
             tx,
             rx,
             waiting: HashMap::new(),
+            queued: VecDeque::new(),
+            refusal: None,
+            retry_at: None,
             deferred: VecDeque::new(),
             ordered: VecDeque::new(),
             ready: VecDeque::new(),
@@ -309,6 +336,13 @@ impl Loader {
         self.blobs = Some(blobs);
     }
 
+    /// Why the last [`start`](Self::start) refused its script, if a cap was the reason: a page
+    /// may start `MAX_REQUESTS` script fetches in all, and a parser-inserted script that is not
+    /// `async` cannot wait for a slot while `MAX_PENDING` others are waiting.
+    pub(crate) fn take_refusal(&mut self) -> Option<String> {
+        self.refusal.take()
+    }
+
     pub(crate) fn start(
         &mut self,
         doc: &mut Document,
@@ -317,11 +351,13 @@ impl Loader {
         csp: &Csp,
         inserted: Option<bool>,
     ) -> Result<Option<Completion>, ()> {
-        if self.started >= MAX_REQUESTS
-            || self.waiting.len() >= MAX_PENDING
-            || !self.origin.same_origin(&Origin::of(document))
-            || !valid_url(document)
-        {
+        if self.started >= MAX_REQUESTS {
+            self.refusal = Some(format!(
+                "script not loaded: a page may fetch at most {MAX_REQUESTS} classic scripts"
+            ));
+            return Err(());
+        }
+        if !self.origin.same_origin(&Origin::of(document)) || !valid_url(document) {
             return Err(());
         }
         let el = doc.element(id).ok_or(())?;
@@ -361,44 +397,37 @@ impl Loader {
         let asynchronous = inserted.is_some() || el.attr("async").is_some();
         let ordered = inserted == Some(false) && el.attr("async").is_none();
         let defer = el.attr("defer").is_some();
-        let token = CancelToken::new();
-        // A `blob:` script resolves now, on this thread (the store is the document's); it
-        // then waits, runs and orders like a fetched one.
-        let blob =
-            (req.url.scheme() == "blob").then(|| request.blob(&req.url, self.blobs.as_ref()));
-        if blob.is_none() {
-            let tx = self.tx.clone();
-            let hub = self.hub.clone();
-            let cancel = token.clone();
-            self.pool
-                .submit(Box::new(move || {
-                    let outcome = catch_unwind(AssertUnwindSafe(|| request.fetch(req, &cancel)))
-                        .unwrap_or(Outcome::Failed);
-                    if !cancel.is_cancelled() && tx.send((id, outcome)).is_ok() && asynchronous {
-                        hub.wake();
-                    }
-                }))
-                .map_err(|_| ())?;
-        }
+        let blob = req.url.scheme() == "blob";
         self.started += 1;
         doc.pin(id);
-        self.waiting.insert(
-            id,
-            Pending {
-                token,
-                deadline: Instant::now() + TIMEOUT,
-                asynchronous,
-                outcome: None,
-            },
-        );
         if ordered {
             self.ordered.push_back(id);
         }
-        if let Some(outcome) = blob {
+        if blob {
+            // A `blob:` script resolves now, on this thread (the store is the document's); it
+            // then waits, runs and orders like a fetched one.
+            let outcome = request.blob(&req.url, self.blobs.as_ref());
+            self.waiting.insert(
+                id,
+                Pending {
+                    token: CancelToken::new(),
+                    deadline: Instant::now() + TIMEOUT,
+                    asynchronous,
+                    outcome: None,
+                },
+            );
             self.received((id, outcome));
             if asynchronous {
                 self.hub.wake();
             }
+        } else {
+            self.queued.push_back(Box::new(Queued {
+                id,
+                request,
+                req,
+                asynchronous,
+            }));
+            self.fill();
         }
         if !asynchronous {
             if !defer {
@@ -407,6 +436,55 @@ impl Loader {
             self.deferred.push_back(id);
         }
         Ok(None)
+    }
+
+    /// Fetches `queued` on the pool and waits on it. A busy pool gives it back; a pool that
+    /// cannot run anything fails it like a fetch that failed.
+    fn submit(&mut self, queued: Box<Queued>) -> Result<(), Box<Queued>> {
+        let token = CancelToken::new();
+        let (tx, hub, cancel) = (self.tx.clone(), self.hub.clone(), token.clone());
+        let (id, asynchronous) = (queued.id, queued.asynchronous);
+        let (request, req) = (queued.request.clone(), queued.req.clone());
+        let submitted = self.pool.try_submit(Box::new(move || {
+            let outcome = catch_unwind(AssertUnwindSafe(|| request.fetch(req, &cancel)))
+                .unwrap_or(Outcome::Failed);
+            if !cancel.is_cancelled() && tx.send((id, outcome)).is_ok() && asynchronous {
+                hub.wake();
+            }
+        }));
+        let outcome = match submitted {
+            Ok(()) => None,
+            Err(SubmitError::Busy) => return Err(queued),
+            Err(_) => Some(Outcome::Failed),
+        };
+        let failed = outcome.is_some();
+        self.waiting.insert(
+            id,
+            Pending {
+                token,
+                deadline: Instant::now() + TIMEOUT,
+                asynchronous,
+                outcome,
+            },
+        );
+        if failed && asynchronous && !self.ordered.contains(&id) {
+            self.ready.push_back(id);
+        }
+        Ok(())
+    }
+
+    /// Submits queued scripts while fewer than `MAX_PENDING` are waiting. When the pool is
+    /// busy, it tries again after `POOL_RETRY_DELAY` (see [`Loader::deadline`]).
+    fn fill(&mut self) {
+        while self.waiting.len() < MAX_PENDING
+            && let Some(queued) = self.queued.pop_front()
+        {
+            if let Err(queued) = self.submit(queued) {
+                self.queued.push_front(queued);
+                self.retry_at = Some(Instant::now() + POOL_RETRY_DELAY);
+                break;
+            }
+        }
     }
 
     fn received(&mut self, (id, outcome): Completion) {
@@ -423,12 +501,27 @@ impl Loader {
             return (id, Outcome::Failed);
         };
         pending.token.cancel();
+        self.fill();
         (id, pending.outcome.unwrap_or(Outcome::Failed))
     }
 
     // One shared blocking budget, even with many slow or broken fetchers.
     fn wait(&mut self, id: NodeId) -> Completion {
         let start = Instant::now();
+        // A queued script the parser now waits on is submitted at once, past `MAX_PENDING` by
+        // at most this one: the slots may be held by async scripts that only run later.
+        if let Some(i) = self.queued.iter().position(|q| q.id == id)
+            && let Some(mut queued) = self.queued.remove(i)
+        {
+            while let Err(back) = self.submit(queued) {
+                if start.elapsed() >= self.wait_left {
+                    // Out of time: `take` below fails it.
+                    break;
+                }
+                queued = back;
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
         while let Some(p) = self.waiting.get(&id) {
             if p.outcome.is_some() {
                 break;
@@ -452,6 +545,10 @@ impl Loader {
     }
 
     pub(crate) fn next(&mut self) -> Option<Completion> {
+        if self.retry_at.is_some_and(|at| at <= Instant::now()) {
+            self.retry_at = None;
+            self.fill();
+        }
         while let Ok(done) = self.rx.try_recv() {
             self.received(done);
         }
@@ -476,7 +573,7 @@ impl Loader {
     }
 
     pub(crate) fn pending(&self) -> usize {
-        self.waiting.len()
+        self.waiting.len() + self.queued.len()
     }
 
     pub(crate) fn deadline(&self) -> Option<Instant> {
@@ -489,13 +586,21 @@ impl Loader {
         {
             return Some(Instant::now());
         }
-        self.waiting.values().map(|p| p.deadline).min()
+        let fetches = self.waiting.values().map(|p| p.deadline).min();
+        match (fetches, self.retry_at) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     pub(crate) fn cancel(&mut self, doc: &mut Document) {
         for (id, pending) in self.waiting.drain() {
             pending.token.cancel();
             doc.unpin(id);
+        }
+        self.retry_at = None;
+        for queued in self.queued.drain(..) {
+            doc.unpin(queued.id);
         }
         self.deferred.clear();
         self.ordered.clear();
