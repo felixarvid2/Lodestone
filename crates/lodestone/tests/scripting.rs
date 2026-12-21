@@ -230,6 +230,28 @@ fn the_global_is_a_window_and_the_document_an_html_document() {
 }
 
 #[test]
+fn user_timing_measures_from_navigation_start() {
+    // Next.js measures `performance.measure(name, "navigationStart", mark)` before hydration.
+    big_stack(|| {
+        let html = r#"<script>
+            performance.mark("beforeRender");
+            const m = performance.measure("before", "navigationStart", "beforeRender");
+            const name = f => { try { f(); return "none"; } catch (e) { return e.name; } };
+            console.log([m.startTime === 0, m.duration >= 0,
+                name(() => performance.measure("x", "domComplete")),
+                name(() => performance.mark("navigationStart")),
+                name(() => new PerformanceMark("fetchStart"))].join());
+        </script>"#;
+        let (_, events) = load(true, html);
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(
+            messages(&events),
+            ["true,true,InvalidAccessError,SyntaxError,SyntaxError"]
+        );
+    });
+}
+
+#[test]
 fn dom_parser_does_not_run_scripts_or_replace_the_active_document() {
     big_stack(|| {
         let html = r#"<main>live</main><script>
