@@ -163,7 +163,8 @@ renderer sandbox (D12), is met with M5.
 - CEF stays the default and is never removed.
 - JavaScript in Ferrite after phase F.
 
-Milestone **M6, Ferrite beta**: Lodestone is usable as an everyday opt-in engine in Ferrite.
+Milestone **M6, Ferrite beta**: Lodestone is usable as an everyday opt-in engine in Ferrite. The
+[M6 exit test](M6_EXIT_TEST.md) makes that measurable in eight gates.
 Estimated April to June 2027 (see [Pace and timeline](#pace-and-timeline)).
 
 ## Order and dependencies
@@ -220,7 +221,7 @@ What the slope does not carry over to:
 |---|---|---|---|
 | M4 Scripted basics | Test262 in CI and a WebDriver baseline for selected WPT pages | December 2026 | within M4 to M6 |
 | M5 Modern sites | Reached 2026-12-21 ([M5 verification](M5_VERIFICATION.md)); open within it: incremental layout beyond normal flow, an outside review of the sandbox, Landlock on a host that has it | February to April 2027 | July to September 2027 |
-| M6 Ferrite beta | the opt-in engine in Ferrite (D14, needs the owner's approval) | April to June 2027 | September to December 2027 |
+| M6 Ferrite beta | the opt-in engine in Ferrite (D14, needs the owner's approval), measured by the [M6 exit test](M6_EXIT_TEST.md) | April to June 2027 | September to December 2027 |
 | M7 Application web | workers, service workers, WebSocket, shadow DOM, editing; an async network service with HTTP/2; WPT at 75 percent of all subtests; test262 at 90 percent; a 1000-page corpus at 85 percent | late 2027 to early 2028 | 2 to 3 years |
 | M8 Graphics and media | WebGL, WebGPU, WebAssembly, audio and video, full SVG, HTTP/3; Windows and macOS builds with sandbox | 2028 | 2 to 3 years |
 | M9 Daily driver | WPT 90 percent, test262 95 percent, site isolation, external audit, accessibility, developer tools, WebRTC | 2029 | 3 to 5 years |
