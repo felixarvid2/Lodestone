@@ -177,8 +177,15 @@ of M5.
   scroll key. The view keeps the motion as handed (`smooth::Motion::handed`): it adopts the
   thread's offsets through `View::scroll_page_to`, which no longer cancels it, and drops it
   once the offset is within a pixel of the target, so `scrollend` fires once, there; after a
-  second without getting there (a wheel took the page elsewhere) it lets it go. Smooth scrolls
-  of boxes are still animated by the view.
+  second without getting there (a wheel took the page elsewhere) it lets it go. A smooth
+  scroll of a box that is a scroll layer of the last paint goes the same way, one box at a
+  time: `PaintSnapshot::box_glide` carries a count, the layer's node and the target, the shell
+  sends it to `CompositorThread::glide_box_to`, and the view adopts the offsets through
+  `View::scroll_layer_to`. A box is not handed over when the glide moves it along an axis the
+  user cannot scroll (the layer's range is 0 there). If the offsets have not moved half a
+  second after the handover (the scene had no layer for the box), or the next paint no longer
+  allows it, the view performs the glide itself. Smooth scrolls inside frames are still
+  animated by the view.
 - **The scrollbar thumb**: the shell's overlay scrollbars would make every long page depend on
   the offset. When the viewport's bar (the last one painted) is unclipped and has a transparent
   track, `PaintSnapshot::thumb` names its items and how far it moves per pixel of scroll. The

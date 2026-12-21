@@ -1,6 +1,7 @@
 //! Coalesced, interruptible animation, driven only by the view's pump clock.
 use crate::View;
 use lode_dom::NodeId;
+use std::collections::HashMap;
 use std::time::Instant;
 
 type Point = (f32, f32);
@@ -17,6 +18,10 @@ struct Motion {
 /// before it lets the glide go (a wheel since may have sent the page elsewhere).
 const HANDED_WAIT: f32 = 1.0;
 
+/// How long the view waits for a compositor to start a handed glide before it performs the
+/// glide itself (the compositor's scene may have no layer for the box).
+const UNMOVED_WAIT: f32 = 0.5;
+
 #[derive(Default)]
 pub(crate) struct Scrolls {
     motions: Vec<Motion>,
@@ -27,17 +32,50 @@ pub(crate) struct Scrolls {
     /// The last page glide handed to the compositor: a count from 1 and the target offset
     /// (CSS px).
     pub(crate) glide: Option<(u64, f32)>,
+    /// The scroll containers whose smooth scrolls go to a compositor: their scroll layer's
+    /// node and its greatest offsets (CSS px), from the last paint while the page may scroll
+    /// there.
+    pub(crate) handoff_boxes: HashMap<NodeId, (NodeId, f32, f32)>,
+    /// The last box glide handed to the compositor: a count from 1, the scroll layer's node
+    /// and the target offset (CSS px).
+    pub(crate) box_glide: Option<(u64, NodeId, Point)>,
 }
 impl Scrolls {
-    pub(crate) fn request(&mut self, node: Option<NodeId>, smooth: bool, target: Point) -> bool {
+    /// A smooth scroll of the page (`node` `None`) or a box to `target`; `false` when it
+    /// happens at once instead. With `fits` (a box that may glide on a compositor, see
+    /// [`Scrolls::box_fits`]) a box's glide goes to the compositor.
+    pub(crate) fn request(
+        &mut self,
+        node: Option<NodeId>,
+        smooth: bool,
+        target: Point,
+        fits: bool,
+    ) -> bool {
         self.motions.retain(|m| m.node != node);
         if !smooth || self.motions.len() >= 32 {
             return false;
         }
-        let handed = node.is_none() && self.handoff;
+        let handed = match node {
+            None => self.handoff,
+            // The compositor glides one box at a time.
+            Some(id) => {
+                fits && !self
+                    .motions
+                    .iter()
+                    .any(|m| m.handed && m.node.is_some_and(|n| n != id))
+            }
+        };
         if handed {
-            let count = self.glide.map_or(1, |(n, _)| n.wrapping_add(1));
-            self.glide = Some((count, target.1));
+            match node.and_then(|id| self.handoff_boxes.get(&id)) {
+                None => {
+                    let count = self.glide.map_or(1, |(n, _)| n.wrapping_add(1));
+                    self.glide = Some((count, target.1));
+                }
+                Some(&(layer, _, _)) => {
+                    let count = self.box_glide.map_or(1, |(n, ..)| n.wrapping_add(1));
+                    self.box_glide = Some((count, layer, target));
+                }
+            }
         }
         self.motions.push(Motion {
             node,
@@ -52,6 +90,16 @@ impl Scrolls {
     }
     pub(crate) fn cancel(&mut self) {
         self.motions.clear()
+    }
+    /// Whether a smooth scroll of box `id` from `current` to `to` (clamped to its scrollable
+    /// overflow) may go to a compositor: it is a scroll layer of the last paint, and on an axis
+    /// the user cannot scroll (where the compositor does not move it) it stays.
+    pub(crate) fn box_fits(&self, id: NodeId, current: Point, to: Point) -> bool {
+        self.handoff_boxes
+            .get(&id)
+            .is_some_and(|&(_, max_x, max_y)| {
+                (max_x > 0. || to.0 == current.0) && (max_y > 0. || to.1 == current.1)
+            })
     }
     /// Stops the glides the view performs, not one it handed to the compositor (whose
     /// offsets it is adopting).
@@ -108,19 +156,26 @@ impl View {
                     ),
                 )
             };
-            if m.handed && !p.smooth.handoff {
-                // The page may no longer scroll on the compositor (the last paint said so):
-                // the view glides it from here after all.
-                m.handed = false;
-                m.start = None;
+            if m.handed {
+                let (start, from) = *m.start.get_or_insert((now, current));
+                let waited = now.saturating_duration_since(start).as_secs_f32();
+                let still = match m.node {
+                    None => p.smooth.handoff,
+                    Some(id) => p.smooth.handoff_boxes.contains_key(&id),
+                };
+                if !still || (current == from && waited >= UNMOVED_WAIT) {
+                    // It may no longer scroll on the compositor (the last paint said so), or
+                    // the compositor did not start: the view glides it from here after all.
+                    m.handed = false;
+                    m.start = None;
+                } else {
+                    // The compositor glides; done once the view has adopted the target.
+                    // Within a pixel: the compositor glides in whole device pixels.
+                    return ((current.0 - to.0).abs() >= 1.0 || (current.1 - to.1).abs() >= 1.0)
+                        && waited < HANDED_WAIT;
+                }
             }
             let (start, from) = *m.start.get_or_insert((now, current));
-            if m.handed {
-                // The compositor glides; done once the view has adopted the target.
-                // Within a pixel: the compositor glides in whole device pixels.
-                return (current.1 - to.1).abs() >= 1.0
-                    && now.saturating_duration_since(start).as_secs_f32() < HANDED_WAIT;
-            }
             let t = (now.saturating_duration_since(start).as_secs_f32() / 0.25).min(1.);
             let f = t * t * (3. - 2. * t);
             let value = if t == 1. {

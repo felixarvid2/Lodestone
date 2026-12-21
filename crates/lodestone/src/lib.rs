@@ -988,6 +988,13 @@ pub struct PaintSnapshot {
     /// target offset in CSS px. The compositor glides there; the view adopts the offsets
     /// (`View::scroll_page_to`) and fires `scrollend` once it has reached the target.
     pub glide: Option<(u64, f32)>,
+    /// The last smooth scroll of a scrollable box a script asked for (`element.scrollTo` with
+    /// `behavior: 'smooth'`, say) that the view left to the compositor: a count from 1 (a new
+    /// count is a new glide), the box's [`lode_paint::ScrollLayer::node`] and the target
+    /// offset `(x, y)` in CSS px. The compositor glides the layer there; the view adopts its
+    /// offsets ([`View::scroll_layer_to`]) and fires `scrollend` at the box once there. The
+    /// view hands over only boxes that are scroll layers of this list, one at a time.
+    pub box_glide: Option<(u64, lode_dom::NodeId, (f32, f32))>,
 }
 
 impl fmt::Debug for PaintSnapshot {
@@ -1007,6 +1014,7 @@ impl fmt::Debug for PaintSnapshot {
             .field("key_page", &self.key_page)
             .field("key_box", &self.key_box)
             .field("glide", &self.glide)
+            .field("box_glide", &self.box_glide)
             .finish()
     }
 }
@@ -3245,6 +3253,15 @@ impl View {
         // the page may scroll there.
         if let Some(p) = self.page.as_mut() {
             p.smooth.handoff = self.compositor_glides && p.compositor_scrollable();
+            p.smooth.handoff_boxes = if p.smooth.handoff {
+                p.scroll_layers
+                    .iter()
+                    .filter(|(id, _)| p.scrollers.contains_key(id))
+                    .map(|(&id, l)| (id, (l.node, l.max_x, l.max_y)))
+                    .collect()
+            } else {
+                Default::default()
+            };
         }
         let scale = self.viewport.scale_factor;
         let (width, height) = (self.viewport.width, self.viewport.height);
@@ -3302,6 +3319,7 @@ impl View {
                     .then(|| page.compositor_key_box())
                     .flatten(),
                 glide: page.smooth.glide,
+                box_glide: page.smooth.box_glide,
             });
         self.record_paint_timings();
         snapshot

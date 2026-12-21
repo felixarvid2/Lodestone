@@ -72,6 +72,8 @@ pub struct Committer {
     key_box: Option<(lode_gpu::NodeId, f32)>,
     /// The count of the last `PaintSnapshot::glide` sent to the thread.
     glide: Option<u64>,
+    /// The count of the last `PaintSnapshot::box_glide` sent to the thread.
+    box_glide: Option<u64>,
     /// The input the view had taken when the last commit was painted (see
     /// [`GpuPresenter::key_scroll`]).
     epoch: u64,
@@ -104,6 +106,7 @@ impl Committer {
             self.key_page = None;
             self.key_box = None;
             self.glide = None;
+            self.box_glide = None;
             self.handle.commit(Commit {
                 scene,
                 fonts: None,
@@ -184,6 +187,17 @@ impl Committer {
             Some(_) => {}
             None => self.glide = None,
         }
+        match s.box_glide {
+            Some((n, node, (x, y)))
+                if self.box_glide != Some(n) && x.is_finite() && y.is_finite() =>
+            {
+                self.box_glide = Some(n);
+                let px = |v: f32| (v * s.scale).round() as i32;
+                self.handle.glide_box_to(node, px(x), px(y));
+            }
+            Some(_) => {}
+            None => self.box_glide = None,
+        }
     }
 }
 
@@ -229,6 +243,7 @@ impl GpuPresenter {
             key_page: None,
             key_box: None,
             glide: None,
+            box_glide: None,
             epoch: 0,
         }));
         Ok(GpuPresenter {

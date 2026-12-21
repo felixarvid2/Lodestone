@@ -158,6 +158,11 @@ enum Msg {
     },
     Glide(i32),
     GlideTo(i32),
+    GlideBoxTo {
+        node: NodeId,
+        x: i32,
+        y: i32,
+    },
     KeyBox {
         node: NodeId,
         dy: i32,
@@ -320,6 +325,11 @@ impl CompositorHandle {
     pub fn glide_to(&self, y: i32) {
         let _ = self.tx.send(Msg::GlideTo(y));
     }
+
+    /// As [`CompositorThread::glide_box_to`].
+    pub fn glide_box_to(&self, node: NodeId, x: i32, y: i32) {
+        let _ = self.tx.send(Msg::GlideBoxTo { node, x, y });
+    }
 }
 
 impl std::fmt::Debug for CompositorHandle {
@@ -479,6 +489,14 @@ impl CompositorThread {
     /// (`PaintSnapshot::glide`). A glide under way is replaced.
     pub fn glide_to(&self, y: i32) {
         let _ = self.tx.send(Msg::GlideTo(y));
+    }
+
+    /// Glides the scroll layer of box `node` to the offset `(x, y)` (device px, within its
+    /// range) over [`SMOOTH_SCROLL`], if the last commit allows the thread to scroll: a smooth
+    /// scroll of that box script asked for (`PaintSnapshot::box_glide`). A glide of another
+    /// box under way ends at its target; nothing moves when the scene has no such layer.
+    pub fn glide_box_to(&self, node: NodeId, x: i32, y: i32) {
+        let _ = self.tx.send(Msg::GlideBoxTo { node, x, y });
     }
 
     /// Glides the scroll layer of box `node` by `dy` device px over [`SMOOTH_SCROLL`] (from
@@ -647,6 +665,7 @@ impl State {
                         self.glide_by(y.saturating_sub(goal));
                     }
                     Msg::KeyBox { node, dy, chain } => draw |= self.key_box(node, dy, chain),
+                    Msg::GlideBoxTo { node, x, y } => draw |= self.glide_box_to(node, (x, y)),
                     Msg::Resize(w, h) => {
                         self.size = (w, h);
                         if let Output::Window(surface) = &mut self.output {
@@ -918,6 +937,52 @@ impl State {
     /// the first box from it outwards that can move glides there (what it cannot take is
     /// dropped), and past the ends of all of them the page glides, with `chain`; whether an
     /// offset changed.
+    /// Starts a glide of the scroll layer of `node` to `to` (see
+    /// [`CompositorThread::glide_box_to`]); whether a glide of another box it ended moved.
+    fn glide_box_to(&mut self, node: NodeId, to: (i32, i32)) -> bool {
+        if self.limit.is_none() {
+            return false;
+        }
+        let Some(scene) = self.compositor.scene().cloned() else {
+            return false;
+        };
+        let Some(layer) = (0..scene.plan().layers.len())
+            .find(|&i| scene.scroll_chain(i).last().is_some_and(|b| b.node == node))
+        else {
+            return false;
+        };
+        let Some(box_) = scene.scroll_chain(layer).last().copied() else {
+            return false;
+        };
+        let mut moved = false;
+        if self.box_glide.is_some_and(|b| b.node != node) {
+            moved |= self.finish_box_glide();
+        }
+        let now = scene.scroll_box_offset(&box_, &self.boxes);
+        let (max_x, max_y) = scene.scroll_box_max(&box_);
+        let to = (to.0.clamp(0, max_x), to.1.clamp(0, max_y));
+        if to == now {
+            self.box_glide = None;
+            return moved;
+        }
+        let start = Instant::now();
+        self.box_glide = Some(BoxGlide {
+            node,
+            x: Glide {
+                from: now.0,
+                to: to.0,
+                start,
+            },
+            y: Glide {
+                from: now.1,
+                to: to.1,
+                start,
+            },
+            last: now,
+        });
+        moved
+    }
+
     fn key_box(&mut self, node: NodeId, dy: i32, chain: bool) -> bool {
         if self.limit.is_none() {
             return false;

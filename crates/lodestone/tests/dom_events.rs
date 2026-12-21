@@ -1887,6 +1887,72 @@ fn a_smooth_scroll_of_the_page_is_left_to_a_compositor_that_glides() {
 }
 
 #[test]
+fn a_smooth_scroll_of_a_box_is_left_to_a_compositor_that_glides() {
+    big_stack(|| {
+        use std::time::{Duration, Instant};
+        const BOXES: &str = r#"<style>.b{height:100px;overflow:auto}.b div{height:600px}</style>
+        <div class=b id=b><div></div></div>
+        <div class=b id=c style="overflow-x:hidden;width:100px"><div style="width:400px"></div></div>
+        <section style="height:1300px"></section>
+        <script>
+        var b=document.getElementById("b"), c=document.getElementById("c");
+        b.addEventListener("scrollend",()=>console.log("end",b.scrollTop));
+        </script>"#;
+        let top = |v: &mut lodestone::View, id: &str| {
+            v.evaluate_script_string(&format!("{id}.scrollLeft+','+{id}.scrollTop"))
+                .unwrap_or_default()
+        };
+        let (mut v, _) = load(true, BOXES);
+        v.set_compositor_glides(true);
+        assert_eq!(v.paint_snapshot().expect("a page").box_glide, None);
+        v.evaluate_script("b.scrollTo({top:200,behavior:'smooth'})");
+        let now = Instant::now();
+        v.pump(now);
+        v.pump(now + Duration::from_millis(300));
+        assert_eq!(top(&mut v, "b"), "0,0", "the view leaves the box");
+        let (count, node, to) = v
+            .paint_snapshot()
+            .expect("a page")
+            .box_glide
+            .expect("handed");
+        assert_eq!((count, to), (1, (0., 200.)));
+        // The compositor's offsets on the way: no scrollend until the target.
+        v.scroll_layer_to(node, 0., 120.);
+        v.pump(now + Duration::from_millis(350));
+        assert!(
+            !messages(&v.drain_events())
+                .iter()
+                .any(|m| m.starts_with("end"))
+        );
+        v.scroll_layer_to(node, 0., 200.);
+        v.pump(now + Duration::from_millis(400));
+        v.pump(now + Duration::from_millis(450));
+        assert_eq!(messages(&v.drain_events()), ["end 200"]);
+        // A box the user cannot scroll sideways, scrolled sideways: the view glides it.
+        v.evaluate_script("c.scrollTo({left:50,behavior:'smooth'})");
+        let now = Instant::now();
+        v.pump(now);
+        v.pump(now + Duration::from_millis(300));
+        assert_eq!(top(&mut v, "c"), "50,0");
+        assert_eq!(
+            v.paint_snapshot().expect("a page").box_glide.map(|g| g.0),
+            Some(1)
+        );
+        // A glide the compositor does not start is taken back by the view.
+        v.evaluate_script("b.scrollTo({top:50,behavior:'smooth'})");
+        let now = Instant::now();
+        v.pump(now);
+        assert_eq!(
+            v.paint_snapshot().expect("a page").box_glide.map(|g| g.0),
+            Some(2)
+        );
+        v.pump(now + Duration::from_millis(550));
+        v.pump(now + Duration::from_millis(900));
+        assert_eq!(top(&mut v, "b"), "0,50");
+    })
+}
+
+#[test]
 fn custom_highlight_paints_live_and_static_ranges_in_priority_order() {
     big_stack(|| {
         let (mut v, events) = load(
