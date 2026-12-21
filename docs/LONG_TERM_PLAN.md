@@ -118,9 +118,10 @@ Milestone **M4, scripted basics**: TodoMVC-style applications work.
 
 CSS transitions, keyframes and Web Animations use the document timeline. The wgpu compositor supports independent opacity and transform layers
 (`lode-gpu`: CPU-rastered tiles composited on the GPU, presented in `lode-shell --window --gpu`,
-and scrolled on a compositor thread for pages without non-passive `wheel` listeners;
-see
-[design/GPU_COMPOSITOR.md](design/GPU_COMPOSITOR.md)).
+and scrolled on a compositor thread for pages without non-passive `wheel` listeners; every
+corpus page with somewhere to scroll scrolls there while the main thread is held; see
+[design/GPU_COMPOSITOR.md](design/GPU_COMPOSITOR.md)). GPU rasterization (Vello) is not part
+of M5.
 
 - wgpu backend (D13): layers, compositing, tiling, scrolling without repaint.
 - CSS transitions and animations, transforms on the compositor, `requestAnimationFrame`.

@@ -203,7 +203,47 @@ pub fn plan_at(list: &DisplayList, scroll_dependent: bool, scale: f32) -> Plan {
     if scroll_dependent {
         return main_thread(list, MainThreadReason::ScrollDependentList);
     }
-    plan_prefix(list, list.items.len(), scale)
+    plan_fitting(list, list.items.len(), scale, MAX_LAYERS)
+}
+
+/// [`plan_prefix`] within `limit` layers. A page with more scroll layers than fit keeps the
+/// biggest scroll containers (by scrollport area) that do, every group of each, and paints the
+/// others' groups as content at their offsets: the view scrolls those (a wheel over one is in
+/// `PaintSnapshot::wheel_regions` when it can take a vertical wheel, and a sideways wheel goes
+/// to the view anyway) instead of the whole page going to the main thread.
+fn plan_fitting(list: &DisplayList, end: usize, scale: f32, limit: usize) -> Plan {
+    let all = plan_prefix(list, end, scale, limit, None);
+    if all.mode != Mode::MainThread(MainThreadReason::TooManyLayers) {
+        return all;
+    }
+    let mut nodes: Vec<(lode_dom::NodeId, f32)> = Vec::new();
+    for item in &list.items[..end] {
+        if let DisplayItem::PushScroll { scroll } = item
+            && !nodes.iter().any(|&(n, _)| n == scroll.node)
+        {
+            let area = scroll.port.width.max(0.0) * scroll.port.height.max(0.0);
+            nodes.push((scroll.node, if area.is_finite() { area } else { 0.0 }));
+        }
+    }
+    nodes.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let nodes: Vec<lode_dom::NodeId> = nodes.into_iter().map(|(n, _)| n).collect();
+    let fits = |p: &Plan| p.mode != Mode::MainThread(MainThreadReason::TooManyLayers);
+    let none = plan_prefix(list, end, scale, limit, Some(&[]));
+    if !fits(&none) {
+        return all;
+    }
+    // The most containers that fit: more containers never mean fewer layers.
+    let (mut lo, mut hi, mut best) = (0, nodes.len(), none);
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let p = plan_prefix(list, end, scale, limit, Some(&nodes[..mid]));
+        if fits(&p) {
+            (lo, best) = (mid, p);
+        } else {
+            hi = mid - 1;
+        }
+    }
+    best
 }
 
 /// The largest side (device px) of the mask a scroll layer inside a clip path is drawn
@@ -223,7 +263,8 @@ pub fn plan_with_thumb_at(list: &DisplayList, thumb_items: usize, scale: f32) ->
     let len = list.items.len();
     let start = len.saturating_sub(thumb_items);
     // A main-thread plan already covers the whole list.
-    let mut p = plan_prefix(list, start, scale);
+    // One layer is kept for the thumb.
+    let mut p = plan_fitting(list, start, scale, MAX_LAYERS - 1);
     if p.mode == Mode::Threaded && start < len {
         if p.layers.len() >= MAX_LAYERS {
             return main_thread(list, MainThreadReason::TooManyLayers);
@@ -239,8 +280,16 @@ pub fn plan_with_thumb_at(list: &DisplayList, thumb_items: usize, scale: f32) ->
     p
 }
 
-/// Plans the first `end` items of `list` (a main-thread fallback still covers the whole list).
-fn plan_prefix(list: &DisplayList, end: usize, scale: f32) -> Plan {
+/// Plans the first `end` items of `list` (a main-thread fallback still covers the whole list)
+/// in at most `limit` layers. With `scrolls`, only the scroll groups of those containers may
+/// be layers.
+fn plan_prefix(
+    list: &DisplayList,
+    end: usize,
+    scale: f32,
+    limit: usize,
+    scrolls: Option<&[lode_dom::NodeId]>,
+) -> Plan {
     // The open groups: kind and index of the push.
     let mut stack: Vec<(Group, usize)> = Vec::new();
     let mut layers: Vec<Layer> = Vec::new();
@@ -265,6 +314,11 @@ fn plan_prefix(list: &DisplayList, end: usize, scale: f32) -> Plan {
             _ => return false,
         };
         !paths || (port.width * scale <= MAX_MASK && port.height * scale <= MAX_MASK)
+    };
+    let chosen = |item: &DisplayItem| match (item, scrolls) {
+        (_, None) => true,
+        (DisplayItem::PushScroll { scroll }, Some(nodes)) => nodes.contains(&scroll.node),
+        _ => false,
     };
     let opens = |stack: &[(Group, usize)]| stack.iter().map(|&(_, i)| i).collect::<Vec<_>>();
     for (i, item) in list.items[..end].iter().enumerate() {
@@ -294,8 +348,10 @@ fn plan_prefix(list: &DisplayList, end: usize, scale: f32) -> Plan {
                 // A scroll group becomes a layer only with nothing but rectangle clips around it
                 // (the compositor cuts the layer to them); elsewhere it is content like any
                 // other, painted at its offset.
-                let scroll_layer =
-                    group == Group::Scroll && clips_and_paths(&stack) && mask_fits(&stack, item);
+                let scroll_layer = group == Group::Scroll
+                    && clips_and_paths(&stack)
+                    && mask_fits(&stack, item)
+                    && chosen(item);
                 if matches!(group, Group::Fixed | Group::Sticky) || scroll_layer {
                     // Only clips may be open around a layer group: the layers are drawn in
                     // them again (`Layer::opens`). A fixed group ignores them; a sticky layer
@@ -382,7 +438,7 @@ fn plan_prefix(list: &DisplayList, end: usize, scale: f32) -> Plan {
             }
             Nest::Leaf => {}
         }
-        if layers.len() > MAX_LAYERS {
+        if layers.len() > limit {
             return main_thread(list, MainThreadReason::TooManyLayers);
         }
     }
@@ -398,7 +454,7 @@ fn plan_prefix(list: &DisplayList, end: usize, scale: f32) -> Plan {
             backdrop: segment_backdrops,
         });
     }
-    if layers.len() > MAX_LAYERS {
+    if layers.len() > limit {
         return main_thread(list, MainThreadReason::TooManyLayers);
     }
     if !backdrops_clear(list, &layers, scale) {
@@ -1027,6 +1083,61 @@ mod tests {
             plan(&list(turned), false).mode,
             Mode::MainThread(MainThreadReason::BlendAcrossLayers)
         );
+    }
+
+    #[test]
+    fn the_biggest_scroll_containers_that_fit_are_layers_and_the_rest_content() {
+        let mut doc = lode_dom::Document::new();
+        let nodes: Vec<_> = (0..MAX_LAYERS)
+            .map(|_| doc.create_element("div", Vec::new()))
+            .collect();
+        // Each container paints twice (two groups), so it costs up to four layers; the
+        // biggest is the last.
+        let group = |i: usize| {
+            let DisplayItem::PushScroll { mut scroll } = scroll() else {
+                unreachable!()
+            };
+            scroll.node = nodes[i];
+            scroll.port.width = 5.0 + i as f32;
+            [
+                DisplayItem::PushScroll { scroll },
+                rect(),
+                DisplayItem::PopScroll,
+                rect(),
+            ]
+        };
+        let mut items = Vec::new();
+        for _ in 0..2 {
+            for i in 0..MAX_LAYERS {
+                items.extend(group(i));
+            }
+        }
+        let l = list(items);
+        let p = plan(&l, false);
+        assert_eq!(p.mode, Mode::Threaded);
+        assert!(p.layers.len() <= MAX_LAYERS);
+        let layered: Vec<_> = p
+            .layers
+            .iter()
+            .filter(|ly| ly.kind == LayerKind::Scroll)
+            .map(|ly| match &l.items[ly.items.start - 1] {
+                DisplayItem::PushScroll { scroll } => scroll.node,
+                _ => unreachable!(),
+            })
+            .collect();
+        assert!(!layered.is_empty());
+        // Both groups of a kept container, and only the biggest containers.
+        let kept: std::collections::BTreeSet<_> = layered.iter().copied().collect();
+        assert_eq!(layered.len(), 2 * kept.len());
+        let smallest = MAX_LAYERS - kept.len();
+        assert!(
+            kept.iter().all(|n| nodes[smallest..].contains(n)),
+            "{kept:?}"
+        );
+        // The thumb's layer is kept free too.
+        let t = plan_with_thumb(&l, 1);
+        assert_eq!(t.mode, Mode::Threaded);
+        assert_eq!(t.layers.last().map(|ly| ly.kind), Some(LayerKind::Thumb));
     }
 
     #[test]

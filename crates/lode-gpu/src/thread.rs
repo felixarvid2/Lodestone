@@ -26,6 +26,10 @@ use std::time::{Duration, Instant};
 /// Device pixels of tiles rasterized around the viewport, so a short scroll finds them ready.
 pub const PREFETCH: u32 = TILE_SIZE;
 
+/// While the page scrolls, the tiles of this many viewports ahead in the direction it last
+/// moved are rasterized too, after the tiles around the viewport.
+pub const PREFETCH_AHEAD: i32 = 1;
+
 /// How long a [`CompositorThread::smooth_wheel_at`] scroll takes (ease-out).
 pub const SMOOTH_SCROLL: Duration = Duration::from_millis(150);
 
@@ -373,6 +377,7 @@ impl CompositorThread {
                     failed: false,
                     glide: None,
                     box_glide: None,
+                    heading: 0,
                 };
                 state.run(rx);
             })
@@ -505,6 +510,8 @@ struct State {
     glide: Option<Glide>,
     /// A smooth wheel scroll of a scroll layer's box under way.
     box_glide: Option<BoxGlide>,
+    /// Which way the page last scrolled (-1 up, 1 down, 0 not yet), for [`PREFETCH_AHEAD`].
+    heading: i32,
 }
 
 /// [`Glide`]s of the box `node` along each axis (device px within the box); `last` is the
@@ -609,10 +616,18 @@ impl State {
                         for t in tiles.iter().filter(|t| Some(t.generation) == generation) {
                             self.requested.remove(&t.key);
                         }
+                        // Only a tile the frame lacks shows: one fetched ahead waits for the
+                        // frame that scrolls to it (a window would present the same frame again,
+                        // and wait a display frame for it).
+                        let lacking: HashSet<TileKey> = self
+                            .compositor
+                            .needed_tiles(self.viewport(), 0)
+                            .into_iter()
+                            .collect();
+                        draw |= tiles.iter().any(|t| lacking.contains(&t.key));
                         if let Err(e) = self.compositor.upload(tiles) {
                             self.fail(e);
                         }
-                        draw = true;
                     }
                 }
             }
@@ -907,6 +922,7 @@ impl State {
         if y == self.scroll.1 {
             return false;
         }
+        self.heading = (y - self.scroll.1).signum();
         self.scroll.1 = y;
         self.scrolls += 1;
         let _ = self.events.send(CompositorEvent::Scrolled {
@@ -923,19 +939,42 @@ impl State {
         }
     }
 
-    fn frame(&mut self) {
-        let vp = Viewport {
+    /// The viewport at the thread's scroll offset.
+    fn viewport(&self) -> Viewport {
+        Viewport {
             width: self.size.0,
             height: self.size.1,
             scroll_x: self.scroll.0,
             scroll_y: self.scroll.1,
-        };
+        }
+    }
+
+    fn frame(&mut self) {
+        let vp = self.viewport();
         if vp.width == 0 || vp.height == 0 {
             return;
         }
-        // Ask for what the frame and its surroundings lack, once per tile.
+        // Ask for what the frame and its surroundings lack, once per tile, then what lies
+        // ahead of a scroll.
         if let (Some(scene), Some(fonts)) = (self.compositor.scene().cloned(), self.fonts.clone()) {
-            let needed = self.compositor.needed_tiles(vp, PREFETCH);
+            let mut needed = self.compositor.needed_tiles(vp, PREFETCH);
+            if self.heading != 0 && self.limit.is_some() && scene.threaded() {
+                let mut seen: HashSet<TileKey> = needed.iter().copied().collect();
+                for n in 1..=PREFETCH_AHEAD {
+                    let ahead = Viewport {
+                        scroll_y: vp
+                            .scroll_y
+                            .saturating_add(self.heading * n * vp.height as i32),
+                        ..vp
+                    };
+                    needed.extend(
+                        self.compositor
+                            .needed_tiles(ahead, 0)
+                            .into_iter()
+                            .filter(|k| seen.insert(*k)),
+                    );
+                }
+            }
             let visible: HashSet<TileKey> =
                 self.compositor.needed_tiles(vp, 0).into_iter().collect();
             self.raster
