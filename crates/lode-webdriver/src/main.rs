@@ -122,7 +122,7 @@ fn command(
         }
         // Test-only viewport input. The View performs hit testing, event dispatch
         // and default actions. No DOM node handles or privileged navigation.
-        "click" => {
+        "click" | "drag" => {
             let axis = |key: &str, limit| {
                 req[key]
                     .as_u64()
@@ -131,6 +131,12 @@ fn command(
                     .ok_or("point outside viewport")
             };
             let (x, y) = (axis("x", 800)?, axis("y", 600)?);
+            let drag = req["op"] == "drag";
+            let end = if drag {
+                (axis("toX", 800)?, axis("toY", 600)?)
+            } else {
+                (x, y)
+            };
             view.render();
             let button = PointerButton::Primary;
             let modifiers = Modifiers::default();
@@ -141,9 +147,12 @@ fn command(
                 button,
                 modifiers,
             });
+            if drag {
+                view.send_input(InputEvent::PointerMove { x: end.0, y: end.1 });
+            }
             view.send_input(InputEvent::PointerUp {
-                x,
-                y,
+                x: end.0,
+                y: end.1,
                 button,
                 modifiers,
             });
@@ -153,7 +162,14 @@ fn command(
                 .iter()
                 .any(|e| matches!(e, ViewEvent::LoadFailed { .. }))
             {
-                return Err("click navigation failed".into());
+                return Err("pointer navigation failed".into());
+            }
+            if drag {
+                let text = view.selected_text();
+                if text.len() > 256 {
+                    return Err("selection exceeds 256 bytes".into());
+                }
+                return Ok(Value::String(text));
             }
             Ok(Value::Null)
         }

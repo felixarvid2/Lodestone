@@ -131,25 +131,39 @@ On every page Tab must move focus off the body. The wheel must move an
 overflowing page. The runner reopens the page, checks visible hit targets,
 then sends real pointer input. It can look up to three wheel steps further
 when the initial view offers only external links or placeholder buttons.
-A local task requires an observed result. Reading requires an initially
-offscreen section to become hittable and a wheel return to the start.
-Click-only means the listener saw a click with the default action cancelled.
-CI requires all 100 input checks and at least 80 local tasks. The existing
-pixel and functional gates are separate.
+Reading requires an initially offscreen section to become hittable and a
+wheel return to the start. CI requires all 100 input checks and **100 local
+tasks**. Each row has a `completed` flag. A cancelled click alone, an unknown
+action or a missing result fails the task. The existing pixel and functional
+gates are separate.
+
+These pages require specific outcomes on both hosts.
+
+- On 030–032 and 094–095, click the book chapter permalink. The URL must
+  gain the expected fragment and the corresponding visible heading must
+  match `:target` and contain the clicked link.
+- On 036, drag across the text bounds of the cover heading. The selection
+  must read “Cover your page.” The test uses a Range for geometry only.
+- On 037 and 038, reach “Sample blog post” and the final dashboard row
+  starting with 1,015 respectively, then scroll back to the top.
+- On 054, allow up to 14 wheel steps of 460 CSS pixels to reach the archive
+  links more than 6000 pixels down. Follow the Rust 1.90.0 announcement
+  and check both the local URL and the destination title.
 
 | Observed outcome | Lodestone | Chromium |
 | --- | ---: | ---: |
 | Typed text appears in the clicked field | 39 | 39 |
-| Archived destination loads with content | 35 | 36 |
+| Archived destination loads with content | 36 | 37 |
 | Checkbox changes | 2 | 1 |
 | Disclosure toggles | 1 | 1 |
-| Reach a section and return | 15 | 14 |
-| Click only, excluded from local tasks | 8 | 9 |
+| Reach a section and return | 16 | 16 |
+| Follow a chapter permalink | 5 | 5 |
+| Select the cover heading | 1 | 1 |
+| **Completed local tasks** | **100** | **100** |
 
 Both runs moved 93 scrollable views. The action is selected from each
 host's visible controls. Page 093 exposed a checkbox in Lodestone and a
-local link in Chromium. Page 037 reached a reading target only in Lodestone.
-The click-only Lodestone pages were 030–032, 036, 038, 054 and 094–095.
+local link in Chromium.
 These are reduced captures. A review of the viewports found overlapping
 content on 033 and 046 in both hosts. A successful input check does not
 guarantee legibility, live-site compatibility, backend operations or
