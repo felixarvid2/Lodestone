@@ -33,8 +33,8 @@ View::paint_snapshot()  ->  Scene (plan + index)  ->  Scene::raster (CPU, main t
   - Anything else that depends on the scroll offset is painted on the main thread for each
     offset, as one viewport layer. That covers a scroll-dependent list, a fixed group nested in
     another group, a `background-attachment: fixed` layer, unbalanced groups, more than 32
-    layers, and a `mix-blend-mode` or `backdrop-filter` group above a fixed layer (it would
-    blend across layers).
+    layers, and a `mix-blend-mode` or `backdrop-filter` group above a fixed, sticky or scroll
+    layer that can pass under it (see "Backdrops across layers").
 - **Tiles** are painted with a 16 px margin that is then dropped (`RASTER_MARGIN`). tiny-skia
   covers a path a little differently in the rows next to the edge of the surface it is cut at.
   With the margin no shown pixel is next to a cut, so tiles meet without seams.
@@ -219,14 +219,34 @@ thread for every offset. Now the rasterizer places most of them, and the composi
   `RasterScope::opens`). Fixed groups inside clips are layers the same way.
 
 On a corpus of 100 pages saved from popular sites, 66 scrolled on the compositor before this (all
-34 others were held back by sticky boxes or `content-visibility: auto`), and 94 do now. The
-other 6 are one site whose buttons have a `backdrop-filter` above its sticky header
-(`MainThreadReason::BlendAcrossLayers`): the header passes under them as the page scrolls, so
-what they blur depends on the offset. Much of the gain after the first sticky layers came from
+34 others were held back by sticky boxes or `content-visibility: auto`), and 94 did at 1280 px
+wide. The other 6 were one site whose buttons have a `backdrop-filter` in a document layer
+above its sticky sidebar (`MainThreadReason::BlendAcrossLayers`); they scroll on the compositor
+since the backdrops across layers below. Much of the gain after the first sticky layers came from
 one change: a box that neither it nor a box around it can scroll vertically (a navigation bar
 that fits, a strip that scrolls sideways) is
 not a wheel region, since the view passes a vertical wheel over it on to the page, so it no
 longer holds back a fixed header or a sticky box around it.
+
+## Backdrops across layers
+
+A `mix-blend-mode` (other than `normal`) or `backdrop-filter` group reads what is painted behind
+it. In the bottom layer that is all in its own tiles; in a document layer above a fixed, sticky
+or scroll layer, part of it is in the layers below. The planner records the bounds of each such
+group of a document layer (`Layer::backdrop`; not the groups inside another offscreen group,
+which read that group's surface) and checks that no layer below that moves on its own can paint
+there at any offset: a fixed layer reaches every row and anything right of its place in the
+viewport, a sticky layer its whole column, a scroll layer its scrollport. Then what is behind
+the group is only the document layers below, which do not move relative to it. A tile of the
+layer that meets one of the rectangles is painted over those layers (`Scene::raster`,
+`lode_paint::rasterize_layer_over`): inside the rectangles it holds the whole page up to the
+layer, opaque, as one frame would paint it, and elsewhere only the layer. Damage in a document
+layer below reaches the tiles of the layer above where it meets the rectangles
+(`Scene::damage_from`). A group inside a transform, or in a fixed, sticky or scroll layer,
+and a page where a moving layer can pass under a group, are still painted on the main thread;
+so is a page with motion layers (`Scene::with_motion` leaves it alone). A blurring backdrop is
+read within its tile's surface, margin included, as for one in the bottom layer, so a blur can
+differ slightly where it crosses a tile edge.
 
 ## Scrollable boxes
 
@@ -380,9 +400,9 @@ rotated box differs between a 240 and a 250 pixel tall frame at the same scroll 
 2. **The remaining sticky boxes** (nested, in transformed boxes, with the focused element or an
    `<iframe>` inside) and `content-visibility: auto` on the compositor, and horizontal scrolling
    there.
-3. **Backdrops across layers**: a `backdrop-filter` or `mix-blend-mode` group above a fixed or
-   sticky layer (the last corpus site on the main thread) needs the layers below it at the
-   offset drawn: blend on the GPU, or rasterize the group per offset as a layer of its own.
+3. **Backdrops over moving layers**: a `backdrop-filter` or `mix-blend-mode` group that a
+   fixed, sticky or scroll layer can pass under needs that layer at the offset drawn: blend on
+   the GPU, or rasterize the group per offset as a layer of its own.
 4. **GPU rasterization** of the display list (the Vello question in COMPETITIVE_ENGINE_PLAN.md),
    checked against tiny-skia with the same reference frames.
 
