@@ -970,8 +970,9 @@ fn a_scrolling_frame_document_is_a_scroll_group() {
 }
 
 /// A frame stays on the view's paint when a wheel over it may need more than its document's
-/// own scroll: a box in it that scrolls, a scrollable box around it (which takes what the
-/// frame passes on) or a frame that fits.
+/// own scroll and the scroll groups in it: a box in it that keeps a wheel it cannot use or has a
+/// `local` background, a scrollable box around it (which takes what the frame passes on) or a
+/// frame that fits.
 #[test]
 fn a_frame_whose_wheels_need_the_view_is_no_scroll_group() {
     let iframe = |doc: &str| {
@@ -980,10 +981,21 @@ fn a_frame_whose_wheels_need_the_view_is_no_scroll_group() {
              </iframe>"
         )
     };
-    let boxed = "<div style='overflow:auto;height:50px'><div style='height:200px'></div></div>\
-                 <div style='height:300px'></div>";
+    let tall = "<div style='height:300px'></div>";
     for (what, body) in [
-        ("a box in it scrolls", iframe(boxed)),
+        (
+            "a box in it keeps wheels",
+            iframe(&format!(
+                "<div style='overflow:auto;height:50px;overscroll-behavior:contain'>x</div>{tall}"
+            )),
+        ),
+        (
+            "a box in it has a local background",
+            iframe(&format!(
+                "<div style='overflow:auto;height:50px;background:linear-gradient(red,blue) local'>\
+                 <div style='height:200px'></div></div>{tall}"
+            )),
+        ),
         (
             "a box around it scrolls",
             format!(
@@ -1006,6 +1018,58 @@ fn a_frame_whose_wheels_need_the_view_is_no_scroll_group() {
             "{what}: {groups:?}"
         );
     }
+}
+
+/// A box that scrolls in a frame whose document is a scroll group is a scroll group inside it,
+/// named by an alias: [`View::scroll_layer_to`] with the alias scrolls the box, and what is shown
+/// and hit follows.
+#[test]
+fn a_box_in_a_frame_is_a_scroll_group_inside_the_frame() {
+    let doc = "<body style='margin:0'><div id=box style='overflow:auto;height:50px'>\
+               <div id=red style='height:50px;background:#f00'></div>\
+               <div id=blue style='height:150px;background:#00f'></div></div>\
+               <div style='height:300px'></div></body>";
+    let html = html_doc(&format!(
+        "<iframe style='border:0;width:100px;height:100px;display:block' srcdoc=\"{doc}\">\
+         </iframe><div style='height:1000px'></div>"
+    ));
+    let mut v = page(&html, 200, 200);
+    let groups = scroll_groups(&mut v);
+    let frame = groups
+        .iter()
+        .find(|g| g.port.width == 100.0 && g.port.height == 100.0)
+        .unwrap_or_else(|| panic!("{groups:?}"));
+    assert!(!frame.node.is_alias());
+    let inner = groups
+        .iter()
+        .find(|g| g.node.is_alias())
+        .unwrap_or_else(|| panic!("{groups:?}"));
+    // In the page's coordinates, with the frame at the top-left.
+    assert_eq!((inner.port.y, inner.port.height), (0.0, 50.0), "{inner:?}");
+    assert_eq!(
+        frame_of(&v, 10.0, 10.0).and_then(|h| h.id).as_deref(),
+        Some("red")
+    );
+    v.scroll_layer_to(inner.node, 0.0, 60.0);
+    let groups = scroll_groups(&mut v);
+    let moved = groups
+        .iter()
+        .find(|g| g.node == inner.node)
+        .expect("the same alias");
+    assert_eq!(moved.offset.y, 60.0);
+    assert_eq!(
+        frame_of(&v, 10.0, 10.0).and_then(|h| h.id).as_deref(),
+        Some("blue")
+    );
+    let f = v.render();
+    let i = ((10 * f.width + 10) * 4) as usize;
+    assert_eq!(&f.rgba[i..i + 4], &[0, 0, 255, 255]);
+    // An alias that names nothing, or a node of no layer, changes nothing.
+    v.scroll_layer_to(lode_dom::NodeId::alias(9999), 0.0, 10.0);
+    assert_eq!(
+        frame_of(&v, 10.0, 10.0).and_then(|h| h.id).as_deref(),
+        Some("blue")
+    );
 }
 
 #[test]

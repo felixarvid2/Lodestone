@@ -50,6 +50,21 @@ impl NodeId {
     pub fn generation(self) -> u32 {
         self.generation
     }
+
+    /// An id that names no node of any document: the `n`th alias an embedder hands out for
+    /// something that sits beside the nodes in a table keyed by them (a scroll container of
+    /// a nested document, say). Its generation is one no slot reaches in practice.
+    pub fn alias(n: u32) -> NodeId {
+        NodeId {
+            index: n,
+            generation: u32::MAX,
+        }
+    }
+
+    /// Whether this id was made by [`NodeId::alias`].
+    pub fn is_alias(self) -> bool {
+        self.generation == u32::MAX
+    }
 }
 
 impl fmt::Debug for NodeId {

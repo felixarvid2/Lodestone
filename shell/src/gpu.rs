@@ -164,13 +164,7 @@ impl Committer {
                 .iter()
                 .map(|&(r, shift)| {
                     let k = s.scale;
-                    let shift = lodestone::StickyShift {
-                        top: shift.top.map(|v| v * k),
-                        bottom: shift.bottom.map(|v| v * k),
-                        lo: shift.lo * k,
-                        hi: shift.hi * k,
-                    };
-                    (device_rect(r, k), shift)
+                    (device_rect(r, k), shift.scaled(k))
                 })
                 .collect(),
         });

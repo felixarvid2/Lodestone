@@ -1286,6 +1286,16 @@ impl Page {
         } else {
             Default::default()
         };
+        // The documents that are scroll layers paint their own scroll containers in scroll
+        // groups inside theirs; the others paint them scrolled.
+        if !frames.is_empty() {
+            let layered = frames
+                .iter()
+                .filter(|n| self.scroll_layers.contains_key(n))
+                .copied()
+                .collect();
+            self.subframes.set_layers(&layered);
+        }
         // Scrolled containers first (their content moves), then the sticky boxes, whose
         // scrollports are the (stationary) padding boxes. The content of a scroll layer stays
         // where it is unscrolled.

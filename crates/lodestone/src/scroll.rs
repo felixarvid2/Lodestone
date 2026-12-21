@@ -684,9 +684,10 @@ impl Page {
     /// inside that the embedder or the layout places by the tree: an `<iframe>` or the focused
     /// element (its caret), a sticky box (placed for the container's offset) or a
     /// `content-visibility: auto` one (whose contents the paint leaves out for the offset unless
-    /// the paint is the compositor's, [`lode_layout::compositor_sticky`]), or another container
-    /// the user can scroll that is not one of them itself (the view must take its wheels) or
-    /// that shows a bar (painted where the tree has it). Containers inside one move with it.
+    /// the paint is the compositor's, [`lode_layout::compositor_sticky`]), another container
+    /// the user can scroll that is not one of them itself (the view must take its wheels), or
+    /// one that shows a bar its scroll groups cannot carry (`Page::bars_follow`; the others are
+    /// painted in them, `Page::bar_scrolls`). Containers inside one move with it.
     /// Each comes with its offset; `offsets` must leave them out of the tree that is painted.
     /// So do the `<iframe>` elements of `frames` whose document a compositor can scroll
     /// (`FrameSet::scroll_layer`), when no container around one takes wheels: the paint puts
@@ -725,12 +726,14 @@ impl Page {
         // (`overscroll-behavior` with nothing to scroll), needs the tree; one with nothing to
         // scroll (a code block that fits) is content like any other, and one that is a scroll
         // layer itself moves with this one (see below for one that is not).
+        // A bar is painted in the scroll groups of the layers its box is in (`Bar::scrolls`),
+        // unless the box is in too many or in a box that clips between them.
         let bars = self.bar_env.on;
         blockers.extend(
             self.scrollers
                 .values()
                 .filter(|c| {
-                    (bars && (scrolls(c) || c.always_x || c.always_y))
+                    (bars && (scrolls(c) || c.always_x || c.always_y) && !self.bars_follow(c.node))
                         || (!scrolls(c)
                             && overscroll_of(&self.styles, c.node)
                                 != (OverscrollBehavior::Auto, OverscrollBehavior::Auto))
@@ -809,6 +812,104 @@ impl Page {
             );
         }
         out
+    }
+
+    /// Whether the bars of the scroll container `node` can be painted in the scroll groups of
+    /// the containers around it (`Page::bar_scrolls`), up to a `position: fixed` box: there
+    /// are at most [`MAX_BAR_SCROLLS`](crate::scrollbar::MAX_BAR_SCROLLS) of them, and no box
+    /// that clips without being one is between two of them (its clip would move with the
+    /// outer one's scroll in a way the bar's clips cannot say).
+    fn bars_follow(&self, node: NodeId) -> bool {
+        let (mut around, mut clipped) = (0, false);
+        for a in self.document.ancestors(node) {
+            let Some(style) = self.styles.get(a) else {
+                continue;
+            };
+            if style.position == lode_css::Position::Fixed {
+                break;
+            }
+            if self.scrollers.contains_key(&a) {
+                around += 1;
+                if clipped || around > crate::scrollbar::MAX_BAR_SCROLLS {
+                    return false;
+                }
+            } else if style.overflow_x.clips() || style.overflow_y.clips() {
+                clipped = true;
+            }
+        }
+        true
+    }
+
+    /// The scroll layers the scroll container `node` is in, outermost first, each with the
+    /// clip painted around its scroll group, and the clip inside the innermost one: where its
+    /// bars are painted (`Bar::scrolls`). `None` when it is in none, or in more than
+    /// [`MAX_BAR_SCROLLS`](crate::scrollbar::MAX_BAR_SCROLLS). The clips are the padding boxes
+    /// of the containers between them (`Page::bars_follow` keeps other clipping boxes out), in
+    /// the tree that is painted, where the layers are not scrolled.
+    pub(crate) fn bar_scrolls(
+        &self,
+        node: NodeId,
+    ) -> Option<(crate::scrollbar::BarScrolls, Option<lode_layout::Rect>)> {
+        let meet = |a: Option<lode_layout::Rect>, b: lode_layout::Rect| {
+            Some(a.map_or(b, |a| {
+                let (x0, y0) = (a.x.max(b.x), a.y.max(b.y));
+                let (x1, y1) = (
+                    (a.x + a.width).min(b.x + b.width),
+                    (a.y + a.height).min(b.y + b.height),
+                );
+                lode_layout::Rect {
+                    x: x0,
+                    y: y0,
+                    width: (x1 - x0).max(0.0),
+                    height: (y1 - y0).max(0.0),
+                }
+            }))
+        };
+        // Innermost first: each layer with the clip of the containers between it and the next
+        // one out (its own port included).
+        let mut levels: Vec<(Option<lode_layout::Rect>, lode_paint::ScrollLayer)> = Vec::new();
+        let (mut acc, mut inner) = (None, None);
+        let mut outermost = None;
+        for a in self.document.ancestors(node) {
+            if self
+                .styles
+                .get(a)
+                .is_some_and(|s| s.position == lode_css::Position::Fixed)
+            {
+                break;
+            }
+            let Some(f) = self.frames.get(&a) else {
+                continue;
+            };
+            match self.scroll_layers.get(&a) {
+                Some(layer) if self.scrollers.contains_key(&a) => {
+                    match levels.last_mut() {
+                        Some(last) => last.0 = acc,
+                        None => inner = acc,
+                    }
+                    levels.push((None, *layer));
+                    acc = Some(f.port);
+                    outermost = Some(f);
+                }
+                _ => acc = meet(acc, f.port),
+            }
+        }
+        let f = outermost?;
+        if levels.len() > crate::scrollbar::MAX_BAR_SCROLLS {
+            return None;
+        }
+        if let Some(last) = levels.last_mut() {
+            // Around the outermost one, every clip of the boxes around it.
+            last.0 = match f.clip {
+                Some(c) => meet(Some(c), f.port),
+                None => Some(f.port),
+            };
+        }
+        let mut out: crate::scrollbar::BarScrolls = Default::default();
+        for (slot, level) in out.iter_mut().zip(levels.into_iter().rev()) {
+            *slot = Some(level);
+        }
+        Some((out, inner))
     }
 
     /// Whether a pointer can be over `node` or a box inside it: the hit map leaves out
@@ -1526,12 +1627,20 @@ impl View {
     /// Adopts the offset `(x, y)` (CSS px) a compositor scrolled the container of a scroll
     /// layer (`lode_paint::ScrollLayer::node`, from `PaintSnapshot::display_list`) to, as the
     /// user's wheel would have; a non-finite axis keeps its offset. For an `<iframe>`, its
-    /// document scrolls. Nothing happens for a node that is no longer a scroll container or
-    /// iframe of this page.
+    /// document scrolls; for an alias ([`NodeId::is_alias`]), the scroll container of a
+    /// frame's document it names. Nothing happens for a node that is no longer a scroll
+    /// container or iframe of this page, or an alias that names none.
     pub fn scroll_layer_to(&mut self, node: NodeId, x: f32, y: f32) {
         let Some(page) = self.page.as_mut() else {
             return;
         };
+        // A scroll container in a frame's document (`FrameSet::set_layers`).
+        if node.is_alias() {
+            if page.subframes.scroll_inner_to(node, x, y) {
+                self.offsets_changed();
+            }
+            return;
+        }
         if !page.document.contains(node) {
             return;
         }

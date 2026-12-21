@@ -102,7 +102,19 @@ pub(crate) struct Bar {
     /// The bar's box is in a `position: fixed` box (`Page::in_fixed`): its coordinates are the
     /// viewport's, and the bar is painted in a fixed group of its own.
     pub fixed: bool,
+    /// The scroll layers the bar's box is in, outermost first, each with the clip painted
+    /// around its scroll group (`Page::bar_scrolls`): the bar is painted in their groups, so
+    /// that a compositor moves it with their content, and `clip` is then the clip inside the
+    /// innermost one. Its coordinates are where those boxes are not scrolled.
+    pub scrolls: BarScrolls,
 }
+
+/// The scroll layers a bar is painted in (see [`Bar::scrolls`]); the rest are `None`.
+pub(crate) type BarScrolls = [Option<(Option<Rect>, lode_paint::ScrollLayer)>; MAX_BAR_SCROLLS];
+
+/// Most scroll layers around a box whose bars are painted in their scroll groups; a box inside
+/// more keeps the containers around it off the compositor (`Page::scroll_layers`).
+pub(crate) const MAX_BAR_SCROLLS: usize = 4;
 
 impl Bar {
     /// How far down the bar is painted, in the document, from where its coordinates say, for
@@ -112,6 +124,16 @@ impl Bar {
             return scroll_y;
         }
         self.sticky.map_or(0.0, |s| s.at(scroll_y))
+    }
+
+    /// How far up and left the scroll layers the bar is in move it (CSS px).
+    pub(crate) fn moved(&self) -> (f32, f32) {
+        self.scrolls
+            .iter()
+            .flatten()
+            .fold((0.0, 0.0), |(x, y), (_, l)| {
+                (x + l.offset.x, y + l.offset.y)
+            })
     }
 }
 
@@ -267,10 +289,21 @@ impl Bar {
     }
 
     pub(crate) fn items(&self, out: &mut Vec<DisplayItem>) {
-        if let Some(c) = self.clip
-            && (c.width <= 0.0 || c.height <= 0.0)
+        let empty = |c: &Rect| c.width <= 0.0 || c.height <= 0.0;
+        if self.clip.as_ref().is_some_and(empty)
+            || self
+                .scrolls
+                .iter()
+                .flatten()
+                .any(|(c, _)| c.as_ref().is_some_and(empty))
         {
             return;
+        }
+        for (clip, scroll) in self.scrolls.iter().flatten() {
+            if let Some(rect) = *clip {
+                out.push(DisplayItem::PushClip { rect });
+            }
+            out.push(DisplayItem::PushScroll { scroll: *scroll });
         }
         if self.fixed {
             out.push(DisplayItem::PushFixed);
@@ -305,6 +338,12 @@ impl Bar {
             out.push(DisplayItem::PopFixed);
         } else if self.sticky.is_some() {
             out.push(DisplayItem::PopSticky);
+        }
+        for (clip, _) in self.scrolls.iter().flatten().rev() {
+            out.push(DisplayItem::PopScroll);
+            if clip.is_some() {
+                out.push(DisplayItem::PopClip);
+            }
         }
     }
 }
@@ -395,6 +434,7 @@ pub(crate) fn make_bar(
         track_color: at.colors.1,
         sticky: None,
         fixed: false,
+        scrolls: Default::default(),
     })
 }
 
@@ -446,7 +486,20 @@ impl Page {
                 colors: colors(style.scrollbar_color),
             };
             let (sticky, fixed) = (self.sticky_of(*node), self.in_fixed(*node));
-            let with = |b: Bar| Bar { sticky, fixed, ..b };
+            // In scroll layers, the bars are painted in their groups.
+            let (scrolls, clip) = match (sticky, fixed) {
+                (None, false) => self
+                    .bar_scrolls(*node)
+                    .unwrap_or((Default::default(), f.clip)),
+                _ => (Default::default(), f.clip),
+            };
+            let at = Place { clip, ..at };
+            let with = |b: Bar| Bar {
+                sticky,
+                fixed,
+                scrolls,
+                ..b
+            };
             if show_y {
                 bars.extend(make_bar(&at, true, show_x, oy, c.max_y()).map(with));
             }
@@ -523,8 +576,13 @@ impl View {
         page.bars
             .iter()
             .map(|b| {
-                let dy = sy - b.shift(sy);
-                let shift = |r: Rect| Rect { y: r.y - dy, ..r };
+                let (mx, my) = b.moved();
+                let dy = sy - b.shift(sy) + my;
+                let shift = |r: Rect| Rect {
+                    x: r.x - mx,
+                    y: r.y - dy,
+                    ..r
+                };
                 ScrollbarInfo {
                     owner: b.owner.map(NodeHandle::of),
                     vertical: b.vertical,
@@ -555,13 +613,16 @@ impl View {
             let under = self
                 .locate(x, y)
                 .map(|(n, _, _)| page.container_chain(n, false));
-            let at = |b: &Bar| dy - b.shift(self.scroll_y);
+            // The point in the bar's coordinates: below a sticky box's shift, and where the
+            // scroll layers it is in are not scrolled.
+            let at = |b: &Bar| dy - b.shift(self.scroll_y) + b.moved().1;
+            let across = |b: &Bar| dx + b.moved().0;
             let found = page.bars.iter().rev().find(|b| {
-                if !contains(b.track, dx, at(b)) {
+                if !contains(b.track, across(b), at(b)) {
                     return false;
                 }
                 if let Some(owner) = b.owner {
-                    if !b.clip.is_none_or(|c| contains(c, dx, at(b))) {
+                    if !b.clip.is_none_or(|c| contains(c, across(b), at(b))) {
                         return false;
                     }
                     // Only where the container's content is what is visible under the point.
@@ -577,7 +638,7 @@ impl View {
                     owner: b.owner,
                     vertical: b.vertical,
                 };
-                let pos = if b.vertical { at(b) } else { dx };
+                let pos = if b.vertical { at(b) } else { across(b) };
                 return Some((hit, pos));
             }
         }

@@ -402,6 +402,40 @@ fn a_caret_in_a_sticky_header_moves_with_it_on_the_compositor() {
 }
 
 #[test]
+fn nested_sticky_boxes_stick_on_the_compositor() {
+    // A sticky box that scrolls up 150 px before it sticks, a sticky heading in it that
+    // sticks within its parent as the outer box moves, and a sticky mark in the heading: each
+    // moves by the outer boxes' offset and then by its own step.
+    let html = r#"<!doctype html>
+<style>
+  body { margin: 0; font: 14px sans-serif }
+  section { height: 700px; background: linear-gradient(#eef, #99c) }
+  .o { position: sticky; top: -150px; height: 300px; background: #fc3 }
+  .b { height: 220px; padding-top: 20px; background: #cfc }
+  .h { position: sticky; top: 10px; height: 100px; background: #36c; color: #fff }
+  .hb { height: 80px; padding-top: 10px }
+  i { position: sticky; top: 40px; display: block; height: 8px; width: 60px; background: #000 }
+  .after { height: 60px; background: #c63 }
+</style>
+<section><div class=o><div class=b><div class=h>Head<div class=hb><i></i></div></div>
+</div><div class=after></div></div></section><div style="height:150px"></div>
+"#;
+    let mut v = view(300, 200, 1.0, html);
+    // The pointer finds the mark where the screen shows it.
+    v.send_input(InputEvent::Wheel { delta_y: 300.0 });
+    let frame = cpu(&mut v);
+    let y = (0..frame.height)
+        .find(|&y| frame.rgba[(y * frame.width * 4 + 4 * 10) as usize..][..3] == [0, 0, 0])
+        .expect("the mark is on screen") as f32;
+    let hit = v.hit_test(10.0, y + 2.0).expect("a hit");
+    assert_eq!(hit.tag, "i", "at {y}: {hit:?}");
+    v.send_input(InputEvent::Wheel { delta_y: -300.0 });
+    // The outer box before the heading, the heading before the mark, the mark, and the
+    // outer box after the heading: four sticky layers.
+    sticky_page_scrolls_on_the_compositor(v, 4);
+}
+
+#[test]
 fn an_iframe_in_a_sticky_header_moves_with_it_on_the_compositor() {
     let html = "<!doctype html><body style='margin:0'>\
         <div style='position:sticky;top:0;background:#36c;padding:6px'>\
@@ -521,12 +555,12 @@ fn sticky_page_scrolls_on_the_compositor(mut v: View, sticky: usize) {
 
 #[test]
 fn sticky_boxes_the_rasterizer_cannot_place_make_the_page_paint_on_the_main_thread() {
-    // A sticky box in a sticky box moves with the outer one's shift.
+    // A sticky box in a transformed box: its layer would need the transform.
     let html = r#"<!doctype html>
 <style>body { margin: 0 } .s { position: sticky; top: 0; height: 30px; background: #36c }
-.s .s { top: 10px; height: 10px; background: #c63 }
+.t { transform: translateX(3px) }
 .tall { height: 2000px; background: linear-gradient(#eee, #999) }</style>
-<div class=s><div class=s></div></div><div class=tall></div>"#;
+<div class=t><div class=s></div><div class=tall></div></div>"#;
     let mut v = view(200, 150, 1.0, html);
     let (scene, vp, fonts) = scene_of(&mut v);
     assert_eq!(
@@ -1472,6 +1506,91 @@ fn a_box_in_a_scrollable_box_scrolls_with_it_on_the_compositor() {
     }
 }
 
+#[test]
+fn a_box_with_a_bar_in_a_scrollable_box_scrolls_with_it_on_the_compositor() {
+    // With the window's bars on, the inner box's bar is painted in the pane's scroll group, so
+    // the pane is still a layer, and the thread moves the bar with its content.
+    let mut v = view_with_bars(320, 260, &nested_page(""));
+    let bars = v.scrollbars();
+    assert_eq!(
+        bars.len(),
+        3,
+        "the inner box's, the pane's and the page's: {bars:?}"
+    );
+    let (commit, vp) = commit_with_thumb(&mut v);
+    let scene = commit.scene.clone();
+    assert_eq!(scene.plan().mode, Mode::Threaded);
+    let chains: Vec<Vec<lode_gpu::NodeId>> = (0..scene.plan().layers.len())
+        .map(|i| scene.scroll_chain(i).iter().map(|s| s.node).collect())
+        .filter(|c: &Vec<_>| !c.is_empty())
+        .collect();
+    let deep = chains
+        .iter()
+        .find(|c| c.len() == 2)
+        .unwrap_or_else(|| panic!("{chains:?}"))
+        .clone();
+    let (pane, boxed) = (deep[0], deep[1]);
+    // The inner box's bar is in a layer the pane moves.
+    assert!(
+        chains.iter().filter(|c| c.as_slice() == [pane]).count() >= 2,
+        "{chains:?}"
+    );
+    let t = CompositorThread::spawn(
+        compositor(),
+        Output::Offscreen,
+        (vp.width, vp.height),
+        Arc::new(|| {}),
+    )
+    .expect("the threads start");
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    let first = complete_frame(&t, 0, &mut scrolled);
+    assert_same(&first, &cpu(&mut v), 1, "first frame");
+    // The pane's own bar (x 288..300) is outside its group: the view paints its thumb again
+    // where the compositor's frame still has the old one.
+    let check = |t: &CompositorThread, v: &mut View, what: &str| {
+        t.redraw();
+        let frame = complete_frame(t, 0, &mut Vec::new());
+        let want = cpu(v);
+        let (bar, rest): (Vec<_>, Vec<_>) = differences(&frame, &want, 1, EDGE)
+            .into_iter()
+            .partition(|(x, ..)| (286..302).contains(x));
+        assert!(rest.len() <= OUTLIERS, "{what}: {rest:?}");
+        assert!(
+            bar.len() <= 400,
+            "{what}: the pane's bar differs: {}",
+            bar.len()
+        );
+    };
+    // Over the inner box, its bar's layer above takes the wheel only where it paints.
+    let boxes: std::collections::HashMap<_, _> = [(pane, (0, 40))].into_iter().collect();
+    let at = scene.scroll_layer_at(100, 60, (0, 0), &boxes);
+    let at = at.map(|i| {
+        scene
+            .scroll_chain(i)
+            .iter()
+            .map(|s| s.node)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(at, Some(vec![pane, boxed]));
+    t.wheel_at(270, 120, 40);
+    assert_eq!(box_scrolled_to(&t), (pane, (0, 40)));
+    v.scroll_layer_to(pane, 0.0, 40.0);
+    check(&t, &mut v, "the pane scrolled");
+    // The inner box's own bar is outside its group, which the view paints again too.
+    t.wheel_at(100, 60, 30);
+    assert_eq!(box_scrolled_to(&t), (boxed, (0, 30)));
+    v.scroll_layer_to(boxed, 0.0, 30.0);
+    // A press on the moved bar finds it where the screen shows it.
+    let inner = v
+        .scrollbars()
+        .into_iter()
+        .find(|b| b.owner.is_some() && b.track.width < 20.0 && b.track.x < 250.0)
+        .expect("the inner box's bar");
+    assert!(inner.track.y >= 39.0 && inner.track.y <= 41.0, "{inner:?}");
+    assert!(scrolled.is_empty(), "{scrolled:?}");
+}
+
 /// An iframe at (20, 20) whose document (a band, a gradient with text, wider than the frame)
 /// scrolls both ways, above a long page.
 const FRAME_PAGE: &str = "<!doctype html><body style='margin:0'>\
@@ -1480,6 +1599,67 @@ const FRAME_PAGE: &str = "<!doctype html><body style='margin:0'>\
     </div><div style='height:700px;width:400px;background:linear-gradient(#fc3,#36c)'>\
     <p>one</p><p>two</p><p>three</p></div></body>\"></iframe>\
     <div style='height:2000px;background:linear-gradient(#fcf,#9f9)'></div></body>";
+
+/// An iframe at (20, 20) whose document holds a scrollable box (frame x 0..160, y 40..120: the
+/// page's x 22..182, y 62..142 while the frame is not scrolled) above a long block.
+const FRAME_BOX_PAGE: &str = "<!doctype html><body style='margin:0'>\
+    <iframe style='display:block;margin:20px;width:240px;height:160px;border:2px solid #333' \
+    srcdoc=\"<body style='margin:0;background:#eef'><div style='height:40px;background:#c33'>\
+    </div><div style='overflow:auto;width:160px;height:80px;background:#ddf'>\
+    <div style='height:300px;background:linear-gradient(#fc3,#36c)'><p>one</p><p>two</p>\
+    </div></div><div style='height:600px;background:linear-gradient(#cfc,#99f)'>\
+    <p>three</p></div></body>\"></iframe>\
+    <div style='height:2000px;background:linear-gradient(#fcf,#9f9)'></div></body>";
+
+#[test]
+fn a_box_in_an_iframe_document_scrolls_on_the_compositor() {
+    let mut v = view(320, 260, 1.0, FRAME_BOX_PAGE);
+    let (t, commit, _) = thread_for(&mut v);
+    let scene = commit.scene.clone();
+    assert_eq!(scene.plan().mode, Mode::Threaded);
+    let chains: Vec<Vec<lode_gpu::NodeId>> = (0..scene.plan().layers.len())
+        .map(|i| scene.scroll_chain(i).iter().map(|s| s.node).collect())
+        .filter(|c: &Vec<_>| !c.is_empty())
+        .collect();
+    let deep = chains
+        .iter()
+        .find(|c| c.len() == 2)
+        .unwrap_or_else(|| panic!("{chains:?}"))
+        .clone();
+    let (frame, boxed) = (deep[0], deep[1]);
+    assert!(boxed.is_alias(), "{boxed:?}");
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    complete_frame(&t, 0, &mut scrolled);
+    let check = |t: &CompositorThread, v: &mut View, what: &str| {
+        t.redraw();
+        let shown = complete_frame(t, 0, &mut Vec::new());
+        assert_same(&shown, &cpu(v), 1, what);
+    };
+    // Over the box in the frame, the box scrolls on the thread.
+    t.wheel_at(100, 100, 50);
+    assert_eq!(box_scrolled_to(&t), (boxed, (0, 50)));
+    v.scroll_layer_to(boxed, 0.0, 50.0);
+    check(&t, &mut v, "the box in the frame scrolled");
+    // Beside it, the frame's document does, and takes the box along.
+    t.wheel_at(220, 100, 30);
+    assert_eq!(box_scrolled_to(&t), (frame, (0, 30)));
+    v.scroll_layer_to(frame, 0.0, 30.0);
+    check(&t, &mut v, "the frame scrolled");
+    // At its end the box hands the wheel to the frame's document, then to the page.
+    t.wheel_at(100, 60, 5000);
+    let (node, (_, max)) = box_scrolled_to(&t);
+    assert_eq!(node, boxed);
+    t.wheel_at(100, 60, 20);
+    assert_eq!(box_scrolled_to(&t), (frame, (0, 50)));
+    v.scroll_layer_to(boxed, 0.0, max as f32);
+    v.scroll_layer_to(frame, 0.0, 50.0);
+    check(&t, &mut v, "chained to the frame");
+    assert!(scrolled.is_empty(), "{scrolled:?}");
+    // The view hit-tests what the compositor shows.
+    let hit = v.hit_test(100.0, 60.0).expect("a hit");
+    assert!(hit.frame.is_some(), "{hit:?}");
+}
 
 #[test]
 fn an_iframe_document_scrolls_on_the_compositor() {
@@ -1911,9 +2091,18 @@ fn pages_the_view_must_scroll_give_no_scroll_limit() {
             true,
         ),
         (
-            "a sticky box in a sticky box",
+            "a sticky box in a sticky box (layers of their own)",
             format!(
                 "<div style='position:sticky;top:0'>                 <div style='position:sticky;top:5px'>head</div></div>{long}"
+            ),
+            true,
+        ),
+        (
+            "sticky boxes nested deeper than the compositor composes",
+            format!(
+                "{}head{}{long}",
+                "<div style='position:sticky;top:0'>".repeat(5),
+                "</div>".repeat(5)
             ),
             false,
         ),
@@ -2151,7 +2340,7 @@ fn a_main_thread_scene_ignores_scroll_deltas() {
         300,
         200,
         1.0,
-        "<div style='position:sticky;top:0'><div style='position:sticky;top:4px'>head</div></div>\
+        "<div style='transform:translateX(1px)'><div style='position:sticky;top:4px'>head</div></div>\
          <div style='height:2000px'></div>",
     );
     let (t, commit, _) = thread_for(&mut v);
