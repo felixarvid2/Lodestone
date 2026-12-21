@@ -73,7 +73,8 @@ syscall filter applies even when the kernel lacks Landlock.
   It sees the query, so avoid sensitive input. The broker never forwards
   it to remote frames or replays it on renderer restart. A report contains
   only the one-based active index and count (0/0 if unmatched, at most
-  1000), or no search. The dialog uses its own non-scripted local View.
+  1000), or no search. Direct selection accepts indices from 1 to 1000.
+  Missing indices never wrap. The dialog uses its own non-scripted local View.
   The renderer cannot supply markup or request the dialog be opened.
 - One outstanding exchange per child, 1024 fetch requests per renderer,
   10 seconds for a handshake, 30 seconds for a command including nested

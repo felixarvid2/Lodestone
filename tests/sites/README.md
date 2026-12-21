@@ -171,6 +171,14 @@ that only 033 and 046 change and that each matches manual reflow. Review
 new differences visually. The separate default pass keeps the full
 Chromium comparison and the original task gates.
 
+### Find in archived text
+
+The isolated pass also searches for the longest word of each recorded
+Chromium heading (the first in a tie). It uses `--find-ignore-accents` and
+requires `--find-index 1` to succeed. The word can occur anywhere in the
+rendered text. This verifies a selectable match on each page, not its
+specific location. Inspect `site-results/isolated/find` for screenshots.
+
 ## Interaction coverage
 
 ```sh

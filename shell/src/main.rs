@@ -122,6 +122,12 @@ fn run(options: &Options) -> Result<(), String> {
         eprintln!("reading zoom: {}", view.zoom());
         pump_snapshot(&mut view, options)?;
     }
+    find::capture(options, |action| {
+        find::apply(&mut view, action);
+        view.pump(Instant::now());
+        report_events(view.drain_events(), options.events)?;
+        Ok(find::count(&view))
+    })?;
     render_png(&mut view, options, out)
 }
 

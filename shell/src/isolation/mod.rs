@@ -91,6 +91,10 @@ pub(super) fn run(options: &Options) -> Result<(), String> {
                 s.step(Message::Tick).map_err(|e| e.to_string())?;
             }
         }
+        crate::find::capture(options, |action| {
+            s.step(Message::Find(action)).map_err(|e| e.to_string())?;
+            Ok(s.find)
+        })?;
         // Only a checked raw frame crosses IPC. Encoding and choosing the
         // output file are exclusively the broker's operations.
         let mut frame = s.frame().map_err(|e| e.to_string())?;

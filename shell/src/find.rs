@@ -11,17 +11,46 @@ use winit::{
     window::{Window, WindowId},
 };
 
+/// Shared PNG command protocol. An unavailable index must not silently
+/// capture the wrong match. Avoid writing the query to diagnostics.
+pub(crate) fn capture(
+    options: &crate::Options,
+    mut run: impl FnMut(Find) -> Result<Option<FindCount>, String>,
+) -> Result<(), String> {
+    let Some(action) = options.find.clone() else {
+        return Ok(());
+    };
+    let mut status = run(action)?.ok_or("no document for --find")?;
+    if let Some(i) = options.find_index {
+        if i > status.1 {
+            return Err(format!("requested match {i} but only {} found", status.1));
+        }
+        status = run(Find::Select(i))?
+            .filter(|s| s.0 == i)
+            .ok_or("find selection changed before capture")?;
+    }
+    eprintln!("find: {} of {}", status.0, status.1);
+    Ok(())
+}
+
 pub(crate) fn apply(view: &mut View, action: Find) {
     match action {
         Find::Set {
             query,
             case_sensitive,
             whole_word,
+            ignore_accents,
         } => {
             let mut opts = FindOptions::default();
             opts.case_sensitive = case_sensitive;
             opts.whole_word = whole_word;
+            opts.ignore_accents = ignore_accents;
             view.find(&query, opts);
+        }
+        Find::Select(index) => {
+            if let Some(i) = index.checked_sub(1) {
+                view.find_at(usize::from(i));
+            }
         }
         Find::Next => {
             view.find_next();
@@ -46,6 +75,7 @@ struct Editor {
     caret: usize,
     case: bool,
     word: bool,
+    accents: bool,
 }
 
 impl Editor {
@@ -57,6 +87,7 @@ impl Editor {
             query: self.text.clone(),
             case_sensitive: self.case,
             whole_word: self.word,
+            ignore_accents: self.accents,
         }
     }
     fn select_all(&mut self) {
@@ -109,6 +140,10 @@ impl Editor {
             }
             Key::Character(s) if mods.alt_key() && !command && s.eq_ignore_ascii_case("w") => {
                 self.word = !self.word;
+                return Some(self.search());
+            }
+            Key::Character(s) if mods.alt_key() && !command && s.eq_ignore_ascii_case("i") => {
+                self.accents = !self.accents;
                 return Some(self.search());
             }
             Key::Named(k @ (NamedKey::Backspace | NamedKey::Delete)) => {
@@ -185,6 +220,7 @@ impl Editor {
             field = field,
             status = status,
             case = if self.case { "on" } else { "" },
+            accents = if self.accents { "on" } else { "" },
             word = if self.word { "on" } else { "" }
         )
     }
@@ -267,6 +303,10 @@ impl Panel {
             }
             (132..=249, 65..=96) => {
                 self.editor.word = !self.editor.word;
+                Some(self.editor.search())
+            }
+            (257..=387, 65..=96) => {
+                self.editor.accents = !self.editor.accents;
                 Some(self.editor.search())
             }
             _ => None,
@@ -447,7 +487,8 @@ mod tests {
             Find::Set {
                 query: "oak".into(),
                 case_sensitive: true,
-                whole_word: true
+                whole_word: true,
+                ignore_accents: false
             }
         );
         assert_eq!(

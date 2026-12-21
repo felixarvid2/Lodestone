@@ -31,10 +31,13 @@ def capture(shell, out):
     # No instrumentation in either screenshot pass.
     reading = out / "reading"
     reading.mkdir(parents=True, exist_ok=True)
+    finds = out / "find"
+    finds.mkdir(exist_ok=True)
     scores = {}
     changed = []
     baseline = json.loads(BASE.read_text())["pages"]
     with serve() as origin, ZipFile(HERE / "reference.zip") as refs:
+        expected = json.loads(refs.read("expected.json"))["pages"]
         for key in inventory(100):
             url = f"{origin}/{key}.html"
             image = snapshot(shell, url, out / (key + ".png"))
@@ -49,6 +52,11 @@ def capture(shell, out):
                     manual = snapshot(shell, url, out / (key + "-manual.png"), "--scale", scale)
                     if refit.tobytes() != manual.tobytes():
                         raise RuntimeError(f"{key}: reading and manual reflow differ")
+            # Select an actual match rather than trusting a message in
+            # the console. Out-of-range selection fails the process.
+            term = max(re.findall(r"\w+", expected[key]["heading"]), key=len)
+            snapshot(shell, url, finds / (key + ".png"), "--find", term,
+                     "--find-ignore-accents", "--find-index", "1")
             score = similarity(pixels(refs.read(key + ".png")), image)
             if not any(lo != hi for lo, hi in image.getextrema()):
                 raise RuntimeError(f"{key}: blank viewport")
@@ -56,6 +64,7 @@ def capture(shell, out):
             print(key, score, flush=True)
     (out / "scores.json").write_text(json.dumps(scores, indent=2) + "\n")
     bad = [k for k, v in scores.items() if v < max(MIN_SCORE, baseline[k]["score"] - MARGIN)]
+    print("Found a heading word on", len(scores), "pages", flush=True)
     if changed != ["033", "046"]:
         raise SystemExit(f"review changed reading reflows: {changed}")
     if bad:
