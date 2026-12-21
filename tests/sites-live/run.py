@@ -13,6 +13,7 @@ This reaches live sites on the public internet, so CI never runs it. See README.
 import argparse
 import csv
 import datetime
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -27,6 +28,7 @@ FIELDS = ["id", "category", "url", "status", "seconds", "sandbox", "restarts",
           "script_errors", "blocked", "title", "nonblank", "task", "task_result",
           "first_view", "usable", "reason"]
 TIMEOUT = 90
+IN_PROCESS_WAIT_MS = 5000
 
 
 def parse(text):
@@ -73,9 +75,23 @@ def summarize(log):
         "script_errors": log.count("script error:"),
         "blocked": log.count("event: ResourceBlocked"),
         "finished": "event: LoadFinished" in log,
-        "title": next((line[len("title: "):].strip() for line in log.splitlines()
-                       if line.startswith("title: ")), ""),
+        "title": title(log),
     }
+
+
+def title(log):
+    """The page title the shell printed: a `title:` line (sandboxed renderer) or the last
+    `TitleChanged` event (`--events` in one process)."""
+    found = ""
+    for line in log.splitlines():
+        if line.startswith("title: "):
+            found = line[len("title: "):].strip()
+        elif m := re.match(r'event: TitleChanged \{ title: Some\((".*")\) \}$', line):
+            try:
+                found = json.loads(m.group(1))
+            except ValueError:
+                found = m.group(1).strip('"')
+    return found
 
 
 def nonblank(png):
@@ -90,7 +106,11 @@ def nonblank(png):
 
 def command(shell, url, png, in_process):
     args = [str(shell)]
-    if not in_process:
+    if in_process:
+        # One process renders as soon as the document is parsed; give pending loads and
+        # scripts time to settle, as the sandboxed shell does on its own.
+        args += ["--wait", str(IN_PROCESS_WAIT_MS)]
+    else:
         args += ["--isolated", "--remote-frames"]
     return args + ["--allow-network", "--enable-javascript", "--events", "--width", "1280",
                    "--height", "800", "--png", str(png), url]

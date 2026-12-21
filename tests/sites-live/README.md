@@ -47,7 +47,13 @@ A site that disappears or refuses every automated client is replaced by one of t
 category. Record the change at the end of `sites.txt` with the date and the reason, and keep
 the ids stable for the sites that stay.
 
+Run it from an ordinary internet connection. A cloud or CI host often gets 403 or 429 from
+bot protection, and a sandboxed agent container may have an egress proxy that refuses some
+hosts outright (the page then reads "Blocked by egress policy"). Such a run says nothing
+about the engine and does not count for the exit test.
+
 ## Runs
 
-| Date | Mode | Loaded, nonblank | Notes |
+| Date | Where, mode | Loaded, nonblank | Notes |
 | --- | --- | ---: | --- |
+| 2026-12-21 | Agent container, sandboxed (development run, does not count) | 37 / 50 | About 28 first views readable at a glance. 6 news sites (001, 004–007, 009) refused by the container's egress proxy. 025 and 050 fail: the sandbox refuses their redirect to another origin (`isolated request denied`). The sandbox blocks cross-origin style sheets, scripts and images, so 003, 022–024, 034, 041 and 045 render unstyled or without their assets. Found and fixed in the same PR: the CSP source cap (Wikipedia was unstyled). Script errors on 015, 016, 026 and 048. |

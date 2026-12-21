@@ -43,6 +43,9 @@ class SitesTest(unittest.TestCase):
                                               "script_errors": 1, "blocked": 2,
                                               "finished": True, "title": "Example"})
         self.assertFalse(run.summarize("")["finished"])
+        events = ('event: TitleChanged { title: Some("A \\"quoted\\" one") }\n'
+                  'event: TitleChanged { title: None }\n')
+        self.assertEqual(run.summarize(events)["title"], 'A "quoted" one')
 
     def test_the_sandboxed_command_isolates_and_the_other_does_not(self):
         sandboxed = run.command("shell", "https://a.test/", "a.png", False)
@@ -50,6 +53,7 @@ class SitesTest(unittest.TestCase):
         self.assertNotIn("--isolated", run.command("shell", "https://a.test/", "a.png", True))
         self.assertEqual(sandboxed[-1], "https://a.test/")
         self.assertIn("1280", sandboxed)
+        self.assertIn("--wait", run.command("shell", "https://a.test/", "a.png", True))
 
 
 if __name__ == "__main__":
