@@ -1814,6 +1814,63 @@ fn visual_viewport_and_smooth_scrolling_finish_once() {
     })
 }
 
+/// With a compositor that glides the page, a smooth scroll script asks for is announced in the
+/// snapshot rather than animated by the view; the view adopts the compositor's offsets and
+/// fires `scrollend` once, at the target.
+#[test]
+fn a_smooth_scroll_of_the_page_is_left_to_a_compositor_that_glides() {
+    big_stack(|| {
+        use std::time::{Duration, Instant};
+        let (mut v, _) = load(
+            true,
+            r#"<style>html{scroll-behavior:smooth}</style><section style="height:1300px"></section>
+        <script>
+        document.addEventListener("scrollend",()=>console.log("end",scrollY));
+        </script>"#,
+        );
+        v.set_compositor_glides(true);
+        assert_eq!(v.paint_snapshot().expect("a page").glide, None);
+        v.evaluate_script("scrollTo(0,200)");
+        let now = Instant::now();
+        v.pump(now);
+        v.pump(now + Duration::from_millis(300));
+        assert_eq!(v.scroll_y(), 0., "the view does not move the page itself");
+        assert_eq!(v.paint_snapshot().expect("a page").glide, Some((1, 200.)));
+        // The compositor's offsets on the way: no scrollend until the target.
+        v.scroll_page_to(120.);
+        v.pump(now + Duration::from_millis(350));
+        assert!(
+            !messages(&v.drain_events())
+                .iter()
+                .any(|m| m.starts_with("end"))
+        );
+        v.scroll_page_to(200.);
+        v.pump(now + Duration::from_millis(400));
+        v.pump(now + Duration::from_millis(450));
+        assert_eq!(messages(&v.drain_events()), ["end 200"]);
+        // A second one is a new glide; an instant one still moves the page at once.
+        v.evaluate_script("scrollTo(0,500)");
+        assert_eq!(v.paint_snapshot().expect("a page").glide, Some((2, 500.)));
+        v.evaluate_script("scrollBy({top:100,behavior:'instant'})");
+        assert_eq!(v.scroll_y(), 300.);
+        // A page that cannot scroll on the compositor (a wheel listener that may cancel)
+        // animates its glides in the view as before.
+        let (mut v, _) = load(
+            true,
+            r#"<style>html{scroll-behavior:smooth}</style><section style="height:1300px"></section>
+        <script>addEventListener('wheel', e => {}, {passive: false})</script>"#,
+        );
+        v.set_compositor_glides(true);
+        assert_eq!(v.paint_snapshot().expect("a page").scroll_limit, None);
+        v.evaluate_script("scrollTo(0,200)");
+        let now = Instant::now();
+        v.pump(now);
+        v.pump(now + Duration::from_millis(300));
+        assert_eq!(v.scroll_y(), 200.);
+        assert_eq!(v.paint_snapshot().expect("a page").glide, None);
+    })
+}
+
 #[test]
 fn custom_highlight_paints_live_and_static_ranges_in_priority_order() {
     big_stack(|| {

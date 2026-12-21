@@ -8,12 +8,25 @@ struct Motion {
     node: Option<NodeId>,
     target: Point,
     start: Option<(Instant, Point)>,
+    /// A page glide the compositor performs ([`Scrolls::glide`]): the view only waits for the
+    /// offsets it adopts to reach the target, for `scrollend`.
+    handed: bool,
 }
+
+/// How long the view waits for a compositor to bring the page to a handed glide's target
+/// before it lets the glide go (a wheel since may have sent the page elsewhere).
+const HANDED_WAIT: f32 = 1.0;
 
 #[derive(Default)]
 pub(crate) struct Scrolls {
     motions: Vec<Motion>,
     pub(crate) ending: Vec<Option<NodeId>>,
+    /// Whether a smooth scroll of the page goes to a compositor
+    /// ([`View::set_compositor_glides`], while the page may scroll there).
+    pub(crate) handoff: bool,
+    /// The last page glide handed to the compositor: a count from 1 and the target offset
+    /// (CSS px).
+    pub(crate) glide: Option<(u64, f32)>,
 }
 impl Scrolls {
     pub(crate) fn request(&mut self, node: Option<NodeId>, smooth: bool, target: Point) -> bool {
@@ -21,10 +34,16 @@ impl Scrolls {
         if !smooth || self.motions.len() >= 32 {
             return false;
         }
+        let handed = node.is_none() && self.handoff;
+        if handed {
+            let count = self.glide.map_or(1, |(n, _)| n.wrapping_add(1));
+            self.glide = Some((count, target.1));
+        }
         self.motions.push(Motion {
             node,
             target,
             start: None,
+            handed,
         });
         true
     }
@@ -33,6 +52,11 @@ impl Scrolls {
     }
     pub(crate) fn cancel(&mut self) {
         self.motions.clear()
+    }
+    /// Stops the glides the view performs, not one it handed to the compositor (whose
+    /// offsets it is adopting).
+    pub(crate) fn cancel_own(&mut self) {
+        self.motions.retain(|m| m.handed)
     }
     pub(crate) fn events(
         &mut self,
@@ -85,6 +109,12 @@ impl View {
                 )
             };
             let (start, from) = *m.start.get_or_insert((now, current));
+            if m.handed {
+                // The compositor glides; done once the view has adopted the target.
+                // Within a pixel: the compositor glides in whole device pixels.
+                return (current.1 - to.1).abs() >= 1.0
+                    && now.saturating_duration_since(start).as_secs_f32() < HANDED_WAIT;
+            }
             let t = (now.saturating_duration_since(start).as_secs_f32() / 0.25).min(1.);
             let f = t * t * (3. - 2. * t);
             let value = if t == 1. {

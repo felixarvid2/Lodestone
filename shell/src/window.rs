@@ -985,6 +985,8 @@ impl ApplicationHandler<Wake> for App {
                 let size = gfx.window.inner_size();
                 if let Presenter::Gpu(gpu) = &gfx.presenter {
                     self.view.set_committer(Some(gpu.committer()));
+                    // Smooth scrolls of the page that script asks for glide on the thread.
+                    self.view.call(|v| v.set_compositor_glides(true));
                 }
                 self.gfx = Some(gfx);
                 self.resize(size);

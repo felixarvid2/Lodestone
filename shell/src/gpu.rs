@@ -70,6 +70,8 @@ pub struct Committer {
     key_page: Option<f32>,
     /// The last commit's `key_box`: the scroll layer scroll keys may move on the thread.
     key_box: Option<(lode_gpu::NodeId, f32)>,
+    /// The count of the last `PaintSnapshot::glide` sent to the thread.
+    glide: Option<u64>,
     /// The input the view had taken when the last commit was painted (see
     /// [`GpuPresenter::key_scroll`]).
     epoch: u64,
@@ -101,6 +103,7 @@ impl Committer {
             self.limit = None;
             self.key_page = None;
             self.key_box = None;
+            self.glide = None;
             self.handle.commit(Commit {
                 scene,
                 fonts: None,
@@ -172,6 +175,15 @@ impl Committer {
                 })
                 .collect(),
         });
+        // A smooth scroll script asked for that the view left to the thread, once.
+        match s.glide {
+            Some((n, y)) if self.glide != Some(n) && y.is_finite() => {
+                self.glide = Some(n);
+                self.handle.glide_to((y * s.scale).round() as i32);
+            }
+            Some(_) => {}
+            None => self.glide = None,
+        }
     }
 }
 
@@ -216,6 +228,7 @@ impl GpuPresenter {
             scale: 1.0,
             key_page: None,
             key_box: None,
+            glide: None,
             epoch: 0,
         }));
         Ok(GpuPresenter {

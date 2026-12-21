@@ -157,6 +157,7 @@ enum Msg {
         smooth: bool,
     },
     Glide(i32),
+    GlideTo(i32),
     KeyBox {
         node: NodeId,
         dy: i32,
@@ -314,6 +315,11 @@ impl CompositorHandle {
     pub fn commit(&self, commit: Commit) {
         let _ = self.tx.send(Msg::Commit(Box::new(commit)));
     }
+
+    /// As [`CompositorThread::glide_to`].
+    pub fn glide_to(&self, y: i32) {
+        let _ = self.tx.send(Msg::GlideTo(y));
+    }
 }
 
 impl std::fmt::Debug for CompositorHandle {
@@ -466,6 +472,13 @@ impl CompositorThread {
     /// not see.
     pub fn smooth_scroll_by(&self, dy: i32) {
         let _ = self.tx.send(Msg::Glide(dy));
+    }
+
+    /// Glides the page to the offset `y` (device px, within the limit) over [`SMOOTH_SCROLL`],
+    /// if the last commit allows the thread to scroll: a smooth scroll script asked for
+    /// (`PaintSnapshot::glide`). A glide under way is replaced.
+    pub fn glide_to(&self, y: i32) {
+        let _ = self.tx.send(Msg::GlideTo(y));
     }
 
     /// Glides the scroll layer of box `node` by `dy` device px over [`SMOOTH_SCROLL`] (from
@@ -629,6 +642,10 @@ impl State {
                         smooth,
                     } => draw |= self.wheel_at(x, y, (dx, dy), smooth),
                     Msg::Glide(dy) => self.glide_by(dy),
+                    Msg::GlideTo(y) => {
+                        let goal = self.glide.map_or(self.scroll.1, |g| g.to);
+                        self.glide_by(y.saturating_sub(goal));
+                    }
                     Msg::KeyBox { node, dy, chain } => draw |= self.key_box(node, dy, chain),
                     Msg::Resize(w, h) => {
                         self.size = (w, h);

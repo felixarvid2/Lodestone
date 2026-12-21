@@ -169,6 +169,16 @@ of M5.
   around the element, else to the frame's own scroll layer, by the same rules in that document
   (`FrameDoc::compositor_key_box`; a listener of the frame's own context that may cancel
   `keydown` or `keypress` keeps them on the view, since the frame's context gets its keys).
+- **Script glides**: with `View::set_compositor_glides` on (the shell turns it on with the GPU
+  compositor), a smooth scroll of the page that script asks for while the page may scroll on
+  the compositor is not animated by the view: `PaintSnapshot::glide` carries a count and the
+  target, the shell sends a new count to `CompositorThread::glide_to` (or
+  `CompositorHandle::glide_to` from the view's worker), and the thread glides there as for a
+  scroll key. The view keeps the motion as handed (`smooth::Motion::handed`): it adopts the
+  thread's offsets through `View::scroll_page_to`, which no longer cancels it, and drops it
+  once the offset is within a pixel of the target, so `scrollend` fires once, there; after a
+  second without getting there (a wheel took the page elsewhere) it lets it go. Smooth scrolls
+  of boxes are still animated by the view.
 - **The scrollbar thumb**: the shell's overlay scrollbars would make every long page depend on
   the offset. When the viewport's bar (the last one painted) is unclipped and has a transparent
   track, `PaintSnapshot::thumb` names its items and how far it moves per pixel of scroll. The

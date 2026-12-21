@@ -2233,6 +2233,13 @@ fn a_smooth_wheel_glides_to_its_offset_and_a_second_one_adds_to_it() {
     t.smooth_scroll_by(-10_000);
     complete_frame(&t, 0, &mut scrolled);
     assert_eq!(scrolled.last(), Some(&0));
+    // So does a smooth scroll script asked for, to its target, step by step.
+    scrolled.clear();
+    t.glide_to(180);
+    complete_frame(&t, 180, &mut scrolled);
+    assert_eq!(scrolled.last(), Some(&180));
+    assert!(scrolled.len() > 1, "{scrolled:?}");
+    assert!(scrolled.windows(2).all(|w| w[0] < w[1]), "{scrolled:?}");
 }
 
 #[test]
