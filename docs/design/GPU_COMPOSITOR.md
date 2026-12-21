@@ -430,24 +430,48 @@ middle of the viewport back to the view. On this machine the frame time is bound
 lavapipe. Compositing and reading back one 1280 × 800 frame alone takes about 11 ms of the
 16.7 ms, and the raster threads compete with it for the same four cores. The frames over 1/60 s
 are those. A hardware GPU composites the same frame in well under a millisecond without the
-read-back, so this measurement does not show display rate on real hardware; run it on a machine
-with one. Holes are the other limit: a wheel every frame at 3× is 18,000 device px a second,
+read-back, so this measurement does not show display rate on real hardware (see "On a
+hardware GPU" below). Holes are the other limit: a wheel every frame at 3× is 18,000 device px a second,
 more than four cores rasterize. Fetching a viewport ahead in the direction of the scroll and
 not redrawing for tiles out of view cut the frames with holes at 3× from 672 to 157 and the
 p95 frame from 48.5 to 42.9 ms (at 1× from 48.6 to 33.5 ms).
 
+### On a hardware GPU
+
+Results on December 21, 2026, from a laptop with an integrated GPU: Intel Core i5-1335U
+(12 threads), Intel Graphics (RPL-U) through Vulkan on Mesa 26.2.4, on battery with the
+balanced power profile. Release build of 158612f1, the same corpus and the same test.
+
+| Viewport | Pages the thread scrolls | Pages at display rate | Frames within 1/60 s | p50 / p95 frame | Frames with holes | Composite and read-back alone |
+|---|---|---|---|---|---|---|
+| 1280 × 800 @1 | 98 of 98 (2 fit the viewport) | 62 of 98 | 2568 of 2604 (98.6%) | 4.8 / 6.6 ms | 0 | 4.0 ms median |
+| 390 × 844 @3 | 100 of 100 | 12 of 100 | 3635 of 3734 (97.3%) | 3.0 / 5.3 ms | 0 | 1.9 ms median |
+
+The frame time is no longer the limit: the p95 frame is a third of the 16.7 ms, and no frame
+has holes at either size. But the exit check counts a page only when every one of its frames
+arrives within 1/60 s, and most pages have exactly one late frame (36 pages at 1×; 77 pages
+with one and 11 with two at 3×). It is the same wheel on every page: the 3rd or 5th at 1×
+(17 to 24 ms), the 9th or 31st at 3× (17 to 40 ms; the 31st on 86 of the 100 pages). A
+cost that comes at a fixed scroll distance from a new compositor thread, not from the page.
+It is not tile eviction: with a budget of 4096 tiles, the 31st wheel at 3× is just as late.
+A second run gave 48 of 98 and 11 of 100 pages at display rate, with the same late wheels.
+So M5's exit check is not met on this machine yet; finding and removing that one late frame
+should meet it, since everything else is well within the frame.
+
 ## Next steps
 
-1. **More off-thread scrolling**: the scrollable boxes that still go to the view (nested ones),
+1. **The one late frame per page** on a hardware GPU (see "On a hardware GPU"): the 3rd or
+   5th wheel at 1×, the 9th or 31st at 3×. Removing it is what is left of M5's exit check.
+2. **More off-thread scrolling**: the scrollable boxes that still go to the view (nested ones),
    the page's own horizontal scrolling, and frames scrolled
    on the compositor.
-2. **The remaining sticky boxes** (nested, in transformed boxes, with the focused element or an
+3. **The remaining sticky boxes** (nested, in transformed boxes, with the focused element or an
    `<iframe>` inside) and `content-visibility: auto` on the compositor, and horizontal scrolling
    there.
-3. **Backdrops over moving layers**: a `backdrop-filter` or `mix-blend-mode` group that a
+4. **Backdrops over moving layers**: a `backdrop-filter` or `mix-blend-mode` group that a
    fixed, sticky or scroll layer can pass under needs that layer at the offset drawn: blend on
    the GPU, or rasterize the group per offset as a layer of its own.
-4. **GPU rasterization** of the display list (the Vello question in COMPETITIVE_ENGINE_PLAN.md),
+5. **GPU rasterization** of the display list (the Vello question in COMPETITIVE_ENGINE_PLAN.md),
    checked against tiny-skia with the same reference frames.
 
 ## Transform and opacity animation
