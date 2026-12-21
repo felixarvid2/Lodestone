@@ -82,7 +82,7 @@ pub(crate) enum Work {
         sender_origin: Origin,
         data: Message,
     },
-    /// The frame document shown by `iframe` (an element of `parent`'s document) loaded.
+    /// The iframe navigation settled, possibly without a usable document.
     IframeLoad { parent: WindowId, iframe: NodeId },
 }
 
@@ -116,11 +116,8 @@ impl WindowHandle {
         else {
             return;
         };
-        let work = Work::IframeLoad {
-            parent: *parent,
-            iframe: *iframe,
-        };
-        tree.push(work);
+        let (parent, iframe) = (*parent, *iframe);
+        tree.iframe_settled(parent, iframe);
     }
 }
 
@@ -283,6 +280,10 @@ impl WindowTree {
             }
         }
         true
+    }
+
+    pub(crate) fn iframe_settled(&mut self, parent: WindowId, iframe: NodeId) {
+        self.push(Work::IframeLoad { parent, iframe });
     }
 
     fn push(&mut self, work: Work) {

@@ -44,7 +44,7 @@
 //! first URL or a redirect hop), `X-Frame-Options`, the recursion guard or a cap kept from
 //! loading queues `ViewEvent::ResourceBlocked` with [`Destination::Frame`] and the requested
 //! URL, once per URL and page (`srcdoc` and `about:blank` frames have no URL to report). A
-//! network error, a non-2xx status or a wrong type is a failure, not a block: no event.
+//! network error, a non-2xx status or a wrong type raises no `ResourceBlocked`. Both outcomes still complete the element's `load`.
 //!
 //! Limits ([`MAX_FRAME_DEPTH`], [`MAX_FRAMES_PER_PAGE`], [`FETCH_BUDGET`]): a frame nested deeper
 //! than [`MAX_FRAME_DEPTH`], or past the page's frame count, stays empty; a frame whose URL (after
@@ -1547,13 +1547,19 @@ impl FrameSet {
                             cx,
                         )))
                     }
-                    Outcome::Blocked => {
-                        if let Source::Url(url) = &desired {
+                    Outcome::Blocked | Outcome::Failed => {
+                        if matches!(o, Outcome::Blocked)
+                            && let Source::Url(url) = &desired
+                        {
                             cx.blocked.push(url.clone());
+                        }
+                        // A failed navigation also completes the element's load.
+                        // Do not hand script a reason, document or window.
+                        if let Some((parent, tree)) = owner.window.zip(cx.env.windows.as_ref()) {
+                            tree.borrow_mut().iframe_settled(parent, node);
                         }
                         None
                     }
-                    Outcome::Failed => None,
                 };
                 slot.loaded = Some((desired, serial));
                 changed = true;

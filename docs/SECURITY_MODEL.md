@@ -1427,6 +1427,8 @@ current base URL and policy. A sheet arrival or script change can leave every qu
 until that update, so the pump checks again after it. A newly ready load gets a turn before
 the next timer, even if a timer changes the DOM on every turn. Frames without scripting
 also delay their parent's iframe event until their own resources settle.
+A failed or blocked in-process navigation also queues a single element `load`
+without an error reason or access to a document.
 If a page removes or retargets an iframe during a pump, the outgoing subtree skips
 script turns, queued message delivery and transition ticks before synchronisation.
 The page's own
