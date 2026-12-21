@@ -2921,13 +2921,21 @@ impl View {
         self.clamp_scroll();
         if self.scroll_y != before {
             let scroll_y = self.scroll_y;
+            let size = self.viewport.css_size();
+            let mut anim_changed = false;
             if let Some(page) = self.page.as_mut() {
-                if page.paint_follows_scroll() {
+                anim_changed = page.refresh_scroll_animations(scroll_y, size);
+                if anim_changed {
+                    page.dirty.restyle_all();
+                } else if page.paint_follows_scroll() {
                     page.rebuild_paint(scroll_y);
                     self.counters.display_list_builds += 1;
                 } else {
                     page.scrolled_bars(scroll_y);
                 }
+            }
+            if anim_changed {
+                self.flush_rendering(false);
             }
             self.invalidate_frame();
         }
@@ -4562,6 +4570,10 @@ impl View {
         // the elements with a starting style.
         page.started_at_build = transitions::first_styles(&mut page);
         page.refresh_scroll();
+        let size = self.viewport.css_size();
+        if page.refresh_scroll_animations(0.0, size) {
+            page.dirty.restyle_all();
+        }
         if page.sheet_cache.pending() > 0 {
             page.render_block = Some(started + stylesheets::BLOCKING_TIMEOUT);
         }
@@ -4748,6 +4760,17 @@ impl FlushEnv {
 /// and before the layout (see [`transitions::settle`]): one restyle pass for their elements, one
 /// layout, one `FrameInvalidated`.
 fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
+    // Scroll-driven animations can change the styles, which can change layout and with it the
+    // scroll ranges: run a few style/layout passes until the animated values settle.
+    for _ in 0..4 {
+        flush_page_once(page, env, notify);
+        if page.dirty.is_clean() {
+            break;
+        }
+    }
+}
+
+fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     // A `<meta>` policy a script inserted applies to the loads this update starts (cached: a
     // compare when the tree did not change).
     page.csp_in_force();
@@ -5066,6 +5089,11 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     images::load_backgrounds(&mut page.images, &page.layout);
     page.refresh_scroll();
     env.clamp_scroll(page);
+    let size = env.viewport.css_size();
+    if page.refresh_scroll_animations(env.scroll_y, size) {
+        page.dirty.restyle_all();
+        return;
+    }
     page.rebuild_paint(env.scroll_y);
     env.counters.display_list_builds += 1;
     if notify {

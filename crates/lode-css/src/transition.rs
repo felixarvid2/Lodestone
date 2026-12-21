@@ -2039,9 +2039,9 @@ fn interpolate_shadows(a: &[BoxShadow], b: &[BoxShadow], p: f32) -> Option<Vec<B
 
 // ---- running transitions ----
 
-/// The animated values of the elements and generated boxes with running transitions, for the
-/// cascade.
-#[derive(Clone, Debug, Default)]
+/// The animated values of the elements and generated boxes with running transitions or
+/// scroll-driven animations, for the cascade.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Overrides {
     pub(crate) variables: HashMap<Target, VariableSamples>,
     map: HashMap<NodeId, Vec<(Prop, AnimValue)>>,
@@ -2051,6 +2051,13 @@ pub struct Overrides {
 impl Overrides {
     pub fn is_empty(&self) -> bool {
         self.map.is_empty() && self.pseudo.is_empty() && self.variables.is_empty()
+    }
+    /// The animated value of `property` (its CSS name) on `el`, if any.
+    pub fn value(&self, el: NodeId, property: &str) -> Option<&AnimValue> {
+        self.get(el)?
+            .iter()
+            .find(|(p, _)| prop_name(*p) == property)
+            .map(|(_, v)| v)
     }
     pub(crate) fn get(&self, el: NodeId) -> Option<&[(Prop, AnimValue)]> {
         if self.map.is_empty() {
@@ -2076,6 +2083,40 @@ impl Overrides {
             v.iter()
                 .any(|(p, v)| *p == Prop::Display && *v != AnimValue::Display(Display::None))
         })
+    }
+    /// Sets all animated properties of the element `el` (for animation modules).
+    pub(crate) fn set_plain(&mut self, el: NodeId, values: Vec<(Prop, AnimValue)>) {
+        self.set((el, None), Some(values));
+    }
+    /// Adds the entries of `other` on top of this map, merging property lists per element
+    /// (an entry of `other` replaces the same property, others are kept).
+    pub fn extend(&mut self, other: &Overrides) {
+        fn merge(
+            dest: &mut HashMap<NodeId, Vec<(Prop, AnimValue)>>,
+            src: &HashMap<NodeId, Vec<(Prop, AnimValue)>>,
+        ) {
+            for (el, vals) in src {
+                let list = dest.entry(*el).or_default();
+                for (p, v) in vals {
+                    if let Some(slot) = list.iter_mut().find(|(q, _)| q == p) {
+                        slot.1 = v.clone();
+                    } else {
+                        list.push((*p, v.clone()));
+                    }
+                }
+            }
+        }
+        merge(&mut self.map, &other.map);
+        for ((el, w), vals) in &other.pseudo {
+            let list = self.pseudo.entry((*el, *w)).or_default();
+            for (p, v) in vals {
+                if let Some(slot) = list.iter_mut().find(|(q, _)| q == p) {
+                    slot.1 = v.clone();
+                } else {
+                    list.push((*p, v.clone()));
+                }
+            }
+        }
     }
     fn set(&mut self, t: Target, values: Option<Vec<(Prop, AnimValue)>>) {
         match (t.1, values) {
@@ -2390,6 +2431,10 @@ pub struct Transitions {
     records: HashMap<Target, Rec>,
     animations: keyframes::Animations,
     overrides: Overrides,
+    /// Scroll-driven animation values, merged under the transition overrides.
+    scroll: Overrides,
+    /// `scroll` with `overrides` merged on top, returned by [`Transitions::overrides`].
+    merged: Overrides,
     running: usize,
     events: Vec<TransitionEvent>,
     /// Elements examined by the last `after_style`.
@@ -2412,9 +2457,26 @@ impl Transitions {
         Self::default()
     }
 
-    /// The current animated values, for the cascade.
+    /// The current animated values (scroll-driven animations under transitions), for the
+    /// cascade.
     pub fn overrides(&self) -> &Overrides {
-        &self.overrides
+        &self.merged
+    }
+
+    /// Rebuilds the merged overrides after either map changed.
+    fn rebuild_merged(&mut self) {
+        self.merged = self.scroll.clone();
+        self.merged.extend(&self.overrides);
+    }
+
+    /// Replaces the scroll-driven animation overrides; returns whether they changed.
+    pub fn set_scroll_overrides(&mut self, scroll: Overrides) -> bool {
+        if self.scroll == scroll {
+            return false;
+        }
+        self.scroll = scroll;
+        self.rebuild_merged();
+        true
     }
 
     /// Running transitions and advancing animations, including their delays.
@@ -2488,6 +2550,7 @@ impl Transitions {
         self.records.clear();
         self.animations = keyframes::Animations::default();
         self.overrides = Overrides::default();
+        self.rebuild_merged();
         self.running = 0;
         self.events.clear();
         self.scanned = 0;
@@ -2517,6 +2580,9 @@ impl Transitions {
             .retain(|(id, _), _| doc.contains(*id));
         self.overrides.map.retain(|id, _| doc.contains(*id));
         self.overrides.pseudo.retain(|(id, _), _| doc.contains(*id));
+        self.scroll.map.retain(|id, _| doc.contains(*id));
+        self.scroll.pseudo.retain(|(id, _), _| doc.contains(*id));
+        self.rebuild_merged();
         self.inserted.retain(|id| doc.contains(*id));
     }
 
@@ -2572,6 +2638,7 @@ impl Transitions {
         }
         self.overrides
             .set(t, (!values.is_empty()).then_some(values));
+        self.rebuild_merged();
     }
 
     /// Compares the after-change styles in `styles` with the last ones and starts, reverses or

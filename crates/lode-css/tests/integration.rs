@@ -5,6 +5,8 @@
 
 #[path = "anchor.rs"]
 mod anchor;
+#[path = "animation.rs"]
+mod animation;
 #[path = "appearance.rs"]
 mod appearance;
 #[path = "attr.rs"]
@@ -57,6 +59,8 @@ mod font_feature_values;
 mod font_features;
 #[path = "font_size_adjust.rs"]
 mod font_size_adjust;
+#[path = "font_variation.rs"]
+mod font_variation;
 #[path = "form_states.rs"]
 mod form_states;
 #[path = "grid_lanes.rs"]
@@ -77,6 +81,8 @@ mod layer;
 mod logical;
 #[path = "marker.rs"]
 mod marker;
+#[path = "mask_border.rs"]
+mod mask_border;
 #[path = "multicol.rs"]
 mod multicol;
 #[path = "nesting.rs"]
@@ -99,6 +105,8 @@ mod property_rule;
 mod pseudo;
 #[path = "restyle_diff.rs"]
 mod restyle_diff;
+#[path = "ruby.rs"]
+mod ruby;
 #[path = "scope.rs"]
 mod scope;
 #[path = "scroll_margin.rs"]
@@ -107,6 +115,8 @@ mod scroll_margin;
 mod scroll_snap;
 #[path = "sheet_base_url.rs"]
 mod sheet_base_url;
+#[path = "sibling_functions.rs"]
+mod sibling_functions;
 #[path = "target.rs"]
 mod target;
 #[path = "template_contents.rs"]
@@ -115,6 +125,8 @@ mod template_contents;
 mod text_box;
 #[path = "text_justify.rs"]
 mod text_justify;
+#[path = "text_spacing.rs"]
+mod text_spacing;
 #[path = "text_stroke.rs"]
 mod text_stroke;
 #[path = "text_wrap.rs"]

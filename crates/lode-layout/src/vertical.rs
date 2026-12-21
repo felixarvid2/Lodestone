@@ -261,7 +261,7 @@ fn eligible_atomic(
         && !s.line_clamp_auto
         && s.text_overflow == TextOverflow::Clip
         && no_keywords
-        && b.extra.is_none()
+        && matches!(b.extra.as_deref(), None | Some(BoxExtra::Ruby { .. }))
         && b.first_line.is_none()
         && b.inline_relative.is_none()
         && b.abs.is_empty();
@@ -560,7 +560,13 @@ fn transpose(b: &BoxNode, mode: WritingMode, root: Option<RootBasis>) -> Option<
         order: b.order,
         style: transposed_style(&b.style, mode, root),
         content,
-        extra: None,
+        extra: match b.extra.as_deref() {
+            Some(BoxExtra::Ruby { annotation, align }) => Some(Box::new(BoxExtra::Ruby {
+                annotation: *annotation,
+                align: *align,
+            })),
+            _ => None,
+        },
         abs: Vec::new(),
         inline_relative: None,
         first_line: None,

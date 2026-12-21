@@ -17,8 +17,8 @@ use crate::{
     BorderImageOutset, BorderImageWidth, BorderRadius, Calc, CalcSize, CalcSizeBasis,
     ComputedStyle, CornerRadius, Edges, FilterFunction, FitTolerance, FlexBasis, Gap, Gradient,
     GradientItem, GradientKind, GradientPoint, GradientPosition, LengthPercentage,
-    LengthPercentageAuto, Linear, MaskLayerStyle, Nl, ObjectViewBox, RadialSize, ShapeRadius,
-    SizeKeyword, TabSize, TemplateExtra, TextDecoration, TextDecorationThickness,
+    LengthPercentageAuto, Linear, MaskBorder, MaskLayerStyle, Nl, ObjectViewBox, RadialSize,
+    ShapeRadius, SizeKeyword, TabSize, TemplateExtra, TextDecoration, TextDecorationThickness,
     TextUnderlineOffset, TrackBreadth, TrackSize, TransformFunction, VerticalAlign,
 };
 
@@ -391,6 +391,22 @@ impl ComputedStyle {
                 }
             }
             if let Some(g) = &mut bi.source {
+                scale_gradient(g, zoom);
+            }
+        }
+        if s.mask_border != MaskBorder::default() {
+            let mb = &mut s.mask_border;
+            for w in &mut mb.width {
+                if let BorderImageWidth::Length(l) = w {
+                    scale_lp(l, zoom);
+                }
+            }
+            for o in &mut mb.outset {
+                if let BorderImageOutset::Px(v) = o {
+                    *v = scale_len(*v, zoom);
+                }
+            }
+            if let Some(g) = &mut mb.source {
                 scale_gradient(g, zoom);
             }
         }

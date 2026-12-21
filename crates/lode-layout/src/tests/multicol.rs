@@ -1133,3 +1133,105 @@ fn break_inside_avoid_keeps_a_text_block_whole_in_balanced_columns() {
         assert!(approx(cols[0].dimensions.content.x, 0.0));
     }
 }
+
+/// The line counts of the fragments of `node`, in tree order.
+fn line_counts(b: &LayoutBox, node: NodeId, out: &mut Vec<usize>) {
+    if b.node == Some(node) {
+        out.push(b.lines.len());
+    }
+    for c in &b.children {
+        line_counts(c, node, out);
+    }
+}
+
+/// A 60px-wide column filled sequentially to `height` with one paragraph of `words` words.
+/// FakeText: a word is 40px wide, so each word is one line of 19.2px.
+fn split_paragraph(
+    height: f32,
+    words: usize,
+    f: impl FnOnce(&mut ComputedStyle),
+) -> (LayoutTree, NodeId, NodeId) {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| {
+        s.width = LPA::Px(120.0);
+        s.column_gap = Gap::Size(LP::Px(0.0));
+        s.column_count = Some(2);
+        s.height = LPA::Px(height);
+        s.column_fill = ColumnFill::Auto;
+    });
+    let mut ps = block();
+    f(&mut ps);
+    let p = d.el(c, "p", ps);
+    d.text(p, &"wwww ".repeat(words));
+    (d.layout(), c, p)
+}
+
+#[test]
+fn widows_keeps_enough_lines_at_the_top_of_the_next_column() {
+    // Five lines, a column holds four: widows 2 breaks 3 + 2, widows 3 moves the break to 2 + 3.
+    for (widows, want) in [(2u32, [3usize, 2]), (3, [2, 3])] {
+        let (t, c, p) = split_paragraph(4.0 * 19.2, 5, |s| s.widows = widows);
+        let mut counts = Vec::new();
+        line_counts(t.root.as_ref().unwrap(), p, &mut counts);
+        assert_eq!(counts, want, "widows {widows}");
+        let fr = frags(&t, p);
+        assert_eq!(fr.len(), 2, "widows {widows}");
+        assert!(approx(fr[0].x, 0.0), "widows {widows}");
+        assert!(approx(fr[1].x, 60.0), "widows {widows}");
+        assert_eq!(get(&t, c).dimensions.content.height, 4.0 * 19.2);
+        assert_eq!(column_boxes(&t, c).len(), 2);
+    }
+}
+
+#[test]
+fn orphans_moves_a_paragraph_whose_lines_do_not_fit_at_the_bottom() {
+    // A 30px block leaves room for one 19.2px line in a 57.6px column; the paragraph has three
+    // lines. orphans 1 cuts after the first line; orphans 3 moves the whole block.
+    for (orphans, want) in [(1u32, vec![1usize, 2]), (3, vec![3])] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = container(&mut d, body, |s| {
+            s.width = LPA::Px(120.0);
+            s.column_gap = Gap::Size(LP::Px(0.0));
+            s.column_count = Some(2);
+            s.height = LPA::Px(3.0 * 19.2);
+            s.column_fill = ColumnFill::Auto;
+        });
+        let lead = d.el(c, "div", sized(30.0));
+        let p = d.el(c, "p", ComputedStyle { orphans, ..block() });
+        d.text(p, &"wwww ".repeat(3));
+        let t = d.layout();
+        let mut counts = Vec::new();
+        line_counts(t.root.as_ref().unwrap(), p, &mut counts);
+        assert_eq!(counts, want, "orphans {orphans}");
+        assert_eq!(xy(&t, lead), (0.0, 0.0), "orphans {orphans}");
+        let fr = frags(&t, p);
+        if orphans == 1 {
+            assert!(approx(fr[0].x, 0.0));
+            assert!(approx(fr[1].x, 60.0));
+        } else {
+            assert_eq!(fr.len(), 1);
+            assert!(approx(fr[0].x, 60.0), "whole paragraph in the next column");
+            assert!(approx(fr[0].y, 0.0), "whole paragraph at the top");
+        }
+    }
+}
+
+#[test]
+fn orphans_and_widows_are_given_up_when_the_column_is_too_short() {
+    // Two lines per column and a four-line paragraph with orphans 3 and widows 3: no break can
+    // keep three lines on either side, so the paragraph is cut 2 + 2 anyway.
+    let (t, c, p) = split_paragraph(2.0 * 19.2, 4, |s| {
+        s.orphans = 3;
+        s.widows = 3;
+    });
+    let mut counts = Vec::new();
+    line_counts(t.root.as_ref().unwrap(), p, &mut counts);
+    assert_eq!(counts, [2, 2]);
+    let fr = frags(&t, p);
+    assert_eq!(fr.len(), 2);
+    assert!(approx(fr[0].x, 0.0));
+    assert!(approx(fr[1].x, 60.0));
+    assert_eq!(get(&t, c).dimensions.content.height, 2.0 * 19.2);
+}

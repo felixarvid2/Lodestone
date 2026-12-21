@@ -121,7 +121,8 @@ pub use filter::{
 };
 pub use gradient::{ColorStop, GradientShape};
 pub use mask::{
-    MAX_MASK_PIXELS, MAX_MASK_TILES, MAX_MASK_WORK, MaskGradient, MaskImage, MaskLayer,
+    MAX_MASK_PIXELS, MAX_MASK_TILES, MAX_MASK_WORK, MaskBorderLayer, MaskGradient, MaskImage,
+    MaskLayer,
 };
 pub use transform::Matrix;
 
@@ -1681,6 +1682,8 @@ fn is_stacking_context(b: &lode_layout::LayoutBox) -> bool {
         || !b.style.backdrop_filter.is_empty()
         || b.style.clip_path.is_some()
         || !b.style.mask.is_empty()
+        || b.style.mask_border.source.is_some()
+        || b.style.mask_border.source_url.is_some()
         || b.style.mix_blend_mode != lode_css::BlendMode::Normal
         || b.style.isolate
         || b.style.will_change_stacking_context()
@@ -2398,7 +2401,10 @@ fn build_lists(
                     continue;
                 }
                 // A mask whose layers paint nowhere hides the box and everything inside it.
-                let mask = if b.style.mask.is_empty() {
+                let mask = if b.style.mask.is_empty()
+                    && b.style.mask_border.source.is_none()
+                    && b.style.mask_border.source_url.is_none()
+                {
                     None
                 } else {
                     match mask_layers(b, &d, images) {
@@ -3620,7 +3626,7 @@ fn mask_layers(
             None => false,
         }
     };
-    let layers: Vec<MaskLayer> = b
+    let mut layers: Vec<MaskLayer> = b
         .style
         .mask
         .iter()
@@ -3687,9 +3693,84 @@ fn mask_layers(
                 composite: l.composite,
                 gradient,
                 image,
+                border: None,
             }
         })
         .collect();
+    // `mask-border`: one layer at the bottom, drawn with the border-image nine-slice code.
+    let mb = &b.style.mask_border;
+    if mb.source.is_some() || mb.source_url.is_some() {
+        let bi = lode_css::BorderImage {
+            source: None,
+            source_url: None,
+            slice: mb.slice,
+            fill: mb.fill,
+            width: mb.width.clone(),
+            outset: mb.outset,
+            repeat: mb.repeat,
+        };
+        let mut layer: Option<MaskBorderLayer> = None;
+        if let Some(g) = &mb.source {
+            if let Some(geo) = border_image::geometry(&bi, rect, d.border)
+                && let Some((shape, repeat, stops)) = border_image::resolve_source(g, &geo)
+                && bound(Some(geo.area))
+            {
+                any = true;
+                layer = Some(MaskBorderLayer {
+                    rect: geo.area,
+                    slice: geo.slice,
+                    widths: geo.widths,
+                    fill: geo.fill,
+                    repeat: geo.repeat,
+                    gradient: Some((shape, repeat, stops)),
+                    image: None,
+                });
+            }
+        } else if let Some(url) = &mb.source_url {
+            let img = images.get(url);
+            if let Some(img) = img {
+                if let Some(geo) = border_image::geometry_with_image(
+                    &bi,
+                    rect,
+                    d.border,
+                    (img.width() as f32 * zoom, img.height() as f32 * zoom),
+                ) && bound(Some(geo.area))
+                {
+                    any = true;
+                    layer = Some(MaskBorderLayer {
+                        rect: geo.area,
+                        slice: geo.slice,
+                        widths: geo.widths,
+                        fill: geo.fill,
+                        repeat: geo.repeat,
+                        gradient: None,
+                        image: Some(std::sync::Arc::clone(img)),
+                    });
+                }
+            } else if bound(Some(rect)) {
+                // A missing or not-yet-loaded image is a transparent black layer.
+                any = true;
+                layer = Some(MaskBorderLayer {
+                    rect,
+                    slice: [0.0; 4],
+                    widths: [0.0; 4],
+                    fill: false,
+                    repeat: [lode_css::BorderImageRepeat::Stretch; 2],
+                    gradient: None,
+                    image: None,
+                });
+            }
+        }
+        if let Some(border) = layer {
+            layers.push(MaskLayer {
+                luminance: mb.mode == lode_css::MaskBorderMode::Luminance,
+                composite: lode_css::MaskComposite::Add,
+                gradient: None,
+                image: None,
+                border: Some(border),
+            });
+        }
+    }
     if !any {
         return None;
     }
@@ -4471,6 +4552,7 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
                     Some(lode_layout::VerticalText {
                         upright: vec![true; m.glyphs.len()].into(),
                         center: m_origin.x,
+                        combined: None,
                     }),
                     Extent::of(
                         m_origin.x - 2.0 * m.font_size,
@@ -5969,8 +6051,12 @@ impl LayerStack {
         }
         let (w, h) = ((x1 - x0) as u32, (y1 - y0) as u32);
         let pixels = u64::from(w) * u64::from(h);
-        let work = pixels
-            .saturating_mul(1 + layers.iter().filter(|l| l.gradient.is_some()).count() as u64);
+        let work = pixels.saturating_mul(
+            1 + layers
+                .iter()
+                .filter(|l| l.gradient.is_some() || l.border.is_some())
+                .count() as u64,
+        );
         let fits = self.surfaces.len() < MAX_LAYER_DEPTH
             && pixels <= MAX_MASK_PIXELS
             && self.mask_work.saturating_add(work) <= MAX_MASK_WORK
@@ -7696,6 +7782,19 @@ impl GlyphRun<'_> {
                 let x = self.origin.x + pen + g.x_offset;
                 let y = self.origin.y - g.y_offset;
                 draw(target, path, ts.pre_translate(x, y));
+            }
+            Some(v) if v.combined.is_some() => {
+                // `text-combine-upright: all`: the run is drawn horizontally, scaled to fit one
+                // em of the column, centred across the column and in the one-em cell.
+                let s = v.combined.unwrap_or(1.0);
+                let total: f32 = self.glyphs.iter().map(|g| g.x_advance).sum::<f32>() * s;
+                let left = v.center - 0.5 * total;
+                let m = fonts.metrics(g.font, self.size);
+                let baseline = self.origin.y + 0.5 * self.size + 0.5 * (m.ascent - m.descent) * s;
+                let x = left + pen * s + g.x_offset * s;
+                let y = baseline - g.y_offset * s;
+                let transform = Transform::from_row(s, 0.0, 0.0, s, clean(x), clean(y));
+                draw(target, path, ts.pre_concat(transform));
             }
             Some(v) if v.upright.get(index).copied().unwrap_or(false) => {
                 // Upright: centred in the column and in the glyph's advance slot.

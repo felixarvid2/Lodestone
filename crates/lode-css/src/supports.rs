@@ -201,7 +201,8 @@ mod tests {
         assert!(t("(display: flex)"));
         assert!(t("(display: grid)"));
         assert!(t("(display: inline-grid)"));
-        assert!(f("(display: ruby)"));
+        assert!(t("(display: ruby)"));
+        assert!(t("(display: ruby-base)"));
         assert!(t("(display: inline-flex)"));
         assert!(t("(flex-direction: column)"));
         assert!(t("(flex: 1 1 0%)"));
@@ -259,7 +260,7 @@ mod tests {
     fn combinators() {
         assert!(t("not (frobnicate: 1)"));
         assert!(f("not (display: grid)"));
-        assert!(t("not (display: ruby)"));
+        assert!(f("not (display: ruby)"));
         assert!(f("not (color: red)"));
         assert!(t("(color: red) and (display: block)"));
         assert!(f("(color: red) and (frobnicate: 1)"));

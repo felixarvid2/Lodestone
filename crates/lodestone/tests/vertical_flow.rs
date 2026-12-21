@@ -41,6 +41,38 @@ fn ink_box(f: &Frame, (x0, y0, x1, y1): (u32, u32, u32, u32)) -> Option<(u32, u3
 const BASE: &str = "body{margin:0;background:#fff}p{margin:0;font:32px sans-serif;color:#000}";
 
 #[test]
+fn text_combine_upright_paints_two_and_four_digits_horizontally_in_one_em() {
+    for (digits, combine) in [("12", "all"), ("1234", "all")] {
+        let html = format!(
+            "<!DOCTYPE html><style>{BASE} p{{writing-mode:vertical-rl;width:48px;height:160px}}\
+             span{{text-combine-upright:{combine}}}</style><p><span>{digits}</span></p>"
+        );
+        let f = render(&html);
+        let b = ink_box(&f, (0, 0, 240, 240)).expect("ink");
+        let (w, h) = (b.2 - b.0 + 1, b.3 - b.1 + 1);
+        // Combined digits run across the column (horizontal), inside one 32px em cell.
+        assert!(w > h, "{digits}: combined ink {b:?} is not horizontal");
+        assert!(w <= 34, "{digits}: combined ink {b:?} is wider than one em");
+        assert!(
+            h <= 34,
+            "{digits}: combined ink {b:?} is taller than one em"
+        );
+        // Without combining, the digits are rotated and advance down the column.
+        let none = render(&format!(
+            "<!DOCTYPE html><style>{BASE} p{{writing-mode:vertical-rl;width:48px;height:160px}}\
+             span{{text-combine-upright:none}}</style><p><span>{digits}</span></p>"
+        ));
+        let nb = ink_box(&none, (0, 0, 240, 240)).expect("none ink");
+        let (nw, nh) = (nb.2 - nb.0 + 1, nb.3 - nb.1 + 1);
+        assert!(
+            nh > nw,
+            "{digits}: uncombined ink {nb:?} should be vertical"
+        );
+        assert_ne!(f.rgba, none.rgba, "{digits}: combined and none paint alike");
+    }
+}
+
+#[test]
 fn a_vertical_paragraph_paints_a_vertical_column() {
     let f = render(&format!(
         "<!DOCTYPE html><style>{BASE} p{{writing-mode:vertical-rl;width:48px;height:160px}}</style>\

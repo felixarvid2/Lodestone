@@ -202,23 +202,34 @@ pub(crate) fn parse_repeat(toks: &[Token]) -> Option<[BorderImageRepeat; 2]> {
 
 /// `<'border-image-source'> || <'border-image-slice'> [ / <'border-image-width'> |
 /// / <'border-image-width'>? / <'border-image-outset'> ]? || <'border-image-repeat'>`; omitted
-/// parts take their initial value.
-pub(crate) fn parse_shorthand(toks: &[Token]) -> Option<Parsed> {
+/// parts take their initial value. With `allow_mode`, a trailing `alpha | luminance` mode is
+/// accepted too (for `mask-border`), and omitted `slice` / `width` take the mask-border initial
+/// values (`0` / `auto`).
+pub(crate) fn parse_box_image_shorthand(
+    toks: &[Token],
+    allow_mode: bool,
+) -> Option<(Parsed, Option<crate::MaskBorderMode>)> {
     let parts = components(toks)?;
     let mut source: Option<Option<SpecSource>> = None;
     let mut slice = None;
     let mut repeat = None;
     let mut width: Option<[SpecWidth; 4]> = None;
     let mut outset: Option<[SpecOutset; 4]> = None;
+    let mut mode: Option<crate::MaskBorderMode> = None;
     let in_slice = |p: &[Token]| slice_value(p).is_some() || is_fill(p);
     let mut i = 0;
     while i < parts.len() {
         let part = parts[i];
-        if let Some(r) = repeat_keyword(part) {
+        if allow_mode
+            && mode.is_none()
+            && let Some(m) = crate::mask_border::parse_mode(part)
+        {
+            mode = Some(m);
+            i += 1;
+        } else if let Some(r) = repeat_keyword(part) {
             if repeat.is_some() {
                 return None;
             }
-            // A second keyword directly after the first is the vertical one.
             let second = parts.get(i + 1).and_then(|p| repeat_keyword(p));
             repeat = Some([r, second.unwrap_or(r)]);
             i += if second.is_some() { 2 } else { 1 };
@@ -251,7 +262,6 @@ pub(crate) fn parse_shorthand(toks: &[Token]) -> Option<Parsed> {
                     outset = Some(outset_parts(&parts[i..end])?);
                     i = end;
                 } else if width.is_none() {
-                    // A lone `/` with nothing after it.
                     return None;
                 }
             }
@@ -262,25 +272,43 @@ pub(crate) fn parse_shorthand(toks: &[Token]) -> Option<Parsed> {
             return None;
         }
     }
-    let initial = crate::BorderImage::default();
-    Some(Parsed {
-        source: source.flatten(),
-        slice: slice.unwrap_or(SpecSlice {
-            sides: initial.slice,
-            fill: false,
-        }),
-        width: width.unwrap_or([
-            SpecWidth::Number(1.0),
-            SpecWidth::Number(1.0),
-            SpecWidth::Number(1.0),
-            SpecWidth::Number(1.0),
-        ]),
-        outset: outset.unwrap_or([
-            SpecOutset::Number(0.0),
-            SpecOutset::Number(0.0),
-            SpecOutset::Number(0.0),
-            SpecOutset::Number(0.0),
-        ]),
-        repeat: repeat.unwrap_or([BorderImageRepeat::Stretch; 2]),
-    })
+    let (default_slice, default_width) = if allow_mode {
+        (
+            [BorderImageSlice::Number(0.0); 4],
+            [const { SpecWidth::Auto }; 4],
+        )
+    } else {
+        (
+            crate::BorderImage::default().slice,
+            [
+                SpecWidth::Number(1.0),
+                SpecWidth::Number(1.0),
+                SpecWidth::Number(1.0),
+                SpecWidth::Number(1.0),
+            ],
+        )
+    };
+    Some((
+        Parsed {
+            source: source.flatten(),
+            slice: slice.unwrap_or(SpecSlice {
+                sides: default_slice,
+                fill: false,
+            }),
+            width: width.unwrap_or(default_width),
+            outset: outset.unwrap_or([
+                SpecOutset::Number(0.0),
+                SpecOutset::Number(0.0),
+                SpecOutset::Number(0.0),
+                SpecOutset::Number(0.0),
+            ]),
+            repeat: repeat.unwrap_or([BorderImageRepeat::Stretch; 2]),
+        },
+        mode,
+    ))
+}
+
+/// `border-image` shorthand: no mode keyword, border-image initial values.
+pub(crate) fn parse_shorthand(toks: &[Token]) -> Option<Parsed> {
+    parse_box_image_shorthand(toks, false).map(|(p, _)| p)
 }

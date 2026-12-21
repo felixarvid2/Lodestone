@@ -13,6 +13,7 @@ use crate::custom::{CustomValue, PendingValue};
 use crate::filter::{SpecFilter, parse_backdrop_filter, parse_filter};
 use crate::gradient::{SpecAxis, SpecPoint, split_commas};
 use crate::mask;
+use crate::mask_border;
 use crate::object_view_box::{SpecViewBox, parse_view_box};
 use crate::parser::skip_block;
 use crate::tokenizer::Token;
@@ -25,14 +26,15 @@ use crate::{
     AlignContent, AlignItems, BackgroundAttachment, BackgroundBox, BackgroundRepeat, BlendMode,
     BorderCollapse, BorderStyle, BoxSizing, BreakBetween, BreakInside, CaptionSide, Clear, Cursor,
     Direction, Display, EmptyCells, FieldSizing, FlexDirection, FlexWrap, Float,
-    FontFeatureSetting, FontKerning, FontSizeAdjust, FontStyle, FontVariantAlternates,
-    FontVariantCaps, FontVariantEastAsian, FontVariantEmoji, FontVariantLigatures,
-    FontVariantNumeric, FontVariantPosition, GenericFamily, GridAutoFlow, GridLine,
-    GridTemplateAreas, Hyphens, JustifyContent, LineBreak, ListStylePosition, ListStyleType,
-    MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES, MAX_GRID_SPAN,
-    MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowClipBox, OverflowWrap, PointerEvents,
-    Position, ScrollbarGutter, ScrollbarWidth, TableLayout, TextAlign, TextAlignLast,
-    TextDecorationLine, TextDecorationStyle, TextJustify, TextOrientation, TextOverflow,
+    FontFeatureSetting, FontKerning, FontOpticalSizing, FontSizeAdjust, FontStyle,
+    FontVariantAlternates, FontVariantCaps, FontVariantEastAsian, FontVariantEmoji,
+    FontVariantLigatures, FontVariantNumeric, FontVariantPosition, FontVariationSetting,
+    GenericFamily, GridAutoFlow, GridLine, GridTemplateAreas, Hyphens, JustifyContent, LineBreak,
+    ListStylePosition, ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE,
+    MAX_GRID_LINE_NAMES, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow,
+    OverflowClipBox, OverflowWrap, PointerEvents, Position, ScrollbarGutter, ScrollbarWidth,
+    TableLayout, TextAlign, TextAlignLast, TextAutospace, TextCombineUpright, TextDecorationLine,
+    TextDecorationStyle, TextJustify, TextOrientation, TextOverflow, TextSpacingTrim,
     TextTransform, TextTransformExtra, TextWrapMode, TextWrapStyle, UnicodeBidi, UserSelect,
     VerticalAlign, Visibility, WhiteSpace, WhiteSpaceCollapse, WordBreak, WritingMode,
 };
@@ -104,6 +106,9 @@ pub(crate) enum Prop {
     TextAlign,
     TextAlignLast,
     TextJustify,
+    TextCombineUpright,
+    TextAutospace,
+    TextSpacingTrim,
     WhiteSpaceCollapse,
     TextWrapMode,
     TextWrapStyle,
@@ -149,6 +154,8 @@ pub(crate) enum Prop {
     FontVariantEmoji,
     FontFeatureSettings,
     FontKerning,
+    FontOpticalSizing,
+    FontVariationSettings,
     FontSizeAdjust,
     FontSynthesisWeight,
     FontSynthesisStyle,
@@ -247,6 +254,12 @@ pub(crate) enum Prop {
     MaskOrigin,
     MaskClip,
     MaskComposite,
+    MaskBorderSource,
+    MaskBorderSlice,
+    MaskBorderWidth,
+    MaskBorderOutset,
+    MaskBorderRepeat,
+    MaskBorderMode,
     BorderImageSource,
     BorderImageSlice,
     BorderImageWidth,
@@ -310,9 +323,21 @@ pub(crate) enum Prop {
     WillChange,
     /// `baseline-source` (CSS Inline Layout 3 §4.2.1).
     BaselineSource,
+    RubyPosition,
+    RubyAlign,
+    Orphans,
+    Widows,
+    AnimationTimeline,
+    AnimationRangeStart,
+    AnimationRangeEnd,
+    ScrollTimelineName,
+    ScrollTimelineAxis,
+    ViewTimelineName,
+    ViewTimelineAxis,
+    ViewTimelineInset,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::BaselineSource as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::ViewTimelineInset as usize + 1;
 
 /// Every longhand, in declaration order (`ALL_PROPS[p as usize] == p`, checked by a test).
 pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
@@ -370,6 +395,9 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::TextAlign,
     Prop::TextAlignLast,
     Prop::TextJustify,
+    Prop::TextCombineUpright,
+    Prop::TextAutospace,
+    Prop::TextSpacingTrim,
     Prop::WhiteSpaceCollapse,
     Prop::TextWrapMode,
     Prop::TextWrapStyle,
@@ -415,6 +443,8 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::FontVariantEmoji,
     Prop::FontFeatureSettings,
     Prop::FontKerning,
+    Prop::FontOpticalSizing,
+    Prop::FontVariationSettings,
     Prop::FontSizeAdjust,
     Prop::FontSynthesisWeight,
     Prop::FontSynthesisStyle,
@@ -513,6 +543,12 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::MaskOrigin,
     Prop::MaskClip,
     Prop::MaskComposite,
+    Prop::MaskBorderSource,
+    Prop::MaskBorderSlice,
+    Prop::MaskBorderWidth,
+    Prop::MaskBorderOutset,
+    Prop::MaskBorderRepeat,
+    Prop::MaskBorderMode,
     Prop::BorderImageSource,
     Prop::BorderImageSlice,
     Prop::BorderImageWidth,
@@ -575,6 +611,28 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::Zoom,
     Prop::WillChange,
     Prop::BaselineSource,
+    Prop::RubyPosition,
+    Prop::RubyAlign,
+    Prop::Orphans,
+    Prop::Widows,
+    Prop::AnimationTimeline,
+    Prop::AnimationRangeStart,
+    Prop::AnimationRangeEnd,
+    Prop::ScrollTimelineName,
+    Prop::ScrollTimelineAxis,
+    Prop::ViewTimelineName,
+    Prop::ViewTimelineAxis,
+    Prop::ViewTimelineInset,
+];
+
+/// The `mask-border` longhands.
+pub(crate) const MASK_BORDER_PROPS: [Prop; 6] = [
+    Prop::MaskBorderSource,
+    Prop::MaskBorderSlice,
+    Prop::MaskBorderWidth,
+    Prop::MaskBorderOutset,
+    Prop::MaskBorderRepeat,
+    Prop::MaskBorderMode,
 ];
 
 /// The `border-image` longhands.
@@ -664,6 +722,9 @@ impl Prop {
                 | Prop::TextAlign
                 | Prop::TextAlignLast
                 | Prop::TextJustify
+                | Prop::TextCombineUpright
+                | Prop::TextAutospace
+                | Prop::TextSpacingTrim
                 | Prop::Direction
                 | Prop::WritingMode
                 | Prop::TextOrientation
@@ -682,7 +743,13 @@ impl Prop {
                 | Prop::FontVariantEmoji
                 | Prop::FontFeatureSettings
                 | Prop::FontKerning
+                | Prop::FontOpticalSizing
+                | Prop::FontVariationSettings
                 | Prop::FontSizeAdjust
+                | Prop::RubyPosition
+                | Prop::RubyAlign
+                | Prop::Orphans
+                | Prop::Widows
                 | Prop::FontSynthesisWeight
                 | Prop::FontSynthesisStyle
                 | Prop::FontSynthesisSmallCaps
@@ -919,9 +986,13 @@ pub(crate) struct AnchorSizeSpec {
 /// A specified value for one longhand.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Value {
-    /// A `transition-*` longhand or the `transition` shorthand (see `transition.rs`).
+    /// One of the eight core `animation-*` longhands or the `animation` shorthand (see
+    /// `animation.rs`, CSS Animations 1).
     Animation(std::sync::Arc<[crate::animation::Part]>),
     Transition(crate::transition::TransitionValue),
+    /// `animation-timeline`, `animation-range-*` and `scroll-timeline-*` / `view-timeline-*`
+    /// longhands and shorthands (see `animation.rs`, CSS Scroll-driven Animations 1).
+    ScrollAnimation(crate::animation::AnimationValue),
     Display(Display),
     Color(ColorValue),
     /// `accent-color` / `caret-color`: `None` is `auto`.
@@ -966,6 +1037,9 @@ pub(crate) enum Value {
     TextAlignMatchParent,
     TextAlignLast(TextAlignLast),
     TextJustify(TextJustify),
+    TextCombineUpright(TextCombineUpright),
+    TextAutospace(TextAutospace),
+    TextSpacingTrim(TextSpacingTrim),
     Direction(Direction),
     UnicodeBidi(UnicodeBidi),
     WritingMode(WritingMode),
@@ -1067,6 +1141,12 @@ pub(crate) enum Value {
     FontVariantEmoji(FontVariantEmoji),
     FontFeatureSettings(Vec<FontFeatureSetting>),
     FontKerning(FontKerning),
+    FontOpticalSizing(FontOpticalSizing),
+    FontVariationSettings(Vec<FontVariationSetting>),
+    RubyPosition(crate::RubyPosition),
+    RubyAlign(crate::RubyAlign),
+    /// `orphans` / `widows`: a positive integer, clamped to `MAX_ORPHANS_WIDOWS`.
+    FragmentLines(u32),
     FontSizeAdjust(FontSizeAdjust),
     /// A `font-synthesis-*` longhand: `true` is `auto`, `false` is `none`.
     FontSynthesis(bool),
@@ -1146,6 +1226,8 @@ pub(crate) enum Value {
     MaskComposite(Vec<crate::MaskComposite>),
     /// `mask-clip` layers; `None` is `no-clip`.
     MaskClip(Vec<Option<BackgroundBox>>),
+    /// `mask-border-mode`.
+    MaskBorderMode(crate::MaskBorderMode),
     /// `mask-position` layers.
     MaskPos(Vec<SpecPoint>),
     /// `clip-path`: `None` for `none`.
@@ -2257,6 +2339,8 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
             Prop::FontVariantEmoji,
             Prop::FontFeatureSettings,
             Prop::FontKerning,
+            Prop::FontOpticalSizing,
+            Prop::FontVariationSettings,
             Prop::FontSizeAdjust,
         ],
         "min-width" => vec![Prop::MinWidth],
@@ -2286,7 +2370,13 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "font-variant-position" => vec![Prop::FontVariantPosition],
         "font-feature-settings" => vec![Prop::FontFeatureSettings],
         "font-kerning" => vec![Prop::FontKerning],
+        "font-optical-sizing" => vec![Prop::FontOpticalSizing],
+        "font-variation-settings" => vec![Prop::FontVariationSettings],
         "font-size-adjust" => vec![Prop::FontSizeAdjust],
+        "ruby-position" => vec![Prop::RubyPosition],
+        "ruby-align" => vec![Prop::RubyAlign],
+        "orphans" => vec![Prop::Orphans],
+        "widows" => vec![Prop::Widows],
         "font-synthesis" => vec![
             Prop::FontSynthesisWeight,
             Prop::FontSynthesisStyle,
@@ -2300,6 +2390,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-align" => vec![Prop::TextAlign],
         "text-align-last" => vec![Prop::TextAlignLast],
         "text-justify" => vec![Prop::TextJustify],
+        "text-combine-upright" => vec![Prop::TextCombineUpright],
+        "text-autospace" => vec![Prop::TextAutospace],
+        "text-spacing-trim" => vec![Prop::TextSpacingTrim],
         "direction" => vec![Prop::Direction],
         "unicode-bidi" => vec![Prop::UnicodeBidi],
         "writing-mode" => vec![Prop::WritingMode],
@@ -2443,16 +2536,37 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "mask-origin" => vec![Prop::MaskOrigin],
         "mask-clip" => vec![Prop::MaskClip],
         "mask-composite" => vec![Prop::MaskComposite],
-        "mask" => vec![
-            Prop::MaskImage,
-            Prop::MaskMode,
-            Prop::MaskRepeat,
-            Prop::MaskPosition,
-            Prop::MaskSize,
-            Prop::MaskOrigin,
-            Prop::MaskClip,
-            Prop::MaskComposite,
-        ],
+        "mask-border-source" => vec![Prop::MaskBorderSource],
+        "mask-border-slice" => vec![Prop::MaskBorderSlice],
+        "mask-border-width" => vec![Prop::MaskBorderWidth],
+        "mask-border-outset" => vec![Prop::MaskBorderOutset],
+        "mask-border-repeat" => vec![Prop::MaskBorderRepeat],
+        "mask-border-mode" => vec![Prop::MaskBorderMode],
+        "mask-border" => MASK_BORDER_PROPS.to_vec(),
+        "-webkit-mask-box-image-source" => vec![Prop::MaskBorderSource],
+        "-webkit-mask-box-image-slice" => vec![Prop::MaskBorderSlice],
+        "-webkit-mask-box-image-width" => vec![Prop::MaskBorderWidth],
+        "-webkit-mask-box-image-outset" => vec![Prop::MaskBorderOutset],
+        "-webkit-mask-box-image-repeat" => vec![Prop::MaskBorderRepeat],
+        "-webkit-mask-box-image" => {
+            let mut v = MASK_BORDER_PROPS.to_vec();
+            v.retain(|p| *p != Prop::MaskBorderMode);
+            v
+        }
+        "mask" => {
+            let mut v = vec![
+                Prop::MaskImage,
+                Prop::MaskMode,
+                Prop::MaskRepeat,
+                Prop::MaskPosition,
+                Prop::MaskSize,
+                Prop::MaskOrigin,
+                Prop::MaskClip,
+                Prop::MaskComposite,
+            ];
+            v.extend(MASK_BORDER_PROPS);
+            v
+        }
         "mix-blend-mode" => vec![Prop::MixBlendMode],
         "isolation" => vec![Prop::Isolation],
         "backface-visibility" => vec![Prop::BackfaceVisibility],
@@ -2476,12 +2590,39 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "animation-direction" => vec![Prop::AnimationDirection],
         "animation-fill-mode" => vec![Prop::AnimationFillMode],
         "animation-play-state" => vec![Prop::AnimationPlayState],
-        "animation" => crate::animation::PROPS.to_vec(),
+        "animation-timeline" => vec![Prop::AnimationTimeline],
+        "animation-range-start" => vec![Prop::AnimationRangeStart],
+        "animation-range-end" => vec![Prop::AnimationRangeEnd],
+        "animation-range" => vec![Prop::AnimationRangeStart, Prop::AnimationRangeEnd],
+        "animation" => vec![
+            Prop::AnimationName,
+            Prop::AnimationDuration,
+            Prop::AnimationTimingFunction,
+            Prop::AnimationDelay,
+            Prop::AnimationIterationCount,
+            Prop::AnimationDirection,
+            Prop::AnimationFillMode,
+            Prop::AnimationPlayState,
+            Prop::AnimationTimeline,
+            Prop::AnimationRangeStart,
+            Prop::AnimationRangeEnd,
+        ],
         "transition-property" => vec![Prop::TransitionProperty],
         "transition-duration" => vec![Prop::TransitionDuration],
         "transition-timing-function" => vec![Prop::TransitionTimingFunction],
         "transition-delay" => vec![Prop::TransitionDelay],
         "transition-behavior" => vec![Prop::TransitionBehavior],
+        "scroll-timeline-name" => vec![Prop::ScrollTimelineName],
+        "scroll-timeline-axis" => vec![Prop::ScrollTimelineAxis],
+        "scroll-timeline" => vec![Prop::ScrollTimelineName, Prop::ScrollTimelineAxis],
+        "view-timeline-name" => vec![Prop::ViewTimelineName],
+        "view-timeline-axis" => vec![Prop::ViewTimelineAxis],
+        "view-timeline-inset" => vec![Prop::ViewTimelineInset],
+        "view-timeline" => vec![
+            Prop::ViewTimelineName,
+            Prop::ViewTimelineAxis,
+            Prop::ViewTimelineInset,
+        ],
         "transition" => crate::transition::TRANSITION_PROPS.to_vec(),
         "container-type" => vec![Prop::ContainerType],
         "container-name" => vec![Prop::ContainerName],
@@ -3207,6 +3348,16 @@ fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
     );
     spec(
         out,
+        Prop::FontOpticalSizing,
+        Value::FontOpticalSizing(FontOpticalSizing::Auto),
+    );
+    spec(
+        out,
+        Prop::FontVariationSettings,
+        Value::FontVariationSettings(Vec::new()),
+    );
+    spec(
+        out,
         Prop::FontSizeAdjust,
         Value::FontSizeAdjust(FontSizeAdjust::None),
     );
@@ -3367,6 +3518,16 @@ fn parse_gap(toks: &[Token]) -> Option<Option<Lp>> {
         return Some(None);
     }
     Some(Some(parse_lp(toks, false)?))
+}
+
+/// `orphans` / `widows`: an integer >= 1, clamped to `MAX_ORPHANS_WIDOWS`.
+fn parse_fragment_lines(toks: &[Token]) -> Option<u32> {
+    match toks {
+        [Token::Number { value, is_int }] if *is_int && value.is_finite() && *value >= 1.0 => {
+            Some(value.min(f64::from(crate::MAX_ORPHANS_WIDOWS)) as u32)
+        }
+        _ => None,
+    }
 }
 
 /// `column-count`: `auto` (`Some(None)`) or an integer >= 1, clamped to `MAX_COLUMN_COUNT`.
@@ -4836,8 +4997,8 @@ pub(crate) fn parse_property(
 
 /// The legacy `display` that a two- or three-keyword value stands for (CSS Display 3 §2.1):
 /// `<display-outside> || <display-inside>` or `[<display-outside>? && [flow | flow-root]? &&
-/// list-item]`. `ruby` and an inline list item have no box here: invalid. `run-in` is accepted
-/// on its own (and with the `flow` inner display it implies): its layout rules are in
+/// list-item]`. `ruby` inner displays and an inline list item have no box here: invalid. `run-in`
+/// is accepted on its own (and with the `flow` inner display it implies): its layout rules are in
 /// `lode-layout`'s box generation.
 fn parse_display_pair(toks: &[Token]) -> Option<Display> {
     if toks.len() > 3 {
@@ -4948,6 +5109,11 @@ fn parse_specified(
                     "inline-flex" => Display::InlineFlex,
                     "inline" => Display::Inline,
                     "inline-block" => Display::InlineBlock,
+                    "ruby" => Display::Ruby,
+                    "ruby-base" => Display::RubyBase,
+                    "ruby-text" => Display::RubyText,
+                    "ruby-base-container" => Display::RubyBaseContainer,
+                    "ruby-text-container" => Display::RubyTextContainer,
                     "list-item" => Display::ListItem,
                     "contents" => Display::Contents,
                     "run-in" => Display::RunIn,
@@ -5537,6 +5703,16 @@ fn parse_specified(
             };
             spec(out, Prop::BreakInside, Value::BreakInside(v));
         }
+        "orphans" => spec(
+            out,
+            Prop::Orphans,
+            Value::FragmentLines(parse_fragment_lines(toks)?),
+        ),
+        "widows" => spec(
+            out,
+            Prop::Widows,
+            Value::FragmentLines(parse_fragment_lines(toks)?),
+        ),
         "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height" => {
             let (prop, max, block) = match name {
                 "width" => (Prop::Width, false, false),
@@ -5656,6 +5832,16 @@ fn parse_specified(
             out,
             Prop::FontKerning,
             Value::FontKerning(crate::font_features::parse_kerning(toks)?),
+        ),
+        "font-optical-sizing" => spec(
+            out,
+            Prop::FontOpticalSizing,
+            Value::FontOpticalSizing(crate::font_features::parse_optical_sizing(toks)?),
+        ),
+        "font-variation-settings" => spec(
+            out,
+            Prop::FontVariationSettings,
+            Value::FontVariationSettings(crate::font_features::parse_variation_settings(toks)?),
         ),
         "font-size-adjust" => spec(
             out,
@@ -5821,6 +6007,53 @@ fn parse_specified(
                 _ => return None,
             };
             spec(out, Prop::TextOrientation, Value::TextOrientation(o));
+        }
+        "text-combine-upright" => {
+            let c = match kw(one()?)?.as_str() {
+                "none" => TextCombineUpright::None,
+                "all" => TextCombineUpright::All,
+                "digits" => TextCombineUpright::Digits,
+                _ => return None,
+            };
+            spec(out, Prop::TextCombineUpright, Value::TextCombineUpright(c));
+        }
+        "text-autospace" => {
+            let a = match kw(one()?)?.as_str() {
+                "normal" => TextAutospace::Normal,
+                "no-autospace" => TextAutospace::NoAutospace,
+                _ => return None,
+            };
+            spec(out, Prop::TextAutospace, Value::TextAutospace(a));
+        }
+        "text-spacing-trim" => {
+            let t = match kw(one()?)?.as_str() {
+                "normal" => TextSpacingTrim::Normal,
+                "space-all" => TextSpacingTrim::SpaceAll,
+                "space-first" => TextSpacingTrim::SpaceFirst,
+                "trim-start" => TextSpacingTrim::TrimStart,
+                _ => return None,
+            };
+            spec(out, Prop::TextSpacingTrim, Value::TextSpacingTrim(t));
+        }
+        "ruby-position" => {
+            let p = match kw(one()?)?.as_str() {
+                "over" => crate::RubyPosition::Over,
+                "under" => crate::RubyPosition::Under,
+                "alternate" => crate::RubyPosition::Alternate,
+                "inter-character" => crate::RubyPosition::InterCharacter,
+                _ => return None,
+            };
+            spec(out, Prop::RubyPosition, Value::RubyPosition(p));
+        }
+        "ruby-align" => {
+            let a = match kw(one()?)?.as_str() {
+                "start" => crate::RubyAlign::Start,
+                "center" => crate::RubyAlign::Center,
+                "space-between" => crate::RubyAlign::SpaceBetween,
+                "space-around" => crate::RubyAlign::SpaceAround,
+                _ => return None,
+            };
+            spec(out, Prop::RubyAlign, Value::RubyAlign(a));
         }
         "white-space" => {
             // `normal | pre | pre-wrap | pre-line | <'white-space-collapse'> || <'text-wrap-mode'>`;
@@ -6034,6 +6267,60 @@ fn parse_specified(
             Prop::MaskComposite,
             Value::MaskComposite(mask::parse_composite(toks)?),
         ),
+        "mask-border-source" | "-webkit-mask-box-image-source" => spec(
+            out,
+            Prop::MaskBorderSource,
+            Value::BorderImageSource(mask_border::parse_source(toks)?),
+        ),
+        "mask-border-slice" | "-webkit-mask-box-image-slice" => spec(
+            out,
+            Prop::MaskBorderSlice,
+            Value::BorderImageSlice(mask_border::parse_slice(toks)?),
+        ),
+        "mask-border-width" | "-webkit-mask-box-image-width" => spec(
+            out,
+            Prop::MaskBorderWidth,
+            Value::BorderImageWidth(mask_border::parse_width(toks)?),
+        ),
+        "mask-border-outset" | "-webkit-mask-box-image-outset" => spec(
+            out,
+            Prop::MaskBorderOutset,
+            Value::BorderImageOutset(mask_border::parse_outset(toks)?),
+        ),
+        "mask-border-repeat" | "-webkit-mask-box-image-repeat" => spec(
+            out,
+            Prop::MaskBorderRepeat,
+            Value::BorderImageRepeat(mask_border::parse_repeat(toks)?),
+        ),
+        "mask-border-mode" => spec(
+            out,
+            Prop::MaskBorderMode,
+            Value::MaskBorderMode(mask_border::parse_mode(toks)?),
+        ),
+        "mask-border" | "-webkit-mask-box-image" => {
+            let webkit = name == "-webkit-mask-box-image";
+            let b = mask_border::parse_shorthand(toks, webkit)?;
+            spec(
+                out,
+                Prop::MaskBorderSource,
+                Value::BorderImageSource(b.source),
+            );
+            spec(out, Prop::MaskBorderSlice, Value::BorderImageSlice(b.slice));
+            spec(out, Prop::MaskBorderWidth, Value::BorderImageWidth(b.width));
+            spec(
+                out,
+                Prop::MaskBorderOutset,
+                Value::BorderImageOutset(b.outset),
+            );
+            spec(
+                out,
+                Prop::MaskBorderRepeat,
+                Value::BorderImageRepeat(b.repeat),
+            );
+            if !webkit {
+                spec(out, Prop::MaskBorderMode, Value::MaskBorderMode(b.mode));
+            }
+        }
         "mask" => {
             let l = mask::parse_shorthand(toks)?;
             spec(
@@ -6076,6 +6363,10 @@ fn parse_specified(
                 Prop::MaskComposite,
                 Value::MaskComposite(l.iter().map(|x| x.composite).collect()),
             );
+            // The `mask` shorthand also resets `mask-border-*` to their initial values.
+            for p in MASK_BORDER_PROPS {
+                out.push((p, DeclValue::Initial));
+            }
         }
         "clip-path" => spec(out, Prop::ClipPath, Value::ClipPath(parse_clip_path(toks)?)),
         "shape-outside" => spec(
@@ -6935,17 +7226,43 @@ fn parse_specified(
             };
             spec(out, Prop::TextOverflow, Value::TextOverflow(v));
         }
-        "animation"
-        | "animation-name"
-        | "animation-duration"
-        | "animation-timing-function"
-        | "animation-delay"
-        | "animation-iteration-count"
-        | "animation-direction"
-        | "animation-fill-mode"
-        | "animation-play-state" => {
+        "animation" | "animation-name" | "animation-duration" | "animation-timing-function"
+        | "animation-delay" | "animation-iteration-count" | "animation-direction"
+        | "animation-fill-mode" | "animation-play-state" => {
             for (p, v) in crate::animation::parse(name, toks)? {
                 spec(out, p, Value::Animation(v));
+            }
+            if name == "animation" {
+                // The shorthand resets the scroll-driven longhands to their initial values.
+                spec(
+                    out,
+                    Prop::AnimationTimeline,
+                    Value::ScrollAnimation(crate::animation::AnimationValue::Timeline(vec![
+                        crate::animation::AnimationTimeline::Auto,
+                    ])),
+                );
+                spec(
+                    out,
+                    Prop::AnimationRangeStart,
+                    Value::ScrollAnimation(crate::animation::AnimationValue::RangeStart(vec![
+                        crate::animation::AnimationRange::Normal,
+                    ])),
+                );
+                spec(
+                    out,
+                    Prop::AnimationRangeEnd,
+                    Value::ScrollAnimation(crate::animation::AnimationValue::RangeEnd(vec![
+                        crate::animation::AnimationRange::Normal,
+                    ])),
+                );
+            }
+        }
+        "animation-timeline" | "animation-range-start" | "animation-range-end"
+        | "animation-range" | "scroll-timeline-name" | "scroll-timeline-axis"
+        | "scroll-timeline" | "view-timeline-name" | "view-timeline-axis"
+        | "view-timeline-inset" | "view-timeline" => {
+            for (p, v) in crate::animation::parse_scroll(name, toks)? {
+                spec(out, p, Value::ScrollAnimation(v));
             }
         }
         "transition-property"

@@ -1672,6 +1672,17 @@ fn display_values() {
         Display::TableCell
     );
     assert_eq!(one("display: inline-block").display, Display::InlineBlock);
+    assert_eq!(one("display: ruby").display, Display::Ruby);
+    assert_eq!(one("display: ruby-base").display, Display::RubyBase);
+    assert_eq!(one("display: ruby-text").display, Display::RubyText);
+    assert_eq!(
+        one("display: ruby-base-container").display,
+        Display::RubyBaseContainer
+    );
+    assert_eq!(
+        one("display: ruby-text-container").display,
+        Display::RubyTextContainer
+    );
     assert_eq!(one("display: inline-flex").display, Display::InlineFlex);
     assert_eq!(one("display: grid").display, Display::Grid);
     assert_eq!(one("display: inline-grid").display, Display::InlineGrid);
@@ -3998,13 +4009,14 @@ fn supports_rules_apply_only_when_the_condition_holds() {
     assert!(red("(color: green)"));
     assert!(red("(display: block)"));
     assert!(!red("not (display: grid)"));
-    assert!(red("not (display: ruby)"));
+    assert!(!red("not (display: ruby)"));
+    assert!(red("(display: ruby)"));
     assert!(red("(display: flex)"));
     assert!(red("(text-shadow: 1px 1px 2px red)"));
     assert!(!red("(text-shadow: inset 1px 1px red)"));
     assert!(red("(display: grid)"));
     assert!(red("(display: inline-grid)"));
-    assert!(!red("(display: ruby)"));
+    assert!(red("(display: ruby-text)"));
     assert!(red("(position: absolute)"));
     assert!(red("(position: fixed)"));
     assert!(red("(position: sticky)"));

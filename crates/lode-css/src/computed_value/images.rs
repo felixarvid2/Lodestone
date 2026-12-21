@@ -535,6 +535,67 @@ pub(super) fn clip(s: &ComputedStyle) -> String {
     }
 }
 
+pub(super) fn mask_border_source(s: &ComputedStyle) -> String {
+    if let Some(u) = &s.mask_border.source_url {
+        return url(u);
+    }
+    s.mask_border
+        .source
+        .as_ref()
+        .map(gradient)
+        .unwrap_or_else(|| "none".into())
+}
+pub(super) fn mask_border_slice(s: &ComputedStyle) -> String {
+    let image = &s.mask_border;
+    let mut value = quad(image.slice.map(|x| match x {
+        BorderImageSlice::Number(v) => scalar(v),
+        BorderImageSlice::Percent(v) => percent(v),
+    }));
+    if image.fill {
+        value.push_str(" fill")
+    }
+    value
+}
+pub(super) fn mask_border_width(s: &ComputedStyle) -> String {
+    quad(s.mask_border.width.each_ref().map(|x| match x {
+        BorderImageWidth::Number(v) => scalar(*v),
+        BorderImageWidth::Length(v) => lp(v.clone()),
+        BorderImageWidth::Auto => "auto".into(),
+    }))
+}
+pub(super) fn mask_border_outset(s: &ComputedStyle) -> String {
+    quad(s.mask_border.outset.map(|x| match x {
+        BorderImageOutset::Number(v) => scalar(v),
+        BorderImageOutset::Px(v) => px(v),
+    }))
+}
+pub(super) fn mask_border_repeat(s: &ComputedStyle) -> String {
+    let [x, y] = s.mask_border.repeat.map(|v| match v {
+        BorderImageRepeat::Stretch => "stretch",
+        BorderImageRepeat::Repeat => "repeat",
+        BorderImageRepeat::Round => "round",
+        BorderImageRepeat::Space => "space",
+    });
+    pair(x.into(), y.into())
+}
+pub(super) fn mask_border_mode(s: &ComputedStyle) -> String {
+    match s.mask_border.mode {
+        crate::MaskBorderMode::Alpha => "alpha",
+        crate::MaskBorderMode::Luminance => "luminance",
+    }
+    .into()
+}
+pub(super) fn mask_border_all(s: &ComputedStyle) -> String {
+    format!(
+        "{} {} / {} / {} {} {}",
+        mask_border_source(s),
+        mask_border_slice(s),
+        mask_border_width(s),
+        mask_border_outset(s),
+        mask_border_repeat(s),
+        mask_border_mode(s)
+    )
+}
 pub(super) fn border_source(s: &ComputedStyle) -> String {
     if let Some(u) = &s.border_image.source_url {
         return url(u);

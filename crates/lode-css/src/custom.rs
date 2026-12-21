@@ -169,6 +169,11 @@ pub(crate) enum Piece {
         ty: crate::attr::AttrType,
         fallback: Option<Vec<Piece>>,
     },
+    /// `sibling-index()` (CSS Values 5): the element's 1-based index among its element
+    /// siblings, substituted as an integer token at computed-value time.
+    SiblingIndex,
+    /// `sibling-count()`: the number of the element's element siblings (including itself).
+    SiblingCount,
 }
 
 /// A declaration value containing `var()`, split into literal token runs and references.
@@ -181,6 +186,9 @@ pub(crate) struct VarTemplate {
     /// Any `attr()` in the value, fallbacks included: the result depends on the element's
     /// attributes, so it is never shared between elements.
     pub(crate) has_attr: bool,
+    /// Any `sibling-index()` / `sibling-count()` in the value: the result depends on the
+    /// element's position among its siblings, so it is never shared between elements.
+    pub(crate) has_sibling: bool,
 }
 
 /// The specified value of a custom property declaration.
@@ -222,7 +230,16 @@ pub(crate) fn contains_substitution(toks: &[Token]) -> bool {
                 if n.eq_ignore_ascii_case("var")
                     || n.eq_ignore_ascii_case("env")
                     || n.eq_ignore_ascii_case("attr")
+                    || n.eq_ignore_ascii_case("sibling-index")
+                    || n.eq_ignore_ascii_case("sibling-count")
         )
+    })
+}
+
+/// True when `toks` contain a `sibling-index()` or `sibling-count()` function anywhere.
+pub(crate) fn contains_sibling(toks: &[Token]) -> bool {
+    toks.iter().any(|t| {
+        matches!(t, Token::Function(n) if n.eq_ignore_ascii_case("sibling-index") || n.eq_ignore_ascii_case("sibling-count"))
     })
 }
 
@@ -251,6 +268,21 @@ fn decl_kind_uses_attr(k: &DeclKind) -> bool {
         DeclKind::Pending(_, p) => p.template.has_attr,
         DeclKind::Custom(_, CustomValue::Template(t)) => t.has_attr,
         DeclKind::Logical(flows) => flows.iter().any(decl_kind_uses_attr),
+        _ => false,
+    }
+}
+
+/// True when the declaration's value uses `sibling-index()` or `sibling-count()`: the element's
+/// style then depends on its sibling position, so it is never shared.
+pub(crate) fn declaration_uses_sibling(d: &crate::properties::Declaration) -> bool {
+    decl_kind_uses_sibling(&d.kind)
+}
+
+fn decl_kind_uses_sibling(k: &DeclKind) -> bool {
+    match k {
+        DeclKind::Pending(_, p) => p.template.has_sibling,
+        DeclKind::Custom(_, CustomValue::Template(t)) => t.has_sibling,
+        DeclKind::Logical(flows) => flows.iter().any(decl_kind_uses_sibling),
         _ => false,
     }
 }
@@ -359,9 +391,11 @@ pub(crate) fn parse_template_with(
     let mut blocks: Vec<Block> = Vec::new();
     let mut var_depth = 0usize;
     let mut refs: Vec<Arc<str>> = Vec::new();
-    // `env()` and `attr()` make a template too, with no dependency edge.
+    // `env()`, `attr()` and the sibling functions make a template too, with no dependency
+    // edge.
     let mut has_sub = false;
     let mut has_attr = false;
+    let mut has_sibling = false;
     let mut i = 0;
     while i < toks.len() {
         match &toks[i] {
@@ -478,6 +512,33 @@ pub(crate) fn parse_template_with(
                 }
                 continue;
             }
+            Token::Function(n)
+                if n.eq_ignore_ascii_case("sibling-index")
+                    || n.eq_ignore_ascii_case("sibling-count") =>
+            {
+                let kind = if n.eq_ignore_ascii_case("sibling-index") {
+                    Piece::SiblingIndex
+                } else {
+                    Piece::SiblingCount
+                };
+                let mut j = i + 1;
+                while toks.get(j) == Some(&Token::Whitespace) {
+                    j += 1;
+                }
+                if toks.get(j) != Some(&Token::RParen) {
+                    return Err("`sibling-index()` / `sibling-count()` take no arguments".into());
+                }
+                let Some(frame) = frames.last_mut() else {
+                    return Err("internal: no frame".into());
+                };
+                frame.flush(i);
+                has_sub = true;
+                has_sibling = true;
+                frame.pieces.push(kind);
+                i = j + 1;
+                frame.lit_start = i;
+                continue;
+            }
             Token::Function(n) if attr && n.eq_ignore_ascii_case("attr") => {
                 let header = crate::attr::parse_attr_header(toks, i)?;
                 let Some(frame) = frames.last_mut() else {
@@ -565,6 +626,7 @@ pub(crate) fn parse_template_with(
         pieces: root.pieces,
         refs,
         has_attr,
+        has_sibling,
     }))
 }
 
@@ -688,6 +750,10 @@ trait Lookup {
     /// The value of the attribute `name` on the element being styled (`None`: missing, or no
     /// element).
     fn attr(&self, name: &str) -> Option<&str>;
+    /// The element's 1-based index among its element siblings.
+    fn sibling_index(&self) -> Option<u32>;
+    /// The number of the element's element siblings (including itself).
+    fn sibling_count(&self) -> Option<u32>;
 }
 
 /// The result of substituting one value: the tokens and, for each token, whether an `attr()`
@@ -782,6 +848,38 @@ fn expand(
                     None => return false,
                 },
             },
+            Piece::SiblingIndex => match src.sibling_index() {
+                Some(v) => {
+                    if !push(
+                        out,
+                        &[Token::Number {
+                            value: f64::from(v),
+                            is_int: true,
+                        }],
+                        false,
+                        budget,
+                    ) {
+                        return false;
+                    }
+                }
+                None => return false,
+            },
+            Piece::SiblingCount => match src.sibling_count() {
+                Some(v) => {
+                    if !push(
+                        out,
+                        &[Token::Number {
+                            value: f64::from(v),
+                            is_int: true,
+                        }],
+                        false,
+                        budget,
+                    ) {
+                        return false;
+                    }
+                }
+                None => return false,
+            },
             Piece::Attr { name, ty, fallback } => {
                 let toks = match (src.attr(name), ty) {
                     // No type and no attribute: an empty string (CSS Values 5 §8.7.1).
@@ -840,6 +938,9 @@ pub(crate) struct RegCtx<'a> {
     /// The document and element of this style computation; `None` when there is no element
     /// (every attribute is then missing).
     pub(crate) attrs: Option<(&'a lode_dom::Document, lode_dom::NodeId)>,
+    /// The sibling positions of the current style pass, for `sibling-index()` and
+    /// `sibling-count()`.
+    pub(crate) siblings: Option<&'a crate::selector::SiblingIndex>,
 }
 
 impl RegCtx<'_> {
@@ -848,6 +949,19 @@ impl RegCtx<'_> {
     fn attr(&self, name: &str) -> Option<&str> {
         let (doc, el) = self.attrs?;
         doc.element(el)?.attr(name)
+    }
+
+    fn sibling_position(&self) -> Option<(u32, u32)> {
+        let (_, el) = self.attrs?;
+        self.siblings?.count_and_index(el)
+    }
+
+    fn sibling_index(&self) -> Option<u32> {
+        self.sibling_position().map(|(i, _)| i)
+    }
+
+    fn sibling_count(&self) -> Option<u32> {
+        self.sibling_position().map(|(_, n)| n)
     }
 
     /// The initial value of `name`: its registration's, else guaranteed-invalid.
@@ -947,6 +1061,12 @@ impl Lookup for LocalLookup<'_, '_> {
     }
     fn attr(&self, name: &str) -> Option<&str> {
         self.rc.attr(name)
+    }
+    fn sibling_index(&self) -> Option<u32> {
+        self.rc.sibling_index()
+    }
+    fn sibling_count(&self) -> Option<u32> {
+        self.rc.sibling_count()
     }
     fn lookup(&self, name: &str) -> Option<(Arc<[Token]>, bool, u32)> {
         if let Some(&j) = self.index.get(name) {
@@ -1167,6 +1287,12 @@ impl Lookup for MapLookup<'_> {
     }
     fn attr(&self, name: &str) -> Option<&str> {
         self.rc.attr(name)
+    }
+    fn sibling_index(&self) -> Option<u32> {
+        self.rc.sibling_index()
+    }
+    fn sibling_count(&self) -> Option<u32> {
+        self.rc.sibling_count()
     }
     fn lookup(&self, name: &str) -> Option<(Arc<[Token]>, bool, u32)> {
         let slot = match self.vars.get(self.hasher.hash_one(name), name) {

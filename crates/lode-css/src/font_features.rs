@@ -64,6 +64,30 @@ pub enum FontVariantEmoji {
     Unicode,
 }
 
+/// `font-optical-sizing` (CSS Fonts 4 §5.3): whether an `opsz` axis follows the used font size.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum FontOpticalSizing {
+    #[default]
+    Auto,
+    None,
+}
+
+/// One `"tag" <number>` entry of `font-variation-settings` (CSS Fonts 4 §5.4).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct FontVariationSetting {
+    /// The four printable ASCII characters of the OpenType variation axis tag.
+    pub tag: [u8; 4],
+    /// The axis value in user coordinates (finite, clamped to `±MAX_FONT_VARIATION_VALUE`).
+    pub value: f32,
+}
+
+/// Largest magnitude a `font-variation-settings` value may take; larger numbers are clamped so
+/// the value stays finite (documented in `docs/SECURITY_MODEL.md`).
+pub const MAX_FONT_VARIATION_VALUE: f32 = 1_000_000.0;
+
+/// Most settings one `font-variation-settings` value may list; more makes the declaration invalid.
+pub const MAX_FONT_VARIATIONS: usize = 32;
+
 /// Most settings one `font-feature-settings` value may list; more makes the declaration invalid
 /// (documented in `docs/SECURITY_MODEL.md`).
 pub const MAX_FONT_FEATURES: usize = 32;
@@ -230,6 +254,47 @@ pub(crate) fn parse_variant_emoji(toks: &[Token]) -> Option<FontVariantEmoji> {
         "unicode" => Some(FontVariantEmoji::Unicode),
         _ => None,
     }
+}
+
+/// `auto | none`.
+pub(crate) fn parse_optical_sizing(toks: &[Token]) -> Option<FontOpticalSizing> {
+    let [Token::Ident(k)] = toks else {
+        return None;
+    };
+    match k.to_ascii_lowercase().as_str() {
+        "auto" => Some(FontOpticalSizing::Auto),
+        "none" => Some(FontOpticalSizing::None),
+        _ => None,
+    }
+}
+
+/// `normal | [ <string> <number> ]#` (at most [`MAX_FONT_VARIATIONS`]). The string is exactly four
+/// printable ASCII characters; values are finite and clamped to `±MAX_FONT_VARIATION_VALUE`.
+pub(crate) fn parse_variation_settings(toks: &[Token]) -> Option<Vec<FontVariationSetting>> {
+    if let [Token::Ident(k)] = toks
+        && k.eq_ignore_ascii_case("normal")
+    {
+        return Some(Vec::new());
+    }
+    let mut out = Vec::new();
+    for part in toks.split(|t| matches!(t, Token::Comma)) {
+        let [Token::String(tag), Token::Number { value, .. }] = part else {
+            return None;
+        };
+        let tag: [u8; 4] = tag
+            .as_bytes()
+            .try_into()
+            .ok()
+            .filter(|t: &[u8; 4]| t.iter().all(|b| (0x20..=0x7e).contains(b)))?;
+        if !value.is_finite() || out.len() >= MAX_FONT_VARIATIONS {
+            return None;
+        }
+        out.push(FontVariationSetting {
+            tag,
+            value: (*value as f32).clamp(-MAX_FONT_VARIATION_VALUE, MAX_FONT_VARIATION_VALUE),
+        });
+    }
+    Some(out)
 }
 
 /// `none | <number> | ex-height <number>` (`<number>` is non-negative).

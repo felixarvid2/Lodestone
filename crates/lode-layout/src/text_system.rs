@@ -38,6 +38,12 @@ pub(crate) trait TextSystem {
         let _ = names;
         self.select_with(query, synthesize_bold)
     }
+    /// Applies user-space variation `settings` (`tag`, value) to `font` and returns the font id
+    /// to use for shaping, metrics and outlines. The default (test text systems) ignores them.
+    fn vary_font(&self, font: FontId, settings: &[([u8; 4], f32)]) -> FontId {
+        let _ = settings;
+        font
+    }
     fn metrics(&self, font: FontId, size_px: f32) -> FontMetrics;
     /// The x-height of `font` at `size_px`, in px, when the text system can measure it (for
     /// `font-size-adjust`). The default cannot (test text systems without outlines), so
@@ -123,6 +129,9 @@ impl TextSystem for FontContext {
     ) -> FontId {
         FontContext::select_named_with(self, query, names, synthesize_bold)
     }
+    fn vary_font(&self, font: FontId, settings: &[([u8; 4], f32)]) -> FontId {
+        FontContext::vary_font(self, font, settings)
+    }
     /// The ascent, descent and line gap of the font rounded to whole px, as browsers do: boxes
     /// whose height comes from `line-height: normal` (and the lines under them) then sit on
     /// whole pixels, so their edges do not paint as anti-aliased fringes.
@@ -206,13 +215,31 @@ pub(crate) fn emoji_code(emoji: EmojiVariant) -> u8 {
 }
 
 /// The face for a computed style: its named families first (system fonts), then `font_query`,
-/// with a synthetic bold unless `font-synthesis-weight` is `none`.
+/// with a synthetic bold unless `font-synthesis-weight` is `none`, and the variation axes from
+/// `font-variation-settings` plus, for `font-optical-sizing: auto` without an explicit `opsz`,
+/// the used font size in CSS px.
 pub(crate) fn select_font<T: TextSystem + ?Sized>(text: &T, style: &ComputedStyle) -> FontId {
-    text.select_named_with(
+    let base = text.select_named_with(
         &font_query(style),
         &style.font_family_names,
         style.font_synthesis_weight,
-    )
+    );
+    let mut variations: Vec<([u8; 4], f32)> = style
+        .font_variation_settings
+        .iter()
+        .map(|v| (v.tag, v.value))
+        .collect();
+    if style.font_optical_sizing == lode_css::FontOpticalSizing::Auto
+        && !variations.iter().any(|(tag, _)| tag == b"opsz")
+    {
+        let used = used_font_size(text, base, style);
+        variations.push((*b"opsz", used));
+    }
+    if variations.is_empty() {
+        base
+    } else {
+        text.vary_font(base, &variations)
+    }
 }
 
 /// The font query for a computed style.

@@ -439,6 +439,9 @@ fn desc(family: &str) -> WebFaceDesc {
         style: WebStyle::Normal,
         unicode_ranges: vec![],
         order: 0,
+        ascent_override: None,
+        descent_override: None,
+        line_gap_override: None,
     }
 }
 
