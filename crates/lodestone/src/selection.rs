@@ -31,7 +31,7 @@
 //!   reproduced (one `\n`, not two); list markers, generated content, replaced elements and
 //!   form-control text are not part of it.
 //! - **`user-select`**: `none` text is not selectable, highlighted or copied (a range that
-//!   spans it skips it). `all` is not supported (invalid).
+//!   spans it skips it). `all` selects an entire subtree.
 //! - **Painting**: the selected chars of each fragment get a highlight behind the glyphs, drawn
 //!   by the painter from [`lode_layout::TextSelection`] marks this module sets on the layout
 //!   before every display-list build. Default colours: background `#3390FF` at alpha 0.4
@@ -45,8 +45,8 @@
 //! (as in other browsers); a fragment of a single glyph is assumed left-to-right when its
 //! direction is asked; ligature clusters split their chars evenly. The text of a `text-overflow:
 //! ellipsis` line counts the ellipsis as part of its node. Form fields have their own
-//! selection (see the `forms` module, exclusive with this one), no auto-scroll of frames or nested scrollports,
-//! no `user-select: all`. Work is bounded: at most [`MAX_RUNS`] text fragments take part per
+//! selection (see the `forms` module, exclusive with this one). Edge scrolling only moves the top page.
+//! Work is bounded: at most [`MAX_RUNS`] text fragments take part per
 //! document (later ones cannot be selected), and a pointer move while selecting walks the layout
 //! once.
 
@@ -143,12 +143,19 @@ fn extend_drag(
     unit: Option<(u32, Selection)>,
     to: Selection,
 ) -> Selection {
-    let Some((_, origin)) = unit else {
+    if unit.is_none() && to.is_collapsed() {
         return Selection {
             anchor: current.anchor,
             focus: to.focus,
         };
-    };
+    }
+    let origin = unit.map_or(
+        Selection {
+            anchor: current.anchor,
+            focus: current.anchor,
+        },
+        |(_, origin)| origin,
+    );
     let ends = Selection {
         anchor: origin.anchor,
         focus: to.anchor,
@@ -725,6 +732,9 @@ pub(crate) fn pick_selection(
         nearest_run(&runs, x, y)?
     };
     let r = &runs[hit];
+    if let Some(unit) = atomic_range(doc, styles, &runs, r.node) {
+        return Some(unit);
+    }
     let bx = boundaries(r.frag);
     let local = x - r.origin_x;
     let pos = TextPos {
@@ -898,6 +908,39 @@ impl Page {
             )
         })
     }
+}
+
+/// The outermost contiguous element with the used value 'all'. Text
+/// nodes of a subtree form a contiguous interval in DomOrder, so we
+/// need no ancestor walk for every fragment of a long selection.
+fn atomic_range(
+    doc: &Document,
+    styles: &lode_css::StyledDocument,
+    runs: &[Run<'_>],
+    node: NodeId,
+) -> Option<Selection> {
+    let root = doc
+        .ancestors(node)
+        .take_while(|&n| {
+            styles
+                .get(n)
+                .is_some_and(|s| s.user_select == UserSelect::All)
+        })
+        .last()?;
+    if doc.edit_host(node).is_some() {
+        return None;
+    }
+    let dom = DomOrder::build(doc);
+    let mut ordinals = doc
+        .descendants(root)
+        .filter_map(|n| dom.order.get(&n).copied());
+    let first = ordinals.next()?;
+    let last = ordinals.last().unwrap_or(first);
+    block_range(runs, &dom, |r| {
+        dom.order
+            .get(&r.node)
+            .is_some_and(|n| (first..=last).contains(n))
+    })
 }
 
 /// The first and last selectable chars (document order) of the runs `keep` accepts.
@@ -1139,17 +1182,24 @@ impl View {
             };
         }
         if extend
-            && let Some((_, sel)) = &mut picked
+            && let Some((path, sel)) = &mut picked
             && let Some(old) = previous
+            && let Some(page) = &self.page
         {
-            sel.anchor = old.anchor;
+            let doc = path
+                .as_deref()
+                .and_then(|path| page.subframes.frame_at(path))
+                .map_or(&page.document, |f| f.document());
+            *sel = extend_drag(doc, old, None, *sel);
         }
         self.sel_input.dragging = picked.is_some();
         let (path, sel) = match &picked {
             Some((path, sel)) => (path.clone(), Some(*sel)),
             None => (None, None),
         };
-        self.sel_input.unit = sel.filter(|_| clicks > 1).map(|s| (clicks, s));
+        self.sel_input.unit = sel
+            .filter(|s| !extend && !s.is_collapsed())
+            .map(|s| (clicks, s));
         self.sel_input.frame_drag = path.clone();
         self.set_selection_target(path.as_deref(), sel);
     }

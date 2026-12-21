@@ -1977,15 +1977,16 @@ pub enum PointerEvents {
     None,
 }
 
-/// `user-select` (CSS UI 4 §6.2): `auto`, `none` and `text`. Inherited. `auto` computes to the
-/// parent's `none` and otherwise behaves like `text`. `all` (select the element as one unit) is not
-/// supported: the declaration is invalid.
+/// `user-select` (CSS UI 4 §6.2). The used value of `auto` follows a
+/// parent's `none` or `all`, otherwise it behaves like `text`.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum UserSelect {
     #[default]
     Auto,
     None,
     Text,
+    /// Select the entire element as a unit.
+    All,
 }
 
 /// `cursor` (CSS UI 4 §6.1.1), keywords only; `url()` images are not supported (the declaration

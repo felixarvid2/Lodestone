@@ -275,23 +275,52 @@ impl View {
         } else {
             focus
         };
+        let mut range = Selection { anchor, focus };
+        let mut dest = next;
+        if !range.is_collapsed() {
+            let first = atomic_range(&page.document, &page.styles, &runs, anchor.node);
+            let last = atomic_range(&page.document, &page.styles, &runs, focus.node);
+            if first.is_some() || last.is_some() {
+                let order = DomOrder::build(&page.document);
+                if let Some(unit) = first
+                    && anchor != unit.focus
+                    && anchor != unit.anchor
+                {
+                    let forward = order.range(&range).is_some_and(|(a, _)| a == anchor);
+                    range.anchor = if forward { unit.anchor } else { unit.focus };
+                }
+                if let Some(unit) = last {
+                    // Follow the moving end, including when reversing an
+                    // already selected unit with Shift+Left or Shift+Right.
+                    let from = current.pos(&runs);
+                    let forward = order
+                        .range(&Selection {
+                            anchor: from,
+                            focus,
+                        })
+                        .is_some_and(|(a, _)| a == from);
+                    range.focus = if forward { unit.focus } else { unit.anchor };
+                    dest = locate(&runs, range.focus, None).unwrap_or(next);
+                }
+            }
+        }
         let rect = Rect {
-            x: next.x(&runs),
+            x: dest.x(&runs),
             width: 2.,
-            ..runs[next.run].line
+            ..runs[dest.run].line
         };
         if let Some(page) = self.page.as_mut() {
             page.browsing = Some(Browsing {
-                hint: Some(next.run),
+                hint: Some(dest.run),
                 column,
             });
-            page.selection = Some(Selection { anchor, focus });
+            page.selection = Some(range);
             page.subframes.clear_selection();
-            if anchor != focus {
+            if !range.is_collapsed() {
                 page.document.clear_control_anchors();
             }
         }
-        let at = self.reveal_in_containers(focus.node, rect, false);
+        let at = self.reveal_in_containers(range.focus.node, rect, false);
         let height = self.viewport.css_size().height;
         // Preserve the outer margin at document edges when the destination
         // is visible there. A large header/footer must not hide the caret.

@@ -313,3 +313,16 @@ fn word_drag_and_shift_click_stay_in_the_frame() {
     assert_eq!(v.selected_text(), "");
     assert_eq!(v.scroll_y(), 0.);
 }
+
+#[test]
+fn user_select_all_in_frame_uses_only_that_document() {
+    let mut v = view(&frame(&format!(
+        "<section style='user-select:all'>{}{}</section>{}",
+        line("one"),
+        line("two"),
+        line("other")
+    )));
+    press(&mut v, 3., 30.);
+    release(&mut v, 3., 30.);
+    assert_eq!(v.selected_text(), "one\ntwo");
+}

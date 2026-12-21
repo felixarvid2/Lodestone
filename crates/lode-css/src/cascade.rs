@@ -3012,12 +3012,14 @@ fn compute_element_into(
     };
     s.user_select = match act(cascaded, Prop::UserSelect) {
         Act::Inherit => parent.user_select,
-        Act::Initial => UserSelect::Auto,
-        // `auto` takes the parent's `none` (CSS UI 4 §6.2).
-        Act::Value(Value::UserSelect(UserSelect::Auto)) => match parent.user_select {
-            UserSelect::None => UserSelect::None,
-            _ => UserSelect::Auto,
-        },
+        // The initial value is also `auto` (CSS UI 4 §6.2).
+        Act::Initial | Act::Value(Value::UserSelect(UserSelect::Auto)) => {
+            match parent.user_select {
+                UserSelect::None => UserSelect::None,
+                UserSelect::All => UserSelect::All,
+                _ => UserSelect::Auto,
+            }
+        }
         Act::Value(Value::UserSelect(v)) => *v,
         Act::Value(_) => parent.user_select,
     };

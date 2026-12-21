@@ -1922,8 +1922,13 @@ See "Host devices and pickers" for limits and multipart handling.
   ones cannot be selected, highlighted or copied. A gap of `<br>` elements writes at most 1000 newlines.
   The page and each `<iframe>` document have their own budget; a press or drag walks at most
   `frames::MAX_FRAME_DEPTH` nested frames to find its document.
-- A pointer move while selecting walks the layout once (linear in the fragments); moves without a held
-  button do no selection work. Copying is only an event: the engine never reads or writes the OS clipboard.
+- To pick a position a pointer move while selecting walks the layout once. Resolving a
+  word, block or `user-select: all` unit can also walk document order. Keyboard caret
+  movement uses the same fragment cap. The only layout hint kept is a checked run index.
+  Edge scrolling needs a primary text drag within the top or bottom 24 CSS px of the
+  viewport (at most one quarter of its height). It moves at most 16 CSS px per frame,
+  with no catch-up on late ticks. Release, pointer leave and hiding stop it.
+  Copying raises an event. The engine never reads or writes the OS clipboard.
 
 - `View::context_info` caps the link text at 1000 chars (`context::MAX_LINK_TEXT`) and the selection it
   reports at 100 000 chars (`context::MAX_SELECTION`); it walks the layout once per call (linear), and

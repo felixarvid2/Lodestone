@@ -2653,7 +2653,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `ViewEvent::CopyRequested` (no clipboard access); `View::selected_text()` (blocks and `<br>` are `\n`, soft
   wraps a space, collapsed white space stays collapsed). Painted as a translucent `#3390FF` highlight behind
   the glyphs (text colour unchanged); `::selection { color; background-color }`; `user-select: auto | none |
-  text` (`all` is invalid). Offsets are chars of a node's rendered text. Selection inside form fields is separate
+  text | all` and `-webkit-user-select`. A press in selectable text under
+  `all` selects the outermost contiguous element with that used value.
+  Dragging into it or extending a keyboard selection includes the whole
+  unit. Explicit `none` descendants and inert content are skipped.
+  Offsets count characters of a node's rendered text. Form field selection is separate
   (form controls part 4, below) and exclusive with it. Shift-click extends a
   selection in its own document. Double- and triple-click drags keep whole
   words and blocks in either direction. A top-document drag inside the

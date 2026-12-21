@@ -304,10 +304,10 @@ fn user_select_none_is_not_selected_or_copied() {
     let mut v = view(&html);
     drag(&mut v, (1.0, 30.0), (100.0, 30.0));
     assert_eq!(v.selected_text(), "");
-    // A descendant can opt back in; `all` is invalid and leaves the value alone.
+    // A descendant can opt back in. Unsupported values leave the preceding declaration alone.
     let html = format!(
         "{BASE}<div style='user-select:none'>x <span style='user-select:text'>y</span></div>\
-         <p style='user-select:none;user-select:all'>z</p>"
+         <p style='user-select:none;user-select:contain'>z</p>"
     );
     let mut v = view(&html);
     v.select_all();
@@ -384,7 +384,7 @@ fn selection_colours_inherit_from_ancestors_and_can_be_partial() {
 
 #[test]
 fn invalid_selection_declarations_are_ignored() {
-    // Only `color` and `background-color` apply; others do nothing, `user-select: all` is invalid.
+    // Only `color` and `background-color` apply; other declarations have no effect.
     let html = format!(
         "{BASE}<style>p::selection{{background-color:#ff0000;font-size:50px;\
          background-color:nonsense}}</style><p>hello</p>"
@@ -727,4 +727,57 @@ fn growing_a_nonempty_drag_repaints_each_extent() {
     assert!(large > small);
     mv(&mut v, 20., 10.);
     assert_eq!(count(&mut v, bluish), small);
+}
+
+#[test]
+fn user_select_all_selects_the_highest_unit_and_excludes_none_and_inert() {
+    let html = format!(
+        "{BASE}<p>before</p><div style='user-select:all'><p>alpha <b>beta</b></p><p style='user-select:auto'>gamma</p><div inert>skip</div><div style='user-select:none'>skip</div></div><p>after</p>"
+    );
+    let mut v = view(&html);
+    click(&mut v, 3., 50.);
+    assert_eq!(v.selected_text(), "alpha beta\ngamma");
+    click(&mut v, 3., 50.);
+    assert_eq!(v.selected_text(), "alpha beta\ngamma");
+    click(&mut v, 3., 70.);
+    assert_eq!(v.selected_text(), "");
+    click(&mut v, 3., 90.);
+    assert_eq!(v.selected_text(), "");
+    press(&mut v, 1., 110.);
+    mv(&mut v, 2., 50.);
+    assert_eq!(v.selected_text(), "alpha beta\ngamma");
+    release(&mut v, 2., 50.);
+}
+
+#[test]
+fn user_select_all_expands_a_drag_in_either_direction() {
+    let html =
+        format!("{BASE}<p>before</p><p style='-webkit-user-select:all'>whole line</p><p>after</p>");
+    let mut v = view(&html);
+    press(&mut v, 20., 30.);
+    mv(&mut v, 1., 10.);
+    assert_eq!(v.selected_text(), "before\nwhole line");
+    mv(&mut v, 190., 50.);
+    assert_eq!(v.selected_text(), "whole line\nafter");
+    release(&mut v, 190., 50.);
+    click(&mut v, 1., 50.);
+    extend_click(&mut v, 20., 30.);
+    assert_eq!(v.selected_text(), "whole line");
+}
+
+#[test]
+fn user_select_all_keyboard_can_extend_and_shrink_by_unit() {
+    let mut v = view(&format!(
+        "{BASE}<p style='user-select:all'>first <span>group</span></p><p>last</p>"
+    ));
+    v.set_caret_browsing(true);
+    caret(&mut v, Key::ArrowRight, true, false);
+    assert_eq!(v.selected_text(), "first group");
+    caret(&mut v, Key::ArrowLeft, true, false);
+    assert!(!v.has_selection());
+    caret(&mut v, Key::End, false, false);
+    caret(&mut v, Key::ArrowLeft, true, false);
+    assert_eq!(v.selected_text(), "first group");
+    caret(&mut v, Key::ArrowRight, true, false);
+    assert!(!v.has_selection());
 }
