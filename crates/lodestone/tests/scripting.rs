@@ -231,13 +231,18 @@ fn the_global_is_a_window_and_the_document_an_html_document() {
 
 #[test]
 fn user_timing_measures_from_navigation_start() {
-    // Next.js measures `performance.measure(name, "navigationStart", mark)` before hydration.
+    // Next.js measures `performance.measure(name, "navigationStart", mark)` before hydration;
+    // Bing reads `performance.timing.navigationStart`.
     big_stack(|| {
         let html = r#"<script>
             performance.mark("beforeRender");
             const m = performance.measure("before", "navigationStart", "beforeRender");
             const name = f => { try { f(); return "none"; } catch (e) { return e.name; } };
+            const t = performance.timing;
             console.log([m.startTime === 0, m.duration >= 0,
+                t.navigationStart === Math.round(performance.timeOrigin),
+                t.fetchStart === t.navigationStart, t.loadEventEnd, performance.navigation.type,
+                Object.keys(t.toJSON()).length,
                 name(() => performance.measure("x", "domComplete")),
                 name(() => performance.mark("navigationStart")),
                 name(() => new PerformanceMark("fetchStart"))].join());
@@ -246,7 +251,7 @@ fn user_timing_measures_from_navigation_start() {
         assert!(errors(&events).is_empty(), "{events:?}");
         assert_eq!(
             messages(&events),
-            ["true,true,InvalidAccessError,SyntaxError,SyntaxError"]
+            ["true,true,true,true,0,0,21,InvalidAccessError,SyntaxError,SyntaxError"]
         );
     });
 }

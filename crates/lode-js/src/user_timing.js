@@ -32,8 +32,7 @@
         if (!finite(n) || n < 0) throw new Invalid("Invalid time");
         return n;
     }
-    // The read-only attributes of PerformanceTiming. Lodestone keeps no navigation timing
-    // values, so only navigationStart (time 0) resolves; the others act as "not yet happened".
+    // The read-only attributes of PerformanceTiming (see `legacy` below).
     const timing = new Set(["navigationStart", "unloadEventStart", "unloadEventEnd",
         "redirectStart", "redirectEnd", "fetchStart", "domainLookupStart", "domainLookupEnd",
         "connectStart", "connectEnd", "secureConnectionStart", "requestStart", "responseStart",
@@ -41,13 +40,40 @@
         "domContentLoadedEventEnd", "domComplete", "loadEventStart", "loadEventEnd"]);
     const has = Function.call.bind(Set.prototype.has);
     const window = () => typeof document !== "undefined";
+    const originOf = Object.getOwnPropertyDescriptor(performance, "timeOrigin").get;
+    const round = Math.round;
+    // Navigation Timing Level 1 (`performance.timing`, `performance.navigation`), which sites
+    // still read for navigationStart. No phase times are recorded, so every attribute but
+    // navigationStart and fetchStart is 0, the value of a phase that has not happened.
+    let legacyTiming, legacyNavigation;
+    function legacy() {
+        if (!legacyTiming) {
+            const start = round(originOf.call(performance));
+            const values = Object.create(null);
+            for (const name of timing) values[name] = 0;
+            values.navigationStart = values.fetchStart = start;
+            const data = { ...values };
+            legacyTiming = freeze(define(values, { toJSON: { value() { return { ...data }; } } }));
+            const nav = { type: 0, redirectCount: 0 };
+            legacyNavigation = freeze(define({ ...nav,
+                TYPE_NAVIGATE: 0, TYPE_RELOAD: 1, TYPE_BACK_FORWARD: 2, TYPE_RESERVED: 255 },
+                { toJSON: { value() { return { ...nav }; } } }));
+        }
+        return legacyTiming;
+    }
+    defineOne(performance, "timing", { __proto__: null, configurable: true, enumerable: true,
+        get() { return window() ? legacy() : undefined; } });
+    defineOne(performance, "navigation", { __proto__: null, configurable: true, enumerable: true,
+        get() { return window() ? (legacy(), legacyNavigation) : undefined; } });
     function resolve(value) {
         if (typeof value === "number") return time(value);
         const name = string(value);
         if (has(timing, name)) {
             if (!window()) throw new Invalid("Navigation timing names need a window");
             if (name === "navigationStart") return 0;
-            throw new Exception(`${name} has no value`, "InvalidAccessError");
+            const t = legacy();
+            if (t[name] === 0) throw new Exception(`${name} has no value`, "InvalidAccessError");
+            return t[name] - t.navigationStart;
         }
         for (let i = entries.length - 1; i >= 0; --i) {
             const e = entries[i];
