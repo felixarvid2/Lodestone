@@ -328,6 +328,7 @@ impl Page {
         }
         let engine = Engine::new(EngineConfig {
             scripting: scripts,
+            error_pages: window && !local && lock.child.is_none(),
             show_scrollbars: window,
             system_fonts: false,
             allow_file_urls: false,
@@ -405,6 +406,13 @@ impl Page {
         }
         let mut reading = false;
         match cmd {
+            Message::Traverse { forward } if self.embedded.is_none() => {
+                if forward {
+                    self.view.go_forward();
+                } else {
+                    self.view.go_back();
+                }
+            }
             Message::ToggleCaret if self.embedded.is_none() => {
                 self.view.set_caret_browsing(!self.view.caret_browsing());
             }
@@ -544,6 +552,10 @@ impl Page {
         });
         Ok((
             Message::Update {
+                history: self
+                    .view
+                    .history_position()
+                    .map(|(index, len)| (index as u32, len as u32)),
                 zoom: self.view.zoom(),
                 find: crate::find::count(&self.view),
                 title,

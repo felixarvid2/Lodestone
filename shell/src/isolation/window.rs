@@ -1,6 +1,8 @@
-//! The native window never owns a View. Bound both the input queue and the
+//! The native window never owns the page View. Bound both the input queue and the
 //! number of pending bitmaps, keeping slow IPC off the native event loop.
-use super::{Session, Settings, Source};
+#[path = "address.rs"]
+mod address;
+use super::{Session, Settings, Source, network};
 use lode_ipc::{Input, Message, Size};
 use lodestone::Frame;
 use std::sync::{Arc, Mutex, mpsc};
@@ -56,10 +58,18 @@ impl Presenter {
         Ok(())
     }
 }
-type Latest = Arc<Mutex<Option<(String, Frame, Option<lode_ipc::FindCount>)>>>;
+struct Update {
+    title: String,
+    url: String,
+    frame: Frame,
+    find: Option<lode_ipc::FindCount>,
+}
+type Latest = Arc<Mutex<Option<Update>>>;
 enum Command {
     Send(Message),
     Reload,
+    Traverse(bool),
+    Navigate(lodestone::Url),
     Zoom(crate::window::ZoomCommand),
     Pointer(Input),
     ScrollLines(f32, f32, f32, f32),
@@ -82,6 +92,7 @@ fn css_pointer(mut event: Input, scale: f32) -> Input {
     event
 }
 struct App {
+    location: address::Dialog,
     find: crate::find::Dialog,
     gpu: bool,
     gfx: Option<(Arc<Window>, Presenter)>,
@@ -138,7 +149,14 @@ impl ApplicationHandler<Result<(), String>> for App {
             el.exit();
             return;
         }
-        if let Some((title, frame, find)) = self.latest.lock().unwrap().take() {
+        if let Some(Update {
+            title,
+            url,
+            frame,
+            find,
+        }) = self.latest.lock().unwrap().take()
+        {
+            self.location.address = url;
             self.find.report(find);
             self.frame = Some(frame);
             if let Some((w, _)) = &self.gfx {
@@ -149,6 +167,13 @@ impl ApplicationHandler<Result<(), String>> for App {
     }
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if let Some((owner, _)) = &self.gfx {
+            let (handled, action) = self.location.handle(el, owner, self.modifiers, id, &event);
+            if let Some(action) = action {
+                let _ = self.tx.try_send(action);
+            }
+            if handled {
+                return;
+            }
             let (handled, action) = self.find.handle(el, owner, self.modifiers, id, &event);
             if let Some(action) = action {
                 let _ = self.tx.try_send(Command::Send(Message::Find(action)));
@@ -197,6 +222,14 @@ impl ApplicationHandler<Result<(), String>> for App {
                     MouseButton::Left => 0,
                     MouseButton::Middle => 1,
                     MouseButton::Right => 2,
+                    MouseButton::Back | MouseButton::Forward => {
+                        if !state.is_pressed() {
+                            let _ = self
+                                .tx
+                                .try_send(Command::Traverse(button == MouseButton::Forward));
+                        }
+                        return;
+                    }
                     _ => return,
                 };
                 self.input(Input::Button {
@@ -215,7 +248,11 @@ impl ApplicationHandler<Result<(), String>> for App {
                     self.input(Input::Wheel(x, y, -p.x as f32, -p.y as f32))
                 }
             },
-            WindowEvent::KeyboardInput { event, .. } => {
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } => {
                 let pressed = event.state.is_pressed();
                 if let Key::Character(c) = &event.logical_key
                     && let Some(cmd) = crate::window::zoom_command(
@@ -226,6 +263,19 @@ impl ApplicationHandler<Result<(), String>> for App {
                 {
                     if pressed {
                         let _ = self.tx.try_send(Command::Zoom(cmd));
+                    }
+                    return;
+                }
+                let traversal = match event.logical_key {
+                    Key::Named(NamedKey::ArrowLeft) if modifiers == 4 => Some(false),
+                    Key::Named(NamedKey::ArrowRight) if modifiers == 4 => Some(true),
+                    Key::Named(NamedKey::BrowserBack) => Some(false),
+                    Key::Named(NamedKey::BrowserForward) => Some(true),
+                    _ => None,
+                };
+                if let Some(forward) = traversal {
+                    if pressed && !event.repeat && !is_synthetic {
+                        let _ = self.tx.try_send(Command::Traverse(forward));
                     }
                     return;
                 }
@@ -290,6 +340,7 @@ pub(super) fn run(source: Source, settings: Settings, gpu: bool) -> Result<(), S
     let (tx, rx) = mpsc::sync_channel(64);
     let latest = Latest::default();
     let mut app = App {
+        location: address::Dialog::new(settings.network),
         find: Default::default(),
         gpu,
         gfx: None,
@@ -316,7 +367,12 @@ pub(super) fn run(source: Source, settings: Settings, gpu: bool) -> Result<(), S
                     if latest
                         .lock()
                         .unwrap()
-                        .replace((title, frame, session.find))
+                        .replace(Update {
+                            title,
+                            url: session.address().to_owned(),
+                            frame,
+                            find: session.find,
+                        })
                         .is_none()
                         && wake.send_event(Ok(())).is_err()
                     {
@@ -333,6 +389,8 @@ pub(super) fn run(source: Source, settings: Settings, gpu: bool) -> Result<(), S
                     };
                     match cmd {
                         Command::Reload => session.start()?,
+                        Command::Navigate(url) => session.navigate(url)?,
+                        Command::Traverse(forward) => session.traverse(forward)?,
                         Command::Zoom(cmd) => {
                             let z = cmd.apply(session.zoom).clamp(0.25, 5.);
                             if session.accepts_zoom(z) && z != session.zoom {

@@ -289,8 +289,8 @@ fn service_rejects_foreign_requests_even_without_a_broker() {
 fn renderer_rejects_truncated_or_oversized_packets() {
     use lode_ipc::{Message, receive};
     for packet in [
-        &b"LD\0\x06\xff\xff\xff\xff"[..],
-        &b"LD\0\x06\x06\0\0\0\0\0\0\0\"Ti"[..],
+        &b"LD\0\x07\xff\xff\xff\xff"[..],
+        &b"LD\0\x07\x06\0\0\0\0\0\0\0\"Ti"[..],
     ] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_lode-shell"))
             .arg("--renderer-process")
@@ -1385,4 +1385,196 @@ fn isolated_caret_is_a_host_command_and_respects_canceled_keys() {
     assert!(s.frame().unwrap().rgba != start);
     s.step(Message::ToggleCaret).unwrap();
     assert!(s.frame().unwrap().rgba == initial);
+}
+
+fn history_page(title: &str, href: &str) -> String {
+    response(&format!(
+        r#"<title>{title}</title><script>window.secret=42</script><body style="margin:0">
+        <a style="display:block;width:120px;height:80px" href="{href}">next</a>"#
+    ))
+}
+
+#[test]
+fn isolated_history_across_origins_reload_and_new_branch() {
+    // All requests must be fresh GETs with no referring URL. The two
+    // documents on the first origin also exercise the live View's stack.
+    let branch = fixture("<title>branch</title>".into());
+    let other = routes(vec![
+        (
+            "/",
+            response(
+                r#"<script>
+            document.title = "foreign " + history.length + " " + typeof window.secret;
+            history.back()
+        </script>"#,
+            ),
+        ),
+        ("/", response("<title>forward</title>")),
+    ]);
+    let first = routes(vec![
+        ("/", history_page("home", "/next")),
+        ("/next", history_page("next", other.as_str())),
+        ("/next", history_page("returned", branch.as_str())),
+        ("/next", history_page("reloaded", branch.as_str())),
+        ("/", history_page("previous", "/next")),
+        ("/next", history_page("again", branch.as_str())),
+        ("/next", history_page("final", branch.as_str())),
+    ]);
+    let mut s = remote(first);
+    let initial = s.renderer_id();
+    s.traverse(false).unwrap();
+    assert_eq!(s.title, "home");
+    press(&mut s, 8., 8.);
+    assert_eq!(s.title, "next");
+    assert_eq!(s.renderer_id(), initial);
+    press(&mut s, 8., 8.);
+    assert_eq!(s.title, "foreign 1 undefined");
+    let other_id = s.renderer_id();
+    assert_ne!(other_id, initial);
+    s.traverse(false).unwrap();
+    assert_eq!(s.title, "returned");
+    assert_ne!(s.renderer_id(), other_id);
+    s.start().unwrap();
+    assert_eq!(s.title, "reloaded");
+    s.traverse(false).unwrap();
+    assert_eq!(s.title, "previous");
+    s.traverse(true).unwrap();
+    assert_eq!(s.title, "again");
+    s.traverse(true).unwrap();
+    assert_eq!(s.title, "forward");
+    s.traverse(false).unwrap();
+    assert_eq!(s.title, "final");
+    press(&mut s, 8., 8.);
+    assert_eq!(s.title, "branch");
+    let branch_id = s.renderer_id();
+    s.traverse(true).unwrap();
+    assert_eq!(s.renderer_id(), branch_id);
+}
+
+#[test]
+fn isolated_history_same_document_uses_the_live_view_and_popstate() {
+    let first = fixture(
+        r#"<title>start</title><body style="margin:0">
+    <button style="width:100px;height:60px">Push</button>
+    <script>
+    document.querySelector("button").onclick = () => {
+        history.pushState({page:2},"",'#two');
+        document.title="pushed";
+    };
+    addEventListener("popstate", e=>document.title=e.state ? "state " + e.state.page : "restored");
+    </script>"#
+            .into(),
+    );
+    let mut s = remote(first);
+    let original = s.renderer_id();
+    press(&mut s, 8., 8.);
+    assert_eq!(s.title, "pushed");
+    s.traverse(false).unwrap();
+    assert_eq!(s.title, "restored");
+    s.traverse(true).unwrap();
+    assert_eq!(s.title, "state 2");
+    assert_eq!(s.renderer_id(), original);
+}
+
+#[test]
+fn isolated_history_must_not_follow_a_script_across_origins() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let target = format!("http://{}/", listener.local_addr().unwrap());
+    let first = fixture(format!(
+        r#"<title>here</title><script>location.href="{target}"</script>"#
+    ));
+    let mut s = remote(first);
+    let original = s.renderer_id();
+    advance(&mut s);
+    s.traverse(false).unwrap();
+    s.traverse(true).unwrap();
+    assert_eq!(s.renderer_id(), original);
+    assert_eq!(s.title, "here");
+    assert!(matches!(listener.accept(),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
+}
+
+#[test]
+fn isolated_history_typed_navigation_checks_policy_and_preserves_back() {
+    let first = routes(vec![
+        ("/", response("<title>first</title>")),
+        ("/", response("<title>back</title>")),
+    ]);
+    let second = fixture("<title>typed</title>".into());
+    let mut s = remote(first.clone());
+    let id = s.renderer_id();
+    for target in [
+        "file:///etc/hosts",
+        "data:,html",
+        "http://user:a@example.com",
+        "http://a.test:25",
+    ] {
+        assert!(s.navigate(lodestone::Url::parse(target).unwrap()).is_err());
+    }
+    assert_eq!(s.address(), first.as_str());
+    assert_eq!(s.renderer_id(), id);
+    s.navigate(second.clone()).unwrap();
+    assert_eq!(s.address(), second.as_str());
+    assert_eq!(s.title, "typed");
+    s.traverse(false).unwrap();
+    assert_eq!(s.title, "back");
+}
+
+fn history_settings(network: bool) -> broker::Settings {
+    broker::Settings {
+        executable: env!("CARGO_BIN_EXE_lode-shell").into(),
+        size: lode_ipc::Size {
+            width: 120,
+            height: 80,
+            scale: 1.,
+        },
+        remote: false,
+        scripts: true,
+        events: true,
+        window: true,
+        full: false,
+        network,
+    }
+}
+
+#[test]
+fn isolated_history_preserves_only_the_original_local_bytes_and_requires_network_opt_in() {
+    let source = || broker::Source {
+        url: lodestone::Url::parse("file:///document.html").unwrap(),
+        local: Some(b"<title>local buffer</title>".to_vec()),
+    };
+    let web = fixture("<title>web</title>".into());
+    let mut offline = broker::Session::new(source(), history_settings(false)).unwrap();
+    assert!(offline.navigate(web.clone()).is_err());
+    assert_eq!(offline.title, "local buffer");
+    let mut s = broker::Session::new(source(), history_settings(true)).unwrap();
+    assert_eq!(s.address(), "");
+    s.navigate(web).unwrap();
+    assert_eq!(s.title, "web");
+    s.traverse(false).unwrap();
+    assert_eq!(s.title, "local buffer");
+    assert_eq!(s.address(), "");
+}
+
+#[test]
+fn isolated_history_back_from_an_error_does_not_authorize_the_redirect() {
+    let sink = TcpListener::bind("127.0.0.1:0").unwrap();
+    sink.set_nonblocking(true).unwrap();
+    let bad = routes(vec![(
+        "/",
+        redirect(&format!("http://{}/", sink.local_addr().unwrap())),
+    )]);
+    let first = routes(vec![
+        ("/", response("<title>home</title>")),
+        ("/", response("<title>back</title>")),
+    ]);
+    let settings = history_settings(true);
+    let mut s =
+        broker::Session::new(broker::Source::remote(first, true).unwrap(), settings).unwrap();
+    s.navigate(bad.clone()).unwrap();
+    assert_eq!(s.address(), bad.as_str());
+    assert_eq!(s.title, "Page failed to load");
+    s.traverse(false).unwrap();
+    assert_eq!(s.title, "back");
+    assert!(matches!(sink.accept(),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
 }

@@ -1,6 +1,8 @@
 //! Process ownership, request routing and bounded crash recovery.
 #[path = "children.rs"]
 mod children;
+#[path = "history.rs"]
+mod history;
 #[path = "process.rs"]
 mod process;
 use super::network;
@@ -145,6 +147,7 @@ pub(super) struct Session {
     children: children::Children,
     site: Option<Site>,
     source: Source,
+    history: history::History,
     settings: Settings,
     recovered: bool,
     pub(super) zoom: f32,
@@ -159,6 +162,7 @@ impl Session {
             children: Default::default(),
             site: None,
             source,
+            history: Default::default(),
             settings,
             recovered: false,
             zoom: 1.,
@@ -175,7 +179,38 @@ impl Session {
     pub(super) fn renderer_id(&self) -> Option<u32> {
         self.site.as_ref().map(|s| s.renderer.id())
     }
+    pub(super) fn address(&self) -> &str {
+        if self.source.local.is_some() {
+            ""
+        } else {
+            self.source.url.as_str()
+        }
+    }
+
+    /// Only the host's address window can issue this command.
+    pub(super) fn navigate(&mut self, url: Url) -> io::Result<()> {
+        let target = Source::remote(url, self.settings.network)?;
+        self.history.visit(&mut self.source, target);
+        self.recovered = false;
+        self.start()
+    }
+
+    pub(super) fn traverse(&mut self, forward: bool) -> io::Result<()> {
+        if self.history.in_view(forward) {
+            return self.step(Message::Traverse { forward });
+        }
+        if self
+            .history
+            .traverse(&mut self.source, forward, self.settings.network)
+        {
+            self.recovered = false;
+            self.start()?;
+        }
+        Ok(())
+    }
+
     pub(super) fn start(&mut self) -> io::Result<()> {
+        self.history.detach();
         self.children = Default::default();
         self.site = None;
         let mut site = Site::start(&self.source, &self.settings)?;
@@ -228,6 +263,7 @@ impl Session {
     }
     fn update(&mut self, reply: Message, user_click: bool, reading: bool) -> io::Result<()> {
         let Message::Update {
+            history,
             zoom,
             find,
             title,
@@ -252,17 +288,18 @@ impl Session {
             return Err(invalid());
         }
         self.zoom = zoom;
+        self.source.url = current;
+        self.history.observe(history, &self.source);
         if user_click
             && let Some(link) = link
             && let Ok(url) = Url::parse(&link)
-            && network::can_navigate(&current, &url)
+            && network::can_navigate(&self.source.url, &url)
             && let Ok(target) = Source::remote(url, self.settings.network)
         {
-            self.source = target;
+            self.history.visit(&mut self.source, target);
             self.recovered = false;
             return self.start();
         }
-        self.source.url = current;
         if self.settings.remote && self.source.local.is_none() {
             let scale = self.scale();
             self.children.sync(

@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, ErrorKind::InvalidData, Read, Write};
 
-const MAGIC: [u8; 4] = *b"LD\0\x06";
+const MAGIC: [u8; 4] = *b"LD\0\x07";
 pub const MAX_META: usize = 64 * 1024;
 pub const MAX_BODY: usize = 16 << 20;
 pub const MAX_PIXELS: usize = 16 << 20;
@@ -166,6 +166,10 @@ pub enum Message {
     },
     Resize(Size),
     Input(Input),
+    /// Host command for one step within the current top-level View.
+    Traverse {
+        forward: bool,
+    },
     Tick,
     Render,
     Fetch {
@@ -179,6 +183,8 @@ pub enum Message {
     Refused,
     // Events are plain text. The broker decides what, if anything, to display.
     Update {
+        /// Current zero-based index and length, never an allocation size.
+        history: Option<(u32, u32)>,
         zoom: f32,
         find: Option<FindCount>,
         title: String,
@@ -235,6 +241,12 @@ impl Message {
                 }
             }
             _ if len != 0 => return Err(bad()),
+            Self::Update {
+                history: Some((index, count)),
+                ..
+            } if index >= count => {
+                return Err(bad());
+            }
             Self::Find(Find::Select(i)) if !(1..=1000).contains(i) => return Err(bad()),
             Self::Zoom(z) | Self::Update { zoom: z, .. } if !(0.25..=5.).contains(z) => {
                 return Err(bad());
@@ -481,7 +493,7 @@ mod tests {
             .bytes()
             .is_err()
         );
-        assert!(receive(&b"LD\0\x06\xff\xff\xff\xff"[..]).is_err());
+        assert!(receive(&b"LD\0\x07\xff\xff\xff\xff"[..]).is_err());
     }
 }
 
@@ -500,6 +512,7 @@ fn find_queries_and_reports_have_bounds() {
     assert!(set("a\nb".into()).check(0).is_err());
     assert!(set("x".into()).check(1).is_err());
     let report = |active, total| Message::Update {
+        history: Some((0, 1)),
         zoom: 1.,
         find: Some((active, total)),
         title: String::new(),
@@ -512,6 +525,16 @@ fn find_queries_and_reports_have_bounds() {
     for i in [0, 1001, u16::MAX] {
         assert!(Message::Find(Find::Select(i)).check(0).is_err());
     }
+    let mut invalid = report(0, 0);
+    if let Message::Update { history, .. } = &mut invalid {
+        *history = Some((1, 1));
+    }
+    assert!(invalid.check(0).is_err());
+    let command = Message::Traverse { forward: true };
+    assert!(command.check(1).is_err());
+    let mut bytes = vec![];
+    send(&mut bytes, &command, &[]).unwrap();
+    assert_eq!(receive(bytes.as_slice()).unwrap().0, command);
     assert!(report(0, 0).check(0).is_ok());
     assert!(report(1000, 1000).check(0).is_ok());
     for (active, total) in [(0, 1), (1, 0), (2, 1), (1, 1001)] {
@@ -531,5 +554,5 @@ fn zoom_requires_a_bounded_finite_factor_and_no_payload() {
     for z in [f32::NAN, f32::INFINITY, 0.249, 5.001, -1.] {
         assert!(Message::Zoom(z).check(0).is_err());
     }
-    assert!(receive(&b"LD\0\x05\x06\0\0\0\0\0\0\0\"Tick\""[..]).is_err());
+    assert!(receive(&b"LD\0\x06\x06\0\0\0\0\0\0\0\"Tick\""[..]).is_err());
 }

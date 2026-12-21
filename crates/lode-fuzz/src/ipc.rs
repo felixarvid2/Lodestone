@@ -10,7 +10,7 @@ pub fn fuzz_ipc(data: &[u8]) {
         assert!(lode_js::dom::windows::Message::from_remote(&wire).is_some());
     }
     if data.len() <= MAX_META {
-        let mut wire = b"LD\0\x06".to_vec();
+        let mut wire = b"LD\0\x07".to_vec();
         wire.extend_from_slice(&(data.len() as u32).to_le_bytes());
         wire.extend_from_slice(&0u32.to_le_bytes());
         wire.extend_from_slice(data);
