@@ -423,6 +423,16 @@ impl FrameScript {
         self.host.fullscreen = allowed;
         self
     }
+    /// The encoding the frame's document was decoded with: what its `document.characterSet`
+    /// reports and what its classic scripts fall back to.
+    pub(crate) fn with_encoding(mut self, encoding: lode_html::Encoding) -> Self {
+        self.host.charset = encoding.name();
+        if let Some(loader) = self.host.loader.as_mut() {
+            loader.set_encoding(encoding);
+        }
+        self
+    }
+
     pub(crate) fn with_modals(mut self, allowed: bool) -> Self {
         self.host.modals = allowed;
         self

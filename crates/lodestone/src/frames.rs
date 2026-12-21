@@ -4060,6 +4060,7 @@ impl FrameDoc {
                 loaded.referrer_policy,
                 (parsed_scripts, sheet_state.clone()),
             )
+            .with_encoding(loaded.encoding)
             .with_modals(!sandbox.active || sandbox.modals)
             .with_fullscreen(!sandbox.fullscreen_blocked)
         });

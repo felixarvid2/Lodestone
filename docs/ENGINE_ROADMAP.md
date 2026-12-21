@@ -29,7 +29,7 @@ Last updated: 2026-12-20
 | 3 | CSS and style | **Implemented** (minimal scope) |
 | 4 | Layout | **Implemented** (minimal scope; block and inline layout) |
 | 5 | Paint and render (tiny-skia; wgpu evaluation later) | **Implemented** (minimal scope; CPU only) |
-| 6 | Resource loading, navigation, input, security boundaries | **Implemented** (partial; M3.0 to M3.12 done, including the phase 6 security review M3.12). Loading: async navigation, redirects, MIME sniffing, session history, `http(s)` through `http-client` (the shell enables the network only with `--allow-network`), external style sheets and `@import`, images (PNG, JPEG, GIF first frame, WebP), web fonts (WOFF, WOFF2), an opt-in memory HTTP cache and cookie jar, CSP, CORS and `Referrer-Policy` (partial), mixed content blocking. Input: hit testing, focus and keyboard navigation, `:hover`/`:active`/`:focus-visible` from real state, scroll containers and overlay scrollbars, text selection, form controls with GET and POST submission, find in page, zoom, `<iframe>` (parts 1 to 3i). Not done: HTTP `Content-Type` charsets, clipboard and download handling in the shell. See [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md) |
+| 6 | Resource loading, navigation, input, security boundaries | **Implemented** (partial; M3.0 to M3.12 done, including the phase 6 security review M3.12). Loading: async navigation, redirects, MIME sniffing, session history, `http(s)` through `http-client` (the shell enables the network only with `--allow-network`), external style sheets and `@import`, images (PNG, JPEG, GIF first frame, WebP), web fonts (WOFF, WOFF2), an opt-in memory HTTP cache and cookie jar, CSP, CORS and `Referrer-Policy` (partial), mixed content blocking. Input: hit testing, focus and keyboard navigation, `:hover`/`:active`/`:focus-visible` from real state, scroll containers and overlay scrollbars, text selection, form controls with GET and POST submission, find in page, zoom, `<iframe>` (parts 1 to 3i). Not done: clipboard and download handling in the shell. See [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md) |
 | 7 | JavaScript (evaluate Boa; DOM bindings) | **Partial**. The Boa gate (D11) passed with caveats; `lodestone` runs inline classic `<script>` elements while parsing behind `EngineConfig::scripting` (off by default, D16) with a minimal `console`, error events and the core DOM bindings (D17: interfaces, lookup, selectors, tree mutation) and CSSOM basics (`getBoundingClientRect`, `getComputedStyle`, a forced flush from script). Timers, `requestAnimationFrame`, `queueMicrotask`, `performance.now()` and unhandled-rejection reports run from `View::pump`. Events: `EventTarget`, `Event` and the mouse/keyboard/focus/input/custom interfaces, listeners and `on*` handlers, input dispatch with `preventDefault`. HTTP(S) classic script loading supports blocking, async and deferred execution; module scripts load with import maps; frames get script contexts of their own. Both M4 application tests pass (2026-12-14). Remaining work: test262 and WPT through WebDriver in CI, workers, WebSocket, shadow DOM, WebAssembly and the sandbox |
 | 8 | Ferrite integration (opt-in engine after M3, see D14) | **Planned** (not started; the phase 6 security review it waits on is done) |
 
@@ -112,9 +112,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   with its state machine and output flag, Shift_JIS, EUC-KR, `replacement`, `x-user-defined`; a meta
   result of `x-user-defined` becomes windows-1252); their index tables and all labels are generated into
   `src/multi_byte_tables.rs` by `tools/gen_multi_byte.py` from `indexes.json` and `encodings.json`.
-  **Not supported:** encoders, HTTP `Content-Type` charsets (ignored: the encoding is sniffed from
-  the bytes), the "change the encoding" algorithm for a late `<meta>`, and locale or detected
-  defaults (the default is UTF-8)
+  The HTTP `Content-Type` charset of a document, frame, plain text or XHTML response comes
+  between the BOM and the prescan (`decode_with_encoding_hint`); style sheets follow CSS Syntax
+  (BOM, HTTP charset, `@charset`, `<link charset>`, the referrer's encoding); external classic
+  scripts decode by BOM, HTTP charset, a valid `<script charset>`, then the document's encoding
+  (`decode_with_bom`), and module scripts always as UTF-8.
+  **Not supported:** encoders, the "change the encoding" algorithm for a late `<meta>`, and
+  locale or detected defaults (the default is UTF-8)
 - Named character references: all 2231 defined by the standard. **Implemented**
 - html5lib-tests with a pass-count floor: the upstream tree-construction files (55 `.dat` files from
   web-platform-tests) are vendored in `crates/lode-html/tests/html5lib/`, alongside 48 hand-written
@@ -892,7 +896,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   asynchronously); `ResourcePolicy` runs on a worker in `Deferred` mode and on the embedder thread in `Immediate`
   mode. **Deviations from the design:** the render block covers the first paint only and shows a blank page, not the
   previous page; no `load`/`error` events, no `rel=preload`; the design's "no `@import`" is lifted. Network sheets must be 2xx and, if they
-  name a type, `text/css`. UTF-8 only (BOM removed, `@charset` and the HTTP charset ignored); `<base href>` is honoured
+  name a type, `text/css`. Decoded by BOM, HTTP charset, `@charset`, `<link charset>`, then the referrer's encoding (UTF-8 only at the time of this entry); `<base href>` is honoured
   (see the pointer entry: first `<base href>`, `data:` / `javascript:` / unparsable bases fall back to the document
   URL) for `<link href>`, the `@import` of `<style>` elements (now loaded, resolved against the base) and `<img src>`;
   `url()` resolves against the URL of the sheet it is written in (an imported sheet: its own URL; `<style>`: the
@@ -3060,8 +3064,7 @@ Next, in order (the milestone each item serves in brackets):
    [100 archived pages](../tests/sites/). All 100 tasks passed in isolation and
    98 initial views passed visual review at default zoom, 100 with reading reflow. Keep testing more diverse scripts,
    external services and accessibility with users.
-5. The remaining phase 6 gaps: HTTP `Content-Type` charsets, clipboard and download handling in
-   the shell.
+5. The remaining phase 6 gaps: clipboard and download handling in the shell.
 6. Ferrite integration (phase 8, D14) as an opt-in engine, once approved (M6).
 
 ### Web platform part 23

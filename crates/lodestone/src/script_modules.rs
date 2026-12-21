@@ -595,6 +595,7 @@ impl Modules {
             hashes,
             mode: RequestMode::Cors,
             module: Some(ModuleType::split(&key).0),
+            encoding: lode_html::Encoding::Utf8,
         };
         if requested.scheme() == "blob" {
             // Resolved now in the document's own store, then settled like a fetch.

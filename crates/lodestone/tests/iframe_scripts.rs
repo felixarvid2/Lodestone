@@ -1035,3 +1035,26 @@ fn a_handler_attribute_in_a_srcdoc_frame_counts_positions_from_the_frame_source(
         );
     });
 }
+
+#[test]
+fn a_frame_reports_its_own_encoding_and_its_scripts_fall_back_to_it() {
+    big_stack(|| {
+        let mock = page(r#"<iframe src="https://a.test/frame"></iframe>"#);
+        mock.respond(
+            "https://a.test/frame",
+            200,
+            &[("Content-Type", "text/html; charset=windows-1252")],
+            b"<script src=lib.js></script>\
+              <script>console.log(document.characterSet, word)</script>",
+        )
+        .respond(
+            "https://a.test/lib.js",
+            200,
+            &[JS],
+            b"var word = 'caf\xE9';",
+        );
+        let (_v, events) = run(mock);
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(console(&events), ["windows-1252 café"], "{events:?}");
+    });
+}
