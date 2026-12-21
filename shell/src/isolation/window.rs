@@ -2,10 +2,16 @@
 //! number of pending bitmaps, keeping slow IPC off the native event loop.
 #[path = "address.rs"]
 mod address;
+#[path = "strip.rs"]
+mod strip;
+#[path = "tabs.rs"]
+mod tabs;
 use super::{Session, Settings, Source, network};
 use lode_ipc::{Input, Message, Size};
 use lodestone::Frame;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::Arc;
+use strip::{Action, Strip};
+use tabs::Tabs;
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
@@ -64,8 +70,8 @@ struct Update {
     frame: Frame,
     find: Option<lode_ipc::FindCount>,
 }
-type Latest = Arc<Mutex<Option<Update>>>;
 enum Command {
+    Refresh,
     Send(Message),
     Reload,
     Traverse(bool),
@@ -99,8 +105,12 @@ struct App {
     size: Size,
     cursor: (f32, f32),
     modifiers: ModifiersState,
-    tx: mpsc::SyncSender<Command>,
-    latest: Latest,
+    tabs: Tabs,
+    chrome: Option<Strip>,
+    scale: f32,
+    pressed: Option<(MouseButton, Action)>,
+    page_buttons: u8,
+    output: Frame,
     frame: Option<Frame>,
     error: Option<String>,
 }
@@ -108,7 +118,10 @@ impl App {
     fn create(&mut self, el: &ActiveEventLoop) -> Result<(), String> {
         let attrs = Window::default_attributes()
             .with_title("Lodestone (isolated)")
-            .with_inner_size(PhysicalSize::new(self.size.width, self.size.height));
+            .with_inner_size(PhysicalSize::new(
+                self.size.width,
+                self.size.height + strip::HEIGHT,
+            ));
         let win = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
         let surface = Presenter::new(win.clone(), self.gpu).or_else(|e| {
             if !self.gpu {
@@ -117,6 +130,17 @@ impl App {
             eprintln!("GPU unavailable ({e}), using isolated CPU display");
             Presenter::new(win.clone(), false)
         })?;
+        self.scale = (win.scale_factor() as f32).clamp(1., 3.);
+        if self.scale != 1. {
+            self.resize(PhysicalSize::new(
+                self.size.width,
+                self.size.height + self.header(),
+            ));
+            let _ = win.request_inner_size(PhysicalSize::new(
+                self.size.width,
+                self.size.height + self.header(),
+            ));
+        }
         self.gfx = Some((win, surface));
         Ok(())
     }
@@ -125,7 +149,7 @@ impl App {
             Input::Move(..) | Input::Button { .. } | Input::Wheel(..) => Command::Pointer(e),
             _ => Command::Send(Message::Input(e)),
         };
-        let _ = self.tx.try_send(cmd);
+        self.tabs.send(cmd);
     }
     fn mods(&self) -> u8 {
         u8::from(self.modifiers.control_key())
@@ -134,7 +158,100 @@ impl App {
             | u8::from(self.modifiers.super_key()) << 3
     }
 }
-impl ApplicationHandler<Result<(), String>> for App {
+impl App {
+    fn header(&self) -> u32 {
+        (strip::HEIGHT as f32 * self.scale).round() as u32
+    }
+    fn draw(&mut self) -> Result<(), String> {
+        if let Some((win, surface)) = &mut self.gfx {
+            let chrome = self.chrome.get_or_insert_with(|| {
+                let titles: Vec<_> = self.tabs.items.iter().map(|t| t.title.as_str()).collect();
+                Strip::new(
+                    self.size.width,
+                    self.scale,
+                    &titles,
+                    self.tabs.active,
+                    self.tabs.current().failed,
+                )
+            });
+            chrome.compose(&mut self.output, self.size.height, self.frame.as_ref());
+            surface.draw(win, &self.output)?;
+        }
+        Ok(())
+    }
+    fn refresh(&mut self) {
+        self.location.address.clone_from(&self.tabs.current().url);
+        if let Some((win, _)) = &self.gfx {
+            win.set_title(&format!(
+                "Lodestone (isolated) — {}",
+                self.tabs.current().title
+            ));
+            win.request_redraw();
+        }
+    }
+    fn resize(&mut self, p: PhysicalSize<u32>) {
+        let size = Size {
+            width: p.width,
+            height: p.height.saturating_sub(self.header()),
+            scale: self.size.scale,
+        };
+        let Ok(size) = fit_window(size, self.header(), self.gpu) else {
+            return;
+        };
+        if size != self.size {
+            self.size = size;
+            self.tabs.settings.size = size;
+            self.chrome = None;
+            for tab in &mut self.tabs.items {
+                tab.resize(size);
+            }
+        }
+    }
+    fn action(&mut self, el: &ActiveEventLoop, action: Action) {
+        // Never split a physical page drag between two documents.
+        if self.page_buttons != 0 {
+            return;
+        }
+        self.pressed = None;
+        let old = self.tabs.active;
+        let count = self.tabs.items.len();
+        match action {
+            Action::Address => {
+                self.location.open_address(el);
+                return;
+            }
+            Action::Open => match self.tabs.create() {
+                Ok(Some(i)) => self.tabs.select(i),
+                Ok(None) => return,
+                Err(e) => {
+                    eprintln!("Cannot open tab: {e}");
+                    return;
+                }
+            },
+            Action::Select(i) if i < count && i != old => self.tabs.select(i),
+            Action::Close(i) if i < count => {
+                if count == 1 {
+                    el.exit();
+                    return;
+                }
+                self.tabs.close(i);
+                if old != i {
+                    self.chrome = None;
+                    self.refresh();
+                    return;
+                }
+            }
+            _ => return,
+        }
+        // Never keep a stale page bitmap or forward a dialog to the new tab.
+        self.frame = None;
+        self.chrome = None;
+        self.location = address::Dialog::new(self.tabs.settings.network);
+        self.find = Default::default();
+        self.refresh();
+    }
+}
+impl ApplicationHandler<()> for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.gfx.is_none()
             && let Err(e) = self.create(el)
@@ -143,95 +260,128 @@ impl ApplicationHandler<Result<(), String>> for App {
             el.exit();
         }
     }
-    fn user_event(&mut self, el: &ActiveEventLoop, event: Result<(), String>) {
-        if let Err(e) = event {
-            self.error = Some(e);
-            el.exit();
-            return;
-        }
-        if let Some(Update {
-            title,
-            url,
-            frame,
-            find,
-        }) = self.latest.lock().unwrap().take()
-        {
-            self.location.address = url;
-            self.find.report(find);
-            self.frame = Some(frame);
-            if let Some((w, _)) = &self.gfx {
-                w.set_title(&format!("Lodestone (isolated) — {title}"));
-                w.request_redraw();
+    fn user_event(&mut self, _: &ActiveEventLoop, _: ()) {
+        let mut redraw = false;
+        for (i, tab) in self.tabs.items.iter_mut().enumerate() {
+            let previous = tab.title.clone();
+            let failed = tab.failed;
+            let update = tab.poll();
+            if tab.title != previous || failed != tab.failed {
+                self.chrome = None;
+                redraw = true;
             }
+            if i == self.tabs.active {
+                if let Some(u) = update {
+                    self.frame = Some(u.frame);
+                    self.find.report(u.find);
+                    redraw = true;
+                } else if tab.failed {
+                    self.frame = None;
+                }
+            }
+        }
+        if redraw {
+            self.refresh();
         }
     }
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if let Some((owner, _)) = &self.gfx {
             let (handled, action) = self.location.handle(el, owner, self.modifiers, id, &event);
             if let Some(action) = action {
-                let _ = self.tx.try_send(action);
+                self.tabs.send(action);
             }
             if handled {
                 return;
             }
             let (handled, action) = self.find.handle(el, owner, self.modifiers, id, &event);
             if let Some(action) = action {
-                let _ = self.tx.try_send(Command::Send(Message::Find(action)));
+                self.tabs.send(Command::Send(Message::Find(action)));
             }
             if handled {
                 return;
             }
         }
-        let (x, y) = self.cursor;
+        let (x, py) = self.cursor;
+        let y = py - self.header() as f32;
         let modifiers = self.mods();
-        let scale = self.size.scale;
         match event {
-            WindowEvent::Focused(false) => self.modifiers = ModifiersState::empty(),
+            WindowEvent::Focused(false) => {
+                self.modifiers = ModifiersState::empty();
+                self.pressed = None;
+                self.page_buttons = 0;
+            }
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::RedrawRequested => {
-                if let (Some((win, surface)), Some(frame)) = (&mut self.gfx, &self.frame)
-                    && let Err(e) = surface.draw(win, frame)
-                {
+                if let Err(e) = self.draw() {
                     self.error = Some(e);
                     el.exit();
                 }
             }
-            WindowEvent::Resized(p) => {
-                let size = Size {
-                    width: p.width,
-                    height: p.height,
-                    scale,
-                };
-                if size.bytes().is_ok()
-                    && self
-                        .tx
-                        .try_send(Command::Send(Message::Resize(size)))
-                        .is_ok()
-                {
-                    self.size = size;
+            WindowEvent::Resized(p) => self.resize(p),
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                self.scale = (scale_factor as f32).clamp(1., 3.);
+                self.chrome = None;
+                if let Some((win, _)) = &self.gfx {
+                    self.resize(win.inner_size());
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x as f32, position.y as f32);
-                self.input(Input::Move(self.cursor.0, self.cursor.1));
+                let cy = self.cursor.1 - self.header() as f32;
+                if cy >= 0. || self.page_buttons != 0 {
+                    self.input(Input::Move(self.cursor.0, cy));
+                } else if y >= 0. {
+                    self.input(Input::Leave);
+                }
             }
-            WindowEvent::CursorLeft { .. } => self.input(Input::Leave),
+            WindowEvent::CursorLeft { .. } => {
+                self.pressed = None;
+                self.input(Input::Leave);
+            }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::MouseInput { button, state, .. } => {
+                if self.page_buttons == 0 && (y < 0. || self.pressed.is_some()) {
+                    let hit = self
+                        .chrome
+                        .as_ref()
+                        .and_then(|strip| strip.hit(x, py))
+                        .and_then(|target| match (button, target) {
+                            (MouseButton::Left, a) => Some((button, a)),
+                            (MouseButton::Middle, Action::Select(i)) => {
+                                Some((button, Action::Close(i)))
+                            }
+                            _ => None,
+                        });
+                    if state.is_pressed() {
+                        self.pressed = hit;
+                    } else if let Some(saved) = self.pressed.take()
+                        && Some(saved) == hit
+                    {
+                        self.action(el, saved.1);
+                    }
+                    return;
+                }
                 let button = match button {
                     MouseButton::Left => 0,
                     MouseButton::Middle => 1,
                     MouseButton::Right => 2,
                     MouseButton::Back | MouseButton::Forward => {
                         if !state.is_pressed() {
-                            let _ = self
-                                .tx
-                                .try_send(Command::Traverse(button == MouseButton::Forward));
+                            self.tabs
+                                .send(Command::Traverse(button == MouseButton::Forward));
                         }
                         return;
                     }
                     _ => return,
                 };
+                let bit = 1 << button;
+                if state.is_pressed() {
+                    self.page_buttons |= bit;
+                } else if self.page_buttons & bit != 0 {
+                    self.page_buttons &= !bit;
+                } else {
+                    return;
+                }
                 self.input(Input::Button {
                     x,
                     y,
@@ -240,9 +390,9 @@ impl ApplicationHandler<Result<(), String>> for App {
                     modifiers,
                 });
             }
-            WindowEvent::MouseWheel { delta, .. } => match delta {
+            WindowEvent::MouseWheel { delta, .. } if y >= 0. => match delta {
                 MouseScrollDelta::LineDelta(dx, dy) => {
-                    let _ = self.tx.try_send(Command::ScrollLines(x, y, dx, dy));
+                    self.tabs.send(Command::ScrollLines(x, y, dx, dy));
                 }
                 MouseScrollDelta::PixelDelta(p) => {
                     self.input(Input::Wheel(x, y, -p.x as f32, -p.y as f32))
@@ -254,6 +404,17 @@ impl ApplicationHandler<Result<(), String>> for App {
                 ..
             } => {
                 let pressed = event.state.is_pressed();
+                if let Some(action) = strip::shortcut(
+                    &event.logical_key,
+                    modifiers,
+                    self.tabs.active,
+                    self.tabs.items.len(),
+                ) {
+                    if pressed && !event.repeat && !is_synthetic {
+                        self.action(el, action);
+                    }
+                    return;
+                }
                 if let Key::Character(c) = &event.logical_key
                     && let Some(cmd) = crate::window::zoom_command(
                         c,
@@ -262,7 +423,7 @@ impl ApplicationHandler<Result<(), String>> for App {
                     )
                 {
                     if pressed {
-                        let _ = self.tx.try_send(Command::Zoom(cmd));
+                        self.tabs.send(Command::Zoom(cmd));
                     }
                     return;
                 }
@@ -275,20 +436,20 @@ impl ApplicationHandler<Result<(), String>> for App {
                 };
                 if let Some(forward) = traversal {
                     if pressed && !event.repeat && !is_synthetic {
-                        let _ = self.tx.try_send(Command::Traverse(forward));
+                        self.tabs.send(Command::Traverse(forward));
                     }
                     return;
                 }
                 let key = match event.logical_key {
                     Key::Named(NamedKey::F7) => {
                         if pressed && !event.repeat {
-                            let _ = self.tx.try_send(Command::Send(Message::ToggleCaret));
+                            self.tabs.send(Command::Send(Message::ToggleCaret));
                         }
                         return;
                     }
                     Key::Named(NamedKey::F9) => {
                         if pressed && !event.repeat {
-                            let _ = self.tx.try_send(Command::Send(Message::FitReading));
+                            self.tabs.send(Command::Send(Message::FitReading));
                         }
                         return;
                     }
@@ -297,7 +458,7 @@ impl ApplicationHandler<Result<(), String>> for App {
                         return;
                     }
                     Key::Named(NamedKey::F5) if pressed => {
-                        let _ = self.tx.try_send(Command::Reload);
+                        self.tabs.send(Command::Reload);
                         return;
                     }
                     Key::Named(k) => format!("{k:?}"),
@@ -310,7 +471,7 @@ impl ApplicationHandler<Result<(), String>> for App {
                         return;
                     }
                     if key.eq_ignore_ascii_case("r") {
-                        let _ = self.tx.try_send(Command::Reload);
+                        self.tabs.send(Command::Reload);
                         return;
                     }
                 }
@@ -332,13 +493,23 @@ impl ApplicationHandler<Result<(), String>> for App {
     }
 }
 
-pub(super) fn run(source: Source, settings: Settings, gpu: bool) -> Result<(), String> {
-    let events = EventLoop::<Result<(), String>>::with_user_event()
+// Include the host strip in the output bitmap limit, even at maximum
+// viewport sizes. Validate before allocating a window or a frame.
+fn fit_window(mut size: Size, header: u32, gpu: bool) -> std::io::Result<Size> {
+    size.bytes()?;
+    let limit = if gpu { lode_gpu::MAX_VIEWPORT } else { 16384 };
+    size.width = size.width.min(limit);
+    let max_height = limit.min(lode_ipc::MAX_PIXELS as u32 / size.width);
+    size.height = size.height.min(max_height.saturating_sub(header));
+    size.bytes()?;
+    Ok(size)
+}
+
+pub(super) fn run(source: Source, mut settings: Settings, gpu: bool) -> Result<(), String> {
+    settings.size = fit_window(settings.size, strip::HEIGHT, gpu).map_err(|e| e.to_string())?;
+    let events = EventLoop::<()>::with_user_event()
         .build()
         .map_err(|e| e.to_string())?;
-    let wake = events.create_proxy();
-    let (tx, rx) = mpsc::sync_channel(64);
-    let latest = Latest::default();
     let mut app = App {
         location: address::Dialog::new(settings.network),
         find: Default::default(),
@@ -347,82 +518,45 @@ pub(super) fn run(source: Source, settings: Settings, gpu: bool) -> Result<(), S
         size: settings.size,
         cursor: (0., 0.),
         modifiers: ModifiersState::default(),
-        tx,
-        latest: latest.clone(),
+        tabs: Tabs::new(source, settings, events.create_proxy()).map_err(|e| e.to_string())?,
+        chrome: None,
+        scale: 1.,
+        pressed: None,
+        page_buttons: 0,
+        output: Frame {
+            width: 0,
+            height: 0,
+            rgba: vec![],
+        },
         frame: None,
         error: None,
     };
-    let worker = std::thread::Builder::new()
-        .name("lode-broker".into())
-        .spawn(move || {
-            let drive = || -> std::io::Result<()> {
-                let mut session = Session::new(source, settings)?;
-                loop {
-                    let frame = session.frame()?;
-                    let title = if session.zoom == 1. {
-                        session.title.clone()
-                    } else {
-                        format!("{:.0}% — {}", session.zoom * 100., session.title)
-                    };
-                    if latest
-                        .lock()
-                        .unwrap()
-                        .replace(Update {
-                            title,
-                            url: session.address().to_owned(),
-                            frame,
-                            find: session.find,
-                        })
-                        .is_none()
-                        && wake.send_event(Ok(())).is_err()
-                    {
-                        break;
-                    }
-                    let wait = session
-                        .next
-                        .unwrap_or(std::time::Duration::from_secs(1))
-                        .max(std::time::Duration::from_millis(16));
-                    let cmd = match rx.recv_timeout(wait) {
-                        Ok(c) => c,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                        Err(mpsc::RecvTimeoutError::Timeout) => Command::Send(Message::Tick),
-                    };
-                    match cmd {
-                        Command::Reload => session.start()?,
-                        Command::Navigate(url) => session.navigate(url)?,
-                        Command::Traverse(forward) => session.traverse(forward)?,
-                        Command::Zoom(cmd) => {
-                            let z = cmd.apply(session.zoom).clamp(0.25, 5.);
-                            if session.accepts_zoom(z) && z != session.zoom {
-                                session.step(Message::Zoom(z))?;
-                            }
-                        }
-                        Command::Pointer(e) => {
-                            session.step(Message::Input(css_pointer(e, session.scale())))?
-                        }
-                        Command::ScrollLines(x, y, dx, dy) => {
-                            let scale = session.scale();
-                            session.step(Message::Input(Input::Wheel(
-                                x / scale,
-                                y / scale,
-                                -dx * 40.,
-                                -dy * 40.,
-                            )))?;
-                        }
-                        Command::Send(msg) => session.step(msg)?,
-                    }
-                }
-                Ok(())
-            };
-            if let Err(e) = drive() {
-                let _ = wake.send_event(Err(e.to_string()));
-            }
-        })
-        .map_err(|e| e.to_string())?;
-    let result = events.run_app(&mut app).map_err(|e| e.to_string());
-    drop(app.tx);
-    worker.join().map_err(|_| "renderer broker stopped")?;
-    result.and(app.error.map_or(Ok(()), Err))
+    events.run_app(&mut app).map_err(|e| e.to_string())?;
+    app.error.map_or(Ok(()), Err)
+}
+
+#[test]
+fn strip_shares_the_output_pixel_budget() {
+    let size = Size {
+        width: 4096,
+        height: 4096,
+        scale: 1.,
+    };
+    for gpu in [false, true] {
+        let fit = fit_window(size, 126, gpu).unwrap();
+        assert_eq!(fit.height + 126, 4096);
+        assert!(
+            fit_window(
+                Size {
+                    height: u32::MAX,
+                    ..size
+                },
+                42,
+                gpu
+            )
+            .is_err()
+        );
+    }
 }
 
 #[test]

@@ -1578,3 +1578,49 @@ fn isolated_history_back_from_an_error_does_not_authorize_the_redirect() {
     assert_eq!(s.title, "back");
     assert!(matches!(sink.accept(),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
 }
+
+#[test]
+fn isolated_tabs_keep_separate_renderers_and_live_history_on_the_same_origin() {
+    use lode_ipc::Message;
+    let page = r##"<title>start</title><body style="margin:0">
+      <button style="width:100px;height:60px">Push</button>
+      <script>
+      let visits=0;
+      document.querySelector("button").onclick = () => {
+          history.pushState({n:++visits},"","#"+visits);
+          document.title="visit "+visits;
+      };
+      addEventListener("popstate", e=>document.title=e.state ? "state "+e.state.n : "home");
+      </script>"##;
+    let url = routes(vec![("/", response(page)), ("/", response(page))]);
+    let open = || {
+        broker::Session::new(
+            broker::Source::remote(url.clone(), true).unwrap(),
+            history_settings(true),
+        )
+        .unwrap()
+    };
+    let mut first = open();
+    let mut second = open();
+    let first_id = first.renderer_id().unwrap();
+    let second_id = second.renderer_id().unwrap();
+    assert_ne!(first_id, second_id);
+    press(&mut first, 8., 8.);
+    first.step(Message::Zoom(1.5)).unwrap();
+    assert_eq!(first.title, "visit 1");
+    assert_eq!(second.title, "start");
+    assert_eq!(second.address(), url.as_str());
+    assert_eq!(second.zoom, 1.);
+    press(&mut second, 8., 8.);
+    press(&mut second, 8., 8.);
+    assert_eq!(second.title, "visit 2");
+    first.traverse(false).unwrap();
+    assert_eq!(first.title, "home");
+    assert!(second.address().ends_with("#2"));
+    drop(first);
+    second.traverse(false).unwrap();
+    assert_eq!(second.title, "state 1");
+    assert_eq!(second.renderer_id(), Some(second_id));
+    second.traverse(true).unwrap();
+    assert_eq!(second.title, "state 2");
+}

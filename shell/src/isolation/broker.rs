@@ -29,6 +29,7 @@ impl Source {
         Ok(Self { url, local: None })
     }
 }
+#[derive(Clone)]
 pub(super) struct Settings {
     pub(super) remote: bool,
     pub(super) executable: std::path::PathBuf,
