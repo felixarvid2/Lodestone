@@ -1485,12 +1485,20 @@ impl View {
     /// Adopts the offset `(x, y)` (CSS px) a compositor scrolled the container of a scroll
     /// layer (`lode_paint::ScrollLayer::node`, from `PaintSnapshot::display_list`) to, as the
     /// user's wheel would have; a non-finite axis keeps its offset. For an `<iframe>`, its
-    /// document scrolls. Nothing happens for a node that is no longer a scroll container or
-    /// iframe of this page.
+    /// document scrolls; for an alias ([`NodeId::is_alias`]), the scroll container of a
+    /// frame's document it names. Nothing happens for a node that is no longer a scroll
+    /// container or iframe of this page, or an alias that names none.
     pub fn scroll_layer_to(&mut self, node: NodeId, x: f32, y: f32) {
         let Some(page) = self.page.as_mut() else {
             return;
         };
+        // A scroll container in a frame's document (`FrameSet::set_layers`).
+        if node.is_alias() {
+            if page.subframes.scroll_inner_to(node, x, y) {
+                self.offsets_changed();
+            }
+            return;
+        }
         if !page.document.contains(node) {
             return;
         }

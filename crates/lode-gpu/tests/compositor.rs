@@ -1600,6 +1600,67 @@ const FRAME_PAGE: &str = "<!doctype html><body style='margin:0'>\
     <p>one</p><p>two</p><p>three</p></div></body>\"></iframe>\
     <div style='height:2000px;background:linear-gradient(#fcf,#9f9)'></div></body>";
 
+/// An iframe at (20, 20) whose document holds a scrollable box (frame x 0..160, y 40..120: the
+/// page's x 22..182, y 62..142 while the frame is not scrolled) above a long block.
+const FRAME_BOX_PAGE: &str = "<!doctype html><body style='margin:0'>\
+    <iframe style='display:block;margin:20px;width:240px;height:160px;border:2px solid #333' \
+    srcdoc=\"<body style='margin:0;background:#eef'><div style='height:40px;background:#c33'>\
+    </div><div style='overflow:auto;width:160px;height:80px;background:#ddf'>\
+    <div style='height:300px;background:linear-gradient(#fc3,#36c)'><p>one</p><p>two</p>\
+    </div></div><div style='height:600px;background:linear-gradient(#cfc,#99f)'>\
+    <p>three</p></div></body>\"></iframe>\
+    <div style='height:2000px;background:linear-gradient(#fcf,#9f9)'></div></body>";
+
+#[test]
+fn a_box_in_an_iframe_document_scrolls_on_the_compositor() {
+    let mut v = view(320, 260, 1.0, FRAME_BOX_PAGE);
+    let (t, commit, _) = thread_for(&mut v);
+    let scene = commit.scene.clone();
+    assert_eq!(scene.plan().mode, Mode::Threaded);
+    let chains: Vec<Vec<lode_gpu::NodeId>> = (0..scene.plan().layers.len())
+        .map(|i| scene.scroll_chain(i).iter().map(|s| s.node).collect())
+        .filter(|c: &Vec<_>| !c.is_empty())
+        .collect();
+    let deep = chains
+        .iter()
+        .find(|c| c.len() == 2)
+        .unwrap_or_else(|| panic!("{chains:?}"))
+        .clone();
+    let (frame, boxed) = (deep[0], deep[1]);
+    assert!(boxed.is_alias(), "{boxed:?}");
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    complete_frame(&t, 0, &mut scrolled);
+    let check = |t: &CompositorThread, v: &mut View, what: &str| {
+        t.redraw();
+        let shown = complete_frame(t, 0, &mut Vec::new());
+        assert_same(&shown, &cpu(v), 1, what);
+    };
+    // Over the box in the frame, the box scrolls on the thread.
+    t.wheel_at(100, 100, 50);
+    assert_eq!(box_scrolled_to(&t), (boxed, (0, 50)));
+    v.scroll_layer_to(boxed, 0.0, 50.0);
+    check(&t, &mut v, "the box in the frame scrolled");
+    // Beside it, the frame's document does, and takes the box along.
+    t.wheel_at(220, 100, 30);
+    assert_eq!(box_scrolled_to(&t), (frame, (0, 30)));
+    v.scroll_layer_to(frame, 0.0, 30.0);
+    check(&t, &mut v, "the frame scrolled");
+    // At its end the box hands the wheel to the frame's document, then to the page.
+    t.wheel_at(100, 60, 5000);
+    let (node, (_, max)) = box_scrolled_to(&t);
+    assert_eq!(node, boxed);
+    t.wheel_at(100, 60, 20);
+    assert_eq!(box_scrolled_to(&t), (frame, (0, 50)));
+    v.scroll_layer_to(boxed, 0.0, max as f32);
+    v.scroll_layer_to(frame, 0.0, 50.0);
+    check(&t, &mut v, "chained to the frame");
+    assert!(scrolled.is_empty(), "{scrolled:?}");
+    // The view hit-tests what the compositor shows.
+    let hit = v.hit_test(100.0, 60.0).expect("a hit");
+    assert!(hit.frame.is_some(), "{hit:?}");
+}
+
 #[test]
 fn an_iframe_document_scrolls_on_the_compositor() {
     let mut v = view(320, 260, 1.0, FRAME_PAGE);

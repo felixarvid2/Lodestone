@@ -345,11 +345,18 @@ the compositor thread scrolls most of them itself.
   outermost layer's around it (it holds the inner box wherever it is scrolled). The hit list
   keeps a scroll group that paints nothing when a box inside can be hit (an empty wrapper used
   to drop the hits of everything in it).
-- **Frames**: an `<iframe>` whose document a wheel only ever scrolls as a whole is a scroll
-  layer too (`FrameSet::scroll_layer`): a local document that can scroll, with no frames, no
-  box that takes wheels (one with something to scroll, or an `overscroll-behavior` that keeps
-  them), no snapping, no sticky or `content-visibility: auto` box and no bars, in no box of the
-  page that takes wheels (the thread passes what the frame does not take on to the page).
+- **Frames**: an `<iframe>` whose document can scroll is a scroll layer too
+  (`FrameSet::scroll_layer`): a local document with no frames, no snapping, no sticky or
+  `content-visibility: auto` box and no bars, whose boxes that take wheels can each be a scroll
+  layer inside it (`FrameDoc::inner_layers`: none keeps a wheel it cannot use, has a `local`
+  background or holds the focused element), in no box of the page that takes wheels (the
+  thread passes what the frame does not take on to the page). Those boxes are painted
+  unscrolled in scroll groups of their own inside the frame's (`FrameSet::set_layers`, after
+  the page chose its layers), named by aliases (`NodeId::alias`) that stay with them, and
+  `View::scroll_layer_to` with an alias scrolls the box (`FrameSet::scroll_inner_to`). A
+  document with such groups is moved to its place item by item (`translated_item`) rather than
+  in a translate group, which a scroll layer cannot be inside; one with an item that cannot be
+  moved (a clip path, a mask) keeps the group, and the compositor paints it as content.
   `push_frame` paints its document unscrolled in a `PushScroll` group right inside the content
   box's clip, with the content box as the port and the document's scroll offset and range, and
   `View::scroll_layer_to` with the iframe element scrolls the frame's document. The frame's
@@ -534,8 +541,8 @@ comes out of system memory.
 
 ## Next steps
 
-1. **More off-thread scrolling**: the frames that still go to the view (frames with scrolling
-   boxes or frames inside).
+1. **More off-thread scrolling**: the frames that still go to the view (frames with frames,
+   bars, snapping or sticky boxes inside).
 2. **The remaining sticky boxes** (in transformed boxes, which need layers with a transform,
    and nesting deeper than four) on the compositor, and horizontal scrolling there.
 3. **Backdrops over moving layers**: frosted fixed and sticky layers are live layers (see
