@@ -884,11 +884,16 @@ fn corpus_input() {
             };
             let mut input = |event| s.step(Message::Input(event)).unwrap();
             match fields.as_slice() {
-                ["key", key] => {
+                ["caret"] => s.step(Message::ToggleCaret).unwrap(),
+                [mode @ ("key" | "shift" | "ctrl"), key] => {
                     for pressed in [true, false] {
                         input(Input::Key {
                             key: key.to_string(),
-                            modifiers: 0,
+                            modifiers: match *mode {
+                                "ctrl" => 1,
+                                "shift" => 2,
+                                _ => 0,
+                            },
                             pressed,
                         });
                     }
@@ -1352,4 +1357,32 @@ fn isolated_reading_reflows_a_page_with_a_remote_frame() {
     let f = s.frame().unwrap();
     assert_eq!(pixel(&f, 105, 105), [255; 4]);
     assert_eq!(pixel(&f, 115, 115), [0, 255, 0, 255]);
+}
+
+#[test]
+fn isolated_caret_is_a_host_command_and_respects_canceled_keys() {
+    use lode_ipc::{Input, Message};
+    let mut s=remote(fixture(r#"<title>start</title><p>abc</p><script>
+    addEventListener('keydown',e=>{document.title=e.key; if(e.key==='ArrowRight') e.preventDefault()});
+    </script>"#.into()));
+    advance(&mut s);
+    let initial = s.frame().unwrap().rgba;
+    s.step(Message::ToggleCaret).unwrap();
+    let start = s.frame().unwrap().rgba;
+    assert_eq!(s.title, "start");
+    assert!(start != initial);
+    let key = |key: &str| {
+        Message::Input(Input::Key {
+            key: key.into(),
+            modifiers: 0,
+            pressed: true,
+        })
+    };
+    s.step(key("ArrowRight")).unwrap();
+    assert_eq!(s.title, "ArrowRight");
+    assert!(s.frame().unwrap().rgba == start);
+    s.step(key("End")).unwrap();
+    assert!(s.frame().unwrap().rgba != start);
+    s.step(Message::ToggleCaret).unwrap();
+    assert!(s.frame().unwrap().rgba == initial);
 }

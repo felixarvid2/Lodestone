@@ -405,6 +405,9 @@ impl Page {
         }
         let mut reading = false;
         match cmd {
+            Message::ToggleCaret if self.embedded.is_none() => {
+                self.view.set_caret_browsing(!self.view.caret_browsing());
+            }
             Message::Find(action) if self.embedded.is_none() => {
                 crate::find::apply(&mut self.view, action);
             }

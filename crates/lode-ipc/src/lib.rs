@@ -128,6 +128,7 @@ pub enum Message {
     Advance(bool),
     QueryFocus,
     QueryCapture,
+    ToggleCaret,
     FitReading,
     Zoom(f32),
     Captured(bool),

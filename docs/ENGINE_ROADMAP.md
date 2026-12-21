@@ -2653,9 +2653,28 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `ViewEvent::CopyRequested` (no clipboard access); `View::selected_text()` (blocks and `<br>` are `\n`, soft
   wraps a space, collapsed white space stays collapsed). Painted as a translucent `#3390FF` highlight behind
   the glyphs (text colour unchanged); `::selection { color; background-color }`; `user-select: auto | none |
-  text` (`all` is invalid). Offsets are chars of a node's rendered text. Selection inside form fields is separate
-  (form controls part 4, below) and exclusive with it. Not done: auto-scroll while dragging, dragging to another window, list markers and generated content in the copy,
+  text | all` and `-webkit-user-select`. A press in selectable text under
+  `all` selects the outermost contiguous element with that used value.
+  Dragging into it or extending a keyboard selection includes the whole
+  unit. Explicit `none` descendants and inert content are skipped.
+  Offsets count characters of a node's rendered text. Form field selection is separate
+  (form controls part 4, below) and exclusive with it. Shift-click extends a
+  selection in its own document. Double- and triple-click drags keep whole
+  words and blocks in either direction. A top-document drag inside the
+  top or bottom 24 CSS px (at most one quarter of the viewport) scrolls
+  the page by up to 16 CSS px per frame at most 60 times a second.
+  Not done: drag scrolling inside nested scrollports and frames, dragging to another window, list markers and generated content in the copy,
   paragraph spacing in the copy, bidi-aware visual selection across runs of a mixed line.
+  Caret browsing (**partial**) uses the top document's rendered text and
+  the existing 250,000 fragment selection limit. F7 and `View::set_caret_browsing`
+  toggle a steady caret. Horizontal steps follow logical graphemes within
+  a fragment, Ctrl or Meta steps by Unicode word segments. Up and Down
+  target the nearest boundary to the preferred column on the next line
+  with text. Home and End use the line or, with Ctrl or Meta, the document.
+  Shift extends a range. Movement reveals the destination through enclosing
+  scroll containers. Inert text is skipped. The mode resets on document
+  replacement. Cross-frame movement, vertical writing, visual bidi movement
+  and grapheme clusters split between fragments are outside this subset.
   Find in page: **Implemented** (partial, `crates/lodestone/src/find.rs`). `View::find(query, FindOptions)` ->
   `FindResult { matches, active }`, `find_next`, `find_previous` (wrap-around), `stop_finding`. Searches the
   rendered text (collapsed white space, `text-transform` applied, a soft wrap is a space) per block; matches span

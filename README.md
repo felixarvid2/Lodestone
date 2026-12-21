@@ -101,6 +101,19 @@ Without a usable GPU it falls back to the CPU frame. It was checked the same way
 with wheel input sent through XTest. Wheel handling in the window has not been
 exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 
+### Read and select with the keyboard
+
+Press **F7** in either window to place a caret in the top document. Use
+the arrow keys or Home and End. Hold Shift to select. Ctrl or Meta with
+Home or End goes to the first or last selectable text. Press F7 again to
+turn the caret off and keep the selection. A new document starts with it
+off. Form controls, editors and focused frames keep their normal keys.
+
+Shift-click on text to extend the selection. Double-click and drag for
+whole words, or triple-click and drag for whole blocks. To keep selecting
+below or above the viewport, hold the pointer just inside its lower or
+upper edge. This scrolls the top page.
+
 ### Find in page
 
 Press **Ctrl+F** (or Cmd+F) in either window mode. Type to highlight matches.

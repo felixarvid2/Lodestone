@@ -6601,11 +6601,11 @@ fn parse_specified(
             spec(out, Prop::PointerEvents, Value::PointerEvents(v));
         }
         "user-select" | "-webkit-user-select" => {
-            // `all` (select the element as a unit) is not supported, so it is invalid.
             let v = match kw(one()?)?.as_str() {
                 "auto" => UserSelect::Auto,
                 "none" => UserSelect::None,
                 "text" => UserSelect::Text,
+                "all" => UserSelect::All,
                 _ => return None,
             };
             spec(out, Prop::UserSelect, Value::UserSelect(v));

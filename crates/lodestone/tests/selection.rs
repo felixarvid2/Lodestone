@@ -304,10 +304,10 @@ fn user_select_none_is_not_selected_or_copied() {
     let mut v = view(&html);
     drag(&mut v, (1.0, 30.0), (100.0, 30.0));
     assert_eq!(v.selected_text(), "");
-    // A descendant can opt back in; `all` is invalid and leaves the value alone.
+    // A descendant can opt back in. Unsupported values leave the preceding declaration alone.
     let html = format!(
         "{BASE}<div style='user-select:none'>x <span style='user-select:text'>y</span></div>\
-         <p style='user-select:none;user-select:all'>z</p>"
+         <p style='user-select:none;user-select:contain'>z</p>"
     );
     let mut v = view(&html);
     v.select_all();
@@ -384,7 +384,7 @@ fn selection_colours_inherit_from_ancestors_and_can_be_partial() {
 
 #[test]
 fn invalid_selection_declarations_are_ignored() {
-    // Only `color` and `background-color` apply; others do nothing, `user-select: all` is invalid.
+    // Only `color` and `background-color` apply; other declarations have no effect.
     let html = format!(
         "{BASE}<style>p::selection{{background-color:#ff0000;font-size:50px;\
          background-color:nonsense}}</style><p>hello</p>"
@@ -438,4 +438,346 @@ fn hidden_and_empty_documents_select_nothing() {
     );
     empty.select_all();
     assert_eq!(empty.selected_text(), "");
+}
+
+fn caret(v: &mut View, key: Key, shift: bool, ctrl: bool) {
+    v.send_input(InputEvent::Key {
+        key,
+        modifiers: Modifiers {
+            shift,
+            ctrl,
+            ..Default::default()
+        },
+        pressed: true,
+    });
+}
+
+#[test]
+fn caret_browsing_is_opt_in_and_the_caret_is_not_a_selection() {
+    let mut v = view(&format!("{BASE}<p>ABC</p>"));
+    let plain = v.render().rgba;
+    assert!(!v.caret_browsing());
+    caret(&mut v, Key::ArrowRight, true, false);
+    assert!(!v.has_selection());
+    v.set_caret_browsing(true);
+    let at_start = v.render().rgba;
+    assert!(plain != at_start);
+    assert!(!v.has_selection());
+    assert_eq!(v.selected_text(), "");
+    caret(&mut v, Key::ArrowRight, false, false);
+    assert!(at_start != v.render().rgba);
+    v.set_caret_browsing(false);
+    assert!(plain == v.render().rgba);
+    v.set_caret_browsing(true);
+    caret(&mut v, Key::ArrowRight, true, false);
+    assert_eq!(v.selected_text(), "B");
+    v.set_caret_browsing(false);
+    assert_eq!(v.selected_text(), "B");
+    v.set_caret_browsing(true);
+    v.load_html(
+        "<p>other</p>",
+        Url::parse("https://example.test/other").unwrap(),
+    );
+    assert!(!v.caret_browsing());
+    assert_eq!(v.selected_text(), "");
+}
+
+#[test]
+fn caret_browsing_graphemes_inline_boundaries_and_copy() {
+    let mut v = view(&format!(
+        "{BASE}<p>e\u{301}<b>f</b><span style='user-select:none'>skip</span>g</p>"
+    ));
+    v.set_caret_browsing(true);
+    for want in ["e\u{301}", "e\u{301}f", "e\u{301}fg"] {
+        caret(&mut v, Key::ArrowRight, true, false);
+        assert_eq!(v.selected_text(), want);
+    }
+    ctrl(&mut v, 'c');
+    assert!(
+        v.drain_events()
+            .iter()
+            .any(|e| matches!(e,ViewEvent::CopyRequested{text} if text=="e\u{301}fg"))
+    );
+    caret(&mut v, Key::ArrowLeft, false, false);
+    assert_eq!(v.selected_text(), "");
+    caret(&mut v, Key::ArrowRight, true, false);
+    assert_eq!(v.selected_text(), "e\u{301}");
+}
+
+#[test]
+fn caret_browsing_vertical_motion_keeps_a_column_and_handles_line_edges() {
+    let mut v = view(&format!("{BASE}<pre>12345\n6\n78901</pre>"));
+    v.set_caret_browsing(true);
+    for _ in 0..3 {
+        caret(&mut v, Key::ArrowRight, false, false);
+    }
+    caret(&mut v, Key::ArrowDown, false, false);
+    caret(&mut v, Key::ArrowDown, false, false);
+    caret(&mut v, Key::End, true, false);
+    assert_eq!(v.selected_text(), "01");
+    caret(&mut v, Key::Home, false, false);
+    caret(&mut v, Key::End, true, false);
+    assert_eq!(v.selected_text(), "78901");
+    caret(&mut v, Key::Home, false, true);
+    caret(&mut v, Key::End, true, true);
+    assert_eq!(v.selected_text(), "12345\n6\n78901");
+}
+
+#[test]
+fn caret_browsing_reveals_nested_scrollport_and_document() {
+    let mut v = view(&format!(
+        "{BASE}<p>here</p><div style='height:410px'></div><div id='port' style='height:40px;overflow:auto'><div style='height:200px'></div><p>end</p></div>"
+    ));
+    let port = v.mutate(|e| e.element_by_id("port")).flatten().unwrap();
+    v.set_caret_browsing(true);
+    caret(&mut v, Key::End, false, true);
+    assert!(v.scroll_y() > 200.);
+    assert!(v.scroll_offset_of(port).unwrap().1 > 100.);
+    caret(&mut v, Key::Home, true, false);
+    assert_eq!(v.selected_text(), "end");
+    caret(&mut v, Key::Home, false, true);
+    assert_eq!(v.scroll_y(), 0.);
+}
+
+#[test]
+fn caret_browsing_respects_form_keyboard_and_pointer_placement() {
+    let mut v = view(&format!(
+        "{BASE}<p>before</p><p>second</p><input id=x value=test>"
+    ));
+    v.set_caret_browsing(true);
+    click(&mut v, 1., 28.);
+    caret(&mut v, Key::End, true, false);
+    assert_eq!(v.selected_text(), "second");
+    caret(&mut v, Key::Tab, false, false);
+    caret(&mut v, Key::Home, false, false);
+    caret(&mut v, Key::ArrowRight, true, false);
+    v.send_input(InputEvent::Text { text: "b".into() });
+    let x = v.mutate(|e| e.element_by_id("x")).flatten().unwrap();
+    assert_eq!(v.form_value(x).as_deref(), Some("best"));
+}
+
+#[test]
+fn caret_document_edges_include_nearby_margins_and_skip_inert_content() {
+    let mut v = view(
+        "<!doctype html><style>body{margin:40px}</style><div inert>skip</div><div>first</div><div style='height:650px'></div><div>last</div>",
+    );
+    v.set_caret_browsing(true);
+    caret(&mut v, Key::End, false, true);
+    assert!((v.scroll_y() + 200. - v.document_height()).abs() < 1.);
+    caret(&mut v, Key::Home, false, true);
+    assert_eq!(v.scroll_y(), 0.);
+    caret(&mut v, Key::End, true, false);
+    assert_eq!(v.selected_text(), "first");
+    caret(&mut v, Key::End, true, true);
+    assert_eq!(v.selected_text(), "first\nlast");
+}
+
+#[test]
+fn caret_movement_survives_reflow_and_removed_text() {
+    let mut v = view(&format!(
+        "{BASE}<p id=a>one two three four five</p><p>last</p>"
+    ));
+    v.set_caret_browsing(true);
+    caret(&mut v, Key::ArrowRight, true, true);
+    assert_eq!(v.selected_text(), "one");
+    v.set_zoom(2.);
+    caret(&mut v, Key::Home, false, true);
+    caret(&mut v, Key::End, true, false);
+    assert!(!v.selected_text().contains("five"));
+    v.mutate(|e| {
+        let p = e.element_by_id("a").unwrap();
+        e.detach(p);
+    });
+    caret(&mut v, Key::End, true, false);
+    assert_eq!(v.selected_text(), "last");
+}
+
+fn extend_click(v: &mut View, x: f32, y: f32) {
+    v.send_input(InputEvent::PointerDown {
+        x,
+        y,
+        button: PointerButton::Primary,
+        modifiers: Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    });
+    release(v, x, y);
+}
+
+#[test]
+fn shift_click_keeps_the_anchor_and_can_reverse_across_blocks() {
+    let mut v = view(&format!("{BASE}<p>first</p><p>second</p><p>third</p>"));
+    click(&mut v, 1., 30.);
+    extend_click(&mut v, 1., 50.);
+    assert_eq!(v.selected_text(), "second");
+    extend_click(&mut v, 1., 10.);
+    assert_eq!(v.selected_text(), "first");
+    extend_click(&mut v, 1., 30.);
+    assert!(!v.has_selection());
+    // Shift with no previous selection still places a new anchor.
+    v.clear_selection();
+    extend_click(&mut v, 1., 50.);
+    assert!(!v.has_selection());
+}
+
+#[test]
+fn word_drag_can_cross_its_origin_in_both_directions() {
+    let mut v = view(&format!("{BASE}<p style='width:1px'>alpha beta gamma</p>"));
+    click(&mut v, 2., 30.);
+    press(&mut v, 2., 30.);
+    assert_eq!(v.selected_text(), "beta");
+    for (y, want) in [
+        (50., "beta gamma"),
+        (10., "alpha beta"),
+        (30., "beta"),
+        (50., "beta gamma"),
+    ] {
+        mv(&mut v, 2., y);
+        assert_eq!(v.selected_text(), want);
+    }
+    release(&mut v, 2., 50.);
+    mv(&mut v, 2., 10.);
+    assert_eq!(v.selected_text(), "beta gamma");
+}
+
+#[test]
+fn triple_press_drags_whole_blocks() {
+    let mut v = view(&format!(
+        "{BASE}<p>first block</p><p>second block</p><p>last block</p>"
+    ));
+    click(&mut v, 2., 30.);
+    click(&mut v, 2., 30.);
+    press(&mut v, 2., 30.);
+    mv(&mut v, 2., 10.);
+    assert_eq!(v.selected_text(), "first block\nsecond block");
+    mv(&mut v, 2., 50.);
+    assert_eq!(v.selected_text(), "second block\nlast block");
+    release(&mut v, 2., 50.);
+}
+
+#[test]
+fn dragging_at_the_page_edge_scrolls_once_per_frame_and_stops() {
+    use std::time::{Duration, Instant};
+    let mut v = view(&format!("{BASE}{}", "<p>more</p>".repeat(40)));
+    let now = Instant::now();
+    press(&mut v, 1., 10.);
+    mv(&mut v, 4., 199.);
+    let before = v.selected_text();
+    let due = v.pump(now).next_wakeup.unwrap();
+    assert!(due > now);
+    assert_eq!(v.scroll_y(), 0.);
+    mv(&mut v, 6., 198.);
+    assert_eq!(v.pump(now).next_wakeup, Some(due));
+    v.pump(due);
+    assert!((1.0..=16.).contains(&v.scroll_y()));
+    let late = due + Duration::from_secs(60);
+    v.pump(late);
+    assert!(v.scroll_y() <= 32.);
+    assert!(v.selected_text().len() > before.len());
+    let pos = v.scroll_y();
+    mv(&mut v, 5., 90.);
+    v.pump(late + Duration::from_secs(1));
+    assert_eq!(v.scroll_y(), pos);
+    mv(&mut v, 5., 1.);
+    let wake = v.pump(late + Duration::from_secs(2)).next_wakeup.unwrap();
+    v.pump(wake);
+    assert!(v.scroll_y() < pos);
+    release(&mut v, 5., 1.);
+    let stopped = v.scroll_y();
+    v.pump(wake + Duration::from_secs(1));
+    assert_eq!(v.scroll_y(), stopped);
+}
+
+#[test]
+fn selection_scroll_stops_on_leave_hide_clear_or_navigation() {
+    use std::time::{Duration, Instant};
+    let html = format!("{BASE}{}", "<p>more</p>".repeat(40));
+    for action in 0..4 {
+        let mut v = view(&html);
+        let now = Instant::now();
+        press(&mut v, 1., 10.);
+        mv(&mut v, 4., 199.);
+        v.pump(now);
+        match action {
+            0 => v.send_input(InputEvent::PointerLeave),
+            1 => v.set_visible(false),
+            2 => v.clear_selection(),
+            _ => {
+                v.load_html(&html, Url::parse("https://example.test/next").unwrap());
+            }
+        }
+        v.pump(now + Duration::from_secs(1));
+        assert_eq!(v.scroll_y(), 0.);
+        v.set_visible(true);
+        v.pump(now + Duration::from_secs(2));
+        assert_eq!(v.scroll_y(), 0.);
+    }
+}
+
+#[test]
+fn growing_a_nonempty_drag_repaints_each_extent() {
+    let mut v = view(&format!("{BASE}<p>first second third</p>"));
+    press(&mut v, 1., 10.);
+    mv(&mut v, 20., 10.);
+    let small = count(&mut v, bluish);
+    assert!(small > 0);
+    mv(&mut v, 110., 10.);
+    let large = count(&mut v, bluish);
+    assert!(large > small);
+    mv(&mut v, 20., 10.);
+    assert_eq!(count(&mut v, bluish), small);
+}
+
+#[test]
+fn user_select_all_selects_the_highest_unit_and_excludes_none_and_inert() {
+    let html = format!(
+        "{BASE}<p>before</p><div style='user-select:all'><p>alpha <b>beta</b></p><p style='user-select:auto'>gamma</p><div inert>skip</div><div style='user-select:none'>skip</div></div><p>after</p>"
+    );
+    let mut v = view(&html);
+    click(&mut v, 3., 50.);
+    assert_eq!(v.selected_text(), "alpha beta\ngamma");
+    click(&mut v, 3., 50.);
+    assert_eq!(v.selected_text(), "alpha beta\ngamma");
+    click(&mut v, 3., 70.);
+    assert_eq!(v.selected_text(), "");
+    click(&mut v, 3., 90.);
+    assert_eq!(v.selected_text(), "");
+    press(&mut v, 1., 110.);
+    mv(&mut v, 2., 50.);
+    assert_eq!(v.selected_text(), "alpha beta\ngamma");
+    release(&mut v, 2., 50.);
+}
+
+#[test]
+fn user_select_all_expands_a_drag_in_either_direction() {
+    let html =
+        format!("{BASE}<p>before</p><p style='-webkit-user-select:all'>whole line</p><p>after</p>");
+    let mut v = view(&html);
+    press(&mut v, 20., 30.);
+    mv(&mut v, 1., 10.);
+    assert_eq!(v.selected_text(), "before\nwhole line");
+    mv(&mut v, 190., 50.);
+    assert_eq!(v.selected_text(), "whole line\nafter");
+    release(&mut v, 190., 50.);
+    click(&mut v, 1., 50.);
+    extend_click(&mut v, 20., 30.);
+    assert_eq!(v.selected_text(), "whole line");
+}
+
+#[test]
+fn user_select_all_keyboard_can_extend_and_shrink_by_unit() {
+    let mut v = view(&format!(
+        "{BASE}<p style='user-select:all'>first <span>group</span></p><p>last</p>"
+    ));
+    v.set_caret_browsing(true);
+    caret(&mut v, Key::ArrowRight, true, false);
+    assert_eq!(v.selected_text(), "first group");
+    caret(&mut v, Key::ArrowLeft, true, false);
+    assert!(!v.has_selection());
+    caret(&mut v, Key::End, false, false);
+    caret(&mut v, Key::ArrowLeft, true, false);
+    assert_eq!(v.selected_text(), "first group");
+    caret(&mut v, Key::ArrowRight, true, false);
+    assert!(!v.has_selection());
 }

@@ -83,6 +83,7 @@ struct Shared {
 
 /// What the view had to say after a batch of operations (what `sync_events` reads).
 struct Report {
+    caret: bool,
     find: Option<lode_ipc::FindCount>,
     next_wakeup: Option<Instant>,
     title: String,
@@ -95,6 +96,7 @@ impl Report {
     fn of(view: &mut View) -> Report {
         let status = view.pump(Instant::now());
         Report {
+            caret: view.caret_browsing(),
             find: crate::find::count(view),
             next_wakeup: status.next_wakeup,
             title: view.title().unwrap_or_default(),
@@ -396,6 +398,7 @@ fn show(mut view: WindowView, options: &crate::Options) -> Result<(), String> {
         }))
     });
     let mut app = App {
+        caret: false,
         find: Default::default(),
         proxy: event_loop.create_proxy(),
         view,
@@ -433,6 +436,7 @@ fn cpu_presenter(window: &Arc<Window>) -> Result<Presenter, String> {
 }
 
 struct App {
+    caret: bool,
     find: crate::find::Dialog,
     proxy: winit::event_loop::EventLoopProxy<Wake>,
     view: WindowView,
@@ -493,7 +497,9 @@ impl App {
 
     fn apply_report(&mut self, report: Report) {
         self.find.report(report.find);
+        self.caret = report.caret;
         let Report {
+            caret: _,
             find: _,
             next_wakeup,
             title,
@@ -526,6 +532,11 @@ impl App {
             eprintln!("lode-shell: {e}");
         }
         if let Some(gfx) = &self.gfx {
+            let title = if self.caret {
+                format!("{title} [Caret browsing]")
+            } else {
+                title
+            };
             gfx.window.set_title(&format!("{title} \u{2014} Lodestone"));
             // A worker commits to the compositor by itself after each batch.
             let worker_commits =
@@ -632,6 +643,12 @@ impl App {
             Key::Character(c) if ctrl && c.eq_ignore_ascii_case("q") => event_loop.exit(),
             Key::Character(c) if ctrl && c.eq_ignore_ascii_case("r") => self.reload(),
             Key::Named(NamedKey::F5) => self.reload(),
+            Key::Named(NamedKey::F7) => {
+                self.caret = !self.caret;
+                self.view
+                    .post(|v| v.set_caret_browsing(!v.caret_browsing()));
+                self.sync_events();
+            }
             Key::Named(NamedKey::F9) => {
                 self.view.post(|v| {
                     v.fit_reading();
@@ -674,7 +691,13 @@ impl App {
                     text: c.to_string(),
                 });
             }
-            Key::Named(named) if self.compositor_key(*named) => {}
+            Key::Named(named)
+                if !(self.caret
+                    && matches!(
+                        named,
+                        NamedKey::ArrowUp | NamedKey::ArrowDown | NamedKey::Home | NamedKey::End
+                    ))
+                    && self.compositor_key(*named) => {}
             Key::Named(named) => {
                 let key = match named {
                     NamedKey::Backspace => EngineKey::Backspace,
@@ -1067,7 +1090,10 @@ impl ApplicationHandler<Wake> for App {
                     },
                 });
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed
+                    && !(event.repeat && event.logical_key == Key::Named(NamedKey::F7)) =>
+            {
                 self.key(&event.logical_key, event_loop);
             }
             _ => {}

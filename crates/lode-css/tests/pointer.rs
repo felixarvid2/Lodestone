@@ -182,7 +182,7 @@ fn stylesheets_report_whether_they_use_the_pointer() {
 }
 
 #[test]
-fn user_select_inherits_and_rejects_all() {
+fn user_select_inherits_none_and_all_and_rejects_unsupported_values() {
     let p = page();
     let st = styles(&p.doc, "");
     assert_eq!(st.get(p.div).unwrap().user_select, UserSelect::Auto);
@@ -195,8 +195,14 @@ fn user_select_inherits_and_rejects_all() {
     assert_eq!(st.get(p.anchor).unwrap().user_select, UserSelect::Text);
     // `auto` under a `none` parent stays `none`.
     assert_eq!(st.get(p.div).unwrap().user_select, UserSelect::None);
-    // `all` is not supported: the declaration is invalid, so the inherited value stays.
-    assert_eq!(st.get(p.span).unwrap().user_select, UserSelect::Text);
+    assert_eq!(st.get(p.span).unwrap().user_select, UserSelect::All);
+    let st = styles(
+        &p.doc,
+        "body {user-select:all} span {user-select:auto} div {user-select:initial} a[name] {user-select:text; user-select:contain}",
+    );
+    assert_eq!(st.get(p.span).unwrap().user_select, UserSelect::All);
+    assert_eq!(st.get(p.div).unwrap().user_select, UserSelect::All);
+    assert_eq!(st.get(p.anchor).unwrap().user_select, UserSelect::Text);
 }
 
 #[test]

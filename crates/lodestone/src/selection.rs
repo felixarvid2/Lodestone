@@ -17,7 +17,9 @@
 //!   the pointer (UAX #29 word boundaries), a triple click the text of the block. Clicks are
 //!   counted by the engine (same place within 4 CSS px, 500 ms apart at most), because the
 //!   embedder's event has no click count. A press elsewhere, or on `user-select: none` text,
-//!   clears the selection.
+//!   clears the selection. Shift-click extends it within one document.
+//!   Double- and triple-press drags extend by complete words and blocks.
+//!   Top-document text drags near a viewport edge can scroll the page.
 //! - **Keyboard**: Ctrl or Meta + A selects all selectable text, Ctrl or Meta + C queues
 //!   [`ViewEvent::CopyRequested`] with [`View::selected_text`] (nothing when the selection is
 //!   empty). The engine never touches the OS clipboard.
@@ -29,7 +31,7 @@
 //!   reproduced (one `\n`, not two); list markers, generated content, replaced elements and
 //!   form-control text are not part of it.
 //! - **`user-select`**: `none` text is not selectable, highlighted or copied (a range that
-//!   spans it skips it). `all` is not supported (invalid).
+//!   spans it skips it). `all` selects an entire subtree.
 //! - **Painting**: the selected chars of each fragment get a highlight behind the glyphs, drawn
 //!   by the painter from [`lode_layout::TextSelection`] marks this module sets on the layout
 //!   before every display-list build. Default colours: background `#3390FF` at alpha 0.4
@@ -43,8 +45,8 @@
 //! (as in other browsers); a fragment of a single glyph is assumed left-to-right when its
 //! direction is asked; ligature clusters split their chars evenly. The text of a `text-overflow:
 //! ellipsis` line counts the ellipsis as part of its node. Form fields have their own
-//! selection (see the `forms` module, exclusive with this one), no auto-scroll while dragging outside the viewport, no drag and drop,
-//! no `user-select: all`. Work is bounded: at most [`MAX_RUNS`] text fragments take part per
+//! selection (see the `forms` module, exclusive with this one). Edge scrolling only moves the top page.
+//! Work is bounded: at most [`MAX_RUNS`] text fragments take part per
 //! document (later ones cannot be selected), and a pointer move while selecting walks the layout
 //! once.
 
@@ -61,8 +63,10 @@ use crate::keyboard::Key;
 use crate::pointer::{Modifiers, PointerButton};
 use crate::{Page, View, ViewEvent};
 
+mod caret;
 /// Most text fragments one document contributes to selection (the rest cannot be selected).
 mod highlight;
+pub(crate) use caret::Browsing;
 
 pub const MAX_RUNS: usize = 250_000;
 
@@ -107,13 +111,76 @@ impl Selection {
 pub(crate) struct InputState {
     /// The primary button is down after a press that started a selection.
     dragging: bool,
+    /// Original unit at a double or triple press. Retain both ends when
+    /// direction reverses, independent of the range currently on screen.
+    unit: Option<(u32, Selection)>,
+    edge: Option<EdgeScroll>,
     /// The last primary press: when, where and how many in a row.
     last_press: Option<(Instant, f32, f32, u32)>,
     /// The iframes down to the frame document whose text a drag selects.
     frame_drag: Option<Vec<NodeId>>,
 }
 
+struct EdgeScroll {
+    x: f32,
+    y: f32,
+    due: Option<Instant>,
+}
+
+fn edge_step(y: f32, height: f32) -> Option<f32> {
+    let band = (height / 4.).min(24.);
+    let distance = y.min(height - y);
+    if distance >= band {
+        return None;
+    }
+    let speed = (16. * (1. - distance / band)).clamp(1., 16.);
+    Some(if y < band { -speed } else { speed })
+}
+
+fn extend_drag(
+    doc: &Document,
+    current: Selection,
+    unit: Option<(u32, Selection)>,
+    to: Selection,
+) -> Selection {
+    if unit.is_none() && to.is_collapsed() {
+        return Selection {
+            anchor: current.anchor,
+            focus: to.focus,
+        };
+    }
+    let origin = unit.map_or(
+        Selection {
+            anchor: current.anchor,
+            focus: current.anchor,
+        },
+        |(_, origin)| origin,
+    );
+    let ends = Selection {
+        anchor: origin.anchor,
+        focus: to.anchor,
+    };
+    let Some((start, _)) = DomOrder::build(doc).range(&ends) else {
+        return to;
+    };
+    if start == to.anchor && start != origin.anchor {
+        Selection {
+            anchor: origin.focus,
+            focus: to.anchor,
+        }
+    } else {
+        Selection {
+            anchor: origin.anchor,
+            focus: to.focus,
+        }
+    }
+}
+
 impl InputState {
+    pub(crate) fn pause_scroll(&mut self) {
+        self.edge = None;
+    }
+
     pub(crate) fn reset(&mut self) {
         *self = InputState::default();
     }
@@ -143,7 +210,8 @@ struct Collector<'a> {
     doc: &'a Document,
     styles: &'a lode_css::StyledDocument,
     runs: Vec<Run<'a>>,
-    counts: HashMap<NodeId, usize>,
+    // Count rendered characters and check inert ancestors once per text node.
+    counts: HashMap<NodeId, (usize, bool)>,
     blocks: usize,
 }
 
@@ -164,13 +232,16 @@ impl<'a> Collector<'a> {
                 }
                 let is_text = matches!(self.doc.data(f.node), NodeData::Text(_));
                 let len = f.text.chars().count();
-                let start = if is_text {
-                    let c = self.counts.entry(f.node).or_insert(0);
-                    let s = *c;
-                    *c += len;
-                    s
+                let (start, inert) = if is_text {
+                    let (count, inert) = self
+                        .counts
+                        .entry(f.node)
+                        .or_insert_with(|| (0, self.doc.inert(f.node)));
+                    let start = *count;
+                    *count += len;
+                    (start, *inert)
                 } else {
-                    0
+                    (0, false)
                 };
                 let allowed = self
                     .doc
@@ -191,7 +262,7 @@ impl<'a> Collector<'a> {
                     len: if is_text { len } else { 0 },
                     block,
                     line_no,
-                    selectable: is_text && f.visible && allowed,
+                    selectable: is_text && f.visible && allowed && !inert,
                 });
             }
             for a in &line.atomics {
@@ -661,6 +732,9 @@ pub(crate) fn pick_selection(
         nearest_run(&runs, x, y)?
     };
     let r = &runs[hit];
+    if let Some(unit) = atomic_range(doc, styles, &runs, r.node) {
+        return Some(unit);
+    }
     let bx = boundaries(r.frag);
     let local = x - r.origin_x;
     let pos = TextPos {
@@ -738,8 +812,14 @@ impl Page {
 
     /// The mark of every fragment of the layout (by order of [`collect_runs`]) for the selection.
     fn compute_marks(&self) -> Vec<Option<TextSelection>> {
-        let Some(sel) = crate::interaction::edit_selection(&self.document).or(self.selection)
-        else {
+        let edited = crate::interaction::edit_selection(&self.document);
+        if edited.is_none()
+            && self.browsing.is_some()
+            && let Some(s) = self.selection.filter(Selection::is_collapsed)
+        {
+            return self.caret_marks(s);
+        }
+        let Some(sel) = edited.or(self.selection) else {
             return Vec::new();
         };
         compute_marks(&self.document, &self.styles, &self.layout, sel)
@@ -828,6 +908,39 @@ impl Page {
             )
         })
     }
+}
+
+/// The outermost contiguous element with the used value 'all'. Text
+/// nodes of a subtree form a contiguous interval in DomOrder, so we
+/// need no ancestor walk for every fragment of a long selection.
+fn atomic_range(
+    doc: &Document,
+    styles: &lode_css::StyledDocument,
+    runs: &[Run<'_>],
+    node: NodeId,
+) -> Option<Selection> {
+    let root = doc
+        .ancestors(node)
+        .take_while(|&n| {
+            styles
+                .get(n)
+                .is_some_and(|s| s.user_select == UserSelect::All)
+        })
+        .last()?;
+    if doc.edit_host(node).is_some() {
+        return None;
+    }
+    let dom = DomOrder::build(doc);
+    let mut ordinals = doc
+        .descendants(root)
+        .filter_map(|n| dom.order.get(&n).copied());
+    let first = ordinals.next()?;
+    let last = ordinals.last().unwrap_or(first);
+    block_range(runs, &dom, |r| {
+        dom.order
+            .get(&r.node)
+            .is_some_and(|n| (first..=last).contains(n))
+    })
 }
 
 /// The first and last selectable chars (document order) of the runs `keep` accepts.
@@ -962,6 +1075,7 @@ impl View {
 
     /// Removes the selection of the page and of every frame's document.
     pub fn clear_selection(&mut self) {
+        self.selection_release(PointerButton::Primary);
         self.set_selection_target(None, None);
     }
 
@@ -998,11 +1112,14 @@ impl View {
         }
         let new_page = shown(page.selection);
         let new_frames = page.subframes.has_selection();
-        let repaint = old_page != new_page
-            || old_frames != new_frames
-            || (changed && (old_frames || new_frames));
+        if let Some(mode) = &mut page.browsing {
+            *mode = Browsing::default();
+        }
+        // An existing highlight can grow, shrink or reverse without
+        // ever passing through a collapsed range.
+        let repaint = changed
+            && (page.browsing.is_some() || old_page || new_page || old_frames || new_frames);
         if repaint {
-            page.apply_selection_marks();
             page.rebuild_paint(scroll_y);
             self.counters.display_list_builds += 1;
             self.invalidate_frame();
@@ -1018,11 +1135,11 @@ impl View {
         y: f32,
         button: PointerButton,
         target: Option<&crate::pointer::Target>,
+        extend: bool,
     ) {
         if button != PointerButton::Primary {
             return;
         }
-        let clicks = self.click_count();
         let scroll_y = self.scroll_y;
         let size = self.viewport.css_size();
         let inside = x.is_finite()
@@ -1038,6 +1155,17 @@ impl View {
                 .as_ref()
                 .map(|f| (t.element, t.local, f.path.as_slice()))
         });
+        // An explicitly cleared range breaks a multi-click selection.
+        // Leave the physical click count intact for forms and DOM events.
+        let previous = self.page.as_ref().and_then(|page| match frame {
+            Some((_, _, path)) => page.subframes.selection_at_path(path),
+            None => page.selection,
+        });
+        let clicks = if extend || previous.is_none() {
+            1
+        } else {
+            self.click_count()
+        };
         let mut picked: Option<(Option<Vec<NodeId>>, Selection)> = None;
         if inside
             && !in_field
@@ -1053,11 +1181,25 @@ impl View {
                     .map(|sel| (None, sel)),
             };
         }
+        if extend
+            && let Some((path, sel)) = &mut picked
+            && let Some(old) = previous
+            && let Some(page) = &self.page
+        {
+            let doc = path
+                .as_deref()
+                .and_then(|path| page.subframes.frame_at(path))
+                .map_or(&page.document, |f| f.document());
+            *sel = extend_drag(doc, old, None, *sel);
+        }
         self.sel_input.dragging = picked.is_some();
         let (path, sel) = match &picked {
             Some((path, sel)) => (path.clone(), Some(*sel)),
             None => (None, None),
         };
+        self.sel_input.unit = sel
+            .filter(|s| !extend && !s.is_collapsed())
+            .map(|s| (clicks, s));
         self.sel_input.frame_drag = path.clone();
         self.set_selection_target(path.as_deref(), sel);
     }
@@ -1066,12 +1208,15 @@ impl View {
     /// started in a frame's document stops extending when the pointer leaves that frame (a
     /// documented simplification).
     pub(crate) fn selection_drag(&mut self, x: f32, y: f32) {
+        let previous = self.sel_input.edge.take();
         if !self.sel_input.dragging || !(x.is_finite() && y.is_finite()) {
             return;
         }
         let Some(page) = self.page.as_ref() else {
             return;
         };
+        let unit = self.sel_input.unit;
+        let clicks = unit.map_or(1, |(n, _)| n);
         if let Some(path) = self.sel_input.frame_drag.clone() {
             let Some(target) = self.pointer_target(x, y) else {
                 return;
@@ -1088,31 +1233,75 @@ impl View {
             let Some(current) = page.subframes.selection_at_path(&path) else {
                 return;
             };
-            let Some(to) = page.subframes.pick_selection_at(&path, (px, py), false, 1) else {
+            let Some(to) = page
+                .subframes
+                .pick_selection_at(&path, (px, py), false, clicks)
+            else {
                 return;
             };
-            self.set_selection_target(
-                Some(&path),
-                Some(Selection {
-                    anchor: current.anchor,
-                    focus: to.focus,
-                }),
-            );
+            let Some(frame) = page.subframes.frame_at(&path) else {
+                return;
+            };
+            let next = extend_drag(frame.document(), current, unit, to);
+            self.set_selection_target(Some(&path), Some(next));
             return;
         }
         let Some(current) = page.selection else {
             return;
         };
-        let Some(to) = page.pick_selection(self.scroll_y, x, y, false, 1) else {
+        let Some(to) = page.pick_selection(self.scroll_y, x, y, false, clicks) else {
             return;
         };
-        self.set_selection_target(
-            None,
-            Some(Selection {
-                anchor: current.anchor,
-                focus: to.focus,
-            }),
-        );
+        let next = extend_drag(&page.document, current, unit, to);
+        self.set_selection_target(None, Some(next));
+        let size = self.viewport.css_size();
+        if !self.hidden
+            && (0.0..size.width).contains(&x)
+            && (0.0..size.height).contains(&y)
+            && edge_step(y, size.height).is_some()
+        {
+            if previous.is_none() {
+                self.wake();
+            }
+            self.sel_input.edge = Some(EdgeScroll {
+                x,
+                y,
+                due: previous.and_then(|s| s.due),
+            });
+        }
+    }
+
+    /// Auto-scroll only a top-document text drag inside the vertical
+    /// edge bands. One step per pump, even after a delayed wakeup.
+    pub(crate) fn selection_tick(&mut self, now: Instant) -> Option<Instant> {
+        let edge = self.sel_input.edge.take()?;
+        let size = self.viewport.css_size();
+        if self.hidden
+            || self.page.as_ref()?.selection.is_none()
+            || edge.x >= size.width
+            || edge.y >= size.height
+        {
+            return None;
+        }
+        let delta = edge_step(edge.y, size.height)?;
+        let (x, y) = (edge.x, edge.y);
+        let due = edge.due;
+        self.sel_input.edge = Some(edge);
+        if let Some(due) = due {
+            if now < due {
+                return Some(due);
+            }
+            let before = self.scroll_y;
+            self.scroll_page_by(delta);
+            if before == self.scroll_y {
+                self.sel_input.pause_scroll();
+                return None;
+            }
+            self.selection_drag(x, y);
+        }
+        let wake = now.checked_add(crate::script_loop::FRAME_INTERVAL)?;
+        self.sel_input.edge.as_mut()?.due = Some(wake);
+        Some(wake)
     }
 
     /// Count primary presses even when a listener cancels selection or focus.
@@ -1140,12 +1329,20 @@ impl View {
     pub(crate) fn selection_release(&mut self, button: PointerButton) {
         if button == PointerButton::Primary {
             self.sel_input.dragging = false;
+            self.sel_input.unit = None;
+            self.sel_input.pause_scroll();
             self.sel_input.frame_drag = None;
         }
     }
 
     /// Ctrl or Meta + A and + C. Returns whether the key was taken.
     pub(crate) fn selection_key(&mut self, key: Key, modifiers: Modifiers) -> bool {
+        if self.caret_browsing()
+            && self.frame_key_target().is_none()
+            && self.caret_key(key, modifiers)
+        {
+            return true;
+        }
         if !(modifiers.ctrl || modifiers.meta) || modifiers.alt || modifiers.shift {
             return false;
         }
