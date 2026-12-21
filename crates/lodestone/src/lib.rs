@@ -3324,11 +3324,7 @@ impl View {
                     .compositor_scrollable()
                     .then(|| page.compositor_key_box())
                     .flatten(),
-                keys_taken: page
-                    .document
-                    .focus()
-                    .map(|n| forms::taken_keys(&page.document, n))
-                    .unwrap_or_default(),
+                keys_taken: page.keys_taken(),
                 glide: page.smooth.glide,
                 box_glide: page.smooth.box_glide,
             });

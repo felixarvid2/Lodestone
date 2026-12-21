@@ -174,7 +174,8 @@ of M5.
   arrows, PageUp, PageDown, Home and End, a drop-down's arrows, a check box's or button's
   Space; a read-only field counts as an editable one), the shell sends those to the view
   (`KeyScroll::taken_by`) and the others to the thread as above, so PageDown in a text field
-  glides the page there. A field in a frame still keeps all its keys on the view.
+  glides the page there; a control focused in a frame takes the same keys and lets the rest
+  through to the frame's scroll layer (`Page::keys_taken`).
 - **Script glides**: with `View::set_compositor_glides` on (the shell turns it on with the GPU
   compositor), a smooth scroll of the page that script asks for while the page may scroll on
   the compositor is not animated by the view: `PaintSnapshot::glide` carries a count and the

@@ -633,6 +633,22 @@ impl Page {
         ))
     }
 
+    /// The scroll keys the focused element takes itself (`PaintSnapshot::keys_taken`): a form
+    /// control's ([`crate::forms::taken_keys`]), in this document or a frame's (whose controls
+    /// take the same keys, `frame_control_key` and `frame_form_key`).
+    pub(crate) fn keys_taken(&self) -> crate::ScrollKeys {
+        if let Some(n) = self.document.focus() {
+            return crate::forms::taken_keys(&self.document, n);
+        }
+        self.subframes
+            .focused_position()
+            .and_then(|(path, node)| {
+                let doc = self.subframes.frame_at(&path)?.document();
+                Some(crate::forms::taken_keys(doc, node))
+            })
+            .unwrap_or_default()
+    }
+
     /// No frame has the focus, the document is not in design mode and no script listener may
     /// cancel `keydown` or `keypress`.
     fn keys_free(&self) -> bool {

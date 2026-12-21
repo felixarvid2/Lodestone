@@ -955,8 +955,8 @@ fn scroll_keys_may_go_to_the_compositor_without_focus_or_key_listeners() {
         settle(&mut v);
         assert_eq!(v.paint_snapshot().expect("a page").key_page, None);
         // A frame's document focused by a press (or a link in it) sends them to the frame's
-        // scroll layer: PageDown there is 90% of the frame. Not with a field focused in it, nor
-        // when a listener of the frame's context may cancel them.
+        // scroll layer: PageDown there is 90% of the frame; a field focused in it keeps its own
+        // keys (`keys_taken`). Not when a listener of the frame's context may cancel them.
         let framed = |doc: &str| {
             format!(
                 "<body style='margin:0'><iframe srcdoc=\"<body style='margin:0'>{doc}\
@@ -979,10 +979,10 @@ fn scroll_keys_may_go_to_the_compositor_without_focus_or_key_listeners() {
                 false,
             ),
             (
-                "a field",
+                "a field (its own keys aside)",
                 false,
                 "<input style='display:block;height:50px;border:0;padding:0'>",
-                false,
+                true,
             ),
         ] {
             let (mut v, _) = load(scripting, &framed(doc));
@@ -999,6 +999,16 @@ fn scroll_keys_may_go_to_the_compositor_without_focus_or_key_listeners() {
                 true => assert_eq!(s.key_box, Some((layer.expect(what), 90.0)), "{what}"),
                 false => assert_eq!(s.key_box, None, "{what}"),
             }
+            assert_eq!(
+                s.keys_taken,
+                lodestone::ScrollKeys {
+                    arrows: doc.contains("<input"),
+                    space: doc.contains("<input"),
+                    ends: doc.contains("<input"),
+                    pages: false,
+                },
+                "{what}"
+            );
         }
     });
 }
