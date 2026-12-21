@@ -42,6 +42,35 @@ cargo run -p lode-shell -- --isolated --remote-frames --allow-network --gpu --wi
   script state. Link destination and page title remain untrusted. A gesture
   does not authenticate which link was under the pointer.
 
+## System fonts in isolated Linux processes
+
+Without `--system-fonts` the broker does no font discovery. With the flag,
+before opening a page, it takes one snapshot under `/usr/share/fonts`.
+It considers at most 4096 entries down to six levels. The directories and
+files must be root-owned and public, with no group or other write bits.
+The broker skips links, non-regular files and private directories. It takes
+only TTF, OTF, TTC or OTC files with a matching font signature. It prioritizes
+common named faces and regular faces with wide script coverage. It reads
+at most 32 MiB in total, including rejected reads, and sends up to 64 files.
+The snapshot is fixed for the lifetime of the window, across tabs, reloads
+and delegated renderers. Fonts installed by individual users are excluded.
+
+After the sandbox handshake and before Open the broker can send one
+FontSet packet and wait up to five seconds for FontsReceived. The length
+list must be nonempty and sum exactly to the payload size. Paths, names
+of files and handles do not cross the pipe. A renderer cannot request
+more data. Inside the sandbox, the engine registers up to 64 faces in a
+memory-only collection. TTC faces count individually. The same bytes back
+named matches and character fallback. The renderer never needs a filesystem
+exception. If discovery finds nothing, the host warns and uses the bundled
+faces. Even this limited set can be observed through text metrics, so
+enable it only when needed. Each renderer can hold its own copy.
+
+The isolated process test `isolated_named_fonts_use_only_the_supplied_snapshot`
+uses a repository fixture for pixel comparisons. Run a local page with
+`--isolated --system-fonts --events --png output.png` to see the file count
+and byte total selected on a specific machine.
+
 ## Tabs in isolated windows
 
 Ctrl+T or the plus button opens a new tab with a built-in local start page.
@@ -306,7 +335,7 @@ Changing the locked origin during frame navigation, delegating an owner's
 CSP, perspective transforms, partial coverage and blending, touch capture,
 cross-process restoration of script state and complete structured cloning remain open. Script
 cannot grant keyboard routing to a different process. GPU
-presentation still rasterizes and combines frames on the CPU. System fonts,
+presentation still rasterizes and combines frames on the CPU. Private fonts,
 authenticated requests, POST, benchmarking and non-Linux sandboxes are
 outside this mode. Further independent review is needed before general
 browsing or enabling scripts in Ferrite.

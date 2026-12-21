@@ -238,6 +238,22 @@ impl Engine {
         } else {
             FontContext::with_bundled_fonts()
         };
+        Self::with_fonts(config, fonts)
+    }
+
+    /// Use a host-supplied snapshot instead of platform discovery. A
+    /// sandboxed host can transfer public font bytes without exposing paths.
+    /// The normal system font opt-in still applies.
+    pub fn with_font_data(config: EngineConfig, files: Vec<Vec<u8>>) -> Engine {
+        let fonts = if config.system_fonts && !files.is_empty() {
+            FontContext::with_font_data(files)
+        } else {
+            FontContext::with_bundled_fonts()
+        };
+        Self::with_fonts(config, fonts)
+    }
+
+    fn with_fonts(config: EngineConfig, fonts: FontContext) -> Engine {
         Engine {
             config,
             fonts: Arc::new(fonts),

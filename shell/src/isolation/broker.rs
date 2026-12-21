@@ -31,6 +31,7 @@ impl Source {
 }
 #[derive(Clone)]
 pub(super) struct Settings {
+    pub(super) fonts: std::sync::Arc<[Vec<u8>]>,
     pub(super) remote: bool,
     pub(super) executable: std::path::PathBuf,
     pub(super) size: Size,
@@ -64,7 +65,7 @@ impl Site {
         } else {
             None
         };
-        let renderer = Process::spawn(&settings.executable, &["--renderer-process"])?;
+        let mut renderer = Process::spawn(&settings.executable, &["--renderer-process"])?;
         if settings.events {
             eprintln!(
                 "renderer sandbox: seccomp active, Landlock {}",
@@ -74,6 +75,16 @@ impl Site {
                     "unavailable"
                 }
             );
+        }
+        if !settings.fonts.is_empty() {
+            let sizes = settings.fonts.iter().map(|f| f.len() as u32).collect();
+            let reply = renderer.exchange(
+                (Message::FontSet(sizes), settings.fonts.concat()),
+                Instant::now() + Duration::from_secs(5),
+            )?;
+            if !matches!(reply, (Message::FontsReceived, _)) {
+                return Err(invalid());
+            }
         }
         Ok(Self {
             renderer,

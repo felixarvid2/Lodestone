@@ -8,8 +8,8 @@
 
 use crate::{FIRST_DYNAMIC_FONT_ID, Face, FontId, FontQuery};
 use fontique::{
-    Attributes, Blob, Collection, CollectionOptions, FallbackKey, FontInfo, FontStyle, FontWeight,
-    FontWidth, QueryStatus, Script, SourceCache, SourceKind,
+    Attributes, Blob, Collection, CollectionOptions, FallbackKey, FamilyId, FontInfo, FontStyle,
+    FontWeight, FontWidth, QueryStatus, Script, SourceCache, SourceKind,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -33,6 +33,8 @@ struct Loaded {
 
 struct Inner {
     collection: Collection,
+    // In-memory collections have no platform fallback database.
+    supplied: Vec<FamilyId>,
     cache: SourceCache,
     /// `(source id, index in file)` to the loaded slot (`None`: skipped).
     by_source: HashMap<(u64, u32), Option<u16>>,
@@ -65,6 +67,44 @@ impl SystemFonts {
         SystemFonts::new(collection, max_faces, max_file_bytes)
     }
 
+    /// An explicit snapshot. No platform discovery, file paths or mmap.
+    pub(crate) fn from_memory(files: Vec<Vec<u8>>) -> SystemFonts {
+        let mut collection = Collection::new(CollectionOptions {
+            shared: false,
+            system_fonts: false,
+        });
+        let mut supplied = Vec::new();
+        let mut remaining = MAX_FONT_FILE_BYTES;
+        let mut faces = MAX_SYSTEM_FACES;
+        for data in files.into_iter().take(MAX_SYSTEM_FACES) {
+            if data.is_empty() || data.len() as u64 > remaining {
+                continue;
+            }
+            // Bound collection expansion before passing a TTC to fontique.
+            let count = if data.starts_with(b"ttcf") {
+                let Some(count) = data.get(8..12) else {
+                    continue;
+                };
+                u32::from_be_bytes(count.try_into().unwrap()) as usize
+            } else {
+                1
+            };
+            if count == 0 || count > faces {
+                continue;
+            }
+            faces -= count;
+            remaining -= data.len() as u64;
+            for (id, _) in collection.register_fonts(Blob::new(Arc::new(data)), None) {
+                if !supplied.contains(&id) {
+                    supplied.push(id);
+                }
+            }
+        }
+        let mut fonts = SystemFonts::new(collection, MAX_SYSTEM_FACES, MAX_FONT_FILE_BYTES);
+        fonts.inner.get_mut().unwrap().supplied = supplied;
+        fonts
+    }
+
     /// Only the fonts in the given directories (or files).
     pub(crate) fn from_paths(
         paths: &[PathBuf],
@@ -83,6 +123,7 @@ impl SystemFonts {
         SystemFonts {
             inner: Mutex::new(Inner {
                 collection,
+                supplied: Vec::new(),
                 cache: SourceCache::default(),
                 by_source: HashMap::new(),
                 names: HashMap::new(),
@@ -243,10 +284,13 @@ impl SystemFonts {
         let mut best: Option<(Blob<u8>, u32)> = None;
         {
             let Inner {
-                collection, cache, ..
+                collection,
+                cache,
+                supplied,
+                ..
             } = &mut *inner;
             let mut q = collection.query(cache);
-            q.set_families(std::iter::empty::<&str>());
+            q.set_families(supplied.iter().copied());
             q.set_attributes(Attributes {
                 width: FontWidth::NORMAL,
                 style: if query.italic {
