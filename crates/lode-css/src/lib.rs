@@ -1494,6 +1494,73 @@ impl BaselineSource {
     }
 }
 
+/// `dominant-baseline` (CSS Inline Layout 3 §4.1; inherited): the baseline type used to align
+/// the box's contents (its text and inline-level child boxes). `auto` is `alphabetic` in
+/// horizontal writing modes and in vertical writing modes with `text-orientation: sideways`, and
+/// `central` in vertical writing modes otherwise.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum DominantBaseline {
+    #[default]
+    Auto,
+    TextBottom,
+    Alphabetic,
+    Ideographic,
+    Middle,
+    Central,
+    Mathematical,
+    Hanging,
+    TextTop,
+}
+
+impl DominantBaseline {
+    pub fn to_css(self) -> &'static str {
+        match self {
+            DominantBaseline::Auto => "auto",
+            DominantBaseline::TextBottom => "text-bottom",
+            DominantBaseline::Alphabetic => "alphabetic",
+            DominantBaseline::Ideographic => "ideographic",
+            DominantBaseline::Middle => "middle",
+            DominantBaseline::Central => "central",
+            DominantBaseline::Mathematical => "mathematical",
+            DominantBaseline::Hanging => "hanging",
+            DominantBaseline::TextTop => "text-top",
+        }
+    }
+}
+
+/// `alignment-baseline` (CSS Inline Layout 3 §4.2.2; not inherited): the baseline of the box
+/// that is aligned with the corresponding baseline of its parent. `baseline` uses the dominant
+/// baseline choice of the parent.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum AlignmentBaseline {
+    #[default]
+    Baseline,
+    TextBottom,
+    Alphabetic,
+    Ideographic,
+    Middle,
+    Central,
+    Mathematical,
+    Hanging,
+    TextTop,
+}
+
+impl AlignmentBaseline {
+    pub fn to_css(self) -> &'static str {
+        match self {
+            AlignmentBaseline::Baseline => "baseline",
+            AlignmentBaseline::TextBottom => "text-bottom",
+            AlignmentBaseline::Alphabetic => "alphabetic",
+            AlignmentBaseline::Ideographic => "ideographic",
+            AlignmentBaseline::Middle => "middle",
+            AlignmentBaseline::Central => "central",
+            AlignmentBaseline::Mathematical => "mathematical",
+            AlignmentBaseline::Hanging => "hanging",
+            AlignmentBaseline::TextTop => "text-top",
+        }
+    }
+}
+
 /// `vertical-align` (CSS 2.1 §10.8.1; not inherited). `Length` is the computed
 /// `<length>` / `<percentage>` (a percentage is of the element's own `line-height`), raising the
 /// box when positive and lowering it when negative.
@@ -3506,6 +3573,13 @@ pub struct ComputedStyle {
     /// `baseline-source` (CSS Inline Layout 3 §4.2.1, not inherited): the baseline of an
     /// inline-level box's contents used to align the box in its line.
     pub baseline_source: BaselineSource,
+    /// `alignment-baseline` (CSS Inline Layout 3 §4.2.2, not inherited): the baseline of an
+    /// inline box aligned with the corresponding baseline of its parent (`baseline` uses the
+    /// parent's dominant baseline).
+    pub alignment_baseline: AlignmentBaseline,
+    /// `dominant-baseline` (CSS Inline Layout 3 §4.1, inherited): the baseline used to align
+    /// the box's contents.
+    pub dominant_baseline: DominantBaseline,
     pub list_style_type: ListStyleType,
     pub list_style_image: Option<Arc<str>>,
     /// The computed `image-set()` of `list-style-image` when it is one, for serialization;
@@ -4121,6 +4195,8 @@ impl Default for ComputedStyle {
             text_indent_each_line: false,
             vertical_align: VerticalAlign::Baseline,
             baseline_source: BaselineSource::Auto,
+            alignment_baseline: AlignmentBaseline::Baseline,
+            dominant_baseline: DominantBaseline::Auto,
             list_style_type: ListStyleType::Disc,
             list_style_image: None,
             list_style_image_set: None,

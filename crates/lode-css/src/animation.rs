@@ -1787,11 +1787,11 @@ fn view_spans(
             state.range_y,
         )
     };
-    if range <= 0.0
-        || !range.is_finite()
+    if !range.is_finite()
+        || range <= 0.0
         || !offset.is_finite()
-        || port_len <= 0.0
         || !port_len.is_finite()
+        || port_len <= 0.0
         || !subj_len.is_finite()
         || !port_start.is_finite()
         || !subj_start.is_finite()

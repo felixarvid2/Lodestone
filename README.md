@@ -241,7 +241,15 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   has no `scripting`, `update` or `display-mode` features. See the roadmap for the full list.
 - Layout: `baseline-source: auto | first | last` picks the first or last baseline of an
   `inline-block`, `inline-flex`, `inline-grid` or `inline-table` box for alignment in its line
-  (`auto`: the last line for an inline-block, the first baseline otherwise). Floats are placed
+  (`auto`: the last line for an inline-block, the first baseline otherwise).
+  `alignment-baseline` (not inherited, initial `baseline`) and `dominant-baseline` (inherited,
+  initial `auto`) align the matching `<baseline-metric>` baseline of an inline box or atomic
+  inline with its parent's (`middle`/`mathematical` use the x-middle, `central` the content
+  area midpoint, `hanging` the 0.6em fallback, `ideographic` text-under; the legacy SVG aliases
+  `text-before-edge`/`text-after-edge` are not supported; `vertical-align` does not reset
+  `alignment-baseline`, and its `text-top`/`text-bottom`/`middle` keywords keep their CSS 2.1
+  offsets while `alignment-baseline` is `baseline`; `vertical-align: baseline`, `sub`, `super`
+  and lengths align to the parent's dominant baseline). Floats are placed
   (`float: left | right` for block boxes, at most 128 per block formatting
   context), lines are shortened around them (also in nested blocks), boxes that establish a block
   formatting context are narrowed to fit beside them and are as tall as the floats they contain

@@ -281,6 +281,7 @@ fn splittable(b: &LayoutBox, depth: usize) -> bool {
 /// whether the content ends with a forced and / or avoided break after it (a `break-after` on
 /// the last child, or in its subtree under its `break-inside`), so that the next sibling
 /// outside the box starts a new column or avoids a break.
+#[allow(clippy::too_many_arguments)]
 fn collect(
     lines: &[LineBox],
     children: &[LayoutBox],
