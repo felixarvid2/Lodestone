@@ -143,8 +143,32 @@ def news(b):
     b.expect("document.title.startsWith('News |')")
 
 
+def shop(b):
+    # The published sample has no cart backend. Observe the requested
+    # quantity at the boundary of the actual product button.
+    b.open("/041.html")
+    b.expect("document.querySelector('section h1').textContent", "Shop item template")
+    b.expect("document.querySelector('section h1 + div span:last-child').textContent", "$40.00")
+    b.evaluate("""(() => {
+        const input = document.getElementById("inputQuantity");
+        input.value = "";
+        input.nextElementSibling.addEventListener("click", () => {
+            window.requestedQuantity = input.value;
+        });
+    })()""")
+    if b.chrome:
+        b.client.mouse.wheel(0, 360)
+        b.client.wait_for_timeout(120)
+    else:
+        b.client.call("/lode/wheel", {"delta": 360})
+    b.click("#inputQuantity")
+    b.text("3")
+    b.click("#inputQuantity + button")
+    b.expect("window.requestedQuantity", "3")
+
+
 def run(browser):
-    for case in (documentation, search_menu, form, news):
+    for case in (documentation, search_menu, form, news, shop):
         case(browser)
         print(f"PASS {case.__name__}", flush=True)
 

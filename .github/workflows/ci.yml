@@ -258,6 +258,12 @@ jobs:
         run: python -B tests/sites/interactions.py target/release/lode-webdriver
       - name: Replay 100 pages and check per-page results
         run: python -B tests/sites/run.py target/release/lode-webdriver
+      - name: Replay screenshots, input and workflows under Linux seccomp
+        run: |
+          cargo test --locked --release -p lode-shell --test isolated --no-run --message-format=json > "$RUNNER_TEMP/isolated.jsonl"
+          test_binary=$(jq -ser '[.[] | select(.target.name=="isolated" and .executable!=null) | .executable] | select(length==1) | .[0]' "$RUNNER_TEMP/isolated.jsonl")
+          python -B tests/sites/isolated.py --shell target/release/lode-shell \
+            --webdriver target/release/lode-webdriver --test-binary "$test_binary"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

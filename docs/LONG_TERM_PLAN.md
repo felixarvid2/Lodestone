@@ -140,8 +140,8 @@ bitmaps with `--gpu`. Other hosts still run in one process.
 - Fuzzing extended to the network parsers and the IPC layer.
 
 Milestone **M5, modern sites**: common news, documentation and shop sites render and work with
-scripts, in a sandboxed renderer. Estimated February to April 2027 (see
-[Pace and timeline](#pace-and-timeline)).
+scripts, in a sandboxed renderer. [M5 verification](M5_VERIFICATION.md) records
+98/100 usable local pages on Linux and the limits of that result.
 
 ### G. Conformance (continuous)
 
