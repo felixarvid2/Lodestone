@@ -403,6 +403,9 @@ impl Page {
         }
         let mut reading = false;
         match cmd {
+            Message::Find(action) if self.embedded.is_none() => {
+                crate::find::apply(&mut self.view, action);
+            }
             Message::FitReading if self.embedded.is_none() && !self.full => {
                 reading = self.view.fit_reading();
             }
@@ -533,6 +536,7 @@ impl Page {
         });
         Ok((
             Message::Update {
+                find: crate::find::count(&self.view),
                 title,
                 events,
                 next_ms,

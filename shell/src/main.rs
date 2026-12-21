@@ -10,6 +10,7 @@
 
 mod bench;
 mod cli;
+mod find;
 mod gpu;
 mod isolation;
 mod timings;

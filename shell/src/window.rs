@@ -83,6 +83,7 @@ struct Shared {
 
 /// What the view had to say after a batch of operations (what `sync_events` reads).
 struct Report {
+    find: Option<lode_ipc::FindCount>,
     next_wakeup: Option<Instant>,
     title: String,
     events: Vec<ViewEvent>,
@@ -94,6 +95,7 @@ impl Report {
     fn of(view: &mut View) -> Report {
         let status = view.pump(Instant::now());
         Report {
+            find: crate::find::count(view),
             next_wakeup: status.next_wakeup,
             title: view.title().unwrap_or_default(),
             events: view.drain_events(),
@@ -394,6 +396,7 @@ fn show(mut view: WindowView, options: &crate::Options) -> Result<(), String> {
         }))
     });
     let mut app = App {
+        find: Default::default(),
         proxy: event_loop.create_proxy(),
         view,
         print_events: options.events,
@@ -430,6 +433,7 @@ fn cpu_presenter(window: &Arc<Window>) -> Result<Presenter, String> {
 }
 
 struct App {
+    find: crate::find::Dialog,
     proxy: winit::event_loop::EventLoopProxy<Wake>,
     view: WindowView,
     next_wakeup: Option<Instant>,
@@ -488,7 +492,9 @@ impl App {
     }
 
     fn apply_report(&mut self, report: Report) {
+        self.find.report(report.find);
         let Report {
+            find: _,
             next_wakeup,
             title,
             events,
@@ -990,8 +996,21 @@ impl ApplicationHandler<Wake> for App {
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if let Some(gfx) = &self.gfx {
+            let (handled, action) =
+                self.find
+                    .handle(event_loop, &gfx.window, self.modifiers, id, &event);
+            if let Some(action) = action {
+                self.view.post(move |v| crate::find::apply(v, action));
+                self.sync_events();
+            }
+            if handled {
+                return;
+            }
+        }
         match event {
+            WindowEvent::Focused(false) => self.modifiers = ModifiersState::empty(),
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => self.resize(size),
             WindowEvent::ScaleFactorChanged { .. } => {

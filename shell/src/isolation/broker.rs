@@ -129,6 +129,7 @@ pub(super) struct Session {
     settings: Settings,
     recovered: bool,
     pub(super) pending: bool,
+    pub(super) find: Option<lode_ipc::FindCount>,
     pub(super) title: String,
     pub(super) next: Option<Duration>,
 }
@@ -142,6 +143,7 @@ impl Session {
             recovered: false,
             title: String::new(),
             pending: false,
+            find: None,
             next: None,
         };
         if let Err(e) = s.start() {
@@ -204,6 +206,7 @@ impl Session {
     }
     fn update(&mut self, reply: Message, user_click: bool) -> io::Result<()> {
         let Message::Update {
+            find,
             title,
             events,
             next_ms,
@@ -246,6 +249,7 @@ impl Session {
         }
         self.title = title;
         self.pending = pending;
+        self.find = find;
         for line in events.lines() {
             eprintln!("{}", clean(line));
         }

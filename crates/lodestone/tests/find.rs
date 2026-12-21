@@ -406,3 +406,22 @@ fn a_navigation_drops_the_find() {
     assert_eq!(v.find_next(), FindResult::default());
     assert_eq!(count(&mut v, is_orange) + count(&mut v, is_yellow), 0);
 }
+
+#[test]
+fn current_result_distinguishes_an_empty_search_from_a_closed_one() {
+    let mut v = view(&page("<p>fish fish</p>"));
+    assert_eq!(v.current_find(), None);
+    v.find("missing", opts());
+    assert_eq!(v.current_find(), Some(result(0, None)));
+    v.find("fish", opts());
+    v.find_next();
+    assert_eq!(v.current_find(), Some(result(2, Some(1))));
+    v.stop_finding();
+    assert_eq!(v.current_find(), None);
+    v.find("fish", opts());
+    v.load_html(
+        &page("<p>fish</p>"),
+        Url::parse("https://elsewhere.test/").unwrap(),
+    );
+    assert_eq!(v.current_find(), None);
+}

@@ -289,8 +289,8 @@ fn service_rejects_foreign_requests_even_without_a_broker() {
 fn renderer_rejects_truncated_or_oversized_packets() {
     use lode_ipc::{Message, receive};
     for packet in [
-        &b"LD\0\x04\xff\xff\xff\xff"[..],
-        &b"LD\0\x04\x06\0\0\0\0\0\0\0\"Ti"[..],
+        &b"LD\0\x05\xff\xff\xff\xff"[..],
+        &b"LD\0\x05\x06\0\0\0\0\0\0\0\"Ti"[..],
     ] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_lode-shell"))
             .arg("--renderer-process")
@@ -1169,4 +1169,36 @@ fn reading_mode_matches_manual_reflow_in_both_process_models() {
     for path in [png, html] {
         fs::remove_file(path).unwrap();
     }
+}
+
+#[test]
+fn find_is_not_page_input_and_does_not_query_remote_renderers() {
+    use lode_ipc::{Find, Message};
+    let child = fixture("<p>oak</p>".into());
+    let top = fixture(format!(
+        "<title>safe</title><input autofocus><p>Oak oakwood oak</p><script>for (const name of ['keydown','keyup','beforeinput','input']) addEventListener(name,()=>document.title='leaked')</script>{}",
+        embed(&child, "")
+    ));
+    let mut s = remote(top);
+    advance(&mut s);
+    let search = |case_sensitive, whole_word| {
+        Message::Find(Find::Set {
+            query: "oak".into(),
+            case_sensitive,
+            whole_word,
+        })
+    };
+    s.step(search(false, false)).unwrap();
+    assert_eq!(s.find, Some((1, 3)));
+    s.step(Message::Find(Find::Previous)).unwrap();
+    assert_eq!(s.find, Some((3, 3)));
+    s.step(Message::Find(Find::Next)).unwrap();
+    assert_eq!(s.find, Some((1, 3)));
+    s.step(search(false, true)).unwrap();
+    assert_eq!(s.find.unwrap().1, 2);
+    s.step(search(true, true)).unwrap();
+    assert_eq!(s.find, Some((1, 1)));
+    s.step(Message::Find(Find::Close)).unwrap();
+    assert_eq!(s.find, None);
+    assert_eq!(s.title, "safe");
 }
