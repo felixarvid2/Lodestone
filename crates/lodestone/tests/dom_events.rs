@@ -898,6 +898,52 @@ fn scroll_keys_may_go_to_the_compositor_without_focus_or_key_listeners() {
         click_at(&mut v, 10.0, 10.0);
         settle(&mut v);
         assert_eq!(v.paint_snapshot().expect("a page").key_page, None);
+        // A frame's document focused by a press (or a link in it) sends them to the frame's
+        // scroll layer: PageDown there is 90% of the frame. Not with a field focused in it, nor
+        // when a listener of the frame's context may cancel them.
+        let framed = |doc: &str| {
+            format!(
+                "<body style='margin:0'><iframe srcdoc=\"<body style='margin:0'>{doc}\
+                 <div style='height:600px'></div>\" style='display:block;border:0;\
+                 width:200px;height:100px'></iframe>{long}"
+            )
+        };
+        for (what, scripting, doc, layered) in [
+            (
+                "the document",
+                false,
+                "<p style='margin:0;height:50px'>x</p>",
+                true,
+            ),
+            (
+                "a listener that may cancel keydown",
+                true,
+                "<p style='margin:0;height:50px'>x</p>\
+                 <script>addEventListener('keydown', e => {})</script>",
+                false,
+            ),
+            (
+                "a field",
+                false,
+                "<input style='display:block;height:50px;border:0;padding:0'>",
+                false,
+            ),
+        ] {
+            let (mut v, _) = load(scripting, &framed(doc));
+            settle(&mut v);
+            click_at(&mut v, 10.0, 10.0);
+            settle(&mut v);
+            let s = v.paint_snapshot().expect("a page");
+            assert_eq!(s.key_page, None, "{what}");
+            let layer = s.list.items.iter().find_map(|i| match i {
+                lode_paint::DisplayItem::PushScroll { scroll } => Some(scroll.node),
+                _ => None,
+            });
+            match layered {
+                true => assert_eq!(s.key_box, Some((layer.expect(what), 90.0)), "{what}"),
+                false => assert_eq!(s.key_box, None, "{what}"),
+            }
+        }
     });
 }
 

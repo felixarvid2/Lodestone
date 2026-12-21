@@ -164,7 +164,11 @@ of M5.
   the compositor, only a control or editable element does, for its caret). The shell sends the
   keys to `CompositorThread::key_scroll_box`: the first box from it outwards that can move
   glides (as a smooth wheel over it would; what it cannot take is dropped) and past their ends
-  the page glides; Home and End move only that box.
+  the page glides; Home and End move only that box. With a frame's document focused (an
+  element of it or the document a press focused), the keys go to the innermost of its boxes
+  around the element, else to the frame's own scroll layer, by the same rules in that document
+  (`FrameDoc::compositor_key_box`; a listener of the frame's own context that may cancel
+  `keydown` or `keypress` keeps them on the view, since the frame's context gets its keys).
 - **The scrollbar thumb**: the shell's overlay scrollbars would make every long page depend on
   the offset. When the viewport's bar (the last one painted) is unclipped and has a transparent
   track, `PaintSnapshot::thumb` names its items and how far it moves per pixel of scroll. The

@@ -1066,6 +1066,26 @@ impl FrameSet {
     }
 
     /// The frame document at `path` (the iframes from the page down).
+    /// The scroll layer the scroll keys move on a compositor with the frame document at `path`
+    /// focused (an element of it, or the document a press focused), and the CSS px of
+    /// PageDown there ([`FrameDoc::compositor_key_box`]). `own` is the scroll layer node of the
+    /// frame at `path[0]` (`None`: it is no scroll layer, and neither is anything in it).
+    pub(crate) fn compositor_key_box(
+        &self,
+        path: &[NodeId],
+        own: Option<NodeId>,
+    ) -> Option<(NodeId, f32)> {
+        let (first, rest) = path.split_first()?;
+        let doc = self.slots.get(first)?.doc.as_deref()?;
+        let own = own?;
+        match rest.first() {
+            None => doc.compositor_key_box(own),
+            Some(inner) => doc
+                .frames
+                .compositor_key_box(rest, doc.layered.get(inner).copied()),
+        }
+    }
+
     pub(crate) fn frame_at(&self, path: &[NodeId]) -> Option<&FrameDoc> {
         let (first, rest) = path.split_first()?;
         let slot = self.slots.get(first)?;
@@ -3358,6 +3378,41 @@ impl FrameDoc {
             fragment_only: href.starts_with('#'),
             url,
         })
+    }
+
+    /// The scroll layer the scroll keys move on a compositor with this document focused, whose
+    /// own scroll layer is `own`: that of the innermost box the user scrolls around its focused
+    /// element, else its own, when the element lets the keys through (no form control,
+    /// `<summary>` or editable element), every such box is a scroll layer in it, the document
+    /// is not in design mode and no listener of its context may cancel `keydown` or
+    /// `keypress`. With the CSS px of PageDown there.
+    fn compositor_key_box(&self, own: NodeId) -> Option<(NodeId, f32)> {
+        if self.document.design_mode()
+            || self
+                .script
+                .as_ref()
+                .is_some_and(|s| s.blocks_keys(&self.document))
+        {
+            return None;
+        }
+        if let Some(f) = self.document.focus()
+            && (crate::forms::takes_keys(&self.document, f)
+                || crate::details::is_summary_widget(&self.document, f)
+                || self.document.edit_host(f).is_some())
+        {
+            return None;
+        }
+        let chain = self.key_scroll_chain();
+        let layer = match chain.first() {
+            None => own,
+            Some(first) => {
+                if !chain.iter().all(|n| self.layered.contains_key(n)) {
+                    return None;
+                }
+                *self.layered.get(first)?
+            }
+        };
+        Some((layer, self.key_page_px(&chain)))
     }
 
     /// The user-scrollable (vertically) containers around the focused element, innermost first.

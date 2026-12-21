@@ -606,7 +606,19 @@ impl Page {
     /// such box around it is a scroll layer (the view's key chain is the compositor's) and
     /// nothing else stops the keys ([`compositor_keys`](Self::compositor_keys)).
     pub(crate) fn compositor_key_box(&self) -> Option<(NodeId, f32)> {
-        let f = self.document.focus()?;
+        let Some(f) = self.document.focus() else {
+            // A frame's document has the focus: its keys go to its own scroll layers.
+            let path = self
+                .subframes
+                .focused_position()
+                .map(|(path, _)| path)
+                .or_else(|| self.focused_frame.clone())?;
+            if self.document.design_mode() {
+                return None;
+            }
+            let own = self.scroll_layers.get(path.first()?).map(|l| l.node);
+            return self.subframes.compositor_key_box(&path, own);
+        };
         if !self.keys_reach(f) || !self.keys_free() {
             return None;
         }
