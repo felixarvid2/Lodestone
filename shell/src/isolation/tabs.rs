@@ -1,11 +1,13 @@
 //! One independent broker per tab. A wakeup is only a hint to check each
 //! mailbox. Neither an index nor a renderer-supplied ID routes a frame.
+#[path = "queue.rs"]
+mod queue;
 use super::{Command, Session, Settings, Source, Update, css_pointer};
 use lode_ipc::{Input, Message};
+use queue::{Queue, SyncSender};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
-    mpsc::{self, SyncSender},
 };
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -23,7 +25,25 @@ fn blank() -> Source {
 struct Mailbox {
     latest: Mutex<Option<Result<Update, Stopped>>>,
     background: AtomicBool,
-    closed: AtomicBool,
+}
+
+impl Mailbox {
+    fn publish(&self, mut update: Update) -> bool {
+        // Keep an offer if a newer bitmap from this same page
+        // replaces it before the event loop sees the first one.
+        let mut slot = self.latest.lock().unwrap();
+        let mut pending = slot.take();
+        if update.download.is_none()
+            && let Some(Ok(previous)) = pending.as_mut()
+            && previous.page_id == update.page_id
+            && previous.url == update.url
+        {
+            update.download = previous.download.take();
+        }
+        *slot = Some(Ok(update));
+        drop(slot);
+        pending.is_none()
+    }
 }
 
 struct Stopped {
@@ -33,10 +53,10 @@ struct Stopped {
 }
 
 fn wait_for_restart(
-    rx: &mpsc::Receiver<Command>,
+    queue: &Queue<Command>,
     generation: u64,
 ) -> Option<(lode_ipc::Size, Option<lodestone::Url>)> {
-    rx.iter().find_map(|cmd| match cmd {
+    std::iter::from_fn(|| queue.next(None)).find_map(|cmd| match cmd {
         Command::Restart {
             generation: id,
             size,
@@ -47,6 +67,7 @@ fn wait_for_restart(
 }
 
 pub(super) struct Tab {
+    pub(super) renderer: Option<u32>,
     tx: SyncSender<Command>,
     pending_resize: Option<lode_ipc::Size>,
     mailbox: Arc<Mailbox>,
@@ -62,16 +83,18 @@ impl Tab {
         settings: Settings,
         wake: EventLoopProxy<()>,
     ) -> std::io::Result<Self> {
-        let (tx, rx) = mpsc::sync_channel(64);
+        let (tx, rx) = queue::channel();
+        let batch = !settings.remote;
         let mailbox = Arc::new(Mailbox::default());
         let shared = mailbox.clone();
         let worker = std::thread::Builder::new()
             .name("lode-broker".into())
             .spawn(move || {
                 let drive = |session: &mut Session| -> std::io::Result<()> {
-                    while !shared.closed.load(Ordering::Acquire) {
+                    let mut paint = true;
+                    while !rx.closed() {
                         let background = shared.background.load(Ordering::Acquire);
-                        if !background {
+                        if !background && paint {
                             let frame = session.frame()?;
                             let title = if session.zoom == 1. {
                                 session.title.clone()
@@ -79,38 +102,62 @@ impl Tab {
                                 format!("{:.0}% — {}", session.zoom * 100., session.title)
                             };
                             let update = Update {
+                                renderer: session.renderer_id(),
                                 title,
                                 url: session.address().to_owned(),
                                 frame,
                                 find: session.find,
+                                download: session.download.take(),
+                                page_id: session.renderer_id(),
                             };
-                            if shared.latest.lock().unwrap().replace(Ok(update)).is_none()
-                                && wake.send_event(()).is_err()
-                            {
+                            if shared.publish(update) && wake.send_event(()).is_err() {
                                 break;
                             }
+                        } else {
+                            session.download = None;
                         }
                         let wait = session
                             .next
                             .unwrap_or(Duration::from_secs(1))
                             .max(Duration::from_millis(if background { 250 } else { 16 }));
-                        let cmd = match rx.recv_timeout(wait) {
-                            Ok(c) => c,
-                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                            Err(mpsc::RecvTimeoutError::Timeout) => Command::Send(Message::Tick),
+                        let Some(cmd) = rx.next(Some(wait)) else {
+                            break;
                         };
                         // Closing a tab discards queued input even during a slow load.
-                        if shared.closed.load(Ordering::Acquire) {
+                        if rx.closed() {
                             break;
                         }
+                        // Preserve the IPC and DOM order but avoid exchanging a full
+                        // bitmap between keydown, text and keyup. Remote frame routing
+                        // needs each intermediate composition for its exposure masks.
+                        let timer = matches!(cmd, Command::Send(Message::Tick));
+                        let batch = batch && !background && queue::may_batch(&cmd);
+                        let start = std::time::Instant::now();
                         apply(session, cmd)?;
+                        // Only skip a frame after an idle timer. User input,
+                        // refresh on selection and initial paint always publish.
+                        paint = !timer || background || !session.quiet;
+                        if batch {
+                            for _ in 1..8 {
+                                if start.elapsed() >= Duration::from_millis(8)
+                                    || rx.closed()
+                                    || shared.background.load(Ordering::Acquire)
+                                {
+                                    break;
+                                }
+                                let Some(next) = rx.next_input() else {
+                                    break;
+                                };
+                                apply(session, next)?;
+                            }
+                        }
                     }
                     Ok(())
                 };
                 let mut session = Session::unstarted(source, settings);
                 let mut opened = session.start();
                 let mut generation = 0;
-                while !shared.closed.load(Ordering::Acquire) {
+                while !rx.closed() {
                     let result = opened.and_then(|_| drive(&mut session));
                     let Err(error) = result else { break };
                     session.stop();
@@ -128,7 +175,7 @@ impl Tab {
                     let Some((size, url)) = wait_for_restart(&rx, generation) else {
                         break;
                     };
-                    if shared.closed.load(Ordering::Acquire) {
+                    if rx.closed() {
                         break;
                     }
                     opened = session.restart(size, url);
@@ -137,6 +184,7 @@ impl Tab {
         Ok(Self {
             tx,
             pending_resize: None,
+            renderer: None,
             mailbox,
             worker,
             title: "Loading…".into(),
@@ -148,10 +196,7 @@ impl Tab {
     // If the queue is full during a resize storm, retry the final size
     // as the worker drains the queue. Otherwise its frames may never fit.
     pub(super) fn resize(&mut self, size: lode_ipc::Size) {
-        self.pending_resize = match self.tx.try_send(Command::Send(Message::Resize(size))) {
-            Err(mpsc::TrySendError::Full(_)) => Some(size),
-            _ => None,
-        };
+        self.pending_resize = (!self.tx.push(Command::Send(Message::Resize(size)))).then_some(size);
     }
 
     pub(super) fn poll(&mut self) -> Option<Update> {
@@ -160,6 +205,7 @@ impl Tab {
         }
         match self.mailbox.latest.lock().unwrap().take()? {
             Ok(u) => {
+                self.renderer = u.renderer;
                 self.title.clone_from(&u.title);
                 self.url.clone_from(&u.url);
                 self.failed = None;
@@ -171,6 +217,7 @@ impl Tab {
                 generation,
             }) => {
                 eprintln!("Tab stopped: {error}");
+                self.renderer = None;
                 self.title = "Tab stopped".into();
                 self.url = address;
                 self.failed = Some(generation);
@@ -180,7 +227,6 @@ impl Tab {
     }
 
     fn stop(self) -> JoinHandle<()> {
-        self.mailbox.closed.store(true, Ordering::Release);
         drop(self.tx);
         self.worker
     }
@@ -228,7 +274,7 @@ impl Tabs {
         } else {
             command
         };
-        let _ = tab.tx.try_send(command);
+        tab.tx.push(command);
     }
     pub(super) fn create(&mut self) -> std::io::Result<Option<usize>> {
         // Count retiring workers until their renderer and service are reaped.
@@ -293,6 +339,7 @@ impl Drop for Tabs {
 
 fn apply(session: &mut Session, cmd: Command) -> std::io::Result<()> {
     match cmd {
+        Command::Clipboard(gesture) => gesture.run(session)?,
         Command::Refresh => {}
         Command::Restart { .. } => {}
         Command::Reload => session.start()?,
@@ -321,29 +368,24 @@ fn apply(session: &mut Session, cmd: Command) -> std::io::Result<()> {
 
 #[test]
 fn retry_requires_the_current_error_page() {
-    let (tx, rx) = mpsc::sync_channel(4);
+    let (tx, queue) = queue::channel();
     let size = lode_ipc::Size {
         width: 400,
         height: 300,
         scale: 1.,
     };
-    tx.send(Command::Reload).unwrap();
-    tx.send(Command::Send(Message::Tick)).unwrap();
-    tx.send(Command::Restart {
-        generation: 1,
-        size,
-        url: None,
-    })
-    .unwrap();
-    tx.send(Command::Restart {
-        generation: 2,
-        size,
-        url: None,
-    })
-    .unwrap();
+    assert!(tx.push(Command::Reload));
+    assert!(tx.push(Command::Send(Message::Tick)));
+    for generation in [1, 2] {
+        assert!(tx.push(Command::Restart {
+            generation,
+            size,
+            url: None
+        }));
+    }
+    assert_eq!(wait_for_restart(&queue, 2), Some((size, None)));
     drop(tx);
-    assert_eq!(wait_for_restart(&rx, 2), Some((size, None)));
-    assert!(wait_for_restart(&rx, 2).is_none());
+    assert!(wait_for_restart(&queue, 2).is_none());
 }
 #[test]
 fn closing_a_neighbor_keeps_the_same_page_selected() {

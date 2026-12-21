@@ -71,6 +71,45 @@ uses a repository fixture for pixel comparisons. Run a local page with
 `--isolated --system-fonts --events --png output.png` to see the file count
 and byte total selected on a specific machine.
 
+## Downloads in isolated Linux windows
+
+Choose an existing folder on the host when starting the window.
+
+```sh
+lode-shell --isolated --window --allow-network --download-dir "$HOME/Downloads" https://example.org/
+```
+
+By default downloads stay off. With this flag, activate a top-level
+same-origin download link or attachment with a primary click or Enter.
+A separate host window shows the origin, byte count, proposed name and
+folder. The origin and filename wrap at 56 characters. If they need
+more than eight lines together the host refuses the prompt. Click Save
+to confirm that file. Enter does not accept. Cancel,
+Escape or closing an unconfirmed dialog discards the offer. A tab switch,
+address change or renderer restart also dismisses it. Already confirmed
+writes finish independently. There is at most one prompt and one writer
+per window. The user must check downloaded files before opening them.
+
+The broker considers only an HTTP 200 document response returned by the
+existing network service within five seconds of activation. Each tab
+can retain one candidate (at most 16 MiB). A matching DownloadRequested
+event must contain exactly the final response URL, which the broker also
+checks against the top-level origin and the URL policy. A renderer can
+lie about the event and proposed filename. It cannot provide file contents,
+select a path, confirm the prompt or observe the save result. Saving
+does not repeat the GET. Redirect checks, the request limit, GET-only
+transport, cookie exclusions and frame restrictions remain in force.
+Automatic, embedded, data URL and headless downloads are outside this mode.
+
+Names have the prefix `lodestone-`, up to 64 ASCII letters, digits,
+underscores, dots or hyphens, and the suffix `.download`. The host pins
+the folder at startup. It uses Linux /proc/self/fd and exclusive creation
+with mode 0600. It neither overwrites nor launches files. A write failure
+can leave a partial .download file. Run
+`python3 shell/tests/isolated_downloads.py target/release/lode-shell` with
+the X11 test tools to verify cancellation, confirmation, no second fetch
+and no overwrite against a loopback fixture.
+
 ## Tabs in isolated windows
 
 Ctrl+T or the plus button opens a new tab with a built-in local start page.
@@ -119,6 +158,68 @@ It checks live renderer PIDs, switching, input offsets and cleanup offline.
 On Linux with Python 3.9+ and pidfds it also terminates one of two renderers
 repeatedly and checks the notice, all three reload controls, closing from
 the notice and retained state in the other tab.
+
+## Input latency
+
+Without remote frames, foreground tabs may process up to eight already
+queued mouse moves, text events and non-Enter key events in order before
+asking for another bitmap. After eight milliseconds the broker stops
+taking extra events. An exchange in progress still has its ordinary
+deadline. No click, wheel, leave, navigation or other command is folded
+into a batch. Remote frame hit testing still gets an intermediate
+composition for every delivered event.
+
+The renderer reports a quiet pump when the View needs no frame and
+emitted no events. Only a timer poll on an unchanged, non-remote tab
+with no pending resources may skip the bitmap transfer. The host still
+processes replies and timers. A missing hint requests normal painting.
+The window also skips another presentation of identical pixels if
+the tab controls and address are unchanged. Resize and system redraw
+requests still repaint.
+
+`python3 shell/tests/isolated_input.py target/release/lode-shell` measures
+100 key presses after 160 mouse moves each on a scripted local page at
+1280 × 800. It uses the X11 tools above, reports median, p95 and maximum
+time from the key command to an observable native title change, and fails
+if p95 exceeds 200 ms or the title does not update within three seconds.
+The test includes X11 command and scheduling overhead. It is an offline
+regression check. Live-site tasks require separate measurements.
+
+Run `python3 shell/tests/isolated_navigation.py target/release/lode-shell`
+on Linux with procfs and the same X11 tools. It counts host reads over
+one idle second, checks that they total less than one full bitmap,
+then exercises location, search cancellation, two loopback origins,
+back, forward, reload, zoom, find and keyboard isolation. No search
+query is submitted.
+
+## Clipboard in isolated windows
+
+In a focused Linux page, Ctrl+C and Ctrl+V copy and paste plain UTF-8
+text. Install `xclip` for X11 or `wl-clipboard` (wl-copy and wl-paste)
+for Wayland on an absolute PATH. The parent spawns the helper directly,
+passes text through pipes and keeps a copy owner until replacement or
+exit. A desktop clipboard manager can retain the text after exit. Missing
+helpers and failed reads leave the page alone. On Wayland use a compositor
+with data-control support (tested with Sway). Where wl-paste must open
+a surface that takes keyboard focus, the read is discarded (Weston).
+
+Only a native non-repeating shortcut on a displayed tab starts a gesture.
+The broker checks its renderer ID, address, focus generation and two-second
+expiry before and after the request. Switching tabs, losing window focus or
+exiting cancels outstanding reads. The helper has one second for pipe I/O.
+Each transfer is at most 512 KiB with no NUL. The parent accepts a nonempty
+Update payload only as the answer to Copy. Paste is delivered to the same
+broker-selected focused frame chain as keyboard input, including a focused
+cross-origin field. The page can read or cancel a paste event and can supply
+custom copy data. Default field copy excludes passwords. The OS bridge
+grants no script clipboard permission. Background pages, headless output
+and diagnostic events cannot start a transfer.
+
+Run `python3 shell/tests/isolated_clipboard.py target/release/lode-shell`
+with the same X11 test tools as the tab test and xclip. It uses a private
+X server, checks Unicode in both directions, delayed reads on a tab switch,
+passwords and script-generated events. The process tests in `isolated.rs`
+cover cancellation and frames without a desktop.
 
 ## Location and history in isolated windows
 
@@ -170,7 +271,7 @@ syscall filter applies even when the kernel lacks Landlock.
 
 - Address space up to 2 GiB including the 256 MiB View stack, 32 file
   descriptors, zero-sized core and regular-file writes. Lower host limits stay.
-- IPC v7 begins with `LD 00 07` and two little-endian u32 lengths. Typed
+- IPC v8 begins with `LD 00 08` and two little-endian u32 lengths. Typed
   JSON metadata is at most 64 KiB. URLs are at most 8192 bytes. A local
   document or response is at most 16 MiB, with up to 256 response headers.
   Frames must exactly match their declared RGBA size, at most 16,777,216
@@ -200,7 +301,10 @@ syscall filter applies even when the kernel lacks Landlock.
 - One outstanding exchange per child, 1024 fetch requests per renderer,
   10 seconds for a handshake, 30 seconds for a command including nested
   fetches. Each tab queues up to 64 commands and one pending bitmap.
-  Saturated input may be dropped. The View channel holds one command and
+  Consecutive pending pointer moves or consecutive resizes use one slot
+  with the latest sample. Any intervening command ends the run. When
+  saturated the queue can still replace the last matching sample. Other
+  excess input may be dropped. The View channel holds one command and
   the reply channel up to eight messages. The parent clamps scheduled
   wakeups to 1–60000 ms and polls remote loads at least every 50 ms when
   idle. The window uses a 16 ms minimum timer interval.
@@ -325,7 +429,7 @@ The Linux integration tests use separate loopback origins for relay, focus,
 transformed input and rejection by an outer CSP ancestor. A listening
 endpoint checks that no connection reaches a fifth level or a child of a
 sandboxed host. IPC tests reject duplicate IDs, inconsistent focus, invalid
-matrices and oversized ancestor chains. Both fuzz drivers exercise the v7
+matrices and oversized ancestor chains. Both fuzz drivers exercise the v8
 decoder and inverse mapping. These are engineering checks, not an external
 sandbox audit.
 

@@ -1808,6 +1808,14 @@ Hit tests and wheel scrolling descend at most 8 levels (the nesting cap).
   the embedder fetch other origins as downloads. A `data:` download URL is passed whole in the
   event (bounded by the document size cap). The link-click URL policy still applies and the
   delegate is asked first.
+- Isolated Linux windows allow saving only with `--allow-network --download-dir DIR`
+  and a separate native confirmation. Within five seconds of top-level activation the
+  broker pairs the exact same-origin DownloadRequested URL with a 200 document response
+  from its service (one candidate per tab, 16 MiB). The host never refetches or takes
+  file bytes from a renderer. A compromised renderer may solicit a prompt. The directory
+  stays pinned at the host. A host-prefixed ASCII name ending in `.download` is created
+  exclusively with mode 0600. The host never opens downloads for execution.
+  See [download limits and controls](design/RENDERER_ISOLATION.md#downloads-in-isolated-linux-windows).
 - The built-in error page (`EngineConfig::error_pages`) escapes the failed URL and the error text;
   it has no subresources and no script, and uses only the document's own inline style.
 

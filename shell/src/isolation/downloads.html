@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+body { margin:20px; font:14px/24px system-ui; color:#273a59; background:#f6f9ff }
+h1 { margin:0 0 8px; font:600 19px/30px system-ui }
+div { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+#name,#source { white-space:pre; font:13px/20px monospace }
+#warning { color:#785408; margin-top:10px }
+#save,#cancel { position:absolute; bottom:20px; width:110px; height:36px; border-radius:7px; text-align:center; font:600 14px/36px system-ui }
+#cancel { left:320px; background:#e3eaf5 }
+#save { left:444px; color:white; background:#2152a1 }
+</style>
+<body>
+<h1 id="heading"></h1>
+<div id="source"></div>
+<div id="name"></div>
+<div id="folder"></div>
+<div id="warning">This file is untrusted. Check it before opening.</div>
+<div id="cancel"></div>

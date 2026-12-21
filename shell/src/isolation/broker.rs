@@ -31,6 +31,7 @@ impl Source {
 }
 #[derive(Clone)]
 pub(super) struct Settings {
+    pub(super) downloads: bool,
     pub(super) fonts: std::sync::Arc<[Vec<u8>]>,
     pub(super) remote: bool,
     pub(super) executable: std::path::PathBuf,
@@ -42,7 +43,67 @@ pub(super) struct Settings {
     pub(super) network: bool,
 }
 type Packet = (Message, Vec<u8>);
+/// Only the trusted service supplies file bytes. A renderer can at most
+/// nominate the most recent response to a top-level user navigation.
+pub(super) struct Download {
+    pub(super) origin: String,
+    pub(super) name: String,
+    pub(super) body: Vec<u8>,
+}
+
+struct Candidate {
+    expires: Instant,
+    response: Option<(String, Vec<u8>)>,
+}
+
+impl Candidate {
+    fn offer(self, url: String, name: String, root: &Url) -> Option<Download> {
+        let (actual, body) = self.response?;
+        if Instant::now() >= self.expires
+            || url != actual
+            || network::authorize(root, &url, lode_ipc::Kind::Document).is_none()
+        {
+            return None;
+        }
+        Some(Download {
+            origin: root.origin().ascii_serialization(),
+            name,
+            body,
+        })
+    }
+}
+
+#[test]
+fn download_requires_a_live_exact_same_origin_response() {
+    let root = Url::parse("https://a.example/").unwrap();
+    let candidate = |url: &str| Candidate {
+        expires: Instant::now() + Duration::from_secs(5),
+        response: Some((url.to_owned(), vec![1])),
+    };
+    let allowed = "https://a.example/file";
+    let foreign = "https://b.example/file";
+    assert!(
+        candidate(allowed)
+            .offer(allowed.into(), "a".into(), &root)
+            .is_some()
+    );
+    assert!(
+        candidate(allowed)
+            .offer(root.to_string(), "a".into(), &root)
+            .is_none()
+    );
+    assert!(
+        candidate(foreign)
+            .offer(foreign.into(), "a".into(), &root)
+            .is_none()
+    );
+    let mut stale = candidate(allowed);
+    stale.expires = Instant::now();
+    assert!(stale.offer(allowed.into(), "a".into(), &root).is_none());
+}
+
 struct Site {
+    candidate: Option<Candidate>,
     renderer: Process,
     service: Option<Process>,
     requests: usize,
@@ -89,10 +150,12 @@ impl Site {
         Ok(Self {
             renderer,
             service,
+            candidate: None,
             requests: 0,
         })
     }
     fn request(&mut self, root: &Url, mut packet: Packet) -> io::Result<Packet> {
+        let copying = matches!(packet.0, Message::Copy);
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             let (msg, bytes) = self.renderer.exchange(packet, deadline)?;
@@ -102,6 +165,21 @@ impl Site {
                     if self.requests > 1024 {
                         return Err(io::Error::other("renderer request limit"));
                     }
+                    if self
+                        .candidate
+                        .as_ref()
+                        .is_some_and(|c| Instant::now() >= c.expires)
+                    {
+                        self.candidate = None;
+                    }
+                    let document = if matches!(kind, lode_ipc::Kind::Document)
+                        && let Some(candidate) = self.candidate.as_mut()
+                    {
+                        candidate.response = None;
+                        Some(url.clone())
+                    } else {
+                        None
+                    };
                     packet = if let Some(net) = &mut self.service
                         && network::authorize(root, url, kind).is_some()
                     {
@@ -109,11 +187,19 @@ impl Site {
                         if !matches!(reply.0, Message::Response { .. } | Message::Refused) {
                             return Err(invalid());
                         }
+                        if let Some(url) = document
+                            && let Some(candidate) = self.candidate.as_mut()
+                            && matches!(reply.0, Message::Response { status: 200, .. })
+                            && Instant::now() < candidate.expires
+                        {
+                            candidate.response = Some((url, reply.1.clone()));
+                        }
                         reply
                     } else {
                         (Message::Refused, vec![])
                     };
                 }
+                Message::Update { .. } if !bytes.is_empty() && !copying => return Err(invalid()),
                 Message::Failure(error) => return Err(io::Error::other(clean(&error))),
                 _ => return Ok((msg, bytes)),
             }
@@ -156,6 +242,7 @@ fn crashed(e: &io::Error) -> bool {
 }
 
 pub(super) struct Session {
+    pub(super) download: Option<Download>,
     children: children::Children,
     site: Option<Site>,
     source: Source,
@@ -167,6 +254,7 @@ pub(super) struct Session {
     pub(super) find: Option<lode_ipc::FindCount>,
     pub(super) title: String,
     pub(super) next: Option<Duration>,
+    pub(super) quiet: bool,
 }
 impl Session {
     pub(super) fn new(source: Source, settings: Settings) -> io::Result<Self> {
@@ -178,6 +266,7 @@ impl Session {
     }
     pub(super) fn unstarted(source: Source, settings: Settings) -> Self {
         Self {
+            download: None,
             children: Default::default(),
             site: None,
             source,
@@ -189,6 +278,7 @@ impl Session {
             pending: false,
             find: None,
             next: None,
+            quiet: false,
         }
     }
     pub(super) fn renderer_id(&self) -> Option<u32> {
@@ -228,6 +318,7 @@ impl Session {
         self.history.detach();
         self.children = Default::default();
         self.site = None;
+        self.download = None;
         self.find = None;
         self.pending = false;
         self.next = None;
@@ -302,6 +393,7 @@ impl Session {
     }
     fn update(&mut self, reply: Message, user_click: bool, reading: bool) -> io::Result<()> {
         let Message::Update {
+            quiet,
             history,
             zoom,
             find,
@@ -309,6 +401,7 @@ impl Session {
             events,
             next_ms,
             pending,
+            download,
             link,
             url,
         } = reply
@@ -319,12 +412,39 @@ impl Session {
             return Err(invalid());
         }
         let current = Url::parse(&url).map_err(|_| invalid())?;
+        // This is a presentation hint only. The broker always validates the
+        // reply, runs its timers and applies all changes to session state.
+        self.quiet = quiet
+            && !self.settings.remote
+            && !pending
+            && !self.pending
+            && link.is_none()
+            && self.source.url == current
+            && self.title == title
+            && self.find == find
+            && self.zoom == zoom;
         if self.source.local.is_some() {
             if self.source.url != current {
                 return Err(invalid());
             }
         } else if !network::allowed(&current) || current.origin() != self.source.url.origin() {
             return Err(invalid());
+        }
+        if let Some(site) = self.site.as_mut() {
+            if current != self.source.url
+                || site
+                    .candidate
+                    .as_ref()
+                    .is_some_and(|c| Instant::now() >= c.expires)
+            {
+                site.candidate = None;
+                self.download = None;
+            }
+            if let Some((url, name)) = download
+                && let Some(candidate) = site.candidate.take()
+            {
+                self.download = candidate.offer(url, name, &current);
+            }
         }
         self.zoom = zoom;
         self.source.url = current;
@@ -376,6 +496,41 @@ impl Session {
             && (0.25..=5.).contains(&zoom)
             && (0.25..=8.).contains(&(self.settings.size.scale.clamp(0.25, 8.) * zoom))
     }
+    /// Only the window broker can initiate an OS clipboard gesture. Never
+    /// infer one from a diagnostic, synthetic key or unsolicited Update.
+    pub(super) fn clipboard(&mut self, paste: Option<String>) -> io::Result<Option<String>> {
+        if !self.settings.window {
+            return Ok(None);
+        }
+        let packet = match paste {
+            Some(s) if s.len() > lode_ipc::MAX_CLIPBOARD || s.contains('\0') => return Ok(None),
+            Some(s) => (Message::Paste, s.into_bytes()),
+            None => (Message::Copy, vec![]),
+        };
+        let bytes = if self.children.parent_focused() {
+            let response = self
+                .site
+                .as_mut()
+                .ok_or_else(invalid)?
+                .request(&self.source.url, packet);
+            match response.and_then(|(msg, bytes)| {
+                self.update(msg, false, false)?;
+                Ok(bytes)
+            }) {
+                Ok(data) => data,
+                Err(e) => {
+                    self.recover(e)?;
+                    return Ok(None);
+                }
+            }
+        } else {
+            let data = self.children.clipboard(packet);
+            self.step(Message::Tick)?;
+            data
+        };
+        Ok(String::from_utf8(bytes).ok().filter(|s| !s.is_empty()))
+    }
+
     pub(super) fn step(&mut self, cmd: Message) -> io::Result<()> {
         let reading = matches!(cmd, Message::FitReading);
         // Embedded Views receive a single combined scale, bounded by
@@ -416,6 +571,18 @@ impl Session {
                 ..
             })
         ) || matches!(&cmd,Message::Input(Input::Key{key,pressed:true,..}) if key=="Enter");
+        if user_click
+            && self.settings.window
+            && self.settings.downloads
+            && self.settings.network
+            && self.source.local.is_none()
+            && let Some(site) = self.site.as_mut()
+        {
+            site.candidate = Some(Candidate {
+                expires: Instant::now() + Duration::from_secs(5),
+                response: None,
+            });
+        }
         // Never replay an input after a crash. Only reopen the committed GET
         // or the immutable local page supplied by the caller.
         if let Err(e) = self

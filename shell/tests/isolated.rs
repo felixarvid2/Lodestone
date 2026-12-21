@@ -250,6 +250,7 @@ fn only_a_user_navigation_switches_the_renderer_and_network_origin() {
         scale: 1.0,
     };
     let settings = Settings {
+        downloads: false,
         fonts: Default::default(),
         remote: false,
         size,
@@ -373,8 +374,8 @@ fn isolated_renderer_accepts_at_most_one_font_snapshot_before_open() {
 fn renderer_rejects_truncated_or_oversized_packets() {
     use lode_ipc::{Message, receive};
     for packet in [
-        &b"LD\0\x07\xff\xff\xff\xff"[..],
-        &b"LD\0\x07\x06\0\0\0\0\0\0\0\"Ti"[..],
+        &b"LD\0\x08\xff\xff\xff\xff"[..],
+        &b"LD\0\x08\x06\0\0\0\0\0\0\0\"Ti"[..],
     ] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_lode-shell"))
             .arg("--renderer-process")
@@ -395,6 +396,7 @@ fn renderer_rejects_truncated_or_oversized_packets() {
 
 fn remote(top: lodestone::Url) -> broker::Session {
     let settings = broker::Settings {
+        downloads: false,
         fonts: Default::default(),
         executable: env!("CARGO_BIN_EXE_lode-shell").into(),
         size: lode_ipc::Size {
@@ -944,6 +946,7 @@ fn corpus_input() {
             let url =
                 lodestone::Url::parse(&format!("http://127.0.0.1:{port}/{path}.html")).unwrap();
             let settings = broker::Settings {
+                downloads: false,
                 fonts: Default::default(),
                 executable: env!("CARGO_BIN_EXE_lode-shell").into(),
                 size: lode_ipc::Size {
@@ -1088,6 +1091,43 @@ fn routes(responses: Vec<(&'static str, String)>) -> lodestone::Url {
     });
     url
 }
+#[test]
+fn isolated_download_only_offers_the_confirmed_navigation_response() {
+    for (enabled, status, expected) in [(true, 200, true), (false, 200, false), (true, 404, false)]
+    {
+        let root = routes(vec![
+            (
+                "/",
+                response(
+                    r#"<body style="margin:0"><a style="display:block;width:100px;height:40px" download="hint" href="/data">File</a>"#,
+                ),
+            ),
+            (
+                "/data",
+                format!(
+                    "{status} Status\r\nConnection: close\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=proof.txt\r\nContent-Length: 5\r\n\r\nhello"
+                ),
+            ),
+        ]);
+        let mut settings = history_settings(true);
+        settings.downloads = enabled;
+        let mut s = broker::Session::new(
+            broker::Source::remote(root.clone(), true).unwrap(),
+            settings,
+        )
+        .unwrap();
+        assert!(s.download.is_none());
+        press(&mut s, 9., 9.);
+        assert_eq!(s.download.is_some(), expected);
+        if let Some(item) = s.download.take() {
+            assert_eq!(item.name, "proof.txt");
+            assert_eq!(item.body, b"hello");
+            assert_eq!(item.origin, root.origin().ascii_serialization());
+            assert_eq!(s.address(), root.as_str());
+        }
+    }
+}
+
 fn response(html: &str) -> String {
     format!(
         "200 OK\r\nConnection: close\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{html}",
@@ -1349,6 +1389,7 @@ fn isolated_zoom_reflows_and_restores_across_restart() {
         scale: 1.5,
     };
     let settings = broker::Settings {
+        downloads: false,
         fonts: Default::default(),
         executable: env!("CARGO_BIN_EXE_lode-shell").into(),
         size,
@@ -1472,6 +1513,35 @@ fn isolated_caret_is_a_host_command_and_respects_canceled_keys() {
     assert!(s.frame().unwrap().rgba != start);
     s.step(Message::ToggleCaret).unwrap();
     assert!(s.frame().unwrap().rgba == initial);
+}
+
+#[test]
+fn idle_timer_skips_a_bitmap_until_a_script_changes_the_page() {
+    use lode_ipc::Message;
+    let url = fixture(
+        r#"<title>idle</title><body style="margin:0;background:red">
+        <script>document.onclick = () => setTimeout(() => {
+            document.body.style.background = 'lime';
+        }, 200)</script>"#
+            .into(),
+    );
+    let mut tab = broker::Session::new(
+        broker::Source::remote(url, true).unwrap(),
+        history_settings(true),
+    )
+    .unwrap();
+    let red = tab.frame().unwrap();
+    tab.step(Message::Tick).unwrap();
+    assert!(tab.quiet);
+    press(&mut tab, 8., 8.);
+    let _ = tab.frame().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    tab.step(Message::Tick).unwrap();
+    assert!(!tab.quiet);
+    assert_ne!(red, tab.frame().unwrap());
+    assert_eq!(tab.title, "idle");
+    tab.step(Message::Tick).unwrap();
+    assert!(tab.quiet);
 }
 
 fn history_page(title: &str, href: &str) -> String {
@@ -1609,6 +1679,7 @@ fn isolated_history_typed_navigation_checks_policy_and_preserves_back() {
 
 fn history_settings(network: bool) -> broker::Settings {
     broker::Settings {
+        downloads: false,
         fonts: Default::default(),
         executable: env!("CARGO_BIN_EXE_lode-shell").into(),
         size: lode_ipc::Size {
@@ -1711,4 +1782,104 @@ fn isolated_tabs_keep_separate_renderers_and_live_history_on_the_same_origin() {
     assert_eq!(second.renderer_id(), Some(second_id));
     second.traverse(true).unwrap();
     assert_eq!(second.title, "state 2");
+}
+
+fn clipboard_window(html: String) -> broker::Session {
+    let source = broker::Source::remote(fixture(html), true).unwrap();
+    let mut settings = history_settings(true);
+    settings.remote = true;
+    settings.events = false;
+    broker::Session::new(source, settings).unwrap()
+}
+
+fn select_all(s: &mut broker::Session) {
+    for pressed in [true, false] {
+        s.step(lode_ipc::Message::Input(lode_ipc::Input::Key {
+            key: "a".into(),
+            modifiers: 1,
+            pressed,
+        }))
+        .unwrap();
+    }
+}
+
+#[test]
+fn isolated_clipboard_round_trip_uses_paste_events_and_respects_cancellation() {
+    let mut s = clipboard_window(
+        r#"<body style="margin:0"><input value="first">
+        <script>
+        const box=document.querySelector('input');
+        box.oninput=e=>document.title=e.inputType;
+        box.onpaste=e=>{if(e.clipboardData.getData('text/plain')==='deny') e.preventDefault()};
+        </script>"#
+            .into(),
+    );
+    press(&mut s, 10., 10.);
+    select_all(&mut s);
+    assert_eq!(s.clipboard(None).unwrap().as_deref(), Some("first"));
+    let text = "Hej Åsa 🌍";
+    s.clipboard(Some(text.into())).unwrap();
+    assert_eq!(s.title, "insertFromPaste");
+    select_all(&mut s);
+    assert_eq!(s.clipboard(None).unwrap().as_deref(), Some(text));
+    s.clipboard(Some("deny".into())).unwrap();
+    s.clipboard(Some("bad\0text".into())).unwrap();
+    s.clipboard(Some("a".repeat(lode_ipc::MAX_CLIPBOARD + 1)))
+        .unwrap();
+    select_all(&mut s);
+    assert_eq!(s.clipboard(None).unwrap().as_deref(), Some(text));
+}
+
+#[test]
+fn isolated_clipboard_blocks_passwords_and_headless_access() {
+    let mut s =
+        clipboard_window("<body style='margin:0'><input type=password value=secret>".into());
+    press(&mut s, 10., 10.);
+    select_all(&mut s);
+    assert_eq!(s.clipboard(None).unwrap(), None);
+    let mut s = remote(fixture(
+        "<title>headless</title><script>onpaste=oncopy=()=>document.title='bad'</script>".into(),
+    ));
+    assert_eq!(s.clipboard(None).unwrap(), None);
+    s.clipboard(Some("test".into())).unwrap();
+    assert_eq!(s.title, "headless");
+}
+
+#[test]
+fn isolated_clipboard_routes_only_to_a_focused_remote_frame() {
+    let child=fixture(r#"<body style="margin:0"><input value="child" style="width:80px">
+    <script>document.querySelector('input').oninput=e=>parent.postMessage(e.target.value,'*')</script>"#.into());
+    let mut s = clipboard_window(format!(
+        r#"{}
+        <script>
+        onpaste=()=>document.title='wrong destination';
+        onmessage=e=>{{document.title=e.data;if(e.data==='remove') document.querySelector('iframe').remove()}};
+        </script>"#,
+        embed(&child, "")
+    ));
+    advance(&mut s);
+    s.frame().unwrap();
+    press(&mut s, 22., 22.);
+    s.frame().unwrap();
+    select_all(&mut s);
+    assert_eq!(s.clipboard(None).unwrap().as_deref(), Some("child"));
+    s.clipboard(Some("remove".into())).unwrap();
+    advance(&mut s);
+    assert_eq!(s.title, "remove");
+    s.clipboard(Some("private".into())).unwrap();
+    assert_eq!(s.title, "remove");
+}
+
+#[test]
+fn isolated_clipboard_remote_password_is_never_copied() {
+    let child = fixture(
+        "<body style='margin:0'><input type=password value=secret style='width:80px'>".into(),
+    );
+    let mut s = clipboard_window(embed(&child, ""));
+    advance(&mut s);
+    s.frame().unwrap();
+    press(&mut s, 22., 22.);
+    s.frame().unwrap();
+    select_all(&mut s);
+    assert_eq!(s.clipboard(None).unwrap(), None);
 }

@@ -483,6 +483,38 @@ impl Children {
         }
     }
 
+    pub(super) fn parent_focused(&self) -> bool {
+        self.focused == Focus::Parent
+    }
+
+    /// Follow the same broker-owned focus chain as a key press. On
+    /// revocation discard the gesture instead of sending it to the owner.
+    pub(super) fn clipboard(&mut self, packet: super::Packet) -> Vec<u8> {
+        let Focus::Child(id) = self.focused else {
+            return vec![];
+        };
+        let Some(c) = self
+            .list
+            .iter_mut()
+            .find(|c| c.surface.id == id && !c.surface.inert && c.exposed.contains(&true))
+        else {
+            return vec![];
+        };
+        let Some(site) = c.site.as_mut() else {
+            return vec![];
+        };
+        if !c.children.parent_focused() {
+            return c.children.clipboard(packet);
+        }
+        match site.request(&c.target, packet) {
+            Ok((Message::Update { .. }, bytes)) => bytes,
+            _ => {
+                c.disable();
+                vec![]
+            }
+        }
+    }
+
     pub(super) fn route(&mut self, site: &mut Site, url: &Url, event: &Input) -> io::Result<bool> {
         if let Input::Key {
             key,

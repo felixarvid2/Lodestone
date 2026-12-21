@@ -2612,12 +2612,21 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
         url: "https://child.example/".into(),
         sandbox: Some("allow-scripts".into()),
     };
-    let (message, body) = match rng.below(20) {
+    let (message, body) = match rng.below(22) {
+        20 => (Message::Copy, vec![]),
+        21 => (
+            Message::Paste,
+            "text Å🌍".repeat(rng.below(40) as usize).into_bytes(),
+        ),
         18 => (
             Message::Find(lode_ipc::Find::Select(1 + rng.below(1000) as u16)),
             vec![],
         ),
         19 => (Message::Zoom((1 + rng.below(20)) as f32 * 0.25), vec![]),
+        9 if rng.below(2) == 0 => {
+            // Bare metadata also exercises omitted optional fields.
+            return br#"{"Update":{"quiet":true,"zoom":1,"title":"","events":"","pending":false,"url":"https://owner.example/"}}"#.to_vec();
+        }
         17 => (
             Message::Find(lode_ipc::Find::Set {
                 query: "Lodestone".repeat(rng.below(29) as usize),
@@ -2658,6 +2667,10 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
         ),
         13 if rng.below(3) == 0 => (Message::FontSet(vec![3, 4]), b"abcde12".to_vec()),
         13 if rng.below(2) == 0 => (Message::FontsReceived, vec![]),
+        13 if rng.below(2) == 0 => {
+            return br#"{"Update":{"zoom":1,"title":"","events":"","pending":false,
+                "download":["https://owner.example/file","data.txt"],"url":"https://owner.example/"}}"#.to_vec();
+        }
         13 => (Message::Survey, vec![]),
         4 => (Message::Surfaces(vec![surface]), vec![]),
         5 => (
