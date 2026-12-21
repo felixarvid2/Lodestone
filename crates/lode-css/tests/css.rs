@@ -9183,3 +9183,249 @@ fn baseline_source_is_reported_by_supports() {
     assert!(!red("(baseline-source: middle)"));
     assert!(!red("(baseline-source: first last)"));
 }
+
+// ---------- alignment-baseline and dominant-baseline ----------
+
+#[test]
+fn alignment_baseline_parses_computes_and_is_not_inherited() {
+    use lode_css::AlignmentBaseline as AB;
+    assert_eq!(one("").alignment_baseline, AB::Baseline);
+    assert_eq!(one("color: red").alignment_baseline, AB::Baseline);
+    for (css, want) in [
+        ("baseline", AB::Baseline),
+        ("text-bottom", AB::TextBottom),
+        ("alphabetic", AB::Alphabetic),
+        ("ideographic", AB::Ideographic),
+        ("middle", AB::Middle),
+        ("central", AB::Central),
+        ("mathematical", AB::Mathematical),
+        ("hanging", AB::Hanging),
+        ("text-top", AB::TextTop),
+        ("TEXT-TOP", AB::TextTop),
+        ("Middle", AB::Middle),
+    ] {
+        assert_eq!(
+            one(&format!("alignment-baseline: {css}")).alignment_baseline,
+            want,
+            "{css}"
+        );
+    }
+    assert_eq!(
+        one("alignment-baseline: text-top; alignment-baseline: hanging").alignment_baseline,
+        AB::Hanging
+    );
+    assert_eq!(
+        one("--b: central; alignment-baseline: var(--b)").alignment_baseline,
+        AB::Central
+    );
+    for bad in [
+        "",
+        "auto",
+        "none",
+        "normal",
+        "top",
+        "center",
+        "bottom",
+        "text-before-edge",
+        "text-after-edge",
+        "baseline text-bottom",
+        "middle central",
+        "1",
+        "text-top-x",
+    ] {
+        let s = one(&format!(
+            "alignment-baseline: hanging; alignment-baseline: {bad}"
+        ));
+        assert_eq!(s.alignment_baseline, AB::Hanging, "{bad}");
+    }
+    let long = "text-top ".repeat(2000);
+    assert_eq!(
+        one(&format!("alignment-baseline: {long}")).alignment_baseline,
+        AB::Baseline
+    );
+    // Not inherited; `inherit` copies the parent; `initial` and `unset` reset.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "alignment-baseline: hanging")],
+    );
+    let inner = el(&mut d, outer, "div", &[]);
+    let forced = el(
+        &mut d,
+        outer,
+        "div",
+        &[("style", "alignment-baseline: inherit")],
+    );
+    let reset = el(
+        &mut d,
+        outer,
+        "div",
+        &[("style", "alignment-baseline: initial")],
+    );
+    let unset = el(
+        &mut d,
+        outer,
+        "div",
+        &[("style", "alignment-baseline: unset")],
+    );
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(outer).unwrap().alignment_baseline, AB::Hanging);
+    assert_eq!(st.get(inner).unwrap().alignment_baseline, AB::Baseline);
+    assert_eq!(st.get(forced).unwrap().alignment_baseline, AB::Hanging);
+    assert_eq!(st.get(reset).unwrap().alignment_baseline, AB::Baseline);
+    assert_eq!(st.get(unset).unwrap().alignment_baseline, AB::Baseline);
+    // `getComputedStyle` reports the computed keyword.
+    assert_eq!(
+        computed_property_value(
+            &one("alignment-baseline: central"),
+            "alignment-baseline",
+            None
+        )
+        .as_deref(),
+        Some("central")
+    );
+    assert_eq!(
+        computed_property_value(&one("color: red"), "alignment-baseline", None).as_deref(),
+        Some("baseline")
+    );
+    assert_eq!(
+        one("alignment-baseline: hanging; all: initial").alignment_baseline,
+        AB::Baseline
+    );
+}
+
+#[test]
+fn dominant_baseline_parses_computes_and_is_inherited() {
+    use lode_css::DominantBaseline as DB;
+    assert_eq!(one("").dominant_baseline, DB::Auto);
+    assert_eq!(one("color: red").dominant_baseline, DB::Auto);
+    for (css, want) in [
+        ("auto", DB::Auto),
+        ("text-bottom", DB::TextBottom),
+        ("alphabetic", DB::Alphabetic),
+        ("ideographic", DB::Ideographic),
+        ("middle", DB::Middle),
+        ("central", DB::Central),
+        ("mathematical", DB::Mathematical),
+        ("hanging", DB::Hanging),
+        ("text-top", DB::TextTop),
+        ("TEXT-TOP", DB::TextTop),
+        ("Auto", DB::Auto),
+    ] {
+        assert_eq!(
+            one(&format!("dominant-baseline: {css}")).dominant_baseline,
+            want,
+            "{css}"
+        );
+    }
+    assert_eq!(
+        one("dominant-baseline: central; dominant-baseline: auto").dominant_baseline,
+        DB::Auto
+    );
+    assert_eq!(
+        one("--b: hanging; dominant-baseline: var(--b)").dominant_baseline,
+        DB::Hanging
+    );
+    for bad in [
+        "",
+        "baseline",
+        "normal",
+        "none",
+        "top",
+        "center",
+        "bottom",
+        "text-before-edge",
+        "text-after-edge",
+        "alphabetic, ideographic",
+        "middle central",
+        "1",
+        "middle-x",
+    ] {
+        let s = one(&format!(
+            "dominant-baseline: central; dominant-baseline: {bad}"
+        ));
+        assert_eq!(s.dominant_baseline, DB::Central, "{bad}");
+    }
+    let long = "text-top ".repeat(2000);
+    assert_eq!(
+        one(&format!("dominant-baseline: {long}")).dominant_baseline,
+        DB::Auto
+    );
+    // Inherited; `initial` resets to `auto`; `unset` and `inherit` copy the parent.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "dominant-baseline: middle")],
+    );
+    let inner = el(&mut d, outer, "div", &[]);
+    let forced = el(
+        &mut d,
+        outer,
+        "div",
+        &[("style", "dominant-baseline: inherit")],
+    );
+    let reset = el(
+        &mut d,
+        outer,
+        "div",
+        &[("style", "dominant-baseline: initial")],
+    );
+    let unset = el(
+        &mut d,
+        outer,
+        "div",
+        &[("style", "dominant-baseline: unset")],
+    );
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(outer).unwrap().dominant_baseline, DB::Middle);
+    assert_eq!(st.get(inner).unwrap().dominant_baseline, DB::Middle);
+    assert_eq!(st.get(forced).unwrap().dominant_baseline, DB::Middle);
+    assert_eq!(st.get(reset).unwrap().dominant_baseline, DB::Auto);
+    assert_eq!(st.get(unset).unwrap().dominant_baseline, DB::Middle);
+    // `getComputedStyle` reports the computed keyword.
+    assert_eq!(
+        computed_property_value(
+            &one("dominant-baseline: hanging"),
+            "dominant-baseline",
+            None
+        )
+        .as_deref(),
+        Some("hanging")
+    );
+    assert_eq!(
+        computed_property_value(&one("color: red"), "dominant-baseline", None).as_deref(),
+        Some("auto")
+    );
+    assert_eq!(
+        one("dominant-baseline: middle; all: initial").dominant_baseline,
+        DB::Auto
+    );
+}
+
+#[test]
+fn alignment_and_dominant_baseline_are_reported_by_supports() {
+    let v = vp(800.0, 600.0);
+    let red = |q: &str| {
+        p_color(
+            &format!("p {{ color: blue }} @supports {q} {{ p {{ color: red }} }}"),
+            v,
+        ) == RED
+    };
+    assert!(red("(alignment-baseline: baseline)"));
+    assert!(red("(alignment-baseline: text-bottom)"));
+    assert!(red("(alignment-baseline: hanging)"));
+    assert!(red("(alignment-baseline: text-top)"));
+    assert!(!red("(alignment-baseline: auto)"));
+    assert!(!red("(alignment-baseline: top)"));
+    assert!(!red("(alignment-baseline: text-before-edge)"));
+    assert!(red("(dominant-baseline: auto)"));
+    assert!(red("(dominant-baseline: alphabetic)"));
+    assert!(red("(dominant-baseline: central)"));
+    assert!(red("(dominant-baseline: text-top)"));
+    assert!(!red("(dominant-baseline: baseline)"));
+    assert!(!red("(dominant-baseline: normal)"));
+}

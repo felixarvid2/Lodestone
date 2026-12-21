@@ -7765,6 +7765,326 @@ mod vertical_align {
     }
 }
 
+// ---------------------------------------------------------------- alignment-baseline / dominant-baseline
+
+mod baseline_alignment {
+    use super::*;
+    use lode_css::{AlignmentBaseline as AB, DominantBaseline as DB, VerticalAlign as VA};
+
+    fn span_style(ab: AB, db: DB, font_size: f32) -> ComputedStyle {
+        ComputedStyle {
+            alignment_baseline: ab,
+            dominant_baseline: db,
+            font_size,
+            ..inline()
+        }
+    }
+
+    /// `<p>x<span>y</span></p>`; returns (tree, p, span).
+    fn build(
+        p: ComputedStyle,
+        outer: Option<ComputedStyle>,
+        inner: Option<ComputedStyle>,
+    ) -> (LayoutTree, NodeId, NodeId, NodeId) {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let pn = d.el(body, "p", p);
+        d.text(pn, "x");
+        let (s, sn) = match outer {
+            Some(st) => {
+                let s = d.el(pn, "span", st);
+                let sn = match inner {
+                    Some(ist) => {
+                        d.text(s, "a");
+                        let n = d.el(s, "em", ist);
+                        d.text(n, "y");
+                        n
+                    }
+                    None => {
+                        d.text(s, "y");
+                        s
+                    }
+                };
+                (s, sn)
+            }
+            None => (pn, pn),
+        };
+        let t = d.layout();
+        (t, pn, s, sn)
+    }
+
+    /// (line height, baseline - line top, last run's text baseline - line baseline).
+    fn measure(p: ComputedStyle, span: ComputedStyle) -> (f32, f32, f32) {
+        let (t, pn, _, _) = build(p, Some(span), None);
+        let pb = get(&t, pn);
+        assert_eq!(pb.lines.len(), 1);
+        let l = &pb.lines[0];
+        let plain = &l.fragments[0];
+        assert_eq!(
+            plain.origin.y, l.baseline,
+            "the plain text stays on the baseline"
+        );
+        let y = l.fragments.last().unwrap();
+        (
+            l.rect.height,
+            l.baseline - l.rect.y,
+            y.origin.y - l.baseline,
+        )
+    }
+
+    #[test]
+    fn alignment_baseline_aligns_the_same_baseline_of_the_parent() {
+        // A 16px parent and an 8px child: ascent 12.8 / 6.4, descent 3.2 / 1.6,
+        // x-height 8.75 / 4.375, hanging fallback 0.6em.
+        let want = [
+            (AB::Baseline, 0.0),
+            (AB::Alphabetic, 0.0),
+            (AB::TextTop, -6.4),
+            (AB::TextBottom, 1.6),
+            (AB::Middle, -2.1875),
+            (AB::Central, -2.4),
+            (AB::Mathematical, -2.1875),
+            (AB::Hanging, -4.8),
+            (AB::Ideographic, 1.6),
+        ];
+        for (ab, off) in want {
+            let (h, above, got) = measure(block(), span_style(ab, DB::Auto, 8.0));
+            assert!(approx(got, off), "{ab:?}: {got} != {off}");
+            // The child stays inside the parent's line box here.
+            assert!(
+                approx(h, 19.2) && approx(above, 14.4),
+                "{ab:?}: {h} {above}"
+            );
+        }
+    }
+
+    #[test]
+    fn same_font_metrics_move_nothing_for_every_baseline() {
+        for ab in [
+            AB::Baseline,
+            AB::Alphabetic,
+            AB::TextTop,
+            AB::TextBottom,
+            AB::Middle,
+            AB::Central,
+            AB::Mathematical,
+            AB::Hanging,
+            AB::Ideographic,
+        ] {
+            let (h, above, off) = measure(block(), span_style(ab, DB::Auto, 16.0));
+            assert!(approx(off, 0.0), "{ab:?}: {off}");
+            assert!(
+                approx(h, 19.2) && approx(above, 14.4),
+                "{ab:?}: {h} {above}"
+            );
+        }
+    }
+
+    #[test]
+    fn dominant_baseline_sets_the_default_alignment_baseline_of_the_block() {
+        let want = [
+            (DB::Auto, 0.0),
+            (DB::Alphabetic, 0.0),
+            (DB::TextTop, -6.4),
+            (DB::TextBottom, 1.6),
+            (DB::Middle, -2.1875),
+            (DB::Central, -2.4),
+            (DB::Mathematical, -2.1875),
+            (DB::Hanging, -4.8),
+            (DB::Ideographic, 1.6),
+        ];
+        for (db, off) in want {
+            let p = ComputedStyle {
+                dominant_baseline: db,
+                ..block()
+            };
+            // The inline child inherits `dominant-baseline` in the cascade.
+            let (_, _, got) = measure(p, span_style(AB::Baseline, db, 8.0));
+            assert!(approx(got, off), "{db:?}: {got} != {off}");
+        }
+    }
+
+    #[test]
+    fn dominant_baseline_on_an_inline_element_aligns_its_contents() {
+        let p = block();
+        let outer = span_style(AB::Baseline, DB::Middle, 16.0);
+        let inner = span_style(AB::Baseline, DB::Middle, 8.0);
+        let (t, pn, _, _) = build(p, Some(outer), Some(inner));
+        let l = &get(&t, pn).lines[0];
+        // The outer span aligns its alphabetic baseline with the block's (parent dominant
+        // `auto` is alphabetic): shift 0. The inner span aligns its x-middle with the
+        // outer span's x-middle: (4.375 - 8.75) / 2 = -2.1875.
+        assert!(approx(l.fragments[1].origin.y - l.baseline, 0.0));
+        assert!(approx(l.fragments[2].origin.y - l.baseline, -2.1875));
+    }
+
+    #[test]
+    fn alignment_baseline_overrides_the_parents_dominant_baseline() {
+        let p = ComputedStyle {
+            dominant_baseline: DB::TextTop,
+            ..block()
+        };
+        // Inherits `text-top`: the 8px child aligns its text-over with the parent's.
+        let (_, _, inherited) = measure(p.clone(), span_style(AB::Baseline, DB::TextTop, 8.0));
+        assert!(approx(inherited, -6.4), "{inherited}");
+        // Explicit `alphabetic` wins over the parent's dominant baseline.
+        let (_, _, explicit) = measure(p.clone(), span_style(AB::Alphabetic, DB::TextTop, 8.0));
+        assert!(approx(explicit, 0.0), "{explicit}");
+        // Explicit `text-bottom` wins too.
+        let (_, _, explicit) = measure(p, span_style(AB::TextBottom, DB::TextTop, 8.0));
+        assert!(approx(explicit, 1.6), "{explicit}");
+    }
+
+    #[test]
+    fn vertical_align_keywords_keep_their_css2_offsets_under_a_dominant_baseline() {
+        // A non-alphabetic dominant baseline does not take the `vertical-align` keyword
+        // offsets away when `alignment-baseline` is `baseline` (its initial value).
+        let p = ComputedStyle {
+            dominant_baseline: DB::Central,
+            ..block()
+        };
+        let aligned = |va: VA| {
+            let mut s = span_style(AB::Baseline, DB::Central, 8.0);
+            s.vertical_align = va;
+            s
+        };
+        // text-top: own ascent 6.4 - parent ascent 12.8.
+        let (_, _, got) = measure(p.clone(), aligned(VA::TextTop));
+        assert!(approx(got, -6.4), "text-top: {got}");
+        // text-bottom: parent descent 3.2 - own descent 1.6.
+        let (_, _, got) = measure(p.clone(), aligned(VA::TextBottom));
+        assert!(approx(got, 1.6), "text-bottom: {got}");
+        // middle: CSS 2.1 §10.8.1 midpoint of the parent's baseline plus half its x-height:
+        // -8.75 / 2 - (2.4 - 7.2) / 2 = -1.975 (not the x-middle alignment -2.1875).
+        let (_, _, got) = measure(p.clone(), aligned(VA::Middle));
+        assert!(approx(got, -1.975), "middle: {got}");
+        // baseline: the box's dominant baseline, central, aligns with the parent's: -2.4.
+        let (_, _, got) = measure(p.clone(), aligned(VA::Baseline));
+        assert!(approx(got, -2.4), "baseline: {got}");
+        // An explicit `alignment-baseline` still overrides the keyword.
+        let mut s = span_style(AB::Alphabetic, DB::Central, 8.0);
+        s.vertical_align = VA::TextTop;
+        let (_, _, got) = measure(p, s);
+        assert!(approx(got, 0.0), "explicit: {got}");
+    }
+
+    #[test]
+    fn vertical_align_shift_adds_to_the_alignment_baseline() {
+        let mut s = span_style(AB::TextTop, DB::Auto, 8.0);
+        s.vertical_align = VA::Length(LP::Px(4.0));
+        let (_, _, off) = measure(block(), s);
+        assert!(approx(off, -10.4), "{off}");
+        let mut s = span_style(AB::TextTop, DB::Auto, 8.0);
+        s.vertical_align = VA::Super;
+        let (_, _, off) = measure(block(), s);
+        // -6.4 raised by text-top, then 0.34em of the 16px parent = 5.44 raised more.
+        assert!(approx(off, -11.84), "{off}");
+        // A line-relative `top` / `bottom` still aligns with the line box.
+        let mut s = span_style(AB::TextTop, DB::Auto, 8.0);
+        s.vertical_align = VA::Bottom;
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let pn = d.el(body, "p", block());
+        d.text(pn, "x");
+        let sp = d.el(pn, "span", s);
+        d.text(sp, "y");
+        let t = d.layout();
+        let l = &get(&t, pn).lines[0];
+        let y = l.fragments[1].origin.y;
+        assert!(
+            approx(y, l.rect.y + l.rect.height - 2.4),
+            "{y} {}",
+            l.rect.height
+        );
+    }
+
+    #[test]
+    fn alignment_baseline_uses_the_parent_inline_box_metrics() {
+        // A 16px span inside a 32px span: the child's text-over aligns with its parent
+        // inline box's text-over (32px: ascent 25.6), not the block's 16px strut (12.8).
+        let outer = span_style(AB::Alphabetic, DB::Auto, 32.0);
+        let inner = span_style(AB::TextTop, DB::Auto, 8.0);
+        let (t, pn, _, _) = build(block(), Some(outer), Some(inner));
+        let l = &get(&t, pn).lines[0];
+        // Outer aligns alphabetic with the block: 0. Inner: own ascent 6.4 - parent
+        // ascent 25.6 = -19.2.
+        assert!(
+            approx(l.fragments[1].origin.y - l.baseline, 0.0),
+            "{:?}",
+            l.fragments
+                .iter()
+                .map(|f| f.origin.y - l.baseline)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            approx(l.fragments[2].origin.y - l.baseline, -19.2),
+            "{:?}",
+            l.fragments
+                .iter()
+                .map(|f| f.origin.y - l.baseline)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn atomic_inlines_map_each_alignment_baseline() {
+        // An empty 10x30 inline-block: its baselines are synthesized from its margin box
+        // (CSS Inline Layout 3 §A.3): alphabetic / text-bottom at the bottom edge, the
+        // centre for middle / central / mathematical, text-top / hanging at the top.
+        let want = [
+            (AB::Alphabetic, 0.0),
+            (AB::TextTop, 30.0 - 12.8),
+            (AB::TextBottom, 3.2),
+            (AB::Middle, -8.75 / 2.0 + 15.0),
+            (AB::Central, (3.2 - 12.8 + 30.0) / 2.0),
+            (AB::Mathematical, -8.75 / 2.0 + 15.0),
+            (AB::Hanging, 30.0 - 0.6 * 16.0),
+            (AB::Ideographic, 3.2),
+        ];
+        for (ab, off) in want {
+            let mut s = ib_with(|s| {
+                s.width = LPA::Px(10.0);
+                s.height = LPA::Px(30.0);
+                s.alignment_baseline = ab;
+            });
+            s.alignment_baseline = ab;
+            let mut d = Doc::new();
+            let (_, body) = d.html_body();
+            let p = d.el(body, "p", block());
+            d.text(p, "x");
+            let b = d.el(p, "span", s);
+            let t = d.layout();
+            let l = &get(&t, p).lines[0];
+            let c = get_any(&t, b).dimensions.content;
+            // The top margin edge of the empty inline-block is at baseline - shift.
+            let got = l.baseline - c.y;
+            assert!(approx(got, 30.0 - off), "{ab:?}: {got} {off}");
+        }
+    }
+
+    #[test]
+    fn alignment_baseline_is_not_inherited_and_line_stays_finite() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", block());
+        for i in 0..500 {
+            let ab = [
+                AB::Baseline,
+                AB::TextTop,
+                AB::TextBottom,
+                AB::Middle,
+                AB::Hanging,
+                AB::Ideographic,
+            ][i % 6];
+            let s = span_style(ab, DB::Auto, 8.0 + (i % 5) as f32);
+            let e = d.el(p, "span", s);
+            d.text(e, "a");
+        }
+        let t = d.layout();
+        assert_finite_box(get(&t, p));
+    }
+}
+
 // ---------------------------------------------------------------- position: absolute | fixed
 
 mod absolute {

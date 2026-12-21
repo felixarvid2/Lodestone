@@ -4609,9 +4609,25 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   box in `place_atomic`, using the bottom margin edge when that baseline does not exist; scroll
   containers keep the bottom margin edge. Layout tests in `lode-layout/src/tests.rs` and
   `lode-layout/src/tests/table.rs`.
-- [ ] `alignment-baseline` and `dominant-baseline` on inline boxes
+- [x] `alignment-baseline` and `dominant-baseline` on inline boxes
   Their keywords map onto the existing `vertical-align` baselines. Layout tests for the vertical
   position of inline boxes with each keyword.
+  Done: `alignment-baseline: baseline | <baseline-metric>` (not inherited, initial `baseline`)
+  and `dominant-baseline: auto | <baseline-metric>` (inherited, initial `auto`; `auto` is
+  `alphabetic`, or `central` in vertical writing modes with mixed or upright
+  `text-orientation`) parse, compute, cascade, serialize and answer `@supports` /
+  `getComputedStyle` (`lode-css/tests/css.rs`). Layout (`lode-layout/src/inline.rs`) aligns
+  the matching baseline with the parent's: `alignment-baseline: baseline` uses the parent's
+  dominant baseline and an explicit one overrides it; `middle`/`mathematical` use the
+  x-middle, `central` the content area midpoint, `hanging` the 0.6em fallback and
+  `ideographic` the text-under baseline; atomic inlines synthesize baselines from the margin
+  box; `vertical-align`'s `top`/`bottom`, `sub`/`super` and lengths still apply, and its
+  `text-top`/`text-bottom`/`middle` keywords keep the CSS 2.1 offsets while
+  `alignment-baseline` is `baseline`, also in vertical writing modes. Not
+  supported: the legacy SVG aliases `text-before-edge`/`text-after-edge`, and `vertical-align`
+  is not expanded into `alignment-baseline` / `baseline-shift` (it does not reset
+  `alignment-baseline`). Layout tests in `lode-layout/src/tests.rs` and
+  `lode-layout/src/tests/vertical.rs`.
 - [ ] (tag: math-depth) `math-depth` and `font-size: math`
   `math-depth: auto-add | add(<integer>) | <integer>` and `font-size: math`, which scales the
   inherited size by the spec's factor (0.71 per level, bounded). Computed font sizes at depths 0

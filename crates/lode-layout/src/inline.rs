@@ -2250,7 +2250,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
             extent: Some((strut.above, strut.below)),
             baseline: 0.0,
         });
-        let mut stack: Vec<(ItemFont, usize, f32)> = Vec::new();
+        let root_dominant = dominant_metric(self.block, self.vertical.is_some());
+        let mut stack: Vec<OpenEntry> = Vec::new();
         // The box of an inline element (CSS 2.1 §10.8.1: its `line-height` and font, even with
         // nothing in it) counts on a line that has content; one with only edges is left to the
         // strut.
@@ -2268,19 +2269,19 @@ impl<T: TextSystem> InlineContext<'_, T> {
         };
         for i in 0..self.open.len() {
             let item = self.open[i];
-            let placed = self.enter_element(item, &stack, &mut frames);
-            grow(&mut frames, placed);
-            start.push((placed.1, placed.2));
+            let placed = self.enter_element(item, &stack, &mut frames, root_dominant);
+            grow(&mut frames, placed.parent());
+            start.push((placed.frame, placed.dy));
             stack.push(placed);
         }
         placed_runs.reserve(runs.len());
         for (item, ..) in runs {
             let (frame, dy) = match self.items.get(self.real(*item)) {
                 Some(InlineItem::Open(_)) => {
-                    let placed = self.enter_element(*item, &stack, &mut frames);
-                    grow(&mut frames, placed);
+                    let placed = self.enter_element(*item, &stack, &mut frames, root_dominant);
+                    grow(&mut frames, placed.parent());
                     stack.push(placed);
-                    (placed.1, placed.2)
+                    (placed.frame, placed.dy)
                 }
                 Some(InlineItem::Close) => {
                     stack.pop();
@@ -2290,8 +2291,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     // A drop cap is left out of the line's height: it is placed as a float
                     // spanning its lines (see [`Self::finish_line`]).
                     let cap = self.is_drop_cap(*item);
-                    let (own, va) = if cap {
-                        (strut, VerticalAlign::Baseline)
+                    let parent = stack.last().map_or((strut, 0, 0.0), OpenEntry::parent);
+                    let parent_dominant = stack.last().map_or(root_dominant, |o| o.dominant);
+                    let (own, place) = if cap {
+                        (strut, place_box(&VerticalAlign::Baseline, &strut, &parent))
                     } else {
                         match (other, self.atomics.get(*item).and_then(|a| a.as_deref())) {
                             (Some(InlineItem::Atomic(a)), Some(placed)) => {
@@ -2300,12 +2303,23 @@ impl<T: TextSystem> InlineContext<'_, T> {
                                 (f.above, f.below) = (placed.above, placed.below);
                                 (f.ascent, f.descent, f.line_height) =
                                     (placed.above, placed.below, lh);
-                                (f, a.node.style.vertical_align.clone())
+                                let (place, _) = place_box_metric(
+                                    &a.node.style,
+                                    &f,
+                                    &parent,
+                                    parent_dominant,
+                                    true,
+                                    self.vertical.is_some(),
+                                );
+                                (f, place)
                             }
-                            _ => (self.item_font(*item), VerticalAlign::Baseline),
+                            _ => {
+                                let f = self.item_font(*item);
+                                let place = place_box(&VerticalAlign::Baseline, &f, &parent);
+                                (f, place)
+                            }
                         }
                     };
-                    let place = place_box(&va, &own, stack.last().unwrap_or(&(strut, 0, 0.0)));
                     let (frame, dy) = match place {
                         Place::Shift(frame, dy) => (frame, dy),
                         Place::Aligned(kind) => {
@@ -2353,28 +2367,52 @@ impl<T: TextSystem> InlineContext<'_, T> {
     }
 
     /// Enters the inline element opened by item `item` inside `stack`'s top: its font and the
-    /// frame and offset of its own baseline.
+    /// frame and offset of its own baseline, and its own dominant baseline.
     fn enter_element(
         &self,
         item: usize,
-        stack: &[(ItemFont, usize, f32)],
+        stack: &[OpenEntry],
         frames: &mut Vec<Frame>,
-    ) -> (ItemFont, usize, f32) {
+        root_dominant: Metric,
+    ) -> OpenEntry {
         let Some(style) = self.open_style(item) else {
-            return stack.last().copied().unwrap_or((self.cur_strut(), 0, 0.0));
+            return stack.last().copied().unwrap_or(OpenEntry {
+                font: self.cur_strut(),
+                frame: 0,
+                dy: 0.0,
+                dominant: root_dominant,
+            });
         };
         let own = vertical_metrics(self.text, style);
-        let parent = stack.last().copied().unwrap_or((self.cur_strut(), 0, 0.0));
-        match place_box(&style.vertical_align, &own, &parent) {
-            Place::Shift(frame, dy) => (own, frame, dy),
+        let parent_font = stack.last().map_or_else(|| self.cur_strut(), |o| o.font);
+        let parent_frame = stack.last().map_or(0, |o| o.frame);
+        let parent_dy = stack.last().map_or(0.0, |o| o.dy);
+        let parent_dominant = stack.last().map_or(root_dominant, |o| o.dominant);
+        let parent = (parent_font, parent_frame, parent_dy);
+        let (place, dominant) = place_box_metric(
+            style,
+            &own,
+            &parent,
+            parent_dominant,
+            false,
+            self.vertical.is_some(),
+        );
+        let (frame, dy) = match place {
+            Place::Shift(frame, dy) => (frame, dy),
             Place::Aligned(kind) => {
                 frames.push(Frame {
                     top_bottom: Some(kind),
                     extent: None,
                     baseline: 0.0,
                 });
-                (own, frames.len() - 1, 0.0)
+                (frames.len() - 1, 0.0)
             }
+        };
+        OpenEntry {
+            font: own,
+            frame,
+            dy,
+            dominant,
         }
     }
 
@@ -3221,6 +3259,189 @@ enum Place {
     Shift(usize, f32),
     /// `top` / `bottom`: a new frame, aligned with the line box edge.
     Aligned(VerticalAlign),
+}
+
+/// An inline element open on a line: its font, frame, baseline offset and the dominant
+/// baseline (`alignment-baseline` / `dominant-baseline`) that its contents align to.
+#[derive(Copy, Clone)]
+struct OpenEntry {
+    font: ItemFont,
+    frame: usize,
+    dy: f32,
+    dominant: Metric,
+}
+
+impl OpenEntry {
+    /// The `(font, frame, offset)` of its baseline, the parent of the boxes inside it.
+    fn parent(&self) -> (ItemFont, usize, f32) {
+        (self.font, self.frame, self.dy)
+    }
+}
+
+/// A `<baseline-metric>` (CSS Inline Layout 3 §4.1) of `alignment-baseline` or
+/// `dominant-baseline`, mapped onto the font metrics of [`ItemFont`]. The engine approximates
+/// the baselines a font does not expose: `mathematical` uses the x-middle baseline and
+/// `central` the midpoint of the content area; `hanging` uses the §A.2 fallback of 0.6em.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Metric {
+    Alphabetic,
+    TextBottom,
+    Ideographic,
+    Middle,
+    Central,
+    Mathematical,
+    Hanging,
+    TextTop,
+}
+
+impl Metric {
+    /// The metric of `dominant-baseline: value` (CSS Inline Layout 3 §4.1). `auto` is
+    /// `alphabetic` in horizontal writing modes and with `text-orientation: sideways`, and
+    /// `central` in vertical writing modes otherwise (the engine's inline layout uses the
+    /// writing mode's block axis as its y axis, so the approximation is the same).
+    fn dominant(value: lode_css::DominantBaseline, vertical: bool, sideways: bool) -> Self {
+        use lode_css::DominantBaseline as D;
+        match value {
+            D::Auto if vertical && !sideways => Metric::Central,
+            D::Auto | D::Alphabetic => Metric::Alphabetic,
+            D::TextBottom => Metric::TextBottom,
+            D::Ideographic => Metric::Ideographic,
+            D::Middle => Metric::Middle,
+            D::Central => Metric::Central,
+            D::Mathematical => Metric::Mathematical,
+            D::Hanging => Metric::Hanging,
+            D::TextTop => Metric::TextTop,
+        }
+    }
+
+    /// The metric of `alignment-baseline: value`, `None` for `baseline` (which uses the
+    /// dominant baseline of the parent).
+    fn alignment(value: lode_css::AlignmentBaseline) -> Option<Self> {
+        use lode_css::AlignmentBaseline as A;
+        Some(match value {
+            A::Baseline => return None,
+            A::TextBottom => Metric::TextBottom,
+            A::Alphabetic => Metric::Alphabetic,
+            A::Ideographic => Metric::Ideographic,
+            A::Middle => Metric::Middle,
+            A::Central => Metric::Central,
+            A::Mathematical => Metric::Mathematical,
+            A::Hanging => Metric::Hanging,
+            A::TextTop => Metric::TextTop,
+        })
+    }
+}
+
+/// The dominant baseline of a box with `style` in a `vertical` writing mode.
+fn dominant_metric(style: &ComputedStyle, vertical: bool) -> Metric {
+    Metric::dominant(
+        style.dominant_baseline,
+        vertical,
+        style.text_orientation == lode_css::TextOrientation::Sideways,
+    )
+}
+
+/// The offset in px (y-down) that aligns `own`'s `metric` baseline with `parent`'s same
+/// baseline. With `atomic`, `own`'s baselines are synthesized from its margin box (CSS Inline
+/// Layout 3 §A.3); otherwise they come from its font metrics.
+fn metric_shift(metric: Metric, own: &ItemFont, parent: &ItemFont, atomic: bool) -> f32 {
+    match metric {
+        Metric::Alphabetic => 0.0,
+        Metric::TextTop => own.ascent - parent.ascent,
+        Metric::TextBottom => parent.descent - own.descent,
+        Metric::Middle | Metric::Mathematical => {
+            // x-middle: halfway between the alphabetic and x-height baselines. A
+            // mathematical baseline has no metric table here and uses it too (an atomic
+            // inline's x-middle is the centre of its margin box).
+            if atomic {
+                -parent.x_height / 2.0 - (own.below - own.above) / 2.0
+            } else {
+                (own.x_height - parent.x_height) / 2.0
+            }
+        }
+        Metric::Central => {
+            // Halfway between the ideographic over and under baselines, approximated by
+            // the midpoint of the content area (the margin box for an atomic inline).
+            let (over, under) = if atomic {
+                (own.above, own.below)
+            } else {
+                (own.ascent, own.descent)
+            };
+            ((parent.descent - parent.ascent) - (under - over)) / 2.0
+        }
+        Metric::Hanging => {
+            // The §A.2 fallback is 0.6em above the alphabetic baseline; an atomic
+            // inline's hanging baseline is at its margin box top.
+            if atomic {
+                own.above - 0.6 * parent.size
+            } else {
+                0.6 * (own.size - parent.size)
+            }
+        }
+        Metric::Ideographic => {
+            // The ideographic-under baseline falls back to text-under (descent).
+            if atomic {
+                parent.descent - own.below
+            } else {
+                parent.descent - own.descent
+            }
+        }
+    }
+}
+
+/// The placement of an inline box (`atomic` false) or atomic inline (`atomic` true) with
+/// `style` and metrics `own` in `parent`, whose dominant baseline is `parent_dominant`.
+/// Returns the placement and the box's own dominant baseline (for its contents).
+///
+/// Deviation: `vertical-align` is not expanded into the `alignment-baseline` and
+/// `baseline-shift` longhands, so an explicit `alignment-baseline` overrides a
+/// `vertical-align` keyword. Its `top` / `bottom` still align with the line box, its `sub` /
+/// `super` and length / percentage still shift after the baseline alignment, and while
+/// `alignment-baseline` is `baseline` its `text-top`, `text-bottom` and `middle` keywords
+/// keep their CSS 2.1 offsets whatever the parent's dominant baseline is; `vertical-align:
+/// baseline` (and `sub` / `super` / lengths) align the box's dominant baseline with the
+/// parent's dominant baseline.
+fn place_box_metric(
+    style: &ComputedStyle,
+    own: &ItemFont,
+    parent: &(ItemFont, usize, f32),
+    parent_dominant: Metric,
+    atomic: bool,
+    vertical: bool,
+) -> (Place, Metric) {
+    let (pf, frame, pdy) = parent;
+    let dominant = dominant_metric(style, vertical);
+    let va = &style.vertical_align;
+    // Line-relative `top` / `bottom` align with the line box, not a baseline.
+    if matches!(va, VerticalAlign::Top | VerticalAlign::Bottom) {
+        return (Place::Aligned(va.clone()), dominant);
+    }
+    let explicit = Metric::alignment(style.alignment_baseline);
+    let mut shift = match (explicit, va) {
+        // `alignment-baseline: baseline`: `vertical-align` chooses the alignment. Its
+        // baseline keywords are offsets from the parent's content area (CSS 2.1 §10.8.1),
+        // independent of the parent's dominant baseline.
+        (None, VerticalAlign::TextTop) => own.ascent - pf.ascent,
+        (None, VerticalAlign::TextBottom) => pf.descent - own.descent,
+        (None, VerticalAlign::Middle) => -pf.x_height / 2.0 - (own.below - own.above) / 2.0,
+        // `vertical-align: baseline` (and `sub` / `super` / a length) align the box's
+        // dominant baseline with the parent's dominant baseline.
+        (None, _) => metric_shift(parent_dominant, own, pf, atomic),
+        (Some(metric), _) => metric_shift(metric, own, pf, atomic),
+    };
+    match *va {
+        VerticalAlign::Sub => shift += pf.size * SUB_SHIFT,
+        VerticalAlign::Super => shift -= pf.size * SUPER_SHIFT,
+        VerticalAlign::Length(ref lp) => {
+            shift -= match *lp {
+                LengthPercentage::Px(px) => px,
+                LengthPercentage::Percent(p) => p / 100.0 * own.line_height,
+                LengthPercentage::Calc(ref c) => c.resolve(own.line_height),
+            };
+        }
+        _ => {}
+    }
+    (Place::Shift(*frame, finite(pdy + finite(shift))), dominant)
 }
 
 /// `sub` lowers the baseline by this part of the parent's font size.

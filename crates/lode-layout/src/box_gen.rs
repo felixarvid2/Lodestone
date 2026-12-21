@@ -2917,7 +2917,9 @@ fn plain_br(e: &lode_dom::ElementData, cs: &ComputedStyle) -> bool {
 /// Whether an inline element needs its own box in the item list: it paints a background or
 /// border, takes horizontal space with padding or margin (vertical padding and margin alone
 /// have no effect on an inline box), has a `vertical-align` other than `baseline` (the
-/// content in it is shifted relative to the element's baseline), is positioned relatively with an
+/// content in it is shifted relative to the element's baseline), sets `alignment-baseline`
+/// or `dominant-baseline` (including inheriting `dominant-baseline: auto` in a vertical
+/// writing mode, where it is `central`), is positioned relatively with an
 /// offset (`position: relative` and a `top`, `right`, `bottom` or `left` other than `auto`: its
 /// content is moved by the offset on each line), or sets up a bidi embedding, isolate or override
 /// (`unicode-bidi` other than `normal`).
@@ -2930,6 +2932,17 @@ pub(crate) fn has_inline_box(s: &ComputedStyle) -> bool {
     };
     let b = s.border_width;
     s.vertical_align != VerticalAlign::Baseline
+        // `alignment-baseline` and `dominant-baseline` align the element's box with its
+        // parent's baselines and its contents with its own (CSS Inline Layout 3 §4.1,
+        // §4.2.2).
+        || s.alignment_baseline != lode_css::AlignmentBaseline::Baseline
+        || s.dominant_baseline != lode_css::DominantBaseline::Auto
+        // `dominant-baseline: auto` is `central` in vertical writing modes with `mixed` or
+        // `upright` text-orientation (CSS Inline Layout 3 §4.1), so the element's box
+        // aligns to its parent's central baseline.
+        || (s.writing_mode.is_vertical()
+            && s.dominant_baseline == lode_css::DominantBaseline::Auto
+            && s.text_orientation != lode_css::TextOrientation::Sideways)
         // A relatively positioned element is the containing block of the out-of-flow boxes
         // in it (CSS 2.1 §10.1), whose fragments are found through its `Open` item.
         || s.position == Position::Relative

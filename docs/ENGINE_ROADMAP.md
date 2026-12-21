@@ -1075,6 +1075,27 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   first / last baseline of the box's contents, or its bottom margin edge when it has none (scroll
   containers keep the bottom margin edge). Parsed, inherited as no, computed, serialized and
   answered by `@supports` / `getComputedStyle`.
+- `alignment-baseline` (CSS Inline Layout 3 §4.2.2) and `dominant-baseline` (CSS Inline
+  Layout 3 §4.1): **Partial**. `alignment-baseline: baseline | <baseline-metric>` (not
+  inherited, initial `baseline`, no legacy `auto`) and `dominant-baseline: auto |
+  <baseline-metric>` (inherited, initial `auto`; `auto` is `alphabetic`, or `central` in
+  vertical writing modes with mixed or upright `text-orientation`), with `<baseline-metric>`
+  `text-bottom | alphabetic | ideographic | middle | central | mathematical | hanging |
+  text-top`; parsed, computed, cascaded, serialized and answered by `@supports` /
+  `getComputedStyle`. On inline boxes and atomic inlines the matching baselines are aligned
+  (`alignment-baseline: baseline` uses the parent's dominant baseline, an explicit value
+  overrides it, and a parent's dominant baseline is the default alignment baseline of its
+  inline contents); atomic inlines synthesize their baselines from the margin box (CSS Inline
+  Layout 3 §A.3). Deviations: `middle` and `mathematical` use the x-middle baseline (the
+  mathematical baseline has no metric table), `central` the midpoint of the content area,
+  `hanging` the §A.2 0.6em fallback, and `ideographic` the text-under baseline; the legacy
+  SVG aliases `text-before-edge` / `text-after-edge` are invalid; `vertical-align` is not
+  expanded into `alignment-baseline` / `baseline-shift` (its `top` / `bottom` still align
+  with the line box, its `sub` / `super` and lengths still shift, it does not reset
+  `alignment-baseline`, and its `text-top` / `text-bottom` / `middle` keywords keep the
+  CSS 2.1 offsets while `alignment-baseline` is `baseline`, also in vertical writing
+  modes); table cells and flex and grid items ignore both properties.
+  Tests in `lode-css/tests/css.rs` and `lode-layout/src/tests.rs`.
 
 - Flexbox (CSS Flexbox 1 §9): **Partial**. `display: flex | inline-flex`;
   `flex-direction` (all four values), `flex-grow`, `flex-shrink`, `flex-basis` and the `flex`

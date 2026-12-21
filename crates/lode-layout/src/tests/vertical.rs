@@ -1397,3 +1397,50 @@ fn vertical_emphasis_marks_are_upright_beside_each_character() {
         }
     }
 }
+
+#[test]
+fn vertical_align_keywords_keep_their_css2_offsets_in_vertical_writing_modes() {
+    // `dominant-baseline: auto` is `central` in a vertical writing mode with
+    // `text-orientation: mixed`; `vertical-align`'s baseline keywords still apply
+    // (CSS 2.1 §10.8.1) instead of the central baseline.
+    for mode in [WritingMode::VerticalLr, WritingMode::VerticalRl] {
+        for (va, off) in [
+            (lode_css::VerticalAlign::TextTop, -6.4),
+            (lode_css::VerticalAlign::TextBottom, 1.6),
+            (lode_css::VerticalAlign::Middle, -1.975),
+            // `vertical-align: baseline` aligns the child's dominant baseline (central,
+            // the inherited `dominant-baseline: auto` here) with the parent's.
+            (lode_css::VerticalAlign::Baseline, -2.4),
+        ] {
+            let mut d = Doc::new();
+            let (_, body) = d.html_body();
+            let c = d.el(
+                body,
+                "div",
+                vertical(mode, |s| {
+                    s.width = LPA::Px(200.0);
+                    s.height = LPA::Px(100.0);
+                    s.font_size = 16.0;
+                    s.text_orientation = lode_css::TextOrientation::Mixed;
+                }),
+            );
+            d.text(c, "x");
+            let mut s = inline();
+            s.font_size = 8.0;
+            s.writing_mode = mode;
+            s.vertical_align = va.clone();
+            let sp = d.el(c, "span", s);
+            d.text(sp, "y");
+            let t = d.layout();
+            let l = &get(&t, c).lines[0];
+            // In vertical text the physical x reverses the transposed baseline offset
+            // (see `vertical::Mapper::map_line`): `baseline - origin.x` is the offset.
+            let got = l.baseline - l.fragments[1].origin.x;
+            assert!(
+                approx(got, off),
+                "{mode:?} {va:?}: {got} != {off} ({:?})",
+                l.fragments.iter().map(|f| f.origin).collect::<Vec<_>>()
+            );
+        }
+    }
+}

@@ -958,6 +958,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("align-self", |s, _| {
         s.align_self.map_or("auto", align_items).into()
     }),
+    ("alignment-baseline", |s, _| {
+        s.alignment_baseline.to_css().into()
+    }),
     ("anchor-name", |s, _| {
         if s.anchor_name.is_empty() {
             "none".into()
@@ -1252,6 +1255,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         .into()
     }),
     ("display", |s, _| display(s.display).into()),
+    ("dominant-baseline", |s, _| {
+        s.dominant_baseline.to_css().into()
+    }),
     ("empty-cells", |s, _| {
         match s.empty_cells {
             crate::EmptyCells::Show => "show",
