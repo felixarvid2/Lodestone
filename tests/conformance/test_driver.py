@@ -89,6 +89,8 @@ class Driver(unittest.TestCase):
         for text in ["", None, "é" * 129]:
             self.request("POST", self.session + "/lode/text", {"text": text}, 400)
         self.request("POST", self.session + "/url", {"url": self.url})
+        for delta in (-601, 601, True, 2.5, None):
+            self.request("POST", self.session + "/lode/wheel", {"delta": delta}, 400)
         self.request("POST", self.session + "/lode/click", {"x": 799, "y": 599})
         self.script("document.body.innerHTML='<input>'; document.querySelector('input').focus()")
         self.request("POST", self.session + "/lode/text", {"text": "é" * 128})

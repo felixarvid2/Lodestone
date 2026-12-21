@@ -115,6 +115,46 @@ The local index is only served for these workflows. It has no remote search
 backend. A submit listener cancels the Bootstrap request after validation.
 These tests do not check authentication, external services or live websites.
 
+## Interaction coverage
+
+```sh
+python -B tests/sites/interactions.py target/release/lode-webdriver
+```
+
+CI writes `site-results/interactions.json`. Use `--capture DIR` for local
+pre-click PNGs or `--chromium` for an independent run in the reference host
+(requires the recorder dependencies). This test uses the same loopback
+archive at 800 × 600. It exercises the View through WebDriver. The isolated
+shell has its own integration tests.
+
+On every page Tab must move focus off the body. The wheel must move an
+overflowing page. The runner reopens the page, checks visible hit targets,
+then sends real pointer input. It can look up to three wheel steps further
+when the initial view offers only external links or placeholder buttons.
+A local task requires an observed result. Reading requires an initially
+offscreen section to become hittable and a wheel return to the start.
+Click-only means the listener saw a click with the default action cancelled.
+CI requires all 100 input checks and at least 80 local tasks. The existing
+pixel and functional gates are separate.
+
+| Observed outcome | Lodestone | Chromium |
+| --- | ---: | ---: |
+| Typed text appears in the clicked field | 39 | 39 |
+| Archived destination loads with content | 35 | 36 |
+| Checkbox changes | 2 | 1 |
+| Disclosure toggles | 1 | 1 |
+| Reach a section and return | 15 | 14 |
+| Click only, excluded from local tasks | 8 | 9 |
+
+Both runs moved 93 scrollable views. The action is selected from each
+host's visible controls. Page 093 exposed a checkbox in Lodestone and a
+local link in Chromium. Page 037 reached a reading target only in Lodestone.
+The click-only Lodestone pages were 030–032, 036, 038, 054 and 094–095.
+These are reduced captures. A review of the viewports found overlapping
+content on 033 and 046 in both hosts. A successful input check does not
+guarantee legibility, live-site compatibility, backend operations or
+usability for a person with assistive technology.
+
 ## Refreshing the corpus
 
 The committed archives are the reproducible inputs. Only maintainers refreshing
