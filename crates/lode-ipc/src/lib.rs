@@ -136,6 +136,9 @@ pub enum Message {
     Advance(bool),
     QueryFocus,
     QueryCapture,
+    /// Observation only. Neither message takes a binary payload.
+    QueryPaint,
+    ContentfulPaint(bool),
     ToggleCaret,
     FitReading,
     Zoom(f32),
@@ -506,6 +509,20 @@ mod tests {
                 .check(0)
                 .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn paint_observations_carry_no_bytes() {
+        for message in [
+            Message::QueryPaint,
+            Message::ContentfulPaint(false),
+            Message::ContentfulPaint(true),
+        ] {
+            let mut out = vec![];
+            send(&mut out, &message, &[]).unwrap();
+            assert_eq!(receive(out.as_slice()).unwrap(), (message.clone(), vec![]));
+            assert!(send(Vec::new(), &message, &[0]).is_err());
         }
     }
 

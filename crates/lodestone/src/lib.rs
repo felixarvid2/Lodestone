@@ -3248,6 +3248,27 @@ impl View {
         }
     }
 
+    /// Whether the current display list meets the engine's Paint Timing
+    /// content criterion. Query immediately after rendering a frame. Works
+    /// even for documents that never needed a script host. This does not
+    /// check for occlusion or presentation on screen.
+    pub fn frame_has_content(&self) -> bool {
+        self.page
+            .as_ref()
+            .is_some_and(|p| p.render_block.is_none() && Self::contentful(&p.display_list))
+    }
+
+    fn contentful(list: &lode_paint::DisplayList) -> bool {
+        list.items.iter().any(|d| {
+            matches!(
+                d,
+                lode_paint::DisplayItem::Image { .. }
+                    | lode_paint::DisplayItem::ImageView { .. }
+                    | lode_paint::DisplayItem::Text { .. }
+            )
+        })
+    }
+
     /// The first paint and first contentful paint timings of the page's script host, noted
     /// by each frame the embedder takes ([`View::render`] or [`View::paint_snapshot`]).
     fn record_paint_timings(&mut self) {
@@ -3259,16 +3280,7 @@ impl View {
                 h.painted[0] = true;
                 el.js_mut().record_timing("first-paint", "paint");
             }
-            if !h.painted[1]
-                && p.display_list.items.iter().any(|d| {
-                    matches!(
-                        d,
-                        lode_paint::DisplayItem::Image { .. }
-                            | lode_paint::DisplayItem::ImageView { .. }
-                            | lode_paint::DisplayItem::Text { .. }
-                    )
-                })
-            {
+            if !h.painted[1] && Self::contentful(&p.display_list) {
                 h.painted[1] = true;
                 el.js_mut().record_timing("first-contentful-paint", "paint");
             }

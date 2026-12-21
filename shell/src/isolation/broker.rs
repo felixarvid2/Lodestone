@@ -103,6 +103,7 @@ fn download_requires_a_live_exact_same_origin_response() {
 }
 
 struct Site {
+    document_status: Option<u16>,
     candidate: Option<Candidate>,
     renderer: Process,
     service: Option<Process>,
@@ -152,6 +153,7 @@ impl Site {
             service,
             candidate: None,
             requests: 0,
+            document_status: None,
         })
     }
     fn request(&mut self, root: &Url, mut packet: Packet) -> io::Result<Packet> {
@@ -186,6 +188,12 @@ impl Site {
                         let reply = net.exchange((msg, vec![]), deadline)?;
                         if !matches!(reply.0, Message::Response { .. } | Message::Refused) {
                             return Err(invalid());
+                        }
+                        if matches!(kind, lode_ipc::Kind::Document) {
+                            self.document_status = match reply.0 {
+                                Message::Response { status, .. } => Some(status),
+                                _ => None,
+                            };
                         }
                         if let Some(url) = document
                             && let Some(candidate) = self.candidate.as_mut()
@@ -593,6 +601,25 @@ impl Session {
         }
         Ok(())
     }
+    /// The main site's HTTP result, independent of page-supplied log text.
+    pub(super) fn document_status(&self) -> Option<u16> {
+        self.site.as_ref()?.document_status
+    }
+
+    /// A sample spanning a renderer restart is unusable, even if a retry
+    /// returned a complete screenshot. Never interpret page logs as timings.
+    pub(super) fn contentful_paint(&mut self) -> io::Result<bool> {
+        if self.recovered {
+            return Err(io::Error::other(
+                "renderer restarted during paint measurement",
+            ));
+        }
+        let (Message::ContentfulPaint(painted), _) = self.request(Message::QueryPaint)? else {
+            return Err(invalid());
+        };
+        Ok(painted)
+    }
+
     pub(super) fn frame(&mut self) -> io::Result<Frame> {
         let packet = match self.request(Message::Render) {
             Ok(p) => p,

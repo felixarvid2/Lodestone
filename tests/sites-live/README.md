@@ -57,3 +57,56 @@ about the engine and does not count for the exit test.
 | Date | Where, mode | Loaded, nonblank | Notes |
 | --- | --- | ---: | --- |
 | 2026-12-21 | Agent container, sandboxed (development run, does not count) | 37 / 50 | About 28 first views readable at a glance. 6 news sites (001, 004–007, 009) refused by the container's egress proxy. 025 and 050 fail: the sandbox refuses their redirect to another origin (`isolated request denied`). The sandbox blocks cross-origin style sheets, scripts and images, so 003, 022–024, 034, 041 and 045 render unstyled or without their assets. Found and fixed in the same PR: the CSP source cap (Wikipedia was unstyled). Script errors on 015, 016, 026 and 048. |
+
+## Paired performance comparison (gate 5)
+
+Use a release build on Linux, a system Chromium with its sandbox available, and
+Python with Playwright and psutil. The runner needs read access to the child
+processes' RSS via procfs. It registers as a child subreaper so detached
+browser helpers can be reaped even in a container without a reaping init. Use an ordinary network connection for the live run.
+The optional dependencies below are needed only to make measurements.
+
+```sh
+cargo build --release --locked -p lode-shell
+python3 -m pip install playwright psutil
+python3 -B tests/sites-live/performance.py target/release/lode-shell --archive --output site-results/archive-a
+python3 -B tests/sites-live/performance.py target/release/lode-shell --archive --reverse --output site-results/archive-b
+python3 -B tests/sites-live/performance.py target/release/lode-shell --output site-results/live-perf
+```
+
+With no `--archive` flag, the last command visits all 50 public sites. Use
+`--only 011,013` for a subset or `--chromium /path/to/chromium` to choose a
+binary. Each site gets fresh processes, one tab per browser and a viewport of
+1280 × 800 at scale 1. Browser order alternates by site. The reverse pass swaps
+that order. Use a new output directory each time.
+
+- `machine.json` identifies the setup. Record the exact tested commit, hardware,
+  power settings, OS, compositor and other running workloads alongside it.
+- `pairs.csv` includes failures, status codes, first contentful paint in ms,
+  sampled peak renderer RSS and peak RSS of the whole process tree in KiB.
+  Each sample sums the processes present together. A sample is attempted every
+  10 ms plus collection time until the screenshot. Shared mappings can count
+  more than once, spare Chromium renderers are included and short peaks can be
+  missed. Check the sample counts before interpreting small differences.
+- `summary.json` gives both medians, their ratio and the median of per-site
+  ratios. Both distributions use the same pairs. HTTP errors, renderer restarts
+  detected by the top-level broker, outstanding loads, missing paint, missing
+  RSS and 90 s timeouts cannot count as fast loads. Check successful screenshots
+  too. An HTTP 200 challenge or a partially styled page may give a timing
+  without showing the requested content.
+- Chromium supplies Paint Timing in an isolated world. The opt-in shell flag
+  `--measure-paint` starts the clock just before creating the isolated session,
+  including renderer startup. It reports when the broker first has a composed
+  frame meeting Lodestone's text-or-image criterion in the top-level document.
+  Sampling while waiting for resources runs at most once per 16.667 ms at pump
+  boundaries. This includes IPC and rasterization, excludes PNG encoding and
+  does not measure scanout. Offscreen items may count and occlusion is not
+  checked. Keep the methods and startup difference with any reported ratio.
+- The shell flag requires `--isolated --enable-javascript --png` on a viewport
+  with no find or reading reflow. It writes one JSON record on stdout.
+  `first_contentful_paint_us` and `http_status` are null when absent. Script
+  output remains on stderr. A sample cannot authorize any browser operation.
+
+The archive is a local development control with scripts removed. Neither that
+control nor this comparison alone verifies task completion, responsiveness,
+live GPU scrolling, or either of the two human-reviewed corpus runs.
