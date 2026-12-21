@@ -153,6 +153,16 @@ pub fn sticky_nodes(tree: &LayoutTree) -> Vec<NodeId> {
     out
 }
 
+/// Whether the tree has a sticky box with a `left` or `right` inset (placed for a horizontal
+/// scroll offset).
+pub fn sideways_sticky(tree: &LayoutTree) -> bool {
+    any_box(tree, |b| {
+        is_sticky(b)
+            && (b.style.inset.left != LengthPercentageAuto::Auto
+                || b.style.inset.right != LengthPercentageAuto::Auto)
+    })
+}
+
 /// Whether scrolling the viewport can move boxes or change which subtrees paint.
 pub fn has_viewport_effects(tree: &LayoutTree) -> bool {
     any_box(tree, |b| is_sticky(b) || is_auto(b))
@@ -204,14 +214,14 @@ fn is_scroll_container(b: &LayoutBox) -> bool {
 /// A copy of `tree` with every sticky box moved for the viewport scrolled to `scroll` (CSS px;
 /// non-finite components count as 0). The document height is unchanged.
 pub fn apply_sticky(tree: &LayoutTree, scroll: Point) -> LayoutTree {
-    project(tree, scroll, false, None)
+    project(tree, scroll, false, None, &|_| false)
 }
 
 /// Project after scroll container offsets. Keep the original layout for geometry,
 /// document sizing, fragment lookup and search. Only paint and hit tests see
 /// the copy with skipped contents removed.
 pub fn viewport_for_paint(tree: &LayoutTree, scroll: Point) -> LayoutTree {
-    project(tree, scroll, true, None)
+    project(tree, scroll, true, None, &|_| false)
 }
 
 /// The most sticky boxes that move with the viewport a box may be inside of (itself included)
@@ -364,9 +374,86 @@ pub fn viewport_for_compositor(
     if !compositor_sticky(tree, placed_outside) {
         return None;
     }
+    viewport_for_compositor_in(tree, scroll, placed_outside, &|_| false)
+}
+
+/// [`viewport_for_compositor`] for a tree whose scroll containers that `layered` names are
+/// unscrolled (their content is painted in scroll groups the rasterizer moves): a sticky box
+/// with a `top` or `bottom` inset whose scrollport is one of them keeps its place in flow
+/// vertically too, and its [`StickyShift`] is taken at that container's vertical offset (the
+/// rasterizer's base inside its scroll group). The caller makes sure such boxes can be moved
+/// that way ([`scroller_stickies`]).
+pub fn viewport_for_compositor_in(
+    tree: &LayoutTree,
+    scroll: Point,
+    placed_outside: &dyn Fn(NodeId) -> bool,
+    layered: &dyn Fn(NodeId) -> bool,
+) -> Option<(LayoutTree, HashMap<NodeId, StickyShift>)> {
+    if !compositor_sticky(tree, placed_outside) {
+        return None;
+    }
     let mut shifts = HashMap::new();
-    let out = project(tree, scroll, false, Some(&mut shifts));
+    let out = project(tree, scroll, false, Some(&mut shifts), layered);
     Some((out, shifts))
+}
+
+/// A sticky box inside a scroll container ([`scroller_stickies`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScrollerSticky {
+    /// The sticky box's element.
+    pub node: NodeId,
+    /// The innermost scroll container around it, its scrollport.
+    pub scroller: NodeId,
+    /// Whether [`viewport_for_compositor_in`] can leave it to the rasterizer when `scroller` is
+    /// layered: an element box (one per element) with a `top` or `bottom` inset or none at
+    /// all, inside at most [`MAX_STICKY_DEPTH`] such boxes of that container (itself included)
+    /// and no transformed, filtered or fixed box below the container.
+    pub movable: bool,
+    /// Whether it has a `left` or `right` inset: placed for the container's horizontal offset.
+    pub sideways: bool,
+}
+
+/// The sticky boxes of the tree that are inside a scroll container.
+pub fn scroller_stickies(tree: &LayoutTree) -> Vec<ScrollerSticky> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    // (box, innermost scroller, blocked below it, sticky boxes of it around)
+    let mut stack: Vec<(&LayoutBox, Option<NodeId>, bool, usize)> =
+        tree.root.iter().map(|r| (r, None, false, 0)).collect();
+    while let Some((b, scroller, blocked, depth)) = stack.pop() {
+        let mut depth = depth;
+        if is_sticky(b)
+            && let Some(sc) = scroller
+        {
+            let i = &b.style.inset;
+            let sideways =
+                i.left != LengthPercentageAuto::Auto || i.right != LengthPercentageAuto::Auto;
+            depth += usize::from(has_vertical_inset(b));
+            let movable =
+                !blocked && depth <= MAX_STICKY_DEPTH && b.node.is_some_and(|n| seen.insert(n));
+            if let Some(node) = b.node {
+                out.push(ScrollerSticky {
+                    node,
+                    scroller: sc,
+                    movable,
+                    sideways,
+                });
+            }
+        }
+        let (scroller, blocked, depth) = if is_scroll_container(b) {
+            (b.node, false, 0)
+        } else {
+            (scroller, blocked || blocks_deferral(b), depth)
+        };
+        stack.extend(b.children.iter().map(|c| (c, scroller, blocked, depth)));
+        stack.extend(
+            b.lines
+                .iter()
+                .flat_map(|l| l.atomics.iter())
+                .map(|a| (&a.layout, scroller, blocked, depth)),
+        );
+    }
+    out
 }
 
 /// Whether [`viewport_for_compositor`] can paint `tree`: every sticky box that moves with the
@@ -436,6 +523,7 @@ fn project(
     scroll: Point,
     paint: bool,
     mut defer: Option<&mut HashMap<NodeId, StickyShift>>,
+    layered: &dyn Fn(NodeId) -> bool,
 ) -> LayoutTree {
     let mut out = tree.clone();
     let viewport = Rect {
@@ -445,39 +533,50 @@ fn project(
         height: tree.viewport.height,
     };
     // (box, containing block content box, scrollport, document position of the parent's
-    // content-box origin, after the moves above it, whether the scrollport is the viewport,
-    // and the shift of the innermost deferred sticky box around it); all in document px.
+    // content-box origin, after the moves above it, whether the scrollport is the viewport or
+    // a layered container's, and the shift of the innermost deferred sticky box around it in
+    // that scrollport); all in document px.
     type Entry<'a> = (
         &'a mut LayoutBox,
         Rect,
         Rect,
         Point,
-        bool,
+        (bool, bool),
         Option<StickyShift>,
     );
     let mut stack: Vec<Entry<'_>> = Vec::new();
     if let Some(root) = out.root.as_mut() {
-        stack.push((root, viewport, viewport, Point::default(), true, None));
+        stack.push((
+            root,
+            viewport,
+            viewport,
+            Point::default(),
+            (true, false),
+            None,
+        ));
     }
-    while let Some((b, cb, port, frame, on_viewport, mut around)) = stack.pop() {
+    while let Some((b, cb, port, frame, (on_viewport, in_layer), mut around)) = stack.pop() {
         if is_sticky(b) {
             let d = placed(b, frame);
             let insets = insets_of(b, port);
             let (border, margin) = (d.border_box(), sticky_margin_box(b, d));
             let (dx, mut dy) = sticky_offset(port, insets, border, margin, cb);
             if let Some(shifts) = defer.as_deref_mut()
-                && on_viewport
+                && (on_viewport || in_layer)
                 && has_vertical_inset(b)
                 && let Some(node) = b.node
             {
                 // The vertical offset is left to the painter (the scrollport moves with the
                 // scroll; its height and the containing block do not). Inside another such box
-                // it is relative to that box's place in flow, where this box is here too.
+                // it is relative to that box's place in flow, where this box is here too. The
+                // viewport's scrollport is at the scroll offset; a layered container's is its
+                // unscrolled padding box moved by its offset.
+                let base = if on_viewport { 0.0 } else { finite(port.y) };
                 let own = StickyShift {
-                    top: insets.top.map(|t| finite(t) - border.y),
-                    bottom: insets
-                        .bottom
-                        .map(|e| finite(port.height) - finite(e) - (border.y + border.height)),
+                    top: insets.top.map(|t| base + finite(t) - border.y),
+                    bottom: insets.bottom.map(|e| {
+                        base + finite(port.height) - finite(e) - (border.y + border.height)
+                    }),
                     lo: (cb.y - margin.y).min(0.0),
                     hi: ((cb.y + cb.height) - (margin.y + margin.height)).max(0.0),
                     outer: Default::default(),
@@ -510,14 +609,20 @@ fn project(
             port
         };
         let on_viewport = on_viewport && !scroller;
+        // A layered container's sticky boxes are placed for its offset, from its scroll group.
+        let (in_layer, around) = match scroller {
+            true => (b.node.is_some_and(layered), None),
+            false => (in_layer, around),
+        };
+        let flags = (on_viewport, in_layer);
         let LayoutBox {
             children, lines, ..
         } = b;
         for c in children.iter_mut() {
-            stack.push((c, content, port, own, on_viewport, around));
+            stack.push((c, content, port, own, flags, around));
         }
         for a in lines.atomics_mut() {
-            stack.push((&mut a.layout, content, port, own, on_viewport, around));
+            stack.push((&mut a.layout, content, port, own, flags, around));
         }
     }
     out

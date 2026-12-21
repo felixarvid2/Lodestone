@@ -1887,6 +1887,47 @@ fn an_iframe_with_a_sticky_header_scrolls_on_the_compositor() {
     assert!(scrolled.is_empty(), "{scrolled:?}");
 }
 
+/// A scrollable box (x 20..220, y 20..170) with a sticky header between a band and a long
+/// gradient with text, above a long page.
+const BOX_STICKY_PAGE: &str = "<!doctype html><body style='margin:0'>\
+    <div style='overflow:auto;margin:20px;width:200px;height:150px;background:#eef'>\
+    <p>above</p><div style='position:sticky;top:0;height:30px;background:#c33'>head</div>\
+    <div style='height:700px;background:linear-gradient(#fc3,#36c)'><p>one</p><p>two</p>\
+    </div></div><div style='height:2000px;background:linear-gradient(#fcf,#9f9)'></div></body>";
+
+#[test]
+fn a_box_with_a_sticky_header_scrolls_on_the_compositor() {
+    let mut v = view(320, 260, 1.0, BOX_STICKY_PAGE);
+    let (t, commit, _) = thread_for(&mut v);
+    let scene = commit.scene.clone();
+    assert_eq!(scene.plan().mode, Mode::Threaded);
+    let layers: Vec<_> = (0..scene.plan().layers.len())
+        .filter(|&i| !scene.scroll_chain(i).is_empty())
+        .collect();
+    assert!(
+        layers
+            .iter()
+            .any(|&i| !scene.plan().layers[i].stickies.is_empty()),
+        "the header is a layer in the box's"
+    );
+    let node = scene.scroll_chain(layers[0])[0].node;
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    let first = complete_frame(&t, 0, &mut scrolled);
+    assert_same(&first, &cpu(&mut v), 1, "first frame");
+    let mut at = 0;
+    for dy in [10, 30, 100] {
+        at += dy;
+        t.wheel_at(100, 100, dy);
+        assert_eq!(box_scrolled_to(&t), (node, (0, at)));
+        t.redraw();
+        let shown = complete_frame(&t, 0, &mut Vec::new());
+        v.scroll_layer_to(node, 0.0, at as f32);
+        assert_same(&shown, &cpu(&mut v), 1, &format!("the box at {at}"));
+    }
+    assert!(scrolled.is_empty(), "{scrolled:?}");
+}
+
 #[test]
 fn a_smooth_wheel_over_a_scroll_layer_glides_the_box() {
     let mut v = view(320, 240, 1.0, BOX_PAGE);

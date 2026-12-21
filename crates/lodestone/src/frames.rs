@@ -4714,13 +4714,17 @@ impl FrameDoc {
         // painted in sticky groups the compositor moves with it.
         let (sticky, shifts) = match (self.has_viewport_effects, self.as_layer) {
             (false, _) => (None, HashMap::new()),
-            (true, true) => match lode_layout::viewport_for_compositor(tree, at, &|_| false) {
-                Some((t, shifts)) => (Some(t), shifts),
-                None => (
-                    Some(lode_layout::viewport_for_paint(tree, at)),
-                    HashMap::new(),
-                ),
-            },
+            (true, true) => {
+                match lode_layout::viewport_for_compositor_in(tree, at, &|_| false, &|n| {
+                    layers.contains_key(&n)
+                }) {
+                    Some((t, shifts)) => (Some(t), shifts),
+                    None => (
+                        Some(lode_layout::viewport_for_paint(tree, at)),
+                        HashMap::new(),
+                    ),
+                }
+            }
             (true, false) => (
                 Some(lode_layout::viewport_for_paint(tree, at)),
                 HashMap::new(),
@@ -4780,8 +4784,25 @@ impl FrameDoc {
     fn inner_layers(&self) -> Option<Vec<NodeId>> {
         let mut out = Vec::new();
         let focus = self.document.focus();
-        let sticky = if self.has_viewport_effects {
-            lode_layout::sticky_nodes(&self.layout)
+        // The sticky boxes the rasterizer cannot place for their container's offset (see
+        // `Page::scroll_layers`).
+        let sticky: Vec<NodeId> = if self.has_viewport_effects {
+            lode_layout::scroller_stickies(&self.layout)
+                .into_iter()
+                .filter(|st| {
+                    !st.movable
+                        || (st.sideways
+                            && self
+                                .scrollers
+                                .get(&st.scroller)
+                                .is_some_and(|c| c.max_x() > 0.0))
+                        || self
+                            .scrollers
+                            .keys()
+                            .any(|&c| self.document.ancestors(c).any(|a| a == st.node))
+                })
+                .map(|st| st.node)
+                .collect()
         } else {
             Vec::new()
         };
@@ -4828,8 +4849,7 @@ impl FrameDoc {
             if local || focused || !c.max_x().is_finite() || !c.max_y().is_finite() {
                 return None;
             }
-            // A frame or a sticky box inside is placed by the tree (the sticky box for the
-            // container's offset).
+            // A frame or a sticky box the rasterizer cannot move inside is placed by the tree.
             if self
                 .frames
                 .nodes()
@@ -4860,12 +4880,16 @@ impl FrameDoc {
 
     /// Whether the document's sticky boxes, if any, let it be a scroll layer: those that follow
     /// its scroll can be moved by a compositor ([`lode_layout::compositor_sticky`]), with no
-    /// frame, scroll container or focused element inside (placed by the tree). Those that
-    /// follow a scroll container keep it off the compositor ([`FrameDoc::inner_layers`]).
+    /// frame, scroll container or focused element inside (placed by the tree), and none placed
+    /// sideways while the document scrolls sideways. Those that follow a scroll container are
+    /// placed for its offset, or keep it off the compositor ([`FrameDoc::inner_layers`]).
     /// `content-visibility: auto` boxes keep their contents in that paint.
     fn sticky_layers(&self) -> bool {
         if !self.has_viewport_effects {
             return true;
+        }
+        if self.max_scroll_x() > 0.0 && lode_layout::sideways_sticky(&self.layout) {
+            return false;
         }
         let focus = self.document.focus();
         let placed = |n: NodeId| {

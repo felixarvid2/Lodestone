@@ -372,8 +372,15 @@ the compositor thread scrolls most of them itself.
   moved (a clip path, a mask) keeps the group, and the compositor paints it as content.
 - **Sticky boxes in scroll groups**: a frame's document with viewport-sticky boxes is painted
   as on the page (`viewport_for_compositor`: sticky groups at their place in flow) when it is a
-  scroll layer (`FrameDoc::sticky_layers`: none in a box that scrolls, around a nested frame
-  or around the focused element). The rasterizer and the hit map place a sticky group inside
+  scroll layer (`FrameDoc::sticky_layers`: none around a nested frame, a scroll container or
+  the focused element, none placed sideways while the document scrolls sideways). A sticky box
+  whose scrollport is a scroll layer's container, on the page or in a frame, is painted the
+  same way (`viewport_for_compositor_in`): its `StickyShift` is taken at the container's
+  offset, from the container's unscrolled padding box. `Page::scroll_layers` and
+  `FrameDoc::inner_layers` keep a container off the compositor only for the sticky boxes in it
+  that cannot be moved so (`scroller_stickies`: in a transformed, filtered or fixed box below
+  it, nested too deep, placed sideways in a box that scrolls sideways, or around a container,
+  whose bars and wheel regions are placed for the page's offset). The rasterizer and the hit map place a sticky group inside
   a scroll group for that group's offset, less what the sticky groups around it inside it
   moved (`sticky_base`, `HitMap::hit_sticky`), not the page's. The plan cuts such a group out
   of its scroll layer as a scroll layer of its own whose `stickies` name it: the compositor

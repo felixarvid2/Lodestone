@@ -1322,8 +1322,10 @@ impl Page {
             // Nothing inside a sticky box is placed apart from its paint: a caret moves with
             // it (see below), and its scroll containers' and iframes' bars and wheel regions
             // with it too (`Page::sticky_of`).
+            // The sticky boxes of the scroll layers are placed for their containers' offsets.
+            let layered = |n: lode_dom::NodeId| self.scroll_layers.contains_key(&n);
             match deferrable
-                .then(|| lode_layout::viewport_for_compositor(tree, at, &|_| false))
+                .then(|| lode_layout::viewport_for_compositor_in(tree, at, &|_| false, &layered))
                 .flatten()
             {
                 Some((tree, s)) => {
@@ -2553,7 +2555,11 @@ impl View {
         };
         let deferred = page
             .sticky_on_raster
-            .then(|| lode_layout::viewport_for_compositor(&scrolled, at, &|_| false))
+            .then(|| {
+                lode_layout::viewport_for_compositor_in(&scrolled, at, &|_| false, &|n| {
+                    layers.contains_key(&n)
+                })
+            })
             .flatten();
         let from_scratch = match deferred {
             Some((painted, shifts)) => paint(&painted, &shifts),

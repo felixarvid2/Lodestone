@@ -1020,12 +1020,19 @@ fn a_frame_whose_wheels_need_the_view_is_no_scroll_group() {
             )),
         ),
         (
-            "a box in it scrolls around a sticky box",
+            "a box in it scrolls around a sticky box in a transformed box",
             iframe(&format!(
-                "<div style='overflow:auto;height:50px'>\
+                "<div style='overflow:auto;height:50px'><div style='transform:scale(1)'>\
                  <div style='position:sticky;top:0;height:10px'></div>\
-                 <div style='height:200px'></div></div>{tall}"
+                 <div style='height:200px'></div></div></div>{tall}"
             )),
+        ),
+        (
+            "it scrolls sideways around a sticky box placed sideways",
+            iframe(
+                "<div style='position:sticky;left:0;width:20px;height:10px'></div>\
+                 <div style='width:300px;height:300px'></div>",
+            ),
         ),
         ("it fits", iframe("<p>x")),
     ] {
@@ -1204,6 +1211,55 @@ fn a_frame_with_a_sticky_header_is_a_scroll_group() {
         assert_eq!(
             frame_of(&v, 10.0, 50.0).and_then(|h| h.id).as_deref(),
             Some("body"),
+            "at {y}"
+        );
+    }
+}
+
+/// A box with a sticky header in a frame's document is a scroll group inside the frame's: the
+/// header is placed for the box's offset.
+#[test]
+fn a_box_with_a_sticky_header_in_a_frame_is_a_scroll_group_inside_it() {
+    let doc = "<body style='margin:0'><div id=box style='overflow:auto;height:60px'><div>\
+               <div id=head style='position:sticky;top:0;height:20px;background:#f00'></div>\
+               <div id=body style='height:400px;background:#00f'></div></div></div>\
+               <div style='height:400px'></div>";
+    let html = html_doc(&format!(
+        "<iframe style='border:0;width:100px;height:100px;display:block' srcdoc=\"{}\">\
+         </iframe><div style='height:1000px'></div>",
+        esc(doc)
+    ));
+    let mut v = page(&html, 200, 200);
+    let groups = scroll_groups(&mut v);
+    let inner = groups
+        .iter()
+        .find(|g| g.port.height == 60.0)
+        .unwrap_or_else(|| panic!("the box is a scroll group: {groups:?}"))
+        .node;
+    assert!(groups.iter().any(|g| g.port.height == 100.0), "{groups:?}");
+    let s = v.paint_snapshot().expect("a page");
+    let (mut depth, mut deepest) = (0, 0);
+    for item in &s.list.items {
+        match item {
+            lode_paint::DisplayItem::PushScroll { .. } => depth += 1,
+            lode_paint::DisplayItem::PopScroll => depth -= 1,
+            lode_paint::DisplayItem::PushSticky { .. } => deepest = deepest.max(depth),
+            _ => {}
+        }
+    }
+    assert_eq!(deepest, 2, "the header is a sticky group in the box's scroll group");
+    for y in [0.0, 50.0, 200.0] {
+        v.scroll_layer_to(inner, 0.0, y);
+        let f = v.render();
+        let at = |x: u32, y: u32| {
+            let i = ((y * f.width + x) * 4) as usize;
+            [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2], f.rgba[i + 3]]
+        };
+        assert_eq!(at(10, 10), [255, 0, 0, 255], "the header at {y}");
+        assert_eq!(at(10, 40), [0, 0, 255, 255], "the body at {y}");
+        assert_eq!(
+            frame_of(&v, 10.0, 10.0).and_then(|h| h.id).as_deref(),
+            Some("head"),
             "at {y}"
         );
     }

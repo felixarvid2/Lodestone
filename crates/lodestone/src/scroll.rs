@@ -696,8 +696,9 @@ impl Page {
     /// compositor to move ([`lode_paint::ScrollLayer`]): those the user can scroll and that
     /// can move, with no `background-attachment: local` layer, no scroll snapping, and nothing
     /// inside that the embedder or the layout places by the tree: an `<iframe>` or the focused
-    /// element (its caret), a sticky box (placed for the container's offset) or a
-    /// `content-visibility: auto` one (whose contents the paint leaves out for the offset unless
+    /// element (its caret), a sticky box the rasterizer cannot place for the container's offset
+    /// ([`lode_layout::scroller_stickies`]: one in a transformed box, placed sideways in a box
+    /// that scrolls sideways, or holding a container) or a `content-visibility: auto` one (whose contents the paint leaves out for the offset unless
     /// the paint is the compositor's, [`lode_layout::compositor_sticky`]), another container
     /// the user can scroll that is not one of them itself (the view must take its wheels), or
     /// one that shows a bar its scroll groups cannot carry (`Page::bars_follow`; the others are
@@ -758,11 +759,30 @@ impl Page {
             // The contents of a `content-visibility: auto` box are left out for the offset
             // unless the paint is the compositor's, which keeps them all.
             let skips = !lode_layout::compositor_sticky(&self.layout, &|_| false);
+            // A sticky box in a container is painted for the container's offset in its scroll
+            // group when the paint is the compositor's and the rasterizer can move it
+            // (`lode_layout::viewport_for_compositor_in`): not for a horizontal offset, and with
+            // nothing inside placed apart from its paint (bars and wheel regions of containers,
+            // which are placed for the page's offset, `Page::sticky_of`).
+            for st in lode_layout::scroller_stickies(&self.layout) {
+                let movable = !skips
+                    && st.movable
+                    && !(st.sideways
+                        && self
+                            .scrollers
+                            .get(&st.scroller)
+                            .is_some_and(|c| c.max_x() > 0.0))
+                    && !self
+                        .scrollers
+                        .keys()
+                        .any(|&c| self.document.ancestors(c).any(|a| a == st.node));
+                if !movable {
+                    blockers.push(st.node);
+                }
+            }
             let mut stack: Vec<&LayoutBox> = self.layout.root.iter().collect();
             while let Some(b) = stack.pop() {
-                if b.style.position == lode_css::Position::Sticky
-                    || (skips && b.style.content_visibility == lode_css::ContentVisibility::Auto)
-                {
+                if skips && b.style.content_visibility == lode_css::ContentVisibility::Auto {
                     blockers.extend(b.node);
                 }
                 stack.extend(b.children.iter());

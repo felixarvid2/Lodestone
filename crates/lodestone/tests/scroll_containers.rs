@@ -613,6 +613,51 @@ fn a_scrollable_box_inside_another_is_a_scroll_group_in_it() {
     assert_eq!(offset(&mut v, "b"), Some((0.0, 60.0)));
 }
 
+/// A sticky header in a box the user scrolls is painted in a sticky group inside the box's
+/// scroll group, placed for the box's offset: shown and hit at the top of the box once the
+/// box is scrolled past it, and back in flow when scrolled back.
+#[test]
+fn a_sticky_header_in_a_scrollable_box_moves_with_its_scroll_group() {
+    let mut v = view(
+        "<body style='margin:0'><div id=b style='overflow:auto;height:100px'>\
+         <div id=above style='height:30px;background:#ff0'></div>\
+         <div id=head style='position:sticky;top:0;height:20px;background:#f00'></div>\
+         <div id=body style='height:400px;background:#00f'></div></div>\
+         <div style='height:1000px'></div></body>",
+    );
+    let b = handle(&mut v, "b").index();
+    assert!(scroll_groups(&mut v).iter().any(|&(n, _)| n == b));
+    let s = v.paint_snapshot().expect("a page");
+    let (mut depth, mut inside) = (0, false);
+    for item in &s.list.items {
+        match item {
+            lode_paint::DisplayItem::PushScroll { .. } => depth += 1,
+            lode_paint::DisplayItem::PopScroll => depth -= 1,
+            lode_paint::DisplayItem::PushSticky { .. } => inside |= depth > 0,
+            _ => {}
+        }
+    }
+    assert!(
+        inside,
+        "the header is a sticky group in the box's scroll group"
+    );
+    for (dy, head_at, below) in [(0.0, 30, "above"), (10.0, 20, "above"), (60.0, 0, "body")] {
+        let at = offset(&mut v, "b").unwrap().1;
+        wheel(&mut v, 50.0, 50.0, 0.0, dy - at);
+        assert_eq!(offset(&mut v, "b"), Some((0.0, dy)));
+        let f = v.render();
+        assert_eq!(px(&f, 50, head_at + 10), RED, "the header at {dy}");
+        assert_eq!(hit(&v, 50.0, head_at as f32 + 10.0), "head", "at {dy}");
+        let y = if head_at == 0 { 50 } else { head_at - 5 };
+        assert_eq!(hit(&v, 50.0, y as f32), below, "at {dy}");
+    }
+    // Scrolled back up, the header is in flow again.
+    wheel(&mut v, 50.0, 50.0, 0.0, -60.0);
+    assert_eq!(offset(&mut v, "b"), Some((0.0, 0.0)));
+    assert_eq!(px(&v.render(), 50, 40), RED);
+    assert_eq!(px(&v.render(), 50, 10), YELLOW);
+}
+
 /// Boxes whose content the tree places apart from the paint (a scrollable box the view scrolls,
 /// an iframe, the focused field), or that snap or have a `local` background, keep painting
 /// scrolled.
@@ -657,10 +702,25 @@ fn some_boxes_stay_scrolled_by_the_tree() {
             ),
         ),
         (
-            "a sticky box inside",
+            "a sticky box inside a transformed box inside",
             format!(
-                "<div id=b style='overflow:auto;height:100px'>\
-                 <div style='position:sticky;top:0'>s</div>{inner}</div>"
+                "<div id=b style='overflow:auto;height:100px'><div style='transform:scale(1)'>\
+                 <div style='position:sticky;top:0'>s</div>{inner}</div></div>"
+            ),
+        ),
+        (
+            "a sticky box placed sideways in a box that scrolls sideways",
+            format!(
+                "<div id=b style='overflow:auto;height:100px;width:100px'>\
+                 <div style='position:sticky;left:0;width:20px'>s</div>\
+                 <div style='width:300px'>{inner}</div></div>"
+            ),
+        ),
+        (
+            "a sticky box holding a box that scrolls",
+            format!(
+                "<div id=b style='overflow:auto;height:100px'><div style='position:sticky;top:0'>\
+                 <div style='overflow:auto;height:20px'>{inner}</div></div>{inner}</div>"
             ),
         ),
         (
