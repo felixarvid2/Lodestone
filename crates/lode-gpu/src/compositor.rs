@@ -13,8 +13,8 @@ pub const DEFAULT_TILE_BUDGET: usize = 256;
 
 /// Bytes per instance: the tile's target rectangle (4 × f32), the target size (2 × f32), a motion
 /// layer's placement (a 2 × 2 matrix, a shift and an opacity: 7 × f32) and the mask's origin
-/// (2 × f32).
-const INSTANCE_BYTES: u64 = 60;
+/// and presence (3 × f32).
+const INSTANCE_BYTES: u64 = 64;
 
 /// Counters, for tests and the embedder's statistics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -38,54 +38,74 @@ pub struct CompositorStats {
     pub tiles_stale: u64,
 }
 
-/// A texture holding `image` (straight or premultiplied RGBA, as given) and its bind group.
+/// A reusable texture allocation, always overwritten in full before it is drawn.
+struct TileTexture {
+    texture: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+}
+
+impl TileTexture {
+    fn new(
+        gpu: &GpuContext,
+        layout: &wgpu::BindGroupLayout,
+        width: u32,
+        height: u32,
+        label: &str,
+    ) -> Self {
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&Default::default());
+        let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            }],
+        });
+        Self {
+            texture,
+            bind_group,
+        }
+    }
+
+    fn write(&self, gpu: &GpuContext, rgba: &[u8], stride: u32) {
+        gpu.queue.write_texture(
+            self.texture.as_image_copy(),
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(stride),
+                rows_per_image: None,
+            },
+            self.texture.size(),
+        );
+    }
+}
+
 fn texture_bind_group(
     gpu: &GpuContext,
     layout: &wgpu::BindGroupLayout,
     image: &Image,
     label: &str,
 ) -> wgpu::BindGroup {
-    let (w, h) = (image.width, image.height);
-    let size = wgpu::Extent3d {
-        width: w,
-        height: h,
-        depth_or_array_layers: 1,
-    };
-    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
-    gpu.queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture: &texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        &image.rgba,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(4 * w),
-            rows_per_image: Some(h),
-        },
-        size,
-    );
-    let view = texture.create_view(&Default::default());
-    gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some(label),
-        layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: wgpu::BindingResource::TextureView(&view),
-        }],
-    })
+    let texture = TileTexture::new(gpu, layout, image.width, image.height, label);
+    texture.write(gpu, &image.rgba, image.width * 4);
+    texture.bind_group
 }
 
 /// How many scenes back a tile rasterized for an earlier scene may come from.
@@ -188,7 +208,7 @@ struct Draw {
 }
 
 struct GpuTile {
-    bind_group: wgpu::BindGroup,
+    allocation: TileTexture,
     width: u32,
     height: u32,
     /// For a viewport layer, the viewport size it was painted for.
@@ -365,7 +385,7 @@ impl Compositor {
                 shader_location: 3,
             },
             wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x2,
+                format: wgpu::VertexFormat::Float32x3,
                 offset: 52,
                 shader_location: 4,
             },
@@ -661,11 +681,12 @@ impl Compositor {
                 self.tiles.retain(|o, _| !other(o));
                 self.stale.retain(|o, _| !other(o));
             }
-            let bind_group = texture_bind_group(&gpu, &self.layout, &tile.image, "lode-gpu tile");
+            let allocation = TileTexture::new(&gpu, &self.layout, w, h, "lode-gpu tile");
+            allocation.write(&gpu, &tile.image.rgba, w * 4);
             self.tiles.insert(
                 tile.key,
                 GpuTile {
-                    bind_group,
+                    allocation,
                     width: w,
                     height: h,
                     viewport: tile.viewport,
@@ -676,6 +697,56 @@ impl Compositor {
             self.stats.tiles_uploaded += 1;
         }
         if let Some(e) = pollster::block_on(scope.pop()) {
+            return Err(GpuError::Validation(e.to_string()));
+        }
+        Ok(())
+    }
+
+    /// Reuse allocations only, never scene damage or the previous pixels. Queue
+    /// order places each overwrite after the preceding frame's draw commands.
+    pub(crate) fn replace_bitmap(
+        &mut self,
+        scene: Arc<Scene>,
+        vp: Viewport,
+        rgba: &[u8],
+    ) -> Result<(), GpuError> {
+        self.gpu.check_lost()?;
+        let mut previous = std::mem::take(&mut self.tiles);
+        self.clear_scene();
+        self.scene = Some(scene.clone());
+        let scope = self
+            .gpu
+            .device
+            .push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut scratch = Vec::new();
+        for key in scene.tiles_for(vp, 0) {
+            let (x, y) = (key.col as u32 * TILE_SIZE, key.row as u32 * TILE_SIZE);
+            let (w, h) = (TILE_SIZE.min(vp.width - x), TILE_SIZE.min(vp.height - y));
+            let allocation = previous
+                .remove(&key)
+                .filter(|t| t.width == w && t.height == h)
+                .map(|t| t.allocation)
+                .unwrap_or_else(|| {
+                    TileTexture::new(&self.gpu, &self.layout, w, h, "lode-gpu bitmap")
+                });
+            let start = ((y * vp.width + x) * 4) as usize;
+            let (bytes, stride) =
+                crate::bitmap::premultiplied(&rgba[start..], vp.width, w, h, &mut scratch);
+            allocation.write(&self.gpu, bytes, stride);
+            self.tiles.insert(
+                key,
+                GpuTile {
+                    allocation,
+                    width: w,
+                    height: h,
+                    viewport: Some((vp.width, vp.height)),
+                    last_used: self.frame,
+                },
+            );
+            self.stats.tiles_uploaded += 1;
+        }
+        if let Some(e) = pollster::block_on(scope.pop()) {
+            self.clear_scene();
             return Err(GpuError::Validation(e.to_string()));
         }
         Ok(())
@@ -864,7 +935,9 @@ impl Compositor {
                 vp.height as f32,
             ];
             let placement = layers[key.layer as usize].4;
-            for v in instance.into_iter().chain(placement).chain(mask.0) {
+            let [mx, my] = mask.0;
+            let clip_mask = [mx, my, f32::from(mask.1.is_some())];
+            for v in instance.into_iter().chain(placement).chain(clip_mask) {
                 bytes.extend_from_slice(&v.to_le_bytes());
             }
             draws.push(Draw {
@@ -972,7 +1045,7 @@ impl Compositor {
                 true => &self.stale[key],
                 false => &self.tiles[key],
             };
-            pass.set_bind_group(0, &tile.bind_group, &[]);
+            pass.set_bind_group(0, &tile.allocation.bind_group, &[]);
             let i = i as u32;
             pass.draw(0..6, i..i + 1);
         }

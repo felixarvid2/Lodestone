@@ -8,15 +8,14 @@
 // A motion layer's tiles are placed through `affine` (a 2 x 2 matrix) and `shift_alpha.xy`, and
 // multiplied by its opacity `shift_alpha.z`; other tiles get the identity, no shift and 1.
 //
-// Every tile is drawn through a mask (bind group 1) whose texel (0, 0) lies at the target pixel
-// `mask_origin`: its alpha multiplies the tile's texel. A tile without one gets a 1 x 1 opaque
-// mask; a scroll layer inside a rounded box gets the box's coverage.
+// A rounded clip uses the mask in bind group 1. Its origin in the target is
+// mask_data.xy. Other tiles have mask_data.z == 0 and skip the mask lookup.
 
 struct Out {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) @interpolate(flat) opacity: f32,
-    @location(2) @interpolate(flat) mask_origin: vec2<f32>,
+    @location(2) @interpolate(flat) mask_data: vec3<f32>,
 }
 
 @vertex
@@ -26,7 +25,7 @@ fn vs(
     @location(1) target_size: vec2<f32>,
     @location(2) affine: vec4<f32>,
     @location(3) shift_alpha: vec3<f32>,
-    @location(4) mask_origin: vec2<f32>,
+    @location(4) mask_data: vec3<f32>,
 ) -> Out {
     // Two triangles: (0,0) (1,0) (0,1) / (0,1) (1,0) (1,1).
     var corners = array<vec2<f32>, 6>(
@@ -40,7 +39,7 @@ fn vs(
     out.pos = vec4<f32>(p.x / target_size.x * 2.0 - 1.0, 1.0 - p.y / target_size.y * 2.0, 0.0, 1.0);
     out.uv = c * rect.zw;
     out.opacity = shift_alpha.z;
-    out.mask_origin = mask_origin;
+    out.mask_data = mask_data;
     return out;
 }
 
@@ -49,8 +48,12 @@ fn vs(
 
 fn texel(in: Out) -> vec4<f32> {
     let p = textureLoad(tile, vec2<i32>(floor(in.uv)), 0) * in.opacity;
+    // The flag is flat over the whole tile. Even a 1 x 1 clip may be translucent.
+    if in.mask_data.z == 0.0 {
+        return p;
+    }
     let last = vec2<i32>(textureDimensions(mask)) - vec2<i32>(1);
-    let m = clamp(vec2<i32>(floor(in.pos.xy - in.mask_origin)), vec2<i32>(0), last);
+    let m = clamp(vec2<i32>(floor(in.pos.xy - in.mask_data.xy)), vec2<i32>(0), last);
     return p * textureLoad(mask, m, 0).a;
 }
 
