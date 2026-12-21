@@ -272,6 +272,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: python -m pip install -r tests/sites/requirements.txt
       - run: python -B -m unittest discover -s tests/sites -v
+      - run: python -B -m unittest discover -s tests/sites-live -v
       - run: cargo build --locked --release -p lode-webdriver
       - name: Exercise local search, forms and archived navigation through the View
         run: python -B tests/sites/workflows.py target/release/lode-webdriver
