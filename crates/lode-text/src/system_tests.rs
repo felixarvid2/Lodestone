@@ -330,3 +330,21 @@ fn synthetic_bold_and_system_ids_do_not_collide() {
     assert!(run.glyphs.iter().all(|g| g.font == SYNTHETIC_BOLD_SERIF));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn memory_faces_match_and_fall_back_without_platform_discovery() {
+    let serif = include_bytes!("../fonts/DejaVuSerif.ttf").to_vec();
+    let mut broken = b"ttcf".to_vec();
+    broken.extend([255; 8]);
+    let c = FontContext::with_font_data(vec![broken, vec![1, 2], serif.clone()]);
+    assert_eq!(c.system_faces_loaded(), 0);
+    let face = c.select_named(&q(400, false), &["DejaVu Serif"]);
+    assert!(!c.is_bundled(face));
+    assert!(c.is_bundled(c.select_named(&q(400, false), &["DejaVu Sans"])));
+    let system = c.system.as_ref().unwrap();
+    assert!(system.fallback_for('a', &q(400, false)).is_some());
+    let mut files = vec![vec![]; MAX_SYSTEM_FACES];
+    files.push(serif);
+    let c = FontContext::with_font_data(files);
+    assert!(c.is_bundled(c.select_named(&q(400, false), &["DejaVu Serif"])));
+}

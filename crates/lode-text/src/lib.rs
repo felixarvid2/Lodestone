@@ -781,6 +781,16 @@ impl FontContext {
         }
     }
 
+    /// Bundle plus an explicit snapshot. Never consults the system font
+    /// database. The whole snapshot uses at most [`MAX_FONT_FILE_BYTES`]
+    /// and [`MAX_SYSTEM_FACES`], including faces inside collections.
+    pub fn with_font_data(files: Vec<Vec<u8>>) -> FontContext {
+        FontContext {
+            system: Some(Arc::new(SystemFonts::from_memory(files))),
+            ..FontContext::with_bundled_fonts()
+        }
+    }
+
     /// The bundled faces plus the fonts found in `paths` (directories or font files), loaded as
     /// [`FontContext::with_system_fonts`] loads them, with the operating system's fonts left
     /// out. For embedders that ship their own fonts, and for tests. `max_faces` and

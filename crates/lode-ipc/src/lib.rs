@@ -8,6 +8,9 @@ pub const MAX_META: usize = 64 * 1024;
 pub const MAX_BODY: usize = 16 << 20;
 pub const MAX_PIXELS: usize = 16 << 20;
 pub const MAX_URL: usize = 8192;
+/// One optional pre-Open font snapshot. The renderer never requests a file.
+pub const MAX_FONT_FILES: usize = 64;
+pub const MAX_FONT_SET: usize = 32 << 20;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -122,6 +125,9 @@ pub type FindCount = (u16, u16);
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub enum Message {
+    /// Lengths in bytes. The payload is the concatenation of the files.
+    FontSet(Vec<u32>),
+    FontsReceived,
     Find(Find),
     Survey,
     SetFocus(Option<u64>),
@@ -203,6 +209,16 @@ fn bad() -> io::Error {
 impl Message {
     fn check(&self, len: usize) -> io::Result<()> {
         match self {
+            Self::FontSet(sizes) => {
+                if sizes.is_empty()
+                    || sizes.len() > MAX_FONT_FILES
+                    || sizes.contains(&0)
+                    || len > MAX_FONT_SET
+                    || sizes.iter().map(|&n| u64::from(n)).sum::<u64>() != len as u64
+                {
+                    return Err(bad());
+                }
+            }
             Self::Open {
                 zoom,
                 url,
@@ -540,6 +556,35 @@ fn find_queries_and_reports_have_bounds() {
     for (active, total) in [(0, 1), (1, 0), (2, 1), (1, 1001)] {
         assert!(report(active, total).check(0).is_err());
     }
+}
+
+#[test]
+fn font_lengths_are_validated_before_payload_allocation() {
+    let mut pipe = vec![];
+    let msg = Message::FontSet(vec![2, 1]);
+    send(&mut pipe, &msg, b"abc").unwrap();
+    assert_eq!(receive(pipe.as_slice()).unwrap(), (msg, b"abc".to_vec()));
+    pipe[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(receive(pipe.as_slice()).is_err());
+    for sizes in [
+        vec![],
+        vec![0, 3],
+        vec![1; MAX_FONT_FILES + 1],
+        vec![u32::MAX, 4],
+    ] {
+        assert!(Message::FontSet(sizes).check(3).is_err());
+    }
+    assert!(
+        Message::FontSet(vec![MAX_FONT_SET as u32])
+            .check(MAX_FONT_SET)
+            .is_ok()
+    );
+    assert!(
+        Message::FontSet(vec![MAX_FONT_SET as u32 + 1])
+            .check(MAX_FONT_SET + 1)
+            .is_err()
+    );
+    assert!(Message::FontsReceived.check(1).is_err());
 }
 
 #[test]

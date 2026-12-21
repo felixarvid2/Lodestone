@@ -1,6 +1,7 @@
 //! Opt-in multiprocess shell. One fresh renderer per top-level navigation
 //! across origins. The broker owns all navigation, paths and process handles.
 mod broker;
+mod fonts;
 mod network;
 mod renderer;
 mod service;
@@ -49,6 +50,21 @@ impl Source {
 impl Settings {
     fn from_options(o: &Options) -> io::Result<Self> {
         Ok(Self {
+            fonts: if o.system_fonts {
+                let files = fonts::snapshot();
+                if files.is_empty() {
+                    eprintln!("No public system fonts available, using bundled fonts");
+                } else if o.events {
+                    let bytes = files.iter().map(Vec::len).sum::<usize>();
+                    eprintln!(
+                        "isolated font snapshot: {} files, {bytes} bytes",
+                        files.len()
+                    );
+                }
+                files.into()
+            } else {
+                Default::default()
+            },
             remote: o.remote_frames,
             executable: std::env::current_exe()?,
             size: Size {
