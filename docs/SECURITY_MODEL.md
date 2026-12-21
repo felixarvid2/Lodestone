@@ -101,13 +101,18 @@ In place or being built:
   (its items are always in the index's visit list). **Implemented**
 - Bounded style and layout:
   - Layout stack budget: the layout recurses once per nesting level, at most `MAX_DEPTH` (256) levels.
-    A debug build (opt-level 0, default debuginfo, as `cargo test` runs in CI) uses at most about
-    4.7 KiB of stack per level for the worst kind (`inline-table` in `inline-table`, down from
-    8.2 KiB), 4.0 KiB for tables, 3.3 KiB for grids and 2.6 KiB for flex and blocks, so `MAX_DEPTH`
-    levels need under 1.2 MiB. `lode-layout` `tests::stack` lays out `MAX_DEPTH` nested boxes of every
-    kind (block, inline-block, table, inline-table, table cell, grid, flex, multicol) on a 1.5 MiB
-    thread stack (25% below the 2 MiB default of spawned threads), and `lode-fuzz`
-    `tests::survive` (each target's `generated_inputs`) passes with `RUST_MIN_STACK=1200000`. The frames on the recursive path
+    A debug build (opt-level 0, default debuginfo) uses at most about 5.4 KiB of stack per level
+    for the worst kind (`inline-table` in `inline-table`, down from 8.2 KiB), 4.7 KiB for tables
+    and about 4 KiB for grids, flex, blocks, multicol and absolutely positioned boxes (box
+    generation, not layout, is the deepest part for those), so `MAX_DEPTH` levels need under
+    1.4 MiB (measured with the test alone, see below). `lode-layout` `tests::stack` lays out
+    `MAX_DEPTH` nested boxes of every kind (block, inline-block, table, inline-table, table cell,
+    grid, flex, multicol, absolutely positioned and fixed) on a 1.5 MiB thread stack (25% below
+    the 2 MiB default of spawned threads). glibc may give a new thread a
+    larger cached stack that an earlier thread left behind, so in a full test run an overflow can
+    show only now and then: measure a kind with the test run alone. `lode-fuzz`
+    `tests::survive` (each target's `generated_inputs`) passes with `RUST_MIN_STACK=1400000`
+    (its deepest input nests tables in box generation). The frames on the recursive path
     are kept small by moving cold branches and large temporaries into separate `#[inline(never)]`
     functions and by boxing state that lives across the recursion (`BlockState`, `BlockResult`,
     the flex and grid state). New code on that path must do the same. **Implemented**

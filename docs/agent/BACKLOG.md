@@ -1304,7 +1304,12 @@ DeepSeek agents skip them.
   3.3 (grid) and 6.7 to 2.6 (flex) by moving state and cold branches out of the recursive frames
   (boxed `BlockState` and `BlockResult`, split flex/grid/table/intrinsic/box generation
   functions); `MAX_DEPTH` nesting of every kind is tested on a 1.5 MiB stack
-  (`lode-layout` `tests::stack`); the fuzz test passes down to about `RUST_MIN_STACK=1200000`.
+  (`lode-layout` `tests::stack`); the fuzz test passes down to about `RUST_MIN_STACK=1400000`.
+  Later growth (text-box-trim, grid subgrids, anchor positioning) took tables and grids past the
+  budget, hidden in full runs by glibc reusing larger cached thread stacks: cut again to 5.4 KiB
+  (inline-table), 4.7 (table) and about 4 (grid) by splitting the child steps of
+  `flow_blocks_range`, the routes of `layout_block_adjoining`, `layout_grid`, `flow_grid`,
+  `claim` and `resolve_abs` out of line; absolutely positioned nesting is tested too.
 
 - [x] Inline box fragment cap: a line gets one `InlineBoxFragment` per open inline box with a
   background, border or padding, so many lines inside deeply nested such boxes make lines ×
