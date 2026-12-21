@@ -109,6 +109,11 @@ Home or End goes to the first or last selectable text. Press F7 again to
 turn the caret off and keep the selection. A new document starts with it
 off. Form controls, editors and focused frames keep their normal keys.
 
+Shift-click on text to extend the selection. Double-click and drag for
+whole words, or triple-click and drag for whole blocks. To keep selecting
+below or above the viewport, hold the pointer just inside its lower or
+upper edge. This scrolls the top page.
+
 ### Find in page
 
 Press **Ctrl+F** (or Cmd+F) in either window mode. Type to highlight matches.

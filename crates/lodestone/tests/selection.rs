@@ -591,3 +591,140 @@ fn caret_movement_survives_reflow_and_removed_text() {
     caret(&mut v, Key::End, true, false);
     assert_eq!(v.selected_text(), "last");
 }
+
+fn extend_click(v: &mut View, x: f32, y: f32) {
+    v.send_input(InputEvent::PointerDown {
+        x,
+        y,
+        button: PointerButton::Primary,
+        modifiers: Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    });
+    release(v, x, y);
+}
+
+#[test]
+fn shift_click_keeps_the_anchor_and_can_reverse_across_blocks() {
+    let mut v = view(&format!("{BASE}<p>first</p><p>second</p><p>third</p>"));
+    click(&mut v, 1., 30.);
+    extend_click(&mut v, 1., 50.);
+    assert_eq!(v.selected_text(), "second");
+    extend_click(&mut v, 1., 10.);
+    assert_eq!(v.selected_text(), "first");
+    extend_click(&mut v, 1., 30.);
+    assert!(!v.has_selection());
+    // Shift with no previous selection still places a new anchor.
+    v.clear_selection();
+    extend_click(&mut v, 1., 50.);
+    assert!(!v.has_selection());
+}
+
+#[test]
+fn word_drag_can_cross_its_origin_in_both_directions() {
+    let mut v = view(&format!("{BASE}<p style='width:1px'>alpha beta gamma</p>"));
+    click(&mut v, 2., 30.);
+    press(&mut v, 2., 30.);
+    assert_eq!(v.selected_text(), "beta");
+    for (y, want) in [
+        (50., "beta gamma"),
+        (10., "alpha beta"),
+        (30., "beta"),
+        (50., "beta gamma"),
+    ] {
+        mv(&mut v, 2., y);
+        assert_eq!(v.selected_text(), want);
+    }
+    release(&mut v, 2., 50.);
+    mv(&mut v, 2., 10.);
+    assert_eq!(v.selected_text(), "beta gamma");
+}
+
+#[test]
+fn triple_press_drags_whole_blocks() {
+    let mut v = view(&format!(
+        "{BASE}<p>first block</p><p>second block</p><p>last block</p>"
+    ));
+    click(&mut v, 2., 30.);
+    click(&mut v, 2., 30.);
+    press(&mut v, 2., 30.);
+    mv(&mut v, 2., 10.);
+    assert_eq!(v.selected_text(), "first block\nsecond block");
+    mv(&mut v, 2., 50.);
+    assert_eq!(v.selected_text(), "second block\nlast block");
+    release(&mut v, 2., 50.);
+}
+
+#[test]
+fn dragging_at_the_page_edge_scrolls_once_per_frame_and_stops() {
+    use std::time::{Duration, Instant};
+    let mut v = view(&format!("{BASE}{}", "<p>more</p>".repeat(40)));
+    let now = Instant::now();
+    press(&mut v, 1., 10.);
+    mv(&mut v, 4., 199.);
+    let before = v.selected_text();
+    let due = v.pump(now).next_wakeup.unwrap();
+    assert!(due > now);
+    assert_eq!(v.scroll_y(), 0.);
+    mv(&mut v, 6., 198.);
+    assert_eq!(v.pump(now).next_wakeup, Some(due));
+    v.pump(due);
+    assert!((1.0..=16.).contains(&v.scroll_y()));
+    let late = due + Duration::from_secs(60);
+    v.pump(late);
+    assert!(v.scroll_y() <= 32.);
+    assert!(v.selected_text().len() > before.len());
+    let pos = v.scroll_y();
+    mv(&mut v, 5., 90.);
+    v.pump(late + Duration::from_secs(1));
+    assert_eq!(v.scroll_y(), pos);
+    mv(&mut v, 5., 1.);
+    let wake = v.pump(late + Duration::from_secs(2)).next_wakeup.unwrap();
+    v.pump(wake);
+    assert!(v.scroll_y() < pos);
+    release(&mut v, 5., 1.);
+    let stopped = v.scroll_y();
+    v.pump(wake + Duration::from_secs(1));
+    assert_eq!(v.scroll_y(), stopped);
+}
+
+#[test]
+fn selection_scroll_stops_on_leave_hide_clear_or_navigation() {
+    use std::time::{Duration, Instant};
+    let html = format!("{BASE}{}", "<p>more</p>".repeat(40));
+    for action in 0..4 {
+        let mut v = view(&html);
+        let now = Instant::now();
+        press(&mut v, 1., 10.);
+        mv(&mut v, 4., 199.);
+        v.pump(now);
+        match action {
+            0 => v.send_input(InputEvent::PointerLeave),
+            1 => v.set_visible(false),
+            2 => v.clear_selection(),
+            _ => {
+                v.load_html(&html, Url::parse("https://example.test/next").unwrap());
+            }
+        }
+        v.pump(now + Duration::from_secs(1));
+        assert_eq!(v.scroll_y(), 0.);
+        v.set_visible(true);
+        v.pump(now + Duration::from_secs(2));
+        assert_eq!(v.scroll_y(), 0.);
+    }
+}
+
+#[test]
+fn growing_a_nonempty_drag_repaints_each_extent() {
+    let mut v = view(&format!("{BASE}<p>first second third</p>"));
+    press(&mut v, 1., 10.);
+    mv(&mut v, 20., 10.);
+    let small = count(&mut v, bluish);
+    assert!(small > 0);
+    mv(&mut v, 110., 10.);
+    let large = count(&mut v, bluish);
+    assert!(large > small);
+    mv(&mut v, 20., 10.);
+    assert_eq!(count(&mut v, bluish), small);
+}

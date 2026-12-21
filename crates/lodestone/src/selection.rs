@@ -17,7 +17,9 @@
 //!   the pointer (UAX #29 word boundaries), a triple click the text of the block. Clicks are
 //!   counted by the engine (same place within 4 CSS px, 500 ms apart at most), because the
 //!   embedder's event has no click count. A press elsewhere, or on `user-select: none` text,
-//!   clears the selection.
+//!   clears the selection. Shift-click extends it within one document.
+//!   Double- and triple-press drags extend by complete words and blocks.
+//!   Top-document text drags near a viewport edge can scroll the page.
 //! - **Keyboard**: Ctrl or Meta + A selects all selectable text, Ctrl or Meta + C queues
 //!   [`ViewEvent::CopyRequested`] with [`View::selected_text`] (nothing when the selection is
 //!   empty). The engine never touches the OS clipboard.
@@ -43,7 +45,7 @@
 //! (as in other browsers); a fragment of a single glyph is assumed left-to-right when its
 //! direction is asked; ligature clusters split their chars evenly. The text of a `text-overflow:
 //! ellipsis` line counts the ellipsis as part of its node. Form fields have their own
-//! selection (see the `forms` module, exclusive with this one), no auto-scroll while dragging outside the viewport, no drag and drop,
+//! selection (see the `forms` module, exclusive with this one), no auto-scroll of frames or nested scrollports,
 //! no `user-select: all`. Work is bounded: at most [`MAX_RUNS`] text fragments take part per
 //! document (later ones cannot be selected), and a pointer move while selecting walks the layout
 //! once.
@@ -109,13 +111,69 @@ impl Selection {
 pub(crate) struct InputState {
     /// The primary button is down after a press that started a selection.
     dragging: bool,
+    /// Original unit at a double or triple press. Retain both ends when
+    /// direction reverses, independent of the range currently on screen.
+    unit: Option<(u32, Selection)>,
+    edge: Option<EdgeScroll>,
     /// The last primary press: when, where and how many in a row.
     last_press: Option<(Instant, f32, f32, u32)>,
     /// The iframes down to the frame document whose text a drag selects.
     frame_drag: Option<Vec<NodeId>>,
 }
 
+struct EdgeScroll {
+    x: f32,
+    y: f32,
+    due: Option<Instant>,
+}
+
+fn edge_step(y: f32, height: f32) -> Option<f32> {
+    let band = (height / 4.).min(24.);
+    let distance = y.min(height - y);
+    if distance >= band {
+        return None;
+    }
+    let speed = (16. * (1. - distance / band)).clamp(1., 16.);
+    Some(if y < band { -speed } else { speed })
+}
+
+fn extend_drag(
+    doc: &Document,
+    current: Selection,
+    unit: Option<(u32, Selection)>,
+    to: Selection,
+) -> Selection {
+    let Some((_, origin)) = unit else {
+        return Selection {
+            anchor: current.anchor,
+            focus: to.focus,
+        };
+    };
+    let ends = Selection {
+        anchor: origin.anchor,
+        focus: to.anchor,
+    };
+    let Some((start, _)) = DomOrder::build(doc).range(&ends) else {
+        return to;
+    };
+    if start == to.anchor && start != origin.anchor {
+        Selection {
+            anchor: origin.focus,
+            focus: to.anchor,
+        }
+    } else {
+        Selection {
+            anchor: origin.anchor,
+            focus: to.focus,
+        }
+    }
+}
+
 impl InputState {
+    pub(crate) fn pause_scroll(&mut self) {
+        self.edge = None;
+    }
+
     pub(crate) fn reset(&mut self) {
         *self = InputState::default();
     }
@@ -974,6 +1032,7 @@ impl View {
 
     /// Removes the selection of the page and of every frame's document.
     pub fn clear_selection(&mut self) {
+        self.selection_release(PointerButton::Primary);
         self.set_selection_target(None, None);
     }
 
@@ -1013,12 +1072,11 @@ impl View {
         if let Some(mode) = &mut page.browsing {
             *mode = Browsing::default();
         }
-        let repaint = (changed && page.browsing.is_some())
-            || old_page != new_page
-            || old_frames != new_frames
-            || (changed && (old_frames || new_frames));
+        // An existing highlight can grow, shrink or reverse without
+        // ever passing through a collapsed range.
+        let repaint = changed
+            && (page.browsing.is_some() || old_page || new_page || old_frames || new_frames);
         if repaint {
-            page.apply_selection_marks();
             page.rebuild_paint(scroll_y);
             self.counters.display_list_builds += 1;
             self.invalidate_frame();
@@ -1034,11 +1092,11 @@ impl View {
         y: f32,
         button: PointerButton,
         target: Option<&crate::pointer::Target>,
+        extend: bool,
     ) {
         if button != PointerButton::Primary {
             return;
         }
-        let clicks = self.click_count();
         let scroll_y = self.scroll_y;
         let size = self.viewport.css_size();
         let inside = x.is_finite()
@@ -1054,6 +1112,17 @@ impl View {
                 .as_ref()
                 .map(|f| (t.element, t.local, f.path.as_slice()))
         });
+        // An explicitly cleared range breaks a multi-click selection.
+        // Leave the physical click count intact for forms and DOM events.
+        let previous = self.page.as_ref().and_then(|page| match frame {
+            Some((_, _, path)) => page.subframes.selection_at_path(path),
+            None => page.selection,
+        });
+        let clicks = if extend || previous.is_none() {
+            1
+        } else {
+            self.click_count()
+        };
         let mut picked: Option<(Option<Vec<NodeId>>, Selection)> = None;
         if inside
             && !in_field
@@ -1069,11 +1138,18 @@ impl View {
                     .map(|sel| (None, sel)),
             };
         }
+        if extend
+            && let Some((_, sel)) = &mut picked
+            && let Some(old) = previous
+        {
+            sel.anchor = old.anchor;
+        }
         self.sel_input.dragging = picked.is_some();
         let (path, sel) = match &picked {
             Some((path, sel)) => (path.clone(), Some(*sel)),
             None => (None, None),
         };
+        self.sel_input.unit = sel.filter(|_| clicks > 1).map(|s| (clicks, s));
         self.sel_input.frame_drag = path.clone();
         self.set_selection_target(path.as_deref(), sel);
     }
@@ -1082,12 +1158,15 @@ impl View {
     /// started in a frame's document stops extending when the pointer leaves that frame (a
     /// documented simplification).
     pub(crate) fn selection_drag(&mut self, x: f32, y: f32) {
+        let previous = self.sel_input.edge.take();
         if !self.sel_input.dragging || !(x.is_finite() && y.is_finite()) {
             return;
         }
         let Some(page) = self.page.as_ref() else {
             return;
         };
+        let unit = self.sel_input.unit;
+        let clicks = unit.map_or(1, |(n, _)| n);
         if let Some(path) = self.sel_input.frame_drag.clone() {
             let Some(target) = self.pointer_target(x, y) else {
                 return;
@@ -1104,31 +1183,75 @@ impl View {
             let Some(current) = page.subframes.selection_at_path(&path) else {
                 return;
             };
-            let Some(to) = page.subframes.pick_selection_at(&path, (px, py), false, 1) else {
+            let Some(to) = page
+                .subframes
+                .pick_selection_at(&path, (px, py), false, clicks)
+            else {
                 return;
             };
-            self.set_selection_target(
-                Some(&path),
-                Some(Selection {
-                    anchor: current.anchor,
-                    focus: to.focus,
-                }),
-            );
+            let Some(frame) = page.subframes.frame_at(&path) else {
+                return;
+            };
+            let next = extend_drag(frame.document(), current, unit, to);
+            self.set_selection_target(Some(&path), Some(next));
             return;
         }
         let Some(current) = page.selection else {
             return;
         };
-        let Some(to) = page.pick_selection(self.scroll_y, x, y, false, 1) else {
+        let Some(to) = page.pick_selection(self.scroll_y, x, y, false, clicks) else {
             return;
         };
-        self.set_selection_target(
-            None,
-            Some(Selection {
-                anchor: current.anchor,
-                focus: to.focus,
-            }),
-        );
+        let next = extend_drag(&page.document, current, unit, to);
+        self.set_selection_target(None, Some(next));
+        let size = self.viewport.css_size();
+        if !self.hidden
+            && (0.0..size.width).contains(&x)
+            && (0.0..size.height).contains(&y)
+            && edge_step(y, size.height).is_some()
+        {
+            if previous.is_none() {
+                self.wake();
+            }
+            self.sel_input.edge = Some(EdgeScroll {
+                x,
+                y,
+                due: previous.and_then(|s| s.due),
+            });
+        }
+    }
+
+    /// Auto-scroll only a top-document text drag inside the vertical
+    /// edge bands. One step per pump, even after a delayed wakeup.
+    pub(crate) fn selection_tick(&mut self, now: Instant) -> Option<Instant> {
+        let edge = self.sel_input.edge.take()?;
+        let size = self.viewport.css_size();
+        if self.hidden
+            || self.page.as_ref()?.selection.is_none()
+            || edge.x >= size.width
+            || edge.y >= size.height
+        {
+            return None;
+        }
+        let delta = edge_step(edge.y, size.height)?;
+        let (x, y) = (edge.x, edge.y);
+        let due = edge.due;
+        self.sel_input.edge = Some(edge);
+        if let Some(due) = due {
+            if now < due {
+                return Some(due);
+            }
+            let before = self.scroll_y;
+            self.scroll_page_by(delta);
+            if before == self.scroll_y {
+                self.sel_input.pause_scroll();
+                return None;
+            }
+            self.selection_drag(x, y);
+        }
+        let wake = now.checked_add(crate::script_loop::FRAME_INTERVAL)?;
+        self.sel_input.edge.as_mut()?.due = Some(wake);
+        Some(wake)
     }
 
     /// Count primary presses even when a listener cancels selection or focus.
@@ -1156,6 +1279,8 @@ impl View {
     pub(crate) fn selection_release(&mut self, button: PointerButton) {
         if button == PointerButton::Primary {
             self.sel_input.dragging = false;
+            self.sel_input.unit = None;
+            self.sel_input.pause_scroll();
             self.sel_input.frame_drag = None;
         }
     }

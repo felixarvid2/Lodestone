@@ -1712,7 +1712,8 @@ pub struct PumpStatus {
     /// animation frame while `requestAnimationFrame` callbacks wait, and `now` itself while the
     /// per-pump script budget left tasks over (see [`View::pump`]), one frame (1/60 s) after
     /// `now` while CSS transitions run or their events wait, and the next frame change of a
-    /// painted animated image.
+    /// painted animated image. A top-document selection drag at a vertical
+    /// edge also asks for a frame every 1/60 s until scrolling stops.
     pub next_wakeup: Option<Instant>,
     /// A frame is wanted: the output changed since the last [`View::render`].
     pub wants_frame: bool,
@@ -2125,6 +2126,9 @@ impl View {
         // restyles what changed (and starts the transitions of style changes made so far).
         self.tick_transitions(now);
         self.flush_rendering(true);
+        if let Some(wake) = self.selection_tick(now) {
+            next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
+        }
         if let Some(wake) = self.transitions_wakeup(now) {
             next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
         }
@@ -2890,6 +2894,9 @@ impl View {
     pub fn set_visible(&mut self, visible: bool) {
         if self.hidden == visible {
             self.hidden = !visible;
+            if self.hidden {
+                self.sel_input.pause_scroll();
+            }
             let max = self.max_touch;
             self.run_in_page(|host, doc| {
                 host.update_visibility(doc, !visible, max);

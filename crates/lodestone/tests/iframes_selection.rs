@@ -288,3 +288,28 @@ fn a_frame_selection_is_dropped_by_a_navigation() {
     assert!(!v.has_selection());
     assert_eq!(v.selected_text(), "");
 }
+
+#[test]
+fn word_drag_and_shift_click_stay_in_the_frame() {
+    let mut v = view(&frame(&(line("alpha") + &line("beta") + &line("gamma"))));
+    press(&mut v, 2., 30.);
+    release(&mut v, 2., 30.);
+    press(&mut v, 2., 30.);
+    mv(&mut v, 2., 50.);
+    assert_eq!(v.selected_text(), "beta\ngamma");
+    mv(&mut v, 2., 10.);
+    assert_eq!(v.selected_text(), "alpha\nbeta");
+    release(&mut v, 2., 10.);
+    v.send_input(InputEvent::PointerDown {
+        x: 1.,
+        y: 50.,
+        button: PointerButton::Primary,
+        modifiers: Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    });
+    release(&mut v, 1., 50.);
+    assert_eq!(v.selected_text(), "");
+    assert_eq!(v.scroll_y(), 0.);
+}
