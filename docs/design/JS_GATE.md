@@ -292,9 +292,11 @@ What the limits are and are not:
   per level), ~3 KB per `!` in a prefix chain; **debug builds need roughly 100 to 250 KiB per level** (40
   levels of `({a:` do not fit in 8 MiB). An overflow is a process abort, not a panic. `lode-js` refuses source that
   nests more than `max_nesting` = 64 brackets or has more than `max_operator_run` = 128 prefix
-  operator characters (a lexical, deliberately over-approximating scan; it counts brackets in
-  strings and comments too, because skipping them without a full lexer lets hostile input hide
-  nesting). It does not cover other recursive constructs (`a?b:...` chains abort at 100 000), so it is
+  operator characters (a lexical scan that skips string literals, template text, comments and
+  regular expression literals; minified bundles keep parser tables with hundreds of unmatched
+  brackets in strings. Whether a `/` starts a regular expression is guessed from the token before
+  it, so crafted source can hide nesting from it, as closers in strings already could). It does
+  not cover other recursive constructs (`a?b:...` chains abort at 100 000), so it is
   a mitigation, not a proof. A caller must also run scripts on a thread with a large explicit stack
   (the tests use 256 MiB reserved, not committed, for nesting at the limit in a debug build).
 
