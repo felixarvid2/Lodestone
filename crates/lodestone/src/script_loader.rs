@@ -309,6 +309,22 @@ impl Loader {
         self.blobs = Some(blobs);
     }
 
+    /// Why [`start`](Self::start) refuses every script now, if a cap is the reason: a page may
+    /// start `MAX_REQUESTS` script fetches in all and wait on `MAX_PENDING` at a time.
+    pub(crate) fn full(&self) -> Option<String> {
+        if self.started >= MAX_REQUESTS {
+            Some(format!(
+                "script not loaded: a page may fetch at most {MAX_REQUESTS} classic scripts"
+            ))
+        } else if self.waiting.len() >= MAX_PENDING {
+            Some(format!(
+                "script not loaded: a page may wait on at most {MAX_PENDING} classic scripts at a time"
+            ))
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn start(
         &mut self,
         doc: &mut Document,

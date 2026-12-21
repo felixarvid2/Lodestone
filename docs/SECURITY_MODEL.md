@@ -3132,7 +3132,8 @@ these facts:
   A cross-origin no-CORS response cannot satisfy SRI. Its evaluation errors and immediate
   unhandled rejections report only `Script error.` to the embedder.
 - **Script bounds.** Each page can start 64 external loads with 16 pending at once and
-  1 MiB per body. Parser-blocking and deferred waits share 10 seconds. Each async
+  1 MiB per body (a script refused by either count fires `error` and logs a console
+  warning). Parser-blocking and deferred waits share 10 seconds. Each async
   request has a 10 second deadline. `View::stop` and page destruction cancel pending
   work. The host tracks at most 1000 script elements created by script. Integrity
   metadata is capped at 16 KiB and 64 tokens.

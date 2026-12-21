@@ -593,12 +593,18 @@ impl ScriptHost {
                     && doc
                         .element(script)
                         .is_some_and(|e| e.attr("defer").is_some() && e.attr("async").is_none());
+                let full = loader.full();
                 let result = loader.start(doc, &url, script, &policy, inserted);
                 match result {
                     Ok(Some(done)) => self.completed(doc, done),
                     Ok(None) if deferred => self.deferred.push_back((script, false)),
                     Ok(None) => {}
-                    Err(()) => self.script_event(doc, script, "error"),
+                    Err(()) => {
+                        if let Some(message) = full {
+                            self.out.console(ConsoleLevel::Warn, message);
+                        }
+                        self.script_event(doc, script, "error");
+                    }
                 }
                 return;
             }

@@ -1163,3 +1163,60 @@ fn inline_style_uses_the_cascade_and_live_computed_values() {
         assert!(is(&v.render(), 10, 10, BLUE));
     });
 }
+
+#[test]
+fn a_classic_script_past_the_pending_cap_warns_and_fires_error() {
+    big_stack(|| {
+        let mock = Arc::new(MockFetcher::new());
+        mock.respond(
+            "https://a.test/page",
+            200,
+            &[("Content-Type", "text/html")],
+            b"<body><script>for (let i = 0; i < 17; i++) {\
+                const s = document.createElement('script');\
+                s.src = 'https://a.test/s.js';\
+                s.onerror = () => console.log('error ' + i);\
+                document.body.append(s);\
+              }</script>",
+        );
+        mock.respond(
+            "https://a.test/s.js",
+            200,
+            &[("Content-Type", "text/javascript")],
+            b"",
+        );
+        let engine = Engine::new(EngineConfig {
+            scripting: true,
+            ..Default::default()
+        });
+        let mut v = engine.create_view_with(
+            config(),
+            ViewServices {
+                delegate: Box::new(AllowAll),
+                fetcher: Some(mock),
+                policy: None,
+            },
+        );
+        v.load_url("https://a.test/page");
+        v.pump(Instant::now());
+        let events = v.drain_events();
+        let console = console(&events);
+        // Sixteen wait; the seventeenth is refused, says why and fires `error`.
+        assert!(
+            console.contains(&(
+                ConsoleLevel::Warn,
+                "script not loaded: a page may wait on at most 16 classic scripts at a time"
+                    .to_string()
+            )),
+            "{console:?}"
+        );
+        assert!(
+            messages(&events).contains(&"error 16".to_string()),
+            "{events:?}"
+        );
+        assert!(
+            !messages(&events).contains(&"error 15".to_string()),
+            "{events:?}"
+        );
+    });
+}
