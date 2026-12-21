@@ -809,7 +809,16 @@ pub(crate) fn place_atomic(style: &ComputedStyle, r: Box<BlockResult<'_>>) -> Bo
     let height = finite(m.height);
     // Scroll containers use the bottom margin edge. Overflow: clip suppresses
     // painting outside the box without making it a scroll container.
-    let above = match r.baseline {
+    // `baseline-source` (CSS Inline Layout 3 §4.2.1) picks the first or last baseline of the
+    // box's contents; `auto` keeps what the box's own baseline is (the last line of an
+    // inline-block, the first baseline of an inline flex, grid or table box). A box without
+    // the requested baseline uses its bottom margin edge, like an inline-block without lines.
+    let baseline = match style.baseline_source {
+        lode_css::BaselineSource::Auto => r.baseline,
+        lode_css::BaselineSource::First => r.first_baseline,
+        lode_css::BaselineSource::Last => r.last_baseline,
+    };
+    let above = match baseline {
         Some(b) if !style.overflow_x.is_scrollable() && !style.overflow_y.is_scrollable() => {
             finite(b - m.y)
         }

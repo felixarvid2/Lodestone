@@ -2827,6 +2827,11 @@ fn compute_element_into(
         Act::Value(Value::Lp(v)) => VerticalAlign::Length(resolve_lp(v, &ctx)),
         Act::Value(_) => VerticalAlign::Baseline,
     };
+    s.baseline_source = match act(cascaded, Prop::BaselineSource) {
+        Act::Inherit => parent.baseline_source,
+        Act::Value(Value::BaselineSource(v)) => *v,
+        Act::Initial | Act::Value(_) => crate::BaselineSource::Auto,
+    };
     s.list_style_type = match act(cascaded, Prop::ListStyleType) {
         Act::Inherit => parent.list_style_type.clone(),
         Act::Initial => ComputedStyle::default().list_style_type,

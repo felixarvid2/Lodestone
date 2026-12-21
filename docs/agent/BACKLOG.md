@@ -4599,10 +4599,16 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   containing block of absolute and fixed descendants for `transform`, `perspective`, `filter`,
   `backdrop-filter` and `contain`. Tests in `lode-css/tests/css.rs`,
   `lodestone/tests/will_change.rs`; WPT `transform3d-backface-visibility-004.html` now passes.
-- [ ] `baseline-source: auto | first | last` on inline-level blocks
+- [x] `baseline-source: auto | first | last` on inline-level blocks
   An `inline-block`, inline flex or inline grid box aligns by its first or last line's baseline
   (`auto` keeps last for inline-block, first otherwise). Layout tests for the vertical position of
   inline blocks with several lines.
+  Done: `baseline-source` parses `auto | first | last` (not inherited), cascades, computes,
+  serializes and answers `@supports` / `getComputedStyle` (`lode-css/tests/css.rs`). Layout
+  picks the first or last baseline of an inline-block, inline-flex, inline-grid or inline-table
+  box in `place_atomic`, using the bottom margin edge when that baseline does not exist; scroll
+  containers keep the bottom margin edge. Layout tests in `lode-layout/src/tests.rs` and
+  `lode-layout/src/tests/table.rs`.
 - [ ] `alignment-baseline` and `dominant-baseline` on inline boxes
   Their keywords map onto the existing `vertical-align` baselines. Layout tests for the vertical
   position of inline boxes with each keyword.

@@ -297,6 +297,11 @@ note = "Shrink-to-fit width, baseline alignment"
 demo = "inline-block"
 
 [[category.feature]]
+name = "`baseline-source`"
+status = "supported"
+note = "`auto | first | last` (not inherited) on `inline-block`, `inline-flex`, `inline-grid` and `inline-table` boxes: the first or last baseline of the box's contents is used to align it in its line (`auto`: the last line for an inline-block, the first baseline otherwise); a box without that baseline, and a scroll container, uses its bottom margin edge"
+
+[[category.feature]]
 name = "Inline elements' own background, border and padding"
 status = "supported"
 note = "Per line fragment; `box-decoration-break: slice | clone` (clone: both edges on every fragment, reserved in line breaking, margins outside the painted box; sliced in bidi paragraphs and in multicol column fragments); rectangular (no `border-radius` on inline fragments)"

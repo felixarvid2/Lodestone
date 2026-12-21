@@ -9078,3 +9078,108 @@ fn transform_style_is_reported_by_supports() {
     assert!(!red("(transform-style: preserve)"));
     assert!(!red("(transform-style: auto)"));
 }
+
+// ---------- baseline-source ----------
+
+#[test]
+fn baseline_source_parses_computes_and_is_not_inherited() {
+    use lode_css::BaselineSource as BS;
+    assert_eq!(one("").baseline_source, BS::Auto);
+    assert_eq!(one("color: red").baseline_source, BS::Auto);
+    for (css, want) in [
+        ("auto", BS::Auto),
+        ("first", BS::First),
+        ("last", BS::Last),
+        ("FIRST", BS::First),
+        ("Last", BS::Last),
+    ] {
+        assert_eq!(
+            one(&format!("baseline-source: {css}")).baseline_source,
+            want,
+            "{css}"
+        );
+    }
+    assert_eq!(
+        one("baseline-source: first; baseline-source: last").baseline_source,
+        BS::Last
+    );
+    assert_eq!(
+        one("--b: last; baseline-source: var(--b)").baseline_source,
+        BS::Last
+    );
+    for bad in [
+        "",
+        "baseline",
+        "start",
+        "end",
+        "first last",
+        "1",
+        "auto first",
+        "initial-x",
+    ] {
+        let s = one(&format!("baseline-source: first; baseline-source: {bad}"));
+        assert_eq!(s.baseline_source, BS::First, "{bad}");
+    }
+    let long = "first ".repeat(2000);
+    assert_eq!(
+        one(&format!("baseline-source: {long}")).baseline_source,
+        BS::Auto
+    );
+    // Not inherited; `inherit` copies the parent; `initial` and `unset` reset.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "baseline-source: last")]);
+    let inner = el(&mut d, outer, "div", &[]);
+    let forced = el(
+        &mut d,
+        outer,
+        "div",
+        &[("style", "baseline-source: inherit")],
+    );
+    let reset = el(
+        &mut d,
+        outer,
+        "div",
+        &[("style", "baseline-source: initial")],
+    );
+    let unset = el(&mut d, outer, "div", &[("style", "baseline-source: unset")]);
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(outer).unwrap().baseline_source, BS::Last);
+    assert_eq!(st.get(inner).unwrap().baseline_source, BS::Auto);
+    assert_eq!(st.get(forced).unwrap().baseline_source, BS::Last);
+    assert_eq!(st.get(reset).unwrap().baseline_source, BS::Auto);
+    assert_eq!(st.get(unset).unwrap().baseline_source, BS::Auto);
+    // `getComputedStyle` reports the computed keyword.
+    assert_eq!(
+        computed_property_value(&one("baseline-source: first"), "baseline-source", None).as_deref(),
+        Some("first")
+    );
+    assert_eq!(
+        computed_property_value(&one("baseline-source: last"), "baseline-source", None).as_deref(),
+        Some("last")
+    );
+    assert_eq!(
+        computed_property_value(&one("color: red"), "baseline-source", None).as_deref(),
+        Some("auto")
+    );
+    assert_eq!(
+        one("baseline-source: last; all: initial").baseline_source,
+        BS::Auto
+    );
+}
+
+#[test]
+fn baseline_source_is_reported_by_supports() {
+    let v = vp(800.0, 600.0);
+    let red = |q: &str| {
+        p_color(
+            &format!("p {{ color: blue }} @supports {q} {{ p {{ color: red }} }}"),
+            v,
+        ) == RED
+    };
+    assert!(red("(baseline-source: auto)"));
+    assert!(red("(baseline-source: first)"));
+    assert!(red("(baseline-source: last)"));
+    assert!(!red("(baseline-source: baseline)"));
+    assert!(!red("(baseline-source: middle)"));
+    assert!(!red("(baseline-source: first last)"));
+}

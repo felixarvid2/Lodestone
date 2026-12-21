@@ -4,7 +4,7 @@
 //! `1.2 * size`), and lines may break after spaces.
 
 use lode_css::{
-    BoxSizing, Color, ComputedStyle, Display, Edges, LengthPercentage as LP,
+    BaselineSource, BoxSizing, Color, ComputedStyle, Display, Edges, LengthPercentage as LP,
     LengthPercentageAuto as LPA, LineHeight, Overflow, Position, StyledDocument, TabSize,
     TextAlign, TextAlignLast, TextJustify, TextTransform, WhiteSpace,
 };
@@ -3411,6 +3411,171 @@ fn inline_block_without_lines_sits_on_its_bottom_margin_edge() {
     let eb = get_any(&t, e).dimensions;
     assert_eq!((eb.content.y, eb.content.height), (0.0, 30.0));
     assert!(approx(line.fragments[0].origin.y, 32.0));
+}
+
+#[test]
+fn baseline_source_first_aligns_an_inline_block_by_its_first_line() {
+    for (source, line) in [
+        (BaselineSource::Auto, 1),
+        (BaselineSource::Last, 1),
+        (BaselineSource::First, 0),
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = para(&mut d, body, None);
+        d.text(p, "x ");
+        let b = d.el(
+            p,
+            "span",
+            ib_with(|s| {
+                s.baseline_source = source;
+                s.padding = Edges::all(LP::Px(4.0));
+                s.margin = Edges::all(LPA::Px(6.0));
+            }),
+        );
+        d.text(b, "one");
+        d.el(b, "br", inline());
+        d.text(b, "two");
+        let t = d.layout();
+        let outer = &get(&t, p).lines[0];
+        let ibox = get_any(&t, b);
+        assert_eq!(ibox.lines.len(), 2);
+        // The chosen line's baseline sits on the outer line's baseline; the box moves
+        // against the line by the distance from its margin top to that baseline.
+        assert!(
+            approx(outer.baseline, ibox.lines[line].baseline),
+            "{source:?}: {} vs {}",
+            outer.baseline,
+            ibox.lines[line].baseline
+        );
+        let m = ibox.dimensions.margin_box();
+        // Margin 6 + padding 4 + the lines above the chosen baseline + 14.4.
+        let above = match line {
+            0 => 6.0 + 4.0 + 14.4,
+            _ => 6.0 + 4.0 + 19.2 + 14.4,
+        };
+        assert!(
+            approx(outer.baseline - m.y, above),
+            "{source:?}: {} vs {above}",
+            outer.baseline - m.y
+        );
+    }
+}
+
+#[test]
+fn baseline_source_without_a_baseline_uses_the_bottom_margin_edge() {
+    for source in [BaselineSource::First, BaselineSource::Last] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = para(&mut d, body, None);
+        d.text(p, "x");
+        let b = d.el(
+            p,
+            "span",
+            ib_with(|s| {
+                s.width = LPA::Px(10.0);
+                s.height = LPA::Px(30.0);
+                s.margin = margins(0.0, 2.0);
+                s.baseline_source = source;
+            }),
+        );
+        let t = d.layout();
+        let line = &get(&t, p).lines[0];
+        let eb = get_any(&t, b).dimensions;
+        assert!(approx(line.baseline, 32.0), "{source:?}");
+        assert!(approx(line.rect.height, 32.0 + 4.8));
+        assert_eq!((eb.content.y, eb.content.height), (0.0, 30.0));
+    }
+}
+
+#[test]
+fn baseline_source_chooses_an_inline_flex_containers_baseline() {
+    for (source, first) in [
+        (BaselineSource::Auto, true),
+        (BaselineSource::First, true),
+        (BaselineSource::Last, false),
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = para(&mut d, body, None);
+        d.text(p, "x ");
+        let f = d.el(
+            p,
+            "span",
+            ComputedStyle {
+                display: Display::InlineFlex,
+                baseline_source: source,
+                ..ComputedStyle::default()
+            },
+        );
+        let i1 = d.el(f, "div", block());
+        d.text(i1, "a");
+        let i2 = d.el(
+            f,
+            "div",
+            ComputedStyle {
+                font_size: 32.0,
+                ..block()
+            },
+        );
+        d.text(i2, "b");
+        let t = d.layout();
+        let outer = &get(&t, p).lines[0];
+        let a = get_any(&t, i1).lines[0].baseline;
+        let b = get_any(&t, i2).lines[0].baseline;
+        assert!(!approx(a, b));
+        let want = if first { a } else { b };
+        assert!(
+            approx(outer.baseline, want),
+            "{source:?}: {} vs {want}",
+            outer.baseline
+        );
+    }
+}
+
+#[test]
+fn baseline_source_chooses_an_inline_grid_containers_baseline() {
+    for (source, first) in [
+        (BaselineSource::Auto, true),
+        (BaselineSource::First, true),
+        (BaselineSource::Last, false),
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = para(&mut d, body, None);
+        d.text(p, "x ");
+        let g = d.el(
+            p,
+            "span",
+            ComputedStyle {
+                display: Display::InlineGrid,
+                baseline_source: source,
+                ..ComputedStyle::default()
+            },
+        );
+        let i1 = d.el(g, "div", block());
+        d.text(i1, "a");
+        let i2 = d.el(
+            g,
+            "div",
+            ComputedStyle {
+                font_size: 32.0,
+                ..block()
+            },
+        );
+        d.text(i2, "b");
+        let t = d.layout();
+        let outer = &get(&t, p).lines[0];
+        let a = get_any(&t, i1).lines[0].baseline;
+        let b = get_any(&t, i2).lines[0].baseline;
+        assert!(!approx(a, b));
+        let want = if first { a } else { b };
+        assert!(
+            approx(outer.baseline, want),
+            "{source:?}: {} vs {want}",
+            outer.baseline
+        );
+    }
 }
 
 #[test]

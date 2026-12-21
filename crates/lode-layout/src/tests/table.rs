@@ -3,7 +3,8 @@
 //! Fake metrics at 16px: 8px per character, a line is 19.2px tall.
 
 use lode_css::{
-    ComputedStyle, Display, Edges, LengthPercentage as LP, LengthPercentageAuto as LPA,
+    BaselineSource, ComputedStyle, Display, Edges, LengthPercentage as LP,
+    LengthPercentageAuto as LPA,
 };
 
 use super::*;
@@ -583,6 +584,36 @@ fn an_inline_table_is_atomic_and_shrinks_to_fit() {
     assert_close(atomic.dimensions.content.width, 32.0);
     assert_close(atomic.dimensions.content.x, 16.0);
     assert_close(find_any(atomic, td).unwrap().dimensions.content.width, 32.0);
+}
+
+#[test]
+fn baseline_source_picks_an_inline_tables_first_or_last_row_baseline() {
+    for (source, last) in [
+        (BaselineSource::Auto, false),
+        (BaselineSource::First, false),
+        (BaselineSource::Last, true),
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", block());
+        d.text(p, "x ");
+        let style = with(table_style(0.0), |s| {
+            s.display = Display::InlineTable;
+            s.baseline_source = source;
+        });
+        let (_, cells) = grid(&mut d, p, style, &[&["a"], &["b"]]);
+        let t = d.layout();
+        let outer = &get(&t, p).lines[0];
+        let a = get_any(&t, cells[0][0]).lines[0].baseline;
+        let b = get_any(&t, cells[1][0]).lines[0].baseline;
+        assert!(!approx(a, b));
+        let want = if last { b } else { a };
+        assert!(
+            approx(outer.baseline, want),
+            "{source:?}: {} vs {want}",
+            outer.baseline
+        );
+    }
 }
 
 #[test]
