@@ -151,6 +151,25 @@ impl View {
             return false;
         };
         if mods.ctrl || mods.meta {
+            if !mods.shift
+                && matches!(control, Control::Text { .. })
+                && matches!(key, Key::Char('c' | 'C'))
+                && let Some((start, end)) = doc.control_selection(node)
+            {
+                if doc
+                    .element(node)
+                    .is_some_and(|d| f::input_type(d) == Some(f::InputType::Password))
+                {
+                    return true;
+                }
+                let text = f::current_text(doc, node)
+                    .chars()
+                    .skip(start)
+                    .take(end - start)
+                    .collect();
+                self.events.push_back(ViewEvent::CopyRequested { text });
+                return true;
+            }
             if matches!(control, Control::Text { .. }) && matches!(key, Key::Char('a' | 'A')) {
                 if self.update_frame_control(path, |d| {
                     let len = f::current_text(d, node).chars().count();

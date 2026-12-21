@@ -380,7 +380,7 @@ impl Page {
             events,
         })
     }
-    fn step(&mut self, cmd: Message) -> Result<Packet, String> {
+    fn step(&mut self, (cmd, body): Packet) -> Result<Packet, String> {
         // Never reuse the previous window's mailbox on a navigation.
         // Leave the broker's tuple and synthetic ancestor chain unchanged.
         if let Some(token) = self.embedded
@@ -407,6 +407,7 @@ impl Page {
                 ));
             }
         }
+        let copying = matches!(cmd, Message::Copy);
         let mut reading = false;
         match cmd {
             Message::Traverse { forward } if self.embedded.is_none() => {
@@ -493,6 +494,18 @@ impl Page {
                 self.size = size;
                 self.view.resize(viewport(size));
             }
+            Message::Copy | Message::Paste => {
+                self.view.send_input(InputEvent::Key {
+                    key: Key::Char(if copying { 'c' } else { 'v' }),
+                    modifiers: mods(1),
+                    pressed: true,
+                });
+                if !copying {
+                    self.view.send_input(InputEvent::Paste {
+                        text: String::from_utf8(body).map_err(|_| "invalid paste")?,
+                    });
+                }
+            }
             Message::Input(i) => {
                 if let Some(e) = event(i) {
                     self.view.send_input(e);
@@ -522,7 +535,17 @@ impl Page {
         } else {
             String::new()
         };
+        let mut copied = vec![];
         for e in self.view.drain_events() {
+            if copying && let ViewEvent::CopyRequested { text } = e {
+                if copied.is_empty()
+                    && text.len() <= lode_ipc::MAX_CLIPBOARD
+                    && !text.contains('\0')
+                {
+                    copied = text.into_bytes();
+                }
+                continue;
+            }
             if let ViewEvent::LoadFailed { ref error, .. } = e
                 && link.is_none()
                 && self.view.url().is_none()
@@ -571,7 +594,7 @@ impl Page {
                 link,
                 url,
             },
-            Vec::new(),
+            copied,
         ))
     }
 }
@@ -621,7 +644,7 @@ pub(super) fn serve() -> io::Result<()> {
                     return;
                 }
             };
-            let mut cmd = Message::Tick;
+            let mut cmd = (Message::Tick, vec![]);
             loop {
                 let result = page
                     .step(cmd)
@@ -629,7 +652,7 @@ pub(super) fn serve() -> io::Result<()> {
                 if out.send(Out::Reply(result)).is_err() {
                     break;
                 }
-                let Ok((next, _)) = commands.recv() else {
+                let Ok(next) = commands.recv() else {
                     break;
                 };
                 cmd = next;

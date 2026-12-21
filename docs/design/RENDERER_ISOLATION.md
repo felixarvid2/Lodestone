@@ -153,6 +153,35 @@ then exercises location, search cancellation, two loopback origins,
 back, forward, reload, zoom, find and keyboard isolation. No search
 query is submitted.
 
+## Clipboard in isolated windows
+
+In a focused Linux page, Ctrl+C and Ctrl+V copy and paste plain UTF-8
+text. Install `xclip` for X11 or `wl-clipboard` (wl-copy and wl-paste)
+for Wayland on an absolute PATH. The parent spawns the helper directly,
+passes text through pipes and keeps a copy owner until replacement or
+exit. A desktop clipboard manager can retain the text after exit. Missing
+helpers and failed reads leave the page alone. On Wayland use a compositor
+with data-control support (tested with Sway). Where wl-paste must open
+a surface that takes keyboard focus, the read is discarded (Weston).
+
+Only a native non-repeating shortcut on a displayed tab starts a gesture.
+The broker checks its renderer ID, address, focus generation and two-second
+expiry before and after the request. Switching tabs, losing window focus or
+exiting cancels outstanding reads. The helper has one second for pipe I/O.
+Each transfer is at most 512 KiB with no NUL. The parent accepts a nonempty
+Update payload only as the answer to Copy. Paste is delivered to the same
+broker-selected focused frame chain as keyboard input, including a focused
+cross-origin field. The page can read or cancel a paste event and can supply
+custom copy data. Default field copy excludes passwords. The OS bridge
+grants no script clipboard permission. Background pages, headless output
+and diagnostic events cannot start a transfer.
+
+Run `python3 shell/tests/isolated_clipboard.py target/release/lode-shell`
+with the same X11 test tools as the tab test and xclip. It uses a private
+X server, checks Unicode in both directions, delayed reads on a tab switch,
+passwords and script-generated events. The process tests in `isolated.rs`
+cover cancellation and frames without a desktop.
+
 ## Location and history in isolated windows
 
 Ctrl+L opens a separate native location window. Its local View uses fixed
@@ -203,7 +232,7 @@ syscall filter applies even when the kernel lacks Landlock.
 
 - Address space up to 2 GiB including the 256 MiB View stack, 32 file
   descriptors, zero-sized core and regular-file writes. Lower host limits stay.
-- IPC v7 begins with `LD 00 07` and two little-endian u32 lengths. Typed
+- IPC v8 begins with `LD 00 08` and two little-endian u32 lengths. Typed
   JSON metadata is at most 64 KiB. URLs are at most 8192 bytes. A local
   document or response is at most 16 MiB, with up to 256 response headers.
   Frames must exactly match their declared RGBA size, at most 16,777,216
@@ -361,7 +390,7 @@ The Linux integration tests use separate loopback origins for relay, focus,
 transformed input and rejection by an outer CSP ancestor. A listening
 endpoint checks that no connection reaches a fifth level or a child of a
 sandboxed host. IPC tests reject duplicate IDs, inconsistent focus, invalid
-matrices and oversized ancestor chains. Both fuzz drivers exercise the v7
+matrices and oversized ancestor chains. Both fuzz drivers exercise the v8
 decoder and inverse mapping. These are engineering checks, not an external
 sandbox audit.
 

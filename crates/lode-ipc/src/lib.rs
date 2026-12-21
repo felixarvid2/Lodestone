@@ -3,8 +3,10 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, ErrorKind::InvalidData, Read, Write};
 
-const MAGIC: [u8; 4] = *b"LD\0\x07";
+const MAGIC: [u8; 4] = *b"LD\0\x08";
 pub const MAX_META: usize = 64 * 1024;
+/// Raw UTF-8 bytes for a single physical copy or paste gesture.
+pub const MAX_CLIPBOARD: usize = 512 * 1024;
 pub const MAX_BODY: usize = 16 << 20;
 pub const MAX_PIXELS: usize = 16 << 20;
 pub const MAX_URL: usize = 8192;
@@ -172,6 +174,11 @@ pub enum Message {
     },
     Resize(Size),
     Input(Input),
+    /// The matching Update may return plain text in its binary payload.
+    Copy,
+    /// The binary payload contains plain text. No request from a renderer
+    /// can cause the broker to supply this message.
+    Paste,
     /// Host command for one step within the current top-level View.
     Traverse {
         forward: bool,
@@ -259,7 +266,11 @@ impl Message {
                     return Err(bad());
                 }
             }
-            _ if len != 0 => return Err(bad()),
+            Self::Paste if len > MAX_CLIPBOARD => return Err(bad()),
+            Self::Update { .. } if len > MAX_CLIPBOARD => return Err(bad()),
+            _ if len != 0 && !matches!(self, Self::Paste | Self::Update { .. }) => {
+                return Err(bad());
+            }
             Self::Update {
                 history: Some((index, count)),
                 ..
@@ -335,10 +346,33 @@ impl Message {
         Ok(())
     }
 }
+fn check_text(msg: &Message, body: &[u8]) -> io::Result<()> {
+    if matches!(msg, Message::Paste | Message::Update { .. })
+        && (body.contains(&0) || std::str::from_utf8(body).is_err())
+    {
+        return Err(bad());
+    }
+    Ok(())
+}
+
+#[test]
+fn clipboard_text_has_a_separate_bounded_utf8_payload() {
+    let mut pipe = vec![];
+    let bytes = "å".repeat(MAX_CLIPBOARD / 2).into_bytes();
+    send(&mut pipe, &Message::Paste, &bytes).unwrap();
+    assert_eq!(receive(pipe.as_slice()).unwrap(), (Message::Paste, bytes));
+    *pipe.last_mut().unwrap() = 0xff;
+    assert!(receive(pipe.as_slice()).is_err());
+    assert!(Message::Paste.check(MAX_CLIPBOARD + 1).is_err());
+    assert!(send(Vec::new(), &Message::Copy, b"unsolicited").is_err());
+    assert!(send(Vec::new(), &Message::Paste, b"a\0b").is_err());
+}
+
 /// One request is outstanding per pipe. The peer must answer it before
 /// the next one is written. Each connection is private to one child.
 pub fn send(mut out: impl Write, msg: &Message, body: &[u8]) -> io::Result<()> {
     msg.check(body.len())?;
+    check_text(msg, body)?;
     let json = serde_json::to_vec(msg)?;
     if json.len() > MAX_META {
         return Err(bad());
@@ -373,6 +407,7 @@ pub fn receive(mut input: impl Read) -> io::Result<(Message, Vec<u8>)> {
     if body.len() != payload {
         return Err(bad());
     }
+    check_text(&msg, &body)?;
     Ok((msg, body))
 }
 #[cfg(test)]
@@ -512,7 +547,7 @@ mod tests {
             .bytes()
             .is_err()
         );
-        assert!(receive(&b"LD\0\x07\xff\xff\xff\xff"[..]).is_err());
+        assert!(receive(&b"LD\0\x08\xff\xff\xff\xff"[..]).is_err());
     }
 }
 
@@ -603,5 +638,5 @@ fn zoom_requires_a_bounded_finite_factor_and_no_payload() {
     for z in [f32::NAN, f32::INFINITY, 0.249, 5.001, -1.] {
         assert!(Message::Zoom(z).check(0).is_err());
     }
-    assert!(receive(&b"LD\0\x06\x06\0\0\0\0\0\0\0\"Tick\""[..]).is_err());
+    assert!(receive(&b"LD\0\x07\x06\0\0\0\0\0\0\0\"Tick\""[..]).is_err());
 }

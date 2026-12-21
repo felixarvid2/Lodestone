@@ -93,6 +93,7 @@ impl Site {
         })
     }
     fn request(&mut self, root: &Url, mut packet: Packet) -> io::Result<Packet> {
+        let copying = matches!(packet.0, Message::Copy);
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             let (msg, bytes) = self.renderer.exchange(packet, deadline)?;
@@ -114,6 +115,7 @@ impl Site {
                         (Message::Refused, vec![])
                     };
                 }
+                Message::Update { .. } if !bytes.is_empty() && !copying => return Err(invalid()),
                 Message::Failure(error) => return Err(io::Error::other(clean(&error))),
                 _ => return Ok((msg, bytes)),
             }
@@ -390,6 +392,41 @@ impl Session {
             && (0.25..=5.).contains(&zoom)
             && (0.25..=8.).contains(&(self.settings.size.scale.clamp(0.25, 8.) * zoom))
     }
+    /// Only the window broker can initiate an OS clipboard gesture. Never
+    /// infer one from a diagnostic, synthetic key or unsolicited Update.
+    pub(super) fn clipboard(&mut self, paste: Option<String>) -> io::Result<Option<String>> {
+        if !self.settings.window {
+            return Ok(None);
+        }
+        let packet = match paste {
+            Some(s) if s.len() > lode_ipc::MAX_CLIPBOARD || s.contains('\0') => return Ok(None),
+            Some(s) => (Message::Paste, s.into_bytes()),
+            None => (Message::Copy, vec![]),
+        };
+        let bytes = if self.children.parent_focused() {
+            let response = self
+                .site
+                .as_mut()
+                .ok_or_else(invalid)?
+                .request(&self.source.url, packet);
+            match response.and_then(|(msg, bytes)| {
+                self.update(msg, false, false)?;
+                Ok(bytes)
+            }) {
+                Ok(data) => data,
+                Err(e) => {
+                    self.recover(e)?;
+                    return Ok(None);
+                }
+            }
+        } else {
+            let data = self.children.clipboard(packet);
+            self.step(Message::Tick)?;
+            data
+        };
+        Ok(String::from_utf8(bytes).ok().filter(|s| !s.is_empty()))
+    }
+
     pub(super) fn step(&mut self, cmd: Message) -> io::Result<()> {
         let reading = matches!(cmd, Message::FitReading);
         // Embedded Views receive a single combined scale, bounded by
