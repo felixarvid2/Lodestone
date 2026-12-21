@@ -586,7 +586,12 @@ impl WebModuleLoader {
                 // Attributed to the module's own URL, or muted while a muted script's location is in
                 // effect (see `crate::origin`).
                 let path = crate::origin::module_path(context, meta_url);
-                let src = Source::from_bytes(padded.unwrap_or(&source).as_bytes());
+                // Boa 0.22 reads past a final `export { ... }` for a `from` and fails with
+                // "abrupt end" at the end of the input, where a semicolon belongs by automatic
+                // insertion (Stencil bundles end that way). A trailing line break and empty
+                // statement give it the semicolon and change nothing else.
+                let text = format!("{}\n;", padded.unwrap_or(&source));
+                let src = Source::from_bytes(text.as_bytes());
                 match &path {
                     Some(p) => Module::parse(src.with_path(p), None, context)?,
                     None => Module::parse(src, None, context)?,
@@ -875,6 +880,29 @@ mod eval_tests {
             global(&mut el, "log.join()"),
             Value::String("a,b,main:1".into())
         );
+    }
+
+    #[test]
+    fn a_module_may_end_with_an_export_clause_and_no_semicolon() {
+        // Stencil bundles end this way; Boa needed the semicolon (see `module`).
+        let mut el = loop_with(
+            ImportMap::default(),
+            &[
+                (
+                    "https://a.test/main.js",
+                    "import { C, w } from './a.js'; import './b.js'; globalThis.got = C + w",
+                ),
+                (
+                    "https://a.test/a.js",
+                    "const n = 1, l = 2;export{n as C,l as w}",
+                ),
+                ("https://a.test/b.js", "export{}\n"),
+            ],
+        );
+        el.js_mut()
+            .eval_module("https://a.test/main.js", "https://a.test/main.js")
+            .unwrap();
+        assert_eq!(global(&mut el, "got"), Value::Number(3.0));
     }
 
     #[test]

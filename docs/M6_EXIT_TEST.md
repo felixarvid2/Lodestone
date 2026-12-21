@@ -110,6 +110,19 @@ On the same machine as Chromium, over the live corpus:
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-21, evening: gate 2, an in-process run of the corpus (`run.py --in-process`, not the
+  sandbox) after the script fixes from the live sites: Annex B, `Window` and `HTMLDocument`,
+  Navigation Timing 1, markup up to 1 MiB, nesting up to 128, `createAttribute`, and global
+  `let`/`const` seen by earlier scripts. 43 of 50 loads finish, and 41 show a nonblank first view.
+  35 script errors on 20 sites, 12 of them muted cross-origin ones. What blocks most now:
+  - The 1 s limit per script task and the 5 s budget per load stop scripting on 9 sites,
+    including React.dev, Steam, Apple and SVT. Boa is far slower than the engines these sites
+    are written for, so this is a policy decision for M6, not a bug.
+  - Shadow DOM is missing (`attachShadow`), which breaks Lit and other web components:
+    Skatteverket's cookie banner and rustdoc's top bar.
+  - Workers from URLs other than `blob:`, `WebAssembly` (Discord) and at most 512 live timers
+    (Merriam-Webster) each break one site.
+
 - 2026-12-21: gate 8 has its CI job (`windows` in `ci.yml`): the workspace builds on
   `windows-latest` and 2881 unit tests across 18 binaries pass. Gate 2 has its list and runner
   ([tests/sites-live](../tests/sites-live/README.md)). A development run from an agent

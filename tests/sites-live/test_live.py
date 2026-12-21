@@ -46,6 +46,8 @@ class SitesTest(unittest.TestCase):
         events = ('event: TitleChanged { title: Some("A \\"quoted\\" one") }\n'
                   'event: TitleChanged { title: None }\n')
         self.assertEqual(run.summarize(events)["title"], 'A "quoted" one')
+        # In one process the errors are `ScriptError` events.
+        self.assertEqual(run.summarize('event: ScriptError { message: "x" }\n')["script_errors"], 1)
 
     def test_the_sandboxed_command_isolates_and_the_other_does_not(self):
         sandboxed = run.command("shell", "https://a.test/", "a.png", False)

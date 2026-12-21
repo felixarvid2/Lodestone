@@ -85,6 +85,7 @@ mod keyboard;
 mod pointer;
 mod smooth;
 mod touch;
+pub use script::ScriptLimits;
 pub use touch::TouchPhase;
 mod reading;
 mod referrer;
@@ -200,6 +201,8 @@ pub struct EngineConfig {
     /// of the `now` passed to it: an embedder that wants timers must keep pumping (the waker
     /// and `PumpStatus::next_wakeup` say when).
     pub scripting: bool,
+    /// Bounds on each page's scripts, frames included (see [`ScriptLimits`]).
+    pub script_limits: ScriptLimits,
 }
 
 impl Default for EngineConfig {
@@ -211,6 +214,7 @@ impl Default for EngineConfig {
             error_pages: false,
             show_scrollbars: false,
             scripting: false,
+            script_limits: ScriptLimits::default(),
         }
     }
 }
@@ -4348,8 +4352,10 @@ impl View {
                 }
                 host.charset = encoding.name();
                 host.windows = window.as_ref().map(windows::WindowHandle::context);
+                host.limits = self.engine_config.script_limits;
                 let mut script_net = self.net.script_net();
                 script_net.reports = host.reports.clone();
+                script_net.limits = self.engine_config.script_limits;
                 host.loader = script_loader::Loader::new(
                     &script_net,
                     origin.clone(),
@@ -4566,7 +4572,10 @@ impl View {
             net: (self.load_mode == LoadMode::Deferred && self.net.fetcher.is_some())
                 .then(|| self.net.frame_net()),
             show_scrollbars: self.engine_config.show_scrollbars,
-            script: (self.engine_config.scripting && !xml).then(|| self.net.script_net()),
+            script: (self.engine_config.scripting && !xml).then(|| crate::net::ScriptNet {
+                limits: self.engine_config.script_limits,
+                ..self.net.script_net()
+            }),
             windows: window.as_ref().map(|_| self.windows.clone()),
         };
         let mut page = Page {

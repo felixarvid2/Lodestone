@@ -72,7 +72,8 @@ def summarize(log):
     return {
         "sandbox": "seccomp active" in log,
         "restarts": log.count("restarting"),
-        "script_errors": log.count("script error:"),
+        # `script error:` lines from the sandboxed renderer, `ScriptError` events in one process.
+        "script_errors": log.count("script error:") + log.count("event: ScriptError"),
         "blocked": log.count("event: ResourceBlocked"),
         "finished": "event: LoadFinished" in log,
         "title": title(log),

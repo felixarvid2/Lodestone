@@ -3239,6 +3239,11 @@ these facts:
   - 1000 scripts, 4 MiB of script source and 5 s of script time per page. The time budget is
     checked after each script: a script is stopped by its own 1 s deadline, so the page may
     overshoot by one script.
+  - These four (scripts, source bytes, time per load and the per-task deadline) are the
+    defaults of `EngineConfig::script_limits` (`ScriptLimits`), which an embedder can raise or
+    lower; frames share the page's values. Every embedder in this repository uses the defaults.
+    A host that runs pages in a renderer process it can stop may choose larger values, because
+    sites written for faster engines can need several seconds in one task under Boa.
   - Per script: the `lode-js` limits (1 MiB source, nesting 128, 1 000 000 loop iterations, recursion
     256, 1 s deadline). A script that reaches the loop limit, the deadline or a microtask cap
     **ends scripting for the page** ("script stopped: ...; scripting is disabled for this page");

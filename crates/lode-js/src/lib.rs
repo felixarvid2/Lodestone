@@ -48,6 +48,7 @@ mod base_frame;
 pub mod console;
 pub mod dom;
 pub mod event_loop;
+mod global_names;
 pub mod modules;
 mod origin;
 
@@ -284,6 +285,7 @@ impl JsContext {
         base_frame::filter_stack(&mut ctx).expect("the stack getter installs on a fresh context");
         dom::web::install(&mut ctx).expect("installing the web globals on a fresh context");
         origin::install(&mut ctx);
+        global_names::install(&mut ctx);
         let base = base_frame::BaseFrame::install(&mut ctx).expect("the base frame installs");
         ctx.insert_data(PaddingLeft(std::cell::Cell::new(MAX_START_PADDING)));
         let rt = ctx.runtime_limits_mut();
@@ -745,6 +747,7 @@ impl JsContext {
         ) {
             return Err(JsError::TooDeeplyNested);
         }
+        global_names::before_script(&mut self.ctx, source);
         // The script's code is attributed to the location in effect (see the `origin` module).
         let path = origin::script_path(&self.ctx);
         let padded = self.pad(source, line, column);
@@ -987,6 +990,25 @@ impl JsContext {
 /// (`a?b:a?b:...`, `a=a=a=...`, `new new ...`, `**` chains). Phase 7 needs a real depth limit in
 /// the parser, or a sandboxed process.
 pub fn check_nesting(source: &str, max_nesting: usize, max_operator_run: usize) -> bool {
+    scan(source, max_nesting, max_operator_run, |_, _| {})
+}
+
+/// A token [`scan`] reports: a name, keyword or number, or a punctuator byte (one byte of a
+/// longer punctuator). Strings, templates, comments and regular expressions are skipped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Token<'a> {
+    Word(&'a [u8]),
+    Punct(u8),
+}
+
+/// The lexical pass behind [`check_nesting`]: `visit` sees each token with the bracket depth
+/// before it. Returns `false` as soon as a limit is crossed.
+pub(crate) fn scan<'a>(
+    source: &'a str,
+    max_nesting: usize,
+    max_operator_run: usize,
+    mut visit: impl FnMut(Token<'a>, usize),
+) -> bool {
     /// Keywords after which a `/` starts a regular expression.
     const BEFORE_REGEX: [&[u8]; 15] = [
         b"return",
@@ -1098,6 +1120,7 @@ pub fn check_nesting(source: &str, max_nesting: usize, max_operator_run: usize) 
                 continue;
             }
             b'(' | b'[' | b'{' => {
+                visit(Token::Punct(c), open.len());
                 open.push(false);
                 if open.len() > max_nesting {
                     return false;
@@ -1108,6 +1131,7 @@ pub fn check_nesting(source: &str, max_nesting: usize, max_operator_run: usize) 
             b')' | b']' | b'}' => {
                 run = 0;
                 regex_ok = c == b'}';
+                visit(Token::Punct(c), open.len().saturating_sub(1));
                 if open.pop() == Some(true) && c == b'}' {
                     i += 1;
                     if template(&mut i) {
@@ -1120,6 +1144,7 @@ pub fn check_nesting(source: &str, max_nesting: usize, max_operator_run: usize) 
                 }
             }
             b'!' | b'~' | b'+' | b'-' => {
+                visit(Token::Punct(c), open.len());
                 run += 1;
                 if run > max_operator_run {
                     return false;
@@ -1135,9 +1160,11 @@ pub fn check_nesting(source: &str, max_nesting: usize, max_operator_run: usize) 
                 }
                 run = 0;
                 regex_ok = BEFORE_REGEX.contains(&&b[word..i]);
+                visit(Token::Word(&b[word..i]), open.len());
                 continue;
             }
             _ => {
+                visit(Token::Punct(c), open.len());
                 run = 0;
                 regex_ok = true;
             }

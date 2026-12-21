@@ -89,6 +89,37 @@ pub(crate) const MAX_SCRIPT_BYTES_PER_PAGE: usize = 4 << 20;
 /// Wall-clock time the scripts of one page may use together while the page loads; once it is
 /// used up, scripting is off for the page.
 pub(crate) const MAX_PAGE_SCRIPT_TIME: Duration = Duration::from_secs(5);
+/// The bounds on one page's scripts, set per engine with [`crate::EngineConfig::script_limits`].
+///
+/// The defaults suit script running in the embedder's process. A host that runs pages in a
+/// renderer process it can stop may allow more: real sites written for faster engines can need
+/// several seconds in one task under Boa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScriptLimits {
+    /// Wall-clock time one script, task or callback may run; past it, scripting is off for the
+    /// page. Default 1 s.
+    pub task_deadline: Duration,
+    /// Wall-clock time the scripts of one page may use together while the page loads; once it is
+    /// used up, scripting is off for the page. Default [`MAX_PAGE_SCRIPT_TIME`].
+    pub load_time: Duration,
+    /// Scripts run per page; later ones are not run. Default [`MAX_SCRIPTS_PER_PAGE`].
+    pub scripts: usize,
+    /// Bytes of script source run per page, classic and module; a script that would go over is
+    /// not run. Default [`MAX_SCRIPT_BYTES_PER_PAGE`].
+    pub script_bytes: usize,
+}
+
+impl Default for ScriptLimits {
+    fn default() -> Self {
+        ScriptLimits {
+            task_deadline: Limits::default().deadline.unwrap_or(Duration::from_secs(1)),
+            load_time: MAX_PAGE_SCRIPT_TIME,
+            scripts: MAX_SCRIPTS_PER_PAGE,
+            script_bytes: MAX_SCRIPT_BYTES_PER_PAGE,
+        }
+    }
+}
+
 /// `Console` events per page, not counting the one final warning that says the rest is dropped.
 pub(crate) const MAX_CONSOLE_EVENTS: usize = 1000;
 
@@ -247,6 +278,8 @@ pub(crate) struct ScriptHost {
     pub(crate) disabled: bool,
     blocked_reported: bool,
     limit_noted: bool,
+    /// This page's bounds (see [`ScriptLimits`]).
+    pub(crate) limits: ScriptLimits,
     /// Whether the page's CSP lets event handler content attributes compile (set when the parse
     /// is over, when the whole document is known).
     inline_ok: bool,
@@ -423,6 +456,7 @@ impl ScriptHost {
             disabled: false,
             blocked_reported: false,
             limit_noted: false,
+            limits: ScriptLimits::default(),
             inline_ok: true,
             load_fired: false,
         }
@@ -748,14 +782,11 @@ impl ScriptHost {
         url: Option<&str>,
         start: Option<ScriptStart>,
     ) {
-        if self.scripts >= MAX_SCRIPTS_PER_PAGE
-            || self.bytes.saturating_add(source.len()) > MAX_SCRIPT_BYTES_PER_PAGE
+        if self.scripts >= self.limits.scripts
+            || self.bytes.saturating_add(source.len()) > self.limits.script_bytes
         {
             if !std::mem::replace(&mut self.limit_noted, true) {
-                self.out.error(format!(
-                    "script not run: a page may run at most {MAX_SCRIPTS_PER_PAGE} scripts \
-                     and {MAX_SCRIPT_BYTES_PER_PAGE} bytes of script"
-                ));
+                self.note_script_limit();
             }
             return;
         }
@@ -1020,14 +1051,11 @@ impl ScriptHost {
             .filter(|(k, _, _)| !el.js().has_module_source(k))
             .map(|(_, _, s)| s.len())
             .sum();
-        if self.scripts >= MAX_SCRIPTS_PER_PAGE
-            || self.bytes.saturating_add(new) > MAX_SCRIPT_BYTES_PER_PAGE
+        if self.scripts >= self.limits.scripts
+            || self.bytes.saturating_add(new) > self.limits.script_bytes
         {
             if !std::mem::replace(&mut self.limit_noted, true) {
-                self.out.error(format!(
-                    "script not run: a page may run at most {MAX_SCRIPTS_PER_PAGE} scripts \
-                     and {MAX_SCRIPT_BYTES_PER_PAGE} bytes of script"
-                ));
+                self.note_script_limit();
             }
             return false;
         }
@@ -1143,7 +1171,11 @@ impl ScriptHost {
     /// The context, created (with its `console` and the document cell) on first use.
     pub(crate) fn event_loop(&mut self) -> Option<&mut EventLoop> {
         if self.el.is_none() {
-            let mut el = EventLoop::new(Limits::default(), LoopLimits::default());
+            let limits = Limits {
+                deadline: Some(self.limits.task_deadline),
+                ..Limits::default()
+            };
+            let mut el = EventLoop::new(limits, LoopLimits::default());
             el.js_mut().set_font_registry(self.fonts.clone());
             el.js_mut().set_user_agent(lode_net::DEFAULT_USER_AGENT);
             el.configure_view(self.hidden, self.max_touch);
@@ -1412,15 +1444,22 @@ impl ScriptHost {
 
     /// Ends scripting when the page has used up its script time.
     fn check_budget(&mut self) {
-        if !self.disabled && self.spent > MAX_PAGE_SCRIPT_TIME {
+        if !self.disabled && self.spent > self.limits.load_time {
             self.disabled = true;
             self.cancel_workers();
             self.out.error(format!(
                 "script stopped: the page used up its script time budget of {} s; scripting is \
                  disabled for this page",
-                MAX_PAGE_SCRIPT_TIME.as_secs()
+                self.limits.load_time.as_secs_f32()
             ));
         }
+    }
+
+    fn note_script_limit(&self) {
+        self.out.error(format!(
+            "script not run: a page may run at most {} scripts and {} bytes of script",
+            self.limits.scripts, self.limits.script_bytes
+        ));
     }
 
     /// The parse is over: collects the wrappers script no longer reaches, so their pins on the
