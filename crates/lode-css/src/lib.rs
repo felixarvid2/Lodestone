@@ -3085,6 +3085,24 @@ impl<T: StaticDefault + std::fmt::Debug> std::fmt::Debug for StyleGroup<T> {
     }
 }
 
+/// `transform-style` (CSS Transforms 2 §9): whether children of the element are
+/// flattened into its plane (`flat`) or kept in its 3D space (`preserve-3d`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TransformStyle {
+    #[default]
+    Flat,
+    Preserve3d,
+}
+
+impl TransformStyle {
+    pub fn to_css(self) -> &'static str {
+        match self {
+            TransformStyle::Flat => "flat",
+            TransformStyle::Preserve3d => "preserve-3d",
+        }
+    }
+}
+
 /// Computed values of the supported properties for one element.
 /// `Default` gives the CSS initial values (with `display: inline`).
 #[derive(Clone, Debug, PartialEq)]
@@ -3505,6 +3523,8 @@ pub struct ComputedStyle {
     pub isolate: bool,
     /// `backface-visibility: hidden` (not inherited).
     pub backface_hidden: bool,
+    /// `transform-style` (CSS Transforms 2 §9, not inherited).
+    pub transform_style: TransformStyle,
     /// `container-type` (not inherited).
     pub container_type: ContainerType,
     /// `container-name`: the names of the container; empty for `none` (not inherited).
@@ -3940,6 +3960,7 @@ impl Default for ComputedStyle {
             mix_blend_mode: BlendMode::Normal,
             isolate: false,
             backface_hidden: false,
+            transform_style: TransformStyle::Flat,
             container_type: ContainerType::Normal,
             container_name: Vec::new(),
             mask: Vec::new(),

@@ -4576,9 +4576,16 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   inverse-transpose normal of the projected matrix (perspective included); hit testing maps points
   through the inverse homography. Tests in `lode-css/tests/css.rs`,
   `lode-paint/src/transform_tests.rs` and `lodestone/tests/transforms.rs`.
-- [ ] `transform-style: flat | preserve-3d`
+- [x] `transform-style: flat | preserve-3d`
   `preserve-3d` keeps children in the parent's 3D space instead of flattening, without depth
   sorting beyond paint order (documented). Pixel tests for a nested `rotateY` with each value.
+  Done: `transform-style` parses, computes, serializes, answers `@supports` and `getComputedStyle`
+  (`lode-css/tests/css.rs`); a `preserve-3d` box with a transform, `perspective` or an ancestor's 3D
+  context accumulates 4x4 transforms and perspectives from the context root and projects each
+  plane's own group through the accumulated matrix (painted in paint order, no depth sorting;
+  grouping properties, overflow clips and fixed/sticky positioning flatten as in CSS Transforms 2
+  §9.1); `backface-visibility` uses the accumulated transform. Pixel tests in
+  `lodestone/tests/transforms.rs`.
 - [ ] `will-change`: parse the property (`auto` or a list of custom idents, rejecting the reserved
   words) and apply its side effects: a stacking context for properties that would create one
   (`opacity`, `transform`, `filter`, `z-index`...), a containing block for fixed and absolute

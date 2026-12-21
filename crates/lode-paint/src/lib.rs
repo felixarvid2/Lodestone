@@ -1166,6 +1166,14 @@ impl ListBuilder {
         });
     }
 
+    /// Opens a transform group for a projected transform (affine or homographic).
+    fn push_box_transform(&mut self, p: transform::BoxTransform) {
+        match p {
+            transform::BoxTransform::Affine(m) => self.push_transform(m.to_f32()),
+            transform::BoxTransform::Projective(h) => self.push_transform3d(h.to_f32()),
+        }
+    }
+
     /// Opens a fixed group (see [`DisplayItem::PushFixed`]). The outer clips do not apply to
     /// it, in the hit list either.
     fn push_fixed(&mut self) {
@@ -1534,9 +1542,56 @@ struct Entry<'a> {
     clips: Vec<OverflowClip>,
     /// Whether this box is a direct child of the box whose context collected it.
     direct: bool,
-    /// The 4x4 perspective matrix of the parent when this is a direct child of a box with
-    /// `perspective` (CSS Transforms 2 §10), combined with its own transform.
-    incoming: Option<Box<[f64; 16]>>,
+    /// The transform space of this box from its parent (a flat perspective matrix or a
+    /// 3D rendering context accumulator).
+    incoming: Incoming,
+    /// For an entry of a split 3D context that is flattened into the context root's plane:
+    /// the root's projected transform to wrap this entry in.
+    wrapper: Option<transform::BoxTransform>,
+    /// Whether the plane this box paints in faces away from the viewer (for
+    /// `backface-visibility: hidden` on a flattened entry or float of a 3D context).
+    away: bool,
+}
+
+/// The transform space a box is painted in, from its parent.
+#[derive(Clone, Debug)]
+enum Incoming {
+    /// Flattened into the parent's plane: the parent's perspective matrix when this is a
+    /// direct child of a box with `perspective` (CSS Transforms 2 §10).
+    Flat(Option<Box<[f64; 16]>>),
+    /// Participates in a 3D rendering context: the 4x4 matrix accumulated from the
+    /// context's root through the box's ancestors before the box's own transform.
+    Context3d(Box<[f64; 16]>),
+}
+
+/// The 3D rendering context state of a split box's children.
+#[derive(Copy, Clone)]
+struct RootCtx {
+    /// The accumulated 4x4 matrix for a direct child (before its own transform).
+    acc: transform::Matrix4,
+    /// The root's projected transform, to wrap entries flattened into its plane.
+    projection: Option<transform::BoxTransform>,
+    /// Whether the root's plane faces away from the viewer.
+    away: bool,
+}
+
+/// Whether a box with `transform-style: preserve-3d` still flattens its children into its
+/// plane because a grouping property applies (CSS Transforms 2 §9.1): opacity, a filter, a
+/// mask, a clip-path, blending or isolation, or an overflow clip.
+fn flattens_3d(style: &lode_css::ComputedStyle) -> bool {
+    sane_opacity(style.opacity) < 1.0
+        || !style.filter.is_empty()
+        || !style.backdrop_filter.is_empty()
+        || style.clip_path.is_some()
+        || !style.mask.is_empty()
+        || style.mix_blend_mode != lode_css::BlendMode::Normal
+        || style.isolate
+        || style.overflow_x.clips()
+        || style.overflow_y.clips()
+        || matches!(
+            style.position,
+            lode_css::Position::Fixed | lode_css::Position::Sticky
+        )
 }
 
 /// Painting work still to do, in reverse order on a stack.
@@ -1548,16 +1603,24 @@ enum Work<'a> {
     /// is the document position of its parent's content-box origin (its `frame`, see
     /// `lode_layout::coords`); every `Point` below is the position of the content-box origin of
     /// the box that holds the item, which the item's own relative coordinates are added to.
-    Pseudo(&'a lode_layout::LayoutBox, Point),
+    /// The last value is the accumulated 3D matrix when it paints in a 3D rendering
+    /// context; the bool is whether its plane faces away otherwise.
+    Pseudo(
+        &'a lode_layout::LayoutBox,
+        Point,
+        Option<Box<[f64; 16]>>,
+        bool,
+    ),
     /// An in-flow block-level descendant in the block background step (4) of the box that
     /// paints it: its own items and its in-flow block children, no content.
-    Block(&'a lode_layout::LayoutBox, Point),
+    Block(&'a lode_layout::LayoutBox, Point, bool),
     /// The same box in the inline content step (7): its list marker, lines and in-flow
     /// children's content, and its outline.
-    Inline(&'a lode_layout::LayoutBox, Point),
+    Inline(&'a lode_layout::LayoutBox, Point, bool),
     /// A stacking context: its own items, negative layers, in-flow content, then layers 0 and up.
-    /// The last value is the parent's 4x4 perspective matrix when the box is its direct child.
-    Context(&'a lode_layout::LayoutBox, Point, Option<Box<[f64; 16]>>),
+    Context(&'a lode_layout::LayoutBox, Point, Incoming),
+    /// Opens a transform group for one plane segment of a split 3D context.
+    PushPlane(transform::BoxTransform),
     /// A layered box of the context being painted: its ancestors' clips, then the box.
     Entry(Entry<'a>),
     /// A text fragment and the rectangle of the line it sits on (in document px).
@@ -1569,7 +1632,8 @@ enum Work<'a> {
     Marker(&'a lode_layout::LayoutBox, Point),
     /// A box's outline, painted after its content (and outside its overflow clip). Boxed:
     /// outlines are rare and a whole item would make every `Work` several times larger.
-    Outline(Box<DisplayItem>),
+    /// The optional transform group wraps the outline of a split 3D plane.
+    Outline(Box<DisplayItem>, Option<transform::BoxTransform>),
     /// Ends a transformed or filtered context (see `ListBuilder::no_fixed`).
     EndNoFixed,
     /// Ends a fixed group.
@@ -1741,6 +1805,8 @@ struct Visit<'a> {
     inline: bool,
     /// Whether `b` is inside a box that paints its own floats.
     nested: bool,
+    /// The accumulated 4x4 matrix when `b` paints in the context root's 3D space.
+    acc: Option<transform::Matrix4>,
 }
 
 /// What [`collect_entries`] found: the layered boxes of a stacking context and the floats it
@@ -1764,6 +1830,7 @@ fn collect_entries<'a>(
     root_frame: Point,
     want_layered: bool,
     doc: Option<&lode_dom::Document>,
+    root_ctx: Option<RootCtx>,
 ) -> Collected<'a> {
     // The `overflow` clips met on the way down as a tree in an arena (no recursive drop):
     // (padding box, parent index).
@@ -1781,6 +1848,7 @@ fn collect_entries<'a>(
             frame: root_own,
             inline,
             nested: false,
+            acc: root_ctx.map(|c| c.acc),
         })
         .collect();
     stack.reverse();
@@ -1791,9 +1859,22 @@ fn collect_entries<'a>(
         frame,
         inline,
         nested,
+        acc,
     }) = stack.pop()
     {
         let mut nested = nested;
+        // `b` has no transform or perspective of its own when it is not a stacking
+        // context, so its children inherit the same accumulated matrix when it preserves 3D.
+        let child_acc = match acc {
+            Some(a)
+                if b.style.transform_style == lode_css::TransformStyle::Preserve3d
+                    && !flattens_3d(&b.style) =>
+            {
+                Some(a)
+            }
+            _ => None,
+        };
+        let flat_away = root_ctx.is_some_and(|c| c.away);
         let clips_of = |arena: &[(OverflowClip, Option<usize>)]| {
             let mut clips = Vec::new();
             let mut at = chain;
@@ -1811,6 +1892,14 @@ fn collect_entries<'a>(
                 }
                 let item = is_item_context(parent, b);
                 let stacking = item || is_stacking_context(b);
+                let (incoming, wrapper, away) = match acc {
+                    Some(a) => (Incoming::Context3d(Box::new(a.m)), None, false),
+                    None => (
+                        Incoming::Flat(None),
+                        root_ctx.and_then(|c| c.projection),
+                        flat_away,
+                    ),
+                };
                 out.layered.push(Entry {
                     b,
                     frame,
@@ -1828,7 +1917,9 @@ fn collect_entries<'a>(
                             }
                             _ => true,
                         },
-                    incoming: None,
+                    incoming,
+                    wrapper,
+                    away,
                 });
                 if stacking {
                     continue;
@@ -1844,7 +1935,9 @@ fn collect_entries<'a>(
                         stacking: false,
                         clips: clips_of(&arena),
                         direct: false,
-                        incoming: None,
+                        incoming: Incoming::Flat(None),
+                        wrapper: None,
+                        away: flat_away,
                     });
                 }
                 if !want_layered {
@@ -1874,6 +1967,7 @@ fn collect_entries<'a>(
             frame: own,
             inline,
             nested,
+            acc: child_acc,
         };
         for c in b.children.iter().rev() {
             stack.push(visit(c, false));
@@ -2070,7 +2164,7 @@ fn build_lists(
     let mut stack: Vec<Work> = tree
         .root
         .iter()
-        .map(|b| Work::Context(b, Point::default(), None))
+        .map(|b| Work::Context(b, Point::default(), Incoming::Flat(None)))
         .collect();
     // The root box's background images cover the whole canvas (CSS Backgrounds 3 §2.11.2) while
     // being positioned in the root box.
@@ -2088,7 +2182,27 @@ fn build_lists(
     };
     while let Some(work) = stack.pop() {
         match work {
-            Work::Pseudo(b, frame) => {
+            Work::Pseudo(b, frame, ctx3d, away) => {
+                let acc = ctx3d.filter(|m| m.iter().all(|v| v.is_finite()));
+                let away = match &acc {
+                    Some(m) => transform::matrix4_faces_away(&transform::Matrix4 { m: **m }),
+                    None => away,
+                };
+                if b.style.backface_hidden && away {
+                    continue;
+                }
+                let projection = match acc {
+                    Some(m) => match transform::project_matrix(&transform::Matrix4 { m: *m }) {
+                        Some(p) if !p.is_identity() => Some(p),
+                        Some(_) => None,
+                        None => continue,
+                    },
+                    None => None,
+                };
+                if let Some(p) = projection {
+                    out.push_box_transform(p);
+                    stack.push(Work::PopTransform);
+                }
                 paint_head(
                     &mut out,
                     &mut stack,
@@ -2097,11 +2211,18 @@ fn build_lists(
                     Phase::Full,
                     (images, frames),
                     canvas_of(b),
+                    projection,
                 );
-                let floats = collect_entries(b, frame, false, doc).floats;
-                push_flow(&mut stack, b, frame, floats);
+                let mut floats = collect_entries(b, frame, false, doc, None).floats;
+                for f in &mut floats {
+                    f.away = away;
+                }
+                push_flow(&mut stack, b, frame, floats, away);
             }
-            Work::Block(b, frame) => {
+            Work::Block(b, frame, away) => {
+                if b.style.backface_hidden && away {
+                    continue;
+                }
                 paint_head(
                     &mut out,
                     &mut stack,
@@ -2110,10 +2231,14 @@ fn build_lists(
                     Phase::Block,
                     (images, frames),
                     canvas_of(b),
+                    None,
                 );
-                push_content(&mut stack, b, frame, Phase::Block);
+                push_content(&mut stack, b, frame, Phase::Block, away);
             }
-            Work::Inline(b, frame) => {
+            Work::Inline(b, frame, away) => {
+                if b.style.backface_hidden && away {
+                    continue;
+                }
                 paint_head(
                     &mut out,
                     &mut stack,
@@ -2122,8 +2247,25 @@ fn build_lists(
                     Phase::Inline,
                     (images, frames),
                     canvas_of(b),
+                    None,
                 );
-                push_content(&mut stack, b, frame, Phase::Inline);
+                push_content(&mut stack, b, frame, Phase::Inline, away);
+            }
+            Work::PushPlane(p) => out.push_box_transform(p),
+            Work::Outline(item, projection) => {
+                if let Some(p) = projection {
+                    out.push_box_transform(p);
+                }
+                let extent = match &*item {
+                    DisplayItem::Border { rect, .. } | DisplayItem::RoundedBorder { rect, .. } => {
+                        Extent::of_rect(*rect)
+                    }
+                    _ => None,
+                };
+                out.push(*item, extent);
+                if projection.is_some() {
+                    out.pop_group();
+                }
             }
             Work::Context(b, frame, incoming) => {
                 let d = lode_layout::placed(b, frame);
@@ -2145,9 +2287,15 @@ fn build_lists(
                         None => continue,
                     }
                 };
-                let total = match &incoming {
-                    Some(p) => transform::Matrix4 { m: **p }.compose(own),
-                    None => own,
+                let acc3d = match &incoming {
+                    Incoming::Context3d(a) => Some(transform::Matrix4 { m: **a }),
+                    Incoming::Flat(_) => None,
+                };
+                let total = match (&acc3d, &incoming) {
+                    (Some(a), _) => a.compose(own),
+                    (None, Incoming::Flat(Some(p))) => transform::Matrix4 { m: **p }.compose(own),
+                    (None, Incoming::Flat(None)) => own,
+                    (None, Incoming::Context3d(_)) => unreachable!(),
                 };
                 let projection = match transform::project_matrix(&total) {
                     Some(p) if !p.is_identity() => Some(p),
@@ -2156,9 +2304,73 @@ fn build_lists(
                 };
                 // `backface-visibility: hidden`: a box turned away from the viewer (the z
                 // component of the projected normal, with a perspective row in the inverse
-                // transpose; no `transform-style: preserve-3d`, so ancestors are flattened)
-                // paints nothing, nor does anything inside it.
-                if b.style.backface_hidden && transform::matrix4_faces_away(&total) {
+                // transpose; in a 3D rendering context the accumulated transform counts,
+                // otherwise ancestors are flattened and do not) paints nothing, nor does
+                // anything inside it.
+                let away = transform::matrix4_faces_away(&total);
+                if b.style.backface_hidden && away {
+                    continue;
+                }
+                let persp = transform::perspective_matrix4(&b.style, border);
+                // A box keeps its children in its 3D space (`transform-style: preserve-3d`)
+                // when it establishes a 3D rendering context (it is in one, has a transform
+                // or has perspective) and no grouping property flattens it.
+                let has_3d_space = b.style.transform_style == lode_css::TransformStyle::Preserve3d
+                    && !flattens_3d(&b.style)
+                    && (acc3d.is_some()
+                        || !b.style.transform.is_empty()
+                        || b.style.perspective.is_some());
+                if has_3d_space {
+                    // No group wraps the whole context: its own plane (head, flow content,
+                    // outline and flattened entries) gets the box's projected transform, and
+                    // each participating child gets the accumulated 4x4 projected on its own.
+                    if !b.style.transform.is_empty() || b.style.perspective.is_some() {
+                        out.no_fixed += 1;
+                        out.fixed_blocked += 1;
+                        stack.push(Work::EndNoFixed);
+                    }
+                    if let Some(p) = projection {
+                        out.push_box_transform(p);
+                    }
+                    paint_head(
+                        &mut out,
+                        &mut stack,
+                        b,
+                        frame,
+                        Phase::Full,
+                        (images, frames),
+                        canvas_of(b),
+                        projection,
+                    );
+                    if projection.is_some() {
+                        out.pop_group();
+                    }
+                    let child_acc = total.compose(persp.unwrap_or(transform::Matrix4::IDENTITY));
+                    let root_ctx = Some(RootCtx {
+                        acc: child_acc,
+                        projection,
+                        away,
+                    });
+                    let Collected {
+                        layered: mut entries,
+                        floats,
+                    } = collect_entries(b, frame, true, doc, root_ctx);
+                    entries.sort_by_key(|e| (e.z, e.b.order));
+                    let first_zero = entries.partition_point(|e| e.z < 0);
+                    let first_positive = entries.partition_point(|e| e.z <= 0);
+                    let mut above = entries.split_off(first_positive);
+                    let mut zero = entries.split_off(first_zero);
+                    let mut below = entries;
+                    stack.extend(above.drain(..).rev().map(Work::Entry));
+                    stack.extend(zero.drain(..).rev().map(Work::Entry));
+                    if let Some(p) = projection {
+                        stack.push(Work::PopTransform);
+                        push_flow(&mut stack, b, frame, floats, away);
+                        stack.push(Work::PushPlane(p));
+                    } else {
+                        push_flow(&mut stack, b, frame, floats, away);
+                    }
+                    stack.extend(below.drain(..).rev().map(Work::Entry));
                     continue;
                 }
                 // The blend group is outermost: the faded, transformed and filtered result is
@@ -2242,7 +2454,7 @@ fn build_lists(
                     && b.style.mix_blend_mode == lode_css::BlendMode::Normal
                     && !b.style.isolate
                     && b.style.perspective.is_none()
-                    && incoming.is_none()
+                    && matches!(incoming, Incoming::Flat(None))
                     && !matches!(projection, Some(transform::BoxTransform::Projective(_)))
                     && (b.style.animated_layer() || b.style.transition.is_some())
                     && let Some(node) = b.node
@@ -2266,10 +2478,7 @@ fn build_lists(
                 // The group wraps the whole stacking context: its own items, the negative and
                 // positive z layers and the in-flow content.
                 if let Some(p) = projection {
-                    match p {
-                        transform::BoxTransform::Affine(m) => out.push_transform(m.to_f32()),
-                        transform::BoxTransform::Projective(h) => out.push_transform3d(h.to_f32()),
-                    }
+                    out.push_box_transform(p);
                     stack.push(Work::PopTransform);
                 }
                 // The mask applies to the clipped, filtered result (Masking 1 §6.1).
@@ -2296,15 +2505,16 @@ fn build_lists(
                     Phase::Full,
                     (images, frames),
                     canvas_of(b),
+                    None,
                 );
                 let Collected {
                     layered: mut entries,
                     floats,
-                } = collect_entries(b, frame, true, doc);
-                if let Some(p) = transform::perspective_matrix4(&b.style, border) {
+                } = collect_entries(b, frame, true, doc, None);
+                if let Some(p) = persp {
                     for e in &mut entries {
-                        if e.direct && e.stacking {
-                            e.incoming = Some(Box::new(p.m));
+                        if e.direct && e.stacking && matches!(e.incoming, Incoming::Flat(_)) {
+                            e.incoming = Incoming::Flat(Some(Box::new(p.m)));
                         }
                     }
                 }
@@ -2320,10 +2530,14 @@ fn build_lists(
                 // Pushed in reverse of the painting order.
                 stack.extend(above.drain(..).rev().map(Work::Entry));
                 stack.extend(zero.drain(..).rev().map(Work::Entry));
-                push_flow(&mut stack, b, frame, floats);
+                push_flow(&mut stack, b, frame, floats, false);
                 stack.extend(below.drain(..).rev().map(Work::Entry));
             }
             Work::Entry(e) => {
+                if let Some(p) = e.wrapper {
+                    out.push_box_transform(p);
+                    stack.push(Work::PopTransform);
+                }
                 for c in &e.clips {
                     push_overflow_clip(&mut out, &mut stack, c);
                 }
@@ -2331,7 +2545,11 @@ fn build_lists(
                 stack.push(if e.stacking {
                     Work::Context(e.b, e.frame, e.incoming)
                 } else {
-                    Work::Pseudo(e.b, e.frame)
+                    let (ctx, away) = match e.incoming {
+                        Incoming::Context3d(a) => (Some(a), false),
+                        Incoming::Flat(_) => (None, e.away),
+                    };
+                    Work::Pseudo(e.b, e.frame, ctx, away)
                 });
             }
             Work::Marker(b, at) => {
@@ -2404,16 +2622,6 @@ fn build_lists(
             }
             Work::InlineBox(f, at) => push_inline_box(&mut out, f, at),
             Work::InlineOutline(f, at) => push_inline_outline(&mut out, f, at),
-            Work::Outline(item) => {
-                let item = *item;
-                let extent = match &item {
-                    DisplayItem::Border { rect, .. } | DisplayItem::RoundedBorder { rect, .. } => {
-                        Extent::of_rect(*rect)
-                    }
-                    _ => None,
-                };
-                out.push(item, extent);
-            }
             Work::EndNoFixed => {
                 out.no_fixed -= 1;
                 out.fixed_blocked -= 1;
@@ -2469,6 +2677,7 @@ fn build_lists(
 /// the work that closes the clip and paints the outline after its content. `canvas` is the
 /// canvas rectangle for the root box, whose background images are clipped to it instead of to
 /// the box (the colour is the display list's background).
+#[allow(clippy::too_many_arguments)]
 fn paint_head<'a>(
     out: &mut ListBuilder,
     stack: &mut Vec<Work<'a>>,
@@ -2477,6 +2686,7 @@ fn paint_head<'a>(
     phase: Phase,
     (images, frames): (&BackgroundImages, &FrameMap),
     canvas: Option<Rect>,
+    outline_projection: Option<transform::BoxTransform>,
 ) {
     // The inline content step paints only the outline and opens only the overflow clip: most
     // boxes have neither.
@@ -2672,7 +2882,7 @@ fn paint_head<'a>(
         && phase != Phase::Block
         && let Some(item) = outline_item(&b.style, rect)
     {
-        stack.push(Work::Outline(Box::new(item)));
+        stack.push(Work::Outline(Box::new(item), outline_projection));
     }
     if b.style.overflow_x.clips() || b.style.overflow_y.clips() {
         push_overflow_clip(out, stack, &overflow_clip(b, &dims));
@@ -2849,11 +3059,12 @@ fn push_flow<'a>(
     b: &'a lode_layout::LayoutBox,
     frame: Point,
     floats: Vec<Entry<'a>>,
+    away: bool,
 ) {
     // Pushed in reverse of the painting order.
-    push_content(stack, b, frame, Phase::Inline);
+    push_content(stack, b, frame, Phase::Inline, away);
     stack.extend(floats.into_iter().rev().map(Work::Entry));
-    push_content(stack, b, frame, Phase::Block);
+    push_content(stack, b, frame, Phase::Block, away);
 }
 
 /// Queues the content of `b` for one step of the order it paints in: for [`Phase::Block`] the
@@ -2866,6 +3077,7 @@ fn push_content<'a>(
     b: &'a lode_layout::LayoutBox,
     frame: Point,
     phase: Phase,
+    away: bool,
 ) {
     // What `b` holds is relative to its own content-box origin.
     let own = lode_layout::content_origin(b, frame);
@@ -2874,9 +3086,9 @@ fn push_content<'a>(
         let items = is_item_container(b);
         stack.extend(b.children.iter().rev().filter_map(|c| {
             match (placement_in(b, items, c, false), phase) {
-                (Placement::Flow, Phase::Block) => Some(Work::Block(c, own)),
-                (Placement::Item, Phase::Inline) => Some(Work::Pseudo(c, own)),
-                (Placement::Flow, _) => Some(Work::Inline(c, own)),
+                (Placement::Flow, Phase::Block) => Some(Work::Block(c, own, away)),
+                (Placement::Item, Phase::Inline) => Some(Work::Pseudo(c, own, None, away)),
+                (Placement::Flow, _) => Some(Work::Inline(c, own, away)),
                 _ => None,
             }
         }));
@@ -2899,7 +3111,7 @@ fn push_content<'a>(
         let mut atomics = line.atomics.iter().rev().peekable();
         let mut boxes = line.inline_boxes.iter().rev().peekable();
         let flow = |a: &'a lode_layout::AtomicInline| {
-            (!is_layered(&a.layout)).then_some(Work::Pseudo(&a.layout, own))
+            (!is_layered(&a.layout)).then_some(Work::Pseudo(&a.layout, own, None, away))
         };
         for (i, f) in line.fragments.iter().enumerate().rev() {
             while let Some(a) = atomics.next_if(|a| a.before_fragment > i) {

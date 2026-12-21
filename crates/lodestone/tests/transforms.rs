@@ -561,3 +561,132 @@ fn hostile_3d_transforms_do_not_panic() {
         render(&page(&format!("transform:{t};backface-visibility:hidden")));
     }
 }
+
+#[test]
+fn transform_style_preserve_3d_composes_children_rotations_in_3d() {
+    // Nested rotateX(60deg): flat flattens the child's rotation to a 0.5 scale and then the
+    // parent scales it again to 0.25; preserve-3d composes them to rotateX(120deg), which
+    // mirrors the box and gives it half its height.
+    let html = |style: &str| {
+        format!(
+            "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+             #p{{position:absolute;left:50px;top:50px;width:80px;height:80px;\
+             transform:rotateX(60deg);transform-style:{style}}}\
+             #c{{width:80px;height:80px;background:red;transform:rotateX(60deg)}}\
+             </style><div id=p><div id=c></div></div>"
+        )
+    };
+    // preserve-3d: rotateX(120deg) mirrors the 80x80 child (y 50..130)
+    // about its centre (90, 90) to y 70..110.
+    let f = render(&html("preserve-3d"));
+    assert_eq!(px(&f, 90, 72), RED);
+    assert_eq!(px(&f, 90, 108), RED);
+    assert_eq!(px(&f, 90, 66), WHITE);
+    assert_eq!(px(&f, 90, 114), WHITE);
+    // flat: both scales (0.5 then 0.5) apply: y 80..100.
+    let f = render(&html("flat"));
+    assert_eq!(px(&f, 90, 82), RED);
+    assert_eq!(px(&f, 90, 98), RED);
+    assert_eq!(px(&f, 90, 78), WHITE);
+    assert_eq!(px(&f, 90, 102), WHITE);
+    // Default is flat.
+    let f = render(&html("initial"));
+    assert_eq!(px(&f, 90, 78), WHITE);
+}
+
+#[test]
+fn transform_style_preserve_3d_composes_rotations_around_y() {
+    let html = |style: &str| {
+        format!(
+            "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+             #p{{position:absolute;left:50px;top:50px;width:80px;height:80px;\
+             transform:rotateY(60deg);transform-style:{style}}}\
+             #c{{width:80px;height:80px;background:red;transform:rotateY(60deg)}}\
+             </style><div id=p><div id=c></div></div>"
+        )
+    };
+    // preserve-3d: rotateY(120deg) mirrors the 80px width to x 70..110.
+    let f = render(&html("preserve-3d"));
+    assert_eq!(px(&f, 90, 90), RED);
+    assert_eq!(px(&f, 72, 90), RED);
+    assert_eq!(px(&f, 108, 90), RED);
+    assert_eq!(px(&f, 66, 90), WHITE);
+    assert_eq!(px(&f, 114, 90), WHITE);
+    // flat: 0.25 of the width, x 80..100.
+    let f = render(&html("flat"));
+    assert_eq!(px(&f, 90, 90), RED);
+    assert_eq!(px(&f, 82, 90), RED);
+    assert_eq!(px(&f, 98, 90), RED);
+    assert_eq!(px(&f, 78, 90), WHITE);
+    assert_eq!(px(&f, 102, 90), WHITE);
+}
+
+#[test]
+fn transform_style_preserve_3d_through_a_non_layered_box() {
+    let html = |style: &str| {
+        format!(
+            "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+             #p{{position:absolute;left:50px;top:50px;width:80px;height:80px;\
+             transform:rotateY(60deg);transform-style:preserve-3d}}\
+             #m{{transform-style:{style}}}\
+             #c{{width:80px;height:80px;background:red;transform:rotateY(60deg)}}\
+             </style><div id=p><div id=m><div id=c></div></div></div>"
+        )
+    };
+    let f = render(&html("preserve-3d"));
+    assert_eq!(px(&f, 90, 90), RED);
+    assert_eq!(px(&f, 72, 90), RED);
+    assert_eq!(px(&f, 66, 90), WHITE);
+    let f = render(&html("flat"));
+    assert_eq!(px(&f, 90, 90), RED);
+    assert_eq!(px(&f, 78, 90), WHITE);
+}
+
+#[test]
+fn transform_style_preserve_3d_shares_a_parents_perspective() {
+    let html = |style: &str| {
+        format!(
+            "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+             #p{{position:absolute;left:50px;top:50px;width:100px;height:100px;\
+             perspective:100px;transform-style:preserve-3d}}\
+             #m{{transform-style:{style}}}\
+             #c{{width:50px;height:50px;background:red;transform:translateZ(-50px)}}\
+             </style><div id=p><div id=m><div id=c></div></div></div>"
+        )
+    };
+    // preserve-3d: the grandchild at z -50 is 2/3 size around (100, 100): x 67..100.
+    let f = render(&html("preserve-3d"));
+    assert_eq!(px(&f, 90, 84), RED);
+    assert_eq!(px(&f, 70, 70), RED);
+    assert_eq!(px(&f, 60, 70), WHITE);
+    // flat: the grandchild is flattened into the middle box's plane and keeps its size.
+    let f = render(&html("flat"));
+    assert_eq!(px(&f, 60, 60), RED);
+    assert_eq!(px(&f, 95, 95), RED);
+}
+
+#[test]
+fn transform_style_preserve_3d_backface_visibility_uses_the_context() {
+    // A child with no transform is hidden by the parent's rotateY(180deg) when it is
+    // backface-visibility: hidden and the parent preserves 3D; flat ancestors do not count.
+    let html = |style: &str| {
+        format!(
+            "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+             #p{{position:absolute;left:50px;top:50px;width:40px;height:40px;\
+             transform:rotateY(180deg);transform-style:{style};background:#00f}}\
+             #c{{width:40px;height:40px;background:red;backface-visibility:hidden}}\
+             </style><div id=p><div id=c></div></div>"
+        )
+    };
+    assert_eq!(count(&render(&html("preserve-3d")), RED), 0);
+    assert!(count(&render(&html("flat")), RED) > 0);
+    // A child turned back by rotateY(180deg) faces the viewer again.
+    let f = render(
+        "<!DOCTYPE html><style>body{margin:0;background:#fff}\
+         #p{position:absolute;left:50px;top:50px;width:40px;height:40px;\
+         transform:rotateY(180deg);transform-style:preserve-3d}\
+         #c{width:40px;height:40px;background:red;transform:rotateY(180deg);\
+         backface-visibility:hidden}</style><div id=p><div id=c></div></div>",
+    );
+    assert_eq!(count(&f, RED), 40 * 40);
+}
