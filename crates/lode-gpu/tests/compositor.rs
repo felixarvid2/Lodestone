@@ -1724,6 +1724,71 @@ fn an_iframe_with_scrollbars_scrolls_on_the_compositor() {
     assert!(scrolled.is_empty(), "{scrolled:?}");
 }
 
+/// An iframe at (20, 20) whose document holds another iframe (frame x 0..160, y 40..120: the
+/// page's x 22..182, y 62..142 while the outer frame is not scrolled) above a long block.
+const NESTED_FRAME_PAGE: &str = "<!doctype html><body style='margin:0'>\
+    <iframe style='display:block;margin:20px;width:240px;height:160px;border:2px solid #333' \
+    srcdoc=\"<body style='margin:0;background:#eef'><div style='height:40px;background:#c33'>\
+    </div><iframe style='display:block;border:0;width:160px;height:80px' srcdoc='&lt;body \
+    style=margin:0&gt;&lt;div style=height:300px;background:linear-gradient(#fc3,#36c)&gt;\
+    &lt;p&gt;one&lt;p&gt;two&lt;/div&gt;'></iframe>\
+    <div style='height:600px;background:linear-gradient(#cfc,#99f)'><p>three</p></div></body>\">\
+    </iframe><div style='height:2000px;background:linear-gradient(#fcf,#9f9)'></div></body>";
+
+#[test]
+fn an_iframe_in_an_iframe_scrolls_on_the_compositor() {
+    let mut v = view(320, 260, 1.0, NESTED_FRAME_PAGE);
+    let (t, commit, _) = thread_for(&mut v);
+    let scene = commit.scene.clone();
+    assert_eq!(scene.plan().mode, Mode::Threaded);
+    let deep = (0..scene.plan().layers.len())
+        .map(|i| {
+            scene
+                .scroll_chain(i)
+                .iter()
+                .map(|s| s.node)
+                .collect::<Vec<_>>()
+        })
+        .find(|c| c.len() == 2)
+        .expect("the nested frame is a scroll layer in the outer one's");
+    let (frame, nested) = (deep[0], deep[1]);
+    assert!(nested.is_alias(), "{nested:?}");
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    complete_frame(&t, 0, &mut scrolled);
+    let check = |t: &CompositorThread, v: &mut View, what: &str| {
+        t.redraw();
+        let shown = complete_frame(t, 0, &mut Vec::new());
+        assert_same(&shown, &cpu(v), 1, what);
+    };
+    // Over the nested frame, its document scrolls on the thread.
+    t.wheel_at(100, 100, 50);
+    assert_eq!(box_scrolled_to(&t), (nested, (0, 50)));
+    v.scroll_layer_to(nested, 0.0, 50.0);
+    check(&t, &mut v, "the nested frame scrolled");
+    // Beside it, the outer frame's document does, and takes the nested one along.
+    t.wheel_at(220, 100, 30);
+    assert_eq!(box_scrolled_to(&t), (frame, (0, 30)));
+    v.scroll_layer_to(frame, 0.0, 30.0);
+    check(&t, &mut v, "the outer frame scrolled");
+    // At its end the nested frame hands the wheel to the outer one.
+    t.wheel_at(100, 60, 5000);
+    let (node, (_, max)) = box_scrolled_to(&t);
+    assert_eq!(node, nested);
+    t.wheel_at(100, 60, 20);
+    assert_eq!(box_scrolled_to(&t), (frame, (0, 50)));
+    v.scroll_layer_to(nested, 0.0, max as f32);
+    v.scroll_layer_to(frame, 0.0, 50.0);
+    check(&t, &mut v, "chained to the outer frame");
+    assert!(scrolled.is_empty(), "{scrolled:?}");
+    let hit = v.hit_test(100.0, 60.0).expect("a hit");
+    assert_eq!(
+        hit.frame.map(|f| f.depth),
+        Some(2),
+        "the nested frame's document"
+    );
+}
+
 #[test]
 fn an_iframe_document_scrolls_on_the_compositor() {
     let mut v = view(320, 260, 1.0, FRAME_PAGE);

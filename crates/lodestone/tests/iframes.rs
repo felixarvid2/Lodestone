@@ -970,9 +970,9 @@ fn a_scrolling_frame_document_is_a_scroll_group() {
 }
 
 /// A frame stays on the view's paint when a wheel over it may need more than its document's
-/// own scroll and the scroll groups in it: a box in it that keeps a wheel it cannot use or has a
-/// `local` background, a scrollable box around it (which takes what the frame passes on) or a
-/// frame that fits.
+/// own scroll and the scroll groups in it: a box or frame in it that keeps a wheel it cannot use,
+/// a box in it with a `local` background or around a frame, a scrollable box around it (which
+/// takes what the frame passes on) or a frame that fits.
 #[test]
 fn a_frame_whose_wheels_need_the_view_is_no_scroll_group() {
     let iframe = |doc: &str| {
@@ -1002,6 +1002,22 @@ fn a_frame_whose_wheels_need_the_view_is_no_scroll_group() {
                 "<div style='overflow:auto;height:150px'>{}<div style='height:300px'></div></div>",
                 iframe(SCROLL_DOC)
             ),
+        ),
+        (
+            "a frame in it keeps wheels",
+            iframe(&format!(
+                "<iframe style='border:0;width:50px;height:50px;display:block' \
+                 srcdoc='<div style=overflow:auto;height:20px;overscroll-behavior:contain>x</div>'>\
+                 </iframe>{tall}"
+            )),
+        ),
+        (
+            "a box in it scrolls around a frame",
+            iframe(&format!(
+                "<div style='overflow:auto;height:50px'>\
+                 <iframe style='border:0;width:50px;height:50px;display:block' srcdoc='x'></iframe>\
+                 <div style='height:200px'></div></div>{tall}"
+            )),
         ),
         ("it fits", iframe("<p>x")),
     ] {
@@ -1069,6 +1085,69 @@ fn a_box_in_a_frame_is_a_scroll_group_inside_the_frame() {
     assert_eq!(
         frame_of(&v, 10.0, 10.0).and_then(|h| h.id).as_deref(),
         Some("blue")
+    );
+}
+
+/// A frame that scrolls in a frame whose document is a scroll group is a scroll group inside
+/// it, named by an alias: [`View::scroll_layer_to`] with the alias scrolls the inner frame's
+/// document, and the outer frame's scroll moves it along.
+#[test]
+fn a_frame_in_a_frame_is_a_scroll_group_inside_it() {
+    let inner = "<body style='margin:0'><div id=red style='height:80px;background:#f00'></div>\
+                 <div id=blue style='height:400px;background:#00f'></div>";
+    let outer = format!(
+        "<body style='margin:0'><iframe style='border:0;width:80px;height:80px;display:block' \
+         srcdoc=\"{}\"></iframe><div id=green style='height:300px;background:#0f0'></div>",
+        esc(inner)
+    );
+    let html = html_doc(&format!(
+        "<iframe style='border:0;width:100px;height:100px;display:block' srcdoc=\"{}\">\
+         </iframe><div style='height:1000px'></div>",
+        esc(&outer)
+    ));
+    let mut v = page(&html, 200, 200);
+    let groups = scroll_groups(&mut v);
+    let frame = groups
+        .iter()
+        .find(|g| !g.node.is_alias() && g.port.width == 100.0)
+        .copied()
+        .unwrap_or_else(|| panic!("{groups:?}"));
+    let nested = groups
+        .iter()
+        .find(|g| g.node.is_alias() && g.port.width == 80.0)
+        .copied()
+        .unwrap_or_else(|| panic!("{groups:?}"));
+    assert_eq!(
+        (nested.port.y, nested.port.height),
+        (0.0, 80.0),
+        "{nested:?}"
+    );
+    assert_eq!(
+        frame_of(&v, 10.0, 10.0).and_then(|h| h.id).as_deref(),
+        Some("red")
+    );
+    v.scroll_layer_to(nested.node, 0.0, 100.0);
+    let groups = scroll_groups(&mut v);
+    let moved = groups
+        .iter()
+        .find(|g| g.node == nested.node)
+        .expect("the same alias");
+    assert_eq!(moved.offset.y, 100.0);
+    assert_eq!(
+        frame_of(&v, 10.0, 10.0).and_then(|h| h.id).as_deref(),
+        Some("blue")
+    );
+    let f = v.render();
+    let i = ((10 * f.width + 10) * 4) as usize;
+    assert_eq!(&f.rgba[i..i + 4], &[0, 0, 255, 255]);
+    // The outer frame scrolls and takes the nested one along: below it, the green.
+    v.scroll_layer_to(frame.node, 0.0, 30.0);
+    let f = v.render();
+    let i = ((60 * f.width + 10) * 4) as usize;
+    assert_eq!(&f.rgba[i..i + 4], &[0, 255, 0, 255]);
+    assert_eq!(
+        frame_of(&v, 10.0, 60.0).and_then(|h| h.id).as_deref(),
+        Some("green")
     );
 }
 

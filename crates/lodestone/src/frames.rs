@@ -545,13 +545,15 @@ pub(crate) struct BlockedUrls {
     pub sheets: Vec<Url>,
 }
 
+/// The last [`NodeId::alias`] handed to a scroll container or a nested frame of a frame's
+/// document that is a scroll layer of its own (see [`FrameSet::set_layers`]); one counter for
+/// every document, so that no two layers of a page share one.
+static LAST_ALIAS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// The nested documents of the iframes of one document, by iframe element.
 #[derive(Default)]
 pub(crate) struct FrameSet {
     slots: HashMap<NodeId, Slot>,
-    /// The next [`NodeId::alias`] handed to a scroll container of a frame's document that is
-    /// a scroll layer of its own (see [`FrameSet::set_layers`]).
-    next_alias: u32,
     /// A frame's document was styled and laid out since the last synchronisation.
     laid_out: bool,
     /// A frame document (at any depth) has running transitions or queued transition events, as
@@ -974,6 +976,14 @@ impl FrameSet {
     /// The `<iframe>` elements of the document.
     pub(crate) fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.slots.keys().copied()
+    }
+
+    /// Whether a wheel over the iframe `node` could stop in its document
+    /// ([`FrameDoc::may_take_wheels`]); a frame in another process may.
+    fn may_take_wheels(&self, node: NodeId) -> bool {
+        self.slots.get(&node).is_some_and(|slot| {
+            slot.remote.is_some() || slot.doc.as_ref().is_some_and(|d| d.may_take_wheels())
+        })
     }
 
     /// The focused element of a frame's document (the innermost has it) and the iframes from
@@ -2528,8 +2538,7 @@ impl FrameSet {
     /// The document of the iframe `node` as a scroll layer for a compositor to scroll (the
     /// page paints it unscrolled in a [`lode_paint::DisplayItem::PushScroll`] group, see
     /// `Page::scroll_layers`): a local document that can scroll and in which a wheel scrolls
-    /// what [`FrameSet::wheel`] would. That rules out a frame with frames inside, with scroll
-    /// snapping, with sticky or `content-visibility: auto` boxes (placed for its scroll
+    /// what [`FrameSet::wheel`] would. That rules out a frame with scroll snapping, with sticky or `content-visibility: auto` boxes (placed for its scroll
     /// offset) and with a container that takes wheels but cannot be a scroll layer inside it
     /// ([`FrameDoc::inner_layers`]). The frame's own bars are painted outside the scroll group
     /// ([`lode_paint::FrameContent::overlay`]), its containers' in the groups around them.
@@ -2544,7 +2553,6 @@ impl FrameSet {
         let usable = (max_x > 0.0 || max_y > 0.0)
             && d.scroll_x.is_finite()
             && d.scroll_y.is_finite()
-            && d.frames.is_empty()
             && !d.has_viewport_effects
             && !d.snaps.snaps_viewport()
             && d.snaps.container_nodes().next().is_none()
@@ -2563,59 +2571,75 @@ impl FrameSet {
     }
 
     /// The page made the documents of the iframes `layered` scroll layers ([`FrameSet::
-    /// scroll_layer`]): their scroll containers that take wheels are painted in scroll groups
-    /// of their own, named by aliases ([`NodeId::alias`]) that stay with them while they do,
-    /// and the other frames paint theirs scrolled again. The frames whose list changes paint
-    /// again.
-    pub(crate) fn set_layers(&mut self, layered: &HashSet<NodeId>) {
-        let mut next = self.next_alias;
+    /// scroll_layer`]): their scroll containers that take wheels and the frames in them that
+    /// can be scroll layers ([`FrameDoc::inner_layers`]) are painted in scroll groups of their
+    /// own, named by aliases ([`NodeId::alias`]) that stay with them while they do, at every
+    /// depth, and the other frames paint theirs scrolled again. The frames whose list changes
+    /// paint again. Returns whether any did.
+    pub(crate) fn set_layers(&mut self, layered: &HashSet<NodeId>) -> bool {
+        let mut changed = false;
         for (node, slot) in &mut self.slots {
             let Some(d) = slot.doc.as_mut() else {
                 continue;
             };
-            let want: HashMap<NodeId, NodeId> =
-                match layered.contains(node).then(|| d.inner_layers()).flatten() {
-                    Some(inner) => inner
-                        .into_iter()
-                        .map(|n| {
-                            let alias = d.layered.get(&n).copied().unwrap_or_else(|| {
-                                next = next.wrapping_add(1);
-                                NodeId::alias(next)
-                            });
-                            (n, alias)
-                        })
-                        .collect(),
-                    None => HashMap::new(),
-                };
-            if want != d.layered {
+            let inner = layered.contains(node).then(|| d.inner_layers()).flatten();
+            let want: HashMap<NodeId, NodeId> = match &inner {
+                Some(inner) => inner
+                    .iter()
+                    .map(|&n| {
+                        let alias = d.layered.get(&n).copied().unwrap_or_else(|| {
+                            NodeId::alias(
+                                LAST_ALIAS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
+                            )
+                        });
+                        (n, alias)
+                    })
+                    .collect(),
+                None => HashMap::new(),
+            };
+            let frames: HashSet<NodeId> = want
+                .keys()
+                .copied()
+                .filter(|n| !d.scrollers.contains_key(n))
+                .collect();
+            let deeper = d.frames.set_layers(&frames);
+            if want != d.layered || deeper {
                 d.layered = want;
                 d.stale = true;
                 d.rebuild_paint();
+                changed = true;
             }
         }
-        self.next_alias = next;
+        changed
     }
 
-    /// Scrolls the scroll container a frame's document paints in the scroll group named
-    /// `alias` ([`FrameSet::set_layers`]) to `(x, y)` (clamped; a non-finite axis keeps its
-    /// offset), as a compositor scrolled its scroll layer. Returns whether it moved.
+    /// Scrolls what a frame's document paints in the scroll group named `alias`
+    /// ([`FrameSet::set_layers`]), a scroll container or a nested frame's document at any
+    /// depth, to `(x, y)` (clamped; a non-finite axis keeps its offset), as a compositor
+    /// scrolled its scroll layer. Returns whether it moved.
     pub(crate) fn scroll_inner_to(&mut self, alias: NodeId, x: f32, y: f32) -> bool {
         for slot in self.slots.values_mut() {
             let Some(d) = slot.doc.as_mut() else {
                 continue;
             };
-            let Some((&n, _)) = d.layered.iter().find(|&(_, &a)| a == alias) else {
-                continue;
+            let moved = match d.layered.iter().find(|&(_, &a)| a == alias) {
+                Some((&n, _)) if d.scrollers.contains_key(&n) => {
+                    let before = d.offset(n);
+                    let x = if x.is_finite() { x } else { before.0 };
+                    let y = if y.is_finite() { y } else { before.1 };
+                    d.set_offset(n, (x, y)).is_some_and(|now| now != before)
+                }
+                Some((&n, _)) => d.frames.scroll_layer_to(n, x, y),
+                None => d.frames.scroll_inner_to(alias, x, y),
             };
-            let before = d.offset(n);
-            let x = if x.is_finite() { x } else { before.0 };
-            let y = if y.is_finite() { y } else { before.1 };
-            if d.set_offset(n, (x, y)).is_none_or(|now| now == before) {
+            if moved {
+                d.stale = true;
+                d.rebuild_paint();
+                return true;
+            }
+            if d.layered.values().any(|&a| a == alias) {
                 return false;
             }
-            d.stale = true;
-            d.rebuild_paint();
-            return true;
         }
         false
     }
@@ -4778,18 +4802,53 @@ impl FrameDoc {
             if local || focused || !c.max_x().is_finite() || !c.max_y().is_finite() {
                 return None;
             }
+            // A frame inside is placed by the tree.
+            if self
+                .frames
+                .nodes()
+                .any(|f| self.document.ancestors(f).any(|a| a == c.node))
+            {
+                return None;
+            }
             out.push(c.node);
+        }
+        // A frame inside that can be a scroll layer is one inside this document's; one that
+        // cannot but may take a wheel needs the view.
+        for f in self.frames.nodes() {
+            if self.frames.scroll_layer(f).is_some() {
+                out.push(f);
+            } else if self.frames.may_take_wheels(f) {
+                return None;
+            }
         }
         Some(out)
     }
 
-    /// The scroll groups of the containers in [`FrameDoc::layered`] at their offsets, by
-    /// container, for the paint.
+    /// Whether a wheel over this document could scroll something in it (its own scroll, a
+    /// container or a frame inside) or stop there.
+    fn may_take_wheels(&self) -> bool {
+        self.max_scroll() > 0.0
+            || self.max_scroll_x() > 0.0
+            || self.scrollers.values().any(|c| c.user_x || c.user_y)
+            || self.frames.nodes().any(|f| self.frames.may_take_wheels(f))
+    }
+
+    /// The scroll groups of the containers and frames in [`FrameDoc::layered`] at their
+    /// offsets, by container or iframe element, for the paint.
     fn layers(&self) -> HashMap<NodeId, lode_paint::ScrollLayer> {
         self.layered
             .iter()
             .filter_map(|(&n, &alias)| {
-                let c = self.scrollers.get(&n)?;
+                let Some(c) = self.scrollers.get(&n) else {
+                    let layer = self.frames.scroll_layer(n)?;
+                    return Some((
+                        n,
+                        lode_paint::ScrollLayer {
+                            node: alias,
+                            ..layer
+                        },
+                    ));
+                };
                 let (x, y) = c.clamp(self.offset(n));
                 Some((
                     n,
