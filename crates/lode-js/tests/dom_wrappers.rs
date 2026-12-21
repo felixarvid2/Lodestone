@@ -203,6 +203,48 @@ fn attributes_read_and_write() {
 }
 
 #[test]
+fn created_attributes_are_set_from_their_node() {
+    // Google Tag Manager's OneTrust snippet: `j.setAttributeNode(d.createAttribute(..))`.
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    let checks = [
+        "var n = document.createAttribute('Data-X'); \
+         [n.name, n.value, n.ownerElement, n.ownerDocument === document, n instanceof Attr].join()",
+        "n.value = 'v'; var a = document.getElementById('a'); \
+         [a.setAttributeNode(n), a.getAttribute('data-x'), n.ownerElement === a, \
+          a.getAttributeNode('data-x') === n, a.attributes['data-x'] === n].join()",
+        "n.value = 'w'; a.getAttribute('data-x')",
+        "var m = document.createAttribute('data-x'); m.value = 'm'; var old = a.setAttributeNode(m); \
+         [old === n, n.ownerElement, n.value, a.getAttribute('data-x'), m.ownerElement === a].join()",
+        "String(a.setAttributeNode(m) === m)",
+        "try { document.getElementById('b').setAttributeNode(m) } catch (e) { e.name }",
+        "try { document.createAttribute('a b') } catch (e) { e.name }",
+        "var k = document.createAttribute('k'); k.value = 'q'; \
+         [a.attributes.setNamedItem(k), a.getAttribute('k'), a.setAttributeNodeNS(n) === m, \
+          a.getAttribute('data-x')].join()",
+        "try { a.setAttributeNode({}) } catch (e) { e.name }",
+    ];
+    let want = [
+        "data-x,,,true,true",
+        ",v,true,true,true",
+        "w",
+        "true,,w,m,true",
+        "true",
+        "InUseAttributeError",
+        "InvalidCharacterError",
+        ",q,true,w",
+        "TypeError",
+    ];
+    for (src, want) in checks.iter().zip(want) {
+        assert_eq!(c.eval(src), s(want), "{src}");
+    }
+    assert_eq!(
+        f.doc.borrow().element(f.a).unwrap().attr("data-x"),
+        Some("w")
+    );
+}
+
+#[test]
 fn set_attribute_validates_and_is_capped() {
     let f = fixture();
     let mut c = ctx_with(&f);

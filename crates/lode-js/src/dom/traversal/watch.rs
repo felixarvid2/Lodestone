@@ -247,6 +247,72 @@ pub(super) fn watch(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<
     Ok(attr.into())
 }
 
+/// A new detached Attr of `owner` (see `traversal::detached`). `root` only fills the saved
+/// element ID, which means nothing while detached.
+pub(super) fn detached(owner: Rc<Shared>, root: NodeId, name: &str, proto: &JsObject) -> JsObject {
+    let next = &owner.protos.attributes.next_serial;
+    let serial = next.get();
+    next.set(serial.wrapping_add(1));
+    let cell = Gc::new(WrapCell {
+        obj: GcRefCell::new(None),
+    });
+    let attr = JsObject::from_proto_and_data(
+        proto.clone(),
+        Attr {
+            node: AttrNode {
+                owner,
+                handle: Value::Detached(Rc::from("")),
+                namespace: None,
+                serial,
+                element: root,
+                start: 0,
+                name: Rc::from(name),
+            },
+            cell: cell.clone(),
+        },
+    );
+    *cell.obj.borrow_mut() = Some(attr.clone());
+    attr
+}
+
+/// Makes the detached `attr` the wrapper of the attribute `name` of `element` (whose value the
+/// caller has just set), and detaches `old`, the wrapper it replaces, with `old_value`.
+pub(super) fn attach(
+    shared: &Rc<Shared>,
+    element: &JsValue,
+    id: NodeId,
+    attr: &JsValue,
+    old: &JsValue,
+    old_value: Option<String>,
+) -> JsResult<()> {
+    if let (Some(obj), Some(value)) = (old.as_object(), old_value)
+        && let Some(mut old) = obj.downcast_mut::<Attr>()
+        && old.node.element() == Some(id)
+    {
+        old.node.handle = Value::Detached(value.into());
+    }
+    let obj = attr.as_object().ok_or_else(illegal)?;
+    let (name, weak) = {
+        let mut a = obj.downcast_mut::<Attr>().ok_or_else(illegal)?;
+        let handle = shared
+            .doc_mut()?
+            .watch_attribute(id, &a.node.name)
+            .ok_or_else(illegal)?;
+        a.node.handle = Value::Watched(handle);
+        a.node.element = id;
+        a.node.owner = shared.clone();
+        (a.node.name.to_string(), WeakGc::new(&a.cell))
+    };
+    let el = element.as_object().ok_or_else(illegal)?;
+    let mut node = el.downcast_mut::<NodeWrapper>().ok_or_else(illegal)?;
+    let watched = &mut node.attributes.get_or_insert_with(Default::default).0;
+    if watched.len() >= MAX_ATTRS_PER_ELEMENT && !watched.contains_key(&name) {
+        watched.retain(|_, entry| attached(entry).is_some());
+    }
+    watched.insert(name, weak);
+    Ok(())
+}
+
 pub(super) fn status(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     let obj = args
         .first()
@@ -259,6 +325,7 @@ pub(super) fn status(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult
             attr.handle.removed_value().map(str::to_owned),
         )),
         Some(3.) => Ok(string_or_null(attr.namespace.as_deref().map(str::to_owned))),
+        Some(5.) => Ok(boa_engine::JsString::from(&*attr.name).into()),
         Some(4.) => Ok(string_or_null(
             (attr.start > 0).then(|| attr.name[..attr.start - 1].to_owned()),
         )),

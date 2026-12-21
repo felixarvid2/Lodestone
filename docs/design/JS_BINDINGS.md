@@ -311,7 +311,7 @@ default `Limits`; do not raise them to make a test pass.
 
 ## What is not done (as of D17)
 
-`DocumentFragment` and `template.content`, `Attr`/`attributes`,
+`DocumentFragment` and `template.content`, `Attr`/`attributes` (with `createAttribute` and `setAttributeNode`),
 `parentElement`, `childNodes`, `children`, `lastChild`, `previousSibling`,
 `id`/`className`/`classList`, `style`,
 `CharacterData.data`, `cloneNode`, `contains`, `matches`, `closest`,

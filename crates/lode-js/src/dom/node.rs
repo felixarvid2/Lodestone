@@ -200,7 +200,7 @@ pub(super) fn node_members(b: &mut Builder<'_>) {
 
 /// A name that cannot start an attribute in markup: empty, too long, or with a character that
 /// ends or splits names (a deliberate subset of the DOM "valid name" check).
-fn valid_attr_name(name: &str) -> Result<(), &'static str> {
+pub(super) fn valid_attr_name(name: &str) -> Result<(), &'static str> {
     if name.is_empty() {
         return Err("the attribute name is empty");
     }

@@ -1406,6 +1406,10 @@ sinks. Writes to attached attributes through `Attr.value`, `Node.nodeValue` and
 `Node.textContent` use the same sink check as `setAttribute` before updating the DOM.
 After value conversion and any default policy callback the engine checks the original
 attribute's identity again. A detached write can only update the detached value.
+`setAttributeNode` (and `setNamedItem`) puts a detached Attr's value through the same sink
+check, checks again afterwards that the Attr is still detached, and refuses an Attr in use by
+another element (`InUseAttributeError`) or a namespaced one (`NotSupportedError`).
+`createAttribute` names pass the `setAttribute` name check.
 `toggleAttribute` can only set an empty value. `setAttribute('src')` on a script is checked when the script is
 prepared, not when it is set. `Function` without parameters reaches
 the default policy as `eval` with its body. Reports carry a sample (sink name and 40 characters,

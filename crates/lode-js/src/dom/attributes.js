@@ -1,8 +1,8 @@
 // Lazily installed attribute wrappers. The original methods and cache
 // are captured when the node interfaces are created.
-(function(P,share,K,lookup,watch,status,remove,write){
+(function(P,share,K,lookup,watch,status,remove,write,detached,attach){
     "use strict";
-    const {Node,E,create,has,names,read,attrs}=K;
+    const {Node,E,D,create,has,names,read,attrs}=K;
     const get=P.weakMapGet,set=P.weakMapSet,maps=new P.WeakMap();
     const fallback=P.reflectGet,bare=P.setPrototypeOf,cut=P.stringSlice,indexOf=P.indexString;
     const stringify=P.String,ErrorCtor=P.TypeError,ProxyCtor=P.Proxy;
@@ -99,6 +99,16 @@
             required(arguments.length,2);
             return byNS(s,ns,local);
         }
+        setNamedItem(attr){
+            const s=state(maps,this);
+            required(arguments.length,1);
+            return setAttributeNode.call(s.el,attr);
+        }
+        setNamedItemNS(attr){
+            const s=state(maps,this);
+            required(arguments.length,1);
+            return setAttributeNode.call(s.el,attr);
+        }
         removeNamedItem(key){
             const s=state(maps,this);
             required(arguments.length,1);
@@ -168,9 +178,34 @@
         required(arguments.length,2);
         return byNS(s,ns,local);
     }
+    function createAttribute(name){
+        required(arguments.length,1);
+        const attr=detached(this,string(name),Attr.prototype);
+        set(attrs,attr,{__proto__:null,el:null,name:status(attr,5),prefix:null});
+        return attr;
+    }
+    function setAttributeNode(attr){
+        required(arguments.length,1);
+        const s=get(attrs,attr);
+        if(!s)throw new ErrorCtor("Expected an Attr");
+        const map=state(maps,attributes(this));
+        const current=lookup(this,"name",s.name);
+        const old=current===null?null:item(map,current);
+        if(old===attr)return attr;
+        attach(this,attr,old);
+        s.el=this;
+        if(old!==null)get(attrs,old).el=null;
+        return old;
+    }
     share(E,"getAttributeNode",{__proto__:null,enumerable:true,configurable:true,writable:true,value:getAttributeNode});
     share(E,"removeAttributeNode",{__proto__:null,enumerable:true,configurable:true,writable:true,value:removeAttributeNode});
     share(E,"getAttributeNodeNS",{__proto__:null,enumerable:true,configurable:true,writable:true,value:getAttributeNodeNS});
+    share(E,"setAttributeNode",{__proto__:null,enumerable:true,configurable:true,writable:true,value:setAttributeNode});
+    share(E,"setAttributeNodeNS",{__proto__:null,enumerable:true,configurable:true,writable:true,value:function setAttributeNodeNS(attr){
+        required(arguments.length,1);
+        return setAttributeNode.call(this,attr);
+    }});
+    share(D,"createAttribute",{__proto__:null,enumerable:true,configurable:true,writable:true,value:createAttribute});
     share(P.global,"NamedNodeMap",{__proto__:null,value:NamedNodeMap,writable:true,configurable:true});
     share(P.global,"Attr",{__proto__:null,value:Attr,writable:true,configurable:true});
     // XPath reads the wrappers by name without consulting the public proxy.
