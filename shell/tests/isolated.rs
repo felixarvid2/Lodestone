@@ -48,9 +48,55 @@ fn isolated_scripts_timer_and_png_match_normal_view() {
         fs::remove_file(path).unwrap();
     }
 }
+fn stop_test_renderer(child: i32, owner: u32) {
+    use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
+    let handle = pidfd_open(Pid::from_raw(child).unwrap(), PidfdFlags::empty()).unwrap();
+    // Pin identity, then verify the renderer belongs to this test's broker.
+    let status = fs::read_to_string(format!("/proc/{child}/status")).unwrap();
+    let parent: u32 = status
+        .lines()
+        .find_map(|s| s.strip_prefix("PPid:"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(parent, owner);
+    pidfd_send_signal(handle, Signal::KILL).unwrap();
+}
+
+#[test]
+fn a_window_stops_at_the_first_crash_and_reloads_only_when_asked() {
+    let source = broker::Source {
+        url: lodestone::Url::parse("file:///document.html").unwrap(),
+        local: Some(b"<title>original</title>".to_vec()),
+    };
+    let settings = history_settings(false);
+    let mut size = settings.size;
+    let mut page = broker::Session::new(source.clone(), settings.clone()).unwrap();
+    let mut other = broker::Session::new(source, settings).unwrap();
+    let unaffected = other.renderer_id();
+    for width in [190, 240] {
+        let pid = page.renderer_id().unwrap();
+        stop_test_renderer(pid as i32, std::process::id());
+        assert!(page.frame().is_err());
+        assert_eq!(page.renderer_id(), None);
+        assert!(page.step(lode_ipc::Message::Tick).is_err());
+        assert_eq!(page.renderer_id(), None);
+        assert_eq!(other.renderer_id(), unaffected);
+        assert!(other.frame().is_ok());
+        size.width = width;
+        let denied = lodestone::Url::parse("https://example.test/").unwrap();
+        assert!(page.restart(size, Some(denied)).is_err());
+        assert_eq!(page.renderer_id(), None);
+        page.restart(size, None).unwrap();
+        assert_ne!(page.renderer_id(), Some(pid));
+        assert_eq!(page.frame().unwrap().width, width);
+        assert_eq!(page.title, "original");
+    }
+}
+
 #[test]
 fn a_killed_renderer_restarts_without_reusing_the_child() {
-    use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
     let html = temp("recover.html");
     let png = temp("recover.png");
     fs::write(
@@ -76,18 +122,7 @@ fn a_killed_renderer_restarts_without_reusing_the_child() {
         .unwrap()
         .parse()
         .unwrap();
-    let handle = pidfd_open(Pid::from_raw(child).unwrap(), PidfdFlags::empty()).unwrap();
-    // Pin identity, then verify the renderer belongs to this test's broker.
-    let status = fs::read_to_string(format!("/proc/{child}/status")).unwrap();
-    let parent: u32 = status
-        .lines()
-        .find_map(|s| s.strip_prefix("PPid:"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    assert_eq!(parent, broker.id());
-    pidfd_send_signal(handle, Signal::KILL).unwrap();
+    stop_test_renderer(child, broker.id());
     std::io::Read::read_to_string(&mut stderr, &mut log).unwrap();
     assert!(broker.wait().unwrap().success(), "{log}");
     assert_eq!(log.matches("restarting once").count(), 1, "{log}");

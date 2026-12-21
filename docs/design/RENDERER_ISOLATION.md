@@ -69,16 +69,27 @@ characters of untrusted plain text. Page zoom does
 not change control placement. Page input excludes the strip. Switching
 clears the previously displayed bitmap and closes the location and find
 dialogs. Background tabs continue running with at least 250 ms between
-timer polls and skip frame requests until selected. A tab with an
-unrecoverable broker error shows a host error notice and can be closed
-without stopping the others. Script-created tabs and sharing state between
-tabs are outside this mode.
+timer polls and skip frame requests until selected. Script-created tabs
+and sharing state between tabs are outside this mode.
+
+A failed top-level renderer or broker exchange stops only that tab. The
+first failure replaces the page with a host-rendered notice. Reload with
+the button, F5 or Ctrl+R, enter another URL with Ctrl+L, or close with
+Ctrl+W. The broker drops the renderer, network service and delegated
+children. It keeps the original local bytes or most recent validated GET
+address, the bounded history and zoom. Each notice has its own generation.
+The stopped broker discards input, automatic ticks and earlier reloads,
+and waits for a new host decision. Reload starts a fresh sandbox at the
+current window size. Script state and unsaved form data are lost.
 
 The Linux test `isolated_tabs_keep_separate_renderers_and_live_history_on_the_same_origin`
 checks simultaneous scripted sessions. For the actual window, run
 `python3 shell/tests/isolated_tabs.py target/release/lode-shell` after a
 release build. This uses Xvfb, xauth and xdotool on a private display.
 It checks live renderer PIDs, switching, input offsets and cleanup offline.
+On Linux with Python 3.9+ and pidfds it also terminates one of two renderers
+repeatedly and checks the notice, all three reload controls, closing from
+the notice and retained state in the other tab.
 
 ## Location and history in isolated windows
 
@@ -167,10 +178,10 @@ syscall filter applies even when the kernel lacks Landlock.
 - An update carries at most 256 title characters. The renderer stops adding
   diagnostics after reaching 4096 bytes, with up to 1024 characters per line.
   The parent strips control characters from displayed strings.
-- EOF, broken pipes or timeout cause at most one automatic restart per
-  session until a new origin is selected. Reopen the last accepted GET URL
-  or immutable local document. Never replay the interrupted input. A second
-  failure stops the affected tab. F5 explicitly starts new children in a live tab.
+- Only headless captures automatically retry EOF, broken pipe or timeout,
+  at most once until navigation. They reopen the last accepted GET URL or
+  immutable local document and never replay interrupted input. Interactive
+  windows use the error page above.
 
 ## Direct cross-origin frames
 

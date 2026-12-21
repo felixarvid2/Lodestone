@@ -12,6 +12,7 @@ pub(super) enum Action {
     Select(usize),
     Close(usize),
     Address,
+    Retry,
 }
 
 pub(super) fn shortcut(key: &Key, mods: u8, active: usize, count: usize) -> Option<Action> {
@@ -86,9 +87,7 @@ impl Strip {
             html.push_str(r#"<div id="address">Address · Ctrl+L</div>"#);
         }
         if failed {
-            html.push_str(
-                "<p>This tab stopped. Close it with Ctrl+W or open another with Ctrl+T.</p>",
-            );
+            html.push_str(r#"<p>This tab stopped.</p><div id="retry">Reload · F5</div>"#);
         }
         ui.load_html(&html, Url::parse("about:blank").unwrap());
         ui.mutate(|doc| {
@@ -113,6 +112,7 @@ impl Strip {
     pub(super) fn hit(&self, x: f32, y: f32) -> Option<Action> {
         let id = self.ui.hit_test(x / self.scale, y / self.scale)?.id?;
         match id.as_str() {
+            "retry" => Some(Action::Retry),
             "new" => Some(Action::Open),
             "address" => Some(Action::Address),
             _ if id.starts_with("close") => Some(Action::Close(id[5..].parse().ok()?)),
@@ -163,6 +163,19 @@ mod tests {
                 assert_eq!(s.hit(x * scale, 21. * scale), Some(a), "{x} at {scale}");
             }
             assert_eq!(s.hit(40., 44. * scale), None);
+        }
+    }
+    #[test]
+    fn retry_button_only_exists_on_the_host_error_page() {
+        for scale in [1., 1.5, 3.] {
+            for failed in [false, true] {
+                let s = Strip::new((640. * scale) as u32, scale, &["Tab stopped"], 0, failed);
+                assert_eq!(
+                    s.hit(55. * scale, 105. * scale),
+                    failed.then_some(Action::Retry)
+                );
+                assert_eq!(s.hit(55. * scale, 20. * scale), Some(Action::Select(0)));
+            }
         }
     }
     #[test]
