@@ -112,6 +112,25 @@ fn clean(s: &str) -> String {
 fn invalid() -> io::Error {
     io::Error::new(ErrorKind::InvalidData, "unexpected renderer response")
 }
+// A renderer cannot spontaneously change hit testing. Only a
+// host-requested reading trial can select one of the two presets.
+fn expected_zoom(current: f32, reported: f32, reading: bool) -> bool {
+    reported == current || (reading && current == 1. && matches!(reported, 1.1 | 1.5))
+}
+
+#[test]
+fn only_an_explicit_reading_trial_may_select_a_preset() {
+    for zoom in [0.25, 1.1, 1.5, 5.] {
+        assert!(!expected_zoom(1., zoom, false));
+        assert!(expected_zoom(zoom, zoom, false));
+        assert!(!expected_zoom(zoom, 1., true));
+    }
+    assert!(expected_zoom(1., 1.1, true));
+    assert!(expected_zoom(1., 1.5, true));
+    assert!(!expected_zoom(1., 1.2, true));
+    assert!(!expected_zoom(1.1, 1.5, true));
+}
+
 fn crashed(e: &io::Error) -> bool {
     matches!(
         e.kind(),
@@ -128,6 +147,7 @@ pub(super) struct Session {
     source: Source,
     settings: Settings,
     recovered: bool,
+    pub(super) zoom: f32,
     pub(super) pending: bool,
     pub(super) find: Option<lode_ipc::FindCount>,
     pub(super) title: String,
@@ -141,6 +161,7 @@ impl Session {
             source,
             settings,
             recovered: false,
+            zoom: 1.,
             title: String::new(),
             pending: false,
             find: None,
@@ -167,6 +188,7 @@ impl Session {
             ..
         } = self.settings;
         let msg = Message::Open {
+            zoom: self.zoom,
             remote: self.settings.remote && self.source.local.is_none(),
             container: None,
             ancestors: vec![],
@@ -186,7 +208,7 @@ impl Session {
         if events && let Some(id) = self.renderer_id() {
             eprintln!("renderer pid: {id}");
         }
-        self.update(reply, false)
+        self.update(reply, false, false)
     }
     fn recover(&mut self, e: io::Error) -> io::Result<()> {
         self.children = Default::default();
@@ -204,8 +226,9 @@ impl Session {
             .ok_or_else(invalid)?
             .request(&self.source.url, (cmd, vec![]))
     }
-    fn update(&mut self, reply: Message, user_click: bool) -> io::Result<()> {
+    fn update(&mut self, reply: Message, user_click: bool, reading: bool) -> io::Result<()> {
         let Message::Update {
+            zoom,
             find,
             title,
             events,
@@ -217,6 +240,9 @@ impl Session {
         else {
             return Err(invalid());
         };
+        if !expected_zoom(self.zoom, zoom, reading) {
+            return Err(invalid());
+        }
         let current = Url::parse(&url).map_err(|_| invalid())?;
         if self.source.local.is_some() {
             if self.source.url != current {
@@ -225,6 +251,7 @@ impl Session {
         } else if !network::allowed(&current) || current.origin() != self.source.url.origin() {
             return Err(invalid());
         }
+        self.zoom = zoom;
         if user_click
             && let Some(link) = link
             && let Ok(url) = Url::parse(&link)
@@ -237,10 +264,12 @@ impl Session {
         }
         self.source.url = current;
         if self.settings.remote && self.source.local.is_none() {
+            let scale = self.scale();
             self.children.sync(
                 self.site.as_mut().ok_or_else(invalid)?,
                 &self.source.url,
                 &self.settings,
+                scale,
             )?;
         }
         let title = clean(&title);
@@ -263,9 +292,32 @@ impl Session {
         }
         Ok(())
     }
+    pub(super) fn scale(&self) -> f32 {
+        self.settings.size.scale.clamp(0.25, 8.) * self.zoom
+    }
+    pub(super) fn accepts_zoom(&self, zoom: f32) -> bool {
+        !self.settings.full
+            && (0.25..=5.).contains(&zoom)
+            && (0.25..=8.).contains(&(self.settings.size.scale.clamp(0.25, 8.) * zoom))
+    }
     pub(super) fn step(&mut self, cmd: Message) -> io::Result<()> {
+        let reading = matches!(cmd, Message::FitReading);
+        // Embedded Views receive a single combined scale, bounded by
+        // ViewConfig. Decline a step that they cannot reproduce exactly.
+        if reading && (self.zoom != 1. || !self.accepts_zoom(1.5)) {
+            return Ok(());
+        }
+        if let Message::Zoom(zoom) = cmd {
+            if !self.accepts_zoom(zoom) {
+                return Err(io::Error::new(ErrorKind::InvalidInput, "invalid zoom"));
+            }
+            self.zoom = zoom;
+        }
         if let Message::Resize(size) = cmd {
             size.bytes()?;
+            if !(0.25..=8.).contains(&(size.scale.clamp(0.25, 8.) * self.zoom)) {
+                return Err(io::Error::new(ErrorKind::InvalidInput, "invalid scale"));
+            }
             self.settings.size = size;
         }
         let cmd = if let Message::Input(ref event) = cmd
@@ -296,7 +348,7 @@ impl Session {
         // or the immutable local page supplied by the caller.
         if let Err(e) = self
             .request(cmd)
-            .and_then(|(msg, _)| self.update(msg, user_click))
+            .and_then(|(msg, _)| self.update(msg, user_click, reading))
         {
             self.recover(e)?;
         }

@@ -840,7 +840,7 @@ pub(crate) fn blit(
 const ZOOM_STEP: f32 = 1.1;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum ZoomCommand {
+pub(crate) enum ZoomCommand {
     In,
     Out,
     Reset,
@@ -849,7 +849,7 @@ enum ZoomCommand {
 impl ZoomCommand {
     /// The zoom after the command; values within 1% of 1.0 snap to 1.0 so the steps return
     /// to exactly 100%. The engine clamps to its limits.
-    fn apply(self, zoom: f32) -> f32 {
+    pub(crate) fn apply(self, zoom: f32) -> f32 {
         let next = match self {
             ZoomCommand::In => zoom * ZOOM_STEP,
             ZoomCommand::Out => zoom / ZOOM_STEP,
@@ -860,7 +860,7 @@ impl ZoomCommand {
 }
 
 /// Ctrl+= or Ctrl++ (zoom in), Ctrl+- (out), Ctrl+0 (reset), without Alt.
-fn zoom_command(key: &str, ctrl: bool, alt: bool) -> Option<ZoomCommand> {
+pub(crate) fn zoom_command(key: &str, ctrl: bool, alt: bool) -> Option<ZoomCommand> {
     if !ctrl || alt {
         return None;
     }

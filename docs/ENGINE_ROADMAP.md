@@ -2512,8 +2512,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   scale factor, so layout, `@media` (`width`, `resolution`), `vw`/`vh`, `srcset` density, raster and hit testing all use the effective scale and text is laid
   out again, not scaled. API coordinates are CSS px of the zoomed layout. The page scroll keeps its fraction of the document height; container
   offsets keep their CSS px and are clamped. The shell maps Ctrl+= / Ctrl++ / Ctrl+- (steps of 1.1) and Ctrl+0.
-  F9 in the ordinary window and `--readable` for viewport PNGs call
+  F9 in either window and `--readable` for viewport PNGs call
   [`View::fit_reading`](../crates/lodestone/src/reading.rs).
+  In isolated windows zoom survives reload and is limited to a combined scale of 0.25 to 8.
   Not supported: text-only zoom,
   per-site memory, pinch zoom, animation.
   (minimal scope; see [ENGINE_ARCHITECTURE.md](ENGINE_ARCHITECTURE.md))
