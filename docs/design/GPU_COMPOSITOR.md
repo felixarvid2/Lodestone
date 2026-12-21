@@ -507,7 +507,8 @@ comes out of system memory.
    fixed, sticky or scroll layer can pass under needs that layer at the offset drawn: blend on
    the GPU, or rasterize the group per offset as a layer of its own.
 4. **GPU rasterization** of the display list (the Vello question in COMPETITIVE_ENGINE_PLAN.md),
-   checked against tiny-skia with the same reference frames.
+   starting **after M5** with the [`vello_gpu` evaluation](GPU_RASTER_GATE.md). Compare it
+   with tiny-skia using the same tile plan, cache and reference frames.
 
 ## Transform and opacity animation
 

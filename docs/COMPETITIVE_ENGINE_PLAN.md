@@ -1,6 +1,6 @@
 # Plan: from today's engine to an engine that competes with Chromium
 
-Last updated: 2026-12-17
+Last updated: 2026-12-21
 
 Status: **Proposed**. Nothing in this document is a decision. Where it proposes to change a
 recorded decision (D1 to D15), the change takes effect only when a new entry is added to
@@ -117,7 +117,7 @@ first version of this table, from 2026-12-07, is in the git history).
 | JavaScript | **Partial, off by default.** Boa (D11); classic and module scripts with CSP, SRI and CORS; core DOM and events, timers, fetch and XHR, storage, observers, custom elements, canvas 2D, in-memory IndexedDB; both M4 application tests pass. Classic dedicated blob workers only. No WebSocket, shadow DOM or WebAssembly | [design/JS_GATE.md](design/JS_GATE.md) |
 | Animation | CSS transitions and `@keyframes`, registered variables, `requestAnimationFrame`, Web Animations effects, compositor transform and opacity layers | |
 | SVG, MathML, canvas, media | SVG as images (bounded, `lode-svg`); canvas 2D; MathML parsed only; no audio or video | |
-| GPU | None | D13 accepted, not started |
+| GPU (updated 2026-12-21) | wgpu composites CPU-rasterised tiles and scrolls off the main thread | [D13 compositor and hardware results](design/GPU_COMPOSITOR.md#on-a-hardware-gpu) |
 | Process model | Linux shell opt-in renderer and HTTP service, seccomp and optional Landlock, one network origin per renderer | [D12 prototype](design/RENDERER_ISOLATION.md) |
 | Accessibility, developer tools, automation, printing | None | |
 | Platforms | Linux in CI; a winit and softbuffer test shell | `lode-shell` |
@@ -126,7 +126,7 @@ first version of this table, from 2026-12-07, is in the git history).
 
 Summary: the static rendering pipeline is unusually broad for its age, and scripting now covers
 TodoMVC-style applications. Most of what makes a browser engine hard is still ahead: script
-performance, incremental layout, GPU compositing, isolation, media, and the long tail of web
+performance, incremental layout, GPU rasterisation, isolation, media, and the long tail of web
 APIs.
 
 The inventory of what is missing, grouped the way section 7 handles it:
@@ -140,7 +140,7 @@ The inventory of what is missing, grouped the way section 7 handles it:
 - **CSS**: transitions, animations, Web Animations, 3D transforms, writing modes, CSSOM,
   fragmentation and print, scroll snap, anchor positioning, view transitions and the rest of
   Baseline.
-- **Graphics**: property trees, layers, a compositor, GPU rasterisation, SVG, canvas, WebGL and
+- **Graphics**: property trees, wider compositor coverage, GPU rasterisation, SVG, canvas, WebGL and
   WebGPU, image formats (animated images, AVIF), colour management.
 - **Media**: audio and video elements, codecs, media source extensions, Web Audio, capture, WebRTC.
 - **Network**: HTTP/2 and HTTP/3, a disk cache, the full Fetch model, WebSocket, service workers,
@@ -240,11 +240,16 @@ anticipates this ("the `Fetcher` trait lets a second transport be added").
 
 ### 5.4 Rendering backend (D4, D13)
 
-D13 chooses wgpu and keeps tiny-skia as the reference. Still open: how vector content is
-rasterised on the GPU. Two candidates to evaluate in a gate like D11's: Lodestone's own tile
-rasteriser on wgpu, or a GPU vector renderer from the same Linebender family as skrifa and fontique
-(Vello; check its maturity and licence at the time). Criteria: MotionMark-style throughput, text
-quality, memory, and whether output can be made deterministic enough for reftests.
+D13 keeps tiny-skia as the CPU fallback and reftest reference. M5 uses it to rasterise tiles
+and wgpu to composite them. **After M5**, evaluate Linebender's `vello_gpu` first. It processes
+paths on the CPU and rasterises on the GPU without requiring compute shaders, which suits the
+compositor's low-power adapter policy. The original `vello` compute renderer is experimental.
+
+Use a [gate like D11's](design/GPU_RASTER_GATE.md) once a published `vello_gpu` release
+supports the compositor's wgpu version. Compare MotionMark-style throughput, scrolling, text
+quality, memory, reftest determinism and safe fallback against the existing pipeline. Review
+dependencies under D9. Consider a tile rasteriser of our own on wgpu if a measured bottleneck
+remains and `vello_gpu` cannot address it. Record the decision before adopting a backend.
 
 ### 5.5 Fonts (D5)
 
@@ -342,7 +347,8 @@ Existing crates keep their roles. New ones are added when the workstream that ne
 
 ### 6.3 The frame pipeline
 
-Today: parse, cascade, full layout, display list, CPU raster of the viewport, all on one thread.
+Today the CPU path paints the viewport with tiny-skia. In GPU mode the view commits a display
+list to the compositor, which schedules CPU tile rasterisation and presents through wgpu.
 
 Target, with the thread that owns each stage:
 
@@ -355,7 +361,7 @@ Target, with the thread that owns each stage:
 | Pre-paint | Main | Transforms, clips, effects and scroll offsets live in separate trees, so changing one of them needs no layout and no repaint |
 | Paint | Main | A display list divided into chunks keyed by those trees; unchanged chunks are reused |
 | Commit | Main to compositor | A cheap, atomic hand-over; the main thread is free afterwards |
-| Layerise, raster | Compositor and GPU process | Tiles are rasterised on the GPU ahead of scrolling |
+| Layerise, raster | Compositor, raster workers and GPU process | Prepare tiles ahead of scrolling, using GPU rasterisation only if it passes the gate in section 5.4 |
 | Composite, present | Compositor and GPU process | Scrolling, pinch zoom and compositor-driven animations run at display rate even when the main thread is busy |
 
 The two properties users feel are both in this table: scrolling that never waits for script, and
@@ -540,7 +546,7 @@ Exit test: every `css/*` WPT directory for a Baseline module at 95 percent.
 2. Colour fonts: COLR versions 0 and 1, bitmap and SVG-in-OpenType glyphs, emoji presentation
    selection and sequences.
 3. Text quality: subpixel positioning, hinting policy per platform, gamma-correct blending, LCD
-   antialiasing where the platform uses it. Text on the GPU through a glyph atlas (W8).
+   antialiasing where the platform uses it. Evaluate glyph atlas quality and memory in W8.
 4. Line breaking and justification per language: `line-break`, `word-break`, hyphenation with
    dictionaries, justification for CJK and Arabic (kashida), `text-wrap: pretty`, `hanging-punctuation`,
    `text-spacing-trim`.
@@ -563,9 +569,8 @@ international layout tests at 95 percent; side-by-side text rendering review per
    rebuilding anything. This lands on the CPU backend first, so reftests cover it.
 2. **Frame scheduling**: a frame clock tied to the display's refresh, `requestAnimationFrame`,
    damage tracking, and the commit step. Prerequisite for all animation.
-3. **GPU backend (phase E, D13)**: the gate of section 5.4, then tiled rasterisation, a glyph
-   atlas, image upload and caching, gradients, clips and filters as shaders. Reftests compare the
-   GPU and CPU backends within a tolerance, as D13 says.
+3. **GPU compositing (phase E, D13)** uses CPU-rasterised tiles, texture upload and caching.
+   Compare composited frames with tiny-skia within the existing reftest tolerances.
 4. **Compositor thread**: layers chosen from the trees, scrolling and pinch zoom off the main
    thread, compositor-driven animations, checkerboarding policy, input handled on the compositor
    when no listener can cancel it.
@@ -583,6 +588,10 @@ international layout tests at 95 percent; side-by-side text rendering review per
    WebGL needs shader translation and validation, which is the security-critical part.
 10. **Video frames** in the compositor (with W9), HDR and wide colour output where the platform
     supports it.
+
+After M5, run the [section 5.4 gate](design/GPU_RASTER_GATE.md) independently of stages 5 to 10.
+Exercise text, images, gradients, clips and filters on the same display lists as tiny-skia.
+If the candidate passes, propose GPU rasterisation as an opt-in path.
 
 Exit tests: M5, scrolling at display rate on the corpus while script runs; M8, WebGL and WebGPU
 conformance suites and the canvas WPT directory at 95 percent; M10, MotionMark within 1.5 times.
@@ -806,9 +815,10 @@ W4 JS-1 wiring --> W4 bindings --> W5 tier 1 --> M4 --> W5 tier 2 --> M7
 W11 threat model --> W11 process split --> W11 sandbox --> M5 --> site isolation --> M9
                             |
                             +--> W10 network service --> HTTP/2, HTTP/3, service workers
-W8 display list trees --> W8 frame clock --> W8 GPU backend --> compositor --> GPU process
+W8 display list trees --> W8 frame clock --> W8 compositing --> compositor --> GPU process
                                                     |
                                                     +--> canvas, WebGL, WebGPU, video --> M8
+M5 + shared wgpu version --> W8 GPU rasterisation gate --> backend decision
 W7 system fonts --> platform ports (W15) --> W13 bridges --> M9
 W4 JS-2 gate --> engine decision --> tiers --> M10
 ```

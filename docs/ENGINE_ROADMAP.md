@@ -2,7 +2,7 @@
 
 ## Status
 
-Last updated: 2026-12-20
+Last updated: 2026-12-21
 
 - **M1 (minimal pipeline)** is functionally complete. Most of the scope of **M2 (static web)**
   and **M3 (interactive static web)** in [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md) is implemented.
@@ -2866,6 +2866,10 @@ Next, in order (the milestone each item serves in brackets):
 5. The remaining phase 6 gaps: HTTP `Content-Type` charsets, clipboard and download handling in
    the shell.
 6. Ferrite integration (phase 8, D14) as an opt-in engine, once approved (M6).
+
+After M5, independently of Ferrite, [evaluate `vello_gpu`](design/GPU_RASTER_GATE.md)
+when it supports the compositor's wgpu version. Compare it with the current combination of
+tiny-skia rasterization and GPU compositing.
 
 ### Web platform part 23
 
