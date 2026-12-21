@@ -1084,7 +1084,9 @@ fn hostile_frame_ancestors_policies_fail_closed_and_stay_bounded() {
         is(&v.render(), 50, 50, RED)
     };
     // More sources than the cap, a header over its size cap, too many directives: blocked.
-    let many: Vec<String> = (0..100).map(|i| format!("h{i}.test")).collect();
+    let many: Vec<String> = (0..lode_net::csp::MAX_SOURCES)
+        .map(|i| format!("h{i}.test"))
+        .collect();
     assert!(!shown(&format!(
         "frame-ancestors {} a.test",
         many.join(" ")
