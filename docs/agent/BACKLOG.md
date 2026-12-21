@@ -2737,9 +2737,9 @@ for. Each core keeps the security decision (CSP, CORS, SRI, origins, cookies, na
   `&#10;` shifts the lines after it); a
   line-1 value left of column 33 is not located. In a located handler, `import()` resolves
   against the document base even when compiled from a module frame (spec behaviour).
-  From the review of the document positions: the padding is safe only while Boa's `annex-b`
-  feature is off (HTML-like comments). With it on, an unpadded script starting with `-->` is a
-  SyntaxError but the padded one reads it as a comment; pad differently or not at all then.
+  From the review of the document positions: Boa's `annex-b` feature (HTML-like comments) is
+  on since M6, so an unpadded script starting with `-->` is a SyntaxError but a padded one
+  (after a line feed) reads it as a comment, as browsers do for the start of a script.
   (A located handler is unaffected either way: `Function` parses its body after a line feed
   too, and a line-1 body with only spaces in front fails and falls back.)
 - [x] (claude session) Provide bounded binary request bodies for `FormData` file parts in the

@@ -15,7 +15,9 @@ are wired into `lodestone` behind an opt-in flag (see "Wired in (D16)" below).
 - Dependency: `boa_engine` **0.22.0** (the newest 0.x on crates.io; licence `Unlicense OR MIT`,
   so MIT is taken), `default-features = false`. The defaults (`float16`, `xsum`, `temporal`) are off;
   everything below ran without them, so `Date` works at its basic level but there is no `Temporal`.
-  The `intl*` features are off too (no `Intl`). Dev-dependency for the benchmark example only:
+  The `intl*` features are off too (no `Intl`). `annex-b` is on since M6: real sites call
+  `substr`, `escape`/`unescape`, `trimLeft` and the like, which exist only with it (test262: 1,004
+  more passes, the same 27 crashes). Dev-dependency for the benchmark example only:
   `boa_gc` 0.22.0 (already in the tree, for the `Trace` derive).
 - API (`src/lib.rs`): `JsContext::new(Limits)`, `JsContext::eval(&str) -> Result<Value, JsError>`.
   `Value` is plain Rust data; no engine handle leaves the crate. Errors: `SourceTooLarge`,

@@ -19,8 +19,10 @@ workspace = true
 
 [dependencies]
 # Newest 0.x on crates.io at the time of the gate (D11). The default features (float16, xsum,
-# temporal) are off: the gate needs only the core language. See docs/design/JS_GATE.md.
-boa_engine = { version = "0.22.0", default-features = false }
+# temporal) are off: the gate needs only the core language. `annex-b` (web-legacy built-ins such
+# as `substr` and `escape`, HTML-like comments) is on, as in every browser. See
+# docs/design/JS_GATE.md.
+boa_engine = { version = "0.22.0", default-features = false, features = ["annex-b"] }
 # The `Trace`/`Finalize` derives of the wrapper layer and `WeakGc` (same version Boa pulls in).
 boa_gc = "0.22.0"
 # The DOM the wrapper layer binds to (phase 7 groundwork; see docs/design/JS_GATE.md).
