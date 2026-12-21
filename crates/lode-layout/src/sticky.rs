@@ -518,6 +518,29 @@ fn blocks_deferral(b: &LayoutBox) -> bool {
         || b.style.position == Position::Fixed
 }
 
+/// The containing block a scroll container gives the sticky boxes it holds: its scrollable
+/// overflow less its padding (no less than its content box), where its content is scrolled to
+/// in `tree` (`LayoutTree::scroll_offsets`), so that a sticky box directly in it sticks all the
+/// way through its scroll, as in browsers.
+fn scroller_block(b: &LayoutBox, frame: Point, tree: &LayoutTree) -> Rect {
+    let d = placed(b, frame);
+    let offset = b
+        .node
+        .and_then(|n| tree.scroll_offsets.get(&n).copied())
+        .unwrap_or_default();
+    let Some(area) = crate::scrollable_area(b, frame, offset) else {
+        return d.content;
+    };
+    let p = d.padding;
+    let (x, y) = (finite(area.x + p.left), finite(area.y + p.top));
+    Rect {
+        x,
+        y,
+        width: finite(area.width - p.left - p.right).max(d.content.width),
+        height: finite(area.height - p.top - p.bottom).max(d.content.height),
+    }
+}
+
 fn project(
     tree: &LayoutTree,
     scroll: Point,
@@ -600,9 +623,13 @@ fn project(
             b.marker = None;
             continue;
         }
-        let content = placed(b, frame).content;
-        let own = content_origin(b, frame);
         let scroller = is_scroll_container(b);
+        let content = if scroller {
+            scroller_block(b, frame, tree)
+        } else {
+            placed(b, frame).content
+        };
+        let own = content_origin(b, frame);
         let port = if scroller {
             placed(b, frame).padding_box()
         } else {

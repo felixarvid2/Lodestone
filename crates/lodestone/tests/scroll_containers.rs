@@ -613,6 +613,33 @@ fn a_scrollable_box_inside_another_is_a_scroll_group_in_it() {
     assert_eq!(offset(&mut v, "b"), Some((0.0, 60.0)));
 }
 
+/// A sticky box directly in a scroll container sticks all the way through its scroll: its
+/// containing block is the container's scrollable overflow, not its content box. So whether
+/// the box is a scroll layer (painted unscrolled) or scrolled by the tree (it holds the focus).
+#[test]
+fn a_sticky_box_directly_in_a_scroll_container_sticks_through_its_scroll() {
+    for focus in [false, true] {
+        let mut v = view(
+            "<body style='margin:0'><div id=b style='overflow:auto;height:60px'>\
+             <div id=head style='position:sticky;top:0;height:20px;background:#f00'></div>\
+             <input id=i style='display:block;height:20px;border:0;padding:0'>\
+             <div style='height:400px;background:#00f'></div></div></body>",
+        );
+        if focus {
+            press(&mut v, Key::Tab);
+            assert_eq!(v.focused_id().as_deref(), Some("i"));
+        }
+        let b = handle(&mut v, "b").index();
+        let layered = scroll_groups(&mut v).iter().any(|&(n, _)| n == b);
+        assert_eq!(layered, !focus);
+        wheel(&mut v, 50.0, 30.0, 0.0, 200.0);
+        assert_eq!(offset(&mut v, "b"), Some((0.0, 200.0)));
+        assert_eq!(px(&v.render(), 50, 10), RED, "focus: {focus}");
+        assert_eq!(hit(&v, 50.0, 10.0), "head", "focus: {focus}");
+        assert_eq!(px(&v.render(), 50, 40), BLUE, "focus: {focus}");
+    }
+}
+
 /// A sticky header in a box the user scrolls is painted in a sticky group inside the box's
 /// scroll group, placed for the box's offset: shown and hit at the top of the box once the
 /// box is scrolled past it, and back in flow when scrolled back.
