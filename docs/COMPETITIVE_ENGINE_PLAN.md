@@ -754,8 +754,8 @@ has an exit test on several axes.
 | M2 | Static web | Real static pages load over HTTPS with stylesheets, images and fonts (largely reached; see ENGINE_ROADMAP phase 6) |
 | M3 | Interactive static web | Links, forms, focus and scrolling work (largely reached) |
 | M4 | Scripted basics | TodoMVC-style applications; tier 1 APIs; test262 run in CI; WPT run through WebDriver with a recorded baseline |
-| M5 | Modern sites | News, documentation and shop sites work with scripts in a sandboxed renderer on Linux; incremental layout; transitions and animations; inline SVG; GPU compositing with off-thread scrolling; site corpus (100 pages) at 80 percent usable |
-| M6 | Ferrite beta | Everyday opt-in engine in Ferrite (D14) |
+| M5 | Modern sites | **Reached 2026-12-21** on Linux ([M5 verification](M5_VERIFICATION.md), with its limits): news, documentation and shop sites work with scripts in a sandboxed renderer on Linux; incremental layout; transitions and animations; inline SVG; GPU compositing with off-thread scrolling; site corpus (100 pages) at 80 percent usable |
+| M6 | Ferrite beta | Everyday opt-in engine in Ferrite (D14): the eight gates of the [M6 exit test](M6_EXIT_TEST.md), among them 40 of 50 live sites usable with scripts in the sandbox, at most 1 renderer crash per 100 loads, everyday features (tabs, history, POST, cookies, downloads, clipboard), load within 3 times Chromium, a sandbox review and two weeks of use by the owner |
 | M7 | Application web | The major frameworks' applications work: workers, service workers, IndexedDB, WebSocket, shadow DOM and custom elements, editing; async network service with HTTP/2; WPT at 75 percent of all subtests; test262 at 90 percent; corpus (1000 pages) at 85 percent |
 | M8 | Graphics and media | Canvas, WebGL, WebGPU, WebAssembly, audio and video with adaptive streaming and hardware decoding, Web Audio; full SVG; HTTP/3; Windows and macOS builds with sandbox |
 | M9 | Daily driver | WPT at 90 percent and test262 at 95 percent; site isolation by default on all desktop platforms; external security audit passed; accessibility with screen readers; developer tools; WebRTC calls; corpus (10 000 pages) at 95 percent; Ferrite can offer Lodestone as its default engine with CEF as fallback |
@@ -775,7 +775,7 @@ These are horizons for planning, not commitments, and the later ones carry very 
 
 | Horizon | Milestones | Estimate from today | What dominates the uncertainty |
 |---|---|---|---|
-| 1 | M4 to M6 | M4 in January 2027, M5 from February to April 2027, M6 from April to June 2027 (was 9 to 12 months on 2026-12-07) | Incremental layout; the process split and sandbox; the GPU compositor; the owner's approval for Ferrite |
+| 1 | M4 to M6 | M5 reached on 2026-12-21 (estimated February to April 2027); M6 from April to June 2027, mostly gated by the owner's decision on Ferrite (was 9 to 12 months on 2026-12-07) | Incremental layout; the process split and sandbox; the GPU compositor; the owner's approval for Ferrite |
 | 2 | M7, M8 | Late 2027 to 2028 (was 2 to 3 years) | Breadth of APIs; media; second and third platform |
 | 3 | M9 | 2029 (was 3 to 5 years) | The compatibility long tail on real sites; the security audit; WebRTC |
 | 4 | M10, M11 | 2030 or later, with sustained capacity (was 5 to 8 years) | JavaScript performance (section 5.1); keeping up with a moving target |

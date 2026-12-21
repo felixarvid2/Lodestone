@@ -16,8 +16,8 @@ Last updated: 2026-12-20
   against measured floors. Whole-suite WPT coverage remains open.
 - Conformance: html5lib 1877 pass; WPT CSS reftest subset 871 of 1000 (CI floor 869).
 - Test results (2026-12-17, Linux x86_64, Rust 1.97, `cargo test --workspace` on `main` at `9eb3c29`): 6280 passed, 0 failed, 13 ignored. Per crate: lode-css 1008, lode-dom 76, lode-fuzz 45, lode-html 135, lode-image 16, lode-js 648, lode-layout 1165, lode-net 250, lode-paint 427, lode-shell 35, lode-svg 8, lode-text 74, lodestone 2393.
-- The pace so far and the timeline it gives (M5 from February to April 2027, M6 from April to
-  June 2027) are in [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md#pace-and-timeline).
+- M5 (modern sites) was reached on 2026-12-21 ([M5 verification](M5_VERIFICATION.md)). The pace
+  so far and the timeline it gives (M6 from April to June 2027) are in [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md#pace-and-timeline).
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
