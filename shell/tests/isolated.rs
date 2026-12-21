@@ -1422,6 +1422,35 @@ fn isolated_caret_is_a_host_command_and_respects_canceled_keys() {
     assert!(s.frame().unwrap().rgba == initial);
 }
 
+#[test]
+fn idle_timer_skips_a_bitmap_until_a_script_changes_the_page() {
+    use lode_ipc::Message;
+    let url = fixture(
+        r#"<title>idle</title><body style="margin:0;background:red">
+        <script>document.onclick = () => setTimeout(() => {
+            document.body.style.background = 'lime';
+        }, 200)</script>"#
+            .into(),
+    );
+    let mut tab = broker::Session::new(
+        broker::Source::remote(url, true).unwrap(),
+        history_settings(true),
+    )
+    .unwrap();
+    let red = tab.frame().unwrap();
+    tab.step(Message::Tick).unwrap();
+    assert!(tab.quiet);
+    press(&mut tab, 8., 8.);
+    let _ = tab.frame().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    tab.step(Message::Tick).unwrap();
+    assert!(!tab.quiet);
+    assert_ne!(red, tab.frame().unwrap());
+    assert_eq!(tab.title, "idle");
+    tab.step(Message::Tick).unwrap();
+    assert!(tab.quiet);
+}
+
 fn history_page(title: &str, href: &str) -> String {
     response(&format!(
         r#"<title>{title}</title><script>window.secret=42</script><body style="margin:0">

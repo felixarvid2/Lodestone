@@ -156,6 +156,7 @@ pub(super) struct Session {
     pub(super) find: Option<lode_ipc::FindCount>,
     pub(super) title: String,
     pub(super) next: Option<Duration>,
+    pub(super) quiet: bool,
 }
 impl Session {
     pub(super) fn new(source: Source, settings: Settings) -> io::Result<Self> {
@@ -178,6 +179,7 @@ impl Session {
             pending: false,
             find: None,
             next: None,
+            quiet: false,
         }
     }
     pub(super) fn renderer_id(&self) -> Option<u32> {
@@ -291,6 +293,7 @@ impl Session {
     }
     fn update(&mut self, reply: Message, user_click: bool, reading: bool) -> io::Result<()> {
         let Message::Update {
+            quiet,
             history,
             zoom,
             find,
@@ -308,6 +311,17 @@ impl Session {
             return Err(invalid());
         }
         let current = Url::parse(&url).map_err(|_| invalid())?;
+        // This is a presentation hint only. The broker always validates the
+        // reply, runs its timers and applies all changes to session state.
+        self.quiet = quiet
+            && !self.settings.remote
+            && !pending
+            && !self.pending
+            && link.is_none()
+            && self.source.url == current
+            && self.title == title
+            && self.find == find
+            && self.zoom == zoom;
         if self.source.local.is_some() {
             if self.source.url != current {
                 return Err(invalid());

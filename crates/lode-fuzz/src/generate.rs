@@ -2618,6 +2618,10 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
             vec![],
         ),
         19 => (Message::Zoom((1 + rng.below(20)) as f32 * 0.25), vec![]),
+        9 if rng.below(2) == 0 => {
+            // Bare metadata also exercises omitted optional fields.
+            return br#"{"Update":{"quiet":true,"zoom":1,"title":"","events":"","pending":false,"url":"https://owner.example/"}}"#.to_vec();
+        }
         17 => (
             Message::Find(lode_ipc::Find::Set {
                 query: "Lodestone".repeat(rng.below(29) as usize),

@@ -91,6 +91,39 @@ On Linux with Python 3.9+ and pidfds it also terminates one of two renderers
 repeatedly and checks the notice, all three reload controls, closing from
 the notice and retained state in the other tab.
 
+## Input latency
+
+Without remote frames, foreground tabs may process up to eight already
+queued mouse moves, text events and non-Enter key events in order before
+asking for another bitmap. After eight milliseconds the broker stops
+taking extra events. An exchange in progress still has its ordinary
+deadline. No click, wheel, leave, navigation or other command is folded
+into a batch. Remote frame hit testing still gets an intermediate
+composition for every delivered event.
+
+The renderer reports a quiet pump when the View needs no frame and
+emitted no events. Only a timer poll on an unchanged, non-remote tab
+with no pending resources may skip the bitmap transfer. The host still
+processes replies and timers. A missing hint requests normal painting.
+The window also skips another presentation of identical pixels if
+the tab controls and address are unchanged. Resize and system redraw
+requests still repaint.
+
+`python3 shell/tests/isolated_input.py target/release/lode-shell` measures
+100 key presses after 160 mouse moves each on a scripted local page at
+1280 × 800. It uses the X11 tools above, reports median, p95 and maximum
+time from the key command to an observable native title change, and fails
+if p95 exceeds 200 ms or the title does not update within three seconds.
+The test includes X11 command and scheduling overhead. It is an offline
+regression check. Live-site tasks require separate measurements.
+
+Run `python3 shell/tests/isolated_navigation.py target/release/lode-shell`
+on Linux with procfs and the same X11 tools. It counts host reads over
+one idle second, checks that they total less than one full bitmap,
+then exercises location, search cancellation, two loopback origins,
+back, forward, reload, zoom, find and keyboard isolation. No search
+query is submitted.
+
 ## Location and history in isolated windows
 
 Ctrl+L opens a separate native location window. Its local View uses fixed
@@ -171,7 +204,10 @@ syscall filter applies even when the kernel lacks Landlock.
 - One outstanding exchange per child, 1024 fetch requests per renderer,
   10 seconds for a handshake, 30 seconds for a command including nested
   fetches. Each tab queues up to 64 commands and one pending bitmap.
-  Saturated input may be dropped. The View channel holds one command and
+  Consecutive pending pointer moves or consecutive resizes use one slot
+  with the latest sample. Any intervening command ends the run. When
+  saturated the queue can still replace the last matching sample. Other
+  excess input may be dropped. The View channel holds one command and
   the reply channel up to eight messages. The parent clamps scheduled
   wakeups to 1–60000 ms and polls remote loads at least every 50 ms when
   idle. The window uses a 16 ms minimum timer interval.

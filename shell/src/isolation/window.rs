@@ -236,9 +236,18 @@ impl ApplicationHandler<()> for App {
             }
             if i == self.tabs.active {
                 if let Some(u) = update {
-                    self.frame = Some(u.frame);
+                    // Moving over static content and releasing a key can leave
+                    // every pixel unchanged. Still report find results and
+                    // navigation, and honor host-initiated redraws and resizes.
                     self.find.report(u.find);
-                    redraw = true;
+                    if redraw
+                        || self.chrome.is_none()
+                        || self.location.address != tab.url
+                        || self.frame.as_ref() != Some(&u.frame)
+                    {
+                        self.frame = Some(u.frame);
+                        redraw = true;
+                    }
                 } else if tab.failed.is_some() && tab.failed != failed {
                     self.frame = None;
                     self.pressed = None;

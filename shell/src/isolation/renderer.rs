@@ -512,6 +512,7 @@ impl Page {
             _ => return Err("unexpected command".into()),
         }
         let status = self.view.pump(Instant::now());
+        let mut quiet = !status.wants_frame;
         let link = self.lock.link.lock().unwrap().take();
         let mut events = if reading {
             format!("reading zoom: {}\n", self.view.zoom())
@@ -528,6 +529,7 @@ impl Page {
             if events.len() >= 4096 {
                 continue;
             }
+            quiet = false;
             let line = match e {
                 ViewEvent::Console { level, message } => format!("console.{level:?}: {message}"),
                 ViewEvent::ScriptError { message } => format!("script error: {message}"),
@@ -552,6 +554,7 @@ impl Page {
         });
         Ok((
             Message::Update {
+                quiet,
                 history: self
                     .view
                     .history_position()

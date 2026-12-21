@@ -185,6 +185,9 @@ pub enum Message {
     Update {
         /// Current zero-based index and length, never an allocation size.
         history: Option<(u32, u32)>,
+        /// A pump with no new pixels or events. Absence requests a normal frame.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        quiet: bool,
         zoom: f32,
         find: Option<FindCount>,
         title: String,
@@ -513,6 +516,7 @@ fn find_queries_and_reports_have_bounds() {
     assert!(set("x".into()).check(1).is_err());
     let report = |active, total| Message::Update {
         history: Some((0, 1)),
+        quiet: false,
         zoom: 1.,
         find: Some((active, total)),
         title: String::new(),
