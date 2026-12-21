@@ -21,9 +21,29 @@ fn blank() -> Source {
 
 #[derive(Default)]
 struct Mailbox {
-    latest: Mutex<Option<Result<Update, String>>>,
+    latest: Mutex<Option<Result<Update, Stopped>>>,
     background: AtomicBool,
     closed: AtomicBool,
+}
+
+struct Stopped {
+    error: std::io::Error,
+    generation: u64,
+    address: String,
+}
+
+fn wait_for_restart(
+    rx: &mpsc::Receiver<Command>,
+    generation: u64,
+) -> Option<(lode_ipc::Size, Option<lodestone::Url>)> {
+    rx.iter().find_map(|cmd| match cmd {
+        Command::Restart {
+            generation: id,
+            size,
+            url,
+        } if id == generation => Some((size, url)),
+        _ => None,
+    })
 }
 
 pub(super) struct Tab {
@@ -33,7 +53,7 @@ pub(super) struct Tab {
     worker: JoinHandle<()>,
     pub(super) title: String,
     pub(super) url: String,
-    pub(super) failed: bool,
+    pub(super) failed: Option<u64>,
 }
 
 impl Tab {
@@ -48,8 +68,7 @@ impl Tab {
         let worker = std::thread::Builder::new()
             .name("lode-broker".into())
             .spawn(move || {
-                let drive = || -> std::io::Result<()> {
-                    let mut session = Session::new(source, settings)?;
+                let drive = |session: &mut Session| -> std::io::Result<()> {
                     while !shared.closed.load(Ordering::Acquire) {
                         let background = shared.background.load(Ordering::Acquire);
                         if !background {
@@ -84,13 +103,35 @@ impl Tab {
                         if shared.closed.load(Ordering::Acquire) {
                             break;
                         }
-                        apply(&mut session, cmd)?;
+                        apply(session, cmd)?;
                     }
                     Ok(())
                 };
-                if let Err(e) = drive() {
-                    *shared.latest.lock().unwrap() = Some(Err(e.to_string()));
-                    let _ = wake.send_event(());
+                let mut session = Session::unstarted(source, settings);
+                let mut opened = session.start();
+                let mut generation = 0;
+                while !shared.closed.load(Ordering::Acquire) {
+                    let result = opened.and_then(|_| drive(&mut session));
+                    let Err(error) = result else { break };
+                    session.stop();
+                    generation += 1;
+                    *shared.latest.lock().unwrap() = Some(Err(Stopped {
+                        error,
+                        generation,
+                        address: session.address().to_owned(),
+                    }));
+                    if wake.send_event(()).is_err() {
+                        break;
+                    }
+                    // Old input and even a queued F5 predate the error page.
+                    // Only the window that received this notice can resume.
+                    let Some((size, url)) = wait_for_restart(&rx, generation) else {
+                        break;
+                    };
+                    if shared.closed.load(Ordering::Acquire) {
+                        break;
+                    }
+                    opened = session.restart(size, url);
                 }
             })?;
         Ok(Self {
@@ -100,7 +141,7 @@ impl Tab {
             worker,
             title: "Loading…".into(),
             url: String::new(),
-            failed: false,
+            failed: None,
         })
     }
 
@@ -121,13 +162,18 @@ impl Tab {
             Ok(u) => {
                 self.title.clone_from(&u.title);
                 self.url.clone_from(&u.url);
+                self.failed = None;
                 Some(u)
             }
-            Err(error) => {
+            Err(Stopped {
+                error,
+                address,
+                generation,
+            }) => {
                 eprintln!("Tab stopped: {error}");
                 self.title = "Tab stopped".into();
-                self.url.clear();
-                self.failed = true;
+                self.url = address;
+                self.failed = Some(generation);
                 None
             }
         }
@@ -167,7 +213,22 @@ impl Tabs {
         &self.items[self.active]
     }
     pub(super) fn send(&self, command: Command) {
-        let _ = self.current().tx.try_send(command);
+        let tab = self.current();
+        let command = if let Some(generation) = tab.failed {
+            let url = match command {
+                Command::Reload => None,
+                Command::Navigate(url) => Some(url),
+                _ => return,
+            };
+            Command::Restart {
+                generation,
+                size: self.settings.size,
+                url,
+            }
+        } else {
+            command
+        };
+        let _ = tab.tx.try_send(command);
     }
     pub(super) fn create(&mut self) -> std::io::Result<Option<usize>> {
         // Count retiring workers until their renderer and service are reaped.
@@ -233,6 +294,7 @@ impl Drop for Tabs {
 fn apply(session: &mut Session, cmd: Command) -> std::io::Result<()> {
     match cmd {
         Command::Refresh => {}
+        Command::Restart { .. } => {}
         Command::Reload => session.start()?,
         Command::Navigate(url) => session.navigate(url)?,
         Command::Traverse(forward) => session.traverse(forward)?,
@@ -257,6 +319,32 @@ fn apply(session: &mut Session, cmd: Command) -> std::io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn retry_requires_the_current_error_page() {
+    let (tx, rx) = mpsc::sync_channel(4);
+    let size = lode_ipc::Size {
+        width: 400,
+        height: 300,
+        scale: 1.,
+    };
+    tx.send(Command::Reload).unwrap();
+    tx.send(Command::Send(Message::Tick)).unwrap();
+    tx.send(Command::Restart {
+        generation: 1,
+        size,
+        url: None,
+    })
+    .unwrap();
+    tx.send(Command::Restart {
+        generation: 2,
+        size,
+        url: None,
+    })
+    .unwrap();
+    drop(tx);
+    assert_eq!(wait_for_restart(&rx, 2), Some((size, None)));
+    assert!(wait_for_restart(&rx, 2).is_none());
+}
 #[test]
 fn closing_a_neighbor_keeps_the_same_page_selected() {
     assert_eq!(after_close(1, 0, 3), 0);

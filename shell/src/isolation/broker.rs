@@ -159,7 +159,14 @@ pub(super) struct Session {
 }
 impl Session {
     pub(super) fn new(source: Source, settings: Settings) -> io::Result<Self> {
-        let mut s = Self {
+        let mut s = Self::unstarted(source, settings);
+        if let Err(e) = s.start() {
+            s.recover(e)?;
+        }
+        Ok(s)
+    }
+    pub(super) fn unstarted(source: Source, settings: Settings) -> Self {
+        Self {
             children: Default::default(),
             site: None,
             source,
@@ -171,11 +178,7 @@ impl Session {
             pending: false,
             find: None,
             next: None,
-        };
-        if let Err(e) = s.start() {
-            s.recover(e)?;
         }
-        Ok(s)
     }
     pub(super) fn renderer_id(&self) -> Option<u32> {
         self.site.as_ref().map(|s| s.renderer.id())
@@ -210,10 +213,33 @@ impl Session {
         Ok(())
     }
 
-    pub(super) fn start(&mut self) -> io::Result<()> {
+    pub(super) fn stop(&mut self) {
         self.history.detach();
         self.children = Default::default();
         self.site = None;
+        self.find = None;
+        self.pending = false;
+        self.next = None;
+    }
+    fn resize(&mut self, size: Size) -> io::Result<()> {
+        size.bytes()?;
+        if !(0.25..=8.).contains(&(size.scale.clamp(0.25, 8.) * self.zoom)) {
+            return Err(io::Error::new(ErrorKind::InvalidInput, "invalid scale"));
+        }
+        self.settings.size = size;
+        Ok(())
+    }
+
+    pub(super) fn restart(&mut self, size: Size, address: Option<Url>) -> io::Result<()> {
+        self.resize(size)?;
+        if let Some(url) = address {
+            self.navigate(url)
+        } else {
+            self.start()
+        }
+    }
+    pub(super) fn start(&mut self) -> io::Result<()> {
+        self.stop();
         let mut site = Site::start(&self.source, &self.settings)?;
         let Settings {
             size,
@@ -247,9 +273,10 @@ impl Session {
         self.update(reply, false, false)
     }
     fn recover(&mut self, e: io::Error) -> io::Result<()> {
-        self.children = Default::default();
-        self.site = None;
-        if self.recovered || !crashed(&e) {
+        self.stop();
+        // Interactive failures always go to the host error page. Only
+        // unattended captures can retry once without a user decision.
+        if self.settings.window || self.recovered || !crashed(&e) {
             return Err(e);
         }
         self.recovered = true;
@@ -352,11 +379,7 @@ impl Session {
             self.zoom = zoom;
         }
         if let Message::Resize(size) = cmd {
-            size.bytes()?;
-            if !(0.25..=8.).contains(&(size.scale.clamp(0.25, 8.) * self.zoom)) {
-                return Err(io::Error::new(ErrorKind::InvalidInput, "invalid scale"));
-            }
-            self.settings.size = size;
+            self.resize(size)?;
         }
         let cmd = if let Message::Input(ref event) = cmd
             && self.settings.remote
