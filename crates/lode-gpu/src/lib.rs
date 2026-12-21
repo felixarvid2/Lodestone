@@ -25,6 +25,7 @@
 //! offsets the bytes are the same as [`lode_paint::rasterize_viewport`] up to the rounding of
 //! blending premultiplied layers.
 
+mod bitmap;
 mod compositor;
 pub mod plan;
 mod scene;

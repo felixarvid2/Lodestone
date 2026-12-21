@@ -384,3 +384,113 @@ impl HistoryState {
         Ok(decode(&self.0.root, &objects))
     }
 }
+
+// The cross-process subset is a tree of plain JSON values. Keep the
+// structured-clone graph private: no port ids, codec tags or untrusted
+// graph indices ever enter the deserializer.
+impl HistoryState {
+    pub(in crate::dom) fn to_remote(&self) -> Option<String> {
+        use serde_json::Value as Json;
+        fn encode(g: &Graph, v: &Value, seen: &mut [bool], depth: usize) -> Option<Json> {
+            if depth > 24 {
+                return None;
+            }
+            Some(match v {
+                Value::Null => Json::Null,
+                Value::Bool(b) => Json::Bool(*b),
+                Value::Number(n) => Json::Number(serde_json::Number::from_f64(*n)?),
+                Value::Text(s) => Json::String(String::from_utf16(s).ok()?),
+                Value::Ref(index) => {
+                    if std::mem::replace(seen.get_mut(*index)?, true) {
+                        return None;
+                    }
+                    let n = g.nodes.get(*index)?;
+                    if n.bytes.is_some() || !n.kind.is_empty() {
+                        return None;
+                    }
+                    if let Some(len) = n.length {
+                        if len as usize != n.properties.len() {
+                            return None;
+                        }
+                        let mut array = Vec::new();
+                        for (i, (key, val)) in n.properties.iter().enumerate() {
+                            if String::from_utf16(key).ok()? != i.to_string() {
+                                return None;
+                            }
+                            array.push(encode(g, val, seen, depth + 1)?);
+                        }
+                        Json::Array(array)
+                    } else {
+                        let mut map = serde_json::Map::new();
+                        for (key, val) in &n.properties {
+                            map.insert(
+                                String::from_utf16(key).ok()?,
+                                encode(g, val, seen, depth + 1)?,
+                            );
+                        }
+                        Json::Object(map)
+                    }
+                }
+                _ => return None,
+            })
+        }
+        if self.charge() > 32768 || self.0.nodes.len() > 1024 {
+            return None;
+        }
+        let data = encode(
+            &self.0,
+            &self.0.root,
+            &mut vec![false; self.0.nodes.len()],
+            0,
+        )?;
+        let text = serde_json::to_string(&data).ok()?;
+        (text.len() <= 4096).then_some(text)
+    }
+    pub(in crate::dom) fn from_remote(s: &str) -> Option<Self> {
+        use serde_json::Value as Json;
+        fn decode(v: Json, nodes: &mut Vec<Node>, depth: usize) -> Option<Value> {
+            if depth > 24 || nodes.len() >= 1024 {
+                return None;
+            }
+            let mut node = Node::default();
+            match v {
+                Json::Null => return Some(Value::Null),
+                Json::Bool(b) => return Some(Value::Bool(b)),
+                Json::Number(n) => return Some(Value::Number(n.as_f64()?)),
+                Json::String(s) => return Some(Value::Text(s.encode_utf16().collect())),
+                Json::Array(values) => {
+                    node.length = Some(values.len() as u32);
+                    for (i, item) in values.into_iter().enumerate() {
+                        node.properties.push((
+                            i.to_string().encode_utf16().collect(),
+                            decode(item, nodes, depth + 1)?,
+                        ));
+                    }
+                }
+                Json::Object(map) => {
+                    for (key, item) in map {
+                        node.properties.push((
+                            key.encode_utf16().collect(),
+                            decode(item, nodes, depth + 1)?,
+                        ));
+                    }
+                }
+            }
+            if nodes.len() >= 1024 {
+                return None;
+            }
+            nodes.push(node);
+            Some(Value::Ref(nodes.len() - 1))
+        }
+        if s.len() > 4096 {
+            return None;
+        }
+        let mut nodes = Vec::new();
+        let root = decode(serde_json::from_str(s).ok()?, &mut nodes, 0)?;
+        Some(Self(Arc::new(Graph {
+            root,
+            nodes,
+            charge: s.len() * 2,
+        })))
+    }
+}

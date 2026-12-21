@@ -2235,3 +2235,20 @@ fn compositor_samples_a_transition_at_device_scale_in_paint_order() {
         );
     }
 }
+
+#[test]
+fn isolated_bitmaps_replace_edge_tiles_and_reject_bad_lengths() {
+    let mut c = compositor();
+    let w = TILE_SIZE + 3;
+    let h = TILE_SIZE + 1;
+    assert!(c.upload_bitmap(w, h, &[]).is_err());
+    assert!(c.upload_bitmap(u32::MAX, 2, &[]).is_err());
+    for color in [0x34, 0xee] {
+        let mut bytes = [color, 0x68, 0x22, 255].repeat((w * h) as usize);
+        bytes[((w * h - 1) * 4) as usize] = 0;
+        let vp = c.upload_bitmap(w, h, &bytes).unwrap();
+        let image = c.composite(vp).unwrap();
+        assert!(image.missing.is_empty());
+        assert!(image.frame.rgba == bytes);
+    }
+}

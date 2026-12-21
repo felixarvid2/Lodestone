@@ -77,6 +77,7 @@ mod forms;
 mod fragment;
 mod frame_script;
 mod frames;
+pub use frames::remote::RemoteFrame;
 mod image_document;
 mod images;
 mod interaction;
@@ -2245,6 +2246,9 @@ impl View {
                     let Some((window, init)) = self.windows.borrow().message_for(&item) else {
                         continue;
                     };
+                    if self.windows.borrow_mut().forward_remote(window, &init) {
+                        continue;
+                    }
                     let mut event = HostEvent::new("message", false, false);
                     event.message = Some(init);
                     (window, HostTarget::Window, event)

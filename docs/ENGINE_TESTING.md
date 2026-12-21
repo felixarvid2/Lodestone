@@ -2,12 +2,14 @@
 
 ## Status
 
-Last updated: 2026-12-20
+Last updated: 2026-12-21
 
 - [Isolated renderer](design/RENDERER_ISOLATION.md). Linux tests exercise restricted
   threads, script timers and PNG parity, cross-origin input and navigation, denied loads,
-  malformed IPC and recovery after killing the renderer. The `ipc` target runs in both
-  fuzz suites.
+  malformed IPC and recovery after killing the renderer. Two local origins exercise
+  separate renderer IDs, iframe composition under overlays, postMessage, sandbox and
+  embedding restrictions, navigation lifetime and focus loss. The `ipc` target runs in
+  both fuzz suites.
 - [Site corpus v1](../tests/sites/) (2026-12-20). CI replays 100 pages from 14 hosts
   with scripting enabled. Fixes for checkbox activation and viewport scrolling raised
   functional passes from 65 to 100. Pages passing both functional checks and the visual

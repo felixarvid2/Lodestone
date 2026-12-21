@@ -14,13 +14,56 @@ use winit::{
 };
 
 type Buffer = softbuffer::Surface<Arc<Window>, Arc<Window>>;
+enum Presenter {
+    Cpu(Box<Buffer>),
+    Gpu(Box<(lode_gpu::Compositor, lode_gpu::WindowSurface)>),
+}
+impl Presenter {
+    fn new(win: Arc<Window>, gpu: bool) -> Result<Self, String> {
+        if gpu {
+            let (device, surface) = lode_gpu::GpuContext::for_window(Default::default(), win)
+                .map_err(|e| e.to_string())?;
+            let compositor =
+                lode_gpu::Compositor::new(Arc::new(device)).map_err(|e| e.to_string())?;
+            return Ok(Self::Gpu(Box::new((compositor, surface))));
+        }
+        let ctx = softbuffer::Context::new(win.clone()).map_err(|e| e.to_string())?;
+        Ok(Self::Cpu(Box::new(
+            softbuffer::Surface::new(&ctx, win).map_err(|e| e.to_string())?,
+        )))
+    }
+    fn draw(&mut self, win: &Window, frame: &Frame) -> Result<(), String> {
+        let size = win.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return Ok(());
+        }
+        match self {
+            Self::Cpu(surface) => crate::window::blit(surface, size, frame),
+            Self::Gpu(pair) => {
+                let (compositor, surface) = pair.as_mut();
+                let vp = compositor
+                    .upload_bitmap(frame.width, frame.height, &frame.rgba)
+                    .map_err(|e| e.to_string())?;
+                surface.resize(compositor, size.width, size.height);
+                if matches!(
+                    surface.present(compositor, vp).map_err(|e| e.to_string())?,
+                    lode_gpu::Presented::Skipped
+                ) {
+                    win.request_redraw();
+                }
+            }
+        }
+        Ok(())
+    }
+}
 type Latest = Arc<Mutex<Option<(String, Frame)>>>;
 enum Command {
     Send(Message),
     Reload,
 }
 struct App {
-    gfx: Option<(Arc<Window>, Buffer)>,
+    gpu: bool,
+    gfx: Option<(Arc<Window>, Presenter)>,
     size: Size,
     cursor: (f32, f32),
     modifiers: ModifiersState,
@@ -35,8 +78,13 @@ impl App {
             .with_title("Lodestone (isolated)")
             .with_inner_size(PhysicalSize::new(self.size.width, self.size.height));
         let win = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
-        let ctx = softbuffer::Context::new(win.clone()).map_err(|e| e.to_string())?;
-        let surface = softbuffer::Surface::new(&ctx, win.clone()).map_err(|e| e.to_string())?;
+        let surface = Presenter::new(win.clone(), self.gpu).or_else(|e| {
+            if !self.gpu {
+                return Err(e);
+            }
+            eprintln!("GPU unavailable ({e}), using isolated CPU display");
+            Presenter::new(win.clone(), false)
+        })?;
         self.gfx = Some((win, surface));
         Ok(())
     }
@@ -80,8 +128,11 @@ impl ApplicationHandler<Result<(), String>> for App {
         match event {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::RedrawRequested => {
-                if let (Some((win, surface)), Some(frame)) = (&mut self.gfx, &self.frame) {
-                    crate::window::blit(surface, win.inner_size(), frame);
+                if let (Some((win, surface)), Some(frame)) = (&mut self.gfx, &self.frame)
+                    && let Err(e) = surface.draw(win, frame)
+                {
+                    self.error = Some(e);
+                    el.exit();
                 }
             }
             WindowEvent::Resized(p) => {
@@ -170,7 +221,7 @@ impl ApplicationHandler<Result<(), String>> for App {
     }
 }
 
-pub(super) fn run(source: Source, settings: Settings) -> Result<(), String> {
+pub(super) fn run(source: Source, settings: Settings, gpu: bool) -> Result<(), String> {
     let events = EventLoop::<Result<(), String>>::with_user_event()
         .build()
         .map_err(|e| e.to_string())?;
@@ -178,6 +229,7 @@ pub(super) fn run(source: Source, settings: Settings) -> Result<(), String> {
     let (tx, rx) = mpsc::sync_channel(64);
     let latest = Latest::default();
     let mut app = App {
+        gpu,
         gfx: None,
         size: settings.size,
         cursor: (0., 0.),

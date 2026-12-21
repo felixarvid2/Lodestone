@@ -2595,7 +2595,27 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
         height: 2,
         scale: 1.,
     };
-    let (message, body) = match rng.below(5) {
+    let (message, body) = match rng.below(8) {
+        4 => (
+            Message::Surfaces(vec![lode_ipc::Surface {
+                id: 1,
+                x: -5,
+                y: 1,
+                size,
+                url: "https://child.example/".into(),
+                sandbox: Some("allow-scripts".into()),
+            }]),
+            vec![],
+        ),
+        5 => (
+            Message::Exchange {
+                id: 2,
+                loaded: true,
+                mail: vec![r#"{"a":[1,2,"b"]}"#.into()],
+            },
+            vec![],
+        ),
+        6 => (Message::Mask(1), vec![]),
         0 => (Message::Frame(size), vec![0; 16]),
         1 => (
             Message::Response {

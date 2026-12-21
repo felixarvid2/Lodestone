@@ -38,6 +38,8 @@ pub(crate) type Tree = Rc<RefCell<WindowTree>>;
 
 #[derive(Default)]
 pub(crate) struct WindowTree {
+    // Target proxy -> its one local peer and a bounded outbox.
+    remote: HashMap<WindowId, (WindowId, Vec<String>)>,
     dialogs: u8,
     next_port: u64,
     ports: HashMap<u64, Port>,
@@ -126,6 +128,8 @@ impl Drop for WindowHandle {
     fn drop(&mut self) {
         let mut tree = self.tree.borrow_mut();
         tree.windows.remove(&self.id);
+        tree.remote
+            .retain(|id, (peer, _)| *id != self.id && *peer != self.id);
         tree.ports.retain(|_, p| p.owner != Some(self.id));
         if tree.top == Some(self.id) {
             tree.top = None;
@@ -159,6 +163,7 @@ impl WindowTree {
             },
         );
         if parent.is_none() {
+            t.remote.clear();
             t.dialogs = 0;
             t.ports.clear();
             t.queue.clear();
@@ -631,6 +636,45 @@ impl WindowsHost for ContextWindows {
             sender_origin,
             data,
         });
+    }
+}
+
+impl WindowTree {
+    pub(crate) fn proxy(&mut self, proxy: WindowId, peer: WindowId) {
+        self.remote.insert(proxy, (peer, Vec::new()));
+    }
+    /// Called only after message_for verified the actual target origin.
+    pub(crate) fn forward_remote(&mut self, target: WindowId, init: &MessageEventInit) -> bool {
+        let Some((peer, out)) = self.remote.get_mut(&target) else {
+            return false;
+        };
+        if init.source == Some(*peer)
+            && out.len() < 16
+            && let Some(data) = init.data.to_remote()
+            && out.iter().map(String::len).sum::<usize>() + data.len() <= 8192
+        {
+            out.push(data);
+        }
+        true
+    }
+    pub(crate) fn exchange(&mut self, proxy: WindowId, input: &[String]) -> Option<Vec<String>> {
+        let (target, out) = self.remote.get_mut(&proxy)?;
+        let target = *target;
+        let output = std::mem::take(out);
+        let origin = self.windows.get(&proxy)?.origin.clone();
+        let mut left = 8192usize;
+        for text in input.iter().take(16) {
+            left = left.checked_sub(text.len())?;
+            let data = Message::from_remote(text)?;
+            self.push(Work::Message {
+                target,
+                target_origin: TargetOrigin::Any,
+                sender: proxy,
+                sender_origin: origin.clone(),
+                data,
+            });
+        }
+        Some(output)
     }
 }
 

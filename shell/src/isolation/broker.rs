@@ -1,4 +1,6 @@
 //! Process ownership, request routing and bounded crash recovery.
+#[path = "children.rs"]
+mod children;
 #[path = "process.rs"]
 mod process;
 use super::network;
@@ -26,6 +28,7 @@ impl Source {
     }
 }
 pub(super) struct Settings {
+    pub(super) remote: bool,
     pub(super) executable: std::path::PathBuf,
     pub(super) size: Size,
     pub(super) scripts: bool,
@@ -120,6 +123,7 @@ fn crashed(e: &io::Error) -> bool {
 }
 
 pub(super) struct Session {
+    children: children::Children,
     site: Option<Site>,
     source: Source,
     settings: Settings,
@@ -130,6 +134,7 @@ pub(super) struct Session {
 impl Session {
     pub(super) fn new(source: Source, settings: Settings) -> io::Result<Self> {
         let mut s = Self {
+            children: Default::default(),
             site: None,
             source,
             settings,
@@ -146,6 +151,7 @@ impl Session {
         self.site.as_ref().map(|s| s.renderer.id())
     }
     pub(super) fn start(&mut self) -> io::Result<()> {
+        self.children = Default::default();
         self.site = None;
         let mut site = Site::start(&self.source, &self.settings)?;
         let Settings {
@@ -157,6 +163,8 @@ impl Session {
             ..
         } = self.settings;
         let msg = Message::Open {
+            remote: self.settings.remote && self.source.local.is_none(),
+            container: None,
             url: self.source.url.to_string(),
             size,
             scripts,
@@ -176,6 +184,7 @@ impl Session {
         self.update(reply, false)
     }
     fn recover(&mut self, e: io::Error) -> io::Result<()> {
+        self.children = Default::default();
         self.site = None;
         if self.recovered || !crashed(&e) {
             return Err(e);
@@ -220,6 +229,13 @@ impl Session {
             return self.start();
         }
         self.source.url = current;
+        if self.settings.remote && self.source.local.is_none() {
+            self.children.sync(
+                self.site.as_mut().ok_or_else(invalid)?,
+                &self.source.url,
+                &self.settings,
+            )?;
+        }
         let title = clean(&title);
         if self.title != title && !title.is_empty() {
             eprintln!("title: {title}");
@@ -243,6 +259,13 @@ impl Session {
             size.bytes()?;
             self.settings.size = size;
         }
+        let cmd = if let Message::Input(ref event) = cmd
+            && self.children.route(event)
+        {
+            Message::Tick
+        } else {
+            cmd
+        };
         let user_click = matches!(
             &cmd,
             Message::Input(Input::Button {
@@ -281,10 +304,17 @@ impl Session {
         {
             return Err(invalid());
         }
-        Ok(Frame {
+        let mut frame = Frame {
             width: size.width,
             height: size.height,
             rgba,
-        })
+        };
+        self.children.compose(
+            self.site.as_mut().ok_or_else(invalid)?,
+            &self.source.url,
+            size,
+            &mut frame,
+        )?;
+        Ok(frame)
     }
 }

@@ -3,8 +3,14 @@ use lode_ipc::{MAX_META, receive, send};
 
 pub fn fuzz_ipc(data: &[u8]) {
     check(data);
+    if let Ok(text) = std::str::from_utf8(data)
+        && let Some(message) = lode_js::dom::windows::Message::from_remote(text)
+        && let Some(wire) = message.to_remote()
+    {
+        assert!(lode_js::dom::windows::Message::from_remote(&wire).is_some());
+    }
     if data.len() <= MAX_META {
-        let mut wire = b"LD\0\x01".to_vec();
+        let mut wire = b"LD\0\x02".to_vec();
         wire.extend_from_slice(&(data.len() as u32).to_le_bytes());
         wire.extend_from_slice(&0u32.to_le_bytes());
         wire.extend_from_slice(data);

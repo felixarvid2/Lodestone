@@ -554,7 +554,9 @@ pub(crate) struct FrameSet {
     animating: bool,
 }
 
+pub(crate) mod remote;
 struct Slot {
+    remote: Option<remote::Proxy>,
     /// What `doc` was loaded from and the serial of the navigation that asked for it (0: the
     /// attributes); `None` until the first load settles.
     loaded: Option<(Source, u64)>,
@@ -588,6 +590,7 @@ impl Slot {
 
     fn new(inset: (f32, f32)) -> Slot {
         Slot {
+            remote: None,
             loaded: None,
             doc: None,
             inset,
@@ -698,6 +701,7 @@ impl Drop for Pending {
 
 /// What loading one frame document came to.
 enum Outcome {
+    Remote(Url),
     Doc(Box<Loaded>),
     /// A network error, a non-2xx status, a type that is not a document, too large.
     Failed,
@@ -736,6 +740,8 @@ pub(crate) struct FrameDoc {
     sandbox: Sandbox,
     /// The document's scripts (see the `frame_script` module); `None` without scripting.
     script: Option<crate::frame_script::FrameScript>,
+    /// The frame has reached the ordinary load notification, including pending resources.
+    notified: bool,
     /// A frame without a script context still owes its parent one iframe load event.
     unscripted_load: bool,
     /// The document's place in the view's window tree (see the `windows` module); `None` when
@@ -1414,6 +1420,9 @@ impl FrameSet {
             slot.inset = inset;
             if over_cap {
                 // A frame past a cap stays empty; it is reported once.
+                if slot.remote.take().is_some() {
+                    slot.loaded = None;
+                }
                 if slot.loaded.is_none() {
                     if let Source::Url(url) = source_of(el, owner, cx.env.max_document_bytes) {
                         cx.blocked.push(url);
@@ -1445,6 +1454,13 @@ impl FrameSet {
                 if p.is_some_and(|p| p.source == desired && p.serial == serial) {
                     outcome = Some(o);
                 }
+            }
+            if slot
+                .remote
+                .as_ref()
+                .is_some_and(|p| p.sandbox.as_deref() != el.attr("sandbox"))
+            {
+                slot.loaded = None;
             }
             let settled = slot
                 .loaded
@@ -1491,7 +1507,12 @@ impl FrameSet {
                 // The iframe shows another document (or none): the page searches its text
                 // again (see the `find` module).
                 self.laid_out = true;
+                slot.remote = None;
                 slot.doc = match o {
+                    Outcome::Remote(url) => {
+                        slot.remote = Some(remote::Proxy::new(url, owner, node, el, cx));
+                        None
+                    }
                     Outcome::Doc(loaded) => {
                         let sandbox = owner.sandbox.for_frame(el);
                         // A `blob:` document a link or form navigated to inherits from the
@@ -2316,6 +2337,21 @@ impl FrameSet {
         self.slots
             .iter()
             .filter_map(|(node, slot)| {
+                if let Some(proxy) = &slot.remote {
+                    return Some((
+                        *node,
+                        lode_paint::FrameContent {
+                            items: Vec::new(),
+                            background: if proxy.black {
+                                lode_css::Color::BLACK
+                            } else {
+                                lode_css::Color::WHITE
+                            },
+                            scroll_x: 0.,
+                            scroll_y: 0.,
+                        },
+                    ));
+                }
                 let d = slot.doc.as_ref()?;
                 Some((
                     *node,
@@ -2643,6 +2679,19 @@ fn load_url(
         return blocked;
     }
     let env = cx.env;
+    if owner.depth == 0
+        && referrer.is_none()
+        && form.is_none()
+        && !owner.origin.is_opaque()
+        && matches!(url.scheme(), "http" | "https")
+        && url.origin() != owner.origin_url.origin()
+        && env
+            .policy
+            .as_ref()
+            .is_some_and(|policy| policy.isolate_frame(owner.origin_url, &url))
+    {
+        return Step::Done(Outcome::Remote(url));
+    }
     let limit = env.max_document_bytes;
     let loaded = match url.scheme() {
         "data" => {
@@ -3894,6 +3943,7 @@ impl FrameDoc {
             fetcher,
             origin,
             sandbox,
+            notified: false,
             unscripted_load: script.is_none() && window.is_some(),
             script,
             window,
@@ -4425,6 +4475,7 @@ impl FrameDoc {
     }
 
     fn notify_parent(&mut self) {
+        self.notified = true;
         self.unscripted_load = false;
         if let Some(window) = &self.window {
             window.iframe_loaded();
