@@ -791,7 +791,7 @@ name = "Browser platform"
 [[category.feature]]
 name = "Renderer process isolation"
 status = "partial"
-note = "Linux x86-64 and AArch64, lode-shell --isolated. Separate CPU renderer, bounded IPC, seccomp, Landlock where available, same-origin GET service and one automatic restart. Cross-origin network frames are blocked. The library and default shell still run in one process."
+note = "Linux x86-64 and AArch64, lode-shell --isolated. Separate CPU renderer, bounded IPC, seccomp, Landlock where available, same-origin GET service and one automatic restart. Direct cross-origin frames can opt into separate processes and bounded postMessage with --allow-network --remote-frames. The parent can present bitmaps via --gpu. The library and default shell still run in one process."
 
 [[category.feature]]
 name = "Local files (`file:`) and in-memory HTML"

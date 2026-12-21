@@ -475,10 +475,12 @@ fn event_handler_and_srcdoc_attributes_need_trusted_values() {
                 err(() => d.setAttribute('ONCLICK', 'console.log("upper handler ran")')),
                 err(() => i.setAttribute('srcdoc', '<p>x')),
                 err(() => i.setAttribute('SrcDoc', '<p>x')),
+                err(() => i.srcdoc = '<p>raw'),
                 err(() => d.setAttribute('title', 'plain')),
                 err(() => document.createElement('div').setAttribute('srcdoc', '<p>x')),
             ].join(), d.hasAttribute('onclick'), i.hasAttribute('srcdoc'));
             d.click();
+            console.log(err(() => i.srcdoc = p.createHTML('<p>safe')), i.srcdoc);
             console.log(err(() => i.setAttribute('srcdoc', p.createHTML('<p>y'))), i.getAttribute('srcdoc'));
             console.log(err(() => d.setAttribute('onclick', p.createScript('console.log("trusted handler ran")'))));
             const a = d.getAttributeNode('onclick'), bad = 'console.log("attr write ran")';
@@ -499,7 +501,8 @@ fn event_handler_and_srcdoc_attributes_need_trusted_values() {
         assert_eq!(
             lines,
             [
-                "TypeError,TypeError,TypeError,TypeError,none,none false false",
+                "TypeError,TypeError,TypeError,TypeError,TypeError,none,none false false",
+                "none <p>safe",
                 "none <p>y",
                 "none",
                 "TypeError,TypeError,TypeError,TypeError,TypeError <p>y",
@@ -518,8 +521,9 @@ fn event_handler_and_srcdoc_attributes_need_trusted_values() {
         assert_eq!(
             lines,
             [
-                "none,none,none,none,none,none true true",
+                "none,none,none,none,none,none,none true true",
                 "upper handler ran",
+                "none <p>safe",
                 "none <p>y",
                 "none",
                 "none,none,none,none,none <p>raw",

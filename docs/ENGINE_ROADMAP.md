@@ -2849,9 +2849,9 @@ Next, in order (the milestone each item serves in brackets):
    Investigate the Boa failures recorded in the Test262 baseline.
 2. Step 7 of [design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md):
    incremental relayout for nested subtrees and moved boxes beyond plain containers and text (M5).
-3. Extend the [isolated Linux renderer](design/RENDERER_ISOLATION.md) to cross-origin frames
-   (phase F, D12). The shell now supports a sandboxed renderer, an HTTP service and crash
-   recovery behind `--isolated`. The wgpu compositor
+3. Review and extend the [isolated Linux renderer](design/RENDERER_ISOLATION.md)
+   (phase F, D12). Direct cross-origin frames, bounded messaging and GPU bitmap presentation
+   are opt-in. Nested remote frames, transforms and full focus handling remain open. The wgpu compositor
    with off-thread scrolling (phase E, D13) is in place for M5: tiles composited on the GPU,
    presented in the shell's window and scrolled on a compositor thread, which scrolls every
    corpus page with somewhere to scroll while the main thread is held (the M5 exit check, see

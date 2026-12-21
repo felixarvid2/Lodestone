@@ -22,12 +22,50 @@ enum Out {
     Load(Message, SyncSender<Packet>),
     Reply(Packet),
 }
-struct Transport(SyncSender<Out>);
+struct Transport(SyncSender<Out>, Mutex<Option<(Url, String)>>);
+
+// An empty owner at the *real* parent origin, with no parent data or script.
+// The engine loads the target as an iframe so XFO, frame-ancestors and
+// sandboxing use its ordinary frame implementation. No HTML from the
+// embedding renderer is accepted here.
+fn container_html(surface: &lode_ipc::Surface) -> String {
+    fn escape(value: &str) -> String {
+        value
+            .replace('&', "&amp;")
+            .replace('"', "&quot;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    }
+    let sandbox = surface
+        .sandbox
+        .as_deref()
+        .map(|s| format!(r#" sandbox="{}""#, escape(s)))
+        .unwrap_or_default();
+    format!(
+        r#"<!doctype html><body style="margin:0;overflow:hidden"><iframe style="display:block;width:100vw;height:100vh;border:0" src="{}"{sandbox}></iframe>"#,
+        escape(&surface.url)
+    )
+}
 impl Fetcher for Transport {
     fn fetch(&self, r: &FetchRequest, cancel: &CancelToken) -> Result<FetchResponse, FetchError> {
         let refused = || FetchError::Network("isolated request denied".into());
         if cancel.is_cancelled() {
             return Err(FetchError::Cancelled);
+        }
+        if r.destination == Destination::Document
+            && let Some((parent, html)) = self.1.lock().unwrap().take()
+        {
+            if r.url != parent || r.method != Method::Get {
+                return Err(refused());
+            }
+            return Ok(FetchResponse::new(
+                200,
+                vec![
+                    ("content-type".into(), "text/html; charset=utf-8".into()),
+                    ("referrer-policy".into(), "no-referrer".into()),
+                ],
+                Box::new(Cursor::new(html.into_bytes())),
+            ));
         }
         if r.method != Method::Get
             || r.body.is_some()
@@ -77,13 +115,19 @@ impl Fetcher for Transport {
 #[derive(Clone)]
 struct Lock {
     initial: Url,
+    remote: bool,
+    child: Option<Url>,
     link: Arc<Mutex<Option<String>>>,
 }
 impl EmbedderDelegate for Lock {
     fn navigation_request(&self, r: &NavigationRequest) -> NavigationDecision {
-        if (r.cause == NavigationCause::Embedder && r.url == self.initial)
-            || (network::allowed(&r.url) && r.url.origin() == self.initial.origin())
-        {
+        if r.cause == NavigationCause::Embedder && r.url == self.initial {
+            return NavigationDecision::Allow;
+        }
+        if self.child.is_some() {
+            return NavigationDecision::Deny;
+        }
+        if network::allowed(&r.url) && r.url.origin() == self.initial.origin() {
             return NavigationDecision::Allow;
         }
         if r.cause == NavigationCause::LinkClick && network::allowed(&r.url) {
@@ -93,9 +137,23 @@ impl EmbedderDelegate for Lock {
     }
 }
 impl ResourcePolicy for Lock {
+    fn isolate_frame(&self, owner: &Url, target: &Url) -> bool {
+        self.remote && owner.origin() == self.initial.origin() && network::can_frame(owner, target)
+    }
     fn resource_request(&self, r: &ResourceRequest) -> ResourceDecision {
+        if r.destination == Destination::Frame
+            && let Some(child) = &self.child
+        {
+            return if !r.redirected && r.url == *child && r.document_url == self.initial {
+                ResourceDecision::Allow
+            } else {
+                ResourceDecision::Block
+            };
+        }
         if (r.url.scheme() == "data" && r.destination != Destination::Frame)
-            || (network::allowed(&r.url) && r.url.origin() == self.initial.origin())
+            || (r.destination == Destination::Frame && self.isolate_frame(&r.document_url, &r.url))
+            || (network::allowed(&r.url)
+                && r.url.origin() == self.child.as_ref().unwrap_or(&self.initial).origin())
         {
             ResourceDecision::Allow
         } else {
@@ -192,6 +250,7 @@ fn event(input: Input) -> Option<InputEvent> {
 }
 
 struct Page {
+    embedded: Option<u64>,
     view: View,
     lock: Lock,
     size: Size,
@@ -205,6 +264,8 @@ impl Page {
                 url,
                 size,
                 local,
+                remote,
+                container,
                 scripts,
                 full,
                 events,
@@ -219,14 +280,34 @@ impl Page {
         if (local && initial.scheme() != "file") || (!local && !network::allowed(&initial)) {
             return Err("invalid initial URL".into());
         }
+        let child = container
+            .as_ref()
+            .map(|s| Url::parse(&s.url))
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        if child
+            .as_ref()
+            .is_some_and(|target| !network::can_frame(&initial, target))
+        {
+            return Err("invalid frame target".into());
+        }
         let lock = Lock {
             initial: initial.clone(),
+            remote,
+            child,
             link: Arc::default(),
         };
         let mut services = ViewServices::new(Box::new(lock.clone()));
         services.policy = Some(Arc::new(lock.clone()));
         if !local {
-            services.fetcher = Some(Arc::new(Transport(out)));
+            services.fetcher = Some(Arc::new(Transport(
+                out,
+                Mutex::new(
+                    container
+                        .as_ref()
+                        .map(|s| (initial.clone(), container_html(s))),
+                ),
+            )));
         }
         let engine = Engine::new(EngineConfig {
             scripting: scripts,
@@ -243,7 +324,16 @@ impl Page {
         } else {
             view.load_url(&url);
         }
+        let embedded = lock
+            .child
+            .as_ref()
+            .map(|url| {
+                view.bind_embedded_frame(url)
+                    .ok_or("iframe denied or unavailable")
+            })
+            .transpose()?;
         Ok(Self {
+            embedded,
             view,
             lock,
             size,
@@ -252,7 +342,57 @@ impl Page {
         })
     }
     fn step(&mut self, cmd: Message) -> Result<Packet, String> {
+        // The relay belongs to the originally committed document only.
+        if let Some(token) = self.embedded
+            && !self.view.embedded_frame_current(token)
+        {
+            return Err("embedded document replaced".into());
+        }
         match cmd {
+            Message::Survey if self.lock.remote => {
+                let scale = self.size.scale;
+                let list = self
+                    .view
+                    .remote_frames()
+                    .into_iter()
+                    .map(|f| lode_ipc::Surface {
+                        id: f.id,
+                        url: f.url.to_string(),
+                        sandbox: f.sandbox,
+                        x: (f.rect.x * scale).round() as i32,
+                        y: (f.rect.y * scale).round() as i32,
+                        size: Size {
+                            width: (f.rect.width * scale).round() as u32,
+                            height: (f.rect.height * scale).round() as u32,
+                            scale,
+                        },
+                    })
+                    .filter(|s| s.valid())
+                    .take(lode_ipc::MAX_SURFACES)
+                    .collect();
+                return Ok((Message::Surfaces(list), vec![]));
+            }
+            Message::Mask(id) if self.lock.remote => {
+                let frame = self.view.remote_mask(id).ok_or("stale frame")?;
+                return Ok((Message::Frame(self.size), frame.rgba));
+            }
+            Message::Exchange { id, loaded, mail } => {
+                let (loaded, mail) = if let Some(token) = self.embedded {
+                    self.view
+                        .embedded_messages(token, &mail)
+                        .ok_or("frame replaced")?
+                } else if self.lock.remote {
+                    (
+                        false,
+                        self.view
+                            .remote_messages(id, loaded, &mail)
+                            .ok_or("stale frame")?,
+                    )
+                } else {
+                    return Err("no proxy".into());
+                };
+                return Ok((Message::Letters { loaded, mail }, vec![]));
+            }
             Message::Tick => {}
             Message::Resize(size) => {
                 self.size = size;

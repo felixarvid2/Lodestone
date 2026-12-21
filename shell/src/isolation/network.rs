@@ -10,6 +10,16 @@ pub(super) fn can_navigate(from: &Url, target: &Url) -> bool {
         )
 }
 
+pub(super) fn can_frame(owner: &Url, target: &Url) -> bool {
+    allowed(owner)
+        && allowed(target)
+        && owner.origin() != target.origin()
+        && matches!(
+            check_request(target, Destination::Frame, Initiator::Document(owner)),
+            Verdict::Allow
+        )
+}
+
 pub(super) fn allowed(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https")
         && url.username().is_empty()

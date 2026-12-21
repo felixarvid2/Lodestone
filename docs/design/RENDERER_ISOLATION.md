@@ -7,6 +7,7 @@ to run in one process. Scripting and network access each require a separate flag
 ```sh
 cargo run -p lode-shell -- --isolated --events --png page.png example.html
 cargo run -p lode-shell -- --isolated --window --allow-network --enable-javascript https://example.org/
+cargo run -p lode-shell -- --isolated --remote-frames --allow-network --gpu --window https://example.org/
 ```
 
 ## Trust and data flow
@@ -30,8 +31,9 @@ cargo run -p lode-shell -- --isolated --window --allow-network --enable-javascri
   the engine. A compromised renderer can issue same-origin GET requests and
   see their responses. Document policies inside that process cannot protect
   against its compromise. The network process itself is outside the sandbox.
-- The process boundary uses **scheme, host and effective port**. Cross-origin
-  network frames, subresources and redirect hops are refused. Local data and
+- The process boundary uses **scheme, host and effective port**. By default
+  each renderer refuses cross-origin network frames. Cross-origin subresource
+  fetches and redirects remain blocked even with `--remote-frames`. Local data and
   inline frames use the engine's existing rules. Only a link offered during
   primary release or Enter can request a new top-level origin. The parent
   validates the URL and requires network opt-in, reaps the old children,
@@ -56,7 +58,7 @@ syscall filter applies even when the kernel lacks Landlock.
 
 - Address space up to 2 GiB including the 256 MiB View stack, 32 file
   descriptors, zero-sized core and regular-file writes. Lower host limits stay.
-- IPC v1 begins with `LD 00 01` and two little-endian u32 lengths. Typed
+- IPC v2 begins with `LD 00 02` and two little-endian u32 lengths. Typed
   JSON metadata is at most 64 KiB. URLs are at most 8192 bytes. A local
   document or response is at most 16 MiB, with up to 256 response headers.
   Frames must exactly match their declared RGBA size, at most 16,777,216
@@ -78,24 +80,68 @@ syscall filter applies even when the kernel lacks Landlock.
   or immutable local document. Never replay the interrupted input. A second
   failure stops the session. F5 explicitly starts new children.
 
+## Direct cross-origin frames
+
+`--remote-frames` requires both `--isolated` and `--allow-network`. A top-level
+HTTP(S) page can delegate a direct cross-origin iframe src. Same-origin
+frames stay local. The owner checks frame-src before offering a slot. The
+broker checks the scheme, credentials, origin difference and core frame
+policy, including mixed content. It starts another sandbox and a fresh GET
+service locked to the target origin. No response bytes or child pixels go
+back to the embedding renderer.
+
+The child shell generates an inert container at the parent origin with
+the escaped iframe URL and sandbox attribute. It receives no parent page,
+path, query or cookie data. The ordinary frame loader applies X-Frame-Options,
+frame-ancestors and iframe sandbox restrictions. It must commit the expected
+URL. The child binding expires when that document changes. The broker
+retires removed slots and rejects changes of URL or sandbox under a live ID.
+A failed child leaves an empty slot. It does not get an automatic restart.
+
+- Up to four simultaneous remote frames, 16 start attempts per top renderer
+  including failures. Each has at most 1,048,576 pixels (4 MiB), coordinates
+  within ±1,000,000 device pixels, the parent scale and at most 512 bytes
+  of sandbox tokens. The ordinary URL, IPC and per-process limits also apply.
+  Commands are sequential, so delays and resource use add up across children.
+- The broker compares a white placeholder against a black paint pass per
+  slot and copies pixels only where both colours match exactly. It routes
+  pointer and wheel input through that same exposure mask. A press selects
+  the keyboard destination. If that child disappears or becomes fully
+  covered, key and text events are dropped until a new press.
+- Direct parent/child postMessage checks the requested target origin before
+  export. The receiver derives event.source and event.origin from its own
+  window registration. Opaque frames require a wildcard and report "null".
+  The broker pairs pipes by slot. A remote message carries no origin, window
+  handle or graph index. Delivery follows the pump and can be delayed.
+- The wire subset covers null, booleans, finite numbers, Unicode strings,
+  plain objects and dense arrays. Limit depth to 24, graphs to 1024 nodes
+  and outgoing graph charge to 32768 bytes. Each direction carries up to
+  16 messages per exchange, 4096 bytes each and 8192 in total before outer
+  IPC encoding. Unsupported or excessive messages are dropped. Cycles,
+  repeated references, ports and transfers are unsupported.
+
+## Presentation and security review
+
+`--isolated --gpu` presents the broker's checked CPU bitmap through wgpu in
+the parent. The parent creates the device, converts pixels to premultiplied
+tiles and clears old scene state on replacement. Renderers supply no GPU
+commands, handles, shaders or display lists. A window falls back to CPU
+display on GPU setup failure. GPU PNG capture requires successful readback.
+
+The broker, services and GPU stack are trusted. A compromised top renderer
+can request allowed frame origins with the extra opt-in, choose placement
+and overlays, and send arbitrary data as its own origin. Geometry and load
+signals are untrusted. A compromised child retains GET access to its network
+origin even when script sees an opaque origin. Message contents are untrusted
+even for a matching origin. This design does not prevent clickjacking, timing
+channels, resource exhaustion or compromise of the trusted processes.
+
 ## Remaining work
 
-Cross-origin subframes would need independent renderers, composition, input
-routing and origin-checked messaging. This mode blocks them today. GPU
-presentation, cross-process history, system fonts, authenticated requests,
-POST, benchmarking and non-Linux sandboxes are outside this mode. This is
-not clearance for general browsing or for enabling scripts in Ferrite.
-Further review must cover service compromise, CPU and task exhaustion,
-trusted navigation UI and the effects of automatic GET retries.
-
-## Reproduce
-
-```sh
-cargo test -p lode-ipc -p lode-sandbox -p lode-shell
-cargo run --release -p lode-fuzz -- ipc --iterations 20000 --seed 1
-(cd fuzz && cargo +nightly fuzz run ipc -- -max_total_time=60)
-```
-
-Integration tests use loopback listeners, real renderer and service processes,
-a Linux pidfd for the crash test and the same broker as the window. No display
-server is required.
+Nested remote frames, frame redirects and remote form navigation, transformed
+surfaces, partial coverage and blending, full DOM focus and input capture,
+cross-process history and complete structured cloning remain open. GPU
+presentation still rasterizes and combines frames on the CPU. System fonts,
+authenticated requests, POST, benchmarking and non-Linux sandboxes are
+outside this mode. Further independent review is needed before general
+browsing or enabling scripts in Ferrite.

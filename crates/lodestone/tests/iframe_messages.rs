@@ -581,3 +581,39 @@ fn broadcast_is_confined_to_one_nonopaque_origin() {
         );
     })
 }
+
+#[test]
+fn iframe_src_completes_once_even_on_denial_or_unsupported_content() {
+    big_stack(|| {
+        let mock = page(
+            r#"<body><script>
+            for (const path of ['denied', 'unknown']) {
+                const f = document.createElement('iframe');
+                f.src = path;
+                f.onload = () => console.log(f.src, f.contentWindow === null);
+                f.onerror = () => console.log('unexpected error');
+                document.body.appendChild(f);
+            }
+            </script>"#,
+        );
+        mock.respond(
+            "https://a.test/denied",
+            200,
+            &[HTML, ("X-Frame-Options", "DENY")],
+            b"<script>console.log('denied')</script>",
+        );
+        mock.respond(
+            "https://a.test/unknown",
+            200,
+            &[("Content-Type", "application/octet-stream")],
+            b"\0\x01\x02",
+        );
+        let mut v = view(mock);
+        let events = run_until(&mut v, 2);
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert_eq!(
+            sorted(console(&events)),
+            ["https://a.test/denied true", "https://a.test/unknown true"]
+        );
+    });
+}

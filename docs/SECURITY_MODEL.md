@@ -2,13 +2,16 @@
 
 ## Status
 
-Last updated: 2026-12-20
+Last updated: 2026-12-21
 
 - Current state: **not safe for general web browsing**.
 - The default engine runs in the host process. The Linux shell has an opt-in
   [isolated renderer](design/RENDERER_ISOLATION.md) with separate HTTP service, an origin
-  lock, mandatory seccomp and optional Landlock. Cross-origin network subframes are blocked.
-  The service and broker are trusted. A compromised renderer retains same-origin GET access.
+  lock, mandatory seccomp and optional Landlock. Cross-origin network subframes are blocked
+  by default. With `--remote-frames --allow-network`, a compromised top renderer can
+  request direct frames at permitted origins. Each has a separate renderer and GET service.
+  The service, broker and optional GPU presentation stack are trusted. A compromised
+  renderer retains GET access to its network origin. Treat messages and geometry as untrusted.
 - No network access (opt-in), no JavaScript by default: **Implemented** (by design today). Scripting is an
   opt-in engine flag (`EngineConfig::scripting`, off) and is **not a security boundary**, see
   "Scripting in `lodestone`" below
@@ -1424,6 +1427,8 @@ current base URL and policy. A sheet arrival or script change can leave every qu
 until that update, so the pump checks again after it. A newly ready load gets a turn before
 the next timer, even if a timer changes the DOM on every turn. Frames without scripting
 also delay their parent's iframe event until their own resources settle.
+A failed or blocked in-process HTTP(S) iframe `src` also queues a single element `load`
+without an error reason or access to a document.
 If a page removes or retargets an iframe during a pump, the outgoing subtree skips
 script turns, queued message delivery and transition ticks before synchronisation.
 The page's own

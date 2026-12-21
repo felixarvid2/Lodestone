@@ -17,10 +17,13 @@ Options:
   --height <px>   Viewport height in device pixels (default 600)
   --scale <f>     Device scale factor (default 1.0)
   --full-page     With --png: use the document height (capped at 16384)
-  --isolated      Linux sandboxed renderer, one origin per process. CPU display,
+  --isolated      Linux sandboxed renderer, one origin per process,
                   local UTF-8 HTML or same-origin GET with --allow-network
+  --remote-frames With --isolated --allow-network, run direct cross-origin HTTP(S)
+                  frames in separate renderers (up to four)
   --window        Open a window (default when --png is not given)
-  --gpu           In a window: composite with the GPU (wgpu, the low-power adapter or a
+  --gpu           With --isolated: present checked bitmaps via wgpu (PNG or window).
+                  In a window: composite with the GPU (wgpu, the low-power adapter or a
                   software one); scrolling moves tiles instead of painting the page again.
                   Without a usable GPU the window falls back to the CPU frame
   --events        Print view events to stderr
@@ -63,6 +66,7 @@ Home/End/PageUp/PageDown scroll, Escape or Ctrl+Q quit.
 #[derive(Debug, PartialEq)]
 pub struct Options {
     pub isolated: bool,
+    pub remote_frames: bool,
     pub target: String,
     pub png: Option<PathBuf>,
     pub width: u32,
@@ -70,7 +74,7 @@ pub struct Options {
     pub scale: f32,
     pub full_page: bool,
     pub events: bool,
-    /// `--gpu`: present through the wgpu compositor (window mode only).
+    /// `--gpu`: present through the wgpu compositor (window or isolated PNG).
     pub gpu: bool,
     /// `--system-fonts`: also use the operating system's fonts.
     pub system_fonts: bool,
@@ -115,6 +119,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     let (mut full_page, mut events, mut window) = (false, false, false);
     let mut system_fonts = false;
     let mut isolated = false;
+    let mut remote_frames = false;
     let mut gpu = false;
     let mut enable_javascript = false;
     let mut wait_ms = None;
@@ -139,6 +144,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             "--window" => window = true,
             "--events" => events = true,
             "--isolated" => isolated = true,
+            "--remote-frames" => remote_frames = true,
             "--gpu" => gpu = true,
             "--system-fonts" => system_fonts = true,
             "--enable-javascript" => enable_javascript = true,
@@ -264,20 +270,22 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     if full_page && png.is_none() {
         return Err("--full-page needs --png".into());
     }
-    if gpu && (png.is_some() || bench.is_some() || timings.is_some()) {
+    if gpu && ((png.is_some() && !isolated) || bench.is_some() || timings.is_some()) {
         return Err(
-            "--gpu is for the window; it cannot be combined with --png, --bench or --timings"
-                .into(),
+            "--gpu with --png requires --isolated and cannot be used with benchmarks".into(),
         );
     }
-    if isolated && (gpu || cookies || system_fonts || bench.is_some() || timings.is_some()) {
+    if isolated && (cookies || system_fonts || bench.is_some() || timings.is_some()) {
         return Err(
-            "--isolated does not support --gpu, --cookies, --system-fonts, --bench or --timings"
-                .into(),
+            "--isolated does not support --cookies, --system-fonts, --bench or --timings".into(),
         );
+    }
+    if remote_frames && !(isolated && allow_network) {
+        return Err("--remote-frames requires --isolated and --allow-network".into());
     }
     Ok(Command::Run(Options {
         isolated,
+        remote_frames,
         target,
         png,
         width,

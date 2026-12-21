@@ -90,6 +90,13 @@ pub enum ResourceDecision {
 /// it must be `Send + Sync` and fast, and must not call into the view or block on the embedder
 /// thread. Documents are decided by [`EmbedderDelegate::navigation_request`] instead.
 pub trait ResourcePolicy: Send + Sync {
+    /// Opt in to brokering a direct HTTP(S) iframe outside this View, after
+    /// request policy passes. The host must enforce embedding response policy
+    /// in a separate frame context before presenting its surface.
+    fn isolate_frame(&self, _owner: &Url, _target: &Url) -> bool {
+        false
+    }
+
     fn resource_request(&self, request: &ResourceRequest) -> ResourceDecision;
 }
 

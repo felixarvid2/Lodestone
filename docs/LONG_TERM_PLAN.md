@@ -131,8 +131,9 @@ of M5.
 
 Status: [Linux process isolation](design/RENDERER_ISOLATION.md) is available in
 `lode-shell --isolated`. The prototype has an origin-bound renderer, a network service,
-seccomp, optional Landlock, crash recovery and IPC fuzzing. Cross-origin frames remain
-blocked. Other hosts still run in one process.
+seccomp, optional Landlock, crash recovery and IPC fuzzing. Direct cross-origin frames can
+run in separate processes with `--allow-network --remote-frames`. The parent can present
+bitmaps with `--gpu`. Other hosts still run in one process.
 
 - Renderer process per site with OS sandboxing and a network process (D12).
 - Site isolation rules, CSP, `Referrer-Policy`, mixed content blocking, CORS.
@@ -201,7 +202,7 @@ runs about ten times faster than that plan assumed.
 What the slope does not carry over to:
 
 - The work that remains for M5 is a few large, serial pieces: further sandbox review and
-  cross-origin frames, a GPU compositor, incremental relayout. Each needs a design and a security review in a
+  nested cross-origin frames, a GPU compositor, incremental relayout. Each needs a design and a security review in a
   Claude session, and some of it cannot be checked in CI without hardware (a GPU, the Windows and
   macOS sandboxes). These estimates assume a speed-up of three to five times, not ten.
 - Lines and tests measure volume, not quality, and the conformance slope has flattened.

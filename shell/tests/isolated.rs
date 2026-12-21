@@ -178,6 +178,9 @@ mod broker;
 mod network;
 
 fn fixture(html: String) -> lodestone::Url {
+    with_headers(html, "")
+}
+fn with_headers(html: String, headers: &'static str) -> lodestone::Url {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = lodestone::Url::parse(&format!("http://{}/", server.local_addr().unwrap())).unwrap();
     std::thread::spawn(move || {
@@ -192,7 +195,7 @@ fn fixture(html: String) -> lodestone::Url {
                 break;
             }
         }
-        write!(stream,"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{html}",html.len()).unwrap();
+        write!(stream,"HTTP/1.1 200 OK\r\nConnection: close\r\n{headers}Content-Type: text/html\r\nContent-Length: {}\r\n\r\n{html}",html.len()).unwrap();
     });
     url
 }
@@ -211,6 +214,7 @@ fn only_a_user_navigation_switches_the_renderer_and_network_origin() {
         scale: 1.0,
     };
     let settings = Settings {
+        remote: false,
         size,
         executable: env!("CARGO_BIN_EXE_lode-shell").into(),
         scripts: true,
@@ -284,8 +288,8 @@ fn service_rejects_foreign_requests_even_without_a_broker() {
 fn renderer_rejects_truncated_or_oversized_packets() {
     use lode_ipc::{Message, receive};
     for packet in [
-        &b"LD\0\x01\xff\xff\xff\xff"[..],
-        &b"LD\0\x01\x06\0\0\0\0\0\0\0\"Ti"[..],
+        &b"LD\0\x02\xff\xff\xff\xff"[..],
+        &b"LD\0\x02\x06\0\0\0\0\0\0\0\"Ti"[..],
     ] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_lode-shell"))
             .arg("--renderer-process")
@@ -302,4 +306,280 @@ fn renderer_rejects_truncated_or_oversized_packets() {
         assert!(!child.wait().unwrap().success());
         assert!(receive(&mut out).is_err());
     }
+}
+
+fn remote(top: lodestone::Url) -> broker::Session {
+    let settings = broker::Settings {
+        executable: env!("CARGO_BIN_EXE_lode-shell").into(),
+        size: lode_ipc::Size {
+            width: 120,
+            height: 80,
+            scale: 1.,
+        },
+        remote: true,
+        scripts: true,
+        events: true,
+        window: false,
+        full: false,
+        network: true,
+    };
+    broker::Session::new(broker::Source::remote(top, true).unwrap(), settings).unwrap()
+}
+fn advance(s: &mut broker::Session) {
+    for _ in 0..6 {
+        s.step(lode_ipc::Message::Tick).unwrap();
+    }
+}
+fn pixel(frame: &lodestone::Frame, x: usize, y: usize) -> &[u8] {
+    let offset = (frame.width as usize * y + x) * 4;
+    &frame.rgba[offset..offset + 4]
+}
+fn embed(url: &lodestone::Url, attrs: &str) -> String {
+    format!(
+        r#"<body style="margin:10px"><iframe id="slot" {attrs} style="display:block;width:90px;height:60px;border:0" src="{url}"></iframe>"#
+    )
+}
+#[test]
+fn separate_frame_pixels_messages_and_pointer() {
+    use lode_ipc::{Input, Message};
+    let child = fixture(
+        r#"<body style="background:lime">
+        <script>
+        addEventListener('message',e=>{
+            if(e.source!==parent)return;
+            parent.postMessage({reply:e.data.q[0]},e.origin);
+        });
+        document.addEventListener('click',()=>parent.postMessage({reply:'clicked'},'*'))
+        </script>"#
+            .into(),
+    );
+    let owner = fixture(format!(
+        r#"{}
+        <div style="background:red;position:absolute;left:10px;top:10px;width:15px;height:15px"></div>
+        <script>
+        const box=document.querySelector('iframe');
+        box.onload=()=>{{
+           box.contentWindow.postMessage({{q:['ok']}},'{origin}');
+           box.contentWindow.postMessage({{q:['leaked']}},'https://wrong.example');
+        }};
+        addEventListener('message', e=>{{
+            if(e.source===box.contentWindow && e.origin==='{origin}')document.title=e.data.reply;
+        }});
+        </script>"#,
+        embed(&child, ""),
+        origin = child.origin().ascii_serialization()
+    ));
+    let mut s = remote(owner);
+    advance(&mut s);
+    assert_eq!(s.title, "ok");
+    let frame = s.frame().unwrap();
+    assert_eq!(pixel(&frame, 5, 5), [255; 4]);
+    assert_eq!(pixel(&frame, 11, 11), [255, 0, 0, 255]);
+    assert_eq!(pixel(&frame, 45, 43), [0, 255, 0, 255]);
+    for (x, want) in [(12., "ok"), (50., "clicked")] {
+        for down in [true, false] {
+            s.step(Message::Input(Input::Button {
+                x,
+                y: 14.,
+                down,
+                button: 0,
+                modifiers: 0,
+            }))
+            .unwrap();
+        }
+        advance(&mut s);
+        assert_eq!(s.title, want);
+    }
+}
+#[test]
+fn typing_after_a_focused_frame_disappears_requires_a_new_click() {
+    use lode_ipc::{Input, Message};
+    let child = fixture(
+        "<body style='background:lime'><script>document.addEventListener('click',()=>parent.postMessage('remove','*'))</script>".into(),
+    );
+    let mut s = remote(fixture(format!(
+        "{}<script>addEventListener('message',()=>{{document.querySelector('iframe').remove();document.title='gone'}});addEventListener('keydown',()=>document.title='typed')</script>",
+        embed(&child, "")
+    )));
+    advance(&mut s);
+    assert_eq!(pixel(&s.frame().unwrap(), 40, 40), [0, 255, 0, 255]);
+    let click = |s: &mut broker::Session| {
+        for down in [true, false] {
+            s.step(Message::Input(Input::Button {
+                x: 40.,
+                y: 40.,
+                down,
+                button: 0,
+                modifiers: 0,
+            }))
+            .unwrap();
+        }
+        advance(s);
+    };
+    let key = Message::Input(Input::Key {
+        key: "a".into(),
+        pressed: true,
+        modifiers: 0,
+    });
+    click(&mut s);
+    assert_eq!(s.title, "gone");
+    s.step(key.clone()).unwrap();
+    assert_eq!(s.title, "gone");
+    click(&mut s);
+    s.step(key).unwrap();
+    assert_eq!(s.title, "typed");
+}
+
+#[test]
+fn cross_origin_frames_keep_ancestor_and_response_checks() {
+    for headers in [
+        "X-Frame-Options: DENY\r\n",
+        "X-Frame-Options: SAMEORIGIN\r\n",
+        "Content-Security-Policy: frame-ancestors 'self'\r\n",
+    ] {
+        let target = with_headers(
+            "<body style='background:lime'><script>parent.postMessage('bad','*')</script>".into(),
+            headers,
+        );
+        let mut s = remote(fixture(format!(
+            "{}<script>onmessage=()=>document.title='bad'</script>",
+            embed(&target, "")
+        )));
+        advance(&mut s);
+        assert_eq!(pixel(&s.frame().unwrap(), 40, 40), [255; 4]);
+        assert!(s.title.is_empty());
+    }
+    let blocked = TcpListener::bind("127.0.0.1:0").unwrap();
+    blocked.set_nonblocking(true).unwrap();
+    let target =
+        lodestone::Url::parse(&format!("http://{}/", blocked.local_addr().unwrap())).unwrap();
+    let mut s = remote(with_headers(
+        embed(&target, ""),
+        "Content-Security-Policy: frame-src 'none'\r\n",
+    ));
+    advance(&mut s);
+    assert_eq!(pixel(&s.frame().unwrap(), 40, 40), [255; 4]);
+    assert!(matches!(blocked.accept(), Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
+}
+#[test]
+fn opaque_frames_require_wildcard_and_never_report_the_network_origin() {
+    for (attrs, want) in [("sandbox", ""), ("sandbox='allow-scripts'", "null:ok")] {
+        let child = fixture(
+            r#"<body style="background:lime"><script>
+            addEventListener('message',e=>parent.postMessage(e.data,'*'));
+        </script>"#
+                .into(),
+        );
+        let mut s = remote(fixture(format!(
+            r#"{}
+          <script>
+            const slot=document.querySelector('iframe');
+            slot.onload=()=>{{
+               slot.contentWindow.postMessage('ok','*');
+               slot.contentWindow.postMessage('bad','{}');
+            }};
+            addEventListener('message',e=>document.title=e.origin+':'+e.data);
+          </script>"#,
+            embed(&child, attrs),
+            child.origin().ascii_serialization()
+        )));
+        advance(&mut s);
+        assert_eq!(pixel(&s.frame().unwrap(), 40, 40), [0, 255, 0, 255]);
+        assert_eq!(s.title, want);
+    }
+}
+
+#[test]
+fn replacing_a_frame_drops_the_old_window_and_its_queued_messages() {
+    let first = fixture(
+        r#"<body style="background:lime"><script>
+        addEventListener('message',()=>parent.postMessage('stale','*'))
+    </script>"#
+            .into(),
+    );
+    let second = fixture(
+        r#"<body style="background:blue"><script>
+        addEventListener('message',()=>parent.postMessage('wrong','*'))
+    </script>"#
+            .into(),
+    );
+    let owner = fixture(format!(
+        r#"{}
+        <script>
+        let count=0;
+        const el=document.querySelector('iframe');
+        el.onload=()=>{{
+           if(++count===1){{
+               const old=el.contentWindow;
+               old.postMessage('queued','*');
+               el.src='{second}';
+           }}else document.title='replaced';
+        }};
+        addEventListener('message',e=>document.title=e.data);
+        </script>"#,
+        embed(&first, "")
+    ));
+    let mut s = remote(owner);
+    advance(&mut s);
+    advance(&mut s);
+    assert_eq!(s.title, "replaced");
+    assert_eq!(pixel(&s.frame().unwrap(), 40, 40), [0, 0, 255, 255]);
+}
+
+#[test]
+fn remote_frames_are_explicit_and_keep_working_without_script() {
+    for arg in ["--isolated", "--allow-network"] {
+        assert!(
+            !Command::new(env!("CARGO_BIN_EXE_lode-shell"))
+                .args([
+                    arg,
+                    "--remote-frames",
+                    "--png",
+                    "ignored.png",
+                    "https://example.invalid/"
+                ])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    let target = fixture(
+        "<body style='background:lime'><script>document.body.style.background='red'</script>"
+            .into(),
+    );
+    let top = fixture(embed(&target, ""));
+    let file = temp("remote.png");
+    let r = shell()
+        .args(["--allow-network", "--remote-frames", "--png"])
+        .arg(&file)
+        .arg(top.as_str())
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&r.stderr);
+    assert!(r.status.success(), "{log}");
+    let ids: Vec<_> = log
+        .lines()
+        .filter_map(|line| line.split_once("renderer pid: ").map(|(_, id)| id))
+        .collect();
+    assert_eq!(ids.len(), 2, "{log}");
+    assert_ne!(ids[0], ids[1]);
+    let mut rgba = [255; 4].repeat(120 * 80);
+    for y in 10..70 {
+        for x in 10..100 {
+            let i = 4 * (y * 120 + x);
+            rgba[i..i + 4].copy_from_slice(&[0, 255, 0, 255]);
+        }
+    }
+    assert!(
+        fs::read(&file).unwrap()
+            == lodestone::Frame {
+                width: 120,
+                height: 80,
+                rgba
+            }
+            .to_png(),
+        "{log}"
+    );
+    fs::remove_file(file).unwrap();
 }

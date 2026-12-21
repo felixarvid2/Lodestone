@@ -49,6 +49,7 @@ impl Source {
 impl Settings {
     fn from_options(o: &Options) -> io::Result<Self> {
         Ok(Self {
+            remote: o.remote_frames,
             executable: std::env::current_exe()?,
             size: Size {
                 width: o.width,
@@ -77,9 +78,26 @@ pub(super) fn run(options: &Options) -> Result<(), String> {
         }
         // Only a checked raw frame crosses IPC. Encoding and choosing the
         // output file are exclusively the broker's operations.
-        let frame = s.frame().map_err(|e| e.to_string())?;
+        let mut frame = s.frame().map_err(|e| e.to_string())?;
+        if options.gpu {
+            use lode_gpu::{Compositor, GpuContext, GpuOptions};
+            let gpu = GpuContext::new(GpuOptions::default()).map_err(|e| e.to_string())?;
+            if options.events {
+                eprintln!("isolated GPU: {:?}", gpu.adapter());
+            }
+            let mut compositor =
+                Compositor::new(std::sync::Arc::new(gpu)).map_err(|e| e.to_string())?;
+            let vp = compositor
+                .upload_bitmap(frame.width, frame.height, &frame.rgba)
+                .map_err(|e| e.to_string())?;
+            let output = compositor.composite(vp).map_err(|e| e.to_string())?;
+            if output.stale || !output.missing.is_empty() {
+                return Err("incomplete GPU frame".into());
+            }
+            frame.rgba = output.frame.rgba;
+        }
         std::fs::write(path, frame.to_png()).map_err(|e| e.to_string())
     } else {
-        window::run(source, settings)
+        window::run(source, settings, options.gpu)
     }
 }

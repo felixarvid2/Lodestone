@@ -354,8 +354,60 @@ fn install(ctx: &mut Context) -> JsResult<()> {
     Ok(())
 }
 
+fn iframe_attribute(this: &JsValue, name: &str) -> JsResult<JsValue> {
+    let (id, shared) = super::this_element(this)?;
+    let raw = {
+        let doc = shared.doc()?;
+        if !doc.is_element(id, "iframe") {
+            return Err(super::illegal());
+        }
+        doc.element(id)
+            .and_then(|el| el.attr(name))
+            .map(str::to_owned)
+    };
+    let value = match raw {
+        Some(s) if name == "src" => super::navigation::font_url(&shared, &s).map_or(s, Into::into),
+        value => value.unwrap_or_default(),
+    };
+    Ok(JsString::from(value).into())
+}
+
+fn set_iframe_attribute(
+    this: &JsValue,
+    name: &str,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let (id, shared) = super::this_element(this)?;
+    if !shared.doc()?.is_element(id, "iframe") {
+        return Err(super::illegal());
+    }
+    let value = super::node::attribute_value(
+        &shared,
+        id,
+        name,
+        args.first().unwrap_or(&JsValue::undefined()),
+        ctx,
+    )?;
+    let (id, shared) = super::this_element(this)?;
+    super::node::set_named_attribute(&shared, id, name, &value)?;
+    Ok(JsValue::undefined())
+}
+
 /// The members of `HTMLIFrameElement.prototype`.
 pub(super) fn iframe_members(b: &mut Builder<'_>) {
+    super::accessor(
+        b,
+        "src",
+        |this, _, _| iframe_attribute(this, "src"),
+        |this, args, ctx| set_iframe_attribute(this, "src", args, ctx),
+    );
+    super::accessor(
+        b,
+        "srcdoc",
+        |this, _, _| iframe_attribute(this, "srcdoc"),
+        |this, args, ctx| set_iframe_attribute(this, "srcdoc", args, ctx),
+    );
     getter(b, "contentWindow", |this, _, ctx| {
         let (id, s) = super::this_element(this)?;
         let Some(host) = host_of(&s) else {
@@ -413,5 +465,21 @@ impl crate::JsContext {
         install(&mut self.ctx).map_err(crate::convert_error)?;
         shared.windows.borrow_mut().host = Some(host);
         Ok(())
+    }
+}
+
+impl Message {
+    /// Plain data only. Transferable capabilities stay inside the View.
+    pub fn to_remote(&self) -> Option<String> {
+        if self.route().is_some() || !self.ports().is_empty() {
+            return None;
+        }
+        self.0.to_remote()
+    }
+    pub fn from_remote(text: &str) -> Option<Self> {
+        Some(Self::with_ports(
+            HistoryState::from_remote(text)?,
+            Vec::new(),
+        ))
     }
 }
