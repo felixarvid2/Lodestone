@@ -27,6 +27,7 @@ struct Mailbox {
 }
 
 pub(super) struct Tab {
+    pub(super) renderer: Option<u32>,
     tx: SyncSender<Command>,
     pending_resize: Option<lode_ipc::Size>,
     mailbox: Arc<Mailbox>,
@@ -60,6 +61,7 @@ impl Tab {
                                 format!("{:.0}% — {}", session.zoom * 100., session.title)
                             };
                             let update = Update {
+                                renderer: session.renderer_id(),
                                 title,
                                 url: session.address().to_owned(),
                                 frame,
@@ -96,6 +98,7 @@ impl Tab {
         Ok(Self {
             tx,
             pending_resize: None,
+            renderer: None,
             mailbox,
             worker,
             title: "Loading…".into(),
@@ -119,12 +122,14 @@ impl Tab {
         }
         match self.mailbox.latest.lock().unwrap().take()? {
             Ok(u) => {
+                self.renderer = u.renderer;
                 self.title.clone_from(&u.title);
                 self.url.clone_from(&u.url);
                 Some(u)
             }
             Err(error) => {
                 eprintln!("Tab stopped: {error}");
+                self.renderer = None;
                 self.title = "Tab stopped".into();
                 self.url.clear();
                 self.failed = true;
@@ -232,6 +237,7 @@ impl Drop for Tabs {
 
 fn apply(session: &mut Session, cmd: Command) -> std::io::Result<()> {
     match cmd {
+        Command::Clipboard(gesture) => gesture.run(session)?,
         Command::Refresh => {}
         Command::Reload => session.start()?,
         Command::Navigate(url) => session.navigate(url)?,

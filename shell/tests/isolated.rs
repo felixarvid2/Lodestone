@@ -289,8 +289,8 @@ fn service_rejects_foreign_requests_even_without_a_broker() {
 fn renderer_rejects_truncated_or_oversized_packets() {
     use lode_ipc::{Message, receive};
     for packet in [
-        &b"LD\0\x07\xff\xff\xff\xff"[..],
-        &b"LD\0\x07\x06\0\0\0\0\0\0\0\"Ti"[..],
+        &b"LD\0\x08\xff\xff\xff\xff"[..],
+        &b"LD\0\x08\x06\0\0\0\0\0\0\0\"Ti"[..],
     ] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_lode-shell"))
             .arg("--renderer-process")
@@ -1623,4 +1623,104 @@ fn isolated_tabs_keep_separate_renderers_and_live_history_on_the_same_origin() {
     assert_eq!(second.renderer_id(), Some(second_id));
     second.traverse(true).unwrap();
     assert_eq!(second.title, "state 2");
+}
+
+fn clipboard_window(html: String) -> broker::Session {
+    let source = broker::Source::remote(fixture(html), true).unwrap();
+    let mut settings = history_settings(true);
+    settings.remote = true;
+    settings.events = false;
+    broker::Session::new(source, settings).unwrap()
+}
+
+fn select_all(s: &mut broker::Session) {
+    for pressed in [true, false] {
+        s.step(lode_ipc::Message::Input(lode_ipc::Input::Key {
+            key: "a".into(),
+            modifiers: 1,
+            pressed,
+        }))
+        .unwrap();
+    }
+}
+
+#[test]
+fn isolated_clipboard_round_trip_uses_paste_events_and_respects_cancellation() {
+    let mut s = clipboard_window(
+        r#"<body style="margin:0"><input value="first">
+        <script>
+        const box=document.querySelector('input');
+        box.oninput=e=>document.title=e.inputType;
+        box.onpaste=e=>{if(e.clipboardData.getData('text/plain')==='deny') e.preventDefault()};
+        </script>"#
+            .into(),
+    );
+    press(&mut s, 10., 10.);
+    select_all(&mut s);
+    assert_eq!(s.clipboard(None).unwrap().as_deref(), Some("first"));
+    let text = "Hej Åsa 🌍";
+    s.clipboard(Some(text.into())).unwrap();
+    assert_eq!(s.title, "insertFromPaste");
+    select_all(&mut s);
+    assert_eq!(s.clipboard(None).unwrap().as_deref(), Some(text));
+    s.clipboard(Some("deny".into())).unwrap();
+    s.clipboard(Some("bad\0text".into())).unwrap();
+    s.clipboard(Some("a".repeat(lode_ipc::MAX_CLIPBOARD + 1)))
+        .unwrap();
+    select_all(&mut s);
+    assert_eq!(s.clipboard(None).unwrap().as_deref(), Some(text));
+}
+
+#[test]
+fn isolated_clipboard_blocks_passwords_and_headless_access() {
+    let mut s =
+        clipboard_window("<body style='margin:0'><input type=password value=secret>".into());
+    press(&mut s, 10., 10.);
+    select_all(&mut s);
+    assert_eq!(s.clipboard(None).unwrap(), None);
+    let mut s = remote(fixture(
+        "<title>headless</title><script>onpaste=oncopy=()=>document.title='bad'</script>".into(),
+    ));
+    assert_eq!(s.clipboard(None).unwrap(), None);
+    s.clipboard(Some("test".into())).unwrap();
+    assert_eq!(s.title, "headless");
+}
+
+#[test]
+fn isolated_clipboard_routes_only_to_a_focused_remote_frame() {
+    let child=fixture(r#"<body style="margin:0"><input value="child" style="width:80px">
+    <script>document.querySelector('input').oninput=e=>parent.postMessage(e.target.value,'*')</script>"#.into());
+    let mut s = clipboard_window(format!(
+        r#"{}
+        <script>
+        onpaste=()=>document.title='wrong destination';
+        onmessage=e=>{{document.title=e.data;if(e.data==='remove') document.querySelector('iframe').remove()}};
+        </script>"#,
+        embed(&child, "")
+    ));
+    advance(&mut s);
+    s.frame().unwrap();
+    press(&mut s, 22., 22.);
+    s.frame().unwrap();
+    select_all(&mut s);
+    assert_eq!(s.clipboard(None).unwrap().as_deref(), Some("child"));
+    s.clipboard(Some("remove".into())).unwrap();
+    advance(&mut s);
+    assert_eq!(s.title, "remove");
+    s.clipboard(Some("private".into())).unwrap();
+    assert_eq!(s.title, "remove");
+}
+
+#[test]
+fn isolated_clipboard_remote_password_is_never_copied() {
+    let child = fixture(
+        "<body style='margin:0'><input type=password value=secret style='width:80px'>".into(),
+    );
+    let mut s = clipboard_window(embed(&child, ""));
+    advance(&mut s);
+    s.frame().unwrap();
+    press(&mut s, 22., 22.);
+    s.frame().unwrap();
+    select_all(&mut s);
+    assert_eq!(s.clipboard(None).unwrap(), None);
 }

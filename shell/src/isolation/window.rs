@@ -2,6 +2,8 @@
 //! number of pending bitmaps, keeping slow IPC off the native event loop.
 #[path = "address.rs"]
 mod address;
+#[path = "clipboard.rs"]
+mod clipboard;
 #[path = "strip.rs"]
 mod strip;
 #[path = "tabs.rs"]
@@ -65,12 +67,14 @@ impl Presenter {
     }
 }
 struct Update {
+    renderer: Option<u32>,
     title: String,
     url: String,
     frame: Frame,
     find: Option<lode_ipc::FindCount>,
 }
 enum Command {
+    Clipboard(clipboard::Gesture),
     Refresh,
     Send(Message),
     Reload,
@@ -98,6 +102,8 @@ fn css_pointer(mut event: Input, scale: f32) -> Input {
     event
 }
 struct App {
+    clipboard: Arc<clipboard::Clipboard>,
+    focused: bool,
     location: address::Dialog,
     find: crate::find::Dialog,
     gpu: bool,
@@ -244,6 +250,7 @@ impl App {
             _ => return,
         }
         // Never keep a stale page bitmap or forward a dialog to the new tab.
+        self.clipboard.cancel();
         self.frame = None;
         self.chrome = None;
         self.location = address::Dialog::new(self.tabs.settings.network);
@@ -305,7 +312,10 @@ impl ApplicationHandler<()> for App {
         let y = py - self.header() as f32;
         let modifiers = self.mods();
         match event {
+            WindowEvent::Focused(true) => self.focused = true,
             WindowEvent::Focused(false) => {
+                self.focused = false;
+                self.clipboard.cancel();
                 self.modifiers = ModifiersState::empty();
                 self.pressed = None;
                 self.page_buttons = 0;
@@ -466,6 +476,22 @@ impl ApplicationHandler<()> for App {
                     _ => return,
                 };
                 if modifiers == 1 && pressed {
+                    if key.eq_ignore_ascii_case("c") || key.eq_ignore_ascii_case("v") {
+                        let tab = self.tabs.current();
+                        if self.focused
+                            && self.frame.is_some()
+                            && !event.repeat
+                            && !is_synthetic
+                            && let Some(id) = tab.renderer
+                        {
+                            self.tabs.send(Command::Clipboard(self.clipboard.gesture(
+                                id,
+                                &tab.url,
+                                key.eq_ignore_ascii_case("v"),
+                            )));
+                        }
+                        return;
+                    }
                     if key.eq_ignore_ascii_case("q") {
                         el.exit();
                         return;
@@ -511,6 +537,8 @@ pub(super) fn run(source: Source, mut settings: Settings, gpu: bool) -> Result<(
         .build()
         .map_err(|e| e.to_string())?;
     let mut app = App {
+        clipboard: clipboard::Clipboard::new(&events),
+        focused: false,
         location: address::Dialog::new(settings.network),
         find: Default::default(),
         gpu,
@@ -531,7 +559,9 @@ pub(super) fn run(source: Source, mut settings: Settings, gpu: bool) -> Result<(
         frame: None,
         error: None,
     };
-    events.run_app(&mut app).map_err(|e| e.to_string())?;
+    let result = events.run_app(&mut app);
+    app.clipboard.cancel();
+    result.map_err(|e| e.to_string())?;
     app.error.map_or(Ok(()), Err)
 }
 
