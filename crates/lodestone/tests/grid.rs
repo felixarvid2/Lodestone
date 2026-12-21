@@ -203,7 +203,7 @@ fn supports_grid_is_true_and_unknown_display_is_false() {
         "<style>.x{background:#f00}@supports (display:grid){.x{background:#0f0}}\
          @supports (display:inline-grid){.y{background:#00f}}\
          @supports (grid-template-columns:repeat(2,1fr)){.z{background:#0f0}}\
-         @supports not (display:ruby){.w{background:#0f0}}</style>\
+         @supports not (display:masonry){.w{background:#0f0}}</style>\
          <div class=x style='height:10px'></div><div class='y' style='height:10px'></div>\
          <div class=z style='height:10px'></div><div class=w style='height:10px'></div>",
     );

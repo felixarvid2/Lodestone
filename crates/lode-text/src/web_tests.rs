@@ -22,6 +22,9 @@ fn desc(family: &str, weight: (u16, u16), style: WebStyle, ranges: &[(u32, u32)]
         style,
         unicode_ranges: ranges.to_vec(),
         order: 0,
+        ascent_override: None,
+        descent_override: None,
+        line_gap_override: None,
     }
 }
 
@@ -365,4 +368,148 @@ fn id_ranges_are_reused_and_run_out_without_panicking() {
             .width
             .is_finite()
     );
+}
+
+const OPSZ: &[u8] = include_bytes!("../fonts/OpszTest.ttf");
+
+#[test]
+fn variation_instances_apply_opsz_and_are_cached() {
+    let ctx = FontContext::with_bundled_fonts();
+    ctx.add_web_face(desc("Opsz", (400, 400), WebStyle::Normal, &[]), &font(OPSZ))
+        .unwrap();
+    let base = ctx.select_named(&q(400, false), &["Opsz"]);
+    assert_eq!(base, FontId(0x4000));
+    assert!(ctx.is_web(base));
+    assert!(ctx.variation_coords(base).is_empty());
+    // `opsz` is 8..72, default 8: 32 normalizes to (32 - 8) / (72 - 8) = 0.375.
+    let auto = ctx.vary_font(base, &[(*b"opsz", 32.0)]);
+    assert!(auto.0 >= 0x1000 && auto.0 < 0x2000);
+    assert_ne!(auto, base);
+    assert!(ctx.is_web(auto));
+    assert!(!ctx.is_bundled(auto));
+    let coords = ctx.variation_coords(auto);
+    assert_eq!(coords.len(), 1);
+    assert!((coords[0] - 0.375).abs() < 0.01, "{coords:?}");
+    // The same normalized location reuses the same instance.
+    assert_eq!(ctx.vary_font(base, &[(*b"opsz", 32.0)]), auto);
+    // Unknown axes and the default location stay on the base face.
+    assert_eq!(ctx.vary_font(base, &[(*b"zzzz", 5.0)]), base);
+    assert_eq!(ctx.vary_font(base, &[(*b"opsz", 8.0)]), base);
+    // The test font's H advance interpolates from 600 at opsz 8 to 700 at opsz 72.
+    let high = ctx.vary_font(base, &[(*b"opsz", 72.0)]);
+    let low = ctx.vary_font(base, &[(*b"opsz", 8.0)]);
+    let advance = |font| ctx.shape(font, 100.0, "H").width;
+    assert!(
+        advance(high) > advance(low) + 5.0,
+        "{} vs {}",
+        advance(high),
+        advance(low)
+    );
+    let run = ctx.shape(high, 100.0, "H");
+    assert_eq!(run.glyphs[0].font, high);
+    // A varied web face still checks its `unicode-range`: letters outside it fall back.
+    let ctx = FontContext::with_bundled_fonts();
+    ctx.add_web_face(
+        desc("OpszH", (400, 400), WebStyle::Normal, &[(0x48, 0x48)]),
+        &font(OPSZ),
+    )
+    .unwrap();
+    let base = ctx.select_named(&q(400, false), &["OpszH"]);
+    let high = ctx.vary_font(base, &[(*b"opsz", 72.0)]);
+    let run = ctx.shape(high, 20.0, "HA");
+    assert_eq!(run.glyphs[0].font, high);
+    assert!(!ctx.is_web(run.glyphs[1].font));
+}
+
+#[test]
+fn variation_instances_are_capped_and_shared_with_frames() {
+    let page = FontContext::with_bundled_fonts().fork();
+    page.add_web_face(desc("Opsz", (400, 400), WebStyle::Normal, &[]), &font(OPSZ))
+        .unwrap();
+    let base = page.select_named(&q(400, false), &["Opsz"]);
+    let frame = page.fork_linked();
+    frame
+        .add_web_face(desc("Opsz", (400, 400), WebStyle::Normal, &[]), &font(OPSZ))
+        .unwrap();
+    let frame_base = frame.select_named(&q(400, false), &["Opsz"]);
+    assert_ne!(frame_base, base);
+    let varied = frame.vary_font(frame_base, &[(*b"opsz", 50.0)]);
+    // The page paints the frame's display list and resolves the same instance id.
+    assert_eq!(
+        page.variation_coords(varied),
+        frame.variation_coords(varied)
+    );
+    assert!(page.is_web(varied));
+    assert!(page.shape(varied, 20.0, "H").width.is_finite());
+    // Every distinct normalized location takes one slot; past the cap the base face is used.
+    let mut last = FontId(0);
+    for i in 0..=MAX_VARIATION_INSTANCES {
+        // Values spread across the axis so each normalized coordinate differs.
+        let value = 8.0 + (i as f32) * (64.0 / (MAX_VARIATION_INSTANCES as f32 + 2.0));
+        last = page.vary_font(base, &[(*b"opsz", value)]);
+    }
+    assert_eq!(last, base);
+    assert!(
+        page.linked
+            .variations
+            .lock()
+            .map(|r| r.entries.len() <= MAX_VARIATION_INSTANCES)
+            .unwrap()
+    );
+}
+
+#[test]
+fn metric_overrides_replace_ascent_descent_and_line_gap() {
+    let natural = FontContext::with_bundled_fonts();
+    natural
+        .add_web_face(
+            desc("Plain", (400, 400), WebStyle::Normal, &[]),
+            &font(SERIF),
+        )
+        .unwrap();
+    let plain = natural.select_named(&q(400, false), &["Plain"]);
+    let base = natural.metrics(plain, 100.0);
+    let ctx = FontContext::with_bundled_fonts();
+    ctx.add_web_face(
+        WebFaceDesc {
+            family: "Overridden".into(),
+            weight: (400, 400),
+            style: WebStyle::Normal,
+            unicode_ranges: vec![],
+            order: 0,
+            ascent_override: Some(0.9),
+            descent_override: Some(0.1),
+            line_gap_override: Some(0.25),
+        },
+        &font(SERIF),
+    )
+    .unwrap();
+    let over = ctx.select_named(&q(400, false), &["Overridden"]);
+    let m = ctx.metrics(over, 100.0);
+    assert_eq!((m.ascent, m.descent, m.line_gap), (90.0, 10.0, 25.0));
+    assert_ne!(base, m);
+    // Overrides only replace the metrics named; the rest stay the face's own.
+    let ctx = FontContext::with_bundled_fonts();
+    ctx.add_web_face(
+        WebFaceDesc {
+            family: "AscentOnly".into(),
+            weight: (400, 400),
+            style: WebStyle::Normal,
+            unicode_ranges: vec![],
+            order: 0,
+            ascent_override: Some(0.5),
+            descent_override: None,
+            line_gap_override: None,
+        },
+        &font(SERIF),
+    )
+    .unwrap();
+    let a = ctx.select_named(&q(400, false), &["AscentOnly"]);
+    let m = ctx.metrics(a, 100.0);
+    assert_eq!(m.ascent, 50.0);
+    assert_eq!(m.descent, base.descent);
+    assert_eq!(m.line_gap, base.line_gap);
+    // A variation instance of a web face keeps its base face's overrides.
+    let varied = ctx.vary_font(a, &[(*b"opsz", 40.0)]);
+    assert_eq!(varied, a, "a static face has no opsz axis");
 }

@@ -60,8 +60,8 @@ use std::sync::Arc;
 
 use lode_css::{
     BorderCollapse, ComputedStyle, Display, LengthPercentage, LengthPercentageAuto,
-    ListStylePosition, Position, PseudoElement, SharedStyle, StyledDocument, VerticalAlign,
-    WhiteSpaceCollapse,
+    ListStylePosition, Position, PseudoElement, RubyAlign, RubyPosition, SharedStyle,
+    StyledDocument, TextAlign, VerticalAlign, WhiteSpaceCollapse,
 };
 use lode_dom::{Document, NodeData, NodeId};
 
@@ -128,6 +128,9 @@ pub(crate) enum BoxExtra {
     /// A horizontal box inside a vertical subtree (see [`crate::vertical`]): laid out in the
     /// horizontal axes and placed into the transposed flow by its physical size and margins.
     Orthogonal,
+    /// A generated ruby segment: the index of its annotation child and the alignment to apply
+    /// to it after layout (`ruby-align`).
+    Ruby { annotation: usize, align: RubyAlign },
 }
 
 impl BoxNode {
@@ -214,6 +217,15 @@ pub(crate) struct OpenItem {
     /// whose inline content this is (the marker records where the box would have been, see
     /// [`crate::inline`]). `None` for an element.
     pub abs: Option<usize>,
+}
+
+/// One ruby base or annotation collected from a ruby container's children before the segments
+/// are paired into atomic boxes.
+struct RubyPart {
+    node: Option<NodeId>,
+    order: u32,
+    style: SharedStyle,
+    children: Vec<Child>,
 }
 
 /// An `inline-block` in an inline item list.
@@ -1199,11 +1211,12 @@ impl Builder<'_> {
     fn flex_item(&self, c: NodeId, cs: &SharedStyle, ordinal: i32, depth: usize) -> BoxNode {
         let mut item_style = boxed_clone(cs);
         item_style.display = match cs.display {
-            Display::Inline | Display::InlineBlock => Display::Block,
+            Display::Inline | Display::InlineBlock | Display::Ruby => Display::Block,
             Display::InlineFlex => Display::Flex,
             Display::InlineGrid => Display::Grid,
             Display::InlineGridLanes => Display::GridLanes,
             Display::InlineTable => Display::Table,
+            d if d.is_ruby_internal() => Display::Block,
             Display::TableRowGroup
             | Display::TableHeaderGroup
             | Display::TableFooterGroup
@@ -1565,6 +1578,419 @@ impl Builder<'_> {
                 let wrap = parent_style.wraps();
                 self.push_atomic(c, cs, wrap, alpha, depth + 1, out);
             }
+            Display::Ruby => {
+                let wrap = parent_style.wraps();
+                self.push_ruby(c, cs, wrap, alpha, depth + 1, out);
+            }
+            Display::RubyBase
+            | Display::RubyText
+            | Display::RubyBaseContainer
+            | Display::RubyTextContainer => {
+                // An internal ruby box outside a ruby container is laid out as an inline box,
+                // like browsers do for a stray `rt` / `rb`.
+                let a = alpha * cs.opacity.clamp(0.0, 1.0);
+                let boxed = has_inline_box(cs);
+                if boxed {
+                    self.push_open(c, cs, a, out);
+                }
+                self.collect(c, cs, a, depth + 1, out);
+                if boxed {
+                    out.push(Child::Inline(InlineItem::Close));
+                }
+            }
+        }
+    }
+
+    /// Number of ruby containers around `el`, for `ruby-position: alternate`.
+    fn ruby_level(&self, el: NodeId) -> usize {
+        self.doc
+            .ancestors(el)
+            .take(MAX_DEPTH)
+            .filter(|&a| {
+                self.styles
+                    .shared(a)
+                    .is_some_and(|s| s.display == Display::Ruby)
+            })
+            .count()
+    }
+
+    /// Collects the children of the ruby container `el` into base and annotation runs and emits
+    /// one atomic inline box per base/annotation pair. Each segment contains two synthetic block
+    /// children (annotation first for `over`, base first for `under`), laid out by the ordinary
+    /// block and vertical code, so the annotation is centred above the base and the line box grows
+    /// to fit it.
+    #[inline(never)]
+    fn push_ruby(
+        &self,
+        el: NodeId,
+        style: &SharedStyle,
+        wrap: bool,
+        alpha: f32,
+        depth: usize,
+        out: &mut Vec<Child>,
+    ) {
+        if depth >= MAX_DEPTH {
+            return;
+        }
+        let mut bases: Vec<RubyPart> = Vec::new();
+        let mut anns: Vec<RubyPart> = Vec::new();
+        let mut current: Vec<Child> = Vec::new();
+        let mut text_styles: Option<TextStyles> = None;
+        let collapse_ws =
+            style.white_space_collapse == WhiteSpaceCollapse::Collapse && style.wraps();
+        for c in self.doc.children(el) {
+            match self.doc.data(c) {
+                NodeData::Text(t) => {
+                    if collapse_ws && t.chars().all(is_collapsible_ws) {
+                        continue;
+                    }
+                    let mut tmp = Vec::new();
+                    self.push_text(c, el, style, 1.0, &mut text_styles, &mut tmp);
+                    current.extend(tmp);
+                }
+                NodeData::Element(e) => {
+                    let Some(cs) = crate::zoom::shared(self.styles, c) else {
+                        continue;
+                    };
+                    if !self.generates_boxes(e, &cs) {
+                        continue;
+                    }
+                    match cs.display {
+                        Display::RubyBase => {
+                            self.flush_ruby_base(&mut bases, &mut current, style, None, 0);
+                            let mut tmp = Vec::new();
+                            self.enter(c, &cs);
+                            self.collect(c, &cs, 1.0, depth + 1, &mut tmp);
+                            bases.push(RubyPart {
+                                node: Some(c),
+                                order: self.order(c),
+                                style: boxed_clone(&cs),
+                                children: tmp,
+                            });
+                            text_styles = None;
+                        }
+                        Display::RubyBaseContainer => {
+                            self.flush_ruby_base(&mut bases, &mut current, style, None, 0);
+                            self.enter(c, &cs);
+                            let mut base_style = boxed_clone(&cs);
+                            let mut base_text: Option<TextStyles> = None;
+                            for ch in self.doc.children(c) {
+                                match self.doc.data(ch) {
+                                    NodeData::Text(t) => {
+                                        if collapse_ws && t.chars().all(is_collapsible_ws) {
+                                            continue;
+                                        }
+                                        let mut tmp = Vec::new();
+                                        self.push_text(
+                                            ch,
+                                            c,
+                                            &base_style,
+                                            1.0,
+                                            &mut base_text,
+                                            &mut tmp,
+                                        );
+                                        current.extend(tmp);
+                                    }
+                                    NodeData::Element(ce) => {
+                                        let Some(ccs) = crate::zoom::shared(self.styles, ch) else {
+                                            continue;
+                                        };
+                                        if !self.generates_boxes(ce, &ccs) {
+                                            continue;
+                                        }
+                                        if ccs.display == Display::RubyBase {
+                                            self.flush_ruby_base(
+                                                &mut bases,
+                                                &mut current,
+                                                &base_style,
+                                                None,
+                                                0,
+                                            );
+                                            let mut tmp = Vec::new();
+                                            self.enter(ch, &ccs);
+                                            self.collect(ch, &ccs, 1.0, depth + 1, &mut tmp);
+                                            bases.push(RubyPart {
+                                                node: Some(ch),
+                                                order: self.order(ch),
+                                                style: boxed_clone(&ccs),
+                                                children: tmp,
+                                            });
+                                        } else {
+                                            let mut tmp = Vec::new();
+                                            self.collect_element(
+                                                ch,
+                                                &ccs,
+                                                &base_style,
+                                                c,
+                                                1.0,
+                                                depth + 1,
+                                                &mut tmp,
+                                            );
+                                            current.extend(tmp);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            self.flush_ruby_base(&mut bases, &mut current, &base_style, None, 0);
+                            let _ = &mut base_style;
+                            text_styles = None;
+                        }
+                        Display::RubyText => {
+                            self.flush_ruby_base(&mut bases, &mut current, style, None, 0);
+                            let mut tmp = Vec::new();
+                            self.enter(c, &cs);
+                            self.collect(c, &cs, 1.0, depth + 1, &mut tmp);
+                            anns.push(RubyPart {
+                                node: Some(c),
+                                order: self.order(c),
+                                style: boxed_clone(&cs),
+                                children: tmp,
+                            });
+                            text_styles = None;
+                        }
+                        Display::RubyTextContainer => {
+                            self.flush_ruby_base(&mut bases, &mut current, style, None, 0);
+                            self.enter(c, &cs);
+                            let mut pending: Vec<Child> = Vec::new();
+                            let mut pending_text: Option<TextStyles> = None;
+                            for ch in self.doc.children(c) {
+                                match self.doc.data(ch) {
+                                    NodeData::Text(t) => {
+                                        if collapse_ws && t.chars().all(is_collapsible_ws) {
+                                            continue;
+                                        }
+                                        let mut tmp = Vec::new();
+                                        self.push_text(
+                                            ch,
+                                            c,
+                                            &cs,
+                                            1.0,
+                                            &mut pending_text,
+                                            &mut tmp,
+                                        );
+                                        pending.extend(tmp);
+                                    }
+                                    NodeData::Element(ce) => {
+                                        let Some(ccs) = crate::zoom::shared(self.styles, ch) else {
+                                            continue;
+                                        };
+                                        if !self.generates_boxes(ce, &ccs) {
+                                            continue;
+                                        }
+                                        if ccs.display == Display::RubyText {
+                                            if !pending.is_empty() {
+                                                anns.push(RubyPart {
+                                                    node: None,
+                                                    order: 0,
+                                                    style: boxed_clone(&cs),
+                                                    children: std::mem::take(&mut pending),
+                                                });
+                                                pending_text = None;
+                                            }
+                                            let mut tmp = Vec::new();
+                                            self.enter(ch, &ccs);
+                                            self.collect(ch, &ccs, 1.0, depth + 1, &mut tmp);
+                                            anns.push(RubyPart {
+                                                node: Some(ch),
+                                                order: self.order(ch),
+                                                style: boxed_clone(&ccs),
+                                                children: tmp,
+                                            });
+                                        } else {
+                                            let mut tmp = Vec::new();
+                                            self.collect_element(
+                                                ch,
+                                                &ccs,
+                                                &cs,
+                                                c,
+                                                1.0,
+                                                depth + 1,
+                                                &mut tmp,
+                                            );
+                                            pending.extend(tmp);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if !pending.is_empty() {
+                                anns.push(RubyPart {
+                                    node: None,
+                                    order: 0,
+                                    style: boxed_clone(&cs),
+                                    children: pending,
+                                });
+                            }
+                            text_styles = None;
+                        }
+                        _ => {
+                            let mut tmp = Vec::new();
+                            self.collect_element(c, &cs, style, el, 1.0, depth + 1, &mut tmp);
+                            current.extend(tmp);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.flush_ruby_base(&mut bases, &mut current, style, None, 0);
+        if bases.is_empty() && anns.is_empty() {
+            return;
+        }
+        if bases.is_empty() {
+            let n = anns.len();
+            for _ in 0..n {
+                bases.push(RubyPart {
+                    node: None,
+                    order: 0,
+                    style: boxed_clone(style),
+                    children: Vec::new(),
+                });
+            }
+        }
+        let n = bases.len().max(anns.len());
+        let mut bases: Vec<Option<RubyPart>> = bases.into_iter().map(Some).collect();
+        let mut anns: Vec<Option<RubyPart>> = anns.into_iter().map(Some).collect();
+        let position = match style.ruby_position {
+            RubyPosition::Over | RubyPosition::InterCharacter => RubyPosition::Over,
+            RubyPosition::Under => RubyPosition::Under,
+            RubyPosition::Alternate => {
+                if self.ruby_level(el) % 2 == 1 {
+                    RubyPosition::Under
+                } else {
+                    RubyPosition::Over
+                }
+            }
+        };
+        for i in 0..n {
+            let base = bases.get_mut(i).and_then(Option::take).unwrap_or(RubyPart {
+                node: None,
+                order: 0,
+                style: boxed_clone(style),
+                children: Vec::new(),
+            });
+            let ann = anns.get_mut(i).and_then(Option::take);
+            self.push_ruby_segment(el, style, base, ann, position, wrap, alpha, out);
+        }
+    }
+
+    /// Appends `current` to `bases` when it is not empty.
+    #[allow(clippy::too_many_arguments)]
+    fn flush_ruby_base(
+        &self,
+        bases: &mut Vec<RubyPart>,
+        current: &mut Vec<Child>,
+        style: &SharedStyle,
+        node: Option<NodeId>,
+        order: u32,
+    ) {
+        if !current.is_empty() {
+            bases.push(RubyPart {
+                node,
+                order,
+                style: boxed_clone(style),
+                children: std::mem::take(current),
+            });
+        }
+    }
+
+    /// One base/annotation segment as an atomic inline box: two block children (annotation and
+    /// base), annotation first for `over`, base first for `under`.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    fn push_ruby_segment(
+        &self,
+        el: NodeId,
+        style: &SharedStyle,
+        base: RubyPart,
+        ann: Option<RubyPart>,
+        position: RubyPosition,
+        wrap: bool,
+        alpha: f32,
+        out: &mut Vec<Child>,
+    ) {
+        let mut outer = boxed_clone(style);
+        outer.display = Display::InlineBlock;
+        outer.width = LengthPercentageAuto::Auto;
+        outer.height = LengthPercentageAuto::Auto;
+        outer.min_width = LengthPercentageAuto::Auto;
+        outer.max_width = LengthPercentageAuto::Auto;
+        outer.min_height = LengthPercentageAuto::Auto;
+        outer.max_height = LengthPercentageAuto::Auto;
+        outer.box_sizing = lode_css::BoxSizing::ContentBox;
+        outer.margin = lode_css::Edges::all(LengthPercentageAuto::Px(0.0));
+        outer.padding = lode_css::Edges::all(LengthPercentage::Px(0.0));
+        outer.border_width = lode_css::Edges::all(0.0);
+        outer.position = Position::Static;
+        outer.float = lode_css::Float::None;
+        outer.opacity = style.opacity.clamp(0.0, 1.0) * alpha;
+
+        let base_box = self.ruby_box(base, TextAlign::Start);
+        let ann_box = ann.map(|a| self.ruby_box(a, TextAlign::Start));
+        let (children, annotation) = match ann_box {
+            Some(a) if position == RubyPosition::Under => (vec![base_box, a], 1),
+            Some(a) => (vec![a, base_box], 0),
+            None => (vec![base_box], 0),
+        };
+        let extra = Some(Box::new(BoxExtra::Ruby {
+            annotation,
+            align: style.ruby_align,
+        }));
+        let node = Some(el);
+        let order = self.order(el);
+        let node = BoxNode {
+            kind: BoxKind::InlineBlock,
+            node,
+            order,
+            style: outer,
+            content: BoxContent::Blocks(children),
+            extra,
+            abs: Vec::new(),
+            first_line: None,
+            inline_relative: None,
+        };
+        out.push(Child::Inline(InlineItem::Atomic(Box::new(AtomicItem {
+            node,
+            wrap,
+            intrinsic: Cell::new(None),
+        }))));
+    }
+
+    /// A synthetic block box for one ruby base or annotation.
+    fn ruby_box(&self, part: RubyPart, text_align: TextAlign) -> BoxNode {
+        let mut s = boxed_clone(&part.style);
+        s.display = Display::Block;
+        s.width = LengthPercentageAuto::Auto;
+        s.height = LengthPercentageAuto::Auto;
+        s.min_width = LengthPercentageAuto::Auto;
+        s.max_width = LengthPercentageAuto::Auto;
+        s.min_height = LengthPercentageAuto::Auto;
+        s.max_height = LengthPercentageAuto::Auto;
+        s.box_sizing = lode_css::BoxSizing::ContentBox;
+        s.margin = lode_css::Edges::all(LengthPercentageAuto::Px(0.0));
+        s.padding = lode_css::Edges::all(LengthPercentage::Px(0.0));
+        s.border_width = lode_css::Edges::all(0.0);
+        s.position = Position::Static;
+        s.float = lode_css::Float::None;
+        s.text_align = text_align;
+        if part.node.is_none() {
+            s.opacity = 1.0;
+            s.background_color = lode_css::Color::TRANSPARENT;
+            s.background_image = Vec::new();
+        }
+        let mut children = part.children;
+        let (content, abs) = group_from(&mut children, &s, self.doc);
+        BoxNode {
+            kind: BoxKind::Block,
+            node: part.node,
+            order: part.order,
+            style: s,
+            content,
+            extra: None,
+            abs,
+            first_line: None,
+            inline_relative: None,
         }
     }
 
@@ -2802,7 +3228,14 @@ impl Builder<'_> {
                 });
             }
             Display::TableColumn | Display::TableColumnGroup => {}
-            Display::InlineBlock | Display::InlineGridLanes | Display::InlineTable => {
+            Display::InlineBlock
+            | Display::InlineGridLanes
+            | Display::InlineTable
+            | Display::Ruby
+            | Display::RubyBase
+            | Display::RubyText
+            | Display::RubyBaseContainer
+            | Display::RubyTextContainer => {
                 let (content, abs) = group(run(1.0), ps, self.doc);
                 let mut node = BoxNode {
                     first_line: None,

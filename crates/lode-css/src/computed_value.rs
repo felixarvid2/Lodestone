@@ -107,9 +107,10 @@ use crate::{
     Direction, Display, FlexBasis, FlexDirection, FlexWrap, Float, FontStyle, Gap, GenericFamily,
     Hyphens, JustifyContent, LengthPercentage, LengthPercentageAuto, LineHeight, ListStylePosition,
     ListStyleType, ObjectFit, Overflow, OverflowWrap, PointerEvents, Position, SizeKeyword,
-    TabSize, TextAlign, TextDecorationSkipInk, TextDecorationStyle, TextJustify, TextOrientation,
-    TextOverflow, TextTransform, TransformFunction, TransformOrigin, UnicodeBidi, UserSelect,
-    VerticalAlign, Visibility, WhiteSpaceCollapse, WordBreak, WritingMode,
+    TabSize, TextAlign, TextAutospace, TextCombineUpright, TextDecorationSkipInk,
+    TextDecorationStyle, TextJustify, TextOrientation, TextOverflow, TextSpacingTrim,
+    TextTransform, TransformFunction, TransformOrigin, UnicodeBidi, UserSelect, VerticalAlign,
+    Visibility, WhiteSpaceCollapse, WordBreak, WritingMode,
 };
 
 /// The used values of a box (CSSOM §6.5: `width`, `height`, the margins, the paddings and the
@@ -466,6 +467,11 @@ fn display(d: Display) -> &'static str {
         Display::FlowRoot => "flow-root",
         Display::Inline => "inline",
         Display::InlineBlock => "inline-block",
+        Display::Ruby => "ruby",
+        Display::RubyBase => "ruby-base",
+        Display::RubyText => "ruby-text",
+        Display::RubyBaseContainer => "ruby-base-container",
+        Display::RubyTextContainer => "ruby-text-container",
         Display::Table => "table",
         Display::InlineTable => "inline-table",
         Display::TableRowGroup => "table-row-group",
@@ -1001,6 +1007,15 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("animation-play-state", |s, _| {
         crate::animation::serialize(s, 7)
     }),
+    ("animation-range-end", |s, _| {
+        crate::animation::serialize_animation_range(s, 1)
+    }),
+    ("animation-range-start", |s, _| {
+        crate::animation::serialize_animation_range(s, 0)
+    }),
+    ("animation-timeline", |s, _| {
+        crate::animation::serialize_animation_timeline(s)
+    }),
     ("animation-timing-function", |s, _| {
         crate::animation::serialize(s, 2)
     }),
@@ -1308,6 +1323,13 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("font-optical-sizing", |s, _| {
+        match s.font_optical_sizing {
+            crate::FontOpticalSizing::Auto => "auto",
+            crate::FontOpticalSizing::None => "none",
+        }
+        .into()
+    }),
     ("font-palette", |s, _| s.font_palette.as_str().to_owned()),
     ("font-size", |s, _| px(s.font_size)),
     ("font-size-adjust", |s, _| match s.font_size_adjust {
@@ -1375,6 +1397,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("font-variant-position", |s, _| {
         text::position(s.font_variant_position)
     }),
+    ("font-variation-settings", |s, _| text::variations(s)),
     ("font-weight", |s, _| s.font_weight.to_string()),
     ("grid-auto-columns", |s, _| {
         grid::automatic(&s.grid_auto_columns)
@@ -1520,6 +1543,12 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("margin-left", |s, u| margin(s, u, 3)),
     ("margin-right", |s, u| margin(s, u, 1)),
     ("margin-top", |s, u| margin(s, u, 0)),
+    ("mask-border-mode", |s, _| images::mask_border_mode(s)),
+    ("mask-border-outset", |s, _| images::mask_border_outset(s)),
+    ("mask-border-repeat", |s, _| images::mask_border_repeat(s)),
+    ("mask-border-slice", |s, _| images::mask_border_slice(s)),
+    ("mask-border-source", |s, _| images::mask_border_source(s)),
+    ("mask-border-width", |s, _| images::mask_border_width(s)),
     ("mask-clip", |s, _| images::mask(s, images::Layer::Clip)),
     ("mask-composite", |s, _| {
         images::mask(s, images::Layer::Composite)
@@ -1570,6 +1599,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("object-view-box", |s, _| images::view_box(s)),
     ("opacity", |s, _| number(f64::from(s.opacity))),
     ("order", |s, _| s.order.to_string()),
+    ("orphans", |s, _| s.orphans.to_string().into()),
     ("outline-color", |s, _| color(s.outline_color)),
     ("outline-offset", |s, _| px(s.outline_offset)),
     ("outline-style", |s, _| border_style(s.outline_style).into()),
@@ -1651,6 +1681,24 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("quotes", |s, _| text::quotes(s)),
     ("right", |s, u| inset(s, u, 1)),
     ("row-gap", |s, _| gap(s.row_gap.clone())),
+    ("ruby-align", |s, _| {
+        match s.ruby_align {
+            crate::RubyAlign::Start => "start",
+            crate::RubyAlign::Center => "center",
+            crate::RubyAlign::SpaceBetween => "space-between",
+            crate::RubyAlign::SpaceAround => "space-around",
+        }
+        .into()
+    }),
+    ("ruby-position", |s, _| {
+        match s.ruby_position {
+            crate::RubyPosition::Over => "over",
+            crate::RubyPosition::Under => "under",
+            crate::RubyPosition::Alternate => "alternate",
+            crate::RubyPosition::InterCharacter => "inter-character",
+        }
+        .into()
+    }),
     ("scroll-behavior", |s, _| {
         if s.smooth_scroll { "smooth" } else { "auto" }.into()
     }),
@@ -1698,6 +1746,12 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             crate::ScrollSnapType::Y(v) => format!("y {}", strict(v)),
             crate::ScrollSnapType::Both(v) => format!("both {}", strict(v)),
         }
+    }),
+    ("scroll-timeline-axis", |s, _| {
+        crate::animation::serialize_scroll_timeline(s, 1)
+    }),
+    ("scroll-timeline-name", |s, _| {
+        crate::animation::serialize_scroll_timeline(s, 0)
     }),
     ("scrollbar-color", |s, _| match s.scrollbar_color {
         crate::ScrollbarColor::Auto => "auto".into(),
@@ -1757,6 +1811,13 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("text-autospace", |s, _| {
+        match s.text_autospace {
+            TextAutospace::Normal => "normal",
+            TextAutospace::NoAutospace => "no-autospace",
+        }
+        .into()
+    }),
     ("text-box-edge", |s, _| match s.text_box_edge {
         crate::TextBoxEdge::Auto => "auto".into(),
         crate::TextBoxEdge::Edges { over, under } => {
@@ -1778,6 +1839,14 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             crate::TextBoxTrim::TrimStart => "trim-start",
             crate::TextBoxTrim::TrimEnd => "trim-end",
             crate::TextBoxTrim::TrimBoth => "trim-both",
+        }
+        .into()
+    }),
+    ("text-combine-upright", |s, _| {
+        match s.text_combine_upright {
+            TextCombineUpright::None => "none",
+            TextCombineUpright::All => "all",
+            TextCombineUpright::Digits => "digits",
         }
         .into()
     }),
@@ -1876,6 +1945,15 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         .into()
     }),
     ("text-shadow", |s, _| images::text_shadow(s)),
+    ("text-spacing-trim", |s, _| {
+        match s.text_spacing_trim {
+            TextSpacingTrim::Normal => "normal",
+            TextSpacingTrim::SpaceAll => "space-all",
+            TextSpacingTrim::SpaceFirst => "space-first",
+            TextSpacingTrim::TrimStart => "trim-start",
+        }
+        .into()
+    }),
     ("text-transform", |s, _| {
         match s.text_transform {
             TextTransform::None => "none",
@@ -1958,6 +2036,15 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("vertical-align", |s, _| {
         vertical_align(s.vertical_align.clone())
     }),
+    ("view-timeline-axis", |s, _| {
+        crate::animation::serialize_view_timeline(s, 1)
+    }),
+    ("view-timeline-inset", |s, _| {
+        crate::animation::serialize_view_timeline(s, 2)
+    }),
+    ("view-timeline-name", |s, _| {
+        crate::animation::serialize_view_timeline(s, 0)
+    }),
     ("visibility", |s, _| {
         match s.visibility {
             Visibility::Visible => "visible",
@@ -1976,6 +2063,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("widows", |s, _| s.widows.to_string().into()),
     ("width", |s, u| match u {
         Some(u) => px(u.width),
         None => size_keyword(s.size_keywords.width.clone()).unwrap_or_else(|| lpa(s.width.clone())),
@@ -2208,6 +2296,17 @@ mod tests {
             ("-webkit-text-stroke-width", "0px"),
             ("paint-order", "normal"),
             ("accent-color", "auto"),
+            ("animation-delay", "0s"),
+            ("animation-direction", "normal"),
+            ("animation-duration", "0s"),
+            ("animation-fill-mode", "none"),
+            ("animation-iteration-count", "1"),
+            ("animation-name", "none"),
+            ("animation-play-state", "running"),
+            ("animation-range-end", "normal"),
+            ("animation-range-start", "normal"),
+            ("animation-timeline", "auto"),
+            ("animation-timing-function", "ease"),
             ("anchor-name", "none"),
             ("anchor-scope", "none"),
             ("appearance", "none"),
@@ -2283,6 +2382,12 @@ mod tests {
             ("justify-self", "auto"),
             ("line-break", "auto"),
             ("line-clamp", "none"),
+            ("mask-border-mode", "alpha"),
+            ("mask-border-outset", "0"),
+            ("mask-border-repeat", "stretch"),
+            ("mask-border-slice", "0"),
+            ("mask-border-source", "none"),
+            ("mask-border-width", "auto"),
             ("mask-clip", "border-box"),
             ("mask-composite", "add"),
             ("mask-image", "none"),
@@ -2291,6 +2396,11 @@ mod tests {
             ("mask-position", "0% 0%"),
             ("mask-repeat", "repeat"),
             ("mask-size", "auto"),
+            ("scroll-timeline-axis", "block"),
+            ("scroll-timeline-name", "none"),
+            ("view-timeline-axis", "block"),
+            ("view-timeline-inset", "auto"),
+            ("view-timeline-name", "none"),
             ("object-position", "50% 50%"),
             ("object-view-box", "none"),
             ("overflow-clip-margin", "0px"),
@@ -2316,6 +2426,9 @@ mod tests {
             ("shape-margin", "0px"),
             ("shape-outside", "none"),
             ("text-align-last", "auto"),
+            ("text-autospace", "normal"),
+            ("text-combine-upright", "none"),
+            ("text-spacing-trim", "normal"),
             ("text-decoration-thickness", "auto"),
             ("text-justify", "auto"),
             ("text-emphasis-color", "rgb(0, 0, 0)"),
@@ -2375,6 +2488,8 @@ mod tests {
             ("text-decoration-line", "none"),
             ("float", "none"),
             ("row-gap", "normal"),
+            ("ruby-align", "space-around"),
+            ("ruby-position", "over"),
         ] {
             assert_eq!(get(&s, name), want, "{name}");
         }

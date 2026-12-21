@@ -19,6 +19,7 @@ fn flat(color: Color, area: Rect, luminance: bool, composite: MaskComposite) -> 
         luminance,
         composite,
         image: None,
+        border: None,
         gradient: Some(MaskGradient {
             rect: Some(area),
             radii: CornerRadii::ZERO,

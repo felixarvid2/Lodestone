@@ -56,10 +56,10 @@ mod woff2;
 mod woff2_tests;
 use system::SystemFonts;
 pub use system::{MAX_FONT_FILE_BYTES, MAX_SYSTEM_FACES};
-use web::{ID_RANGES, Linked, WEB_FONT_ID_BASE, WebFonts};
+use web::{ID_RANGES, Linked, VARIATION_ID_BASE, VariationEntry, WEB_FONT_ID_BASE, WebFonts};
 pub use web::{
-    MAX_WEB_FACES, MAX_WEB_FONT_BYTES, MAX_WOFF_TABLES, WebFaceDesc, WebFont, WebFontError,
-    WebStyle,
+    MAX_VARIATION_INSTANCES, MAX_WEB_FACES, MAX_WEB_FONT_BYTES, MAX_WOFF_TABLES, WebFaceDesc,
+    WebFont, WebFontError, WebStyle,
 };
 pub use woff2::{MAX_WOFF2_GLYPH_POINTS, MAX_WOFF2_GLYPHS, decode_woff2};
 
@@ -591,6 +591,17 @@ impl Face {
         self
     }
 
+    /// A copy of this face using the already built instance `font`.
+    fn varied(&self, font: skrifa::Font) -> Face {
+        Face {
+            font,
+            units_per_em: self.units_per_em,
+            coverage: OnceLock::new(),
+            plans: Mutex::new(Vec::new()),
+            keep_plans: self.keep_plans,
+        }
+    }
+
     /// The shaping plan for a run with these properties: building one compiles the font's
     /// feature lookups, which costs more than shaping a short run, so plans are kept. A plan is
     /// used only where harfrust's own [`harfrust::ShapePlanKey`] says it matches, so the glyphs
@@ -860,6 +871,7 @@ impl FontContext {
 
     /// Whether the web face `id` (of this context or a linked one) is used for `c`.
     fn web_covers(&self, id: u16, c: char) -> bool {
+        let id = self.variation_base(FontId(id)).map_or(id, |base| base.0);
         if let Ok(web) = self.web.read()
             && let Some(f) = web.get(id)
         {
@@ -908,9 +920,87 @@ impl FontContext {
         self.web.read().is_ok_and(|w| w.has_family(name))
     }
 
-    /// Whether `font` is a web face.
+    /// Whether `font` is a web face (including a variation instance of one).
     pub fn is_web(&self, font: FontId) -> bool {
-        font.0 >= WEB_FONT_ID_BASE
+        if font.0 >= WEB_FONT_ID_BASE {
+            return true;
+        }
+        self.variation_base(font)
+            .is_some_and(|base| base.0 >= WEB_FONT_ID_BASE)
+    }
+
+    /// The base face of a variation-instance id, if `font` is one.
+    fn variation_base(&self, font: FontId) -> Option<FontId> {
+        let index = usize::from(font.0.checked_sub(VARIATION_ID_BASE)?);
+        let registry = self.linked.variations.lock().ok()?;
+        registry.entries.get(index).map(|e| e.base)
+    }
+
+    /// The varied face behind a variation-instance id, if `font` is one.
+    fn variation_face(&self, font: FontId) -> Option<Arc<Face>> {
+        let index = usize::from(font.0.checked_sub(VARIATION_ID_BASE)?);
+        let registry = self.linked.variations.lock().ok()?;
+        registry.entries.get(index).map(|e| Arc::clone(&e.face))
+    }
+
+    /// Applies user-space variation `settings` (`tag`, value) to the base face `font` and returns
+    /// the id of the face at that variation location (the same id for the same location, at most
+    /// [`MAX_VARIATION_INSTANCES`] per page). Axes the face does not have are ignored; when no
+    /// axis changes or the cap is reached, `font` itself is returned.
+    pub fn vary_font(&self, font: FontId, settings: &[([u8; 4], f32)]) -> FontId {
+        let base = self.variation_base(font).unwrap_or(font);
+        if settings.is_empty() || self.synthetic_base(base).is_some() {
+            return base;
+        }
+        let Some(face) = self.face(base) else {
+            return base;
+        };
+        if face.font.axes().len() == 0 {
+            return base;
+        }
+        let vars: Vec<(skrifa::Tag, f32)> = settings
+            .iter()
+            .filter(|(_, v)| v.is_finite())
+            .map(|&(tag, value)| (skrifa::Tag::new(&tag), value))
+            .collect();
+        let varied_font = face.font.instance_builder().variations(vars).build();
+        let key: Vec<i16> = varied_font
+            .normalized_coords()
+            .iter()
+            .map(|c| c.to_bits())
+            .collect();
+        if key.is_empty() || key.iter().all(|&b| b == 0) {
+            return base;
+        }
+        let mut registry = match self.linked.variations.lock() {
+            Ok(r) => r,
+            Err(_) => return base,
+        };
+        if let Some(&id) = registry.map.get(&(base.0, key.clone())) {
+            return FontId(id);
+        }
+        if registry.entries.len() >= MAX_VARIATION_INSTANCES {
+            return base;
+        }
+        let varied = Arc::new(face.varied(varied_font));
+        let id = VARIATION_ID_BASE + u16::try_from(registry.entries.len()).unwrap_or(0);
+        registry.entries.push(VariationEntry { base, face: varied });
+        registry.map.insert((base.0, key), id);
+        FontId(id)
+    }
+
+    /// The normalized variation coordinates active for `font` (empty for a non-variable face or
+    /// the default instance). Used for diagnostics and tests of `font-variation-settings` and
+    /// `font-optical-sizing`.
+    pub fn variation_coords(&self, font: FontId) -> Vec<f32> {
+        let Some(face) = self.face(font) else {
+            return Vec::new();
+        };
+        face.font
+            .normalized_coords()
+            .iter()
+            .map(|c| c.to_f32())
+            .collect()
     }
 
     /// Whether this context loads system (or extra path) fonts.
@@ -925,11 +1015,15 @@ impl FontContext {
 
     /// Whether `font` is one of the bundled faces (as opposed to a system face).
     pub fn is_bundled(&self, font: FontId) -> bool {
+        let font = self.variation_base(font).unwrap_or(font);
         font.0 < FIRST_DYNAMIC_FONT_ID
     }
 
     /// Face for an id; an invalid id falls back to face 0. `None` only if no face loaded.
     fn face(&self, font: FontId) -> Option<FaceRef<'_>> {
+        if let Some(face) = self.variation_face(font) {
+            return Some(FaceRef::System(face));
+        }
         if font.0 >= WEB_FONT_ID_BASE {
             return Some(FaceRef::System(self.web_face(font.0)?));
         }
@@ -1078,11 +1172,41 @@ impl FontContext {
                 line_gap: 0.0,
             };
         };
+        let (ascent_override, descent_override, line_gap_override) =
+            self.web_metric_overrides(font.0);
         FontMetrics {
-            ascent: line.ascender.to_f32() * scale,
-            descent: -line.descender.to_f32() * scale,
-            line_gap: line.line_gap.to_f32() * scale,
+            ascent: ascent_override.map_or(line.ascender.to_f32() * scale, |ratio| ratio * size),
+            descent: descent_override
+                .map_or(-line.descender.to_f32() * scale, |ratio| ratio * size),
+            line_gap: line_gap_override
+                .map_or(line.line_gap.to_f32() * scale, |ratio| ratio * size),
         }
+    }
+
+    /// The `@font-face` metric overrides of the web face behind `id` (this context or a linked
+    /// frame context; a variation instance uses its base face's overrides).
+    fn web_metric_overrides(&self, id: u16) -> (Option<f32>, Option<f32>, Option<f32>) {
+        let id = self.variation_base(FontId(id)).map_or(id, |base| base.0);
+        let read = |web: &WebFonts| {
+            web.get(id)
+                .map(|f| (f.ascent_override, f.descent_override, f.line_gap_override))
+        };
+        if let Ok(web) = self.web.read()
+            && let Some(found) = read(&web)
+        {
+            return found;
+        }
+        let Ok(children) = self.linked.children.read() else {
+            return (None, None, None);
+        };
+        children
+            .iter()
+            .find_map(|w| {
+                let child = w.upgrade()?;
+                let web = child.web.read().ok()?;
+                read(&web)
+            })
+            .unwrap_or((None, None, None))
     }
 
     /// The x-height at `size_px`, in px: the height of the lowercase `x` outline above the
@@ -1310,6 +1434,7 @@ impl FontContext {
     /// The id a lookup of `font` ends up using: itself when it names a loaded face, else 0.
     fn resolve(&self, font: FontId) -> FontId {
         if font.0 < FIRST_DYNAMIC_FONT_ID
+            || self.variation_face(font).is_some()
             || (font.0 >= WEB_FONT_ID_BASE && self.face(font).is_some())
             || (font.0 < WEB_FONT_ID_BASE
                 && self
@@ -1346,9 +1471,10 @@ impl FontContext {
         let mut order: Vec<FontId> = vec![font];
         // The other faces of a web face's family (same family, other subsets or weights), best
         // match for the requested face first.
+        let web_id = self.variation_base(font).map_or(font.0, |base| base.0);
         if self.is_web(font)
             && let Ok(web) = self.web.read()
-            && let Some((family, weight, italic)) = web.query_of(font.0)
+            && let Some((family, weight, italic)) = web.query_of(web_id)
         {
             order.extend(
                 web.ordered(&family, weight, italic)

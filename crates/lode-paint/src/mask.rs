@@ -53,6 +53,21 @@ pub struct MaskImage {
     pub image: std::sync::Arc<lode_image::DecodedImage>,
 }
 
+/// A `mask-border` nine-slice source: the box's border image area, the slice and width
+/// geometry and either a gradient shape or a decoded image.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaskBorderLayer {
+    pub rect: Rect,
+    pub slice: [f32; 4],
+    pub widths: [f32; 4],
+    pub fill: bool,
+    pub repeat: [lode_css::BorderImageRepeat; 2],
+    /// `(shape, gradient_repeat, stops)` for a gradient source.
+    pub gradient: Option<(GradientShape, bool, Vec<ColorStop>)>,
+    /// The decoded image for a `url()` source.
+    pub image: Option<std::sync::Arc<lode_image::DecodedImage>>,
+}
+
 /// One mask layer, in a [`crate::DisplayItem::PushMask`] top-most first.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaskLayer {
@@ -65,6 +80,8 @@ pub struct MaskLayer {
     pub gradient: Option<MaskGradient>,
     /// The `url()` image source, if any.
     pub image: Option<MaskImage>,
+    /// A `mask-border` source, if any.
+    pub border: Option<MaskBorderLayer>,
 }
 
 /// Luminance-to-alpha coefficients (`feColorMatrix` `luminanceToAlpha`).
@@ -79,41 +96,75 @@ fn layer_coverage(
     view: Rect,
     cov: &mut [f32],
 ) {
-    match (&layer.gradient, &layer.image) {
-        (Some(g), _) => {
-            scratch.fill(tiny_skia::Color::TRANSPARENT);
-            GradientDraw {
-                rect: g.rect.unwrap_or(view),
-                tile: g.tile,
-                tiling: g.tiling,
-                radii: &g.radii,
-                shape: g.shape,
-                repeat: g.repeat,
-                stops: &g.stops,
+    if let Some(b) = &layer.border {
+        scratch.fill(tiny_skia::Color::TRANSPARENT);
+        let (iw, ih) = match (&b.gradient, &b.image) {
+            (Some(_), _) => (b.rect.width, b.rect.height),
+            (None, Some(img)) => (img.width() as f32, img.height() as f32),
+            (None, None) => (0.0, 0.0),
+        };
+        let geometry = crate::border_image::Geometry {
+            area: b.rect,
+            image: (iw, ih),
+            slice: b.slice,
+            widths: b.widths,
+            fill: b.fill,
+            repeat: b.repeat,
+        };
+        if let Some((shape, repeat, stops)) = &b.gradient {
+            crate::border_image::BorderImageDraw {
+                geometry,
+                shape: shape.clone(),
+                repeat: *repeat,
+                stops,
                 flat: 1.0,
-                max_tiles: MAX_MASK_TILES,
-                // A mask layer is not a box edge: its edges are anti-aliased as drawn.
-                snap: None,
+            }
+            .draw(scratch, ts);
+        } else if let Some(img) = &b.image {
+            crate::border_image::BorderImageImageDraw {
+                geometry,
+                image: img,
+                flat: 1.0,
             }
             .draw(scratch, ts);
         }
-        (None, Some(img)) => {
-            scratch.fill(tiny_skia::Color::TRANSPARENT);
-            crate::background_image::draw(
-                scratch,
-                ts,
-                img.rect.unwrap_or(view),
-                img.tile,
-                img.tiling,
-                &img.image,
-                &img.radii,
-                1.0,
-                None,
-            );
-        }
-        (None, None) => {
-            cov.fill(0.0);
-            return;
+    } else {
+        match (&layer.gradient, &layer.image) {
+            (Some(g), _) => {
+                scratch.fill(tiny_skia::Color::TRANSPARENT);
+                GradientDraw {
+                    rect: g.rect.unwrap_or(view),
+                    tile: g.tile,
+                    tiling: g.tiling,
+                    radii: &g.radii,
+                    shape: g.shape,
+                    repeat: g.repeat,
+                    stops: &g.stops,
+                    flat: 1.0,
+                    max_tiles: MAX_MASK_TILES,
+                    // A mask layer is not a box edge: its edges are anti-aliased as drawn.
+                    snap: None,
+                }
+                .draw(scratch, ts);
+            }
+            (None, Some(img)) => {
+                scratch.fill(tiny_skia::Color::TRANSPARENT);
+                crate::background_image::draw(
+                    scratch,
+                    ts,
+                    img.rect.unwrap_or(view),
+                    img.tile,
+                    img.tiling,
+                    &img.image,
+                    &img.radii,
+                    1.0,
+                    None,
+                );
+            }
+            (None, None) => {
+                cov.fill(0.0);
+                return;
+            }
         }
     }
     for (c, px) in cov.iter_mut().zip(scratch.data().chunks_exact(4)) {

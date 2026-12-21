@@ -234,8 +234,12 @@ In place or being built:
     bisection steps over the break opportunities (each step is one pass over the break
     opportunities to index the next forced break and the last non-avoided break, then linear
     in the columns it tries, at most `max(column-count, forced column breaks + 1)`, capped at
-    1000 columns); the single-column layout, the break collection (the forced and avoided break
-    flags included) and the cutting are each linear in the boxes and lines of the container.
+    1000 columns, plus a backward scan over the clean candidates of the fitting range when an
+    `orphans` / `widows` line rule rejects the latest one); the single-column layout, the break
+    collection (the forced and avoided break flags included) and the cutting are each linear in
+    the boxes and lines of the container. `orphans` and `widows` are clamped to
+    `MAX_ORPHANS_WIDOWS` (10 000), so a block's line thresholds and the backward scan stay
+    bounded.
     Boxes nested more than 64 deep inside a
     container are not cut (they move whole), so a deep chain cannot make a cut cost more than
     64 fragments per column per chain. A multicol container is laid out once (not per column). `column-span: all` children split a
@@ -300,6 +304,26 @@ In place or being built:
     - work budget: 2^20 per element and 2^22 + 64 per node per document;
     - cycles are detected (Tarjan); every property in a cycle is guaranteed-invalid;
     - inherited maps are shared via a persistent hash trie with a random per-computation hash key.
+  - `sibling-index()` and `sibling-count()` are substituted as one integer token each at
+    computed-value time from the per-pass `SiblingIndex` (built in one O(n) pass with one sort
+    of each parent's element children by tag); the substitution copies one token and uses the
+    same per-element and per-document work budgets as `var()`. Elements whose cascade uses either
+    function are never style-shared, and a child mutation restyles their parent's subtree.
+  - `if()` (CSS Values 5) has at most 64 branches per call (`MAX_IF_BRANCHES`); its nesting shares
+    the `var()` cap of 32 with `var()`/`env()`/`attr()` and the parser's recursion guard
+    (`MAX_IF_PARSE_DEPTH` 64) bounds the stack even through nested `supports()` declarations. The
+    chosen branch's tokens count against the same 65 536-token cap and per-element/per-document
+    work budgets as `var()`. Conditions are evaluated in order once per substitution: `supports()`
+    at parse time with the existing 4096-token prelude and 32-level condition caps, `media()`
+    against the pass viewport with the media query caps, and `style()` against the element's
+    custom property map with the condition nesting capped at 32. `style()` references are
+    dependency edges of the custom property graph (cycle detection and broadcast ordering), and
+    `attr()`/`sibling-index()`/`sibling-count()` in any branch keep the element out of style
+    sharing. A malformed condition, an empty branch or too many branches make the declaration
+    invalid at parse time.
+  - `progress()` is a math function under the same 16-level and 64-term caps as `calc()`;
+    its three arguments are folded at parse time only when they are numbers or collinear linear
+    combinations, so it allocates no new recursion or unbounded work.
   - Style sharing (`cascade::ShareEntry`): each style computation keeps at most 16
     (`cascade::SHARE_CACHE_SIZE`) recent element results, a constant that page content cannot
     grow, and drops them when it ends. An entry holds the element's matched rule list, the text
@@ -463,12 +487,16 @@ In place or being built:
     64-term caps. `calc()` in media-query length features is the same parser (no extra loops); a
     `calc()` gradient position keeps at most two distinct units besides the percentage.
   - `clip-path`: a `polygon()` with more than 1024 points (`lode_css::MAX_CLIP_PATH_POINTS`) makes
-    the declaration invalid; `url()`, `path()` and the SVG boxes are invalid. Resolved coordinates
-    and radii are clamped to ±1e7 px and non-finite values to 0. A clip-path group is one offscreen
-    surface of at most the visible region, counted against the 32-deep layer stack and the 2^27
-    live-pixel budget (shared with the other groups) plus a coverage mask of one byte per surface
-    pixel while it closes; a group that does not fit paints nothing (never unclipped content), so
-    hostile nesting or sibling counts stay bounded. Painting and hit testing are iterative.
+    the declaration invalid; `url()`, `path()` and the SVG boxes are invalid. A `shape()` is capped
+    at 1024 commands (`lode_css::MAX_SHAPE_COMMANDS`; more makes the declaration invalid) and its
+    painting flattens at most 65 536 points (`lode_paint::MAX_SHAPE_FLATTEN_POINTS`; later curve and
+    arc points add none, and each of the 1024 commands appends only a constant or bounded number
+    of points). Resolved coordinates and radii are clamped to ±1e7 px and non-finite values to 0
+    (arc radii are scaled to fit as SVG requires). A clip-path group is one offscreen surface of at
+    most the visible region, counted against the 32-deep layer stack and the 2^27 live-pixel
+    budget (shared with the other groups) plus a coverage mask of one byte per surface pixel while
+    it closes; a group that does not fit paints nothing (never unclipped content), so hostile
+    nesting or sibling counts stay bounded. Painting and hit testing are iterative.
   - `shape-outside` / `shape-margin`: `inset()`, `circle()`, `ellipse()`, `polygon()` and
     reference boxes are accepted (`url()` and other shapes make the declaration invalid); a
     `polygon()` with more than 1024 points (`lode_css::MAX_CLIP_PATH_POINTS`) is invalid.
@@ -490,7 +518,14 @@ In place or being built:
     layers with an image) on masks. A group over either cap paints nothing, never unmasked content.
     A layer paints at most 4096 tiles of its image (`MAX_MASK_TILES`; beyond that only the first
     tile paints), so a huge element with a 1px repeating mask costs a bounded amount of work.
-    Painting is iterative.
+    `mask-border` (and `-webkit-mask-box-image`) is one more layer in the same mask group: it
+    reuses the `border-image` nine-slice geometry and piece layout, painting at most
+    `MAX_BORDER_IMAGE_TILES` (64) tiles per edge or middle region (a region that would need more
+    is stretched) and reusing the image loading caps for `url()` sources. Its gradient or image
+    is rasterized into the same group scratch surface, counted once against `MAX_MASK_PIXELS` and
+    `MAX_MASK_WORK` (a border layer counts as an image layer for the work estimate), so hostile
+    slices, widths, repeats or source sizes cannot grow memory or time past those caps; a mask
+    border whose source fails to load is a transparent black layer. Painting is iterative.
   - `mix-blend-mode` / `isolation`: keyword values only (anything else, including `plus-lighter`,
     invalidates the declaration). A blend or isolate group is one offscreen surface of at most the
     visible region, counted against the 32-deep layer stack and the 2^27 live-pixel budget (shared
@@ -618,6 +653,15 @@ In place or being built:
   one display item per box with a bounded extent. The outline rings of inline elements (one per
   line fragment) are capped at 4096 per display list (`lode_paint::MAX_INLINE_OUTLINES`); later
   fragments get no outline. The fragments themselves are bounded by the line count.
+- `font-variation-settings` and variation instances: at most 32 settings per value
+  (`lode_css::MAX_FONT_VARIATIONS`; a longer list makes the declaration invalid), tags exactly four
+  printable ASCII characters, and finite values clamped to ±1 000 000 (`MAX_FONT_VARIATION_VALUE`).
+  A page shares at most 4096 varied `skrifa::Font` instances across its frames
+  (`lode_text::MAX_VARIATION_INSTANCES`; past the cap the base face is used), each with its own
+  shaping cache (web faces keep no shaping plans, bundled and system faces keep at most 32), so
+  memory is bounded by the cap and the font files already counted. `font-optical-sizing: auto`
+  adds at most one `opsz` setting. `@font-face` metric overrides clamp each percentage to 1000%
+  of the font size (`lode_css::MAX_METRIC_OVERRIDE`), keeping line metrics finite.
 - `font-feature-settings`: at most 32 settings per value (`lode_css::MAX_FONT_FEATURES`; a longer
   list makes the declaration invalid, so no partial list is kept); the shaper takes at most 64
   features per call (`lode_text::MAX_SHAPE_FEATURES`, the variants and alternates add at most 31
@@ -663,6 +707,19 @@ In place or being built:
   carries at most 4096 marks (`lode_layout::MAX_EMPHASIS_MARKS`; later characters get none), one
   glyph run per fragment, so the work and the display list are bounded by the fragment's glyph
   count and that cap. The mark is shaped once per fragment.
+- `text-combine-upright`: one combined run is at most `MAX_COMBINED_UPRIGHT_BYTES` (256) bytes
+  of text; a longer run is left uncombined, so the scale factor stays finite and non-zero and
+  the painted transform stays bounded. The pass is linear in the run's glyphs. `text-autospace`
+  and `text-spacing-trim` make one linear pass over the shaped run's glyphs (bounded by the
+  layout text caps and the vertical `MAX_VERTICAL_TEXT` budget of 100 000 bytes), changing at
+  most one advance per character boundary; they create no caches or display items of their own.
+- Ruby layout: `display: ruby` and the four internal ruby display types generate one atomic
+  inline segment per ruby base from the container's children, within the existing box-generation
+  depth and count caps. Each segment adds two synthetic block boxes (base and annotation);
+  annotation alignment (`ruby-align`) and placement (`ruby-position`) change at most the origin
+  and glyph advances of one annotation line, linear in its glyphs, and create no caches or
+  display items of their own beyond the ordinary inline atoms. The UA annotation font size is a
+  fixed 50% of the base, so no unbounded size ratio is possible.
 - Bundled glyph outlines are shared in font units across sizes and views. Each of the four
   built-in faces has 128 lazy slots (glyph IDs 0–127), each holding at most 64 path commands
   (32,768 commands total). Longer paths and other glyphs are drawn directly. System and web
@@ -2113,6 +2170,26 @@ A page whose first styles start transitions runs one more rendering update when
 it is installed. A sheet that arrives while the first paint waits for the sheets
 pending at the build is part of the first styles: the build's transition records
 and events are dropped and the starting styles are computed again.
+
+### CSS keyframe animations and scroll-driven timelines (`lode-css::animation`)
+
+`@keyframes` parsing keeps at most 256 rules per stylesheet (`MAX_KEYFRAMES_RULES`), 256
+keyframe frames per rule (`MAX_KEYFRAMES_FRAMES`) and 64 declarations per frame
+(`MAX_KEYFRAMES_DECLS`); further frames or declarations are dropped. Animation, scroll-timeline
+and view-timeline lists hold at most 32 items (`MAX_ANIMATION_LIST`; longer values are invalid)
+and `scroll-timeline-name` / `view-timeline-name` at most 16 names
+(`MAX_SCROLL_TIMELINE_NAMES`); animation and timeline names are at most 256 bytes, and
+view-timeline insets are clamped to ±1e7 px or percent units. One style pass evaluates at most
+65 536 elements and at most 16 animations per element (`MAX_ANIMATIONS_PER_ELEMENT`), each
+looking up a keyframes rule in the bounded stylesheet list (or at most 16 animations per
+element, each with at most 256 frames * 64 declarations * 32 evaluated properties); the
+evaluated values are stored as cascade overrides per element and property. The view-timeline
+geometry list holds at most 65 536 subjects, each reduced in one pass to eight floats from
+`box_frames` against the existing layout box caps. Scroll-driven animation values are recomputed only during a
+rendering update or idle scroll change, and the page update runs at most 4 style/layout passes
+(`flush_page`) to settle layout-dependent scroll ranges, so a page cannot make the update loop
+without bound. Timed transitions and scroll overrides are merged per property with at most the
+same animatable property set; an inactive timeline adds no overrides.
 
 ### DOM positions and device information
 

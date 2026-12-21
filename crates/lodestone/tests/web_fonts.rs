@@ -20,6 +20,7 @@ use lodestone::{
 
 const SERIF: &[u8] = include_bytes!("../../lode-text/fonts/DejaVuSerif.ttf");
 const MONO: &[u8] = include_bytes!("../../lode-text/fonts/DejaVuSansMono.ttf");
+const OPSZ: &[u8] = include_bytes!("../../lode-text/fonts/OpszTest.ttf");
 
 fn base64(data: &[u8]) -> String {
     let t = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -835,4 +836,60 @@ fn a_frames_font_the_full_pool_refuses_loads_once_the_pool_has_room() {
     assert_eq!(finished(&events), 1);
     assert_eq!(requests_for(&mock, W_TTF), 1);
     assert_eq!(v.render().rgba, serif.rgba);
+}
+
+/// A frame with a 100px `H` in the variable `OpszTest` face and `style` on the paragraph.
+fn render_opsz(style: &str) -> Vec<u8> {
+    let css = format!(
+        "@font-face{{font-family:Opsz;src:url({})}}\
+         body{{margin:0;background:#fff}} p{{margin:0;font-family:Opsz;font-size:100px;{style}}}",
+        data_url(OPSZ)
+    );
+    let mut v = plain_view();
+    v.load_html(
+        &format!("<!DOCTYPE html><style>{css}</style><p>H</p>"),
+        u("https://example.test/"),
+    );
+    assert_eq!(v.font_stats().loaded, 1);
+    v.render().rgba
+}
+
+#[test]
+fn optical_sizing_and_explicit_opsz_change_the_rendered_face() {
+    let auto = render_opsz("font-optical-sizing:auto");
+    let none = render_opsz("font-optical-sizing:none");
+    assert_ne!(auto, none);
+    // Explicit opsz values win over optical sizing, in both directions.
+    assert_eq!(
+        render_opsz("font-optical-sizing:auto;font-variation-settings:'opsz' 72"),
+        auto
+    );
+    assert_eq!(
+        render_opsz("font-optical-sizing:auto;font-variation-settings:'opsz' 8"),
+        none
+    );
+    // Without an explicit setting, an `auto` size clamps to the axis range.
+    assert_eq!(render_opsz("font-variation-settings:'opsz' 200"), auto);
+}
+
+#[test]
+fn font_face_metric_overrides_change_the_rendered_line_box() {
+    let render = |overrides: &str| {
+        let css = format!(
+            "@font-face{{font-family:Over;src:url({});{overrides}}}\
+             body{{margin:0;background:#fff}} p{{margin:0;font:20px Over}}\
+             div{{height:10px;background:#000}}",
+            data_url(SERIF)
+        );
+        let mut v = plain_view();
+        v.load_html(
+            &format!("<!DOCTYPE html><style>{css}</style><p>Hg</p><div></div>"),
+            u("https://example.test/"),
+        );
+        assert_eq!(v.font_stats().loaded, 1);
+        v.render().rgba
+    };
+    let natural = render("");
+    let overridden = render("ascent-override:100%;descent-override:20%;line-gap-override:25%");
+    assert_ne!(natural, overridden);
 }

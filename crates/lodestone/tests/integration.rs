@@ -223,6 +223,8 @@ mod margin_clear;
 mod marker;
 #[path = "mask.rs"]
 mod mask;
+#[path = "mask_border.rs"]
+mod mask_border;
 #[path = "math_round.rs"]
 mod math_round;
 #[path = "media_features.rs"]
@@ -281,6 +283,8 @@ mod responsive_images;
 mod rounded_borders_clip;
 #[path = "rtl_layout.rs"]
 mod rtl_layout;
+#[path = "ruby.rs"]
+mod ruby;
 #[path = "scope.rs"]
 mod scope;
 #[path = "script_fetch.rs"]
@@ -301,6 +305,8 @@ mod script_timers;
 mod script_workers;
 #[path = "scripting.rs"]
 mod scripting;
+#[path = "scroll_animation.rs"]
+mod scroll_animation;
 #[path = "scroll_containers.rs"]
 mod scroll_containers;
 #[path = "scroll_margin.rs"]

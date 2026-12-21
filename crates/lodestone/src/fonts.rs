@@ -571,6 +571,9 @@ impl PageFonts {
             },
             unicode_ranges: r.unicode_range.clone(),
             order: u32::try_from(rule).unwrap_or(u32::MAX),
+            ascent_override: r.ascent_override,
+            descent_override: r.descent_override,
+            line_gap_override: r.line_gap_override,
         };
         if self.ctx.add_web_face(desc, font).is_ok() {
             self.declared[rule].status = Status::Loaded;

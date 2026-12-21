@@ -103,7 +103,9 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
+use crate::Viewport;
 use crate::env::Environment;
+use crate::media::MediaQueryList;
 use crate::properties::{DeclKind, DeclValue, Prop, parse_property};
 use crate::registered::{Registry, Syntax, compute};
 use crate::tokenizer::Token;
@@ -169,6 +171,51 @@ pub(crate) enum Piece {
         ty: crate::attr::AttrType,
         fallback: Option<Vec<Piece>>,
     },
+    /// `sibling-index()` (CSS Values 5): the element's 1-based index among its element
+    /// siblings, substituted as an integer token at computed-value time.
+    SiblingIndex,
+    /// `sibling-count()`: the number of the element's element siblings (including itself).
+    SiblingCount,
+    /// `if(...)` (CSS Values 5): conditional value selection. The first branch whose condition
+    /// holds contributes its pieces; with no match nothing is substituted.
+    If { branches: Vec<IfBranch> },
+}
+
+/// One branch of an `if()` function.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct IfBranch {
+    pub(crate) cond: IfCond,
+    /// The branch value's tokens, which its literal pieces index into.
+    tokens: Box<[Token]>,
+    pieces: Vec<Piece>,
+}
+
+/// A condition of `if()`. `Supports` is decided at parse time because the engine's support
+/// does not depend on the element; the other tests are evaluated at computed-value time.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum IfCond {
+    Else,
+    Supports(bool),
+    Media(MediaQueryList),
+    Style(StyleQuery),
+    Not(Box<IfCond>),
+    And(Vec<IfCond>),
+    Or(Vec<IfCond>),
+}
+
+/// A `style()` test in `if()` over the element's own computed custom properties
+/// (CSS Containment 3 style queries).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum StyleQuery {
+    /// `style(--name)` (true when the custom property is not guaranteed-invalid) or
+    /// `style(--name: value)`.
+    Feature {
+        name: Arc<str>,
+        value: Option<Arc<[Token]>>,
+    },
+    Not(Box<StyleQuery>),
+    And(Vec<StyleQuery>),
+    Or(Vec<StyleQuery>),
 }
 
 /// A declaration value containing `var()`, split into literal token runs and references.
@@ -181,6 +228,9 @@ pub(crate) struct VarTemplate {
     /// Any `attr()` in the value, fallbacks included: the result depends on the element's
     /// attributes, so it is never shared between elements.
     pub(crate) has_attr: bool,
+    /// Any `sibling-index()` / `sibling-count()` in the value: the result depends on the
+    /// element's position among its siblings, so it is never shared between elements.
+    pub(crate) has_sibling: bool,
 }
 
 /// The specified value of a custom property declaration.
@@ -222,7 +272,17 @@ pub(crate) fn contains_substitution(toks: &[Token]) -> bool {
                 if n.eq_ignore_ascii_case("var")
                     || n.eq_ignore_ascii_case("env")
                     || n.eq_ignore_ascii_case("attr")
+                    || n.eq_ignore_ascii_case("sibling-index")
+                    || n.eq_ignore_ascii_case("sibling-count")
+                    || n.eq_ignore_ascii_case("if")
         )
+    })
+}
+
+/// True when `toks` contain a `sibling-index()` or `sibling-count()` function anywhere.
+pub(crate) fn contains_sibling(toks: &[Token]) -> bool {
+    toks.iter().any(|t| {
+        matches!(t, Token::Function(n) if n.eq_ignore_ascii_case("sibling-index") || n.eq_ignore_ascii_case("sibling-count"))
     })
 }
 
@@ -251,6 +311,21 @@ fn decl_kind_uses_attr(k: &DeclKind) -> bool {
         DeclKind::Pending(_, p) => p.template.has_attr,
         DeclKind::Custom(_, CustomValue::Template(t)) => t.has_attr,
         DeclKind::Logical(flows) => flows.iter().any(decl_kind_uses_attr),
+        _ => false,
+    }
+}
+
+/// True when the declaration's value uses `sibling-index()` or `sibling-count()`: the element's
+/// style then depends on its sibling position, so it is never shared.
+pub(crate) fn declaration_uses_sibling(d: &crate::properties::Declaration) -> bool {
+    decl_kind_uses_sibling(&d.kind)
+}
+
+fn decl_kind_uses_sibling(k: &DeclKind) -> bool {
+    match k {
+        DeclKind::Pending(_, p) => p.template.has_sibling,
+        DeclKind::Custom(_, CustomValue::Template(t)) => t.has_sibling,
+        DeclKind::Logical(flows) => flows.iter().any(decl_kind_uses_sibling),
         _ => false,
     }
 }
@@ -351,17 +426,35 @@ pub(crate) fn parse_template_with(
     toks: &[Token],
     attr: bool,
 ) -> Result<Option<VarTemplate>, String> {
+    parse_template_at(toks, attr, 0)
+}
+
+/// Recursive template parsing (`if()` branches and `supports()` declarations inside them);
+/// `base_depth` is the substitution nesting inherited from enclosing functions.
+fn parse_template_at(
+    toks: &[Token],
+    attr: bool,
+    base_depth: usize,
+) -> Result<Option<VarTemplate>, String> {
+    let _guard = ParseDepthGuard::enter()?;
+    if base_depth > MAX_VAR_NESTING {
+        return Err(format!(
+            "substitution functions nested deeper than {MAX_VAR_NESTING} levels"
+        ));
+    }
     let mut frames = vec![Frame {
         open: None,
         pieces: Vec::new(),
         lit_start: 0,
     }];
     let mut blocks: Vec<Block> = Vec::new();
-    let mut var_depth = 0usize;
+    let mut var_depth = base_depth;
     let mut refs: Vec<Arc<str>> = Vec::new();
-    // `env()` and `attr()` make a template too, with no dependency edge.
+    // `env()`, `attr()` and the sibling functions make a template too, with no dependency
+    // edge.
     let mut has_sub = false;
     let mut has_attr = false;
+    let mut has_sibling = false;
     let mut i = 0;
     while i < toks.len() {
         match &toks[i] {
@@ -478,6 +571,58 @@ pub(crate) fn parse_template_with(
                 }
                 continue;
             }
+            Token::Function(n)
+                if n.eq_ignore_ascii_case("sibling-index")
+                    || n.eq_ignore_ascii_case("sibling-count") =>
+            {
+                let kind = if n.eq_ignore_ascii_case("sibling-index") {
+                    Piece::SiblingIndex
+                } else {
+                    Piece::SiblingCount
+                };
+                let mut j = i + 1;
+                while toks.get(j) == Some(&Token::Whitespace) {
+                    j += 1;
+                }
+                if toks.get(j) != Some(&Token::RParen) {
+                    return Err("`sibling-index()` / `sibling-count()` take no arguments".into());
+                }
+                let Some(frame) = frames.last_mut() else {
+                    return Err("internal: no frame".into());
+                };
+                frame.flush(i);
+                has_sub = true;
+                has_sibling = true;
+                frame.pieces.push(kind);
+                i = j + 1;
+                frame.lit_start = i;
+                continue;
+            }
+            Token::Function(n) if n.eq_ignore_ascii_case("if") => {
+                if var_depth + 1 > MAX_VAR_NESTING {
+                    return Err(format!(
+                        "substitution functions nested deeper than {MAX_VAR_NESTING} levels"
+                    ));
+                }
+                let (end, closed) = crate::parser::skip_block(toks, i);
+                let body_end = if closed { end - 1 } else { end };
+                let body = toks.get(i + 1..body_end).unwrap_or(&[]);
+                let parsed = parse_if_branches(body, attr, var_depth + 1)?;
+                let Some(frame) = frames.last_mut() else {
+                    return Err("internal: no frame".into());
+                };
+                frame.flush(i);
+                has_sub = true;
+                has_attr |= parsed.has_attr;
+                has_sibling |= parsed.has_sibling;
+                refs.extend(parsed.refs);
+                frame.pieces.push(Piece::If {
+                    branches: parsed.branches,
+                });
+                i = end;
+                frame.lit_start = i;
+                continue;
+            }
             Token::Function(n) if attr && n.eq_ignore_ascii_case("attr") => {
                 let header = crate::attr::parse_attr_header(toks, i)?;
                 let Some(frame) = frames.last_mut() else {
@@ -565,7 +710,486 @@ pub(crate) fn parse_template_with(
         pieces: root.pieces,
         refs,
         has_attr,
+        has_sibling,
     }))
+}
+
+/// Most branches an `if()` function may have. A longer function is invalid at parse time.
+pub(crate) const MAX_IF_BRANCHES: usize = 64;
+
+/// Deepest total recursion of template parsing (`if()` branches and `supports()` declarations
+/// inside them). Bounds the stack of the recursive `if()` parser.
+const MAX_IF_PARSE_DEPTH: u32 = 64;
+
+thread_local! {
+    static PARSE_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Lowers the thread-local parse depth on drop.
+struct ParseDepthGuard;
+
+impl ParseDepthGuard {
+    fn enter() -> Result<ParseDepthGuard, String> {
+        let depth = PARSE_DEPTH.with(|d| {
+            let v = d.get().saturating_add(1);
+            d.set(v);
+            v
+        });
+        if depth > MAX_IF_PARSE_DEPTH {
+            PARSE_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+            return Err("`if()` nested too deep".into());
+        }
+        Ok(ParseDepthGuard)
+    }
+}
+
+impl Drop for ParseDepthGuard {
+    fn drop(&mut self) {
+        PARSE_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
+fn skip_style_ws(toks: &[Token], mut i: usize) -> usize {
+    while matches!(toks.get(i), Some(Token::Whitespace)) {
+        i += 1;
+    }
+    i
+}
+
+/// Splits an `if()` body into its `;`-separated branches at the top level. A trailing empty
+/// branch (from a last `;`) is allowed; any other empty branch is invalid.
+fn split_if_branches(body: &[Token]) -> Result<Vec<&[Token]>, String> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < body.len() {
+        match &body[i] {
+            Token::Semicolon => {
+                parts.push(&body[start..i]);
+                i += 1;
+                start = i;
+            }
+            t if crate::parser::opens_block(t) => {
+                let (end, __) = crate::parser::skip_block(body, i);
+                i = end.max(i + 1);
+            }
+            _ => i += 1,
+        }
+    }
+    parts.push(&body[start..]);
+    if parts.len() > 1 && trim_whitespace(parts[parts.len() - 1]).is_empty() {
+        parts.pop();
+    }
+    if parts.iter().any(|p| trim_whitespace(p).is_empty()) {
+        return Err("empty `if()` branch".into());
+    }
+    if parts.len() > MAX_IF_BRANCHES {
+        return Err(format!("`if()` has more than {MAX_IF_BRANCHES} branches"));
+    }
+    Ok(parts)
+}
+
+/// Splits one `if()` branch at its first top-level `:`.
+fn split_if_colon(branch: &[Token]) -> Result<(&[Token], &[Token]), String> {
+    let mut i = 0;
+    while i < branch.len() {
+        match &branch[i] {
+            Token::Colon => {
+                return Ok((
+                    trim_whitespace(&branch[..i]),
+                    trim_whitespace(&branch[i + 1..]),
+                ));
+            }
+            t if crate::parser::opens_block(t) => {
+                let (end, __) = crate::parser::skip_block(branch, i);
+                i = end.max(i + 1);
+            }
+            _ => i += 1,
+        }
+    }
+    Err("`if()` branch needs `:`".into())
+}
+
+struct IfParsed {
+    branches: Vec<IfBranch>,
+    refs: Vec<Arc<str>>,
+    has_attr: bool,
+    has_sibling: bool,
+}
+
+/// Parses the body of one `if(...)`: branches with their conditions and value pieces.
+fn parse_if_branches(body: &[Token], attr: bool, nested_depth: usize) -> Result<IfParsed, String> {
+    let mut out = IfParsed {
+        branches: Vec::new(),
+        refs: Vec::new(),
+        has_attr: false,
+        has_sibling: false,
+    };
+    let mut seen_else = false;
+    for part in split_if_branches(body)? {
+        let (cond_toks, value_toks) = split_if_colon(part)?;
+        let cond = parse_if_condition(cond_toks, 0)?;
+        let (tokens, pieces, refs, has_attr, has_sibling) =
+            match parse_template_at(value_toks, attr, nested_depth)? {
+                Some(t) => (t.tokens, t.pieces, t.refs, t.has_attr, t.has_sibling),
+                None => {
+                    let tokens: Box<[Token]> = value_toks.to_vec().into();
+                    let pieces = if tokens.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![Piece::Lit {
+                            start: 0,
+                            end: tokens.len(),
+                        }]
+                    };
+                    (tokens, pieces, Vec::new(), false, false)
+                }
+            };
+        collect_if_refs(&cond, &mut out.refs);
+        out.refs.extend(refs);
+        out.has_attr |= has_attr;
+        out.has_sibling |= has_sibling;
+        if seen_else {
+            continue;
+        }
+        if matches!(cond, IfCond::Else) {
+            seen_else = true;
+        }
+        out.branches.push(IfBranch {
+            cond,
+            tokens,
+            pieces,
+        });
+    }
+    Ok(out)
+}
+
+fn collect_if_refs(cond: &IfCond, refs: &mut Vec<Arc<str>>) {
+    match cond {
+        IfCond::Else | IfCond::Supports(_) | IfCond::Media(_) => {}
+        IfCond::Style(q) => collect_style_refs(q, refs),
+        IfCond::Not(x) => collect_if_refs(x, refs),
+        IfCond::And(v) | IfCond::Or(v) => {
+            for c in v {
+                collect_if_refs(c, refs);
+            }
+        }
+    }
+}
+
+fn collect_style_refs(q: &StyleQuery, refs: &mut Vec<Arc<str>>) {
+    match q {
+        StyleQuery::Feature { name, .. } => refs.push(name.clone()),
+        StyleQuery::Not(x) => collect_style_refs(x, refs),
+        StyleQuery::And(v) | StyleQuery::Or(v) => {
+            for c in v {
+                collect_style_refs(c, refs);
+            }
+        }
+    }
+}
+
+fn has_top_level_comma(toks: &[Token]) -> bool {
+    let mut i = 0;
+    while i < toks.len() {
+        match &toks[i] {
+            Token::Comma => return true,
+            t if crate::parser::opens_block(t) => {
+                let (end, __) = crate::parser::skip_block(toks, i);
+                i = end.max(i + 1);
+            }
+            _ => i += 1,
+        }
+    }
+    false
+}
+
+/// Parses an `<if-condition>`: `else` or a boolean expression of `supports()`, `media()` and
+/// `style()` tests.
+fn parse_if_condition(toks: &[Token], depth: usize) -> Result<IfCond, String> {
+    if depth > MAX_VAR_NESTING {
+        return Err("`if()` condition nested too deep".into());
+    }
+    let t = trim_whitespace(toks);
+    if t.is_empty() {
+        return Err("empty `if()` condition".into());
+    }
+    if let [Token::Ident(id)] = t
+        && id.eq_ignore_ascii_case("else")
+    {
+        return Ok(IfCond::Else);
+    }
+    parse_if_bool(t, depth)
+}
+
+fn parse_if_bool(toks: &[Token], depth: usize) -> Result<IfCond, String> {
+    let start = skip_style_ws(toks, 0);
+    if let Some(Token::Ident(id)) = toks.get(start)
+        && id.eq_ignore_ascii_case("not")
+    {
+        let after = skip_style_ws(toks, start + 1);
+        let (inner, next) = parse_if_primary(toks, after, depth)?;
+        if skip_style_ws(toks, next) < toks.len() {
+            return Err("`not` in an `if()` condition takes one test".into());
+        }
+        return Ok(IfCond::Not(Box::new(inner)));
+    }
+    let (first, mut i) = parse_if_primary(toks, 0, depth)?;
+    let mut op: Option<bool> = None;
+    let mut items = vec![first];
+    loop {
+        i = skip_style_ws(toks, i);
+        if i >= toks.len() {
+            break;
+        }
+        let Some(Token::Ident(k)) = toks.get(i) else {
+            return Err("expected `and` or `or` in an `if()` condition".into());
+        };
+        let is_and = if k.eq_ignore_ascii_case("and") {
+            true
+        } else if k.eq_ignore_ascii_case("or") {
+            false
+        } else {
+            return Err("expected `and` or `or` in an `if()` condition".into());
+        };
+        if let Some(o) = op
+            && o != is_and
+        {
+            return Err("mixed `and`/`or` in an `if()` condition".into());
+        }
+        op = Some(is_and);
+        let next = skip_style_ws(toks, i + 1);
+        let (item, ni) = parse_if_primary(toks, next, depth)?;
+        items.push(item);
+        i = ni;
+    }
+    Ok(match op {
+        Some(true) => IfCond::And(items),
+        Some(false) => IfCond::Or(items),
+        None => items.remove(0),
+    })
+}
+
+fn parse_if_primary(toks: &[Token], i: usize, depth: usize) -> Result<(IfCond, usize), String> {
+    if depth > MAX_VAR_NESTING {
+        return Err("`if()` condition nested too deep".into());
+    }
+    let i = skip_style_ws(toks, i);
+    let Some(tok) = toks.get(i) else {
+        return Err("incomplete `if()` condition".into());
+    };
+    match tok {
+        Token::Ident(id) if id.eq_ignore_ascii_case("not") => {
+            let after = skip_style_ws(toks, i + 1);
+            let (inner, next) = parse_if_primary(toks, after, depth + 1)?;
+            Ok((IfCond::Not(Box::new(inner)), next))
+        }
+        Token::LParen => {
+            let (end, closed) = crate::parser::skip_block(toks, i);
+            if !closed || end < i + 2 {
+                return Err("unclosed `(` in an `if()` condition".into());
+            }
+            let inner = &toks[i + 1..end - 1];
+            let cond = parse_if_bool(trim_whitespace(inner), depth + 1)?;
+            Ok((cond, end))
+        }
+        Token::Function(name) => {
+            let (end, closed) = crate::parser::skip_block(toks, i);
+            if !closed {
+                return Err(format!("unclosed `{name}()` in an `if()` condition"));
+            }
+            let inner = &toks[i + 1..end - 1];
+            let lname = name.to_ascii_lowercase();
+            let cond = match lname.as_str() {
+                "supports" => {
+                    let value = crate::supports::evaluate_if_supports(inner)
+                        .ok_or_else(|| "invalid `supports()` test in `if()`".to_string())?;
+                    IfCond::Supports(value)
+                }
+                "media" => {
+                    let t = trim_whitespace(inner);
+                    if t.is_empty() || has_top_level_comma(t) {
+                        return Err("`media()` in `if()` takes one media condition".into());
+                    }
+                    // A bare feature (`width < 700px`) is a media condition in the test, but
+                    // the media query parser expects it parenthesised.
+                    let first = t.first();
+                    let wrap = t.len() > 1
+                        && !matches!(first, Some(Token::LParen) | Some(Token::Function(_)))
+                        && !matches!(first, Some(Token::Ident(s)) if s.eq_ignore_ascii_case("not"));
+                    let wrapped: Vec<Token>;
+                    let prelude = if wrap {
+                        wrapped = std::iter::once(Token::LParen)
+                            .chain(t.iter().cloned())
+                            .chain(std::iter::once(Token::RParen))
+                            .collect();
+                        &wrapped[..]
+                    } else {
+                        t
+                    };
+                    let list = crate::media::parse_media_query_list(prelude)
+                        .map_err(|e| format!("invalid `media()` test in `if()`: {e}"))?;
+                    if list.is_empty() {
+                        return Err("empty `media()` test in `if()`".into());
+                    }
+                    IfCond::Media(list)
+                }
+                "style" => IfCond::Style(parse_style_query(inner, depth + 1)?),
+                _ => {
+                    return Err(format!(
+                        "unsupported test `{name}()` in an `if()` condition"
+                    ));
+                }
+            };
+            Ok((cond, end))
+        }
+        _ => Err("invalid `if()` condition".into()),
+    }
+}
+
+/// Parses the `<style-query>` of `style(...)`: custom property tests joined by `and`, `or` and
+/// `not`, with parentheses around compound parts.
+fn parse_style_query(toks: &[Token], depth: usize) -> Result<StyleQuery, String> {
+    if depth > MAX_VAR_NESTING {
+        return Err("`style()` test nested too deep".into());
+    }
+    let t = trim_whitespace(toks);
+    if t.is_empty() {
+        return Err("empty `style()` test".into());
+    }
+    parse_style_expr(t, depth)
+}
+
+fn parse_style_expr(toks: &[Token], depth: usize) -> Result<StyleQuery, String> {
+    let start = skip_style_ws(toks, 0);
+    if let Some(Token::Ident(id)) = toks.get(start)
+        && id.eq_ignore_ascii_case("not")
+    {
+        let after = skip_style_ws(toks, start + 1);
+        let (inner, next) = parse_style_primary(toks, after, depth)?;
+        if skip_style_ws(toks, next) < toks.len() {
+            return Err("`not` in a `style()` test takes one test".into());
+        }
+        return Ok(StyleQuery::Not(Box::new(inner)));
+    }
+    let (first, mut i) = parse_style_primary(toks, 0, depth)?;
+    let mut op: Option<bool> = None;
+    let mut items = vec![first];
+    loop {
+        i = skip_style_ws(toks, i);
+        if i >= toks.len() {
+            break;
+        }
+        let Some(Token::Ident(k)) = toks.get(i) else {
+            return Err("expected `and` or `or` in a `style()` test".into());
+        };
+        let is_and = if k.eq_ignore_ascii_case("and") {
+            true
+        } else if k.eq_ignore_ascii_case("or") {
+            false
+        } else {
+            return Err("expected `and` or `or` in a `style()` test".into());
+        };
+        if let Some(o) = op
+            && o != is_and
+        {
+            return Err("mixed `and`/`or` in a `style()` test".into());
+        }
+        op = Some(is_and);
+        let next = skip_style_ws(toks, i + 1);
+        let (item, ni) = parse_style_primary(toks, next, depth)?;
+        items.push(item);
+        i = ni;
+    }
+    Ok(match op {
+        Some(true) => StyleQuery::And(items),
+        Some(false) => StyleQuery::Or(items),
+        None => items.remove(0),
+    })
+}
+
+fn parse_style_primary(
+    toks: &[Token],
+    i: usize,
+    depth: usize,
+) -> Result<(StyleQuery, usize), String> {
+    if depth > MAX_VAR_NESTING {
+        return Err("`style()` test nested too deep".into());
+    }
+    let i = skip_style_ws(toks, i);
+    let Some(tok) = toks.get(i) else {
+        return Err("incomplete `style()` test".into());
+    };
+    match tok {
+        Token::Ident(id) if id.eq_ignore_ascii_case("not") => {
+            let after = skip_style_ws(toks, i + 1);
+            let (inner, next) = parse_style_primary(toks, after, depth + 1)?;
+            Ok((StyleQuery::Not(Box::new(inner)), next))
+        }
+        Token::LParen => {
+            let (end, closed) = crate::parser::skip_block(toks, i);
+            if !closed || end < i + 2 {
+                return Err("unclosed `(` in a `style()` test".into());
+            }
+            let inner = trim_whitespace(&toks[i + 1..end - 1]);
+            let first = skip_style_ws(inner, 0);
+            let nested = match inner.get(first) {
+                Some(Token::LParen) => true,
+                Some(Token::Ident(s)) => s.eq_ignore_ascii_case("not"),
+                _ => false,
+            };
+            let q = if nested {
+                parse_style_expr(inner, depth + 1)?
+            } else {
+                parse_style_feature(inner)?
+            };
+            Ok((q, end))
+        }
+        _ => {
+            let rest = trim_whitespace(&toks[i..]);
+            let q = parse_style_feature(rest)?;
+            Ok((q, toks.len()))
+        }
+    }
+}
+
+fn parse_style_feature(toks: &[Token]) -> Result<StyleQuery, String> {
+    let t = trim_whitespace(toks);
+    if t.is_empty() {
+        return Err("empty style test".into());
+    }
+    let mut colon = None;
+    let mut i = 0;
+    while i < t.len() {
+        match &t[i] {
+            Token::Colon => {
+                colon = Some(i);
+                break;
+            }
+            tok if crate::parser::opens_block(tok) => {
+                let (end, __) = crate::parser::skip_block(t, i);
+                i = end.max(i + 1);
+            }
+            _ => i += 1,
+        }
+    }
+    let (name_toks, value) = match colon {
+        Some(c) => (
+            trim_whitespace(&t[..c]),
+            Some(Arc::<[Token]>::from(trim_whitespace(&t[c + 1..]))),
+        ),
+        None => (t, None),
+    };
+    let [Token::Ident(name)] = name_toks else {
+        return Err("a `style()` test needs a custom property name".into());
+    };
+    if !is_custom_property_name(name) {
+        return Err("a `style()` test needs a custom property name".into());
+    }
+    Ok(StyleQuery::Feature {
+        name: Arc::from(name.as_str()),
+        value,
+    })
 }
 
 /// Ends the innermost `var()` fallback frame at token `end` and resumes its parent's literal
@@ -688,6 +1312,12 @@ trait Lookup {
     /// The value of the attribute `name` on the element being styled (`None`: missing, or no
     /// element).
     fn attr(&self, name: &str) -> Option<&str>;
+    /// The element's 1-based index among its element siblings.
+    fn sibling_index(&self) -> Option<u32>;
+    /// The number of the element's element siblings (including itself).
+    fn sibling_count(&self) -> Option<u32>;
+    /// Whether the `media()` test `q` matches the view and environment of this style pass.
+    fn media_matches(&self, q: &MediaQueryList) -> bool;
 }
 
 /// The result of substituting one value: the tokens and, for each token, whether an `attr()`
@@ -728,9 +1358,20 @@ fn push(out: &mut Substituted, toks: &[Token], taint: bool, budget: &mut Budget)
 /// Substitutes `pieces` of `t` into `out`. Returns false when the result is invalid at
 /// computed-value time (a guaranteed-invalid reference without fallback, a cap or the budget).
 /// `depth` receives the largest reference-chain depth of the values used. Recursion only
-/// follows fallbacks, at most [`MAX_VAR_NESTING`] deep.
+/// follows fallbacks and selected `if()` branches, at most [`MAX_VAR_NESTING`] deep.
 fn expand(
     t: &VarTemplate,
+    pieces: &[Piece],
+    src: &impl Lookup,
+    out: &mut Substituted,
+    budget: &mut Budget,
+    depth: &mut u32,
+) -> bool {
+    expand_pieces(&t.tokens, pieces, src, out, budget, depth)
+}
+
+fn expand_pieces(
+    tokens: &[Token],
     pieces: &[Piece],
     src: &impl Lookup,
     out: &mut Substituted,
@@ -740,7 +1381,7 @@ fn expand(
     for p in pieces {
         match p {
             Piece::Lit { start, end } => {
-                let Some(lit) = t.tokens.get(*start..*end) else {
+                let Some(lit) = tokens.get(*start..*end) else {
                     return false;
                 };
                 if !push(out, lit, false, budget) {
@@ -756,7 +1397,7 @@ fn expand(
                 }
                 None => match fallback {
                     Some(f) => {
-                        if !expand(t, f, src, out, budget, depth) {
+                        if !expand_pieces(tokens, f, src, out, budget, depth) {
                             return false;
                         }
                     }
@@ -775,12 +1416,44 @@ fn expand(
                 }
                 None => match fallback {
                     Some(f) => {
-                        if !expand(t, f, src, out, budget, depth) {
+                        if !expand_pieces(tokens, f, src, out, budget, depth) {
                             return false;
                         }
                     }
                     None => return false,
                 },
+            },
+            Piece::SiblingIndex => match src.sibling_index() {
+                Some(v) => {
+                    if !push(
+                        out,
+                        &[Token::Number {
+                            value: f64::from(v),
+                            is_int: true,
+                        }],
+                        false,
+                        budget,
+                    ) {
+                        return false;
+                    }
+                }
+                None => return false,
+            },
+            Piece::SiblingCount => match src.sibling_count() {
+                Some(v) => {
+                    if !push(
+                        out,
+                        &[Token::Number {
+                            value: f64::from(v),
+                            is_int: true,
+                        }],
+                        false,
+                        budget,
+                    ) {
+                        return false;
+                    }
+                }
+                None => return false,
             },
             Piece::Attr { name, ty, fallback } => {
                 let toks = match (src.attr(name), ty) {
@@ -799,7 +1472,7 @@ fn expand(
                     }
                     None => match fallback {
                         Some(f) => {
-                            if !expand(t, f, src, out, budget, depth) {
+                            if !expand_pieces(tokens, f, src, out, budget, depth) {
                                 return false;
                             }
                         }
@@ -807,9 +1480,61 @@ fn expand(
                     },
                 }
             }
+            Piece::If { branches } => {
+                let Some(branch) = branches.iter().find(|b| if_cond_holds(&b.cond, src)) else {
+                    continue;
+                };
+                if !expand_pieces(&branch.tokens, &branch.pieces, src, out, budget, depth) {
+                    return false;
+                }
+            }
         }
     }
     true
+}
+
+/// Whether an `if()` condition holds for the element being styled.
+fn if_cond_holds(cond: &IfCond, src: &impl Lookup) -> bool {
+    match cond {
+        IfCond::Else => true,
+        IfCond::Supports(value) => *value,
+        IfCond::Media(q) => src.media_matches(q),
+        IfCond::Style(q) => style_query_holds(q, src),
+        IfCond::Not(x) => !if_cond_holds(x, src),
+        IfCond::And(v) => v.iter().all(|c| if_cond_holds(c, src)),
+        IfCond::Or(v) => v.iter().any(|c| if_cond_holds(c, src)),
+    }
+}
+
+fn style_query_holds(q: &StyleQuery, src: &impl Lookup) -> bool {
+    match q {
+        StyleQuery::Feature { name, value } => {
+            let Some((tokens, _, _)) = src.lookup(name) else {
+                return false;
+            };
+            match value {
+                None => true,
+                Some(want) => tokens_equal_ws(&tokens, want),
+            }
+        }
+        StyleQuery::Not(x) => !style_query_holds(x, src),
+        StyleQuery::And(v) => v.iter().all(|c| style_query_holds(c, src)),
+        StyleQuery::Or(v) => v.iter().any(|c| style_query_holds(c, src)),
+    }
+}
+
+/// Compares two token slices ignoring whitespace tokens (custom property values are
+/// compared by their token stream; whitespace between tokens does not change the value).
+fn tokens_equal_ws(a: &[Token], b: &[Token]) -> bool {
+    let mut ai = a.iter().filter(|t| **t != Token::Whitespace);
+    let mut bi = b.iter().filter(|t| **t != Token::Whitespace);
+    loop {
+        match (ai.next(), bi.next()) {
+            (None, None) => return true,
+            (Some(x), Some(y)) if x == y => {}
+            _ => return false,
+        }
+    }
 }
 
 /// A declared value that is its own computed value, or the guaranteed-invalid value when it is
@@ -840,6 +1565,11 @@ pub(crate) struct RegCtx<'a> {
     /// The document and element of this style computation; `None` when there is no element
     /// (every attribute is then missing).
     pub(crate) attrs: Option<(&'a lode_dom::Document, lode_dom::NodeId)>,
+    /// The sibling positions of the current style pass, for `sibling-index()` and
+    /// `sibling-count()`.
+    pub(crate) siblings: Option<&'a crate::selector::SiblingIndex>,
+    /// The view size of this style pass, for `media()` tests in `if()`.
+    pub(crate) vp: Viewport,
 }
 
 impl RegCtx<'_> {
@@ -848,6 +1578,19 @@ impl RegCtx<'_> {
     fn attr(&self, name: &str) -> Option<&str> {
         let (doc, el) = self.attrs?;
         doc.element(el)?.attr(name)
+    }
+
+    fn sibling_position(&self) -> Option<(u32, u32)> {
+        let (_, el) = self.attrs?;
+        self.siblings?.count_and_index(el)
+    }
+
+    fn sibling_index(&self) -> Option<u32> {
+        self.sibling_position().map(|(i, _)| i)
+    }
+
+    fn sibling_count(&self) -> Option<u32> {
+        self.sibling_position().map(|(_, n)| n)
     }
 
     /// The initial value of `name`: its registration's, else guaranteed-invalid.
@@ -947,6 +1690,15 @@ impl Lookup for LocalLookup<'_, '_> {
     }
     fn attr(&self, name: &str) -> Option<&str> {
         self.rc.attr(name)
+    }
+    fn sibling_index(&self) -> Option<u32> {
+        self.rc.sibling_index()
+    }
+    fn sibling_count(&self) -> Option<u32> {
+        self.rc.sibling_count()
+    }
+    fn media_matches(&self, q: &MediaQueryList) -> bool {
+        q.matches_with_env(self.rc.vp, &self.rc.env)
     }
     fn lookup(&self, name: &str) -> Option<(Arc<[Token]>, bool, u32)> {
         if let Some(&j) = self.index.get(name) {
@@ -1167,6 +1919,15 @@ impl Lookup for MapLookup<'_> {
     }
     fn attr(&self, name: &str) -> Option<&str> {
         self.rc.attr(name)
+    }
+    fn sibling_index(&self) -> Option<u32> {
+        self.rc.sibling_index()
+    }
+    fn sibling_count(&self) -> Option<u32> {
+        self.rc.sibling_count()
+    }
+    fn media_matches(&self, q: &MediaQueryList) -> bool {
+        q.matches_with_env(self.rc.vp, &self.rc.env)
     }
     fn lookup(&self, name: &str) -> Option<(Arc<[Token]>, bool, u32)> {
         let slot = match self.vars.get(self.hasher.hash_one(name), name) {

@@ -2011,6 +2011,13 @@ impl SiblingIndex {
     fn get(&self, node: NodeId) -> [u32; 4] {
         self.entries.get(node.index()).copied().unwrap_or([0; 4])
     }
+
+    /// The element's 1-based position among its element siblings and their total count
+    /// (`sibling-index()` / `sibling-count()`). `None` for a node outside the indexed tree.
+    pub(crate) fn count_and_index(&self, node: NodeId) -> Option<(u32, u32)> {
+        let e = self.get(node);
+        (e[0] != 0).then(|| (e[0], e[0].saturating_add(e[1]).saturating_sub(1)))
+    }
 }
 
 /// An element prepared for matching: its id, de-duplicated sorted class set and the

@@ -119,9 +119,9 @@ use std::ops::Range;
 
 use lode_css::{
     ComputedStyle, Direction, LengthPercentage, LineBreak, LineHeight, MAX_FONT_SIZE, OverflowWrap,
-    TabSize, TextAlign, TextAlignLast, TextDecoration, TextDecorationSkipInk,
-    TextDecorationThickness, TextJustify, TextUnderlineOffset, TextUnderlinePosition,
-    VerticalAlign, WordBreak,
+    RubyAlign, TabSize, TextAlign, TextAlignLast, TextAutospace, TextCombineUpright,
+    TextDecoration, TextDecorationSkipInk, TextDecorationThickness, TextJustify, TextSpacingTrim,
+    TextUnderlineOffset, TextUnderlinePosition, VerticalAlign, WordBreak,
 };
 use lode_text::{EmojiVariant, FontId, ShapedGlyph};
 
@@ -153,6 +153,10 @@ use crate::{
 /// lines cost seconds here and in paint). Past the cap an element paints no box (its text still
 /// lays out and paints); real pages need a few thousand at most.
 pub(crate) const MAX_INLINE_BOX_FRAGMENTS: usize = 100_000;
+
+/// Largest text run combined into one em by `text-combine-upright: all`, in bytes; a longer run
+/// stays uncombined (documented in `docs/SECURITY_MODEL.md`).
+const MAX_COMBINED_UPRIGHT_BYTES: usize = 256;
 
 const MAX_DECORATION_THICKNESS: f32 = 1000.0;
 
@@ -754,7 +758,70 @@ fn layout_atomic<T: TextSystem>(
         CollapsedMargin::default(),
         Flow::Atomic { width },
     );
-    place_atomic(&a.node.style, r)
+    let mut placed = place_atomic(&a.node.style, r);
+    if let Some(crate::box_gen::BoxExtra::Ruby { annotation, align }) = a.node.extra.as_deref() {
+        adjust_ruby_align(&mut placed.layout, *annotation, *align);
+    }
+    placed
+}
+
+/// Applies `ruby-align` to the annotation child of a laid-out ruby segment in horizontal
+/// writing: starts at the start, centres, or spreads the annotation over the base width by
+/// widening glyph advances (CSS Ruby 1 §3.2). Writing modes that lay the annotation out in a
+/// column, multiple annotation lines and multiple fragments fall back to centring/start.
+#[inline(never)]
+fn adjust_ruby_align(layout: &mut LayoutBox, annotation: usize, align: RubyAlign) {
+    if align == RubyAlign::Start {
+        return;
+    }
+    let width = layout.dimensions.content.width;
+    let Some(ann) = layout.children.get_mut(annotation) else {
+        return;
+    };
+    if ann.lines.len() != 1 {
+        return;
+    }
+    let line = &mut ann.lines[0];
+    if line.vertical || line.fragments.len() != 1 {
+        return;
+    }
+    let f = &mut line.fragments[0];
+    let span = f.width;
+    let extra = width - span;
+    if !(extra > 1e-3) {
+        return;
+    }
+    let n = f.glyphs.len();
+    if n == 0 {
+        return;
+    }
+    match align {
+        RubyAlign::Center | RubyAlign::Start => {
+            f.origin.x = finite(f.origin.x + extra / 2.0);
+        }
+        RubyAlign::SpaceBetween => {
+            if n < 2 {
+                return;
+            }
+            let gap = extra / (n - 1) as f32;
+            let mut glyphs = f.glyphs.to_vec();
+            for g in glyphs.iter_mut().take(n - 1) {
+                g.x_advance = finite(g.x_advance + gap);
+            }
+            f.glyphs = glyphs.into();
+            f.width = finite(f.width + gap * (n - 1) as f32);
+        }
+        RubyAlign::SpaceAround => {
+            let gap = extra / (n + 1) as f32;
+            f.origin.x = finite(f.origin.x + gap);
+            let mut glyphs = f.glyphs.to_vec();
+            for g in glyphs.iter_mut() {
+                g.x_advance = finite(g.x_advance + gap);
+            }
+            f.glyphs = glyphs.into();
+            f.width = finite(f.width + gap * n as f32);
+        }
+    }
 }
 
 /// The used content width of an atomic inline in a line of width `cbw`. Out of line so that
@@ -951,6 +1018,105 @@ struct Piece {
     /// The bidi embedding level (UAX #9; 0 without bidi text). Odd levels are shaped right to
     /// left and are not merged with their neighbours (see [`InlineContext::finish_line`]).
     level: u8,
+    /// `text-combine-upright: all` in a vertical writing mode: the scale of the horizontally
+    /// combined run drawn in this piece's one-em cell, `None` otherwise.
+    combine: Option<f32>,
+}
+
+/// Whether `c` is a CJK ideograph or kana for `text-autospace` (a conservative subset of the
+/// CSS Text 4 ideographic classes: Han, kana, Hangul and their extensions).
+fn is_autospace_ideograph(c: char) -> bool {
+    matches!(c,
+        '\u{3040}'..='\u{30FF}'
+            | '\u{31F0}'..='\u{31FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{AC00}'..='\u{D7A3}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{20000}'..='\u{2FFFD}'
+            | '\u{30000}'..='\u{3FFFD}')
+}
+
+/// Whether `c` is a non-ideographic letter or digit for `text-autospace`.
+fn is_autospace_alpha_numeric(c: char) -> bool {
+    c.is_alphanumeric() && !is_autospace_ideograph(c)
+}
+
+/// Adds the 1/8 em `text-autospace: normal` spacing between adjacent ideographs and
+/// non-ideographic letters or digits in `text`, widening the glyph before each such boundary.
+/// Returns the total width added, px.
+#[inline(never)]
+fn add_autospace(text: &str, glyphs: &mut [ShapedGlyph], size: f32) -> f32 {
+    let extra = 0.125 * non_negative(size);
+    if !(extra.is_finite() && extra > 0.0) {
+        return 0.0;
+    }
+    let mut added = 0.0f32;
+    let mut prev: Option<char> = None;
+    for (boundary, c) in text.char_indices() {
+        if let Some(p) = prev {
+            let boundary_gap = (is_autospace_ideograph(p) && is_autospace_alpha_numeric(c))
+                || (is_autospace_alpha_numeric(p) && is_autospace_ideograph(c));
+            if boundary_gap
+                && let Some(g) = glyphs
+                    .iter_mut()
+                    .rev()
+                    .find(|g| (g.cluster as usize) < boundary)
+            {
+                g.x_advance += extra;
+                added += extra;
+            }
+        }
+        prev = Some(c);
+    }
+    added
+}
+
+/// Whether `c` is a fullwidth CJK punctuation character for `text-spacing-trim`.
+fn is_fullwidth_punctuation(c: char) -> bool {
+    matches!(c, '\u{3001}'..='\u{303F}' | '\u{FF01}'..='\u{FF60}' | '\u{FFE0}'..='\u{FFE6}')
+}
+
+/// Whether `c` is a fullwidth opening punctuation (blank half on its left side).
+fn is_fullwidth_opening(c: char) -> bool {
+    matches!(
+        c,
+        '（' | '「' | '『' | '【' | '〈' | '《' | '〔' | '［' | '｛' | '〖' | '〘' | '〚'
+    )
+}
+
+/// Trims the blank half between adjacent fullwidth punctuation characters in `text` (CSS Text 4
+/// `text-spacing-trim`): an opening punctuation after any punctuation, else the punctuation
+/// before an opening, loses half its advance. Returns the total width removed, px.
+#[inline(never)]
+fn trim_punctuation_pairs(text: &str, glyphs: &mut [ShapedGlyph]) -> f32 {
+    let mut removed = 0.0f32;
+    let mut prev: Option<(char, usize)> = None;
+    for (start, c) in text.char_indices() {
+        if let Some((p, p_start)) = prev
+            && is_fullwidth_punctuation(p)
+            && is_fullwidth_punctuation(c)
+        {
+            if is_fullwidth_opening(c) {
+                if let Some(g) = glyphs.iter_mut().find(|g| g.cluster as usize == start) {
+                    let trim = 0.5 * g.x_advance.max(0.0);
+                    g.x_advance -= trim;
+                    g.x_offset -= trim;
+                    removed += trim;
+                }
+            } else if let Some(g) = glyphs
+                .iter_mut()
+                .rev()
+                .find(|g| (g.cluster as usize) >= p_start && (g.cluster as usize) < start)
+            {
+                let trim = 0.5 * g.x_advance.max(0.0);
+                g.x_advance -= trim;
+                removed += trim;
+            }
+        }
+        prev = Some((c, start));
+    }
+    removed
 }
 
 /// OpenType features as `(tag, value)`, in the order they apply.
@@ -1792,6 +1958,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             keep: false,
             hung: false,
             level: self.base_level(),
+            combine: None,
         }
     }
 
@@ -1860,6 +2027,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                         keep: false,
                         hung: false,
                         level: self.level_at(lo),
+                        combine: None,
                     });
                     continue;
                 }
@@ -1905,7 +2073,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                             if memo.is_some() && spaces.is_empty() {
                                 spaces.resize(self.items.len() * 4, None);
                             }
-                            let (glyphs, width) =
+                            let (mut glyphs, width) =
                                 match memo.and_then(|k| spaces.get(k).cloned().flatten()) {
                                     Some(hit) => hit,
                                     None => {
@@ -1922,7 +2090,36 @@ impl<T: TextSystem> InlineContext<'_, T> {
                                         (glyphs, width)
                                     }
                                 };
-                            let width = non_negative(width);
+                            let mut width = non_negative(width);
+                            let mut combine = None;
+                            if let Some(style) = self.item_style(run.item) {
+                                if self.vertical.is_some()
+                                    && style.text_combine_upright == TextCombineUpright::All
+                                    && body.len() <= MAX_COMBINED_UPRIGHT_BYTES
+                                {
+                                    // Tate-chu-yoko: one em along the vertical line; the run is
+                                    // compressed (scaled at paint time) when wider than one em.
+                                    let em = non_negative(f.size);
+                                    let scale = if width > em && width > 0.0 {
+                                        em / width
+                                    } else {
+                                        1.0
+                                    };
+                                    combine = Some(scale);
+                                    width = em;
+                                } else {
+                                    if style.text_autospace == TextAutospace::Normal {
+                                        width = non_negative(
+                                            width + add_autospace(body, &mut glyphs, f.size),
+                                        );
+                                    }
+                                    if style.text_spacing_trim != TextSpacingTrim::SpaceAll {
+                                        width = non_negative(
+                                            width - trim_punctuation_pairs(body, &mut glyphs),
+                                        );
+                                    }
+                                }
+                            }
                             x = finite(x + width);
                             pieces.push(Piece {
                                 edge: Edge::None,
@@ -1935,6 +2132,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                                 keep: !run.collapsible || sep_keep,
                                 hung: false,
                                 level,
+                                combine,
                             });
                         }
                         if let (true, Some(ctx)) = (is_tab, &tab_ctx) {
@@ -1951,6 +2149,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                                 keep: !run.collapsible || sep_keep,
                                 hung: false,
                                 level,
+                                combine: None,
                             });
                         }
                     }
@@ -2028,6 +2227,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             keep: false,
             hung: false,
             level,
+            combine: None,
         }
     }
 
@@ -2437,6 +2637,45 @@ impl<T: TextSystem> InlineContext<'_, T> {
         });
     }
 
+    /// `text-spacing-trim`: trims the leading blank half of a fullwidth opening punctuation at
+    /// the start of this line (`trim-start`, and `space-first` except on the block's first line
+    /// and lines after a forced break). `normal` keeps opening punctuation at line start
+    /// full-width, and `space-all` trims nothing.
+    #[inline(never)]
+    fn trim_line_start_punctuation(&self, para: &str, pieces: &mut [Piece]) {
+        let Some(p) = pieces
+            .iter_mut()
+            .find(|p| p.edge == Edge::None && !p.text.get(para).is_empty())
+        else {
+            return;
+        };
+        let Some(style) = self.item_style(p.item) else {
+            return;
+        };
+        let allowed = match style.text_spacing_trim {
+            TextSpacingTrim::TrimStart => true,
+            TextSpacingTrim::SpaceFirst => {
+                !(self.lines.is_empty() || (self.line_first_of_para && self.para_after_break))
+            }
+            TextSpacingTrim::Normal | TextSpacingTrim::SpaceAll => false,
+        };
+        if !allowed {
+            return;
+        }
+        let Some(c) = p.text.get(para).chars().next() else {
+            return;
+        };
+        if !is_fullwidth_opening(c) {
+            return;
+        }
+        if let Some(g) = p.glyphs.iter_mut().next() {
+            let trim = 0.5 * g.x_advance.max(0.0);
+            g.x_advance -= trim;
+            g.x_offset -= trim;
+            p.width = non_negative(p.width - trim);
+        }
+    }
+
     /// Lays out the pieces of one line, which belong to the paragraph whose text is `para`. With
     /// `carry`, start edges left at the end of the line (no content follows them on it) are taken
     /// off and returned for the next line.
@@ -2485,6 +2724,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             let (stack, base) = self.line_open(&[]);
             self.clone_end_edges(&stack, base, &pieces, &mut extra)
         };
+        self.trim_line_start_punctuation(para, &mut pieces);
         let (line_x, avail) = (self.line_x(), self.full_line_width());
         // Soft-wrapped lines follow `text-align`; the last line of the block and lines before a
         // forced break (the calls without `carry`) follow `text-align-last`.
@@ -2556,20 +2796,25 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 line_bidi,
             );
         }
-        // (item, text, glyphs, width, small capitals, bidi level). Pieces at an odd level are not
-        // merged: their glyphs are in visual order, so joining two would swap them.
+        // (item, text, glyphs, width, small capitals, combine scale, bidi level). Pieces at an
+        // odd level are not merged: their glyphs are in visual order, so joining two would swap
+        // them. Combined pieces are never merged (each is its own one-em cell).
         let mut runs: Vec<LineRun> = std::mem::take(&mut self.run_spare);
         runs.clear();
         let mut joined_glyphs = std::mem::take(&mut self.joined_spare);
         let mut i = 0;
         while i < pieces.len() {
-            let (item, small, level) = (pieces[i].item, pieces[i].small, pieces[i].level);
+            let (item, small, level, combine) = (
+                pieces[i].item,
+                pieces[i].small,
+                pieces[i].level,
+                pieces[i].combine,
+            );
             let mut j = i + 1;
-            if level % 2 == 0 {
-                while pieces
-                    .get(j)
-                    .is_some_and(|p| p.item == item && p.small == small && p.level == level)
-                {
+            if level % 2 == 0 && combine.is_none() {
+                while pieces.get(j).is_some_and(|p| {
+                    p.item == item && p.small == small && p.level == level && p.combine.is_none()
+                }) {
                     j += 1;
                 }
             }
@@ -2587,6 +2832,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     std::mem::take(&mut one.glyphs),
                     width,
                     small,
+                    combine,
                     level,
                 ));
                 continue;
@@ -2622,7 +2868,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     RunText::Owned(joined)
                 }
             };
-            runs.push((item, text, glyphs, width, small, level));
+            runs.push((item, text, glyphs, width, small, None, level));
         }
         self.joined_spare = joined_glyphs;
         pieces.clear();
@@ -2664,7 +2910,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         // extent of the line's content. Runs stay in logical order below, so the bookkeeping of
         // open elements is unchanged; only their positions come from here.
         let xs: Option<Vec<f32>> = (line_bidi && runs.len() <= MAX_BIDI_RUNS_PER_LINE).then(|| {
-            let levels: Vec<u8> = runs.iter().map(|r| r.5).collect();
+            let levels: Vec<u8> = runs.iter().map(|r| r.6).collect();
             let mut xs = vec![0.0; runs.len()];
             let mut x = pen;
             for i in bidi::visual_order(&levels) {
@@ -2727,7 +2973,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 k.and_then(|k| rel.get(k).copied()).unwrap_or((0.0, 0.0))
             })
             .collect();
-        for (run_index, (item, text, glyphs, width, small, _)) in runs.drain(..).enumerate() {
+        for (run_index, (item, text, glyphs, width, small, combine, _)) in
+            runs.drain(..).enumerate()
+        {
             let base = align.baseline(align.runs.get(run_index).copied());
             if let Some(xs) = &xs {
                 pen = xs[run_index];
@@ -2863,8 +3111,13 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 ),
             };
             let vertical = self.vertical.map(|_| crate::VerticalText {
-                upright: crate::vertical::upright_glyphs(text, &glyphs, style.text_orientation),
+                upright: if combine.is_some() {
+                    vec![true; glyphs.len()].into()
+                } else {
+                    crate::vertical::upright_glyphs(text, &glyphs, style.text_orientation)
+                },
                 center: 0.0,
+                combined: combine,
             });
             let (stroke_width, stroke_color) = style.used_text_stroke();
             let mut fragment = TextFragment {
@@ -3135,8 +3388,8 @@ fn inline_outline(s: &ComputedStyle) -> Option<crate::InlineOutline> {
     })
 }
 
-/// A merged run of a line: `(item, text, glyphs, width, small capitals, bidi level)`.
-type LineRun = (usize, RunText, PieceGlyphs, f32, bool, u8);
+/// A merged run of a line: `(item, text, glyphs, width, small capitals, combine scale, bidi level)`.
+type LineRun = (usize, RunText, PieceGlyphs, f32, bool, Option<f32>, u8);
 
 /// The text of a [`LineRun`]: that of its only piece, or of several pieces that are not one range
 /// of the paragraph, joined.

@@ -921,6 +921,138 @@ impl Page {
         self.refresh_find();
     }
 
+    /// Recomputes the scroll-driven animation overrides from the current layout, scrollers and
+    /// scroll offsets (the viewport uses `scroll_y`). Returns whether they changed.
+    pub(crate) fn refresh_scroll_animations(
+        &mut self,
+        scroll_y: f32,
+        viewport: lode_layout::Size,
+    ) -> bool {
+        let max_x = (self.layout.document_width - viewport.width).max(0.0);
+        let max_y = (self.layout.document_height - viewport.height).max(0.0);
+        let mut timelines = Vec::with_capacity(self.scrollers.len() + 1);
+        timelines.push(lode_css::ScrollTimelineState {
+            node: None,
+            offset_x: 0.0,
+            offset_y: scroll_y,
+            range_x: max_x,
+            range_y: max_y,
+        });
+        for (&node, c) in &self.scrollers {
+            let (ox, oy) = self.offsets.get(&node).copied().unwrap_or((0.0, 0.0));
+            timelines.push(lode_css::ScrollTimelineState {
+                node: Some(node),
+                offset_x: ox,
+                offset_y: oy,
+                range_x: c.max_x(),
+                range_y: c.max_y(),
+            });
+        }
+        // Geometry for view() timelines and named view timelines: the subjects are the elements
+        // with an animation whose timeline is view()/named, or with a view-timeline-name.
+        let mut candidates: std::collections::HashSet<NodeId> = std::collections::HashSet::new();
+        let mut subjects: Vec<NodeId> = Vec::new();
+        for n in self.document.descendants(self.document.root()) {
+            if self.document.element(n).is_none() {
+                continue;
+            }
+            let Some(st) = self.styles.get(n) else {
+                continue;
+            };
+            let wants_view = st.animation.as_deref().is_some_and(|a| {
+                a.timeline.iter().any(|t| {
+                    matches!(
+                        t,
+                        lode_css::AnimationTimeline::View { .. }
+                            | lode_css::AnimationTimeline::Named(_)
+                    )
+                })
+            });
+            let names_view = st
+                .view_timeline
+                .as_ref()
+                .is_some_and(|t| !t.names.is_empty());
+            if (wants_view || names_view) && subjects.len() < (1 << 16) {
+                candidates.insert(n);
+                subjects.push(n);
+            }
+        }
+        let frames = lode_layout::box_frames(&self.layout, &candidates);
+        let mut views = Vec::with_capacity(subjects.len());
+        for subject in subjects {
+            let Some(frame) = frames.get(&subject) else {
+                continue;
+            };
+            let mut scroller: Option<NodeId> = None;
+            let mut cur = self.document.node(subject).parent();
+            let mut guard = 0;
+            while let Some(p) = cur {
+                guard += 1;
+                if guard > 4096 {
+                    break;
+                }
+                if self.scrollers.contains_key(&p) {
+                    scroller = Some(p);
+                    break;
+                }
+                cur = self.document.node(p).parent();
+            }
+            let (px, py, pw, ph, ox, oy, rx, ry) = match scroller {
+                Some(s) => {
+                    let c = &self.scrollers[&s];
+                    let (ox, oy) = self.offsets.get(&s).copied().unwrap_or((0.0, 0.0));
+                    (
+                        c.port.x,
+                        c.port.y,
+                        c.port.width,
+                        c.port.height,
+                        ox,
+                        oy,
+                        c.max_x(),
+                        c.max_y(),
+                    )
+                }
+                None => (
+                    0.0,
+                    0.0,
+                    viewport.width,
+                    viewport.height,
+                    0.0,
+                    scroll_y,
+                    max_x,
+                    max_y,
+                ),
+            };
+            let r = frame.port;
+            views.push(lode_css::ViewTimelineState {
+                subject,
+                scroller,
+                offset_x: ox,
+                offset_y: oy,
+                range_x: rx,
+                range_y: ry,
+                port_x: px,
+                port_y: py,
+                port_width: pw,
+                port_height: ph,
+                subject_x: r.x,
+                subject_y: r.y,
+                subject_width: r.width,
+                subject_height: r.height,
+            });
+        }
+        let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
+        sheets.extend(self.author.iter());
+        let overrides = lode_css::scroll_animation_overrides_with_views(
+            &self.document,
+            &self.styles,
+            &sheets,
+            &timelines,
+            &views,
+        );
+        self.transitions.set_scroll_overrides(overrides)
+    }
+
     /// Snaps the scroll containers whose offset changed since `before`; returns whether
     /// an offset changed. The caller rebuilds painting.
     pub(crate) fn snap_containers(
@@ -1053,9 +1185,19 @@ impl View {
     /// Rebuilds painting after offsets changed and asks for a frame.
     pub(crate) fn offsets_changed(&mut self) {
         let scroll_y = self.scroll_y;
+        let size = self.viewport.css_size();
+        let mut anim_changed = false;
         if let Some(page) = self.page.as_mut() {
-            page.rebuild_paint(scroll_y);
-            self.counters.display_list_builds += 1;
+            anim_changed = page.refresh_scroll_animations(scroll_y, size);
+            if anim_changed {
+                page.dirty.restyle_all();
+            } else {
+                page.rebuild_paint(scroll_y);
+                self.counters.display_list_builds += 1;
+            }
+        }
+        if anim_changed {
+            self.flush_rendering(false);
         }
         self.invalidate_frame();
     }

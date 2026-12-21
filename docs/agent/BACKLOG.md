@@ -5088,71 +5088,278 @@ the test-count lines in `README.md` and `docs/ENGINE_TESTING.md`.
   wins; tests for the face pick, cluster offsets, cache key and linear work. Not supported:
   colour emoji fonts (no COLR v1, bitmap or SVG tables) and a platform choice between `normal`
   and `unicode`.
-- [ ] (claimed: claude) `font-optical-sizing`
+- [x] (claimed: claude) `font-optical-sizing`
   `auto | none` (inherited): with `auto`, a variable font with an `opsz` axis gets the used font
   size in CSS px, unless `font-variation-settings` sets `opsz` itself. Tests for the axis value
   passed to the font for both values and for an explicit `opsz` winning.
-- [ ] (claimed: claude) `@font-face` metric overrides
+  Done: `font-optical-sizing` (`auto | none`, inherited) and `font-variation-settings`
+  (`normal | [<string> <number>]#`, inherited, at most 32 settings, values clamped to ±1e6) parse,
+  serialize and are reset by the `font` shorthand. `font-optical-sizing: auto` adds the used font
+  size in CSS px (after `font-size-adjust`) as `opsz` unless `font-variation-settings` sets `opsz`;
+  `none` adds no implicit `opsz`. Variable axes are applied through `skrifa` instances shared per
+  page (`MAX_VARIATION_INSTANCES` 4096, default face past the cap) and vary metrics, shaping and
+  outlines. Tests: `lode-css/tests/font_variation.rs`, `lode-layout/src/tests/font_variations.rs`,
+  `lode-text` `web_tests::variation_instances_*` and `lodestone/tests/web_fonts.rs` (pixel test).
+  Not supported: `font-variation-settings` as an `@font-face` descriptor, and automatic mapping of
+  `font-weight`/`font-stretch`/`font-style` to `wght`/`wdth`/`slnt` axes.
+- [x] (claimed: claude) `@font-face` metric overrides
   `ascent-override`, `descent-override` and `line-gap-override` (`normal | <percentage>`) replace
   the face's metrics for line height and baseline placement. Layout tests for the line box of a
   bundled face with and without overrides, and a cap on extreme percentages.
-- [ ] (claimed: claude) `text-combine-upright`
+  Done: `ascent-override`, `descent-override` and `line-gap-override` (`normal | <percentage>`,
+  negative invalid, invalid descriptors dropped, default `normal`) parse in `@font-face` and are
+  clamped to `MAX_METRIC_OVERRIDE` (1000%). They pass through `WebFaceDesc` into `FontContext::metrics`
+  and replace ascent, descent and line gap as ratios of the font size, including for variation
+  instances of the face. Tests: `lode-css/src/font_face.rs` (`metric_overrides_parse_and_clamp`),
+  `lode-layout/src/tests/font_metrics.rs` and `lodestone/tests/web_fonts.rs`. The `FontFace`
+  constructor descriptors stay `normal`; `size-adjust` remains unsupported.
+- [x] (claimed: claude) `text-combine-upright`
   `none | all` in vertical writing modes: the text of the element is set horizontally inside one
   em of the vertical line (compressed when wider than 1em, as UAs do with a scale), and `digits`
   is parsed and documented as not supported. Layout and pixel tests in `vertical-rl` for two and
   four digits.
-- [ ] (claimed: claude) `text-autospace` and `text-spacing-trim`
+  Done: `text-combine-upright: none | all | digits` parses, inherits, serializes and is accepted by
+  `@supports`. In `vertical-rl` and `vertical-lr`, `all` sets a shaped text run horizontally in a
+  one-em cell along the line and scales it down when wider than one em (painted at the column
+  centre and in the cell); a run longer than `MAX_COMBINED_UPRIGHT_BYTES` (256) bytes stays
+  uncombined. `digits` is parsed and computed but not combined (documented). Only a single text
+  run is combined; inline elements with several text runs combine each run separately, and
+  `text-shadow`/ellipsis in vertical content remain unsupported. Tests:
+  `lode-css/tests/text_spacing.rs`, `lode-layout/src/tests/text_spacing.rs` (two and four digits)
+  and `lodestone/tests/vertical_flow.rs` (pixel test).
+- [x] (claimed: claude) `text-autospace` and `text-spacing-trim`
   `text-autospace: normal | no-autospace` adds 1/8 em between ideographs and non-ideographic
   letters or digits; `text-spacing-trim: normal | space-all | space-first | trim-start` trims the
   blank half of fullwidth punctuation at the start of a line and between adjacent punctuation.
   Layout tests with a bundled CJK-capable font or the test text system's metrics.
-- [ ] (claimed: claude) (tag: ruby) Ruby layout
+  Done: both properties parse, inherit, serialize and work in `@supports`. `text-autospace:
+  normal` adds 1/8 em between adjacent CJK ideographs/kana/Hangul and non-ideographic letters
+  or digits in either order (not across inline element boundaries or spaces); `no-autospace`
+  adds nothing. `text-spacing-trim: space-all` trims nothing; `normal` trims the blank half
+  between adjacent fullwidth punctuation and keeps an opening punctuation at line start full
+  width; `trim-start` also trims an opening punctuation at every line start; `space-first`
+  trims line-start openings except on a block's first line and after a forced break. Trimmed
+  advances affect line widths and breaking; line-start trimming happens when the line is
+  finished (so it may not rescue an otherwise overflowing line), and punctuation pairs are
+  trimmed within one shaped run. Tests: `lode-css/tests/text_spacing.rs` and
+  `lode-layout/src/tests/text_spacing.rs`.
+- [x] (claimed: claude) (tag: ruby) Ruby layout
   `display: ruby`, `ruby-base`, `ruby-text`, `ruby-base-container` and `ruby-text-container` in
   the UA sheet for `<ruby>`, `<rb>`, `<rt>`, `<rtc>` (and `<rp>` hidden), with the annotation set
   centred above its base in a smaller font and the line height grown to fit. Box-generation
   tests for the anonymous ruby boxes of the HTML examples, and layout and pixel tests of one and
   several bases.
-- [ ] (claimed: claude) (after: ruby) `ruby-position` and `ruby-align`
+  Done: the five ruby display types parse, compute, serialize, blockify out of flow, work in
+  `@supports` and are accepted by the UA sheet: `ruby` is `display: ruby`, `rb` is
+  `display: ruby-base` with `white-space: nowrap`, `rt` is `display: ruby-text` at `font-size:
+  50%; line-height: normal`, `rtc` is `display: ruby-text-container` and `rp` is hidden. Box
+  generation turns the children of a ruby container into one atomic inline segment per base
+  (anonymous base and annotation parts included); each segment contains two synthetic block
+  children, annotation then base for `over`, so the annotation is centred over the base and the
+  line box grows to fit both. Tests: `lode-css/tests/ruby.rs`,
+  `lode-layout/src/tests/ruby.rs` (one and several bases, anonymous boxes) and
+  `lodestone/tests/ruby.rs` (pixel tests of one and several bases). Not supported: multi-keyword
+  `block ruby` / `inline ruby` display, `inter-character` placement (acts as `over`), and
+  `ruby-align` spreading beyond one annotation line or one fragment.
+- [x] (claimed: claude) (after: ruby) `ruby-position` and `ruby-align`
   `ruby-position: alternate | over | under | inter-character` (the last parsed and documented as
   not supported) and `ruby-align: start | center | space-between | space-around`. Layout tests
   for each value, and ruby in `vertical-rl` placed to the right of the base.
-- [ ] (claimed: claude) (tag: breaks) `break-before`, `break-after` and `break-inside` in multicol
+  Done: both properties parse, inherit, serialize and work in `@supports`; `ruby-position` is
+  `over | under | alternate | inter-character` (initial `over`), with `alternate` flipping by the
+  ruby nesting level, `under` placing the annotation below the base and `inter-character` parsed
+  and computed but drawn as `over`. `ruby-align` is `start | center | space-between |
+  space-around` (initial `space-around`): `start` and `center` shift the annotation over the
+  base, `space-between` and `space-around` widen the annotation's glyph advances to spread it
+  over the base. In `vertical-rl` the annotation is placed to the right of the base. Tests:
+  `lode-css/tests/ruby.rs`, `lode-layout/src/tests/ruby.rs` and `lodestone/tests/ruby.rs`. Not
+  supported: `inter-character` placement, and spreading for a multi-line or multi-fragment
+  annotation (falls back to centring or start).
+- [x] (claimed: claude) (tag: breaks) `break-before`, `break-after` and `break-inside` in multicol
   Parse the properties (with the legacy `page-break-*` aliases) and honour them in multi-column
   layout: `column`/`always` forces a column break, `avoid` and `avoid-column` keep a box in one
   column when it fits. `page` values are parsed and documented as having no effect without
   paged media. Layout tests for forced and avoided breaks.
-- [ ] (claimed: claude) (after: breaks) `orphans` and `widows` in multicol
+  Done (already implemented on main before this pass; verified): `break-before`, `break-after`,
+  `break-inside` and the `page-break-*` aliases parse, cascade and serialize; in multicol
+  `column`/`always`/`all` force a column break, `avoid`/`avoid-column` and `break-inside:
+  avoid`/`avoid-column` move a box that fits to the next column (a taller box is still cut), a
+  forced break wins over avoid, and `page` family values have no effect on screen. Tests:
+  `lode-css/tests/multicol.rs` and `lode-layout/src/tests/multicol.rs` (existing).
+- [x] (claimed: claude) (after: breaks) `orphans` and `widows` in multicol
   Line breaks between columns keep at least `orphans` lines at the bottom of a column and
   `widows` at the top of the next (inherited, initial 2), giving up the rule when a block cannot
   satisfy it. Layout tests with a paragraph split across two columns.
-- [ ] (claimed: claude) `mask-border`
+  Done: `orphans` and `widows` (inherited, initial 2, positive integers clamped to
+  `MAX_ORPHANS_WIDOWS` 10 000) parse, cascade, serialize and work in multicol. Line break
+  candidates between a block's lines carry their block's rules; filling picks the latest fitting
+  candidate that keeps `orphans` lines before the break and `widows` lines after it (and both in
+  fragments between two breaks), moving a whole block to the next column when too few of its
+  lines fit, and breaks at an avoided or rule-violating candidate when none satisfies the rules.
+  Tests: `lode-css/tests/multicol.rs` and `lode-layout/src/tests/multicol.rs` (paragraphs split
+  across two columns, moved whole, and cut 2 + 2 when the column is too short).
+- [x] (claimed: claude) `mask-border`
   `mask-border-source`, `-slice`, `-width`, `-outset`, `-repeat` and `-mode` and the shorthand
   (plus the `-webkit-mask-box-image` alias), drawn with the nine-slice code of `border-image` into
   the mask of the box. Pixel tests with a gradient source and with `data:` PNG sources.
-- [ ] (claimed: claude) (tag: scroll-timeline) Scroll-driven animations: `scroll()`
+  Done: all six longhands, the `mask-border` shorthand and the `-webkit-mask-box-image` shorthand
+  and longhand aliases parse, compute, serialize, inherit explicitly and work in `@supports`;
+  mask-border initial values (`none 0 / auto / 0 stretch alpha`) differ from border-image, the
+  `mask-border` shorthand resets omitted parts and the `mask` shorthand resets all
+  `mask-border-*` longhands. The nine-slice geometry and pieces are the `border-image` code,
+  drawn into the box's mask group (bottom layer) and read through `mask-border-mode: alpha`
+  (initial) or `luminance`; gradient and loaded `url()` sources work, and a missing `url()` is a
+  transparent black mask layer. `-webkit-mask-box-image*` maps to the same longhands (its
+  shorthand takes the same grammar, with an optional mode; it does not reset `mask-border-mode`).
+  Tests: `lode-css/tests/mask_border.rs`, `lodestone/tests/mask_border.rs` (gradient and data
+  PNG slices, fill, alpha and luminance). Caps: the existing mask group and mask-work limits,
+  `MAX_BORDER_IMAGE_TILES` per region and the image resource caps. Not supported: SVG `<mask>`
+  references, other image functions, and the full WebKit legacy quirks of
+  `-webkit-mask-box-image` (negative or omitted components simply make the declaration invalid).
+- [x] (claimed: claude) (tag: scroll-timeline) Scroll-driven animations: `scroll()`
   `animation-timeline: auto | none | scroll(<scroller>? <axis>?)` and named `scroll-timeline`
   (`-name`, `-axis`) on scroll containers: the animation's progress follows the scroll offset of
   the scroller instead of time, updated on every scroll. Tests with a scripted scroll offset
   checking the animated value at 0 %, 50 % and 100 %, and an inactive timeline.
-- [ ] (claimed: claude) (after: scroll-timeline) Scroll-driven animations: `view()`
+  Done: `@keyframes` (from/to/percent selectors, up to `MAX_KEYFRAMES_FRAMES` frames and
+  `MAX_KEYFRAMES_DECLS` declarations per frame, `MAX_KEYFRAMES_RULES` rules per sheet),
+  `animation-name`, `-duration`, `-timing-function`, `-delay`, `-iteration-count`, `-direction`,
+  `-fill-mode`, `-play-state`, `-timeline` (`auto | none | scroll(<scroller>? <axis>?) |
+  <dashed-ident>`) and the `animation` shorthand parse, cascade, inherit and serialize;
+  `scroll-timeline-name`, `scroll-timeline-axis` and the `scroll-timeline` shorthand describe
+  named scroll timelines on scroll containers. Scroll timelines resolve `root`, `nearest`,
+  `self`, `closest` and names on an ancestor scroller, map the scroller's x/y offset over its
+  range to progress 0..1, and apply iteration count, direction, keyframe interpolation and
+  easing through existing interpolation; an inactive timeline (zero range, `none`, no scroller
+  or time-based `auto`) adds no overrides. Scroll changes recompute the overrides in the page
+  update (root viewport scroll and inner scroll containers through `set_scroll_offset_of`,
+  wheel and the other scroll paths) and restyle/relayout in bounded passes. Tests:
+  `lode-css/tests/animation.rs` (parser/computed/serialization, progress at 0/50/100 %, named
+  timeline, inactive timeline, reverse colour keyframes) and `lodestone/tests/scroll_animation.rs`
+  (pixel tests for root scroll at 0/50/100 %, inactive timeline, named inner scroller updated
+  by scripted scroll offsets). Caps: 256 keyframe rules per sheet, 256 frames per rule, 64
+  declarations per frame, 32 items per animation list, 16 animations per element, 16 scroll
+  timeline names, 65 536 elements evaluated per pass. Not supported: time-based animations
+  (`animation-timeline: auto` is inactive; no document timeline clock), `animation-delay`,
+  `animation-fill-mode` and `animation-play-state` effects on scroll timelines,
+  `animation-fill-mode`/delay/time settings, animation events, WAAPI/`getAnimations()`,
+  keyframe declarations using `var()`/`env()` or properties outside the supported animatable
+  set, keyframes inside `@media` following media conditions (all parsed keyframes apply),
+  `view()` and `animation-range` (task 16), and animations in frame documents.
+- [x] (claimed: claude) (after: scroll-timeline) Scroll-driven animations: `view()`
   `animation-timeline: view(<axis>? <view-timeline-inset>?)`, named `view-timeline` and
   `animation-range` (`cover`, `contain`, `entry`, `exit` with percentages): progress follows the
   subject's position in its scrollport. Tests for each range at several scroll offsets.
-- [ ] (claimed: claude) `sibling-index()` and `sibling-count()`
+  Done: `animation-timeline` accepts `view(<axis>? <view-timeline-inset>?)` (axis x/y/block/
+  inline, inset `auto | <px> | <percentage>` with one or two values), and `view-timeline-name`,
+  `view-timeline-axis`, `view-timeline-inset` and the `view-timeline` shorthand parse, cascade,
+  serialize and work in `@supports`. `animation-range-start`, `animation-range-end` and the
+  `animation-range` shorthand support `normal`, bare percentages and the named ranges `cover`,
+  `contain`, `entry`, `exit`, `entry-crossing` and `exit-crossing` with optional percentages;
+  a single named range in the shorthand sets both longhands, while a single percentage or
+  `normal` leaves the end `normal`. The layout exposes subject and nearest-scrollport geometry
+  (`ViewTimelineState`), and each scroll updates the overrides: `cover` spans the subject
+  entering to leaving the scrollport, `entry` its entry, `contain` its fully-contained range
+  (when it fits the scrollport) and `exit` its exit, mapped through the animation range.
+  Inactive view timelines (no subject geometry, zero scroll range, no scroller, `none`) add no
+  overrides. Tests: `lode-css/tests/animation.rs` (parser/computed/serialization, every range
+  at 0/50/100 %, percentages, named view timeline, inactive) and
+  `lodestone/tests/scroll_animation.rs` (pixel tests of cover/contain/entry/exit, an inner
+  named view timeline and an inactive timeline). Not supported: time-based animations, relative
+  units and `calc()` in insets, length offsets and the three/four-value forms of the
+  `animation-range` shorthand, the `contain` range when the subject is larger than its
+  scrollport, `animation-delay`/fill/play-state effects, animation events, WAAPI, and animations
+  in frame documents.
+- [x] (claimed: claude) `sibling-index()` and `sibling-count()`
   The tree-counting functions of CSS Values 5 as integers in `calc()` (and anywhere a number or
   integer is valid), resolved at computed-value time per element; elements using them are never
   style-shared, and a sibling insertion restyles the siblings. Tests for computed values in a
   list and after inserting and removing a child.
-- [ ] (claimed: claude) `if()`
+  Done: `sibling-index()` and `sibling-count()` are recognized as zero-argument substitution
+  functions at parse time and replaced at computed-value time by the element's 1-based position
+  among its element siblings and their count, so they work anywhere a number or integer is
+  valid (`calc()`, `width`, `height`, `z-index`, `order`, margins, custom properties, shorthands)
+  and in `@supports`. The per-pass `SiblingIndex` supplies the positions in O(n) once per style
+  pass; elements whose cascade uses either function are never style-shared, and a child
+  insertion/removal restyles the parent subtree so siblings update. Malformed argument lists or
+  unclosed calls make the declaration invalid at parse time. Tests:
+  `lode-css/tests/sibling_functions.rs` (computed values in a list, custom properties,
+  `@supports`, bad syntax, no style sharing, insertion/removal with incremental restyle).
+  Not supported: the functions in `@media`/`@container` conditions, in `@property`
+  `initial-value`, and in `content` (where the template path only takes `var()`/`env()`);
+  sibling counting of pseudo-elements beyond inheriting the originating element's computed
+  value.
+- [x] (claimed: claude) `if()`
   CSS Values 5 `if(<condition>: <value>; ... ; else: <value>)` with `style()`, `media()` and
   `supports()` tests, substituted at computed-value time like `var()` (shared depth and token
   caps). Tests for each condition kind, the `else` branch, no matching branch, and nesting.
-- [ ] (claimed: claude) `progress()`
+  Done: `if()` is parsed into branches at template time (`MAX_IF_BRANCHES` 64; nesting shares
+  `MAX_VAR_NESTING` 32 with `var()`/`env()`/`attr()` and the recursion guard; the substituted
+  result shares `MAX_SUBSTITUTED_TOKENS` and the per-element/per-document work budgets). The
+  condition grammar supports `else`, `not`, `and` and `or` with parentheses and the three test
+  functions: `style()` tests the element's own computed custom properties (plain and boolean
+  features, `and`/`or`/`not`, whitespace-insensitive token comparison; its names are dependency
+  edges for order and cycle detection), `media()` evaluates a media condition against the style
+  pass viewport and `Environment`, and `supports()` evaluates a declaration or supports
+  condition with the engine's real support at parse time. Branches are chosen in order and the
+  first true one is substituted; with no match (and no `else`) an empty token stream is
+  substituted, which makes a normal declaration invalid at computed-value time and an empty
+  custom property value. `var()`, `env()`, `attr()`, sibling functions and nested `if()` work
+  inside branch values and `if()` works inside `var()` fallbacks, custom properties, `calc()` and
+  `@supports`. Malformed conditions, empty branches, unsupported tests, non-custom-property
+  `style()` features and too many branches make the declaration invalid at parse time; `attr()`
+  and sibling flags propagate through branches so those elements are never style-shared. Tests:
+  `lode-css/tests/if_function.rs` (style/media/supports kinds, `else`, no matching branch,
+  nesting, custom properties and dependency order, `@supports`, malformed input). Not supported:
+  `if()` in `content` (whose template path only takes `var()`/`env()`), in `@property`
+  `initial-value`, and in `@media`/`@container` conditions; `style()` range queries and regular
+  (non-custom) properties; full CSS Values 4 general-enclosed handling for malformed tests
+  (they invalidate the declaration instead of evaluating false); media features that need an
+  evaluation medium other than the screen view; `progress()` and other tests beyond the three
+  condition kinds.
+- [x] (claimed: claude) `progress()`
   CSS Values 5 `progress(<value>, <start>, <end>)` as a number in `calc()`, clamped to 0..1, with
   lengths, percentages and numbers of matching types; a zero range gives 0. Computed-value tests
   and invalid type mixes.
-- [ ] (claimed: claude) `shape()` in `clip-path`
+  Done: `progress()` is a math function in `calc()` (and the other math contexts that call
+  `parse_math`), taking exactly three arguments of one matching type. Number arguments fold to
+  `clamp((value - start) / (end - start), 0, 1)`; a zero range gives 0 and NaN gives 0. Length,
+  percentage and length-percentage arguments fold when the three linear combinations are
+  collinear in the unit space (same unit, compatible sums, or a scalar multiple such as
+  `progress(2em, 1em, 3em)` or `progress(50%, 0px, 100%)`), using the same 3-argument and
+  64-term math caps as the other math functions. Non-plain expressions, non-collinear unit
+  mixes and mixed number/dimension arguments are invalid at parse time. Tests:
+  `lode-css/tests/progress.rs` (numbers, lengths, percentages, clamping, zero range,
+  collinearity, invalid type mixes and argument counts). Not supported: a ratio that is only
+  known after unit resolution (e.g. `progress(calc(10px + 5%), 0px, 100px)`), ratios of bounded
+  `min()`/`max()`/`clamp()`/`round()` expressions, and a zero range where the specification's
+  later keyword/edge cases differ (this engine returns 0 as the backlog asks).
+- [x] (claimed: claude) `shape()` in `clip-path`
   CSS Shapes 2 `shape(from <position>, <command>#)` with `move`, `line`, `hline`, `vline`,
   `curve`, `smooth`, `arc` and `close` (by and to), in `clip-path` with the reference box, and
   interpolated in transitions when the commands match. Caps on the command count. Pixel tests
   for a triangle and an arc, and parser robustness tests.
+  Done: `clip-path` accepts `shape([nonzero|evenodd,]? from <position>, <command>#)` with an
+  optional reference box. Commands: `move` and `line` (`by` or `to`), `hline`/`vline` (`by` or
+  `to`, with `left`/`center`/`right` and `top`/`center`/`bottom` axis keywords for `to`), `curve`
+  (`by` or `to`, one or two control points separated by `/`, each with an optional `from
+  start|origin|end`), `smooth` (optional one control point), `arc` (`by` or `to`, `of <rx>
+  [<ry>]`, `cw`/`ccw`, `large`/`small`, `rotate <angle>`) and `close`. The value computes,
+  serializes, works in `@supports`, clips by an anti-aliased nonzero or even-odd path mask in
+  `lode-paint` (quadratic/cubic/elliptical-arc flattening, SVG arc radius correction, even-odd or
+  nonzero fill) and hit-tests by its subpaths. Caps: `MAX_SHAPE_COMMANDS` 1024 commands per
+  shape (more invalidates the declaration) and `MAX_SHAPE_FLATTEN_POINTS` 65 536 flattened points
+  per shape (later points are dropped); coordinates stay clamped to ±1e7 px. `clip-path`
+  transitions interpolate two `shape()` values at an equal reference box when the fill rule,
+  command kinds, directions, control counts and reference kinds, and arc flags match (`from`,
+  endpoints, offsets, radii, control points and arc rotation interpolate; `large`/`small` and
+  `cw`/`ccw` flags must be equal); otherwise the change is discrete. Tests:
+  `lode-css/src/clip_path.rs` (every command, fill rules, reference boxes, malformed input, the
+  command cap and hostile numbers), `lode-css/src/transition.rs` (matching-command shape
+  interpolation at 50% and discrete fallback when commands or arc flags differ),
+  `lode-css/tests/css.rs` (computing, serialization, `@supports`, shape-outside rejecting
+  `shape()`), and `lodestone/tests/clip_path.rs` (pixel tests of a triangle and a two-arc circle
+  clipping the box and its child, and an invalid shape leaving the box unclipped). Not supported:
+  `shape()` in `shape-outside` (invalid); the three/four-value edge-offset `<position>` forms in
+  `from` and `to` (same one-or-two-value limit as the other shapes); `path()`-style commands
+  beyond the listed set; and shape interpolation when the reference boxes differ.

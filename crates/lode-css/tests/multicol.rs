@@ -210,12 +210,68 @@ fn var_in_columns_shorthand() {
 }
 
 #[test]
-fn orphans_and_widows_are_still_ignored() {
-    // `orphans` and `widows` are not implemented: unknown, so dropped.
-    let s = one("column-span: all; break-inside: avoid; orphans: 3; widows: 3; columns: 2");
+fn orphans_and_widows_parse_inherit_and_serialize() {
+    let s = one("color: #0a0");
+    assert_eq!((s.orphans, s.widows), (2, 2));
+    let s = one("column-span: all; break-inside: avoid; orphans: 3; widows: 4; columns: 2");
     assert_eq!(s.column_count, Some(2));
     assert_eq!(s.column_span, ColumnSpan::All);
     assert_eq!(s.break_inside, BreakInside::Avoid);
+    assert_eq!((s.orphans, s.widows), (3, 4));
+    assert_eq!(
+        computed_property_value(&s, "orphans", None).as_deref(),
+        Some("3")
+    );
+    assert_eq!(
+        computed_property_value(&s, "widows", None).as_deref(),
+        Some("4")
+    );
+    assert_eq!(one("orphans: 99999999").orphans, MAX_ORPHANS_WIDOWS);
+    assert_eq!(one("widows: 99999999").widows, MAX_ORPHANS_WIDOWS);
+    for bad in [
+        "0",
+        "-1",
+        "2.5",
+        "1px",
+        "auto",
+        "none",
+        "3 4",
+        "",
+        "calc(2 + 1)",
+    ] {
+        let s = one(&format!(
+            "orphans: 5; widows: 6; orphans: {bad}; widows: {bad}"
+        ));
+        assert_eq!((s.orphans, s.widows), (5, 6), "{bad} must be invalid");
+    }
+    // Inherited, with `inherit` / `initial` working as usual.
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let parent = el(&mut d, body, "div", &[("style", "orphans: 4; widows: 5")]);
+    let child = el(&mut d, parent, "span", &[]);
+    let reset = el(
+        &mut d,
+        parent,
+        "span",
+        &[("style", "orphans: initial; widows: inherit")],
+    );
+    let styles = compute_styles(&d, &[]);
+    assert_eq!(
+        (
+            styles.get(child).unwrap().orphans,
+            styles.get(child).unwrap().widows
+        ),
+        (4, 5)
+    );
+    assert_eq!(
+        (
+            styles.get(reset).unwrap().orphans,
+            styles.get(reset).unwrap().widows
+        ),
+        (2, 5)
+    );
 }
 
 #[test]
