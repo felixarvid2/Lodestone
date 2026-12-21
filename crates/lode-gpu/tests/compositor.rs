@@ -1967,6 +1967,47 @@ fn a_smooth_wheel_over_a_scroll_layer_glides_the_box() {
 }
 
 #[test]
+fn scroll_keys_for_a_focused_element_in_a_box_glide_the_box_then_the_page() {
+    let mut v = view(320, 240, 1.0, BOX_PAGE);
+    let (t, commit, _) = thread_for(&mut v);
+    let scene = commit.scene.clone();
+    let layer = (0..scene.plan().layers.len())
+        .find_map(|i| scene.scroll_layer(i))
+        .expect("a scroll layer");
+    let (node, max) = (layer.node, scene.scroll_box_max(layer).1);
+    t.commit(commit);
+    complete_frame(&t, 0, &mut Vec::new());
+    // The box glides by a line, step by step.
+    t.key_scroll_box(node, 40, true);
+    let mut steps = Vec::new();
+    while steps.last() != Some(&40) {
+        let (n, y, _) = box_scrolled(&t);
+        assert_eq!(n, node);
+        steps.push(y);
+    }
+    assert!(steps.windows(2).all(|w| w[0] < w[1]), "{steps:?}");
+    // End goes to the box's end and no further.
+    t.key_scroll_box(node, 1_000_000, false);
+    while box_scrolled(&t).1 != max {}
+    t.key_scroll_box(node, 1_000_000, false);
+    // At its end a line goes on to the page, which glides there.
+    t.key_scroll_box(node, 40, true);
+    let to = loop {
+        match next_event(&t) {
+            CompositorEvent::Scrolled { scroll_y, .. } if scroll_y == 40 => break scroll_y,
+            CompositorEvent::BoxScrolled { scroll_y, .. } => assert_eq!(scroll_y, max),
+            CompositorEvent::Failed(e) => panic!("{e}"),
+            _ => {}
+        }
+    };
+    assert_eq!(to, 40);
+    // A box the scene does not have moves nothing.
+    t.key_scroll_box(lode_gpu::NodeId::alias(9_999), 40, true);
+    t.redraw();
+    complete_frame(&t, 40, &mut Vec::new());
+}
+
+#[test]
 fn a_scroll_layer_keeps_its_tiles_when_the_view_scrolls_the_box() {
     let mut v = view(320, 240, 1.0, BOX_PAGE);
     let (scene, vp, fonts) = scene_of(&mut v);

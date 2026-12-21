@@ -149,7 +149,7 @@ of M5.
 - **Scroll keys**: `PaintSnapshot::key_page` is `Some(page)` when the page scrolls on the
   compositor, the keys would scroll only the page (nothing has focus, or what has it is no form
   control, `<summary>` or editable element and is in no box the user can scroll vertically, a
-  link focused by a click, say: `Page::keys_pass`), the document is not in design mode and no
+  link focused by a click, say: `Page::keys_reach`), the document is not in design mode and no
   script listener may
   cancel `keydown` or `keypress` (as for `wheel`, with the `onkeydown` and `onkeypress`
   attributes). The shell then sends ArrowUp and ArrowDown (40 px), PageUp, PageDown and Space
@@ -157,7 +157,14 @@ of M5.
   (`CompositorThread::smooth_scroll_by`), and the view never sees them. A view on its worker may
   not have painted the input the window posted last (a click that focused a field): the shell
   counts the inputs it posts, and the commit carries the count the view had taken, so keys go to
-  the thread only when the two agree.
+  the thread only when the two agree. With such an element focused in a box the user scrolls,
+  `PaintSnapshot::key_box` names the innermost box's scroll layer and its `page` (90% of the
+  box) when every box around the element that the keys would scroll is a scroll layer
+  (`Page::compositor_key_box`; a focused link or `tabindex` element no longer keeps its box off
+  the compositor, only a control or editable element does, for its caret). The shell sends the
+  keys to `CompositorThread::key_scroll_box`: the first box from it outwards that can move
+  glides (as a smooth wheel over it would; what it cannot take is dropped) and past their ends
+  the page glides; Home and End move only that box.
 - **The scrollbar thumb**: the shell's overlay scrollbars would make every long page depend on
   the offset. When the viewport's bar (the last one painted) is unclipped and has a transparent
   track, `PaintSnapshot::thumb` names its items and how far it moves per pixel of scroll. The

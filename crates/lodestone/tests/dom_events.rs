@@ -837,6 +837,55 @@ fn scroll_keys_may_go_to_the_compositor_without_focus_or_key_listeners() {
                 "{what}"
             );
         }
+        // A link in a box that scrolls lets them through to the box on the compositor, when
+        // that box (and every box around it that scrolls) is a scroll layer: PageDown there is
+        // 90% of the box. Not for a box that snaps (the view scrolls it), nor for a button.
+        let boxed = |inner: &str, style: &str| {
+            format!(
+                "<body style='margin:0'><div style='overflow:auto;height:100px;{style}'>{inner}\
+                 <div style='height:300px'></div></div>"
+            )
+        };
+        for (what, html, layered) in [
+            (
+                "a link",
+                boxed(&format!("<a href='#x' style='{row}'>link</a>"), ""),
+                true,
+            ),
+            (
+                "an element with tabindex",
+                boxed(&format!("<div tabindex=0 style='{row}'>div</div>"), ""),
+                true,
+            ),
+            (
+                "a link in a box that snaps",
+                boxed(
+                    &format!("<a href='#x' style='{row}'>link</a>"),
+                    "scroll-snap-type:y mandatory",
+                ),
+                false,
+            ),
+            (
+                "a button",
+                boxed(&format!("<button style='{row};width:100%'>b</button>"), ""),
+                false,
+            ),
+        ] {
+            let (mut v, _) = load(false, &format!("{html}{long}"));
+            click_row(&mut v, 0);
+            settle(&mut v);
+            assert!(v.has_focus(), "{what}: focused");
+            let s = v.paint_snapshot().expect("a page");
+            assert_eq!(s.key_page, None, "{what}");
+            let layer = s.list.items.iter().find_map(|i| match i {
+                lode_paint::DisplayItem::PushScroll { scroll } => Some(scroll.node),
+                _ => None,
+            });
+            match layered {
+                true => assert_eq!(s.key_box, Some((layer.expect(what), 90.0)), "{what}"),
+                false => assert_eq!(s.key_box, None, "{what}"),
+            }
+        }
         // So with a frame's field focused.
         let (mut v, _) = load(
             false,

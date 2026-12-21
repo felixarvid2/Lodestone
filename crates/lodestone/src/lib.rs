@@ -973,6 +973,14 @@ pub struct PaintSnapshot {
     /// document is not in design mode, and no script listener may cancel `keydown` or
     /// `keypress`; the view need not see such a key.
     pub key_page: Option<f32>,
+    /// With a [`scroll_limit`](Self::scroll_limit): `Some((layer, page))` when the scroll keys
+    /// may scroll a box on the compositor instead: the focused element (a link, say) is in a
+    /// box the user scrolls, every such box around it is a scroll layer, and `layer` is the
+    /// innermost one's [`lode_paint::ScrollLayer::node`], `page` the CSS px of PageDown there.
+    /// The keys scroll that box and what it does not take goes to the boxes around it and the
+    /// page, as for a wheel over it; Home and End move only that box. The other conditions of
+    /// [`key_page`](Self::key_page) hold.
+    pub key_box: Option<(lode_dom::NodeId, f32)>,
 }
 
 impl fmt::Debug for PaintSnapshot {
@@ -990,6 +998,7 @@ impl fmt::Debug for PaintSnapshot {
             .field("sticky_wheel_regions", &self.sticky_wheel_regions.len())
             .field("viewport_wheel_regions", &self.viewport_wheel_regions.len())
             .field("key_page", &self.key_page)
+            .field("key_box", &self.key_box)
             .finish()
     }
 }
@@ -3263,6 +3272,10 @@ impl View {
                     .collect(),
                 key_page: (page.compositor_scrollable() && page.compositor_keys())
                     .then(|| self.key_page_px(&[])),
+                key_box: page
+                    .compositor_scrollable()
+                    .then(|| page.compositor_key_box())
+                    .flatten(),
             });
         self.record_paint_timings();
         snapshot

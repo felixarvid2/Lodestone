@@ -1247,7 +1247,10 @@ fn a_box_with_a_sticky_header_in_a_frame_is_a_scroll_group_inside_it() {
             _ => {}
         }
     }
-    assert_eq!(deepest, 2, "the header is a sticky group in the box's scroll group");
+    assert_eq!(
+        deepest, 2,
+        "the header is a sticky group in the box's scroll group"
+    );
     for y in [0.0, 50.0, 200.0] {
         v.scroll_layer_to(inner, 0.0, y);
         let f = v.render();

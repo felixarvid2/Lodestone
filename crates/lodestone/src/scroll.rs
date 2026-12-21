@@ -594,8 +594,37 @@ impl Page {
     /// through ([`keys_pass`](Self::keys_pass)), the document is not in design mode (they
     /// would move its caret) and no script listener may cancel `keydown` or `keypress`.
     pub(crate) fn compositor_keys(&self) -> bool {
-        self.document.focus().is_none_or(|n| self.keys_pass(n))
-            && self.focused_frame.is_none()
+        self.document
+            .focus()
+            .is_none_or(|n| self.keys_reach(n) && self.key_boxes(n).is_empty())
+            && self.keys_free()
+    }
+
+    /// The scroll layer the scroll keys move on a compositor, and the CSS px of PageDown there
+    /// (90% of its height): the innermost box the user can scroll vertically around the focused
+    /// element, when the element lets the keys through ([`keys_reach`](Self::keys_reach)), every
+    /// such box around it is a scroll layer (the view's key chain is the compositor's) and
+    /// nothing else stops the keys ([`compositor_keys`](Self::compositor_keys)).
+    pub(crate) fn compositor_key_box(&self) -> Option<(NodeId, f32)> {
+        let f = self.document.focus()?;
+        if !self.keys_reach(f) || !self.keys_free() {
+            return None;
+        }
+        let chain = self.key_boxes(f);
+        let first = *chain.first()?;
+        if !chain.iter().all(|n| self.scroll_layers.contains_key(n)) {
+            return None;
+        }
+        Some((
+            self.scroll_layers.get(&first)?.node,
+            self.scrollers.get(&first)?.port.height * 0.9,
+        ))
+    }
+
+    /// No frame has the focus, the document is not in design mode and no script listener may
+    /// cancel `keydown` or `keypress`.
+    fn keys_free(&self) -> bool {
+        self.focused_frame.is_none()
             && !self.subframes.has_focus()
             && !self.document.design_mode()
             && !self
@@ -604,18 +633,21 @@ impl Page {
                 .is_some_and(|s| s.blocks_keys(&self.document))
     }
 
-    /// Whether the scroll keys do with `node` focused what they do with nothing focused (scroll
-    /// the page): it is no form control, `<summary>` or editable element (which take keys of
-    /// their own) and in no box the user can scroll vertically (the keys would scroll that).
-    /// A link or an element with `tabindex` focused by a click, say.
-    fn keys_pass(&self, node: NodeId) -> bool {
+    /// Whether the scroll keys scroll with `node` focused: it is no form control, `<summary>`
+    /// or editable element (which take keys of their own). A link or an element with
+    /// `tabindex` focused by a click, say.
+    fn keys_reach(&self, node: NodeId) -> bool {
         !crate::forms::takes_keys(&self.document, node)
             && !crate::details::is_summary_widget(&self.document, node)
             && self.document.edit_host(node).is_none()
-            && !self
-                .container_chain(node, false)
-                .iter()
-                .any(|n| self.scrollers.get(n).is_some_and(|c| c.user_y))
+    }
+
+    /// The boxes the user can scroll vertically around `node`, innermost first: what the scroll
+    /// keys scroll before the page.
+    fn key_boxes(&self, node: NodeId) -> Vec<NodeId> {
+        let mut chain = self.container_chain(node, false);
+        chain.retain(|n| self.scrollers.get(n).is_some_and(|c| c.user_y));
+        chain
     }
 
     /// Where a wheel goes to a box rather than the page: the visible padding box (document CSS
@@ -695,10 +727,11 @@ impl Page {
     /// The scroll containers whose content is painted unscrolled, for the rasterizer or a
     /// compositor to move ([`lode_paint::ScrollLayer`]): those the user can scroll and that
     /// can move, with no `background-attachment: local` layer, no scroll snapping, and nothing
-    /// inside that the embedder or the layout places by the tree: an `<iframe>` or the focused
-    /// element (its caret), a sticky box the rasterizer cannot place for the container's offset
-    /// ([`lode_layout::scroller_stickies`]: one in a transformed box, placed sideways in a box
-    /// that scrolls sideways, or holding a container) or a `content-visibility: auto` one (whose contents the paint leaves out for the offset unless
+    /// inside that the embedder or the layout places by the tree: an `<iframe>`, a focused
+    /// control or editable element (its caret), a sticky box the rasterizer cannot place for
+    /// the container's offset ([`lode_layout::scroller_stickies`]: one in a transformed box,
+    /// placed sideways in a box that scrolls sideways, or holding a container) or a
+    /// `content-visibility: auto` one (whose contents the paint leaves out for the offset unless
     /// the paint is the compositor's, [`lode_layout::compositor_sticky`]), another container
     /// the user can scroll that is not one of them itself (the view must take its wheels), or
     /// one that shows a bar its scroll groups cannot carry (`Page::bars_follow`; the others are
@@ -736,7 +769,11 @@ impl Page {
             return out;
         }
         let mut blockers: Vec<NodeId> = frames.iter().copied().collect();
-        blockers.extend(self.document.focus());
+        // A focused control or editable element has a caret or a popup placed by the tree; a
+        // link or an element with `tabindex` is painted with its focus ring like any other.
+        blockers.extend(self.document.focus().filter(|&f| {
+            crate::forms::takes_keys(&self.document, f) || self.document.edit_host(f).is_some()
+        }));
         // A box inside that shows a bar, or that keeps a wheel it cannot use
         // (`overscroll-behavior` with nothing to scroll), needs the tree; one with nothing to
         // scroll (a code block that fits) is content like any other, and one that is a scroll
