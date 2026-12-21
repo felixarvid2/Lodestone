@@ -44,13 +44,17 @@ class Handler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def serve(*, workflows=False):
+def serve(*, workflows=False, instrument=b""):
     with ZipFile(HERE / "pages.zip") as archive:
         if sum(item.file_size for item in archive.infolist()) > 32 << 20:
             raise ValueError("archive over 32 MiB")
         files = {"/" + name: archive.read(name) for name in archive.namelist()}
     if workflows:
         files["/search.html"] = (HERE / "search.html").read_bytes()
+    if instrument:
+        for path in files:
+            if path.endswith(".html"):
+                files[path] += instrument
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         server.files = files
         thread = threading.Thread(target=server.serve_forever, daemon=True)

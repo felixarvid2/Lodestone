@@ -135,7 +135,8 @@ fn view_page(range: &str) -> String {
 fn view_timeline_ranges_drive_the_animation_from_subject_position() {
     // Viewport 200px high; the subject is at document y 300..400 and the page scrolls to 500.
     // cover 100..400, entry 100..200, contain 200..300, exit 300..400.
-    let cases: [(&str, &[(f32, f32, u32, u32)]); 4] = [
+    type Sample = (f32, f32, u32, u32);
+    let cases: [(&str, &[Sample]); 4] = [
         (
             "cover",
             &[

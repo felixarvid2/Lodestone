@@ -770,7 +770,7 @@ fn split_if_branches(body: &[Token]) -> Result<Vec<&[Token]>, String> {
                 start = i;
             }
             t if crate::parser::opens_block(t) => {
-                let (end, __) = crate::parser::skip_block(body, i);
+                let (end, _) = crate::parser::skip_block(body, i);
                 i = end.max(i + 1);
             }
             _ => i += 1,
@@ -801,7 +801,7 @@ fn split_if_colon(branch: &[Token]) -> Result<(&[Token], &[Token]), String> {
                 ));
             }
             t if crate::parser::opens_block(t) => {
-                let (end, __) = crate::parser::skip_block(branch, i);
+                let (end, _) = crate::parser::skip_block(branch, i);
                 i = end.max(i + 1);
             }
             _ => i += 1,
@@ -895,7 +895,7 @@ fn has_top_level_comma(toks: &[Token]) -> bool {
         match &toks[i] {
             Token::Comma => return true,
             t if crate::parser::opens_block(t) => {
-                let (end, __) = crate::parser::skip_block(toks, i);
+                let (end, _) = crate::parser::skip_block(toks, i);
                 i = end.max(i + 1);
             }
             _ => i += 1,
@@ -1167,7 +1167,7 @@ fn parse_style_feature(toks: &[Token]) -> Result<StyleQuery, String> {
                 break;
             }
             tok if crate::parser::opens_block(tok) => {
-                let (end, __) = crate::parser::skip_block(t, i);
+                let (end, _) = crate::parser::skip_block(t, i);
                 i = end.max(i + 1);
             }
             _ => i += 1,

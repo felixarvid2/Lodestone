@@ -15,6 +15,7 @@ const MAX_STARTS: usize = 16;
 pub(super) struct Children {
     list: Vec<Child>,
     focused: Focus,
+    press: Option<Focus>,
     hover: Option<u64>,
     canvas: Option<Size>,
     // One strong reference per admitted slot and one in the root.
@@ -24,7 +25,7 @@ pub(super) struct Children {
 }
 // Do not redirect typing to another origin when a focused surface
 // disappears, fails, or becomes fully covered. Require a fresh click or Tab.
-#[derive(Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 enum Focus {
     #[default]
     Parent,
@@ -252,6 +253,10 @@ impl Children {
                 if c.target != target || c.surface.sandbox != s.sandbox {
                     return Err(invalid());
                 }
+                if c.surface.allow_navigation && !s.allow_navigation {
+                    // A later meta policy revokes the previous delegation.
+                    c.disable();
+                }
                 if c.surface != s {
                     c.exposed.clear();
                     if c.surface.size != s.size && c.command(Message::Resize(s.size)).is_err() {
@@ -308,14 +313,25 @@ impl Children {
             next.push(child);
         }
         self.list = next;
-        if let Focus::Child(id) = self.focused
-            && !self
+        if let Focus::Child(id) = self.focused {
+            // Check on every pump, even before the next key. A parent
+            // script may revoke focus but cannot redirect pending input.
+            let (Message::Focused { id: current, .. }, _) =
+                parent.request(owner, (Message::QueryFocus, vec![]))?
+            else {
+                return Err(invalid());
+            };
+            if current != Some(id) {
+                self.blur_child();
+                self.focused = Focus::Lost;
+            } else if !self
                 .list
                 .iter()
                 .any(|c| c.surface.id == id && !c.surface.inert && c.site.is_some())
-        {
-            self.blur(parent, owner)?;
-            self.focused = Focus::Lost;
+            {
+                self.blur(parent, owner)?;
+                self.focused = Focus::Lost;
+            }
         }
         Ok(())
     }
@@ -341,7 +357,7 @@ impl Children {
         }
         Ok(())
     }
-    fn blur(&mut self, site: &mut Site, url: &Url) -> io::Result<()> {
+    fn blur_child(&mut self) {
         if let Focus::Child(id) = self.focused
             && let Some(c) = self.list.iter_mut().find(|c| c.surface.id == id)
             && let Some(child) = c.site.as_mut()
@@ -349,6 +365,9 @@ impl Children {
         {
             c.disable();
         }
+    }
+    fn blur(&mut self, site: &mut Site, url: &Url) -> io::Result<()> {
+        self.blur_child();
         self.focused = Focus::Parent;
         control(site, url, Message::SetFocus(None))
     }
@@ -419,22 +438,47 @@ impl Children {
         Ok(false)
     }
 
-    pub(super) fn route(&mut self, site: &mut Site, url: &Url, event: &Input) -> io::Result<bool> {
-        // Script can move DOM focus after a press. It may revoke delivery,
-        // but cannot redirect the next keystroke into another process.
-        if matches!(event, Input::Key { .. } | Input::Text(_))
-            && let Focus::Child(id) = self.focused
-        {
-            let (Message::Focused { id: current, .. }, _) =
-                site.request(url, (Message::QueryFocus, vec![]))?
-            else {
-                return Err(invalid());
-            };
-            if current != Some(id) {
-                self.blur(site, url)?;
-                self.focused = Focus::Lost;
+    // Never ask a sibling, an unpressed frame, or an occluded proxy.
+    // The press owner may claim its own drag only until physical release.
+    fn capture(&mut self, site: &mut Site, url: &Url) -> io::Result<Option<Focus>> {
+        match self.press {
+            None => Ok(None),
+            Some(Focus::Parent) => {
+                let (Message::Captured(active), _) =
+                    site.request(url, (Message::QueryCapture, vec![]))?
+                else {
+                    return Err(invalid());
+                };
+                Ok(active.then_some(Focus::Parent))
             }
+            Some(Focus::Child(id)) => {
+                let Some(c) = self.list.iter_mut().find(|c| {
+                    c.surface.id == id
+                        && c.surface.pointer
+                        && !c.surface.inert
+                        && c.exposed.contains(&true)
+                }) else {
+                    self.press = Some(Focus::Lost);
+                    return Ok(self.press);
+                };
+                let Some(child) = c.site.as_mut() else {
+                    return Ok(Some(Focus::Lost));
+                };
+                match c.children.capture(child, &c.target) {
+                    Ok(None) => Ok(None),
+                    Ok(Some(Focus::Lost)) => Ok(Some(Focus::Lost)),
+                    Ok(Some(_)) => Ok(Some(Focus::Child(id))),
+                    Err(_) => {
+                        c.disable();
+                        Ok(Some(Focus::Lost))
+                    }
+                }
+            }
+            Some(Focus::Lost) => Ok(Some(Focus::Lost)),
         }
+    }
+
+    pub(super) fn route(&mut self, site: &mut Site, url: &Url, event: &Input) -> io::Result<bool> {
         if let Input::Key {
             key,
             modifiers,
@@ -446,7 +490,7 @@ impl Children {
             self.tab(site, url, modifiers & 2 == 0, Some(event))?;
             return Ok(true);
         }
-        let id = match event {
+        let mut id = match event {
             Input::Key { .. } | Input::Text(_) => match self.focused {
                 Focus::Parent => return Ok(false),
                 Focus::Child(id) => Some(id),
@@ -459,6 +503,36 @@ impl Children {
                 .find(|c| c.hit(*x, *y))
                 .map(|c| c.surface.id),
         };
+        let release = matches!(
+            event,
+            Input::Button {
+                down: false,
+                button: 0,
+                ..
+            }
+        );
+        if release || matches!(event, Input::Move(..)) {
+            let capture = self.capture(site, url)?;
+            if release {
+                self.press = None;
+            }
+            match capture {
+                Some(Focus::Lost) => return Ok(true),
+                Some(Focus::Parent) => id = None,
+                Some(Focus::Child(owner)) => id = Some(owner),
+                None => {}
+            }
+        }
+        if matches!(
+            event,
+            Input::Button {
+                down: true,
+                button: 0,
+                ..
+            }
+        ) {
+            self.press = Some(id.map_or(Focus::Parent, Focus::Child));
+        }
         if matches!(event, Input::Button { down: true, .. }) {
             let next = id.map_or(Focus::Parent, Focus::Child);
             if self.focused != next {

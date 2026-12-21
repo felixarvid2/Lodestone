@@ -70,9 +70,12 @@ impl Fetcher for Transport {
         if r.method != Method::Get
             || r.body.is_some()
             || r.headers.iter().any(|(k, _)| {
-                !["accept", "user-agent", "accept-language"]
-                    .iter()
-                    .any(|s| k.eq_ignore_ascii_case(s))
+                // A form or link may compute a referrer. The service builds
+                // its own independent GET and never receives this value.
+                !(r.destination == Destination::Frame && k.eq_ignore_ascii_case("referer"))
+                    && !["accept", "user-agent", "accept-language"]
+                        .iter()
+                        .any(|s| k.eq_ignore_ascii_case(s))
             })
         {
             return Err(refused());
@@ -117,6 +120,7 @@ struct Lock {
     initial: Url,
     remote: bool,
     child: Option<Url>,
+    allow_navigation: bool,
     link: Arc<Mutex<Option<String>>>,
 }
 impl EmbedderDelegate for Lock {
@@ -146,9 +150,14 @@ impl ResourcePolicy for Lock {
         if r.destination == Destination::Frame
             && let Some(child) = &self.child
         {
-            return if !r.redirected
-                && ((r.url == *child && r.document_url == self.initial)
-                    || self.isolate_frame(&r.document_url, &r.url))
+            let same_origin = self.allow_navigation
+                && r.document_url == self.initial
+                && network::allowed(&r.url)
+                && r.url.origin() == child.origin();
+            return if same_origin
+                || (!r.redirected
+                    && ((r.url == *child && r.document_url == self.initial)
+                        || self.isolate_frame(&r.document_url, &r.url)))
             {
                 ResourceDecision::Allow
             } else {
@@ -300,6 +309,7 @@ impl Page {
         let lock = Lock {
             initial: initial.clone(),
             remote,
+            allow_navigation: container.as_ref().is_some_and(|s| s.allow_navigation),
             child,
             link: Arc::default(),
         };
@@ -347,8 +357,12 @@ impl Page {
             .child
             .as_ref()
             .map(|url| {
-                view.bind_embedded_frame(url)
-                    .ok_or("iframe denied or unavailable")
+                if lock.allow_navigation {
+                    view.bind_embedded_origin(url)
+                } else {
+                    view.bind_embedded_frame(url)
+                }
+                .ok_or("iframe denied or unavailable")
             })
             .transpose()?;
         Ok(Self {
@@ -361,29 +375,54 @@ impl Page {
         })
     }
     fn step(&mut self, cmd: Message) -> Result<Packet, String> {
-        // The relay belongs to the originally committed document only.
+        // Never reuse the previous window's mailbox on a navigation.
+        // Leave the broker's tuple and synthetic ancestor chain unchanged.
         if let Some(token) = self.embedded
             && !self.view.embedded_frame_current(token)
         {
-            return Err("embedded document replaced".into());
+            let child = self
+                .lock
+                .child
+                .as_ref()
+                .filter(|_| self.lock.allow_navigation)
+                .ok_or("embedded document replaced")?;
+            self.embedded = Some(
+                self.view
+                    .bind_embedded_origin(child)
+                    .ok_or("replacement denied")?,
+            );
+            if let Message::Exchange { id: 0, .. } = cmd {
+                return Ok((
+                    Message::Letters {
+                        loaded: false,
+                        mail: vec![],
+                    },
+                    vec![],
+                ));
+            }
         }
         match cmd {
             Message::SetFocus(id) => {
                 self.view.select_remote(id).ok_or("stale focus target")?;
             }
             Message::Advance(forward) => self.view.advance_remote(forward),
+            Message::QueryCapture => {
+                return Ok((Message::Captured(self.view.remote_mouse_capture()), vec![]));
+            }
             Message::QueryFocus => {
                 let (id, exit) = self.view.remote_focus();
                 return Ok((Message::Focused { id, exit }, vec![]));
             }
             Message::Survey if self.lock.remote || self.embedded.is_some() => {
                 let scale = self.size.scale;
+                let allow_navigation = self.view.remote_navigation_unrestricted();
                 let list = self
                     .view
                     .remote_frames()
                     .into_iter()
                     .map(|f| lode_ipc::Surface {
                         id: f.id,
+                        allow_navigation,
                         linear: f.linear,
                         pointer: f.pointer,
                         inert: f.inert,
@@ -489,6 +528,7 @@ impl Page {
                 title,
                 events,
                 next_ms,
+                pending: self.view.pending_subresources() != 0,
                 link,
                 url,
             },

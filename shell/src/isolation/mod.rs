@@ -69,8 +69,12 @@ pub(super) fn run(options: &Options) -> Result<(), String> {
     let settings = Settings::from_options(options).map_err(|e| e.to_string())?;
     if let Some(path) = &options.png {
         let mut s = Session::new(source, settings).map_err(|e| e.to_string())?;
-        let deadline = Instant::now() + Duration::from_millis(options.wait_ms.unwrap_or(0).into());
-        while Instant::now() < deadline
+        // The first Update can precede asynchronous image decoding. Wait
+        // for resources, not perpetual timers. Explicit --wait still wins.
+        let deadline =
+            Instant::now() + Duration::from_millis(options.wait_ms.unwrap_or(5000).into());
+        while (options.wait_ms.is_some() || s.pending)
+            && Instant::now() < deadline
             && let Some(delay) = s.next
         {
             std::thread::sleep(delay.min(deadline.saturating_duration_since(Instant::now())));

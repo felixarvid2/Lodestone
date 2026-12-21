@@ -2985,17 +2985,18 @@ Next, in order (the milestone each item serves in brackets):
    Extend coverage to more formatting contexts where measurements justify it.
 3. Review and extend the [isolated Linux renderer](design/RENDERER_ISOLATION.md)
    (phase F, D12). Nested cross-origin slots, affine transforms, Tab traversal,
-   bounded messaging and GPU bitmap presentation are opt-in. Script-initiated
-   cross-process focus and pointer capture remain open. The wgpu compositor
+   bounded messaging and GPU bitmap presentation are opt-in. The broker follows
+   focus revocation and primary mouse capture. GET navigations within the remote
+   origin are bounded by the [isolation rules](design/RENDERER_ISOLATION.md). The wgpu compositor
    with off-thread scrolling (phase E, D13) is in place for M5: tiles composited on the GPU,
    presented in the shell's window and scrolled on a compositor thread, which scrolls every
    corpus page with somewhere to scroll while the main thread is held (the M5 exit check, see
    [design/GPU_COMPOSITOR.md](design/GPU_COMPOSITOR.md); on an integrated Intel GPU every
    frame arrives within 1/60 s at 1280 × 800 and at 390 × 844 @3, so the check is met there). CSS animations and compositor sampling are in place.
-4. Reach 80 percent usable on the [100 archived pages](../tests/sites/) and deliver inline SVG
-   (M5). The automated proxy reached 100/100. CI also runs four workflows for local search,
-   form validation and navigation. Manual usability checks remain open. The progress site
-   reports perceptual differences.
+4. [M5 verification](M5_VERIFICATION.md) covers bounded inline SVG and the
+   [100 archived pages](../tests/sites/). All 100 tasks passed in isolation and
+   98 initial views passed visual review. Keep testing more diverse scripts,
+   external services and accessibility with users.
 5. The remaining phase 6 gaps: HTTP `Content-Type` charsets, clipboard and download handling in
    the shell.
 6. Ferrite integration (phase 8, D14) as an opt-in engine, once approved (M6).

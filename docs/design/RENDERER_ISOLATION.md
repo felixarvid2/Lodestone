@@ -58,13 +58,16 @@ syscall filter applies even when the kernel lacks Landlock.
 
 - Address space up to 2 GiB including the 256 MiB View stack, 32 file
   descriptors, zero-sized core and regular-file writes. Lower host limits stay.
-- IPC v3 begins with `LD 00 03` and two little-endian u32 lengths. Typed
+- IPC v4 begins with `LD 00 04` and two little-endian u32 lengths. Typed
   JSON metadata is at most 64 KiB. URLs are at most 8192 bytes. A local
   document or response is at most 16 MiB, with up to 256 response headers.
   Frames must exactly match their declared RGBA size, at most 16,777,216
   pixels (64 MiB), 1 to 16384 pixels per side, scale 0.1 to 10. Only the
   parent encodes PNG. The parent checks dimensions against the requested
-  viewport, allowing extra height only for full-page output.
+  viewport, allowing extra height only for full-page output. For PNG output,
+  the parent polls pending top-view resources for up to five seconds by
+  default. Explicit `--wait` takes precedence. The per-command deadline
+  still applies to an exchange that has already started.
 - One outstanding exchange per child, 1024 fetch requests per renderer,
   10 seconds for a handshake, 30 seconds for a command including nested
   fetches. The window queues up to 64 commands and one pending bitmap.
@@ -98,8 +101,14 @@ three earlier origins from its own admitted tree. The child checks canonical
 HTTP(S) origins and includes them before the immediate parent in the loader's
 ancestor list. It receives no parent page, path, query or cookie data.
 The ordinary frame loader applies X-Frame-Options,
-frame-ancestors and iframe sandbox restrictions. It must commit the expected
-URL. The child binding expires when that document changes. The broker
+frame-ancestors and iframe sandbox restrictions. When the embedding document
+has no CSP, the broker can delegate redirects, links and GET forms within
+the child's locked HTTP(S) origin. The service constructs each GET itself
+without forwarding the referrer. The child loader checks form-action, sandbox
+and ancestor constraints. A replacement must commit in the wrapper's sole
+current slot and gets a new mailbox. A parent with CSP retains exact-URL
+binding because the wrapper does not own its policy. A later parent CSP
+revokes the earlier delegation. The broker
 retires removed slots and rejects changes of URL or sandbox under a live ID.
 A failed child leaves an empty slot. It does not get an automatic restart.
 
@@ -121,12 +130,18 @@ A failed child leaves an empty slot. It does not get an automatic restart.
 - A press selects a path of iframe owners. Tab and Shift-Tab traverse local
   tab orders and continue at process boundaries without replaying keydown.
   The broker refreshes coverage after a Tab scroll and rechecks the focus
-  path before forwarding text or keys. A script can revoke that path but
-  cannot redirect keystrokes to another renderer.
+  path on each synchronization. A parent script changing focus blurs the
+  previous child immediately and preserves the new local DOM focus. Typing
+  remains blocked until a physical press or Tab reestablishes the route.
   Empty slots are skipped with at most one wrap per owner. Leaving a path
   clears its focus. A removed, inert, failed or fully covered destination
   loses keyboard routing until another press or Tab. Only the broker routes
   user input. A message from a document cannot select a sibling process.
+- Mouse capture follows the primary press through the nested broker route.
+  A boolean query goes only to that route. Moves and release may then leave
+  the iframe bounds, using the original inverse transform. An inert, removed,
+  pointer-transparent or fully covered slot loses delivery. Physical release
+  ends routing even if the child still claims capture.
 - Direct parent/child postMessage checks the requested target origin before
   export. The receiver derives event.source and event.origin from its own
   window registration. Opaque frames require a wildcard and report "null".
@@ -170,15 +185,16 @@ The Linux integration tests use separate loopback origins for relay, focus,
 transformed input and rejection by an outer CSP ancestor. A listening
 endpoint checks that no connection reaches a fifth level or a child of a
 sandboxed host. IPC tests reject duplicate IDs, inconsistent focus, invalid
-matrices and oversized ancestor chains. Both fuzz drivers exercise the v3
+matrices and oversized ancestor chains. Both fuzz drivers exercise the v4
 decoder and inverse mapping. These are engineering checks, not an external
 sandbox audit.
 
 ## Remaining work
 
-Frame redirects and remote form navigation, perspective transforms, partial
-coverage and blending, script-initiated cross-process focus and pointer capture,
-cross-process history and complete structured cloning remain open. GPU
+Changing the locked origin during frame navigation, delegating an owner's
+CSP, perspective transforms, partial coverage and blending, touch capture,
+cross-process history and complete structured cloning remain open. Script
+cannot grant keyboard routing to a different process. GPU
 presentation still rasterizes and combines frames on the CPU. System fonts,
 authenticated requests, POST, benchmarking and non-Linux sandboxes are
 outside this mode. Further independent review is needed before general
