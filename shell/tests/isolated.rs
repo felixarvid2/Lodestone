@@ -48,9 +48,55 @@ fn isolated_scripts_timer_and_png_match_normal_view() {
         fs::remove_file(path).unwrap();
     }
 }
+fn stop_test_renderer(child: i32, owner: u32) {
+    use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
+    let handle = pidfd_open(Pid::from_raw(child).unwrap(), PidfdFlags::empty()).unwrap();
+    // Pin identity, then verify the renderer belongs to this test's broker.
+    let status = fs::read_to_string(format!("/proc/{child}/status")).unwrap();
+    let parent: u32 = status
+        .lines()
+        .find_map(|s| s.strip_prefix("PPid:"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(parent, owner);
+    pidfd_send_signal(handle, Signal::KILL).unwrap();
+}
+
+#[test]
+fn a_window_stops_at_the_first_crash_and_reloads_only_when_asked() {
+    let source = broker::Source {
+        url: lodestone::Url::parse("file:///document.html").unwrap(),
+        local: Some(b"<title>original</title>".to_vec()),
+    };
+    let settings = history_settings(false);
+    let mut size = settings.size;
+    let mut page = broker::Session::new(source.clone(), settings.clone()).unwrap();
+    let mut other = broker::Session::new(source, settings).unwrap();
+    let unaffected = other.renderer_id();
+    for width in [190, 240] {
+        let pid = page.renderer_id().unwrap();
+        stop_test_renderer(pid as i32, std::process::id());
+        assert!(page.frame().is_err());
+        assert_eq!(page.renderer_id(), None);
+        assert!(page.step(lode_ipc::Message::Tick).is_err());
+        assert_eq!(page.renderer_id(), None);
+        assert_eq!(other.renderer_id(), unaffected);
+        assert!(other.frame().is_ok());
+        size.width = width;
+        let denied = lodestone::Url::parse("https://example.test/").unwrap();
+        assert!(page.restart(size, Some(denied)).is_err());
+        assert_eq!(page.renderer_id(), None);
+        page.restart(size, None).unwrap();
+        assert_ne!(page.renderer_id(), Some(pid));
+        assert_eq!(page.frame().unwrap().width, width);
+        assert_eq!(page.title, "original");
+    }
+}
+
 #[test]
 fn a_killed_renderer_restarts_without_reusing_the_child() {
-    use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
     let html = temp("recover.html");
     let png = temp("recover.png");
     fs::write(
@@ -76,18 +122,7 @@ fn a_killed_renderer_restarts_without_reusing_the_child() {
         .unwrap()
         .parse()
         .unwrap();
-    let handle = pidfd_open(Pid::from_raw(child).unwrap(), PidfdFlags::empty()).unwrap();
-    // Pin identity, then verify the renderer belongs to this test's broker.
-    let status = fs::read_to_string(format!("/proc/{child}/status")).unwrap();
-    let parent: u32 = status
-        .lines()
-        .find_map(|s| s.strip_prefix("PPid:"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    assert_eq!(parent, broker.id());
-    pidfd_send_signal(handle, Signal::KILL).unwrap();
+    stop_test_renderer(child, broker.id());
     std::io::Read::read_to_string(&mut stderr, &mut log).unwrap();
     assert!(broker.wait().unwrap().success(), "{log}");
     assert_eq!(log.matches("restarting once").count(), 1, "{log}");
@@ -215,6 +250,7 @@ fn only_a_user_navigation_switches_the_renderer_and_network_origin() {
         scale: 1.0,
     };
     let settings = Settings {
+        fonts: Default::default(),
         remote: false,
         size,
         executable: env!("CARGO_BIN_EXE_lode-shell").into(),
@@ -286,6 +322,54 @@ fn service_rejects_foreign_requests_even_without_a_broker() {
     assert!(!child.wait().unwrap().success());
 }
 #[test]
+fn isolated_named_fonts_use_only_the_supplied_snapshot() {
+    // Explicit local input keeps the test independent of the CI machine's
+    // font configuration. The requested family is not the generic sans.
+    let source = broker::Source {
+        url: lodestone::Url::parse("file:///document.html").unwrap(),
+        local: Some(br#"<body style="margin:0;font:24px 'OpszTest',sans-serif">HH H"#.to_vec()),
+    };
+    let mut settings = history_settings(false);
+    let render = |s: broker::Settings| {
+        let mut page = broker::Session::new(source.clone(), s).unwrap();
+        page.frame().unwrap().rgba
+    };
+    let bundled = render(settings.clone());
+    settings.fonts = vec![vec![0; 128]].into();
+    assert!(render(settings.clone()) == bundled);
+    settings.fonts =
+        vec![include_bytes!("../../crates/lode-text/fonts/OpszTest.ttf").to_vec()].into();
+    let supplied = render(settings.clone());
+    assert!(supplied != bundled, "the named face was not selected");
+    assert!(supplied == render(settings));
+    assert!(bundled == render(history_settings(false)));
+}
+
+#[test]
+fn isolated_renderer_accepts_at_most_one_font_snapshot_before_open() {
+    use lode_ipc::{Message, receive, send};
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lode-shell"))
+        .arg("--renderer-process")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = child.stdout.take().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    assert!(matches!(
+        receive(&mut out).unwrap().0,
+        Message::Ready { .. }
+    ));
+    let msg = Message::FontSet(vec![1]);
+    send(&mut input, &msg, &[0]).unwrap();
+    assert_eq!(receive(&mut out).unwrap(), (Message::FontsReceived, vec![]));
+    send(&mut input, &msg, &[0]).unwrap();
+    assert!(matches!(receive(&mut out).unwrap().0, Message::Failure(_)));
+    drop(input);
+    assert!(!child.wait().unwrap().success());
+}
+
+#[test]
 fn renderer_rejects_truncated_or_oversized_packets() {
     use lode_ipc::{Message, receive};
     for packet in [
@@ -311,6 +395,7 @@ fn renderer_rejects_truncated_or_oversized_packets() {
 
 fn remote(top: lodestone::Url) -> broker::Session {
     let settings = broker::Settings {
+        fonts: Default::default(),
         executable: env!("CARGO_BIN_EXE_lode-shell").into(),
         size: lode_ipc::Size {
             width: 120,
@@ -859,6 +944,7 @@ fn corpus_input() {
             let url =
                 lodestone::Url::parse(&format!("http://127.0.0.1:{port}/{path}.html")).unwrap();
             let settings = broker::Settings {
+                fonts: Default::default(),
                 executable: env!("CARGO_BIN_EXE_lode-shell").into(),
                 size: lode_ipc::Size {
                     width: 800,
@@ -1263,6 +1349,7 @@ fn isolated_zoom_reflows_and_restores_across_restart() {
         scale: 1.5,
     };
     let settings = broker::Settings {
+        fonts: Default::default(),
         executable: env!("CARGO_BIN_EXE_lode-shell").into(),
         size,
         remote: false,
@@ -1522,6 +1609,7 @@ fn isolated_history_typed_navigation_checks_policy_and_preserves_back() {
 
 fn history_settings(network: bool) -> broker::Settings {
     broker::Settings {
+        fonts: Default::default(),
         executable: env!("CARGO_BIN_EXE_lode-shell").into(),
         size: lode_ipc::Size {
             width: 120,

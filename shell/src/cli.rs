@@ -54,7 +54,8 @@ Options:
                   --allow-network, listen for replies for the full interval. By default
                   process only work already due before taking the snapshot.
   --system-fonts  Match font-family names against the system's fonts (output then
-                  depends on the machine; the default uses only the bundled fonts)
+                  depends on the machine). Isolated Linux uses up to 32 MiB from
+                  /usr/share/fonts. By default only bundled fonts are used.
   --bench [N]     Time parse/style/layout/paint/raster on a generated page of N
                   elements (default 10000, at most 1000000); needs no file
   --bench-iterations <n>
@@ -338,10 +339,8 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             "--gpu with --png requires --isolated and cannot be used with benchmarks".into(),
         );
     }
-    if isolated && (cookies || system_fonts || bench.is_some() || timings.is_some()) {
-        return Err(
-            "--isolated does not support --cookies, --system-fonts, --bench or --timings".into(),
-        );
+    if isolated && (cookies || bench.is_some() || timings.is_some()) {
+        return Err("--isolated does not support --cookies, --bench or --timings".into());
     }
     if remote_frames && !(isolated && allow_network) {
         return Err("--remote-frames requires --isolated and --allow-network".into());
@@ -506,6 +505,12 @@ mod tests {
             panic!()
         };
         assert!(o.system_fonts);
+        let Command::Run(o) = parse(&args(&["--isolated", "--system-fonts", "a.html"])).unwrap()
+        else {
+            panic!()
+        };
+        assert!(o.isolated && o.system_fonts);
+        assert!(parse(&args(&["--isolated", "--cookies", "a.html"])).is_err());
     }
 
     #[test]

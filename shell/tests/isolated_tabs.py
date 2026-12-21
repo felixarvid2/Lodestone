@@ -5,6 +5,7 @@ Requires Xvfb, xauth, xvfb-run and xdotool. No window manager needed.
 """
 from pathlib import Path
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -38,6 +39,18 @@ def exercise(shell, log):
                     live.add(pid)
         return live
 
+    def crash_second():
+        # Pin the PID before checking that it is our own other renderer.
+        pid, = renderers() - original
+        fd = os.pidfd_open(pid)
+        try:
+            args = Path(f"/proc/{pid}/cmdline").read_bytes().split(bytes([0]))
+            if pid not in renderers() or args[1:2] != [b"--renderer-process"]:
+                raise AssertionError("not a renderer of this test window")
+            signal.pidfd_send_signal(fd, signal.SIGKILL)
+        finally:
+            os.close(fd)
+
     def title():
         return x("getwindowname", window).split(" — ")[-1]
 
@@ -64,8 +77,28 @@ def exercise(shell, log):
     wait_for(title, "Count 2")
     click(250, 20)
     wait_for(title, "New tab")
+    for action in ("F5", "ctrl+r", "button", "close"):
+        crash_second()
+        wait_for(title, "Tab stopped")
+        wait_for(renderers, original)
+        key("ctrl+1")
+        wait_for(title, "Count 2")
+        key("ctrl+2")
+        wait_for(title, "Tab stopped")
+        if action == "close":
+            break
+        if action == "button":
+            click(60, 106)
+        else:
+            key(action)
+        wait_for(title, "New tab")
+        wait_for(lambda: len(renderers()), 2)
+        if not original < renderers():
+            raise AssertionError("recovery replaced the other tab")
     key("ctrl+w")
     wait_for(title, "Count 2")
+    click(50, 62)
+    wait_for(title, "Count 3")
     wait_for(renderers, original)
     key("ctrl+w")
     if shell.wait(timeout=5) != 0:
@@ -95,7 +128,7 @@ def run(binary, options=(), expected=None):
                         if line.startswith(("isolated GPU:", "GPU unavailable", "isolated CPU display"))), None)
         if not backend or (expected and not backend.startswith(expected)):
             raise AssertionError(f"unexpected display selection: {backend!r}")
-    print("PASS isolated tab input, renderer identity, switching and cleanup", backend)
+    print("PASS isolated tab input, renderer identity, crash, recovery and cleanup", backend)
 
 
 def verify(binary):
@@ -110,7 +143,7 @@ def verify(binary):
 if __name__ == "__main__":
     # Always launch the test inside its own X server, never the desktop.
     env = os.environ.copy()
-    for name in ("DISPLAY", "WAYLAND_DISPLAY", "SESSION_MANAGER", "DBUS_SESSION_BUS_ADDRESS"):
+    for name in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "SESSION_MANAGER", "DBUS_SESSION_BUS_ADDRESS"):
         env.pop(name, None)
     env.update(XDG_SESSION_TYPE="x11", WINIT_X11_SCALE_FACTOR="1")
     subprocess.run(["xvfb-run", "-a", "-s", "-screen 0 1280x900x24 -nolisten tcp",

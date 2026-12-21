@@ -35,6 +35,11 @@ enum Command {
     Refresh,
     Send(Message),
     Reload,
+    Restart {
+        generation: u64,
+        size: Size,
+        url: Option<lodestone::Url>,
+    },
     Traverse(bool),
     Navigate(lodestone::Url),
     Zoom(crate::window::ZoomCommand),
@@ -126,7 +131,7 @@ impl App {
                     self.scale,
                     &titles,
                     self.tabs.active,
-                    self.tabs.current().failed,
+                    self.tabs.current().failed.is_some(),
                 )
             });
             chrome.compose(&mut self.output, self.size.height, self.frame.as_ref());
@@ -171,6 +176,10 @@ impl App {
         let old = self.tabs.active;
         let count = self.tabs.items.len();
         match action {
+            Action::Retry if self.tabs.current().failed.is_some() => {
+                self.tabs.send(Command::Reload);
+                return;
+            }
             Action::Address => {
                 self.location.open_address(el);
                 return;
@@ -230,8 +239,12 @@ impl ApplicationHandler<()> for App {
                     self.frame = Some(u.frame);
                     self.find.report(u.find);
                     redraw = true;
-                } else if tab.failed {
+                } else if tab.failed.is_some() && tab.failed != failed {
                     self.frame = None;
+                    self.pressed = None;
+                    self.page_buttons = 0;
+                    self.location = address::Dialog::new(self.tabs.settings.network);
+                    self.find = Default::default();
                 }
             }
         }
@@ -296,7 +309,9 @@ impl ApplicationHandler<()> for App {
             }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::MouseInput { button, state, .. } => {
-                if self.page_buttons == 0 && (y < 0. || self.pressed.is_some()) {
+                if self.page_buttons == 0
+                    && (y < 0. || self.pressed.is_some() || self.tabs.current().failed.is_some())
+                {
                     let hit = self
                         .chrome
                         .as_ref()
@@ -414,7 +429,9 @@ impl ApplicationHandler<()> for App {
                         return;
                     }
                     Key::Named(NamedKey::F5) if pressed => {
-                        self.tabs.send(Command::Reload);
+                        if !event.repeat && !is_synthetic {
+                            self.tabs.send(Command::Reload);
+                        }
                         return;
                     }
                     Key::Named(k) => format!("{k:?}"),
@@ -427,7 +444,9 @@ impl ApplicationHandler<()> for App {
                         return;
                     }
                     if key.eq_ignore_ascii_case("r") {
-                        self.tabs.send(Command::Reload);
+                        if !event.repeat && !is_synthetic {
+                            self.tabs.send(Command::Reload);
+                        }
                         return;
                     }
                 }

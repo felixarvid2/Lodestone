@@ -272,7 +272,7 @@ struct Page {
     events: bool,
 }
 impl Page {
-    fn open(packet: Packet, out: SyncSender<Out>) -> Result<Self, String> {
+    fn open(packet: Packet, out: SyncSender<Out>, fonts: Vec<Vec<u8>>) -> Result<Self, String> {
         let (
             Message::Open {
                 zoom,
@@ -326,17 +326,20 @@ impl Page {
                 ),
             )));
         }
-        let engine = Engine::new(EngineConfig {
-            scripting: scripts,
-            error_pages: window && !local && lock.child.is_none(),
-            show_scrollbars: window,
-            system_fonts: false,
-            allow_file_urls: false,
-            // The browser can stop this process, so pages get the larger bounds real sites need
-            // under Boa (docs/SECURITY_MODEL.md, "Script bounds").
-            script_limits: lodestone::ScriptLimits::renderer(),
-            ..Default::default()
-        });
+        let engine = Engine::with_font_data(
+            EngineConfig {
+                scripting: scripts,
+                error_pages: window && !local && lock.child.is_none(),
+                show_scrollbars: window,
+                system_fonts: !fonts.is_empty(),
+                allow_file_urls: false,
+                // The browser can stop this process, so pages get the larger bounds real sites
+                // need under Boa (docs/SECURITY_MODEL.md, "Script bounds").
+                script_limits: lodestone::ScriptLimits::renderer(),
+                ..Default::default()
+            },
+            fonts,
+        );
         let mut view = engine.create_view_with(viewport(size), services);
         view.set_zoom(zoom);
         if lock.child.is_some() {
@@ -587,7 +590,31 @@ pub(super) fn serve() -> io::Result<()> {
         .stack_size(crate::SCRIPT_STACK_BYTES)
         .spawn(move || {
             let Ok(first) = commands.recv() else { return };
-            let mut page = match Page::open(first, out.clone()) {
+            // At most one host-selected snapshot, after lockdown and before
+            // Open. The IPC decoder has checked every length and their sum.
+            let (first, fonts) = match first {
+                (Message::FontSet(sizes), bytes) => {
+                    let mut rest = bytes.as_slice();
+                    let files = sizes
+                        .into_iter()
+                        .map(|n| {
+                            let (file, tail) = rest.split_at(n as usize);
+                            rest = tail;
+                            file.to_vec()
+                        })
+                        .collect();
+                    if out
+                        .send(Out::Reply((Message::FontsReceived, vec![])))
+                        .is_err()
+                    {
+                        return;
+                    }
+                    let Ok(open) = commands.recv() else { return };
+                    (open, files)
+                }
+                open => (open, vec![]),
+            };
+            let mut page = match Page::open(first, out.clone(), fonts) {
                 Ok(p) => p,
                 Err(e) => {
                     let _ = out.send(Out::Reply((Message::Failure(e), vec![])));

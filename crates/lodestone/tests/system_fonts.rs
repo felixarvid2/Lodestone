@@ -73,3 +73,30 @@ fn on_a_family_the_system_has_changes_the_text() {
         eprintln!("none of {candidates:?} is installed here: system matching not exercised");
     }
 }
+
+#[test]
+fn host_snapshot_obeys_the_opt_in_and_does_not_change_default_output() {
+    let render_snapshot = |system_fonts| {
+        let engine = Engine::with_font_data(
+            EngineConfig {
+                system_fonts,
+                ..Default::default()
+            },
+            vec![include_bytes!("../../lode-text/fonts/OpszTest.ttf").to_vec()],
+        );
+        let mut view = engine.create_view(
+            ViewConfig {
+                width: 320,
+                height: 80,
+                scale_factor: 1.0,
+            },
+            Box::new(AllowAll),
+        );
+        view.load_html(
+            r#"<p style="font:24px 'OpszTest',sans-serif">HH H</p>"#,
+            Url::parse("https://example.test/").unwrap(),
+        );
+        view.render().rgba
+    };
+    assert!(render_snapshot(false) != render_snapshot(true));
+}

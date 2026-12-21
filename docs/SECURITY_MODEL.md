@@ -934,7 +934,13 @@ Known limits of these controls:
   keeps at most 16 names of at most 128 bytes each; the name and fallback lookup caches hold at most
   1024 entries. A page can only choose among fonts the user already has installed, but which of them
   exist is observable through layout (a fingerprinting surface), which is why the default is off.
-  Font files are memory mapped by `fontique`; a file truncated by another process while mapped
+  In isolated Linux mode, the same opt-in selects a bounded subset of public root-owned files
+  under `/usr/share/fonts`. The host skips links, writable-by-group or world-writable entries
+  and non-regular files. It scans at most 4096 entries over six levels. It sends at most
+  64 files totalling 32 MiB after the sandbox handshake. The renderer registers up to 64
+  faces from memory. It cannot ask the host for fonts or open paths. The snapshot is specific
+  to the machine and observable through layout. See [the isolated renderer design](design/RENDERER_ISOLATION.md#system-fonts-in-isolated-linux-processes).
+  In ordinary mode font files are memory mapped by `fontique`. A file truncated while mapped
   could fault the process, as with any mapped system font. With system fonts off, `fontique` is
   never called and output depends only on the bundled fonts.
 - An adversarial page can exhaust its own ancestor budget and lose matching on some selectors.
