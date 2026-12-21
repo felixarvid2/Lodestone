@@ -4557,11 +4557,25 @@ is not supported instead of a stub. Split a task that grows past about 800 chang
   `backface-visibility` (parsed, computed, `@supports`, `getComputedStyle`) hiding a box whose own
   transform has a negative xy determinant (flat: ancestors do not count). Pixel tests in
   `lodestone/tests/transforms.rs`, parse tests in `lode-css/tests/css.rs`. Left: the next task.
-- [ ] `perspective()` and the `perspective` property: projective 3D transforms
+- [x] `perspective()` and the `perspective` property: projective 3D transforms
   Foreshortening: `perspective(d)` in a transform list and the `perspective` / `perspective-origin`
   properties on a parent, with the paint stage compositing a box through a homography (bounded,
   boxes crossing the viewer plane paint nothing or are clipped, documented). `backface-visibility`
   then uses the projected normal. Pixel tests for a card under `perspective(200px) rotateY(45deg)`.
+  Done: `perspective()` and a `matrix3d()` with a perspective row parse, compute to `Matrix3d`
+  (distance clamped to at least 1px; negative or percentage literals and malformed values
+  invalid, a negative `calc()` clamps to the minimum), cascade,
+  serialize and answer `@supports`; `perspective` (`none | <length>`, minimum 1px, not inherited)
+  and `perspective-origin` (one or two position values); `perspective` creates a stacking context
+  and the containing block of absolute and fixed descendants (layout, scroll frames, CSSOM). The
+  parent's perspective matrix combines in 4x4 with each direct child's own transform; a projective
+  transform group is recorded as `PushTransform3d` (row-major homography) and composited by
+  bilinear sampling of premultiplied pixels at destination pixel centres through the inverse
+  homography, bounded by `MAX_TRANSFORM_PIXELS` source and destination pixels; a box with a corner
+  on or behind the viewer plane (`w <= 0`) paints nothing. `backface-visibility` uses the
+  inverse-transpose normal of the projected matrix (perspective included); hit testing maps points
+  through the inverse homography. Tests in `lode-css/tests/css.rs`,
+  `lode-paint/src/transform_tests.rs` and `lodestone/tests/transforms.rs`.
 - [ ] `transform-style: flat | preserve-3d`
   `preserve-3d` keeps children in the parent's 3D space instead of flattening, without depth
   sorting beyond paint order (documented). Pixel tests for a nested `rotateY` with each value.

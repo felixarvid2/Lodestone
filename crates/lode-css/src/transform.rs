@@ -6,16 +6,18 @@
 //! `scale3d()`, `rotateX()`, `rotateY()`, `rotateZ()`, `rotate3d()`, `matrix3d()`) are parsed;
 //! all but `translate3d()`'s x/y and `rotateZ()` compute to a 4x4 `matrix3d()`.
 //!
-//! Deliberate limits: `perspective()`, a `matrix3d()` with a perspective row (its last row must
-//! be `0 0 0 1`) and the individual `translate`/`rotate`/`scale` properties are not supported
+//! `perspective()` and `perspective-origin` (CSS Transforms 2 §10, §13) are parsed too; a
+//! `matrix3d()` may have a perspective row.
+//!
+//! Deliberate limits: the individual `translate`/`rotate`/`scale` properties are not supported
 //! (the declaration is invalid); `transform-origin` accepts a third value (a length, the z
-//! offset) and ignores it, and the painter projects 3D transforms orthographically (no
-//! perspective, no `transform-style: preserve-3d`).
+//! offset) and ignores it; no `transform-style: preserve-3d`.
 
 use crate::gradient::{parse_angle, split_commas};
 use crate::tokenizer::Token;
 use crate::values::{
-    Length, Lp, components, finite, parse_calc_lp, parse_calc_number, parse_length, parse_lp,
+    Length, Lp, components, finite, parse_calc_lp, parse_calc_number, parse_length,
+    parse_length_only, parse_lp,
 };
 
 /// A `transform` list longer than this is invalid (the declaration is dropped).
@@ -35,6 +37,8 @@ pub(crate) enum SpecFn {
     Matrix3d([f32; 16]),
     /// `translateZ()` / the z of `translate3d()`; resolved to a `Matrix3d` at compute time.
     TranslateZ(Length),
+    /// `perspective()`; resolved to a `Matrix3d` at compute time (clamped to at least 1px).
+    Perspective(Length),
 }
 
 /// `rotate3d(x, y, z, a)` as a `matrix3d()` (CSS Transforms 2 §13.2). A direction that cannot
@@ -81,6 +85,15 @@ pub(crate) fn translate_z_matrix(z: f32) -> [f32; 16] {
     m
 }
 
+/// The 4x4 perspective matrix of `perspective(d)`: `m[11] = -1 / d` in column-major order.
+/// The distance is clamped to at least 1px (CSS Transforms 2 §10, §13).
+pub(crate) fn perspective_matrix(d: f32) -> [f32; 16] {
+    let mut m = IDENTITY_4;
+    let d = if d.is_finite() { d.max(1.0) } else { 1.0 };
+    m[11] = -1.0 / d;
+    m
+}
+
 fn number(arg: &[Token]) -> Option<f32> {
     match arg {
         [Token::Number { value, .. }] => Some(finite(*value as f32)),
@@ -123,14 +136,14 @@ fn parse_function(name: &str, args: &[&[Token]]) -> Option<SpecFn> {
             for (i, v) in m.iter_mut().enumerate() {
                 *v = n(i)?;
             }
-            // No perspective row.
-            if m[3] != 0.0 || m[7] != 0.0 || m[11] != 0.0 || m[15] != 1.0 {
-                return None;
-            }
             SpecFn::Matrix3d(m)
         }
         ("translatez", 1) => match parse_lp(args[0], true)? {
             Lp::Len(len) => SpecFn::TranslateZ(len),
+            _ => return None,
+        },
+        ("perspective", 1) => match parse_length_only(args[0], false)? {
+            Lp::Len(len) => SpecFn::Perspective(len),
             _ => return None,
         },
         ("scalez", 1) => {
@@ -260,6 +273,15 @@ pub(crate) fn parse_transform_origin(toks: &[Token]) -> Option<(Lp, Lp)> {
         }
     }
     parse_position(pos)
+}
+
+/// `perspective-origin: <position>` (CSS Transforms 2 §10): one or two position components.
+pub(crate) fn parse_perspective_origin(toks: &[Token]) -> Option<(Lp, Lp)> {
+    let parts = components(toks)?;
+    if parts.is_empty() || parts.len() > 2 {
+        return None;
+    }
+    parse_position(&parts)
 }
 
 /// One or two position components (`<position>` of CSS Values 4 §6.4.2 without the

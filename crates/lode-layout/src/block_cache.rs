@@ -289,6 +289,7 @@ fn other_lists(s: &ComputedStyle) -> bool {
         && s.transform.is_empty()
         && s.filter.is_empty()
         && s.backdrop_filter.is_empty()
+        && s.perspective.is_none()
         && s.mask.is_empty()
         && s.container_name.is_empty()
         && s.counter_reset.is_empty()

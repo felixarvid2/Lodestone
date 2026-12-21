@@ -640,6 +640,7 @@ impl Snapshot<'_> {
                     || style.is_some_and(|s| {
                         s.position != Position::Static
                             || !s.transform.is_empty()
+                            || s.perspective.is_some()
                             || zoom_factor(s.effective_zoom) != zoom
                     }))
                     && let Some(parent) = self.find_box(p)

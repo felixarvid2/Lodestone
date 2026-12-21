@@ -822,3 +822,65 @@ fn a_transformed_box_is_one_stacking_context_group_with_its_z_layers() {
     assert!(is(&img, 65, 15, RED_PX, 0));
     assert!(is(&img, 10, 10, WHITE_PX, 0));
 }
+
+#[test]
+fn homography_perspective_projects_inverts_and_rejects_the_horizon() {
+    use crate::transform::{
+        BoxTransform, Homography, matrix4, perspective_matrix4, project_matrix,
+    };
+    // `perspective(200px)` on the parent times `rotateY(45deg)` on a 40x40 child.
+    let c = std::f64::consts::FRAC_1_SQRT_2 as f32;
+    let rotate = [
+        c, 0.0, -c, 0.0, 0.0, 1.0, 0.0, 0.0, c, 0.0, c, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    let style = ComputedStyle {
+        transform: vec![TF::Matrix3d(rotate)],
+        perspective: Some(200.0),
+        ..Default::default()
+    };
+    let border = r(0.0, 0.0, 40.0, 40.0);
+    let m = matrix4(&style.transform, &TransformOrigin::CENTER, border).unwrap();
+    let p = perspective_matrix4(&style, border).unwrap();
+    let h = match project_matrix(&p.compose(m)).unwrap() {
+        BoxTransform::Projective(h) => h,
+        _ => panic!("perspective row must project through a homography"),
+    };
+    assert!(h.is_paintable());
+    // Foreshortening: the right side is smaller and the left side larger than the box.
+    let right = h.project(40.0, 20.0).unwrap();
+    let left = h.project(0.0, 20.0).unwrap();
+    assert!(left.0 < 20.0 && right.0 > 20.0);
+    assert!(20.0 - left.0 > right.0 - 20.0);
+    assert!(20.0 - left.0 > 14.2 && right.0 - 20.0 < 14.1);
+    assert!((right.0 - 20.0).abs() < (left.0 - 20.0).abs());
+    // The inverse homography maps destination points back to the source.
+    let inv = h.invert().unwrap();
+    assert!(near(inv.project(right.0, right.1).unwrap(), (40.0, 20.0)));
+    assert!(near(
+        h.project_inverse(right.0, right.1).unwrap(),
+        (40.0, 20.0)
+    ));
+    // A point on or behind the viewer plane (`w <= 0`) paints nothing.
+    let behind = Homography {
+        m: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0, 1.0],
+    };
+    assert_eq!(behind.project(2.0, 0.0), None);
+    let cross = Homography {
+        m: [1.0, 0.0, 0.0, 0.001, 1.0, 0.0, 0.01, 0.0, 1.0],
+    };
+    assert!(cross.project(50.0, 0.0).is_some());
+    assert_eq!(cross.project(-100.0, 0.0), None);
+    assert_eq!(cross.bounds_of(-100.0, -10.0, 50.0, 10.0), None);
+    assert!(cross.bounds_of(0.0, 0.0, 50.0, 10.0).is_some());
+    // Non-invertible and non-finite homographies are not paintable.
+    let singular = Homography {
+        m: [1.0, 2.0, 3.0, 2.0, 4.0, 6.0, 0.0, 0.0, 1.0],
+    };
+    assert!(!singular.is_paintable());
+    assert_eq!(singular.project_inverse(0.0, 0.0), None);
+    let nan = Homography {
+        m: [f64::NAN, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+    };
+    assert!(!nan.is_paintable());
+    assert_eq!(nan.project(f64::INFINITY, 0.0), None);
+}
