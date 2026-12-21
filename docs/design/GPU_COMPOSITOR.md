@@ -602,8 +602,9 @@ comes out of system memory.
 
 ## Next steps
 
-1. **More off-thread scrolling**: the frames that still go to the view (frames with frames,
-   bars, snapping or sticky boxes inside).
+1. **More off-thread scrolling**: scroll snapping on the thread (the page, boxes and frames
+   that snap still go to the view; the thread would need each layer's snap positions), and
+   smooth scrolls script asks for inside frames.
 2. **The remaining sticky boxes** (in transformed boxes, which need layers with a transform,
    and nesting deeper than four) on the compositor, and horizontal scrolling there.
 3. **Backdrops over moving layers**: frosted fixed and sticky layers are live layers (see
