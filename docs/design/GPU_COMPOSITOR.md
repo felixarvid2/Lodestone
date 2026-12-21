@@ -147,9 +147,9 @@ of M5.
   "Scrollable boxes") and hands every other one to the view, since the page does not scroll
   sideways on the compositor.
 - **Scroll keys**: `PaintSnapshot::key_page` is `Some(page)` when the page scrolls on the
-  compositor, the keys would scroll only the page (nothing has focus, or what has it is no form
-  control, `<summary>` or editable element and is in no box the user can scroll vertically, a
-  link focused by a click, say: `Page::keys_reach`), the document is not in design mode and no
+  compositor, the keys would scroll only the page (nothing has focus, or what has it is no
+  `<summary>` or editable element and is in no box the user can scroll vertically, a link
+  focused by a click, say: `Page::keys_reach`), the document is not in design mode and no
   script listener may
   cancel `keydown` or `keypress` (as for `wheel`, with the `onkeydown` and `onkeypress`
   attributes). The shell then sends ArrowUp and ArrowDown (40 px), PageUp, PageDown and Space
@@ -169,6 +169,29 @@ of M5.
   around the element, else to the frame's own scroll layer, by the same rules in that document
   (`FrameDoc::compositor_key_box`; a listener of the frame's own context that may cancel
   `keydown` or `keypress` keeps them on the view, since the frame's context gets its keys).
+  A focused form control lets through the keys it does not take: `PaintSnapshot::keys_taken`
+  lists the rest (`forms::taken_keys`: a text field's arrows, Space, Home and End, a slider's
+  arrows, PageUp, PageDown, Home and End, a drop-down's arrows, a check box's or button's
+  Space; a read-only field counts as an editable one), the shell sends those to the view
+  (`KeyScroll::taken_by`) and the others to the thread as above, so PageDown in a text field
+  glides the page there; a control focused in a frame takes the same keys and lets the rest
+  through to the frame's scroll layer (`Page::keys_taken`).
+- **Script glides**: with `View::set_compositor_glides` on (the shell turns it on with the GPU
+  compositor), a smooth scroll of the page that script asks for while the page may scroll on
+  the compositor is not animated by the view: `PaintSnapshot::glide` carries a count and the
+  target, the shell sends a new count to `CompositorThread::glide_to` (or
+  `CompositorHandle::glide_to` from the view's worker), and the thread glides there as for a
+  scroll key. The view keeps the motion as handed (`smooth::Motion::handed`): it adopts the
+  thread's offsets through `View::scroll_page_to`, which no longer cancels it, and drops it
+  once the offset is within a pixel of the target, so `scrollend` fires once, there; after a
+  second without getting there (a wheel took the page elsewhere) it lets it go. A smooth
+  scroll of a box that is a scroll layer of the last paint goes the same way, one box at a
+  time: `PaintSnapshot::box_glide` carries a count, the layer's node and the target, the shell
+  sends it to `CompositorThread::glide_box_to`, and the view adopts the offsets through
+  `View::scroll_layer_to`. A box is not handed over when the glide moves it along an axis the
+  user cannot scroll (the layer's range is 0 there). If the offsets have not moved half a
+  second after the handover (the scene had no layer for the box), or the next paint no longer
+  allows it, the view performs the glide itself. (A frame's scripts cannot scroll yet.)
 - **The scrollbar thumb**: the shell's overlay scrollbars would make every long page depend on
   the offset. When the viewport's bar (the last one painted) is unclipped and has a transparent
   track, `PaintSnapshot::thumb` names its items and how far it moves per pixel of scroll. The
@@ -585,8 +608,8 @@ comes out of system memory.
 
 ## Next steps
 
-1. **More off-thread scrolling**: the frames that still go to the view (frames with frames,
-   bars, snapping or sticky boxes inside).
+1. **More off-thread scrolling**: scroll snapping on the thread (the page, boxes and frames
+   that snap still go to the view; the thread would need each layer's snap positions).
 2. **The remaining sticky boxes** (in transformed boxes, which need layers with a transform,
    and nesting deeper than four) on the compositor, and horizontal scrolling there.
 3. **Backdrops over moving layers**: frosted fixed and sticky layers are live layers (see

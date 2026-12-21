@@ -740,7 +740,7 @@ impl App {
             NamedKey::ArrowUp if !shift => KeyScroll::Lines(-1.0),
             NamedKey::PageDown if !shift => KeyScroll::Pages(1.0),
             NamedKey::PageUp if !shift => KeyScroll::Pages(-1.0),
-            NamedKey::Space => KeyScroll::Pages(if shift { -1.0 } else { 1.0 }),
+            NamedKey::Space => KeyScroll::Space(if shift { -1.0 } else { 1.0 }),
             NamedKey::Home if !shift => KeyScroll::Edge { end: false },
             NamedKey::End if !shift => KeyScroll::Edge { end: true },
             _ => return false,
@@ -985,6 +985,8 @@ impl ApplicationHandler<Wake> for App {
                 let size = gfx.window.inner_size();
                 if let Presenter::Gpu(gpu) = &gfx.presenter {
                     self.view.set_committer(Some(gpu.committer()));
+                    // Smooth scrolls of the page that script asks for glide on the thread.
+                    self.view.call(|v| v.set_compositor_glides(true));
                 }
                 self.gfx = Some(gfx);
                 self.resize(size);
@@ -1076,6 +1078,22 @@ impl ApplicationHandler<Wake> for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_focused_field_keeps_its_keys_but_page_down_scrolls_on_the_compositor() {
+        let field = lodestone::ScrollKeys {
+            arrows: true,
+            space: true,
+            ends: true,
+            pages: false,
+        };
+        assert!(KeyScroll::Lines(1.0).taken_by(field));
+        assert!(KeyScroll::Space(1.0).taken_by(field));
+        assert!(KeyScroll::Edge { end: true }.taken_by(field));
+        assert!(!KeyScroll::Pages(1.0).taken_by(field));
+        let none = lodestone::ScrollKeys::default();
+        assert!(!KeyScroll::Space(-1.0).taken_by(none));
+    }
 
     #[test]
     fn a_nearly_vertical_wheel_scrolls_vertically() {

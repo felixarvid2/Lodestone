@@ -3395,9 +3395,9 @@ impl FrameDoc {
         {
             return None;
         }
+        // A form control lets through what it does not take (`Page::keys_taken`).
         if let Some(f) = self.document.focus()
-            && (crate::forms::takes_keys(&self.document, f)
-                || crate::details::is_summary_widget(&self.document, f)
+            && (crate::details::is_summary_widget(&self.document, f)
                 || self.document.edit_host(f).is_some())
         {
             return None;

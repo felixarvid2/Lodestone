@@ -983,8 +983,14 @@ impl LayoutHost for PageLease {
                     let z = zoom_factor(s.effective_zoom);
                     (x * z, y * z)
                 });
+            // A box's glide may go to a compositor (`View::set_compositor_glides`).
+            let fits = node.filter(|_| !viewport).is_some_and(|id| {
+                p.scrollers
+                    .get(&id)
+                    .is_some_and(|c| p.smooth.box_fits(id, p.offset(id), c.clamp((tx, ty))))
+            });
             if p.smooth
-                .request(node.filter(|_| !viewport), smooth, (tx, ty))
+                .request(node.filter(|_| !viewport), smooth, (tx, ty), fits)
             {
                 env.invalidate_frame(p);
                 return;
@@ -1375,7 +1381,7 @@ impl LayoutHost for ParseHost {
             });
         if scroll
             .smooth
-            .request(node.filter(|_| !viewport), smooth, (tx, ty))
+            .request(node.filter(|_| !viewport), smooth, (tx, ty), false)
         {
             return Ok(());
         }

@@ -788,13 +788,69 @@ fn scroll_keys_may_go_to_the_compositor_without_focus_or_key_listeners() {
             ),
             None
         );
-        // With focus the keys may move a caret or scroll a box: the view takes them.
+        // A focused field moves its caret with the arrows, Home and End and types Space: the
+        // view takes those, PageUp and PageDown still scroll the page on the compositor.
         let (mut v, _) = load(false, &format!("<input>{long}"));
-        assert!(v.paint_snapshot().expect("a page").key_page.is_some());
+        let s = v.paint_snapshot().expect("a page");
+        assert!(s.key_page.is_some());
+        assert_eq!(s.keys_taken, lodestone::ScrollKeys::default());
         click_row(&mut v, 0);
         settle(&mut v);
-        assert_eq!(v.paint_snapshot().expect("a page").key_page, None);
-        // A focused link or `tabindex` element lets them through to the page; a button, a
+        let s = v.paint_snapshot().expect("a page");
+        assert_eq!(s.key_page, Some(270.0));
+        let taken = lodestone::ScrollKeys {
+            arrows: true,
+            space: true,
+            ends: true,
+            pages: false,
+        };
+        assert_eq!(s.keys_taken, taken);
+        // PageDown there scrolls the page in the view too.
+        key(&mut v, Key::PageDown);
+        settle(&mut v);
+        assert_eq!(v.scroll_y(), 270.0);
+        // A slider takes PageUp and PageDown too, a check box or a button only Space, a
+        // drop-down the arrows.
+        for (html, taken) in [
+            (
+                "<input type=range>",
+                lodestone::ScrollKeys {
+                    arrows: true,
+                    pages: true,
+                    ends: true,
+                    space: false,
+                },
+            ),
+            (
+                "<input type=checkbox>",
+                lodestone::ScrollKeys {
+                    space: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "<button>b</button>",
+                lodestone::ScrollKeys {
+                    space: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "<select><option>a<option>b</select>",
+                lodestone::ScrollKeys {
+                    arrows: true,
+                    ..Default::default()
+                },
+            ),
+        ] {
+            let (mut v, _) = load(true, &format!("{html}{long}"));
+            v.evaluate_script("document.body.firstElementChild.focus()");
+            settle(&mut v);
+            let s = v.paint_snapshot().expect("a page");
+            assert!(s.key_page.is_some(), "{html}");
+            assert_eq!(s.keys_taken, taken, "{html}");
+        }
+        // A focused link, `tabindex` element or button lets them through to the page; a
         // `<summary>` or one in a box that scrolls does not.
         let row = "display:block;height:50px;margin:0";
         for (what, html, passes) in [
@@ -811,7 +867,7 @@ fn scroll_keys_may_go_to_the_compositor_without_focus_or_key_listeners() {
             (
                 "a button",
                 format!("<button style='{row};width:100%'>button</button>"),
-                false,
+                true,
             ),
             (
                 "a summary",
@@ -839,7 +895,7 @@ fn scroll_keys_may_go_to_the_compositor_without_focus_or_key_listeners() {
         }
         // A link in a box that scrolls lets them through to the box on the compositor, when
         // that box (and every box around it that scrolls) is a scroll layer: PageDown there is
-        // 90% of the box. Not for a box that snaps (the view scrolls it), nor for a button.
+        // 90% of the box. Not for a box that snaps (the view scrolls it).
         let boxed = |inner: &str, style: &str| {
             format!(
                 "<body style='margin:0'><div style='overflow:auto;height:100px;{style}'>{inner}\
@@ -866,9 +922,9 @@ fn scroll_keys_may_go_to_the_compositor_without_focus_or_key_listeners() {
                 false,
             ),
             (
-                "a button",
+                "a button (Space aside)",
                 boxed(&format!("<button style='{row};width:100%'>b</button>"), ""),
-                false,
+                true,
             ),
         ] {
             let (mut v, _) = load(false, &format!("{html}{long}"));
@@ -899,8 +955,8 @@ fn scroll_keys_may_go_to_the_compositor_without_focus_or_key_listeners() {
         settle(&mut v);
         assert_eq!(v.paint_snapshot().expect("a page").key_page, None);
         // A frame's document focused by a press (or a link in it) sends them to the frame's
-        // scroll layer: PageDown there is 90% of the frame. Not with a field focused in it, nor
-        // when a listener of the frame's context may cancel them.
+        // scroll layer: PageDown there is 90% of the frame; a field focused in it keeps its own
+        // keys (`keys_taken`). Not when a listener of the frame's context may cancel them.
         let framed = |doc: &str| {
             format!(
                 "<body style='margin:0'><iframe srcdoc=\"<body style='margin:0'>{doc}\
@@ -923,10 +979,10 @@ fn scroll_keys_may_go_to_the_compositor_without_focus_or_key_listeners() {
                 false,
             ),
             (
-                "a field",
+                "a field (its own keys aside)",
                 false,
                 "<input style='display:block;height:50px;border:0;padding:0'>",
-                false,
+                true,
             ),
         ] {
             let (mut v, _) = load(scripting, &framed(doc));
@@ -943,6 +999,16 @@ fn scroll_keys_may_go_to_the_compositor_without_focus_or_key_listeners() {
                 true => assert_eq!(s.key_box, Some((layer.expect(what), 90.0)), "{what}"),
                 false => assert_eq!(s.key_box, None, "{what}"),
             }
+            assert_eq!(
+                s.keys_taken,
+                lodestone::ScrollKeys {
+                    arrows: doc.contains("<input"),
+                    space: doc.contains("<input"),
+                    ends: doc.contains("<input"),
+                    pages: false,
+                },
+                "{what}"
+            );
         }
     });
 }
@@ -1811,6 +1877,144 @@ fn visual_viewport_and_smooth_scrolling_finish_once() {
         );
         v.evaluate_script("scrollBy({top:100,behavior:'instant'})");
         assert_eq!(v.scroll_y(), 300.);
+    })
+}
+
+/// With a compositor that glides the page, a smooth scroll script asks for is announced in the
+/// snapshot rather than animated by the view; the view adopts the compositor's offsets and
+/// fires `scrollend` once, at the target.
+#[test]
+fn a_smooth_scroll_of_the_page_is_left_to_a_compositor_that_glides() {
+    big_stack(|| {
+        use std::time::{Duration, Instant};
+        let (mut v, _) = load(
+            true,
+            r#"<style>html{scroll-behavior:smooth}</style><section style="height:1300px"></section>
+        <script>
+        document.addEventListener("scrollend",()=>console.log("end",scrollY));
+        </script>"#,
+        );
+        v.set_compositor_glides(true);
+        assert_eq!(v.paint_snapshot().expect("a page").glide, None);
+        v.evaluate_script("scrollTo(0,200)");
+        let now = Instant::now();
+        v.pump(now);
+        v.pump(now + Duration::from_millis(300));
+        assert_eq!(v.scroll_y(), 0., "the view does not move the page itself");
+        assert_eq!(v.paint_snapshot().expect("a page").glide, Some((1, 200.)));
+        // The compositor's offsets on the way: no scrollend until the target.
+        v.scroll_page_to(120.);
+        v.pump(now + Duration::from_millis(350));
+        assert!(
+            !messages(&v.drain_events())
+                .iter()
+                .any(|m| m.starts_with("end"))
+        );
+        v.scroll_page_to(200.);
+        v.pump(now + Duration::from_millis(400));
+        v.pump(now + Duration::from_millis(450));
+        assert_eq!(messages(&v.drain_events()), ["end 200"]);
+        // A second one is a new glide; an instant one still moves the page at once.
+        v.evaluate_script("scrollTo(0,500)");
+        assert_eq!(v.paint_snapshot().expect("a page").glide, Some((2, 500.)));
+        v.evaluate_script("scrollBy({top:100,behavior:'instant'})");
+        assert_eq!(v.scroll_y(), 300.);
+        // A page that cannot scroll on the compositor (a wheel listener that may cancel)
+        // animates its glides in the view as before.
+        let (mut v, _) = load(
+            true,
+            r#"<style>html{scroll-behavior:smooth}</style><section style="height:1300px"></section>
+        <script>addEventListener('wheel', e => {}, {passive: false})</script>"#,
+        );
+        v.set_compositor_glides(true);
+        assert_eq!(v.paint_snapshot().expect("a page").scroll_limit, None);
+        v.evaluate_script("scrollTo(0,200)");
+        let now = Instant::now();
+        v.pump(now);
+        v.pump(now + Duration::from_millis(300));
+        assert_eq!(v.scroll_y(), 200.);
+        assert_eq!(v.paint_snapshot().expect("a page").glide, None);
+        // A glide handed over before the page stopped scrolling on the compositor is taken
+        // back by the view at the next paint.
+        let (mut v, _) = load(
+            true,
+            r#"<style>html{scroll-behavior:smooth}</style><section style="height:1300px"></section>"#,
+        );
+        v.set_compositor_glides(true);
+        v.paint_snapshot().expect("a page");
+        v.evaluate_script("scrollTo(0,200)");
+        v.evaluate_script("addEventListener('wheel', e => {}, {passive: false})");
+        assert_eq!(v.paint_snapshot().expect("a page").scroll_limit, None);
+        let now = Instant::now();
+        v.pump(now);
+        v.pump(now + Duration::from_millis(300));
+        assert_eq!(v.scroll_y(), 200.);
+    })
+}
+
+#[test]
+fn a_smooth_scroll_of_a_box_is_left_to_a_compositor_that_glides() {
+    big_stack(|| {
+        use std::time::{Duration, Instant};
+        const BOXES: &str = r#"<style>.b{height:100px;overflow:auto}.b div{height:600px}</style>
+        <div class=b id=b><div></div></div>
+        <div class=b id=c style="overflow-x:hidden;width:100px"><div style="width:400px"></div></div>
+        <section style="height:1300px"></section>
+        <script>
+        var b=document.getElementById("b"), c=document.getElementById("c");
+        b.addEventListener("scrollend",()=>console.log("end",b.scrollTop));
+        </script>"#;
+        let top = |v: &mut lodestone::View, id: &str| {
+            v.evaluate_script_string(&format!("{id}.scrollLeft+','+{id}.scrollTop"))
+                .unwrap_or_default()
+        };
+        let (mut v, _) = load(true, BOXES);
+        v.set_compositor_glides(true);
+        assert_eq!(v.paint_snapshot().expect("a page").box_glide, None);
+        v.evaluate_script("b.scrollTo({top:200,behavior:'smooth'})");
+        let now = Instant::now();
+        v.pump(now);
+        v.pump(now + Duration::from_millis(300));
+        assert_eq!(top(&mut v, "b"), "0,0", "the view leaves the box");
+        let (count, node, to) = v
+            .paint_snapshot()
+            .expect("a page")
+            .box_glide
+            .expect("handed");
+        assert_eq!((count, to), (1, (0., 200.)));
+        // The compositor's offsets on the way: no scrollend until the target.
+        v.scroll_layer_to(node, 0., 120.);
+        v.pump(now + Duration::from_millis(350));
+        assert!(
+            !messages(&v.drain_events())
+                .iter()
+                .any(|m| m.starts_with("end"))
+        );
+        v.scroll_layer_to(node, 0., 200.);
+        v.pump(now + Duration::from_millis(400));
+        v.pump(now + Duration::from_millis(450));
+        assert_eq!(messages(&v.drain_events()), ["end 200"]);
+        // A box the user cannot scroll sideways, scrolled sideways: the view glides it.
+        v.evaluate_script("c.scrollTo({left:50,behavior:'smooth'})");
+        let now = Instant::now();
+        v.pump(now);
+        v.pump(now + Duration::from_millis(300));
+        assert_eq!(top(&mut v, "c"), "50,0");
+        assert_eq!(
+            v.paint_snapshot().expect("a page").box_glide.map(|g| g.0),
+            Some(1)
+        );
+        // A glide the compositor does not start is taken back by the view.
+        v.evaluate_script("b.scrollTo({top:50,behavior:'smooth'})");
+        let now = Instant::now();
+        v.pump(now);
+        assert_eq!(
+            v.paint_snapshot().expect("a page").box_glide.map(|g| g.0),
+            Some(2)
+        );
+        v.pump(now + Duration::from_millis(550));
+        v.pump(now + Duration::from_millis(900));
+        assert_eq!(top(&mut v, "b"), "0,50");
     })
 }
 

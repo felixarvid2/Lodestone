@@ -139,7 +139,7 @@ pub use fonts::FontStats;
 pub use frame_script::MAX_SCRIPTED_FRAMES;
 pub use frames::FrameHit;
 pub use images::ImageStats;
-pub use keyboard::{Key, LINE_PX as KEY_LINE_PX};
+pub use keyboard::{Key, LINE_PX as KEY_LINE_PX, ScrollKeys};
 pub use lode_html::Encoding;
 pub use lode_js::ConsoleLevel;
 pub use lode_layout::LayoutTimings;
@@ -267,6 +267,7 @@ impl Engine {
             outer_origins: None,
             focus_exit: false,
             hidden: false,
+            compositor_glides: false,
             max_touch: 0,
             online: true,
             touches: Default::default(),
@@ -981,6 +982,24 @@ pub struct PaintSnapshot {
     /// page, as for a wheel over it; Home and End move only that box. The other conditions of
     /// [`key_page`](Self::key_page) hold.
     pub key_box: Option<(lode_dom::NodeId, f32)>,
+    /// The scroll keys the focused form control takes itself (a text field's arrows, Space,
+    /// Home and End, say): with [`key_page`](Self::key_page) or [`key_box`](Self::key_box)
+    /// set, those go to the view and the others may scroll on the compositor (PageDown in a
+    /// text field). Empty without a focused control.
+    pub keys_taken: ScrollKeys,
+    /// The last smooth scroll of the page a script asked for (`scrollTo` with `behavior:
+    /// 'smooth'`, `scroll-behavior: smooth`) that the view left to the compositor
+    /// ([`View::set_compositor_glides`]): a count from 1 (a new count is a new glide) and the
+    /// target offset in CSS px. The compositor glides there; the view adopts the offsets
+    /// (`View::scroll_page_to`) and fires `scrollend` once it has reached the target.
+    pub glide: Option<(u64, f32)>,
+    /// The last smooth scroll of a scrollable box a script asked for (`element.scrollTo` with
+    /// `behavior: 'smooth'`, say) that the view left to the compositor: a count from 1 (a new
+    /// count is a new glide), the box's [`lode_paint::ScrollLayer::node`] and the target
+    /// offset `(x, y)` in CSS px. The compositor glides the layer there; the view adopts its
+    /// offsets ([`View::scroll_layer_to`]) and fires `scrollend` at the box once there. The
+    /// view hands over only boxes that are scroll layers of this list, one at a time.
+    pub box_glide: Option<(u64, lode_dom::NodeId, (f32, f32))>,
 }
 
 impl fmt::Debug for PaintSnapshot {
@@ -999,6 +1018,9 @@ impl fmt::Debug for PaintSnapshot {
             .field("viewport_wheel_regions", &self.viewport_wheel_regions.len())
             .field("key_page", &self.key_page)
             .field("key_box", &self.key_box)
+            .field("glide", &self.glide)
+            .field("box_glide", &self.box_glide)
+            .field("keys_taken", &self.keys_taken)
             .finish()
     }
 }
@@ -1835,6 +1857,9 @@ pub struct View {
     /// Counts the pumps that ran frame scripts (see `frame_script::FrameRun::turn`).
     frame_turn: u64,
     hidden: bool,
+    /// Whether smooth scrolls of the page are left to a compositor (see
+    /// [`View::set_compositor_glides`]).
+    compositor_glides: bool,
     max_touch: u8,
     online: bool,
     touches: touch::Contacts,
@@ -2996,7 +3021,7 @@ impl View {
             return;
         }
         if let Some(p) = self.page.as_mut() {
-            p.smooth.cancel();
+            p.smooth.cancel_own();
         }
         let before = self
             .page
@@ -3006,6 +3031,15 @@ impl View {
         let before_y = self.scroll_y;
         self.scroll_page_by(scroll_y - self.scroll_y);
         self.snap_after_scroll(&before, before_y);
+    }
+
+    /// For an embedder whose compositor glides the page by itself
+    /// ([`PaintSnapshot::scroll_limit`]): a smooth scroll of the page that script asks for after
+    /// the next [`View::paint_snapshot`] is not animated by the view but announced in
+    /// [`PaintSnapshot::glide`] (while the page may scroll on the compositor); the embedder
+    /// glides there and reports the offsets through [`View::scroll_page_to`] as for a wheel.
+    pub fn set_compositor_glides(&mut self, on: bool) {
+        self.compositor_glides = on;
     }
 
     /// Current vertical scroll offset in CSS pixels.
@@ -3221,6 +3255,20 @@ impl View {
         self.flush_rendering(false);
         self.collect_garbage();
         self.frame_wanted = false;
+        // Smooth scrolls of the page script asks for from now on go to the compositor, while
+        // the page may scroll there.
+        if let Some(p) = self.page.as_mut() {
+            p.smooth.handoff = self.compositor_glides && p.compositor_scrollable();
+            p.smooth.handoff_boxes = if p.smooth.handoff {
+                p.scroll_layers
+                    .iter()
+                    .filter(|(id, _)| p.scrollers.contains_key(id))
+                    .map(|(&id, l)| (id, (l.node, l.max_x, l.max_y)))
+                    .collect()
+            } else {
+                Default::default()
+            };
+        }
         let scale = self.viewport.scale_factor;
         let (width, height) = (self.viewport.width, self.viewport.height);
         let scroll_y = self.scroll_y;
@@ -3276,6 +3324,9 @@ impl View {
                     .compositor_scrollable()
                     .then(|| page.compositor_key_box())
                     .flatten(),
+                keys_taken: page.keys_taken(),
+                glide: page.smooth.glide,
+                box_glide: page.smooth.box_glide,
             });
         self.record_paint_timings();
         snapshot

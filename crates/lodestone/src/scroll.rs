@@ -34,7 +34,9 @@
 //!   `scroll-padding` (the root element's for the viewport).
 //! - **Snapping** (CSS Scroll Snap 1 §2, §6): after wheel, scroll-key, Tab-focus and fragment
 //!   scrolling, a scroll container whose `scroll-snap-type` is not `none` (and the viewport,
-//!   from the root element's) settles on the nearest snap position. Its snap targets are the
+//!   from the root element's) settles on the nearest snap position; a wheel step or a scroll
+//!   key takes the nearest one past where it started in its direction, when there is one (so
+//!   a short step still reaches the next position). Its snap targets are the
 //!   descendants whose nearest scroll container ancestor it is, at most
 //!   [`MAX_SNAP_TARGETS`] per document in tree order; each target's border box grown by
 //!   `scroll-margin` is aligned by `scroll-snap-align` (`start` / `end` follow `direction`
@@ -388,10 +390,26 @@ fn snap_axis(
             return p;
         }
     }
+    // A directional scroll (a wheel step, a scroll key) picks among the positions past
+    // `before` in its direction when there are any, so a step shorter than half the gap
+    // to the next position still gets there instead of snapping back.
+    let ahead = |p: f32| {
+        !directional
+            || before == after
+            || if after > before {
+                p > before
+            } else {
+                p < before
+            }
+    };
+    let any_ahead = positions.iter().any(|&(p, _)| ahead(p));
     let mut best = after;
     let mut best_d = f32::INFINITY;
     let mut found = false;
     for &(p, _) in positions {
+        if any_ahead && !ahead(p) {
+            continue;
+        }
         let d = (p - after).abs();
         if !found || d < best_d || (d == best_d && p < best) {
             best = p;
@@ -633,6 +651,22 @@ impl Page {
         ))
     }
 
+    /// The scroll keys the focused element takes itself (`PaintSnapshot::keys_taken`): a form
+    /// control's ([`crate::forms::taken_keys`]), in this document or a frame's (whose controls
+    /// take the same keys, `frame_control_key` and `frame_form_key`).
+    pub(crate) fn keys_taken(&self) -> crate::ScrollKeys {
+        if let Some(n) = self.document.focus() {
+            return crate::forms::taken_keys(&self.document, n);
+        }
+        self.subframes
+            .focused_position()
+            .and_then(|(path, node)| {
+                let doc = self.subframes.frame_at(&path)?.document();
+                Some(crate::forms::taken_keys(doc, node))
+            })
+            .unwrap_or_default()
+    }
+
     /// No frame has the focus, the document is not in design mode and no script listener may
     /// cancel `keydown` or `keypress`.
     fn keys_free(&self) -> bool {
@@ -645,12 +679,12 @@ impl Page {
                 .is_some_and(|s| s.blocks_keys(&self.document))
     }
 
-    /// Whether the scroll keys scroll with `node` focused: it is no form control, `<summary>`
-    /// or editable element (which take keys of their own). A link or an element with
-    /// `tabindex` focused by a click, say.
+    /// Whether the scroll keys scroll with `node` focused: it is no `<summary>` or editable
+    /// element (which take keys of their own). A link or an element with `tabindex` focused by
+    /// a click, say, or a form control, which lets through the keys it does not take
+    /// ([`crate::forms::taken_keys`], `PaintSnapshot::keys_taken`).
     fn keys_reach(&self, node: NodeId) -> bool {
-        !crate::forms::takes_keys(&self.document, node)
-            && !crate::details::is_summary_widget(&self.document, node)
+        !crate::details::is_summary_widget(&self.document, node)
             && self.document.edit_host(node).is_none()
     }
 

@@ -70,6 +70,12 @@ pub struct Committer {
     key_page: Option<f32>,
     /// The last commit's `key_box`: the scroll layer scroll keys may move on the thread.
     key_box: Option<(lode_gpu::NodeId, f32)>,
+    /// The last commit's `keys_taken`: the keys the focused control takes (the view's).
+    keys_taken: lodestone::ScrollKeys,
+    /// The count of the last `PaintSnapshot::glide` sent to the thread.
+    glide: Option<u64>,
+    /// The count of the last `PaintSnapshot::box_glide` sent to the thread.
+    box_glide: Option<u64>,
     /// The input the view had taken when the last commit was painted (see
     /// [`GpuPresenter::key_scroll`]).
     epoch: u64,
@@ -80,10 +86,24 @@ pub struct Committer {
 pub enum KeyScroll {
     /// Lines of [`lodestone::KEY_LINE_PX`] (ArrowDown is 1, ArrowUp -1).
     Lines(f32),
-    /// Pages (PageDown and Space are 1, PageUp and Shift + Space -1).
+    /// Pages (PageDown is 1, PageUp -1).
     Pages(f32),
+    /// Pages by Space (1) or Shift + Space (-1).
+    Space(f32),
     /// To the end (End) or the start (Home).
     Edge { end: bool },
+}
+
+impl KeyScroll {
+    /// Whether a focused control that takes `keys` takes this key (`PaintSnapshot::keys_taken`).
+    pub fn taken_by(self, keys: lodestone::ScrollKeys) -> bool {
+        match self {
+            KeyScroll::Lines(_) => keys.arrows,
+            KeyScroll::Pages(_) => keys.pages,
+            KeyScroll::Space(_) => keys.space,
+            KeyScroll::Edge { .. } => keys.ends,
+        }
+    }
 }
 
 /// A [`Committer`] shared between the window and the view's thread.
@@ -101,6 +121,9 @@ impl Committer {
             self.limit = None;
             self.key_page = None;
             self.key_box = None;
+            self.keys_taken = lodestone::ScrollKeys::default();
+            self.glide = None;
+            self.box_glide = None;
             self.handle.commit(Commit {
                 scene,
                 fonts: None,
@@ -143,6 +166,7 @@ impl Committer {
         self.limit = s.scroll_limit;
         self.key_page = s.key_page;
         self.key_box = s.key_box;
+        self.keys_taken = s.keys_taken;
         self.scale = s.scale;
         self.handle.commit(Commit {
             scene,
@@ -172,6 +196,26 @@ impl Committer {
                 })
                 .collect(),
         });
+        // A smooth scroll script asked for that the view left to the thread, once.
+        match s.glide {
+            Some((n, y)) if self.glide != Some(n) && y.is_finite() => {
+                self.glide = Some(n);
+                self.handle.glide_to((y * s.scale).round() as i32);
+            }
+            Some(_) => {}
+            None => self.glide = None,
+        }
+        match s.box_glide {
+            Some((n, node, (x, y)))
+                if self.box_glide != Some(n) && x.is_finite() && y.is_finite() =>
+            {
+                self.box_glide = Some(n);
+                let px = |v: f32| (v * s.scale).round() as i32;
+                self.handle.glide_box_to(node, px(x), px(y));
+            }
+            Some(_) => {}
+            None => self.box_glide = None,
+        }
     }
 }
 
@@ -216,6 +260,9 @@ impl GpuPresenter {
             scale: 1.0,
             key_page: None,
             key_box: None,
+            keys_taken: lodestone::ScrollKeys::default(),
+            glide: None,
+            box_glide: None,
             epoch: 0,
         }));
         Ok(GpuPresenter {
@@ -262,7 +309,7 @@ impl GpuPresenter {
     /// window has posted so far (a click since may have focused a field); `false` sends the key
     /// to the view instead.
     pub fn key_scroll(&mut self, key: KeyScroll, epoch: u64) -> bool {
-        let (page, key_box, scale, at) = {
+        let (page, key_box, scale, at, taken) = {
             let c = self.lock();
             let limit = c.limit.is_some();
             (
@@ -270,15 +317,17 @@ impl GpuPresenter {
                 c.key_box.filter(|_| limit),
                 c.scale,
                 c.epoch,
+                c.keys_taken,
             )
         };
-        if at != epoch {
+        // A key the focused control takes goes to the view.
+        if at != epoch || key.taken_by(taken) {
             return false;
         }
         if let Some((node, page)) = key_box.filter(|(_, p)| p.is_finite()) {
             let (css, chain) = match key {
                 KeyScroll::Lines(n) => (n * lodestone::KEY_LINE_PX, true),
-                KeyScroll::Pages(n) => (n * page, true),
+                KeyScroll::Pages(n) | KeyScroll::Space(n) => (n * page, true),
                 // Past either end of the box alone.
                 KeyScroll::Edge { end } => (if end { 1.0e7 } else { -1.0e7 }, false),
             };
@@ -293,7 +342,7 @@ impl GpuPresenter {
         };
         let css = match key {
             KeyScroll::Lines(n) => n * lodestone::KEY_LINE_PX,
-            KeyScroll::Pages(n) => n * page,
+            KeyScroll::Pages(n) | KeyScroll::Space(n) => n * page,
             // Past either end: the thread stops at the limit.
             KeyScroll::Edge { end } => {
                 if end {
