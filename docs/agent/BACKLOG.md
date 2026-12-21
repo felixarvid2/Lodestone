@@ -5398,3 +5398,65 @@ the test-count lines in `README.md` and `docs/ENGINE_TESTING.md`.
   `shape()` in `shape-outside` (invalid); the three/four-value edge-offset `<position>` forms in
   `from` and `to` (same one-or-two-value limit as the other shapes); `path()`-style commands
   beyond the listed set; and shape interpolation when the reference boxes differ.
+
+## CSS selectors and properties, part 32
+
+Eight more tasks for the DeepSeek agent, all static CSS, layout and paint with no networking,
+JavaScript or public API break. The rules of part 28 apply: parsing and computed-value tests in
+`lode-css`, layout or pixel tests where the feature draws, a robustness test for every new parser
+path, bounded work on adversarial input (caps in `docs/SECURITY_MODEL.md`), an entry in
+`docs/features.toml`, and a plain note of what is not supported instead of a stub. Split a task
+that grows past about 800 changed lines.
+
+- [ ] `accent-color` and `caret-color` on form controls and the text caret
+  `accent-color` colours the checked part of a checkbox and radio button, the filled track and
+  thumb of a `range` input and the fill of a `progress` bar, while disabled controls stay grey;
+  `caret-color` colours the 1 px caret of a focused editable text field or `textarea`, with
+  `auto` using the text colour. Both inherit and `currentcolor` resolves against the element's own
+  `color`. Pixel tests for each control, `auto`, inheritance, disabled controls and `meter`
+  ignoring `accent-color`.
+- [ ] `appearance: none` on form controls: remove the marks the engine draws for checkboxes,
+  radio buttons, `range`, `progress`, `meter` and the `select` arrow so only the author's
+  background, border and content show, while `auto` and the legacy compat keywords keep them.
+  Pixel tests for each control with `none` and `auto`, and that an author background and border
+  are not covered by a checkbox mark.
+- [ ] (tag: namespace) `@namespace` and namespace prefixes in type and universal selectors
+  Parse `@namespace [<prefix>]? [<url> | <string>]` at the top of a stylesheet (after `@charset`
+  and `@import`; else dropped with a diagnostic), keep the prefix map on the stylesheet, and
+  resolve `ns|E`, `*|E`, `|E`, `ns|*`, `*|*` and `|*` in type and universal selectors,
+  applying the default namespace to unprefixed type selectors and no namespace to unprefixed
+  universal selectors. Serialize, answer `@supports selector()` and match HTML, SVG, MathML and
+  XML elements. Tests for parsing, matching, default and no namespace, unknown prefixes, the
+  rule-order limit and robustness.
+- [ ] (after: namespace) Namespace prefixes in attribute selectors: `[ns|attr]`, `[*|attr]` and
+  `[|attr]`, matching XML attribute prefixes (and no namespace for unprefixed attributes, as in
+  Selectors 4); default namespaces never apply to attributes. Tests for each form, HTML and XML
+  attributes, serialization and malformed names.
+- [ ] `font-variant` shorthand with ligature and numeric values: extend the shorthand to every
+  longhand: `none`, the ligature keywords (`common-ligatures`, `no-common-ligatures`,
+  `discretionary-ligatures`, `no-discretionary-ligatures`, `historical-ligatures`,
+  `no-historical-ligatures`, `contextual`, `no-contextual`), the numeric keywords
+  (`lining-nums`, `oldstyle-nums`, `proportional-nums`, `tabular-nums`, `diagonal-fractions`,
+  `stacked-fractions`, `ordinal`, `slashed-zero`) and their conflicts (`normal`, `none` alone;
+  repeats invalid), resetting omitted longhands including `font-variant-ligatures` and
+  `font-variant-numeric`, computing, serializing in the canonical shortest order and resetting
+  them in the `font` shorthand. Tests for every group, invalid combinations, computed values,
+  shaping features and serialization.
+- [ ] `@container style()` queries: evaluate `style(--custom: value)` and `style(--custom)` on
+  the nearest eligible container's computed custom properties (inherited values, `initial` and
+  `inherit` as set), with `and`/`or`/`not`, an optional `style()` combined with a size condition,
+  whitespace-insensitive value comparison and the container selection rules. Invalid names,
+  values and query syntax are dropped with a diagnostic. Tests for true and false, existence,
+  `not`, `and`/`or`, custom property inheritance, size plus style, and no ancestor container.
+- [ ] `@media` features `scripting`, `update`, `display-mode` and `prefers-reduced-transparency`:
+  evaluate `(scripting: none | initial-only | enabled)` from the engine's scripting config,
+  `(update: none | slow | fast)` as `fast`, `(display-mode: browser)` as browser and
+  `prefers-reduced-transparency: no-preference`, with `not`/`and`/`or`, range prefixes, the
+  boolean forms and unknown keywords per Media Queries 5 (unknown value makes the query false for
+  `not`). Tests for each feature, prefix/range forms, `@media` and sheet media gating.
+- [ ] `@font-face` `size-adjust`, `font-feature-settings` and `font-variation-settings`
+  descriptors: parse `size-adjust: <percentage>` (default 100%, non-negative, clamped), the two
+  feature descriptors (same grammar and caps as the properties, default `normal`), carry them to
+  the loaded web face, scale the face's advances, metrics and outlines by `size-adjust`, and use
+  the descriptors as default features and axis coordinates that element properties override.
+  Tests with bundled fonts, malformed descriptors and descriptor defaults.
