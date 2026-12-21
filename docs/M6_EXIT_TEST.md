@@ -110,6 +110,19 @@ On the same machine as Chromium, over the live corpus:
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-21, late evening: gate 2 again, in process, after `document.defaultView`, the script
+  queue and sort without panics. 44 of 50 loads finish, and 42 show a nonblank first view. More
+  scripts now run: no site loses scripts to the 16-pending cap any more, which six did, and none
+  loses all scripting to a panic in `Array.prototype.sort`, as Target did. As a result, more
+  sites now reach the limits that are left. The run counts 41 script errors on 21 sites, 20 of
+  them muted cross-origin ones. What blocks most now:
+  - Time: the 1 s task limit and the 5 s load budget stop scripting on 9 sites (now including
+    SVT and IKEA).
+  - Size: the per-page caps of 64 classic scripts (Discord has 311 `defer` scripts) and 4 MiB of
+    script (CBC, Elgiganten), and the 1 MiB per-script cap. That cap keeps a bundle from running
+    on 9 sites, among them Steam, Target, Biltema, Kjell, Dropbox, MS Learn and Wikidata.
+  - Shadow DOM (Skatteverket, rustdoc), non-`blob:` workers and `WebAssembly`, as before.
+
 - 2026-12-21, evening: gate 2, an in-process run of the corpus (`run.py --in-process`, not the
   sandbox) after the script fixes from the live sites: Annex B, `Window` and `HTMLDocument`,
   Navigation Timing 1, markup up to 1 MiB, nesting up to 128, `createAttribute`, and global
