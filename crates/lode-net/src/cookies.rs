@@ -1,6 +1,8 @@
 //! An in-memory cookie jar following RFC 6265bis (opt-in, used by `HttpFetcher`).
 //!
-//! The jar lives in memory. The document accessors hide and protect HttpOnly cookies.
+//! The jar lives in memory. The document accessors hide and protect HttpOnly cookies. An
+//! embedder that keeps cookies across runs (opt-in) writes [`CookieJar::save`] and reads it back
+//! with [`CookieJar::load`], which checks every line again.
 //! HTTP and script access share the same parsing, expiry, matching and limits.
 //!
 //! What is implemented
@@ -478,33 +480,220 @@ impl CookieJar {
             created,
             seq,
         });
-        // Caps: evict the oldest (lowest creation sequence) first.
-        while inner.cookies.iter().filter(|c| c.domain == domain).count() > MAX_COOKIES_PER_DOMAIN {
-            let oldest = inner
-                .cookies
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| c.domain == domain && evictable(c))
-                .min_by_key(|(_, c)| c.seq)
-                .map(|(i, _)| i);
-            match oldest {
-                Some(i) => inner.cookies.remove(i),
-                None => break,
-            };
+        evict(&mut inner, &domain, evictable);
+    }
+
+    /// The persistent cookies (those with an expiry) that have not expired, as text for
+    /// [`CookieJar::load`]: a version line, then one cookie per line with its fields
+    /// percent-encoded and separated by tabs. Session cookies are left out: they end with the
+    /// jar. The text holds cookie values (often session tokens): store it like a password.
+    pub fn save(&self) -> String {
+        let mut out = String::from(SAVE_HEADER);
+        out.push('\n');
+        for c in self.list().iter().filter(|c| c.expires.is_some()) {
+            let fields = [
+                escape(&c.name),
+                escape(&c.value),
+                escape(&c.domain),
+                u8::from(c.host_only).to_string(),
+                escape(&c.path),
+                u8::from(c.secure).to_string(),
+                u8::from(c.http_only).to_string(),
+                match c.same_site {
+                    SameSite::Strict => "S",
+                    SameSite::Lax => "L",
+                    SameSite::None => "N",
+                }
+                .to_string(),
+                c.expires.unwrap_or_default().to_string(),
+                c.created.to_string(),
+            ];
+            out.push_str(&fields.join("\t"));
+            out.push('\n');
         }
-        while inner.cookies.len() > MAX_COOKIES_TOTAL {
-            let oldest = inner
-                .cookies
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| evictable(c))
-                .min_by_key(|(_, c)| c.seq)
-                .map(|(i, _)| i);
-            match oldest {
-                Some(i) => inner.cookies.remove(i),
-                None => break,
-            };
+        out
+    }
+
+    /// Adds the cookies of a [`CookieJar::save`] text and returns how many valid ones it held. The
+    /// text is checked as if it came from the network: a line that is malformed, expired, a
+    /// session cookie, or that breaks a rule `Set-Cookie` enforces (the size cap, the
+    /// `__Secure-` and `__Host-` prefixes, `SameSite=None` without `Secure`, a lifetime past
+    /// [`MAX_LIFETIME_SECS`] from now, which is shortened) is skipped, a cookie with the same
+    /// name, domain and path replaces the older one, and the per-domain and total caps apply.
+    /// Text without the version line adds nothing.
+    pub fn load(&self, text: &str) -> usize {
+        let mut lines = text.lines();
+        if lines.next() != Some(SAVE_HEADER) {
+            return 0;
         }
+        let now = self.now();
+        let mut loaded: Vec<Cookie> = lines
+            .take(MAX_COOKIES_TOTAL.saturating_mul(2))
+            .filter_map(|line| parse_saved(line, now))
+            .collect();
+        loaded.sort_by_key(|c| c.created);
+        let mut added = 0;
+        let mut inner = self.lock();
+        inner.cookies.retain(|c| !expired(c, now));
+        for mut cookie in loaded {
+            inner.cookies.retain(|c| {
+                !(c.name == cookie.name && c.domain == cookie.domain && c.path == cookie.path)
+            });
+            cookie.seq = inner.next_seq;
+            inner.next_seq += 1;
+            let domain = cookie.domain.clone();
+            inner.cookies.push(cookie);
+            evict(&mut inner, &domain, |_| true);
+            added += 1;
+        }
+        added
+    }
+}
+
+/// The first line of a [`CookieJar::save`] text.
+const SAVE_HEADER: &str = "lodestone-cookies 1";
+
+/// Percent-encodes `%`, controls, spaces and everything outside ASCII, so a field holds no tab
+/// or line break.
+fn escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_graphic() && b != b'%' {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// The inverse of [`escape`]; `None` for a bad escape or bytes that are not UTF-8.
+fn unescape(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// One cookie line of a [`CookieJar::save`] text, checked; `None` when it is malformed or
+/// would not be stored from the network (see [`CookieJar::load`]).
+fn parse_saved(line: &str, now: i64) -> Option<Cookie> {
+    let f: Vec<&str> = line.split('\t').collect();
+    let [
+        name,
+        value,
+        domain,
+        host_only,
+        path,
+        secure,
+        http_only,
+        same_site,
+        expires,
+        created,
+    ] = f.as_slice()
+    else {
+        return None;
+    };
+    let flag = |s: &str| match s {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    };
+    let (name, value, domain, path) = (
+        unescape(name)?,
+        unescape(value)?,
+        unescape(domain)?,
+        unescape(path)?,
+    );
+    let (host_only, secure, http_only) = (flag(host_only)?, flag(secure)?, flag(http_only)?);
+    let same_site = match *same_site {
+        "S" => SameSite::Strict,
+        "L" => SameSite::Lax,
+        "N" => SameSite::None,
+        _ => return None,
+    };
+    let expires: i64 = expires.parse().ok()?;
+    let created: i64 = created.parse().ok()?;
+    let control = |s: &str| s.chars().any(|c| c.is_control() && c != '\t');
+    let host = Url::parse(&format!("https://{domain}/")).ok()?;
+    if name.is_empty()
+        || name.len() + value.len() > MAX_COOKIE_BYTES
+        || control(&name)
+        || control(&value)
+        || name.contains(['=', ';'])
+        || value.contains(';')
+        || domain.is_empty()
+        || host.host_str() != Some(domain.as_str())
+        || !path.starts_with('/')
+        || path.len() > MAX_COOKIE_BYTES
+        || control(&path)
+        || expires <= now
+        || created > now
+        || (same_site == SameSite::None && !secure)
+    {
+        return None;
+    }
+    let lower = name.to_ascii_lowercase();
+    if (lower.starts_with("__secure-") && !secure)
+        || (lower.starts_with("__host-") && !(secure && host_only && path == "/"))
+    {
+        return None;
+    }
+    Some(Cookie {
+        name,
+        value,
+        domain,
+        host_only,
+        path,
+        secure,
+        http_only,
+        same_site,
+        expires: Some(expires.min(now.saturating_add(MAX_LIFETIME_SECS))),
+        created,
+        seq: 0,
+    })
+}
+
+/// Enforces the caps after a cookie for `domain` was added: evicts the oldest (lowest
+/// creation sequence) of `domain` while it has more than [`MAX_COOKIES_PER_DOMAIN`], then the
+/// oldest overall while there are more than [`MAX_COOKIES_TOTAL`]. Only cookies `evictable`
+/// accepts are evicted.
+fn evict(inner: &mut Inner, domain: &str, evictable: impl Fn(&Cookie) -> bool) {
+    while inner.cookies.iter().filter(|c| c.domain == domain).count() > MAX_COOKIES_PER_DOMAIN {
+        let oldest = inner
+            .cookies
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.domain == domain && evictable(c))
+            .min_by_key(|(_, c)| c.seq)
+            .map(|(i, _)| i);
+        match oldest {
+            Some(i) => inner.cookies.remove(i),
+            None => break,
+        };
+    }
+    while inner.cookies.len() > MAX_COOKIES_TOTAL {
+        let oldest = inner
+            .cookies
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| evictable(c))
+            .min_by_key(|(_, c)| c.seq)
+            .map(|(i, _)| i);
+        match oldest {
+            Some(i) => inner.cookies.remove(i),
+            None => break,
+        };
     }
 }
 
@@ -780,6 +969,174 @@ mod tests {
 
     fn header(j: &CookieJar, url: &str) -> Option<String> {
         j.cookie_header(&u(url), SiteContext::SameSite)
+    }
+
+    #[test]
+    fn saved_persistent_cookies_load_into_a_new_jar_and_session_cookies_do_not() {
+        let (jar, now) = jar();
+        let url = u("https://a.test/dir/p");
+        jar.store_response(
+            &url,
+            &[
+                "keep=1 2%\u{e9}; Max-Age=100; Path=/; Secure; HttpOnly; SameSite=Strict",
+                "session=s",
+                "__Host-id=7; Secure; Path=/; Max-Age=50",
+            ],
+        );
+        jar.store_response(
+            &u("https://www.a.test/"),
+            &["dom=x; Max-Age=100; Domain=a.test; Path=/"],
+        );
+        let text = jar.save();
+        assert!(text.starts_with("lodestone-cookies 1\n"));
+        assert!(!text.contains("session"));
+        now.fetch_add(10, Ordering::SeqCst);
+        let (fresh, later) = jar_at(T0 + 10);
+        assert_eq!(fresh.load(&text), 3);
+        let mut a = jar.list();
+        a.retain(|c| c.expires.is_some());
+        let b = fresh.list();
+        assert_eq!(b.len(), 3);
+        for (x, y) in a.iter().zip(&b) {
+            assert_eq!(
+                (&x.name, &x.value, &x.domain, x.host_only, &x.path),
+                (&y.name, &y.value, &y.domain, y.host_only, &y.path)
+            );
+            assert_eq!(
+                (x.secure, x.http_only, x.same_site, x.expires, x.created),
+                (y.secure, y.http_only, y.same_site, y.expires, y.created)
+            );
+        }
+        assert_eq!(
+            header(&fresh, "https://sub.a.test/").as_deref(),
+            Some("dom=x")
+        );
+        assert_eq!(
+            header(&fresh, "https://a.test/").as_deref(),
+            Some("keep=1 2%\u{e9}; __Host-id=7; dom=x")
+        );
+        // What expired in the meantime does not come back.
+        later.store(T0 + 60, Ordering::SeqCst);
+        let (third, _) = jar_at(T0 + 60);
+        assert_eq!(third.load(&fresh.save()), 2);
+    }
+
+    #[test]
+    fn a_saved_text_is_checked_like_set_cookie() {
+        let (jar, _) = jar_at(T0);
+        let line = |fields: [&str; 10]| fields.join("\t");
+        let good = [
+            "n",
+            "v",
+            "a.test",
+            "1",
+            "/",
+            "1",
+            "0",
+            "L",
+            "1700000100",
+            "1699999000",
+        ];
+        let mut text = String::from("lodestone-cookies 1\n");
+        text += &line(good);
+        text.push('\n');
+        for (i, bad) in [
+            (0, ""),
+            (0, "a=b"),
+            (1, "x;y"),
+            (1, "%0A"),
+            (1, "%zz"),
+            (2, ""),
+            (2, "a.test/x"),
+            (2, "A.TEST"),
+            (3, "2"),
+            (4, "p"),
+            (7, "X"),
+            (8, "1700000000"),
+            (8, "soon"),
+            (9, "1700000001"),
+        ] {
+            let mut f = good;
+            f[i] = bad;
+            text += &line(f);
+            text.push('\n');
+        }
+        // SameSite=None needs Secure; the prefixes keep their rules.
+        let mut f = good;
+        f[5] = "0";
+        f[7] = "N";
+        text += &line(f);
+        text.push('\n');
+        let mut f = good;
+        f[0] = "__Host-x";
+        f[4] = "/p";
+        text += &line(f);
+        text.push('\n');
+        text += "too\tfew\tfields\n";
+        assert_eq!(jar.load(&text), 1);
+        assert_eq!(header(&jar, "https://a.test/").as_deref(), Some("n=v"));
+        // Without the version line nothing loads; a lifetime is cut to the cap.
+        assert_eq!(jar.load(&line(good)), 0);
+        let mut f = good;
+        f[0] = "long";
+        let far = (T0 + 10 * MAX_LIFETIME_SECS).to_string();
+        f[8] = &far;
+        assert_eq!(jar.load(&format!("lodestone-cookies 1\n{}", line(f))), 1);
+        let long = jar.list().into_iter().find(|c| c.name == "long").unwrap();
+        assert_eq!(long.expires, Some(T0 + MAX_LIFETIME_SECS));
+    }
+
+    #[test]
+    fn loading_keeps_the_caps_and_the_newest_of_a_name() {
+        let (jar, _) = jar_at(T0);
+        let mut text = String::from("lodestone-cookies 1\n");
+        for i in 0..MAX_COOKIES_PER_DOMAIN + 5 {
+            let created = (T0 - 1000 + i as i64).to_string();
+            text += &[
+                &format!("c{i}"),
+                "v",
+                "a.test",
+                "1",
+                "/",
+                "1",
+                "0",
+                "L",
+                "1700000100",
+                &created,
+            ]
+            .join("\t");
+            text.push('\n');
+        }
+        for (value, created) in [("old", "1699990000"), ("new", "1699990001")] {
+            text += &[
+                "same",
+                value,
+                "b.test",
+                "1",
+                "/",
+                "1",
+                "0",
+                "L",
+                "1700000100",
+                created,
+            ]
+            .join("\t");
+            text.push('\n');
+        }
+        jar.load(&text);
+        let list = jar.list();
+        assert_eq!(
+            list.iter().filter(|c| c.domain == "a.test").count(),
+            MAX_COOKIES_PER_DOMAIN
+        );
+        assert!(!list.iter().any(|c| c.name == "c0"));
+        assert_eq!(header(&jar, "https://b.test/").as_deref(), Some("same=new"));
+    }
+
+    fn jar_at(t: i64) -> (CookieJar, Arc<AtomicI64>) {
+        let now = Arc::new(AtomicI64::new(t));
+        let n = now.clone();
+        (CookieJar::with_clock(move || n.load(Ordering::SeqCst)), now)
     }
 
     #[test]

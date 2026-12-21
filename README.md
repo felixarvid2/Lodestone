@@ -163,7 +163,7 @@ and highlighting does not change it.
   `submit()` and `requestSubmit()` and follow CSP `form-action`, including on redirects.
   Web origins get in-memory `localStorage` per engine and `sessionStorage` per view. Configure
   persistence and private storage with `Engine::with_web_storage`. `document.cookie` uses the
-  transport's opt-in jar. HTML strings and error pages have opaque origins and no site data.
+  transport's opt-in jar, which `lode-shell --cookie-file` keeps across runs. HTML strings and error pages have opaque origins and no site data.
   With a fetcher, HTTP(S) pages can call `fetch` with a URL or `Request`. The view handles
   CSP, CORS, preflight, credentials and cancellation. Drive `View::pump` to settle promises.
   `Response` supports status, filtered headers and UTF-8 text. `AbortController` and

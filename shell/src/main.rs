@@ -10,6 +10,7 @@
 
 mod bench;
 mod cli;
+mod cookie_file;
 mod find;
 mod gpu;
 mod isolation;
@@ -71,6 +72,11 @@ fn main() -> ExitCode {
             })
     } else {
         run(&options)
+    };
+    // The persistent cookies go back to `--cookie-file` however the run ended.
+    let outcome = match (outcome, cookie_file::save()) {
+        (Ok(()), Err(e)) => Err(e),
+        (outcome, _) => outcome,
     };
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
@@ -160,7 +166,11 @@ fn load_view(options: &Options) -> Result<View, String> {
         // of this view.
         let mut fetcher = lode_net::HttpFetcher::new();
         if options.cookies {
-            fetcher = fetcher.with_cookie_jar(lode_net::CookieJar::new());
+            let jar = lode_net::CookieJar::new();
+            if let Some(path) = &options.cookie_file {
+                cookie_file::open(&jar, path)?;
+            }
+            fetcher = fetcher.with_cookie_jar(jar);
         }
         // The HTTP memory cache (RFC 9111, private, in memory) wraps the fetcher; `--no-cache`
         // leaves it out. The cookie jar sits below it, which is fine for one user.

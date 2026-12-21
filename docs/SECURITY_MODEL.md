@@ -1131,8 +1131,14 @@ documents is not consulted, by design).
   stored, and `Set-Cookie` is not kept in entries (a cache hit sets no cookies). A stale entry is
   never served, also not when validation fails; `Range` and conditional requests bypass it.
 - Cookies (`lode_net::CookieJar`, opt-in through `HttpFetcher::with_cookie_jar`; `lode-shell
-  --cookies`): in memory only, never written to disk, gone with the process, `clear()` empties
-  it. RFC 6265bis parsing and matching (domain, default-path, path, `Secure`, `__Secure-` and
+  --cookies`): in memory, gone with the process, `clear()` empties it. Persistence is a
+  separate opt-in: `CookieJar::save` writes the persistent (expiring) cookies as text and
+  `CookieJar::load` reads them back, checking every line again as if it came from
+  `Set-Cookie` (size cap, prefixes, `SameSite=None` without `Secure`, the 400-day lifetime,
+  the per-domain and total caps); session cookies are never saved. `lode-shell --cookie-file`
+  (not in `--isolated` mode yet) uses them: read at start, written at exit through a temporary
+  file created with mode 0600 on Unix and renamed over the old one. The file holds login
+  sessions in plain text, like a browser profile. RFC 6265bis parsing and matching (domain, default-path, path, `Secure`, `__Secure-` and
   `__Host-` prefixes, `SameSite`, `HttpOnly`, no CHIPS). `document.cookie` sees only the
   current document URL's visible cookies. Script writes cannot create, replace, expire or
   evict `HttpOnly` cookies. Without a jar, reads are empty and writes are ignored.
