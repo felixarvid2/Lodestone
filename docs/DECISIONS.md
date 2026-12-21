@@ -484,3 +484,34 @@ engine, and it would run unsandboxed pages inside the browser people use every d
 **Consequences.** People can try the engine without touching Ferrite. The release notes must
 say what it is: a test host with no sandbox and no JavaScript, one process, HTTP/1.1, no
 address bar. A new Lodestone in the alpha is a change of the pinned commit in Ferrite.
+
+## D20: A patched copy of Boa
+
+Date: 2026-12-21
+
+**Context.** On the live sites two thirds of the CPU time is Boa's, more of it parsing than
+running ([JS_ENGINE_COMPARISON.md](design/JS_ENGINE_COMPARISON.md)). The owner looked at the
+alternatives and chose to stay with Boa. The largest costs are a few quadratic algorithms inside
+Boa (scope lookups, cloned syntax trees, sticky regular expressions) that `lode-js` cannot reach
+from outside. The gate already named "upstream or local patches" as the next step
+([JS_GATE.md](design/JS_GATE.md)).
+
+**Decision.** `third_party/boa` holds `boa_ast`, `boa_engine` and `boa_parser` 0.22.0 as
+published, plus small patches, used through `[patch.crates-io]`. Every patch is marked in the
+source, listed in [its README](../third_party/boa/README.md) with the reason, and tested in
+`crates/lode-js/tests/boa_patches.rs`; test262 in CI covers the rest. The copy is third-party
+code: it is outside the workspace, its formatting and lints, and its own `unsafe` is upstream's.
+Patches add none.
+
+**Alternatives.** Wait for upstream: the fixes should go there, but M6 cannot wait for a
+release. A Git fork: `deny.toml` forbids Git sources, and a second repository hides the changes
+from review. Replacing the built-ins from `lode-js`, as `sort.rs` does: not possible for the
+parser.
+
+**Revisit** when a Boa release has the patches (drop them, and the copy when none is left), or
+at the JS-2 gate.
+
+**Consequences.** The repository grows by 9 MB of source. A Boa update means copying the
+packages again and reapplying what is left. Security fixes in Boa have to be taken in by hand,
+and `cargo deny` does not match advisories against path crates: whoever updates dependencies
+checks these three.
