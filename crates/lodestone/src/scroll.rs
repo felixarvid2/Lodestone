@@ -590,11 +590,11 @@ impl Page {
     }
 
     /// Whether the scroll keys may scroll the page on a compositor that may scroll it for
-    /// wheels: nothing has focus (the keys then scroll only the page), the document is not in
-    /// design mode (they would move its caret) and no script listener may cancel `keydown` or
-    /// `keypress`.
+    /// wheels: they scroll only the page, because nothing has focus or what has it lets them
+    /// through ([`keys_pass`](Self::keys_pass)), the document is not in design mode (they
+    /// would move its caret) and no script listener may cancel `keydown` or `keypress`.
     pub(crate) fn compositor_keys(&self) -> bool {
-        self.document.focus().is_none()
+        self.document.focus().is_none_or(|n| self.keys_pass(n))
             && self.focused_frame.is_none()
             && !self.subframes.has_focus()
             && !self.document.design_mode()
@@ -602,6 +602,20 @@ impl Page {
                 .script
                 .as_ref()
                 .is_some_and(|s| s.blocks_keys(&self.document))
+    }
+
+    /// Whether the scroll keys do with `node` focused what they do with nothing focused (scroll
+    /// the page): it is no form control, `<summary>` or editable element (which take keys of
+    /// their own) and in no box the user can scroll vertically (the keys would scroll that).
+    /// A link or an element with `tabindex` focused by a click, say.
+    fn keys_pass(&self, node: NodeId) -> bool {
+        !crate::forms::takes_keys(&self.document, node)
+            && !crate::details::is_summary_widget(&self.document, node)
+            && self.document.edit_host(node).is_none()
+            && !self
+                .container_chain(node, false)
+                .iter()
+                .any(|n| self.scrollers.get(n).is_some_and(|c| c.user_y))
     }
 
     /// Where a wheel goes to a box rather than the page: the visible padding box (document CSS

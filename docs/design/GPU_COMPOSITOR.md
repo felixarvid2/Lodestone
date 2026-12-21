@@ -147,7 +147,10 @@ of M5.
   "Scrollable boxes") and hands every other one to the view, since the page does not scroll
   sideways on the compositor.
 - **Scroll keys**: `PaintSnapshot::key_page` is `Some(page)` when the page scrolls on the
-  compositor, nothing has focus, the document is not in design mode and no script listener may
+  compositor, the keys would scroll only the page (nothing has focus, or what has it is no form
+  control, `<summary>` or editable element and is in no box the user can scroll vertically, a
+  link focused by a click, say: `Page::keys_pass`), the document is not in design mode and no
+  script listener may
   cancel `keydown` or `keypress` (as for `wheel`, with the `onkeydown` and `onkeypress`
   attributes). The shell then sends ArrowUp and ArrowDown (40 px), PageUp, PageDown and Space
   (`page`, 90% of the viewport), Home and End to the thread as glides

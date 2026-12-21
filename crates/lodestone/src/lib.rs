@@ -968,7 +968,8 @@ pub struct PaintSnapshot {
     pub viewport_wheel_regions: Vec<Rect>,
     /// With a [`scroll_limit`](Self::scroll_limit): `Some(page)` when the scroll keys may
     /// scroll the page on the compositor too, `page` being the CSS px of PageDown and Space
-    /// (ArrowDown is [`KEY_LINE_PX`], Home and End go to the ends). Nothing has focus, the
+    /// (ArrowDown is [`KEY_LINE_PX`], Home and End go to the ends). The keys would scroll only
+    /// the page (nothing has focus, or what has it lets them through: a link, say), the
     /// document is not in design mode, and no script listener may cancel `keydown` or
     /// `keypress`; the view need not see such a key.
     pub key_page: Option<f32>,

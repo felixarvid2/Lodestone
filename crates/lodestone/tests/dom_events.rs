@@ -794,6 +794,49 @@ fn scroll_keys_may_go_to_the_compositor_without_focus_or_key_listeners() {
         click_row(&mut v, 0);
         settle(&mut v);
         assert_eq!(v.paint_snapshot().expect("a page").key_page, None);
+        // A focused link or `tabindex` element lets them through to the page; a button, a
+        // `<summary>` or one in a box that scrolls does not.
+        let row = "display:block;height:50px;margin:0";
+        for (what, html, passes) in [
+            (
+                "a link",
+                format!("<a href='#x' style='{row}'>link</a>"),
+                true,
+            ),
+            (
+                "an element with tabindex",
+                format!("<div tabindex=0 style='{row}'>div</div>"),
+                true,
+            ),
+            (
+                "a button",
+                format!("<button style='{row};width:100%'>button</button>"),
+                false,
+            ),
+            (
+                "a summary",
+                format!("<details><summary style='{row}'>more</summary>x</details>"),
+                false,
+            ),
+            (
+                "a link in a box that scrolls",
+                format!(
+                    "<div style='overflow:auto;height:100px'><a href='#x' style='{row}'>link</a>\
+                     <div style='height:300px'></div></div>"
+                ),
+                false,
+            ),
+        ] {
+            let (mut v, _) = load(false, &format!("<body style='margin:0'>{html}{long}"));
+            click_row(&mut v, 0);
+            settle(&mut v);
+            assert!(v.has_focus(), "{what}: focused");
+            assert_eq!(
+                v.paint_snapshot().expect("a page").key_page.is_some(),
+                passes,
+                "{what}"
+            );
+        }
         // So with a frame's field focused.
         let (mut v, _) = load(
             false,

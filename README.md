@@ -95,7 +95,7 @@ cargo run -p lode-shell -- tests/fixtures/hello.html --png out.png
 with a screenshot of the rendered page. `--window --gpu` presents through the wgpu compositor
 instead (`lode-gpu`), which runs on a thread of its own: on pages without script listeners that
 may cancel the wheel, a wheel that is not over a frame scrolls there (gliding for line-based
-wheels), and so do the scroll keys while nothing has focus, moving tiles rather than painting
+wheels), and so do the scroll keys while nothing that takes them has focus, moving tiles rather than painting
 the page again. Most scrollable boxes are scrolled there too, as layers of their own.
 Without a usable GPU it falls back to the CPU frame. It was checked the same way on lavapipe,
 with wheel input sent through XTest. Wheel handling in the window has not been
