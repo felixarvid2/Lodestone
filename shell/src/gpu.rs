@@ -68,6 +68,8 @@ pub struct Committer {
     scale: f32,
     /// The last commit's `key_page`: whether scroll keys may go to the thread.
     key_page: Option<f32>,
+    /// The last commit's `key_box`: the scroll layer scroll keys may move on the thread.
+    key_box: Option<(lode_gpu::NodeId, f32)>,
     /// The input the view had taken when the last commit was painted (see
     /// [`GpuPresenter::key_scroll`]).
     epoch: u64,
@@ -98,6 +100,7 @@ impl Committer {
             self.scene = Some(scene.clone());
             self.limit = None;
             self.key_page = None;
+            self.key_box = None;
             self.handle.commit(Commit {
                 scene,
                 fonts: None,
@@ -139,6 +142,7 @@ impl Committer {
         self.scene = Some(scene.clone());
         self.limit = s.scroll_limit;
         self.key_page = s.key_page;
+        self.key_box = s.key_box;
         self.scale = s.scale;
         self.handle.commit(Commit {
             scene,
@@ -211,6 +215,7 @@ impl GpuPresenter {
             limit: None,
             scale: 1.0,
             key_page: None,
+            key_box: None,
             epoch: 0,
         }));
         Ok(GpuPresenter {
@@ -251,16 +256,39 @@ impl GpuPresenter {
         self.lock().commit(snapshot, seen, 0);
     }
 
-    /// Sends a scroll key to the compositor thread, which glides the page, if the last commit
-    /// allows it (`PaintSnapshot::key_page`) and was painted after the view took the input
-    /// `epoch` the window has posted so far (a click since may have focused a field); `false`
-    /// sends the key to the view instead.
+    /// Sends a scroll key to the compositor thread, which glides the page, or the box around
+    /// the focused element, if the last commit allows it (`PaintSnapshot::key_page`,
+    /// `PaintSnapshot::key_box`) and was painted after the view took the input `epoch` the
+    /// window has posted so far (a click since may have focused a field); `false` sends the key
+    /// to the view instead.
     pub fn key_scroll(&mut self, key: KeyScroll, epoch: u64) -> bool {
-        let (page, scale, at) = {
+        let (page, key_box, scale, at) = {
             let c = self.lock();
-            (c.key_page.filter(|_| c.limit.is_some()), c.scale, c.epoch)
+            let limit = c.limit.is_some();
+            (
+                c.key_page.filter(|_| limit),
+                c.key_box.filter(|_| limit),
+                c.scale,
+                c.epoch,
+            )
         };
-        let Some(page) = page.filter(|p| p.is_finite() && at == epoch) else {
+        if at != epoch {
+            return false;
+        }
+        if let Some((node, page)) = key_box.filter(|(_, p)| p.is_finite()) {
+            let (css, chain) = match key {
+                KeyScroll::Lines(n) => (n * lodestone::KEY_LINE_PX, true),
+                KeyScroll::Pages(n) => (n * page, true),
+                // Past either end of the box alone.
+                KeyScroll::Edge { end } => (if end { 1.0e7 } else { -1.0e7 }, false),
+            };
+            let dy = (css * scale).round();
+            if dy.is_finite() && dy != 0.0 {
+                self.thread.key_scroll_box(node, dy as i32, chain);
+            }
+            return true;
+        }
+        let Some(page) = page.filter(|p| p.is_finite()) else {
             return false;
         };
         let css = match key {

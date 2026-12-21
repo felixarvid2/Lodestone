@@ -1662,6 +1662,134 @@ fn a_box_in_an_iframe_document_scrolls_on_the_compositor() {
 }
 
 #[test]
+fn an_iframe_with_scrollbars_scrolls_on_the_compositor() {
+    // With scrollbars on, the frame and the box in it show bars: the frame's stay outside its
+    // scroll group and the box's are in the frame's, so both are still scroll layers.
+    let mut v = view_with_bars(320, 260, FRAME_BOX_PAGE);
+    let (commit, vp) = commit_with_thumb(&mut v);
+    let scene = commit.scene.clone();
+    let deep = (0..scene.plan().layers.len())
+        .map(|i| {
+            scene
+                .scroll_chain(i)
+                .iter()
+                .map(|s| s.node)
+                .collect::<Vec<_>>()
+        })
+        .find(|c| c.len() == 2)
+        .expect("the box in the frame is a scroll layer in the frame's");
+    let (frame, boxed) = (deep[0], deep[1]);
+    let t = CompositorThread::spawn(
+        compositor(),
+        Output::Offscreen,
+        (vp.width, vp.height),
+        Arc::new(|| {}),
+    )
+    .expect("the threads start");
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    let first = complete_frame(&t, 0, &mut scrolled);
+    assert_same(&first, &cpu(&mut v), 1, "first frame");
+    // The view adopts the thread's offset and commits what it paints then (the bars' thumbs
+    // where the offset puts them), as the shell does.
+    let check = |t: &CompositorThread, v: &mut View, what: &str| {
+        t.commit(commit_with_thumb(v).0);
+        let shown = complete_frame(t, 0, &mut Vec::new());
+        assert_same(&shown, &cpu(v), 1, what);
+    };
+    t.wheel_at(100, 100, 50);
+    assert_eq!(box_scrolled_to(&t), (boxed, (0, 50)));
+    // The frame the wheel drew, with the old scene.
+    complete_frame(&t, 0, &mut scrolled);
+    v.scroll_layer_to(boxed, 0.0, 50.0);
+    check(&t, &mut v, "the box in the frame scrolled");
+    t.wheel_at(220, 100, 30);
+    assert_eq!(box_scrolled_to(&t), (frame, (0, 30)));
+    complete_frame(&t, 0, &mut scrolled);
+    v.scroll_layer_to(frame, 0.0, 30.0);
+    check(&t, &mut v, "the frame scrolled, the box's bar with it");
+    // Scrolled on the thread alone, the frame's bar stays where the frame is: only the
+    // thumbs' places differ from the main thread's paint for the new offset.
+    t.wheel_at(220, 100, 20);
+    assert_eq!(box_scrolled_to(&t), (frame, (0, 50)));
+    t.redraw();
+    let shown = complete_frame(&t, 0, &mut Vec::new());
+    v.scroll_layer_to(frame, 0.0, 50.0);
+    let want = cpu(&mut v);
+    let (bars, rest): (Vec<_>, Vec<_>) = differences(&shown, &want, 1, EDGE)
+        .into_iter()
+        .partition(|(x, ..)| (174..184).contains(x) || (254..264).contains(x));
+    assert!(rest.len() <= OUTLIERS, "{rest:?}");
+    assert!(bars.len() <= 600, "{}", bars.len());
+    assert!(scrolled.is_empty(), "{scrolled:?}");
+}
+
+/// An iframe at (20, 20) whose document holds another iframe (frame x 0..160, y 40..120: the
+/// page's x 22..182, y 62..142 while the outer frame is not scrolled) above a long block.
+const NESTED_FRAME_PAGE: &str = "<!doctype html><body style='margin:0'>\
+    <iframe style='display:block;margin:20px;width:240px;height:160px;border:2px solid #333' \
+    srcdoc=\"<body style='margin:0;background:#eef'><div style='height:40px;background:#c33'>\
+    </div><iframe style='display:block;border:0;width:160px;height:80px' srcdoc='&lt;body \
+    style=margin:0&gt;&lt;div style=height:300px;background:linear-gradient(#fc3,#36c)&gt;\
+    &lt;p&gt;one&lt;p&gt;two&lt;/div&gt;'></iframe>\
+    <div style='height:600px;background:linear-gradient(#cfc,#99f)'><p>three</p></div></body>\">\
+    </iframe><div style='height:2000px;background:linear-gradient(#fcf,#9f9)'></div></body>";
+
+#[test]
+fn an_iframe_in_an_iframe_scrolls_on_the_compositor() {
+    let mut v = view(320, 260, 1.0, NESTED_FRAME_PAGE);
+    let (t, commit, _) = thread_for(&mut v);
+    let scene = commit.scene.clone();
+    assert_eq!(scene.plan().mode, Mode::Threaded);
+    let deep = (0..scene.plan().layers.len())
+        .map(|i| {
+            scene
+                .scroll_chain(i)
+                .iter()
+                .map(|s| s.node)
+                .collect::<Vec<_>>()
+        })
+        .find(|c| c.len() == 2)
+        .expect("the nested frame is a scroll layer in the outer one's");
+    let (frame, nested) = (deep[0], deep[1]);
+    assert!(nested.is_alias(), "{nested:?}");
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    complete_frame(&t, 0, &mut scrolled);
+    let check = |t: &CompositorThread, v: &mut View, what: &str| {
+        t.redraw();
+        let shown = complete_frame(t, 0, &mut Vec::new());
+        assert_same(&shown, &cpu(v), 1, what);
+    };
+    // Over the nested frame, its document scrolls on the thread.
+    t.wheel_at(100, 100, 50);
+    assert_eq!(box_scrolled_to(&t), (nested, (0, 50)));
+    v.scroll_layer_to(nested, 0.0, 50.0);
+    check(&t, &mut v, "the nested frame scrolled");
+    // Beside it, the outer frame's document does, and takes the nested one along.
+    t.wheel_at(220, 100, 30);
+    assert_eq!(box_scrolled_to(&t), (frame, (0, 30)));
+    v.scroll_layer_to(frame, 0.0, 30.0);
+    check(&t, &mut v, "the outer frame scrolled");
+    // At its end the nested frame hands the wheel to the outer one.
+    t.wheel_at(100, 60, 5000);
+    let (node, (_, max)) = box_scrolled_to(&t);
+    assert_eq!(node, nested);
+    t.wheel_at(100, 60, 20);
+    assert_eq!(box_scrolled_to(&t), (frame, (0, 50)));
+    v.scroll_layer_to(nested, 0.0, max as f32);
+    v.scroll_layer_to(frame, 0.0, 50.0);
+    check(&t, &mut v, "chained to the outer frame");
+    assert!(scrolled.is_empty(), "{scrolled:?}");
+    let hit = v.hit_test(100.0, 60.0).expect("a hit");
+    assert_eq!(
+        hit.frame.map(|f| f.depth),
+        Some(2),
+        "the nested frame's document"
+    );
+}
+
+#[test]
 fn an_iframe_document_scrolls_on_the_compositor() {
     let mut v = view(320, 260, 1.0, FRAME_PAGE);
     let (t, commit, _) = thread_for(&mut v);
@@ -1714,6 +1842,92 @@ fn an_iframe_document_scrolls_on_the_compositor() {
     check(&t, &mut v, 50, "the frame at its end, the page scrolled");
 }
 
+/// An iframe at (20, 20) whose document has a sticky header above a long gradient with text.
+const FRAME_STICKY_PAGE: &str = "<!doctype html><body style='margin:0'>\
+    <iframe style='display:block;margin:20px;width:240px;height:160px;border:2px solid #333' \
+    srcdoc=\"<body style='margin:0;background:#eef'><p>above</p><div style='position:sticky;\
+    top:0;height:30px;background:#c33'>head</div><div style='height:700px;\
+    background:linear-gradient(#fc3,#36c)'><p>one</p><p>two</p><p>three</p></div></body>\">\
+    </iframe><div style='height:2000px;background:linear-gradient(#fcf,#9f9)'></div></body>";
+
+#[test]
+fn an_iframe_with_a_sticky_header_scrolls_on_the_compositor() {
+    // The header is a layer inside the frame's scroll layer: scrolled on the thread alone, it
+    // first moves with the document and then stays at the top of the frame.
+    let mut v = view(320, 260, 1.0, FRAME_STICKY_PAGE);
+    let (t, commit, _) = thread_for(&mut v);
+    let scene = commit.scene.clone();
+    assert_eq!(scene.plan().mode, Mode::Threaded);
+    let frames: Vec<_> = (0..scene.plan().layers.len())
+        .filter(|&i| !scene.scroll_chain(i).is_empty())
+        .collect();
+    assert!(frames.len() >= 2, "the header is a layer of its own");
+    assert!(
+        frames
+            .iter()
+            .any(|&i| !scene.plan().layers[i].stickies.is_empty()),
+        "{:?}",
+        scene.plan().layers
+    );
+    let frame = scene.scroll_chain(frames[0])[0].node;
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    let first = complete_frame(&t, 0, &mut scrolled);
+    assert_same(&first, &cpu(&mut v), 1, "first frame");
+    let mut at = 0;
+    for dy in [10, 30, 100] {
+        at += dy;
+        t.wheel_at(100, 100, dy);
+        assert_eq!(box_scrolled_to(&t), (frame, (0, at)));
+        t.redraw();
+        let shown = complete_frame(&t, 0, &mut Vec::new());
+        v.scroll_layer_to(frame, 0.0, at as f32);
+        assert_same(&shown, &cpu(&mut v), 1, &format!("the frame at {at}"));
+    }
+    assert!(scrolled.is_empty(), "{scrolled:?}");
+}
+
+/// A scrollable box (x 20..220, y 20..170) with a sticky header between a band and a long
+/// gradient with text, above a long page.
+const BOX_STICKY_PAGE: &str = "<!doctype html><body style='margin:0'>\
+    <div style='overflow:auto;margin:20px;width:200px;height:150px;background:#eef'>\
+    <p>above</p><div style='position:sticky;top:0;height:30px;background:#c33'>head</div>\
+    <div style='height:700px;background:linear-gradient(#fc3,#36c)'><p>one</p><p>two</p>\
+    </div></div><div style='height:2000px;background:linear-gradient(#fcf,#9f9)'></div></body>";
+
+#[test]
+fn a_box_with_a_sticky_header_scrolls_on_the_compositor() {
+    let mut v = view(320, 260, 1.0, BOX_STICKY_PAGE);
+    let (t, commit, _) = thread_for(&mut v);
+    let scene = commit.scene.clone();
+    assert_eq!(scene.plan().mode, Mode::Threaded);
+    let layers: Vec<_> = (0..scene.plan().layers.len())
+        .filter(|&i| !scene.scroll_chain(i).is_empty())
+        .collect();
+    assert!(
+        layers
+            .iter()
+            .any(|&i| !scene.plan().layers[i].stickies.is_empty()),
+        "the header is a layer in the box's"
+    );
+    let node = scene.scroll_chain(layers[0])[0].node;
+    t.commit(commit);
+    let mut scrolled = Vec::new();
+    let first = complete_frame(&t, 0, &mut scrolled);
+    assert_same(&first, &cpu(&mut v), 1, "first frame");
+    let mut at = 0;
+    for dy in [10, 30, 100] {
+        at += dy;
+        t.wheel_at(100, 100, dy);
+        assert_eq!(box_scrolled_to(&t), (node, (0, at)));
+        t.redraw();
+        let shown = complete_frame(&t, 0, &mut Vec::new());
+        v.scroll_layer_to(node, 0.0, at as f32);
+        assert_same(&shown, &cpu(&mut v), 1, &format!("the box at {at}"));
+    }
+    assert!(scrolled.is_empty(), "{scrolled:?}");
+}
+
 #[test]
 fn a_smooth_wheel_over_a_scroll_layer_glides_the_box() {
     let mut v = view(320, 240, 1.0, BOX_PAGE);
@@ -1750,6 +1964,47 @@ fn a_smooth_wheel_over_a_scroll_layer_glides_the_box() {
         last = box_scrolled(&t).1;
         assert!(last <= 190, "{last}");
     }
+}
+
+#[test]
+fn scroll_keys_for_a_focused_element_in_a_box_glide_the_box_then_the_page() {
+    let mut v = view(320, 240, 1.0, BOX_PAGE);
+    let (t, commit, _) = thread_for(&mut v);
+    let scene = commit.scene.clone();
+    let layer = (0..scene.plan().layers.len())
+        .find_map(|i| scene.scroll_layer(i))
+        .expect("a scroll layer");
+    let (node, max) = (layer.node, scene.scroll_box_max(layer).1);
+    t.commit(commit);
+    complete_frame(&t, 0, &mut Vec::new());
+    // The box glides by a line, step by step.
+    t.key_scroll_box(node, 40, true);
+    let mut steps = Vec::new();
+    while steps.last() != Some(&40) {
+        let (n, y, _) = box_scrolled(&t);
+        assert_eq!(n, node);
+        steps.push(y);
+    }
+    assert!(steps.windows(2).all(|w| w[0] < w[1]), "{steps:?}");
+    // End goes to the box's end and no further.
+    t.key_scroll_box(node, 1_000_000, false);
+    while box_scrolled(&t).1 != max {}
+    t.key_scroll_box(node, 1_000_000, false);
+    // At its end a line goes on to the page, which glides there.
+    t.key_scroll_box(node, 40, true);
+    let to = loop {
+        match next_event(&t) {
+            CompositorEvent::Scrolled { scroll_y, .. } if scroll_y == 40 => break scroll_y,
+            CompositorEvent::BoxScrolled { scroll_y, .. } => assert_eq!(scroll_y, max),
+            CompositorEvent::Failed(e) => panic!("{e}"),
+            _ => {}
+        }
+    };
+    assert_eq!(to, 40);
+    // A box the scene does not have moves nothing.
+    t.key_scroll_box(lode_gpu::NodeId::alias(9_999), 40, true);
+    t.redraw();
+    complete_frame(&t, 40, &mut Vec::new());
 }
 
 #[test]

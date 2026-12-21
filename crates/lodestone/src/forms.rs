@@ -148,6 +148,11 @@ pub(crate) fn focusable_control(doc: &Document, node: NodeId) -> bool {
 }
 
 /// How `node` reacts to input, `None` for a disabled control or one that takes none.
+/// Whether the focused element `node` is a form control that takes keys of its own.
+pub(crate) fn takes_keys(doc: &Document, node: NodeId) -> bool {
+    classify(doc, node).is_some()
+}
+
 fn classify(doc: &Document, node: NodeId) -> Option<Control> {
     let d = doc.element(node)?;
     if !focusable_control(doc, node) {

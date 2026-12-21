@@ -147,14 +147,28 @@ of M5.
   "Scrollable boxes") and hands every other one to the view, since the page does not scroll
   sideways on the compositor.
 - **Scroll keys**: `PaintSnapshot::key_page` is `Some(page)` when the page scrolls on the
-  compositor, nothing has focus, the document is not in design mode and no script listener may
+  compositor, the keys would scroll only the page (nothing has focus, or what has it is no form
+  control, `<summary>` or editable element and is in no box the user can scroll vertically, a
+  link focused by a click, say: `Page::keys_reach`), the document is not in design mode and no
+  script listener may
   cancel `keydown` or `keypress` (as for `wheel`, with the `onkeydown` and `onkeypress`
   attributes). The shell then sends ArrowUp and ArrowDown (40 px), PageUp, PageDown and Space
   (`page`, 90% of the viewport), Home and End to the thread as glides
   (`CompositorThread::smooth_scroll_by`), and the view never sees them. A view on its worker may
   not have painted the input the window posted last (a click that focused a field): the shell
   counts the inputs it posts, and the commit carries the count the view had taken, so keys go to
-  the thread only when the two agree.
+  the thread only when the two agree. With such an element focused in a box the user scrolls,
+  `PaintSnapshot::key_box` names the innermost box's scroll layer and its `page` (90% of the
+  box) when every box around the element that the keys would scroll is a scroll layer
+  (`Page::compositor_key_box`; a focused link or `tabindex` element no longer keeps its box off
+  the compositor, only a control or editable element does, for its caret). The shell sends the
+  keys to `CompositorThread::key_scroll_box`: the first box from it outwards that can move
+  glides (as a smooth wheel over it would; what it cannot take is dropped) and past their ends
+  the page glides; Home and End move only that box. With a frame's document focused (an
+  element of it or the document a press focused), the keys go to the innermost of its boxes
+  around the element, else to the frame's own scroll layer, by the same rules in that document
+  (`FrameDoc::compositor_key_box`; a listener of the frame's own context that may cancel
+  `keydown` or `keypress` keeps them on the view, since the frame's context gets its keys).
 - **The scrollbar thumb**: the shell's overlay scrollbars would make every long page depend on
   the offset. When the viewport's bar (the last one painted) is unclipped and has a transparent
   track, `PaintSnapshot::thumb` names its items and how far it moves per pixel of scroll. The
@@ -346,17 +360,47 @@ the compositor thread scrolls most of them itself.
   keeps a scroll group that paints nothing when a box inside can be hit (an empty wrapper used
   to drop the hits of everything in it).
 - **Frames**: an `<iframe>` whose document can scroll is a scroll layer too
-  (`FrameSet::scroll_layer`): a local document with no frames, no snapping, no sticky or
-  `content-visibility: auto` box and no bars, whose boxes that take wheels can each be a scroll
-  layer inside it (`FrameDoc::inner_layers`: none keeps a wheel it cannot use, has a `local`
-  background or holds the focused element), in no box of the page that takes wheels (the
-  thread passes what the frame does not take on to the page). Those boxes are painted
+  (`FrameSet::scroll_layer`): a local document with no snapping, no
+  `content-visibility: auto` box and only sticky boxes the compositor can move (below), whose boxes and frames that take wheels can each be a scroll
+  layer inside it (`FrameDoc::inner_layers`: no box keeps a wheel it cannot use, has a `local`
+  background, holds the focused element or scrolls around a frame, with scrollbars on every
+  box's bars can follow its groups, `BarTree::bars_follow`, and every frame that may take a
+  wheel, `FrameDoc::may_take_wheels`, is a scroll layer itself, by the same rule), in no box of the page that takes wheels (the thread
+  passes what the frame does not take on to the page). With scrollbars on, the frame's own
+  bars are the last items of its list (`FrameContent::overlay`): `push_frame` paints them
+  after the frame's scroll group, where the frame's offset puts them, so they stay in place
+  while the thread scrolls the document and the view paints them again when it adopts the
+  offset; its boxes' bars are painted in the groups around them as the page's are
+  (`BarTree::bar_scrolls` over the frame's tree), and the frame's bar hit test moves the
+  point into their coordinates (`Bar::moved`). Those boxes are painted
   unscrolled in scroll groups of their own inside the frame's (`FrameSet::set_layers`, after
-  the page chose its layers), named by aliases (`NodeId::alias`) that stay with them, and
-  `View::scroll_layer_to` with an alias scrolls the box (`FrameSet::scroll_inner_to`). A
+  the page chose its layers, down through the frames inside), named by aliases
+  (`NodeId::alias`, from one counter for every document) that stay with them, and
+  `View::scroll_layer_to` with an alias scrolls the box or the nested frame's document
+  (`FrameSet::scroll_inner_to`, at any depth; the documents around it paint again). A
   document with such groups is moved to its place item by item (`translated_item`) rather than
   in a translate group, which a scroll layer cannot be inside; one with an item that cannot be
   moved (a clip path, a mask) keeps the group, and the compositor paints it as content.
+- **Sticky boxes in scroll groups**: a frame's document with viewport-sticky boxes is painted
+  as on the page (`viewport_for_compositor`: sticky groups at their place in flow) when it is a
+  scroll layer (`FrameDoc::sticky_layers`: none around a nested frame, a scroll container or
+  the focused element, none placed sideways while the document scrolls sideways). A sticky box
+  whose scrollport is a scroll layer's container, on the page or in a frame, is painted the
+  same way (`viewport_for_compositor_in`): its `StickyShift` is taken at the container's
+  offset, from the container's unscrolled padding box. `Page::scroll_layers` and
+  `FrameDoc::inner_layers` keep a container off the compositor only for the sticky boxes in it
+  that cannot be moved so (`scroller_stickies`: in a transformed, filtered or fixed box below
+  it, nested too deep, placed sideways in a box that scrolls sideways, or around a container,
+  whose bars and wheel regions are placed for the page's offset). The rasterizer and the hit map place a sticky group inside
+  a scroll group for that group's offset, less what the sticky groups around it inside it
+  moved (`sticky_base`, `HitMap::hit_sticky`), not the page's. The plan cuts such a group out
+  of its scroll layer as a scroll layer of its own whose `stickies` name it: the compositor
+  moves it by the box's offset less the group's shift for that offset (`box_sticky_shift`).
+  Only translations, clips that span every row and sticky groups may be open between the
+  scroll group and the sticky group (the frame's document sits in a translation); a sticky
+  group in a scroll group that is content stays content. Layer ranges may now start and end
+  inside translations: `RasterScope::opens` applies a translating `PushTransform` as it does
+  clips, and `Scene::whole_items` closes it.
   `push_frame` paints its document unscrolled in a `PushScroll` group right inside the content
   box's clip, with the content box as the port and the document's scroll offset and range, and
   `View::scroll_layer_to` with the iframe element scrolls the frame's document. The frame's

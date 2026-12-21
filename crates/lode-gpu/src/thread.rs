@@ -157,6 +157,11 @@ enum Msg {
         smooth: bool,
     },
     Glide(i32),
+    KeyBox {
+        node: NodeId,
+        dy: i32,
+        chain: bool,
+    },
     Resize(u32, u32),
     Redraw,
     Tiles(Vec<RasteredTile>),
@@ -463,6 +468,16 @@ impl CompositorThread {
         let _ = self.tx.send(Msg::Glide(dy));
     }
 
+    /// Glides the scroll layer of box `node` by `dy` device px over [`SMOOTH_SCROLL`] (from
+    /// where a glide of it under way is going), if the last commit allows the thread to
+    /// scroll: a scroll key for a focused element in that box (`PaintSnapshot::key_box`).
+    /// With `chain`, a box at its end hands the key to the boxes around it and the page, as a
+    /// wheel over it does (ArrowDown, PageDown); without, only that box moves (Home, End).
+    /// Nothing moves when the scene has no such layer.
+    pub fn key_scroll_box(&self, node: NodeId, dy: i32, chain: bool) {
+        let _ = self.tx.send(Msg::KeyBox { node, dy, chain });
+    }
+
     /// The output's new size in device px.
     pub fn resize(&self, width: u32, height: u32) {
         let _ = self.tx.send(Msg::Resize(width, height));
@@ -614,6 +629,7 @@ impl State {
                         smooth,
                     } => draw |= self.wheel_at(x, y, (dx, dy), smooth),
                     Msg::Glide(dy) => self.glide_by(dy),
+                    Msg::KeyBox { node, dy, chain } => draw |= self.key_box(node, dy, chain),
                     Msg::Resize(w, h) => {
                         self.size = (w, h);
                         if let Output::Window(surface) = &mut self.output {
@@ -879,6 +895,59 @@ impl State {
             return self.page_wheel(x, y, (0, dy), smooth, over_box) | moved;
         }
         self.page_wheel(x, y, (dx, dy), smooth, over_box)
+    }
+
+    /// A scroll key for the scroll layer of box `node` ([`CompositorThread::key_scroll_box`]):
+    /// the first box from it outwards that can move glides there (what it cannot take is
+    /// dropped), and past the ends of all of them the page glides, with `chain`; whether an
+    /// offset changed.
+    fn key_box(&mut self, node: NodeId, dy: i32, chain: bool) -> bool {
+        if self.limit.is_none() {
+            return false;
+        }
+        let Some(scene) = self.compositor.scene().cloned() else {
+            return false;
+        };
+        let Some(layer) = (0..scene.plan().layers.len())
+            .find(|&i| scene.scroll_chain(i).last().is_some_and(|b| b.node == node))
+        else {
+            return false;
+        };
+        let mut moved = false;
+        for box_ in scene.scroll_chain(layer).iter().rev() {
+            if self.box_glide.is_some_and(|b| b.node != box_.node) {
+                moved |= self.finish_box_glide();
+            }
+            let now = scene.scroll_box_offset(box_, &self.boxes);
+            let from = self.box_glide.map_or(now, |b| b.to());
+            let (_, max_y) = scene.scroll_box_max(box_);
+            let to = from.1.saturating_add(dy).clamp(0, max_y);
+            if to != from.1 {
+                let start = Instant::now();
+                self.box_glide = Some(BoxGlide {
+                    node: box_.node,
+                    x: Glide {
+                        from: now.0,
+                        to: from.0,
+                        start,
+                    },
+                    y: Glide {
+                        from: now.1,
+                        to,
+                        start,
+                    },
+                    last: now,
+                });
+                return moved;
+            }
+            if !chain || !box_.chain {
+                return moved;
+            }
+        }
+        if scene.threaded() {
+            self.glide_by(dy);
+        }
+        moved
     }
 
     /// The page's part of [`wheel_at`](Self::wheel_at): scrolls unless the pointer is

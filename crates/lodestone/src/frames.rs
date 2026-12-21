@@ -545,13 +545,15 @@ pub(crate) struct BlockedUrls {
     pub sheets: Vec<Url>,
 }
 
+/// The last [`NodeId::alias`] handed to a scroll container or a nested frame of a frame's
+/// document that is a scroll layer of its own (see [`FrameSet::set_layers`]); one counter for
+/// every document, so that no two layers of a page share one.
+static LAST_ALIAS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// The nested documents of the iframes of one document, by iframe element.
 #[derive(Default)]
 pub(crate) struct FrameSet {
     slots: HashMap<NodeId, Slot>,
-    /// The next [`NodeId::alias`] handed to a scroll container of a frame's document that is
-    /// a scroll layer of its own (see [`FrameSet::set_layers`]).
-    next_alias: u32,
     /// A frame's document was styled and laid out since the last synchronisation.
     laid_out: bool,
     /// A frame document (at any depth) has running transitions or queued transition events, as
@@ -830,6 +832,10 @@ pub(crate) struct FrameDoc {
     /// frame's document is a scroll layer of the page ([`FrameSet::set_layers`]), with the
     /// alias that names each in the page's list.
     layered: HashMap<NodeId, NodeId>,
+    /// The page or the frame around paints this document in a scroll group of its own
+    /// ([`FrameSet::set_layers`]): its sticky boxes are painted in sticky groups that move
+    /// with that group's offset ([`lode_layout::viewport_for_compositor`]).
+    as_layer: bool,
     /// An author sheet has a rule that mentions `:hover` or `:active`: only then is the
     /// pointer's position stored in the document (and restyles the frame).
     pointer_rules: bool,
@@ -849,6 +855,9 @@ pub(crate) struct FrameDoc {
     /// The frame's bars, in the frame's document coordinates; their items are the last items
     /// of `list`, so they paint above the frame's content.
     bars: Vec<crate::scrollbar::Bar>,
+    /// How many of the last items of `list` paint the frame's viewport bars
+    /// ([`lode_paint::FrameContent::overlay`]).
+    overlay: usize,
     /// The text selection of the frame's document (see the `selection` module); only one
     /// document of the page and its frames has one.
     selection: Option<Selection>,
@@ -973,6 +982,14 @@ impl FrameSet {
         self.slots.keys().copied()
     }
 
+    /// Whether a wheel over the iframe `node` could stop in its document
+    /// ([`FrameDoc::may_take_wheels`]); a frame in another process may.
+    fn may_take_wheels(&self, node: NodeId) -> bool {
+        self.slots.get(&node).is_some_and(|slot| {
+            slot.remote.is_some() || slot.doc.as_ref().is_some_and(|d| d.may_take_wheels())
+        })
+    }
+
     /// The focused element of a frame's document (the innermost has it) and the iframes from
     /// the page down to that document.
     pub(crate) fn focused_position(&self) -> Option<(Vec<NodeId>, NodeId)> {
@@ -1049,6 +1066,26 @@ impl FrameSet {
     }
 
     /// The frame document at `path` (the iframes from the page down).
+    /// The scroll layer the scroll keys move on a compositor with the frame document at `path`
+    /// focused (an element of it, or the document a press focused), and the CSS px of
+    /// PageDown there ([`FrameDoc::compositor_key_box`]). `own` is the scroll layer node of the
+    /// frame at `path[0]` (`None`: it is no scroll layer, and neither is anything in it).
+    pub(crate) fn compositor_key_box(
+        &self,
+        path: &[NodeId],
+        own: Option<NodeId>,
+    ) -> Option<(NodeId, f32)> {
+        let (first, rest) = path.split_first()?;
+        let doc = self.slots.get(first)?.doc.as_deref()?;
+        let own = own?;
+        match rest.first() {
+            None => doc.compositor_key_box(own),
+            Some(inner) => doc
+                .frames
+                .compositor_key_box(rest, doc.layered.get(inner).copied()),
+        }
+    }
+
     pub(crate) fn frame_at(&self, path: &[NodeId]) -> Option<&FrameDoc> {
         let (first, rest) = path.split_first()?;
         let slot = self.slots.get(first)?;
@@ -2372,6 +2409,7 @@ impl FrameSet {
                             },
                             scroll_x: 0.,
                             scroll_y: 0.,
+                            overlay: 0,
                         },
                     ));
                 }
@@ -2383,6 +2421,7 @@ impl FrameSet {
                         background: d.list.background,
                         scroll_x: d.scroll_x,
                         scroll_y: d.scroll_y,
+                        overlay: d.overlay,
                     },
                 ))
             })
@@ -2523,10 +2562,11 @@ impl FrameSet {
     /// The document of the iframe `node` as a scroll layer for a compositor to scroll (the
     /// page paints it unscrolled in a [`lode_paint::DisplayItem::PushScroll`] group, see
     /// `Page::scroll_layers`): a local document that can scroll and in which a wheel scrolls
-    /// what [`FrameSet::wheel`] would. That rules out a frame with frames inside, with scroll
-    /// snapping, with sticky or `content-visibility: auto` boxes (placed for its scroll
-    /// offset), with bars (painted where its scroll offset puts them) and with a container
-    /// that takes wheels but cannot be a scroll layer inside it ([`FrameDoc::inner_layers`]).
+    /// what [`FrameSet::wheel`] would. That rules out a frame with scroll snapping, with
+    /// sticky boxes a compositor cannot move ([`FrameDoc::sticky_layers`]) and with a
+    /// container that takes wheels but cannot be a scroll layer inside it
+    /// ([`FrameDoc::inner_layers`]). The frame's own bars are painted outside the scroll group
+    /// ([`lode_paint::FrameContent::overlay`]), its containers' in the groups around them.
     /// The port is left for the paint to fill.
     pub(crate) fn scroll_layer(&self, node: NodeId) -> Option<lode_paint::ScrollLayer> {
         let slot = self.slots.get(&node)?;
@@ -2538,9 +2578,7 @@ impl FrameSet {
         let usable = (max_x > 0.0 || max_y > 0.0)
             && d.scroll_x.is_finite()
             && d.scroll_y.is_finite()
-            && d.frames.is_empty()
-            && !d.has_viewport_effects
-            && d.bars.is_empty()
+            && d.sticky_layers()
             && !d.snaps.snaps_viewport()
             && d.snaps.container_nodes().next().is_none()
             && d.inner_layers().is_some();
@@ -2558,59 +2596,77 @@ impl FrameSet {
     }
 
     /// The page made the documents of the iframes `layered` scroll layers ([`FrameSet::
-    /// scroll_layer`]): their scroll containers that take wheels are painted in scroll groups
-    /// of their own, named by aliases ([`NodeId::alias`]) that stay with them while they do,
-    /// and the other frames paint theirs scrolled again. The frames whose list changes paint
-    /// again.
-    pub(crate) fn set_layers(&mut self, layered: &HashSet<NodeId>) {
-        let mut next = self.next_alias;
+    /// scroll_layer`]): their scroll containers that take wheels and the frames in them that
+    /// can be scroll layers ([`FrameDoc::inner_layers`]) are painted in scroll groups of their
+    /// own, named by aliases ([`NodeId::alias`]) that stay with them while they do, at every
+    /// depth, and the other frames paint theirs scrolled again. The frames whose list changes
+    /// paint again. Returns whether any did.
+    pub(crate) fn set_layers(&mut self, layered: &HashSet<NodeId>) -> bool {
+        let mut changed = false;
         for (node, slot) in &mut self.slots {
             let Some(d) = slot.doc.as_mut() else {
                 continue;
             };
-            let want: HashMap<NodeId, NodeId> =
-                match layered.contains(node).then(|| d.inner_layers()).flatten() {
-                    Some(inner) => inner
-                        .into_iter()
-                        .map(|n| {
-                            let alias = d.layered.get(&n).copied().unwrap_or_else(|| {
-                                next = next.wrapping_add(1);
-                                NodeId::alias(next)
-                            });
-                            (n, alias)
-                        })
-                        .collect(),
-                    None => HashMap::new(),
-                };
-            if want != d.layered {
+            let inner = layered.contains(node).then(|| d.inner_layers()).flatten();
+            let want: HashMap<NodeId, NodeId> = match &inner {
+                Some(inner) => inner
+                    .iter()
+                    .map(|&n| {
+                        let alias = d.layered.get(&n).copied().unwrap_or_else(|| {
+                            NodeId::alias(
+                                LAST_ALIAS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
+                            )
+                        });
+                        (n, alias)
+                    })
+                    .collect(),
+                None => HashMap::new(),
+            };
+            let frames: HashSet<NodeId> = want
+                .keys()
+                .copied()
+                .filter(|n| !d.scrollers.contains_key(n))
+                .collect();
+            let deeper = d.frames.set_layers(&frames);
+            let as_layer = layered.contains(node);
+            if want != d.layered || deeper || as_layer != d.as_layer {
                 d.layered = want;
+                d.as_layer = as_layer;
                 d.stale = true;
                 d.rebuild_paint();
+                changed = true;
             }
         }
-        self.next_alias = next;
+        changed
     }
 
-    /// Scrolls the scroll container a frame's document paints in the scroll group named
-    /// `alias` ([`FrameSet::set_layers`]) to `(x, y)` (clamped; a non-finite axis keeps its
-    /// offset), as a compositor scrolled its scroll layer. Returns whether it moved.
+    /// Scrolls what a frame's document paints in the scroll group named `alias`
+    /// ([`FrameSet::set_layers`]), a scroll container or a nested frame's document at any
+    /// depth, to `(x, y)` (clamped; a non-finite axis keeps its offset), as a compositor
+    /// scrolled its scroll layer. Returns whether it moved.
     pub(crate) fn scroll_inner_to(&mut self, alias: NodeId, x: f32, y: f32) -> bool {
         for slot in self.slots.values_mut() {
             let Some(d) = slot.doc.as_mut() else {
                 continue;
             };
-            let Some((&n, _)) = d.layered.iter().find(|&(_, &a)| a == alias) else {
-                continue;
+            let moved = match d.layered.iter().find(|&(_, &a)| a == alias) {
+                Some((&n, _)) if d.scrollers.contains_key(&n) => {
+                    let before = d.offset(n);
+                    let x = if x.is_finite() { x } else { before.0 };
+                    let y = if y.is_finite() { y } else { before.1 };
+                    d.set_offset(n, (x, y)).is_some_and(|now| now != before)
+                }
+                Some((&n, _)) => d.frames.scroll_layer_to(n, x, y),
+                None => d.frames.scroll_inner_to(alias, x, y),
             };
-            let before = d.offset(n);
-            let x = if x.is_finite() { x } else { before.0 };
-            let y = if y.is_finite() { y } else { before.1 };
-            if d.set_offset(n, (x, y)).is_none_or(|now| now == before) {
+            if moved {
+                d.stale = true;
+                d.rebuild_paint();
+                return true;
+            }
+            if d.layered.values().any(|&a| a == alias) {
                 return false;
             }
-            d.stale = true;
-            d.rebuild_paint();
-            return true;
         }
         false
     }
@@ -3324,6 +3380,41 @@ impl FrameDoc {
         })
     }
 
+    /// The scroll layer the scroll keys move on a compositor with this document focused, whose
+    /// own scroll layer is `own`: that of the innermost box the user scrolls around its focused
+    /// element, else its own, when the element lets the keys through (no form control,
+    /// `<summary>` or editable element), every such box is a scroll layer in it, the document
+    /// is not in design mode and no listener of its context may cancel `keydown` or
+    /// `keypress`. With the CSS px of PageDown there.
+    fn compositor_key_box(&self, own: NodeId) -> Option<(NodeId, f32)> {
+        if self.document.design_mode()
+            || self
+                .script
+                .as_ref()
+                .is_some_and(|s| s.blocks_keys(&self.document))
+        {
+            return None;
+        }
+        if let Some(f) = self.document.focus()
+            && (crate::forms::takes_keys(&self.document, f)
+                || crate::details::is_summary_widget(&self.document, f)
+                || self.document.edit_host(f).is_some())
+        {
+            return None;
+        }
+        let chain = self.key_scroll_chain();
+        let layer = match chain.first() {
+            None => own,
+            Some(first) => {
+                if !chain.iter().all(|n| self.layered.contains_key(n)) {
+                    return None;
+                }
+                *self.layered.get(first)?
+            }
+        };
+        Some((layer, self.key_page_px(&chain)))
+    }
+
     /// The user-scrollable (vertically) containers around the focused element, innermost first.
     fn key_scroll_chain(&self) -> Vec<NodeId> {
         let Some(focus) = self.document.focus() else {
@@ -3796,7 +3887,7 @@ impl FrameDoc {
         let Some(sel) = self.selection else {
             return false;
         };
-        let region = self.hits.hit(x, y);
+        let region = self.hit_region(x, y);
         self.with_paint_tree(|tree| {
             selection::selection_contains(&self.document, &self.styles, tree, region, sel, x, y)
         })
@@ -3805,7 +3896,7 @@ impl FrameDoc {
     /// What a pointer at the painted point `(x, y)` of this frame selects (see
     /// [`selection::pick_selection`]).
     fn pick_selection(&self, x: f32, y: f32, exact: bool, clicks: u32) -> Option<Selection> {
-        let region = if exact { self.hits.hit(x, y) } else { None };
+        let region = if exact { self.hit_region(x, y) } else { None };
         self.with_paint_tree(|tree| {
             selection::pick_selection(
                 &self.document,
@@ -4143,12 +4234,14 @@ impl FrameDoc {
             path,
             stale: true,
             layered: HashMap::new(),
+            as_layer: false,
             pointer_rules,
             target_rules,
             restyle: false,
             dirty: crate::dirty::DirtySet::default(),
             show_scrollbars: env.show_scrollbars,
             bars: Vec::new(),
+            overlay: 0,
             selection: None,
             selection_marked: false,
             field_marked: None,
@@ -4668,15 +4761,32 @@ impl FrameDoc {
         let scrolled =
             (!offsets.is_empty()).then(|| lode_layout::apply_scroll(&self.layout, &offsets));
         let tree = scrolled.as_ref().unwrap_or(&self.layout);
-        let sticky = self.has_viewport_effects.then(|| {
-            let at = Point {
-                x: self.scroll_x,
-                y: self.scroll_y,
-            };
-            lode_layout::viewport_for_paint(tree, at)
-        });
+        let at = Point {
+            x: self.scroll_x,
+            y: self.scroll_y,
+        };
+        // In a scroll group of its own, the sticky boxes that follow the frame's scroll are
+        // painted in sticky groups the compositor moves with it.
+        let (sticky, shifts) = match (self.has_viewport_effects, self.as_layer) {
+            (false, _) => (None, HashMap::new()),
+            (true, true) => {
+                match lode_layout::viewport_for_compositor_in(tree, at, &|_| false, &|n| {
+                    layers.contains_key(&n)
+                }) {
+                    Some((t, shifts)) => (Some(t), shifts),
+                    None => (
+                        Some(lode_layout::viewport_for_paint(tree, at)),
+                        HashMap::new(),
+                    ),
+                }
+            }
+            (true, false) => (
+                Some(lode_layout::viewport_for_paint(tree, at)),
+                HashMap::new(),
+            ),
+        };
         let tree = sticky.as_ref().unwrap_or(tree);
-        (self.list, self.hits) = if layers.is_empty() {
+        (self.list, self.hits) = if layers.is_empty() && shifts.is_empty() {
             lode_paint::build_display_list_with_frames(
                 tree,
                 Some(&self.document),
@@ -4689,7 +4799,7 @@ impl FrameDoc {
                 Some(&self.document),
                 &self.images.backgrounds,
                 &self.frames.paint_map(),
-                &HashMap::new(),
+                &shifts,
                 &layers,
             )
         };
@@ -4705,10 +4815,15 @@ impl FrameDoc {
         } else {
             HashMap::new()
         };
-        let bars = self.compute_bars(&scroll_frames);
+        let bars = self.compute_bars(&scroll_frames, &layers);
+        let mut viewport_start = None;
         for b in &bars {
+            if b.owner.is_none() && viewport_start.is_none() {
+                viewport_start = Some(self.list.items.len());
+            }
             b.items(&mut self.list.items);
         }
+        self.overlay = viewport_start.map_or(0, |at| self.list.items.len() - at);
         self.bars = bars;
         self.stale = false;
     }
@@ -4717,11 +4832,56 @@ impl FrameDoc {
     /// document's own (see [`FrameSet::set_layers`]): `None` when one cannot, because it
     /// keeps a wheel it has no use for (`overscroll-behavior` with nothing to scroll), has a
     /// `background-attachment: local` layer, or holds the focused element (its caret is
-    /// placed by the tree). A box inside a transform is a layer too: the compositor paints the
-    /// frame's document as content then (`lode_gpu::plan`), and the view takes the wheels.
+    /// placed by the tree), or because a box inside it shows a bar its scroll groups cannot
+    /// carry ([`crate::scroll::BarTree::bars_follow`]). A box inside a transform is a layer
+    /// too: the compositor paints the frame's document as content then (`lode_gpu::plan`), and
+    /// the view takes the wheels.
     fn inner_layers(&self) -> Option<Vec<NodeId>> {
         let mut out = Vec::new();
         let focus = self.document.focus();
+        // The sticky boxes the rasterizer cannot place for their container's offset (see
+        // `Page::scroll_layers`).
+        let sticky: Vec<NodeId> = if self.has_viewport_effects {
+            lode_layout::scroller_stickies(&self.layout)
+                .into_iter()
+                .filter(|st| {
+                    !st.movable
+                        || (st.sideways
+                            && self
+                                .scrollers
+                                .get(&st.scroller)
+                                .is_some_and(|c| c.max_x() > 0.0))
+                        || self
+                            .scrollers
+                            .keys()
+                            .any(|&c| self.document.ancestors(c).any(|a| a == st.node))
+                })
+                .map(|st| st.node)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if self.show_scrollbars {
+            let none = HashMap::new();
+            let tree = crate::scroll::BarTree {
+                document: &self.document,
+                styles: &self.styles,
+                scrollers: &self.scrollers,
+                frames: &none,
+                layers: &HashMap::new(),
+            };
+            let shows = |c: &ScrollContainer| {
+                (c.user_x && (c.always_x || c.max_x() > 0.0))
+                    || (c.user_y && (c.always_y || c.max_y() > 0.0))
+            };
+            if self
+                .scrollers
+                .values()
+                .any(|c| shows(c) && !tree.bars_follow(c.node))
+            {
+                return None;
+            }
+        }
         for c in self.scrollers.values() {
             let scrolls = (c.user_x && c.max_x() > 0.0) || (c.user_y && c.max_y() > 0.0);
             let keeps = (c.user_x || c.user_y)
@@ -4744,18 +4904,82 @@ impl FrameDoc {
             if local || focused || !c.max_x().is_finite() || !c.max_y().is_finite() {
                 return None;
             }
+            // A frame or a sticky box the rasterizer cannot move inside is placed by the tree.
+            if self
+                .frames
+                .nodes()
+                .chain(sticky.iter().copied())
+                .any(|f| self.document.ancestors(f).any(|a| a == c.node))
+            {
+                return None;
+            }
             out.push(c.node);
+        }
+        // A frame inside that can be a scroll layer is one inside this document's; one that
+        // cannot but may take a wheel needs the view.
+        for f in self.frames.nodes() {
+            if self.frames.scroll_layer(f).is_some() {
+                out.push(f);
+            } else if self.frames.may_take_wheels(f) {
+                return None;
+            }
         }
         Some(out)
     }
 
-    /// The scroll groups of the containers in [`FrameDoc::layered`] at their offsets, by
-    /// container, for the paint.
+    /// The hit map's target at the document point `(x, y)`, its sticky groups moved for the
+    /// frame's scroll.
+    fn hit_region(&self, x: f32, y: f32) -> Option<lode_paint::HitRegion> {
+        self.hits.hit_sticky(x, y, self.scroll_y)
+    }
+
+    /// Whether the document's sticky boxes, if any, let it be a scroll layer: those that follow
+    /// its scroll can be moved by a compositor ([`lode_layout::compositor_sticky`]), with no
+    /// frame, scroll container or focused element inside (placed by the tree), and none placed
+    /// sideways while the document scrolls sideways. Those that follow a scroll container are
+    /// placed for its offset, or keep it off the compositor ([`FrameDoc::inner_layers`]).
+    /// `content-visibility: auto` boxes keep their contents in that paint.
+    fn sticky_layers(&self) -> bool {
+        if !self.has_viewport_effects {
+            return true;
+        }
+        if self.max_scroll_x() > 0.0 && lode_layout::sideways_sticky(&self.layout) {
+            return false;
+        }
+        let focus = self.document.focus();
+        let placed = |n: NodeId| {
+            self.frames.slots.contains_key(&n)
+                || self.scrollers.contains_key(&n)
+                || focus == Some(n)
+        };
+        lode_layout::compositor_sticky(&self.layout, &placed)
+    }
+
+    /// Whether a wheel over this document could scroll something in it (its own scroll, a
+    /// container or a frame inside) or stop there.
+    fn may_take_wheels(&self) -> bool {
+        self.max_scroll() > 0.0
+            || self.max_scroll_x() > 0.0
+            || self.scrollers.values().any(|c| c.user_x || c.user_y)
+            || self.frames.nodes().any(|f| self.frames.may_take_wheels(f))
+    }
+
+    /// The scroll groups of the containers and frames in [`FrameDoc::layered`] at their
+    /// offsets, by container or iframe element, for the paint.
     fn layers(&self) -> HashMap<NodeId, lode_paint::ScrollLayer> {
         self.layered
             .iter()
             .filter_map(|(&n, &alias)| {
-                let c = self.scrollers.get(&n)?;
+                let Some(c) = self.scrollers.get(&n) else {
+                    let layer = self.frames.scroll_layer(n)?;
+                    return Some((
+                        n,
+                        lode_paint::ScrollLayer {
+                            node: alias,
+                            ..layer
+                        },
+                    ));
+                };
                 let (x, y) = c.clamp(self.offset(n));
                 Some((
                     n,
@@ -4783,6 +5007,7 @@ impl FrameDoc {
     fn compute_bars(
         &self,
         scroll_frames: &HashMap<NodeId, ScrollFrame>,
+        layers: &HashMap<NodeId, lode_paint::ScrollLayer>,
     ) -> Vec<crate::scrollbar::Bar> {
         use crate::scrollbar::{Bar, MAX_SCROLLBAR_BOXES, Place, colors, make_bar, thickness_of};
         let mut bars: Vec<Bar> = Vec::new();
@@ -4806,18 +5031,34 @@ impl FrameDoc {
             let show_y = c.user_y && (c.always_y || c.max_y() > 0.0);
             let show_x = c.user_x && (c.always_x || c.max_x() > 0.0);
             let (ox, oy) = self.offset(*node);
+            // In the scroll layers inside the frame's document, the bars are painted in their
+            // groups, as the page's are.
+            let (scrolls, clip) = if layers.is_empty() {
+                (Default::default(), f.clip)
+            } else {
+                crate::scroll::BarTree {
+                    document: &self.document,
+                    styles: &self.styles,
+                    scrollers: &self.scrollers,
+                    frames: scroll_frames,
+                    layers,
+                }
+                .bar_scrolls(*node)
+                .unwrap_or((Default::default(), f.clip))
+            };
             let at = Place {
                 owner: Some(*node),
                 port: f.port,
-                clip: f.clip,
+                clip,
                 thickness,
                 colors: colors(style.scrollbar_color),
             };
+            let with = |b: Bar| Bar { scrolls, ..b };
             if show_y {
-                bars.extend(make_bar(&at, true, show_x, oy, c.max_y()));
+                bars.extend(make_bar(&at, true, show_x, oy, c.max_y()).map(with));
             }
             if show_x {
-                bars.extend(make_bar(&at, false, show_y, ox, c.max_x()));
+                bars.extend(make_bar(&at, false, show_y, ox, c.max_x()).map(with));
             }
         }
         // The viewport, on top of everything.
@@ -4868,7 +5109,7 @@ impl FrameDoc {
         // A container's bar is only hit where the container's content is what is visible under
         // the point (the page's rule): the bar of a container hidden behind a later sibling or
         // clipped away does not take a press.
-        let under = self.hits.hit(x, y).map(|r| {
+        let under = self.hit_region(x, y).map(|r| {
             let mut node = Some(r.node);
             while let Some(n) = node {
                 if self.document.element(n).is_some() {
@@ -4879,6 +5120,8 @@ impl FrameDoc {
             Vec::new()
         });
         self.bars.iter().rev().find_map(|b| {
+            // The point where the scroll layers the bar is in are not scrolled.
+            let (x, y) = (x + b.moved().0, y + b.moved().1);
             if !crate::scrollbar::contains(b.track, x, y) {
                 return None;
             }
@@ -4898,7 +5141,7 @@ impl FrameDoc {
     /// when the point is inside one).
     fn hit_at(&self, x: f32, y: f32, depth: usize) -> Option<FrameHit> {
         let doc = &self.document;
-        let region = self.hits.hit(x, y);
+        let region = self.hit_region(x, y);
         let (mut node, mut local) = match &region {
             Some(r) => (Some(r.node), (r.point.x - r.rect.x, r.point.y - r.rect.y)),
             None => (None, (0.0, 0.0)),
@@ -5127,7 +5370,7 @@ impl FrameDoc {
 
     /// The element under the document point and the point in its box, for nested frames.
     fn hit_node(&self, x: f32, y: f32) -> Option<(NodeId, (f32, f32))> {
-        let r = self.hits.hit(x, y)?;
+        let r = self.hit_region(x, y)?;
         let doc = &self.document;
         let mut node = Some(r.node);
         while let Some(n) = node {
