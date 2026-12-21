@@ -1,3 +1,5 @@
+![A dark crystal floating above a mountain valley at sunset](.github/pages/lodestone.webp)
+
 # Lodestone
 
 Lodestone is a new browser engine written in Rust. HTML and CSS parsing, the DOM, style
@@ -143,7 +145,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - The default shell and library run in a single process. On Linux, try
   `lode-shell --isolated --events --png page.png example.html` for a separate CPU renderer,
   a mandatory syscall filter and origin-restricted networking. With `--allow-network`,
-  add `--remote-frames` for direct cross-origin iframes in separate processes.
+  add `--remote-frames` for nested cross-origin iframes in separate processes (four slots total).
   Add `--gpu` for bitmap presentation in the parent. See the
   [limits and threat model](docs/design/RENDERER_ISOLATION.md) before use.
 - Loads are synchronous. Input: wheel scrolling and pointer events (hover, `:hover` / `:active`,

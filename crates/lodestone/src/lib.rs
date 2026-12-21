@@ -263,6 +263,8 @@ impl Engine {
             anim_now: None,
             windows: windows::WindowTree::new_tree(),
             frame_turn: 0,
+            outer_origins: None,
+            focus_exit: false,
             hidden: false,
             max_touch: 0,
             online: true,
@@ -1800,6 +1802,9 @@ impl PendingNavigation {
 
 /// One browsing context: a document, its session history and its viewport.
 pub struct View {
+    // Only set by the isolated host, before loading an inert embedding page.
+    outer_origins: Option<Vec<lode_net::Origin>>,
+    focus_exit: bool,
     engine_config: EngineConfig,
     /// The `now` of the running [`View::pump`], `None` outside one: the start time of the
     /// transitions a rendering update starts (see the `transitions` module).
@@ -4448,6 +4453,7 @@ impl View {
         let html_errors = parsed.errors.len();
         let title = document.title();
         let frame_env = frames::FrameEnv {
+            outer_origins: self.outer_origins.clone(),
             fetcher: self.net.fetcher.clone(),
             policy: self.net.policy.clone(),
             image_net: self.net.image_net(),

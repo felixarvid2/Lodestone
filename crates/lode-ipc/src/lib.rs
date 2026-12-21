@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, ErrorKind::InvalidData, Read, Write};
 
-const MAGIC: [u8; 4] = *b"LD\0\x02";
+const MAGIC: [u8; 4] = *b"LD\0\x03";
 pub const MAX_META: usize = 64 * 1024;
 pub const MAX_BODY: usize = 16 << 20;
 pub const MAX_PIXELS: usize = 16 << 20;
@@ -69,14 +69,28 @@ pub struct Surface {
     pub id: u64,
     pub url: String,
     pub sandbox: Option<String>,
+    /// CSS matrix linear terms. Translation is in parent device pixels.
+    pub linear: [f32; 4],
+    pub pointer: bool,
+    pub inert: bool,
     pub x: i32,
     pub y: i32,
     pub size: Size,
 }
 pub const MAX_SURFACES: usize = 4;
 impl Surface {
+    /// Inverse of the affine mapping used for both sampling and hit testing.
+    pub fn local(&self, x: f64, y: f64) -> (f64, f64) {
+        let [a, b, c, d] = self.linear.map(f64::from);
+        let (x, y) = (x - f64::from(self.x), y - f64::from(self.y));
+        let det = a * d - b * c;
+        ((d * x - c * y) / det, (a * y - b * x) / det)
+    }
     pub fn valid(&self) -> bool {
-        self.id != 0
+        let [a, b, c, d] = self.linear.map(f64::from);
+        self.linear.iter().all(|v| v.abs() <= 1.0e7)
+            && (a * d - b * c).abs() >= 1.0e-10
+            && self.id != 0
             && self.url.len() <= MAX_URL
             && self.sandbox.as_ref().is_none_or(|s| s.len() <= 512)
             && self.size.bytes().is_ok_and(|bytes| bytes <= 4 << 20)
@@ -88,6 +102,13 @@ impl Surface {
 #[serde(deny_unknown_fields)]
 pub enum Message {
     Survey,
+    SetFocus(Option<u64>),
+    Advance(bool),
+    QueryFocus,
+    Focused {
+        id: Option<u64>,
+        exit: bool,
+    },
     Surfaces(Vec<Surface>),
     Mask(u64),
     Exchange {
@@ -108,6 +129,8 @@ pub enum Message {
         local: bool,
         remote: bool,
         container: Option<Surface>,
+        // Outer origins only, before the immediate embedding origin.
+        ancestors: Vec<String>,
         scripts: bool,
         full: bool,
         events: bool,
@@ -149,10 +172,14 @@ impl Message {
                 local,
                 remote,
                 container,
+                ancestors,
                 ..
             } => {
                 size.bytes()?;
                 if (*remote && *local)
+                    || (!ancestors.is_empty() && container.is_none())
+                    || ancestors.len() >= MAX_SURFACES
+                    || ancestors.iter().any(|a| a.len() > MAX_URL)
                     || container
                         .as_ref()
                         .is_some_and(|s| *local || *remote || !s.valid() || s.size != *size)
@@ -174,8 +201,18 @@ impl Message {
                 }
             }
             _ if len != 0 => return Err(bad()),
+            Self::SetFocus(Some(0))
+            | Self::Mask(0)
+            | Self::Focused { id: Some(0), .. }
+            | Self::Focused {
+                id: Some(_),
+                exit: true,
+            } => return Err(bad()),
             Self::Surfaces(list)
-                if list.len() > MAX_SURFACES || list.iter().any(|s| !s.valid()) =>
+                if list.len() > MAX_SURFACES
+                    || list.iter().enumerate().any(|(i, s)| {
+                        !s.valid() || list[..i].iter().any(|prior| prior.id == s.id)
+                    }) =>
             {
                 return Err(bad());
             }
@@ -265,6 +302,9 @@ mod tests {
     fn bounded_surfaces_and_messages() {
         let mut s = Surface {
             id: 1,
+            pointer: true,
+            inert: false,
+            linear: [1., 0., 0., 1.],
             x: 0,
             y: 0,
             url: "https://child.example".into(),
@@ -281,9 +321,44 @@ mod tests {
                 .check(0)
                 .is_err()
         );
+        assert!(
+            Message::Surfaces(vec![s.clone(), s.clone()])
+                .check(0)
+                .is_err()
+        );
+        for command in [
+            Message::SetFocus(Some(0)),
+            Message::Mask(0),
+            Message::Focused {
+                id: Some(1),
+                exit: true,
+            },
+        ] {
+            assert!(command.check(0).is_err());
+        }
+        let open = |n| Message::Open {
+            url: "https://owner.example/".into(),
+            size: s.size,
+            local: false,
+            remote: false,
+            container: Some(s.clone()),
+            ancestors: vec!["https://top.example".into(); n],
+            scripts: false,
+            full: false,
+            events: false,
+            window: false,
+        };
+        assert!(open(MAX_SURFACES - 1).check(0).is_ok());
+        assert!(open(MAX_SURFACES).check(0).is_err());
         s.size.width += 1;
         assert!(!s.valid());
         s.size.width = 1;
+        s.linear = [1., 2., 2., 4.];
+        assert!(!s.valid());
+        s.linear = [f32::INFINITY, 0., 0., 1.];
+        assert!(!s.valid());
+        s.linear = [0., 1., -1., 0.];
+        assert_eq!(s.local(-10., 12.), (12., 10.));
         s.x = i32::MIN;
         assert!(!s.valid());
         for mail in [
@@ -355,6 +430,6 @@ mod tests {
             .bytes()
             .is_err()
         );
-        assert!(receive(&b"LD\0\x02\xff\xff\xff\xff"[..]).is_err());
+        assert!(receive(&b"LD\0\x03\xff\xff\xff\xff"[..]).is_err());
     }
 }

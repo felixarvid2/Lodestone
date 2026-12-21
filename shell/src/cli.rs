@@ -19,7 +19,7 @@ Options:
   --full-page     With --png: use the document height (capped at 16384)
   --isolated      Linux sandboxed renderer, one origin per process,
                   local UTF-8 HTML or same-origin GET with --allow-network
-  --remote-frames With --isolated --allow-network, run direct cross-origin HTTP(S)
+  --remote-frames With --isolated --allow-network, run nested cross-origin HTTP(S)
                   frames in separate renderers (up to four)
   --window        Open a window (default when --png is not given)
   --gpu           With --isolated: present checked bitmaps via wgpu (PNG or window).

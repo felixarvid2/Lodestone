@@ -106,6 +106,10 @@ pub(crate) fn tabindex(doc: &Document, node: NodeId) -> Option<i32> {
 
 /// Whether `node` is an element that can take focus.
 pub(crate) fn focusable(doc: &Document, node: NodeId) -> bool {
+    focusable_in(doc, node, false)
+}
+
+pub(crate) fn focusable_in(doc: &Document, node: NodeId, remote: bool) -> bool {
     if doc.inert(node)
         || doc.in_template_contents(node)
         || lode_dom::forms::is_disabled(doc, node)
@@ -118,9 +122,11 @@ pub(crate) fn focusable(doc: &Document, node: NodeId) -> bool {
     {
         return false;
     }
-    doc.element(node).is_some_and(|e| {
-        (e.name == "a" && e.attr("href").is_some()) || tabindex(doc, node).is_some()
-    }) || doc.edit_host(node) == Some(node)
+    remote
+        || doc.element(node).is_some_and(|e| {
+            (e.name == "a" && e.attr("href").is_some()) || tabindex(doc, node).is_some()
+        })
+        || doc.edit_host(node) == Some(node)
         || doc.is_associated(node)
         || crate::forms::focusable_control(doc, node)
         || crate::details::is_summary_widget(doc, node)
@@ -240,8 +246,9 @@ pub(crate) fn tab_candidate(
     node: NodeId,
     path: &[NodeId],
     out: &mut Vec<(Vec<NodeId>, NodeId, i32)>,
+    remote: bool,
 ) {
-    if out.len() >= MAX_FOCUSABLE || !focusable(doc, node) {
+    if out.len() >= MAX_FOCUSABLE || !focusable_in(doc, node, remote) {
         return;
     }
     let ti = tabindex(doc, node).unwrap_or(0);
@@ -565,18 +572,25 @@ impl View {
         false
     }
 
-    fn move_focus(&mut self, forward: bool) {
+    pub(crate) fn move_focus(&mut self, forward: bool) {
         let Some(page) = self.page.as_ref() else {
             return;
         };
         let seq = page.tab_stops();
-        if seq.is_empty() {
-            return;
-        }
         let len = seq.len();
         let at = self
             .focused_position()
             .and_then(|(path, node)| seq.iter().position(|s| s.path == path && s.node == node));
+        if self.outer_origins.is_some()
+            && (len == 0 || at.is_some_and(|i| if forward { i + 1 == len } else { i == 0 }))
+        {
+            self.set_focus(None, false);
+            self.focus_exit = true;
+            return;
+        }
+        if len == 0 {
+            return;
+        }
         let next = match (at, forward) {
             (Some(i), true) => (i + 1) % len,
             (Some(i), false) => (i + len - 1) % len,
@@ -599,7 +613,7 @@ impl View {
 
     /// Focuses a Tab stop, matching `:focus-visible`; a frame's document clears the page's
     /// and every other frame's focus.
-    fn focus_stop(&mut self, stop: &TabStop) {
+    pub(crate) fn focus_stop(&mut self, stop: &TabStop) {
         if stop.path.is_empty() {
             self.set_focus(Some(stop.node), true);
             return;

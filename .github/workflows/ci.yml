@@ -254,6 +254,8 @@ jobs:
       - run: cargo build --locked --release -p lode-webdriver
       - name: Exercise local search, forms and archived navigation through the View
         run: python -B tests/sites/workflows.py target/release/lode-webdriver
+      - name: Exercise keyboard, scrolling and visible targets on 100 pages
+        run: python -B tests/sites/interactions.py target/release/lode-webdriver
       - name: Replay 100 pages and check per-page results
         run: python -B tests/sites/run.py target/release/lode-webdriver
       - uses: actions/upload-artifact@v4

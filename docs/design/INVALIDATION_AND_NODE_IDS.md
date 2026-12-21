@@ -568,6 +568,23 @@ recomputes markers and generated edges, and checks the contents of each
 ordinary child before accepting it. Failure restores the counters and splits
 the sequence for independent reuse. Mixed inline runs can still fall back.
 
+**Step 7, moving mixed runs and nested blocks.** A standalone paragraph
+with 2 to 64 inline items can use the existing exact container key. A
+self-contained normal-flow block with no incoming floats can use a local
+vertical origin even when the simple key is insufficient. Cold and warm
+layout both use that origin before translating the result. The bounded
+subtree walk rejects escaping floats, out-of-flow markers, positioned
+descendants, vertical and multicolumn layout and unsupported box types.
+The same limits on work, items, fragments, text and memory apply.
+A failed eligibility check still allows exact-position reuse or fresh layout.
+
+The `moved_mixed_runs_and_decorated_subtrees_skip_reflow` differential test
+moves 32 mixed paragraphs and 32 decorated nested sections by changing a
+header's fractional height. The measured number of blocks laid out fell
+from 67 to 3 per repeated move. This measures work, not elapsed time. The
+test allows at most five after warm-up, compares against fresh layout and
+also edits text and the widths of atomic inlines to exercise invalidation.
+
 ## 6. Risks
 
 - **Stale caches** are the main correctness risk of incremental work. Mitigation: differential

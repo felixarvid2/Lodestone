@@ -189,6 +189,13 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(text, str) or not text or len(text.encode("utf-8")) > 256:
                     invalid("expected 1 to 256 bytes of text")
                 return session.call("text", text=text)
+            if cmd == "lode/wheel":
+                delta = body.get("delta")
+                if type(delta) is not int or not -600 <= delta <= 600:
+                    invalid("expected an integer wheel delta within one viewport")
+                return session.call("wheel", delta=delta)
+            if cmd == "lode/tab":
+                return session.call("tab")
             if cmd == "lode/enter":
                 return session.call("enter")
             if cmd in ("execute/sync", "execute/async"):

@@ -2848,15 +2848,17 @@ Next, in order (the milestone each item serves in brackets):
 1. Extend WebDriver coverage to more WPT directories and track full-suite results (W1).
    Investigate the Boa failures recorded in the Test262 baseline.
 2. Step 7 of [design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md):
-   incremental relayout for nested subtrees and moved boxes beyond plain containers and text (M5).
+   moved mixed runs and nested decorated blocks now reuse normal-flow layout.
+   Extend coverage to more formatting contexts where measurements justify it.
 3. Review and extend the [isolated Linux renderer](design/RENDERER_ISOLATION.md)
-   (phase F, D12). Direct cross-origin frames, bounded messaging and GPU bitmap presentation
-   are opt-in. Nested remote frames, transforms and full focus handling remain open. The wgpu compositor
+   (phase F, D12). Nested cross-origin slots, affine transforms, Tab traversal,
+   bounded messaging and GPU bitmap presentation are opt-in. Script-initiated
+   cross-process focus and pointer capture remain open. The wgpu compositor
    with off-thread scrolling (phase E, D13) is in place for M5: tiles composited on the GPU,
    presented in the shell's window and scrolled on a compositor thread, which scrolls every
    corpus page with somewhere to scroll while the main thread is held (the M5 exit check, see
-   [design/GPU_COMPOSITOR.md](design/GPU_COMPOSITOR.md); display rate is still to be confirmed
-   on a machine with a hardware GPU). CSS animations and compositor sampling are in place.
+   [design/GPU_COMPOSITOR.md](design/GPU_COMPOSITOR.md); on an integrated Intel GPU every
+   frame arrives within 1/60 s at 1280 × 800 and at 390 × 844 @3, so the check is met there). CSS animations and compositor sampling are in place.
 4. Reach 80 percent usable on the [100 archived pages](../tests/sites/) and deliver inline SVG
    (M5). The automated proxy reached 100/100. CI also runs four workflows for local search,
    form validation and navigation. Manual usability checks remain open. The progress site

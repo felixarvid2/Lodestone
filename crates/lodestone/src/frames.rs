@@ -259,6 +259,7 @@ pub const MAX_FRAME_FETCHES_IN_FLIGHT: usize = 4;
 /// What the page's frames need from the view, fixed for a page.
 #[derive(Clone)]
 pub(crate) struct FrameEnv {
+    pub outer_origins: Option<Vec<lode_net::Origin>>,
     pub fetcher: Option<Arc<dyn Fetcher>>,
     /// The embedder's resource policy, before any CSP.
     pub policy: Option<Arc<dyn ResourcePolicy>>,
@@ -2278,7 +2279,11 @@ impl FrameSet {
             };
             match path.split_first() {
                 Some((first, rest)) if first == iframe && rest.is_empty() => {
-                    let target = crate::keyboard::focus_target(&frame.document, node);
+                    let target = if frame.frames.is_remote(node) {
+                        crate::keyboard::focusable_in(&frame.document, node, true).then_some(node)
+                    } else {
+                        crate::keyboard::focus_target(&frame.document, node)
+                    };
                     changed |= frame.set_focus(target, visible);
                     changed |= frame.frames.clear_focus();
                 }
@@ -2755,7 +2760,8 @@ fn load_url(
         return blocked;
     }
     let env = cx.env;
-    if owner.depth == 0
+    if owner.depth == usize::from(env.outer_origins.is_some())
+        && !owner.sandbox.active
         && referrer.is_none()
         && form.is_none()
         && !owner.origin.is_opaque()
@@ -2831,7 +2837,15 @@ fn load_url(
                 referrer_source,
                 referrer_policy,
                 max_bytes: limit,
-                origins: owner.origins.to_vec(),
+                // A broker-created wrapper represents only the immediate parent.
+                // Keep all outer ancestors in both CSP and XFO decisions.
+                origins: env
+                    .outer_origins
+                    .iter()
+                    .flatten()
+                    .chain(owner.origins)
+                    .cloned()
+                    .collect(),
                 form: form.cloned(),
             };
             if let Some(net) = &env.net {
@@ -3766,7 +3780,14 @@ impl FrameDoc {
     fn tab_candidates(&self, out: &mut Vec<(Vec<NodeId>, NodeId, i32)>, path: &mut Vec<NodeId>) {
         let doc = &self.document;
         for n in doc.descendants(doc.root()) {
-            crate::keyboard::tab_candidate(doc, &self.styles, n, path, out);
+            crate::keyboard::tab_candidate(
+                doc,
+                &self.styles,
+                n,
+                path,
+                out,
+                self.frames.is_remote(n),
+            );
             if let Some(slot) = self.frames.slots.get(&n)
                 && let Some(frame) = &slot.doc
             {
@@ -5023,7 +5044,14 @@ impl Page {
         let doc = &self.document;
         let mut path = Vec::new();
         for n in doc.descendants(doc.root()) {
-            crate::keyboard::tab_candidate(doc, &self.styles, n, &path, out);
+            crate::keyboard::tab_candidate(
+                doc,
+                &self.styles,
+                n,
+                &path,
+                out,
+                self.subframes.is_remote(n),
+            );
             if let Some(slot) = self.subframes.slots.get(&n)
                 && let Some(frame) = &slot.doc
             {

@@ -1040,7 +1040,8 @@ fn reused_inline_boxes_take_the_fragment_budget_of_a_fresh_layout() {
         d.doc.detach(s);
     }
     assert_eq!(fragments(&d), [2, 2]);
-    assert_eq!(twice(&mut d, &cache, other_text), [0, 1]);
+    // Both the section and the following mixed paragraph now hit.
+    assert_eq!(twice(&mut d, &cache, other_text), [0, 2]);
 }
 
 // ---- Text blocks with line breaks and atomic inlines ----

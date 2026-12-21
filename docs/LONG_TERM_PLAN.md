@@ -29,8 +29,8 @@ Status on 2026-12-17 (6280 tests pass, 13 ignored; details in [ENGINE_ROADMAP.md
 - Layout: block, inline (bidi reordering across inline boxes, `box-decoration-break`), floats,
   flex, grid with subgrid, grid lanes, tables, multi-column, positioning including `sticky` and
   `fixed`, and the first steps of vertical writing modes (block containers only). Incremental
-  relayout (step 7) is partial: unchanged blocks of plain containers and text are reused; every
-  other change still relays out the whole document.
+  relayout (step 7) can reuse unchanged normal-flow blocks including moved mixed text
+  and decorated subtrees. Unsupported layouts and exhausted budgets use fresh layout.
 - Paint: tiny-skia with borders, radii, shadows, gradients, filters, masks, `border-image`, the
   CSS 2.1 Appendix E paint order. SVG images (not inline SVG documents) render through
   `lode-svg`. WPT CSS reftest subset: 871 of 1000.
@@ -131,7 +131,7 @@ of M5.
 
 Status: [Linux process isolation](design/RENDERER_ISOLATION.md) is available in
 `lode-shell --isolated`. The prototype has an origin-bound renderer, a network service,
-seccomp, optional Landlock, crash recovery and IPC fuzzing. Direct cross-origin frames can
+seccomp, optional Landlock, crash recovery and IPC fuzzing. Nested cross-origin frames can
 run in separate processes with `--allow-network --remote-frames`. The parent can present
 bitmaps with `--gpu`. Other hosts still run in one process.
 
@@ -201,15 +201,15 @@ runs about ten times faster than that plan assumed.
 
 What the slope does not carry over to:
 
-- The work that remains for M5 is a few large, serial pieces: further sandbox review and
-  nested cross-origin frames, a GPU compositor, incremental relayout. Each needs a design and a security review in a
-  Claude session, and some of it cannot be checked in CI without hardware (a GPU, the Windows and
-  macOS sandboxes). These estimates assume a speed-up of three to five times, not ten.
+- M5 now has bounded reuse for nested normal-flow layout, nested isolated frames on
+  Linux and a GPU compositor. Hardware frame pacing and independent review of the
+  sandbox remain important. These estimates assume a speed-up of three to five times.
 - Lines and tests measure volume, not quality, and the conformance slope has flattened.
 - Some exit tests depend on people and machines outside the agents: the owner's approval for the
   Ferrite integration (D14), an external security audit (M9), Windows and macOS build machines
-  (M8). The [100-page corpus](../tests/sites/) now runs in CI. Its automated checks are
-  a proxy for the M5 usability target.
+  (M8). The [100-page corpus](../tests/sites/) now runs in CI. Its automated checks include
+  [keyboard, pointer and reading tasks](../tests/sites/README.md#interaction-coverage)
+  on the offline pages. They remain a proxy for real-world usability.
 - Capacity grew during these twelve days. The estimates assume it stays at the current level.
 
 ### Timeline from 2026-12-17

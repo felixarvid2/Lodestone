@@ -2778,7 +2778,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 if let Some(leaf) = crate::block_cache::own_frame(self, b) {
                     return self.layout_leaf(b, leaf, cb, y, incoming, adjoin);
                 }
-                if matches!(b.content, BoxContent::Blocks(_)) {
+                // A mixed inline run is a complete layout unit too. A changed ancestor need not
+                // rebreak all unchanged sibling paragraphs.
+                let mixed = matches!(&b.content, BoxContent::Inline(items)
+                    if items.len() > 1 && items.len() <= crate::box_reuse::MAX_ITEMS);
+                if matches!(b.content, BoxContent::Blocks(_)) || mixed {
                     return self.layout_container(b, cb, y, incoming, adjoin);
                 }
             }
@@ -2872,30 +2876,32 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             .then(|| self.floats.take());
         let plain = crate::block_cache::container_root(self, b);
         let cache = self.cache.and_then(|cache| cache.blocks.as_ref());
-        let result =
-            if plain || (cache.is_some() && b.node.is_some() && b.kind == crate::BoxKind::Block) {
-                let placement = crate::block_cache::Placement {
-                    cb,
-                    incoming,
-                    adjoin,
-                };
-                let local = plain && y != 0.0 && self.local_container(b);
-                let origin = if local { 0.0 } else { y };
-                let mut result = match cache {
-                    Some(blocks) => {
-                        crate::block_cache::container(self, blocks, b, placement, origin, || {
-                            pass(origin)
-                        })
-                    }
-                    None => pass(origin),
-                };
-                if local {
-                    crate::block_cache::place(&mut result, y);
-                }
-                result
-            } else {
-                pass(y)
+        let result = if plain || (b.node.is_some() && b.kind == crate::BoxKind::Block) {
+            let placement = crate::block_cache::Placement {
+                cb,
+                incoming,
+                adjoin,
             };
+            // Exact entries (including mixed text, generated runs and
+            // decorated containers) may also move. Use identical arithmetic
+            // on cold and warm passes. Incoming floats key document space.
+            let local = y != 0.0 && self.floats.borrow().is_empty() && self.local_container(b);
+            let origin = if local { 0.0 } else { y };
+            let mut result = match cache {
+                Some(blocks) => {
+                    crate::block_cache::container(self, blocks, b, placement, origin, || {
+                        pass(origin)
+                    })
+                }
+                None => pass(origin),
+            };
+            if local {
+                crate::block_cache::place(&mut result, y);
+            }
+            result
+        } else {
+            pass(y)
+        };
         if let Some(floats) = outer {
             self.floats.replace(floats);
         }
