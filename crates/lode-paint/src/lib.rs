@@ -8559,6 +8559,7 @@ pub fn rasterize_viewport(
         scale,
         scroll,
         &RasterScope::FRAME,
+        None,
     )
     .0
 }
@@ -8585,6 +8586,7 @@ pub fn rasterize_viewport_indexed(
         scale,
         scroll,
         &RasterScope::FRAME,
+        None,
     )
     .0
 }
@@ -8611,6 +8613,7 @@ pub fn rasterize_viewport_counted(
         scale,
         scroll,
         &RasterScope::FRAME,
+        None,
     )
 }
 
@@ -8667,7 +8670,41 @@ pub fn rasterize_layer(
     scope: &RasterScope,
 ) -> Image {
     let index = index.filter(|ix| ix.item_count() == list.items.len());
-    rasterize_inner(list, index, fonts, width, height, scale, scroll, scope).0
+    rasterize_inner(
+        list, index, fonts, width, height, scale, scroll, scope, None,
+    )
+    .0
+}
+
+/// [`rasterize_layer`] painted over `under` instead of a transparent surface: premultiplied
+/// RGBA of `width` x `height` pixels (else it is ignored), so the blend and backdrop-filter
+/// groups of the range read it as what is behind them. A compositor that keeps the content
+/// behind such a group in another layer paints that content here first.
+#[allow(clippy::too_many_arguments)]
+pub fn rasterize_layer_over(
+    list: &DisplayList,
+    index: Option<&DisplayIndex>,
+    fonts: &lode_text::FontContext,
+    width: u32,
+    height: u32,
+    scale: f32,
+    scroll: Point,
+    scope: &RasterScope,
+    under: &Image,
+) -> Image {
+    let index = index.filter(|ix| ix.item_count() == list.items.len());
+    rasterize_inner(
+        list,
+        index,
+        fonts,
+        width,
+        height,
+        scale,
+        scroll,
+        scope,
+        Some(under),
+    )
+    .0
 }
 
 /// What a fixed or sticky group of [`rasterize_inner`] hides while it is open (a sticky group
@@ -8709,6 +8746,7 @@ fn rasterize_inner(
     scale: f32,
     scroll: Point,
     scope: &RasterScope,
+    under: Option<&Image>,
 ) -> (Image, usize) {
     let (w, h) = (
         width.clamp(1, MAX_DIMENSION),
@@ -8725,6 +8763,14 @@ fn rasterize_inner(
             return (blank, 0);
         }
     };
+    // A surface to paint over (premultiplied, the size of the surface): what is behind the
+    // items, for their blend and backdrop groups to read.
+    if let Some(under) = under
+        && (under.width, under.height) == (pm.width(), pm.height())
+        && under.rgba.len() == pm.data().len()
+    {
+        pm.data_mut().copy_from_slice(&under.rgba);
+    }
     if scope.background {
         pm.fill(tiny_skia::Color::WHITE);
     }

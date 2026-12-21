@@ -115,7 +115,11 @@ pub struct Scene {
 /// Bigger or interdependent groups keep the original CPU paint stream.
 impl Scene {
     pub fn with_motion(mut self, candidates: Vec<lode_paint::MotionLayer>) -> Self {
-        if !self.threaded() || !self.motion.is_empty() {
+        // A layer that moves would change what is behind a backdrop painted into a tile.
+        if !self.threaded()
+            || !self.motion.is_empty()
+            || self.plan.layers.iter().any(|l| !l.backdrop.is_empty())
+        {
             return self;
         }
         let mut budget = 64;
@@ -177,6 +181,7 @@ impl Scene {
                 items,
                 background: false,
                 opens: vec![],
+                backdrop: vec![],
             };
             self.plan.layers.insert(i + 1, layer(c.inner.clone()));
             if c.outer.end < range.end {
@@ -689,7 +694,8 @@ impl Scene {
             && self.scale == old.scale
             && self.list.background == old.list.background
             && self.plan.layers.len() == old.plan.layers.len();
-        self.plan
+        let mut damage = self
+            .plan
             .layers
             .iter()
             .zip(&old.plan.layers)
@@ -760,7 +766,34 @@ impl Scene {
             })
             .chain(std::iter::repeat(None))
             .take(self.plan.layers.len())
-            .collect()
+            .collect::<Vec<_>>();
+        // A layer's tiles under its backdrop groups also show the document layers below.
+        let own = damage.clone();
+        for (k, l) in self.plan.layers.iter().enumerate() {
+            if l.backdrop.is_empty() || damage[k].is_none() {
+                continue;
+            }
+            let regions = self.backdrop_regions(k);
+            for (j, below) in self.plan.layers[..k].iter().enumerate() {
+                if below.kind != LayerKind::Document {
+                    continue;
+                }
+                let Some(rects) = &own[j] else {
+                    damage[k] = None;
+                    break;
+                };
+                let out = damage[k].as_mut().expect("checked above");
+                for a in rects {
+                    for r in &regions {
+                        let m = (a.0.max(r.0), a.1.max(r.1), a.2.min(r.2), a.3.min(r.3));
+                        if m.0 < m.2 && m.1 < m.3 {
+                            out.push(m);
+                        }
+                    }
+                }
+            }
+        }
+        damage
     }
 
     /// Layer `l`'s items as a list of whole groups, for [`lode_paint::damage`]: the clips it
@@ -1021,6 +1054,24 @@ impl Scene {
         w: u32,
         h: u32,
     ) -> Image {
+        let full = self.raster_surface(fonts, scope, x0, y0, w, h, None);
+        let m = RASTER_MARGIN;
+        crop(&full, m as i64, m as i64, w, h).unwrap_or(full)
+    }
+
+    /// The surface [`Scene::raster_region`] paints, margin included, painted over `under`
+    /// (premultiplied, the surface's size) when given.
+    #[allow(clippy::too_many_arguments)]
+    fn raster_surface(
+        &self,
+        fonts: &lode_text::FontContext,
+        scope: &RasterScope,
+        x0: i64,
+        y0: i64,
+        w: u32,
+        h: u32,
+        under: Option<&Image>,
+    ) -> Image {
         let m = RASTER_MARGIN;
         let scroll = lode_layout::Point {
             x: (x0 - m as i64) as f32 / self.scale,
@@ -1034,17 +1085,100 @@ impl Scene {
             },
             ..scope.clone()
         };
-        let full = lode_paint::rasterize_layer(
-            &self.list,
-            (!self.motion.iter().any(|(_, c)| c.inner == scope.items)).then_some(&self.index),
+        let index =
+            (!self.motion.iter().any(|(_, c)| c.inner == scope.items)).then_some(&self.index);
+        let (sw, sh) = (w + 2 * m, h + 2 * m);
+        match under {
+            None => lode_paint::rasterize_layer(
+                &self.list, index, fonts, sw, sh, self.scale, scroll, &scope,
+            ),
+            Some(under) => lode_paint::rasterize_layer_over(
+                &self.list, index, fonts, sw, sh, self.scale, scroll, &scope, under,
+            ),
+        }
+    }
+
+    /// The device rectangles (document px, half-open) of layer `layer`'s
+    /// [`Layer::backdrop`] groups, rounded out.
+    pub(crate) fn backdrop_regions(&self, layer: usize) -> Vec<DeviceRect> {
+        let s = self.scale as f64;
+        self.plan.layers.get(layer).map_or_else(Vec::new, |l| {
+            l.backdrop
+                .iter()
+                .map(|r| {
+                    let clamp = |v: f64| v.clamp(-(1i64 << 40) as f64, (1i64 << 40) as f64) as i64;
+                    (
+                        clamp((r.x as f64 * s).floor()),
+                        clamp((r.y as f64 * s).floor()),
+                        clamp(((r.x + r.width) as f64 * s).ceil()),
+                        clamp(((r.y + r.height) as f64 * s).ceil()),
+                    )
+                })
+                .collect()
+        })
+    }
+
+    /// Tile `key` of a document layer with [`Layer::backdrop`] groups whose surface meets them
+    /// (else `None`): inside those groups the tile is the whole page up to the layer, the
+    /// document layers below it painted first (what the groups read, as in one frame; the
+    /// plan keeps every other layer out of there), so it is opaque there and hides them;
+    /// elsewhere it is the layer alone.
+    fn raster_over_backdrop(
+        &self,
+        fonts: &lode_text::FontContext,
+        li: usize,
+        key: TileKey,
+    ) -> Option<Image> {
+        let layer = self.plan.layers.get(li)?;
+        let (t, m) = (TILE_SIZE as i64, RASTER_MARGIN as i64);
+        let (x0, y0) = (key.col as i64 * t, key.row as i64 * t);
+        let surface = (x0 - m, y0 - m, x0 + t + m, y0 + t + m);
+        let regions: Vec<DeviceRect> = self
+            .backdrop_regions(li)
+            .into_iter()
+            .filter(|r| r.0 < surface.2 && surface.0 < r.2 && r.1 < surface.3 && surface.1 < r.3)
+            .collect();
+        if regions.is_empty() {
+            return None;
+        }
+        let mut acc: Option<Image> = None;
+        for below in &self.plan.layers[..li] {
+            if below.kind != LayerKind::Document {
+                continue;
+            }
+            let scope = Self::scope(below);
+            acc = Some(self.raster_surface(
+                fonts,
+                &scope,
+                x0,
+                y0,
+                TILE_SIZE,
+                TILE_SIZE,
+                acc.as_ref(),
+            ));
+        }
+        let mut acc = acc?;
+        // Only the groups' rectangles keep what is below; the rest of the tile is the layer's.
+        let w = acc.width as i64;
+        for (i, px) in acc.rgba.chunks_exact_mut(4).enumerate() {
+            let (x, y) = (surface.0 + i as i64 % w, surface.1 + i as i64 / w);
+            if !regions
+                .iter()
+                .any(|r| r.0 <= x && x < r.2 && r.1 <= y && y < r.3)
+            {
+                px.fill(0);
+            }
+        }
+        let full = self.raster_surface(
             fonts,
-            w + 2 * m,
-            h + 2 * m,
-            self.scale,
-            scroll,
-            &scope,
+            &Self::scope(layer),
+            x0,
+            y0,
+            TILE_SIZE,
+            TILE_SIZE,
+            Some(&acc),
         );
-        crop(&full, m as i64, m as i64, w, h).unwrap_or(full)
+        Some(crop(&full, m, m, TILE_SIZE, TILE_SIZE).unwrap_or(full))
     }
 
     /// The whole frame for `viewport` painted in one piece, the way its tiles are (with the
@@ -1100,14 +1234,22 @@ impl Scene {
                     if layer.kind == LayerKind::Scroll {
                         scope.opens.clear();
                     }
-                    let image = self.raster_region(
-                        fonts,
-                        &scope,
-                        key.col as i64 * t,
-                        key.row as i64 * t,
-                        TILE_SIZE,
-                        TILE_SIZE,
-                    );
+                    let over = match layer.kind {
+                        LayerKind::Document if !layer.backdrop.is_empty() => {
+                            self.raster_over_backdrop(fonts, key.layer as usize, key)
+                        }
+                        _ => None,
+                    };
+                    let image = over.unwrap_or_else(|| {
+                        self.raster_region(
+                            fonts,
+                            &scope,
+                            key.col as i64 * t,
+                            key.row as i64 * t,
+                            TILE_SIZE,
+                            TILE_SIZE,
+                        )
+                    });
                     out.push(RasteredTile {
                         generation: self.generation,
                         key,
