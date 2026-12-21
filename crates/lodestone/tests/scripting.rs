@@ -435,7 +435,9 @@ fn a_script_that_passes_the_deadline_poisons_the_page() {
         let (_v, events) = load(true, html);
         assert_eq!(
             errors(&events),
-            ["script stopped: deadline exceeded; scripting is disabled for this page"]
+            [
+                "script stopped: deadline exceeded in https://a.test/; scripting is disabled for this page"
+            ]
         );
         assert!(messages(&events).is_empty());
     });
@@ -451,9 +453,10 @@ fn an_endless_promise_chain_ends_scripting_for_the_page() {
         let errs = errors(&events);
         assert_eq!(errs.len(), 1, "{errs:?}");
         assert!(
-            errs[0] == "script stopped: too many promise jobs; scripting is disabled for this page"
+            errs[0]
+                == "script stopped: too many promise jobs in https://a.test/; scripting is disabled for this page"
                 || errs[0]
-                    == "script stopped: deadline exceeded; scripting is disabled for this page",
+                    == "script stopped: deadline exceeded in https://a.test/; scripting is disabled for this page",
             "{}",
             errs[0]
         );
