@@ -6532,9 +6532,66 @@ fn clip_path_is_reported_by_supports() {
         "fill-box",
         "view-box",
         "polygon()",
+        "shape(from 0 0)",
+        "shape(from 0 0, line 1px 1px)",
     ] {
         assert!(!red(&format!("(clip-path: {f})")), "{f}");
     }
+    assert!(red(
+        "(clip-path: shape(from 0 0, move by 10px 0, line by 10px 10px, close))"
+    ));
+}
+
+#[test]
+fn clip_path_shape_computes_and_serializes() {
+    let c = clip(
+        "shape(from 10% 20px, move by 5px 6px, hline to 50%, vline by 10px, \
+         line to right bottom, curve to 80% 90% with 20% 20% / 30% 30% from start, \
+         smooth by 10px 10px, arc to 100% 100% of 50% 25% cw large rotate 30deg, close) content-box",
+    )
+    .unwrap();
+    assert_eq!(c.geometry_box, GeometryBox::ContentBox);
+    let Some(BasicShape::Shape {
+        evenodd,
+        from,
+        commands,
+    }) = &c.shape
+    else {
+        panic!("not a shape");
+    };
+    assert!(!evenodd);
+    assert_eq!(
+        from,
+        &(LengthPercentage::Percent(10.0), LengthPercentage::Px(20.0))
+    );
+    assert_eq!(commands.len(), 8);
+    assert_eq!(
+        commands[0],
+        ShapeCommand::Move {
+            to: false,
+            x: LengthPercentage::Px(5.0),
+            y: LengthPercentage::Px(6.0)
+        }
+    );
+    assert!(matches!(commands[4], ShapeCommand::Curve { .. }));
+    let s = one(&format!(
+        "clip-path: {}",
+        "shape(from 10% 20px, move by 5px 6px, hline to 50%, vline by 10px, line to right bottom, curve to 80% 90% with 20% 20% / 30% 30% from start, smooth by 10px 10px, arc to 100% 100% of 50% 25% cw large rotate 30deg, close) content-box"
+    ));
+    let out = computed_property_value(&s, "clip-path", None).unwrap();
+    assert_eq!(
+        out,
+        "shape(from 10% 20px, move by 5px 6px, hline to 50%, vline by 10px, line to 100% 100%, curve to 80% 90% with 20% 20% / 30% 30% from start, smooth by 10px 10px, arc to 100% 100% of 50% 25% cw large rotate 30deg, close) content-box"
+    );
+    let s = one("clip-path: shape(evenodd from 0 0, line by 1em 2px, close)");
+    let out = computed_property_value(&s, "clip-path", None).unwrap();
+    assert_eq!(out, "shape(evenodd from 0px 0px, line by 16px 2px, close)");
+}
+
+#[test]
+fn clip_path_shape_rejects_shape_outside() {
+    let s = one("shape-outside: shape(from 0 0, line by 1px 1px, close)");
+    assert!(s.shape_outside.is_none());
 }
 
 // ------------------------------------------------------------------------ shape-outside

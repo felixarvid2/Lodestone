@@ -304,6 +304,21 @@ In place or being built:
     of each parent's element children by tag); the substitution copies one token and uses the
     same per-element and per-document work budgets as `var()`. Elements whose cascade uses either
     function are never style-shared, and a child mutation restyles their parent's subtree.
+  - `if()` (CSS Values 5) has at most 64 branches per call (`MAX_IF_BRANCHES`); its nesting shares
+    the `var()` cap of 32 with `var()`/`env()`/`attr()` and the parser's recursion guard
+    (`MAX_IF_PARSE_DEPTH` 64) bounds the stack even through nested `supports()` declarations. The
+    chosen branch's tokens count against the same 65 536-token cap and per-element/per-document
+    work budgets as `var()`. Conditions are evaluated in order once per substitution: `supports()`
+    at parse time with the existing 4096-token prelude and 32-level condition caps, `media()`
+    against the pass viewport with the media query caps, and `style()` against the element's
+    custom property map with the condition nesting capped at 32. `style()` references are
+    dependency edges of the custom property graph (cycle detection and broadcast ordering), and
+    `attr()`/`sibling-index()`/`sibling-count()` in any branch keep the element out of style
+    sharing. A malformed condition, an empty branch or too many branches make the declaration
+    invalid at parse time.
+  - `progress()` is a math function under the same 16-level and 64-term caps as `calc()`;
+    its three arguments are folded at parse time only when they are numbers or collinear linear
+    combinations, so it allocates no new recursion or unbounded work.
   - Style sharing (`cascade::ShareEntry`): each style computation keeps at most 16
     (`cascade::SHARE_CACHE_SIZE`) recent element results, a constant that page content cannot
     grow, and drops them when it ends. An entry holds the element's matched rule list, the text
@@ -467,12 +482,16 @@ In place or being built:
     64-term caps. `calc()` in media-query length features is the same parser (no extra loops); a
     `calc()` gradient position keeps at most two distinct units besides the percentage.
   - `clip-path`: a `polygon()` with more than 1024 points (`lode_css::MAX_CLIP_PATH_POINTS`) makes
-    the declaration invalid; `url()`, `path()` and the SVG boxes are invalid. Resolved coordinates
-    and radii are clamped to ±1e7 px and non-finite values to 0. A clip-path group is one offscreen
-    surface of at most the visible region, counted against the 32-deep layer stack and the 2^27
-    live-pixel budget (shared with the other groups) plus a coverage mask of one byte per surface
-    pixel while it closes; a group that does not fit paints nothing (never unclipped content), so
-    hostile nesting or sibling counts stay bounded. Painting and hit testing are iterative.
+    the declaration invalid; `url()`, `path()` and the SVG boxes are invalid. A `shape()` is capped
+    at 1024 commands (`lode_css::MAX_SHAPE_COMMANDS`; more makes the declaration invalid) and its
+    painting flattens at most 65 536 points (`lode_paint::MAX_SHAPE_FLATTEN_POINTS`; later curve and
+    arc points add none, and each of the 1024 commands appends only a constant or bounded number
+    of points). Resolved coordinates and radii are clamped to ±1e7 px and non-finite values to 0
+    (arc radii are scaled to fit as SVG requires). A clip-path group is one offscreen surface of at
+    most the visible region, counted against the 32-deep layer stack and the 2^27 live-pixel
+    budget (shared with the other groups) plus a coverage mask of one byte per surface pixel while
+    it closes; a group that does not fit paints nothing (never unclipped content), so hostile
+    nesting or sibling counts stay bounded. Painting and hit testing are iterative.
   - `shape-outside` / `shape-margin`: `inset()`, `circle()`, `ellipse()`, `polygon()` and
     reference boxes are accepted (`url()` and other shapes make the declaration invalid); a
     `polygon()` with more than 1024 points (`lode_css::MAX_CLIP_PATH_POINTS`) is invalid.

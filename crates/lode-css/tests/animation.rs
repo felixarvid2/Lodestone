@@ -28,7 +28,10 @@ fn keyframes_rules_parse_and_are_kept() {
         Origin::Author,
     );
     assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
-    assert_eq!(keyframe_selector("from, 50%, to").as_deref(), Some("0%, 50%, 100%"));
+    assert_eq!(
+        keyframe_selector("from, 50%, to").as_deref(),
+        Some("0%, 50%, 100%")
+    );
     assert_eq!(keyframes_name("fade").as_deref(), Some("fade"));
     assert_eq!(keyframe_selector("slide, other"), None);
 }

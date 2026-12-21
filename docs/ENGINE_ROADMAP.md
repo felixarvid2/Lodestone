@@ -424,6 +424,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   min/max sizes, margin, padding, border widths, font-size, line-height and border-radius.
   **Implemented**. Caps: nesting 16, 64 operands; division by zero is invalid. Not supported: adding
   two min/max results, nested bounded functions as arguments, and calc in non-length properties.
+- `progress()` (CSS Values 5): **Implemented** (partial). `progress(<value>, <start>, <end>)` in
+  `calc()` and the other math contexts returns a number clamped to 0..1; a zero range returns 0
+  and NaN returns 0. Number arguments are folded at parse time. Length and percentage arguments
+  fold when the three linear combinations are collinear in unit space (same unit, compatible sums,
+  or a scalar multiple such as `2em, 1em, 3em` or `50%, 0px, 100%`); mixed number/dimension
+  arguments, wrong argument counts, non-plain expressions (bounded `min()`/`max()`/`clamp()` or
+  `round()` terms) and non-collinear mixes are invalid at parse time. Not supported: ratios whose
+  value depends on the used length or percentage basis (for example `progress(calc(10px + 5%),
+  0px, 100px)`), and length arguments that only become comparable after relative units resolve.
+  Same math caps (16 nesting, 64 terms) as the other math functions.
 - Math functions part 2 (CSS Values 4 §10): `round()` (`nearest` default, `up`, `down`, `to-zero`; the
   step is optional only for numbers), `mod()`, `rem()`, `abs()`, `sign()` and the constants `e`, `pi`,
   `infinity`, `-infinity`, `NaN`, in every context that takes `calc()`. **Implemented** with limits:
@@ -502,6 +512,25 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (Tarjan; every property in a cycle is guaranteed-invalid), invalid at computed-value time,
   `initial`, `inherit`, `unset`, and `var()` inside calc and shorthands. In custom properties `revert`
   and `revert-layer` act as `unset`. The security caps are listed in [SECURITY_MODEL.md](SECURITY_MODEL.md).
+- `if()` (CSS Values 5): **Implemented** (partial). `if(<condition>: <value>; ...; else: <value>)`
+  is a substitution function like `var()`, parsed into branches (`MAX_IF_BRANCHES` 64, shared
+  32-level nesting with the other substitution functions) and chosen at computed-value time. A
+  condition is `else`, or a boolean expression (`not`, `and`, `or`, parentheses) of `style()`,
+  `media()` and `supports()` tests. `style()` tests the element's own computed custom properties
+  (`style(--name)` for any non-invalid value and `style(--name: value)` with whitespace-
+  insensitive token comparison); its custom property names are dependency edges for ordering and
+  cycle detection. `media()` evaluates a media feature or condition against the viewport and
+  `Environment` of the style pass. `supports()` accepts a declaration or supports condition and
+  is decided at parse time with the engine's real support. The first matching branch is
+  substituted; when none matches and there is no `else`, an empty token stream is substituted
+  (invalid at computed-value time for a normal property, an empty value for a custom property).
+  `var()`/`env()`/`attr()`, sibling functions and nested `if()` work inside branches, and `if()`
+  works in custom properties, `var()` fallbacks, `calc()` and `@supports`. Malformed conditions,
+  empty branches, unsupported tests and non-custom-property `style()` features make the
+  declaration invalid at parse time. Not supported: `if()` in `content`, in `@property`
+  `initial-value`, and in `@media`/`@container` conditions; `style()` range queries and regular
+  properties; general-enclosed tests (invalid instead of false); media/print media other than
+  the screen view.
 - `sibling-index()` and `sibling-count()`: **Implemented** (partial, CSS Values 5). The zero-argument
   functions are substituted at computed-value time with the element's 1-based index among its
   element siblings and their count, as integer tokens, so they work in `calc()` and anywhere a
@@ -2044,7 +2073,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `none | [<basic-shape> || <geometry-box>]` with `inset(<lp>{1,4} [round <border-radius>]?)`,
   `circle([<radius>]? [at <position>]?)`, `ellipse([<radius>{2}]? [at <position>]?)` and
   `polygon([nonzero|evenodd,]? <lp> <lp>#)`; a radius is a length-percentage, `closest-side` or
-  `farthest-side`; the geometry box (`border-box` by default, `padding-box`, `content-box`, `margin-box`)
+  `farthest-side`; `shape([nonzero|evenodd,]? from <position>, <command>#)` with `move`, `line`,
+  `hline`, `vline` (`by` or `to`; axis keywords for `to`), `curve` (`by` or `to` with one or two
+  control points separated by `/`, each optionally `from start|origin|end`), `smooth` (optional one
+  control point), `arc` (`by` or `to`, `of <rx> [<ry>]`, `cw`/`ccw`, `large`/`small`, `rotate
+  <angle>`) and `close`; a `shape()` is capped at 1024 commands and flattened to at most 65 536
+  points, with coordinates clamped to 1e7 px. `clip-path` transitions interpolate two `shape()`
+  values at the same reference box when the fill rule, command kinds, directions, control counts and
+  reference kinds, and arc `cw`/`large` flags match; otherwise the change is discrete. `shape()` is
+  not accepted in `shape-outside` (invalid there); the geometry box (`border-box` by default,
+  `padding-box`, `content-box`, `margin-box`)
   may come before or after the shape and alone clips to that box. `url()`, `path()`, `rect()`, `xywh()` and
   the SVG boxes `fill-box`, `stroke-box`, `view-box` make the declaration invalid; so does a polygon with
   more than 1024 points. Percentages resolve against the reference box (the circle radius against

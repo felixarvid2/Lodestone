@@ -1,9 +1,9 @@
 //! CSS Animations 1. Keep lists independent until matching them to animation-name.
 pub(crate) mod variables;
 use crate::AnimValue;
+use crate::properties::{self, DeclKind, DeclValue, Value};
 use crate::properties::{Declaration, Prop};
 use crate::tokenizer::Token;
-use crate::properties::{self, DeclKind, DeclValue, Value};
 use crate::transition::{AnimSize, TimingFunction, components, parse_seconds, parse_timing};
 use crate::values::{ColorValue, Length, Lp, Lpa};
 use crate::{Color, LengthPercentage, LengthPercentageAuto, TransformFunction};
@@ -688,7 +688,6 @@ pub enum AnimationTimeline {
     Named(Arc<str>),
 }
 
-
 /// The specified value of one `animation-*` longhand.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AnimationValue {
@@ -1155,7 +1154,6 @@ fn parse_keyword_list<T: Copy>(toks: &[Token], pick: fn(&str) -> Option<T>) -> O
     items.iter().map(|i| pick(&ident_of(trim(i))?)).collect()
 }
 
-
 pub(crate) fn parse_scroll(name: &str, toks: &[Token]) -> Option<Vec<(Prop, AnimationValue)>> {
     let v = match name {
         "animation-timeline" => vec![(
@@ -1431,7 +1429,6 @@ pub(crate) fn timeline_css(t: &AnimationTimeline) -> String {
     }
 }
 
-
 pub(crate) fn serialize_animation_timeline(s: &crate::ComputedStyle) -> String {
     let d = AnimationStyle::default();
     let a = s.animation.as_deref().unwrap_or(&d);
@@ -1551,7 +1548,6 @@ fn lpa_value(l: &Lpa) -> Option<LengthPercentageAuto> {
         Lpa::Auto => LengthPercentageAuto::Auto,
     })
 }
-
 
 fn value_to_anim(p: Prop, v: &Value) -> Option<AnimValue> {
     let color = |c: &ColorValue| {

@@ -67,6 +67,8 @@ mod form_states;
 mod grid_lanes;
 #[path = "has.rs"]
 mod has;
+#[path = "if_function.rs"]
+mod if_function;
 #[path = "image_orientation.rs"]
 mod image_orientation;
 #[path = "image_set.rs"]
@@ -99,6 +101,8 @@ mod overscroll_behavior;
 mod page_and_palette;
 #[path = "pointer.rs"]
 mod pointer;
+#[path = "progress.rs"]
+mod progress;
 #[path = "property_rule.rs"]
 mod property_rule;
 #[path = "pseudo.rs"]

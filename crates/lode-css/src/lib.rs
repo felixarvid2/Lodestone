@@ -99,7 +99,7 @@ pub use cascade::MAX_FONT_SIZE;
 /// lengths and layout coordinates; documented in `docs/SECURITY_MODEL.md`).
 pub const MAX_ZOOM: f32 = 1e6;
 pub use change::{ChangeKind, PAINT_ONLY_PROPERTIES, classify, paints_background_image};
-pub use clip_path::MAX_CLIP_PATH_POINTS;
+pub use clip_path::{MAX_CLIP_PATH_POINTS, MAX_SHAPE_COMMANDS};
 pub use computed_value::{
     PROPERTIES as COMPUTED_PROPERTIES, UsedValues, camel_case, computed_property_names,
     computed_property_value, computed_shorthand_names, has_no_box,
@@ -2516,6 +2516,72 @@ pub enum ShapeRadius {
     FarthestSide,
 }
 
+/// How a `shape()` control point is measured (CSS Shapes 1 `shape()`): from the reference
+/// box's top-left corner, or as an offset from the curve's start, the shape's `from` point or
+/// the curve's end.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ShapeControlFrom {
+    Absolute,
+    FromStart,
+    FromOrigin,
+    FromEnd,
+}
+
+/// One Bézier control point of a `shape()` `curve` or `smooth` command.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShapeControl {
+    pub x: LengthPercentage,
+    pub y: LengthPercentage,
+    pub from: ShapeControlFrom,
+}
+
+/// One `<shape-command>` of `shape()`: computed lengths, percentages kept for the reference
+/// box. `to` is an absolute point or axis value; otherwise it is a relative offset.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ShapeCommand {
+    Move {
+        to: bool,
+        x: LengthPercentage,
+        y: LengthPercentage,
+    },
+    Line {
+        to: bool,
+        x: LengthPercentage,
+        y: LengthPercentage,
+    },
+    HLine {
+        to: bool,
+        x: LengthPercentage,
+    },
+    VLine {
+        to: bool,
+        y: LengthPercentage,
+    },
+    Curve {
+        to: bool,
+        x: LengthPercentage,
+        y: LengthPercentage,
+        controls: Vec<ShapeControl>,
+    },
+    Smooth {
+        to: bool,
+        x: LengthPercentage,
+        y: LengthPercentage,
+        control: Option<ShapeControl>,
+    },
+    Arc {
+        to: bool,
+        x: LengthPercentage,
+        y: LengthPercentage,
+        rx: LengthPercentage,
+        ry: LengthPercentage,
+        clockwise: bool,
+        large: bool,
+        rotate: f32,
+    },
+    Close,
+}
+
 /// A computed `<basic-shape>` of `clip-path`. Percentages are of the reference box and resolve
 /// at paint time; `x` and `y` of `circle()` / `ellipse()` are the centre, from the box's
 /// top-left corner.
@@ -2545,6 +2611,12 @@ pub enum BasicShape {
     Polygon {
         evenodd: bool,
         points: Vec<(LengthPercentage, LengthPercentage)>,
+    },
+    /// `shape()`: at most [`MAX_SHAPE_COMMANDS`] commands; `evenodd` is the fill rule.
+    Shape {
+        evenodd: bool,
+        from: (LengthPercentage, LengthPercentage),
+        commands: Vec<ShapeCommand>,
     },
 }
 

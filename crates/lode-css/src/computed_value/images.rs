@@ -478,6 +478,103 @@ pub(super) fn view_box(s: &ComputedStyle) -> String {
     }
 }
 
+fn shape_control(c: &crate::ShapeControl) -> String {
+    use crate::ShapeControlFrom::*;
+    let suffix = match c.from {
+        Absolute => "",
+        FromStart => " from start",
+        FromOrigin => " from origin",
+        FromEnd => " from end",
+    };
+    format!("{} {}{suffix}", lp(c.x.clone()), lp(c.y.clone()))
+}
+
+pub(super) fn shape_function(
+    evenodd: bool,
+    from: &(crate::LengthPercentage, crate::LengthPercentage),
+    commands: &[crate::ShapeCommand],
+) -> String {
+    use crate::ShapeCommand as C;
+    let dir = |to: bool| if to { "to" } else { "by" };
+    let mut parts = vec![format!(
+        "{}from {} {}",
+        if evenodd { "evenodd " } else { "" },
+        lp(from.0.clone()),
+        lp(from.1.clone())
+    )];
+    for c in commands {
+        parts.push(match c {
+            C::Move { to, x, y } => {
+                format!("move {} {} {}", dir(*to), lp(x.clone()), lp(y.clone()))
+            }
+            C::Line { to, x, y } => {
+                format!("line {} {} {}", dir(*to), lp(x.clone()), lp(y.clone()))
+            }
+            C::HLine { to, x } => format!("hline {} {}", dir(*to), lp(x.clone())),
+            C::VLine { to, y } => format!("vline {} {}", dir(*to), lp(y.clone())),
+            C::Curve { to, x, y, controls } => {
+                let cs = controls
+                    .iter()
+                    .map(shape_control)
+                    .collect::<Vec<_>>()
+                    .join(" / ");
+                format!(
+                    "curve {} {} {} with {cs}",
+                    dir(*to),
+                    lp(x.clone()),
+                    lp(y.clone())
+                )
+            }
+            C::Smooth { to, x, y, control } => {
+                let with = control
+                    .as_ref()
+                    .map(|c| format!(" with {}", shape_control(c)))
+                    .unwrap_or_default();
+                format!(
+                    "smooth {} {} {}{with}",
+                    dir(*to),
+                    lp(x.clone()),
+                    lp(y.clone())
+                )
+            }
+            C::Arc {
+                to,
+                x,
+                y,
+                rx,
+                ry,
+                clockwise,
+                large,
+                rotate,
+            } => {
+                let r = if rx == ry {
+                    lp(rx.clone())
+                } else {
+                    format!("{} {}", lp(rx.clone()), lp(ry.clone()))
+                };
+                let mut s = format!(
+                    "arc {} {} {} of {r}",
+                    dir(*to),
+                    lp(x.clone()),
+                    lp(y.clone())
+                );
+                if *clockwise {
+                    s.push_str(" cw")
+                }
+                if *large {
+                    s.push_str(" large")
+                }
+                if *rotate != 0.0 {
+                    s.push_str(&format!(" rotate {}deg", scalar(*rotate)));
+                }
+                s
+            }
+            C::Close => "close".into(),
+        });
+    }
+    format!("shape({})", parts.join(", "))
+}
+
 pub(super) fn clip(s: &ComputedStyle) -> String {
     let Some(clip) = &s.clip_path else {
         return "none".into();
@@ -527,6 +624,11 @@ pub(super) fn clip(s: &ComputedStyle) -> String {
                 .join(", ");
             format!("polygon({}{list})", if *evenodd { "evenodd, " } else { "" })
         }
+        BasicShape::Shape {
+            evenodd,
+            from,
+            commands,
+        } => shape_function(*evenodd, from, commands),
     };
     if bounds == "border-box" {
         value
@@ -656,6 +758,11 @@ pub(super) fn shape_outside(s: &ComputedStyle) -> String {
                 .join(", ");
             format!("polygon({}{list})", if *evenodd { "evenodd, " } else { "" })
         }
+        BasicShape::Shape {
+            evenodd,
+            from,
+            commands,
+        } => shape_function(*evenodd, from, commands),
     };
     if bounds == "margin-box" {
         value

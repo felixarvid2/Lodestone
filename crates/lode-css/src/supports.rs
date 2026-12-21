@@ -57,6 +57,61 @@ pub(crate) fn evaluate_supports(prelude: &[Token]) -> Result<bool, String> {
         .ok_or_else(|| "@supports rule dropped: invalid condition".into())
 }
 
+/// Space the boolean keywords of a whitespace-free token list, so the `@supports` condition
+/// parser can read a test written inside a declaration value.
+fn space_boolean_keywords(toks: &[Token]) -> Vec<Token> {
+    let mut out: Vec<Token> = Vec::with_capacity(toks.len() + 8);
+    for (i, t) in toks.iter().enumerate() {
+        let keyword = matches!(
+            t,
+            Token::Ident(s)
+                if s.eq_ignore_ascii_case("not")
+                    || s.eq_ignore_ascii_case("and")
+                    || s.eq_ignore_ascii_case("or")
+        );
+        if keyword {
+            if out.last().is_some_and(|last| *last != Token::Whitespace) {
+                out.push(Token::Whitespace);
+            }
+            out.push(t.clone());
+            if !matches!(
+                toks.get(i + 1),
+                None | Some(Token::Whitespace) | Some(Token::RParen)
+            ) {
+                out.push(Token::Whitespace);
+            }
+        } else {
+            out.push(t.clone());
+        }
+    }
+    out
+}
+
+/// The content of `supports(...)` in `if()`: either a `<supports-condition>` or directly a
+/// `<supports-declaration>`. `None` when malformed (or over the caps).
+pub(crate) fn evaluate_if_supports(toks: &[Token]) -> Option<bool> {
+    if toks.len() > MAX_SUPPORTS_PRELUDE_TOKENS {
+        return None;
+    }
+    let spaced = space_boolean_keywords(toks);
+    let t = trim_ws(&spaced);
+    if t.is_empty() {
+        return None;
+    }
+    if let Some(Token::Ident(name)) = t.first()
+        && !name.eq_ignore_ascii_case("not")
+    {
+        let mut j = 1;
+        while t.get(j) == Some(&Token::Whitespace) {
+            j += 1;
+        }
+        if t.get(j) == Some(&Token::Colon) {
+            return Some(supports_declaration(t));
+        }
+    }
+    parse_condition(t, 0)
+}
+
 /// `<supports-condition>`; `None` when malformed (including too deep).
 fn parse_condition(toks: &[Token], depth: usize) -> Option<bool> {
     if depth > MAX_SUPPORTS_DEPTH {

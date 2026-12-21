@@ -201,6 +201,44 @@ fn scale_shape(shape: &mut BasicShape, z: f32) {
                 scale_lp(y, z);
             }
         }
+        BasicShape::Shape { from, commands, .. } => {
+            scale_lp(&mut from.0, z);
+            scale_lp(&mut from.1, z);
+            let scale_cp = |c: &mut crate::ShapeControl| {
+                scale_lp(&mut c.x, z);
+                scale_lp(&mut c.y, z);
+            };
+            for c in commands {
+                match c {
+                    crate::ShapeCommand::Move { x, y, .. }
+                    | crate::ShapeCommand::Line { x, y, .. } => {
+                        scale_lp(x, z);
+                        scale_lp(y, z);
+                    }
+                    crate::ShapeCommand::HLine { x, .. } => scale_lp(x, z),
+                    crate::ShapeCommand::VLine { y, .. } => scale_lp(y, z),
+                    crate::ShapeCommand::Curve { x, y, controls, .. } => {
+                        scale_lp(x, z);
+                        scale_lp(y, z);
+                        controls.iter_mut().for_each(scale_cp);
+                    }
+                    crate::ShapeCommand::Smooth { x, y, control, .. } => {
+                        scale_lp(x, z);
+                        scale_lp(y, z);
+                        if let Some(c) = control {
+                            scale_cp(c);
+                        }
+                    }
+                    crate::ShapeCommand::Arc { x, y, rx, ry, .. } => {
+                        scale_lp(x, z);
+                        scale_lp(y, z);
+                        scale_lp(rx, z);
+                        scale_lp(ry, z);
+                    }
+                    crate::ShapeCommand::Close => {}
+                }
+            }
+        }
     }
 }
 

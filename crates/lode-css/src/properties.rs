@@ -7226,9 +7226,15 @@ fn parse_specified(
             };
             spec(out, Prop::TextOverflow, Value::TextOverflow(v));
         }
-        "animation" | "animation-name" | "animation-duration" | "animation-timing-function"
-        | "animation-delay" | "animation-iteration-count" | "animation-direction"
-        | "animation-fill-mode" | "animation-play-state" => {
+        "animation"
+        | "animation-name"
+        | "animation-duration"
+        | "animation-timing-function"
+        | "animation-delay"
+        | "animation-iteration-count"
+        | "animation-direction"
+        | "animation-fill-mode"
+        | "animation-play-state" => {
             for (p, v) in crate::animation::parse(name, toks)? {
                 spec(out, p, Value::Animation(v));
             }
@@ -7257,10 +7263,17 @@ fn parse_specified(
                 );
             }
         }
-        "animation-timeline" | "animation-range-start" | "animation-range-end"
-        | "animation-range" | "scroll-timeline-name" | "scroll-timeline-axis"
-        | "scroll-timeline" | "view-timeline-name" | "view-timeline-axis"
-        | "view-timeline-inset" | "view-timeline" => {
+        "animation-timeline"
+        | "animation-range-start"
+        | "animation-range-end"
+        | "animation-range"
+        | "scroll-timeline-name"
+        | "scroll-timeline-axis"
+        | "scroll-timeline"
+        | "view-timeline-name"
+        | "view-timeline-axis"
+        | "view-timeline-inset"
+        | "view-timeline" => {
             for (p, v) in crate::animation::parse_scroll(name, toks)? {
                 spec(out, p, Value::ScrollAnimation(v));
             }

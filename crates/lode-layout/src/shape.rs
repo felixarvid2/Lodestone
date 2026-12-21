@@ -255,6 +255,8 @@ pub(crate) fn resolve(outside: &ShapeOutside, margin: f32, d: &Dimensions) -> Op
                 margin: 0.0,
             }
         }
+        // `shape()` is only valid for `clip-path` (not parsed for `shape-outside`).
+        Some(BasicShape::Shape { .. }) => return None,
     };
     if !kind_has_area(&kind) {
         return None;

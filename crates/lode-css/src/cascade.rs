@@ -867,6 +867,7 @@ fn resolve_animations(
         env: v.env,
         attrs: Some((v.doc, v.el)),
         siblings: Some(v.sibling_index),
+        vp: v.vp,
     };
     let flow = crate::logical::flow_index(style.writing_mode, style.direction);
     let web_frames: Vec<_> = web
@@ -1530,6 +1531,84 @@ fn resolve_basic_shape(shape: &SpecShape, ctx: &Ctx) -> crate::BasicShape {
                 .map(|(x, y)| (resolve_lp(x, ctx), resolve_lp(y, ctx)))
                 .collect(),
         },
+        SpecShape::Shape {
+            evenodd,
+            from,
+            commands,
+        } => {
+            use crate::clip_path::{SpecControlFrom, SpecShapeCommand as C};
+            use crate::{ShapeCommand as S, ShapeControl, ShapeControlFrom};
+            let cp = |(x, y, from): &(Lp, Lp, SpecControlFrom)| ShapeControl {
+                x: resolve_lp(x, ctx),
+                y: resolve_lp(y, ctx),
+                from: match from {
+                    SpecControlFrom::Absolute => ShapeControlFrom::Absolute,
+                    SpecControlFrom::FromStart => ShapeControlFrom::FromStart,
+                    SpecControlFrom::FromOrigin => ShapeControlFrom::FromOrigin,
+                    SpecControlFrom::FromEnd => ShapeControlFrom::FromEnd,
+                },
+            };
+            let commands = commands
+                .iter()
+                .map(|c| match c {
+                    C::Move { to, x, y } => S::Move {
+                        to: *to,
+                        x: resolve_lp(x, ctx),
+                        y: resolve_lp(y, ctx),
+                    },
+                    C::Line { to, x, y } => S::Line {
+                        to: *to,
+                        x: resolve_lp(x, ctx),
+                        y: resolve_lp(y, ctx),
+                    },
+                    C::HLine { to, x } => S::HLine {
+                        to: *to,
+                        x: resolve_lp(x, ctx),
+                    },
+                    C::VLine { to, y } => S::VLine {
+                        to: *to,
+                        y: resolve_lp(y, ctx),
+                    },
+                    C::Curve { to, x, y, controls } => S::Curve {
+                        to: *to,
+                        x: resolve_lp(x, ctx),
+                        y: resolve_lp(y, ctx),
+                        controls: controls.iter().map(cp).collect(),
+                    },
+                    C::Smooth { to, x, y, control } => S::Smooth {
+                        to: *to,
+                        x: resolve_lp(x, ctx),
+                        y: resolve_lp(y, ctx),
+                        control: control.as_ref().map(cp),
+                    },
+                    C::Arc {
+                        to,
+                        x,
+                        y,
+                        rx,
+                        ry,
+                        clockwise,
+                        large,
+                        rotate,
+                    } => S::Arc {
+                        to: *to,
+                        x: resolve_lp(x, ctx),
+                        y: resolve_lp(y, ctx),
+                        rx: resolve_lp(rx, ctx),
+                        ry: resolve_lp(ry, ctx),
+                        clockwise: *clockwise,
+                        large: *large,
+                        rotate: *rotate,
+                    },
+                    C::Close => S::Close,
+                })
+                .collect();
+            BasicShape::Shape {
+                evenodd: *evenodd,
+                from: (resolve_lp(&from.0, ctx), resolve_lp(&from.1, ctx)),
+                commands,
+            }
+        }
     }
 }
 
@@ -4967,6 +5046,7 @@ fn cascade_declarations(
         env: env.env,
         attrs: Some((env.doc, env.el)),
         siblings: Some(env.sibling_index),
+        vp: env.vp,
     };
     let base = if env.reg.non_inheriting().is_empty() {
         parent_vars.clone()
@@ -5910,6 +5990,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 env,
                 attrs: Some((doc, el)),
                 siblings: Some(sibling_index),
+                vp,
             };
             let flow = crate::logical::flow_index(style.writing_mode, style.direction);
             for f in &fallbacks {

@@ -5284,16 +5284,77 @@ the test-count lines in `README.md` and `docs/ENGINE_TESTING.md`.
   `initial-value`, and in `content` (where the template path only takes `var()`/`env()`);
   sibling counting of pseudo-elements beyond inheriting the originating element's computed
   value.
-- [ ] (claimed: claude) `if()`
+- [x] (claimed: claude) `if()`
   CSS Values 5 `if(<condition>: <value>; ... ; else: <value>)` with `style()`, `media()` and
   `supports()` tests, substituted at computed-value time like `var()` (shared depth and token
   caps). Tests for each condition kind, the `else` branch, no matching branch, and nesting.
-- [ ] (claimed: claude) `progress()`
+  Done: `if()` is parsed into branches at template time (`MAX_IF_BRANCHES` 64; nesting shares
+  `MAX_VAR_NESTING` 32 with `var()`/`env()`/`attr()` and the recursion guard; the substituted
+  result shares `MAX_SUBSTITUTED_TOKENS` and the per-element/per-document work budgets). The
+  condition grammar supports `else`, `not`, `and` and `or` with parentheses and the three test
+  functions: `style()` tests the element's own computed custom properties (plain and boolean
+  features, `and`/`or`/`not`, whitespace-insensitive token comparison; its names are dependency
+  edges for order and cycle detection), `media()` evaluates a media condition against the style
+  pass viewport and `Environment`, and `supports()` evaluates a declaration or supports
+  condition with the engine's real support at parse time. Branches are chosen in order and the
+  first true one is substituted; with no match (and no `else`) an empty token stream is
+  substituted, which makes a normal declaration invalid at computed-value time and an empty
+  custom property value. `var()`, `env()`, `attr()`, sibling functions and nested `if()` work
+  inside branch values and `if()` works inside `var()` fallbacks, custom properties, `calc()` and
+  `@supports`. Malformed conditions, empty branches, unsupported tests, non-custom-property
+  `style()` features and too many branches make the declaration invalid at parse time; `attr()`
+  and sibling flags propagate through branches so those elements are never style-shared. Tests:
+  `lode-css/tests/if_function.rs` (style/media/supports kinds, `else`, no matching branch,
+  nesting, custom properties and dependency order, `@supports`, malformed input). Not supported:
+  `if()` in `content` (whose template path only takes `var()`/`env()`), in `@property`
+  `initial-value`, and in `@media`/`@container` conditions; `style()` range queries and regular
+  (non-custom) properties; full CSS Values 4 general-enclosed handling for malformed tests
+  (they invalidate the declaration instead of evaluating false); media features that need an
+  evaluation medium other than the screen view; `progress()` and other tests beyond the three
+  condition kinds.
+- [x] (claimed: claude) `progress()`
   CSS Values 5 `progress(<value>, <start>, <end>)` as a number in `calc()`, clamped to 0..1, with
   lengths, percentages and numbers of matching types; a zero range gives 0. Computed-value tests
   and invalid type mixes.
-- [ ] (claimed: claude) `shape()` in `clip-path`
+  Done: `progress()` is a math function in `calc()` (and the other math contexts that call
+  `parse_math`), taking exactly three arguments of one matching type. Number arguments fold to
+  `clamp((value - start) / (end - start), 0, 1)`; a zero range gives 0 and NaN gives 0. Length,
+  percentage and length-percentage arguments fold when the three linear combinations are
+  collinear in the unit space (same unit, compatible sums, or a scalar multiple such as
+  `progress(2em, 1em, 3em)` or `progress(50%, 0px, 100%)`), using the same 3-argument and
+  64-term math caps as the other math functions. Non-plain expressions, non-collinear unit
+  mixes and mixed number/dimension arguments are invalid at parse time. Tests:
+  `lode-css/tests/progress.rs` (numbers, lengths, percentages, clamping, zero range,
+  collinearity, invalid type mixes and argument counts). Not supported: a ratio that is only
+  known after unit resolution (e.g. `progress(calc(10px + 5%), 0px, 100px)`), ratios of bounded
+  `min()`/`max()`/`clamp()`/`round()` expressions, and a zero range where the specification's
+  later keyword/edge cases differ (this engine returns 0 as the backlog asks).
+- [x] (claimed: claude) `shape()` in `clip-path`
   CSS Shapes 2 `shape(from <position>, <command>#)` with `move`, `line`, `hline`, `vline`,
   `curve`, `smooth`, `arc` and `close` (by and to), in `clip-path` with the reference box, and
   interpolated in transitions when the commands match. Caps on the command count. Pixel tests
   for a triangle and an arc, and parser robustness tests.
+  Done: `clip-path` accepts `shape([nonzero|evenodd,]? from <position>, <command>#)` with an
+  optional reference box. Commands: `move` and `line` (`by` or `to`), `hline`/`vline` (`by` or
+  `to`, with `left`/`center`/`right` and `top`/`center`/`bottom` axis keywords for `to`), `curve`
+  (`by` or `to`, one or two control points separated by `/`, each with an optional `from
+  start|origin|end`), `smooth` (optional one control point), `arc` (`by` or `to`, `of <rx>
+  [<ry>]`, `cw`/`ccw`, `large`/`small`, `rotate <angle>`) and `close`. The value computes,
+  serializes, works in `@supports`, clips by an anti-aliased nonzero or even-odd path mask in
+  `lode-paint` (quadratic/cubic/elliptical-arc flattening, SVG arc radius correction, even-odd or
+  nonzero fill) and hit-tests by its subpaths. Caps: `MAX_SHAPE_COMMANDS` 1024 commands per
+  shape (more invalidates the declaration) and `MAX_SHAPE_FLATTEN_POINTS` 65 536 flattened points
+  per shape (later points are dropped); coordinates stay clamped to ±1e7 px. `clip-path`
+  transitions interpolate two `shape()` values at an equal reference box when the fill rule,
+  command kinds, directions, control counts and reference kinds, and arc flags match (`from`,
+  endpoints, offsets, radii, control points and arc rotation interpolate; `large`/`small` and
+  `cw`/`ccw` flags must be equal); otherwise the change is discrete. Tests:
+  `lode-css/src/clip_path.rs` (every command, fill rules, reference boxes, malformed input, the
+  command cap and hostile numbers), `lode-css/src/transition.rs` (matching-command shape
+  interpolation at 50% and discrete fallback when commands or arc flags differ),
+  `lode-css/tests/css.rs` (computing, serialization, `@supports`, shape-outside rejecting
+  `shape()`), and `lodestone/tests/clip_path.rs` (pixel tests of a triangle and a two-arc circle
+  clipping the box and its child, and an invalid shape leaving the box unclipped). Not supported:
+  `shape()` in `shape-outside` (invalid); the three/four-value edge-offset `<position>` forms in
+  `from` and `to` (same one-or-two-value limit as the other shapes); `path()`-style commands
+  beyond the listed set; and shape interpolation when the reference boxes differ.
