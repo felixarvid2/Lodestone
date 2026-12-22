@@ -1,0 +1,180 @@
+//! What a mutation can change through `:has()`, for the incremental restyle.
+//!
+//! The arguments of `:has()` are matched below its anchor (or below and after it, for `+` and
+//! `~`). A mutation can therefore only change it for the ancestors of the change, and for the
+//! siblings of those. Of these, only elements that have what the selector asks of its anchor
+//! (its class, id or type) can be meant, and only selectors whose arguments name what changed.
+//!
+//! What is restyled for an anchor depends on where it is in its selector. An anchor that is the
+//! subject (`section:has(img)`) is recomputed itself. For one that is not
+//! (`body:has(dialog[open]) main`) everything below it, or next to it, would be: so the
+//! arguments are matched again, and nothing is restyled if the answer is what it was. The answers
+//! are kept in [`Answers`]; one that is not known yet counts as changed.
+
+use std::collections::{HashMap, HashSet};
+
+use lode_dom::{Document, ElementData, NodeId};
+
+use crate::restyle::DirtyRoot;
+use crate::selector::{HasRule, HasRules, MatchBudget, SiblingIndex, has_matches};
+
+/// `:has()` node visits that one restyle spends on finding out what changed. The anchors after
+/// that count as changed.
+const VISITS: u64 = 200_000;
+/// Most answers kept. All are forgotten when there are more.
+const MAX_ANSWERS: usize = 8192;
+
+/// Whether an element had what the `:has()` rule with this index asks for, at the last restyle.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Answers(HashMap<(NodeId, u32), bool>);
+
+/// What must be recomputed for an anchor.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    Element,
+    Subtree,
+    /// The parent's subtree: the siblings and all below them.
+    Siblings,
+}
+
+/// The union of what a set of roots records.
+struct Changed<'r> {
+    attrs: HashSet<&'r str>,
+    state: bool,
+    text: bool,
+    tree: bool,
+}
+
+impl Changed<'_> {
+    fn matters(&self, names: &crate::selector::Names) -> bool {
+        (self.state && names.all) || self.attrs.iter().any(|a| names.attr_matters(a))
+    }
+
+    fn concerns(&self, rule: &HasRule) -> bool {
+        self.tree || (self.text && rule.text) || self.matters(&rule.names)
+    }
+}
+
+/// Calls `reach` for every anchor of `rules` that `roots` (all in the document) can have changed.
+/// `None` when the change can matter to an anchor below it: everything must be restyled.
+pub(crate) fn invalidate(
+    doc: &Document,
+    rules: &HasRules,
+    roots: &[&DirtyRoot],
+    siblings: &SiblingIndex,
+    answers: &mut Answers,
+    mut reach: impl FnMut(NodeId, Reach),
+) -> Option<()> {
+    if rules.is_empty() {
+        return Some(());
+    }
+    answers.forget_changed(doc, roots);
+    let changed = Changed {
+        attrs: roots
+            .iter()
+            .flat_map(|r| r.attrs.iter().map(String::as_str))
+            .collect(),
+        state: roots.iter().any(|r| r.state),
+        text: roots.iter().any(|r| r.text),
+        tree: roots.iter().any(|r| r.subtree),
+    };
+    let concerned: Vec<bool> = rules.all().iter().map(|r| changed.concerns(r)).collect();
+    let mut sibling_rules = false;
+    for (rule, _) in rules.all().iter().zip(&concerned).filter(|(_, c)| **c) {
+        if changed.matters(&rule.outer) {
+            return None;
+        }
+        sibling_rules |= rule.sibling;
+    }
+    if !concerned.contains(&true) {
+        return Some(());
+    }
+    let mut budget = MatchBudget::new(VISITS).with_has_budget(VISITS);
+    let mut anchor = |node: NodeId, data: &ElementData, as_sibling: bool| {
+        rules.for_anchor(data, |i| {
+            let rule = &rules.all()[i as usize];
+            if !concerned[i as usize] || (as_sibling && !rule.sibling) {
+                return;
+            }
+            let Some(to) = rule.reach() else {
+                return reach(node, Reach::Element);
+            };
+            let now = (!rule.host)
+                .then(|| has_matches(&rule.args, doc, node, siblings, &mut budget))
+                .flatten();
+            let before = match now {
+                Some(now) => answers.0.insert((node, i), now),
+                None => {
+                    answers.0.remove(&(node, i));
+                    None
+                }
+            };
+            if now.is_none() || before != now {
+                reach(node, to);
+            }
+        });
+    };
+    // The siblings below a parent that was looked at, and the ancestors that were.
+    let mut rows: HashSet<NodeId> = HashSet::new();
+    let mut seen: HashSet<NodeId> = HashSet::new();
+    let mut row = |parent: NodeId, anchor: &mut dyn FnMut(NodeId, &ElementData, bool)| {
+        if sibling_rules && rows.insert(parent) {
+            for c in doc.children(parent) {
+                if let Some(data) = doc.element(c) {
+                    anchor(c, data, true);
+                }
+            }
+        }
+    };
+    for r in roots {
+        if r.subtree {
+            row(r.node, &mut anchor);
+        }
+        let mut cur = Some(r.node);
+        while let Some(n) = cur.filter(|&n| seen.insert(n)) {
+            if let Some(data) = doc.element(n) {
+                anchor(n, data, false);
+            }
+            cur = doc.node(n).parent();
+            if let Some(p) = cur {
+                row(p, &mut anchor);
+            }
+        }
+    }
+    if answers.0.len() > MAX_ANSWERS {
+        answers.0.clear();
+    }
+    Some(())
+}
+
+impl Answers {
+    /// Forgets what was known of elements that may have been out of sight: changes are only
+    /// followed for elements in the document, and only for the anchors that they are by their
+    /// class and id.
+    fn forget_changed(&mut self, doc: &Document, roots: &[&DirtyRoot]) {
+        if self.0.is_empty() {
+            return;
+        }
+        let renamed: HashSet<NodeId> = roots
+            .iter()
+            .filter(|r| r.attrs.iter().any(|a| a == "class" || a == "id"))
+            .map(|r| r.node)
+            .collect();
+        let moved: HashSet<NodeId> = roots.iter().filter(|r| r.subtree).map(|r| r.node).collect();
+        self.0.retain(|(node, _), _| {
+            if renamed.contains(node) || !doc.contains(*node) {
+                return false;
+            }
+            moved.is_empty() || {
+                let mut top = *node;
+                while let Some(p) = doc.node(top).parent() {
+                    if moved.contains(&p) {
+                        return false;
+                    }
+                    top = p;
+                }
+                top == doc.root()
+            }
+        });
+    }
+}

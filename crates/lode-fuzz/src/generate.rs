@@ -1986,6 +1986,29 @@ pub fn relayout_doc(rng: &mut Rng, langs: &[&str], greek: bool) -> String {
     s
 }
 
+/// Rules for the restyle target that look at more than an element and its ancestors: `:has()`
+/// around the classes and ids its edits use, and the states of form controls.
+pub const RESTYLE_DEPENDENT_RULES: [&str; 18] = [
+    ":has(.a) { color: red }",
+    "body:has(.b) .a { width: 3px }",
+    ".a:has(+ .b, ~ #a) > * { margin: 1px }",
+    "div:has(> .c:first-child) + * { padding: 2px }",
+    ":not(:has(*)) { height: 4px }",
+    "#a:has(:is(.b .c)) { opacity: 0.4 }",
+    ":nth-child(odd of :has(div)) { top: 5px }",
+    ".b:has(:hover) div { left: 6px }",
+    ":host(:has(.a)) { color: lime }",
+    "::slotted(:has(.a)) { color: navy }",
+    "input:checked + * { color: blue }",
+    "form:has(:checked) div { width: 8px }",
+    ":indeterminate { height: 9px }",
+    ":default { margin: 8px }",
+    "form:invalid, fieldset:valid { padding: 7px }",
+    ":user-invalid { color: pink }",
+    "div:has(input:required:invalid) ~ * { height: 5px }",
+    ":has(:disabled) > .a { width: 4px }",
+];
+
 /// Rules whose effect on one element depends on others far from it or on the layout: query
 /// containers and their units, `:has()` in every position and form states.
 const RELAYOUT_DEPENDENT_RULES: [&str; 16] = [

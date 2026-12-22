@@ -51,6 +51,7 @@ pub use page::{
     PageSize,
 };
 mod gradient;
+mod has;
 mod image_set;
 mod logical;
 mod mask;
@@ -144,8 +145,8 @@ pub use properties::{
 pub use query::{QUERY_BUDGET_BASE, QUERY_BUDGET_PER_NODE, QueryError, SelectorList};
 pub use registered::{MAX_INITIAL_TOKENS, MAX_PROPERTY_RULES, MAX_REGISTRATIONS, MAX_SYNTAX_BYTES};
 pub use restyle::{
-    DirtyKind, DirtyRoot, MAX_RESTYLE_ROOTS, RestyleOutcome, restyle, restyle_animated,
-    restyle_animated_with_environment, restyle_with_fonts, roots_from_mutations,
+    DirtyKind, DirtyRoot, MAX_RESTYLE_ROOTS, RestyleOutcome, changes_form_state, restyle,
+    restyle_animated, restyle_animated_with_environment, restyle_with_fonts, roots_from_mutations,
 };
 pub use sizes::{MAX_SIZES_ENTRIES, source_size};
 pub use supports::css_supports;

@@ -5578,7 +5578,9 @@ pub(crate) struct IncState {
     pub env: Environment,
     /// Upper bound of the bytes of generated content charged so far.
     pub generated_bytes: usize,
-    pub features: crate::selector::Features,
+    pub features: std::sync::Arc<crate::selector::Features>,
+    /// What is known of the `:has()` anchors.
+    pub has: crate::has::Answers,
     /// The container sizes the styles were computed with, when they can depend on them (see
     /// [`crate::needs_container_pass`]).
     pub sizes: Option<std::sync::Arc<crate::ContainerSizes>>,
@@ -7285,7 +7287,8 @@ fn run_with_budget(
         vp,
         env,
         generated_bytes,
-        features,
+        features: std::sync::Arc::new(features),
+        has: crate::has::Answers::default(),
         sizes: crate::needs_container_pass(doc, sheets)
             .then(|| std::sync::Arc::new(containers.clone())),
         ok,

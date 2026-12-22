@@ -115,11 +115,21 @@ const PSEUDO_SHEET: &str = "
     section { background-color: #ccc }
     ";
 
-/// `:has()` that cannot be bounded, `:checked`: always a full restyle.
-const GLOBAL_SHEET: &str = "
+/// `:has()` in every position of a selector, with every relation to what it looks for.
+const HAS_SHEET: &str = "
     .a { color: #f00 }
     div:has(.b) { margin: 3px }
     :has(+ .c) { padding: 2px }
+    body:has(.a > .b) li { color: #00f }
+    .c:has(~ .a) span { height: 4px }
+    .b:has(#i1) + * { width: 5px }
+    p:not(:has(*)) ~ .d { float: left }
+    .d:has(> [data-x=on]:first-child) > * { border-width: 3px; border-style: solid }
+    :is(ul, .e):has(.a:hover) :last-child { opacity: 0.5 }
+    :nth-child(2 of :has(.c)) { outline: 1px solid red }
+    #i2:has(:is(.b .e)) { height: 9px }
+    section:has(:empty) { clear: both }
+    :has(> .c:lang(fr)) { text-indent: 3px }
     ";
 
 fn build(rng: &mut Rng, doc: &mut Document, size: usize) {
@@ -505,10 +515,45 @@ fn incremental_equals_full_with_pointer_state_in_every_position() {
 }
 
 #[test]
-fn global_selectors_fall_back_to_a_full_restyle() {
-    let stats = run(7, GLOBAL_SHEET, 20, 10);
-    assert_eq!(stats.incremental, 0);
-    assert_eq!(stats.fallback, 10);
+fn incremental_equals_full_with_has_in_every_position() {
+    let mut stats = Stats::default();
+    for seed in 500..=560 {
+        stats.add(&run(seed, HAS_SHEET, 30, 40));
+    }
+    assert!(stats.incremental > stats.fallback, "{stats:?}");
+    assert_all_kept(&stats, &[]);
+}
+
+/// The answer to a `:has()` far up is kept, so that a change that does not change it does not
+/// restyle everything below.
+#[test]
+fn a_has_that_stays_true_restyles_nothing_else() {
+    let mut doc = Document::new();
+    let mut rng = Rng(77);
+    build(&mut rng, &mut doc, 60);
+    let els = elements(&doc);
+    let (body, last) = (els[1], *els.last().unwrap());
+    let marked = doc.create_element("p", vec![Attribute::new("class", "open")]);
+    doc.append_child(body, marked).unwrap();
+    doc.enable_mutation_log();
+    let sheet = parse_stylesheet("body:has(.open) li { color: red }", Origin::Author);
+    let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
+    let mut styled = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+    let mut recomputed = |doc: &mut Document, node: NodeId, class: &str| {
+        doc.set_attribute(node, "class", class);
+        let batch = doc.take_mutations();
+        let roots = roots_from_mutations(doc, &batch).unwrap();
+        let done = restyle(doc, &sheets, VP, &mut styled, &roots).unwrap();
+        let full = compute_styles_with_containers(doc, &sheets, VP, &ContainerSizes::new());
+        assert_eq!(styled.first_difference(&full, doc), None);
+        done.recomputed
+    };
+    // The first change asks; after that the answer is known.
+    assert!(recomputed(&mut doc, last, "x") > 60);
+    assert!(recomputed(&mut doc, last, "y") < 30);
+    assert!(recomputed(&mut doc, last, "open") < 30);
+    assert!(recomputed(&mut doc, marked, "") < 30);
+    assert!(recomputed(&mut doc, last, "") > 60);
 }
 
 #[test]

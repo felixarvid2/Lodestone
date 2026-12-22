@@ -905,6 +905,13 @@ pub(crate) struct Names {
 }
 
 impl Names {
+    fn add(&mut self, other: Names) {
+        self.classes |= other.classes;
+        self.ids |= other.ids;
+        self.all |= other.all;
+        self.attrs.extend(other.attrs);
+    }
+
     /// Whether a change of the attribute `name` of an element can change what its descendants
     /// (or siblings) match.
     pub(crate) fn attr_matters(&self, name: &str) -> bool {
@@ -919,7 +926,7 @@ impl Names {
 
 /// What a set of selectors can depend on beyond the element itself, for incremental restyle
 /// ([`crate::restyle`]): a change to one element may change the style of which others?
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Features {
     /// Names of compounds that are matched against ancestors (left of a descendant or child
     /// combinator), plus the attributes that make a descendant's state change (`:disabled`).
@@ -927,11 +934,14 @@ pub(crate) struct Features {
     /// Names of compounds that are matched against previous siblings (left of `+` or `~`, and
     /// the argument of `:nth-child(.. of S)`).
     pub sib: Names,
-    /// Something that can depend on any element: `:has()` with an untagged anchor or a sibling
-    /// combinator, `:checked`, `:default`, `:indeterminate`.
+    /// Something that can depend on any element: too many different `:has()`.
     pub global: bool,
-    /// Tag names of the anchors of `:has()` (all tagged, with descendant/child arguments).
-    pub has_tags: std::collections::HashSet<String>,
+    /// `:checked`, `:default`, `:indeterminate` or validity, also in `:has()`: a change to a form
+    /// control can change them for others (its group, form or fieldset).
+    pub form: bool,
+    /// `:user-valid` or `:user-invalid`, which a state of a control changes.
+    pub user_validity: bool,
+    pub has: HasRules,
     /// `:empty` or `:placeholder-shown` can change on a text-only edit.
     pub text: bool,
     /// `:empty` to the left of a sibling combinator or in the filter of an nth selector.
@@ -941,8 +951,131 @@ pub(crate) struct Features {
     pub attr: bool,
 }
 
+/// Most different `:has()` that are told apart.
+const MAX_HAS_RULES: usize = 512;
+
+/// One `:has()` of the sheets (see the `has` module).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct HasRule {
+    key: AnchorKey,
+    pos: Pos,
+    /// The anchor is the host of a shadow tree as the tree sees it.
+    pub host: bool,
+    pub args: Vec<Relative>,
+    /// What the arguments name.
+    pub names: Names,
+    /// The part of `names` that can also be matched outside what is below the anchor
+    /// (`:has(:is(.outer .inner))`, `:has(:disabled)`).
+    pub outer: Names,
+    /// The arguments can depend on text (`:empty`).
+    pub text: bool,
+    /// An argument starts with `+` or `~`.
+    pub sibling: bool,
+}
+
+impl HasRule {
+    /// What the answer for an anchor changes besides the anchor's own style, if anything.
+    pub(crate) fn reach(&self) -> Option<crate::has::Reach> {
+        match self.pos {
+            Pos::Own => None,
+            Pos::Anc => Some(crate::has::Reach::Subtree),
+            Pos::Sib | Pos::Both => Some(crate::has::Reach::Siblings),
+        }
+    }
+}
+
+/// Something every anchor of a `:has()` has.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum AnchorKey {
+    #[default]
+    Any,
+    Tag(String),
+    Class(String),
+    Id(String),
+}
+
+/// The `:has()` rules, by what their anchors have.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct HasRules {
+    rules: Vec<HasRule>,
+    any: Vec<u32>,
+    tags: std::collections::HashMap<String, Vec<u32>>,
+    classes: std::collections::HashMap<String, Vec<u32>>,
+    ids: std::collections::HashMap<String, Vec<u32>>,
+}
+
+impl HasRules {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+
+    pub(crate) fn all(&self) -> &[HasRule] {
+        &self.rules
+    }
+
+    /// Whether there was room for `rule`.
+    fn add(&mut self, rule: HasRule) -> bool {
+        if self.rules.contains(&rule) {
+            return true;
+        }
+        let i = self.rules.len();
+        if i >= MAX_HAS_RULES {
+            return false;
+        }
+        match &rule.key {
+            AnchorKey::Any => &mut self.any,
+            AnchorKey::Tag(t) => self.tags.entry(t.clone()).or_default(),
+            AnchorKey::Class(c) => self.classes.entry(c.clone()).or_default(),
+            AnchorKey::Id(id) => self.ids.entry(id.clone()).or_default(),
+        }
+        .push(i as u32);
+        self.rules.push(rule);
+        true
+    }
+
+    /// Calls `f` with the index of every rule that an element like `data` can be the anchor of.
+    pub(crate) fn for_anchor(&self, data: &ElementData, mut f: impl FnMut(u32)) {
+        self.any.iter().for_each(|&i| f(i));
+        if !self.tags.is_empty() {
+            let rules = self.tags.get(&data.name.to_ascii_lowercase());
+            rules.into_iter().flatten().for_each(|&i| f(i));
+        }
+        if !self.classes.is_empty() {
+            for c in data.classes() {
+                let rules = self.classes.get(c);
+                rules.into_iter().flatten().for_each(|&i| f(i));
+            }
+        }
+        if let Some(id) = data.id() {
+            let rules = self.ids.get(id);
+            rules.into_iter().flatten().for_each(|&i| f(i));
+        }
+    }
+}
+
+/// Whether `node` matches `:has(args)`. `None` when `budget` ran out.
+pub(crate) fn has_matches(
+    args: &[Relative],
+    doc: &Document,
+    node: NodeId,
+    siblings: &SiblingIndex,
+    budget: &mut MatchBudget,
+) -> Option<bool> {
+    let data = doc.element(node)?;
+    let el = ElementInfo::new(doc, node, data, siblings, None).light(node, data);
+    let mut ran_out = false;
+    let found = metered(budget, None, |m| {
+        let found = args
+            .iter()
+            .any(|r| !m.exhausted.get() && has_step(&r.parts, 0, r.lead, &el, m));
+        ran_out = m.exhausted.get();
+        found
+    });
+    (!ran_out).then_some(found)
+}
+
 /// What a compound is matched against, relative to the element whose style is computed.
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Pos {
     Own,
     Anc,
@@ -965,7 +1098,7 @@ fn mark(f: &mut Features, pos: Pos, g: impl Fn(&mut Names)) {
 
 /// Scans a complex selector whose rightmost compound is matched at `last`; the others are
 /// matched against the relatives their combinator names.
-fn scan_complex(parts: &[Part], last: Pos, tag: Option<&str>, f: &mut Features) {
+fn scan_complex(parts: &[Part], last: Pos, anchor: Option<&Anchor>, f: &mut Features) {
     let n = parts.len();
     for (i, p) in parts.iter().enumerate() {
         let pos = if i + 1 == n {
@@ -983,12 +1116,37 @@ fn scan_complex(parts: &[Part], last: Pos, tag: Option<&str>, f: &mut Features) 
             // A host says which parts of its tree the trees around it see.
             f.anc.attrs.insert(String::from("exportparts"));
         }
-        scan_compound(&p.compound, pos, if i + 1 == n { tag } else { None }, f);
+        scan_compound(&p.compound, pos, if i + 1 == n { anchor } else { None }, f);
     }
 }
 
-/// `tag` is the type selector of the compound this one is an argument of (`details:not(:has(..))`).
-fn scan_compound(c: &Compound, pos: Pos, tag: Option<&str>, f: &mut Features) {
+/// What is known of the elements a compound is matched against.
+#[derive(Default)]
+struct Anchor {
+    key: AnchorKey,
+    host: bool,
+}
+
+/// `outer` describes the compound this one is an argument of (`details:not(:has(..))`).
+fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, f: &mut Features) {
+    let anchor = {
+        let host = |p: &Pseudo| matches!(p, Pseudo::Host(_) | Pseudo::HostContext(_));
+        let host = outer.is_some_and(|o| o.host) || c.pseudos.iter().any(host);
+        let key = if host {
+            AnchorKey::Any
+        } else if let Some(id) = c.ids.first() {
+            AnchorKey::Id(id.clone())
+        } else if let Some(class) = c.classes.first() {
+            AnchorKey::Class(class.clone())
+        } else if let Some(o) = outer.filter(|o| o.key != AnchorKey::Any) {
+            o.key.clone()
+        } else {
+            c.tag
+                .as_ref()
+                .map_or(AnchorKey::Any, |t| AnchorKey::Tag(t.to_ascii_lowercase()))
+        };
+        Anchor { key, host }
+    };
     mark(f, pos, |n| {
         n.ids |= !c.ids.is_empty();
         n.classes |= !c.classes.is_empty();
@@ -1013,12 +1171,13 @@ fn scan_compound(c: &Compound, pos: Pos, tag: Option<&str>, f: &mut Features) {
                 of.iter().for_each(|a| scan_complex(a, inner, None, f));
             }
             Pseudo::Logical(_, args) => {
-                let t = c.tag.as_deref().or(tag);
-                args.iter().for_each(|a| scan_complex(a, pos, t, f));
+                args.iter()
+                    .for_each(|a| scan_complex(a, pos, Some(&anchor), f));
             }
             // What the host is can change its whole tree; `:host-context()` reads above it.
             Pseudo::Host(args) | Pseudo::HostContext(args) => {
-                args.iter().for_each(|a| scan_complex(a, Pos::Anc, None, f));
+                args.iter()
+                    .for_each(|a| scan_complex(a, Pos::Anc, Some(&anchor), f));
             }
             Pseudo::State(State::Visited) => {}
             Pseudo::State(State::Empty) => {
@@ -1026,31 +1185,39 @@ fn scan_compound(c: &Compound, pos: Pos, tag: Option<&str>, f: &mut Features) {
                 f.empty_sibling |= matches!(pos, Pos::Sib | Pos::Both);
             }
             Pseudo::Has(rels) => {
-                // A text-only edit can affect the anchor through a relative
-                // selector too. Its other dependencies are covered below.
-                if !f.text {
-                    let mut inner = Features::default();
-                    for rel in rels {
-                        scan_complex(&rel.parts, Pos::Own, None, &mut inner);
-                    }
-                    f.text = inner.text;
+                // Everything the arguments name, wherever it is; and what they match
+                // beyond the relatives that their combinators name.
+                let (mut all, mut beyond) = (Features::default(), Features::default());
+                for part in rels.iter().flat_map(|r| &r.parts) {
+                    scan_compound(&part.compound, Pos::Both, None, &mut all);
+                    scan_compound(&part.compound, Pos::Own, None, &mut beyond);
                 }
-                let simple = rels.iter().all(|r| {
-                    matches!(r.lead, Combinator::Descendant | Combinator::Child)
-                        && r.parts.iter().skip(1).all(|p| {
-                            matches!(p.combinator, Combinator::Descendant | Combinator::Child)
-                        })
+                let mut outer = beyond.anc;
+                outer.add(beyond.sib);
+                let mut names = all.anc;
+                names.add(all.sib);
+                f.text |= all.text;
+                f.form |= all.form;
+                f.user_validity |= all.user_validity;
+                f.global |= !f.has.add(HasRule {
+                    key: anchor.key.clone(),
+                    pos,
+                    host: anchor.host,
+                    args: rels.clone(),
+                    names,
+                    outer,
+                    text: all.text,
+                    sibling: rels.iter().any(|r| {
+                        matches!(
+                            r.lead,
+                            Combinator::NextSibling | Combinator::SubsequentSibling
+                        )
+                    }),
                 });
-                match c.tag.as_deref().or(tag) {
-                    Some(tag) if simple && pos == Pos::Own => {
-                        f.has_tags.insert(tag.to_string());
-                    }
-                    _ => f.global = true,
-                }
             }
             Pseudo::State(State::Form(s)) => match s {
                 FormState::Checked | FormState::Default | FormState::Indeterminate => {
-                    f.global = true;
+                    f.form = true;
                 }
                 FormState::Disabled
                 | FormState::Enabled
@@ -1063,7 +1230,10 @@ fn scan_compound(c: &Compound, pos: Pos, tag: Option<&str>, f: &mut Features) {
                     );
                     mark(f, pos, |n| n.all = true);
                 }
-                FormState::Validity(..) => f.global = true,
+                FormState::Validity(_, user) => {
+                    f.form = true;
+                    f.user_validity |= user;
+                }
                 FormState::Required | FormState::Optional => {}
                 FormState::PlaceholderShown => f.text = true,
             },
