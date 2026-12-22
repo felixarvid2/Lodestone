@@ -263,7 +263,8 @@ struct Open {
     log: usize,
 }
 
-enum Begun<'b> {
+/// What [`BlockLayout::begin_subtree`] found.
+pub(crate) enum Begun<'b> {
     /// It cannot be kept.
     No,
     Hit(Box<BlockResult<'b>>),
@@ -640,30 +641,13 @@ fn share_lines(b: &mut LayoutBox) {
 }
 
 impl<T: TextSystem> BlockLayout<'_, T> {
-    /// The layout of `b` with these arguments (see [`BlockLayout::layout_block_adjoining`]): a
-    /// copy of the kept one, or `pass()`.
-    #[inline(never)]
+    /// Asks for the kept layout of `b` with these arguments (see
+    /// [`BlockLayout::layout_block_adjoining`]). Without a [`Begun::Hit`] the caller lays `b` out
+    /// and gives the result to [`Self::end_subtree`]. It does so itself, as a function around that
+    /// call would be on the stack at every level.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn subtree<'b>(
-        &self,
-        b: &'b BoxNode,
-        cb: ContainingBlock,
-        y: f32,
-        incoming: CollapsedMargin,
-        flow: Flow,
-        adjoin: Adjoin,
-        pass: impl FnOnce() -> Box<BlockResult<'b>>,
-    ) -> Box<BlockResult<'b>> {
-        // Everything but the call is out of line: this frame is on the stack at every level.
-        match self.begin_subtree(b, cb, y, incoming, flow, adjoin) {
-            Begun::No => pass(),
-            Begun::Hit(hit) => hit,
-            Begun::Open => self.end_subtree(pass()),
-        }
-    }
-
     #[inline(never)]
-    fn begin_subtree<'b>(
+    pub(crate) fn begin_subtree<'b>(
         &self,
         b: &BoxNode,
         cb: ContainingBlock,
@@ -695,7 +679,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
     /// Keeps the layout begun last, when it can be.
     #[inline(never)]
-    fn end_subtree<'b>(&self, mut result: Box<BlockResult<'b>>) -> Box<BlockResult<'b>> {
+    pub(crate) fn end_subtree<'b>(
+        &self,
+        mut result: Box<BlockResult<'b>>,
+        begun: Begun<'_>,
+    ) -> Box<BlockResult<'b>> {
+        if !matches!(begun, Begun::Open) {
+            return result;
+        }
         let Some(store) = self.cache.and_then(|c| c.subtrees.as_ref()) else {
             return result;
         };

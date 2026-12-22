@@ -75,6 +75,7 @@ use crate::flex::FlexArea;
 use crate::inline::{layout_inline, vertical_metrics};
 use crate::intrinsic::Intrinsic;
 use crate::list::place_marker;
+use crate::subtree::Begun;
 use crate::table::{TableArea, TableMetrics};
 use crate::text_system::{MAX_COORD, TextSystem, finite, non_negative};
 use crate::{Dimensions, EdgeSizes, LayoutBox, LineBox, ListMarker, Rect, translate};
@@ -2802,9 +2803,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 }
             }
         }
-        self.subtree(b, cb, y, incoming, flow, adjoin, || {
-            self.block_pass(b, cb, y, incoming, flow, adjoin)
-        })
+        let begun = self.begin_subtree(b, cb, y, incoming, flow, adjoin);
+        if let Begun::Hit(hit) = begun {
+            return hit;
+        }
+        let result = self.block_pass(b, cb, y, incoming, flow, adjoin);
+        self.end_subtree(result, begun)
     }
 
     /// One layout of `b` with its margin box after content ending at `y` (see
@@ -2906,9 +2910,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let origin = if local { 0.0 } else { y };
             let mut result = match cache {
                 Some(_) if !plain && self.marked(b) => {
-                    self.subtree(b, cb, origin, incoming, Flow::Normal, adjoin, || {
-                        pass(origin)
-                    })
+                    match self.begin_subtree(b, cb, origin, incoming, Flow::Normal, adjoin) {
+                        Begun::Hit(hit) => hit,
+                        begun => self.end_subtree(pass(origin), begun),
+                    }
                 }
                 Some(blocks) => {
                     crate::block_cache::container(self, blocks, b, placement, origin, || {
