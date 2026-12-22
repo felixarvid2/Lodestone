@@ -1810,21 +1810,24 @@ fn template(
             names,
             repeat,
             subgrid,
+            masonry,
             auto_names,
         })) => {
-            let extra = (repeat.is_some() || !names.is_empty() || *subgrid).then(|| {
-                Arc::new(TemplateExtra {
-                    names: names.clone(),
-                    repeat: repeat.as_ref().map(|r| AutoRepeat {
-                        fit: r.fit,
-                        at: r.at,
-                        tracks: r.tracks.iter().map(|t| track_size(t, ctx)).collect(),
-                        names: r.names.clone(),
-                    }),
-                    subgrid: *subgrid,
-                    auto_names: auto_names.clone(),
-                })
-            });
+            let extra =
+                (repeat.is_some() || !names.is_empty() || *subgrid || *masonry).then(|| {
+                    Arc::new(TemplateExtra {
+                        names: names.clone(),
+                        repeat: repeat.as_ref().map(|r| AutoRepeat {
+                            fit: r.fit,
+                            at: r.at,
+                            tracks: r.tracks.iter().map(|t| track_size(t, ctx)).collect(),
+                            names: r.names.clone(),
+                        }),
+                        subgrid: *subgrid,
+                        masonry: *masonry,
+                        auto_names: auto_names.clone(),
+                    })
+                });
             (tracks.iter().map(|t| track_size(t, ctx)).collect(), extra)
         }
         Act::Initial | Act::Value(_) => (Vec::new(), None),

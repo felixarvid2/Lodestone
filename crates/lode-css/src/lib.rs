@@ -854,6 +854,8 @@ pub struct TemplateExtra {
     /// across the item's span, so the template itself has no tracks. `names` are the subgrid's
     /// own line names.
     pub subgrid: bool,
+    /// Legacy masonry track syntax. The opposite axis supplies the lanes.
+    pub masonry: bool,
     /// The line-name pattern of a subgrid's `repeat(auto-fill, <line-names>+)`: names are added
     /// to the lines between the blocks written before and after the repeat, one pattern entry
     /// per line.
@@ -4595,10 +4597,29 @@ impl ComputedStyle {
             _ => 1.0,
         }
     }
+    // A single masonry axis is the stacking axis. With two masonry
+    // declarations there is no definite lane axis, so use ordinary grid.
+    fn masonry_lanes(&self) -> Option<LanesAxis> {
+        if !matches!(self.display, Display::Grid | Display::InlineGrid) {
+            return None;
+        }
+        match (
+            self.grid_columns_extra.as_ref().is_some_and(|e| e.masonry),
+            self.grid_rows_extra.as_ref().is_some_and(|e| e.masonry),
+        ) {
+            (false, true) => Some(LanesAxis::Column),
+            (true, false) => Some(LanesAxis::Row),
+            _ => None,
+        }
+    }
+
     /// Whether this is a `grid-lanes` container whose grid axis is the inline axis (column
     /// lanes): `grid-lanes-direction: column`, or `normal` unless only `grid-template-rows` has
     /// tracks (`subgrid` counts as tracks).
     pub fn is_column_lanes(&self) -> bool {
+        if self.masonry_lanes() == Some(LanesAxis::Column) {
+            return true;
+        }
         if !matches!(self.display, Display::GridLanes | Display::InlineGridLanes) {
             return false;
         }
@@ -4621,6 +4642,9 @@ impl ComputedStyle {
     /// subgrid` row lanes container takes its parent's rows as its lanes (CSS Grid 3 §7.2.5);
     /// without a parent grid it is laid out in one implicit lane.
     pub fn is_row_lanes(&self) -> bool {
+        if self.masonry_lanes() == Some(LanesAxis::Row) {
+            return true;
+        }
         matches!(self.display, Display::GridLanes | Display::InlineGridLanes)
             && !self.is_column_lanes()
     }

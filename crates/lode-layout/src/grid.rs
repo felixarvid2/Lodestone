@@ -118,9 +118,8 @@
 //!   item; a row lanes container generates both from its items as well: first- and
 //!   last-baseline sharing groups per start lane, and the container's first / last baseline
 //!   from the items intersecting its first / last non-empty lane.
-//!   `justify-items` / `justify-self` do not accept `baseline` (it would need vertical
-//!   writing modes, and the stacking-axis baseline set of a lanes container is not
-//!   generated). `flex-start` / `flex-end` act as `start` / `end`. Overflowing items are
+//!   `justify-items` / `justify-self` synthesize inline baselines at the border end for horizontal
+//!   grid items. `flex-start` / `flex-end` act as `start` / `end`. Overflowing items are
 //!   aligned "unsafe" (they may overflow on the start side).
 //! - A grid item's `height: min-content` / `max-content` / `fit-content(...)` keeps its
 //!   measured content block size (the max-content one) instead of being stretched over its
@@ -3986,7 +3985,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     ) -> Option<SubgridContext> {
         let st = &it.node.style;
         // A `grid-lanes` container only takes the parent's rows: its columns are its own.
-        let lanes = matches!(st.display, Display::GridLanes | Display::InlineGridLanes);
+        let lanes = st.is_column_lanes() || st.is_row_lanes();
         if !lanes && !matches!(st.display, Display::Grid | Display::InlineGrid) {
             return None;
         }
@@ -4611,6 +4610,25 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     ) {
         let mut first: Option<((usize, usize), f32)> = None;
         let mut last: Option<((usize, usize), f32)> = None;
+        // A horizontal grid item has no natural baseline in the inline
+        // direction. Synthesize one at its border end. First groups share
+        // the greatest distance from start, last groups the greatest end
+        // margin. Automatic margins take precedence over self alignment.
+        let mut inline_bases = vec![(f32::NEG_INFINITY, f32::NEG_INFINITY); col_sizes.len()];
+        for it in items.iter() {
+            if let (Some((first, last)), Some(left), Some(right)) = (
+                inline_bases.get_mut(it.area.col),
+                it.margins[3],
+                it.margins[1],
+            ) {
+                let (start, end) = if rtl { (right, left) } else { (left, right) };
+                match it.justify {
+                    AlignItems::Baseline => *first = first.max(start + it.width + it.ph),
+                    AlignItems::LastBaseline => *last = last.max(end),
+                    _ => {}
+                }
+            }
+        }
         for it in items.iter_mut() {
             let (cx, aw) = extent(col_sizes, col_pos, it.area.col, it.area.cols);
             let (ry, ah) = extent(row_sizes, row_pos, it.area.row, it.area.rows);
@@ -4622,12 +4640,23 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             } else {
                 (it.margins[3], it.margins[1])
             };
-            let (ox, ms, me) = align_axis(
+            let (mut ox, ms, me) = align_axis(
                 it.justify,
                 aw - (it.width + it.ph + it.margin_sum(1, 3)),
                 m_start,
                 m_end,
             );
+            if let Some(&(first, last)) = inline_bases.get(it.area.col)
+                && m_start.is_some()
+                && m_end.is_some()
+            {
+                let baseline = ms + it.width + it.ph;
+                ox = match it.justify {
+                    AlignItems::Baseline => finite(first - baseline),
+                    AlignItems::LastBaseline => finite(aw - last - baseline),
+                    _ => ox,
+                };
+            }
             let (ml, mr) = if rtl { (me, ms) } else { (ms, me) };
             let forced = stretched_height(it, ah);
             let content_h = forced.unwrap_or(it.natural);

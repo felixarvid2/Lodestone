@@ -5864,7 +5864,7 @@ fn invalid_grid_templates_are_dropped() {
         "grid-template-columns: minmax(1px, 2px, 3px)",
         "grid-template-columns: -5px",
         "grid-template-columns: -1fr",
-        "grid-template-columns: masonry",
+        "grid-template-columns: masonry 1fr",
         "grid-template-columns: 1 2",
         "grid-template-columns: none 1px",
         "grid-auto-rows: none",
