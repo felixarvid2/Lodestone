@@ -65,7 +65,7 @@ fn page_in(html: &str, mock: &Arc<MockFetcher>, deferred: bool) -> View {
 fn wait(v: &mut View, lines: usize) -> Vec<String> {
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut out = messages(v);
-    while out.len() < lines && Instant::now() < deadline {
+    while (out.len() < lines || v.pending_subresources() > 0) && Instant::now() < deadline {
         v.pump(Instant::now());
         out.extend(messages(v));
         std::thread::sleep(Duration::from_millis(2));

@@ -61,45 +61,24 @@ fn unpack(language: &str) -> Option<String> {
     Some(text)
 }
 
-/// One locale's entries, its parents' included.
+/// One locale's entries. Those it does not have are its parent's: the regions of a language say
+/// little themselves, and share the rest.
 #[derive(Default)]
 pub struct Locale {
-    map: HashMap<String, String>,
+    /// `None`: the parent's entry does not apply.
+    own: HashMap<String, Option<String>>,
+    parent: Option<Rc<Locale>>,
 }
 
 impl Locale {
-    /// `tag` is one that [`available`] returned, or `und` for what belongs to no language.
-    fn load(tag: &str, texts: &mut Texts) -> Self {
-        let mut locale = Self::default();
-        locale.fill(tag, 0, texts);
-        locale
-    }
-
-    fn fill(&mut self, tag: &str, depth: u8, texts: &mut Texts) {
-        let Some(text) = tag.split('-').next().and_then(|l| texts.get(l)) else {
-            return;
-        };
-        // Parents come first in a group, but a parent can also be in another one.
-        let Some((parent, entries)) = section(&text, tag) else {
-            return;
-        };
-        if parent != "-" && depth < 8 {
-            self.fill(parent, depth + 1, texts);
-        }
-        for line in entries.lines() {
-            match line.split_once('\t') {
-                Some((key, value)) => {
-                    self.map.insert(key.into(), value.into());
-                }
-                None => {
-                    self.map.remove(line);
-                }
-            }
-        }
-    }
-
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.map.get(key).map(String::as_str)
+        let mut at = self;
+        loop {
+            if let Some(entry) = at.own.get(key) {
+                return entry.as_deref();
+            }
+            at = at.parent.as_deref()?;
+        }
     }
 
     /// The entry, or nothing.
@@ -114,10 +93,19 @@ impl Locale {
 
     /// The entries whose key starts with `prefix`, without it, sorted.
     pub fn under<'a>(&'a self, prefix: &str) -> Vec<(&'a str, &'a str)> {
-        let mut found: Vec<_> = self
-            .map
-            .iter()
-            .filter_map(|(k, v)| Some((k.strip_prefix(prefix)?, v.as_str())))
+        let mut found = HashMap::new();
+        let mut at = Some(self);
+        while let Some(locale) = at {
+            for (key, value) in &locale.own {
+                if let Some(rest) = key.strip_prefix(prefix) {
+                    found.entry(rest).or_insert(value.as_deref());
+                }
+            }
+            at = locale.parent.as_deref();
+        }
+        let mut found: Vec<_> = found
+            .into_iter()
+            .filter_map(|(key, value)| Some((key, value?)))
             .collect();
         found.sort_unstable();
         found
@@ -167,19 +155,39 @@ impl Texts {
 pub struct Cache(Vec<(String, Rc<Locale>)>, Texts);
 
 impl Cache {
-    const MAX: usize = 6;
+    const MAX: usize = 24;
 
+    /// `tag` is one that [`available`] returned, or `und` for what belongs to no language.
     pub fn get(&mut self, tag: &str) -> Rc<Locale> {
+        self.load(tag, 0)
+    }
+
+    fn load(&mut self, tag: &str, depth: u8) -> Rc<Locale> {
         if let Some(i) = self.0.iter().position(|(t, _)| t == tag) {
             let hit = self.0.remove(i);
             let locale = hit.1.clone();
             self.0.push(hit);
             return locale;
         }
+        let mut locale = Locale::default();
+        let text = tag.split('-').next().and_then(|l| self.1.get(l));
+        // Parents come first in a group, but a parent can also be in another one.
+        if let Some((parent, entries)) = text.as_deref().and_then(|t| section(t, tag)) {
+            if parent != "-" && depth < 8 {
+                locale.parent = Some(self.load(parent, depth + 1));
+            }
+            for line in entries.lines() {
+                let (key, value) = match line.split_once('\t') {
+                    Some((key, value)) => (key, Some(value.into())),
+                    None => (line, None),
+                };
+                locale.own.insert(key.into(), value);
+            }
+        }
         if self.0.len() >= Self::MAX {
             self.0.remove(0);
         }
-        let locale = Rc::new(Locale::load(tag, &mut self.1));
+        let locale = Rc::new(locale);
         self.0.push((tag.into(), locale.clone()));
         locale
     }
@@ -189,8 +197,8 @@ impl Cache {
 mod tests {
     use super::*;
 
-    fn load(tag: &str) -> Locale {
-        Locale::load(tag, &mut Texts::default())
+    fn load(tag: &str) -> Rc<Locale> {
+        Cache::default().get(tag)
     }
 
     #[test]
@@ -221,5 +229,19 @@ mod tests {
         assert_eq!(load("zh-TW").text("dt.short"), "Bh:mm");
         assert_eq!(load("zh-HK").text("dt.short"), "ah:mm");
         assert_eq!(load("und").text("f.JPY"), "0");
+    }
+
+    #[test]
+    fn regions_share_their_parent_and_say_what_differs() {
+        let mut cache = Cache::default();
+        let (gb, au) = (cache.get("en-GB"), cache.get("en-AU"));
+        let parents = [&gb, &au].map(|l| l.parent.clone().unwrap());
+        assert!(Rc::ptr_eq(&parents[0], &parents[1]));
+        // The nearest entry of each key, once.
+        let entries = gb.under("df.");
+        assert!(entries.len() >= parents[0].under("df.").len());
+        for (key, value) in entries {
+            assert_eq!(gb.get(&format!("df.{key}")), Some(value));
+        }
     }
 }
