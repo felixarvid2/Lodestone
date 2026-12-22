@@ -149,6 +149,18 @@ checked on the tested commit.
   again yet. Of the missing features the corpus reported, non-`blob:` workers and `WebAssembly`
   are left.
 
+- 2026-12-22, morning: gate 2, other origins in the sandbox, as the owner decided. A page now gets
+  images, styles, fonts, scripts and `fetch()` (GET) from other origins without cookies, and a
+  top-level redirect to another origin opens there
+  ([the design](design/RENDERER_ISOLATION.md#subresources-and-redirects-of-other-origins)). In a
+  sandboxed development run of the 50 sites 025 and 050 load, which failed on their redirects, and
+  4 requests in all are blocked. No renderer restarted. 17 loads had not finished when the picture
+  was taken, 5 s after the first view. 8 of those 17 are unfinished in one process too. LinkedIn, Discord and Dropbox are blank in
+  both modes now that their scripts and styles load. The
+  sandbox fetches the page's own resources one at a time (30 images of 100 ms: 4.2 s, against
+  1.0 s in one process or from another origin). Left: that, WebSocket, network workers,
+  WebAssembly and RSA/EC keys. Not decided: forms that post to another origin.
+
 - 2026-12-22, night: style speed on the gate 2 sites. An incremental restyle now covers animated
   frames, container queries, `:has()` and most form changes, and pages with custom properties on
   `:root` no longer recompute every element. On the 50 sites,

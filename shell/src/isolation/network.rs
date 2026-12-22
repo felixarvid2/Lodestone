@@ -56,6 +56,69 @@ pub(super) fn authorize(root: &Url, url: &str, kind: Kind) -> Option<Url> {
     .then_some(target)
 }
 
+/// The headers a request to another origin may have: those Fetch sends without a preflight.
+pub(super) fn simple_header(name: &str, value: &str) -> bool {
+    ["accept", "accept-language"]
+        .iter()
+        .any(|n| name.eq_ignore_ascii_case(n))
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| (b' '..0x7f).contains(&b) && !b"\"():<>?@[\\]{}".contains(&b))
+}
+
+/// A subresource that a page of `root`'s origin takes from another origin: its URL. The message
+/// has no room for a body, a cookie or a method other than GET and HEAD. The page itself and
+/// its frames never come this way.
+pub(super) fn foreign(root: &Url, message: &Message) -> Option<Url> {
+    let Message::Foreign {
+        url, kind, headers, ..
+    } = message
+    else {
+        return None;
+    };
+    let target = Url::parse(url).ok()?;
+    (!matches!(kind, Kind::Document | Kind::Frame)
+        && can_borrow(root, &target, destination(*kind))
+        && headers.iter().all(|(n, v)| simple_header(n, v)))
+    .then_some(target)
+}
+
+/// Whether the URL policy lets a page of `root`'s origin use `target` from another origin.
+pub(super) fn can_borrow(root: &Url, target: &Url, destination: Destination) -> bool {
+    allowed(root)
+        && allowed(target)
+        && root.origin() != target.origin()
+        && matches!(
+            check_request(target, destination, Initiator::Document(root)),
+            Verdict::Allow
+        )
+}
+
+/// Where a redirect of the page itself leads, when that is another origin the page may
+/// navigate to. A body never goes along.
+pub(super) fn leaves(
+    root: &Url,
+    from: &Url,
+    method: Method,
+    status: u16,
+    headers: &[(String, String)],
+) -> Option<Url> {
+    match status {
+        301..=303 => {}
+        307 | 308 if matches!(method, Method::Get | Method::Head) => {}
+        _ => return None,
+    }
+    let (_, location) = headers
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case("location"))?;
+    let mut to = from.join(location.trim()).ok()?;
+    if to.fragment().is_none() {
+        to.set_fragment(from.fragment());
+    }
+    (to.origin() != root.origin() && can_navigate(root, &to)).then_some(to)
+}
+
 /// The request headers a page may choose: tokens and values without controls, and none that the
 /// service, the cookie jar or Fetch's forbidden list keeps for itself.
 pub(super) fn header(name: &str, value: &str) -> bool {
@@ -173,6 +236,97 @@ mod tests {
             None
         ));
     }
+    #[test]
+    fn other_origins_give_subresources_but_no_page_frame_or_mixed_content() {
+        let root = Url::parse("https://a.example/").unwrap();
+        let ask = |url: &str, kind, header: Option<(&str, &str)>| {
+            foreign(
+                &root,
+                &Message::Foreign {
+                    id: 1,
+                    url: url.into(),
+                    kind,
+                    head: false,
+                    headers: header
+                        .map(|(n, v)| (n.into(), v.into()))
+                        .into_iter()
+                        .collect(),
+                    sender: lode_ipc::Sender::Own,
+                },
+            )
+            .is_some()
+        };
+        for kind in [
+            Kind::Image,
+            Kind::Style,
+            Kind::Font,
+            Kind::Script,
+            Kind::Connect,
+        ] {
+            assert!(ask("https://b.example/x", kind, None));
+            for url in [
+                "https://a.example/own",
+                "http://b.example/mixed",
+                "https://user@b.example/",
+                "https://b.example:25/",
+                "file:///etc/hosts",
+                "data:,x",
+            ] {
+                assert!(!ask(url, kind, None), "{url}");
+            }
+        }
+        assert!(!ask("https://b.example/", Kind::Document, None));
+        assert!(!ask("https://b.example/", Kind::Frame, None));
+        let image = |header| ask("https://b.example/x", Kind::Image, Some(header));
+        assert!(image(("Accept", "image/webp,*/*;q=0.8")));
+        for header in [
+            ("X-A", "1"),
+            ("Range", "bytes=0-"),
+            ("Cookie", "a=b"),
+            ("Accept", "a\r\nHost: c"),
+            ("Accept", "{x}"),
+        ] {
+            assert!(!image(header), "{header:?}");
+        }
+    }
+
+    #[test]
+    fn a_page_redirect_leaves_only_for_a_web_origin_and_without_a_body() {
+        let root = Url::parse("https://a.example/").unwrap();
+        let from = Url::parse("https://a.example/go#part").unwrap();
+        let to = |method, status, location: &str| {
+            leaves(
+                &root,
+                &from,
+                method,
+                status,
+                &[("Location".into(), location.into())],
+            )
+            .map(String::from)
+        };
+        let other = "https://b.example/x";
+        assert_eq!(to(Method::Get, 302, other), Some(format!("{other}#part")));
+        assert_eq!(
+            to(Method::Get, 308, "//b.example/x#y"),
+            Some(format!("{other}#y"))
+        );
+        assert_eq!(to(Method::Post, 303, other), Some(format!("{other}#part")));
+        assert_eq!(to(Method::Post, 307, other), None);
+        assert_eq!(to(Method::Get, 200, other), None);
+        for location in [
+            "/own",
+            "https://a.example/own",
+            "https://user:a@b.example/",
+            "https://b.example:25/",
+            "file:///etc/hosts",
+            "data:text/html,x",
+            "javascript:void(0)",
+        ] {
+            assert_eq!(to(Method::Get, 302, location), None, "{location}");
+        }
+        assert_eq!(leaves(&root, &from, Method::Get, 302, &[]), None);
+    }
+
     #[test]
     fn broker_checks_tuple_credentials_and_redirects_even_for_documents() {
         let root = Url::parse("https://a.example:443/a").unwrap();

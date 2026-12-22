@@ -13,9 +13,12 @@ Last updated: 2026-12-22
   cookies.
   The broker limits the tree to four slots and 16 starts, supplies the outer origin
   chain and refuses delegation through sandboxed slots.
-  The service, broker and optional GPU presentation stack are trusted. A compromised
+  The services, broker and optional GPU presentation stack are trusted. A compromised
   renderer retains access to its network origin with that origin's cookies, except that it cannot
-  read the HttpOnly ones ([requests and cookies](design/RENDERER_ISOLATION.md#requests-and-cookies)). Treat messages and geometry as untrusted.
+  read the HttpOnly ones ([requests and cookies](design/RENDERER_ISOLATION.md#requests-and-cookies)).
+  It can also read what public servers of other origins give to a GET without cookies. Loopback and
+  private addresses are out of reach of a public page
+  ([other origins](design/RENDERER_ISOLATION.md#subresources-and-redirects-of-other-origins)). Treat messages and geometry as untrusted.
 - No network access (opt-in), no JavaScript by default: **Implemented** (by design today). Scripting is an
   opt-in engine flag (`EngineConfig::scripting`, off) and is **not a security boundary**, see
   "Scripting in `lodestone`" below

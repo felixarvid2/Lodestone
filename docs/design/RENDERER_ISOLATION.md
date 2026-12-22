@@ -31,14 +31,14 @@ cargo run -p lode-shell -- --isolated --remote-frames --allow-network --gpu --wi
   See [requests and cookies](#requests-and-cookies).
   Core CSP, CORS, mixed-content, integrity and frame checks still run within
   the engine. A compromised renderer can issue same-origin requests, with that
-  origin's cookies, and see their responses. Document policies inside that process cannot protect
+  origin's cookies, and see their responses. It can also read what any public server
+  gives to a GET without cookies, see [other origins](#subresources-and-redirects-of-other-origins). Document policies inside that process cannot protect
   against its compromise. The network process itself is outside the sandbox.
 - The process boundary uses **scheme, host and effective port**. By default
-  each renderer refuses cross-origin network frames. Cross-origin subresource
-  fetches and redirects remain blocked even with `--remote-frames`. Local data and
+  each renderer refuses cross-origin network frames. Local data and
   inline frames use the engine's existing rules. The renderer can request
   a new top-level origin only by offering a link during primary release
-  or Enter. The parent
+  or Enter, or when its own server redirects the page there. The parent
   validates the URL and requires network opt-in, reaps the old children,
   then starts a fresh pair. It sends no old document, history, storage or
   script state. Link destination and page title remain untrusted. A gesture
@@ -311,7 +311,7 @@ It never reopens a local file from a URL. It does not restore scroll or
 script state from a discarded process or send its history to the next
 renderer. New visits clear the forward branch. Failed web loads in the
 top window use the engine's opaque error page so Back remains available.
-Frame delegation and cross-origin redirect restrictions still apply.
+Frame delegation restrictions still apply.
 
 ## Linux restrictions
 
@@ -514,9 +514,58 @@ Third-party cookies are blocked: a renderer for a frame of another origin gets, 
 none. When a link on another site opens a page, `SameSite=Strict` cookies are withheld until its
 document has answered, redirects included, and again when that same address is reloaded.
 
+## Subresources and redirects of other origins
+
+Images, styles, fonts, scripts and `fetch()` may come from other origins, for the page and for a
+frame of another origin, with GET or HEAD only. The parent starts one more service process for
+them when the first is asked for (`--foreign-service`, up to three times per renderer after a
+crash). So the answers of strangers are never parsed in the process that handles the page's
+cookies.
+
+- The `Foreign` message has no room for a body, a cookie or another method. The parent and the
+  service each check that the target is a web URL of another origin, that the destination is a
+  subresource and that the URL policy allows it, mixed content included. The parent refuses HEAD
+  from a frame of another origin. Only `Accept` and
+  `Accept-Language` pass, with values that need no CORS preflight.
+- No cookie is sent and none is stored, also when the other origin belongs to the same site. The
+  service removes `Set-Cookie`. Requests carry no `Referer`. The renderer can ask for no `Origin`,
+  `null` or its own, which the service writes. It cannot name another.
+- **Address spaces.** The service connects only to addresses the page may reach: a public page
+  to public ones, a page at a private IP address also to private ones, and a page at `localhost`
+  or a loopback address to all. The check is on the resolved address that the connection uses, so
+  neither a DNS name nor a redirect gets around it. An intranet page with a name counts as public
+  and cannot use other intranet hosts.
+- The engine still applies CORS, CSP, integrity, `nosniff` and the opaque response rules. They
+  protect a page from its own scripts, not from a compromised renderer: that one can read every
+  public answer. Without cookies and private addresses this is what anyone can fetch, except for
+  servers that trust the user's IP address.
+- Requests run in parallel, eight at a time, and never hold up the page's own. The renderer has
+  at most 32 outstanding and 1024 in total. Each gets 10 s with its body. An origin that let one time
+  out is left alone for 30 s, except by `fetch()`. When a command has 10 s left of its 30, whatever
+  still waits is refused, so silent hosts cannot end the page. One finished answer (at most
+  16 MiB) waits in the parent, the rest in the service.
+
+When the server of the top-level page answers with a redirect to another origin, the parent reads
+the target itself, refuses the answer to the renderer and opens the address as a fresh GET in new
+processes. That keeps the target from the page's scripts, not from a compromised renderer, which
+can ask for the same URL with `fetch()` and read `Location`. The URL must pass the same policy as
+a link. As a redirect needs no click, the new page's service also connects only to addresses that
+every page before it in the chain reaches: a public site cannot send the tab to a router or to
+this machine. Intranet sites with names count as public, so their redirects to each other fail
+when they lead to private addresses. 307 and 308 after a POST are refused, as they would send the form on. The new address
+replaces the redirecting one in the history. `SameSite=Strict` cookies are withheld when the hop
+crosses sites. A tab follows at most 20 such hops without a click or a new address. A
+click whose redirects end in a file offers the download and returns to the page. A page can
+therefore leave for another origin without a gesture by going through a redirect on its own
+server. A direct `location` change to another origin is still refused.
+
+A frame that is redirected to another origin is refused, as before.
+
 ## Remaining work
 
-A form that posts to another origin is refused, like every cross-origin request.
+A form that posts to another origin is refused, like every request to one with a body, another
+method than GET or HEAD, or a header that needs a CORS preflight. The page's own subresources are
+fetched one at a time.
 
 Changing the locked origin during frame navigation, delegating an owner's
 CSP, perspective transforms, partial coverage and blending, touch capture,
