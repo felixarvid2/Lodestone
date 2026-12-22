@@ -50,8 +50,7 @@
 //! # What falls back to a full restyle (`None`)
 //!
 //! `@scope`, `::first-line` rules, a `style` attribute that is the first to use container query
-//! units, a change to a form control when there is a `:checked`, `:default`, `:indeterminate` or
-//! validity pseudo-class, a change
+//! units, sheets that came or went and do more than match elements (see `sheet_roots`), a change
 //! of the root element's `font-size` (every `rem`), a viewport that differs from the one the
 //! styles were computed for, more than [`MAX_RESTYLE_ROOTS`] roots, and any walk that spends a
 //! match, custom property, generated content or `dir=auto` budget (their results depend on the
