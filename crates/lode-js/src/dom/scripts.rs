@@ -1,5 +1,5 @@
-//! Only explicit createElement calls in the active document produce fresh
-//! scripts or module preload links. Parsed fragments and inert documents never enter this registry.
+//! Only explicit createElement calls in the active document and
+//! Range.createContextualFragment produce fresh scripts or module preload links. Other parsed fragments and inert documents never enter this registry.
 //! The host takes newly connected elements at the end of a script turn.
 
 use std::{collections::HashSet, rc::Rc};
@@ -37,6 +37,12 @@ impl Created {
             self.forced.insert(id);
             self.count += 1;
         }
+    }
+
+    /// An element of a contextual fragment: runs when inserted, and is async only if it says so.
+    pub(super) fn parsed(&mut self, id: NodeId, link: bool) {
+        self.created(id, link);
+        self.forced.remove(&id);
     }
 
     pub(super) fn consider(&mut self, doc: &Document, id: NodeId) {

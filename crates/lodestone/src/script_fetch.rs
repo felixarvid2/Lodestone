@@ -16,6 +16,7 @@ use std::{
         Arc,
         mpsc::{self, Receiver, Sender},
     },
+    time::Instant,
 };
 
 use lode_dom::Document;
@@ -28,11 +29,16 @@ use lode_net::{CancelToken, Csp, Destination, Method, Origin, ReferrerPolicy, Re
 
 use crate::{
     ResourceDecision, ResourcePolicy, ResourceRequest,
-    net::{ScriptNet, WakeHub, WorkerPool},
+    net::{POOL_RETRY_DELAY, ScriptNet, SubmitError, WakeHub, WorkerPool},
     referrer,
 };
 
+/// Requests of one document that run at a time. More wait their turn, as in other browsers.
 const MAX_IN_FLIGHT: usize = 8;
+/// Requests of one document that wait, and the bytes of their bodies. Over either, a request is a
+/// network error.
+const MAX_WAITING: usize = 128;
+const MAX_WAITING_BYTES: usize = 8 * 1024 * 1024;
 const MAX_REQUESTS: u64 = 256;
 const MAX_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -45,6 +51,24 @@ pub(crate) enum Task {
     Progress(FetchProgress),
 }
 
+/// An accepted request, with the policy it was made under.
+struct Waiting {
+    id: u64,
+    client: network::Client,
+    req: lode_net::FetchRequest,
+    source: Url,
+    csp: Arc<Csp>,
+    token: CancelToken,
+    preflight: bool,
+    progress: bool,
+}
+
+impl Waiting {
+    fn body_bytes(&self) -> usize {
+        self.req.body.as_ref().map_or(0, |b| b.len())
+    }
+}
+
 pub(crate) struct ScriptFetch {
     pool: Arc<WorkerPool>,
     hub: Arc<WakeHub>,
@@ -54,7 +78,12 @@ pub(crate) struct ScriptFetch {
     tx: Sender<Task>,
     rx: Receiver<Task>,
     next_id: Cell<u64>,
+    /// Accepted network requests without a completion, the waiting ones included.
     pending: RefCell<HashMap<u64, CancelToken>>,
+    /// Those not yet on the worker pool, in order.
+    waiting: RefCell<VecDeque<Waiting>>,
+    /// When to submit `waiting` again after the pool was busy.
+    retry_at: Cell<Option<Instant>>,
     ready: RefCell<VecDeque<Task>>,
     sources: RefCell<sources::Sources>,
     /// The document's origin, its `blob:` URL store (see `lode_net::blob`) and the embedder
@@ -94,6 +123,8 @@ impl ScriptFetch {
             rx,
             next_id: Cell::new(0),
             pending: RefCell::default(),
+            waiting: RefCell::default(),
+            retry_at: Cell::new(None),
             ready: RefCell::default(),
             sources: RefCell::default(),
         }
@@ -212,7 +243,7 @@ impl ScriptFetch {
     fn start_blob(&self, source: &Url, request: &Request) -> Result<u64, Failure> {
         let id = self.next_id.get();
         if id >= MAX_REQUESTS
-            || self.in_flight() >= MAX_IN_FLIGHT
+            || self.blob_queue.borrow().len() >= MAX_WAITING
             || self.origin.is_opaque()
             || !self.origin.same_origin(&Origin::of(source))
             || request.method != "GET"
@@ -258,15 +289,15 @@ impl ScriptFetch {
         Ok(id)
     }
 
+    /// Requests that hold a slot: running, done but not delivered, and event sources.
     fn in_flight(&self) -> usize {
-        self.pending.borrow().len()
+        self.pending.borrow().len() - self.waiting.borrow().len()
             + self
                 .ready
                 .borrow()
                 .iter()
                 .filter(|t| matches!(t, Task::Done(_)))
                 .count()
-            + self.blob_queue.borrow().len()
             + self.sources.borrow().len()
     }
 
@@ -276,6 +307,75 @@ impl ScriptFetch {
             return Err(Failure::Network);
         }
         Ok(id)
+    }
+
+    /// Runs `item` on the pool. A busy pool gives it back; one that cannot run anything fails it.
+    fn submit(&self, item: Waiting) -> Result<(), Waiting> {
+        let id = item.id;
+        let (tx, hub) = (self.tx.clone(), self.hub.clone());
+        let cancel = item.token.clone();
+        let notify = item.progress.then(|| network::Notifier {
+            id,
+            tx: tx.clone(),
+            hub: hub.clone(),
+            cancel: cancel.clone(),
+        });
+        let (client, req) = (item.client.clone(), item.req.clone());
+        let (source, csp, preflight) = (item.source.clone(), item.csp.clone(), item.preflight);
+        let submitted = self.pool.try_submit(Box::new(move || {
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                client.fetch(req, &source, &csp, &cancel, preflight, notify)
+            }))
+            .unwrap_or(Err(Failure::Network));
+            let (result, timing) = match result {
+                Ok((response, timing)) => (Ok(response), Some(timing)),
+                Err(e) => (Err(e), None),
+            };
+            let completion = Task::Done(Completion { id, result, timing });
+            if !cancel.is_cancelled() && tx.send(completion).is_ok() {
+                hub.wake()
+            }
+        }));
+        match submitted {
+            Ok(()) => {}
+            Err(SubmitError::Busy) => return Err(item),
+            Err(_) => {
+                self.pending.borrow_mut().remove(&id);
+                self.ready.borrow_mut().push_back(Task::Done(Completion {
+                    id,
+                    result: Err(Failure::Network),
+                    timing: None,
+                }));
+                self.hub.wake();
+            }
+        }
+        Ok(())
+    }
+
+    /// Starts waiting requests while there are free slots. When the pool is busy, it tries again
+    /// at [`ScriptFetch::retry_deadline`].
+    fn fill(&self) {
+        if self.retry_at.get().is_some_and(|at| Instant::now() < at) {
+            return;
+        }
+        self.retry_at.set(None);
+        while self.in_flight() < MAX_IN_FLIGHT {
+            let Some(item) = self.waiting.borrow_mut().pop_front() else {
+                break;
+            };
+            if let Err(item) = self.submit(item) {
+                self.waiting.borrow_mut().push_front(item);
+                self.retry_at.set(Some(Instant::now() + POOL_RETRY_DELAY));
+                break;
+            }
+        }
+    }
+
+    /// When a pump must try the waiting requests again.
+    pub(crate) fn retry_deadline(&self) -> Option<Instant> {
+        self.retry_at
+            .get()
+            .filter(|_| !self.waiting.borrow().is_empty())
     }
 
     /// Build a network request with this document's policy snapshot. A
@@ -302,6 +402,7 @@ impl ScriptFetch {
     }
 
     pub(crate) fn cancel(&self) {
+        self.waiting.borrow_mut().clear();
         let blobs: Vec<u64> = self
             .blob_queue
             .borrow_mut()
@@ -338,6 +439,7 @@ impl ScriptFetch {
     }
 
     pub(crate) fn next(&self) -> Option<Task> {
+        self.fill();
         if let Some(item) = self.ready.borrow_mut().pop_front() {
             return Some(item);
         }
@@ -417,6 +519,7 @@ impl FetchHost for ScriptFetch {
 
     fn abort(&self, id: u64) {
         self.sources.borrow_mut().close(id);
+        self.waiting.borrow_mut().retain(|v| v.id != id);
         if let Some(token) = self.pending.borrow_mut().remove(&id) {
             token.cancel();
         }
@@ -480,38 +583,36 @@ impl FetchHost for ScriptFetch {
         if request.url.scheme() == "blob" {
             return self.start_blob(source, &request);
         }
-        let id = self.reserve_id()?;
-        let preflight = request.use_cors_preflight;
-        let progress = request.progress;
+        let id = self.next_id.get();
+        if id >= MAX_REQUESTS {
+            return Err(Failure::Network);
+        }
+        let (preflight, progress) = (request.use_cors_preflight, request.progress);
         let (client, req, csp) = self.prepare(doc, source, request)?;
-        let source = source.clone();
-        let tx = self.tx.clone();
-        let hub = self.hub.clone();
-        let token = CancelToken::new();
-        let cancel = token.clone();
-        let notify = progress.then(|| network::Notifier {
+        let item = Waiting {
             id,
-            tx: tx.clone(),
-            hub: hub.clone(),
-            cancel: token.clone(),
-        });
-        self.pool
-            .submit(Box::new(move || {
-                let result = catch_unwind(AssertUnwindSafe(|| {
-                    client.fetch(req, &source, &csp, &cancel, preflight, notify)
-                }))
-                .unwrap_or(Err(Failure::Network));
-                let (result, timing) = match result {
-                    Ok((response, timing)) => (Ok(response), Some(timing)),
-                    Err(e) => (Err(e), None),
-                };
-                let completion = Task::Done(Completion { id, result, timing });
-                if !cancel.is_cancelled() && tx.send(completion).is_ok() {
-                    hub.wake()
-                }
-            }))
-            .map_err(|_| Failure::Network)?;
-        self.pending.borrow_mut().insert(id, token);
+            client,
+            req,
+            source: source.clone(),
+            csp,
+            token: CancelToken::new(),
+            preflight,
+            progress,
+        };
+        {
+            let mut waiting = self.waiting.borrow_mut();
+            let bytes: usize = waiting.iter().map(Waiting::body_bytes).sum();
+            if waiting.len() >= MAX_WAITING || bytes + item.body_bytes() > MAX_WAITING_BYTES {
+                return Err(Failure::Network);
+            }
+            self.pending.borrow_mut().insert(id, item.token.clone());
+            waiting.push_back(item);
+        }
+        self.fill();
+        if self.retry_at.get().is_some() {
+            // The pump then learns when to try again.
+            self.hub.wake();
+        }
         self.next_id.set(id + 1);
         Ok(id)
     }

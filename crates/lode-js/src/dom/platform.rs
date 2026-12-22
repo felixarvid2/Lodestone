@@ -100,6 +100,7 @@ pub(super) static RANGES: lazy::Binding = lazy::Binding {
         super::positions::selection,
         super::positions::highlights,
         super::positions::caret,
+        super::markup::contextual_fragment,
     ],
 };
 

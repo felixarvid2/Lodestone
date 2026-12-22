@@ -1029,6 +1029,7 @@ impl ScriptHost {
         [
             a,
             b,
+            self.fetch.as_ref().and_then(|f| f.retry_deadline()),
             self.worker_delay().map(|delay| Instant::now() + delay),
         ]
         .into_iter()
@@ -1596,7 +1597,7 @@ impl ScriptHost {
             || doc.descendants(doc.root()).any(|n| {
                 doc.element(n).is_some_and(|e| {
                     e.attrs.iter().any(|a| {
-                        a.prefix.is_none() && attrs.iter().any(|h| a.name.eq_ignore_ascii_case(h))
+                        a.is_plain() && attrs.iter().any(|h| a.name.eq_ignore_ascii_case(h))
                     })
                 })
             })

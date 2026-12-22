@@ -92,7 +92,7 @@ impl AttrNode {
         };
         let current = Self::from_value(this).ok_or_else(illegal)?;
         if let Some(id) = current.element() {
-            node::set_named_attribute(&current.owner, id, &current.name, &text)?;
+            node::set_qualified_attribute(&current.owner, id, &current.name, &text)?;
         } else {
             node::check_attribute_size(&text)?;
             let obj = this.as_object().ok_or_else(illegal)?;
@@ -208,9 +208,9 @@ pub(super) fn watch(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<
     let mut doc = owner.doc_mut()?;
     let handle = doc.watch_attribute(id, &name).ok_or_else(illegal)?;
     let mut start = 0;
-    let namespace = if name.contains(':') || name == "xmlns" {
-        let el = doc.element(id).ok_or_else(illegal)?;
-        let attr = el.qualified_attribute(&name).ok_or_else(illegal)?;
+    let el = doc.element(id).ok_or_else(illegal)?;
+    let attr = el.qualified_attribute(&name).ok_or_else(illegal)?;
+    let namespace = if name.contains(':') || name == "xmlns" || attr.namespace.is_some() {
         start = attr.prefix.as_ref().map_or(0, |p| p.len() + 1);
         crate::dom::markup::xml::attribute_namespace(&doc, id, el, attr)
             .map(|uri| owner.protos.attributes.namespaces.intern(uri))

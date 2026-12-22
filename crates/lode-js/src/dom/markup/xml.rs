@@ -201,16 +201,29 @@ pub(in crate::dom) fn attribute_namespace<'a>(
     doc: &'a Document,
     id: NodeId,
     e: &ElementData,
-    a: &Attribute,
+    a: &'a Attribute,
 ) -> Option<&'a str> {
+    if a.namespace.is_some() {
+        return a.namespace.as_deref();
+    }
     match a.prefix.as_deref() {
         None if a.name == "xmlns" && e.namespace != Namespace::Html => {
             Some("http://www.w3.org/2000/xmlns/")
         }
         None => None,
-        Some("xlink") if e.namespace != Namespace::Xml => Some("http://www.w3.org/1999/xlink"),
+        Some("xlink") if e.namespace != Namespace::Xml => Some(XLINK),
         Some(p) => resolve(doc, id, p),
     }
+}
+
+pub(in crate::dom) const XLINK: &str = "http://www.w3.org/1999/xlink";
+pub(in crate::dom) const XML: &str = "http://www.w3.org/XML/1998/namespace";
+
+/// The namespace rules of the DOM's "validate and extract" for a qualified name.
+pub(in crate::dom) fn matching_namespace(ns: &str, prefix: Option<&str>, name: &str) -> bool {
+    !(prefix.is_some() && ns.is_empty()
+        || prefix == Some("xml") && ns != XML
+        || (prefix == Some("xmlns") || name == "xmlns") != (ns == "http://www.w3.org/2000/xmlns/"))
 }
 
 pub(in crate::dom) fn find_attribute<'a>(
@@ -228,7 +241,7 @@ pub(in crate::dom) fn find_attribute<'a>(
         }
         match attribute_namespace(doc, id, e, a) {
             Some(uri) => uri == ns,
-            None => a.prefix.is_none() && ns.is_empty(),
+            None => a.is_plain() && ns.is_empty(),
         }
     })
 }
@@ -321,11 +334,7 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         {
             return Err(shared.exc("InvalidCharacterError", "Invalid XML name"));
         }
-        if prefix.is_some() && ns.is_empty()
-            || prefix == Some("xml") && ns != "http://www.w3.org/XML/1998/namespace"
-            || (prefix == Some("xmlns") || name == "xmlns")
-                != (ns == "http://www.w3.org/2000/xmlns/")
-        {
+        if !matching_namespace(&ns, prefix, &name) {
             return Err(shared.exc("NamespaceError", "Invalid XML namespace"));
         }
         return tree::create(&shared, |doc| {

@@ -1,7 +1,7 @@
 // Live boundaries are owned by lode_dom. Build private edit plans before
 // touching the tree. The lazy installer uses only the original node operations,
 // primordials and immutable captures made before any page script.
-(function (P, share, K, track, access, textRects, paintSelection, paintHighlights, caret) {
+(function (P, share, K, track, access, textRects, paintSelection, paintHighlights, caret, parse) {
     "use strict";
     const states=new P.WeakMap(), selections=new P.WeakMap(), selectionStates=new P.WeakMap(), token={};
     const get=P.weakMapGet, set=P.weakMapSet, cmp=K.cmp, root=K.root;
@@ -188,6 +188,11 @@
             const end=(ref?index(ref):length(p))+(type(n)===11?length(n):1);
             K.insert(p,n,ref);
             if(collapsed(value))boundary(this,p,end,true);
+        }
+        createContextualFragment(markup){
+            const start=points(this)[0];
+            if(!arguments.length)throw new Invalid("Missing markup");
+            return parse(start,markup);
         }
         surroundContents(wrapper){
             const t=type(wrapper);

@@ -11,8 +11,8 @@ use lode_dom::{Document, Namespace, NodeData, NodeId};
 
 use super::{
     Builder, MAX_ATTR_NAME_BYTES, MAX_ATTR_VALUE_BYTES, MAX_ATTRS_PER_ELEMENT, arg_string, getter,
-    invalid_character, method, read, string_or_null, this_document, this_element, this_wrapper,
-    tree, wrap_opt,
+    invalid_character, markup::xml, method, read, string_or_null, this_document, this_element,
+    this_wrapper, tree, wrap_opt,
 };
 
 /// `Node.ELEMENT_NODE` and the rest, from the DOM Standard.
@@ -246,7 +246,82 @@ fn set_attribute(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
     // The default policy and string conversions are page code: resolve the receiver again.
     let (id, shared) = this_element(this)?;
     valid_attr_name(&name).map_err(|m| invalid_character(&shared, m))?;
-    set_named_attribute(&shared, id, &name, &value)?;
+    set_qualified_attribute(&shared, id, &name, &value)?;
+    Ok(JsValue::undefined())
+}
+
+/// `setAttributeNS`. A name in no namespace is written as by `setAttribute`, with its Trusted
+/// Types sink and side effects. XLink and XML names without a prefix get the usual one, which is
+/// how the engine finds them (`xlink:href`).
+fn set_attribute_ns(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    this_element(this)?;
+    let [ns, _, value, ..] = args else {
+        return Err(super::type_error(
+            "setAttributeNS requires a namespace, a name and a value",
+        ));
+    };
+    let ns = if ns.is_null_or_undefined() {
+        String::new()
+    } else {
+        arg_string(args, 0, ctx)?
+    };
+    let name = arg_string(args, 1, ctx)?;
+    let (id, shared) = this_element(this)?;
+    valid_attr_name(&name).map_err(|m| invalid_character(&shared, m))?;
+    if ns.len() > 4096 {
+        return Err(shared.exc("QuotaExceededError", "the namespace is too long"));
+    }
+    let (prefix, local) = match name.split_once(':') {
+        Some((p, l)) => (Some(p), l),
+        None => (None, name.as_str()),
+    };
+    if local.is_empty() || local.contains(':') || prefix == Some("") {
+        return Err(invalid_character(
+            &shared,
+            "the attribute name is not a qualified name",
+        ));
+    }
+    if !xml::matching_namespace(&ns, prefix, &name) {
+        return Err(shared.exc("NamespaceError", "the namespace does not fit the name"));
+    }
+    if ns.is_empty() {
+        let value = attribute_value(&shared, id, &name, value, ctx)?;
+        // The default policy and string conversions are page code: resolve the receiver again.
+        let (id, shared) = this_element(this)?;
+        set_named_attribute(&shared, id, &name, &value)?;
+        return Ok(JsValue::undefined());
+    }
+    let value = value.to_string(ctx)?.to_std_string_escaped();
+    let (id, shared) = this_element(this)?;
+    check_attribute_size(&value)?;
+    let mut doc = shared.doc_mut()?;
+    let e = doc.element(id).ok_or_else(|| shared.stale())?;
+    let attr = if let Some(old) = xml::find_attribute(&doc, id, e, &ns, local) {
+        lode_dom::Attribute {
+            value,
+            ..old.clone()
+        }
+    } else {
+        if e.attrs.len() >= MAX_ATTRS_PER_ELEMENT {
+            return Err(boa_engine::JsNativeError::range()
+                .with_message("the element has too many attributes")
+                .into());
+        }
+        let prefix = prefix.or(match ns.as_str() {
+            xml::XLINK => Some("xlink"),
+            xml::XML => Some("xml"),
+            _ => None,
+        });
+        let mut attr = lode_dom::Attribute::adjusted(prefix, local, value);
+        // Another prefix may be declared elsewhere later, so its namespace is kept.
+        let implied = matches!(prefix, None | Some("xml" | "xmlns" | "xlink"))
+            && xml::attribute_namespace(&doc, id, e, &attr) == Some(ns.as_str());
+        if !implied {
+            attr.namespace = Some(ns.into());
+        }
+        attr
+    };
+    doc.set_namespaced_attribute(id, attr);
     Ok(JsValue::undefined())
 }
 
@@ -313,6 +388,27 @@ pub(super) fn set_named_attribute(
     name: &str,
     value: &str,
 ) -> JsResult<()> {
+    write_named_attribute(shared, id, name, value, true)
+}
+
+/// As `setAttribute`: replaces the first attribute with the qualified name.
+pub(super) fn set_qualified_attribute(
+    shared: &std::rc::Rc<super::Shared>,
+    id: NodeId,
+    name: &str,
+    value: &str,
+) -> JsResult<()> {
+    write_named_attribute(shared, id, name, value, false)
+}
+
+/// `plain`: an existing attribute in a namespace is left alone.
+fn write_named_attribute(
+    shared: &std::rc::Rc<super::Shared>,
+    id: NodeId,
+    name: &str,
+    value: &str,
+    plain: bool,
+) -> JsResult<()> {
     check_attribute_size(value)?;
     let mut doc = shared.doc_mut()?;
     let Some(e) = doc.element(id) else {
@@ -323,7 +419,11 @@ pub(super) fn set_named_attribute(
             .with_message("the element has too many attributes")
             .into());
     }
-    doc.set_qualified_attribute(id, name, value);
+    if plain {
+        doc.set_plain_attribute(id, name, value);
+    } else {
+        doc.set_qualified_attribute(id, name, value);
+    }
     if name.eq_ignore_ascii_case("async") {
         shared.scripts.borrow_mut().forced.remove(&id);
     }
@@ -411,7 +511,7 @@ pub(super) fn element_members(b: &mut Builder<'_>) {
             .map_or(!old, JsValue::to_boolean);
         if new != old {
             if new {
-                set_named_attribute(&shared, id, &name, "")?
+                set_qualified_attribute(&shared, id, &name, "")?
             } else {
                 remove_attribute(this, &[JsString::from(name).into()], ctx)?;
             }
@@ -419,6 +519,7 @@ pub(super) fn element_members(b: &mut Builder<'_>) {
         Ok(new.into())
     });
     method(b, "setAttribute", 2, set_attribute);
+    method(b, "setAttributeNS", 3, set_attribute_ns);
     method(b, "removeAttribute", 1, remove_attribute);
 }
 

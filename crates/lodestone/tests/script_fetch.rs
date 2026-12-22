@@ -529,16 +529,41 @@ fn inflight_cap_and_stop_cancel_pending_fetches_and_reject_exactly_once() {
     big_stack(|| {
         let fetcher = Arc::new(Blocked::default());
         let mut v = view(fetcher.clone(), None);
+        // Eight run and 128 wait; one more is refused.
         assert!(v.evaluate_script(
-            "for(let i=0;i<9;i++) fetch('/blocked').catch(e=>console.log(e.name))"
+            "for(let i=0;i<137;i++) fetch('/blocked').catch(e=>console.log(e.name))"
         ));
         assert_eq!(messages(&mut v), ["TypeError"]);
         wait_flag(&fetcher.entered);
         v.stop();
         wait_flag(&fetcher.cancelled);
-        assert_eq!(wait(&mut v, 8), ["AbortError"; 8]);
+        assert_eq!(wait(&mut v, 136), ["AbortError"; 136]);
         v.pump(Instant::now());
         assert!(messages(&mut v).is_empty());
+    });
+}
+
+#[test]
+fn more_fetches_than_slots_all_answer_and_a_waiting_one_can_be_aborted() {
+    big_stack(|| {
+        let (mut v, mock) = setup("<!doctype html>");
+        for i in 0..40 {
+            mock.respond(&format!("https://a.test/r{i}"), 200, &[], b"ok");
+        }
+        assert!(v.evaluate_script(
+            "const c=new AbortController();
+             for(let i=0;i<40;i++)
+               fetch('/r'+i,i===39?{signal:c.signal}:{}).then(r=>r.text())
+                 .then(t=>console.log(i+t),e=>console.log(e.name));
+             c.abort();"
+        ));
+        let mut lines = wait(&mut v, 40);
+        lines.sort();
+        let mut want: Vec<String> = (0..39).map(|i| format!("{i}ok")).collect();
+        want.push("AbortError".into());
+        want.sort();
+        assert_eq!(lines, want);
+        assert!(!mock.calls().iter().any(|r| r.url.path() == "/r39"));
     });
 }
 
