@@ -2928,7 +2928,8 @@ fn paint_head<'a>(
         return;
     }
     // The box model in document px: the content rectangle at its position, the rest derived.
-    let dims = lode_layout::placed(b, frame);
+    let wrapper = lode_layout::placed(b, frame);
+    let dims = b.table_grid_dimensions(wrapper);
     let rect = dims.border_box();
     // `visibility: hidden` skips the box's own items (background, border, outline, marker)
     // but keeps its layers and clips, so visible descendants still paint inside them.

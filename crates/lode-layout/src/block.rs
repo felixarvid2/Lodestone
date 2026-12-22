@@ -842,7 +842,7 @@ pub(crate) fn size_containment(style: &ComputedStyle) -> (bool, bool) {
 /// table cells) or its `display` (flex and table containers). `transform` and `filter` make a
 /// stacking context and a containing block but not a BFC, so margins still collapse through
 /// them. Size query containers and layout containment establish independent contexts.
-fn establishes_bfc(style: &ComputedStyle) -> bool {
+pub(crate) fn establishes_bfc(style: &ComputedStyle) -> bool {
     let scrolls = |o| !matches!(o, Overflow::Visible | Overflow::Clip);
     matches!(style.display, Display::FlowRoot | Display::FlowRootListItem)
         || style.float != Float::None
@@ -3129,6 +3129,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             b,
             boxes,
             TableArea {
+                outer: lode_css::Edges {
+                    left: g.h.padding.0 + g.h.border.0,
+                    right: g.h.padding.1 + g.h.border.1,
+                    top: g.pt + g.bt,
+                    bottom: g.pb + g.bb,
+                },
                 x: g.h.content_x,
                 y: start,
                 width: g.h.width,
@@ -4095,7 +4101,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 )
             })
             .or(cut);
-        if let Some(cut) = cut {
+        let floats_bottom = if let Some(cut) = cut {
+            // The pre-clamp float list can include boxes on discarded lines.
+            // Only surviving floats can make the formatting context taller.
             st.cursor = cut.bottom;
             st.baseline = cut.baseline;
             if cut.baseline.is_none() {
@@ -4104,7 +4112,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
             st.last_baseline = cut.baseline;
             st.pending = CollapsedMargin::default();
-        }
+            floats_bottom.and_then(|_| crate::line_clamp::float_bottom(&st.children))
+        } else {
+            floats_bottom
+        };
         let zero_height = g.specified_height.is_none_or(|h| h == 0.0) && g.min_h == 0.0;
         if !st.has_content && !g.separated_top && !g.separated_bottom && zero_height {
             // Collapses through: top and bottom margins (and those of the empty

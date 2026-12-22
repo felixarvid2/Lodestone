@@ -1528,8 +1528,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   tracks). A `fit-content()` track caps its max-content growth at the resolved length or
   percentage, respecting its automatic minimum. Physical left and right alignment follows
   the screen edge in either direction. Percentage tracks of an indefinite size behave as `auto`. Simplifications are listed in the
-  module doc (`align-items: baseline` / `last baseline` share first / last baselines per start row, `justify-*: baseline` is invalid, overflow alignment is unsafe, and no masonry
-  (row `grid-lanes` lays out as a block container for now); an item's intrinsic `height` keyword keeps its content
+  module doc (`align-items: baseline` / `last baseline` share first / last baselines per start row, inline-axis baseline groups use the border end of horizontal items, overflow alignment is unsafe, and no masonry
+  (a single legacy `masonry` axis uses the opposite axis as lanes, two masonry axes fall back to ordinary grid); an item's intrinsic `height` keyword keeps its content
   block size instead of a stretched one; a row subgrid's items take no part in its start row's first-baseline group, and a subgrid
   outside a grid parent is a plain grid; a row subgrid of a row lanes container takes the parent's rows as its lanes; auto repeats need fixed sizes and count once without a definite size;
   `span <name>` without a definite other side counts plain tracks). Caps: 1000 template tracks and line names,
@@ -1621,8 +1621,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     horizontal line's colour; the captions of a collapsed table start above the table's
     border and span its border box; the table's own `border` (as opposed to the collapsed lines)
     adds no space of its own.
-  - `caption-side: top | bottom` (inherited): bottom captions are laid out below the grid, inside
-    the table box (the table wrapper box is not modelled), after the extra table `height`.
+  - `caption-side: top | bottom` (inherited): captions span the wrapper outside the grid
+    border, padding and background. A specified table height applies to the grid alone. The
+    wrapper shares a layout node with its grid, whose paint bounds are derived from caption
+    margin boxes. A relatively shifted caption may affect these bounds.
   - `vertical-align` in cells: `top`, `middle`, `bottom` and `baseline`; every other value acts as
     `baseline`. Baseline cells of a row share a baseline (§17.5.3: the row is as tall as the
     largest height above plus the largest below the shared baseline; a cell without a line box
@@ -1679,9 +1681,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
       still stretch an auto column past its `max-width`; the `min-width` of an `auto`-width
       first-row cell is ignored in the fixed algorithm.
     - Not supported: the percentage-of-table-border-box nuances above, a row group without rows
-      generates no box, and the table wrapper box (one box carries the table's border and
-      padding and also contains the captions; anonymous tables inherit `border-spacing` and
-      `border-collapse` from their parent).
+      generates no box. Anonymous tables inherit `border-spacing` and `border-collapse` from their parent.
 - Replaced elements: `<img>` is **Implemented** (phase 6, M3.7, `http(s)` images asynchronous);
   `<iframe>` is **Implemented, partial** (parts 1 to 3i, see below); other replaced elements (`video`,
   `canvas`, `svg`) are **Planned**.
@@ -2534,7 +2534,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   around block-level boxes (done by Phase I at line ends) and across block containers inside a
   block-in-inline are not implemented.
 - `line-clamp: none | <integer>` and `-webkit-line-clamp` (CSS Overflow 4 §3, legacy): **Implemented**
-  (partial). A block container (`block`, `flow-root`, `list-item`, `inline-block`) shows at most N
+  for block containers. A block container (`block`, `flow-root`, `list-item`, `inline-block`) shows at most N
   lines, counted over its own lines and those of its in-flow block-level descendants in document
   order; lines and boxes after line N are dropped (they take no space or paint), the content (with
   `height: auto`) ends at the bottom of line N, boxes cut through lose their bottom padding, border
@@ -2546,8 +2546,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   makes the clamp inert). `line-clamp: auto` uses the last line fitting a definite height or
   max-height. An integer with `auto` takes the earlier of the two limits. A flex or grid item can clamp its own block text. A trailing custom string
   (up to 256 UTF-8 bytes) or `no-ellipsis` controls the marker on an unprefixed clamp,
-  including when the cut falls in a descendant. Not supported: percentages, lines in tables, flex or grid items and inline-blocks (they count as no lines),
-  and floats that follow line N in the clamped block's own inline content stay.
+  including when the cut falls in a descendant. Floats beginning on discarded lines are dropped before
+  computing the enclosing formatting context's height. Tables, flex, grid and inline-blocks
+  participate atomically in an ancestor's line count. Percentage counts are invalid.
 - `text-overflow` (CSS Overflow 3 §5.1, CSS Overflow 4 §4.1): **Implemented** for the
   edges of a line in a block with `overflow-x` other than `visible` (also in the anonymous blocks
   of such a block). Not inherited. `[ clip | ellipsis | <string> ]{1,2}`: one value applies only
