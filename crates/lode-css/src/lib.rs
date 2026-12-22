@@ -55,6 +55,7 @@ pub use page::{
 mod gradient;
 mod has;
 mod image_set;
+mod invalidation;
 mod known_sheets;
 mod logical;
 mod mask;
@@ -5841,6 +5842,15 @@ impl StyledDocument {
             .collect()
     }
 
+    /// Whether an element has an animation that follows a scroll or view timeline.
+    pub fn has_scroll_timelines(&self, doc: &Document) -> bool {
+        let follows =
+            |t: &AnimationTimeline| !matches!(t, AnimationTimeline::Auto | AnimationTimeline::None);
+        doc.descendants(doc.root())
+            .filter_map(|n| self.get(n)?.animation.as_deref())
+            .any(|a| a.timeline.iter().any(follows))
+    }
+
     /// Records whether the style of `id` was computed from a `ch` or `ex`.
     pub(crate) fn note_font_units(&mut self, id: NodeId, uses: bool) {
         if uses {
@@ -6112,6 +6122,10 @@ impl Stylesheet {
             && self.scope_owner == other.scope_owner
             && self.trees == other.trees
     }
+    /// Whether the two have the same (shared) content, wherever they are.
+    pub(crate) fn same_content(&self, other: &Stylesheet) -> bool {
+        std::sync::Arc::ptr_eq(&self.content, &other.content)
+    }
 }
 
 impl std::ops::Deref for Stylesheet {
@@ -6283,17 +6297,23 @@ impl Stylesheet {
             .iter()
             .any(|b| matches!(b.cond, parser::BlockCond::Container(_)))
     }
-    /// Whether all that the sheet does to the styles is that its rules match elements, and that
-    /// its keyframes have a name (see [`restyle`]).
-    pub(crate) fn only_adds_rules(&self) -> bool {
+    /// Whether a style can depend on the size of a container because of the sheet.
+    pub(crate) fn asks_containers(&self) -> bool {
+        self.cq_units || self.has_container_queries()
+    }
+    /// Whether all that the sheet does to the styles is that its rules match elements, that its
+    /// keyframes have a name, and that its layers have an order (see [`restyle`]). `across`: the
+    /// elements may also be in other trees than the sheet.
+    pub(crate) fn only_adds_rules(&self, across: bool) -> bool {
         let SheetContent {
             // Read by the caller, for the SVG images of the page.
             svg_presentation: _,
             origin,
             rules,
             media: _,
-            layers,
-            layer_events,
+            // Compared by the caller.
+            layers: _,
+            layer_events: _,
             scopes,
             counter_styles,
             // Loaded and laid out with by the caller.
@@ -6305,28 +6325,22 @@ impl Stylesheet {
             palettes,
             feature_values,
             properties,
-            cq_units,
+            // Compared by the caller (see `Stylesheet::asks_containers`).
+            cq_units: _,
             // Sheets of their own.
             imports: _,
             diagnostics: _,
         } = &*self.content;
         let plain = |s: &selector::Selector| {
-            let mut f = selector::Features::default();
-            s.scan_features(&mut f);
-            f.has.is_empty() && s.highlight_name.is_none() && s.part.is_empty()
+            s.highlight_name.is_none() && (across || s.crosses().is_none())
         };
         *origin == Origin::Author
-            && self.trees.is_empty()
-            && layers.is_empty()
-            && layer_events.is_empty()
             && scopes.is_empty()
             && counter_styles.is_empty()
             && position_tries.is_empty()
             && palettes.is_empty()
             && feature_values.is_empty()
             && properties.is_empty()
-            && !cq_units
-            && !self.has_container_queries()
             && rules
                 .iter()
                 .all(|r| !r.starting && r.selectors.iter().all(plain))

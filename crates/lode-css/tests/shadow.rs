@@ -3,7 +3,7 @@
 //! through the flat tree.
 
 use lode_css::*;
-use lode_dom::{Document, NodeId};
+use lode_dom::{Attribute, Document, NodeId};
 
 /// Styles `html` with its own `<style>` elements; a shadow root is `<template shadowrootmode>`.
 fn styled(html: &str) -> (Document, StyledDocument) {
@@ -371,4 +371,101 @@ fn a_change_restyles_across_the_trees_it_reaches_only() {
     for id in ["p", "a", "i"] {
         assert!(moved.1.get(by_id(&moved.0, id)).is_none(), "{id}");
     }
+}
+
+/// Sheets that come and go in the document and in shadow trees, together with changes of the
+/// document: what is recomputed for them leaves the styles of a full computation.
+#[test]
+fn sheets_of_trees_that_come_and_go_restyle_their_trees() {
+    let vp = Viewport {
+        width: 400.0,
+        height: 300.0,
+        device_pixel_ratio: 1.0,
+    };
+    let mut doc = Document::new();
+    let html = doc.create_element("html", vec![]);
+    let body = doc.create_element("body", vec![]);
+    doc.append_child(doc.root(), html).unwrap();
+    doc.append_child(html, body).unwrap();
+    let mut roots = Vec::new();
+    for i in 0..4 {
+        let host = doc.create_element("div", vec![Attribute::new("class", "h")]);
+        doc.append_child(body, host).unwrap();
+        let light = doc.create_element("span", vec![Attribute::new("class", "a")]);
+        doc.append_child(host, light).unwrap();
+        let root = doc.attach_shadow(host, Default::default()).unwrap();
+        for tag in ["p", "slot", "b"] {
+            let n = doc.create_element(tag, vec![Attribute::new("class", "a")]);
+            doc.append_child(root, n).unwrap();
+        }
+        roots.push((host, root));
+        for _ in 0..i {
+            let p = doc.create_element("p", vec![Attribute::new("class", "a")]);
+            doc.append_child(body, p).unwrap();
+        }
+    }
+    doc.enable_mutation_log();
+    let css = [
+        ".a { color: red }",
+        ":host { margin: 3px } .a { width: 9px }",
+        "::slotted(.a) { color: blue } p { padding: 1px }",
+        "@layer x { .a { height: 4px } } :host(.h) .a { top: 2px }",
+        ".h > .a, p.a { color: green }",
+    ];
+    let pool: Vec<Stylesheet> = css
+        .iter()
+        .map(|c| parse_stylesheet(c, Origin::Author))
+        .collect();
+    // For each sheet: whether the document has it, and which trees do.
+    let mut places = [[false; 5]; 5];
+    places[0][0] = true;
+    let sheets = |places: &[[bool; 5]; 5]| {
+        let mut out = Vec::new();
+        for (sheet, at) in pool.iter().zip(places) {
+            if at[0] {
+                out.push(sheet.clone());
+            }
+            let mut in_trees = sheet.clone();
+            for (&(_, root), _) in roots.iter().zip(&at[1..]).filter(|(_, on)| **on) {
+                in_trees.add_to_tree(root, 0);
+            }
+            if at[1..].contains(&true) {
+                out.push(in_trees);
+            }
+        }
+        out
+    };
+    let refs = |list: &'static [Stylesheet]| -> Vec<&'static Stylesheet> {
+        std::iter::once(user_agent_stylesheet())
+            .chain(list)
+            .collect()
+    };
+    let first: &'static [Stylesheet] = Vec::leak(sheets(&places));
+    let mut styled = compute_styles_with_viewport(&doc, &refs(first), vp);
+    let mut managed = 0;
+    let mut seed = 12345u32;
+    let mut next = |n: usize| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        (seed >> 16) as usize % n
+    };
+    for step in 0..120 {
+        let (i, j) = (next(5), next(5));
+        places[i][j] = !places[i][j];
+        if next(3) == 0 {
+            let (host, _) = roots[next(4)];
+            doc.set_attribute(host, "class", ["h", "x", "h a"][next(3)]);
+        }
+        let batch = doc.take_mutations();
+        let now: &'static [Stylesheet] = Vec::leak(sheets(&places));
+        let now = refs(now);
+        let full = compute_styles_with_viewport(&doc, &now, vp);
+        let dirty = roots_from_mutations(&doc, &batch).unwrap();
+        match restyle(&doc, &now, vp, &mut styled, &dirty) {
+            Some(_) => managed += 1,
+            None => styled = compute_styles_with_viewport(&doc, &now, vp),
+        }
+        let differs = styled.first_difference(&full, &doc);
+        assert_eq!(differs, None, "step {step}: {places:?}");
+    }
+    assert!(managed > 90, "{managed}");
 }

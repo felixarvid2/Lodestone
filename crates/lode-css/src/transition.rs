@@ -2791,20 +2791,37 @@ impl Transitions {
         &self.merged
     }
 
+    /// The values of the scroll-driven animations alone.
+    pub fn scroll_overrides(&self) -> &Overrides {
+        &self.scroll
+    }
+
     /// Rebuilds the merged overrides after either map changed.
     fn rebuild_merged(&mut self) {
         self.merged = self.scroll.clone();
         self.merged.extend(&self.transition_values);
     }
 
-    /// Replaces the scroll-driven animation overrides; returns whether they changed.
-    pub fn set_scroll_overrides(&mut self, scroll: Overrides) -> bool {
+    /// Replaces the scroll-driven animation overrides; returns the elements for which they
+    /// changed, which must be restyled.
+    pub fn set_scroll_overrides(&mut self, scroll: Overrides) -> Vec<NodeId> {
         if self.scroll == scroll {
-            return false;
+            return Vec::new();
         }
-        self.scroll = scroll;
+        let old = std::mem::replace(&mut self.scroll, scroll);
         self.rebuild_merged();
-        true
+        let new = &self.scroll;
+        let mut changed = HashSet::new();
+        for (a, b) in [(&old, new), (new, &old)] {
+            let map = a.map.iter().filter(|(n, v)| b.map.get(n) != Some(v));
+            let pseudo = a.pseudo.iter().filter(|(t, v)| b.pseudo.get(t) != Some(v));
+            let vars = a.variables.iter();
+            let vars = vars.filter(|(t, v)| b.variables.get(t) != Some(v));
+            changed.extend(map.map(|(n, _)| *n));
+            changed.extend(pseudo.map(|(t, _)| t.0));
+            changed.extend(vars.map(|(t, _)| t.0));
+        }
+        changed.into_iter().collect()
     }
 
     /// Running transitions and advancing animations, including their delays.

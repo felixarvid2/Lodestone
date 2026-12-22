@@ -153,11 +153,6 @@ impl DirtySet {
         self.relayout(doc);
     }
 
-    /// Requests restyling and laying out the whole document (the sheets are kept).
-    pub(crate) fn restyle_all(&mut self) {
-        self.everything = true;
-    }
-
     /// Requests collecting the author sheets again (and the restyle that follows) although no
     /// mutation happened, for an external stylesheet that arrived or was given up.
     pub(crate) fn sheets_changed(&mut self) {
@@ -269,7 +264,7 @@ impl DirtySet {
                     // subtree is restyled (design table: "STYLE_SUBTREE + BOX_TREE").
                     self.mark(doc, *parent, STYLE_SUBTREE | BOX_TREE);
                     let root = self.root(*parent);
-                    root.subtree = true;
+                    root.add_children(added, removed);
                     root.form |= form;
                     let mut moved = added.iter().chain(removed);
                     self.sheets |= is_sheet_source(doc, *parent)

@@ -3886,6 +3886,7 @@ fn changed_sheets_match_a_full_layout() {
         "",
         "b { display: block; width: 4ch } @media print { p { color: blue } }",
         "@font-face { font-family: F; src: url(f.ttf) } p { color: green }",
+        "@layer x { p { height: 9px } p:has(b) { left: 1px } }",
         "p { height: 30px }",
     ];
     for (i, css) in sheets.iter().enumerate() {
@@ -3904,7 +3905,7 @@ fn changed_sheets_match_a_full_layout() {
     );
     v.mutate(|d| {
         let text = d.children(sheet)[0];
-        assert!(d.set_text(text, "@layer x { p { height: 9px } }"));
+        assert!(d.set_text(text, "@counter-style x { system: cyclic; symbols: y }"));
     });
     v.pump(Instant::now());
     verify(&v, sheets.len());

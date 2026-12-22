@@ -171,7 +171,11 @@ fn a_stylesheet_change_restyles_what_its_rules_can_match() {
     // A sheet that does more than match elements restyles everything.
     for (sheet, counts) in [
         (".on{background:#f00}", (0, 1, 1, 0)),
-        ("@layer x{.on{background:#f00}}", (1, 0, 1, 0)),
+        ("@layer x{.on{background:#f00}}", (0, 1, 1, 0)),
+        (
+            "@counter-style x{system:cyclic;symbols:a}.on{background:#f00}",
+            (1, 0, 1, 0),
+        ),
     ] {
         let mut v = loaded(&e, PAGE);
         let before = v.debug_counters();
@@ -406,12 +410,15 @@ fn views_with_incremental_restyle_render_like_views_that_restyle_everything() {
         let mut b = loaded(&e, &html);
         for i in 0..30 {
             step(&mut rng, &mut [&mut a, &mut b]);
-            // `b` restyles everything: its sheet, which has a layer, changes with every step.
+            // `b` restyles everything: its sheet, which has a counter style, changes with every step.
             b.mutate(|d| {
                 let s = d.elements_by_tag("style")[0];
                 let t = d.children(s)[0];
                 let text = d.text_content(s);
-                d.set_text(t, &format!("{text}@layer x;"));
+                d.set_text(
+                    t,
+                    &format!("{text}@counter-style x{{system:cyclic;symbols:a}}"),
+                );
             });
             a.pump(Instant::now());
             b.pump(Instant::now());

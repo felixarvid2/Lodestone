@@ -3092,9 +3092,7 @@ impl View {
             let mut anim_changed = false;
             if let Some(page) = self.page.as_mut() {
                 anim_changed = page.refresh_scroll_animations(scroll_y, size);
-                if anim_changed {
-                    page.dirty.restyle_all();
-                } else if page.paint_follows_scroll() {
+                if anim_changed || page.paint_follows_scroll() {
                     page.rebuild_paint(scroll_y);
                     self.counters.display_list_builds += 1;
                 } else {
@@ -4805,9 +4803,7 @@ impl View {
         page.started_at_build = transitions::first_styles(&mut page);
         page.refresh_scroll();
         let size = self.viewport.css_size();
-        if page.refresh_scroll_animations(0.0, size) {
-            page.dirty.restyle_all();
-        }
+        page.refresh_scroll_animations(0.0, size);
         if page.sheet_cache.pending_applied() > 0 {
             page.render_block = Some(started + stylesheets::BLOCKING_TIMEOUT);
         }
@@ -5406,10 +5402,8 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     page.refresh_scroll();
     env.clamp_scroll(page);
     let size = env.viewport.css_size();
-    if page.refresh_scroll_animations(env.scroll_y, size) {
-        page.dirty.restyle_all();
-        return;
-    }
+    // What this changes is restyled by the next pass, which need not come to paint anything.
+    page.refresh_scroll_animations(env.scroll_y, size);
     page.rebuild_paint(env.scroll_y);
     env.counters.display_list_builds += 1;
     if notify {
