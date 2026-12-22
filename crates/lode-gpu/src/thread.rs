@@ -27,7 +27,8 @@ use std::time::{Duration, Instant};
 pub const PREFETCH: u32 = TILE_SIZE;
 
 /// While the page scrolls, the tiles of this many viewports ahead in the direction it last
-/// moved are rasterized too, after the tiles around the viewport.
+/// moved are rasterized too, after the tiles around the viewport. Live layers only keep
+/// one offset per tile, so they are painted for the current offset alone.
 pub const PREFETCH_AHEAD: i32 = 1;
 
 /// How long a [`CompositorThread::smooth_wheel_at`] scroll takes (ease-out).
@@ -674,7 +675,7 @@ impl State {
                         draw = true;
                     }
                     Msg::Redraw => draw = true,
-                    Msg::Tiles(tiles) => {
+                    Msg::Tiles(mut tiles) => {
                         let generation = self.compositor.scene().map(|s| s.generation());
                         for t in tiles.iter().filter(|t| Some(t.generation) == generation) {
                             self.requested.remove(&t.key);
@@ -688,7 +689,25 @@ impl State {
                             .into_iter()
                             .collect();
                         draw |= tiles.iter().any(|t| lacking.contains(&t.key));
-                        if let Err(e) = self.compositor.upload(tiles) {
+                        // Raster threads can finish out of order. An earlier scroll or
+                        // resize must not evict a live tile for the current frame. Clear
+                        // requests and schedule retries for missing tiles above even when
+                        // the viewport changed while a worker held the job.
+                        let vp = self.viewport().clamped();
+                        if let Some(scene) = self.compositor.scene() {
+                            tiles.retain(|t| {
+                                t.viewport.is_none_or(|size| size == (vp.width, vp.height))
+                                    && (t.key.at == vp.scroll_y
+                                        || !scene
+                                            .plan()
+                                            .layers
+                                            .get(t.key.layer as usize)
+                                            .is_some_and(|layer| layer.live))
+                            });
+                        }
+                        if !tiles.is_empty()
+                            && let Err(e) = self.compositor.upload(tiles)
+                        {
                             self.fail(e);
                         }
                     }
@@ -1142,20 +1161,29 @@ impl State {
         // ahead of a scroll.
         if let (Some(scene), Some(fonts)) = (self.compositor.scene().cloned(), self.fonts.clone()) {
             let mut needed = self.compositor.needed_tiles(vp, PREFETCH);
-            if self.heading != 0 && self.limit.is_some() && scene.threaded() {
+            if let Some(limit) = self.limit
+                && self.heading != 0
+                && scene.threaded()
+            {
                 let mut seen: HashSet<TileKey> = needed.iter().copied().collect();
                 for n in 1..=PREFETCH_AHEAD {
                     let ahead = Viewport {
                         scroll_y: vp
                             .scroll_y
-                            .saturating_add(self.heading * n * vp.height as i32),
+                            .saturating_add(self.heading * n * vp.clamped().height as i32)
+                            .clamp(0, limit.max(0)),
                         ..vp
                     };
+                    if ahead.scroll_y == vp.scroll_y {
+                        break;
+                    }
                     needed.extend(
                         self.compositor
                             .needed_tiles(ahead, 0)
                             .into_iter()
-                            .filter(|k| seen.insert(*k)),
+                            .filter(|k| {
+                                !scene.plan().layers[k.layer as usize].live && seen.insert(*k)
+                            }),
                     );
                 }
             }
