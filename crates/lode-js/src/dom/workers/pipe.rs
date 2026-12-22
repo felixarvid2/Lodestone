@@ -119,8 +119,18 @@ impl Pipe {
         q.busy || q.closing || q.finished || !q.inbox.is_empty() || !q.replies.is_empty()
     }
 
-    pub(super) fn post(&self, reply: bool, data: &JsValue, ctx: &mut Context) -> JsResult<()> {
+    pub(super) fn post(
+        &self,
+        reply: bool,
+        data: &JsValue,
+        list: &JsValue,
+        ctx: &mut Context,
+    ) -> JsResult<()> {
+        let proto = web::exception_proto(ctx)?;
+        let transfer = Transferables::read_buffers(list, &proto, ctx)?;
         let packet = Packet::copy(&self.budget, data, ctx)?;
+        transfer.check(&proto)?;
+        transfer.detach()?;
         let mut q = lock(&self.queue);
         if q.cancelled || q.closing || q.finished {
             return Ok(());

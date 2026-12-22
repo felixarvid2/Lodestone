@@ -475,3 +475,70 @@ fn recursion_through_native_code_stops_before_the_native_stack_ends() {
         .join()
         .expect("the test body");
 }
+
+#[test]
+fn using_is_a_name_unless_a_declaration_follows() {
+    on_big_stack(|| {
+        for (source, expected) in [
+            (
+                "var using; using = function (p) { return p + 1 }; using(1) + ''",
+                "2",
+            ),
+            ("let using = 6; using / 2 + '/' + using", "3/6"),
+            ("var using = [1, 2]; using [1] = 5; using.join()", "1,5"),
+            ("function using(using) { return using } using('a')", "a"),
+            (
+                "const o = { using: 'b' }, { using } = o; ({ using }).using",
+                "b",
+            ),
+            ("(using => using)('c')", "c"),
+            ("using: for (;;) { break using } 'd'", "d"),
+            ("var using = 'e', x\nusing\nx = 'f'\nusing + x", "ef"),
+            ("var using = 1; if (using) { using = 'g' } using", "g"),
+            ("var using = 'h'; using in { h: 1 } ? using : ''", "h"),
+            ("class using {} typeof using", "function"),
+            // A declaration still is one. (Boa does not call `Symbol.dispose` yet.)
+            ("var using = 'i'; { using a = null; } using", "i"),
+            (
+                "try { eval('using a;') } catch (e) { e.name }",
+                "SyntaxError",
+            ),
+            (
+                "try { eval('switch (0) { case 0: using a = null }') } catch (e) { e.name }",
+                "SyntaxError",
+            ),
+            ("switch (0) { default: { using a = null; } } 'k'", "k"),
+        ] {
+            assert_eq!(text(source), expected, "{source}");
+        }
+    });
+}
+
+#[test]
+fn nested_arrow_functions_share_the_this_of_their_method() {
+    on_big_stack(|| {
+        for source in [
+            "const o = { m() { return (() => (() => this)())() } }; o.m() === o",
+            "const o = { m() { return (() => { return (() => { return (() => this)() })() })() } }; o.m() === o",
+            "class A { m() { return (e => ((a, b) => e(this))())(x => x) } } const a = new A; a.m() === a",
+            "function F() { this.get = () => () => () => this } const f = new F; f.get()()() === f",
+            "function f() { return (() => () => this)()() } f.call(o = {}) === o; var o",
+            "'use strict'; function f() { return (() => () => this)()() } f() === undefined",
+            "class A { x = (() => () => this)()() } const a = new A; a.x === a",
+            "class A { static x = (() => () => this)()() } A.x === A",
+            "class A { static { A.y = (() => () => this)()() } } A.y === A",
+            "class B {} class A extends B { constructor() { const f = () => () => this; super(); this.f = f } }
+             const a = new A; a.f()() === a",
+            "const o = { m(x = (() => () => this)()()) { return x } }; o.m() === o",
+            "const o = { m() { return (() => function () { return (() => () => this)()() })()} };
+             const p = { q: o.m() }; p.q() === p",
+            "const o = { m() { { let a = 1; return (() => { { let b = 2; return () => this } })()() } } }; o.m() === o",
+            "const o = { *m() { yield (() => () => this)()() } }; o.m().next().value === o",
+            "var got; const o = { async m() { return (() => async () => { got = this })()() } }; o.m(); got === o",
+            "(() => () => this)()() === globalThis",
+        ] {
+            let value = JsContext::new(limits()).eval(source);
+            assert!(matches!(value, Ok(Value::Bool(true))), "{source}: {value:?}");
+        }
+    });
+}

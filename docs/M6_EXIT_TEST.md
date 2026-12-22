@@ -132,6 +132,12 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-22, morning: gate 2, the script errors that were left. Boa gave `this` in an arrow
+  function inside an arrow function the global object (Yahoo's sign-in page), and did not parse a
+  variable named `using` (Wikidata). On 43 of the live sites, in process with network access and a
+  6 s wait, the script errors went from 31 on 14 sites to 15 on 10. Left: WebSocket, workers from
+  network URLs, a Web Crypto operation, playback, history state over 64 KiB and the script deadline
+  on three sites. Not a counted run.
 - 2026-12-22, night: gate 2, the script gaps the 50 sites use most: element interfaces and
   their attributes, `document.write()`, `a.click()`, `window.open()`, `innerText`, every
   `XMLHttpRequest` response type, `createEvent`, `Intl` time zones and the rest of the list in

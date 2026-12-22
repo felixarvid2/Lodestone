@@ -521,14 +521,17 @@ fn a_port_can_transfer_a_second_channel_and_reject_duplicate_lists() {
             r#"<script>
         const a=new MessageChannel(),b=new MessageChannel();
         a.port1.onmessage=e=>{
-            console.log('same',e.ports[0]===e.data.port,e.origin==='');
+            console.log('same',e.ports[0]===e.data.port&&e.ports.length===1,e.origin==='',e.data.bytes.length);
             e.data.port.postMessage(88);
         };
         b.port1.onmessage=e=>{console.log(e.data);b.port1.close()};
         try{a.port2.postMessage(null,[b.port2,b.port2])}catch(e){console.log(e.name)}
         try{a.port2.postMessage(null,[a.port2])}catch(e){console.log(e.name)}
         try{a.port2.postMessage(b.port2)}catch(e){console.log(e.name)}
-        a.port2.postMessage({port:b.port2},{transfer:[b.port2]});
+        const bytes=new Uint8Array(3);
+        try{a.port2.postMessage(null,[bytes.buffer,b.port2,b.port2])}catch(e){console.log(e.name,bytes.length)}
+        a.port2.postMessage({port:b.port2,bytes},{transfer:[bytes.buffer,b.port2]});
+        console.log(bytes.length);
         </script>"#,
             5,
         );
@@ -538,7 +541,9 @@ fn a_port_can_transfer_a_second_channel_and_reject_duplicate_lists() {
                 "DataCloneError",
                 "DataCloneError",
                 "DataCloneError",
-                "same true true",
+                "DataCloneError 3",
+                "0",
+                "same true true 3",
                 "88"
             ],
             "{events:?}"

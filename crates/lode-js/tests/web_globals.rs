@@ -105,10 +105,30 @@ fn clone_copies_graphs_and_rejects_non_data_and_transfer() {
         for (const v of [()=>{}, Symbol('a'),new URL('https://a/'),new WeakMap()]){
             try{structuredClone(v)}catch(e){out.push(e.name)}
         }
-        try{structuredClone({}, {transfer:[new ArrayBuffer(4)]})} catch(e){out.push(e.name)}
+        try{structuredClone({}, {transfer:[{}]})} catch(e){out.push(e.name)}
         out.join('|')
     "#,
         "1|true|true|false|3|DataCloneError|DataCloneError|DataCloneError|DataCloneError|DataCloneError",
+    );
+}
+
+#[test]
+fn structured_clone_transfers_buffers_all_or_none() {
+    check(
+        r#"
+        const out=[], a=new Uint8Array([1,2]), b=new ArrayBuffer(3), unused=new ArrayBuffer(5);
+        const c=structuredClone({a,b},{transfer:[a.buffer,b,unused]});
+        out.push(c.a.join(),c.b.byteLength,a.length,b.detached,unused.detached);
+        const d=new ArrayBuffer(4), e=new ArrayBuffer(6);
+        const fails=(v,transfer)=>{try{structuredClone(v,{transfer})}catch(x){out.push(x.name)}};
+        fails(1,[d,d]); fails(1,[d,b]); fails(1,[d,{}]); fails(()=>1,[d]);
+        // A getter detaches one of the buffers while the message is copied.
+        fails({get x(){e.transfer();return 1}},[d,e]);
+        fails(1,Array.from({length:17},()=>new ArrayBuffer(1)));
+        out.push(d.byteLength);
+        out.join('|')
+    "#,
+        "1,2|3|0|true|true|DataCloneError|DataCloneError|DataCloneError|DataCloneError|DataCloneError|QuotaExceededError|4",
     );
 }
 

@@ -9,7 +9,7 @@
 
 use crate::{
     Error,
-    lexer::{Error as LexError, Token, TokenKind},
+    lexer::{Error as LexError, InputElement, Token, TokenKind, token::ContainsEscapeSequence},
     parser::{
         AllowAwait, AllowIn, AllowYield, OrAbrupt, ParseResult, TokenParser,
         cursor::{Cursor, SemicolonResult},
@@ -78,7 +78,7 @@ where
         let tok = cursor.next(interner).or_abrupt()?;
 
         let lexical_declaration = match tok.kind() {
-            TokenKind::Keyword((Keyword::Const | Keyword::Let | Keyword::Using, true)) => {
+            TokenKind::Keyword((Keyword::Const | Keyword::Let, true)) => {
                 return Err(Error::general(
                     "Keyword must not contain escaped characters",
                     tok.span().start(),
@@ -100,7 +100,7 @@ where
                 self.loop_init,
             )
             .parse(cursor, interner)?,
-            TokenKind::Keyword((Keyword::Using, false)) => BindingList::new(
+            TokenKind::IdentifierName((Sym::USING, _)) => BindingList::new(
                 self.allow_in,
                 self.allow_yield,
                 self.allow_await,
@@ -131,7 +131,10 @@ where
                 }
 
                 // Check if this is `await using`
-                if matches!(next_tok.kind(), TokenKind::Keyword((Keyword::Using, false))) {
+                if matches!(
+                    next_tok.kind(),
+                    TokenKind::IdentifierName((Sym::USING, _))
+                ) {
                     cursor.advance(interner); // consume 'using'
                     BindingList::new(
                         self.allow_in,
@@ -191,6 +194,40 @@ pub(crate) fn allowed_token_after_let(token: Option<&Token>) -> bool {
                 | TokenKind::Punctuator(Punctuator::OpenBlock | Punctuator::OpenBracket),
         )
     )
+}
+
+/// Lodestone patch: whether the tokens from index `at` on are `using` and, on the same line, a
+/// name: a `using` declaration (`at` is 0) or, after `await`, an `await using` one (1). Upstream
+/// takes every `using` for one, and refuses `using = f` in the source of jQuery UI.
+pub(crate) fn is_using_declaration<R: ReadChar>(
+    at: usize,
+    cursor: &mut Cursor<R>,
+    interner: &mut Interner,
+) -> ParseResult<bool> {
+    // The line terminator before the first token may still be in the buffer.
+    let first = at + usize::from(cursor.peek_is_line_terminator(0, interner)?.unwrap_or(false));
+    let using = cursor.peek_no_skip_line_term(first, interner)?;
+    if !using.is_some_and(|t| {
+        matches!(
+            t.kind(),
+            TokenKind::IdentifierName((Sym::USING, ContainsEscapeSequence(false)))
+        )
+    }) {
+        return Ok(false);
+    }
+    // `using / 2` divides.
+    cursor.set_goal(InputElement::Div);
+    let name = cursor.peek_no_skip_line_term(first + 1, interner)?;
+    Ok(name.is_some_and(|t| {
+        matches!(
+            t.kind(),
+            TokenKind::IdentifierName(_)
+                | TokenKind::Keyword((
+                    Keyword::Await | Keyword::Yield | Keyword::Let | Keyword::Async | Keyword::Of,
+                    _
+                ))
+        )
+    }))
 }
 
 /// Parses a binding list.

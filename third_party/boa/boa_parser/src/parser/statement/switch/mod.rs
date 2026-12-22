@@ -75,6 +75,22 @@ where
 
         let switch = Switch::new(condition, cases);
 
+        // Lodestone patch: a `using` declaration is not allowed directly in a clause.
+        for case in switch.cases() {
+            for item in case.body().statements() {
+                if let ast::StatementListItem::Declaration(declaration) = item
+                    && let ast::Declaration::Lexical(
+                        ast::declaration::LexicalDeclaration::Using(_) | ast::declaration::LexicalDeclaration::AwaitUsing(_),
+                    ) = &**declaration
+                {
+                    return Err(Error::general(
+                        "`using` declaration directly in a switch clause",
+                        position,
+                    ));
+                }
+            }
+        }
+
         // It is a Syntax Error if the LexicallyDeclaredNames of CaseBlock contains any duplicate
         // entries, unless the source text matched by this production is not strict mode code and the
         // duplicate entries are only bound by FunctionDeclarations.

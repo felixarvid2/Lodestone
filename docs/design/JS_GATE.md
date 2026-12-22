@@ -919,7 +919,7 @@ The top-level View samples `ResizeObserver` and `IntersectionObserver` after lay
 Content, border and device-pixel sizes come from the layout snapshot. Intersections use
 axis-aligned bounds, intermediate overflow clips, the viewport or a same-document root,
 one to four px or percentage margins and sorted thresholds. The two APIs share a budget
-of 64 active observers and 256 observed pairs per realm. Each intersection observer has
+of 1024 active observers and 4096 observed pairs per realm. Each intersection observer has
 at most 256 thresholds. Exceeding these caps throws `QuotaExceededError`. The host
 samples before running callbacks and defers the next sample until a later pump.
 

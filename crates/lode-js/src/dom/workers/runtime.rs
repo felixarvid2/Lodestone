@@ -12,7 +12,8 @@ struct Worker {
 
 fn post(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let pipe = ctx.get_data::<Worker>().ok_or_else(illegal)?.pipe.clone();
-    pipe.post(true, args.first().ok_or_else(illegal)?, ctx)?;
+    let list = args.get(1).cloned().unwrap_or_default();
+    pipe.post(true, args.first().ok_or_else(illegal)?, &list, ctx)?;
     Ok(JsValue::undefined())
 }
 

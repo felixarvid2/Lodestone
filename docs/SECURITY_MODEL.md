@@ -1495,8 +1495,8 @@ shared between two contexts, and no context has a handle on another's document. 
 prototype, made in the caller's own realm, that holds only the host's window id and has
 `postMessage`, `parent`, `top`, `self`, `window`, `frames`, `length` and `closed`; anything else
 reads as `undefined`, for a same-origin window too (`contentDocument` does not exist).
-`postMessage` copies the message as plain data (no functions, DOM nodes, accessors or transfer
-list; 64 KiB and 2048 properties, else `DataCloneError` or `QuotaExceededError`), and the host
+`postMessage` copies the message as plain data (no functions, DOM nodes or accessors;
+64 KiB and 2048 properties, else `DataCloneError` or `QuotaExceededError`), and the host
 (`lodestone::windows`) queues it; `View::pump` delivers it as a `message` event, never inside
 another script. The `targetOrigin` is checked at delivery against the target document's origin
 value as the host computed it (a URL's origin, `/` for the sender's own, `*` for any; an opaque
@@ -2559,8 +2559,9 @@ redaction is at the top-level view's call site. Frame loaders do not report entr
 requests already carry the frame document's real origin as initiator (opaque for a sandboxed
 frame without `allow-same-origin`), so the TAO check would see it.
 
-A view has 128 channel endpoints, up to 16 ports in a transfer and 1024 bytes per broadcast
-name. The 256-message queue includes paused ports. Each graph retains the 64 KiB structured
+A view has 128 channel endpoints, up to 16 objects in a transfer (ports and `ArrayBuffer`s; the
+buffers are detached only once the whole message is copied) and 1024 bytes per broadcast name.
+Workers and `structuredClone` take buffers only. The 256-message queue includes paused ports. Each graph retains the 64 KiB structured
 clone budget, for at most 16 MiB of charged payload in that queue. A pump delivers up to 64
 messages. The window tree checks owner identity and target origins. A closed or replaced window
 cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers.
@@ -3359,7 +3360,7 @@ these facts:
     viewport changes until the next pump and uses normal event dispatch limits. The media
     binding installs on first use. The window and visual viewport still receive resize events
     without a query listener. Orientation observation starts when the page reads the orientation.
-  - Resize and intersection observers together allow 64 active observers and 256 targets per
+  - Resize and intersection observers together allow 1024 active observers and 4096 targets per
     realm. An intersection observer takes at most 256 thresholds and a root margin of at most
     256 trimmed UTF-16 units. Geometry sampling uses the native rectangle values and dispatch
     transfers only complete batches of entries to callbacks.

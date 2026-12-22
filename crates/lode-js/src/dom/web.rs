@@ -66,6 +66,7 @@ use super::{
     errors, illegal,
     lazy::{self, Lazy},
     navigation::HistoryState,
+    transferables::Transferables,
     type_error,
 };
 
@@ -144,28 +145,18 @@ fn atob(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
 fn structured_clone(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let value = args.first().ok_or_else(|| type_error("Missing value"))?;
     let proto = exception_proto(ctx)?;
-    if let Some(options) = args.get(1).filter(|v| !v.is_null_or_undefined()) {
-        let transfer = options
+    let list = match args.get(1).filter(|v| !v.is_null_or_undefined()) {
+        Some(options) => options
             .as_object()
             .ok_or_else(illegal)?
-            .get(js_string!("transfer"), ctx)?;
-        if !transfer.is_undefined()
-            && !transfer.as_object().is_some_and(|o| {
-                o.is_array()
-                    && o.get(js_string!("length"), ctx)
-                        .ok()
-                        .and_then(|v| v.as_number())
-                        == Some(0.0)
-            })
-        {
-            return Err(errors::exception(
-                &proto,
-                "DataCloneError",
-                "Transfer is not supported",
-            ));
-        }
-    }
-    HistoryState::copy(value, &proto, ctx)?.read(ctx)
+            .get(js_string!("transfer"), ctx)?,
+        None => JsValue::undefined(),
+    };
+    let transfer = Transferables::read_buffers(&list, &proto, ctx)?;
+    let copy = HistoryState::copy(value, &proto, ctx)?;
+    transfer.check(&proto)?;
+    transfer.detach()?;
+    copy.read(ctx)
 }
 
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {

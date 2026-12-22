@@ -2,7 +2,10 @@
 //! context and disappears with it. No page object is sent to another thread.
 mod pipe;
 mod runtime;
-use super::{errors::exception, illegal, lazy, navigation::HistoryState, trusted, web};
+use super::{
+    errors::exception, illegal, lazy, navigation::HistoryState, transferables::Transferables,
+    trusted, web,
+};
 use boa_engine::{Context, JsObject, JsResult, JsValue, object::builtins::JsArray};
 pub use pipe::Budget;
 use pipe::{Packet, Pipe, Slot};
@@ -108,7 +111,8 @@ fn post(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         .find(|r| r.id == id)
         .map(|r| r.pipe.clone());
     if let Some(pipe) = pipe {
-        pipe.post(false, args.get(1).ok_or_else(illegal)?, ctx)?;
+        let list = args.get(2).cloned().unwrap_or_default();
+        pipe.post(false, args.get(1).ok_or_else(illegal)?, &list, ctx)?;
     }
     Ok(JsValue::undefined())
 }
