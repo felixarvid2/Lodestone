@@ -1592,7 +1592,7 @@ uses the existing window task pump.
 
 gzip, deflate and deflate-raw transform streams use flate2. The secure context gate considers
 each window ancestor. SubtleCrypto uses ring for SHA-1/256/384/512, HMAC (raw and symmetric
-JWK keys), PBKDF2 and AES-GCM. AES accepts 128- and 256-bit raw keys, 96-bit IVs, additional
+JWK keys), PBKDF2, HKDF and AES-GCM. AES accepts 128- and 256-bit raw keys, 96-bit IVs, additional
 authenticated data and a 128-bit tag. Other tag lengths are rejected. Numeric key lengths
 and derived outputs use whole bytes. PBKDF2 runs synchronously under its work cap.
 The binding reads each JWK member once and checks a bounded copy of `key_ops`.
