@@ -4532,6 +4532,7 @@ impl View {
             windows::WindowTree::register(&self.windows, None, (origin.clone(), url.clone()))
         });
         let mut parse_sheets = None;
+        let parse_styles = Rc::new(RefCell::new(None));
         let parsed = match script.as_mut() {
             Some(host) => {
                 host.document_status = status;
@@ -4602,6 +4603,7 @@ impl View {
                     header_csp.clone(),
                     host.initial_scroll.clone(),
                     parse_sheets.clone(),
+                    parse_styles.clone(),
                 )));
                 let mut parsed = lode_html::parse_document_with_script_and_preload_hook(
                     &html,
@@ -4660,9 +4662,13 @@ impl View {
         let (early, early_images) = early.unzip();
         // The parser built the tree without a log; from here on every change is recorded.
         document.enable_mutation_log();
-        // A script that read layout while parsing turned the log on early: what it recorded is
-        // already in the styles computed below.
-        let _ = document.take_mutations();
+        // A script that read layout while parsing turned the log on early: its styles are brought
+        // up to date below, and without them all are computed.
+        let batch = document.take_mutations();
+        let mut parse_styles: Option<cssom::ParseStyles> = parse_styles.take();
+        if let Some(early) = &mut parse_styles {
+            early.changed(&document, &batch);
+        }
         let base = base_url::document_base(&document, &url);
         let referrer_policy =
             referrer::document_policy(&document, std::mem::take(&mut self.header_referrer_policy));
@@ -4714,7 +4720,10 @@ impl View {
                 .and_then(|f| crate::fragment::indicated_element(&document, f));
             if document.set_target(target) {
                 // The first styles include the target: the state change needs no restyle.
-                let _ = document.take_mutations();
+                let batch = document.take_mutations();
+                if let Some(early) = &mut parse_styles {
+                    early.changed(&document, &batch);
+                }
             }
         }
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
@@ -4768,16 +4777,39 @@ impl View {
         fonts.script = script.as_ref().map(|h| h.fonts.clone());
         // A new document starts with an empty cache: nothing is kept across a rebuild.
         let mut layout_cache = lode_layout::LayoutCache::with_block_reuse();
-        let (mut styles, mut layout, _, _) = style_and_layout(
-            &document,
-            &sheets,
-            &fonts.ctx,
-            self.viewport.style_viewport(),
-            self.environment,
-            self.viewport.css_size(),
-            None,
-            (&layout_cache, &images.by_node),
-        );
+        let early = parse_styles.and_then(|early| {
+            let inline_styles = csp.allows_inline(lode_net::InlineStyle::Attribute);
+            let styles = early.update(
+                &document,
+                &sheets,
+                self.viewport,
+                &fonts.ctx,
+                &self.environment,
+                inline_styles,
+            )?;
+            let (layout, _) = lode_layout::layout_with_images(
+                &document,
+                &styles,
+                &fonts.ctx,
+                self.viewport.css_size(),
+                Some(&layout_cache),
+                &images.by_node,
+            );
+            container_sizes_hold(&styles, &layout).then_some((styles, layout))
+        });
+        let (mut styles, mut layout) = early.unwrap_or_else(|| {
+            let (styles, layout, _, _) = style_and_layout(
+                &document,
+                &sheets,
+                &fonts.ctx,
+                self.viewport.style_viewport(),
+                self.environment,
+                self.viewport.css_size(),
+                None,
+                (&layout_cache, &images.by_node),
+            );
+            (styles, layout)
+        });
         // Web fonts of the families the text uses: `data:` and `file:` faces are there for the
         // first layout, `http(s)` ones arrive later (see [`fonts`]).
         if fonts.update(
@@ -5679,6 +5711,7 @@ fn style_and_layout_animated(
         Anim::Fixed(_) => lode_css::ContainerSizes::new(),
     };
     let mut pass = 0;
+    let mut previous = lode_css::StyledDocument::new(0);
     // Decides the transitions of `styles` (see `transitions::settle`); whether any animated
     // value changed.
     let settle = |anim: &mut Anim<'_>,
@@ -5705,7 +5738,7 @@ fn style_and_layout_animated(
             transitions::Settled::Unchanged => false,
             transitions::Settled::Restyled(_) => true,
             transitions::Settled::RestyleAll => {
-                *styles = lode_css::compute_styles_with_environment(
+                *styles = lode_css::compute_styles_again(
                     document,
                     sheets,
                     viewport,
@@ -5713,6 +5746,7 @@ fn style_and_layout_animated(
                     &units,
                     transitions.overrides(),
                     &environment,
+                    styles,
                 );
                 true
             }
@@ -5725,7 +5759,11 @@ fn style_and_layout_animated(
             Anim::Fixed(o) => *o,
             Anim::Live { transitions, .. } => transitions.overrides(),
         };
-        let mut styles = lode_css::compute_styles_with_environment(
+        let before = match &anim {
+            Anim::Live { old, .. } if pass == 1 => &**old,
+            _ => &previous,
+        };
+        let mut styles = lode_css::compute_styles_again(
             document,
             sheets,
             viewport,
@@ -5733,6 +5771,7 @@ fn style_and_layout_animated(
             &units,
             overrides,
             &environment,
+            before,
         );
         if let Anim::Live { old, .. } = &anim {
             styles.share_equal(old);
@@ -5779,6 +5818,7 @@ fn style_and_layout_animated(
             }
         }
         sizes = next;
+        previous = styles;
     }
 }
 

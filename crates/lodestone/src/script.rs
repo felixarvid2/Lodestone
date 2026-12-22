@@ -1682,7 +1682,7 @@ impl ScriptHost {
             return;
         }
         let _lease = Lease::new(&cell, doc);
-        el.js_mut().collect_garbage();
+        el.js_mut().collect_garbage_if_worthwhile();
     }
 
     /// Dispatches the trusted `event` at `target` of `doc` and returns whether it was **not**

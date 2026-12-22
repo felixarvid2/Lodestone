@@ -1799,7 +1799,8 @@ Hit tests and wheel scrolling descend at most 8 levels (the nesting cap).
 - At most 4 other threads (`lode-work-0` and so on) decode images, parse stylesheets and compile
   scripts for the workers, all without the page and under the same limits as on the page's thread.
   A panic there fails that one load. The threads are shared by the views of the process, so work
-  of one page can wait for work of another. Compiled scripts are handed over, and kept in the engine's code cache, per top-level and document origin
+  of one page can wait for work of another. Compiled scripts are handed over, and from their second
+  use on kept in the engine's code cache, per top-level and document origin
   (`lode_js::prepare::CodePartition`): the time a compilation takes tells a page nothing about
   what another site has loaded.
 - The built-in fetcher keeps the addresses of a name for 60 s (256 names at most), or until a

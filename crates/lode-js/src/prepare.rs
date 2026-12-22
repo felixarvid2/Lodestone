@@ -105,13 +105,16 @@ mod tests {
             prepared.run(&source, url, false).is_some()
         };
         let own = CodePartition::new(a, a);
-        assert!(new(&own));
         own.enter();
-        let prepared = Prepared::script(source.as_bytes(), url, &CodeCache::here()).unwrap();
-        PreparedScript(prepared).keep(&own);
-        let context = &mut boa_engine::Context::default();
-        let text = boa_engine::Source::from_bytes(&source).with_path(std::path::Path::new(url));
-        boa_engine::Script::parse(text, None, context).unwrap();
+        // It is kept from the second time on.
+        for _ in 0..2 {
+            assert!(new(&own));
+            let prepared = Prepared::script(source.as_bytes(), url, &CodeCache::here()).unwrap();
+            PreparedScript(prepared).keep(&own);
+            let context = &mut boa_engine::Context::default();
+            let text = boa_engine::Source::from_bytes(&source).with_path(std::path::Path::new(url));
+            boa_engine::Script::parse(text, None, context).unwrap();
+        }
         assert!(!new(&own));
         assert!(new(&CodePartition::new(b, a)));
         assert!(new(&CodePartition::new(a, b)));

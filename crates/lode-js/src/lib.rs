@@ -684,11 +684,24 @@ impl JsContext {
     pub fn collect_garbage(&mut self) {
         self.ctx.clear_kept_objects();
         self.ctx.collect_garbage();
+        self.release_dead();
+    }
+
+    /// Releases what the wrappers and nodes that are gone held.
+    fn release_dead(&mut self) {
         self.sweep_wrappers();
         // The listeners of nodes the host freed since the last sweep go too.
         if let Some(d) = &self.dom {
             dom::host::purge(d);
         }
+    }
+
+    /// [`collect_garbage`](Self::collect_garbage) for a host that only tidies up: a large heap
+    /// that has hardly grown since its last collection is not collected again.
+    pub fn collect_garbage_if_worthwhile(&mut self) {
+        self.ctx.clear_kept_objects();
+        self.ctx.collect_garbage_if_worthwhile();
+        self.release_dead();
     }
 
     /// Entries in the wrapper identity map, live or dead and not yet swept (0 without a

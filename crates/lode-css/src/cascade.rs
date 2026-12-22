@@ -5562,10 +5562,12 @@ pub(crate) fn run(
     fonts: &dyn crate::FontMetricsSource,
     env: Environment,
 ) -> StyledDocument {
-    run_with_budget(doc, sheets, vp, containers, fonts, true, None, env).0
+    run_with_budget(doc, sheets, vp, containers, fonts, true, None, env, None).0
 }
 
-/// [`run`] with the animated values of running transitions applied.
+/// [`run`] with the animated values of running transitions applied. `before` are styles of the
+/// document from before, whose indexes serve again when the sheets are the same.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_animated(
     doc: &Document,
     sheets: &[&Stylesheet],
@@ -5574,8 +5576,10 @@ pub(crate) fn run_animated(
     fonts: &dyn crate::FontMetricsSource,
     anim: &crate::Overrides,
     env: Environment,
+    before: Option<&StyledDocument>,
 ) -> StyledDocument {
-    run_with_budget(doc, sheets, vp, containers, fonts, true, Some(anim), env).0
+    let anim = Some(anim);
+    run_with_budget(doc, sheets, vp, containers, fonts, true, anim, env, before).0
 }
 
 /// The animations origin of a generated box that can transition (`::before`, `::after`,
@@ -5760,7 +5764,7 @@ pub(crate) fn run_unshared(
     fonts: &dyn crate::FontMetricsSource,
     env: Environment,
 ) -> StyledDocument {
-    run_with_budget(doc, sheets, vp, containers, fonts, false, None, env).0
+    run_with_budget(doc, sheets, vp, containers, fonts, false, None, env, None).0
 }
 
 /// [`run`] with sharing on or off, also returning how many elements could share a result and
@@ -5781,6 +5785,7 @@ pub(crate) fn run_share_counts(
         share,
         None,
         Environment::default(),
+        None,
     );
     (out, tried, hits)
 }
@@ -5802,6 +5807,7 @@ pub(crate) fn run_with_stats(
         true,
         None,
         Environment::default(),
+        None,
     );
     (out, budget)
 }
@@ -7546,6 +7552,7 @@ fn run_with_budget(
     share: bool,
     anim: Option<&crate::Overrides>,
     env: Environment,
+    before: Option<&StyledDocument>,
 ) -> (StyledDocument, Budget, u64, u64) {
     let vp = sane_viewport(vp);
     let env = env.sane();
@@ -7557,7 +7564,11 @@ fn run_with_budget(
         &env,
     ));
     let sibling_index = SiblingIndex::build(doc);
-    let kept = crate::trees::KeptSets::build(doc, &list, vp, env);
+    let kept = before
+        .and_then(StyledDocument::inc)
+        .filter(|inc| inc.vp == vp && inc.env == env && inc.sets.fits(doc, &list))
+        .map(|inc| inc.sets.clone())
+        .unwrap_or_else(|| crate::trees::KeptSets::build(doc, &list, vp, env));
     let sets = RuleSets::of(&list, kept.clone());
     // Custom properties: one random hash key per computation (see `varmap.rs`), and the
     // substitution budgets (see `custom.rs`).

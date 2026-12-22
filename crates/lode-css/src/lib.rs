@@ -6948,6 +6948,7 @@ pub fn compute_styles_animated(
         fonts,
         anim,
         Environment::default(),
+        None,
     )
 }
 
@@ -6963,7 +6964,25 @@ pub fn compute_styles_with_environment(
     anim: &Overrides,
     environment: &Environment,
 ) -> StyledDocument {
-    cascade::run_animated(doc, sheets, viewport, containers, fonts, anim, *environment)
+    let env = *environment;
+    cascade::run_animated(doc, sheets, viewport, containers, fonts, anim, env, None)
+}
+
+/// [`compute_styles_with_environment`] for a document that has styles from `before`. The result
+/// does not depend on them, but what they were computed with is there already.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_styles_again(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    viewport: Viewport,
+    containers: &ContainerSizes,
+    fonts: &dyn FontMetricsSource,
+    anim: &Overrides,
+    environment: &Environment,
+    before: &StyledDocument,
+) -> StyledDocument {
+    let (env, before) = (*environment, Some(before));
+    cascade::run_animated(doc, sheets, viewport, containers, fonts, anim, env, before)
 }
 
 /// [`compute_styles_with_fonts`] without style sharing (an element taking a copy of an earlier

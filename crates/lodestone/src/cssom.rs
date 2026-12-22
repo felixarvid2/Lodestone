@@ -58,8 +58,9 @@
 //! A script that runs during parsing has no page yet. [`ParseHost`] answers from a styled and
 //! laid-out copy of the **partial document**: the user-agent sheet plus the `<style>` and `<link>`
 //! sheets seen so far (see the `preload` module; not images: an `<img>` has no size) at the view's
-//! viewport, with the page's fonts but no web fonts. The result is cached until the tree changes. Each recomputation lays out the whole
-//! partial document, so they are capped: [`MAX_PARSE_LAYOUTS`] per page and
+//! viewport, with the page's fonts but no web fonts. The result is cached until the tree changes,
+//! and then brought up to date like a page's (see [`update`]). That can take the whole partial
+//! document, so the updates are capped: [`MAX_PARSE_LAYOUTS`] per page and
 //! [`MAX_PARSE_LAYOUT_NODES`] nodes laid out in all; one more throws `QuotaExceededError`.
 
 use std::cell::RefCell;
@@ -1307,7 +1308,58 @@ pub(crate) struct ParseHost {
     /// The sheets of the last layout: the next one uses most of them again.
     known: lode_css::KnownSheets,
     sheets: Vec<lode_css::Stylesheet>,
+    /// What changed since `cache` was made.
+    dirty: crate::dirty::DirtySet,
+    /// Whether `cache` was made with the `style` attributes, which the policy can forbid.
+    inline_styles: bool,
     cache: Option<(StyledDocument, LayoutTree, Boxes)>,
+    /// Where the styles go in the end, for the page that is built then.
+    left: Rc<RefCell<Option<ParseStyles>>>,
+}
+
+/// The styles that the last question of a script during the parse needed.
+pub(crate) struct ParseStyles {
+    styles: StyledDocument,
+    dirty: crate::dirty::DirtySet,
+    inline_styles: bool,
+}
+
+impl ParseStyles {
+    /// Takes in what the scripts and the build changed since.
+    pub(crate) fn changed(&mut self, doc: &Document, batch: &lode_dom::MutationBatch) {
+        self.dirty.absorb(doc, &self.styles, batch);
+    }
+
+    /// The styles of the document as it is now, if they are not to be computed from nothing. The
+    /// arguments are those of [`lode_css::compute_styles_with_environment`].
+    pub(crate) fn update(
+        mut self,
+        doc: &Document,
+        sheets: &[&lode_css::Stylesheet],
+        viewport: ViewConfig,
+        fonts: &FontContext,
+        environment: &lode_css::Environment,
+        inline_styles: bool,
+    ) -> Option<StyledDocument> {
+        if inline_styles != self.inline_styles {
+            return None;
+        }
+        let using = (fonts, viewport, environment);
+        restyle(doc, sheets, using, &mut self.dirty, &mut self.styles)?;
+        Some(self.styles)
+    }
+}
+
+impl Drop for ParseHost {
+    fn drop(&mut self) {
+        if let Some((styles, ..)) = self.cache.take() {
+            *self.left.borrow_mut() = Some(ParseStyles {
+                styles,
+                dirty: std::mem::take(&mut self.dirty),
+                inline_styles: self.inline_styles,
+            });
+        }
+    }
 }
 
 impl ParseHost {
@@ -1318,8 +1370,10 @@ impl ParseHost {
         header_csp: Csp,
         scroll: Rc<RefCell<ScrollState>>,
         page_sheets: Option<Rc<RefCell<crate::preload::ParseSheets>>>,
+        left: Rc<RefCell<Option<ParseStyles>>>,
     ) -> Self {
         ParseHost {
+            left,
             page_sheets,
             blocks: lode_layout::LayoutCache::with_block_reuse(),
             faces: vec![],
@@ -1332,6 +1386,8 @@ impl ParseHost {
             nodes: 0,
             known: lode_css::KnownSheets::default(),
             sheets: Vec::new(),
+            dirty: crate::dirty::DirtySet::default(),
+            inline_styles: true,
             cache: None,
         }
     }
@@ -1346,7 +1402,10 @@ impl ParseHost {
         if self.cache.is_some() && !doc.has_pending_mutations() && !arrived {
             return Ok(());
         }
-        let _ = doc.take_mutations();
+        let batch = doc.take_mutations();
+        if let Some((styles, ..)) = &self.cache {
+            self.dirty.absorb(doc, styles, &batch);
+        }
         let live = doc.live_count();
         if self.layouts >= MAX_PARSE_LAYOUTS
             || self.nodes.saturating_add(live) > MAX_PARSE_LAYOUT_NODES
@@ -1361,6 +1420,7 @@ impl ParseHost {
         // The sheets so far, as the page's CSP so far allows them.
         let csp = crate::csp::csp_so_far(doc, &self.header_csp);
         crate::csp::apply_to_document(&csp, doc);
+        let inline_styles = csp.allows_inline(lode_net::InlineStyle::Attribute);
         let shared = self.page_sheets.clone();
         let mut shared = shared.as_ref().map(|s| s.borrow_mut());
         let mut inline = Vec::new();
@@ -1381,16 +1441,33 @@ impl ParseHost {
         };
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
-        let (styles, layout, _, _) = crate::style_and_layout(
-            doc,
-            &sheets,
-            &self.fonts,
-            self.viewport.style_viewport(),
-            self.environment,
-            self.viewport.css_size(),
-            None,
-            (&self.blocks, &lode_layout::ImageMap::new()),
-        );
+        self.blocks.forget_nodes(&self.dirty.take_text());
+        // What the scripts of a page change between two questions is little next to the page.
+        let before = (self.cache.take()).filter(|_| inline_styles == self.inline_styles);
+        let updated = before.and_then(|(styles, layout, _)| {
+            update(
+                doc,
+                &sheets,
+                (&self.fonts, self.viewport, &self.environment, &self.blocks),
+                &mut self.dirty,
+                (styles, layout),
+            )
+        });
+        let (styles, layout) = updated.unwrap_or_else(|| {
+            let (styles, layout, _, _) = crate::style_and_layout(
+                doc,
+                &sheets,
+                &self.fonts,
+                self.viewport.style_viewport(),
+                self.environment,
+                self.viewport.css_size(),
+                None,
+                (&self.blocks, &lode_layout::ImageMap::new()),
+            );
+            (styles, layout)
+        });
+        self.dirty.clear();
+        self.inline_styles = inline_styles;
         self.faces = author
             .iter()
             .flat_map(|s| {
@@ -1423,6 +1500,77 @@ impl ParseHost {
         };
         Ok(f(&snap))
     }
+}
+
+/// Brings `styles` up to date with `doc`, given what changed. `None` when everything has to be
+/// computed again.
+fn restyle(
+    doc: &Document,
+    sheets: &[&lode_css::Stylesheet],
+    (fonts, viewport, environment): (&FontContext, ViewConfig, &lode_css::Environment),
+    dirty: &mut crate::dirty::DirtySet,
+    styles: &mut StyledDocument,
+) -> Option<lode_css::RestyleOutcome> {
+    // The restyle finds out for itself which sheets are new.
+    dirty.sheets_collected();
+    if dirty.restyle_everything() {
+        return None;
+    }
+    let outcome = lode_css::restyle_animated_with_environment(
+        doc,
+        sheets,
+        viewport.style_viewport(),
+        styles,
+        &dirty.take_roots(),
+        &crate::fonts::FontUnits::new(fonts),
+        &lode_css::Overrides::default(),
+        environment,
+    )?;
+    // No transition starts before the page is there.
+    styles.count_as_first();
+    Some(outcome)
+}
+
+/// The styles and layout of `doc`, given those from before the changes in `dirty`: what a
+/// rendering update of a page does (see `flush_page_once`), without transitions, images and web
+/// fonts, which there are none of yet. `None` when everything has to be made again.
+fn update(
+    doc: &Document,
+    sheets: &[&lode_css::Stylesheet],
+    (fonts, viewport, environment, blocks): (
+        &FontContext,
+        ViewConfig,
+        &lode_css::Environment,
+        &lode_layout::LayoutCache,
+    ),
+    dirty: &mut crate::dirty::DirtySet,
+    (mut styles, mut layout): (StyledDocument, LayoutTree),
+) -> Option<(StyledDocument, LayoutTree)> {
+    let outcome = restyle(
+        doc,
+        sheets,
+        (fonts, viewport, environment),
+        dirty,
+        &mut styles,
+    )?;
+    let kept = !dirty.needs_layout()
+        && (outcome.kind == lode_css::ChangeKind::None
+            || (outcome.kind < lode_css::ChangeKind::Layout
+                && lode_layout::repaint_styles(&mut layout, doc, &styles, &outcome.painted)));
+    if !kept {
+        (layout, _) = lode_layout::layout_with_images(
+            doc,
+            &styles,
+            fonts,
+            viewport.css_size(),
+            Some(blocks),
+            &lode_layout::ImageMap::new(),
+        );
+        if !crate::container_sizes_hold(&styles, &layout) {
+            return None;
+        }
+    }
+    Some((styles, layout))
 }
 
 /// During parsing this is transferred to the real page at commit. Afterwards
