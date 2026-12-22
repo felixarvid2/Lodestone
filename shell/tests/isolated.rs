@@ -70,6 +70,7 @@ fn a_window_stops_at_the_first_crash_and_reloads_only_when_asked() {
         url: lodestone::Url::parse("file:///document.html").unwrap(),
         local: Some(b"<title>original</title>".to_vec()),
         foreign: false,
+        within: None,
     };
     let settings = history_settings(false);
     let mut size = settings.size;
@@ -106,6 +107,7 @@ fn the_agent_host_reads_what_is_visible_and_where_to_click() {
                 .to_vec(),
         ),
         foreign: false,
+        within: None,
     };
     let mut settings = history_settings(false);
     settings.size.scale = 2.;
@@ -366,6 +368,7 @@ fn isolated_named_fonts_use_only_the_supplied_snapshot() {
         url: lodestone::Url::parse("file:///document.html").unwrap(),
         local: Some(br#"<body style="margin:0;font:24px 'OpszTest',sans-serif">HH H"#.to_vec()),
         foreign: false,
+        within: None,
     };
     let mut settings = history_settings(false);
     let render = |s: broker::Settings| {
@@ -1444,6 +1447,7 @@ fn isolated_zoom_reflows_and_restores_across_restart() {
         url: lodestone::Url::parse("file:///document.html").unwrap(),
         local: Some(br"<!doctype html><style>body{background:blue}@media(max-width:100px){body{background:lime}}</style><body>".to_vec()),
         foreign: false,
+        within: None,
     };
     let mut s = broker::Session::new(source, settings).unwrap();
     let blue = [0, 0, 255, 255];
@@ -1744,6 +1748,7 @@ fn isolated_history_preserves_only_the_original_local_bytes_and_requires_network
         url: lodestone::Url::parse("file:///document.html").unwrap(),
         local: Some(b"<title>local buffer</title>".to_vec()),
         foreign: false,
+        within: None,
     };
     let web = fixture("<title>web</title>".into());
     let mut offline = broker::Session::new(source(), history_settings(false)).unwrap();
@@ -1759,26 +1764,30 @@ fn isolated_history_preserves_only_the_original_local_bytes_and_requires_network
 }
 
 #[test]
-fn isolated_history_back_from_an_error_does_not_authorize_the_redirect() {
-    let sink = TcpListener::bind("127.0.0.1:0").unwrap();
-    sink.set_nonblocking(true).unwrap();
-    let bad = routes(vec![(
-        "/",
-        redirect(&format!("http://{}/", sink.local_addr().unwrap())),
-    )]);
+fn a_redirect_to_another_origin_replaces_its_entry_and_a_refused_one_shows_the_error_page() {
+    let there = fixture("<title>there</title>".into());
+    let moved = routes(vec![("/", redirect(there.as_str()))]);
     let first = routes(vec![
         ("/", response("<title>home</title>")),
         ("/", response("<title>back</title>")),
     ]);
-    let settings = history_settings(true);
-    let mut s =
-        broker::Session::new(broker::Source::remote(first, true).unwrap(), settings).unwrap();
-    s.navigate(bad.clone()).unwrap();
-    assert_eq!(s.address(), bad.as_str());
-    assert_eq!(s.title, "Page failed to load");
+    let mut s = broker::Session::new(
+        broker::Source::remote(first, true).unwrap(),
+        history_settings(true),
+    )
+    .unwrap();
+    let renderer = s.renderer_id();
+    s.navigate(moved).unwrap();
+    assert_eq!((s.address(), s.title.as_str()), (there.as_str(), "there"));
+    assert_ne!(s.renderer_id(), renderer);
     s.traverse(false).unwrap();
     assert_eq!(s.title, "back");
-    assert!(matches!(sink.accept(),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
+    for target in ["file:///etc/hosts", "http://user:a@127.0.0.1/", "data:,x"] {
+        let bad = routes(vec![("/", redirect(target))]);
+        s.navigate(bad.clone()).unwrap();
+        assert_eq!(s.address(), bad.as_str(), "{target}");
+        assert_eq!(s.title, "Page failed to load", "{target}");
+    }
 }
 
 #[test]
@@ -2205,6 +2214,7 @@ fn a_recovered_snapshot_cannot_supply_a_paint_sample() {
         url: lodestone::Url::parse("file:///document.html").unwrap(),
         local: Some(b"<p>text</p>".to_vec()),
         foreign: false,
+        within: None,
     };
     let mut settings = history_settings(false);
     settings.window = false;
@@ -2217,4 +2227,289 @@ fn a_recovered_snapshot_cannot_supply_a_paint_sample() {
     page.frame().unwrap();
     assert_ne!(page.renderer_id(), Some(first));
     assert!(page.contentful_paint().is_err());
+}
+
+/// One page for the tests of other origins: `localhost` is another site than 127.0.0.1.
+static STRANGER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static PAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+#[test]
+fn a_page_takes_subresources_from_other_origins_without_cookies_or_unchecked_reads() {
+    let stranger = Accounts::new("localhost", |request, _| {
+        let answer = |headers: &str, kind: &str, body: &str| {
+            page(headers, body).replacen("text/html", kind, 1)
+        };
+        match request {
+            "GET /style.css" => answer(
+                "Set-Cookie: tracked=1\r\n",
+                "text/css",
+                "body{background:rgb(0,0,255)}",
+            ),
+            "GET /hop.js" => "HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: /script.js\r\n\
+                 Content-Length: 0\r\n\r\n"
+                .into(),
+            "GET /script.js" => answer("", "text/javascript", "window.got='script'"),
+            "GET /image.svg" => answer(
+                "",
+                "image/svg+xml",
+                "<svg xmlns='http://www.w3.org/2000/svg' width='7' height='7'/>",
+            ),
+            "GET /private" => answer(
+                &format!(
+                    "Access-Control-Allow-Origin: {}\r\nAccess-Control-Allow-Credentials: true\r\n",
+                    PAGE.get().unwrap()
+                ),
+                "text/plain",
+                "private",
+            ),
+            "GET /open" | "GET /open?away" => {
+                answer("Access-Control-Allow-Origin: *\r\n", "text/plain", "open")
+            }
+            _ => answer("", "text/plain", "closed"),
+        }
+    });
+    STRANGER.set(stranger.url.to_string()).unwrap();
+    let site = Accounts::new("127.0.0.1", |request, _| {
+        let b = STRANGER.get().unwrap();
+        match request {
+            "GET /" => page(
+                "",
+                &format!(
+                    "<link rel=stylesheet href='{b}style.css'><script src='{b}hop.js'></script>
+                     <img src='{b}image.svg'><script>
+                     const ask=(u,o)=>fetch(u,o).then(r=>r.text()).catch(e=>e.name);
+                     onload=async()=>{{
+                       const seen=[got,document.images[0].naturalWidth,await ask('{b}private',{{credentials:'include'}}),
+                         await ask('{b}closed'),await ask('{b}post',{{method:'POST',body:'x'}}),
+                         await ask('{b}open',{{headers:{{'X-Token':'k'}}}}),
+                         await ask('/away')];
+                       document.title=seen.join('|')}}</script>"
+                ),
+            ),
+            "GET /away" => format!(
+                "HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: {b}open?away\r\n\
+                 Content-Length: 0\r\n\r\n"
+            ),
+            _ => page("", ""),
+        }
+    });
+    let origin = site.url.origin().ascii_serialization();
+    PAGE.set(origin.clone()).unwrap();
+    let jar = lode_net::CookieJar::new();
+    jar.store_response(&stranger.url, &["id=1", "open=2; SameSite=Lax"]);
+    let source = broker::Source::remote(site.url.clone(), true).unwrap();
+    let mut s = broker::Session::new(source, cookie_settings(&jar)).unwrap();
+    until(
+        &mut s,
+        "script|7|private|TypeError|TypeError|TypeError|open",
+    );
+    assert_eq!(pixel(&s.frame().unwrap(), 100, 70), [0, 0, 255, 255]);
+    let mut seen = stranger.seen("");
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            format!("GET /closed | - | {origin} | - | - | "),
+            "GET /hop.js | - | - | - | - | ".into(),
+            "GET /image.svg | - | - | - | - | ".into(),
+            format!("GET /open?away | - | {origin} | - | - | "),
+            format!("GET /private | - | {origin} | - | - | "),
+            "GET /script.js | - | - | - | - | ".into(),
+            "GET /style.css | - | - | - | - | ".into(),
+        ],
+        "no cookie, no POST and no request that needs a preflight"
+    );
+    assert_eq!(jar.len(), 2, "nothing is stored either");
+}
+
+#[test]
+fn a_public_page_cannot_reach_this_machine_through_another_name() {
+    use lode_ipc::{Kind, Message, Sender, receive, send};
+    let sink = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = sink.local_addr().unwrap().port();
+    let ask = |root: &str, urls: &[String]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_lode-shell"))
+            .args(["--foreign-service", "--allow-network", root])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut out = child.stdout.take().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let answers: Vec<bool> = (urls.iter().enumerate())
+            .map(|(id, url)| {
+                let id = id as u32;
+                let message = Message::Foreign {
+                    id,
+                    url: url.clone(),
+                    kind: Kind::Image,
+                    head: false,
+                    headers: vec![],
+                    sender: Sender::Unnamed,
+                };
+                send(&mut input, &message, &[]).unwrap();
+                match receive(&mut out).unwrap().0 {
+                    Message::Fetched { id: got, response } if got == id => response.is_some(),
+                    other => panic!("{other:?}"),
+                }
+            })
+            .collect();
+        drop(input);
+        assert!(!child.wait().unwrap().success());
+        answers
+    };
+    let here = [
+        format!("http://127.0.0.1:{port}/"),
+        format!("http://localhost:{port}/"),
+        format!("http://[::ffff:127.0.0.1]:{port}/"),
+        format!("http://0.0.0.0:{port}/"),
+    ];
+    assert_eq!(ask("http://a.example", &here), [false; 4]);
+    assert_eq!(ask("http://192.168.7.7", &here), [false; 4]);
+    sink.set_nonblocking(true).unwrap();
+    assert_eq!(
+        sink.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    // The page's own origin has a service of its own.
+    let site = Accounts::new("127.0.0.1", |_, _| page("", "ok"));
+    let own = site.url.origin().ascii_serialization();
+    assert_eq!(ask(&own, &[site.url.to_string()]), [false]);
+    assert_eq!(ask("http://127.0.0.1:8", &[site.url.to_string()]), [true]);
+}
+
+#[test]
+fn a_silent_host_does_not_hold_up_the_page() {
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", silent.local_addr().unwrap());
+    let mut s = remote(fixture(format!(
+        "<title>0</title><img src='{url}a.png'><script>
+         setInterval(()=>document.title=+document.title+1,1)</script>"
+    )));
+    let start = std::time::Instant::now();
+    while s.title.parse::<u32>().unwrap() < 5 {
+        s.step(lode_ipc::Message::Tick).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(5), "{}", s.title);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(s.pending, "the image is still awaited");
+}
+
+#[test]
+fn a_link_redirected_to_another_site_gets_a_new_renderer_and_no_strict_cookies() {
+    static TARGET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let there = Accounts::new("localhost", |request, _| match request {
+        "GET /loop" => redirect_to(&format!("{}loop", TARGET.get().unwrap())),
+        _ => page("", "<title>there</title>"),
+    });
+    static BACK: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BACK.set(there.url.to_string()).unwrap();
+    let here = Accounts::new("127.0.0.1", |request, _| {
+        let there = BACK.get().unwrap();
+        match request {
+            "GET /go" => redirect_to(&format!("{there}in?code=1#part")),
+            "GET /loop" => redirect_to(&format!("{there}loop")),
+            _ => page(
+                "",
+                "<title>here</title><body style='margin:0'>
+                 <a style='display:block;width:120px;height:80px' href=/go>go</a>",
+            ),
+        }
+    });
+    TARGET.set(here.url.to_string()).unwrap();
+    let jar = lode_net::CookieJar::new();
+    jar.store_response(&there.url, &["strict=1; SameSite=Strict", "lax=1"]);
+    let source = broker::Source::remote(here.url.clone(), true).unwrap();
+    let mut s = broker::Session::new(source, cookie_settings(&jar)).unwrap();
+    let renderer = s.renderer_id();
+    click(&mut s, 20., 20.);
+    until(&mut s, "there");
+    assert_eq!(s.address(), format!("{}in?code=1#part", there.url));
+    assert_ne!(s.renderer_id(), renderer);
+    assert_eq!(
+        there.seen("GET /in"),
+        ["GET /in?code=1 | lax=1 | - | - | - | "]
+    );
+    s.traverse(false).unwrap();
+    assert_eq!((s.address(), s.title.as_str()), (here.url.as_str(), "here"));
+
+    let error = s.navigate(here.url.join("/loop").unwrap()).unwrap_err();
+    assert_eq!(error.to_string(), "too many redirects");
+    assert_eq!(
+        here.seen("GET /loop").len() + there.seen("GET /loop").len(),
+        21
+    );
+}
+fn redirect_to(url: &str) -> String {
+    format!(
+        "HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: {url}\r\nContent-Length: 0\r\n\r\n"
+    )
+}
+
+#[test]
+fn a_public_redirect_cannot_open_a_page_on_this_machine() {
+    let sink = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", sink.local_addr().unwrap());
+    let mut source = broker::Source::remote(url.parse().unwrap(), true).unwrap();
+    source.within = Some(lode_net::AddressSpace::Public);
+    let s = broker::Session::new(source, history_settings(true)).unwrap();
+    assert_eq!(s.title, "Page failed to load");
+    sink.set_nonblocking(true).unwrap();
+    assert_eq!(
+        sink.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn a_frame_of_another_origin_asks_third_origins_with_get_only() {
+    let third = Accounts::new("localhost", |_, _| {
+        page("Access-Control-Allow-Origin: *\r\n", "ok")
+    });
+    let frame = fixture(format!(
+        "<script>(async()=>{{const ask=m=>fetch('{}'+m,{{method:m}}).then(r=>r.status,e=>e.name);
+         parent.postMessage(await ask('HEAD')+'|'+await ask('GET'),'*')}})()</script>",
+        third.url
+    ));
+    let mut s = remote(fixture(format!(
+        "{}<script>onmessage=e=>document.title=e.data</script>",
+        embed(&frame, "")
+    )));
+    until(&mut s, "TypeError|200");
+    assert_eq!(third.seen("").len(), 1);
+    assert_eq!(third.seen("GET /GET").len(), 1);
+}
+
+#[test]
+fn a_download_behind_a_redirect_to_another_origin_is_offered_on_the_page_of_the_click() {
+    let store = routes(vec![(
+        "/file",
+        "200 OK\r\nConnection: close\r\nContent-Type: application/octet-stream\r\n\
+         Content-Disposition: attachment; filename=proof.txt\r\nContent-Length: 5\r\n\r\nhello"
+            .into(),
+    )]);
+    let html = response(
+        "<title>shop</title><body style='margin:0'>
+         <a style='display:block;width:100px;height:40px' href=/data>File</a>",
+    );
+    let shop = routes(vec![
+        ("/", html.clone()),
+        ("/data", redirect(store.join("/file").unwrap().as_str())),
+        ("/", html),
+    ]);
+    let mut settings = history_settings(true);
+    settings.downloads = true;
+    let mut s = broker::Session::new(
+        broker::Source::remote(shop.clone(), true).unwrap(),
+        settings,
+    )
+    .unwrap();
+    press(&mut s, 9., 9.);
+    let item = s.download.take().expect("an offer");
+    assert_eq!(
+        (item.name.as_str(), item.body.as_slice()),
+        ("proof.txt", &b"hello"[..])
+    );
+    assert_eq!(item.origin, store.origin().ascii_serialization());
+    assert_eq!((s.address(), s.title.as_str()), (shop.as_str(), "shop"));
 }

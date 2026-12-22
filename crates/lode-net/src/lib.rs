@@ -56,6 +56,7 @@ pub mod redirect;
 pub mod referrer;
 mod request;
 pub mod sniff;
+mod space;
 pub mod timing;
 
 pub use cache::{CacheLimits, CacheStats, CachingFetcher, HttpCache};
@@ -72,4 +73,5 @@ pub use request::{
     CacheMode, CacheState, CancelToken, CredentialsMode, Destination, FetchError, FetchRequest,
     FetchResponse, Fetcher, Method, RequestMode, Transfer,
 };
+pub use space::AddressSpace;
 pub use url::Url;

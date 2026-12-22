@@ -57,6 +57,7 @@ about the engine and does not count for the exit test.
 | Date | Where, mode | Loaded, nonblank | Notes |
 | --- | --- | ---: | --- |
 | 2026-12-21 | Agent container, sandboxed (development run, does not count) | 37 / 50 | About 28 first views readable at a glance. 6 news sites (001, 004–007, 009) refused by the container's egress proxy. 025 and 050 fail: the sandbox refuses their redirect to another origin (`isolated request denied`). The sandbox blocks cross-origin style sheets, scripts and images, so 003, 022–024, 034, 041 and 045 render unstyled or without their assets. Found and fixed in the same PR: the CSP source cap (Wikipedia was unstyled). Script errors on 015, 016, 026 and 048. |
+| 2026-12-22 | Agent container, sandboxed (development run, does not count) | 31 / 50 | Other origins are open to subresources and redirects: 025 and 050 load, and 003, 022–024, 034 and 045 have their styles and images. 4 blocked requests, no restarts. 17 loads unfinished after 5 s, so fewer count as loaded than before; their first views are not blank except 042. 041, 042 and 044 are blank, in one process too: their own scripts and styles now load. The proxy still refuses 001, 004–007 and 009. |
 
 ## Paired performance comparison (gate 5)
 

@@ -1,7 +1,7 @@
 //! Child process. Only this process runs page code. A single pipe owner
 //! multiplexes synchronous and asynchronous fetches with View commands.
 use super::network;
-use lode_ipc::{Input, Kind, Message, Size, receive, send};
+use lode_ipc::{Input, Kind, Message, Sender, Size, receive, send};
 use lode_net::cookies::DocumentCookies;
 use lode_net::{
     CancelToken, Cookie, Destination, FetchError, FetchRequest, FetchResponse, Fetcher, Method,
@@ -12,19 +12,74 @@ use lodestone::{
     NavigationDecision, NavigationRequest, PointerButton, ResourceDecision, ResourcePolicy,
     ResourceRequest, View, ViewConfig, ViewEvent, ViewServices,
 };
-use std::io::{self, Cursor};
+use std::collections::BTreeMap;
+use std::io::{self, Cursor, Read, Write};
 use std::sync::{
     Arc, Mutex,
-    mpsc::{self, SyncSender},
+    mpsc::{self, RecvTimeoutError, SyncSender},
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 type Packet = (Message, Vec<u8>);
 enum Out {
     Load(Message, Vec<u8>, SyncSender<Packet>),
+    /// A [`Message::Foreign`], numbered by the pipe's owner. Its answer comes when it comes.
+    Foreign(Message, SyncSender<Packet>),
     Reply(Packet),
 }
-struct Transport(SyncSender<Out>, Mutex<Option<(Url, String)>>, Arc<Cookies>);
+struct Transport {
+    out: SyncSender<Out>,
+    container: Mutex<Option<(Url, String)>>,
+    cookies: Arc<Cookies>,
+    /// The page's own origin: the URL of the frame in a renderer for one.
+    own: Url,
+}
+impl Transport {
+    /// A subresource of another origin: no body, no cookies, GET or HEAD. A request with a
+    /// preflight (`OPTIONS`) or another method is refused.
+    fn foreign(&self, r: &FetchRequest, kind: Kind) -> Result<Packet, FetchError> {
+        let refused = || FetchError::Network("isolated request denied".into());
+        let head = match r.method {
+            Method::Get => false,
+            Method::Head => true,
+            _ => return Err(refused()),
+        };
+        let message = Message::Foreign {
+            id: 0,
+            url: r.url.to_string(),
+            kind,
+            head,
+            headers: r
+                .headers
+                .iter()
+                .filter(|(n, v)| network::simple_header(n, v))
+                .cloned()
+                .collect(),
+            sender: match r.origin_header().as_deref() {
+                None => Sender::Unnamed,
+                Some("null") => Sender::Null,
+                Some(_) => Sender::Own,
+            },
+        };
+        if network::foreign(&self.own, &message).is_none() || message.check(0).is_err() {
+            return Err(refused());
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.out
+            .send(Out::Foreign(message, tx))
+            .map_err(|_| refused())?;
+        match rx.recv() {
+            Ok((
+                Message::Fetched {
+                    response: Some((status, headers)),
+                    ..
+                },
+                body,
+            )) => Ok((Message::Response { status, headers }, body)),
+            _ => Err(refused()),
+        }
+    }
+}
 
 /// `document.cookie` over the pipe. What the broker said last holds until its next command, a
 /// response or an assignment.
@@ -111,7 +166,7 @@ fn container_html(surface: &lode_ipc::Surface) -> String {
 }
 impl Fetcher for Transport {
     fn document_cookies(&self) -> Option<Arc<dyn DocumentCookies>> {
-        Some(self.2.clone())
+        Some(self.cookies.clone())
     }
 
     fn fetch(&self, r: &FetchRequest, cancel: &CancelToken) -> Result<FetchResponse, FetchError> {
@@ -120,7 +175,7 @@ impl Fetcher for Transport {
             return Err(FetchError::Cancelled);
         }
         if r.destination == Destination::Document
-            && let Some((parent, html)) = self.1.lock().unwrap().take()
+            && let Some((parent, html)) = self.container.lock().unwrap().take()
         {
             if r.url != parent || r.method != Method::Get {
                 return Err(refused());
@@ -133,6 +188,32 @@ impl Fetcher for Transport {
                 ],
                 Box::new(Cursor::new(html.into_bytes())),
             ));
+        }
+        let kind = match r.destination {
+            Destination::Document => Kind::Document,
+            Destination::Style => Kind::Style,
+            Destination::Image => Kind::Image,
+            Destination::Font => Kind::Font,
+            Destination::Frame => Kind::Frame,
+            Destination::Script => Kind::Script,
+            Destination::Connect => Kind::Connect,
+            _ => return Err(refused()),
+        };
+        let answer = |(message, bytes)| {
+            let Message::Response { status, headers } = message else {
+                return Err(refused());
+            };
+            if cancel.is_cancelled() {
+                return Err(FetchError::Cancelled);
+            }
+            Ok(FetchResponse::new(
+                status,
+                headers,
+                Box::new(Cursor::new(bytes)),
+            ))
+        };
+        if r.url.origin() != self.own.origin() && !matches!(kind, Kind::Document | Kind::Frame) {
+            return answer(self.foreign(r, kind)?);
         }
         let method = match r.method {
             Method::Get => lode_ipc::Method::Get,
@@ -149,16 +230,6 @@ impl Fetcher for Transport {
                 limit: lode_ipc::MAX_REQUEST as u64,
             });
         }
-        let kind = match r.destination {
-            Destination::Document => Kind::Document,
-            Destination::Style => Kind::Style,
-            Destination::Image => Kind::Image,
-            Destination::Font => Kind::Font,
-            Destination::Frame => Kind::Frame,
-            Destination::Script => Kind::Script,
-            Destination::Connect => Kind::Connect,
-            _ => return Err(refused()),
-        };
         let message = Message::Fetch {
             url: r.url.to_string(),
             kind,
@@ -177,22 +248,12 @@ impl Fetcher for Transport {
         // A packet over the limits would end this process.
         message.check(body.len()).map_err(|_| refused())?;
         let (tx, rx) = mpsc::sync_channel(1);
-        self.0
+        self.out
             .send(Out::Load(message, body, tx))
             .map_err(|_| refused())?;
         let reply = rx.recv();
-        self.2.forget();
-        let (Message::Response { status, headers }, bytes) = reply.map_err(|_| refused())? else {
-            return Err(refused());
-        };
-        if cancel.is_cancelled() {
-            return Err(FetchError::Cancelled);
-        }
-        Ok(FetchResponse::new(
-            status,
-            headers,
-            Box::new(Cursor::new(bytes)),
-        ))
+        self.cookies.forget();
+        answer(reply.map_err(|_| refused())?)
     }
 }
 
@@ -249,6 +310,13 @@ impl ResourcePolicy for Lock {
             || (r.destination == Destination::Frame && self.isolate_frame(&r.document_url, &r.url))
             || (network::allowed(&r.url)
                 && r.url.origin() == self.child.as_ref().unwrap_or(&self.initial).origin())
+            || (r.destination != Destination::Frame
+                && r.destination != Destination::Document
+                && network::can_borrow(
+                    self.child.as_ref().unwrap_or(&self.initial),
+                    &r.url,
+                    r.destination,
+                ))
         {
             ResourceDecision::Allow
         } else {
@@ -439,15 +507,16 @@ impl Page {
         let mut services = ViewServices::new(Box::new(lock.clone()));
         services.policy = Some(Arc::new(lock.clone()));
         if !local {
-            services.fetcher = Some(Arc::new(Transport(
+            services.fetcher = Some(Arc::new(Transport {
                 out,
-                Mutex::new(
+                container: Mutex::new(
                     container
                         .as_ref()
                         .map(|s| (initial.clone(), container_html(s))),
                 ),
-                cookies.clone(),
-            )));
+                cookies: cookies.clone(),
+                own: lock.child.as_ref().unwrap_or(&initial).clone(),
+            }));
         }
         let engine = Engine::with_font_data(
             EngineConfig {
@@ -764,6 +833,57 @@ impl Page {
     }
 }
 
+/// How long the page runs before the pipe's owner looks for answers from other origins.
+const PATIENCE: Duration = Duration::from_millis(2);
+/// Requests to other origins that have not been answered.
+#[derive(Default)]
+struct Pending {
+    last: u32,
+    waiting: BTreeMap<u32, SyncSender<Packet>>,
+}
+impl Pending {
+    fn ask(
+        &mut self,
+        mut message: Message,
+        tx: SyncSender<Packet>,
+        input: &mut impl Read,
+        output: &mut impl Write,
+    ) -> io::Result<()> {
+        self.last = self.last.wrapping_add(1);
+        if let Message::Foreign { id, .. } = &mut message {
+            *id = self.last;
+        }
+        self.waiting.insert(self.last, tx);
+        send(&mut *output, &message, &[])?;
+        self.settle(receive(input)?).map(drop)
+    }
+    /// Whether an answer came.
+    fn poll(
+        &mut self,
+        wait: bool,
+        input: &mut impl Read,
+        output: &mut impl Write,
+    ) -> io::Result<bool> {
+        if self.waiting.is_empty() {
+            return Ok(false);
+        }
+        send(&mut *output, &Message::Poll { wait }, &[])?;
+        self.settle(receive(input)?)
+    }
+    fn settle(&mut self, packet: Packet) -> io::Result<bool> {
+        match packet.0 {
+            Message::Queued => Ok(false),
+            Message::Fetched { id, .. } => {
+                if let Some(tx) = self.waiting.remove(&id) {
+                    let _ = tx.send(packet);
+                }
+                Ok(true)
+            }
+            _ => Err(io::Error::other("unexpected answer from another origin")),
+        }
+    }
+}
+
 pub(super) fn serve() -> io::Result<()> {
     let protection = match lode_sandbox::install() {
         Ok(p) => p,
@@ -831,15 +951,35 @@ pub(super) fn serve() -> io::Result<()> {
         },
         &[],
     )?;
+    let mut foreign = Pending::default();
     loop {
+        let command = receive(&mut input)?;
+        // What came in since the last command. The page sees it in this one.
+        while foreign.poll(false, &mut input, &mut output)? {}
         to_view
-            .send(receive(&mut input)?)
+            .send(command)
             .map_err(|_| io::Error::other("view exited"))?;
         loop {
-            match replies
-                .recv()
-                .map_err(|_| io::Error::other("view failed"))?
-            {
+            let next = if foreign.waiting.is_empty() {
+                replies.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            } else {
+                replies.recv_timeout(PATIENCE)
+            };
+            let next = match next {
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(io::Error::other("view failed"));
+                }
+                // The page may be waiting for a blocking script.
+                Err(RecvTimeoutError::Timeout) => {
+                    foreign.poll(true, &mut input, &mut output)?;
+                    continue;
+                }
+                Ok(next) => next,
+            };
+            match next {
+                Out::Foreign(message, tx) => {
+                    foreign.ask(message, tx, &mut input, &mut output)?;
+                }
                 Out::Load(m, body, tx) => {
                     send(&mut output, &m, &body)?;
                     let _ = tx.send(receive(&mut input)?);

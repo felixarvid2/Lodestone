@@ -1,13 +1,15 @@
 //! Process ownership, request routing and bounded crash recovery.
 #[path = "children.rs"]
 mod children;
+#[path = "foreign.rs"]
+mod foreign;
 #[path = "history.rs"]
 mod history;
 #[path = "process.rs"]
 mod process;
 use super::network;
 use lode_ipc::{Input, Message, Size};
-use lode_net::{CookieJar, SameSite, SiteContext};
+use lode_net::{AddressSpace, CookieJar, SameSite, SiteContext};
 use lodestone::{Frame, Url};
 use process::Process;
 use std::io::{self, ErrorKind};
@@ -18,8 +20,16 @@ pub(super) struct Source {
     pub(super) local: Option<Vec<u8>>,
     /// A link on another site led here: `SameSite=Strict` cookies stay at home.
     pub(super) foreign: bool,
+    /// Another origin's redirect led here: the addresses the page may be loaded from.
+    pub(super) within: Option<AddressSpace>,
 }
 impl Source {
+    /// What a redirect of this page reaches. It needs no click, so a public page must not send
+    /// the tab to a router or a service on this machine.
+    fn reach(&self) -> AddressSpace {
+        let own = AddressSpace::of_page(&self.url);
+        self.within.map_or(own, |w| w.min(own))
+    }
     pub(super) fn remote(url: Url, allow: bool) -> io::Result<Self> {
         if !allow {
             return Err(io::Error::other(
@@ -33,6 +43,7 @@ impl Source {
             url,
             local: None,
             foreign: false,
+            within: None,
         })
     }
 }
@@ -52,6 +63,12 @@ pub(super) struct Settings {
     pub(super) cookies: Option<CookieJar>,
 }
 type Packet = (Message, Vec<u8>);
+/// Redirects between origins that a tab follows on its own, without a click or a new address.
+const MAX_HOPS: usize = 20;
+/// How long the renderer waits here for a request to another origin before its page goes on.
+const POLL: Duration = Duration::from_millis(10);
+/// Time that a command keeps when requests to other origins have used up the rest.
+const RESERVE: Duration = Duration::from_secs(10);
 /// Only the trusted service supplies file bytes. A renderer can at most
 /// nominate the most recent response to a top-level user navigation.
 pub(super) struct Download {
@@ -111,18 +128,37 @@ fn download_requires_a_live_exact_same_origin_response() {
     assert!(stale.offer(allowed.into(), "a".into(), &root).is_none());
 }
 
+#[test]
+fn a_redirect_reaches_no_narrower_address_space_than_any_page_before_it() {
+    let page = |url: &str, within| Source {
+        within,
+        ..Source::remote(Url::parse(url).unwrap(), true).unwrap()
+    };
+    use AddressSpace::{Loopback, Private, Public};
+    assert_eq!(page("https://a.example/", None).reach(), Public);
+    assert_eq!(page("http://192.168.1.1/", None).reach(), Private);
+    assert_eq!(page("http://localhost/", None).reach(), Loopback);
+    assert_eq!(page("http://localhost/", Some(Public)).reach(), Public);
+    assert_eq!(page("http://localhost/", Some(Private)).reach(), Private);
+}
+
 struct Site {
     document_status: Option<u16>,
     candidate: Option<Candidate>,
     renderer: Process,
     service: Option<Process>,
+    foreign: foreign::Foreign,
+    executable: std::path::PathBuf,
+    /// The page's own request was redirected here, to another origin. The renderer is refused
+    /// the answer; the session opens the address in a new one.
+    redirect: Option<Url>,
     requests: usize,
     /// The page itself. A frame of another origin gets no cookies (third-party cookies are
     /// blocked) and only GET.
     top: bool,
     cookies: Option<CookieJar>,
     /// The first document was reached from another site and has not answered yet.
-    foreign: bool,
+    entered: bool,
 }
 /// The script-visible cookies of a page of `root`'s origin, never the HttpOnly ones.
 fn visible(jar: &CookieJar, root: &Url, url: &str) -> Vec<lode_ipc::Cookie> {
@@ -154,14 +190,14 @@ impl Site {
             if !settings.network || !network::allowed(&source.url) {
                 return Err(io::Error::other("network denied"));
             }
-            Some(Process::spawn(
-                &settings.executable,
-                &[
-                    "--network-service",
-                    "--allow-network",
-                    &source.url.origin().ascii_serialization(),
-                ],
-            )?)
+            let origin = source.url.origin().ascii_serialization();
+            let mut args = vec!["--network-service", "--allow-network", &origin];
+            args.extend(match source.within {
+                Some(AddressSpace::Public) => Some("--public"),
+                Some(AddressSpace::Private) => Some("--private"),
+                Some(AddressSpace::Loopback) | None => None,
+            });
+            Some(Process::spawn(&settings.executable, &args)?)
         } else {
             None
         };
@@ -193,7 +229,10 @@ impl Site {
             requests: 0,
             top,
             cookies: settings.cookies.clone().filter(|_| top),
-            foreign: source.foreign,
+            entered: source.foreign,
+            foreign: Default::default(),
+            executable: settings.executable.clone(),
+            redirect: None,
             document_status: None,
         })
     }
@@ -221,6 +260,27 @@ impl Site {
                     };
                     packet = (Message::CookieList(list), vec![]);
                 }
+                Message::Foreign { .. } | Message::Poll { .. } if Instant::now() >= deadline => {
+                    return Err(ErrorKind::TimedOut.into());
+                }
+                Message::Foreign { head, .. } => {
+                    let time = deadline - RESERVE > Instant::now();
+                    // A frame of another origin keeps GET only.
+                    packet = if self.service.is_some() && time && (self.top || !head) {
+                        self.foreign.ask(&self.executable, root, msg)
+                    } else {
+                        self.foreign.refuse(msg)
+                    };
+                }
+                Message::Poll { wait } => {
+                    let time = deadline - RESERVE > Instant::now();
+                    let wait = if wait && time { POLL } else { Duration::ZERO };
+                    packet = self.foreign.poll(wait);
+                    if !time && packet.0 == Message::Queued {
+                        self.foreign.give_up();
+                        packet = self.foreign.poll(Duration::ZERO);
+                    }
+                }
                 // Only the broker chooses the cookies of a request.
                 Message::Fetch {
                     cookie: Some(_), ..
@@ -243,7 +303,11 @@ impl Site {
                     {
                         self.candidate = None;
                     }
-                    let entry = self.foreign && kind == lode_ipc::Kind::Document;
+                    if kind == lode_ipc::Kind::Document {
+                        // A newer navigation takes the place of the one that led away.
+                        self.redirect = None;
+                    }
+                    let entry = self.entered && kind == lode_ipc::Kind::Document;
                     let document = if matches!(kind, lode_ipc::Kind::Document)
                         && method == lode_ipc::Method::Get
                         && let Some(candidate) = self.candidate.as_mut()
@@ -278,7 +342,7 @@ impl Site {
                                     jar.store_response(&target, &set);
                                 }
                                 if entry && !(300..400).contains(status) {
-                                    self.foreign = false;
+                                    self.entered = false;
                                 }
                             }
                             Message::Refused => {}
@@ -289,6 +353,16 @@ impl Site {
                                 Message::Response { status, .. } => Some(status),
                                 _ => None,
                             };
+                        }
+                        if self.top
+                            && matches!(kind, lode_ipc::Kind::Document)
+                            && let Message::Response { status, headers } = &reply.0
+                            && let Some(next) =
+                                network::leaves(root, &target, method, *status, headers)
+                        {
+                            // Its address can hold a secret for the other origin.
+                            self.redirect = Some(next);
+                            reply = (Message::Refused, vec![]);
                         }
                         if let Some(url) = document
                             && let Some(candidate) = self.candidate.as_mut()
@@ -352,6 +426,7 @@ pub(super) struct Session {
     history: history::History,
     settings: Settings,
     recovered: bool,
+    hops: usize,
     pub(super) zoom: f32,
     pub(super) pending: bool,
     pub(super) find: Option<lode_ipc::FindCount>,
@@ -376,6 +451,7 @@ impl Session {
             history: Default::default(),
             settings,
             recovered: false,
+            hops: 0,
             zoom: 1.,
             title: String::new(),
             pending: false,
@@ -444,8 +520,40 @@ impl Session {
         }
     }
     pub(super) fn start(&mut self) -> io::Result<()> {
+        self.hops = 0;
+        self.open(None)
+    }
+    /// Continues at the address another origin's redirect led to, with a new renderer. It
+    /// `replaces` the current entry unless a page was already open there.
+    fn follow(&mut self, url: Url, replaces: bool, candidate: Option<Candidate>) -> io::Result<()> {
+        self.hops += 1;
+        if self.hops > MAX_HOPS {
+            self.stop();
+            return Err(io::Error::other("too many redirects"));
+        }
+        let mut target = Source::remote(url, self.settings.network)?;
+        target.foreign = (replaces && self.source.foreign)
+            || lode_net::Site::of(&self.source.url) != lode_net::Site::of(&target.url);
+        target.within = Some(self.source.reach());
+        if replaces {
+            self.source = target;
+        } else {
+            self.history.visit(&mut self.source, target);
+            self.recovered = false;
+        }
+        self.open(candidate)?;
+        if !replaces && let Some(download) = self.download.take() {
+            // The link led to a file, not to a page to show. Back to where the click was.
+            self.traverse(false)?;
+            self.download = Some(download);
+        }
+        Ok(())
+    }
+    /// `candidate`: the click that led here can still end in a download.
+    fn open(&mut self, candidate: Option<Candidate>) -> io::Result<()> {
         self.stop();
         let mut site = Site::start(&self.source, &self.settings, true)?;
+        site.candidate = candidate;
         let Settings {
             size,
             scripts,
@@ -467,10 +575,16 @@ impl Session {
             window,
             local: self.source.local.is_some(),
         };
-        let (reply, _) = site.request(
+        let reply = site.request(
             &self.source.url,
             (msg, self.source.local.clone().unwrap_or_default()),
-        )?;
+        );
+        if let Some(url) = site.redirect.take() {
+            let candidate = site.candidate.take();
+            drop(site);
+            return self.follow(url, true, candidate);
+        }
+        let (reply, _) = reply?;
         self.site = Some(site);
         if events && let Some(id) = self.renderer_id() {
             eprintln!("renderer pid: {id}");
@@ -486,7 +600,7 @@ impl Session {
         }
         self.recovered = true;
         eprintln!("renderer exited or timed out, restarting once in a new sandbox");
-        self.start()
+        self.open(None)
     }
     fn request(&mut self, cmd: Message) -> io::Result<Packet> {
         self.site
@@ -709,10 +823,17 @@ impl Session {
         }
         // Never replay an input after a crash. Only reopen the committed GET
         // or the immutable local page supplied by the caller.
-        if let Err(e) = self
-            .request(cmd)
-            .and_then(|(msg, _)| self.update(msg, user_click, reading))
-        {
+        if user_click {
+            self.hops = 0;
+        }
+        let reply = self.request(cmd);
+        let redirect =
+            (self.site.as_mut()).and_then(|s| Some((s.redirect.take()?, s.candidate.take())));
+        let result = match redirect {
+            Some((url, candidate)) => self.follow(url, false, candidate),
+            None => reply.and_then(|(msg, _)| self.update(msg, user_click, reading)),
+        };
+        if let Err(e) = result {
             self.recover(e)?;
         }
         Ok(())

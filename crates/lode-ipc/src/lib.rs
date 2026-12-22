@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, ErrorKind::InvalidData, Read, Write};
 
-pub const MAGIC: [u8; 4] = *b"LD\0\x09";
+pub const MAGIC: [u8; 4] = *b"LD\0\x0a";
 pub const MAX_META: usize = 64 * 1024;
 /// Raw UTF-8 bytes for a single physical copy or paste gesture.
 pub const MAX_CLIPBOARD: usize = 512 * 1024;
@@ -135,6 +135,19 @@ pub enum Method {
     Patch,
     Delete,
 }
+/// Requests to other origins that one renderer may have outstanding.
+pub const MAX_FOREIGN: usize = 32;
+/// The `Origin` header of a request to another origin. The service writes it, so a renderer can
+/// hide its origin but never name another.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Sender {
+    /// No header: a `no-cors` request.
+    Unnamed,
+    /// The origin the service is locked to.
+    Own,
+    /// `null`: an opaque origin or a redirect chain that lost it.
+    Null,
+}
 /// A cookie that scripts may see.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -263,6 +276,27 @@ pub enum Message {
         /// The `Cookie` header, from the broker to the service only.
         cookie: Option<String>,
     },
+    /// A subresource of another origin: GET or HEAD, no body and no cookies. The broker answers
+    /// at once with `Queued` or `Fetched`, so a slow server holds nothing up.
+    Foreign {
+        id: u32,
+        url: String,
+        kind: Kind,
+        head: bool,
+        headers: Vec<(String, String)>,
+        sender: Sender,
+    },
+    Queued,
+    /// Asks for one finished `Foreign` request, answered by `Fetched` or `Queued`. With `wait`
+    /// the broker may take a moment for one to finish.
+    Poll {
+        wait: bool,
+    },
+    /// The answer to a `Foreign` request with its body, `None` when it was refused or failed.
+    Fetched {
+        id: u32,
+        response: Option<(u16, Vec<(String, String)>)>,
+    },
     /// What `document.cookie` shows for a URL, answered by `CookieList`.
     Cookies {
         url: String,
@@ -354,6 +388,12 @@ impl Message {
                     return Err(bad());
                 }
             }
+            Self::Fetched { response, .. } => match response {
+                Some((status, headers))
+                    if (100..=599).contains(status) && headers.len() <= 256 && len <= MAX_BODY => {}
+                None if len == 0 => {}
+                _ => return Err(bad()),
+            },
             Self::Content if len > MAX_CONTENT => return Err(bad()),
             Self::Fetch { .. } if len > MAX_REQUEST => return Err(bad()),
             Self::Paste if len > MAX_CLIPBOARD => return Err(bad()),
@@ -451,6 +491,13 @@ impl Message {
             {
                 return Err(bad());
             }
+            Self::Foreign { url, headers, .. }
+                if url.len() > MAX_URL
+                    || headers.len() > 8
+                    || headers.iter().any(|(n, v)| n.len() > 32 || v.len() > 128) =>
+            {
+                return Err(bad());
+            }
             Self::Cookies { url } if url.len() > MAX_URL => return Err(bad()),
             Self::SetCookie { url, value } if url.len() > MAX_URL || value.len() > 4096 => {
                 return Err(bad());
@@ -528,6 +575,37 @@ fn requests_are_bounded() {
         value: "x".repeat(n),
     };
     assert!(set(4096).check(0).is_ok() && set(4097).check(0).is_err());
+}
+
+#[test]
+fn requests_to_other_origins_carry_no_body_and_few_headers() {
+    let ask = |headers: Vec<(String, String)>| Message::Foreign {
+        id: 1,
+        url: "https://b.test/".into(),
+        kind: Kind::Image,
+        head: false,
+        headers,
+        sender: Sender::Unnamed,
+    };
+    assert!(ask(vec![]).check(0).is_ok() && ask(vec![]).check(1).is_err());
+    assert!(ask(vec![Default::default(); 9]).check(0).is_err());
+    assert!(
+        ask(vec![("accept".into(), "a".repeat(129))])
+            .check(0)
+            .is_err()
+    );
+    let done = |response| Message::Fetched { id: 1, response };
+    let mut pipe = vec![];
+    send(&mut pipe, &done(Some((200, vec![]))), b"body").unwrap();
+    assert_eq!(receive(pipe.as_slice()).unwrap().1, b"body");
+    assert!(done(Some((200, vec![]))).check(MAX_BODY + 1).is_err());
+    assert!(done(Some((99, vec![]))).check(0).is_err());
+    assert!(
+        done(Some((200, vec![Default::default(); 257])))
+            .check(0)
+            .is_err()
+    );
+    assert!(done(None).check(0).is_ok() && done(None).check(1).is_err());
 }
 
 #[test]
