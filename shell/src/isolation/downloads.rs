@@ -125,6 +125,8 @@ struct Dialog {
     pressed: Option<Action>,
     focused: bool,
     name: String,
+    origin: String,
+    heading: String,
     body: Option<Vec<u8>>,
 }
 
@@ -187,11 +189,14 @@ impl Dialog {
             pressed: None,
             focused: false,
             name,
+            origin: item.origin,
+            heading: String::new(),
             body: Some(item.body),
         })
     }
 
     fn result(&mut self, heading: &str) {
+        self.heading = heading.to_owned();
         self.window.set_title(&format!("{heading} — Lodestone"));
         self.pressed = None;
         form(
@@ -304,14 +309,24 @@ impl Host {
         let Some(d) = self.dialog.as_mut().filter(|d| d.window.id() == id) else {
             return false;
         };
-        match d.event(event) {
-            Some(Action::Cancel) => self.dismiss(),
-            Some(Action::Save) => {
+        if let Some(action) = d.event(event) {
+            self.act(action);
+        }
+        true
+    }
+
+    fn act(&mut self, action: Action) {
+        let Some(d) = self.dialog.as_mut() else {
+            return;
+        };
+        match action {
+            Action::Cancel => self.dismiss(),
+            Action::Save => {
                 let Some(body) = d.body.take() else {
-                    return true;
+                    return;
                 };
                 let Some(folder) = self.folder.clone() else {
-                    return true;
+                    return;
                 };
                 let name = d.name.clone();
                 let wake = self.wake.clone();
@@ -329,9 +344,31 @@ impl Host {
                     Err(_) => d.result("Could not start download"),
                 }
             }
-            None => {}
         }
-        true
+    }
+
+    /// The open prompt as an agent reads it: the file it offers, or how saving went.
+    pub(super) fn prompt(&self) -> Option<String> {
+        let d = self.dialog.as_ref()?;
+        Some(match &d.body {
+            Some(body) => format!(
+                "Download offered: {} ({} bytes from {}). Accept or refuse it.",
+                d.name,
+                body.len(),
+                d.origin
+            ),
+            None => format!("Download {}: {}", d.name, d.heading),
+        })
+    }
+
+    /// An agent's answer to the prompt: what the Save and Cancel buttons do. A finished
+    /// prompt is closed by either.
+    pub(super) fn decide(&mut self, accept: bool) -> bool {
+        let open = self.dialog.as_ref().is_some_and(|d| d.body.is_some());
+        if open {
+            self.act(if accept { Action::Save } else { Action::Cancel });
+        }
+        open
     }
 
     pub(super) fn poll(&mut self) {

@@ -7,10 +7,11 @@ use std::{
     collections::{HashMap, HashSet},
     fmt,
     rc::Rc,
+    sync::Arc,
 };
 
 use lode_js::dom::storage::{Area, MAX_STORAGE_BYTES, StorageHost};
-use lode_net::CookieJar;
+use lode_net::cookies::DocumentCookies;
 
 use crate::{Engine, Origin, StorageChange, StorageError, Url};
 
@@ -219,17 +220,12 @@ pub(crate) struct PageStorage {
     origin: Origin,
     local: Rc<Partition>,
     session: Rc<Partition>,
-    cookies: Option<CookieJar>,
+    cookies: Option<Arc<dyn DocumentCookies>>,
 }
 
 impl PageStorage {
     pub(crate) fn new(view: &crate::View, origin: Origin) -> Self {
-        let cookies = view
-            .net
-            .fetcher
-            .as_ref()
-            .and_then(|f| f.cookie_jar())
-            .cloned();
+        let cookies = view.net.fetcher.as_ref().and_then(|f| f.document_cookies());
         Self {
             origin,
             cookies,
@@ -245,9 +241,9 @@ impl PageStorage {
         }
     }
 
-    fn jar(&self, url: &Url) -> Option<&CookieJar> {
+    fn jar(&self, url: &Url) -> Option<&dyn DocumentCookies> {
         self.cookies
-            .as_ref()
+            .as_deref()
             .filter(|_| self.origin.same_origin(&Origin::of(url)))
     }
 }
@@ -325,15 +321,19 @@ impl StorageHost for PageStorage {
     }
 
     fn cookie(&self, url: &Url) -> String {
-        self.jar(url)
-            .map_or_else(String::new, |jar| jar.document_cookie(url))
+        let cookies = self.jar(url).map_or_else(Vec::new, |jar| jar.list(url));
+        let pairs: Vec<String> = cookies
+            .iter()
+            .map(|c| format!("{}={}", c.name, c.value))
+            .collect();
+        pairs.join("; ")
     }
 
     fn cookie_details(&self, url: &Url) -> Vec<lode_js::dom::storage::CookieInfo> {
         let Some(jar) = self.jar(url) else {
             return vec![];
         };
-        jar.document_cookies(url)
+        jar.list(url)
             .into_iter()
             .map(|c| lode_js::dom::storage::CookieInfo {
                 name: c.name,
@@ -352,7 +352,7 @@ impl StorageHost for PageStorage {
     }
     fn set_cookie(&self, url: &Url, value: &str) {
         if let Some(jar) = self.jar(url) {
-            jar.set_document_cookie(url, value);
+            jar.set(url, value);
         }
     }
 }

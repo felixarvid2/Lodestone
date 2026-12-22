@@ -51,6 +51,11 @@ fn destination(mode: Mode, text: &str) -> Option<Url> {
     network::allowed(&url).then_some(url)
 }
 
+/// What the location window would open for a typed address or a typed search.
+pub(super) fn typed(search: bool, text: &str) -> Option<Url> {
+    destination(if search { Mode::Search } else { Mode::Address }, text)
+}
+
 fn key(ui: &mut View, key: Key, mods: ModifiersState) {
     for pressed in [true, false] {
         ui.send_input(InputEvent::Key {

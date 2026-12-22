@@ -1,5 +1,5 @@
 [workspace]
-exclude = ["fuzz"]
+exclude = ["fuzz", "third_party"]
 resolver = "3"
 members = [
     "crates/lode-ipc",
@@ -102,3 +102,10 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.tiny-skia-path]
 opt-level = 3
+
+# Boa with Lodestone's patches (D20): see third_party/boa/README.md. fuzz/Cargo.toml has the
+# same section, for its own workspace.
+[patch.crates-io]
+boa_ast = { path = "third_party/boa/boa_ast" }
+boa_engine = { path = "third_party/boa/boa_engine" }
+boa_parser = { path = "third_party/boa/boa_parser" }

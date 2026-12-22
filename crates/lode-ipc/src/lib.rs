@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, ErrorKind::InvalidData, Read, Write};
 
-const MAGIC: [u8; 4] = *b"LD\0\x08";
+pub const MAGIC: [u8; 4] = *b"LD\0\x09";
 pub const MAX_META: usize = 64 * 1024;
 /// Raw UTF-8 bytes for a single physical copy or paste gesture.
 pub const MAX_CLIPBOARD: usize = 512 * 1024;
@@ -124,9 +124,71 @@ pub const MAX_QUERY: usize = 256;
 /// One-based active index (zero when empty) and total.
 pub type FindCount = (u16, u16);
 
+/// Bytes of a request body.
+pub const MAX_REQUEST: usize = 1 << 20;
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Head,
+    Post,
+    Put,
+    Patch,
+    Delete,
+}
+/// A cookie that scripts may see.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Cookie {
+    pub name: String,
+    pub value: String,
+    /// `None` for the host alone.
+    pub domain: Option<String>,
+    pub path: String,
+    pub secure: bool,
+    pub expires: Option<i64>,
+    /// `S`, `L` or `N`.
+    pub same_site: char,
+}
+
+/// Bytes of the JSON [`Content`] in the payload of [`Message::Content`].
+pub const MAX_CONTENT: usize = 8 << 20;
+pub const MAX_CONTROLS: usize = 1000;
+/// What a person sees on the page, for the agent host. Everything in it comes from the page.
+/// Positions are device pixels from the top left of the page's area.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Content {
+    pub text: String,
+    pub truncated: bool,
+    pub controls: Vec<Control>,
+    /// The scroll offset and the document's height.
+    pub scroll: (f32, f32),
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Control {
+    pub role: String,
+    pub name: String,
+    pub value: Option<String>,
+    pub states: Vec<String>,
+    pub options: Vec<String>,
+    pub link: Option<String>,
+    /// Where a click reaches it now.
+    pub point: Option<(f32, f32)>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub enum Message {
+    /// Host request for the visible content (or the whole document's), answered by `Content`
+    /// with the JSON of a [`Content`] as its payload.
+    Read {
+        whole: bool,
+    },
+    Content,
+    /// Scrolls to a control of the last `Content`, answered by `Point` in device pixels.
+    Reveal(u16),
+    Point(Option<(f32, f32)>),
     /// Lengths in bytes. The payload is the concatenation of the files.
     FontSet(Vec<u32>),
     FontsReceived,
@@ -188,10 +250,29 @@ pub enum Message {
     },
     Tick,
     Render,
+    /// A request; its body is the payload. The service adds what it takes from nobody else:
+    /// `Origin`, the framing and its own `User-Agent`.
     Fetch {
         url: String,
         kind: Kind,
+        method: Method,
+        headers: Vec<(String, String)>,
+        content_type: Option<String>,
+        /// Whether cookies may go with it and be stored from the answer.
+        credentials: bool,
+        /// The `Cookie` header, from the broker to the service only.
+        cookie: Option<String>,
     },
+    /// What `document.cookie` shows for a URL, answered by `CookieList`.
+    Cookies {
+        url: String,
+    },
+    /// An assignment to `document.cookie`, answered by the new `CookieList`.
+    SetCookie {
+        url: String,
+        value: String,
+    },
+    CookieList(Vec<Cookie>),
     Response {
         status: u16,
         headers: Vec<(String, String)>,
@@ -223,7 +304,8 @@ fn bad() -> io::Error {
     io::Error::new(InvalidData, "invalid renderer IPC message")
 }
 impl Message {
-    fn check(&self, len: usize) -> io::Result<()> {
+    /// Whether the message with a payload of `len` bytes is within the limits.
+    pub fn check(&self, len: usize) -> io::Result<()> {
         match self {
             Self::FontSet(sizes) => {
                 if sizes.is_empty()
@@ -272,9 +354,16 @@ impl Message {
                     return Err(bad());
                 }
             }
+            Self::Content if len > MAX_CONTENT => return Err(bad()),
+            Self::Fetch { .. } if len > MAX_REQUEST => return Err(bad()),
             Self::Paste if len > MAX_CLIPBOARD => return Err(bad()),
             Self::Update { .. } if len > MAX_CLIPBOARD => return Err(bad()),
-            _ if len != 0 && !matches!(self, Self::Paste | Self::Update { .. }) => {
+            _ if len != 0
+                && !matches!(
+                    self,
+                    Self::Paste | Self::Update { .. } | Self::Content | Self::Fetch { .. }
+                ) =>
+            {
                 return Err(bad());
             }
             Self::Update {
@@ -283,6 +372,7 @@ impl Message {
             } if index >= count => {
                 return Err(bad());
             }
+            Self::Point(Some((x, y))) if !(x.is_finite() && y.is_finite()) => return Err(bad()),
             Self::Find(Find::Select(i)) if !(1..=1000).contains(i) => return Err(bad()),
             Self::Zoom(z) | Self::Update { zoom: z, .. } if !(0.25..=5.).contains(z) => {
                 return Err(bad());
@@ -341,7 +431,31 @@ impl Message {
             Self::Resize(s) => {
                 s.bytes()?;
             }
-            Self::Fetch { url, .. } if url.len() > MAX_URL => return Err(bad()),
+            Self::Fetch {
+                url,
+                method,
+                headers,
+                content_type,
+                cookie,
+                ..
+            } if url.len() > MAX_URL
+                || (len != 0 && matches!(method, Method::Get | Method::Head))
+                || headers.len() > 64
+                || headers
+                    .iter()
+                    .map(|(n, v)| n.len() + v.len())
+                    .sum::<usize>()
+                    > 16 << 10
+                || content_type.as_ref().is_some_and(|t| t.len() > 1024)
+                || cookie.as_ref().is_some_and(|c| c.len() > 8 << 10) =>
+            {
+                return Err(bad());
+            }
+            Self::Cookies { url } if url.len() > MAX_URL => return Err(bad()),
+            Self::SetCookie { url, value } if url.len() > MAX_URL || value.len() > 4096 => {
+                return Err(bad());
+            }
+            Self::CookieList(list) if list.len() > 100 => return Err(bad()),
             Self::Update {
                 download: Some((url, name)),
                 ..
@@ -363,6 +477,86 @@ impl Message {
         Ok(())
     }
 }
+impl Content {
+    /// The checked payload of a [`Message::Content`].
+    pub fn parse(bytes: &[u8]) -> io::Result<Self> {
+        let content: Self = serde_json::from_slice(bytes).map_err(|_| bad())?;
+        let finite = |(x, y): (f32, f32)| x.is_finite() && y.is_finite();
+        if content.controls.len() > MAX_CONTROLS
+            || !finite(content.scroll)
+            || content.controls.iter().any(|c| {
+                !c.point.is_none_or(finite) || c.states.len() > 16 || c.options.len() > 100
+            })
+        {
+            return Err(bad());
+        }
+        Ok(content)
+    }
+    pub fn to_bytes(&self) -> Vec<u8> {
+        serde_json::to_vec(self).unwrap_or_default()
+    }
+}
+
+#[test]
+fn requests_are_bounded() {
+    let fetch = |method, headers: Vec<(String, String)>| Message::Fetch {
+        url: "https://a.test/".into(),
+        kind: Kind::Document,
+        method,
+        headers,
+        content_type: None,
+        credentials: true,
+        cookie: None,
+    };
+    let mut pipe = vec![];
+    send(&mut pipe, &fetch(Method::Post, vec![]), b"a=1").unwrap();
+    assert_eq!(receive(pipe.as_slice()).unwrap().1, b"a=1");
+    assert!(fetch(Method::Post, vec![]).check(MAX_REQUEST + 1).is_err());
+    assert!(fetch(Method::Get, vec![]).check(1).is_err());
+    assert!(
+        fetch(Method::Get, vec![Default::default(); 65])
+            .check(0)
+            .is_err()
+    );
+    assert!(
+        fetch(Method::Get, vec![("a".into(), "b".repeat(17 << 10))])
+            .check(0)
+            .is_err()
+    );
+    let set = |n| Message::SetCookie {
+        url: "https://a.test/".into(),
+        value: "x".repeat(n),
+    };
+    assert!(set(4096).check(0).is_ok() && set(4097).check(0).is_err());
+}
+
+#[test]
+fn page_content_is_bounded_and_checked() {
+    let content = Content {
+        text: "a\nb".into(),
+        controls: vec![Control {
+            role: "link".into(),
+            point: Some((1., 2.)),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut pipe = vec![];
+    send(&mut pipe, &Message::Content, &content.to_bytes()).unwrap();
+    let (msg, body) = receive(pipe.as_slice()).unwrap();
+    assert_eq!(msg, Message::Content);
+    assert_eq!(Content::parse(&body).unwrap(), content);
+    let many = Content {
+        controls: vec![Control::default(); MAX_CONTROLS + 1],
+        ..Default::default()
+    };
+    assert!(Content::parse(&many.to_bytes()).is_err());
+    assert!(Content::parse(b"{}").is_err());
+    assert!(Message::Content.check(MAX_CONTENT + 1).is_err());
+    assert!(Message::Read { whole: true }.check(1).is_err());
+    assert!(Message::Point(Some((f32::NAN, 0.))).check(0).is_err());
+}
+
 fn check_text(msg: &Message, body: &[u8]) -> io::Result<()> {
     if matches!(msg, Message::Paste | Message::Update { .. })
         && (body.contains(&0) || std::str::from_utf8(body).is_err())
@@ -578,7 +772,7 @@ mod tests {
             .bytes()
             .is_err()
         );
-        assert!(receive(&b"LD\0\x08\xff\xff\xff\xff"[..]).is_err());
+        assert!(receive(&b"LD\0\x09\xff\xff\xff\xff"[..]).is_err());
     }
 }
 
@@ -684,5 +878,5 @@ fn zoom_requires_a_bounded_finite_factor_and_no_payload() {
     for z in [f32::NAN, f32::INFINITY, 0.249, 5.001, -1.] {
         assert!(Message::Zoom(z).check(0).is_err());
     }
-    assert!(receive(&b"LD\0\x07\x06\0\0\0\0\0\0\0\"Tick\""[..]).is_err());
+    assert!(receive(&b"LD\0\x08\x06\0\0\0\0\0\0\0\"Tick\""[..]).is_err());
 }

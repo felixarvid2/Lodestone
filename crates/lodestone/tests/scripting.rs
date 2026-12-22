@@ -249,8 +249,114 @@ fn the_engine_sets_the_script_limits_of_its_pages() {
             load_time: Duration::from_secs(5),
             scripts: 1000,
             script_bytes: 4 << 20,
+            source_bytes: 1 << 20,
+            fetches: 64,
         }
     );
+    assert_eq!(
+        ScriptLimits::renderer(),
+        ScriptLimits {
+            task_deadline: Duration::from_secs(5),
+            load_time: Duration::from_secs(30),
+            scripts: 1000,
+            script_bytes: 8 << 20,
+            source_bytes: 4 << 20,
+            fetches: 512,
+        }
+    );
+}
+
+#[test]
+fn the_engine_sets_the_cap_per_script_and_on_classic_script_fetches() {
+    big_stack(|| {
+        let big = format!("console.log('big {}')", "x".repeat(1 << 20));
+        let mock = Arc::new(MockFetcher::new());
+        mock.respond(
+            "https://a.test/page",
+            200,
+            &[("Content-Type", "text/html")],
+            b"<body><script>for (let i = 0; i < 4; i++) {\
+                const s = document.createElement('script');\
+                s.src = 'https://a.test/s.js?' + i;\
+                s.onerror = () => console.log('error ' + i);\
+                document.body.append(s);\
+              }\
+              const b = document.createElement('script');\
+              b.src = 'https://a.test/big.js';\
+              b.onerror = () => console.log('error big');\
+              document.body.append(b);</script>",
+        );
+        for i in 0..4 {
+            mock.respond(
+                &format!("https://a.test/s.js?{i}"),
+                200,
+                &[("Content-Type", "text/javascript")],
+                format!("console.log('ran {i}')").as_bytes(),
+            );
+        }
+        mock.respond(
+            "https://a.test/big.js",
+            200,
+            &[("Content-Type", "text/javascript")],
+            big.as_bytes(),
+        );
+        let run = |limits: ScriptLimits| {
+            let engine = Engine::new(EngineConfig {
+                scripting: true,
+                script_limits: limits,
+                ..Default::default()
+            });
+            let mut v = engine.create_view_with(
+                config(),
+                ViewServices {
+                    delegate: Box::new(AllowAll),
+                    fetcher: Some(mock.clone()),
+                    policy: None,
+                },
+            );
+            v.load_url("https://a.test/page");
+            let mut events = Vec::new();
+            let end = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < end {
+                v.pump(Instant::now());
+                events.extend(v.drain_events());
+                if messages(&events)
+                    .iter()
+                    .filter(|m| !m.starts_with("script not loaded"))
+                    .count()
+                    >= 5
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // The script's own logs, not the engine's warnings about the refusals.
+            let mut m: Vec<String> = messages(&events)
+                .into_iter()
+                .filter(|m| !m.starts_with("script not loaded"))
+                .map(|m| m.chars().take(12).collect())
+                .collect();
+            m.sort();
+            m
+        };
+        // The defaults: a body over 1 MiB fires `error`.
+        assert_eq!(
+            run(ScriptLimits::default()),
+            ["error big", "ran 0", "ran 1", "ran 2", "ran 3"]
+        );
+        // A renderer's bounds run it; three fetches refuse the fourth and the fifth.
+        assert_eq!(
+            run(ScriptLimits {
+                fetches: 3,
+                ..ScriptLimits::renderer()
+            }),
+            ["error 3", "error big", "ran 0", "ran 1", "ran 2"]
+        );
+        assert_eq!(
+            run(ScriptLimits::renderer()),
+            ["big xxxxxxxx", "ran 0", "ran 1", "ran 2", "ran 3"]
+        );
+    });
 }
 
 #[test]

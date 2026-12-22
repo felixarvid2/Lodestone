@@ -1,5 +1,5 @@
 //! Exercise both raw pipe framing and the JSON decoder behind the length checks.
-use lode_ipc::{MAX_META, receive, send};
+use lode_ipc::{MAGIC, MAX_META, receive, send};
 
 pub fn fuzz_ipc(data: &[u8]) {
     check(data);
@@ -10,7 +10,7 @@ pub fn fuzz_ipc(data: &[u8]) {
         assert!(lode_js::dom::windows::Message::from_remote(&wire).is_some());
     }
     if data.len() <= MAX_META {
-        let mut wire = b"LD\0\x08".to_vec();
+        let mut wire = MAGIC.to_vec();
         wire.extend_from_slice(&(data.len() as u32).to_le_bytes());
         wire.extend_from_slice(&0u32.to_le_bytes());
         wire.extend_from_slice(data);
@@ -21,6 +21,12 @@ pub fn fuzz_ipc(data: &[u8]) {
 fn check(data: &[u8]) {
     if let Ok((message, body)) = receive(data) {
         let surfaces = match &message {
+            lode_ipc::Message::Content => {
+                if let Ok(content) = lode_ipc::Content::parse(&body) {
+                    assert!(content.controls.len() <= lode_ipc::MAX_CONTROLS);
+                }
+                &[]
+            }
             lode_ipc::Message::Surfaces(list) => list.as_slice(),
             lode_ipc::Message::Open {
                 container: Some(s), ..

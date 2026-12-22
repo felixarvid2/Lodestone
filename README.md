@@ -145,7 +145,7 @@ and highlighting does not change it.
   enabled by the shell) and HTML strings passed in by the embedder are loaded. `http(s)` documents
   load when the embedder supplies a `Fetcher` (`ViewServices`; `lode-shell --allow-network` supplies
   the built-in `HttpFetcher`): redirects are followed (20 hops, URL policy per hop), the type is
-  sniffed, `text/html` renders and `text/plain` renders as preformatted text, a BMP, PNG, JPEG, GIF or WebP response as an image document; attachments and other types (SVG included) are reported as downloads (`ViewEvent::DownloadRequested`, the engine saves nothing). Cookies only with the opt-in `--cookies` (in memory, third-party blocked); an in-memory HTTP cache (RFC 9111, private; `--no-cache` turns it off); no
+  sniffed, `text/html` renders and `text/plain` renders as preformatted text, a BMP, PNG, JPEG, GIF or WebP response as an image document; attachments and other types (SVG included) are reported as downloads (`ViewEvent::DownloadRequested`, the engine saves nothing). Cookies only with the opt-in `--cookies` (in memory, third-party blocked), in `--isolated` mode always; an in-memory HTTP cache (RFC 9111, private; `--no-cache` turns it off); no
   proxy; HTTP/1.1 only. Without a fetcher `http(s)` fails with `UnsupportedScheme`; `data` and
   other schemes fail the same way.
 - JavaScript is **off by default** (`EngineConfig::scripting`, `lode-shell --enable-javascript`). When on, inline
@@ -185,7 +185,8 @@ and highlighting does not change it.
   a mandatory syscall filter and origin-restricted networking. With `--allow-network`,
   add `--remote-frames` for nested cross-origin iframes in separate processes (four slots total).
   Isolated windows use wgpu in the parent with CPU fallback. Use `--cpu` for CPU display
-  or `--gpu` to request GPU readback for an isolated PNG. See the
+  or `--gpu` to request GPU readback for an isolated PNG. `--mcp` lets an AI agent use the window
+  as a person does ([MCP server](docs/MCP.md)). See the
   [limits and threat model](docs/design/RENDERER_ISOLATION.md) before use.
 - Loads are synchronous. Input: wheel scrolling and pointer events (hover, `:hover` / `:active`,
   cursor, link clicks, new-view requests); keyboard scrolling, Tab / Shift+Tab focus over links and `tabindex` elements with

@@ -7,6 +7,7 @@ mod history;
 mod process;
 use super::network;
 use lode_ipc::{Input, Message, Size};
+use lode_net::{CookieJar, SameSite, SiteContext};
 use lodestone::{Frame, Url};
 use process::Process;
 use std::io::{self, ErrorKind};
@@ -15,6 +16,8 @@ use std::time::{Duration, Instant};
 pub(super) struct Source {
     pub(super) url: Url,
     pub(super) local: Option<Vec<u8>>,
+    /// A link on another site led here: `SameSite=Strict` cookies stay at home.
+    pub(super) foreign: bool,
 }
 impl Source {
     pub(super) fn remote(url: Url, allow: bool) -> io::Result<Self> {
@@ -26,7 +29,11 @@ impl Source {
         if !network::allowed(&url) {
             return Err(io::Error::other("URL denied by isolated network policy"));
         }
-        Ok(Self { url, local: None })
+        Ok(Self {
+            url,
+            local: None,
+            foreign: false,
+        })
     }
 }
 #[derive(Clone)]
@@ -41,6 +48,8 @@ pub(super) struct Settings {
     pub(super) full: bool,
     pub(super) window: bool,
     pub(super) network: bool,
+    /// Shared by the tabs of a window. No child process gets it.
+    pub(super) cookies: Option<CookieJar>,
 }
 type Packet = (Message, Vec<u8>);
 /// Only the trusted service supplies file bytes. A renderer can at most
@@ -108,9 +117,38 @@ struct Site {
     renderer: Process,
     service: Option<Process>,
     requests: usize,
+    /// The page itself. A frame of another origin gets no cookies (third-party cookies are
+    /// blocked) and only GET.
+    top: bool,
+    cookies: Option<CookieJar>,
+    /// The first document was reached from another site and has not answered yet.
+    foreign: bool,
+}
+/// The script-visible cookies of a page of `root`'s origin, never the HttpOnly ones.
+fn visible(jar: &CookieJar, root: &Url, url: &str) -> Vec<lode_ipc::Cookie> {
+    let Some(url) = network::authorize(root, url, lode_ipc::Kind::Document) else {
+        return vec![];
+    };
+    jar.document_cookies(&url)
+        .into_iter()
+        .take(100)
+        .map(|c| lode_ipc::Cookie {
+            name: c.name,
+            value: c.value,
+            domain: (!c.host_only).then_some(c.domain),
+            path: c.path,
+            secure: c.secure,
+            expires: c.expires,
+            same_site: match c.same_site {
+                SameSite::Strict => 'S',
+                SameSite::Lax => 'L',
+                SameSite::None => 'N',
+            },
+        })
+        .collect()
 }
 impl Site {
-    fn start(source: &Source, settings: &Settings) -> io::Result<Self> {
+    fn start(source: &Source, settings: &Settings, top: bool) -> io::Result<Self> {
         settings.size.bytes()?;
         let service = if source.local.is_none() {
             if !settings.network || !network::allowed(&source.url) {
@@ -153,6 +191,9 @@ impl Site {
             service,
             candidate: None,
             requests: 0,
+            top,
+            cookies: settings.cookies.clone().filter(|_| top),
+            foreign: source.foreign,
             document_status: None,
         })
     }
@@ -160,9 +201,37 @@ impl Site {
         let copying = matches!(packet.0, Message::Copy);
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            let (msg, bytes) = self.renderer.exchange(packet, deadline)?;
+            let (mut msg, bytes) = self.renderer.exchange(packet, deadline)?;
             match msg {
-                Message::Fetch { ref url, kind } => {
+                Message::Cookies { .. } | Message::SetCookie { .. } => {
+                    if Instant::now() >= deadline {
+                        return Err(ErrorKind::TimedOut.into());
+                    }
+                    let jar = self.cookies.as_ref();
+                    if let (Some(jar), Message::SetCookie { url, value }) = (jar, &msg)
+                        && let Some(url) = network::authorize(root, url, lode_ipc::Kind::Document)
+                    {
+                        jar.set_document_cookie(&url, value);
+                    }
+                    let list = match (jar, &msg) {
+                        (Some(jar), Message::Cookies { url } | Message::SetCookie { url, .. }) => {
+                            visible(jar, root, url)
+                        }
+                        _ => vec![],
+                    };
+                    packet = (Message::CookieList(list), vec![]);
+                }
+                // Only the broker chooses the cookies of a request.
+                Message::Fetch {
+                    cookie: Some(_), ..
+                } => return Err(invalid()),
+                Message::Fetch {
+                    ref url,
+                    kind,
+                    method,
+                    credentials,
+                    ..
+                } => {
                     self.requests += 1;
                     if self.requests > 1024 {
                         return Err(io::Error::other("renderer request limit"));
@@ -174,7 +243,9 @@ impl Site {
                     {
                         self.candidate = None;
                     }
+                    let entry = self.foreign && kind == lode_ipc::Kind::Document;
                     let document = if matches!(kind, lode_ipc::Kind::Document)
+                        && method == lode_ipc::Method::Get
                         && let Some(candidate) = self.candidate.as_mut()
                     {
                         candidate.response = None;
@@ -183,11 +254,35 @@ impl Site {
                         None
                     };
                     packet = if let Some(net) = &mut self.service
-                        && network::authorize(root, url, kind).is_some()
+                        && (self.top || method == lode_ipc::Method::Get)
+                        && let Some(target) = network::request(root, &msg)
                     {
-                        let reply = net.exchange((msg, vec![]), deadline)?;
-                        if !matches!(reply.0, Message::Response { .. } | Message::Refused) {
-                            return Err(invalid());
+                        let jar = self.cookies.as_ref().filter(|_| credentials);
+                        // Everything here is of the page's own origin, except what led to it.
+                        let context = match (entry, method) {
+                            (false, _) => SiteContext::SameSite,
+                            (true, lode_ipc::Method::Get) => SiteContext::CrossSiteNavigation,
+                            (true, _) => SiteContext::CrossSiteUnsafeNavigation,
+                        };
+                        if let Message::Fetch { cookie, .. } = &mut msg {
+                            *cookie = jar.and_then(|jar| jar.cookie_header(&target, context));
+                        }
+                        let mut reply = net.exchange((msg, bytes), deadline)?;
+                        match &mut reply.0 {
+                            Message::Response { status, headers } => {
+                                let set: Vec<String> = headers
+                                    .extract_if(.., |(n, _)| n.eq_ignore_ascii_case("set-cookie"))
+                                    .map(|(_, v)| v)
+                                    .collect();
+                                if let Some(jar) = jar {
+                                    jar.store_response(&target, &set);
+                                }
+                                if entry && !(300..400).contains(status) {
+                                    self.foreign = false;
+                                }
+                            }
+                            Message::Refused => {}
+                            _ => return Err(invalid()),
                         }
                         if matches!(kind, lode_ipc::Kind::Document) {
                             self.document_status = match reply.0 {
@@ -350,7 +445,7 @@ impl Session {
     }
     pub(super) fn start(&mut self) -> io::Result<()> {
         self.stop();
-        let mut site = Site::start(&self.source, &self.settings)?;
+        let mut site = Site::start(&self.source, &self.settings, true)?;
         let Settings {
             size,
             scripts,
@@ -455,14 +550,19 @@ impl Session {
             }
         }
         self.zoom = zoom;
-        self.source.url = current;
+        if self.source.url != current {
+            self.source.url = current;
+            self.source.foreign = false;
+        }
         self.history.observe(history, &self.source);
         if user_click
             && let Some(link) = link
             && let Ok(url) = Url::parse(&link)
             && network::can_navigate(&self.source.url, &url)
-            && let Ok(target) = Source::remote(url, self.settings.network)
+            && let Ok(mut target) = Source::remote(url, self.settings.network)
         {
+            target.foreign = self.source.local.is_some()
+                || lode_net::Site::of(&self.source.url) != lode_net::Site::of(&target.url);
             self.history.visit(&mut self.source, target);
             self.recovered = false;
             return self.start();
@@ -537,6 +637,22 @@ impl Session {
             data
         };
         Ok(String::from_utf8(bytes).ok().filter(|s| !s.is_empty()))
+    }
+
+    /// What a person sees on the page. Only the agent host asks.
+    pub(super) fn read(&mut self, whole: bool) -> io::Result<lode_ipc::Content> {
+        match self.request(Message::Read { whole })? {
+            (Message::Content, bytes) => lode_ipc::Content::parse(&bytes),
+            _ => Err(invalid()),
+        }
+    }
+    /// Scrolls to a control of the last [`Session::read`]: where to click it.
+    pub(super) fn reveal(&mut self, index: u16) -> io::Result<Option<(f32, f32)>> {
+        let Message::Point(point) = self.request(Message::Reveal(index))?.0 else {
+            return Err(invalid());
+        };
+        self.step(Message::Tick)?;
+        Ok(point)
     }
 
     pub(super) fn step(&mut self, cmd: Message) -> io::Result<()> {

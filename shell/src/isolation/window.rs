@@ -2,6 +2,8 @@
 //! number of pending bitmaps, keeping slow IPC off the native event loop.
 #[path = "address.rs"]
 mod address;
+#[path = "agent.rs"]
+pub(super) mod agent;
 #[path = "clipboard.rs"]
 mod clipboard;
 #[path = "strip.rs"]
@@ -39,6 +41,7 @@ struct Update {
     page_id: Option<u32>,
 }
 enum Command {
+    Ask(agent::Ask),
     Clipboard(clipboard::Gesture),
     Refresh,
     Send(Message),
@@ -72,6 +75,7 @@ fn css_pointer(mut event: Input, scale: f32) -> Input {
     event
 }
 struct App {
+    agent: Option<agent::Inbox>,
     clipboard: Arc<clipboard::Clipboard>,
     focused: bool,
     location: address::Dialog,
@@ -230,6 +234,184 @@ impl App {
         self.refresh();
     }
 }
+impl App {
+    // The input of the page and the strip: from the window's own events and, with the same
+    // meaning, from an agent (`agent`).
+    fn moved(&mut self, x: f32, py: f32) {
+        let was_page = self.cursor.1 >= self.header() as f32;
+        self.cursor = (x, py);
+        let y = py - self.header() as f32;
+        if y >= 0. || self.page_buttons != 0 {
+            self.input(Input::Move(x, y));
+        } else if was_page {
+            self.input(Input::Leave);
+        }
+    }
+    fn button(&mut self, el: &ActiveEventLoop, button: MouseButton, pressed: bool) {
+        let (x, py) = self.cursor;
+        let y = py - self.header() as f32;
+        let modifiers = self.mods();
+        if self.page_buttons == 0
+            && (y < 0. || self.pressed.is_some() || self.tabs.current().failed.is_some())
+        {
+            let hit = self
+                .chrome
+                .as_ref()
+                .and_then(|strip| strip.hit(x, py))
+                .and_then(|target| match (button, target) {
+                    (MouseButton::Left, a) => Some((button, a)),
+                    (MouseButton::Middle, Action::Select(i)) => Some((button, Action::Close(i))),
+                    _ => None,
+                });
+            if pressed {
+                self.pressed = hit;
+            } else if let Some(saved) = self.pressed.take()
+                && Some(saved) == hit
+            {
+                self.action(el, saved.1);
+            }
+            return;
+        }
+        let button = match button {
+            MouseButton::Left => 0,
+            MouseButton::Middle => 1,
+            MouseButton::Right => 2,
+            MouseButton::Back | MouseButton::Forward => {
+                if !pressed {
+                    self.tabs
+                        .send(Command::Traverse(button == MouseButton::Forward));
+                }
+                return;
+            }
+            _ => return,
+        };
+        let bit = 1 << button;
+        if pressed {
+            self.page_buttons |= bit;
+        } else if self.page_buttons & bit != 0 {
+            self.page_buttons &= !bit;
+        } else {
+            return;
+        }
+        self.input(Input::Button {
+            x,
+            y,
+            down: pressed,
+            button,
+            modifiers,
+        });
+    }
+    fn key(
+        &mut self,
+        el: &ActiveEventLoop,
+        key: &Key,
+        text: Option<&str>,
+        pressed: bool,
+        repeat: bool,
+        synthetic: bool,
+    ) {
+        let modifiers = self.mods();
+        if synthetic && *key == Key::Named(NamedKey::Enter) {
+            return;
+        }
+        if let Some(action) =
+            strip::shortcut(key, modifiers, self.tabs.active, self.tabs.items.len())
+        {
+            if pressed && !repeat && !synthetic {
+                self.action(el, action);
+            }
+            return;
+        }
+        if let Key::Character(c) = key
+            && let Some(cmd) = crate::window::zoom_command(
+                c,
+                self.modifiers.control_key(),
+                self.modifiers.alt_key(),
+            )
+        {
+            if pressed {
+                self.tabs.send(Command::Zoom(cmd));
+            }
+            return;
+        }
+        let traversal = match *key {
+            Key::Named(NamedKey::ArrowLeft) if modifiers == 4 => Some(false),
+            Key::Named(NamedKey::ArrowRight) if modifiers == 4 => Some(true),
+            Key::Named(NamedKey::BrowserBack) => Some(false),
+            Key::Named(NamedKey::BrowserForward) => Some(true),
+            _ => None,
+        };
+        if let Some(forward) = traversal {
+            if pressed && !repeat && !synthetic {
+                self.tabs.send(Command::Traverse(forward));
+            }
+            return;
+        }
+        let key = match key {
+            Key::Named(NamedKey::F7) => {
+                if pressed && !repeat {
+                    self.tabs.send(Command::Send(Message::ToggleCaret));
+                }
+                return;
+            }
+            Key::Named(NamedKey::F9) => {
+                if pressed && !repeat {
+                    self.tabs.send(Command::Send(Message::FitReading));
+                }
+                return;
+            }
+            Key::Named(NamedKey::F5) if pressed => {
+                if !repeat && !synthetic {
+                    self.tabs.send(Command::Reload);
+                }
+                return;
+            }
+            Key::Named(k) => format!("{k:?}"),
+            Key::Character(s) => s.to_string(),
+            _ => return,
+        };
+        if modifiers == 1 && pressed {
+            if key.eq_ignore_ascii_case("c") || key.eq_ignore_ascii_case("v") {
+                let tab = self.tabs.current();
+                if self.focused
+                    && self.frame.is_some()
+                    && !repeat
+                    && !synthetic
+                    && let Some(id) = tab.renderer
+                {
+                    self.tabs.send(Command::Clipboard(self.clipboard.gesture(
+                        id,
+                        &tab.url,
+                        key.eq_ignore_ascii_case("v"),
+                    )));
+                }
+                return;
+            }
+            if key.eq_ignore_ascii_case("q") {
+                el.exit();
+                return;
+            }
+            if key.eq_ignore_ascii_case("r") {
+                if !repeat && !synthetic {
+                    self.tabs.send(Command::Reload);
+                }
+                return;
+            }
+        }
+        self.input(Input::Key {
+            key,
+            modifiers,
+            pressed,
+        });
+        if pressed
+            && modifiers & 13 == 0
+            && let Some(s) = text
+            && !s.chars().any(|c| c.is_control() || c == ' ')
+        {
+            self.input(Input::Text(s.to_string()));
+        }
+    }
+}
 impl ApplicationHandler<()> for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.gfx.is_none()
@@ -241,6 +423,7 @@ impl ApplicationHandler<()> for App {
     }
     fn user_event(&mut self, el: &ActiveEventLoop, _: ()) {
         self.downloads.poll();
+        self.serve(el);
         let mut redraw = false;
         for (i, tab) in self.tabs.items.iter_mut().enumerate() {
             let previous = tab.title.clone();
@@ -259,7 +442,8 @@ impl ApplicationHandler<()> for App {
                     self.downloads.dismiss();
                 }
                 if let Some(u) = &mut update {
-                    if self.gfx.as_ref().is_some_and(|(w, _)| w.has_focus())
+                    if (self.agent.is_some()
+                        || self.gfx.as_ref().is_some_and(|(w, _)| w.has_focus()))
                         && self.page_id.is_some()
                         && self.page_id == u.page_id
                         && let Some(file) = u.download.take()
@@ -316,7 +500,6 @@ impl ApplicationHandler<()> for App {
         }
         let (x, py) = self.cursor;
         let y = py - self.header() as f32;
-        let modifiers = self.mods();
         match event {
             WindowEvent::Focused(true) => self.focused = true,
             WindowEvent::Focused(false) => {
@@ -343,13 +526,7 @@ impl ApplicationHandler<()> for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.cursor = (position.x as f32, position.y as f32);
-                let cy = self.cursor.1 - self.header() as f32;
-                if cy >= 0. || self.page_buttons != 0 {
-                    self.input(Input::Move(self.cursor.0, cy));
-                } else if y >= 0. {
-                    self.input(Input::Leave);
-                }
+                self.moved(position.x as f32, position.y as f32);
             }
             WindowEvent::CursorLeft { .. } => {
                 self.pressed = None;
@@ -357,57 +534,7 @@ impl ApplicationHandler<()> for App {
             }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::MouseInput { button, state, .. } => {
-                if self.page_buttons == 0
-                    && (y < 0. || self.pressed.is_some() || self.tabs.current().failed.is_some())
-                {
-                    let hit = self
-                        .chrome
-                        .as_ref()
-                        .and_then(|strip| strip.hit(x, py))
-                        .and_then(|target| match (button, target) {
-                            (MouseButton::Left, a) => Some((button, a)),
-                            (MouseButton::Middle, Action::Select(i)) => {
-                                Some((button, Action::Close(i)))
-                            }
-                            _ => None,
-                        });
-                    if state.is_pressed() {
-                        self.pressed = hit;
-                    } else if let Some(saved) = self.pressed.take()
-                        && Some(saved) == hit
-                    {
-                        self.action(el, saved.1);
-                    }
-                    return;
-                }
-                let button = match button {
-                    MouseButton::Left => 0,
-                    MouseButton::Middle => 1,
-                    MouseButton::Right => 2,
-                    MouseButton::Back | MouseButton::Forward => {
-                        if !state.is_pressed() {
-                            self.tabs
-                                .send(Command::Traverse(button == MouseButton::Forward));
-                        }
-                        return;
-                    }
-                    _ => return,
-                };
-                let bit = 1 << button;
-                if state.is_pressed() {
-                    self.page_buttons |= bit;
-                } else if self.page_buttons & bit != 0 {
-                    self.page_buttons &= !bit;
-                } else {
-                    return;
-                }
-                self.input(Input::Button {
-                    x,
-                    y,
-                    down: state.is_pressed(),
-                    button,
-                    modifiers,
-                });
+                self.button(el, button, state.is_pressed());
             }
             WindowEvent::MouseWheel { delta, .. } if y >= 0. => match delta {
                 MouseScrollDelta::LineDelta(dx, dy) => {
@@ -422,113 +549,14 @@ impl ApplicationHandler<()> for App {
                 is_synthetic,
                 ..
             } => {
-                let pressed = event.state.is_pressed();
-                if is_synthetic && event.logical_key == Key::Named(NamedKey::Enter) {
-                    return;
-                }
-                if let Some(action) = strip::shortcut(
+                self.key(
+                    el,
                     &event.logical_key,
-                    modifiers,
-                    self.tabs.active,
-                    self.tabs.items.len(),
-                ) {
-                    if pressed && !event.repeat && !is_synthetic {
-                        self.action(el, action);
-                    }
-                    return;
-                }
-                if let Key::Character(c) = &event.logical_key
-                    && let Some(cmd) = crate::window::zoom_command(
-                        c,
-                        self.modifiers.control_key(),
-                        self.modifiers.alt_key(),
-                    )
-                {
-                    if pressed {
-                        self.tabs.send(Command::Zoom(cmd));
-                    }
-                    return;
-                }
-                let traversal = match event.logical_key {
-                    Key::Named(NamedKey::ArrowLeft) if modifiers == 4 => Some(false),
-                    Key::Named(NamedKey::ArrowRight) if modifiers == 4 => Some(true),
-                    Key::Named(NamedKey::BrowserBack) => Some(false),
-                    Key::Named(NamedKey::BrowserForward) => Some(true),
-                    _ => None,
-                };
-                if let Some(forward) = traversal {
-                    if pressed && !event.repeat && !is_synthetic {
-                        self.tabs.send(Command::Traverse(forward));
-                    }
-                    return;
-                }
-                let key = match event.logical_key {
-                    Key::Named(NamedKey::F7) => {
-                        if pressed && !event.repeat {
-                            self.tabs.send(Command::Send(Message::ToggleCaret));
-                        }
-                        return;
-                    }
-                    Key::Named(NamedKey::F9) => {
-                        if pressed && !event.repeat {
-                            self.tabs.send(Command::Send(Message::FitReading));
-                        }
-                        return;
-                    }
-                    Key::Named(NamedKey::Escape) if pressed => {
-                        el.exit();
-                        return;
-                    }
-                    Key::Named(NamedKey::F5) if pressed => {
-                        if !event.repeat && !is_synthetic {
-                            self.tabs.send(Command::Reload);
-                        }
-                        return;
-                    }
-                    Key::Named(k) => format!("{k:?}"),
-                    Key::Character(s) => s.to_string(),
-                    _ => return,
-                };
-                if modifiers == 1 && pressed {
-                    if key.eq_ignore_ascii_case("c") || key.eq_ignore_ascii_case("v") {
-                        let tab = self.tabs.current();
-                        if self.focused
-                            && self.frame.is_some()
-                            && !event.repeat
-                            && !is_synthetic
-                            && let Some(id) = tab.renderer
-                        {
-                            self.tabs.send(Command::Clipboard(self.clipboard.gesture(
-                                id,
-                                &tab.url,
-                                key.eq_ignore_ascii_case("v"),
-                            )));
-                        }
-                        return;
-                    }
-                    if key.eq_ignore_ascii_case("q") {
-                        el.exit();
-                        return;
-                    }
-                    if key.eq_ignore_ascii_case("r") {
-                        if !event.repeat && !is_synthetic {
-                            self.tabs.send(Command::Reload);
-                        }
-                        return;
-                    }
-                }
-                self.input(Input::Key {
-                    key,
-                    modifiers,
-                    pressed,
-                });
-                if pressed
-                    && modifiers & 13 == 0
-                    && let Some(s) = event.text
-                    && !s.chars().any(|c| c.is_control() || c == ' ')
-                {
-                    self.input(Input::Text(s.to_string()));
-                }
+                    event.text.as_deref(),
+                    event.state.is_pressed(),
+                    event.repeat,
+                    is_synthetic,
+                );
             }
             _ => {}
         }
@@ -547,17 +575,28 @@ fn fit_window(mut size: Size, header: u32, gpu: bool) -> std::io::Result<Size> {
     Ok(size)
 }
 
+/// The page of a new tab.
+pub(super) fn start_page() -> Source {
+    tabs::blank()
+}
+
 pub(super) fn run(
     source: Source,
     mut settings: Settings,
     gpu: bool,
     directory: Option<&std::path::Path>,
+    mcp: bool,
 ) -> Result<(), String> {
     settings.size = fit_window(settings.size, strip::HEIGHT, gpu).map_err(|e| e.to_string())?;
     let events = EventLoop::<()>::with_user_event()
         .build()
         .map_err(|e| e.to_string())?;
+    let agent = mcp
+        .then(|| agent::start(events.create_proxy()))
+        .transpose()
+        .map_err(|e| e.to_string())?;
     let mut app = App {
+        agent,
         clipboard: clipboard::Clipboard::new(&events),
         focused: false,
         location: address::Dialog::new(settings.network),

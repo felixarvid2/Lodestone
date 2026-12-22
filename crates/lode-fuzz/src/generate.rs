@@ -2612,7 +2612,55 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
         url: "https://child.example/".into(),
         sandbox: Some("allow-scripts".into()),
     };
-    let (message, body) = match rng.below(22) {
+    let page = "https://site.test/a?b".to_string();
+    let (message, body) = match rng.below(28) {
+        22 => {
+            let content = lode_ipc::Content {
+                text: "line Å\n".repeat(rng.below(40) as usize),
+                controls: vec![
+                    lode_ipc::Control {
+                        role: "link".into(),
+                        link: Some(page),
+                        point: (rng.below(2) == 0).then_some((1.5, 2.)),
+                        ..Default::default()
+                    };
+                    rng.below(5) as usize
+                ],
+                ..Default::default()
+            };
+            (Message::Content, content.to_bytes())
+        }
+        23 => (
+            Message::Read {
+                whole: rng.below(2) == 0,
+            },
+            vec![],
+        ),
+        24 if rng.below(2) == 0 => (Message::Reveal(rng.below(1000) as u16), vec![]),
+        24 => (Message::Point(Some((1., -2.5))), vec![]),
+        25 => (Message::Cookies { url: page }, vec![]),
+        26 => (
+            Message::SetCookie {
+                url: page,
+                value: "a=b; Path=/; Max-Age=9".repeat(rng.below(9) as usize),
+            },
+            vec![],
+        ),
+        27 => (
+            Message::CookieList(vec![
+                lode_ipc::Cookie {
+                    name: "n".into(),
+                    value: "v".into(),
+                    domain: None,
+                    path: "/".into(),
+                    secure: rng.below(2) == 0,
+                    expires: Some(1),
+                    same_site: 'L',
+                };
+                rng.below(6) as usize
+            ]),
+            vec![],
+        ),
         20 => (Message::Copy, vec![]),
         21 => (
             Message::Paste,
@@ -2693,9 +2741,14 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
         2 => (
             Message::Fetch {
                 url: "https://site.test".into(),
-                kind: Kind::Image,
+                kind: Kind::Connect,
+                method: lode_ipc::Method::Post,
+                headers: vec![("x-a".into(), "b".repeat(rng.below(99) as usize))],
+                content_type: Some("text/plain".into()),
+                credentials: rng.below(2) == 0,
+                cookie: (rng.below(2) == 0).then(|| "a=b".into()),
             },
-            vec![],
+            vec![7; rng.below(64) as usize],
         ),
         3 => (Message::Resize(size), vec![]),
         _ => (Message::Tick, vec![]),
