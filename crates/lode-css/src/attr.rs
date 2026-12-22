@@ -312,7 +312,7 @@ fn is_unit(unit: &str) -> bool {
     )
 }
 
-fn is_math(name: &str) -> bool {
+pub(crate) fn is_math(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
         "calc" | "min" | "max" | "clamp" | "round" | "mod" | "rem" | "abs" | "sign"

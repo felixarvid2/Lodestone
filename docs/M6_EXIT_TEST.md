@@ -137,7 +137,9 @@ checked on the tested commit.
   absolutely positioned pseudo-elements in its flex boxes, which counted as items. Dropbox's
   script is 6.9 MB, over the old 4 MiB, and its components wait for the `load` event of their
   `<link>`. Discord (042) is still blank: its main module needs `WebSocket`, and its page has 275
-  stylesheets in the markup alone, over the 256 of a page. Not a counted run.
+  stylesheets in the markup alone, over the 256 of a page. A local build with a stand-in for
+  `WebSocket` and a higher cap shows its whole form; its colours needed `calc()` inside `hsl()`,
+  which works now. Not a counted run.
 - 2026-12-22, morning: gate 2, the script errors that were left. Boa gave `this` in an arrow
   function inside an arrow function the global object (Yahoo's sign-in page), and did not parse a
   variable named `using` (Wikidata). On 43 of the live sites, in process with network access and a

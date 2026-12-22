@@ -21,16 +21,18 @@
 //! defer it, except as a `light-dark()` arm there (which the deferred colour can). Relative
 //! colour syntax (`rgb()`, `hsl()`, `hwb()`, `lab()`, `lch()`, `oklab()`,
 //! `oklch()` and `color()` with `from`) takes the channel keywords as numbers, also inside
-//! math functions; angles inside those functions are not supported. A relative colour with
+//! math functions. Math functions are components of the other forms too, and percentages of
+//! `color-mix()`; angles inside math functions are not supported. A relative colour with
 //! `currentcolor` as origin is kept as tokens and resolved against the element's `color` at
 //! used-value time (background and border colours inherit it unresolved). Legacy comma syntax
 //! for the new functions and mixing spaces other than srgb, srgb-linear, lab, lch, oklab, oklch, hsl and hwb are invalid.
 
 #![allow(clippy::excessive_precision)] // CSS Color 4 sample-code constants, kept verbatim
 
+use crate::attr::is_math;
 use crate::calc::{CalcValue, parse_math};
 use crate::tokenizer::Token;
-use crate::values::{parse_hue, parse_legacy_or_named};
+use crate::values::{parse_hue, parse_legacy_function, parse_legacy_or_named};
 
 /// Maximum nesting of `color-mix()` inside `color-mix()`.
 const MAX_MIX_DEPTH: usize = 8;
@@ -718,6 +720,45 @@ fn matching_rparen(toks: &[Token]) -> Option<usize> {
     None
 }
 
+/// `inner` with each math function outside nested functions replaced by the number or percentage
+/// it is (`hsl(240 calc(1 * 7%) 11%)`): `Some(None)` when there is none, `None` when one is
+/// anything else.
+fn fold_math(inner: &[Token]) -> Option<Option<Vec<Token>>> {
+    let math = |t: &Token| matches!(t, Token::Function(f) if is_math(f));
+    if !inner.iter().any(math) {
+        return Some(None);
+    }
+    let finite = |v: f64| {
+        if v.is_nan() {
+            0.0
+        } else {
+            v.clamp(f64::from(f32::MIN), f64::from(f32::MAX))
+        }
+    };
+    let mut out = Vec::with_capacity(inner.len());
+    let mut i = 0;
+    while i < inner.len() {
+        let n = match &inner[i] {
+            Token::Function(_) | Token::LParen => matching_rparen(&inner[i..])? + 1,
+            _ => 1,
+        };
+        let item = &inner[i..i + n];
+        if math(&inner[i]) {
+            out.push(match parse_math(item)? {
+                CalcValue::Number(value) => Token::Number {
+                    value: finite(value),
+                    is_int: false,
+                },
+                CalcValue::Dim(c) => Token::Percentage(finite(c.percentage()?)),
+            });
+        } else {
+            out.extend_from_slice(item);
+        }
+        i += n;
+    }
+    Some(Some(out))
+}
+
 /// Parses any colour except `currentcolor` at the start of `toks`; returns it and the tokens
 /// consumed. `light-dark()` is resolved for a light used colour scheme.
 pub(crate) fn parse_raw(toks: &[Token], depth: usize) -> Option<(Raw, usize)> {
@@ -744,12 +785,14 @@ fn parse_raw_with(
             end + 1,
         ));
     }
+    let folded = fold_math(inner)?;
+    let inner = folded.as_deref().unwrap_or(inner);
     let raw = match name.as_str() {
         "color-mix" => parse_color_mix(inner, depth, current, dark)?,
         "light-dark" => parse_light_dark(inner, depth, current, dark)?,
         "hwb" | "lab" | "lch" | "oklab" | "oklch" => parse_modern(&name, inner)?,
         "color" => parse_color_function(inner)?,
-        _ => return parse_legacy_or_named(&toks[..=end]),
+        _ => parse_legacy_function(&name, inner)?,
     };
     Some((raw, end + 1))
 }
@@ -802,8 +845,6 @@ fn split_two(toks: &[Token]) -> Option<(&[Token], &[Token])> {
 const MAX_DEFERRED_TOKENS: usize = 256;
 /// Most nested relative colours (the origin of one is another).
 const MAX_RELATIVE_DEPTH: usize = 8;
-/// Index of `pct` in the linear-combination coefficients (see `calc::Lin`).
-const PCT_INDEX: usize = 7;
 
 fn is_relative(name: &str, inner: &[Token]) -> bool {
     matches!(
@@ -933,10 +974,8 @@ impl Channel<'_> {
                     .collect();
                 match parse_math(&subst)? {
                     CalcValue::Number(n) => n,
-                    CalcValue::Dim(c) => match c.single_unit()? {
-                        (PCT_INDEX, p) if !self.hue => p / 100.0 * self.pct_ref,
-                        _ => return None,
-                    },
+                    CalcValue::Dim(c) if !self.hue => c.percentage()? / 100.0 * self.pct_ref,
+                    CalcValue::Dim(_) => return None,
                 }
             }
             _ => return None,
@@ -1520,8 +1559,52 @@ mod tests {
             "color(srgb 1 0 0 /)",
             "color(display-p3)",
             "color()",
-            "lab(calc(50) 0 0)",
             "hwb()",
+        ] {
+            assert_eq!(col(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn math_functions_as_components() {
+        for (a, b) in [
+            // Discord's palette.
+            ("hsl(240 calc(1*7.143%) 10.98%/1)", "hsl(240 7.143% 10.98%)"),
+            ("hsl(0 calc( 1*0%) 98.431%/1)", "hsl(0 0% 98.431%)"),
+            (
+                "hsla(calc(100 + 20), 50%, min(40%, 60%), calc(1/2))",
+                "hsl(120 50% 40% / 0.5)",
+            ),
+            ("rgb(calc(200 / 2), max(1, 20), 30)", "rgb(100 20 30)"),
+            ("rgb(calc(50% + 10%) 0% 0%)", "rgb(60% 0% 0%)"),
+            ("hwb(calc(60 * 2) 10% calc(10% * 2))", "hwb(120 10% 20%)"),
+            ("lab(calc(50) 10 clamp(0, 5, 9))", "lab(50 10 5)"),
+            (
+                "oklch(0.5 calc(0.1 + 0.05) 40 / calc(100% - 40%))",
+                "oklch(0.5 0.15 40 / 60%)",
+            ),
+            (
+                "color(srgb calc(1 / 4) calc(50%) 1)",
+                "color(srgb 0.25 50% 1)",
+            ),
+            (
+                "color-mix(in oklab, hsl(240 calc(1*7%) 11%) calc(20% + 5%), #fff)",
+                "color-mix(in oklab, hsl(240 7% 11%) 25%, #fff)",
+            ),
+        ] {
+            let want = col(b);
+            assert!(want.is_some(), "{b}");
+            assert_eq!(col(a), want, "{a}");
+        }
+        for bad in [
+            "rgb(calc(1px) 0 0)",
+            "rgb(calc(0px) 0 0)",
+            "hsl(calc(50%) 50% 50%)",
+            "rgb(calc(1), 50%, 50%)",
+            "rgb(calc(1) 0)",
+            "rgb(calc(1 0 0)",
+            "lab(foo(1) 0 0)",
+            "color-mix(in srgb, red calc(150%), blue)",
         ] {
             assert_eq!(col(bad), None, "{bad}");
         }

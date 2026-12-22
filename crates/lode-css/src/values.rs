@@ -820,6 +820,19 @@ fn parse_color_function(name: &str, inner: &[Token]) -> Option<Color> {
     }
 }
 
+/// Parses the arguments of `rgb()` or `hsl()` (`name` in lower case, math functions folded).
+pub(crate) fn parse_legacy_function(name: &str, inner: &[Token]) -> Option<Raw> {
+    if inner.iter().any(|t| {
+        matches!(
+            t,
+            Token::Function(_) | Token::LParen | Token::LBracket | Token::LBrace
+        )
+    }) {
+        return None;
+    }
+    parse_color_function(name, inner).map(|c| Raw::srgb8(c.r, c.g, c.b, c.a))
+}
+
 /// Parses a named, hex or legacy-function (`rgb()`, `hsl()`) colour, `transparent` included.
 pub(crate) fn parse_legacy_or_named(toks: &[Token]) -> Option<(Raw, usize)> {
     let raw = |c: Color| Raw::srgb8(c.r, c.g, c.b, c.a);
@@ -834,17 +847,8 @@ pub(crate) fn parse_legacy_or_named(toks: &[Token]) -> Option<(Raw, usize)> {
         Token::Hash { value, .. } => parse_hex(value).map(|c| (raw(c), 1)),
         Token::Function(name) => {
             let end = toks.iter().position(|t| matches!(t, Token::RParen))?;
-            let inner = &toks[1..end];
-            if inner.iter().any(|t| {
-                matches!(
-                    t,
-                    Token::Function(_) | Token::LParen | Token::LBracket | Token::LBrace
-                )
-            }) {
-                return None;
-            }
-            let c = parse_color_function(&name.to_ascii_lowercase(), inner)?;
-            Some((raw(c), end + 1))
+            let raw = parse_legacy_function(&name.to_ascii_lowercase(), &toks[1..end])?;
+            Some((raw, end + 1))
         }
         _ => None,
     }
