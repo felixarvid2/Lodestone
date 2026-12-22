@@ -382,9 +382,9 @@ status = "partial"
 note = "`<visual-box> || <length>` (content/padding/border-box, default padding-box; negative lengths, percentages and `calc()` are invalid), not inherited; applies only to `overflow: clip` (grows the clip outward on each clip axis and grows rounded-corner radii by the same amount), ignored for `hidden`/`scroll`/`auto`; computed length clamped to 1e7 px"
 
 [[category.feature]]
-name = "`text-overflow`: `clip`, `ellipsis`"
+name = "`text-overflow`: `clip`, `ellipsis`, `<string>`"
 status = "partial"
-note = "Lines overflowing a block with `overflow` other than `visible` end in U+2026 (whole clusters, atomic inlines removed if they do not fit; inline backgrounds end with the text); right-to-left blocks truncate at the left end; no two-value syntax or `<string>`, no ellipsis decoration"
+note = "`[ clip | ellipsis | <string> ]{1,2}` (not inherited): one value applies to the inline-end edge (line-right in ltr, line-left in rtl), two values are the line-left then line-right edges. Lines overflowing a block with `overflow` other than `visible` hide whole clusters and atomic inlines that do not fit at each applicable edge until its U+2026 or string (at most 256 bytes; longer makes the declaration invalid) fits and place the marker next to the remaining content; inline backgrounds end with the text, markers are hit-testable, forced line breaks in strings collapse (joined between East Asian wide characters); if the marker does not fit it starts at the line start and is clipped; no marker text decoration, no bidi isolation of markers, vertical writing modes support only `clip`"
 demo = "layout"
 
 [[category.feature]]

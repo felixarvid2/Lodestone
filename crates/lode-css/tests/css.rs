@@ -5053,7 +5053,8 @@ fn align_content_order_and_gap_parse() {
 // ---------- text-overflow ----------
 
 #[test]
-fn text_overflow_parses_clip_and_ellipsis_only() {
+fn text_overflow_parses_keywords_strings_and_two_values() {
+    use TextOverflowSide::{Clip as C, Ellipsis as E, String as S};
     assert_eq!(one("").text_overflow, TextOverflow::Clip);
     assert_eq!(
         one("text-overflow: ellipsis").text_overflow,
@@ -5064,16 +5065,38 @@ fn text_overflow_parses_clip_and_ellipsis_only() {
         TextOverflow::Ellipsis
     );
     assert_eq!(one("text-overflow: clip").text_overflow, TextOverflow::Clip);
-    // Unsupported syntax makes the declaration invalid, so an earlier one stands.
+    let s = |v: &str| TextOverflow::String(std::sync::Arc::from(v));
+    assert_eq!(one("text-overflow: \"...\"").text_overflow, s("..."));
+    assert_eq!(one("text-overflow: 'x'").text_overflow, s("x"));
+    assert_eq!(one("text-overflow: \"\"").text_overflow, s(""));
+    assert_eq!(one("text-overflow: \"a\\\"b\"").text_overflow, s("a\"b"));
+    // The first of two values is the line-left edge, the second the line-right edge.
+    assert_eq!(
+        one("text-overflow: clip ellipsis").text_overflow,
+        TextOverflow::Pair { left: C, right: E }
+    );
+    assert_eq!(
+        one("text-overflow: CLIP \"->\"").text_overflow,
+        TextOverflow::Pair {
+            left: C,
+            right: S(std::sync::Arc::from("->")),
+        }
+    );
+    assert_eq!(
+        one("text-overflow: \"<\" \"...\"").text_overflow,
+        TextOverflow::Pair {
+            left: S(std::sync::Arc::from("<")),
+            right: S(std::sync::Arc::from("...")),
+        }
+    );
+    // Three values and unknown values make the declaration invalid, so an earlier one stands.
     for bad in [
-        "clip clip",
-        "ellipsis ellipsis",
-        "clip ellipsis",
-        "'...'",
-        "\"-\"",
         "fade",
         "5px",
         "",
+        "clip ellipsis clip",
+        "clip 5px",
+        "\"a\" ellipsis \"b\"",
     ] {
         assert_eq!(
             one(&format!("text-overflow: ellipsis; text-overflow: {bad}")).text_overflow,
@@ -5084,15 +5107,88 @@ fn text_overflow_parses_clip_and_ellipsis_only() {
 }
 
 #[test]
+fn text_overflow_strings_are_bounded() {
+    let max = "a".repeat(MAX_TEXT_OVERFLOW_BYTES);
+    assert_eq!(
+        one(&format!("text-overflow: \"{max}\"")).text_overflow,
+        TextOverflow::String(std::sync::Arc::from(max.as_str()))
+    );
+    let long = "a".repeat(MAX_TEXT_OVERFLOW_BYTES + 1);
+    assert_eq!(
+        one(&format!(
+            "text-overflow: ellipsis; text-overflow: \"{long}\""
+        ))
+        .text_overflow,
+        TextOverflow::Ellipsis
+    );
+    // Either value of the two-value form is bounded too.
+    assert_eq!(
+        one(&format!(
+            "text-overflow: ellipsis; text-overflow: \"ok\" \"{long}\""
+        ))
+        .text_overflow,
+        TextOverflow::Ellipsis
+    );
+    assert_eq!(
+        one(&format!(
+            "text-overflow: ellipsis; text-overflow: \"{long}\" \"ok\""
+        ))
+        .text_overflow,
+        TextOverflow::Ellipsis
+    );
+}
+
+#[test]
+fn text_overflow_serializes_computed_values() {
+    for (css, out) in [
+        ("clip", "clip"),
+        ("ellipsis", "ellipsis"),
+        ("\"-\"", "\"-\""),
+        ("\"marker string\"", "\"marker string\""),
+        ("\"\"", "\"\""),
+        ("clip ellipsis", "clip ellipsis"),
+        ("ellipsis ellipsis", "ellipsis ellipsis"),
+        ("\"a\" \"b\"", "\"a\" \"b\""),
+        ("\"a\\\"b\"", "\"a\\\"b\""),
+        ("\"a\\A b\"", "\"a\\a b\""),
+    ] {
+        let s = one(&format!("text-overflow: {css}"));
+        assert_eq!(
+            computed_property_value(&s, "text-overflow", None).as_deref(),
+            Some(out),
+            "{css}"
+        );
+    }
+    let s = one("color: red");
+    assert_eq!(
+        computed_property_value(&s, "text-overflow", None).as_deref(),
+        Some("clip")
+    );
+}
+
+#[test]
 fn text_overflow_is_not_inherited() {
     let (mut d, _, _, body) = skeleton("");
     let outer = el(&mut d, body, "div", &[("style", "text-overflow: ellipsis")]);
     let inner = el(&mut d, outer, "div", &[]);
     let forced = el(&mut d, outer, "div", &[("style", "text-overflow: inherit")]);
+    let pair = el(
+        &mut d,
+        outer,
+        "div",
+        &[("style", "text-overflow: \"-\" clip")],
+    );
     let s = styled_only_style(&d);
     assert_eq!(s.get(outer).unwrap().text_overflow, TextOverflow::Ellipsis);
     assert_eq!(s.get(inner).unwrap().text_overflow, TextOverflow::Clip);
     assert_eq!(s.get(forced).unwrap().text_overflow, TextOverflow::Ellipsis);
+    assert_eq!(
+        s.get(pair).unwrap().text_overflow,
+        TextOverflow::Pair {
+            left: TextOverflowSide::String(std::sync::Arc::from("-")),
+            right: TextOverflowSide::Clip,
+        }
+    );
 }
 
 #[test]
@@ -5106,8 +5202,27 @@ fn text_overflow_supports_query() {
     };
     assert!(red("(text-overflow: ellipsis)"));
     assert!(red("(text-overflow: clip)"));
-    assert!(!red("(text-overflow: \"x\")"));
-    assert!(!red("(text-overflow: clip clip)"));
+    assert!(red("(text-overflow: \"x\")"));
+    assert!(red("(text-overflow: clip clip)"));
+    assert!(red("(text-overflow: \"x\" ellipsis)"));
+    assert!(!red("(text-overflow: fade)"));
+    assert!(!red("(text-overflow: clip clip clip)"));
+}
+
+#[test]
+fn text_overflow_substitutes_var_strings() {
+    let (mut d, _, _, body) = skeleton("");
+    let n = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "--x: \"..\"; text-overflow: var(--x)")],
+    );
+    let s = styled_only_style(&d).get(n).unwrap().clone();
+    assert_eq!(
+        s.text_overflow,
+        TextOverflow::String(std::sync::Arc::from(".."))
+    );
 }
 
 #[test]

@@ -5437,9 +5437,18 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   `progress` and `meter`; `appearance: none` removes the checkbox, radio, range, progress and
   meter marks and the select arrow in paint (the colour input's swatch is its value and stays);
   6 pixel tests in `form_appearance.rs` and a UA computed test in `lode-css`.
-- [ ] `text-overflow` two-value syntax and `<string>` values
+- [x] `text-overflow` two-value syntax and `<string>` values
   `[ clip | ellipsis | <string> ]{1,2}` (CSS Overflow 3 §5.1), painted at both inline ends with a
   bounded string length; computed values, layout, hit testing and pixel tests.
+  Done: `TextOverflow` has `Pair { left, right }` (line-left first, line-right second) and
+  `String` (at most `MAX_TEXT_OVERFLOW_BYTES` (256) bytes; a longer string makes the declaration
+  invalid); one value still applies to the inline-end edge only. `ellipsis.rs` trims either visual
+  edge by whole clusters and atomic inlines, reserves both markers when both edges overflow,
+  collapses forced line breaks in strings (CR/LF/FF/U+2028/U+2029, joined between East Asian wide
+  characters), and places each marker next to the remaining content; inline boxes end with the
+  cut, marker fragments are hit-testable, and computed values serialize. Tests in
+  `lode-css/tests/css.rs`, `lode-layout` `text_overflow`, `lodestone/tests/text_overflow.rs`
+  (pixels and hit testing) and `lode-fuzz` regressions.
 - [ ] `white-space-trim`
   `none | discard-before || discard-after || discard-inner` (CSS Text 4 §4.1.3): parse, cascade,
   serialize and trim collapsible spaces in line layout and intrinsic widths; tests for each flag.

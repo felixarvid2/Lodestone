@@ -108,9 +108,9 @@ use crate::{
     Hyphens, JustifyContent, LengthPercentage, LengthPercentageAuto, LineHeight, ListStylePosition,
     ListStyleType, ObjectFit, Overflow, OverflowWrap, PointerEvents, Position, SizeKeyword,
     TabSize, TextAlign, TextAutospace, TextCombineUpright, TextDecorationSkipInk,
-    TextDecorationStyle, TextJustify, TextOrientation, TextOverflow, TextSpacingTrim,
-    TextTransform, TransformFunction, TransformOrigin, UnicodeBidi, UserSelect, VerticalAlign,
-    Visibility, WhiteSpaceCollapse, WordBreak, WritingMode,
+    TextDecorationStyle, TextJustify, TextOrientation, TextOverflow, TextOverflowSide,
+    TextSpacingTrim, TextTransform, TransformFunction, TransformOrigin, UnicodeBidi, UserSelect,
+    VerticalAlign, Visibility, WhiteSpaceCollapse, WordBreak, WritingMode,
 };
 
 /// The used values of a box (CSSOM §6.5: `width`, `height`, the margins, the paddings and the
@@ -1946,11 +1946,19 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         .into()
     }),
     ("text-overflow", |s, _| {
-        match s.text_overflow {
-            TextOverflow::Clip => "clip",
-            TextOverflow::Ellipsis => "ellipsis",
+        fn side(v: &TextOverflowSide) -> String {
+            match v {
+                TextOverflowSide::Clip => "clip".into(),
+                TextOverflowSide::Ellipsis => "ellipsis".into(),
+                TextOverflowSide::String(s) => string(s),
+            }
         }
-        .into()
+        match &s.text_overflow {
+            TextOverflow::Clip => "clip".into(),
+            TextOverflow::Ellipsis => "ellipsis".into(),
+            TextOverflow::String(s) => string(s),
+            TextOverflow::Pair { left, right } => format!("{} {}", side(left), side(right)),
+        }
     }),
     ("text-shadow", |s, _| images::text_shadow(s)),
     ("text-spacing-trim", |s, _| {
