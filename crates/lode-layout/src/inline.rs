@@ -264,7 +264,7 @@ fn layout_lines<T: TextSystem>(
             last_content_width: 0.,
             cut: None,
             ellipsis: ellipsis.then_some(block_style),
-            align: block_style.text_align,
+            align: block_style.text_align.of_text(),
             align_last: block_style.text_align_last,
             justify: block_style.text_justify,
             block: block_style,
@@ -2935,9 +2935,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let slack = non_negative(avail - content_width);
         let shift = match align {
             // A justified line is already full; one that could not be stretches from the start.
-            TextAlign::Left | TextAlign::Justify | TextAlign::Start | TextAlign::End => 0.0,
-            TextAlign::Right => slack,
-            TextAlign::Center => slack / 2.0,
+            TextAlign::Right | TextAlign::WebkitRight => slack,
+            TextAlign::Center | TextAlign::WebkitCenter => slack / 2.0,
+            _ => 0.0,
         };
         // A line that overflows starts at the start edge, which is the right one in a
         // right-to-left block.

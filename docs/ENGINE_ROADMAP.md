@@ -1592,7 +1592,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `<table cellpadding>` is the padding of the `td` / `th` of that table (the nearest `table`
     ancestor; author CSS wins), `width` / `height` on `table`, `td`, `th` and `width` on `col` are
     dimensions as on `<img>`; `cellspacing` / `cellpadding` are non-negative integers capped at
-    10 000 px. Not mapped: `border`, `align`, `valign`, `bgcolor`, `rules`, `frame`.
+    10 000 px. `border`, `align`, `valign`, `bgcolor` and `nowrap` are mapped too, as are `<font>`,
+    `<hr>`, `<body bgcolor text>` and `align` of blocks and images (`lode-css/src/legacy_html.rs`).
+    Not mapped: `rules`, `frame`, `bordercolor`, `<br clear>`.
   - Anonymous tables: the table wrapped around table parts whose parent is an inline element is an
     `inline-table` (an atomic inline in the line, CSS 2.1 §17.2.1), not a block that splits it. A
     table in a block formatting context next to floats goes below them when its minimum content

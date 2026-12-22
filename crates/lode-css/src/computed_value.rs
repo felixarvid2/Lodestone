@@ -1865,6 +1865,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             TextAlign::End => "end",
             TextAlign::Center => "center",
             TextAlign::Justify => "justify",
+            TextAlign::WebkitLeft => "-webkit-left",
+            TextAlign::WebkitRight => "-webkit-right",
+            TextAlign::WebkitCenter => "-webkit-center",
         };
         match s.text_align_char {
             None => keyword.into(),

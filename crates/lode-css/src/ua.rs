@@ -3,7 +3,7 @@
 //! `dialog` is the non-modal one: `showModal`, the top layer and `::backdrop` need script and are not modelled.
 //!
 //! Limitations: `details` / `summary` rendering is partly in box generation (closed details); links use `a[href]` rather than `:any-link` (same match, no `:visited`); `sub`/`sup`
-//! the presentational table attributes `border`, `align`, `valign` and `bgcolor` are not mapped (`cellspacing`, `cellpadding`, `width`, `height` are, in `cascade.rs`); `big`/`small` use `larger`/`smaller` (x1.2).
+//! presentational attributes are mapped in `cascade.rs` and `legacy_html.rs`; `big`/`small` use `larger`/`smaller` (x1.2).
 //!
 //! MathML gets `math-style: compact` and `math-depth: 0` on `math`, `font-size: math` on its
 //! descendants, and the script-depth rules of MathML Core Appendix A (`math-depth: add(1)` on
@@ -87,8 +87,8 @@ s, strike, del { text-decoration: line-through }
 pre, code, kbd, samp, tt { font-family: monospace }
 pre { white-space: pre }
 
-hr { border: 1px solid gray; margin: 0.5em auto }
-center { text-align: center }
+hr { color: gray; border: 1px inset; margin: 0.5em auto; overflow: hidden }
+center { text-align: -webkit-center }
 big { font-size: larger }
 
 [dir=ltr i], [dir=rtl i], [dir=auto i], bdi, output { unicode-bidi: isolate }

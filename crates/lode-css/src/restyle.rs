@@ -713,7 +713,10 @@ fn restyle_from(
                 // `attr()` in a declaration reads the element's own attributes.
                 plan.add(node, Scope::SelfOnly);
             }
-            if matters(&features.anc) {
+            if matters(&features.anc)
+                || crate::legacy_html::reaches_cells(a)
+                    && doc.element(node).is_some_and(|el| el.name == "table")
+            {
                 plan.add(node, Scope::Subtree);
             }
             if matters(&features.sib) {

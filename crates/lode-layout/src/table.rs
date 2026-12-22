@@ -20,7 +20,8 @@
 //!    spanned columns are fixed.
 //! 3. The table's used width (see [`BlockLayout::table_width`]) is the specified `width` (never
 //!    less than the minimum), or shrink-to-fit (`min(max(min, available), max)`) when `auto`.
-//!    Captions count towards the minimum and maximum like another block in the table.
+//!    The table is no narrower than the min-content width of its captions, which do not widen it
+//!    further.
 //! 4. [`distribute`] gives the columns their widths: at most the table's width minus the spacing
 //!    shares between the columns' minimum and maximum widths in proportion to `max - min`; more
 //!    width than the maxima goes to the non-fixed columns (all columns when there are none) in
@@ -452,7 +453,7 @@ fn table_metrics_of(
     TableMetrics {
         columns,
         fixed_layout: false,
-        intrinsic: Intrinsic::new(min.max(captions.min), finite(max).max(captions.max)),
+        intrinsic: Intrinsic::new(min.max(captions.min), finite(max).max(captions.min)),
     }
 }
 
@@ -1337,7 +1338,7 @@ fn align_columns(cells: &mut [LaidCell<'_>]) {
         let style = &cell.layout.style;
         let rtl = style.direction == lode_css::Direction::Rtl;
         use lode_css::TextAlign::*;
-        let target = match style.text_align {
+        let target = match style.text_align.of_text() {
             Center => (lo + hi) * 0.5,
             Right => hi,
             Start if rtl => hi,
