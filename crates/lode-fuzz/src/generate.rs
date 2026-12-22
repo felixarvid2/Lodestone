@@ -75,6 +75,7 @@ const TAGS: &[&str] = &[
     "noframes",
     "unknown-el",
     "x",
+    "slot",
 ];
 const VOID: &[&str] = &["br", "hr", "img", "input", "col", "meta", "link", "base"];
 const RAW: &[&str] = &["script", "style", "textarea", "title", "xmp", "iframe"];
@@ -504,6 +505,9 @@ pub fn html(rng: &mut Rng, max_len: usize) -> Vec<u8> {
             _ => s.push(*rng.pick(&['\0', '\r', '\u{FFFD}', '<', '>', '&', '"', '\u{0B}'])),
         }
     }
+    if rng.chance(15) {
+        s = with_shadow_roots(rng, &s, 30);
+    }
     s.into_bytes()
 }
 
@@ -543,6 +547,14 @@ const SELECTORS: &[&str] = &[
     "li:nth-child(2n+1)",
     "p:not(.a)",
     ":not(:not(:not(:is(a, :where(b, .c)))))",
+    ":host",
+    ":host(:is(div, .a):not(#b)) > p",
+    ":host-context(div p) *",
+    "div ::slotted(p:nth-child(2))",
+    "::slotted(*)::before",
+    ":host(::slotted(p))",
+    "div::part(p q)",
+    "*::part(p)::after",
     ":is(:is(:is(:is(div, p), span), a), li) > :not(.x) ~ b + i",
     "div > div > div > div > div > div > div > div",
     "li:nth-child(odd):not(:first-child)",
@@ -1961,7 +1973,73 @@ pub fn relayout_doc(rng: &mut Rng, langs: &[&str], greek: bool) -> String {
     for _ in 0..2 + rng.below(6) {
         relayout_block(rng, &mut s, langs, greek, 2);
     }
+    if rng.chance(20) {
+        s = with_shadow_roots(rng, &s, 40);
+    }
     s
+}
+
+/// `html` with a declarative shadow root in some (`percent`) of its `div` and `section` elements,
+/// each with slots, a sheet of its own and at times another one inside.
+pub fn with_shadow_roots(rng: &mut Rng, html: &str, percent: u32) -> String {
+    let mut out = String::with_capacity(html.len() * 2);
+    let mut rest = html;
+    while let Some(i) = rest
+        .find("<div")
+        .into_iter()
+        .chain(rest.find("<section"))
+        .min()
+    {
+        let Some(end) = rest[i..].find('>').map(|e| i + e + 1) else {
+            break;
+        };
+        out.push_str(&rest[..end]);
+        rest = &rest[end..];
+        if rng.chance(percent) {
+            shadow_root(rng, &mut out, 0);
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn shadow_root(rng: &mut Rng, s: &mut String, depth: u32) {
+    s.push_str(rng.pick(&[
+        "<template shadowrootmode=open>",
+        "<template shadowrootmode=closed shadowrootclonable>",
+    ]));
+    s.push_str("<style>");
+    for _ in 0..rng.below(4) {
+        s.push_str(rng.pick(&[
+            ":host { padding: 3px; color: green }",
+            ":host(div) p { margin: 5px } :host > div { display: flex }",
+            ":host-context(section) { font-size: 13px !important }",
+            "::slotted(*) { margin-left: 4px; letter-spacing: 1px }",
+            "::slotted(p), ::slotted(div)::before { content: 'x'; padding: 2px }",
+            "div::slotted(p) { display: none } slot { font-weight: bold }",
+            "div::part(p) { border: 1px solid; line-height: 2 } p { position: relative }",
+            "@layer b, a; @layer a { p { width: 50% !important } } @layer b { p { width: 9px } }",
+            ":host(:has(p)) { display: grid; grid-template-columns: 1fr 2fr }",
+            "@scope (div) to (p) { :scope > * { opacity: .5 } } slot { display: block }",
+        ]));
+    }
+    s.push_str("</style>");
+    for _ in 0..1 + rng.below(4) {
+        match rng.below(7) {
+            0 => s.push_str("<p part=p>part <b>of</b> a tree</p>"),
+            1 => s.push_str("<slot>fallback</slot>"),
+            2 => s.push_str("text <slot name=a><p>none</p></slot>"),
+            3 => s.push_str("<div exportparts=p><p><slot></slot></p></div>"),
+            4 if depth < 2 => {
+                s.push_str("<div exportparts='p, p: q'>");
+                shadow_root(rng, s, depth + 1);
+                s.push_str("<slot></slot><p slot=a>slotted on</p></div>");
+            }
+            5 => s.push_str("<div><p part='p q'>x</p>between<slot></slot></div>"),
+            _ => s.push_str("<section>loose <i>text</i></section>"),
+        }
+    }
+    s.push_str("</template>");
 }
 
 /// In a `mixed` container, sometimes, inline content between its blocks (which box generation
