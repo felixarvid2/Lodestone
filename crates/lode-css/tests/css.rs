@@ -4820,11 +4820,11 @@ fn invalid_flex_values_are_dropped() {
     let five = FlexBasis::Size(LengthPercentage::Px(5.0));
     assert_eq!(one("flex-basis: 5px; flex-basis: -5px").flex_basis, five);
     assert_eq!(
-        one("flex-basis: 5px; flex-basis: max-content").flex_basis,
+        one("flex-basis: 5px; flex-basis: max-content(4px)").flex_basis,
         five
     );
     assert_eq!(
-        one("justify-content: center; justify-content: left").justify_content,
+        one("justify-content: center; justify-content: left right").justify_content,
         JustifyContent::Center
     );
     assert_eq!(
@@ -5856,7 +5856,8 @@ fn invalid_grid_templates_are_dropped() {
         "grid-template-columns: repeat(2)",
         "grid-template-columns: repeat(2, )",
         "grid-template-columns: repeat(2, repeat(2, 1px))",
-        "grid-template-columns: fit-content(10px)",
+        "grid-template-columns: fit-content(-10px)",
+        "grid-template-columns: minmax(auto,fit-content(10px))",
         "grid-template-columns: minmax(1fr, 2fr)",
         "grid-template-columns: minmax(1px)",
         "grid-template-columns: minmax(1px, 2px, 3px)",
@@ -7276,8 +7277,8 @@ fn justify_content_for_grids_parses() {
         );
     }
     assert_eq!(
-        one("justify-content: left").justify_content,
-        JustifyContent::Normal
+        one("justify-content: right").justify_content,
+        JustifyContent::Right
     );
 }
 
@@ -10256,4 +10257,20 @@ fn font_synthesis_position_is_independent_and_reset_by_the_shorthand() {
     assert!(!one("font-synthesis: weight small-caps").font_synthesis_position);
     assert!(one("font-synthesis:none; font-synthesis:position style").font_synthesis_position);
     assert!(!one("font-synthesis:none; font-synthesis:position position").font_synthesis_position);
+}
+
+#[test]
+fn intrinsic_basis_in_flex_shorthand() {
+    use lode_css::{FlexBasis, SizeKeyword};
+    let st = one("flex: 2 0 fit-content(35px)");
+    assert_eq!(
+        st.flex_basis,
+        FlexBasis::Intrinsic(SizeKeyword::FitContentLp(LengthPercentage::Px(35.0)))
+    );
+    assert_eq!(st.flex_grow, 2.0);
+    assert_eq!(st.flex_shrink, 0.0);
+    assert_eq!(
+        one("flex-basis: max-content").flex_basis,
+        FlexBasis::Intrinsic(SizeKeyword::MaxContent)
+    );
 }

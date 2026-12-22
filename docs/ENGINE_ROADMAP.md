@@ -1040,7 +1040,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   RTL block truncates at the left end. Caps: embedding depth 125, 4096
   inserted formatting characters per paragraph, 4096 runs per reordered line (see
   `SECURITY_MODEL.md`). Not supported: vertical
-  writing modes and `text-orientation`, `justify-content: left | right` (invalid), horizontal
+  writing modes and `text-orientation`, horizontal
   alignment of the static position of an out-of-flow child of an RTL grid container (it is
   still the left start of the content box; the flex case follows the direction), justification across
   reordered runs is per run as on LTR lines, the
@@ -1249,7 +1249,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   modes); table cells and flex and grid items ignore both properties.
   Tests in `lode-css/tests/css.rs` and `lode-layout/src/tests.rs`.
 
-- Flexbox (CSS Flexbox 1 §9): **Partial**. `display: flex | inline-flex`;
+- Flexbox (CSS Flexbox 1 §9): **Implemented**. `display: flex | inline-flex`;
   `flex-direction` (all four values), `flex-grow`, `flex-shrink`, `flex-basis` and the `flex`
   shorthand; `justify-content` (`flex-start`, `flex-end`, `center`, `space-between`,
   `space-around`, `space-evenly`, `start`, `end`); `align-items` / `align-self` (`stretch`,
@@ -1272,7 +1272,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   see it, except that a stretched item re-lays out when a block-level descendant, among its first
   64 boxes, has a percentage `height` / `min-height` / `max-height`); `space-around` /
   `space-evenly` act as `safe center` (`flex-start`) and `space-between` as `flex-start`
-  when the free space is negative (`justify-content: stretch` / `normal` act as `flex-start`); `justify-content: left | right` and
+  when the free space is negative (`justify-content: stretch` / `normal` act as `flex-start`). Physical `justify-content: left | right`
+  follows the screen edge in rows and falls back to start in columns.
+  Intrinsic cross heights are preserved during row stretching.
   `align-items: self-start | self-end` are invalid.
   `position: absolute | fixed` children of a flex container are not items (§4.1): they use the
   absolute machinery with a static position aligned as the sole flex item in the container's
@@ -1518,8 +1520,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `justify-self` / `align-self` (`normal`, `stretch`, `baseline` act as `start`; no horizontal alignment in an `rtl`
   grid). Track sizing
   follows CSS Grid 1 §11 (spanning items by span, flexible tracks, fr expansion, stretch of `auto`
-  tracks); percentage tracks of an indefinite size behave as `auto`. Simplifications are listed in the
-  module doc (`align-items: baseline` / `last baseline` share first / last baselines per start row, `justify-*: baseline` is invalid, overflow alignment is unsafe, no `fit-content()`, and no masonry
+  tracks). A `fit-content()` track caps its max-content growth at the resolved length or
+  percentage, respecting its automatic minimum. Physical left and right alignment follows
+  the screen edge in either direction. Percentage tracks of an indefinite size behave as `auto`. Simplifications are listed in the
+  module doc (`align-items: baseline` / `last baseline` share first / last baselines per start row, `justify-*: baseline` is invalid, overflow alignment is unsafe, and no masonry
   (row `grid-lanes` lays out as a block container for now); an item's intrinsic `height` keyword keeps its content
   block size instead of a stretched one; a row subgrid's items take no part in its start row's first-baseline group, and a subgrid
   outside a grid parent is a plain grid; a row subgrid of a row lanes container takes the parent's rows as its lanes; auto repeats need fixed sizes and count once without a definite size;
@@ -2239,11 +2243,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   to fit taller content unless `overflow-y` is not `visible`, and never beyond `max-height`.
   A flex item's auto cross size follows from its used main size (rows take the height, columns the
   width), and a content `flex-basis` with a definite cross size takes the flex base size from the
-  ratio (CSS Flexbox 1 §9.2 step 3B, single-line containers). A grid item's row contribution is
+  ratio (CSS Flexbox 1 §9.2 step 3B, including wrapping containers with an explicit cross size). A grid item's row contribution is
   the ratio-derived height, so an auto row grows to it (§11.5).
   **Simplifications:** the transferred min/max constraints of §7.2 are implied (the width is already
   clamped, so the derived height respects `min-` / `max-width`; a clamped height does not re-derive the
-  width), there is no content-based minimum width, and no `min-height: auto` growth for out-of-flow boxes. Tables and table cells
+  width). A normal-flow block with a ratio-derived automatic width and non-scrollable overflow
+  takes the min-content width as its automatic minimum, capped by max-width. Out-of-flow
+  boxes have no `min-height: auto` growth. Tables and table cells
   ignore the property.
 - `width` / `min-width` / `max-width` keywords `min-content`, `max-content`, `fit-content` and
   `fit-content(<length-percentage>)` (CSS Box Sizing 3 §2.1, Box Sizing 4): **Implemented for block,
@@ -2262,12 +2268,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `fit-content(L)` are the same size there), applied once the content is laid out: a preferred
   `height` of that size (the `top` / `bottom` stretch does not apply), a cap on `max-height` and
   a floor on `min-height`. Block flow, floats, out-of-flow boxes and `inline-block` boxes apply
-  them; flex items, grid items, table boxes and cells and replaced boxes treat them as `auto` /
-  `0` / `none`. In an intrinsic contribution (an ancestor's shrink-to-fit) `fit-content` and
+  them. Intrinsic preferred heights prevent cross-axis stretching in flex rows and grids.
+  Table boxes, cells and replaced boxes keep their own sizing rules. In an intrinsic contribution (an ancestor's shrink-to-fit) `fit-content` and
   `fit-content(%)` act as `auto`, as the available space is unknown. A descendant's percentage
   height resolves against the height before these keywords clamp it (there is no second layout).
-  **Not supported:** flex items honour the keywords on `width`, `min-width` and `max-width`
-  (row main size, column cross size) but not on `flex-basis`.
+  `flex-basis` and `flex` accept the intrinsic keywords and `fit-content(L)`. Rows use
+  the measured inline widths and columns use the measured block content size.
 - `stretch` and `stretch(<length-percentage>)` on `height`, `min-height` and `max-height` (and
   through the logical `block-size` forms; CSS Box Sizing 3 §3.2, Box Sizing 4 §4.2):
   **Implemented for block boxes in normal flow.** The stretch-fit size is the argument (or the
@@ -2525,8 +2531,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `-webkit-box-orient: vertical` (the one use browsers support; a `-webkit-box` is laid out as a
   block, there is no legacy flex-like box layout, `-webkit-box-orient: horizontal` is accepted but
   makes the clamp inert). `line-clamp: auto` uses the last line fitting a definite height or
-  max-height. An integer with `auto` takes the earlier of the two limits. A flex or grid item can clamp its own block text. Not supported: percentages and the block-ellipsis
-  forms (invalid), lines in tables, flex or grid items and inline-blocks (they count as no lines),
+  max-height. An integer with `auto` takes the earlier of the two limits. A flex or grid item can clamp its own block text. A trailing custom string
+  (up to 256 UTF-8 bytes) or `no-ellipsis` controls the marker on an unprefixed clamp,
+  including when the cut falls in a descendant. Not supported: percentages, lines in tables, flex or grid items and inline-blocks (they count as no lines),
   and floats that follow line N in the clamped block's own inline content stay.
 - `text-overflow` (CSS Overflow 3 §5.1, CSS Overflow 4 §4.1): **Implemented** for the
   edges of a line in a block with `overflow-x` other than `visible` (also in the anonymous blocks
