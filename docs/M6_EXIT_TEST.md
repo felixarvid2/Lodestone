@@ -152,9 +152,10 @@ checked on the tested commit.
 - 2026-12-22, noon: gate 2, the sandbox makes the page's own requests in parallel too, where it
   made one at a time ([the design](design/RENDERER_ISOLATION.md)). 30 images of 100 ms load in
   1.2 s, before in 4.4 s, against 1.0 s in one process. In sandboxed development runs of the 50
-  sites, one each within the hour, the tool counts 39 as loaded where it counted 37 (new:
-  048 and 049). Both numbers include the error pages of the six sites that the proxy here refuses,
-  so neither is the gate's count. Most other load times differ little.
+  sites the tool counts 39 and 38 as loaded, and 37 in one run of the build before. That is about
+  the noise between runs, though 048 and 049 finished in both new runs and not before. The numbers
+  include the error pages of the six sites that the proxy here refuses, so none is the gate's
+  count. Most other load times differ little.
 - 2026-12-22, morning: gate 2, other origins in the sandbox, as the owner decided. A page now gets
   images, styles, fonts, scripts and `fetch()` (GET) from other origins without cookies, and a
   top-level redirect to another origin opens there
