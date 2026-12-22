@@ -73,10 +73,24 @@ impl History {
             let mut later = earlier.split_off(&index);
             later.remove(&index);
             for url in earlier.into_values() {
-                push(&mut self.back, Source { url, local: None });
+                push(
+                    &mut self.back,
+                    Source {
+                        url,
+                        local: None,
+                        foreign: false,
+                    },
+                );
             }
             for url in later.into_values().rev() {
-                push(&mut self.forward, Source { url, local: None });
+                push(
+                    &mut self.forward,
+                    Source {
+                        url,
+                        local: None,
+                        foreign: false,
+                    },
+                );
             }
         }
     }

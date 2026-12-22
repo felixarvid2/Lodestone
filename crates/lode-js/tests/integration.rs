@@ -3,6 +3,8 @@
 //! stay put). Run one file's tests with `cargo test -p lode-js --test integration <file>::`.
 //! `every_test_file_is_a_module` fails when a new `tests/*.rs` file is not listed below.
 
+#[path = "boa_patches.rs"]
+mod boa_patches;
 #[path = "call_time_builtins.rs"]
 mod call_time_builtins;
 #[path = "dom_core.rs"]

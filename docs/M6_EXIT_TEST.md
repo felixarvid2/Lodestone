@@ -1,7 +1,7 @@
 # M6 exit test: Ferrite beta
 
-M6 means that Lodestone works as an everyday opt-in engine for Ferrite users
-([COMPETITIVE_ENGINE_PLAN.md](COMPETITIVE_ENGINE_PLAN.md) section 8, D14). This document
+M6 means that Lodestone works as an everyday engine for Ferrite users, delivered as a separate
+Ferrite release ([COMPETITIVE_ENGINE_PLAN.md](COMPETITIVE_ENGINE_PLAN.md) section 8, D19). This document
 turns that sentence into checks that pass or fail. M6 is reached when every gate below
 passes on the same commit of `main`, and the result is recorded in an `M6_VERIFICATION.md`
 like [M5's](M5_VERIFICATION.md). The owner declares it, as for M5.
@@ -13,15 +13,15 @@ that Windows work has started).
 
 ### 1. Delivery
 
-- Ferrite users can get Lodestone either as the opt-in engine inside Ferrite behind a setting
-  (D14) or as the separate download (D19). The owner chooses which, and nothing in Ferrite
-  ships without the owner's approval.
-- CEF stays Ferrite's default engine. Choosing Lodestone and switching back takes one setting
-  and a restart at most, and the choice persists.
+- Ferrite users get Lodestone as a separate Ferrite release (D19), next to the CEF build: the
+  owner decided on 2026-12-21 that the opt-in setting inside the CEF build (D14) is not part of
+  M6. Nothing is published to the Ferrite repository without the owner's approval.
+- Installing the Lodestone release leaves an installed CEF Ferrite as it is: the two have their
+  own binaries, profile directories and settings, and either can be removed without the other.
 - JavaScript runs only in the sandboxed renderer (D12), and is on by default there.
 - **Pass:** a release built from the tested commit is published (as a prerelease if the owner
-  prefers). A clean install starts on a fresh Linux user account, loads a page, and the same
-  setup can go back to CEF.
+  prefers). A clean install starts on a fresh Linux user account and loads a page, and on a
+  machine with CEF Ferrite installed both still start and keep their own profiles.
 
 ### 2. Live-site corpus
 
@@ -43,7 +43,7 @@ that Windows work has started).
 
 ### 3. Stability
 
-- Over both corpus runs (at least 100 page loads plus their tasks) and the owner's use in
+- Over both corpus runs (at least 100 page loads plus their tasks) and the agent runs in
   gate 7:
   - no crash of the browser process;
   - renderer crashes at most 1 per 100 page loads, and each one shows an error page in that
@@ -93,11 +93,33 @@ On the same machine as Chromium, over the live corpus:
 - **Pass:** the review's findings list is linked from the verification document with each
   finding's outcome.
 
-### 7. Use by a person
+### 7. Use by an AI agent
 
-- The owner (or someone they choose) uses Lodestone as their opt-in engine for two weeks and
-  files each problem as an issue.
-- **Pass:** at the end, no issue the owner marks as blocking is open.
+The owner replaced the two weeks of use by a person with local runs in which an AI agent uses
+the release (decided on 2026-12-21).
+
+- An MCP server for the release build (stdio, started by the agent's client on the same
+  machine) lets an agent use the browser the way a person does: open a URL or search from the
+  address bar, back, forward and reload, open, switch and close tabs, read the visible text and
+  the links and controls with their labels, take a screenshot, click, type, press keys, scroll,
+  find in page, zoom, copy and paste, and accept or refuse a download. It drives the same
+  sandboxed windows and renderers a person uses, through the same input path, with no access to
+  the page's DOM or scripts other than what a person could see or do. It has tests in CI against
+  local pages.
+- The runs are local, on a Linux machine, with the release from gate 1 and a clean profile. An
+  AI agent (a model other than the one that wrote the MCP server may be used, but need not be)
+  gets a written brief per scenario and only the MCP tools: the 50 live-corpus tasks of gate 2
+  and one scenario per everyday feature of gate 4 (a login round trip on a local test server, a
+  download, cookies kept across a restart, find, zoom, the clipboard and two tabs). It reports
+  for each one whether it was done, what it saw, and every problem, with the screenshot and the
+  step.
+- Each problem the agent reports is filed as an issue with its transcript, and the owner marks
+  which ones block. The agent's own failures (a misread page, a wrong click on a page that
+  works) are checked against a manual replay and not counted against the browser.
+- **Pass:** two complete runs on different days, the second on the tested commit, with their
+  transcripts and a per-scenario CSV linked from the verification document; every gate 4
+  scenario done in the second run, at least 40 of the 50 corpus tasks done in each, and no
+  issue the owner marks as blocking is open.
 
 ### 8. Second platform started
 
@@ -109,6 +131,22 @@ On the same machine as Chromium, over the live corpus:
 
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
+
+- 2026-12-21, late night: the MCP server for gate 7 exists: `lode-shell --mcp`
+  ([MCP.md](MCP.md)), with tests in CI that drive the real isolated window on Xvfb against local
+  pages. The agent runs themselves are not started; they need gate 1's release, and the login and
+  cookie scenarios need gate 4's POST and cookies in the sandbox (the next entry).
+- 2026-12-21, late night: gate 4, forms and cookies in the sandbox. Same-origin POST, `fetch()` with
+  a body and page headers, and cookies kept by the parent process, shared by the tabs, blocked for
+  third parties, and kept across restarts with `--cookie-file`. Tests in `shell/tests/isolated.rs`
+  (a login round trip, HttpOnly, SameSite, a foreign frame) and `shell/tests/mcp.rs` (an agent logs
+  in and is still logged in after a restart). Left: a form that posts to another origin.
+
+- 2026-12-21, night: the owner chose the separate release for gate 1 and AI agent runs over MCP
+  for gate 7, and left the script bounds to us. The sandboxed renderer now uses
+  `ScriptLimits::renderer()`: 5 s per task, 30 s per load, 4 MiB per script, 8 MiB per page and
+  512 classic script fetches (the single-process shell keeps 1 s, 5 s, 1 MiB, 4 MiB and 64). The
+  gate 2 runs must use the sandbox to see them; `run.py --in-process` still has the defaults.
 
 - 2026-12-21, late evening: gate 2 again, in process, after `document.defaultView`, the script
   queue and sort without panics. 44 of 50 loads finish, and 42 show a nonblank first view. More

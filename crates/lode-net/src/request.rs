@@ -149,6 +149,9 @@ pub struct FetchRequest {
     /// cross-origin (sticky across redirects). Such a request sends `Origin` and its response
     /// gets the CORS check. Set by the redirect driver.
     pub cors_tainting: bool,
+    /// The `Cookie` header chosen by a host that keeps the jar in another process. The built-in
+    /// transport sends it only when it has no jar of its own. The engine never sets it.
+    pub cookie: Option<String>,
 }
 
 impl FetchRequest {
@@ -174,6 +177,7 @@ impl FetchRequest {
             credentials: CredentialsMode::Include,
             tainted_origin: false,
             cors_tainting: false,
+            cookie: None,
         }
     }
 
@@ -433,6 +437,13 @@ pub trait Fetcher: Send + Sync {
     /// The active document sees only its script-visible subset.
     fn cookie_jar(&self) -> Option<&crate::CookieJar> {
         None
+    }
+
+    /// The script-visible cookies, if cookies are enabled: those of [`Fetcher::cookie_jar`], or
+    /// of a jar in another process.
+    fn document_cookies(&self) -> Option<Arc<dyn crate::cookies::DocumentCookies>> {
+        self.cookie_jar()
+            .map(|jar| Arc::new(jar.clone()) as Arc<dyn crate::cookies::DocumentCookies>)
     }
 
     /// Performs one request. Must not follow redirects: 3xx responses go back to the engine.

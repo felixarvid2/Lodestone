@@ -108,6 +108,7 @@ mod gradient;
 mod image;
 mod mask;
 mod png_encode;
+mod targets;
 pub mod transform;
 
 pub use damage::{Damage, DamageRect, damage, paint_bounds, paint_rects_in};
@@ -124,6 +125,7 @@ pub use mask::{
     MAX_MASK_PIXELS, MAX_MASK_TILES, MAX_MASK_WORK, MaskBorderLayer, MaskGradient, MaskImage,
     MaskLayer,
 };
+pub use targets::PaintedTarget;
 pub use transform::Matrix;
 
 use std::collections::HashMap;
@@ -8168,8 +8170,20 @@ impl HitMap {
 
     /// All hit owners in front-to-back paint order, including repeated fragments.
     pub fn hit_stack_scrolled(&self, x: f32, y: f32, scroll: Point) -> Vec<lode_dom::NodeId> {
+        self.hit_stack(x, y, scroll, None)
+    }
+
+    /// [`HitMap::hit_stack_scrolled`], or with `sticky_y` the owners [`HitMap::hit_sticky`]
+    /// picks the first of.
+    pub fn hit_stack(
+        &self,
+        x: f32,
+        y: f32,
+        scroll: Point,
+        sticky_y: Option<f32>,
+    ) -> Vec<lode_dom::NodeId> {
         let mut hits = vec![];
-        self.visit_hits(x, y, scroll, None, |hit| {
+        self.visit_hits(x, y, scroll, sticky_y, |hit| {
             if let Some(h) = hit {
                 hits.push(h.node)
             }

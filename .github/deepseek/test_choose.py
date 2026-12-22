@@ -256,6 +256,21 @@ class CompletionTest(unittest.TestCase):
         done += "- [x] Part one.\n- [ ] Part two.\n"
         self.assertEqual(choose.completed_task(BACKLOG, done, "Part one.", TASK), TASK)
 
+    def test_refilling_a_queue_whose_only_open_task_is_reserved(self):
+        # The agent sees no task it may take, adds new ones and ticks the first; the reserved task
+        # stays open (runs 50852620068 and 50862542200 were refused here).
+        before = "- [x] Done.\n- [ ] (claude session) Ferrite opt-in.\n"
+        after = before + "\n## Part 32\n\n- [x] `accent-color` on controls\n- [ ] `appearance: none`\n"
+        self.assertEqual(choose.completed_task(before, after, "`accent-color` on controls"),
+                         "`accent-color` on controls")
+        with self.assertRaisesRegex(ValueError, "reserved"):
+            choose.completed_task(before, after.replace("- [ ] (claude", "- [x] (claude"))
+        with self.assertRaisesRegex(ValueError, "one new task"):
+            choose.completed_task(before, after.replace("[ ] `appearance", "[x] `appearance"))
+        # A dependency that waits counts the same way.
+        waiting = "- [ ] (claude session) Base (tag: js).\n- [ ] (after: js) Bindings.\n"
+        self.assertEqual(choose.completed_task(waiting, waiting + "- [x] New task\n"), "New task")
+
     def test_missing_deleted_or_multiple_tasks(self):
         for after in (BACKLOG, BACKLOG.replace("- [ ] Fragment parsing.", ""),
                       BACKLOG.replace("[ ]", "[x]")):
@@ -267,16 +282,6 @@ class CompletionTest(unittest.TestCase):
             before = f"- [ ] {marker} Task\n- [ ] (tag: foo) Foundation\n"
             with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "reserved"):
                 choose.completed_task(before, before.replace("[ ]", "[x]", 1))
-
-    def test_refill_when_only_reserved_tasks_are_open(self):
-        for mark in choose.SKIP_MARKERS:
-            before = f"- [x] Old\n- [ ] {mark} Ferrite"
-            after = before + "\n- [x] New\n- [ ] Later"
-            self.assertEqual(choose.completed_task(before, after), "New")
-            self.assertEqual(choose.decide(before, [], True, 3), ("deepseek", ""))
-            for bad in (after.replace("[ ] " + mark, "[x] " + mark), "- [x] Old\n- [x] New"):
-                with self.assertRaises(ValueError):
-                    choose.completed_task(before, bad)
 
     def test_roadmap_refill(self):
         self.assertEqual(choose.completed_task("- [x] Old", "- [x] Old\n- [x] New\n- [ ] Later"), "New")

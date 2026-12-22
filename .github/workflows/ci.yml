@@ -72,6 +72,9 @@ jobs:
       # driver on the CPU, and fail without an adapter.
       - name: Install a software Vulkan driver (lavapipe) for lode-gpu
         run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends mesa-vulkan-drivers
+      # shell/tests/mcp.rs drives the real isolated window on a private X server.
+      - name: Install Xvfb for the MCP window tests
+        run: sudo apt-get install -y -q --no-install-recommends xvfb libxkbcommon-x11-0
       - name: Test
         run: cargo test --workspace
       - name: Test lode-net with the http-client feature (local sockets only)

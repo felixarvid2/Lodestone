@@ -10,6 +10,8 @@ cargo run -p lode-shell -- --isolated --window --allow-network --enable-javascri
 cargo run -p lode-shell -- --isolated --remote-frames --allow-network --gpu --window https://example.org/
 ```
 
+`--mcp` lets an AI agent drive the isolated window over stdin and stdout, see [MCP](../MCP.md).
+
 ## Trust and data flow
 
 - The parent owns the native window, input, output paths, navigation and child
@@ -25,11 +27,11 @@ cargo run -p lode-shell -- --isolated --remote-frames --allow-network --gpu --wi
   origin. The renderer never gets its pipe. The parent and service independently
   parse each request, check scheme, credentials, origin tuple and the core
   URL policy. This includes redirect hops and requests marked as documents.
-  The service constructs fresh GET requests. It has no cookie jar or web
-  cache, forwards no renderer-supplied headers, and drops Set-Cookie.
+  The service builds each request itself. It keeps no state and has no web cache.
+  See [requests and cookies](#requests-and-cookies).
   Core CSP, CORS, mixed-content, integrity and frame checks still run within
-  the engine. A compromised renderer can issue same-origin GET requests and
-  see their responses. Document policies inside that process cannot protect
+  the engine. A compromised renderer can issue same-origin requests, with that
+  origin's cookies, and see their responses. Document policies inside that process cannot protect
   against its compromise. The network process itself is outside the sandbox.
 - The process boundary uses **scheme, host and effective port**. By default
   each renderer refuses cross-origin network frames. Cross-origin subresource
@@ -97,8 +99,8 @@ event must contain exactly the final response URL, which the broker also
 checks against the top-level origin and the URL policy. A renderer can
 lie about the event and proposed filename. It cannot provide file contents,
 select a path, confirm the prompt or observe the save result. Saving
-does not repeat the GET. Redirect checks, the request limit, GET-only
-transport, cookie exclusions and frame restrictions remain in force.
+does not repeat the GET. Only a GET response can be saved. Redirect checks, the request
+limit and frame restrictions remain in force.
 Automatic, embedded, data URL and headless downloads are outside this mode.
 
 Names have the prefix `lodestone-`, up to 64 ASCII letters, digits,
@@ -218,6 +220,26 @@ default path. The test accepts 1–10000 clicks (`--pages`) and 0–60 seconds
 per page (`--dwell`). With at least one second of dwell, a key also checks
 that the page's periodic timer has changed the DOM. These observations
 cannot establish responsiveness between actions or replace the live tests.
+
+### Native Wayland verification
+
+Run the following as a non-root Linux user with Sway (including swaymsg),
+wtype and wl-clipboard on PATH. The test creates a private headless seat
+with Xwayland disabled, its own runtime directory and clipboard. No desktop
+session needs to be running.
+
+```sh
+python3 shell/tests/isolated_wayland.py target/release/lode-shell
+python3 shell/tests/isolated_wayland.py target/release/lode-shell --cpu
+```
+
+The test drives the location dialog, two loopback origins, back and
+forward, reload, zoom, both find directions and a second tab. A separate
+local document checks a native paste event and Unicode copy. Sway moves
+focus between the page and the open find window. The first run allows
+normal CPU fallback. Check both `isolated GPU` lines and any fallback
+messages in the log before recording GPU coverage. The second run forces
+CPU presentation. These checks cover behavior, not display timing.
 
 ## Clipboard in isolated windows
 
@@ -460,13 +482,49 @@ matrices and oversized ancestor chains. Both fuzz drivers exercise the v8
 decoder and inverse mapping. These are engineering checks, not an external
 sandbox audit.
 
+## Requests and cookies
+
+The page's own renderer can navigate with GET and POST and use `fetch()` with GET, HEAD, POST,
+PUT, PATCH and DELETE, all to its own origin only. Images, styles, fonts and scripts are always
+GET. A body is at most 1 MiB. The renderer may name up to 64 request headers of 16 KiB together.
+The parent and the service each refuse Fetch's forbidden names, `Authorization`, `User-Agent`
+and values with control characters. The service adds its own `User-Agent`, the framing and, on a
+request with a body, `Origin` with the origin it is locked to. It sends no `Referer`. A renderer
+for a frame of another origin keeps GET only.
+
+The parent owns one cookie jar per window (`CookieJar`, RFC 6265bis), shared by its tabs. It is in
+memory unless `--cookie-file` keeps the persistent cookies. For each request the parent
+picks the `Cookie` header and hands it to the service for that request alone. A header
+from a renderer ends the load. The parent stores `Set-Cookie` and removes it from what the
+renderer gets, so a renderer never sees an HttpOnly cookie. `document.cookie` and `cookieStore`
+ask the parent, which answers for the locked origin only and applies the jar's rules: a script can
+neither read nor replace an HttpOnly cookie.
+
+Third-party cookies are blocked: a renderer for a frame of another origin gets, sends and stores
+none. When a link on another site opens a page, `SameSite=Strict` cookies are withheld until its
+document has answered, redirects included, and again when that same address is reloaded.
+
 ## Remaining work
+
+A form that posts to another origin is refused, like every cross-origin request.
 
 Changing the locked origin during frame navigation, delegating an owner's
 CSP, perspective transforms, partial coverage and blending, touch capture,
 cross-process restoration of script state and complete structured cloning remain open. Script
 cannot grant keyboard routing to a different process. GPU
 presentation still rasterizes and combines frames on the CPU. Private fonts,
-authenticated requests, POST, benchmarking and non-Linux sandboxes are
+HTTP authentication, benchmarking and non-Linux sandboxes are
 outside this mode. Further independent review is needed before general
 browsing or enabling scripts in Ferrite.
+
+## The agent host
+
+With `--mcp` a thread of the parent reads JSON-RPC lines from stdin and hands each request to the
+window's event loop, which calls the functions its own mouse and key events call. Two messages
+exist for it: `Read` returns the visible text and controls as `Content` (JSON in the payload, at
+most 8 MiB and 1,000 controls, checked by the parent), and `Reveal` scrolls to a control and returns
+the point where a click reaches it. Only the top renderer answers them, and it learns no more from
+them than that the page was read. The renderer is not trusted: a compromised one can lie about
+what is visible, as it can in its pixels. In this mode an offered download does not need the window
+to have the focus, since the agent's click is the gesture. Escape goes to the page in every isolated
+window; Ctrl+Q quits.

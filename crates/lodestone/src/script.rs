@@ -89,11 +89,14 @@ pub(crate) const MAX_SCRIPT_BYTES_PER_PAGE: usize = 4 << 20;
 /// Wall-clock time the scripts of one page may use together while the page loads; once it is
 /// used up, scripting is off for the page.
 pub(crate) const MAX_PAGE_SCRIPT_TIME: Duration = Duration::from_secs(5);
+/// External classic scripts a page may start fetching.
+pub(crate) const MAX_SCRIPT_FETCHES: usize = 64;
 /// The bounds on one page's scripts, set per engine with [`crate::EngineConfig::script_limits`].
 ///
 /// The defaults suit script running in the embedder's process. A host that runs pages in a
-/// renderer process it can stop may allow more: real sites written for faster engines can need
-/// several seconds in one task under Boa.
+/// renderer process it can stop may allow more ([`ScriptLimits::renderer`]): real sites written
+/// for faster engines can need several seconds in one task under Boa, and ship bundles over
+/// 1 MiB.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScriptLimits {
     /// Wall-clock time one script, task or callback may run; past it, scripting is off for the
@@ -107,6 +110,33 @@ pub struct ScriptLimits {
     /// Bytes of script source run per page, classic and module; a script that would go over is
     /// not run. Default [`MAX_SCRIPT_BYTES_PER_PAGE`].
     pub script_bytes: usize,
+    /// Bytes of one classic or module script's body (and of an inline script); a larger one is
+    /// not run and fires `error`. Default `lode_js::Limits::max_source_bytes` (1 MiB). Worker
+    /// sources keep the engine's default cap.
+    pub source_bytes: usize,
+    /// External classic scripts a page may start fetching; later ones fire `error`. At most 16
+    /// are pending at once whatever this is. Default 64.
+    pub fetches: usize,
+}
+
+impl ScriptLimits {
+    /// The bounds for a sandboxed renderer process that the browser can stop (D12): 5 s per
+    /// task, 30 s of script time per load, 512 classic script fetches, 4 MiB per script and
+    /// 8 MiB per page. Measured on the live corpus (docs/M6_EXIT_TEST.md): the default 1 s and
+    /// 5 s stop scripting on 9 of 50 sites, 7 of which finish within these; 1 MiB per script
+    /// keeps the main bundle of 9 sites from running, and 64 fetches stops Discord. A 4 MiB
+    /// script peaks at about 650 MB and takes about 3.3 s in a release build of Boa 0.22, which
+    /// is why the page total stays at 8 MiB.
+    pub fn renderer() -> Self {
+        ScriptLimits {
+            task_deadline: Duration::from_secs(5),
+            load_time: Duration::from_secs(30),
+            scripts: MAX_SCRIPTS_PER_PAGE,
+            script_bytes: 8 << 20,
+            source_bytes: 4 << 20,
+            fetches: 512,
+        }
+    }
 }
 
 impl Default for ScriptLimits {
@@ -116,6 +146,8 @@ impl Default for ScriptLimits {
             load_time: MAX_PAGE_SCRIPT_TIME,
             scripts: MAX_SCRIPTS_PER_PAGE,
             script_bytes: MAX_SCRIPT_BYTES_PER_PAGE,
+            source_bytes: Limits::default().max_source_bytes,
+            fetches: MAX_SCRIPT_FETCHES,
         }
     }
 }
@@ -844,7 +876,7 @@ impl ScriptHost {
                     ConsoleLevel::Warn,
                     format!(
                         "script not loaded: {url} is over {} bytes",
-                        lode_js::Limits::default().max_source_bytes
+                        self.limits.source_bytes
                     ),
                 );
                 "error"
@@ -1189,6 +1221,7 @@ impl ScriptHost {
         if self.el.is_none() {
             let limits = Limits {
                 deadline: Some(self.limits.task_deadline),
+                max_source_bytes: self.limits.source_bytes,
                 ..Limits::default()
             };
             let mut el = EventLoop::new(limits, LoopLimits::default());

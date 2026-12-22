@@ -3868,6 +3868,16 @@ impl FrameDoc {
         (&self.document, &self.styles, &self.layout, &self.frames)
     }
 
+    /// The frame's hit targets and scroll offsets, for the `visible` module.
+    pub(crate) fn hits_and_scroll(&self) -> (&lode_paint::HitMap, (f32, f32)) {
+        (&self.hits, (self.scroll_x, self.scroll_y))
+    }
+
+    /// The document's URL and its base URL.
+    pub(crate) fn urls(&self) -> (&Url, &Url) {
+        (&self.url, &self.base)
+    }
+
     /// The text of the frame's selection (see the `selection` module).
     fn selection_text(&self) -> String {
         match self.selection {

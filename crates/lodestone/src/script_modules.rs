@@ -102,6 +102,8 @@ struct Net {
     rx: Receiver<(String, Outcome)>,
     /// The document's `blob:` URL store (that of its script Fetch host).
     blobs: Option<lode_net::blob::SharedBlobStore>,
+    /// The body cap of one module (`ScriptLimits::source_bytes`).
+    max_bytes: usize,
 }
 
 struct Graph {
@@ -162,6 +164,8 @@ pub(crate) struct Modules {
     bytes: usize,
     /// Bytes of module source this page may run (the engine's [`crate::ScriptLimits`]).
     max_bytes: usize,
+    /// Bytes of one module's source (`ScriptLimits::source_bytes`).
+    source_bytes: usize,
     inline: usize,
     graphs: Vec<Graph>,
     ready: VecDeque<NodeId>,
@@ -196,6 +200,7 @@ fn is_blob(url: &Url) -> bool {
 impl Modules {
     pub(crate) fn new(net: &ScriptNet, origin: Origin, referrer: ReferrerPolicy) -> Self {
         let limits = net.limits.script_bytes;
+        let max_bytes = net.limits.source_bytes;
         let net = (!origin.is_opaque())
             .then(|| net.fetcher.clone())
             .flatten()
@@ -212,6 +217,7 @@ impl Modules {
                     tx,
                     rx,
                     blobs: None,
+                    max_bytes,
                 }
             });
         Modules {
@@ -229,6 +235,7 @@ impl Modules {
             fetched: 0,
             bytes: 0,
             max_bytes: limits,
+            source_bytes: max_bytes,
             inline: 0,
             graphs: Vec::new(),
             ready: VecDeque::new(),
@@ -473,7 +480,11 @@ impl Modules {
     }
 
     fn scan(&mut self, source: Rc<str>, base: &str, options: &Options) -> Entry {
-        let Ok(requests) = graph_requests(&source, &lode_js::Limits::default()) else {
+        let limits = lode_js::Limits {
+            max_source_bytes: self.source_bytes,
+            ..lode_js::Limits::default()
+        };
+        let Ok(requests) = graph_requests(&source, &limits) else {
             return Entry::Failed;
         };
         let mut statics = Vec::new();
@@ -599,6 +610,7 @@ impl Modules {
             mode: RequestMode::Cors,
             module: Some(ModuleType::split(&key).0),
             encoding: lode_html::Encoding::Utf8,
+            max_bytes: net.max_bytes,
         };
         if requested.scheme() == "blob" {
             // Resolved now in the document's own store, then settled like a fetch.

@@ -385,6 +385,8 @@ mod vertical_align;
 mod vertical_flow;
 #[path = "visibility_canvas.rs"]
 mod visibility_canvas;
+#[path = "visible.rs"]
+mod visible;
 #[path = "web_fonts.rs"]
 mod web_fonts;
 #[path = "will_change.rs"]

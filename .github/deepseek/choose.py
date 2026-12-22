@@ -135,9 +135,9 @@ def completed_task(before, after, reported="", forced="", lane=None, lanes=()):
     pending = tasks(before, OPEN_TASK)
     remaining = tasks(after, OPEN_TASK)
     checked = tasks(after, DONE_TASK) - tasks(before, DONE_TASK)
-    # Reserved, claimed and blocked tasks stay open for others: with nothing else left, the queue
-    # is empty (decide picks no task then either).
-    if any(True for _ in eligible_tasks(before)):
+    # The queue counts as empty when every open task is reserved for a Claude session or waits on
+    # a dependency: the agent was told to refill it (PROMPT.md), and the reserved tasks stay open.
+    if set(eligible_tasks(before)):
         # A split ticks the original and the first subtask. Keep the original key so
         # failures and escalations are attributed to the same task across attempts.
         removed = pending - remaining
@@ -151,7 +151,7 @@ def completed_task(before, after, reported="", forced="", lane=None, lanes=()):
     else:
         # PROMPT.md allows seeding an empty queue from the roadmap.
         if not pending <= remaining:
-            raise ValueError("Leave reserved and blocked tasks unchanged.")
+            raise ValueError("Leave the reserved tasks open when replenishing an empty queue.")
         if len(checked) != 1:
             raise ValueError("Tick one new task when replenishing an empty queue.")
         task = next(iter(checked))

@@ -1,0 +1,38 @@
+# Boa 0.22.0 with Lodestone's patches
+
+Three crates of [Boa](https://github.com/boa-dev/boa) (`boa_ast`, `boa_engine`, `boa_parser`;
+Unlicense OR MIT, see the licence files here), copied from their crates.io 0.22.0 packages. The
+root `Cargo.toml` and `fuzz/Cargo.toml` use them through `[patch.crates-io]`. The other `boa_*`
+crates come from crates.io. Why they are here: `docs/DECISIONS.md`, D20.
+
+Left out of the packages: benchmarks, integration tests, dev-dependencies and lock files. The
+sources are not formatted or linted by this repository, so that a diff against upstream shows
+only the patches:
+
+```sh
+for c in boa_ast boa_engine boa_parser; do
+  curl -sSL https://static.crates.io/crates/$c/$c-0.22.0.crate | tar xz -C /tmp
+  diff -ru /tmp/$c-0.22.0/src third_party/boa/$c/src
+done
+```
+
+## Patches
+
+Each one is marked `Lodestone patch` in the source and has a test in
+`crates/lode-js/tests/boa_patches.rs`. They are meant for upstream; drop one when a Boa release
+has it.
+
+| Where | What | Why |
+|---|---|---|
+| `boa_ast/src/scope.rs` | A scope finds a binding by a name hash, with a table past 12 bindings | Every identifier scanned every enclosing scope: quadratic for minified bundles, 40 percent of the parse time over the live corpus |
+| `boa_ast/src/operations/mod.rs` | `VarScopedDeclaration` borrows | Every function declaration and `var` initializer was cloned, bodies included, several times per enclosing function |
+| `boa_ast/src/operations/mod.rs`, `boa_parser` arrow functions | A function body is checked for `{a = 1}` once | Each enclosing function walked all nested bodies again |
+| `boa_parser/src/parser/expression/primary/mod.rs` | A parenthesized expression is moved | It was cloned at every level of parentheses |
+| `boa_parser/src/lexer/identifier.rs` | ASCII identifiers without a Unicode table | Speed |
+| `boa_engine/src/builtins/regexp/mod.rs` | Compiled patterns are shared and remembered, a Latin-1 subject is widened once, `y` is anchored | `exec` cloned the compiled pattern and copied the whole subject each time, and a sticky search ran to the end of the string: `split` with a regular expression was quadratic (32 s on svt.se) |
+
+## Changing it
+
+Keep a patch small and marked, add its row and its test, and run test262
+(`tests/conformance/test262.py`; CI does). A new Boa version replaces the whole directory:
+copy the packages again and reapply what upstream does not have.

@@ -2,8 +2,10 @@
 //! multiplexes synchronous and asynchronous fetches with View commands.
 use super::network;
 use lode_ipc::{Input, Kind, Message, Size, receive, send};
+use lode_net::cookies::DocumentCookies;
 use lode_net::{
-    CancelToken, Destination, FetchError, FetchRequest, FetchResponse, Fetcher, Method, Url,
+    CancelToken, Cookie, Destination, FetchError, FetchRequest, FetchResponse, Fetcher, Method,
+    SameSite, Url,
 };
 use lodestone::{
     EmbedderDelegate, Engine, EngineConfig, InputEvent, Key, Modifiers, NavigationCause,
@@ -19,10 +21,71 @@ use std::time::Instant;
 
 type Packet = (Message, Vec<u8>);
 enum Out {
-    Load(Message, SyncSender<Packet>),
+    Load(Message, Vec<u8>, SyncSender<Packet>),
     Reply(Packet),
 }
-struct Transport(SyncSender<Out>, Mutex<Option<(Url, String)>>);
+struct Transport(SyncSender<Out>, Mutex<Option<(Url, String)>>, Arc<Cookies>);
+
+/// `document.cookie` over the pipe. What the broker said last holds until its next command, a
+/// response or an assignment.
+struct Cookies {
+    out: SyncSender<Out>,
+    seen: Mutex<Option<(Url, Vec<Cookie>)>>,
+}
+impl Cookies {
+    fn forget(&self) {
+        *self.seen.lock().unwrap() = None;
+    }
+    fn ask(&self, url: &Url, message: Message) -> Vec<Cookie> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        if self.out.send(Out::Load(message, vec![], tx)).is_err() {
+            return vec![];
+        }
+        let Ok((Message::CookieList(list), _)) = rx.recv() else {
+            return vec![];
+        };
+        let host = url.host_str().unwrap_or_default();
+        let list: Vec<Cookie> = list
+            .into_iter()
+            .map(|c| {
+                let mut cookie = Cookie::visible(c.name, c.value, host, c.domain);
+                cookie.path = c.path;
+                cookie.secure = c.secure;
+                cookie.expires = c.expires;
+                cookie.same_site = match c.same_site {
+                    'S' => SameSite::Strict,
+                    'N' => SameSite::None,
+                    _ => SameSite::Lax,
+                };
+                cookie
+            })
+            .collect();
+        *self.seen.lock().unwrap() = Some((url.clone(), list.clone()));
+        list
+    }
+}
+impl DocumentCookies for Cookies {
+    fn list(&self, url: &Url) -> Vec<Cookie> {
+        if let Some((seen, list)) = &*self.seen.lock().unwrap()
+            && seen == url
+        {
+            return list.clone();
+        }
+        let message = Message::Cookies {
+            url: url.to_string(),
+        };
+        self.ask(url, message)
+    }
+    fn set(&self, url: &Url, value: &str) {
+        if value.len() <= lode_net::cookies::MAX_COOKIE_BYTES {
+            let message = Message::SetCookie {
+                url: url.to_string(),
+                value: value.into(),
+            };
+            self.ask(url, message);
+        }
+    }
+}
 
 // An empty owner at the *real* parent origin, with no parent data or script.
 // The engine loads the target as an iframe so XFO, frame-ancestors and
@@ -47,6 +110,10 @@ fn container_html(surface: &lode_ipc::Surface) -> String {
     )
 }
 impl Fetcher for Transport {
+    fn document_cookies(&self) -> Option<Arc<dyn DocumentCookies>> {
+        Some(self.2.clone())
+    }
+
     fn fetch(&self, r: &FetchRequest, cancel: &CancelToken) -> Result<FetchResponse, FetchError> {
         let refused = || FetchError::Network("isolated request denied".into());
         if cancel.is_cancelled() {
@@ -67,18 +134,20 @@ impl Fetcher for Transport {
                 Box::new(Cursor::new(html.into_bytes())),
             ));
         }
-        if r.method != Method::Get
-            || r.body.is_some()
-            || r.headers.iter().any(|(k, _)| {
-                // A form or link may compute a referrer. The service builds
-                // its own independent GET and never receives this value.
-                !(r.destination == Destination::Frame && k.eq_ignore_ascii_case("referer"))
-                    && !["accept", "user-agent", "accept-language"]
-                        .iter()
-                        .any(|s| k.eq_ignore_ascii_case(s))
-            })
-        {
-            return Err(refused());
+        let method = match r.method {
+            Method::Get => lode_ipc::Method::Get,
+            Method::Head => lode_ipc::Method::Head,
+            Method::Post => lode_ipc::Method::Post,
+            Method::Put => lode_ipc::Method::Put,
+            Method::Patch => lode_ipc::Method::Patch,
+            Method::Delete => lode_ipc::Method::Delete,
+            _ => return Err(refused()),
+        };
+        let body = r.body.clone().unwrap_or_default();
+        if body.len() > lode_ipc::MAX_REQUEST {
+            return Err(FetchError::TooLarge {
+                limit: lode_ipc::MAX_REQUEST as u64,
+            });
         }
         let kind = match r.destination {
             Destination::Document => Kind::Document,
@@ -90,18 +159,30 @@ impl Fetcher for Transport {
             Destination::Connect => Kind::Connect,
             _ => return Err(refused()),
         };
+        let message = Message::Fetch {
+            url: r.url.to_string(),
+            kind,
+            method,
+            // The service has its own `User-Agent` and sends no `Referer`.
+            headers: r
+                .headers
+                .iter()
+                .filter(|(n, v)| network::header(n, v))
+                .cloned()
+                .collect(),
+            content_type: r.content_type.clone(),
+            credentials: r.include_credentials(),
+            cookie: None,
+        };
+        // A packet over the limits would end this process.
+        message.check(body.len()).map_err(|_| refused())?;
         let (tx, rx) = mpsc::sync_channel(1);
         self.0
-            .send(Out::Load(
-                Message::Fetch {
-                    url: r.url.to_string(),
-                    kind,
-                },
-                tx,
-            ))
+            .send(Out::Load(message, body, tx))
             .map_err(|_| refused())?;
-        let (Message::Response { status, headers }, bytes) = rx.recv().map_err(|_| refused())?
-        else {
+        let reply = rx.recv();
+        self.2.forget();
+        let (Message::Response { status, headers }, bytes) = reply.map_err(|_| refused())? else {
             return Err(refused());
         };
         if cancel.is_cancelled() {
@@ -263,10 +344,47 @@ fn event(input: Input) -> Option<InputEvent> {
     })
 }
 
+/// What a person sees, at most what fits the packet.
+fn content(view: &mut View, whole: bool) -> lode_ipc::Content {
+    let page = view.read_page(whole);
+    let scale = view.effective_scale();
+    let mut left = 4usize << 20;
+    let mut truncated = page.truncated;
+    let mut controls = Vec::new();
+    for c in page.controls {
+        let size = c.name.len() + c.options.iter().map(String::len).sum::<usize>();
+        if controls.len() == lode_ipc::MAX_CONTROLS || size > left {
+            truncated = true;
+            break;
+        }
+        left -= size;
+        controls.push(lode_ipc::Control {
+            role: c.role,
+            name: c.name,
+            value: c.value,
+            states: c.states.into_iter().map(str::to_owned).collect(),
+            options: c.options,
+            link: c
+                .link
+                .map(String::from)
+                .filter(|u| u.len() <= lode_ipc::MAX_URL)
+                .map(|u| u.chars().take(500).collect()),
+            point: c.point.map(|(x, y)| (x * scale, y * scale)),
+        });
+    }
+    lode_ipc::Content {
+        text: page.text,
+        truncated,
+        controls,
+        scroll: (view.scroll_y() * scale, view.document_height() * scale),
+    }
+}
+
 struct Page {
     embedded: Option<u64>,
     view: View,
     lock: Lock,
+    cookies: Arc<Cookies>,
     size: Size,
     full: bool,
     events: bool,
@@ -314,6 +432,10 @@ impl Page {
             child,
             link: Arc::default(),
         };
+        let cookies = Arc::new(Cookies {
+            out: out.clone(),
+            seen: Mutex::default(),
+        });
         let mut services = ViewServices::new(Box::new(lock.clone()));
         services.policy = Some(Arc::new(lock.clone()));
         if !local {
@@ -324,6 +446,7 @@ impl Page {
                         .as_ref()
                         .map(|s| (initial.clone(), container_html(s))),
                 ),
+                cookies.clone(),
             )));
         }
         let engine = Engine::with_font_data(
@@ -333,6 +456,9 @@ impl Page {
                 show_scrollbars: window,
                 system_fonts: !fonts.is_empty(),
                 allow_file_urls: false,
+                // The browser can stop this process, so pages get the larger bounds real sites
+                // need under Boa (docs/SECURITY_MODEL.md, "Script bounds").
+                script_limits: lodestone::ScriptLimits::renderer(),
                 ..Default::default()
             },
             fonts,
@@ -375,12 +501,15 @@ impl Page {
             embedded,
             view,
             lock,
+            cookies,
             size,
             full,
             events,
         })
     }
     fn step(&mut self, (cmd, body): Packet) -> Result<Packet, String> {
+        // Another tab may have changed them.
+        self.cookies.forget();
         // Never reuse the previous window's mailbox on a navigation.
         // Leave the broker's tuple and synthetic ancestor chain unchanged.
         if let Some(token) = self.embedded
@@ -494,6 +623,22 @@ impl Page {
                     return Err("no proxy".into());
                 };
                 return Ok((Message::Letters { loaded, mail }, vec![]));
+            }
+            Message::Read { whole } if self.embedded.is_none() => {
+                return Ok((Message::Content, content(&mut self.view, whole).to_bytes()));
+            }
+            Message::Reveal(i) if self.embedded.is_none() => {
+                let i = usize::from(i);
+                let scale = self.view.effective_scale();
+                let point = if self.view.reveal_control(i) {
+                    self.view.control_point(i)
+                } else {
+                    None
+                };
+                return Ok((
+                    Message::Point(point.map(|(x, y)| (x * scale, y * scale))),
+                    vec![],
+                ));
             }
             Message::Tick => {}
             Message::Resize(size) => {
@@ -695,8 +840,8 @@ pub(super) fn serve() -> io::Result<()> {
                 .recv()
                 .map_err(|_| io::Error::other("view failed"))?
             {
-                Out::Load(m, tx) => {
-                    send(&mut output, &m, &[])?;
+                Out::Load(m, body, tx) => {
+                    send(&mut output, &m, &body)?;
                     let _ = tx.send(receive(&mut input)?);
                 }
                 Out::Reply((m, data)) => {
