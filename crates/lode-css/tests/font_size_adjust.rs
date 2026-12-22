@@ -87,8 +87,8 @@ fn invalid_values_are_dropped() {
         "50%",
         "0.5px",
         "ch-height 0.5",
-        "ic-width 0.5",
-        "from-font",
+        "ic-width -1",
+        "from-font 0.5",
         "calc(0.5px)",
         "ex-height",
         "ex-height 0.5 0.6",
@@ -159,13 +159,15 @@ fn supports_reports_the_supported_forms() {
         "(font-size-adjust: 0.5)",
         "(font-size-adjust: ex-height 0.5)",
         "(font-size-adjust: var(--x))",
+        "(font-size-adjust: from-font)",
+        "(font-size-adjust: cap-height from-font)",
+        "(font-size-adjust: ic-height 0.5)",
         "(font-kerning: auto)",
         "(font-kerning: none)",
     ] {
         assert_eq!(width(q), LengthPercentageAuto::Px(2.0), "{q}");
     }
     for q in [
-        "(font-size-adjust: from-font)",
         "(font-size-adjust: ch-height 0.5)",
         "(font-size-adjust: -0.5)",
         "(font-kerning: business)",
@@ -182,5 +184,36 @@ fn author_stylesheet_rules_apply() {
         Origin::Author,
     );
     assert_eq!(sheet.rule_count(), 2);
-    assert_eq!(sheet.diagnostics().len(), 1, "{:?}", sheet.diagnostics());
+    assert_eq!(sheet.diagnostics().len(), 0, "{:?}", sheet.diagnostics());
+}
+
+#[test]
+fn metric_ratios_compute_before_inheritance() {
+    for metric in ["cap-height", "ch-width", "ic-width", "ic-height"] {
+        let s = one(&format!("font-size-adjust:{metric} calc(1 / 2)"));
+        assert_eq!(
+            computed_property_value(&s, "font-size-adjust", None).unwrap(),
+            format!("{metric} 0.5")
+        );
+    }
+    let mut d = Document::new();
+    let root = d.root();
+    let outer = el(
+        &mut d,
+        root,
+        "div",
+        &[(
+            "style",
+            "font-family:serif;font-size-adjust:ch-width from-font",
+        )],
+    );
+    let inner = el(&mut d, outer, "span", &[("style", "font-family:monospace")]);
+    let st = compute_styles(&d, &[]);
+    assert!(st.uses_font_units());
+    let expected = FontSizeAdjust::Metric(
+        FontAspect::ChWidth,
+        font_unit_ratios(GenericFamily::Serif, 400).ch,
+    );
+    assert_eq!(st.get(outer).unwrap().font_size_adjust, expected);
+    assert_eq!(st.get(inner).unwrap().font_size_adjust, expected);
 }

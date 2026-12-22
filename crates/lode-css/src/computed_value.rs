@@ -1368,6 +1368,8 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("font-size-adjust", |s, _| match s.font_size_adjust {
         crate::FontSizeAdjust::None => "none".into(),
         crate::FontSizeAdjust::ExHeight(v) => scalar(v),
+        crate::FontSizeAdjust::Metric(m, v) => format!("{}{}", m.prefix(), scalar(v)),
+        crate::FontSizeAdjust::FromFont(m) => format!("{}from-font", m.prefix()),
     }),
     ("font-style", |s, _| match s.font_style {
         FontStyle::Normal => "normal".into(),
@@ -1549,7 +1551,8 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     }),
     ("line-clamp", |s, _| {
         if s.line_clamp_auto {
-            "auto".into()
+            s.line_clamp
+                .map_or_else(|| "auto".into(), |n| format!("{n} auto"))
         } else {
             s.line_clamp
                 .map_or_else(|| "none".into(), |v| v.to_string())
@@ -2026,6 +2029,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             crate::TextUnderlinePosition::Right => "right",
             crate::TextUnderlinePosition::UnderLeft => "under left",
             crate::TextUnderlinePosition::UnderRight => "under right",
+            crate::TextUnderlinePosition::FromFont => "from-font",
+            crate::TextUnderlinePosition::FromFontLeft => "from-font left",
+            crate::TextUnderlinePosition::FromFontRight => "from-font right",
         }
         .into()
     }),

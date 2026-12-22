@@ -4,7 +4,7 @@
 //! width). Line boxes do not overlap the float area.
 //!
 //! Supported shapes: `inset()` (with an optional rounded corner), `circle()`, `ellipse()`,
-//! `polygon()` (nonzero or even-odd, at most `MAX_SHAPE_POINTS` vertices) and a reference box
+//! `polygon()` (nonzero or even-odd, at most `MAX_SHAPE_POINTS` vertices) and `shape()` contours, or a reference box
 //! without a shape. Image shapes (`url()`) are not supported (invalid values). For a polygon
 //! the fill rule does not change its outer horizontal extent, which is what line shortening
 //! uses. `shape-margin` expands a shape by the Minkowski sum with a circle of its radius
@@ -19,7 +19,7 @@ use lode_css::{
 };
 
 use crate::text_system::finite;
-use crate::{Dimensions, Rect};
+use crate::{Dimensions, Point, Rect};
 
 /// Coordinates and radii are clamped to `±MAX_SHAPE_COORD` px.
 const MAX_SHAPE_COORD: f32 = 1e7;
@@ -55,7 +55,7 @@ enum Kind {
     /// `polygon()`: the vertices in document px and the margin (Minkowski radius) applied
     /// to the shape when it fits inside its reference box.
     Polygon {
-        points: Vec<(f32, f32)>,
+        points: Vec<Vec<(f32, f32)>>,
         margin: f32,
     },
 }
@@ -251,12 +251,27 @@ pub(crate) fn resolve(outside: &ShapeOutside, margin: f32, d: &Dimensions) -> Op
                 .map(|(x, y)| (clamp(left + lp(x, rw)), clamp(top + lp(y, rh))))
                 .collect::<Vec<_>>();
             Kind::Polygon {
+                points: vec![points],
+                margin: 0.0,
+            }
+        }
+        Some(BasicShape::Shape { from, commands, .. }) => {
+            // Each line probes all the edges. Keep the polygon work limit across
+            // all contours, and never connect a move to the preceding contour.
+            let paths = flatten_shape(from, commands, left, top, rw, rh);
+            if paths.iter().map(Vec::len).sum::<usize>() > MAX_SHAPE_POINTS {
+                return None;
+            }
+            let points = paths
+                .into_iter()
+                .map(|path| path.into_iter().map(|p| (p.x, p.y)).collect::<Vec<_>>())
+                .filter(|path| polygon_has_area(path))
+                .collect();
+            Kind::Polygon {
                 points,
                 margin: 0.0,
             }
         }
-        // `shape()` is only valid for `clip-path` (not parsed for `shape-outside`).
-        Some(BasicShape::Shape { .. }) => return None,
     };
     if !kind_has_area(&kind) {
         return None;
@@ -339,8 +354,8 @@ fn kind_inside(kind: &Kind, clip: &Rect) -> bool {
 }
 
 /// The bounding box `(min_x, min_y, max_x, max_y)` of `points`, or `None` when empty.
-fn polygon_bounds(points: &[(f32, f32)]) -> Option<(f32, f32, f32, f32)> {
-    let mut it = points.iter();
+fn polygon_bounds(points: &[Vec<(f32, f32)>]) -> Option<(f32, f32, f32, f32)> {
+    let mut it = points.iter().flatten();
     let &(x0, y0) = it.next()?;
     let (mut min_x, mut max_x, mut min_y, mut max_y) = (x0, x0, y0, y0);
     for &(x, y) in it {
@@ -375,7 +390,13 @@ fn polygon_has_area(points: &[(f32, f32)]) -> bool {
 /// `d` is the distance to the interval `[a, b]`; `fx` is `1` for the right edge and `-1` for
 /// the left edge (the caller negates the result). This is the outer edge of the polygon
 /// dilated by `m` (its Minkowski sum with a circle of radius `m`) over the rows `a..=b`.
-fn max_extent(points: &[(f32, f32)], a: f32, b: f32, m: f32, fx: f32) -> Option<f32> {
+fn max_extent(paths: &[Vec<(f32, f32)>], a: f32, b: f32, m: f32, fx: f32) -> Option<f32> {
+    paths
+        .iter()
+        .filter_map(|path| contour_extent(path, a, b, m, fx))
+        .reduce(f32::max)
+}
+fn contour_extent(points: &[(f32, f32)], a: f32, b: f32, m: f32, fx: f32) -> Option<f32> {
     if points.is_empty() || !(a.is_finite() && b.is_finite() && m.is_finite()) {
         return None;
     }
@@ -525,7 +546,7 @@ fn kind_has_area(kind: &Kind) -> bool {
     match kind {
         Kind::Rect { x0, y0, x1, y1, .. } => x1 > x0 && y1 > y0,
         Kind::Ellipse { rx, ry, .. } => *rx > 0.0 && *ry > 0.0,
-        Kind::Polygon { points, .. } => polygon_has_area(points),
+        Kind::Polygon { points, .. } => points.iter().any(|path| polygon_has_area(path)),
     }
 }
 
@@ -777,7 +798,7 @@ impl FloatShape {
                 e(cy);
             }
             Kind::Polygon { points, .. } => {
-                for p in points {
+                for p in points.iter_mut().flatten() {
                     p.0 = clamp(p.0 + dx);
                     p.1 = clamp(p.1 + dy);
                 }
@@ -789,5 +810,309 @@ impl FloatShape {
         self.clip.height = clamp(self.clip.height);
         e(&mut self.y0);
         e(&mut self.y1);
+    }
+}
+
+/// Most flattened points a `shape()` may produce; later commands add none.
+const MAX_SHAPE_FLATTEN_POINTS: usize = 65536;
+
+/// Resolve CSS shape commands for both exclusion layout and paint, keeping contours separate.
+pub fn flatten_shape(
+    from: &(LengthPercentage, LengthPercentage),
+    commands: &[lode_css::ShapeCommand],
+    left: f32,
+    top: f32,
+    w: f32,
+    h: f32,
+) -> Vec<Vec<Point>> {
+    use lode_css::{ShapeCommand as C, ShapeControlFrom as F};
+    let mut total = 1usize;
+    let abs = |x: &LengthPercentage, y: &LengthPercentage| Point {
+        x: left + lp(x, w),
+        y: top + lp(y, h),
+    };
+    let off = |base: Point, x: &LengthPercentage, y: &LengthPercentage| Point {
+        x: base.x + lp(x, w),
+        y: base.y + lp(y, h),
+    };
+    let mut subpaths: Vec<Vec<Point>> = Vec::new();
+    let mut origin = abs(&from.0, &from.1);
+    origin.x = clamp(origin.x);
+    origin.y = clamp(origin.y);
+    let mut start = origin;
+    let mut current = origin;
+    let mut sub: Vec<Point> = vec![origin];
+    let mut last_control: Option<Point> = None;
+    let push = |sub: &mut Vec<Point>, p: Point, total: &mut usize| {
+        if *total < MAX_SHAPE_FLATTEN_POINTS {
+            sub.push(Point {
+                x: clamp(p.x),
+                y: clamp(p.y),
+            });
+            *total += 1;
+        }
+    };
+    let finish = |sub: &mut Vec<Point>, subpaths: &mut Vec<Vec<Point>>| {
+        if sub.len() >= 2 {
+            subpaths.push(std::mem::take(sub));
+        } else {
+            sub.clear();
+        }
+    };
+    for cmd in commands {
+        if total >= MAX_SHAPE_FLATTEN_POINTS {
+            break;
+        }
+        match cmd {
+            C::Move { to, x, y } => {
+                finish(&mut sub, &mut subpaths);
+                let p = if *to { abs(x, y) } else { off(current, x, y) };
+                start = p;
+                current = p;
+                sub.push(Point {
+                    x: clamp(p.x),
+                    y: clamp(p.y),
+                });
+                total += 1;
+                last_control = None;
+            }
+            C::Line { to, x, y } => {
+                let p = if *to { abs(x, y) } else { off(current, x, y) };
+                push(&mut sub, p, &mut total);
+                current = p;
+                last_control = None;
+            }
+            C::HLine { to, x } => {
+                let p = Point {
+                    x: if *to {
+                        left + lp(x, w)
+                    } else {
+                        current.x + lp(x, w)
+                    },
+                    y: current.y,
+                };
+                push(&mut sub, p, &mut total);
+                current = p;
+                last_control = None;
+            }
+            C::VLine { to, y } => {
+                let p = Point {
+                    x: current.x,
+                    y: if *to {
+                        top + lp(y, h)
+                    } else {
+                        current.y + lp(y, h)
+                    },
+                };
+                push(&mut sub, p, &mut total);
+                current = p;
+                last_control = None;
+            }
+            C::Curve { to, x, y, controls } => {
+                let end = if *to { abs(x, y) } else { off(current, x, y) };
+                let ctrl = |c: &lode_css::ShapeControl| -> Point {
+                    match c.from {
+                        F::Absolute => abs(&c.x, &c.y),
+                        F::FromStart => off(current, &c.x, &c.y),
+                        F::FromOrigin => off(origin, &c.x, &c.y),
+                        F::FromEnd => off(end, &c.x, &c.y),
+                    }
+                };
+                match controls.as_slice() {
+                    [c] => flatten_quad(current, ctrl(c), end, &mut sub, &mut total),
+                    [c1, c2] => {
+                        flatten_cubic(current, ctrl(c1), ctrl(c2), end, &mut sub, &mut total)
+                    }
+                    _ => {}
+                }
+                last_control = controls.last().map(ctrl);
+                current = end;
+            }
+            C::Smooth { to, x, y, control } => {
+                let end = if *to { abs(x, y) } else { off(current, x, y) };
+                let reflected = last_control.map_or(current, |c| Point {
+                    x: 2.0 * current.x - c.x,
+                    y: 2.0 * current.y - c.y,
+                });
+                let ctrl = |c: &lode_css::ShapeControl| -> Point {
+                    match c.from {
+                        F::Absolute => abs(&c.x, &c.y),
+                        F::FromStart => off(current, &c.x, &c.y),
+                        F::FromOrigin => off(origin, &c.x, &c.y),
+                        F::FromEnd => off(end, &c.x, &c.y),
+                    }
+                };
+                if let Some(c) = control {
+                    let c2 = ctrl(c);
+                    flatten_cubic(current, reflected, c2, end, &mut sub, &mut total);
+                    last_control = Some(c2);
+                } else {
+                    flatten_quad(current, reflected, end, &mut sub, &mut total);
+                    last_control = Some(reflected);
+                }
+                current = end;
+            }
+            C::Arc {
+                to,
+                x,
+                y,
+                rx,
+                ry,
+                clockwise,
+                large,
+                rotate,
+            } => {
+                let end = if *to { abs(x, y) } else { off(current, x, y) };
+                flatten_arc(
+                    current,
+                    end,
+                    lp(rx, w),
+                    lp(ry, h),
+                    *rotate,
+                    *large,
+                    *clockwise,
+                    &mut sub,
+                    &mut total,
+                );
+                current = end;
+                last_control = None;
+            }
+            C::Close => {
+                push(&mut sub, start, &mut total);
+                current = start;
+                finish(&mut sub, &mut subpaths);
+                push(&mut sub, start, &mut total);
+                last_control = None;
+            }
+        }
+    }
+    finish(&mut sub, &mut subpaths);
+    subpaths
+}
+
+fn flatten_quad(p0: Point, p1: Point, p2: Point, sub: &mut Vec<Point>, total: &mut usize) {
+    let n = 24;
+    for i in 1..=n {
+        let t = i as f32 / n as f32;
+        let mt = 1.0 - t;
+        let x = mt * mt * p0.x + 2.0 * mt * t * p1.x + t * t * p2.x;
+        let y = mt * mt * p0.y + 2.0 * mt * t * p1.y + t * t * p2.y;
+        if *total < MAX_SHAPE_FLATTEN_POINTS {
+            sub.push(Point {
+                x: clamp(x),
+                y: clamp(y),
+            });
+            *total += 1;
+        }
+    }
+}
+
+fn flatten_cubic(
+    p0: Point,
+    p1: Point,
+    p2: Point,
+    p3: Point,
+    sub: &mut Vec<Point>,
+    total: &mut usize,
+) {
+    let n = 32;
+    for i in 1..=n {
+        let t = i as f32 / n as f32;
+        let mt = 1.0 - t;
+        let x = mt * mt * mt * p0.x
+            + 3.0 * mt * mt * t * p1.x
+            + 3.0 * mt * t * t * p2.x
+            + t * t * t * p3.x;
+        let y = mt * mt * mt * p0.y
+            + 3.0 * mt * mt * t * p1.y
+            + 3.0 * mt * t * t * p2.y
+            + t * t * t * p3.y;
+        if *total < MAX_SHAPE_FLATTEN_POINTS {
+            sub.push(Point {
+                x: clamp(x),
+                y: clamp(y),
+            });
+            *total += 1;
+        }
+    }
+}
+
+/// Appends the SVG elliptical arc from `p0` to `p1` to `sub` as line segments.
+#[allow(clippy::too_many_arguments)]
+fn flatten_arc(
+    p0: Point,
+    p1: Point,
+    rx: f32,
+    ry: f32,
+    rotate_deg: f32,
+    large: bool,
+    clockwise: bool,
+    sub: &mut Vec<Point>,
+    total: &mut usize,
+) {
+    let push = |sub: &mut Vec<Point>, x: f32, y: f32, total: &mut usize| {
+        if *total < MAX_SHAPE_FLATTEN_POINTS {
+            sub.push(Point {
+                x: clamp(x),
+                y: clamp(y),
+            });
+            *total += 1;
+        }
+    };
+    if (p0.x - p1.x).abs() < f32::EPSILON && (p0.y - p1.y).abs() < f32::EPSILON {
+        return;
+    }
+    let (mut rx, mut ry) = (rx.abs(), ry.abs());
+    if !(rx.is_finite() && ry.is_finite()) || rx == 0.0 || ry == 0.0 {
+        push(sub, p1.x, p1.y, total);
+        return;
+    }
+    let phi = rotate_deg.to_radians();
+    let (sin_phi, cos_phi) = phi.sin_cos();
+    let (dx, dy) = ((p0.x - p1.x) * 0.5, (p0.y - p1.y) * 0.5);
+    let x1p = cos_phi * dx + sin_phi * dy;
+    let y1p = -sin_phi * dx + cos_phi * dy;
+    let lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+    if lambda > 1.0 {
+        let s = lambda.sqrt();
+        rx *= s;
+        ry *= s;
+    }
+    let num = (rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p).max(0.0);
+    let den = rx * rx * y1p * y1p + ry * ry * x1p * x1p;
+    let mut coef = if den > 0.0 { (num / den).sqrt() } else { 0.0 };
+    // SVG sweep flag 1 (clockwise in y-down coordinates) uses the negative sign here.
+    if large == clockwise {
+        coef = -coef;
+    }
+    let cxp = coef * rx * y1p / ry;
+    let cyp = -coef * ry * x1p / rx;
+    let cx = cos_phi * cxp - sin_phi * cyp + (p0.x + p1.x) * 0.5;
+    let cy = sin_phi * cxp + cos_phi * cyp + (p0.y + p1.y) * 0.5;
+    let angle = |ux: f32, uy: f32, vx: f32, vy: f32| -> f32 {
+        let dot = ux * vx + uy * vy;
+        let cross = ux * vy - uy * vx;
+        cross.atan2(dot)
+    };
+    let ux = (x1p - cxp) / rx;
+    let uy = (y1p - cyp) / ry;
+    let vx = (-x1p - cxp) / rx;
+    let vy = (-y1p - cyp) / ry;
+    let theta1 = angle(1.0, 0.0, ux, uy);
+    let mut delta = angle(ux, uy, vx, vy);
+    if clockwise {
+        if delta < 0.0 {
+            delta += std::f32::consts::TAU;
+        }
+    } else if delta > 0.0 {
+        delta -= std::f32::consts::TAU;
+    }
+    let n = ((delta.abs() / (std::f32::consts::PI / 48.0)).ceil() as usize).clamp(1, 256);
+    for i in 1..=n {
+        let a = theta1 + delta * (i as f32 / n as f32);
+        let (sin_a, cos_a) = a.sin_cos();
+        let x = cx + rx * cos_a * cos_phi - ry * sin_a * sin_phi;
+        let y = cy + rx * cos_a * sin_phi + ry * sin_a * cos_phi;
+        push(sub, x, y, total);
     }
 }

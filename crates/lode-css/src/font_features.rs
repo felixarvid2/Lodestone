@@ -11,10 +11,8 @@
 //! in browsers (so `font-variant-position` never synthesizes a superscript or subscript).
 //! `font-size-adjust` scales the used `font-size` (in layout, not here).
 //! `font-variant-emoji: text | emoji` makes layout append VS15 / VS16 to emoji presentation
-//! participating code points before font fallback. The other values of the `font-variant`
-//! shorthand and the other `font-size-adjust` aspect ratios (`ch-height`, `ic-width`, ...) and
-//! `from-font`
-//! are not supported.
+//! participating code points before font fallback. The cascade resolves `from-font` before
+//! inheritance so a fallback family preserves the ratio of the first face.
 
 use crate::tokenizer::Token;
 
@@ -34,8 +32,35 @@ pub enum FontKerning {
     None,
 }
 
-/// `font-size-adjust` (CSS Fonts 5 §7): how the used `font-size` is scaled from the font's
-/// x-height.
+/// The reference metric in CSS Fonts 5 §7.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum FontAspect {
+    ExHeight,
+    CapHeight,
+    ChWidth,
+    IcWidth,
+    IcHeight,
+}
+impl FontAspect {
+    pub(crate) fn prefix(self) -> &'static str {
+        match self {
+            Self::ExHeight => "",
+            Self::CapHeight => "cap-height ",
+            Self::ChWidth => "ch-width ",
+            Self::IcWidth => "ic-width ",
+            Self::IcHeight => "ic-height ",
+        }
+    }
+    pub(crate) fn with_ratio(self, r: f32) -> FontSizeAdjust {
+        if self == Self::ExHeight {
+            FontSizeAdjust::ExHeight(r)
+        } else {
+            FontSizeAdjust::Metric(self, r)
+        }
+    }
+}
+
+/// `font-size-adjust` scales the used size to preserve a chosen aspect ratio.
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub enum FontSizeAdjust {
     /// The initial value: use the specified `font-size` as is.
@@ -44,6 +69,9 @@ pub enum FontSizeAdjust {
     /// The x-height as a fraction of the used size (`<number>` and `ex-height <number>`):
     /// layout scales the specified size so that the face's x-height is this fraction of it.
     ExHeight(f32),
+    Metric(FontAspect, f32),
+    /// Specified only. The computed value contains the ratio.
+    FromFont(FontAspect),
 }
 
 /// `font-variant-emoji` (CSS Fonts 4 §9.3): the default presentation of Emoji Presentation
@@ -297,19 +325,33 @@ pub(crate) fn parse_variation_settings(toks: &[Token]) -> Option<Vec<FontVariati
     Some(out)
 }
 
-/// `none | <number> | ex-height <number>` (`<number>` is non-negative).
+/// Parse an optional metric followed by a nonnegative number or `from-font`.
 pub(crate) fn parse_size_adjust(toks: &[Token]) -> Option<FontSizeAdjust> {
-    let parts = match toks {
+    use FontAspect::*;
+    let (metric, parts) = match toks {
         [Token::Ident(k)] if k.eq_ignore_ascii_case("none") => return Some(FontSizeAdjust::None),
-        [Token::Ident(k), rest @ ..] if k.eq_ignore_ascii_case("ex-height") => rest,
-        _ => toks,
+        [Token::Ident(k), rest @ ..] if !rest.is_empty() => (
+            match k.to_ascii_lowercase().as_str() {
+                "ex-height" => ExHeight,
+                "cap-height" => CapHeight,
+                "ch-width" => ChWidth,
+                "ic-width" => IcWidth,
+                "ic-height" => IcHeight,
+                _ => return None,
+            },
+            rest,
+        ),
+        _ => (ExHeight, toks),
     };
+    if matches!(parts,[Token::Ident(v)] if v.eq_ignore_ascii_case("from-font")) {
+        return Some(FontSizeAdjust::FromFont(metric));
+    }
     let ratio = match parts {
         [Token::Number { value, .. }] if value.is_finite() && *value >= 0.0 => *value as f32,
         [Token::Function(_), ..] => crate::values::parse_calc_number(parts)?.max(0.0),
         _ => return None,
     };
-    Some(FontSizeAdjust::ExHeight(ratio.min(MAX_SIZE_ADJUST)))
+    Some(metric.with_ratio(ratio.min(MAX_SIZE_ADJUST)))
 }
 
 /// Adds one `font-variant-ligatures` keyword `k` (lower-case) to `v`: `none` (turning all

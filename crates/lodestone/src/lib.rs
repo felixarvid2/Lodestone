@@ -2837,24 +2837,44 @@ impl View {
             return;
         };
         page.frame_env.environment = environment;
+        page.images
+            .reselect(&page.document, viewport.style_viewport(), environment);
+        if let Some(host) = page.script.as_mut() {
+            host.environment = environment;
+        }
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(page.author.iter());
-        let mut old = std::mem::replace(&mut page.styles, lode_css::StyledDocument::new(0));
-        (page.styles, page.layout, _, _) = style_and_layout_animated(
-            &page.document,
-            &sheets,
-            &page.fonts.ctx,
-            viewport.style_viewport(),
-            environment,
-            viewport.css_size(),
-            None,
-            (&page.layout_cache, &page.images.by_node),
-            Anim::Live {
-                transitions: &mut page.transitions,
-                now: anim_now,
-                old: &mut old,
-            },
-        );
+        // A newly matching font rule can synchronously register a local face.
+        // Repeat layout only in that case, as on a viewport change.
+        for pass in 0..2 {
+            let mut old = std::mem::replace(&mut page.styles, lode_css::StyledDocument::new(0));
+            (page.styles, page.layout, _, _) = style_and_layout_animated(
+                &page.document,
+                &sheets,
+                &page.fonts.ctx,
+                viewport.style_viewport(),
+                environment,
+                viewport.css_size(),
+                None,
+                (&page.layout_cache, &page.images.by_node),
+                Anim::Live {
+                    transitions: &mut page.transitions,
+                    now: anim_now,
+                    old: &mut old,
+                },
+            );
+            if pass != 0
+                || !page.fonts.update(
+                    &sheets,
+                    viewport.style_viewport(),
+                    &environment,
+                    &page.styles.used_font_families(),
+                )
+            {
+                break;
+            }
+            page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
+        }
         page.refresh_scroll();
         self.counters.restyles += 1;
         self.counters.relayouts += 1;
@@ -2901,8 +2921,11 @@ impl View {
             }
             // `srcset` and `sizes` depend on the size and the pixel ratio: choose again (the
             // layout below uses what the choice gives; a new candidate shows when it arrives).
-            page.images
-                .reselect(&page.document, self.viewport.style_viewport());
+            page.images.reselect(
+                &page.document,
+                self.viewport.style_viewport(),
+                self.environment,
+            );
             page.images.svg_sheets(&page.document, &page.author);
             // Viewport units resolve against the new size, so styles are recomputed first.
             // Values that depend on the viewport may have changed under a transition style:
@@ -2929,6 +2952,7 @@ impl View {
             if page.fonts.update(
                 &sheets,
                 self.viewport.style_viewport(),
+                &self.environment,
                 &page.styles.used_font_families(),
             ) {
                 page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
@@ -4422,6 +4446,7 @@ impl View {
         let parsed = match script.as_mut() {
             Some(host) => {
                 host.document_status = status;
+                host.environment = self.environment;
                 host.set_viewport(self.viewport.style_viewport());
                 host.configure_view(self.hidden, self.max_touch);
                 host.online = self.online;
@@ -4590,7 +4615,7 @@ impl View {
             &url,
             &base,
             self.engine_config.allow_file_urls,
-            self.viewport.style_viewport(),
+            (self.viewport.style_viewport(), self.environment),
             (Some(image_net), referrer_policy),
             self.image_seed.take(),
         );
@@ -4631,6 +4656,7 @@ impl View {
         if fonts.update(
             &sheets,
             self.viewport.style_viewport(),
+            &self.environment,
             &styles.used_font_families(),
         ) {
             layout_cache = lode_layout::LayoutCache::with_block_reuse();
@@ -5301,6 +5327,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             && page.fonts.update(
                 &sheets,
                 env.viewport.style_viewport(),
+                &env.environment,
                 &page.styles.used_font_families(),
             )
         {
@@ -5343,6 +5370,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
         if page.fonts.update(
             &sheets,
             env.viewport.style_viewport(),
+            &env.environment,
             &page.styles.used_font_families(),
         ) {
             page.layout_cache = lode_layout::LayoutCache::with_block_reuse();

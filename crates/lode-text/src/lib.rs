@@ -1295,6 +1295,33 @@ impl FontContext {
         }
     }
 
+    /// The CSS ideographic advance of U+6C34, falling back to one em.
+    pub fn ideographic_advance(&self, font: FontId, size_px: f32, vertical: bool) -> f32 {
+        let size = sanitize_size(size_px);
+        let Some(face) = self.face(font) else {
+            return size;
+        };
+        let Some(id) = face
+            .font
+            .charmap()
+            .map_unicode('水')
+            .filter(|id| id.to_u32() != 0)
+        else {
+            return size;
+        };
+        let metrics = face.font.glyph_metrics();
+        let advance = if vertical {
+            metrics.v_advance(id).abs()
+        } else {
+            metrics.h_advance(id)
+        };
+        if advance.is_finite() && advance > 0. {
+            size * advance / face.units_per_em
+        } else {
+            size
+        }
+    }
+
     /// Advance of the character "0" at `size_px`, in px (the CSS `ch` unit).
     pub fn zero_advance(&self, font: FontId, size_px: f32) -> f32 {
         self.shape(font, size_px, "0").width

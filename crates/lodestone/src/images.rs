@@ -60,7 +60,7 @@
 //! scrolling-driven fetch to defer to).
 //!
 //! # Responsive images
-//! Which URL an `<img>` loads is decided by [`crate::responsive::select`] (`srcset`, `sizes`,
+//! Which URL an `<img>` loads is decided by [`crate::responsive::select_with_environment`] (`srcset`, `sizes`,
 //! `<picture>`): only the chosen URL is looked up, with the density that sets the natural size.
 //! [`PageImages::reselect`] chooses again after a viewport size or scale factor change; an image
 //! whose choice changed keeps its old image until the new one arrives (a failure of the new one
@@ -240,6 +240,7 @@ pub(crate) struct PageImages {
     /// What responsive source selection looks at: the viewport in CSS px and the device pixel
     /// ratio.
     viewport: lode_css::Viewport,
+    environment: lode_css::Environment,
     net: Option<ImageNet>,
     /// Identifies this page's results among those of earlier pages of the view.
     generation: u64,
@@ -315,7 +316,7 @@ pub(crate) fn load(
         document_url,
         base,
         allow_file,
-        viewport,
+        (viewport, lode_css::Environment::default()),
         (net, ReferrerPolicy::Default),
         seed,
     )
@@ -329,7 +330,7 @@ pub(crate) fn load_with_policy(
     document_url: &Url,
     base: &Url,
     allow_file: bool,
-    viewport: lode_css::Viewport,
+    (viewport, environment): (lode_css::Viewport, lode_css::Environment),
     (net, referrer_policy): (Option<ImageNet>, ReferrerPolicy),
     seed: Option<(Url, Option<Arc<DecodedImage>>)>,
 ) -> PageImages {
@@ -355,6 +356,7 @@ pub(crate) fn load_with_policy(
         detached: Vec::new(),
         invalid: HashSet::new(),
         viewport,
+        environment,
         backgrounds: lode_paint::BackgroundImages::default(),
         net,
         generation: next_generation(),
@@ -443,19 +445,25 @@ impl PageImages {
     /// Selects the sources again for a new viewport size or device pixel ratio (see
     /// [`crate::responsive`]) and loads those that changed. An image whose choice changed and
     /// is not there yet keeps showing the old one until the new one arrives. Called by
-    /// `View::resize` and nowhere else, so a choice is never revisited by layout or by an
+    /// viewport or safe-area changes, so a choice is never revisited by layout or by an
     /// arriving image: there is no refetch loop.
-    pub(crate) fn reselect(&mut self, document: &Document, viewport: lode_css::Viewport) {
-        if self.viewport == viewport {
+    pub(crate) fn reselect(
+        &mut self,
+        document: &Document,
+        viewport: lode_css::Viewport,
+        environment: lode_css::Environment,
+    ) {
+        if self.viewport == viewport && self.environment == environment {
             return;
         }
         self.viewport = viewport;
+        self.environment = environment;
         self.sync(document);
     }
 
     /// Brings the images in line with the document after it changed: every connected `<img>`
     /// with a `src` or a usable `srcset` has the image of its current choice (see
-    /// [`crate::responsive::select`]; loaded under the same policy and the same page-wide caps
+    /// [`crate::responsive::select_with_environment`]; loaded under the same policy and the same page-wide caps
     /// as at page build, a known URL reused; a pending one keeps the image it had, or else is
     /// marked as loading), and nodes that are gone, are no longer an `<img>` or have nothing to
     /// load have no entry. Only the chosen URL of an element is looked up.
@@ -525,7 +533,8 @@ impl PageImages {
             if el.name != "img" {
                 continue;
             }
-            let chosen = responsive::select(document, id, self.viewport);
+            let chosen =
+                responsive::select_with_environment(document, id, self.viewport, &self.environment);
             if el.attr("src").is_some() || chosen.is_some() {
                 elements += 1;
             }

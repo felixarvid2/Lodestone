@@ -271,6 +271,7 @@ pub(crate) struct ScriptHost {
     ready: lode_js::dom::ReadyState,
     pub(crate) charset: &'static str,
     viewport: lode_css::Viewport,
+    pub(crate) environment: lode_css::Environment,
     pub(crate) loader: Option<Loader>,
     /// Module graphs and the import map; absent only in unit tests without a page.
     pub(crate) modules: Option<Modules>,
@@ -460,6 +461,7 @@ impl ScriptHost {
             ready: lode_js::dom::ReadyState::Loading,
             charset: "UTF-8",
             viewport: lode_css::Viewport::default(),
+            environment: Default::default(),
             hidden: false,
             max_touch: 0,
             online: true,
@@ -610,9 +612,10 @@ impl ScriptHost {
                     s.split_ascii_whitespace()
                         .any(|t| t.eq_ignore_ascii_case("modulepreload"))
                 })
-                || el
-                    .attr("media")
-                    .is_some_and(|s| !lode_css::MediaCondition::parse(s).matches(self.viewport))
+                || el.attr("media").is_some_and(|s| {
+                    !lode_css::MediaCondition::parse(s)
+                        .matches_with_environment(self.viewport, &self.environment)
+                })
                 || el
                     .attr("type")
                     .is_some_and(|s| !s.is_empty() && !is_javascript_type(s.trim()))

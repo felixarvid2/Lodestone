@@ -238,3 +238,14 @@ fn paint_order_puts_a_thick_stroke_under_or_over_the_fill() {
         "the inherited paint-order keeps the fill on top"
     );
 }
+
+#[test]
+fn stroke_expands_the_shadow_mask() {
+    let plain = render(&page("text-shadow:80px 0 red", "H"), 200, 120);
+    let stroked = render(
+        &page("text-shadow:80px 0 red;-webkit-text-stroke:4px black", "H"),
+        200,
+        120,
+    );
+    assert!(count(&stroked, is_red) > count(&plain, is_red));
+}

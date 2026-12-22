@@ -3052,6 +3052,15 @@ fn compute_element_into(
         font_rules.feature_values,
         font_rules.feature_family_index,
     );
+    if let FontSizeAdjust::FromFont(metric) = s.font_size_adjust {
+        crate::values::note_font_unit();
+        let r = fonts.aspect_ratio(s, metric);
+        s.font_size_adjust = if r.is_finite() && r > 0. {
+            metric.with_ratio(r.min(crate::MAX_SIZE_ADJUST))
+        } else {
+            FontSizeAdjust::None
+        };
+    }
     let ctx = Ctx::with_ratios(fs, rem, vp, unit_ratios(fonts, s)).with_cq(cq);
     s.direction = match act(cascaded, Prop::Direction) {
         Act::Inherit => parent.direction,
@@ -3279,7 +3288,7 @@ fn compute_element_into(
             parent.line_clamp_auto,
         ),
         Act::Value(Value::LineClamp(n, legacy)) => (*n, *legacy, false),
-        Act::Value(Value::LineClampAuto) => (None, false, true),
+        Act::Value(Value::LineClampAuto(n)) => (*n, false, true),
         Act::Initial | Act::Value(_) => (None, false, false),
     };
     s.webkit_box = match act(cascaded, Prop::WebkitBox) {
@@ -5965,12 +5974,12 @@ impl<'a, 'o> Pass<'a, 'o> {
             vp,
             env,
             fonts,
-            registry: Registry::from_sheets(sheets, vp),
+            registry: Registry::from_sheets(sheets, vp, &env),
             sets,
             sibling_index,
             out,
             rem,
-            cq: crate::container::CqState::new(containers, &list.sheets, doc),
+            cq: crate::container::CqState::new(containers, &list.sheets, doc, env),
             budget: MatchBudget::new(
                 MATCH_BUDGET_BASE
                     .saturating_add(MATCH_BUDGET_PER_NODE.saturating_mul(doc.len() as u64)),

@@ -835,8 +835,7 @@ fn vertical_lines_use_the_physical_height_for_breaking() {
 
 #[test]
 fn unsupported_inline_content_stays_horizontal() {
-    // An `inline-block` the module does not support (here with `text-overflow: ellipsis`, which
-    // assumes horizontal coordinates) stays horizontal: the container is laid out horizontally
+    // A relatively positioned inline block stays horizontal. The container is laid out horizontally
     // (as wide as the viewport).
     let mode = WritingMode::VerticalLr;
     let mut d = Doc::new();
@@ -848,7 +847,7 @@ fn unsupported_inline_content_stays_horizontal() {
         ComputedStyle {
             display: Display::InlineBlock,
             writing_mode: mode,
-            text_overflow: lode_css::TextOverflow::Ellipsis,
+            position: lode_css::Position::Relative,
             ..inline()
         },
     );
@@ -1272,6 +1271,9 @@ fn text_underline_position_left_and_right_pick_the_side_in_vertical_text() {
             (TextUnderlinePosition::Under, false, true),
             (TextUnderlinePosition::Left, false, true),
             (TextUnderlinePosition::Right, true, false),
+            (TextUnderlinePosition::FromFont, false, true),
+            (TextUnderlinePosition::FromFontLeft, false, true),
+            (TextUnderlinePosition::FromFontRight, true, false),
         ] {
             let (t, c, _) = vertical_text(mode, "ab", |s| {
                 s.text_decorations = vec![deco_with(true, true, false, pos)];
@@ -1291,15 +1293,22 @@ fn text_underline_position_left_and_right_pick_the_side_in_vertical_text() {
             if underline_right {
                 // On the over (right) side of the baseline, at the text's right edge.
                 assert!(u.y > base, "{mode:?} {pos:?}: {u:?}");
-                assert!(
-                    approx(u.y + u.thickness, left + 19.2),
-                    "{mode:?} {pos:?}: {u:?}"
-                );
+                if pos == TextUnderlinePosition::FromFontRight {
+                    assert!(u.y + u.thickness < left + 19.2);
+                } else {
+                    assert!(
+                        approx(u.y + u.thickness, left + 19.2),
+                        "{mode:?} {pos:?}: {u:?}"
+                    );
+                }
             } else {
                 // On the under (left) side; `left` and `under` align with the text's left
                 // edge, `auto` measures from the baseline.
                 assert!(u.y < base, "{mode:?} {pos:?}: {u:?}");
-                if pos != TextUnderlinePosition::Auto {
+                if matches!(
+                    pos,
+                    TextUnderlinePosition::Left | TextUnderlinePosition::Under
+                ) {
                     // `under` and `left` align with the text's left (under) edge.
                     assert!(
                         approx(u.y + u.thickness, left + 1.2),
@@ -1442,5 +1451,29 @@ fn vertical_align_keywords_keep_their_css2_offsets_in_vertical_writing_modes() {
                 l.fragments.iter().map(|f| f.origin).collect::<Vec<_>>()
             );
         }
+    }
+}
+
+#[test]
+fn markers_follow_vertical_inline_axis_and_clamps_count_columns() {
+    for mode in [WritingMode::VerticalLr, WritingMode::VerticalRl] {
+        let (tree, c, _) = vertical_text(mode, "abcdefghijklmnopqrstuv", |s| {
+            s.text_wrap_mode = lode_css::TextWrapMode::Nowrap;
+            s.overflow_y = lode_css::Overflow::Hidden;
+            s.text_overflow = lode_css::TextOverflow::Ellipsis;
+        });
+        let lines = &get(&tree, c).lines;
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].vertical);
+        let marker = lines[0].fragments.last().unwrap();
+        assert_eq!(&*marker.text, "…");
+        assert!(marker.vertical.is_some() && marker.origin.y > 0.);
+        let (tree, c, _) = vertical_text(mode, "abcde abcde abcde abcde abcde abcde abcde", |s| {
+            s.line_clamp = Some(2)
+        });
+        let lines = &get(&tree, c).lines;
+        assert_eq!(lines.len(), 2);
+        assert!(lines[1].vertical);
+        assert_eq!(&*lines[1].fragments.last().unwrap().text, "…");
     }
 }

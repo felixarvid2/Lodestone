@@ -349,6 +349,21 @@ fn flex_container_is_not_clamped() {
 }
 
 #[test]
+fn combined_clamp_takes_the_first_limit() {
+    for (css, n) in [
+        ("line-clamp:3 auto;max-height:45px", 2),
+        ("line-clamp:auto 2;max-height:70px", 2),
+        ("line-clamp:3 auto", 3),
+        ("line-clamp:3 auto;max-height:5px", 0),
+    ] {
+        let lines = texts("", &page(css), "a");
+        assert_eq!(lines.len(), n, "{css}");
+        if let Some(last) = lines.last() {
+            assert!(last.ends_with('…'), "{last}");
+        }
+    }
+}
+#[test]
 fn line_clamp_auto_clamps_at_the_lines_that_fit_the_max_height() {
     // 50 px holds two 20 px lines; the third does not fit and is dropped.
     let two = page("line-clamp:auto;max-height:50px");

@@ -134,11 +134,11 @@ pub use font_feature_values::{
     MAX_FEATURE_NAME_BYTES, MAX_FEATURE_NAMES, MAX_FONT_FEATURE_VALUES_RULES,
 };
 pub use font_features::{
-    EastAsianVariant, EastAsianWidth, FontFeatureSetting, FontKerning, FontOpticalSizing,
-    FontSizeAdjust, FontVariantEastAsian, FontVariantEmoji, FontVariantLigatures,
-    FontVariantNumeric, FontVariantPosition, FontVariationSetting, MAX_FONT_FEATURES,
-    MAX_FONT_VARIATION_VALUE, MAX_FONT_VARIATIONS, MAX_SIZE_ADJUST, NumericFigure, NumericFraction,
-    NumericSpacing,
+    EastAsianVariant, EastAsianWidth, FontAspect, FontFeatureSetting, FontKerning,
+    FontOpticalSizing, FontSizeAdjust, FontVariantEastAsian, FontVariantEmoji,
+    FontVariantLigatures, FontVariantNumeric, FontVariantPosition, FontVariationSetting,
+    MAX_FONT_FEATURES, MAX_FONT_VARIATION_VALUE, MAX_FONT_VARIATIONS, MAX_SIZE_ADJUST,
+    NumericFigure, NumericFraction, NumericSpacing,
 };
 pub use image_set::{ImageSet, ImageSetOption, MAX_IMAGE_SET_OPTIONS, MAX_IMAGE_SET_TYPE_BYTES};
 pub use properties::{
@@ -150,7 +150,7 @@ pub use restyle::{
     DirtyKind, DirtyRoot, MAX_RESTYLE_ROOTS, RestyleOutcome, changes_form_state, restyle,
     restyle_animated, restyle_animated_with_environment, restyle_with_fonts, roots_from_mutations,
 };
-pub use sizes::{MAX_SIZES_ENTRIES, source_size};
+pub use sizes::{MAX_SIZES_ENTRIES, source_size, source_size_with_environment};
 pub use supports::css_supports;
 pub use text_stroke::{MAX_TEXT_STROKE_WIDTH, PaintOrder, PaintOrderComponent};
 pub use transform::{MAX_TRANSFORM_FUNCTIONS, geometry_transforms};
@@ -2605,8 +2605,7 @@ pub enum TextUnderlineOffset {
     Em(f32),
 }
 
-/// A computed `text-underline-position` (`auto | under | left | right`; `from-font` and the two
-/// keyword combinations such as `under left` are not supported).
+/// A computed `text-underline-position`. The metric and physical side are independent.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum TextUnderlinePosition {
     #[default]
@@ -2621,6 +2620,9 @@ pub enum TextUnderlinePosition {
     Right,
     UnderLeft,
     UnderRight,
+    FromFont,
+    FromFontLeft,
+    FromFontRight,
 }
 
 /// One decoration set by an element, with its colour resolved (`currentcolor` is the colour of
@@ -6203,11 +6205,6 @@ impl Stylesheet {
     /// list and those of all enclosing blocks match). Parents precede their children, so one
     /// pass suffices. An `@container` block counts as applying when its enclosing blocks do:
     /// its own condition depends on the element and is checked by the cascade.
-    pub(crate) fn active_media(&self, viewport: Viewport) -> Vec<bool> {
-        self.active_media_with_env(viewport, &Environment::default())
-    }
-    /// [`Stylesheet::active_media`] with the environment variables `env` that `env()` in the
-    /// media queries resolves against.
     pub(crate) fn active_media_with_env(&self, viewport: Viewport, env: &Environment) -> Vec<bool> {
         let mut active: Vec<bool> = Vec::with_capacity(self.media.len());
         for b in &self.media {
@@ -6295,7 +6292,15 @@ impl Stylesheet {
     /// Page rules whose enclosing media conditions match the screen viewport.
     /// The screen renderer never applies them.
     pub fn matching_page_rules(&self, viewport: Viewport) -> Vec<&PageRule> {
-        let active = self.active_media(viewport);
+        self.matching_page_rules_with_environment(viewport, &Environment::default())
+    }
+    /// Page rules whose enclosing media conditions match the supplied safe area.
+    pub fn matching_page_rules_with_environment(
+        &self,
+        viewport: Viewport,
+        env: &Environment,
+    ) -> Vec<&PageRule> {
+        let active = self.active_media_with_env(viewport, env);
         self.pages
             .iter()
             .filter(|r| {
@@ -6847,6 +6852,29 @@ pub fn snap_line_width(width: f32, scale: f32) -> f32 {
 /// Where the cascade gets the metrics behind `ch` and `ex` (this crate has no font code; the
 /// embedder implements this on its text system).
 pub trait FontMetricsSource {
+    /// Reference fraction for `font-size-adjust: from-font`. Embedders with
+    /// outlines override the cap height and ideographic fallback estimates.
+    fn aspect_ratio(&self, style: &ComputedStyle, metric: FontAspect) -> f32 {
+        match metric {
+            FontAspect::CapHeight => 0.7,
+            FontAspect::IcWidth | FontAspect::IcHeight => 1.,
+            _ => {
+                let ratios = self
+                    .unit_ratios(
+                        style.font_family,
+                        &style.font_family_names,
+                        style.font_weight,
+                        style.font_style != FontStyle::Normal,
+                    )
+                    .unwrap_or_else(|| font_unit_ratios(style.font_family, style.font_weight));
+                if metric == FontAspect::ExHeight {
+                    ratios.ex
+                } else {
+                    ratios.ch
+                }
+            }
+        }
+    }
     /// `ch` (advance of "0") and `ex` (x-height) as parts of the font size, for the face the
     /// text system picks for these named families (before the first generic keyword), the
     /// generic family, weight and style. `None` when it has no better answer than the bundled

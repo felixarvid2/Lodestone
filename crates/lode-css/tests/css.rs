@@ -6713,9 +6713,12 @@ fn clip_path_shape_computes_and_serializes() {
 }
 
 #[test]
-fn clip_path_shape_rejects_shape_outside() {
-    let s = one("shape-outside: shape(from 0 0, line by 1px 1px, close)");
-    assert!(s.shape_outside.is_none());
+fn shape_outside_serializes_shape_commands() {
+    let s = one("shape-outside: shape(from 0 0, line by 1em 1px, close) content-box");
+    assert_eq!(
+        lode_css::computed_property_value(&s, "shape-outside", None).unwrap(),
+        "shape(from 0px 0px, line by 16px 1px, close) content-box"
+    );
 }
 
 // ------------------------------------------------------------------------ shape-outside
@@ -7482,7 +7485,8 @@ fn invalid_underline_offset_and_position_drop_the_declaration() {
     }
     for v in [
         "",
-        "from-font",
+        "from-font under",
+        "from-font from-font",
         "under under",
         "left auto",
         "right right",
@@ -7511,6 +7515,9 @@ fn invalid_underline_offset_and_position_drop_the_declaration() {
         ("LEFT", TextUnderlinePosition::Left),
         ("right", TextUnderlinePosition::Right),
         ("Right", TextUnderlinePosition::Right),
+        ("from-font", TextUnderlinePosition::FromFont),
+        ("left from-font", TextUnderlinePosition::FromFontLeft),
+        ("from-font right", TextUnderlinePosition::FromFontRight),
     ] {
         assert_eq!(
             one(&format!("text-underline-position: {v}")).text_underline_position,
@@ -8511,9 +8518,18 @@ fn calc_in_gradient_positions() {
             y_px: -30.0,
         }
     );
-    // Only the one- and two-value forms take calc(); a calc() with a number is invalid.
+    let g = gradients(
+        "background-image:radial-gradient(circle at bottom calc(20% + 3px) right calc(1em + 2px),red,blue)",
+    );
+    let GradientKind::Radial { center, .. } = &g[0].kind else {
+        panic!()
+    };
+    assert_eq!(
+        (center.x_percent, center.x_px, center.y_percent, center.y_px),
+        (100., -18., 80., -3.)
+    );
     for bad in [
-        "radial-gradient(circle at right calc(10px) top, red, blue)",
+        "radial-gradient(circle at center calc(10px) top, red, blue)",
         "radial-gradient(circle at calc(1) 10px, red, blue)",
         "radial-gradient(circle at calc(1px +) 10px, red, blue)",
     ] {

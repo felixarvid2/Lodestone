@@ -28,10 +28,18 @@ const INITIAL_FONT_SIZE: f32 = 16.0;
 /// The source size of a `sizes` attribute value against `viewport`, in CSS px: always finite
 /// and not negative.
 pub fn source_size(text: &str, viewport: Viewport) -> f32 {
+    source_size_with_environment(text, viewport, &crate::Environment::default())
+}
+/// Evaluate responsive-image source sizes using the document's environment.
+pub fn source_size_with_environment(
+    text: &str,
+    viewport: Viewport,
+    env: &crate::Environment,
+) -> f32 {
     let toks = tokenize(text);
     let ctx = Ctx::new(INITIAL_FONT_SIZE, INITIAL_FONT_SIZE, viewport);
     for entry in split_entries(&toks).into_iter().take(MAX_SIZES_ENTRIES) {
-        if let Some(size) = evaluate_entry(entry, viewport, &ctx) {
+        if let Some(size) = evaluate_entry(entry, viewport, &ctx, env) {
             return size;
         }
     }
@@ -103,7 +111,12 @@ fn components(toks: &[Token]) -> Vec<(usize, usize)> {
 }
 
 /// The size of one entry if it is valid and its condition matches.
-fn evaluate_entry(entry: &[Token], vp: Viewport, ctx: &Ctx) -> Option<f32> {
+fn evaluate_entry(
+    entry: &[Token],
+    vp: Viewport,
+    ctx: &Ctx,
+    env: &crate::Environment,
+) -> Option<f32> {
     let comps = components(entry);
     let &(vs, ve) = comps.last()?;
     let size = length_px(&entry[vs..ve], ctx)?;
@@ -124,7 +137,7 @@ fn evaluate_entry(entry: &[Token], vp: Viewport, ctx: &Ctx) -> Option<f32> {
         return None;
     }
     let list = parse_media_query_list(&entry[..vs]).ok()?;
-    list.matches(vp).then_some(size)
+    list.matches_with_env(vp, env).then_some(size)
 }
 
 fn without_ws(toks: &[Token]) -> Vec<Token> {

@@ -231,7 +231,8 @@ pub(crate) fn parse_position_axis(toks: &[Token], horizontal: bool) -> Option<Ve
     layers_of(toks)?
         .into_iter()
         .map(|l| {
-            if l.len() > 2 {
+            let count = crate::values::components(l)?.len();
+            if count > 2 {
                 return None;
             }
             // Keywords of the other axis do not belong here.
@@ -245,7 +246,7 @@ pub(crate) fn parse_position_axis(toks: &[Token], horizontal: bool) -> Option<Ve
             let mut padded: Vec<Token> = Vec::new();
             if horizontal {
                 padded.extend_from_slice(l);
-                if l.len() == 2 {
+                if count == 2 {
                     padded.push(center);
                 }
             } else {
