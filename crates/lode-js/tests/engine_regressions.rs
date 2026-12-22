@@ -548,3 +548,15 @@ fn nested_arrow_functions_share_the_this_of_their_method() {
         }
     });
 }
+
+/// Discord's main script has such a pattern; QuickJS stops at 254 groups.
+#[test]
+fn a_regular_expression_may_have_hundreds_of_groups() {
+    assert_eq!(
+        text(
+            "const m = new RegExp('(a)'.repeat(400) + '(b)\\\\401').exec('a'.repeat(400) + 'bb'); \
+             [m.length, m[400], m[401]].join()"
+        ),
+        "402,a,b"
+    );
+}
