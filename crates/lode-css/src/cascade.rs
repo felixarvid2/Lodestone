@@ -1311,6 +1311,7 @@ fn linear(l: &Lin, ctx: &Ctx) -> Linear {
     }
     let (fs, rem) = (f64::from(ctx.font_size), f64::from(ctx.rem));
     let (vw, vh) = (f64::from(ctx.vw), f64::from(ctx.vh));
+    let (cqi, cqb) = (f64::from(ctx.cqi), f64::from(ctx.cqb));
     let (cqw, cqh) = (f64::from(ctx.cqw), f64::from(ctx.cqh));
     let px = l.px
         + l.em * fs
@@ -1320,8 +1321,10 @@ fn linear(l: &Lin, ctx: &Ctx) -> Linear {
         + (l.vw * vw + l.vh * vh + l.vmin * vw.min(vh) + l.vmax * vw.max(vh)) / 100.0
         + l.cqw * cqw
         + l.cqh * cqh
-        + l.cqmin * cqw.min(cqh)
-        + l.cqmax * cqw.max(cqh);
+        + l.cqi * cqi
+        + l.cqb * cqb
+        + l.cqmin * cqi.min(cqb)
+        + l.cqmax * cqi.max(cqb);
     Linear {
         px: clamp_length(px as f32),
         percent: clamp_length(l.pct as f32),
@@ -1781,6 +1784,7 @@ fn track_list(a: Act<'_>, inherited: &[TrackSize], ctx: &Ctx) -> Vec<TrackSize> 
 fn track_size(t: &SpecTrack, ctx: &Ctx) -> TrackSize {
     let breadth = |b: &SpecBreadth| match b {
         SpecBreadth::Length(lp) => TrackBreadth::Length(resolve_lp(lp, ctx)),
+        SpecBreadth::FitContent(lp) => TrackBreadth::FitContent(resolve_lp(lp, ctx)),
         SpecBreadth::Fr(f) => TrackBreadth::Fr(clamp_non_negative(*f)),
         SpecBreadth::MinContent => TrackBreadth::MinContent,
         SpecBreadth::MaxContent => TrackBreadth::MaxContent,
@@ -1893,6 +1897,14 @@ fn length_lin(l: Length) -> Lin {
         },
         Length::Cqh(v) => Lin {
             cqh: f(v),
+            ..Lin::default()
+        },
+        Length::Cqi(v) => Lin {
+            cqi: f(v),
+            ..Lin::default()
+        },
+        Length::Cqb(v) => Lin {
+            cqb: f(v),
             ..Lin::default()
         },
         Length::Cqmin(v) => Lin {
@@ -2905,6 +2917,12 @@ fn compute_element_into(
         Act::Value(Value::FontSynthesis(v)) => *v,
         Act::Value(_) => parent.font_synthesis_small_caps,
     };
+    s.font_synthesis_position = match act(cascaded, Prop::FontSynthesisPosition) {
+        Act::Inherit => parent.font_synthesis_position,
+        Act::Initial => true,
+        Act::Value(Value::FontSynthesis(v)) => *v,
+        Act::Value(_) => parent.font_synthesis_position,
+    };
     (s.font_family, s.font_family_names) = match act(cascaded, Prop::FontFamily) {
         Act::Inherit => (parent.font_family, parent.font_family_names.clone()),
         Act::Initial => {
@@ -2922,6 +2940,16 @@ fn compute_element_into(
         font_rules.feature_values,
         font_rules.feature_family_index,
     );
+    s.resolve_variant_fallbacks(fonts);
+    if let FontSizeAdjust::FromFont(metric) = s.font_size_adjust {
+        crate::values::note_font_unit();
+        let r = fonts.aspect_ratio(s, metric);
+        s.font_size_adjust = if r.is_finite() && r > 0. {
+            metric.with_ratio(r.min(crate::MAX_SIZE_ADJUST))
+        } else {
+            FontSizeAdjust::None
+        };
+    }
     let ctx = Ctx::with_ratios(fs, rem, vp, unit_ratios(fonts, s)).with_cq(cq);
     s.direction = match act(cascaded, Prop::Direction) {
         Act::Inherit => parent.direction,
@@ -2973,10 +3001,15 @@ fn compute_element_into(
     // `match-parent` (CSS Text 3 §6.1) computes to the parent's value, with `start` / `end`
     // flipped when the element's `direction` differs from the parent's.
     let flipped = s.direction != parent.direction;
+    s.text_align_char = match act(cascaded, Prop::TextAlign) {
+        Act::Inherit | Act::Value(Value::TextAlignMatchParent) => parent.text_align_char,
+        Act::Value(Value::TextAlignChar(c, _)) => Some(*c),
+        _ => None,
+    };
     s.text_align = match act(cascaded, Prop::TextAlign) {
         Act::Inherit => parent.text_align,
         Act::Initial => ComputedStyle::default().text_align,
-        Act::Value(Value::TextAlign(v)) => *v,
+        Act::Value(Value::TextAlign(v) | Value::TextAlignChar(_, v)) => *v,
         Act::Value(Value::TextAlignMatchParent) => match (parent.text_align, flipped) {
             (TextAlign::Start, true) => TextAlign::End,
             (TextAlign::End, true) => TextAlign::Start,
@@ -3142,15 +3175,21 @@ fn compute_element_into(
         Act::Value(Value::TextBoxEdge(v)) => *v,
         Act::Value(_) => parent.text_box_edge,
     };
-    (s.line_clamp, s.line_clamp_legacy, s.line_clamp_auto) = match act(cascaded, Prop::LineClamp) {
+    (
+        s.line_clamp,
+        s.line_clamp_legacy,
+        s.line_clamp_auto,
+        s.block_ellipsis,
+    ) = match act(cascaded, Prop::LineClamp) {
         Act::Inherit => (
             parent.line_clamp,
             parent.line_clamp_legacy,
             parent.line_clamp_auto,
+            parent.block_ellipsis.clone(),
         ),
-        Act::Value(Value::LineClamp(n, legacy)) => (*n, *legacy, false),
-        Act::Value(Value::LineClampAuto(n)) => (*n, false, true),
-        Act::Initial | Act::Value(_) => (None, false, false),
+        Act::Value(Value::LineClamp(n, legacy, marker)) => (*n, *legacy, false, marker.clone()),
+        Act::Value(Value::LineClampAuto(n, marker)) => (*n, false, true, marker.clone()),
+        Act::Initial | Act::Value(_) => (None, false, false, crate::TextOverflowSide::Ellipsis),
     };
     s.webkit_box = match act(cascaded, Prop::WebkitBox) {
         Act::Inherit => parent.webkit_box,
@@ -3571,6 +3610,7 @@ fn compute_element_into(
     s.flex_basis = match act(cascaded, Prop::FlexBasis) {
         Act::Inherit => parent.flex_basis.clone(),
         Act::Initial => FlexBasis::Auto,
+        Act::Value(Value::Size(k)) => FlexBasis::Intrinsic(resolve_size_kw(k, &ctx)),
         Act::Value(Value::FlexBasis(None)) => FlexBasis::Content,
         Act::Value(Value::FlexBasis(Some(v))) => match resolve_lpa(v, &ctx) {
             LengthPercentageAuto::Auto
@@ -4545,7 +4585,7 @@ fn content_cost(i: &crate::ContentItem) -> usize {
 /// The properties that apply to `::marker` (CSS Pseudo-Elements 4 §4.4, CSS Lists 3 §3.1) among
 /// the supported ones. `direction` and `unicode-bidi` are not supported properties. Custom
 /// properties always apply.
-const MARKER_PROPS: [Prop; 41] = [
+const MARKER_PROPS: [Prop; 42] = [
     Prop::Display,
     Prop::Color,
     Prop::FontSize,
@@ -4567,6 +4607,7 @@ const MARKER_PROPS: [Prop; 41] = [
     Prop::FontSynthesisWeight,
     Prop::FontSynthesisStyle,
     Prop::FontSynthesisSmallCaps,
+    Prop::FontSynthesisPosition,
     Prop::FontFamily,
     Prop::WhiteSpaceCollapse,
     Prop::TextWrapMode,
@@ -4606,7 +4647,7 @@ fn restrict_marker_display(pc: &mut Cascaded) {
 /// `text-decoration`, `text-decoration-skip-ink`, `text-shadow`, `vertical-align`,
 /// `text-transform`, `line-height`, `letter-spacing`, `word-spacing`, `initial-letter` and
 /// `float` (CSS Pseudo-Elements 4 §2.2; a floated letter becomes a block-level float).
-pub(crate) const FIRST_LETTER_PROPS: [Prop; 68] = [
+pub(crate) const FIRST_LETTER_PROPS: [Prop; 69] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -4625,6 +4666,7 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 68] = [
     Prop::FontSynthesisWeight,
     Prop::FontSynthesisStyle,
     Prop::FontSynthesisSmallCaps,
+    Prop::FontSynthesisPosition,
     Prop::FontFamily,
     Prop::LineHeight,
     Prop::TextTransform,
@@ -4680,7 +4722,7 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 68] = [
 /// The properties that apply to `::placeholder` (CSS Pseudo-Elements 4 §3.4) among the supported
 /// ones: `color`, the font properties and `opacity`. Browsers also accept some other text and
 /// background properties; those are ignored here. Custom properties always apply.
-const PLACEHOLDER_PROPS: [Prop; 20] = [
+const PLACEHOLDER_PROPS: [Prop; 21] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -4699,6 +4741,7 @@ const PLACEHOLDER_PROPS: [Prop; 20] = [
     Prop::FontSynthesisWeight,
     Prop::FontSynthesisStyle,
     Prop::FontSynthesisSmallCaps,
+    Prop::FontSynthesisPosition,
     Prop::FontFamily,
     Prop::Opacity,
 ];
@@ -4709,7 +4752,7 @@ const PLACEHOLDER_PROPS: [Prop; 20] = [
 /// `line-height` and `text-shadow`. The
 /// other background properties and `vertical-align` are not supported on the first line
 /// (the first-line wrapper paints a background colour only), so they are ignored there.
-pub(crate) const FIRST_LINE_PROPS: [Prop; 31] = [
+pub(crate) const FIRST_LINE_PROPS: [Prop; 32] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -4728,6 +4771,7 @@ pub(crate) const FIRST_LINE_PROPS: [Prop; 31] = [
     Prop::FontSynthesisWeight,
     Prop::FontSynthesisStyle,
     Prop::FontSynthesisSmallCaps,
+    Prop::FontSynthesisPosition,
     Prop::FontFamily,
     Prop::LineHeight,
     Prop::TextTransform,

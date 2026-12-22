@@ -23,9 +23,8 @@
 //! `border-{start,end}-{start,end}-radius`, `overflow-{inline,block}`,
 //! `overscroll-behavior-{inline,block}` and
 //! `[min-|max-]{inline,block}-size` and `contain-intrinsic-{inline,block}-size`. A two-value
-//! shorthand (`margin-inline: 1px 2px`) is split into its components before `var()`
-//! substitution, so a `var()` that expands to two values inside such a shorthand is invalid at
-//! computed-value time.
+//! shorthand that depends on a substitution keeps its entire token list until computed-value
+//! time. Both components must then pass the same physical longhand grammar.
 //!
 //! A corner names one position on each axis (`border-start-start-radius` is the corner at the
 //! block-start and the inline-start side), so it is one physical `border-*-radius` per flow.
@@ -69,6 +68,7 @@ pub(crate) struct Sub {
     /// For a logical size: whether its value is on the block axis (`stretch` is valid only
     /// there, whichever physical property it maps to).
     pub size_axis: Option<bool>,
+    pub pair_end: Option<bool>,
 }
 
 fn map<F: Fn(WritingMode, Direction) -> String>(
@@ -80,6 +80,7 @@ fn map<F: Fn(WritingMode, Direction) -> String>(
         names: FLOW_ORDER.map(|(m, d)| f(m, d)),
         toks: toks.to_vec(),
         size_axis,
+        pair_end: None,
     }
 }
 
@@ -265,6 +266,13 @@ pub(crate) fn expand(name: &str, toks: &[Token]) -> Option<Result<Vec<Sub>, Stri
     // or two values (start, end).
     if base == "border" && suffix.is_empty() {
         return Some(Ok(vec![side_sub(false, toks), side_sub(true, toks)]));
+    }
+    if crate::custom::contains_substitution(toks) {
+        let mut start = side_sub(false, toks);
+        let mut end = side_sub(true, toks);
+        start.pair_end = Some(false);
+        end.pair_end = Some(true);
+        return Some(Ok(vec![start, end]));
     }
     let Some(parts) = components(toks) else {
         return Some(Err(format!("invalid value for `{name}`")));

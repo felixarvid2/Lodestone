@@ -1044,6 +1044,21 @@ impl FontContext {
         }
         self.faces.get(self.face_index(font)).map(FaceRef::Bundled)
     }
+    /// The OpenType feature records are sorted by tag. Binary search keeps even a large
+    /// downloaded GSUB table logarithmic per query. Malformed or absent tables give no match.
+    pub fn has_substitution(&self, font: FontId, tag: [u8; 4]) -> bool {
+        use skrifa::raw::TableProvider;
+        let Some(face) = self.face(font) else {
+            return false;
+        };
+        let Ok(features) = face.font.tables().gsub().and_then(|g| g.feature_list()) else {
+            return false;
+        };
+        features
+            .feature_records()
+            .binary_search_by_key(&skrifa::Tag::new(&tag), |record| record.feature_tag())
+            .is_ok()
+    }
 
     /// The regular face a synthetic bold id is made from.
     fn synthetic_base(&self, font: FontId) -> Option<usize> {
@@ -1292,6 +1307,33 @@ impl FontContext {
         match top {
             Some(y) if y.is_finite() && y < 0.0 && -y <= 2.0 * size => -y,
             _ => 0.7 * size,
+        }
+    }
+
+    /// The CSS ideographic advance of U+6C34, falling back to one em.
+    pub fn ideographic_advance(&self, font: FontId, size_px: f32, vertical: bool) -> f32 {
+        let size = sanitize_size(size_px);
+        let Some(face) = self.face(font) else {
+            return size;
+        };
+        let Some(id) = face
+            .font
+            .charmap()
+            .map_unicode('水')
+            .filter(|id| id.to_u32() != 0)
+        else {
+            return size;
+        };
+        let metrics = face.font.glyph_metrics();
+        let advance = if vertical {
+            metrics.v_advance(id).abs()
+        } else {
+            metrics.h_advance(id)
+        };
+        if advance.is_finite() && advance > 0. {
+            size * advance / face.units_per_em
+        } else {
+            size
         }
     }
 

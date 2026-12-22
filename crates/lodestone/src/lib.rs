@@ -2770,6 +2770,7 @@ impl View {
     fn set_environment(&mut self, next: lode_css::Environment) {
         let sane = |v: f32| if v.is_finite() && v > 0.0 { v } else { 0.0 };
         let next = lode_css::Environment {
+            scripting: self.environment.scripting,
             safe_area_inset_top: sane(next.safe_area_inset_top),
             safe_area_inset_right: sane(next.safe_area_inset_right),
             safe_area_inset_bottom: sane(next.safe_area_inset_bottom),
@@ -4401,6 +4402,7 @@ impl View {
         // Scripts run while the page is parsed (HTML only; an XHTML document runs none).
         let mut script = (self.engine_config.scripting && !xml)
             .then(|| script::ScriptHost::new(header_csp.clone()));
+        self.environment.scripting = script.is_some();
         let window = script.is_some().then(|| {
             windows::WindowTree::register(&self.windows, None, (origin.clone(), url.clone()))
         });

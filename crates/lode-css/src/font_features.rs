@@ -7,14 +7,12 @@
 //! resolved features join the list too.
 //!
 //! They are inherited. Layout hands [`ComputedStyle::font_features`] to the shaper, which
-//! applies the features to the whole text of a run. A feature the face lacks has no effect, as
-//! in browsers (so `font-variant-position` never synthesizes a superscript or subscript).
+//! applies the features to the whole text of a run. Missing position features fall back to
+//! synthesizing a shifted run when the corresponding synthesis longhand allows it.
 //! `font-size-adjust` scales the used `font-size` (in layout, not here).
 //! `font-variant-emoji: text | emoji` makes layout append VS15 / VS16 to emoji presentation
-//! participating code points before font fallback. The other values of the `font-variant`
-//! shorthand and the other `font-size-adjust` aspect ratios (`ch-height`, `ic-width`, ...) and
-//! `from-font`
-//! are not supported.
+//! participating code points before font fallback. The cascade resolves `from-font` before
+//! inheritance so a fallback family preserves the ratio of the first face.
 
 use crate::tokenizer::Token;
 
@@ -34,8 +32,35 @@ pub enum FontKerning {
     None,
 }
 
-/// `font-size-adjust` (CSS Fonts 5 §7): how the used `font-size` is scaled from the font's
-/// x-height.
+/// The reference metric in CSS Fonts 5 §7.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum FontAspect {
+    ExHeight,
+    CapHeight,
+    ChWidth,
+    IcWidth,
+    IcHeight,
+}
+impl FontAspect {
+    pub(crate) fn prefix(self) -> &'static str {
+        match self {
+            Self::ExHeight => "",
+            Self::CapHeight => "cap-height ",
+            Self::ChWidth => "ch-width ",
+            Self::IcWidth => "ic-width ",
+            Self::IcHeight => "ic-height ",
+        }
+    }
+    pub(crate) fn with_ratio(self, r: f32) -> FontSizeAdjust {
+        if self == Self::ExHeight {
+            FontSizeAdjust::ExHeight(r)
+        } else {
+            FontSizeAdjust::Metric(self, r)
+        }
+    }
+}
+
+/// `font-size-adjust` scales the used size to preserve a chosen aspect ratio.
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub enum FontSizeAdjust {
     /// The initial value: use the specified `font-size` as is.
@@ -44,6 +69,9 @@ pub enum FontSizeAdjust {
     /// The x-height as a fraction of the used size (`<number>` and `ex-height <number>`):
     /// layout scales the specified size so that the face's x-height is this fraction of it.
     ExHeight(f32),
+    Metric(FontAspect, f32),
+    /// Specified only. The computed value contains the ratio.
+    FromFont(FontAspect),
 }
 
 /// `font-variant-emoji` (CSS Fonts 4 §9.3): the default presentation of Emoji Presentation
@@ -297,19 +325,33 @@ pub(crate) fn parse_variation_settings(toks: &[Token]) -> Option<Vec<FontVariati
     Some(out)
 }
 
-/// `none | <number> | ex-height <number>` (`<number>` is non-negative).
+/// Parse an optional metric followed by a nonnegative number or `from-font`.
 pub(crate) fn parse_size_adjust(toks: &[Token]) -> Option<FontSizeAdjust> {
-    let parts = match toks {
+    use FontAspect::*;
+    let (metric, parts) = match toks {
         [Token::Ident(k)] if k.eq_ignore_ascii_case("none") => return Some(FontSizeAdjust::None),
-        [Token::Ident(k), rest @ ..] if k.eq_ignore_ascii_case("ex-height") => rest,
-        _ => toks,
+        [Token::Ident(k), rest @ ..] if !rest.is_empty() => (
+            match k.to_ascii_lowercase().as_str() {
+                "ex-height" => ExHeight,
+                "cap-height" => CapHeight,
+                "ch-width" => ChWidth,
+                "ic-width" => IcWidth,
+                "ic-height" => IcHeight,
+                _ => return None,
+            },
+            rest,
+        ),
+        _ => (ExHeight, toks),
     };
+    if matches!(parts,[Token::Ident(v)] if v.eq_ignore_ascii_case("from-font")) {
+        return Some(FontSizeAdjust::FromFont(metric));
+    }
     let ratio = match parts {
         [Token::Number { value, .. }] if value.is_finite() && *value >= 0.0 => *value as f32,
         [Token::Function(_), ..] => crate::values::parse_calc_number(parts)?.max(0.0),
         _ => return None,
     };
-    Some(FontSizeAdjust::ExHeight(ratio.min(MAX_SIZE_ADJUST)))
+    Some(metric.with_ratio(ratio.min(MAX_SIZE_ADJUST)))
 }
 
 /// Adds one `font-variant-ligatures` keyword `k` (lower-case) to `v`: `none` (turning all
@@ -479,7 +521,7 @@ impl crate::ComputedStyle {
             FontKerning::None => push(b"kern", false),
         }
         use crate::FontVariantCaps as Caps;
-        match self.font_variant_caps {
+        match self.native_caps.unwrap_or(self.font_variant_caps) {
             Caps::PetiteCaps => push(b"pcap", true),
             Caps::AllPetiteCaps => {
                 push(b"pcap", true);
@@ -487,7 +529,12 @@ impl crate::ComputedStyle {
             }
             Caps::Unicase => push(b"unic", true),
             Caps::TitlingCaps => push(b"titl", true),
-            // These are synthesized by layout.
+            Caps::SmallCaps | Caps::AllSmallCaps if self.native_caps.is_some() => {
+                push(b"smcp", true);
+                if self.native_caps == Some(Caps::AllSmallCaps) {
+                    push(b"c2sc", true);
+                }
+            }
             Caps::Normal | Caps::SmallCaps | Caps::AllSmallCaps => {}
         }
         let l = self.font_variant_ligatures;
@@ -553,4 +600,55 @@ impl crate::ComputedStyle {
         out.extend(self.font_feature_settings.iter().map(|s| (s.tag, s.value)));
         out
     }
+}
+
+impl crate::ComputedStyle {
+    /// Choose a fallback per face. Keep the requested value intact for inheritance and CSSOM.
+    pub(crate) fn resolve_variant_fallbacks(&mut self, fonts: &dyn crate::FontMetricsSource) {
+        use crate::FontVariantCaps::*;
+        let has = |tag: &[u8; 4]| {
+            crate::values::note_font_unit();
+            fonts.has_substitution(self, *tag)
+        };
+        let native = match self.font_variant_caps {
+            PetiteCaps if has(b"pcap") => Some(PetiteCaps),
+            AllPetiteCaps if has(b"pcap") && has(b"c2pc") => Some(AllPetiteCaps),
+            SmallCaps | PetiteCaps if has(b"smcp") => Some(SmallCaps),
+            AllSmallCaps | AllPetiteCaps if has(b"smcp") && has(b"c2sc") => Some(AllSmallCaps),
+            _ => None,
+        };
+        self.native_caps = native;
+    }
+}
+
+#[test]
+fn petite_caps_selects_a_complete_native_pair_before_synthesis() {
+    use crate::{ComputedStyle, FontVariantCaps::*};
+    struct Features(Vec<[u8; 4]>);
+    impl crate::FontMetricsSource for Features {
+        fn has_substitution(&self, _: &ComputedStyle, tag: [u8; 4]) -> bool {
+            self.0.contains(&tag)
+        }
+        fn unit_ratios(
+            &self,
+            _: crate::GenericFamily,
+            _: &[String],
+            _: u16,
+            _: bool,
+        ) -> Option<crate::FontUnitRatios> {
+            None
+        }
+    }
+    let mut s = ComputedStyle {
+        font_variant_caps: AllPetiteCaps,
+        ..ComputedStyle::default()
+    };
+    s.resolve_variant_fallbacks(&Features(vec![*b"pcap", *b"smcp", *b"c2sc"]));
+    assert_eq!(s.native_caps, Some(AllSmallCaps));
+    assert_eq!(s.font_features(), vec![(*b"smcp", 1), (*b"c2sc", 1)]);
+    assert_eq!(s.font_variant_caps, AllPetiteCaps);
+    s.resolve_variant_fallbacks(&Features(vec![*b"pcap", *b"c2pc"]));
+    assert_eq!(s.native_caps, Some(AllPetiteCaps));
+    s.resolve_variant_fallbacks(&Features(vec![*b"pcap"]));
+    assert!(s.native_caps.is_none());
 }

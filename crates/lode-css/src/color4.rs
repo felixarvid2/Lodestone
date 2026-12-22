@@ -17,8 +17,8 @@
 //! **Deviations:** In `color-mix()` a `none` component
 //! is carried over only when the operand is already in the mixing space; an operand in another
 //! space converts with `none` read as 0. `hsl()`/`hwb()` mixing clips an out-of-gamut colour to
-//! sRGB first. `currentcolor` inside `color-mix()` is invalid, since the colour value cannot
-//! defer it, except as a `light-dark()` arm there (which the deferred colour can). Relative
+//! sRGB first. A colour expression containing system colours, `currentcolor`
+//! or `light-dark()` is resolved at computed-value time. Relative
 //! colour syntax (`rgb()`, `hsl()`, `hwb()`, `lab()`, `lch()`, `oklab()`,
 //! `oklch()` and `color()` with `from`) takes the channel keywords as numbers, also inside
 //! math functions. Math functions are components of the other forms too, and percentages of
@@ -654,14 +654,8 @@ fn parse_modern(name: &str, inner: &[Token]) -> Option<Raw> {
     Some(Raw { space, c, a })
 }
 
-/// `color(<space> c1 c2 c3 [/ alpha]?)` with a predefined space (Color 4 §10). Numbers are
-/// taken as they are and 100% is 1; values are not clamped (out-of-gamut colours are mapped
-/// when painted). The `from` relative syntax is not supported.
-fn parse_color_function(inner: &[Token]) -> Option<Raw> {
-    let Token::Ident(name) = inner.first()? else {
-        return None;
-    };
-    let space = match name.to_ascii_lowercase().as_str() {
+fn predefined_space(name: &str) -> Option<Space> {
+    Some(match name {
         "srgb" => Space::Srgb,
         "srgb-linear" => Space::SrgbLinear,
         "display-p3" => Space::DisplayP3,
@@ -672,7 +666,17 @@ fn parse_color_function(inner: &[Token]) -> Option<Raw> {
         "xyz" | "xyz-d65" => Space::XyzD65,
         "xyz-d50" => Space::XyzD50,
         _ => return None,
+    })
+}
+
+/// `color(<space> c1 c2 c3 [/ alpha]?)` with a predefined space (Color 4 §10). Numbers are
+/// taken as they are and 100% is 1; values are not clamped (out-of-gamut colours are mapped
+/// when painted). Relative colours use parse_relative.
+fn parse_color_function(inner: &[Token]) -> Option<Raw> {
+    let Token::Ident(name) = inner.first()? else {
+        return None;
     };
+    let space = predefined_space(&name.to_ascii_lowercase())?;
     let rest = &inner[1..];
     if rest
         .iter()
@@ -750,6 +754,7 @@ fn fold_math(inner: &[Token]) -> Option<Option<Vec<Token>>> {
                     is_int: false,
                 },
                 CalcValue::Dim(c) => Token::Percentage(finite(c.percentage()?)),
+                CalcValue::Angle(_) => return None,
             });
         } else {
             out.extend_from_slice(item);
@@ -773,6 +778,14 @@ fn parse_raw_with(
     current: Option<Raw>,
     dark: bool,
 ) -> Option<(Raw, usize)> {
+    if let Token::Ident(i) = toks.first()? {
+        if i.eq_ignore_ascii_case("currentcolor") {
+            return Some((current?, 1));
+        }
+        if let Some(c) = crate::values::system_color(i, dark) {
+            return Some((Raw::srgb8(c.r, c.g, c.b, c.a), 1));
+        }
+    }
     let Token::Function(name) = toks.first()? else {
         return parse_legacy_or_named(toks);
     };
@@ -853,62 +866,37 @@ fn is_relative(name: &str, inner: &[Token]) -> bool {
     ) && matches!(inner.first(), Some(Token::Ident(i)) if i.eq_ignore_ascii_case("from"))
 }
 
-/// If `toks` is a relative colour whose origin is `currentcolor` (so its value depends on the
-/// element), returns the tokens of the whole function and their count. It is checked to be
-/// valid by resolving it against black.
-#[inline(never)]
-pub(crate) fn deferred_relative(toks: &[Token]) -> Option<(Vec<Token>, usize)> {
-    let Token::Function(name) = toks.first()? else {
-        return None;
+/// Include every nested operand but do not capture later shorthand components.
+pub(crate) fn contextual_len(toks: &[Token]) -> Option<usize> {
+    let len = match toks.first()? {
+        Token::Function(_) => matching_rparen(toks)? + 1,
+        Token::Ident(_) => 1,
+        _ => return None,
     };
-    let end = matching_rparen(toks)?;
-    if end + 1 > MAX_DEFERRED_TOKENS
-        || !is_relative(&name.to_ascii_lowercase(), &toks[1..end])
-        || !matches!(toks.get(2), Some(Token::Ident(i)) if i.eq_ignore_ascii_case("currentcolor"))
-    {
-        return None;
-    }
-    let all = toks[..=end].to_vec();
-    resolve_deferred(&all, [0, 0, 0, 255], false)?;
-    Some((all, end + 1))
+    toks[..len]
+        .iter()
+        .any(|t| match t {
+            Token::Function(n) => n.eq_ignore_ascii_case("light-dark"),
+            Token::Ident(n) => {
+                n.eq_ignore_ascii_case("currentcolor")
+                    || crate::values::system_color(n, false).is_some()
+            }
+            _ => false,
+        })
+        .then_some(len)
 }
 
-/// Whether `toks` starts with a colour function that contains `light-dark()` (so its value
-/// depends on the element's used colour scheme).
-pub(crate) fn colour_has_light_dark(toks: &[Token]) -> bool {
-    match toks.first() {
-        Some(Token::Function(_)) => match matching_rparen(toks) {
-            Some(end) => has_light_dark(&toks[..=end]),
-            None => false,
-        },
-        _ => false,
-    }
-}
-
-/// If `toks` starts with a colour function that contains `light-dark()`, returns the tokens of
-/// the whole function and their count. It is checked to be valid by resolving it (both arms of
-/// every `light-dark()` in it are parsed).
+/// Validate the entire expression including unselected scheme arms before deferral.
 #[inline(never)]
-pub(crate) fn deferred_light_dark(toks: &[Token]) -> Option<(Vec<Token>, usize)> {
-    let Token::Function(_) = toks.first()? else {
-        return None;
-    };
-    let end = matching_rparen(toks)?;
-    if end + 1 > MAX_DEFERRED_TOKENS || !has_light_dark(&toks[..=end]) {
+pub(crate) fn deferred_colour(toks: &[Token]) -> Option<Vec<Token>> {
+    if toks.len() > MAX_DEFERRED_TOKENS {
         return None;
     }
-    let all = toks[..=end].to_vec();
-    resolve_deferred(&all, [0, 0, 0, 255], false)?;
-    Some((all, end + 1))
+    resolve_deferred(toks, [0, 0, 0, 255], false)?;
+    Some(toks.to_vec())
 }
 
-/// Whether `toks` contains a `light-dark()` function (at any depth).
-fn has_light_dark(toks: &[Token]) -> bool {
-    toks.iter()
-        .any(|t| matches!(t, Token::Function(n) if n.eq_ignore_ascii_case("light-dark")))
-}
-
-/// The colour of a deferred colour from [`deferred_relative`] or [`deferred_light_dark`] for the
+/// Resolve an expression from [`deferred_colour`] for the
 /// element colour `current` and used colour scheme `dark`.
 #[inline(never)]
 pub(crate) fn resolve_deferred(toks: &[Token], current: [u8; 4], dark: bool) -> Option<[u8; 4]> {
@@ -988,7 +976,8 @@ impl Channel<'_> {
                     CalcValue::Number(n) => n,
                     CalcValue::Dim(c) if self.hue && c.is_plain() && !c.has_percent() => c.value.px,
                     CalcValue::Dim(c) if !self.hue => c.percentage()? / 100.0 * self.pct_ref,
-                    CalcValue::Dim(_) => return None,
+                    CalcValue::Angle(a) if self.hue => a,
+                    CalcValue::Dim(_) | CalcValue::Angle(_) => return None,
                 }
             }
             _ => return None,
@@ -1153,37 +1142,7 @@ fn parse_color_mix(inner: &[Token], depth: usize, current: Option<Raw>, dark: bo
     }
     // `in <space> [<method> hue]?`
     let head = groups[0];
-    let word = |t: &Token| match t {
-        Token::Ident(i) => Some(i.to_ascii_lowercase()),
-        _ => None,
-    };
-    if head.len() < 2 || word(&head[0])? != "in" {
-        return None;
-    }
-    let space = match word(&head[1])?.as_str() {
-        "srgb" => Space::Srgb,
-        "srgb-linear" => Space::SrgbLinear,
-        "lab" => Space::Lab,
-        "lch" => Space::Lch,
-        "oklab" => Space::Oklab,
-        "oklch" => Space::Oklch,
-        "hsl" => Space::Hsl,
-        "hwb" => Space::Hwb,
-        _ => return None,
-    };
-    let method = match head.len() {
-        2 => Method::Shorter,
-        4 if space.hue_index().is_some() && word(&head[3])? == "hue" => {
-            match word(&head[2])?.as_str() {
-                "shorter" => Method::Shorter,
-                "longer" => Method::Longer,
-                "increasing" => Method::Increasing,
-                "decreasing" => Method::Decreasing,
-                _ => return None,
-            }
-        }
-        _ => return None,
-    };
+    let GradientInterpolation(space, method) = GradientInterpolation::parse(head)?;
     let (c1, p1) = parse_mix_item(groups[1], depth, current, dark)?;
     let (c2, p2) = parse_mix_item(groups[2], depth, current, dark)?;
     // Percentage normalisation (Color 5 §3.1).
@@ -1224,7 +1183,7 @@ fn parse_mix_item(
     }
 }
 
-#[derive(Copy, Clone, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 enum Method {
     Shorter,
     Longer,
@@ -1292,6 +1251,81 @@ fn mix(a: &Raw, b: &Raw, space: Space, method: Method, p1: f64, p2: f64, alpha_m
         space,
         c: out,
         a: aa.map(|_| alpha * alpha_mult),
+    }
+}
+
+/// A validated CSS color interpolation method shared by image gradients
+/// and color-mix. The rasterizer samples this between resolved color stops.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct GradientInterpolation(Space, Method);
+
+impl GradientInterpolation {
+    pub(crate) fn parse(head: &[Token]) -> Option<Self> {
+        let word = |t: &Token| match t {
+            Token::Ident(i) => Some(i.to_ascii_lowercase()),
+            _ => None,
+        };
+        if head.len() < 2 || word(&head[0])? != "in" {
+            return None;
+        }
+        let space = match word(&head[1])?.as_str() {
+            "lab" => Space::Lab,
+            "lch" => Space::Lch,
+            "oklab" => Space::Oklab,
+            "oklch" => Space::Oklch,
+            "hsl" => Space::Hsl,
+            "hwb" => Space::Hwb,
+            name => predefined_space(name)?,
+        };
+        let method = match head.len() {
+            2 => Method::Shorter,
+            4 if space.hue_index().is_some() && word(&head[3])? == "hue" => {
+                match word(&head[2])?.as_str() {
+                    "shorter" => Method::Shorter,
+                    "longer" => Method::Longer,
+                    "increasing" => Method::Increasing,
+                    "decreasing" => Method::Decreasing,
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+
+        Some(Self(space, method))
+    }
+
+    pub(crate) fn css(self) -> String {
+        let space = match self.0 {
+            Space::Srgb => "srgb",
+            Space::SrgbLinear => "srgb-linear",
+            Space::Lab => "lab",
+            Space::Lch => "lch",
+            Space::Oklab => "oklab",
+            Space::Oklch => "oklch",
+            Space::Hsl => "hsl",
+            Space::Hwb => "hwb",
+            Space::DisplayP3 => "display-p3",
+            Space::DisplayP3Linear => "display-p3-linear",
+            Space::A98Rgb => "a98-rgb",
+            Space::ProphotoRgb => "prophoto-rgb",
+            Space::Rec2020 => "rec2020",
+            Space::XyzD50 => "xyz-d50",
+            Space::XyzD65 => "xyz-d65",
+        };
+        let hue = match self.1 {
+            Method::Shorter => "",
+            Method::Longer => " longer hue",
+            Method::Increasing => " increasing hue",
+            Method::Decreasing => " decreasing hue",
+        };
+        format!("in {space}{hue}")
+    }
+
+    pub fn sample(self, a: crate::Color, b: crate::Color, t: f32) -> crate::Color {
+        let raw = |c: crate::Color| Raw::srgb8(c.r, c.g, c.b, c.a);
+        let t = f64::from(t.clamp(0.0, 1.0));
+        let [r, g, b, a] = mix(&raw(a), &raw(b), self.0, self.1, 1.0 - t, t, 1.0).to_rgba8();
+        crate::Color { r, g, b, a }
     }
 }
 
@@ -1764,8 +1798,8 @@ mod tests {
             "color-mix(in srgb, red, blue, green)",
             "color-mix(srgb, red, blue)",
             "color-mix(in, red, blue)",
-            "color-mix(in display-p3, red, blue)",
-            "color-mix(in xyz, red, blue)",
+            "color-mix(in display-p3 longer hue, red, blue)",
+            "color-mix(in xyz-d99, red, blue)",
             "color-mix(in srgb longer hue, red, blue)",
             "color-mix(in hsl longer, red, blue)",
             "color-mix(in hsl sideways hue, red, blue)",

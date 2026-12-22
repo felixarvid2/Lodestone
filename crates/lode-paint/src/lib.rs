@@ -202,6 +202,23 @@ pub fn text_shadow_bounds(
     blur: f32,
     skew: f32,
 ) -> Rect {
+    shadow_run_bounds(
+        origin, font_size, glyphs, lines, offset, blur, skew, None, 0.,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shadow_run_bounds(
+    origin: Point,
+    font_size: f32,
+    glyphs: &[ShapedGlyph],
+    lines: &[Rect],
+    offset: Point,
+    blur: f32,
+    skew: f32,
+    vertical: Option<&lode_layout::VerticalText>,
+    stroke_width: f32,
+) -> Rect {
     let advance: f32 = glyphs.iter().map(|g| g.x_advance).sum();
     // A synthetic oblique leans the ink sideways by up to `skew_reach` (see `glyph_path`).
     let lean = skew_reach(skew, font_size);
@@ -211,12 +228,20 @@ pub fn text_shadow_bounds(
         x1: origin.x + advance + 0.5 * font_size + lean,
         y1: origin.y + font_size,
     };
+    if let Some(v) = vertical {
+        e = Extent {
+            x0: origin.x.min(v.center) - 2. * font_size - lean,
+            x1: origin.x.max(v.center) + 2. * font_size + lean,
+            y0: origin.y - 1.5 * font_size,
+            y1: origin.y + advance + 1.5 * font_size,
+        };
+    }
     for l in lines {
         if let Some(r) = Extent::of_rect(*l) {
             e = e.union(r);
         }
     }
-    let reach = shadow_reach(blur);
+    let reach = shadow_reach(blur) + 2. * stroke_width.clamp(0., lode_css::MAX_TEXT_STROKE_WIDTH);
     Rect {
         x: e.x0 + offset.x - reach,
         y: e.y0 + offset.y - reach,
@@ -567,6 +592,8 @@ pub enum DisplayItem {
     /// underlines, overlines and text, the last layer of the list first; see
     /// [`text_shadow_bounds`] for the area an item can touch.
     TextShadow {
+        vertical: Option<lode_layout::VerticalText>,
+        stroke_width: f32,
         origin: Point,
         font: FontId,
         font_size: f32,
@@ -3205,7 +3232,15 @@ fn translated_item(item: &DisplayItem, dx: f32, dy: f32) -> Option<DisplayItem> 
                 v.center += dx;
             }
         }
-        D::TextShadow { origin, lines, .. } => {
+        D::TextShadow {
+            origin,
+            lines,
+            vertical,
+            ..
+        } => {
+            if let Some(v) = vertical {
+                v.center += dx;
+            }
             *origin = p(*origin);
             for l in lines.iter_mut() {
                 *l = r(*l);
@@ -4668,15 +4703,37 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
             );
         }
     };
-    if !f.shadows.is_empty() && !vertical {
+    let stroke_width = if f.stroke_width.is_finite() {
+        f.stroke_width.clamp(0.0, lode_css::MAX_TEXT_STROKE_WIDTH)
+    } else {
+        0.0
+    };
+    let stroke_color = fade(f.stroke_color, opacity);
+    if !f.shadows.is_empty() {
+        let shadow_stroke = if stroke_color.is_transparent() {
+            0.
+        } else {
+            stroke_width
+        };
         let lines: Vec<Rect> = f
             .decorations
             .iter()
-            .map(|d| Rect {
-                x: origin.x + d.x,
-                y: at.y + d.y,
-                width: d.width,
-                height: d.thickness,
+            .map(|d| {
+                if vertical {
+                    Rect {
+                        x: at.x + d.y,
+                        y: origin.y + d.x,
+                        width: d.thickness,
+                        height: d.width,
+                    }
+                } else {
+                    Rect {
+                        x: origin.x + d.x,
+                        y: at.y + d.y,
+                        width: d.width,
+                        height: d.thickness,
+                    }
+                }
             })
             .filter(|r| r.width > 0.0 && r.height > 0.0)
             .collect();
@@ -4709,9 +4766,26 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
             };
             let blur = finite(sh.blur).clamp(0.0, MAX_SHADOW_BLUR);
             if let Some((at, font, size, glyphs)) = &marks {
-                let b = text_shadow_bounds(*at, *size, glyphs, &[], offset, blur, 0.0);
+                let column = vertical.then(|| lode_layout::VerticalText {
+                    upright: vec![true; glyphs.len()].into(),
+                    center: at.x,
+                    combined: None,
+                });
+                let b = shadow_run_bounds(
+                    *at,
+                    *size,
+                    glyphs,
+                    &[],
+                    offset,
+                    blur,
+                    0.0,
+                    column.as_ref(),
+                    0.,
+                );
                 out.push(
                     DisplayItem::TextShadow {
+                        vertical: column,
+                        stroke_width: 0.,
                         origin: *at,
                         font: *font,
                         font_size: *size,
@@ -4725,10 +4799,21 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
                     Extent::of_rect(b),
                 );
             }
-            let b =
-                text_shadow_bounds(origin, f.font_size, &f.glyphs, &lines, offset, blur, f.skew);
+            let b = shadow_run_bounds(
+                origin,
+                f.font_size,
+                &f.glyphs,
+                &lines,
+                offset,
+                blur,
+                f.skew,
+                f.vertical.as_ref(),
+                shadow_stroke,
+            );
             out.push(
                 DisplayItem::TextShadow {
+                    vertical: f.vertical.clone(),
+                    stroke_width: shadow_stroke,
                     origin,
                     font: f.font,
                     font_size: f.font_size,
@@ -4773,12 +4858,6 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
     // `-webkit-text-stroke`: the glyph outlines stroked around the fill. `paint-order` puts the
     // stroke under the fill when `stroke` comes before `fill` (`paint-order: stroke`), over it
     // otherwise (the initial `normal`). Zero width or a transparent colour emits nothing.
-    let stroke_width = if f.stroke_width.is_finite() {
-        f.stroke_width.clamp(0.0, lode_css::MAX_TEXT_STROKE_WIDTH)
-    } else {
-        0.0
-    };
-    let stroke_color = fade(f.stroke_color, opacity);
     let stroke =
         (stroke_width > 0.0 && !stroke_color.is_transparent()).then(|| DisplayItem::TextStroke {
             origin,
@@ -7462,6 +7541,7 @@ fn draw_box_shadow(
 
 /// A [`DisplayItem::TextShadow`] to draw.
 struct TextShadowDraw<'a> {
+    stroke_width: f32,
     run: &'a GlyphRun<'a>,
     lines: &'a [Rect],
     offset: Point,
@@ -7518,15 +7598,25 @@ fn draw_text_shadow(
         .pre_translate(dx, dy);
     let run = sh.run;
     let mut pen = 0.0f32;
-    for g in run.glyphs {
-        let key = (g.font, g.glyph_id, run.size.to_bits(), run.skew.to_bits());
-        let path = cache
-            .entry(key)
-            .or_insert_with(|| glyph_path(fonts, g.font, g.glyph_id, run.size, run.skew));
-        if let Some(path) = path {
-            let x = run.origin.x + pen + g.x_offset;
-            let y = run.origin.y - g.y_offset;
-            mask.fill_path(path, FillRule::Winding, true, ts.pre_translate(x, y));
+    for (index, g) in run.glyphs.iter().enumerate() {
+        for glyph in outline_ids(fonts, g) {
+            let Some(path) = cached_glyph_path(cache, fonts, g.font, glyph, run.size, run.skew)
+            else {
+                continue;
+            };
+            let transform = run.glyph_transform(ts, g, pen, index, fonts);
+            mask.fill_path(&path, FillRule::Winding, true, transform);
+            if sh.stroke_width > 0.
+                && let Some(outline) = path.stroke(
+                    &tiny_skia::Stroke {
+                        width: sh.stroke_width.min(lode_css::MAX_TEXT_STROKE_WIDTH),
+                        ..Default::default()
+                    },
+                    scale,
+                )
+            {
+                mask.fill_path(&outline, FillRule::Winding, true, transform);
+            }
         }
         pen += g.x_advance;
     }
@@ -7868,6 +7958,18 @@ impl GradientDraw<'_> {
 /// Glyph paths by (font, glyph, size bits, skew bits): a sheared glyph is a different path.
 type GlyphCache = HashMap<(FontId, u16, u32, u32), Option<Path>>;
 
+/// A COLR base glyph may have no monochrome outline. Use the same
+/// bounded layer list as fill, keeping one advance for the whole glyph.
+fn outline_ids(
+    fonts: &lode_text::FontContext,
+    g: &ShapedGlyph,
+) -> impl Iterator<Item = u16> + use<> {
+    let layers = fonts.color_layers(g.font, g.glyph_id);
+    let mono = layers.is_none().then_some(g.glyph_id);
+    mono.into_iter()
+        .chain(layers.into_iter().flatten().map(|layer| layer.glyph_id))
+}
+
 /// A shaped run to draw.
 struct GlyphRun<'a> {
     origin: Point,
@@ -8007,23 +8109,25 @@ impl GlyphRun<'_> {
         };
         let mut pen = 0.0f32;
         for (i, g) in self.glyphs.iter().enumerate() {
-            let path = cached_glyph_path(cache, fonts, g.font, g.glyph_id, self.size, self.skew);
-            let Some(path) = path else {
-                pen += g.x_advance;
-                continue;
-            };
-            self.draw_path(
-                target,
-                ts,
-                &path,
-                g,
-                pen,
-                i,
-                fonts,
-                |target, path, transform| {
-                    target.stroke_path(path, paint, &stroke, transform, None);
-                },
-            );
+            for glyph in outline_ids(fonts, g) {
+                let Some(path) =
+                    cached_glyph_path(cache, fonts, g.font, glyph, self.size, self.skew)
+                else {
+                    continue;
+                };
+                self.draw_path(
+                    target,
+                    ts,
+                    &path,
+                    g,
+                    pen,
+                    i,
+                    fonts,
+                    |target, path, transform| {
+                        target.stroke_path(path, paint, &stroke, transform, None);
+                    },
+                );
+            }
             pen += g.x_advance;
         }
     }
@@ -8070,12 +8174,23 @@ impl GlyphRun<'_> {
         fonts: &lode_text::FontContext,
         mut draw: impl FnMut(&mut Pixmap, &Path, Transform),
     ) {
+        draw(target, path, self.glyph_transform(ts, g, pen, index, fonts));
+    }
+
+    fn glyph_transform(
+        &self,
+        ts: Transform,
+        g: &ShapedGlyph,
+        pen: f32,
+        index: usize,
+        fonts: &lode_text::FontContext,
+    ) -> Transform {
         let clean = |v: f32| if v.is_finite() { v } else { 0.0 };
         match self.vertical {
             None => {
                 let x = self.origin.x + pen + g.x_offset;
                 let y = self.origin.y - g.y_offset;
-                draw(target, path, ts.pre_translate(x, y));
+                ts.pre_translate(x, y)
             }
             Some(v) if v.combined.is_some() => {
                 // `text-combine-upright: all`: the run is drawn horizontally, scaled to fit one
@@ -8088,7 +8203,7 @@ impl GlyphRun<'_> {
                 let x = left + pen * s + g.x_offset * s;
                 let y = baseline - g.y_offset * s;
                 let transform = Transform::from_row(s, 0.0, 0.0, s, clean(x), clean(y));
-                draw(target, path, ts.pre_concat(transform));
+                ts.pre_concat(transform)
             }
             Some(v) if v.upright.get(index).copied().unwrap_or(false) => {
                 // Upright: centred in the column and in the glyph's advance slot.
@@ -8098,14 +8213,14 @@ impl GlyphRun<'_> {
                 let baseline = self.origin.y + pen + 0.5 * (slot - total) + m.ascent;
                 let x = v.center - 0.5 * g.x_advance + g.x_offset;
                 let y = baseline - g.y_offset;
-                draw(target, path, ts.pre_translate(clean(x), clean(y)));
+                ts.pre_translate(clean(x), clean(y))
             }
             Some(_) => {
                 // Sideways: rotated 90° clockwise, advancing down the column.
                 let bx = self.origin.x + g.y_offset;
                 let by = self.origin.y + pen + g.x_offset;
                 let m = Transform::from_row(0.0, 1.0, -1.0, 0.0, clean(bx), clean(by));
-                draw(target, path, ts.pre_concat(m));
+                ts.pre_concat(m)
             }
         }
     }
@@ -8588,6 +8703,8 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
             }
         }
         DisplayItem::TextShadow {
+            vertical,
+            stroke_width,
             origin,
             font_size,
             glyphs,
@@ -8597,7 +8714,17 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
             skew,
             ..
         } => {
-            let b = text_shadow_bounds(*origin, *font_size, glyphs, lines, *offset, *blur, *skew);
+            let b = shadow_run_bounds(
+                *origin,
+                *font_size,
+                glyphs,
+                lines,
+                *offset,
+                *blur,
+                *skew,
+                vertical.as_ref(),
+                *stroke_width,
+            );
             Some((b.y, b.y + b.height))
         }
     }
@@ -8684,6 +8811,8 @@ fn horizontal_extent(item: &DisplayItem) -> Option<(f32, f32)> {
             )
         }
         DisplayItem::TextShadow {
+            vertical,
+            stroke_width,
             origin,
             font_size,
             glyphs,
@@ -8693,7 +8822,17 @@ fn horizontal_extent(item: &DisplayItem) -> Option<(f32, f32)> {
             skew,
             ..
         } => {
-            let b = text_shadow_bounds(*origin, *font_size, glyphs, lines, *offset, *blur, *skew);
+            let b = shadow_run_bounds(
+                *origin,
+                *font_size,
+                glyphs,
+                lines,
+                *offset,
+                *blur,
+                *skew,
+                vertical.as_ref(),
+                *stroke_width,
+            );
             // As for text: a font size either side beyond what the bounds give.
             let pad = 0.5 * font_size;
             Some((b.x - pad, b.x + b.width + pad))
@@ -9628,6 +9767,8 @@ fn rasterize_inner(
                 draw_box_shadow(target, (ox, oy), region, base_ts, scale, &shadow, color);
             }
             DisplayItem::TextShadow {
+                vertical,
+                stroke_width,
                 origin,
                 font: _,
                 font_size,
@@ -9639,8 +9780,17 @@ fn rasterize_inner(
                 skew,
             } => {
                 let color = fade(*color, flat);
-                let b =
-                    text_shadow_bounds(*origin, *font_size, glyphs, lines, *offset, *blur, *skew);
+                let b = shadow_run_bounds(
+                    *origin,
+                    *font_size,
+                    glyphs,
+                    lines,
+                    *offset,
+                    *blur,
+                    *skew,
+                    vertical.as_ref(),
+                    *stroke_width,
+                );
                 if color.is_transparent()
                     || !overlaps(b.x, b.x + b.width, vx0, vx1)
                     || !overlaps(b.y, b.y + b.height, vy0, vy1)
@@ -9666,11 +9816,12 @@ fn rasterize_inner(
                     size: *font_size,
                     glyphs,
                     skew: *skew,
-                    vertical: None,
+                    vertical: vertical.as_ref(),
                     palette: None,
                     tint: color,
                 };
                 let shadow = TextShadowDraw {
+                    stroke_width: *stroke_width,
                     run: &run,
                     lines,
                     offset: *offset,
@@ -11446,6 +11597,7 @@ mod tests {
         items: Vec<GradientItem>,
     ) -> Gradient {
         Gradient {
+            interpolation: None,
             kind: GradientKind::Radial { size, center },
             repeating,
             items,
@@ -11459,6 +11611,7 @@ mod tests {
         items: Vec<GradientItem>,
     ) -> Gradient {
         Gradient {
+            interpolation: None,
             kind: GradientKind::Conic { from, center },
             repeating,
             items,
@@ -11467,6 +11620,7 @@ mod tests {
 
     fn linear_g(deg: f32, repeating: bool, items: Vec<GradientItem>) -> Gradient {
         Gradient {
+            interpolation: None,
             kind: GradientKind::Linear(lode_css::GradientDirection::Angle(deg)),
             repeating,
             items,

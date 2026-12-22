@@ -162,6 +162,7 @@ pub(crate) enum Prop {
     FontSynthesisWeight,
     FontSynthesisStyle,
     FontSynthesisSmallCaps,
+    FontSynthesisPosition,
     LetterSpacing,
     WordSpacing,
     TabSize,
@@ -461,6 +462,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::FontSynthesisWeight,
     Prop::FontSynthesisStyle,
     Prop::FontSynthesisSmallCaps,
+    Prop::FontSynthesisPosition,
     Prop::LetterSpacing,
     Prop::WordSpacing,
     Prop::TabSize,
@@ -770,6 +772,7 @@ impl Prop {
                 | Prop::FontSynthesisWeight
                 | Prop::FontSynthesisStyle
                 | Prop::FontSynthesisSmallCaps
+                | Prop::FontSynthesisPosition
                 | Prop::LetterSpacing
                 | Prop::WordSpacing
                 | Prop::TabSize
@@ -1064,6 +1067,7 @@ pub(crate) enum Value {
     FontFamily(GenericFamily, Arc<[String]>),
     LineHeight(LineHeightValue),
     TextAlign(TextAlign),
+    TextAlignChar(char, TextAlign),
     /// `text-align: match-parent` (CSS Text 3 §6.1): computes to the parent's computed value.
     TextAlignMatchParent,
     TextAlignLast(TextAlignLast),
@@ -1082,9 +1086,9 @@ pub(crate) enum Value {
     TextBoxTrim(crate::TextBoxTrim),
     TextBoxEdge(crate::TextBoxEdge),
     /// `line-clamp` / `-webkit-line-clamp`: `None` is `none`; the flag is set by the prefixed name.
-    LineClamp(Option<u32>, bool),
+    LineClamp(Option<u32>, bool, TextOverflowSide),
     /// `line-clamp: auto` (the standard name only).
-    LineClampAuto(Option<u32>),
+    LineClampAuto(Option<u32>, TextOverflowSide),
     /// `display: -webkit-box` (true) or any other `display` (false); `-webkit-box-orient: vertical`.
     Flag(bool),
     Visibility(Visibility),
@@ -2026,6 +2030,7 @@ fn parse_container_type(tok: &Token) -> Option<crate::ContainerType> {
 /// A specified grid track breadth.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SpecBreadth {
+    FitContent(Lp),
     Length(Lp),
     Fr(f32),
     MinContent,
@@ -2461,9 +2466,11 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
             Prop::FontSynthesisWeight,
             Prop::FontSynthesisStyle,
             Prop::FontSynthesisSmallCaps,
+            Prop::FontSynthesisPosition,
         ],
         "font-synthesis-weight" => vec![Prop::FontSynthesisWeight],
         "font-synthesis-style" => vec![Prop::FontSynthesisStyle],
+        "font-synthesis-position" => vec![Prop::FontSynthesisPosition],
         "font-synthesis-small-caps" => vec![Prop::FontSynthesisSmallCaps],
         "font-family" => vec![Prop::FontFamily],
         "line-height" => vec![Prop::LineHeight],
@@ -3746,9 +3753,15 @@ fn parse_breadth(toks: &[Token], flexible: bool) -> Option<SpecBreadth> {
 }
 
 /// One `<track-size>`: a breadth or `minmax(<inflexible-breadth>, <track-breadth>)`.
-/// `fit-content()` is not supported.
+/// A fit-content() track can stand alone or be repeated but cannot be a minmax() argument.
 fn parse_track_size(toks: &[Token]) -> Option<SpecTrack> {
     if let Some(Token::Function(name)) = toks.first() {
+        if name.eq_ignore_ascii_case("fit-content") && toks.last() == Some(&Token::RParen) {
+            return Some(SpecTrack {
+                min: SpecBreadth::Auto,
+                max: SpecBreadth::FitContent(parse_lp(&toks[1..toks.len() - 1], false)?),
+            });
+        }
         if !name.eq_ignore_ascii_case("minmax") || toks.last() != Some(&Token::RParen) {
             return None;
         }
@@ -4563,24 +4576,25 @@ fn align_keyword(toks: &[Token]) -> Option<AlignItems> {
 }
 
 /// `flex-basis`: `auto`, `content` (`None`), or a non-negative length-percentage.
-fn parse_flex_basis(toks: &[Token]) -> Option<Option<Lpa>> {
-    if let [t] = toks {
-        match kw(t).as_deref() {
-            Some("content") => return Some(None),
-            Some("auto") => return Some(Some(Lpa::Auto)),
-            _ => {}
-        }
+fn parse_flex_basis(toks: &[Token]) -> Option<Value> {
+    if let [t] = toks
+        && kw(t).as_deref() == Some("content")
+    {
+        return Some(Value::FlexBasis(None));
     }
-    Some(Some(parse_lpa(toks, false)?))
+    if let Some(size @ Value::Size(_)) = parse_size(toks, false, false) {
+        return Some(size);
+    }
+    Some(Value::FlexBasis(Some(parse_lpa(toks, false)?)))
 }
 
 /// The `flex` shorthand: `none | [ <grow> <shrink>? || <basis> ]`. An omitted grow or shrink
 /// is 1, an omitted basis `0%`.
-fn parse_flex(toks: &[Token]) -> Option<(f32, f32, Option<Lpa>)> {
+fn parse_flex(toks: &[Token]) -> Option<(f32, f32, Value)> {
     if let [t] = toks {
         match kw(t).as_deref() {
-            Some("none") => return Some((0.0, 0.0, Some(Lpa::Auto))),
-            Some("auto") => return Some((1.0, 1.0, Some(Lpa::Auto))),
+            Some("none") => return Some((0.0, 0.0, Value::FlexBasis(Some(Lpa::Auto)))),
+            Some("auto") => return Some((1.0, 1.0, Value::FlexBasis(Some(Lpa::Auto)))),
             _ => {}
         }
     }
@@ -4610,7 +4624,7 @@ fn parse_flex(toks: &[Token]) -> Option<(f32, f32, Option<Lpa>)> {
     Some((
         grow.unwrap_or(1.0),
         shrink.unwrap_or(1.0),
-        basis.unwrap_or(Some(Lpa::Percent(0.0))),
+        basis.unwrap_or(Value::FlexBasis(Some(Lpa::Percent(0.0)))),
     ))
 }
 
@@ -4881,6 +4895,8 @@ fn parse_zoom(toks: &[Token]) -> Option<crate::Zoom> {
                     && l.ex == 0.0
                     && l.cqw == 0.0
                     && l.cqh == 0.0
+                    && l.cqi == 0.0
+                    && l.cqb == 0.0
                     && l.cqmin == 0.0
                     && l.cqmax == 0.0
                     && l.sz == 0.0;
@@ -5042,7 +5058,7 @@ pub(crate) fn is_unimplemented_value(name: &str, value: &[Token]) -> bool {
 }
 
 /// A CSS-wide keyword (`inherit`, `initial`, `unset`, `revert`, `revert-layer`).
-fn wide_keyword(t: &Token) -> Option<DeclValue> {
+pub(crate) fn wide_keyword(t: &Token) -> Option<DeclValue> {
     match kw(t).as_deref() {
         Some("inherit") => Some(DeclValue::Inherit),
         Some("initial") => Some(DeclValue::Initial),
@@ -5966,16 +5982,18 @@ fn parse_specified(
             Prop::FontSizeAdjust,
             Value::FontSizeAdjust(crate::font_features::parse_size_adjust(toks)?),
         ),
-        // `none | [ weight || style || small-caps ]` (no `auto`; `font-synthesis-position` is not
-        // supported). Each keyword allows that synthesis, the others are turned off.
+        // `none | [ weight || style || small-caps || position ]`
+        // Each keyword allows that synthesis, the others are turned off.
         "font-synthesis" => {
             let (mut weight, mut style, mut caps) = (false, false, false);
+            let mut position = false;
             let mut none = false;
             for t in toks {
                 let seen = match kw(t)?.as_str() {
                     "none" => std::mem::replace(&mut none, true),
                     "weight" => std::mem::replace(&mut weight, true),
                     "style" => std::mem::replace(&mut style, true),
+                    "position" => std::mem::replace(&mut position, true),
                     "small-caps" => std::mem::replace(&mut caps, true),
                     _ => return None,
                 };
@@ -5986,6 +6004,11 @@ fn parse_specified(
             if toks.is_empty() || (none && toks.len() > 1) {
                 return None;
             }
+            spec(
+                out,
+                Prop::FontSynthesisPosition,
+                Value::FontSynthesis(position),
+            );
             spec(out, Prop::FontSynthesisWeight, Value::FontSynthesis(weight));
             spec(out, Prop::FontSynthesisStyle, Value::FontSynthesis(style));
             spec(
@@ -5994,7 +6017,10 @@ fn parse_specified(
                 Value::FontSynthesis(caps),
             );
         }
-        "font-synthesis-weight" | "font-synthesis-style" | "font-synthesis-small-caps" => {
+        "font-synthesis-weight"
+        | "font-synthesis-style"
+        | "font-synthesis-small-caps"
+        | "font-synthesis-position" => {
             let on = match kw(one()?)?.as_str() {
                 "auto" => true,
                 "none" => false,
@@ -6003,6 +6029,7 @@ fn parse_specified(
             let p = match name {
                 "font-synthesis-weight" => Prop::FontSynthesisWeight,
                 "font-synthesis-style" => Prop::FontSynthesisStyle,
+                "font-synthesis-position" => Prop::FontSynthesisPosition,
                 _ => Prop::FontSynthesisSmallCaps,
             };
             spec(out, p, Value::FontSynthesis(on));
@@ -6046,8 +6073,31 @@ fn parse_specified(
         ),
         "text-align" => {
             // `start` / `end` stay symbolic and resolve against `direction` in layout;
-            // `match-parent` resolves in the cascade. `<string>` alignment is not supported
-            // and stays invalid.
+            // Character alignment takes a single string and an optional fallback alignment.
+            let pair = match toks {
+                [Token::String(s)] => Some((s, TextAlign::Start)),
+                [Token::String(s), t] | [t, Token::String(s)] => Some((
+                    s,
+                    match kw(t)?.as_str() {
+                        "start" => TextAlign::Start,
+                        "end" => TextAlign::End,
+                        "left" => TextAlign::Left,
+                        "right" => TextAlign::Right,
+                        "center" => TextAlign::Center,
+                        _ => return None,
+                    },
+                )),
+                _ => None,
+            };
+            if let Some((s, align)) = pair {
+                let mut chars = s.chars();
+                let c = chars.next()?;
+                if chars.next().is_some() {
+                    return None;
+                }
+                spec(out, Prop::TextAlign, Value::TextAlignChar(c, align));
+                return Some(());
+            }
             let a = match kw(one()?)?.as_str() {
                 "left" => TextAlign::Left,
                 "right" => TextAlign::Right,
@@ -6355,13 +6405,30 @@ fn parse_specified(
                 }
                 _ => None,
             };
+            let mut marker = TextOverflowSide::Ellipsis;
+            let mut limits = toks;
+            if !legacy && let Some((last, rest)) = toks.split_last() {
+                match last {
+                    Token::String(s) if s.len() <= MAX_TEXT_OVERFLOW_BYTES => {
+                        marker = TextOverflowSide::String(Arc::from(s.as_str()));
+                        limits = rest;
+                    }
+                    _ if kw(last).as_deref() == Some("no-ellipsis") => {
+                        marker = TextOverflowSide::Clip;
+                        limits = rest;
+                    }
+                    _ => {}
+                }
+            }
             let auto = |t: &Token| !legacy && kw(t).as_deref() == Some("auto");
-            let value = match toks {
-                [t] if auto(t) => Value::LineClampAuto(None),
-                [t] if kw(t).as_deref() == Some("none") => Value::LineClamp(None, legacy),
-                [t] => Value::LineClamp(Some(count(t)?), legacy),
-                [a, b] if auto(a) => Value::LineClampAuto(Some(count(b)?)),
-                [a, b] if auto(b) => Value::LineClampAuto(Some(count(a)?)),
+            let value = match limits {
+                [t] if auto(t) => Value::LineClampAuto(None, marker),
+                [t] if toks.len() == 1 && kw(t).as_deref() == Some("none") => {
+                    Value::LineClamp(None, legacy, marker)
+                }
+                [t] => Value::LineClamp(Some(count(t)?), legacy, marker),
+                [a, b] if auto(a) => Value::LineClampAuto(Some(count(b)?), marker),
+                [a, b] if auto(b) => Value::LineClampAuto(Some(count(a)?), marker),
                 _ => return None,
             };
             spec(out, Prop::LineClamp, value);
@@ -7298,16 +7365,12 @@ fn parse_specified(
         }
         "flex-grow" => spec(out, Prop::FlexGrow, Value::Number(flex_factor(one()?)?)),
         "flex-shrink" => spec(out, Prop::FlexShrink, Value::Number(flex_factor(one()?)?)),
-        "flex-basis" => spec(
-            out,
-            Prop::FlexBasis,
-            Value::FlexBasis(parse_flex_basis(toks)?),
-        ),
+        "flex-basis" => spec(out, Prop::FlexBasis, parse_flex_basis(toks)?),
         "flex" => {
             let (grow, shrink, basis) = parse_flex(toks)?;
             spec(out, Prop::FlexGrow, Value::Number(grow));
             spec(out, Prop::FlexShrink, Value::Number(shrink));
-            spec(out, Prop::FlexBasis, Value::FlexBasis(basis));
+            spec(out, Prop::FlexBasis, basis);
         }
         "justify-content" => {
             let j = match kw(one()?)?.as_str() {
@@ -7321,6 +7384,8 @@ fn parse_specified(
                 "space-evenly" => JustifyContent::SpaceEvenly,
                 "start" => JustifyContent::Start,
                 "end" => JustifyContent::End,
+                "left" => JustifyContent::Left,
+                "right" => JustifyContent::Right,
                 _ => return None,
             };
             spec(out, Prop::JustifyContent, Value::JustifyContent(j));

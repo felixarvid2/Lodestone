@@ -817,3 +817,35 @@ fn hostile_sizes_stay_finite() {
     let t = d.layout();
     super::assert_finite_box(t.root.as_ref().unwrap());
 }
+
+#[test]
+fn character_alignment_uses_per_column_stops_and_keeps_cell_edges() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let (_, cells) = grid(
+        &mut d,
+        body,
+        table_style(0.),
+        &[&["1.2", "12,3"], &["123.4", "5,6"], &["12", "7,89"]],
+    );
+    for row in &cells {
+        for (i, &td) in row.iter().enumerate() {
+            d.styles.set(
+                td,
+                with(disp(Display::TableCell), |s| {
+                    s.width = LPA::Px(100.);
+                    s.text_align_char = Some(if i == 0 { '.' } else { ',' });
+                }),
+            );
+        }
+    }
+    let t = d.layout();
+    for (r, offsets) in [[16., 0.], [0., 8.], [8., 8.]].iter().enumerate() {
+        for (c, &dx) in offsets.iter().enumerate() {
+            let td = get(&t, cells[r][c]);
+            let line = &td.lines[0];
+            assert_close(line.fragments[0].origin.x - line.rect.x, dx);
+            assert_close(line.rect.width, 100.);
+        }
+    }
+}

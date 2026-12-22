@@ -17,10 +17,9 @@
 //! ellipsis. Without a definite `height` or `max-height` (an indefinite percentage included)
 //! nothing clamps.
 //!
-//! Not done: the block-ellipsis forms, lines inside tables, flex or
+//! Not done: lines inside tables, flex or
 //! grid containers, inline-blocks and floats (they count as no lines and are kept whole when they
-//! come before line N), the legacy flex-like layout of `display: -webkit-box`, vertical writing
-//! modes.
+//! come before line N), the legacy flex-like layout of `display: -webkit-box`.
 
 use lode_css::{ComputedStyle, Direction, Display, Float, Position};
 use lode_dom::NodeId;
@@ -91,7 +90,14 @@ pub(crate) fn clamp<T: TextSystem>(
         return None;
     }
     let mut remaining = n;
-    trim(text, (style, node), children, lines, &mut remaining)
+    trim(
+        text,
+        (style, node),
+        children,
+        lines,
+        &mut remaining,
+        &style.block_ellipsis,
+    )
 }
 
 /// Clamps the content (`children`, `lines`) of the block whose content box top is `content_y`
@@ -136,7 +142,14 @@ pub(crate) fn clamp_auto<T: TextSystem>(
         });
     }
     let mut remaining = n;
-    trim(text, (style, node), children, lines, &mut remaining)
+    trim(
+        text,
+        (style, node),
+        children,
+        lines,
+        &mut remaining,
+        &style.block_ellipsis,
+    )
 }
 
 /// Adds to `n` the leading counted lines of `children` / `lines` whose bottom edge is not past
@@ -178,6 +191,7 @@ fn trim<T: TextSystem>(
     children: &mut Vec<LayoutBox>,
     lines: &mut Vec<LineBox>,
     remaining: &mut usize,
+    marker: &lode_css::TextOverflowSide,
 ) -> Option<Cut> {
     if !lines.is_empty() {
         if lines.len() < *remaining {
@@ -190,7 +204,7 @@ fn trim<T: TextSystem>(
             text,
             style,
             rtl: style.direction == Direction::Rtl,
-            force: true,
+            forced_marker: Some(marker),
             fallback: node,
         };
         let line = (last.rect.x, last.rect.width, last.baseline);
@@ -218,7 +232,7 @@ fn trim<T: TextSystem>(
             dimensions,
             ..
         } = &mut children[i];
-        let Some(cut) = trim(text, (style, *node), cc, cl, remaining) else {
+        let Some(cut) = trim(text, (style, *node), cc, cl, remaining, marker) else {
             continue;
         };
         // The box ends at line N; what follows it is dropped (out-of-flow boxes stay).

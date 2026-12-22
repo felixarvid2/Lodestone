@@ -252,6 +252,8 @@ pub(crate) enum CustomValue {
 pub(crate) struct PendingValue {
     /// The property as written (lower-case), longhand or shorthand.
     pub(crate) property: Box<str>,
+    /// Side of a logical pair to extract after validating the whole substituted value.
+    pub(crate) pair_end: Option<bool>,
     /// For a logical size whose physical name does not say which axis it maps to (a
     /// `vertical-rl` `block-size` maps to `width`): whether the value is on the block axis.
     pub(crate) size_axis: Option<bool>,
@@ -1998,7 +2000,30 @@ fn substitute_and_parse(
     let mut out = out.tokens;
     out.retain(|t| *t != Token::Whitespace);
     let mut longhands = Vec::new();
-    parse_property(&pending.property, &out, &mut longhands, pending.size_axis).ok()?;
+    let selected = if let Some(end) = pending.pair_end {
+        let parts = crate::values::components(&out)?;
+        match parts.as_slice() {
+            [only] => *only,
+            [a, b] => {
+                // CSS-wide keywords must stand alone. One invalid side invalidates both.
+                if [a,b].iter().any(|side|matches!(side, [token] if crate::properties::wide_keyword(token).is_some())){return None;}
+                let (selected, other) = if end { (*b, *a) } else { (*a, *b) };
+                parse_property(&pending.property, other, &mut longhands, pending.size_axis).ok()?;
+                longhands.clear();
+                selected
+            }
+            _ => return None,
+        }
+    } else {
+        out.as_slice()
+    };
+    parse_property(
+        &pending.property,
+        selected,
+        &mut longhands,
+        pending.size_axis,
+    )
+    .ok()?;
     Some(longhands)
 }
 

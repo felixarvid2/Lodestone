@@ -117,6 +117,7 @@ use std::collections::{HashMap, HashSet};
 mod composition;
 mod custom_properties;
 mod keyframes;
+mod matrix3d;
 mod playback;
 use crate::animation::variables::Samples;
 pub(crate) type VariableSamples = (Samples, Samples);
@@ -2068,9 +2069,9 @@ fn interpolate_scalc(
     let (av, bv) = (&a.value, &b.value);
     // Computed calculations have only px, percentage and `size` terms.
     if [
-        av.em, av.rem, av.vw, av.vh, av.vmin, av.vmax, av.ch, av.ex, av.cqw, av.cqh, av.cqmin,
-        av.cqmax, bv.em, bv.rem, bv.vw, bv.vh, bv.vmin, bv.vmax, bv.ch, bv.ex, bv.cqw, bv.cqh,
-        bv.cqmin, bv.cqmax,
+        av.em, av.rem, av.vw, av.vh, av.vmin, av.vmax, av.ch, av.ex, av.cqw, av.cqh, av.cqi,
+        av.cqb, av.cqmin, av.cqmax, bv.em, bv.rem, bv.vw, bv.vh, bv.vmin, bv.vmax, bv.ch, bv.ex,
+        bv.cqw, bv.cqh, bv.cqi, bv.cqb, bv.cqmin, bv.cqmax,
     ]
     .iter()
     .any(|&v| v != 0.0)
@@ -2185,7 +2186,7 @@ fn lerp_lp(a: &LengthPercentage, b: &LengthPercentage, p: f32) -> Option<LengthP
 }
 
 /// CSS Transforms 1 §9: matching lists interpolate per function; otherwise both lists become
-/// 2D matrices that are decomposed, interpolated and recomposed (only when neither list has a
+/// matrices that are decomposed, interpolated and recomposed (only when neither list has a
 /// percentage, which needs the box).
 fn interpolate_transform(
     a: &[TransformFunction],
@@ -2216,11 +2217,21 @@ fn interpolate_transform(
                 }
                 (F::Rotate(r1), F::Rotate(r2)) => F::Rotate(lerp(*r1, *r2, p)),
                 (F::Skew(x1, y1), F::Skew(x2, y2)) => F::Skew(lerp(*x1, *x2, p), lerp(*y1, *y2, p)),
+                (F::Matrix3d(m1), F::Matrix3d(m2)) => {
+                    F::Matrix3d(matrix3d::interpolate(*m1, *m2, p)?)
+                }
                 (F::Matrix(m1), F::Matrix(m2)) => F::Matrix(interpolate_matrix(*m1, *m2, p)?),
                 _ => return None,
             });
         }
         return Some(out);
+    }
+    if a.iter().chain(&b).any(|f| matches!(f, F::Matrix3d(_))) {
+        return Some(vec![F::Matrix3d(matrix3d::interpolate(
+            matrix3d::flatten(&a)?,
+            matrix3d::flatten(&b)?,
+            p,
+        )?)]);
     }
     let (m1, m2) = (to_matrix(&a)?, to_matrix(&b)?);
     Some(vec![F::Matrix(interpolate_matrix(m1, m2, p)?)])
@@ -2247,8 +2258,7 @@ fn to_matrix(list: &[TransformFunction]) -> Option<[f32; 6]> {
             F::Translate(LengthPercentage::Px(x), LengthPercentage::Px(y)) => {
                 [1.0, 0.0, 0.0, 1.0, *x, *y]
             }
-            // Interpolating 3D matrices needs a 4x4 decomposition (not implemented): the
-            // value changes discretely.
+            // 3D lists go through matrix3d::flatten instead.
             F::Translate(..) | F::Matrix3d(_) => return None,
             F::Scale(x, y) => [*x, 0.0, 0.0, *y, 0.0, 0.0],
             F::Rotate(d) => {

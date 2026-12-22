@@ -81,6 +81,7 @@ pub(crate) struct Fixed {
 fn offset(p: GradientPosition, length: f32) -> f32 {
     let v = match p {
         GradientPosition::Px(px) => px / length,
+        GradientPosition::Calc(p, px) => p / 100.0 + px / length,
         GradientPosition::Percent(pc) => pc / 100.0,
     };
     if v.is_nan() {
@@ -178,20 +179,24 @@ fn subdivide(
     a: Fixed,
     b: Fixed,
     n: usize,
+    method: Option<lode_css::GradientInterpolation>,
     weight: impl Fn(f32) -> f32,
 ) {
     for k in 1..n {
         let t = k as f32 / n as f32;
         out.push((
             a.pos + (b.pos - a.pos) * t,
-            mix(a.color, b.color, weight(t)),
+            method.map_or_else(
+                || mix(a.color, b.color, weight(t)),
+                |m| m.sample(a.color, b.color, weight(t)),
+            ),
         ));
     }
 }
 
 /// The fixed stops as a list of `(position, colour)` the shader can interpolate linearly:
 /// segments with differing alpha and transition hints are subdivided.
-fn expand(fixed: &[Fixed]) -> Vec<(f32, Color)> {
+fn expand(fixed: &[Fixed], method: Option<lode_css::GradientInterpolation>) -> Vec<(f32, Color)> {
     let Some(first) = fixed.first() else {
         return Vec::new();
     };
@@ -211,10 +216,13 @@ fn expand(fixed: &[Fixed]) -> Vec<(f32, Color)> {
                     } else {
                         // §3.4.3: the colour at the hint is the midpoint, via t^(ln 1/2 / ln h).
                         let exp = 0.5f32.ln() / hn.ln();
-                        subdivide(&mut out, a, b, HINT_STEPS, |t| t.powf(exp));
+                        subdivide(&mut out, a, b, HINT_STEPS, method, |t| t.powf(exp));
                     }
                 }
-                None if a.color.a != b.color.a => subdivide(&mut out, a, b, ALPHA_STEPS, |t| t),
+                None if method.is_some() => subdivide(&mut out, a, b, HINT_STEPS, method, |t| t),
+                None if a.color.a != b.color.a => {
+                    subdivide(&mut out, a, b, ALPHA_STEPS, None, |t| t)
+                }
                 None => {}
             }
         }
@@ -417,6 +425,7 @@ fn average(fixed: &[Fixed]) -> Color {
 /// is the shortest repeating period, in the same fractions). Returns the stops (positions in
 /// `0..=1`), the period in line fractions (`1.0` unless repeating) and whether they repeat.
 fn build_stops(
+    method: Option<lode_css::GradientInterpolation>,
     items: &[GradientItem],
     length: f32,
     repeating: bool,
@@ -425,7 +434,7 @@ fn build_stops(
     let fixed = fix_stops(items, length);
     let (first, last) = (fixed.first()?, fixed.last()?);
     if !repeating {
-        let stops = clip_to_unit(expand(&fixed));
+        let stops = clip_to_unit(expand(&fixed, method));
         return (!stops.is_empty()).then_some((stops, 1.0, false));
     }
     let (p0, p1) = (first.pos, last.pos);
@@ -440,7 +449,7 @@ fn build_stops(
     let (p0d, pd) = (f64::from(p0), f64::from(period));
     let base = (p0d / pd).floor();
     let af = (p0d / pd - base) as f32;
-    let q: Vec<(f32, Color)> = expand(&fixed)
+    let q: Vec<(f32, Color)> = expand(&fixed, method)
         .into_iter()
         .map(|(pos, c)| {
             let v = (f64::from(pos) / pd - base) as f32;
@@ -512,6 +521,7 @@ fn radial_radii(size: RadialSize, cx: f32, cy: f32, w: f32, h: f32) -> (f32, f32
         RadialSize::Ellipse(a, b) => {
             let len = |p: GradientPosition, of: f32| match p {
                 GradientPosition::Px(px) => px,
+                GradientPosition::Calc(p, px) => p / 100.0 * of + px,
                 GradientPosition::Percent(pc) => pc / 100.0 * of,
             };
             (len(a, w), len(b, h))
@@ -541,8 +551,13 @@ pub(crate) fn resolve(g: &Gradient, w: f32, h: f32) -> Option<Resolved> {
             if !(l.length.is_finite() && l.length > 0.0) {
                 return None;
             }
-            let (stops, period, repeat) =
-                build_stops(&g.items, l.length, g.repeating, MIN_PERIOD_PX / l.length)?;
+            let (stops, period, repeat) = build_stops(
+                g.interpolation,
+                &g.items,
+                l.length,
+                g.repeating,
+                MIN_PERIOD_PX / l.length,
+            )?;
             let end = (
                 l.start.0 + (l.end.0 - l.start.0) * period,
                 l.start.1 + (l.end.1 - l.start.1) * period,
@@ -559,8 +574,13 @@ pub(crate) fn resolve(g: &Gradient, w: f32, h: f32) -> Option<Resolved> {
         GradientKind::Radial { size, center } => {
             let (cx, cy) = center_of(center, w, h);
             let (rx, ry) = radial_radii(size, cx, cy, w, h);
-            let (stops, period, repeat) =
-                build_stops(&g.items, rx, g.repeating, MIN_PERIOD_PX / rx)?;
+            let (stops, period, repeat) = build_stops(
+                g.interpolation,
+                &g.items,
+                rx,
+                g.repeating,
+                MIN_PERIOD_PX / rx,
+            )?;
             Some(Resolved {
                 shape: GradientShape::Radial {
                     center: pt((cx, cy)),
@@ -572,7 +592,13 @@ pub(crate) fn resolve(g: &Gradient, w: f32, h: f32) -> Option<Resolved> {
             })
         }
         GradientKind::Conic { from, center } => {
-            let (stops, period, _) = build_stops(&g.items, 1.0, g.repeating, MIN_PERIOD_TURNS)?;
+            let (stops, period, _) = build_stops(
+                g.interpolation,
+                &g.items,
+                1.0,
+                g.repeating,
+                MIN_PERIOD_TURNS,
+            )?;
             Some(Resolved {
                 shape: GradientShape::Conic {
                     center: pt(center_of(center, w, h)),
@@ -808,6 +834,7 @@ mod tests {
 
     fn grad(items: Vec<GradientItem>) -> Gradient {
         Gradient {
+            interpolation: None,
             kind: GradientKind::Linear(GradientDirection::Angle(90.0)),
             repeating: false,
             items,

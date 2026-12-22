@@ -186,7 +186,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   flex, grid, multicol, list items, replaced, out-of-flow, positioned or transformed boxes,
   size keywords, `direction: rtl`, a vertical `<html>`, a vertical box as a flex/grid item,
   float or `inline-block` or beside floats, inline-block in vertical content, text-decoration,
-  text-emphasis, text-shadow, `text-overflow: ellipsis`, `line-clamp`, `::first-line`,
+  `::first-line`,
   `initial-letter`, bidi in vertical content, relative inline positioning, a horizontal child
   with replaced boxes, list markers, collapsed table borders or out-of-flow boxes in its
   subtree, and more than 10 000 boxes, 20 000 inline items or 100 000 text bytes in one
@@ -217,10 +217,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   computed one if none; `initial` is `horizontal-tb` / `ltr`; `inherit`/`unset` are the
   parent's). The bounded first-strong scan supplies a presentational hint for `dir=auto`
   and `<bdi>`. The cascade resolves both axes, including pending values, before it
-  compares logical declarations with physical ones. A two-value
-  logical shorthand with `var()` is split before substitution, so a `var()` holding two values is
-  invalid at computed-value time. Not supported: logical `scroll-*`, `float`/`clear`/`text-align`
-  values.
+  compares logical declarations with physical ones. Two-side logical shorthands split the substituted
+  value, validate both sides and reject the pair when either side fails. This also applies
+  to logical scroll margins and scroll padding.
 - CSS Box Alignment 3 `place-items`, `place-content`, `place-self`: **Implemented** as shorthands for
   the `align-*` and `justify-*` longhands (one value sets both and must be valid for both, so
   `place-items: auto` is invalid; `place-self` takes `auto`).
@@ -409,8 +408,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     lines at the start. `start` and `end` follow the writing direction. `match-parent`
     swaps these keywords when parent and child directions differ. `justify-all` is `justify` plus
     `text-align-last: justify` (the two longhands are set together, so a later
-    `text-align-last` declaration wins). Not supported: `<string>` alignment (invalid),
-    other word-separator characters.
+    `text-align-last` declaration wins). In table cells a quoted alignment character lines
+    up the first matching shaped cluster per column. A missing character aligns the run end.
+    The shift is clamped to available space. This pass does not widen columns, descend into
+    nested blocks or reposition vertical lines.
   - Border styles: see "Border styles" below (`groove`, `ridge`, `inset`, `outset` are drawn solid).
   - Font families map to three generics: serif, sans-serif, monospace. The named families before the
     first generic keyword are also kept (`ComputedStyle::font_family_names`, at most 16 of at most 128
@@ -450,8 +451,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `min()`/`round()`/...), only one such term fits in a sum, and it cannot be an argument of
   `min()`/`max()`/`clamp()` (all invalid). `sign()` of a length is accepted only for a single unit
   (e.g. `sign(-3em)`; `sign(10% - 3px)` is invalid). NaN becomes 0 and infinity the largest length where a
-  value is used; `calc(1 / 0)` stays invalid. Not supported: trig, `pow()`, `sqrt()`, `hypot()`, `log()`,
-  `exp()`.
+  value is used; `calc(1 / 0)` stays invalid. Scalar functions include `pow()`, `sqrt()`, `hypot()`, `log()`, `exp()`,
+  trigonometric and inverse functions. Numbers in trigonometry are radians. Angles retain
+  their type through arithmetic and can be used in transforms. Dimensional `atan2()` and
+  `hypot()` require comparable units. These calls use the same term and depth budgets.
 - `calc-size()` and `interpolate-size` (CSS Box Sizing 4 §7, formerly CSS Values 5 §10.4, §10.5):
   **Partial**. `calc-size(<basis>, <calc>)` is accepted in `width`, `height` and their `min-` / `max-`
   forms (also through the logical size properties); `size` in the `<calc-sum>` stands for the basis.
@@ -537,15 +540,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `initial-value`, and in `@media`/`@container` conditions; `style()` range queries and regular
   properties; general-enclosed tests (invalid instead of false); media/print media other than
   the screen view.
-- `sibling-index()` and `sibling-count()`: **Implemented** (partial, CSS Values 5). The zero-argument
+- `sibling-index()` and `sibling-count()`: **Implemented** (CSS Values 5). The zero-argument
   functions are substituted at computed-value time with the element's 1-based index among its
   element siblings and their count, as integer tokens, so they work in `calc()` and anywhere a
   number or integer is valid (sizing, margins, `z-index`, `order`, custom properties and
   shorthands) and in `@supports`. Positions come from the per-pass `SiblingIndex` (one O(n)
   pass); elements whose cascade uses either function are never style-shared, and inserting or
   removing a child restyles the parent subtree so siblings update. Malformed argument lists or
-  unclosed calls make the declaration invalid at parse time. Not supported: use in
-  `@media`/`@container` conditions, in `@property` `initial-value`, and in `content`.
+  unclosed calls make the declaration invalid at parse time. The originating element's
+  index and count can supply counters displayed in generated content. Bare numbers are
+  invalid as content items. Tree-dependent expressions require an element and cannot
+  supply a computationally independent registered initial value.
 - `@property`: **Implemented** (Properties and Values API 1 §2 and §3, no script). `syntax` is `*` or
   `|`-separated `<length>`, `<number>`, `<percentage>`, `<length-percentage>`, `<color>`, `<integer>`,
   `<angle>` and `<custom-ident>` with `+` and `#`; any other syntax string, a missing `syntax` or
@@ -566,8 +571,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (the view's scale factor; `dpi`, `dpcm`, `dppx`, `x` and `infinite`). These display features are
   false in `@container` conditions. Range syntax; `and`, `or` and `not` with three-valued evaluation;
   unknown features evaluate false. Nested `@media` is supported, and queries are re-evaluated on
-  resize. `<link media>` and `@import` media lists gate the whole sheet the same way. Not
-  supported: `scripting` and `@media` inside style rules. Desktop values are fixed for
+  resize. `<link media>` and `@import` media lists gate the whole sheet the same way.
+  Nested media rules also work inside style rules. The `scripting` feature reports `enabled`
+  or `none` from the document's scripting flag, including each frame's sandbox restrictions.
+  A live `matchMedia` context reports enabled. `initial-only` never matches.
+  Desktop values are fixed for
   `update` (fast), `display-mode` (browser) and `prefers-reduced-transparency` (no-preference).
 - `@supports`: **Implemented**. Declarations (`(prop: value)`, true only when the cascade's own
   parser accepts the property and value; custom properties and `var()` values count), `not`, `and`,
@@ -647,9 +655,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   container's font. A rule applies when its condition holds for the nearest ancestor container
   (the originating element for a pseudo-element; with a name, the nearest one with that name)
   against its content-box size; without such a container the rule does not match, even under
-  `not`. An `inline-size` container answers only the inline axis (width = inline-size, the engine
-  has only horizontal writing mode): block-axis, `aspect-ratio` and `orientation` features on it
-  are unknown (false, also under `not`). `style()`, `scroll-state()`, viewport features and
+  `not`. All axes in the condition participate in selecting that ancestor, including both
+  branches of `or`. An `inline-size` container answers width in horizontal writing and height
+  in vertical writing. Block-axis, aspect ratio and orientation queries need a size container.
+  `style()`, `scroll-state()`, viewport features and
   unknown features are unknown (false). Containment: `inline-size` and `size` make the box's
   intrinsic inline size (shrink-to-fit, `fit-content`, flex basis) that of an empty box; `size`
   also gives an `auto` height of 0 for block boxes (the contents overflow). Style and layout are
@@ -659,13 +668,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `MAX_STYLE_LAYOUT_PASSES` (4) passes have run; the last pass wins as it is. A document without
   `@container` rules takes one pass. **Deviations:** layer order declared inside `@container`
   counts whether or not the query holds; `@counter-style` inside `@container` is dropped; size
-  containment is not applied to table cells' own sizing algorithms or to margin
-  collapsing through the container; `container-type: scroll-state` is not supported (invalid).
+  containment is not applied to table cells' own sizing algorithms; `container-type: scroll-state` is not supported (invalid).
   **Container query length units** (CSS Containment 3 §6): `cqw`, `cqh`, `cqi`, `cqb`, `cqmin`
   and `cqmax` are valid wherever lengths are (also in `calc()`, `min()`, `max()`, `clamp()`,
-  `font-size`, custom properties and `style` attributes). 1cqw / 1cqi is 1% of the content-box
-  width of the nearest ancestor container with `container-type: inline-size | size`; 1cqh / 1cqb
-  needs the nearest `size` container; `cqmin` / `cqmax` take the smaller / larger of the two.
+  `font-size`, custom properties and `style` attributes). Physical units (`cqw`, `cqh`) and logical units
+  (`cqi`, `cqb`) each use the nearest container supporting their axis. `cqmin` and `cqmax`
+  use the smaller and larger logical values. Both size container types establish independent
+  formatting contexts. Vertical block containers and flow roots stack content in columns.
   Each axis falls back to the viewport (`svw` / `svh`, which the engine does not distinguish from
   `vw` / `vh`) when no container is eligible for it or its size is not recorded (the first pass).
   An element never resolves the units against itself, a pseudo-element's nearest container may be
@@ -773,15 +782,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `font-kerning`: **Implemented** (inherited). `auto | normal | none`: `normal` adds `kern` 1 and
   `none` `kern` 0 to the front of the feature list (`auto`, the initial value, adds nothing, so the
   face's own kerning applies); `font-feature-settings` still wins for the `kern` tag.
-- `font-size-adjust`: **Implemented** (partial; inherited). `none | <number> | ex-height <number>`
-  (a bare number or number math gives the ex-height ratio. Other ratios such as `ch-height` and
-  `from-font` are invalid). The ratio is clamped to `lode_css::MAX_SIZE_ADJUST` (1000). Layout's
-  `used_font_size` scales the specified `font-size` so that the face's x-height is the ratio of
-  it, measured by the new `TextSystem::x_height` (`FontContext` returns the real x-height of the
-  face's `x` outline; the default returns `None` for text systems that cannot measure it, which
-  leaves the size alone). The used size is capped at `MAX_FONT_SIZE` (10 000 px) and is what
-  shaping, metrics, decorations, `text-overflow: ellipsis`, list markers and emphasis marks use;
-  `em` lengths (`text-indent`, `column-gap: normal`, ...) keep the computed `font-size`.
+- `font-size-adjust` is inherited. An optional metric (`ex-height`, `cap-height`, `ch-width`,
+  `ic-width` or `ic-height`) selects the reference for a non-negative number or `from-font`.
+  The latter resolves against the selected face before inheritance. An absent ideograph
+  falls back to one em in both axes. The existing caps of 1000 on ratios and 10 000 px on
+  used font sizes apply. The computed font size still determines em lengths.
 - `math-depth` and `font-size: math` (MathML Core §4.5): **Partial**. `math-depth: auto-add |
   add(<integer>) | <integer>` (inherited, initial `0`; integers clamped to the `i32` range,
   `add()` saturating) computes to an integer: `add(n)` adds to the inherited depth, `<integer>`
@@ -817,23 +822,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   caches it in the page-wide variation registry (`MAX_VARIATION_INSTANCES` 4096, shared with
   frames) and returns its id for shaping, metrics and outlines. Not supported: the
   `font-variation-settings` `@font-face` descriptor and automatic `wght`/`wdth`/`slnt` mapping.
-- `font-variant-caps` and `font-variant`: **Partial** (inherited). `font-variant-caps: normal |
+- `font-variant-caps` and `font-variant`: **Implemented** (inherited). `font-variant-caps: normal |
   small-caps | all-small-caps | petite-caps | all-petite-caps | unicase | titling-caps`. The `font-variant` shorthand accepts the keywords of all seven
   sub-properties (ligatures, caps, alternates, numeric, east-asian, position and emoji) in any
   order, each group at most once: `normal` and `none` must stand alone (`none` turns the
   ligatures off and resets the other groups), and omitted sub-properties reset to their initial
   values. `inherit` and `initial` cover every longhand, and `getComputedStyle` serializes the
   shorthand in canonical order, expanding `none` when another group is set.
-  Lodestone's text system has no OpenType `smcp` / `c2sc` support, so small capitals are always
-  synthesized: after `text-transform` (so `lowercase` + `small-caps` makes everything small
-  capitals), lowercase letters are uppercased and drawn at 0.7x the font size on the same
-  baseline; `all-small-caps` also shrinks uppercase letters. Digits, punctuation, spaces and
-  caseless letters keep the full size. The small and full size parts of a word are one text, so
-  there is no break opportunity between them; widths (also min/max-content) use the small size.
-  The four additional keywords select OpenType pcap, pcap and c2pc, unic or titl.
-  A face missing these features retains its normal glyphs. Real smcp glyphs and an
-  outside `::marker` are unsupported (inside markers
-  and `::first-letter` take it).
+  The selected face's GSUB records determine whether the shaper receives `smcp`, `c2sc`,
+  `pcap` and `c2pc`. Petite variants fall back to small capitals. A missing pair uses
+  synthesis if allowed. After text transforms, lowercase becomes uppercase at 70% of
+  normal size, with uppercase also scaled for the all-caps variants. Unicase and titling
+  request `unic` and `titl`. Outside markers retain their own styling.
+- `font-variant-position` uses native `sups` or `subs` on faces that advertise them. When
+  missing, synthetic runs use 70% of the size and rise 0.35em or drop 0.2em. The decision
+  is per primary face, so individual missing substitutions do not trigger synthesis.
 - `text-transform`: **Implemented** (inherited). `none | [capitalize | uppercase | lowercase] ||
   full-width || full-size-kana` (each part once, `none` alone), applied after white-space
   processing and before shaping with Rust's full Unicode case mappings (the text may change length:
@@ -1039,7 +1042,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   RTL block truncates at the left end. Caps: embedding depth 125, 4096
   inserted formatting characters per paragraph, 4096 runs per reordered line (see
   `SECURITY_MODEL.md`). Not supported: vertical
-  writing modes and `text-orientation`, `justify-content: left | right` (invalid), horizontal
+  writing modes and `text-orientation`, horizontal
   alignment of the static position of an out-of-flow child of an RTL grid container (it is
   still the left start of the content box; the flex case follows the direction), justification across
   reordered runs is per run as on LTR lines, the
@@ -1056,12 +1059,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   Glyphs taken from another face by fallback are not emboldened. `ex` / `ch` and the font metrics
   are those of the regular face. Not done: emboldening glyphs from fallback faces, an optical
   correction for very small sizes.
-- `font-synthesis` (CSS Fonts 4 §6.9): **Implemented** (partial; inherited). `none | [ weight || style
-  || small-caps ]` and the longhands `font-synthesis-weight`, `-style` and `-small-caps` (`auto |
-  none`) switch the synthetic bold, the synthetic oblique (`font-style: italic | oblique` then
-  draws upright) and the synthesized small capitals (the text then stays as it is). Invalid values
-  (`auto` in the shorthand, repeats, `none` with other keywords) are dropped. Not supported:
-  `font-synthesis-position` (invalid).
+- `font-synthesis` (CSS Fonts 4 §6.9) is inherited. `none` disables all synthesis. The
+  shorthand accepts `weight`, `style`, `small-caps` and `position` in any order, each at most
+  once. The corresponding longhands accept `auto` and `none`.
 
 ### Layout
 
@@ -1251,7 +1251,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   modes); table cells and flex and grid items ignore both properties.
   Tests in `lode-css/tests/css.rs` and `lode-layout/src/tests.rs`.
 
-- Flexbox (CSS Flexbox 1 §9): **Partial**. `display: flex | inline-flex`;
+- Flexbox (CSS Flexbox 1 §9): **Implemented**. `display: flex | inline-flex`;
   `flex-direction` (all four values), `flex-grow`, `flex-shrink`, `flex-basis` and the `flex`
   shorthand; `justify-content` (`flex-start`, `flex-end`, `center`, `space-between`,
   `space-around`, `space-evenly`, `start`, `end`); `align-items` / `align-self` (`stretch`,
@@ -1274,7 +1274,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   see it, except that a stretched item re-lays out when a block-level descendant, among its first
   64 boxes, has a percentage `height` / `min-height` / `max-height`); `space-around` /
   `space-evenly` act as `safe center` (`flex-start`) and `space-between` as `flex-start`
-  when the free space is negative (`justify-content: stretch` / `normal` act as `flex-start`); `justify-content: left | right` and
+  when the free space is negative (`justify-content: stretch` / `normal` act as `flex-start`). Physical `justify-content: left | right`
+  follows the screen edge in rows and falls back to start in columns.
+  Intrinsic cross heights are preserved during row stretching.
   `align-items: self-start | self-end` are invalid.
   `position: absolute | fixed` children of a flex container are not items (§4.1): they use the
   absolute machinery with a static position aligned as the sole flex item in the container's
@@ -1520,8 +1522,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `justify-self` / `align-self` (`normal`, `stretch`, `baseline` act as `start`; no horizontal alignment in an `rtl`
   grid). Track sizing
   follows CSS Grid 1 §11 (spanning items by span, flexible tracks, fr expansion, stretch of `auto`
-  tracks); percentage tracks of an indefinite size behave as `auto`. Simplifications are listed in the
-  module doc (`align-items: baseline` / `last baseline` share first / last baselines per start row, `justify-*: baseline` is invalid, overflow alignment is unsafe, no `fit-content()`, and no masonry
+  tracks). A `fit-content()` track caps its max-content growth at the resolved length or
+  percentage, respecting its automatic minimum. Physical left and right alignment follows
+  the screen edge in either direction. Percentage tracks of an indefinite size behave as `auto`. Simplifications are listed in the
+  module doc (`align-items: baseline` / `last baseline` share first / last baselines per start row, `justify-*: baseline` is invalid, overflow alignment is unsafe, and no masonry
   (row `grid-lanes` lays out as a block container for now); an item's intrinsic `height` keyword keeps its content
   block size instead of a stretched one; a row subgrid's items take no part in its start row's first-baseline group, and a subgrid
   outside a grid parent is a plain grid; a row subgrid of a row lanes container takes the parent's rows as its lanes; auto repeats need fixed sizes and count once without a definite size;
@@ -1924,8 +1928,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   prophoto-rgb, rec2020 (pure 2.4 gamma, as CSS Color 4 now says), xyz (= xyz-d65) and xyz-d50.
   Out-of-gamut colours are mapped into sRGB with the CSS gamut mapping algorithm (Color 4 §13.2,
   OKLCH chroma reduction with clipping, lightness >= 1 white and <= 0 black). The system colours
-  (`Canvas`, `ButtonBorder`, ... and the deprecated aliases such as `ThreeDShadow`) are fixed
-  light-scheme values; `color-scheme` does not change them (there is no platform theme).
+  (`Canvas`, `ButtonBorder`, ... and the deprecated aliases such as `ThreeDShadow`) use fixed
+  light and dark palettes selected by the used scheme, independent of OS settings.
   `color-scheme: normal | [light | dark]+ && only?` (inherited; `normal` is the initial value) is
   parsed and computed, and `light-dark(<color>, <color>)` (CSS Color Adjust 1 §2.2) picks its
   first colour when the element's used scheme is light and its second when it is dark. The
@@ -1955,11 +1959,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (WPT `relative-currentcolor-*`); in `box-shadow`, `text-shadow`, gradient stops, `filter:
   drop-shadow()`, `scrollbar-color`, `column-rule-color`, `text-decoration-color` and
   `text-emphasis-color` it resolves against the element's `color` once, and inheriting those
-  copies the resolved value. **Not supported (invalid):** `currentcolor` inside `color-mix()` (the
-  colour value cannot defer it, except as a `light-dark()` arm) or as the origin of a nested
-  relative colour, mixing the numeric hue channel with angles in addition (angle-only
-  calculations accept deg, grad, rad and turn), the legacy comma syntax for the new functions, `color-mix()` in other spaces (xyz,
-  display-p3, ...), `calc()` outside relative colours inside them, ICC profiles of images.
+  copies the resolved value. `color-mix()` accepts every predefined `color()` space as well as
+  the polar and Lab families. System colours and `currentcolor` also work in nested mixes
+  and nested relative origins, with the same 256-token limit. The modern functions reject
+  legacy comma syntax. Adding a numeric hue channel to an angle is invalid.
+  ICC profiles in images are outside CSS colour parsing.
 - `paint-order` controls the fill and stroke order on HTML text and SVG image shapes.
   SVG shapes inherit the order. The markers keyword is accepted, with no marker drawing.
 - `box-shadow` (`none | <shadow>#`: offsets, optional blur and spread, `inset`, colour defaulting to
@@ -2001,16 +2005,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   position. A side keyword selects the vertical side and combines with `under` or `from-font` in either
   order. `from-font` uses the face metric for an automatic offset. These properties move only the underline in horizontal text and also apply in `::first-letter` rules.
 - `hanging-punctuation: none | [first || [force-end | allow-end] || last]` (CSS Text 3 §8.2.1):
-  **Partial** (see the limits below), inherited. `first` hangs an opening bracket or quote (a listed set of Ps / Pi
-  characters and the ASCII quotes) at the start of the block's first line; `last` hangs a closing
-  one at the end of the last line (also a line before a forced break); `force-end` hangs a stop
-  or comma (`,` `.` and the Arabic, CJK and fullwidth forms) at a line end, `allow-end` only on a
-  line that overflows. A hanging glyph sits outside the line box and does not count in
-  alignment, centering or justification. When fitting the final segment of a left-to-right
-  paragraph, `last` can keep the final word with the preceding text. Other breaks still
-  count the hanging character's width. As before, `first` / `last` apply to the first / last
-  line of the block, not of each inline element; right-to-left and bidi lines and a character
-  next to an inline element's padding or border hang nothing.
+  **Implemented**, inherited. The first opening bracket or quote and the last closing one
+  can hang outside a block. Stops and commas hang with `force-end` or on overflow with
+  `allow-end`. Fitting and alignment discount the measured glyph advances. For mixed
+  and right-to-left lines the paragraph level identifies the visual edge. Borders, padding
+  or a separate embedding level can prevent a character from hanging.
 - `text-box-trim: none | trim-start | trim-end | trim-both`, `text-box-edge: auto | [text |
   cap | ex] [text | alphabetic]?` (a single keyword implies `text` for the under edge) and the
   `text-box` shorthand (CSS Inline Layout 3 §6): **Partial**. `text-box-trim` is not inherited
@@ -2043,7 +2042,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   as it is drawn; a dotted, dashed or wavy line starts its pattern again in each segment.
   It also applies in `::first-letter` and `::first-line` rules.
 - `text-emphasis-style`, `text-emphasis-color`, `text-emphasis-position` and the `text-emphasis`
-  shorthand: **Implemented (horizontal text)**, all inherited. Styles: `none`, `[filled | open] ||
+  shorthand: **Implemented**, all inherited. Styles: `none`, `[filled | open] ||
   [dot | circle | double-circle | triangle | sesame]` (a missing shape is `circle`, a missing fill
   `filled`) and a `<string>` (its first grapheme cluster, at most 8 characters). A mark is the
   style's character (U+2022/25E6 dot, U+25CF/25CB circle, U+25C9/25CE double circle, U+25B2/25B3
@@ -2053,10 +2052,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   Punctuation, CJK and fullwidth forms). The line box ascent (descent) grows to the text's
   ascent (descent) plus the mark's height unless the leading already has room, so marks do not
   overlap other lines. At most 4096 marks per text fragment. In vertical text `left` and `right` pick the side.
-  Horizontal marks cast the same `text-shadow` layers as their text. Vertical marks
-  have no shadow. A ligature gets one mark and the sesame marks are not in the bundled faces, so
-  nothing is drawn for them (no missing-glyph box) while the line still makes room; the other
-  nine shapes and strings render with the bundled faces; not applied in `::first-line` rules.
+  Marks and text share shadow transforms in both orientations. A ligature receives one
+  mark. If the face lacks sesame marks the corresponding open or filled diamond is used.
+  The stroke and shadow passes use the COLR v0 layer outlines for colour glyphs. The
+  shadow mask includes visible stroke width before the existing bounded blur.
 - `opacity`: **Implemented**. Group compositing with offscreen layers. At most 32 nested layers;
   deeper layers are flattened by multiplying alpha. Layer budget 2^27 pixels. Documented deviation:
   opacity on inline elements is applied per text fragment (a block hoisted out of one is an
@@ -2068,8 +2067,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `matrix3d()` (CSS Transforms 2 §13; a zero `rotate3d()` axis is no rotation) and `perspective()`
   (distance clamped to at least 1px; negative or percentage literals and malformed values
   invalid, a negative `calc()` clamps to 1px at computed-value time) compute to a 4x4
-  `matrix3d()` and are composed in 4x4 before projecting; 3D matrices do not interpolate (a
-  transition or animation between them is discrete). When the plane `z = 0` projects without a
+  `matrix3d()` and are composed in 4x4 before projecting; 3D matrices interpolate by decomposition
+  into perspective, translation, rotation, skew and scale. The quaternion follows the shortest
+  arc. Singular endpoints, unrepresentable matrices and mismatched lists requiring a
+  percentage basis use discrete changes. When the plane `z = 0` projects without a
   perspective row the painter projects orthographically (z dropped); with a perspective row (or a
   parent's `perspective`, a length clamped to at least 1px, not inherited) it composites the box's
   offscreen surface through a homography: bilinear sampling of premultiplied pixels at destination
@@ -2246,11 +2247,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   to fit taller content unless `overflow-y` is not `visible`, and never beyond `max-height`.
   A flex item's auto cross size follows from its used main size (rows take the height, columns the
   width), and a content `flex-basis` with a definite cross size takes the flex base size from the
-  ratio (CSS Flexbox 1 §9.2 step 3B, single-line containers). A grid item's row contribution is
+  ratio (CSS Flexbox 1 §9.2 step 3B, including wrapping containers with an explicit cross size). A grid item's row contribution is
   the ratio-derived height, so an auto row grows to it (§11.5).
   **Simplifications:** the transferred min/max constraints of §7.2 are implied (the width is already
   clamped, so the derived height respects `min-` / `max-width`; a clamped height does not re-derive the
-  width), there is no content-based minimum width, and no `min-height: auto` growth for out-of-flow boxes. Tables and table cells
+  width). A normal-flow block with a ratio-derived automatic width and non-scrollable overflow
+  takes the min-content width as its automatic minimum, capped by max-width. Out-of-flow
+  boxes have no `min-height: auto` growth. Tables and table cells
   ignore the property.
 - `width` / `min-width` / `max-width` keywords `min-content`, `max-content`, `fit-content` and
   `fit-content(<length-percentage>)` (CSS Box Sizing 3 §2.1, Box Sizing 4): **Implemented for block,
@@ -2269,12 +2272,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `fit-content(L)` are the same size there), applied once the content is laid out: a preferred
   `height` of that size (the `top` / `bottom` stretch does not apply), a cap on `max-height` and
   a floor on `min-height`. Block flow, floats, out-of-flow boxes and `inline-block` boxes apply
-  them; flex items, grid items, table boxes and cells and replaced boxes treat them as `auto` /
-  `0` / `none`. In an intrinsic contribution (an ancestor's shrink-to-fit) `fit-content` and
+  them. Intrinsic preferred heights prevent cross-axis stretching in flex rows and grids.
+  Table boxes, cells and replaced boxes keep their own sizing rules. In an intrinsic contribution (an ancestor's shrink-to-fit) `fit-content` and
   `fit-content(%)` act as `auto`, as the available space is unknown. A descendant's percentage
   height resolves against the height before these keywords clamp it (there is no second layout).
-  **Not supported:** flex items honour the keywords on `width`, `min-width` and `max-width`
-  (row main size, column cross size) but not on `flex-basis`.
+  `flex-basis` and `flex` accept the intrinsic keywords and `fit-content(L)`. Rows use
+  the measured inline widths and columns use the measured block content size.
 - `stretch` and `stretch(<length-percentage>)` on `height`, `min-height` and `max-height` (and
   through the logical `block-size` forms; CSS Box Sizing 3 §3.2, Box Sizing 4 §4.2):
   **Implemented for block boxes in normal flow.** The stretch-fit size is the argument (or the
@@ -2314,7 +2317,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   is not consulted). Not done: `background-clip` of the root does not apply to the canvas images
   (they always cover it). `background-attachment: fixed` on the root works (see below).
 - Gradient backgrounds (`background-image` and the `background` shorthand): `linear-gradient()`, `radial-gradient()`,
-  `conic-gradient()` and the three `repeating-` forms: **Partial**.
+  `conic-gradient()` and the three `repeating-` forms: **Implemented**.
   CSS Images 3 §3.1: `<angle>` (deg, grad, rad, turn, unitless 0) or `to <side-or-corner>` (default
   `to bottom`; "magic corners" for corners; line length `abs(W sin A) + abs(H cos A)`), colour stops
   with one or two `<length-percentage>` positions, the §3.4.3 stop fixup, transition hints (the
@@ -2334,8 +2337,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the box as a pattern, so conic edges between hard stops are not anti-aliased. `repeating-*`: the
   stop pattern (first to last stop) repeats outward (conic: around); a period shorter than 0.01 px
   (1e-4 turn), such as equal first and last stops, paints the average colour. Colours interpolate in
-  sRGB for all kinds. Not supported (invalid): `url()` and `calc()` in stop positions, `in <colorspace>`
-  interpolation. `background-size` (`auto | cover | contain |
+  sRGB by default. An explicit `in <colorspace>` and optional polar hue direction reuse
+  color-mix conversions, sampling 32 steps per interval after stop colors resolve to sRGB.
+  Calculated stops and hints accept a percentage and up to two length units, or angles
+  or percentages separately in conic gradients. A URL cannot be a stop. `background-size` (`auto | cover | contain |
   <length-percentage>{1,2}`; a gradient has no intrinsic size, so `auto`, `cover` and `contain` are
   the positioning area), `background-position` (the one to four value syntax, plus `-x` / `-y`),
   `background-repeat` (`repeat-x | repeat-y` and the two-value form of `repeat | no-repeat | space |
@@ -2472,7 +2477,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `overflow-anchor`, horizontal scrolling of the page. `position: sticky` inside a
   container uses its scrolled padding box as scrollport; the viewport-level sticky offset is unchanged.
 - `text-wrap-mode: wrap | nowrap`, `text-wrap-style: auto | balance | pretty | stable` and the
-  `text-wrap` shorthand (CSS Text 4 §5): **Implemented** (partial). `text-wrap-mode` and
+  `text-wrap` shorthand (CSS Text 4 §5): **Implemented**. `text-wrap-mode` and
   `text-wrap-style` are inherited. Soft
   wrapping follows `text-wrap-mode` alone; the `white-space` shorthand sets it as in Text 4 (`pre`
   and `nowrap` give `nowrap`, the others `wrap`) in declaration order, so `white-space: nowrap;
@@ -2483,8 +2488,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   lines), and the lines are aligned within the full width (`text-align` and `direction` as usual),
   also inside the range left beside floats. The static positions of the block's out-of-flow
   children are those of the balanced lines (a marker that moves to another line moves its box).
-  Over 6 lines, `text-align: justify`, a block with
-  atomic inlines and `nowrap` blocks wrap as with `auto`. `pretty` keeps the last line of a block
+  Justified lines use the full alignment width. Measurement passes reuse the dimensions
+  of inline blocks. Only the final layout places them and consumes the inline box budget.
+  Over 6 lines and with `nowrap`, balance uses ordinary wrapping. `pretty` keeps the last line of a block
   of 2 to 16 lines (`MAX_PRETTY_LINES`) from being shorter than a quarter of the line width: the
   block is laid out again with the line before the last one broken up to `PRETTY_STEPS` (4) break
   opportunities earlier, and the first trial that keeps the line count and ends in a last line of
@@ -2492,11 +2498,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   down. The static positions of the out-of-flow children follow the re-broken lines, the line
   before the last stays a middle line for `text-align` / `text-align-last` and justification, and
   no word moves across a forced break (a last line after a `<br>` stays short). Over 16 lines,
-  `nowrap` and blocks with atomic inlines wrap as with `auto`; only the last line of a block is
-  looked at (not the last line of each paragraph). The last line is measured with the widths of
-  its text fragments, and a quarter of the block's content width (not of the range left beside
-  floats). `stable` is a hint against re-flowing a rendered block; the engine never re-flows, so it
-  lays out as `auto`.
+  and with `nowrap`, pretty uses ordinary wrapping. The last line of the block is measured
+  with its atomic advances. `stable` keeps forward greedy wrapping, preserving earlier
+  breaks on edits to the final word.
 - `white-space-collapse: collapse | preserve | preserve-breaks | preserve-spaces | break-spaces`
   (CSS Text 4 §4.1, inherited) and the `white-space` shorthand's Text 4 syntax `normal | pre |
   pre-wrap | pre-line | <'white-space-collapse'> || <'text-wrap-mode'> || <'white-space-trim'>`:
@@ -2533,10 +2537,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `-webkit-box-orient: vertical` (the one use browsers support; a `-webkit-box` is laid out as a
   block, there is no legacy flex-like box layout, `-webkit-box-orient: horizontal` is accepted but
   makes the clamp inert). `line-clamp: auto` uses the last line fitting a definite height or
-  max-height. An integer with `auto` takes the earlier of the two limits. A flex or grid item can clamp its own block text. Not supported: percentages and the block-ellipsis
-  forms (invalid), lines in tables, flex or grid items and inline-blocks (they count as no lines),
+  max-height. An integer with `auto` takes the earlier of the two limits. A flex or grid item can clamp its own block text. A trailing custom string
+  (up to 256 UTF-8 bytes) or `no-ellipsis` controls the marker on an unprefixed clamp,
+  including when the cut falls in a descendant. Not supported: percentages, lines in tables, flex or grid items and inline-blocks (they count as no lines),
   and floats that follow line N in the clamped block's own inline content stay.
-- `text-overflow` (CSS Overflow 3 §5.1, CSS Overflow 4 §4.1): **Implemented** (partial) for the
+- `text-overflow` (CSS Overflow 3 §5.1, CSS Overflow 4 §4.1): **Implemented** for the
   edges of a line in a block with `overflow-x` other than `visible` (also in the anonymous blocks
   of such a block). Not inherited. `[ clip | ellipsis | <string> ]{1,2}`: one value applies only
   to the inline-end edge (line-right in a left-to-right block, line-left in a right-to-left one);
@@ -2553,8 +2558,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   U+2028 and U+2029: consecutive breaks and surrounding spaces/tabs become one, replaced by a
   space or removed between two East Asian wide or full-width characters). Markers
   take the block’s decorations and skip-ink settings. Clusters are the shaper's, so ligature parts may separate; markers
-  are shaped as one left-to-right run without bidi isolation; in vertical writing modes only
-  `clip` is supported; in a right-to-left block an overflowing line (aligned to its right edge)
+  have independent bidi ordering and follow vertical columns. Clamps count columns
+  before transposition. In a right-to-left block an overflowing line (aligned to its right edge)
   loses whole clusters from its visual left end; mixed-direction lines are cut by position, not
   logical order.
 - Render culls and translates the display list per frame. `lodestone` builds a `DisplayIndex` (an

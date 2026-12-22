@@ -24,9 +24,11 @@ pub(crate) struct Ctx {
     pub vh: f32,
     /// 1% of the width / height of the nearest eligible query container, in px (the viewport
     /// width / height without one; see [`crate::container`]). Horizontal writing mode only, so
-    /// `cqi` is `cqw` and `cqb` is `cqh`.
+    /// Physical and logical axes can use different ancestors.
     pub cqw: f32,
     pub cqh: f32,
+    pub cqi: f32,
+    pub cqb: f32,
     /// Device pixels per CSS px, which a computed line width snaps at (a non-finite or
     /// non-positive ratio counts as 1; see [`crate::snap_line_width`]).
     pub dpr: f32,
@@ -62,6 +64,8 @@ impl Ctx {
             vh: vp.height,
             cqw: vp.width / 100.0,
             cqh: vp.height / 100.0,
+            cqi: vp.width / 100.0,
+            cqb: vp.height / 100.0,
             dpr: if vp.device_pixel_ratio.is_finite() && vp.device_pixel_ratio > 0.0 {
                 vp.device_pixel_ratio
             } else {
@@ -73,6 +77,8 @@ impl Ctx {
     pub(crate) fn with_cq(mut self, cq: crate::container::CqUnits) -> Ctx {
         self.cqw = cq.w / 100.0;
         self.cqh = cq.h / 100.0;
+        self.cqi = cq.i / 100.0;
+        self.cqb = cq.b / 100.0;
         self
     }
 }
@@ -111,10 +117,11 @@ pub(crate) enum Length {
     Vh(f32),
     Vmin(f32),
     Vmax(f32),
-    /// 1% of the query container's width / height / smaller side / larger side (`cqi`/`cqb`
-    /// parse as `cqw`/`cqh`: horizontal writing mode only).
+    /// 1% of the query container's width / height / smaller side / larger side and logical axes.
     Cqw(f32),
     Cqh(f32),
+    Cqi(f32),
+    Cqb(f32),
     Cqmin(f32),
     Cqmax(f32),
 }
@@ -139,8 +146,10 @@ impl Length {
             Length::Vmax(v) => v * ctx.vw.max(ctx.vh) / 100.0,
             Length::Cqw(v) => v * ctx.cqw,
             Length::Cqh(v) => v * ctx.cqh,
-            Length::Cqmin(v) => v * ctx.cqw.min(ctx.cqh),
-            Length::Cqmax(v) => v * ctx.cqw.max(ctx.cqh),
+            Length::Cqi(v) => v * ctx.cqi,
+            Length::Cqb(v) => v * ctx.cqb,
+            Length::Cqmin(v) => v * ctx.cqi.min(ctx.cqb),
+            Length::Cqmax(v) => v * ctx.cqi.max(ctx.cqb),
         }
     }
     pub(crate) fn is_zero(self) -> bool {
@@ -156,6 +165,8 @@ impl Length {
             | Length::Vmax(v)
             | Length::Cqw(v)
             | Length::Cqh(v)
+            | Length::Cqi(v)
+            | Length::Cqb(v)
             | Length::Cqmin(v)
             | Length::Cqmax(v) => v == 0.0,
         }
@@ -173,6 +184,8 @@ impl Length {
             | Length::Vmax(v)
             | Length::Cqw(v)
             | Length::Cqh(v)
+            | Length::Cqi(v)
+            | Length::Cqb(v)
             | Length::Cqmin(v)
             | Length::Cqmax(v) => v < 0.0,
         }
@@ -284,11 +297,19 @@ pub(crate) fn unit_lin(v: f64, unit: &str) -> Option<Lin> {
             vmax: v,
             ..Lin::default()
         },
-        "cqw" | "cqi" => Lin {
+        "cqw" => Lin {
             cqw: v,
             ..Lin::default()
         },
-        "cqh" | "cqb" => Lin {
+        "cqi" => Lin {
+            cqi: v,
+            ..Lin::default()
+        },
+        "cqb" => Lin {
+            cqb: v,
+            ..Lin::default()
+        },
+        "cqh" => Lin {
             cqh: v,
             ..Lin::default()
         },
@@ -318,8 +339,10 @@ pub(crate) fn parse_length(tok: &Token) -> Option<Length> {
                 "vh" | "svh" | "lvh" | "dvh" | "vb" | "svb" | "lvb" | "dvb" => Length::Vh(v),
                 "vmin" | "svmin" | "lvmin" | "dvmin" => Length::Vmin(v),
                 "vmax" | "svmax" | "lvmax" | "dvmax" => Length::Vmax(v),
-                "cqw" | "cqi" => Length::Cqw(v),
-                "cqh" | "cqb" => Length::Cqh(v),
+                "cqw" => Length::Cqw(v),
+                "cqi" => Length::Cqi(v),
+                "cqb" => Length::Cqb(v),
+                "cqh" => Length::Cqh(v),
                 "cqmin" => Length::Cqmin(v),
                 "cqmax" => Length::Cqmax(v),
                 "ch" => Length::Ch(v),
@@ -348,6 +371,8 @@ fn lp_from_calc(c: SCalc) -> Lp {
         Some((4, v)) => Lp::Len(Length::Vh(f(v))),
         Some((5, v)) => Lp::Len(Length::Vmin(f(v))),
         Some((6, v)) => Lp::Len(Length::Vmax(f(v))),
+        Some((14, v)) => Lp::Len(Length::Cqi(f(v))),
+        Some((15, v)) => Lp::Len(Length::Cqb(f(v))),
         Some((10, v)) => Lp::Len(Length::Cqw(f(v))),
         Some((11, v)) => Lp::Len(Length::Cqh(f(v))),
         Some((12, v)) => Lp::Len(Length::Cqmin(f(v))),
@@ -372,7 +397,7 @@ pub(crate) fn parse_calc_lp(toks: &[Token], allow_percent: bool) -> Option<Lp> {
 pub(crate) fn parse_calc_number(toks: &[Token]) -> Option<f32> {
     match parse_math(toks)? {
         CalcValue::Number(n) => Some(finite(n as f32)),
-        CalcValue::Dim(_) => None,
+        CalcValue::Dim(_) | CalcValue::Angle(_) => None,
     }
 }
 
@@ -599,60 +624,68 @@ pub(crate) fn named_color_count() -> usize {
     NAMED_COLORS.len()
 }
 
-/// The system colours of CSS Color 4 §6.2 and the deprecated ones of §6.3 (the latter are
-/// aliases of the former), as fixed values of the light colour scheme: the engine has no
-/// platform theme. Names are lower case.
-const SYSTEM_COLORS: &[(&str, u32)] = &[
-    ("accentcolor", 0x3584e4),
-    ("accentcolortext", 0xffffff),
-    ("activetext", 0xff0000),
-    ("buttonborder", 0x767676),
-    ("buttonface", 0xefefef),
-    ("buttontext", 0x000000),
-    ("canvas", 0xffffff),
-    ("canvastext", 0x000000),
-    ("field", 0xffffff),
-    ("fieldtext", 0x000000),
-    ("graytext", 0x808080),
-    ("highlight", 0xb5d5ff),
-    ("highlighttext", 0x000000),
-    ("linktext", 0x0000ee),
-    ("mark", 0xffff00),
-    ("marktext", 0x000000),
-    ("selecteditem", 0xb5d5ff),
-    ("selecteditemtext", 0x000000),
-    ("visitedtext", 0x551a8b),
+/// CSS Color 4 §6.2–3. Each entry has fixed light and dark values, independent of OS settings.
+const SYSTEM_COLORS: &[(&str, u32, u32)] = &[
+    ("accentcolor", 0x3584e4, 0x8ab4f8),
+    ("accentcolortext", 0xffffff, 0x101010),
+    ("activetext", 0xff0000, 0xff8080),
+    ("buttonborder", 0x767676, 0xaaaaaa),
+    ("buttonface", 0xefefef, 0x555555),
+    ("buttontext", 0x000000, 0xffffff),
+    ("canvas", 0xffffff, 0x121212),
+    ("canvastext", 0x000000, 0xffffff),
+    ("field", 0xffffff, 0x3b3b3b),
+    ("fieldtext", 0x000000, 0xffffff),
+    ("graytext", 0x808080, 0xaaaaaa),
+    ("highlight", 0xb5d5ff, 0x264f78),
+    ("highlighttext", 0x000000, 0xffffff),
+    ("linktext", 0x0000ee, 0x9e9eff),
+    ("mark", 0xffff00, 0xffff00),
+    ("marktext", 0x000000, 0x000000),
+    ("selecteditem", 0xb5d5ff, 0x264f78),
+    ("selecteditemtext", 0x000000, 0xffffff),
+    ("visitedtext", 0x551a8b, 0xd0adf0),
     // Deprecated: same as the system colour named in the comment.
-    ("activeborder", 0x767676),        // ButtonBorder
-    ("activecaption", 0xffffff),       // Canvas
-    ("appworkspace", 0xffffff),        // Canvas
-    ("background", 0xffffff),          // Canvas
-    ("buttonhighlight", 0xefefef),     // ButtonFace
-    ("buttonshadow", 0xefefef),        // ButtonFace
-    ("captiontext", 0x000000),         // CanvasText
-    ("inactiveborder", 0x767676),      // ButtonBorder
-    ("inactivecaption", 0xffffff),     // Canvas
-    ("inactivecaptiontext", 0x808080), // GrayText
-    ("infobackground", 0xffffff),      // Canvas
-    ("infotext", 0x000000),            // CanvasText
-    ("menu", 0xffffff),                // Canvas
-    ("menutext", 0x000000),            // CanvasText
-    ("scrollbar", 0xffffff),           // Canvas
-    ("threeddarkshadow", 0x767676),    // ButtonBorder
-    ("threedface", 0xefefef),          // ButtonFace
-    ("threedhighlight", 0x767676),     // ButtonBorder
-    ("threedlightshadow", 0x767676),   // ButtonBorder
-    ("threedshadow", 0x767676),        // ButtonBorder
-    ("window", 0xffffff),              // Canvas
-    ("windowframe", 0x767676),         // ButtonBorder
-    ("windowtext", 0x000000),          // CanvasText
+    ("activeborder", 0x767676, 0xaaaaaa),        // ButtonBorder
+    ("activecaption", 0xffffff, 0x121212),       // Canvas
+    ("appworkspace", 0xffffff, 0x121212),        // Canvas
+    ("background", 0xffffff, 0x121212),          // Canvas
+    ("buttonhighlight", 0xefefef, 0x555555),     // ButtonFace
+    ("buttonshadow", 0xefefef, 0x555555),        // ButtonFace
+    ("captiontext", 0x000000, 0xffffff),         // CanvasText
+    ("inactiveborder", 0x767676, 0xaaaaaa),      // ButtonBorder
+    ("inactivecaption", 0xffffff, 0x121212),     // Canvas
+    ("inactivecaptiontext", 0x808080, 0xaaaaaa), // GrayText
+    ("infobackground", 0xffffff, 0x121212),      // Canvas
+    ("infotext", 0x000000, 0xffffff),            // CanvasText
+    ("menu", 0xffffff, 0x121212),                // Canvas
+    ("menutext", 0x000000, 0xffffff),            // CanvasText
+    ("scrollbar", 0xffffff, 0x121212),           // Canvas
+    ("threeddarkshadow", 0x767676, 0xaaaaaa),    // ButtonBorder
+    ("threedface", 0xefefef, 0x555555),          // ButtonFace
+    ("threedhighlight", 0x767676, 0xaaaaaa),     // ButtonBorder
+    ("threedlightshadow", 0x767676, 0xaaaaaa),   // ButtonBorder
+    ("threedshadow", 0x767676, 0xaaaaaa),        // ButtonBorder
+    ("window", 0xffffff, 0x121212),              // Canvas
+    ("windowframe", 0x767676, 0xaaaaaa),         // ButtonBorder
+    ("windowtext", 0x000000, 0xffffff),          // CanvasText
 ];
 
+pub(crate) fn system_color(name: &str, dark: bool) -> Option<Color> {
+    let &(_, light, night) = SYSTEM_COLORS
+        .iter()
+        .find(|(n, _, _)| n.eq_ignore_ascii_case(name))?;
+    let [_, r, g, b] = if dark { night } else { light }.to_be_bytes();
+    Some(Color::rgb(r, g, b))
+}
+
 fn named_color(name: &str) -> Option<Color> {
+    if let Some(c) = system_color(name, false) {
+        return Some(c);
+    }
     let lower = name.to_ascii_lowercase();
     NAMED_COLORS
         .iter()
-        .chain(SYSTEM_COLORS)
         .find(|(n, _)| *n == lower)
         .map(|&(_, v)| {
             Color::rgb(
@@ -859,13 +892,8 @@ pub(crate) fn parse_color(toks: &[Token]) -> Option<(ColorValue, usize)> {
     if matches!(toks.first()?, Token::Ident(i) if i.eq_ignore_ascii_case("currentcolor")) {
         return Some((ColorValue::CurrentColor, 1));
     }
-    if let Some((all, n)) = crate::color4::deferred_relative(toks) {
-        return Some((ColorValue::Deferred(Arc::new(all)), n));
-    }
-    if crate::color4::colour_has_light_dark(toks) {
-        // A colour with `light-dark()` is only valid when it can be deferred: a token cap or an
-        // invalid arm makes it invalid, never resolved for the light scheme alone.
-        let (all, n) = crate::color4::deferred_light_dark(toks)?;
+    if let Some(n) = crate::color4::contextual_len(toks) {
+        let all = crate::color4::deferred_colour(&toks[..n])?;
         return Some((ColorValue::Deferred(Arc::new(all)), n));
     }
     let (raw, n) = parse_raw(toks, 0)?;
@@ -902,7 +930,7 @@ mod tests {
         assert!(
             SYSTEM_COLORS
                 .iter()
-                .all(|(n, _)| NAMED_COLORS.iter().all(|(m, _)| m != n))
+                .all(|(n, ..)| NAMED_COLORS.iter().all(|(m, _)| m != n))
         );
     }
 

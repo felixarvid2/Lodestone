@@ -314,7 +314,8 @@ fn inline_size_containers_answer_only_the_inline_axis() {
         // `not` of an unknown stays unknown (false)
         ("not (height > 200px)", false, false),
         ("not (height < 200px)", false, true),
-        ("(height > 200px) or (width > 200px)", true, true),
+        // All axes in the condition participate in container selection, including both arms of or.
+        ("(height > 200px) or (width > 200px)", false, true),
         ("(height > 200px) and (width > 200px)", false, true),
         ("(aspect-ratio > 1)", false, false),
         ("(aspect-ratio < 1)", false, true),

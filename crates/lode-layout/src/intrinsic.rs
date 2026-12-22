@@ -156,6 +156,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
     #[inline(never)]
     fn content_intrinsic_uncached(&self, b: &BoxNode) -> Intrinsic {
+        self.measure_intrinsic(b, true)
+    }
+
+    #[inline(never)]
+    pub(crate) fn measure_intrinsic(&self, b: &BoxNode, transfer_ratio: bool) -> Intrinsic {
         // Inline-size containment (`container-type: inline-size | size`, skipped contents, CSS
         // Containment 2 §3): the intrinsic inline size is that of a box without contents, which
         // is `contain-intrinsic-width` (CSS Sizing 4 §5.1) when it has a length, else 0.
@@ -176,7 +181,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         {
             return Intrinsic::new(1.0, 1.0);
         }
-        let single = self.content_intrinsic_single(b);
+        let single = self.content_intrinsic_single(b, transfer_ratio);
         let st = &b.style;
         if !st.is_multicol()
             || st.display.is_table()
@@ -215,14 +220,16 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     }
 
     #[inline(never)]
-    fn content_intrinsic_single(&self, b: &BoxNode) -> Intrinsic {
+    fn content_intrinsic_single(&self, b: &BoxNode, transfer_ratio: bool) -> Intrinsic {
         // A replaced element's content width is its used width (percentages count as `auto`).
         if let Some(r) = b.replaced() {
             return Self::replaced_intrinsic(&b.style, r);
         }
         // `aspect-ratio` with a definite height gives the width, whatever the content measures
         // (CSS Box Sizing 4 §5.1).
-        if let Some(w) = crate::aspect::atomic_width_from_height(&b.style, 0.0, None) {
+        if transfer_ratio
+            && let Some(w) = crate::aspect::atomic_width_from_height(&b.style, 0.0, None)
+        {
             return Intrinsic::new(w, w);
         }
         match &b.content {

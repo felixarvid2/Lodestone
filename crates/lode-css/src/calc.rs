@@ -57,12 +57,13 @@ pub(crate) struct Lin {
     pub pct: f64,
     pub ch: f64,
     pub ex: f64,
-    /// 1% of the query container's width / height / smaller side / larger side (`cqw` and `cqi`,
-    /// `cqh` and `cqb`, `cqmin`, `cqmax`).
+    /// 1% of the query container's physical and logical axes and their extrema.
     pub cqw: f64,
     pub cqh: f64,
     pub cqmin: f64,
     pub cqmax: f64,
+    pub cqi: f64,
+    pub cqb: f64,
     /// Coefficient of the `size` keyword inside `calc-size()` (CSS Values 5 §10.5): the
     /// coefficient of the basis value. Zero outside `calc-size()`.
     pub sz: f64,
@@ -72,7 +73,7 @@ pub(crate) struct Lin {
 }
 
 impl Lin {
-    fn coefs(&self) -> [f64; 16] {
+    fn coefs(&self) -> [f64; 18] {
         [
             self.px,
             self.em,
@@ -88,11 +89,13 @@ impl Lin {
             self.cqh,
             self.cqmin,
             self.cqmax,
+            self.cqi,
+            self.cqb,
             self.sz,
             self.pct_seen,
         ]
     }
-    fn from_coefs(c: [f64; 16]) -> Lin {
+    fn from_coefs(c: [f64; 18]) -> Lin {
         Lin {
             px: sane(c[0]),
             em: sane(c[1]),
@@ -108,8 +111,10 @@ impl Lin {
             cqh: sane(c[11]),
             cqmin: sane(c[12]),
             cqmax: sane(c[13]),
-            sz: sane(c[14]),
-            pct_seen: sane(c[15]),
+            cqi: sane(c[14]),
+            cqb: sane(c[15]),
+            sz: sane(c[16]),
+            pct_seen: sane(c[17]),
         }
     }
     fn zip(self, o: Lin, f: impl Fn(f64, f64) -> f64) -> Lin {
@@ -132,7 +137,7 @@ impl Lin {
         self.coefs()
             .iter()
             .zip(o.coefs())
-            .take(15)
+            .take(17)
             .all(|(a, b)| *a <= b)
     }
 }
@@ -220,7 +225,7 @@ impl SCalc {
         if self.value.pct == 0.0 && self.value.pct_seen != 0.0 {
             return None;
         }
-        let mut nz = c.iter().take(14).enumerate().filter(|(_, v)| **v != 0.0);
+        let mut nz = c.iter().take(16).enumerate().filter(|(_, v)| **v != 0.0);
         match (nz.next(), nz.next()) {
             (Some((i, v)), None) => Some((i, *v)),
             (None, _) => Some((0, 0.0)),
@@ -277,7 +282,7 @@ impl SCalc {
                 .coefs()
                 .iter()
                 .enumerate()
-                .all(|(i, v)| i == 14 || *v == 0.0)
+                .all(|(i, v)| i == 16 || *v == 0.0)
     }
 
     /// The value of a computed `calc-size()` calculation (all units already in px, percent and
@@ -314,6 +319,8 @@ impl SCalc {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum CalcValue {
+    /// Canonical degrees. Kept distinct from lengths and scalar radians.
+    Angle(f64),
     Number(f64),
     Dim(SCalc),
 }
@@ -343,10 +350,23 @@ fn nan_or(a: f64, b: f64, f: fn(f64, f64) -> f64) -> f64 {
 
 /// Combines the arguments of `min()` / `max()` into one value.
 fn min_max(is_min: bool, args: Vec<CalcValue>) -> Option<CalcValue> {
+    if args.iter().all(|a| matches!(a, CalcValue::Angle(_))) {
+        let mut angles = args.into_iter().filter_map(|v| {
+            if let CalcValue::Angle(d) = v {
+                Some(d)
+            } else {
+                None
+            }
+        });
+        let first = angles.next()?;
+        return Some(CalcValue::Angle(angles.fold(first, |a, b| {
+            nan_or(a, b, if is_min { f64::min } else { f64::max })
+        })));
+    }
     if args.iter().all(|a| matches!(a, CalcValue::Number(_))) {
         let it = args.iter().filter_map(|a| match a {
             CalcValue::Number(n) => Some(*n),
-            CalcValue::Dim(_) => None,
+            CalcValue::Angle(_) | CalcValue::Dim(_) => None,
         });
         let n = if is_min {
             it.fold(f64::INFINITY, |a, b| nan_or(a, b, f64::min))
@@ -415,18 +435,18 @@ fn ratio_progress(v: &Lin, s: &Lin, e: &Lin) -> Option<f64> {
         if l.sz != 0.0 || (l.pct_seen - l.pct.abs()).abs() > 1e-9 * (1.0 + l.pct_seen.abs()) {
             return None;
         }
-        for c in l.coefs().into_iter().take(15) {
+        for c in l.coefs().into_iter().take(17) {
             scale = scale.max(c.abs());
         }
     }
     let eps = 1e-9 * scale;
     let (vc, sc, ec) = (v.coefs(), s.coefs(), e.coefs());
-    let range: [f64; 15] = std::array::from_fn(|i| ec[i] - sc[i]);
+    let range: [f64; 17] = std::array::from_fn(|i| ec[i] - sc[i]);
     if range.iter().all(|r| r.abs() <= eps) {
         return Some(0.0);
     }
     let mut k: Option<f64> = None;
-    for i in 0..15 {
+    for i in 0..17 {
         let r = range[i];
         let d = vc[i] - sc[i];
         if r.abs() <= eps {
@@ -452,6 +472,9 @@ fn ratio_progress(v: &Lin, s: &Lin, e: &Lin) -> Option<f64> {
 fn clamp_fn(args: Vec<CalcValue>) -> Option<CalcValue> {
     let [lo, v, hi] = <[CalcValue; 3]>::try_from(args).ok()?;
     match (lo, v, hi) {
+        (CalcValue::Angle(lo), CalcValue::Angle(v), CalcValue::Angle(hi)) => Some(
+            CalcValue::Angle(nan_or(lo, nan_or(v, hi, f64::min), f64::max)),
+        ),
         (CalcValue::Number(lo), CalcValue::Number(v), CalcValue::Number(hi)) => Some(
             CalcValue::Number(nan_or(lo, nan_or(v, hi, f64::min), f64::max)),
         ),
@@ -576,6 +599,74 @@ fn two_args(op: NlOp, a: CalcValue, b: CalcValue) -> Option<CalcValue> {
 }
 
 /// The `abs()` / `sign()` / `round()` / `mod()` / `rem()` calls over already parsed arguments.
+// Functions of scalar operands require no deferred evaluation. The parser
+// already charges each argument against the same term and depth budgets.
+fn scientific(name: &str, args: &[CalcValue]) -> Option<CalcValue> {
+    use CalcValue::{Angle, Dim, Number};
+    Some(match (name, args) {
+        ("sqrt", [Number(x)]) => Number(x.sqrt()),
+        ("exp", [Number(x)]) => Number(x.exp()),
+        ("pow", [Number(x), Number(y)]) => Number(x.powf(*y)),
+        ("log", [Number(x)]) => Number(x.ln()),
+        ("log", [Number(x), Number(b)]) => Number(x.log(*b)),
+        ("sin" | "cos" | "tan", [Number(x) | Angle(x)]) => {
+            let rad = if matches!(args[0], Angle(_)) {
+                x.to_radians()
+            } else {
+                *x
+            };
+            Number(match name {
+                "sin" => rad.sin(),
+                "cos" => rad.cos(),
+                _ => rad.tan(),
+            })
+        }
+        ("asin", [Number(x)]) => Angle(x.asin().to_degrees()),
+        ("acos", [Number(x)]) => Angle(x.acos().to_degrees()),
+        ("atan", [Number(x)]) => Angle(x.atan().to_degrees()),
+        ("atan2", [Number(y), Number(x)] | [Angle(y), Angle(x)]) => Angle(y.atan2(*x).to_degrees()),
+        ("atan2", [Dim(y), Dim(x)]) => {
+            let (iy, y) = y.single_unit()?;
+            let (ix, x) = x.single_unit()?;
+            if ix != iy {
+                return None;
+            }
+            Angle(y.atan2(x).to_degrees())
+        }
+        ("hypot", [Number(_), ..]) => Number(args.iter().try_fold(0.0_f64, |acc, v| match v {
+            Number(x) => Some(acc.hypot(*x)),
+            _ => None,
+        })?),
+        ("hypot", [Angle(_), ..]) => Angle(args.iter().try_fold(0.0_f64, |acc, v| match v {
+            Angle(x) => Some(acc.hypot(*x)),
+            _ => None,
+        })?),
+        ("hypot", [Dim(_), ..]) => {
+            let mut norm = 0.0_f64;
+            let mut basis = None;
+            for v in args {
+                let Dim(c) = v else { return None };
+                let (unit, x) = c.single_unit()?;
+                if x == 0.0 {
+                    continue;
+                }
+                match basis {
+                    Some((u, _, _)) if u != unit => return None,
+                    None => basis = Some((unit, c, x)),
+                    _ => {}
+                }
+                norm = norm.hypot(x);
+            }
+            if let Some((_, c, x)) = basis {
+                Dim(c.clone().scale(norm / x))
+            } else {
+                args.first()?.clone()
+            }
+        }
+        _ => return None,
+    })
+}
+
 fn nl_function(name: &str, strategy: Option<NlOp>, mut args: Vec<CalcValue>) -> Option<CalcValue> {
     match name {
         "abs" | "sign" if args.len() == 1 && strategy.is_none() => match args.pop()? {
@@ -608,6 +699,8 @@ fn nl_function(name: &str, strategy: Option<NlOp>, mut args: Vec<CalcValue>) -> 
                     ..SCalc::plain(Lin::default())
                 }))
             }
+            CalcValue::Angle(v) if name == "abs" => Some(CalcValue::Angle(v.abs())),
+            CalcValue::Angle(v) => Some(CalcValue::Number(if v == 0.0 { v } else { v.signum() })),
             CalcValue::Dim(_) => None,
         },
         "mod" | "rem" if args.len() == 2 && strategy.is_none() => {
@@ -659,6 +752,9 @@ impl Parser<'_> {
                 (CalcValue::Number(a), CalcValue::Number(b)) => {
                     CalcValue::Number(if negate { a - b } else { a + b })
                 }
+                (CalcValue::Angle(a), CalcValue::Angle(b)) => {
+                    CalcValue::Angle(if negate { a - b } else { a + b })
+                }
                 (CalcValue::Dim(a), CalcValue::Dim(b)) => {
                     CalcValue::Dim(a.add(&if negate { b.neg() } else { b })?)
                 }
@@ -684,6 +780,10 @@ impl Parser<'_> {
                     }
                     CalcValue::Number(if divide { a / b } else { a * b })
                 }
+                (CalcValue::Angle(a), CalcValue::Number(b)) if !divide || b != 0.0 => {
+                    CalcValue::Angle(if divide { a / b } else { a * b })
+                }
+                (CalcValue::Number(a), CalcValue::Angle(b)) if !divide => CalcValue::Angle(a * b),
                 (CalcValue::Dim(a), CalcValue::Number(b)) => {
                     if divide {
                         if b == 0.0 {
@@ -717,10 +817,16 @@ impl Parser<'_> {
                 pct_seen: sane(p).abs().max(f64::MIN_POSITIVE),
                 ..Lin::default()
             }))),
-            Token::Dimension { value, unit, .. } => Some(CalcValue::Dim(SCalc::plain(unit_lin(
-                sane(value),
-                &unit.to_ascii_lowercase(),
-            )?))),
+            Token::Dimension { value, unit, .. } => {
+                let v = sane(value);
+                match unit.to_ascii_lowercase().as_str() {
+                    "deg" => Some(CalcValue::Angle(v)),
+                    "rad" => Some(CalcValue::Angle(v.to_degrees())),
+                    "turn" => Some(CalcValue::Angle(v * 360.0)),
+                    "grad" => Some(CalcValue::Angle(v * 0.9)),
+                    unit => Some(CalcValue::Dim(SCalc::plain(unit_lin(v, unit)?))),
+                }
+            }
             Token::LParen => {
                 let v = self.sum(depth + 1)?;
                 self.expect_rparen()?;
@@ -770,6 +876,8 @@ impl Parser<'_> {
                     "clamp" => clamp_fn(args),
                     "round" | "mod" | "rem" | "abs" | "sign" => nl_function(&name, strategy, args),
                     "progress" => progress_fn(args),
+                    "sqrt" | "pow" | "exp" | "log" | "hypot" | "sin" | "cos" | "tan" | "asin"
+                    | "acos" | "atan" | "atan2" => scientific(&name, &args),
                     _ => None,
                 }
             }
@@ -821,7 +929,7 @@ pub(crate) fn parse_calc_size_sum(toks: &[Token]) -> Option<SCalc> {
     }
     match v {
         CalcValue::Dim(c) => Some(c),
-        CalcValue::Number(_) => None,
+        CalcValue::Angle(_) | CalcValue::Number(_) => None,
     }
 }
 

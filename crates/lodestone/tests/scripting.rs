@@ -1495,3 +1495,36 @@ fn deferred_and_blocking_scripts_past_the_pending_cap_run_in_order() {
         assert!(errors(&events).is_empty(), "{events:?}");
     });
 }
+
+#[test]
+fn scripting_query_matches_document_policy_and_survives_environment_updates() {
+    big_stack(|| {
+        let frame = "<style>body{margin:0;background:red}@media(scripting:none){body{background:blue}}</style><body></body>";
+        let html = format!(
+            r#"<style>body{{margin:0;background:blue}}iframe{{display:block;border:0;width:150px;height:40px}}
+            @media (scripting:enabled){{body{{background:red}}}}</style>
+            <iframe sandbox srcdoc='{frame}'></iframe>
+            <iframe sandbox="allow-scripts" srcdoc='{frame}'></iframe>
+            <script>console.log(...["(scripting)","(scripting:enabled)","(scripting:none)","(scripting:initial-only)"].map(q=>matchMedia(q).matches))</script>"#
+        );
+        for enabled in [false, true] {
+            let (mut v, events) = load(enabled, &html);
+            assert!(errors(&events).is_empty(), "{events:?}");
+            if enabled {
+                assert_eq!(messages(&events), ["true true false false"]);
+            }
+            let page_color = if enabled { RED } else { BLUE };
+            for left in [0., 12.] {
+                v.set_safe_area_insets(lodestone::SafeAreaInsets {
+                    left,
+                    ..Default::default()
+                });
+                v.pump(Instant::now());
+                let f = v.render();
+                assert!(is(&f, 10, 10, BLUE));
+                assert!(is(&f, 10, 50, page_color));
+                assert!(is(&f, 10, 110, page_color));
+            }
+        }
+    });
+}

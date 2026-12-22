@@ -273,7 +273,9 @@ mod tests {
         assert!(t("(row-gap: 1em)"));
         assert!(t("(column-gap: normal)"));
         assert!(f("(gap: -1px)"));
-        assert!(f("(justify-content: left)"));
+        assert!(t("(justify-content: left)"));
+        assert!(t("(justify-content: right)"));
+        assert!(f("(justify-content: left right)"));
         assert!(t("(display: table-cell)"));
         assert!(t("(display: inline-table)"));
         assert!(t("(border-spacing: 2px 3px)"));

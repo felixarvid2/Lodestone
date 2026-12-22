@@ -51,8 +51,8 @@
 //! the underline, and moves the overline to the under side when it lands on the over side).
 //! `text-emphasis` marks are
 //! upright beside the characters, on the right unless `text-emphasis-position` says `left`
-//! (`over` / `under` apply to horizontal text only). `text-shadow`, `text-overflow: ellipsis`,
-//! `line-clamp`, `::first-line`, `initial-letter`, `unicode-bidi`, `position: relative` on
+//! (`over` / `under` apply to horizontal text only). Clamps and overflow markers
+//! are placed before transposition. `::first-line`, `initial-letter`, `unicode-bidi`, `position: relative` on
 //! inline content, selection and find highlights (which stay horizontal) are not supported in
 //! vertical inline content: the subtree is then laid out horizontally, as before.
 //!
@@ -155,7 +155,7 @@ struct Budget {
     text: usize,
 }
 
-/// Style of an inline item that can be transposed (no shadows or features that assume
+/// Style of an inline item that can be transposed (no features that assume
 /// horizontal coordinates, or positioning; decorations and emphasis marks are mapped to the
 /// physical axes, see [`Mapper::map_line`]).
 fn inline_style_ok(s: &ComputedStyle, mode: WritingMode) -> bool {
@@ -163,14 +163,12 @@ fn inline_style_ok(s: &ComputedStyle, mode: WritingMode) -> bool {
         && s.direction == Direction::Ltr
         && s.position == Position::Static
         && s.unicode_bidi == UnicodeBidi::Normal
-        && s.text_shadow.is_empty()
         && s.initial_letter == InitialLetter::Normal
         && s.transform.is_empty()
         && s.filter.is_empty()
         && s.backdrop_filter.is_empty()
         && s.perspective.is_none()
         && s.will_change.is_empty()
-        && s.text_overflow.is_clip()
 }
 
 /// Whether one inline item can be laid out in the transposed subtree.
@@ -257,9 +255,6 @@ fn eligible_atomic(
         && crate::block::size_containment(s) == (false, false)
         && !s.is_multicol()
         && s.aspect_ratio.is_none()
-        && s.line_clamp.is_none()
-        && !s.line_clamp_auto
-        && s.text_overflow.is_clip()
         && no_keywords
         && matches!(b.extra.as_deref(), None | Some(BoxExtra::Ruby { .. }))
         && b.first_line.is_none()
@@ -313,7 +308,7 @@ fn eligible(
     .all(|k| **k == SizeKeyword::None);
     // An anonymous block keeps the inherited default style, whose `display` is `inline`.
     let plain = matches!(b.kind, BoxKind::Block | BoxKind::AnonymousBlock)
-        && (s.display == Display::Block
+        && (matches!(s.display, Display::Block | Display::FlowRoot)
             || b.kind == BoxKind::AnonymousBlock && s.display == Display::Inline)
         && (s.writing_mode == mode || s.writing_mode == WritingMode::HorizontalTb)
         && s.direction == Direction::Ltr
@@ -326,13 +321,8 @@ fn eligible(
         && s.perspective.is_none()
         && s.will_change.is_empty()
         && s.content_visibility == ContentVisibility::Visible
-        && s.container_type == ContainerType::Normal
-        && crate::block::size_containment(s) == (false, false)
         && !s.is_multicol()
         && s.aspect_ratio.is_none()
-        && s.line_clamp.is_none()
-        && !s.line_clamp_auto
-        && s.text_overflow.is_clip()
         && no_keywords
         && b.extra.is_none()
         && b.first_line.is_none()
@@ -444,6 +434,7 @@ fn transposed_style(
 ) -> SharedStyle {
     let mut s = src.clone();
     s.writing_mode = WritingMode::HorizontalTb;
+    (s.overflow_x, s.overflow_y) = (src.overflow_y, src.overflow_x);
     // `text-box-trim` is not supported in vertical writing modes (the transposed axes would
     // trim the inline axis, not the block axis).
     s.text_box_trim = lode_css::TextBoxTrim::None;
@@ -683,7 +674,7 @@ impl Mapper {
     /// column in both writing modes (in `vertical-rl` this matches the global mapping; in
     /// `vertical-lr` the column order stays left to right). The atomic inline boxes on the line
     /// are mapped separately (see [`Mapper::map`]).
-    fn map_line(&self, line: &mut LineBox) -> bool {
+    fn map_line(&self, line: &mut LineBox, orientation: TextOrientation) -> bool {
         let logical = line.rect;
         let physical = self.map_rect(logical);
         let slot = logical.height;
@@ -714,8 +705,16 @@ impl Mapper {
                     y: finite(self.origin_y + m.origin.y - self.root_x),
                 };
             }
+            // Markers are created after inline shaping and have no orientation yet.
+            let center = finite(left + slot / 2.);
             if let Some(v) = &mut f.vertical {
-                v.center = finite(left + slot / 2.0);
+                v.center = center;
+            } else {
+                f.vertical = Some(crate::VerticalText {
+                    upright: upright_glyphs(&f.text, &f.glyphs, orientation),
+                    center,
+                    combined: None,
+                });
             }
         }
         for ib in &mut line.inline_boxes {
@@ -826,7 +825,7 @@ impl Mapper {
                             return false;
                         }
                     }
-                    if !self.map_line(line) {
+                    if !self.map_line(line, orig.style.text_orientation) {
                         return false;
                     }
                 }

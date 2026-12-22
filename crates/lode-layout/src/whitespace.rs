@@ -416,13 +416,13 @@ impl Builder {
     /// Pushes `c`, synthesizing small capitals when `font-variant-caps` asks for them.
     fn push_char(&mut self, c: char, item: usize, wrap: bool, collapsible: bool) {
         let small = match self.caps {
-            FontVariantCaps::Normal
-            | FontVariantCaps::PetiteCaps
-            | FontVariantCaps::AllPetiteCaps
-            | FontVariantCaps::Unicase
-            | FontVariantCaps::TitlingCaps => false,
-            FontVariantCaps::SmallCaps => c.is_lowercase(),
-            FontVariantCaps::AllSmallCaps => c.is_lowercase() || c.is_uppercase(),
+            FontVariantCaps::Normal | FontVariantCaps::Unicase | FontVariantCaps::TitlingCaps => {
+                false
+            }
+            FontVariantCaps::PetiteCaps | FontVariantCaps::SmallCaps => c.is_lowercase(),
+            FontVariantCaps::AllPetiteCaps | FontVariantCaps::AllSmallCaps => {
+                c.is_lowercase() || c.is_uppercase()
+            }
         };
         if small {
             for u in c.to_uppercase() {
@@ -634,8 +634,8 @@ impl Builder {
         (self.word_break, self.overflow_wrap) = word_rules(style.word_break, style.overflow_wrap);
         self.line_break = style.line_break;
         self.hyphens = style.hyphens;
-        // `font-synthesis-small-caps: none` leaves the text as it is (there is no real small-caps face).
-        self.caps = if style.font_synthesis_small_caps {
+        // Native features need the original text.
+        self.caps = if style.font_synthesis_small_caps && style.native_caps.is_none() {
             style.font_variant_caps
         } else {
             FontVariantCaps::Normal

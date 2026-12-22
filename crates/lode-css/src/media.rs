@@ -99,6 +99,7 @@ enum Feature {
     ReducedMotion,
     ReducedTransparency,
     Update,
+    Scripting,
     DisplayMode,
     Contrast,
     ForcedColors,
@@ -127,6 +128,7 @@ impl Feature {
             "any-pointer" => Feature::AnyPointer,
             "prefers-color-scheme" => Feature::ColorScheme,
             "prefers-reduced-transparency" => Feature::ReducedTransparency,
+            "scripting" => Feature::Scripting,
             "update" => Feature::Update,
             "display-mode" => Feature::DisplayMode,
             "prefers-reduced-motion" => Feature::ReducedMotion,
@@ -177,6 +179,7 @@ impl Feature {
             Feature::Pointer | Feature::AnyPointer => &["none", "coarse", "fine"],
             Feature::ColorScheme => &["light", "dark"],
             Feature::ReducedMotion | Feature::ReducedTransparency => &["no-preference", "reduce"],
+            Feature::Scripting => &["none", "initial-only", "enabled"],
             Feature::Update => &["none", "slow", "fast"],
             Feature::DisplayMode => &[
                 "browser",
@@ -195,13 +198,20 @@ impl Feature {
         }
     }
     /// The environment's value of a discrete feature (media queries).
-    fn current(self, vp: Viewport) -> &'static str {
+    fn current(self, vp: Viewport, ua: Environment) -> &'static str {
         match self {
             Feature::Orientation => orientation(vp.width, vp.height),
             Feature::Hover | Feature::AnyHover => "hover",
             Feature::Pointer | Feature::AnyPointer => "fine",
             Feature::ColorScheme => "light",
             Feature::DisplayMode => "browser",
+            Feature::Scripting => {
+                if ua.scripting {
+                    "enabled"
+                } else {
+                    "none"
+                }
+            }
             Feature::Update => "fast",
             Feature::ForcedColors | Feature::InvertedColors => "none",
             Feature::DynamicRange | Feature::VideoDynamicRange => "standard",
@@ -240,7 +250,7 @@ impl Feature {
             },
             _ => match env {
                 Env::Viewport(_, _) if self == Feature::ReducedMotion => Tri::False,
-                Env::Viewport(vp, _) => Tri::of(self.current(vp) != "none"),
+                Env::Viewport(vp, ua) => Tri::of(self.current(vp, ua) != "none"),
                 Env::Container(_) if self == Feature::Orientation && env.both().is_some() => {
                     Tri::True
                 }
@@ -274,6 +284,7 @@ pub(crate) enum Env {
 /// that `em` / `rem` resolve against, and the viewport for viewport units.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct ContainerEnv {
+    pub vertical: bool,
     pub environment: Environment,
     pub width: Option<f32>,
     pub height: Option<f32>,
@@ -288,6 +299,8 @@ impl Env {
         match (self, f) {
             (Env::Viewport(vp, _), Feature::Width) => Some(vp.width),
             (Env::Viewport(vp, _), Feature::Height) => Some(vp.height),
+            (Env::Container(c), Feature::InlineSize) if c.vertical => c.height,
+            (Env::Container(c), Feature::BlockSize) if c.vertical => c.width,
             (Env::Container(c), Feature::Width | Feature::InlineSize) => c.width,
             (Env::Container(c), Feature::Height | Feature::BlockSize) => c.height,
             _ => None,
@@ -391,12 +404,28 @@ enum Cond {
 }
 
 impl Cond {
+    // All queried axes must be contained, even in a negation or disjunction. Cache both
+    // writing orientations at parse time so lookup stays linear in the bounded stack.
+    fn inline_only(&self, vertical: bool) -> bool {
+        match self {
+            Cond::Unknown => true,
+            Cond::Not(c) => c.inline_only(vertical),
+            Cond::And(cs) | Cond::Or(cs) => cs.iter().all(|c| c.inline_only(vertical)),
+            Cond::Bool(f) | Cond::Keyword(f, _) | Cond::Compare(f, ..) => match f {
+                Feature::Width => !vertical,
+                Feature::Height => vertical,
+                Feature::InlineSize => true,
+                _ => false,
+            },
+        }
+    }
+
     fn eval(&self, env: Env) -> Tri {
         match self {
             Cond::Unknown => Tri::Unknown,
             Cond::Bool(f) => f.boolean(env),
             Cond::Keyword(f, k) => match env {
-                Env::Viewport(vp, _) => Tri::of(f.current(vp) == *k),
+                Env::Viewport(vp, ua) => Tri::of(f.current(vp, ua) == *k),
                 Env::Container(_) if *f == Feature::Orientation => env
                     .both()
                     .map_or(Tri::Unknown, |(w, h)| Tri::of(orientation(w, h) == *k)),
@@ -653,6 +682,7 @@ pub(crate) struct ContainerQuery {
     /// `<container-name>`: only containers with this name qualify.
     pub name: Option<Arc<str>>,
     cond: Cond,
+    pub inline_only: [bool; 2],
 }
 
 impl ContainerQuery {
@@ -698,7 +728,11 @@ pub(crate) fn parse_container_prelude(prelude: &[Token]) -> Result<ContainerQuer
         return Err(bad("no condition"));
     }
     match parse_condition(rest, 0, true) {
-        Some(cond) => Ok(ContainerQuery { name, cond }),
+        Some(cond) => Ok(ContainerQuery {
+            name,
+            inline_only: [cond.inline_only(false), cond.inline_only(true)],
+            cond,
+        }),
         None => Err(bad("invalid condition")),
     }
 }
@@ -1409,6 +1443,7 @@ mod tests {
 
     fn cenv(w: Option<f32>, h: Option<f32>) -> ContainerEnv {
         ContainerEnv {
+            vertical: false,
             environment: Environment::default(),
             width: w,
             height: h,

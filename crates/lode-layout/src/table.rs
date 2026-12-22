@@ -1273,6 +1273,94 @@ fn cell_widths_of(style: &ComputedStyle, c: Intrinsic) -> CellWidths {
     }
 }
 
+/// The first matching cluster in each cell line defines the decimal stop. A
+/// missing separator acts like one after the content. Use shaped advances so a
+/// proportional font, a styled span or a multi-byte separator keeps its own width.
+fn column_stop(line: &crate::LineBox, separator: char) -> Option<(f32, f32, f32)> {
+    if line.vertical || line.fragments.is_empty() {
+        return None;
+    }
+    let mut left = f32::INFINITY;
+    let mut right = f32::NEG_INFINITY;
+    let mut stop = None;
+    for f in &line.fragments {
+        left = left.min(f.origin.x);
+        right = right.max(f.origin.x + f.width);
+        if stop.is_none()
+            && let Some(byte) = f.text.find(separator)
+        {
+            let mut x = f.origin.x;
+            for g in f.glyphs.iter() {
+                if g.cluster as usize == byte {
+                    stop = Some(x);
+                    break;
+                }
+                x += g.x_advance;
+            }
+        }
+    }
+    for a in &line.atomics {
+        let r = a.layout.dimensions.border_box();
+        left = left.min(r.x);
+        right = right.max(r.x + r.width);
+    }
+    let x = stop.unwrap_or(right);
+    Some((x, x - left, right - x))
+}
+
+/// Compute a common range for each column before shifting any line. Two linear
+/// passes, with one entry per participating column and separator.
+fn align_columns(cells: &mut [LaidCell<'_>]) {
+    let mut ranges = std::collections::HashMap::new();
+    for cell in cells.iter() {
+        let Some(ch) = cell.layout.style.text_align_char else {
+            continue;
+        };
+        for line in &cell.layout.lines {
+            let Some((_, before, after)) = column_stop(line, ch) else {
+                continue;
+            };
+            let (lo, hi) = ranges
+                .entry((cell.col, ch))
+                .or_insert((f32::NEG_INFINITY, f32::INFINITY));
+            *lo = lo.max(line.rect.x + before);
+            *hi = hi.min(line.rect.x + line.rect.width - after);
+        }
+    }
+    for cell in cells {
+        let Some(ch) = cell.layout.style.text_align_char else {
+            continue;
+        };
+        let Some(&(lo, hi)) = ranges.get(&(cell.col, ch)) else {
+            continue;
+        };
+        let style = &cell.layout.style;
+        let rtl = style.direction == lode_css::Direction::Rtl;
+        use lode_css::TextAlign::*;
+        let target = match style.text_align {
+            Center => (lo + hi) * 0.5,
+            Right => hi,
+            Start if rtl => hi,
+            End if !rtl => hi,
+            _ => lo,
+        };
+        for line in &mut cell.layout.lines {
+            let Some((x, before, after)) = column_stop(line, ch) else {
+                continue;
+            };
+            let min = line.rect.x + before;
+            let max = line.rect.x + line.rect.width - after;
+            let dx = finite(target.max(min).min(max.max(min)) - x);
+            let rect = line.rect;
+            crate::coords::shift_lines(std::slice::from_mut(line), dx, 0.);
+            line.rect = rect;
+            for atom in &mut line.atomics {
+                translate(&mut atom.layout, dx, 0.);
+            }
+        }
+    }
+}
+
 /// Gives the table its final geometry: row heights (spans and extra table height), the cells'
 /// positions and alignment, the row and row group boxes, the captions below the grid and the
 /// collapsed border lines. Nothing is laid out here, so it never recurses.
@@ -1290,6 +1378,7 @@ fn table_assemble<'b, T: TextSystem>(
         mut cells,
         rows: infos,
     } = laid;
+    align_columns(&mut cells);
     let n = infos.len();
     let sy = ctx.sy;
     let mut rh: Vec<f32> = infos.iter().map(RowInfo::total).collect();

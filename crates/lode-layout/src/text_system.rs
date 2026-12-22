@@ -20,6 +20,11 @@ pub(crate) struct InkBox {
 }
 
 pub(crate) trait TextSystem {
+    /// Whether the primary face advertises this GSUB feature.
+    fn has_substitution(&self, _font: FontId, _tag: [u8; 4]) -> bool {
+        false
+    }
+
     fn select(&self, query: &FontQuery) -> FontId;
     /// As `select`, synthesizing a bold for families without one when `synthesize_bold`. The
     /// default (test text systems) never synthesizes.
@@ -58,6 +63,9 @@ pub(crate) trait TextSystem {
     fn cap_height(&self, font: FontId, size_px: f32) -> Option<f32> {
         let _ = (font, size_px);
         None
+    }
+    fn ideographic_advance(&self, _font: FontId, size: f32, _vertical: bool) -> f32 {
+        size
     }
     fn decoration_metrics(&self, font: FontId, size_px: f32) -> DecorationMetrics;
     /// The ink box of `glyph_id` at `size_px` in px, relative to the glyph's pen position on
@@ -115,6 +123,10 @@ pub(crate) trait TextSystem {
 }
 
 impl TextSystem for FontContext {
+    fn has_substitution(&self, font: FontId, tag: [u8; 4]) -> bool {
+        FontContext::has_substitution(self, font, tag)
+    }
+
     fn select(&self, query: &FontQuery) -> FontId {
         FontContext::select(self, query)
     }
@@ -148,6 +160,9 @@ impl TextSystem for FontContext {
     }
     fn cap_height(&self, font: FontId, size_px: f32) -> Option<f32> {
         Some(FontContext::cap_height(self, font, size_px))
+    }
+    fn ideographic_advance(&self, font: FontId, size: f32, vertical: bool) -> f32 {
+        FontContext::ideographic_advance(self, font, size, vertical)
     }
     fn decoration_metrics(&self, font: FontId, size_px: f32) -> DecorationMetrics {
         FontContext::decoration_metrics(self, font, size_px)
@@ -260,6 +275,35 @@ pub(crate) fn font_size(style: &ComputedStyle) -> f32 {
     non_negative(style.font_size)
 }
 
+/// A font with a native position feature keeps its original size. The last explicit
+/// setting wins, including an explicit request to disable the variant.
+pub(crate) fn position_shift<T: TextSystem + ?Sized>(
+    text: &T,
+    font: FontId,
+    style: &ComputedStyle,
+) -> Option<f32> {
+    if !style.font_synthesis_position {
+        return None;
+    }
+    use lode_css::FontVariantPosition::*;
+    let (tag, shift) = match style.font_variant_position {
+        Normal => return None,
+        Super => (*b"sups", -0.35),
+        Sub => (*b"subs", 0.2),
+    };
+    if style
+        .font_feature_settings
+        .iter()
+        .rev()
+        .find(|f| f.tag == tag)
+        .is_some_and(|f| f.value == 0)
+        || text.has_substitution(font, tag)
+    {
+        return None;
+    }
+    Some(finite(shift * style.font_size))
+}
+
 /// The used `font-size` of `style` for `font`, i.e. its specified size scaled by
 /// `font-size-adjust` (CSS Fonts 5 §7): the size whose x-height is `ratio` times it, so a
 /// face with a small x-height is enlarged. The specified size when `font-size-adjust` is `none`,
@@ -270,18 +314,31 @@ pub(crate) fn used_font_size<T: TextSystem + ?Sized>(
     font: FontId,
     style: &ComputedStyle,
 ) -> f32 {
-    let size = font_size(style);
-    let FontSizeAdjust::ExHeight(ratio) = style.font_size_adjust else {
-        return size;
-    };
-    let Some(x_height) = text.x_height(font, size) else {
-        return size;
-    };
-    if size <= 0.0 || !x_height.is_finite() || x_height <= 0.0 {
+    let size = font_size(style)
+        * if position_shift(text, font, style).is_some() {
+            0.7
+        } else {
+            1.0
+        };
+    use lode_css::FontAspect::*;
+    if size <= 0. {
         return size;
     }
-    // The used size times the ratio is the face's x-height (which scales with the size).
-    let used = size * ratio / (x_height / size);
+    let (metric, ratio) = match style.font_size_adjust {
+        FontSizeAdjust::None | FontSizeAdjust::FromFont(_) => return size,
+        FontSizeAdjust::ExHeight(ratio) => (ExHeight, ratio),
+        FontSizeAdjust::Metric(metric, ratio) => (metric, ratio),
+    };
+    let measured = match metric {
+        ExHeight => text.x_height(font, size),
+        CapHeight => text.cap_height(font, size),
+        ChWidth => Some(text.shape(font, size, "0").width),
+        IcWidth | IcHeight => Some(text.ideographic_advance(font, size, metric == IcHeight)),
+    };
+    let Some(value) = measured.filter(|v| v.is_finite() && *v > 0.) else {
+        return size;
+    };
+    let used = size * ratio / (value / size);
     if used.is_finite() {
         used.clamp(0.0, MAX_FONT_SIZE)
     } else {

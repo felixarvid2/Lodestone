@@ -1374,8 +1374,12 @@ enum Distribute {
     Evenly,
 }
 
-fn distribute_of_justify(j: JustifyContent) -> Distribute {
-    match j {
+fn distribute_of_justify(cs: &ComputedStyle) -> Distribute {
+    match cs
+        .justify_content
+        .logical(true, cs.direction == lode_css::Direction::Rtl)
+    {
+        JustifyContent::Left | JustifyContent::Right => unreachable!(),
         JustifyContent::Normal
         | JustifyContent::Stretch
         | JustifyContent::FlexStart
@@ -1452,6 +1456,7 @@ impl Fun {
 /// decided).
 #[derive(Copy, Clone, Debug)]
 struct Trk {
+    fit_cap: f32,
     min: Fun,
     max: Fun,
     base: f32,
@@ -1509,7 +1514,7 @@ fn fun_of(b: &TrackBreadth, avail: Option<f32>, percent_auto: &mut bool, min: bo
         TrackBreadth::Fr(f) if !min => Fun::Flex(non_negative(f)),
         TrackBreadth::Fr(_) | TrackBreadth::Auto => Fun::Auto,
         TrackBreadth::MinContent => Fun::MinContent,
-        TrackBreadth::MaxContent => Fun::MaxContent,
+        TrackBreadth::MaxContent | TrackBreadth::FitContent(_) => Fun::MaxContent,
     }
 }
 
@@ -1528,7 +1533,21 @@ fn init_tracks(defs: &[TrackSize], avail: Option<f32>) -> (Vec<Trk>, bool) {
             } else {
                 f32::INFINITY
             };
+            // The automatic minimum can exceed the fit-content maximum.
+            // Revisit a percentage cap when the axis becomes definite.
+            let fit_cap = match &d.max {
+                TrackBreadth::FitContent(LengthPercentage::Px(p)) => non_negative(*p),
+                TrackBreadth::FitContent(lp) => match avail {
+                    Some(a) => non_negative(resolve_lp(lp, a)),
+                    None => {
+                        percent_auto = true;
+                        f32::INFINITY
+                    }
+                },
+                _ => f32::INFINITY,
+            };
             Trk {
+                fit_cap,
                 min,
                 max,
                 base,
@@ -1666,7 +1685,7 @@ fn run_phase(
                 .iter()
                 .map(|t| match ph.target {
                     Target::Base => (t.limit - t.base).max(0.0),
-                    Target::Limit => f32::INFINITY,
+                    Target::Limit => (t.fit_cap - size_of(t)).max(0.0),
                 })
                 .collect();
             let mut inc = distribute_equal(&caps, &eligible, extra);
@@ -1712,7 +1731,7 @@ fn run_phase(
                         } else {
                             tr.base
                         };
-                        tr.limit = finite(from + p);
+                        tr.limit = finite(from + p).min(tr.fit_cap).max(tr.base);
                     }
                 }
             }
@@ -1754,7 +1773,7 @@ fn resolve_intrinsic(
             t.base = finite(t.base.max(min_acc[i]));
         }
         if matches!(t.max, Fun::Auto | Fun::MinContent | Fun::MaxContent) {
-            t.limit = finite(max_acc[i]);
+            t.limit = finite(max_acc[i]).min(t.fit_cap);
         }
         t.limit = t.limit.max(t.base);
     }
@@ -2817,7 +2836,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             setup.col_pos = distributed_offsets(
                 &setup.col_sizes,
                 setup.gaps.0,
-                distribute_of_justify(cs.justify_content),
+                distribute_of_justify(cs),
                 area.width,
             );
         }
@@ -3723,7 +3742,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             if sub_columns {
                 Distribute::Start
             } else {
-                distribute_of_justify(cs.justify_content)
+                distribute_of_justify(cs)
             },
             cbw,
         );

@@ -126,7 +126,7 @@ pub(crate) fn static_fractions(container: &ComputedStyle, child: &ComputedStyle)
     // `space-between` and the like place one item at the start. `flex-*` follow the reversal
     // of the main axis; `start` / `end` follow the container's inline axis for a row, which
     // `direction` flips, and its block axis for a column, which it does not.
-    let main = match container.justify_content {
+    let main = match container.justify_content.logical(row, rtl) {
         JustifyContent::Center | JustifyContent::SpaceAround | JustifyContent::SpaceEvenly => 0.5,
         JustifyContent::FlexEnd => {
             if main_reverse {
@@ -149,6 +149,7 @@ pub(crate) fn static_fractions(container: &ComputedStyle, child: &ComputedStyle)
                 1.0
             }
         }
+        JustifyContent::Left | JustifyContent::Right => unreachable!(),
         JustifyContent::Normal
         | JustifyContent::Stretch
         | JustifyContent::FlexStart
@@ -455,13 +456,14 @@ fn physical(axis: Axis, ms: f32, me: f32, cs: f32, ce: f32) -> (f32, f32, f32, f
 fn justify(j: JustifyContent, axis: Axis, free: f32, n: usize) -> (f32, f32) {
     // A row's start side is the right one in `rtl`; a column's is always the top.
     let start_far = axis.row && axis.rtl;
-    let j = match (j, axis.reverse == start_far) {
+    let j = match (j.logical(axis.row, axis.rtl), axis.reverse == start_far) {
         (JustifyContent::Start, true) | (JustifyContent::End, false) => JustifyContent::FlexStart,
         (JustifyContent::End, true) | (JustifyContent::Start, false) => JustifyContent::FlexEnd,
         (j, _) => j,
     };
     let n = n as f32;
     match j {
+        JustifyContent::Left | JustifyContent::Right => unreachable!(),
         JustifyContent::Normal
         | JustifyContent::Stretch
         | JustifyContent::FlexStart
@@ -765,10 +767,23 @@ fn plan_item(it: &mut Item, f: &Frame, offset: f32) -> Placement {
             AlignItems::Stretch if axis.row => {
                 let pv = it.cross_pb;
                 let h = f.area.height;
-                if content_size(&st.height, h, pv, st.box_sizing).is_none() {
+                if content_size(&st.height, h, pv, st.box_sizing).is_none()
+                    && !st.size_keywords.height.is_intrinsic()
+                {
                     let limits =
                         size_limits(st, st.min_height.clone(), st.max_height.clone(), h, pv);
-                    it.cross = clamp_size(f.line_cross - it.cross_margins() - pv, limits);
+                    let content = it.cross;
+                    let cap = if st.size_keywords.max_height.is_intrinsic() {
+                        content
+                    } else {
+                        limits.1
+                    };
+                    let floor = if st.size_keywords.min_height.is_intrinsic() {
+                        content
+                    } else {
+                        limits.0
+                    };
+                    it.cross = clamp_size(f.line_cross - it.cross_margins() - pv, (floor, cap));
                     stretched = true;
                 }
                 // An item that does not fill the line acts as `flex-start`.
@@ -1307,7 +1322,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     fn flex_resolve(&self, fl: &mut FlexState<'_>, area: FlexArea) {
         let (axis, cbw) = (fl.axis, area.width);
         for it in &mut fl.items {
-            self.size_item(it, axis, area, fl.wrap);
+            self.size_item(it, axis, area);
         }
 
         let clamp_height =
@@ -1468,7 +1483,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// The item's flex base size, min and max main sizes and hypothetical main size (§9.2
     /// step 3, §4.5). No layout (a column's content height was measured already).
     #[inline(never)]
-    fn size_item(&self, it: &mut Item, axis: Axis, area: FlexArea, wrap: bool) {
+    fn size_item(&self, it: &mut Item, axis: Axis, area: FlexArea) {
         let st = &it.node.style;
         let main_base = if axis.row {
             Some(area.width)
@@ -1482,7 +1497,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         };
         let size = |v: &LengthPercentageAuto| content_size(v, main_base, it.main_pb, st.box_sizing);
         // Width keywords (`min-content`, ...) on a row item need its content measure.
-        let kw = axis.row && st.size_keywords.any();
+        let kw = axis.row
+            && (st.size_keywords.any() || matches!(st.flex_basis, FlexBasis::Intrinsic(_)));
         if kw && it.intrinsic.is_none() {
             it.intrinsic = Some(self.content_intrinsic(it.node));
         }
@@ -1498,14 +1514,35 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let main_size = ws.as_ref().map_or_else(|| size(main_prop), |w| w.width);
         let basis = match &st.flex_basis {
             FlexBasis::Content => None,
+            FlexBasis::Intrinsic(k) if axis.row => {
+                let avail = non_negative(
+                    area.width
+                        - it.main_pb
+                        - it.margins.ms.unwrap_or(0.0)
+                        - it.margins.me.unwrap_or(0.0),
+                );
+                it.intrinsic.and_then(|c| {
+                    crate::block::keyword_width(
+                        k,
+                        c,
+                        Some(avail),
+                        main_base,
+                        it.main_pb,
+                        st.box_sizing,
+                    )
+                })
+            }
+            // Block-axis min/max content coincide at the measured cross width.
+            FlexBasis::Intrinsic(_) => it.natural,
             FlexBasis::Auto => main_size,
             FlexBasis::Size(lp) => size(&lp_to_lpa(lp)),
         };
         // §9.2 step 3B: a content basis (`content`, or `auto` with an auto main size) with a
         // definite cross size and an aspect ratio takes the flex base size from the cross size.
-        // Only in a single-line container: the line of a wrapping one decides the cross size.
+        // An explicit cross size is definite even before line collection. In a wrapping
+        // column the item measurement has already excluded stretch from definite widths.
         let ratio_base = match (basis, st.aspect_ratio) {
-            (None, Some(r)) if !wrap => cross_size(it, axis, area).map(|cross| {
+            (None, Some(r)) => cross_size(it, axis, area).map(|cross| {
                 if axis.row {
                     crate::aspect::width_from_height(
                         r,

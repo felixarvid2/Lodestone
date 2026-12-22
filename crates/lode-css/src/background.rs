@@ -74,6 +74,8 @@ pub(crate) fn parse_dim(t: &Token) -> Option<SpecDim> {
             let negative = matches!(l, Length::Px(v) | Length::Em(v) | Length::Rem(v)
                 | Length::Ch(v) | Length::Ex(v) | Length::Vw(v) | Length::Vh(v)
                 | Length::Vmin(v) | Length::Vmax(v) | Length::Cqw(v) | Length::Cqh(v)
+| Length::Cqi(v)
+| Length::Cqb(v)
                 | Length::Cqmin(v) | Length::Cqmax(v) if v < 0.0);
             (!negative).then_some(SpecDim::Len(l))
         }
