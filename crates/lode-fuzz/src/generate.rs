@@ -1976,8 +1976,65 @@ pub fn relayout_doc(rng: &mut Rng, langs: &[&str], greek: bool) -> String {
     if rng.chance(20) {
         s = with_shadow_roots(rng, &s, 40);
     }
+    if rng.chance(25) {
+        s.push_str("<style>");
+        for _ in 0..1 + rng.below(4) {
+            s.push_str(rng.pick(&RELAYOUT_DEPENDENT_RULES));
+        }
+        s.push_str("</style>");
+    }
     s
 }
+
+/// Rules for the restyle target that look at more than an element and its ancestors: `:has()`
+/// around the classes and ids its edits use, and the states of form controls.
+pub const RESTYLE_DEPENDENT_RULES: [&str; 22] = [
+    ":has(.a) { color: red }",
+    "body:has(.b) .a { width: 3px }",
+    ".a:has(+ .b, ~ #a) > * { margin: 1px }",
+    "div:has(> .c:first-child) + * { padding: 2px }",
+    ":not(:has(*)) { height: 4px }",
+    "#a:has(:is(.b .c)) { opacity: 0.4 }",
+    ":nth-child(odd of :has(div)) { top: 5px }",
+    ".b:has(:hover) div { left: 6px }",
+    ":host(:has(.a)) { color: lime }",
+    "::slotted(:has(.a)) { color: navy }",
+    "input:checked + * { color: blue }",
+    "form:has(:checked) div { width: 8px }",
+    ":indeterminate { height: 9px }",
+    ":default { margin: 8px }",
+    "form:invalid, fieldset:valid { padding: 7px }",
+    ":user-invalid { color: pink }",
+    "div:has(input:required:invalid) ~ * { height: 5px }",
+    ":has(:disabled) > .a { width: 4px }",
+    ".b { opacity: inherit; background-color: inherit } .a { opacity: .5 }",
+    "div > div { transform: inherit } .b { transform: scale(2) }",
+    ".c { background: var(--none, inherit) } .a { background: lime }",
+    ":root { --x: 3px } .a { --y: 1px } div { margin: var(--x) var(--y) }",
+];
+
+/// Rules whose effect on one element depends on others far from it or on the layout: query
+/// containers and their units, `:has()` in every position and form states.
+const RELAYOUT_DEPENDENT_RULES: [&str; 18] = [
+    "section, .pad { container-type: inline-size } @container (width > 60px) { p { margin-left: 2px } }",
+    "div { container-type: inline-size; container-name: a } @container a (width < 40px) { li { height: 6px } }",
+    ".w { container: b / size; height: 30px } @container b (height > 20px) { em { font-size: 20px } }",
+    ".bfc { container-type: inline-size } p { padding-left: 3cqw } @container (width > 2em) { b { display: block } }",
+    "article { container-type: inline-size; font-size: 9px } @container (width > 8em) { span { letter-spacing: 1px } }",
+    ":has(> .big) { padding-top: 1px }",
+    "div:has(.up) p { text-indent: 3px }",
+    ".pad:has(li) + * { margin-top: 5px }",
+    "p:has(+ p) { font-size: 12px }",
+    "body:has(.none) em { font-size: 15px }",
+    ":not(:has(span)) > b { padding: 1px }",
+    "li:has(~ .low) { height: 8px }",
+    "section:has(p:first-child) > :nth-child(2) { width: 44px }",
+    ":is(div, ul):has([data-k] > :empty) { border: 1px solid }",
+    ":has([title=tt]) ~ p em { font-size: 9px }",
+    "td:has(b, em) { padding: 3px }",
+    ".op { background: red } p, b { opacity: inherit; background-color: inherit }",
+    "@keyframes k { to { opacity: inherit; transform: inherit } } span { animation: k 40ms } .up { transform: scale(2) }",
+];
 
 /// `html` with a declarative shadow root in some (`percent`) of its `div` and `section` elements,
 /// each with slots, a sheet of its own and at times another one inside.

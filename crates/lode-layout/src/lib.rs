@@ -854,7 +854,9 @@ pub(crate) fn layout_images<T: TextSystem>(
 
 /// The content-box size `(node, width, height)` of every query container (`container-type`
 /// other than `normal`) that generated a box, in tree order. Feed it to
-/// [`lode_css::ContainerSizes`] for the next style pass (CSS Containment 3 §5). Iterative.
+/// [`lode_css::ContainerSizes`] for the next style pass (CSS Containment 3 §5). The height of an
+/// `inline-size` container is 0, so that styles that only its height tells apart are the same.
+/// Iterative.
 pub fn container_sizes(tree: &LayoutTree) -> Vec<(NodeId, f32, f32)> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -865,7 +867,9 @@ pub fn container_sizes(tree: &LayoutTree) -> Vec<(NodeId, f32, f32)> {
             && seen.insert(n)
         {
             let c = b.dimensions.content;
-            out.push((n, c.width, c.height));
+            // Nothing can ask an `inline-size` container for its height.
+            let size = b.style.container_type == lode_css::ContainerType::Size;
+            out.push((n, c.width, if size { c.height } else { 0.0 }));
         }
         for line in &b.lines {
             stack.extend(line.atomics.iter().map(|a| &a.layout));

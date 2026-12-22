@@ -466,14 +466,29 @@ pub fn restyle_run(data: &[u8]) -> u64 {
             Some(sheet)
         })
         .collect();
-    let mut sheets = vec![lode_css::user_agent_stylesheet(), &sheet, &transition_sheet];
+    let dependent: String = (0..rng.below(5))
+        .map(|_| *rng.pick(&generate::RESTYLE_DEPENDENT_RULES))
+        .collect();
+    let dependent = lode_css::parse_stylesheet(&dependent, Origin::Author);
+    let mut sheets = vec![
+        lode_css::user_agent_stylesheet(),
+        &sheet,
+        &transition_sheet,
+        &dependent,
+    ];
     sheets.extend(&tree_sheets);
     let vp = lode_css::Viewport {
         width: 200.0,
         height: 100.0,
         device_pixel_ratio: 1.0,
     };
-    let sizes = lode_css::ContainerSizes::new();
+    // Some elements have a size, should they be query containers.
+    let mut sizes = lode_css::ContainerSizes::new();
+    for (i, n) in doc.descendants(doc.root()).enumerate() {
+        if i % 3 != 0 {
+            sizes.insert(n, (i * 7 % 60) as f32, (i * 5 % 40) as f32);
+        }
+    }
     let fonts = lode_css::NoFontMetrics;
     let mut transitions = lode_css::Transitions::new();
     let full = |doc: &lode_dom::Document, transitions: &lode_css::Transitions| {
@@ -514,7 +529,10 @@ pub fn restyle_run(data: &[u8]) -> u64 {
             *styled = reference;
         }
     };
-    let roots = first.iter().map(|&n| lode_css::DirtyRoot::new(n)).collect();
+    let roots = first
+        .iter()
+        .map(|&n| lode_css::DirtyRoot::new(n).with(lode_css::DirtyKind::Own))
+        .collect();
     restyle(
         &doc,
         &mut styled,
@@ -523,8 +541,10 @@ pub fn restyle_run(data: &[u8]) -> u64 {
         "after the first style change",
     );
     const CLASSES: [&str; 4] = ["a", "b", "c", "a b"];
-    const STYLES: [&str; 7] = [
+    const STYLES: [&str; 9] = [
         "color:red",
+        "opacity:.3",
+        "transform:rotate(1deg);background-color:red",
         "width:30px",
         "display:none",
         "font-size:2em",
@@ -542,11 +562,11 @@ pub fn restyle_run(data: &[u8]) -> u64 {
                 return animated_frames;
             }
             let n = *rng.pick(&els);
-            match rng.below(if doc.has_shadow_roots() { 12 } else { 7 }) {
-                7 => {
+            match rng.below(if doc.has_shadow_roots() { 17 } else { 12 }) {
+                12 => {
                     doc.set_attribute(n, "slot", *rng.pick(&["a", ""]));
                 }
-                8 => {
+                13 => {
                     let (name, value) = *rng.pick(&[
                         ("name", "a"),
                         ("name", ""),
@@ -557,21 +577,69 @@ pub fn restyle_run(data: &[u8]) -> u64 {
                     ]);
                     doc.set_attribute(n, name, value);
                 }
-                9 => {
+                14 => {
                     let slot = doc.create_element("slot", Vec::new());
                     let _ = doc.append_child(n, slot);
                 }
-                10 => {
+                15 => {
                     // A move, between trees at times; refused into its own subtree.
                     let to = *rng.pick(&els);
                     if !doc.is_inclusive_ancestor(n, to) {
                         let _ = doc.append_child(to, n);
                     }
                 }
-                11 => {
+                16 => {
                     if let Some(root) = doc.attach_shadow(n, lode_dom::ShadowInit::default()) {
                         let e = doc.create_element(rng.pick(&["p", "slot"]), Vec::new());
                         let _ = doc.append_child(root, e);
+                    }
+                }
+                7 => {
+                    let tag = rng.pick(&["form", "fieldset", "select", "option", "textarea", "p"]);
+                    let e = doc.create_element(tag, Vec::new());
+                    let _ = doc.append_child(n, e);
+                }
+                8 => {
+                    let attrs = [("type", "radio"), ("type", "checkbox"), ("type", "submit")];
+                    let (name, value) = *rng.pick(&attrs);
+                    let e =
+                        doc.create_element("input", vec![lode_dom::Attribute::new(name, value)]);
+                    let before = doc.first_dom_child(n).filter(|_| rng.chance(50));
+                    let _ = doc.insert_before(n, e, before);
+                }
+                9 => {
+                    let controls: Vec<_> = els
+                        .iter()
+                        .filter(|&&n| {
+                            matches!(
+                                doc.element(n).map(|e| e.name.as_str()),
+                                Some("input" | "select" | "option" | "textarea" | "fieldset")
+                            )
+                        })
+                        .collect();
+                    if !controls.is_empty() {
+                        let n = **rng.pick(&controls);
+                        match rng.below(5) {
+                            0 => drop(doc.set_control_checked(n, rng.chance(60))),
+                            1 => doc.mark_interaction(n, rng.chance(70)),
+                            2 => drop(doc.set_control_value(n, rng.pick(&["", "x"]))),
+                            _ => {
+                                let name = *rng.pick(&["name", "required", "disabled", "checked"]);
+                                if rng.chance(70) {
+                                    doc.set_attribute(n, name, "g");
+                                } else {
+                                    doc.remove_attribute(n, name);
+                                }
+                            }
+                        }
+                    }
+                }
+                10 => {
+                    doc.set_hover((!rng.chance(25)).then_some(n));
+                }
+                11 => {
+                    if let Some(t) = doc.children(n).find(|&c| doc.element(c).is_none()) {
+                        doc.set_text(t, *rng.pick(&["", "y"]));
                     }
                 }
                 0 => {
@@ -606,7 +674,7 @@ pub fn restyle_run(data: &[u8]) -> u64 {
         let changed = transitions.after_style(&doc, &mut styled, Some(t0 + t));
         let roots = changed
             .iter()
-            .map(|&n| lode_css::DirtyRoot::new(n))
+            .map(|&n| lode_css::DirtyRoot::new(n).with(lode_css::DirtyKind::Own))
             .collect();
         restyle(
             &doc,
@@ -624,7 +692,7 @@ pub fn restyle_run(data: &[u8]) -> u64 {
             let changed = transitions.tick(t0 + t);
             let roots = changed
                 .iter()
-                .map(|&n| lode_css::DirtyRoot::new(n))
+                .map(|&n| lode_css::DirtyRoot::new(n).with(lode_css::DirtyKind::Own))
                 .collect();
             restyle(
                 &doc,
@@ -636,7 +704,7 @@ pub fn restyle_run(data: &[u8]) -> u64 {
             let changed = transitions.after_style(&doc, &mut styled, Some(t0 + t));
             let roots = changed
                 .iter()
-                .map(|&n| lode_css::DirtyRoot::new(n))
+                .map(|&n| lode_css::DirtyRoot::new(n).with(lode_css::DirtyKind::Own))
                 .collect();
             restyle(
                 &doc,

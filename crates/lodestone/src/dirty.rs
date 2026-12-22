@@ -144,8 +144,17 @@ impl DirtySet {
         self.root(node).own = true;
     }
 
-    /// Requests restyling and laying out the whole document (the sheets are kept), for a web
-    /// font that arrived: `ch` and `ex` resolve against it.
+    /// Requests what a web font that arrived can change: the layout, and all styles when some
+    /// come from a `ch` or `ex`, which resolve against the font.
+    pub(crate) fn font_arrived(&mut self, doc: &Document, styles: &lode_css::StyledDocument) {
+        if styles.uses_font_units() {
+            self.restyle_all();
+        } else {
+            self.relayout(doc);
+        }
+    }
+
+    /// Requests restyling and laying out the whole document (the sheets are kept).
     pub(crate) fn restyle_all(&mut self) {
         self.everything = true;
     }
@@ -175,6 +184,7 @@ impl DirtySet {
             return;
         }
         for m in &batch.records {
+            let form = lode_css::changes_form_state(doc, m);
             match m {
                 Mutation::Attribute { node, name } => {
                     if !connected(doc, *node) {
@@ -203,7 +213,9 @@ impl DirtySet {
                             bits |= LAYOUT_SELF;
                         }
                         self.mark(doc, *node, bits);
-                        self.root(*node).add_attr(name);
+                        let root = self.root(*node);
+                        root.add_attr(name);
+                        root.form |= form;
                     }
                 }
                 Mutation::State { node } => {
@@ -211,7 +223,9 @@ impl DirtySet {
                     // combinator reaches from it.
                     if connected(doc, *node) {
                         self.mark(doc, *node, STYLE_SUBTREE);
-                        self.root(*node).state = true;
+                        let root = self.root(*node);
+                        root.state = true;
+                        root.form |= form;
                     }
                 }
                 Mutation::Text { node } => {
@@ -230,7 +244,9 @@ impl DirtySet {
                         // The design says "the containing block"; layout reruns for the whole
                         // document anyway, so the parent element is as good a mark.
                         self.mark(doc, parent, LAYOUT_SELF);
-                        self.root(parent).text = true;
+                        let root = self.root(parent);
+                        root.text = true;
+                        root.form |= form;
                         self.text
                             .insert(u32::try_from(node.index()).unwrap_or(u32::MAX));
                     }
@@ -246,7 +262,9 @@ impl DirtySet {
                     // `:first-child` and friends depend on the siblings, so the parent's whole
                     // subtree is restyled (design table: "STYLE_SUBTREE + BOX_TREE").
                     self.mark(doc, *parent, STYLE_SUBTREE | BOX_TREE);
-                    self.root(*parent).subtree = true;
+                    let root = self.root(*parent);
+                    root.subtree = true;
+                    root.form |= form;
                     if is_sheet_source(doc, *parent)
                         || added
                             .iter()

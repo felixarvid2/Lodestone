@@ -2130,7 +2130,7 @@ impl FrameSet {
             let (registered, at) = doc.fonts.retry_refused(now);
             if registered {
                 doc.layout_cache = lode_layout::LayoutCache::new();
-                doc.restyle = true;
+                doc.dirty.font_arrived(&doc.document, &doc.styles);
             }
             let (nested, nested_at) = doc.frames.retry_refused_fonts(now);
             changed |= registered | nested;
@@ -2151,7 +2151,7 @@ impl FrameSet {
         let changed = doc.fonts.apply(result);
         if changed {
             doc.layout_cache = lode_layout::LayoutCache::new();
-            doc.restyle = true;
+            doc.dirty.font_arrived(&doc.document, &doc.styles);
         }
         changed
     }
@@ -4536,9 +4536,11 @@ impl FrameDoc {
         let viewport = viewport_of(self.size, self.dpr);
         let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(self.author.iter());
-        let units = fonts::FontUnits::new(&self.fonts.ctx);
-        let mut outcome = if everything || roots.is_empty() {
+        let mut outcome = if everything {
             None
+        } else if roots.is_empty() {
+            (!restyle && self.styles.container_sizes().is_some())
+                .then(lode_css::RestyleOutcome::default)
         } else {
             lode_css::restyle_animated_with_environment(
                 &self.document,
@@ -4546,17 +4548,32 @@ impl FrameDoc {
                 viewport,
                 &mut self.styles,
                 &roots,
-                &units,
+                &fonts::FontUnits::new(&self.fonts.ctx),
                 self.transitions.overrides(),
                 &self.environment,
             )
         };
+        // As on the page: the styles are final when the containers keep their sizes.
+        let mut laid_out = false;
+        if let Some(o) = &outcome
+            && self.styles.container_sizes().is_some()
+            && (layout_needed || o.kind >= lode_css::ChangeKind::Layout)
+        {
+            drop(sheets);
+            self.relayout();
+            laid_out = true;
+            if !crate::container_sizes_hold(&self.styles, &self.layout) {
+                outcome = None;
+            }
+            sheets = vec![lode_css::user_agent_stylesheet()];
+            sheets.extend(self.author.iter());
+        }
         if let Some(o) = &mut outcome {
             let inputs = crate::transitions::RestyleInputs {
                 doc: &self.document,
                 sheets: &sheets,
                 viewport,
-                fonts: &units,
+                fonts: &fonts::FontUnits::new(&self.fonts.ctx),
                 environment: self.environment,
             };
             match crate::transitions::settle(
@@ -4567,6 +4584,7 @@ impl FrameDoc {
             ) {
                 crate::transitions::Settled::Unchanged => {}
                 crate::transitions::Settled::Restyled(t) => {
+                    laid_out &= t.kind == lode_css::ChangeKind::None;
                     o.kind = o.kind.max(t.kind);
                     o.changes.extend(t.changes);
                     o.recomputed += t.recomputed;
@@ -4615,7 +4633,12 @@ impl FrameDoc {
             return;
         }
         drop(sheets);
-        self.relayout();
+        if !laid_out {
+            self.relayout();
+            if !crate::container_sizes_hold(&self.styles, &self.layout) {
+                self.restyle_all(cx);
+            }
+        }
     }
 
     /// See [`FrameSet::debug_check`].
@@ -4625,12 +4648,13 @@ impl FrameDoc {
         }
         let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(self.author.iter());
-        if !lode_css::needs_container_pass(&self.document, &sheets) {
+        {
+            let none = lode_css::ContainerSizes::new();
             let full = lode_css::compute_styles_with_environment(
                 &self.document,
                 &sheets,
                 viewport_of(self.size, self.dpr),
-                &lode_css::ContainerSizes::new(),
+                self.styles.container_sizes().unwrap_or(&none),
                 &fonts::FontUnits::new(&self.fonts.ctx),
                 self.transitions.overrides(),
                 &self.environment,

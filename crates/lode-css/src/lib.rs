@@ -51,6 +51,7 @@ pub use page::{
     PageSize,
 };
 mod gradient;
+mod has;
 mod image_set;
 mod logical;
 mod mask;
@@ -144,8 +145,8 @@ pub use properties::{
 pub use query::{QUERY_BUDGET_BASE, QUERY_BUDGET_PER_NODE, QueryError, SelectorList};
 pub use registered::{MAX_INITIAL_TOKENS, MAX_PROPERTY_RULES, MAX_REGISTRATIONS, MAX_SYNTAX_BYTES};
 pub use restyle::{
-    DirtyKind, DirtyRoot, MAX_RESTYLE_ROOTS, RestyleOutcome, restyle, restyle_animated,
-    restyle_animated_with_environment, restyle_with_fonts, roots_from_mutations,
+    DirtyKind, DirtyRoot, MAX_RESTYLE_ROOTS, RestyleOutcome, changes_form_state, restyle,
+    restyle_animated, restyle_animated_with_environment, restyle_with_fonts, roots_from_mutations,
 };
 pub use sizes::{MAX_SIZES_ENTRIES, source_size};
 pub use supports::css_supports;
@@ -4751,6 +4752,10 @@ pub struct StyledDocument {
     /// Per element (by arena index): what its children inherit besides the computed style, and
     /// its custom properties. Kept for [`restyle`], which compares them with the new ones.
     extras: Vec<Option<(u32, cascade::Extra)>>,
+    /// The properties of `cascade::LONERS` that some element takes from its parent by `inherit`.
+    pub(crate) inherits: u8,
+    /// Some style was computed from a `ch` or `ex`, so from the metrics of a font.
+    pub(crate) font_units: bool,
     vars: Vec<Option<(u32, varmap::VarMap)>>,
     /// The computed styles of the position try fallback options of each element (in the order
     /// of its `position-try-fallbacks`), tagged with the node generation.
@@ -4949,6 +4954,8 @@ impl StyledDocument {
             first_line_pseudo: HashMap::new(),
             counter_styles: Arc::new(CounterStyles::default()),
             extras: vec![None; node_count],
+            inherits: 0,
+            font_units: false,
             vars: vec![None; node_count],
             try_styles: Vec::new(),
             inc: None,
@@ -5542,6 +5549,24 @@ impl StyledDocument {
         }
     }
 
+    /// Whether a style was computed from a `ch` or `ex`: a font that arrives can change the
+    /// styles then, and only the layout otherwise.
+    pub fn uses_font_units(&self) -> bool {
+        self.font_units
+    }
+
+    /// The extra data stored for `id`.
+    pub(crate) fn extra_of(&self, id: NodeId) -> Option<&cascade::Extra> {
+        let (g, extra) = self.extras.get(id.index())?.as_ref()?;
+        (*g == id.generation()).then_some(extra)
+    }
+
+    /// The custom properties stored for `id`.
+    pub(crate) fn vars_of(&self, id: NodeId) -> Option<&varmap::VarMap> {
+        let (g, vars) = self.vars.get(id.index())?.as_ref()?;
+        (*g == id.generation()).then_some(vars)
+    }
+
     /// Stores the extra data and custom properties of `id`; returns the old ones.
     pub(crate) fn set_state(
         &mut self,
@@ -5655,6 +5680,12 @@ impl StyledDocument {
                 *e = None;
             }
         }
+    }
+
+    /// The query container sizes these styles were computed with; `None` when no style can
+    /// depend on them. They are final when a layout of these styles gives the same sizes.
+    pub fn container_sizes(&self) -> Option<&ContainerSizes> {
+        self.inc.as_ref()?.sizes.as_deref()
     }
 
     pub(crate) fn set_inc(&mut self, inc: cascade::IncState) {
