@@ -1073,8 +1073,13 @@ fn logical_with_var_in_vertical_modes() {
     let s = one("writing-mode: vertical-rl; --s: stretch; inline-size: var(--s)");
     assert_eq!(s.height, AUTO);
     assert_eq!(s.size_keywords.height, SizeKeyword::None);
-    // `direction` and `writing-mode` set through `var()` count as the parent's.
     let s = one("--wm: vertical-rl; writing-mode: var(--wm); margin-block-start: 5px");
-    assert_eq!(s.margin.top, px(5.0));
-    assert_eq!(s.margin.right, px(0.0));
+    assert_eq!(s.margin.top, px(0.0));
+    assert_eq!(s.margin.right, px(5.0));
+    let s = one("--d: rtl; direction:var(--d); margin-right:1px; margin-inline-start:5px");
+    assert_eq!(s.margin.left, px(0.0));
+    assert_eq!(s.margin.right, px(5.0));
+    let s = one("direction: var(--missing, rtl); margin-inline-start:5px; margin-right:1px");
+    assert_eq!(s.margin.left, px(0.0));
+    assert_eq!(s.margin.right, px(1.0));
 }

@@ -7,6 +7,7 @@
 //! `light`), `prefers-reduced-motion` (`no-preference`), `hover`/`any-hover` (`hover`) and
 //! `pointer`/`any-pointer` (`fine`), `prefers-contrast` (`no-preference`), `forced-colors`
 //! (`none`), `inverted-colors` (`none`), `dynamic-range` / `video-dynamic-range` (`standard`),
+//! `update` (`fast`), `display-mode` (`browser`), `prefers-reduced-transparency` (`no-preference`),
 //! `color-gamut` (`srgb`), `color` (8 bits per channel), `color-index` (0), `monochrome` (0;
 //! the three of them plain, `min-`/`max-` and range syntax with an `<integer>`) and
 //! `resolution` (the view's device pixel ratio; `dpi`, `dpcm`, `dppx`, `x` and `infinite`,
@@ -96,6 +97,9 @@ enum Feature {
     AnyPointer,
     ColorScheme,
     ReducedMotion,
+    ReducedTransparency,
+    Update,
+    DisplayMode,
     Contrast,
     ForcedColors,
     InvertedColors,
@@ -122,6 +126,9 @@ impl Feature {
             "pointer" => Feature::Pointer,
             "any-pointer" => Feature::AnyPointer,
             "prefers-color-scheme" => Feature::ColorScheme,
+            "prefers-reduced-transparency" => Feature::ReducedTransparency,
+            "update" => Feature::Update,
+            "display-mode" => Feature::DisplayMode,
             "prefers-reduced-motion" => Feature::ReducedMotion,
             "prefers-contrast" => Feature::Contrast,
             "forced-colors" => Feature::ForcedColors,
@@ -169,7 +176,16 @@ impl Feature {
             Feature::Hover | Feature::AnyHover => &["none", "hover"],
             Feature::Pointer | Feature::AnyPointer => &["none", "coarse", "fine"],
             Feature::ColorScheme => &["light", "dark"],
-            Feature::ReducedMotion => &["no-preference", "reduce"],
+            Feature::ReducedMotion | Feature::ReducedTransparency => &["no-preference", "reduce"],
+            Feature::Update => &["none", "slow", "fast"],
+            Feature::DisplayMode => &[
+                "browser",
+                "fullscreen",
+                "standalone",
+                "minimal-ui",
+                "picture-in-picture",
+                "window-controls-overlay",
+            ],
             Feature::Contrast => &["no-preference", "more", "less", "custom"],
             Feature::ForcedColors => &["none", "active"],
             Feature::InvertedColors => &["none", "inverted"],
@@ -185,6 +201,8 @@ impl Feature {
             Feature::Hover | Feature::AnyHover => "hover",
             Feature::Pointer | Feature::AnyPointer => "fine",
             Feature::ColorScheme => "light",
+            Feature::DisplayMode => "browser",
+            Feature::Update => "fast",
             Feature::ForcedColors | Feature::InvertedColors => "none",
             Feature::DynamicRange | Feature::VideoDynamicRange => "standard",
             Feature::ColorGamut => "srgb",
@@ -212,7 +230,7 @@ impl Feature {
                 }
             }
             // `no-preference` is the "off" value of these.
-            Feature::Contrast => Tri::False,
+            Feature::Contrast | Feature::ReducedTransparency => Tri::False,
             Feature::Width | Feature::Height | Feature::InlineSize | Feature::BlockSize => {
                 env.size(self).map_or(Tri::Unknown, |s| Tri::of(s > 0.0))
             }
@@ -1053,6 +1071,26 @@ mod tests {
         assert!(!m("(min-aspect-ratio: 1/0)", d()));
         assert!(!m("(orientation: sideways)", d()));
         assert!(!m("(min-orientation: portrait)", d()));
+    }
+
+    #[test]
+    fn desktop_display_features() {
+        for (feature, current, other, boolean) in [
+            ("update", "fast", "slow", true),
+            ("display-mode", "browser", "standalone", true),
+            (
+                "prefers-reduced-transparency",
+                "no-preference",
+                "reduce",
+                false,
+            ),
+        ] {
+            assert_eq!(m(&format!("({feature})"), d()), boolean);
+            assert!(m(&format!("({feature}: {current})"), d()));
+            assert!(!m(&format!("({feature}: {other})"), d()));
+            assert!(m(&format!("not ({feature}: {other})"), d()));
+            assert!(!m(&format!("(min-{feature}: {current})"), d()));
+        }
     }
 
     #[test]

@@ -240,3 +240,62 @@ fn zoom_scales_the_hit_boxes() {
     assert_eq!(at(&v, 10.0, 119.0), "b");
     assert_eq!(at(&v, 10.0, 120.0), "html");
 }
+
+#[test]
+fn opacity_does_not_make_an_overlay_click_through() {
+    let make = |events: &str| {
+        view(&format!(
+            "{BASE}<div id=under style='background:blue'></div>
+         <div id=overlay style='position:absolute;top:0;opacity:0;transform:translateX(20px);
+             width:50px;overflow:hidden;pointer-events:{events}'>
+           <div id=child style='background:red'></div></div>"
+        ))
+    };
+    let mut v = make("auto");
+    assert_eq!(at(&v, 30., 10.), "child");
+    assert_eq!(at(&v, 10., 10.), "under");
+    assert_eq!(at(&v, 75., 10.), "under");
+    assert_eq!(at(&make("none"), 30., 10.), "under");
+    let reference = view(&format!(
+        "{BASE}<div id=under style='background:blue'></div>"
+    ))
+    .render();
+    assert_eq!(v.render().rgba, reference.rgba);
+}
+
+#[test]
+fn translated_element_without_ink_is_a_target() {
+    let v = view(&format!(
+        "{BASE}<div id=empty style='transform:translateX(60px)'></div>"
+    ));
+    assert_eq!(at(&v, 140., 50.), "empty");
+    assert_ne!(at(&v, 20., 50.), "empty");
+}
+
+#[test]
+fn fixed_transformed_menu_keeps_its_target_after_page_scroll() {
+    let mut v = view(
+        "<!doctype html><style>body{margin:0;height:900px}
+        #open{position:fixed;left:8px;top:10px;width:50px;height:30px;
+              transform:translateX(20px);z-index:2;background:blue;outline:2px solid red}
+        #shade{position:fixed;inset:0;z-index:1;background:gray}
+        </style><a id=open href='/menu'></a><div id=shade></div>",
+    );
+    v.send_input(InputEvent::Wheel { delta_y: 280. });
+    assert_eq!(v.scroll_y(), 280.);
+    assert_eq!(at(&v, 40., 14.), "open");
+    assert_eq!(at(&v, 14., 14.), "shade");
+    assert_eq!(
+        at(&v, 27., 14.),
+        "shade",
+        "outline is not part of the target"
+    );
+}
+
+#[test]
+fn invisible_inline_padding_still_hits_the_link() {
+    let v = view(
+        "<!doctype html><body style='margin:0'><a href='/go' id=go style='opacity:0;padding:0 28px'>x</a>",
+    );
+    assert_eq!(at(&v, 10., 8.), "go");
+}

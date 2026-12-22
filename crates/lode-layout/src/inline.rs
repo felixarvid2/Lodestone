@@ -2383,6 +2383,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             && !has_border
             && outline.is_none()
             && !tracked
+            && !hit_padding(s, self.width)
         {
             return None;
         }
@@ -2650,6 +2651,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 && b.gradients.is_none()
                 && !has_border
                 && b.outline.is_none()
+                && !hit_padding(s, self.width)
             {
                 silent[i] = true;
             }
@@ -3415,6 +3417,17 @@ impl<T: TextSystem> InlineContext<'_, T> {
         self.refresh_range();
         carried
     }
+}
+
+/// Text hit regions exclude padding. Keep the inline fragment for the extra
+/// target area even if the element has no background or border.
+fn hit_padding(s: &ComputedStyle, width: f32) -> bool {
+    let p = &s.padding;
+    s.pointer_events == lode_css::PointerEvents::Auto
+        && s.visibility == lode_css::Visibility::Visible
+        && [&p.left, &p.right, &p.top, &p.bottom]
+            .iter()
+            .any(|v| resolve_lp(v, width) > 0.0)
 }
 
 /// The outline an inline element paints around each fragment, if it has a visible one.

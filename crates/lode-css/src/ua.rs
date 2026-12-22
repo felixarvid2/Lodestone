@@ -102,17 +102,17 @@ small { font-size: smaller }
    presentational hints) and from their content. */
 input, textarea, select, button {
   display: inline-block; box-sizing: content-box; margin: 0em; appearance: auto;
-  font: 13.333px sans-serif; color: #000; text-align: start; text-indent: 0;
+  font: 13.333px sans-serif; color: light-dark(#000, #fff); text-align: start; text-indent: 0;
   text-transform: none; letter-spacing: normal; word-spacing: normal; text-shadow: none;
   cursor: text
 }
-input, textarea { background-color: #fff; border: 2px inset #767676; padding: 1px 2px; white-space: pre; overflow: hidden }
-input::placeholder, textarea::placeholder { color: #757575 }
+input, textarea { background-color: light-dark(#fff, #252525); border: 2px inset #767676; padding: 1px 2px; white-space: pre; overflow: hidden }
+input::placeholder, textarea::placeholder { color: light-dark(#757575, #b4b4b4) }
 textarea { white-space: pre-wrap; overflow-wrap: break-word; line-height: 1.2; padding: 2px; vertical-align: text-bottom }
-select { box-sizing: border-box; background-color: #fff; border: 1px solid #767676; border-radius: 4px;
+select { box-sizing: border-box; background-color: light-dark(#fff, #252525); border: 1px solid #767676; border-radius: 4px;
   padding: 0px 22px 0px 4px; white-space: pre; overflow: hidden; cursor: default }
 button, input[type=submit i], input[type=reset i], input[type=button i] {
-  box-sizing: border-box; background-color: #efefef; border: 2px outset #767676; border-radius: 3px;
+  box-sizing: border-box; background-color: light-dark(#efefef, #444); border: 2px outset #767676; border-radius: 3px;
   padding: 1px 6px; text-align: center; cursor: default
 }
 button { white-space: normal; overflow: visible }
@@ -160,9 +160,9 @@ dialog {
   border: solid; padding: 1em; background-color: #fff; color: #000
 }
 option, optgroup { display: none }
-input:disabled, textarea:disabled, select:disabled { color: #545454; background-color: #ebebeb; cursor: default }
+input:disabled, textarea:disabled, select:disabled { color: light-dark(#545454, #bbb); background-color: light-dark(#ebebeb, #333); cursor: default }
 button:disabled, input[type=submit i]:disabled, input[type=reset i]:disabled, input[type=button i]:disabled {
-  color: #545454; background-color: #efefef; border-color: #cfcfcf; cursor: default
+  color: light-dark(#545454, #bbb); background-color: light-dark(#efefef, #444); border-color: light-dark(#cfcfcf, #666); cursor: default
 }
 
 /* MathML (MathML Core §4.3, §4.5, Appendix A). `math` comes after `math *` so a nested

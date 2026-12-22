@@ -212,3 +212,25 @@ fn caret_color_colours_the_editing_caret() {
         assert_eq!(count_pixels(&f, red), 0);
     });
 }
+
+#[test]
+fn login_controls_follow_their_own_scheme_and_author_overrides() {
+    let field = |style: &str, state: &str| {
+        render(&format!(
+            "<form style='color-scheme:dark'><input style='display:block;width:60px;height:26px;{style}' {state}></form>"
+        ))
+    };
+    assert_eq!(px(&field("", ""), 15, 15), [37, 37, 37, 255]);
+    assert_eq!(px(&field("", "disabled"), 15, 15), [51, 51, 51, 255]);
+    assert_eq!(px(&field("color-scheme:light", ""), 15, 15), [255; 4]);
+    assert_eq!(
+        px(&field("background:#123456", ""), 15, 15),
+        [18, 52, 86, 255]
+    );
+    assert!(
+        count_pixels(&field("", "value='Login'"), |p| p[0] > 200
+            && p[1] > 200
+            && p[2] > 200)
+            > count_pixels(&field("", ""), |p| p[0] > 200 && p[1] > 200 && p[2] > 200)
+    );
+}
