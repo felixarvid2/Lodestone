@@ -200,7 +200,16 @@ fn start_and_end_resolve_in_the_containing_blocks_writing_mode() {
             position_anchor: Some(Arc::from("--a")),
             ..absolute(inset)
         };
-        in_cb(&cb, s).1
+        let (origin, target) = in_cb(&cb, s);
+        // In vertical-rl the auto right margin is a block-axis margin.
+        // The 40px anchor starts at the right edge of the 200px block.
+        let x = if wm == WritingMode::VerticalRl {
+            160.0
+        } else {
+            20.0
+        };
+        assert_eq!(origin, (x, 30.0));
+        target
     };
     // Horizontal-tb, ltr: start/end on left are left/right; on top they are top/bottom.
     assert_eq!(
@@ -276,7 +285,7 @@ fn start_and_end_resolve_in_the_containing_blocks_writing_mode() {
             Direction::Ltr,
             (px(0.0), AUTO, AUTO, anchor(None, AnchorSide::Start))
         ),
-        (60.0, 0.0)
+        (200.0, 0.0)
     );
     assert_eq!(
         run(
@@ -284,7 +293,7 @@ fn start_and_end_resolve_in_the_containing_blocks_writing_mode() {
             Direction::Ltr,
             (px(0.0), AUTO, AUTO, anchor(None, AnchorSide::End))
         ),
-        (20.0, 0.0)
+        (160.0, 0.0)
     );
     // Vertical-lr: the block axis runs left to right, so its start is the left side.
     assert_eq!(
