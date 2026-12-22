@@ -154,6 +154,9 @@ On 2026-12-22 the engine changed (D21). The same 103,968 variants gave 86,868 pa
 failures, and no lost process. The figure is up in nearly every directory; six `intl402` variants
 that passed on Boa do not.
 
+The same day `Intl` got the locales of CLDR, and 892 more `intl402` variants passed: 87,760 in all.
+Most of what fails there needs `Temporal`, `DurationFormat` or another calendar than the Gregorian.
+
 ## Initial WPT measurement
 
 On 2026-12-20 the CI selection covered 32 directories. Of 362 harness pages,

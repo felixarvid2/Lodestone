@@ -24,6 +24,15 @@ impl crate::JsContext {
     }
 }
 
+/// The identity that the host set.
+pub(super) fn user_agent(ctx: &Context) -> Option<&'static str> {
+    ctx.get_data::<Agent>().map(|a| a.0)
+}
+
+pub(super) fn online(ctx: &Context) -> bool {
+    ctx.get_data::<Connection>().is_none_or(|c| c.0)
+}
+
 pub(super) fn factory(ctx: &mut Context, src: &str, hooks: &[Native]) -> JsResult<JsValue> {
     let f = Script::parse(Source::from_bytes(src), None, ctx)?.evaluate(ctx)?;
     let args: Vec<_> = hooks

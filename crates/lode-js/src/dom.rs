@@ -761,6 +761,16 @@ fn accessor(b: &mut Builder<'_>, name: &'static str, get: Native, set: Native) {
 
 /// Builds the interface objects, wraps the document node and defines the globals `document`,
 /// `window` and `self`.
+/// Whether a member that no script can delete from a window stays: a worker, which has the same
+/// bindings over an empty document, deletes what only windows have (see `workers`).
+fn fixed(ctx: &Context) -> Attribute {
+    if ctx.get_data::<workers::Realm>().is_some() {
+        Attribute::CONFIGURABLE
+    } else {
+        Attribute::PERMANENT
+    }
+}
+
 pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult<Rc<Shared>> {
     let root = doc
         .try_borrow()
@@ -776,16 +786,17 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     let shared = Shared::new(ctx, doc, protos.clone(), true);
     events::finish_install(ctx, &shared)?;
     let doc_obj = wrap(&shared, root)?;
+    let fixed = fixed(ctx);
     ctx.register_global_property(
         js_string!("document"),
         doc_obj,
-        Attribute::READONLY | Attribute::NON_ENUMERABLE | Attribute::PERMANENT,
+        Attribute::READONLY | Attribute::NON_ENUMERABLE | fixed,
     )?;
     let global = ctx.global_object();
     ctx.register_global_property(
         js_string!("window"),
         global.clone(),
-        Attribute::READONLY | Attribute::NON_ENUMERABLE | Attribute::PERMANENT,
+        Attribute::READONLY | Attribute::NON_ENUMERABLE | fixed,
     )?;
     ctx.register_global_property(
         js_string!("self"),

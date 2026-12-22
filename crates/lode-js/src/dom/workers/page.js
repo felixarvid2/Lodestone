@@ -1,4 +1,4 @@
-(function(P, expose, extra, start, post, stop, take, handler) {
+(function(P, expose, extra, start, post, stop, take, uncaught, handler) {
     "use strict";
     const messages = extra[0], ErrorEvent = extra[1];
     const active = new P.Map(), ids = new P.WeakMap(), isArray = Array.isArray;
@@ -11,12 +11,15 @@
         constructor(url, options = null) {
             super();
             if (!arguments.length) throw new P.TypeError("Expected a worker URL");
-            if ((options?.type !== undefined && options.type !== "classic") ||
-                (options?.credentials !== undefined && options.credentials !== "same-origin") ||
-                (options?.name !== undefined && options.name !== "")) {
-                throw new P.DOMException("Unsupported worker options", "NotSupportedError");
+            const {type, credentials, name} = options ?? {__proto__: null};
+            if (type !== undefined && type !== "classic") {
+                if (type !== "module") throw new P.TypeError("Invalid worker type");
+                throw new P.DOMException("Module workers are not supported", "NotSupportedError");
             }
-            const key = start(url);
+            // Only modules use the credentials mode.
+            if (credentials !== undefined && credentials !== "same-origin" && credentials !== "omit" &&
+                credentials !== "include") throw new P.TypeError("Invalid credentials mode");
+            const key = start(url, name === undefined ? "" : P.String(name));
             P.weakMapSet(ids, this, key);
             P.mapSet(active, key, this);
         }
@@ -47,12 +50,17 @@
         if (!task) return;
         const target = P.mapGet(active, task[0]);
         if (!target) return;
-        if (task[1]) {
+        const kind = task[1];
+        if (kind === 0) {
+            P.dispatchEvent(target, messages()(task[2], "", P.freeze(task[3])));
+        } else if (kind === 1) {
+            const event = new ErrorEvent("error",
+                {__proto__:null, message:task[2], filename:task[3], cancelable:true});
+            if (P.dispatchEvent(target, event)) uncaught(task[4]);
+        } else {
             P.mapDelete(active, task[0]);
             if (task[2]) P.dispatchEvent(target, new ErrorEvent("error",
                 {__proto__:null, message:"Script error.", cancelable:true}));
-        } else {
-            P.dispatchEvent(target, messages()(task[2]));
         }
     };
 })

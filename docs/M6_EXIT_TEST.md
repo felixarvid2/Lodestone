@@ -132,6 +132,20 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-22, late night: gate 2, workers. A classic worker runs same-origin network scripts as well
+  as `blob:` ones, and has `fetch`, `XMLHttpRequest`, timers, streams, `importScripts` and transferred
+  ports, all through its page ([the design](design/DEDICATED_WORKERS.md)). About 12 of the 50 sites
+  start one. In sandboxed loads of the ones the proxy here lets through, Merriam-Webster's (031)
+  `DataCloneError` is gone, and its worker now asks for a message over 64 KiB, which a message may
+  not be; Dictionary.com, Discord and Dropbox draw the same first view as before. Left: module
+  workers, `WebAssembly` and RSA/EC keys. Not a counted run.
+- 2026-12-22, late night: gate 2, `Intl` in every language of CLDR, where it wrote English in all of
+  them. On Elgiganten (028) React threw away the server's page because `Intl.NumberFormat("sv")`
+  wrote "1,499.00". In 100 languages every number, date, list, plural and relative time of a
+  comparison with V8 is the same, but for a few interval formats and calendars other than the
+  Gregorian. The error is gone, but one event of the page still runs into the 5 s of a task, which
+  ends its scripts; the first view is drawn in full. Web Crypto has HKDF, which Microsoft Learn (020)
+  imports a key for. Not a counted run.
 - 2026-12-22, night: gate 2, the corpus on our own JavaScript engine (D21) in the sandbox. 42 of 50
   sites load with a nonblank first view, against 40 with Boa the same hour, and the run takes 123 s
   of CPU time instead of 190. Al Jazeera, Apple, Dropbox and React.dev load in about half

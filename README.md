@@ -388,4 +388,5 @@ approval. CEF remains in Ferrite as the fallback engine. See
 
 Dual-licensed under MIT OR Apache-2.0. See `LICENSE-MIT` and `LICENSE-APACHE`.
 Bundled fonts (DejaVu) are under the Bitstream Vera licence; see
-`crates/lode-text/fonts/LICENSE-DejaVu.txt`.
+`crates/lode-text/fonts/LICENSE-DejaVu.txt`. The locale data of `Intl` is made from Unicode's CLDR
+and keeps its license, in `crates/lode-js/src/dom/web/intl/LICENSE-CLDR`.

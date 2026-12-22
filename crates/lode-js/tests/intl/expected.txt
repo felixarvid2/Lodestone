@@ -1,0 +1,1209 @@
+sv −1 234 567,891
+sv 1 499,00 kr
+sv −0,50 US$
+sv 2,00 euro
+sv −1 234,50 €
+sv 12,3 %
+sv 1,2 mn
+sv −46 tusen
+sv 1,3 md US$
+sv 90 km/h
+sv 3 dygn
+sv 1,235×10^4
+sv 2026-12-03 | 2024-02-29
+sv torsdag 3 december 2026 | torsdag 29 februari 2024
+sv 3 december 2026 kl. 14:05 | 29 februari 2024 kl. 03:00
+sv 3 dec. 2026 | 29 feb. 2024
+sv 2026-12-03 14:05:09 | 2024-02-29 03:00:00
+sv tors 3 dec. | tors 29 feb.
+sv december 2026 | februari 2024
+sv 03/12 | 29/02
+sv 14:05 | 3:00
+sv 14 | 03
+sv 2:05 em | 3:00 fm
+sv 2026-12-03 15:05 CET | 2024-02-29 04:00 CET
+sv 29 februari–2 mars 2024 | 3,00–5,00 kr
+sv i går | för 3 veckor sedan | om 2 månader | om 1,5 timmar
+sv A, B och C | A, B eller C
+sv other | one | other | other | other | other | other | one | one | other | other | other
+sv Sverige | brasiliansk portugisiska | tyska (Sverige) | kyrilliska | amerikansk dollar | månad
+sv 1 | apa | cha | czar | zebra | Zoo | Ångström | äpple | ärta | öl | б
+sv 1 234,5 | 2026-12-03 | 1 234 567
+en-US -1,234,567.891
+en-US SEK 1,499.00
+en-US -$0.50
+en-US 2.00 euros
+en-US (€1,234.50)
+en-US 12.3%
+en-US 1.2M
+en-US -46 thousand
+en-US $1.3B
+en-US 90 km/h
+en-US 3 days
+en-US 1.235E4
+en-US 12/3/2026 | 2/29/2024
+en-US Thursday, December 3, 2026 | Thursday, February 29, 2024
+en-US December 3, 2026 at 2:05 PM | February 29, 2024 at 3:00 AM
+en-US Dec 3, 2026 | Feb 29, 2024
+en-US 12/3/26, 2:05:09 PM | 2/29/24, 3:00:00 AM
+en-US Thu, Dec 3 | Thu, Feb 29
+en-US December 2026 | February 2024
+en-US 12/03 | 02/29
+en-US 2:05 PM | 3:00 AM
+en-US 2 PM | 3 AM
+en-US 2:05 PM | 3:00 AM
+en-US 12/3/2026, 03:05 PM GMT+1 | 2/29/2024, 04:00 AM GMT+1
+en-US February 29 – March 2, 2024 | SEK 3.00–5.00
+en-US yesterday | 3 weeks ago | in 2 months | in 1.5 hours
+en-US A, B, and C | A, B, or C
+en-US other | one | other | other | other | other | other | one | two | few | other | other
+en-US Sweden | Brazilian Portuguese | German (Sweden) | Cyrillic | US Dollar | month
+en-US 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+en-US 1,234.5 | 12/3/2026 | 1,234,567
+en-GB -1,234,567.891
+en-GB SEK 1,499.00
+en-GB -US$0.50
+en-GB 2.00 euros
+en-GB (€1,234.50)
+en-GB 12.3%
+en-GB 1.2m
+en-GB -46 thousand
+en-GB US$1.3bn
+en-GB 90 km/h
+en-GB 3 days
+en-GB 1.235E4
+en-GB 03/12/2026 | 29/02/2024
+en-GB Thursday, 3 December 2026 | Thursday, 29 February 2024
+en-GB 3 December 2026 at 14:05 | 29 February 2024 at 03:00
+en-GB 3 Dec 2026 | 29 Feb 2024
+en-GB 03/12/2026, 14:05:09 | 29/02/2024, 03:00:00
+en-GB Thu 3 Dec | Thu 29 Feb
+en-GB December 2026 | February 2024
+en-GB 03/12 | 29/02
+en-GB 14:05 | 3:00
+en-GB 14 | 03
+en-GB 2:05 pm | 3:00 am
+en-GB 03/12/2026, 15:05 CET | 29/02/2024, 04:00 CET
+en-GB 29 February – 2 March 2024 | SEK 3.00–5.00
+en-GB yesterday | 3 weeks ago | in 2 months | in 1.5 hours
+en-GB A, B and C | A, B or C
+en-GB other | one | other | other | other | other | other | one | two | few | other | other
+en-GB Sweden | Brazilian Portuguese | German (Sweden) | Cyrillic | US Dollar | month
+en-GB 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+en-GB 1,234.5 | 03/12/2026 | 1,234,567
+de -1.234.567,891
+de 1.499,00 SEK
+de -0,50 $
+de 2,00 Euro
+de -1.234,50 €
+de 12,3 %
+de 1,2 Mio.
+de -46 Tausend
+de 1,3 Mrd. $
+de 90 km/h
+de 3 Tage
+de 1,235E4
+de 3.12.2026 | 29.2.2024
+de Donnerstag, 3. Dezember 2026 | Donnerstag, 29. Februar 2024
+de 3. Dezember 2026 um 14:05 | 29. Februar 2024 um 03:00
+de 03.12.2026 | 29.02.2024
+de 03.12.26, 14:05:09 | 29.02.24, 03:00:00
+de Do., 3. Dez. | Do., 29. Feb.
+de Dezember 2026 | Februar 2024
+de 03.12. | 29.02.
+de 14:05 | 3:00
+de 14 Uhr | 03 Uhr
+de 2:05 PM | 3:00 AM
+de 3.12.2026, 15:05 MEZ | 29.2.2024, 04:00 MEZ
+de 29. Februar – 2. März 2024 | 3,00–5,00 SEK
+de gestern | vor 3 Wochen | in 2 Monaten | in 1,5 Stunden
+de A, B und C | A, B oder C
+de other | one | other | other | other | other | other | other | other | other | other | other
+de Schweden | Portugiesisch (Brasilien) | Deutsch (Schweden) | Kyrillisch | US-Dollar | Monat
+de 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+de 1.234,5 | 3.12.2026 | 1.234.567
+de-CH -1'234'567.891
+de-CH SEK 1'499.00
+de-CH $-0.50
+de-CH 2.00 Euro
+de-CH EUR-1'234.50
+de-CH 12.3%
+de-CH 1.2 Mio.
+de-CH -46 Tausend
+de-CH $ 1.3 Mrd.
+de-CH 90 km/h
+de-CH 3 Tage
+de-CH 1.235E4
+de-CH 3.12.2026 | 29.2.2024
+de-CH Donnerstag, 3. Dezember 2026 | Donnerstag, 29. Februar 2024
+de-CH 3. Dezember 2026 um 14:05 | 29. Februar 2024 um 03:00
+de-CH 03.12.2026 | 29.02.2024
+de-CH 03.12.26, 14:05:09 | 29.02.24, 03:00:00
+de-CH Do., 3. Dez. | Do., 29. Feb.
+de-CH Dezember 2026 | Februar 2024
+de-CH 03.12. | 29.02.
+de-CH 14:05 | 3:00
+de-CH 14 Uhr | 03 Uhr
+de-CH 2:05 PM | 3:00 AM
+de-CH 3.12.2026, 15:05 MEZ | 29.2.2024, 04:00 MEZ
+de-CH 29. Februar – 2. März 2024 | SEK 3.00–5.00
+de-CH gestern | vor 3 Wochen | in 2 Monaten | in 1.5 Stunden
+de-CH A, B und C | A, B oder C
+de-CH other | one | other | other | other | other | other | other | other | other | other | other
+de-CH Schweden | Portugiesisch (Brasilien) | Deutsch (Schweden) | Kyrillisch | US-Dollar | Monat
+de-CH 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+de-CH 1'234.5 | 3.12.2026 | 1'234'567
+fr -1 234 567,891
+fr 1 499,00 SEK
+fr -0,50 $US
+fr 2,00 euros
+fr (1 234,50 €)
+fr 12,3 %
+fr 1,2 M
+fr -46 mille
+fr 1,3 Md $US
+fr 90 km/h
+fr 3 jours
+fr 1,235E4
+fr 03/12/2026 | 29/02/2024
+fr jeudi 3 décembre 2026 | jeudi 29 février 2024
+fr 3 décembre 2026 à 14:05 | 29 février 2024 à 03:00
+fr 3 déc. 2026 | 29 févr. 2024
+fr 03/12/2026 14:05:09 | 29/02/2024 03:00:00
+fr jeu. 3 déc. | jeu. 29 févr.
+fr décembre 2026 | février 2024
+fr 03/12 | 29/02
+fr 14:05 | 3:00
+fr 14 h | 03 h
+fr 2:05 PM | 3:00 AM
+fr 03/12/2026 15:05 UTC+1 | 29/02/2024 04:00 UTC+1
+fr 29 février – 2 mars 2024 | 3,00–5,00 SEK
+fr hier | il y a 3 semaines | dans 2 mois | dans 1,5 heure
+fr A, B et C | A, B ou C
+fr one | one | other | other | other | other | one | one | other | other | other | other
+fr Suède | portugais brésilien | allemand (Suède) | cyrillique | dollar des États-Unis | mois
+fr 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+fr 1 234,5 | 03/12/2026 | 1 234 567
+fr-CA -1 234 567,891
+fr-CA 1 499,00 SEK
+fr-CA -0,50 $ US
+fr-CA 2,00 euros
+fr-CA (1 234,50 €)
+fr-CA 12,3 %
+fr-CA 1,2 M
+fr-CA -46 mille
+fr-CA 1,3 G $ US
+fr-CA 90 km/h
+fr-CA 3 jours
+fr-CA 1,235E4
+fr-CA 2026-12-03 | 2024-02-29
+fr-CA jeudi 3 décembre 2026 | jeudi 29 février 2024
+fr-CA 3 décembre 2026 à 14 h 05 | 29 février 2024 à 03 h 00
+fr-CA 3 déc. 2026 | 29 févr. 2024
+fr-CA 2026-12-03 14 h 05 min 09 s | 2024-02-29 03 h 00 min 00 s
+fr-CA jeu. 3 déc. | jeu. 29 févr.
+fr-CA décembre 2026 | février 2024
+fr-CA 12-03 | 02-29
+fr-CA 14 h 05 | 3 h 00
+fr-CA 14 h | 03 h
+fr-CA 2 h 05 p.m. | 3 h 00 a.m.
+fr-CA 2026-12-03 15 h 05 UTC+1 | 2024-02-29 04 h 00 UTC+1
+fr-CA 29 février – 2 mars 2024 | 3,00–5,00 SEK
+fr-CA hier | il y a 3 semaines | dans 2 mois | dans 1,5 heure
+fr-CA A, B et C | A, B ou C
+fr-CA one | one | other | other | other | other | one | one | other | other | other | other
+fr-CA Suède | portugais brésilien | allemand (Suède) | cyrillique | dollar des États-Unis | mois
+fr-CA 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+fr-CA 1 234,5 | 2026-12-03 | 1 234 567
+nb −1 234 567,891
+nb 1 499,00 SEK
+nb −0,50 USD
+nb 2,00 euro
+nb (€ 1 234,50)
+nb 12,3 %
+nb 1,2 mill.
+nb −46 tusen
+nb 1,3 mrd. USD
+nb 90 km/t
+nb 3 døgn
+nb 1,235E4
+nb 3.12.2026 | 29.2.2024
+nb torsdag 3. desember 2026 | torsdag 29. februar 2024
+nb 3. desember 2026 kl. 14:05 | 29. februar 2024 kl. 03:00
+nb 3. des. 2026 | 29. feb. 2024
+nb 03.12.2026, 14:05:09 | 29.02.2024, 03:00:00
+nb tor. 3. des. | tor. 29. feb.
+nb desember 2026 | februar 2024
+nb 3.12. | 29.2.
+nb 14:05 | 3:00
+nb 14 | 03
+nb 2:05 p.m. | 3:00 a.m.
+nb 3.12.2026, 15:05 CET | 29.2.2024, 04:00 CET
+nb 29. februar–2. mars 2024 | 3,00–5,00 SEK
+nb i går | for 3 uker siden | om 2 måneder | om 1,5 timer
+nb A, B og C | A, B eller C
+nb other | one | other | other | other | other | other | other | other | other | other | other
+nb Sverige | portugisisk (Brasil) | tysk (Sverige) | kyrillisk | amerikanske dollar | måned
+nb 1 | apa | cha | czar | zebra | Zoo | äpple | ärta | öl | Ångström | б
+nb 1 234,5 | 3.12.2026 | 1 234 567
+da -1.234.567,891
+da 1.499,00 SEK
+da -0,50 US$
+da 2,00 euro
+da -1.234,50 €
+da 12,3 %
+da 1,2 mio.
+da -46 tusind
+da 1,3 mia. US$
+da 90 km/t.
+da 3 dage
+da 1,235E4
+da 3.12.2026 | 29.2.2024
+da torsdag den 3. december 2026 | torsdag den 29. februar 2024
+da 3. december 2026 kl. 14.05 | 29. februar 2024 kl. 03.00
+da 3. dec. 2026 | 29. feb. 2024
+da 03.12.2026, 14.05.09 | 29.02.2024, 03.00.00
+da tors. 3. dec. | tors. 29. feb.
+da december 2026 | februar 2024
+da 03.12 | 29.02
+da 14.05 | 3.00
+da 14 | 03
+da 2.05 PM | 3.00 AM
+da 3.12.2026, 15.05 CET | 29.2.2024, 04.00 CET
+da 29. februar–2. marts 2024 | 3,00-5,00 SEK
+da i går | for 3 uger siden | om 2 måneder | om 1,5 time
+da A, B og C | A, B eller C
+da other | one | other | other | other | other | one | other | other | other | other | other
+da Sverige | brasiliansk portugisisk | tysk (Sverige) | kyrillisk | amerikansk dollar | måned
+da 1 | apa | cha | czar | zebra | Zoo | äpple | ärta | öl | Ångström | б
+da 1.234,5 | 3.12.2026 | 1.234.567
+fi −1 234 567,891
+fi 1 499,00 SEK
+fi −0,50 $
+fi 2,00 euroa
+fi −1 234,50 €
+fi 12,3 %
+fi 1,2 milj.
+fi −46 tuhatta
+fi 1,3 mrd. $
+fi 90 km/h
+fi 3 päivää
+fi 1,235E4
+fi 3.12.2026 | 29.2.2024
+fi torstai 3. joulukuuta 2026 | torstai 29. helmikuuta 2024
+fi 3. joulukuuta 2026 klo 14.05 | 29. helmikuuta 2024 klo 3.00
+fi 3.12.2026 | 29.2.2024
+fi 3.12.2026 klo 14.05.09 | 29.2.2024 klo 3.00.00
+fi to 3.12. | to 29.2.
+fi joulukuu 2026 | helmikuu 2024
+fi 03.12. | 29.02.
+fi 14.05 | 3.00
+fi 14 | 3
+fi 2.05 ip. | 3.00 ap.
+fi 3.12.2026 klo 15.05 UTC+1 | 29.2.2024 klo 04.00 UTC+1
+fi 29. helmikuuta – 2. maaliskuuta 2024 | 3,00–5,00 SEK
+fi eilen | 3 viikkoa sitten | 2 kuukauden päästä | 1,5 tunnin päästä
+fi A, B ja C | A, B tai C
+fi other | one | other | other | other | other | other | other | other | other | other | other
+fi Ruotsi | brasilianportugali | saksa (Ruotsi) | kyrillinen | Yhdysvaltain dollari | kuukausi
+fi 1 | apa | cha | czar | zebra | Zoo | Ångström | äpple | ärta | öl | б
+fi 1 234,5 | 3.12.2026 | 1 234 567
+is -1.234.567,891
+is 1.499,00 SEK
+is -0,50 USD
+is 2,00 evrur
+is -1.234,50 EUR
+is 12,3%
+is 1,2 m.
+is -46 þúsund
+is 1,3 ma. USD
+is 90 km/klst.
+is 3 dagar
+is 1,235E4
+is 3.12.2026 | 29.2.2024
+is fimmtudagur, 3. desember 2026 | fimmtudagur, 29. febrúar 2024
+is 3. desember 2026 kl. 14:05 | 29. febrúar 2024 kl. 03:00
+is 3. des. 2026 | 29. feb. 2024
+is 3.12.2026, 14:05:09 | 29.2.2024, 03:00:00
+is fim., 3. des. | fim., 29. feb.
+is desember 2026 | febrúar 2024
+is 03.12. | 29.02.
+is 14:05 | 3:00
+is 14 | 03
+is 2:05 e.h. | 3:00 f.h.
+is 3.12.2026, GMT+1 – 15:05 | 29.2.2024, GMT+1 – 04:00
+is 29. febrúar – 2. mars 2024 | 3,00–5,00 SEK
+is í gær | fyrir 3 vikum | eftir 2 mánuði | eftir 1,5 klukkustundir
+is A, B og C | A, B eða C
+is other | one | other | other | other | other | other | other | other | other | other | other
+is Svíþjóð | brasílísk portúgalska | þýska (Svíþjóð) | kyrillískt | Bandaríkjadalur | mánuður
+is 1 | apa | cha | czar | zebra | Zoo | äpple | ärta | öl | Ångström | б
+is 1.234,5 | 3.12.2026 | 1.234.567
+nl -1.234.567,891
+nl SEK 1.499,00
+nl US$ -0,50
+nl 2,00 euro
+nl (€ 1.234,50)
+nl 12,3%
+nl 1,2 mln.
+nl -46 duizend
+nl US$ 1,3 mld.
+nl 90 km/u
+nl 3 dagen
+nl 1,235E4
+nl 3-12-2026 | 29-2-2024
+nl donderdag 3 december 2026 | donderdag 29 februari 2024
+nl 3 december 2026 om 14:05 | 29 februari 2024 om 03:00
+nl 3 dec 2026 | 29 feb 2024
+nl 03-12-2026, 14:05:09 | 29-02-2024, 03:00:00
+nl do 3 dec | do 29 feb
+nl december 2026 | februari 2024
+nl 03-12 | 29-02
+nl 14:05 | 3:00
+nl 14 | 03
+nl 2:05 p.m. | 3:00 a.m.
+nl 3-12-2026, 15:05 CET | 29-2-2024, 04:00 CET
+nl 29 februari – 2 maart 2024 | SEK 3,00-5,00
+nl gisteren | 3 weken geleden | over 2 maanden | over 1,5 uur
+nl A, B en C | A, B of C
+nl other | one | other | other | other | other | other | other | other | other | other | other
+nl Zweden | Portugees (Brazilië) | Duits (Zweden) | Cyrillisch | Amerikaanse dollar | maand
+nl 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+nl 1.234,5 | 3-12-2026 | 1.234.567
+es -1.234.567,891
+es 1499,00 SEK
+es -0,50 US$
+es 2,00 euros
+es -1234,50 €
+es 12,3 %
+es 1,2 M
+es -46 mil
+es 1250 M US$
+es 90 km/h
+es 3 días
+es 1,235E4
+es 3/12/2026 | 29/2/2024
+es jueves, 3 de diciembre de 2026 | jueves, 29 de febrero de 2024
+es 3 de diciembre de 2026 a las 14:05 | 29 de febrero de 2024 a las 3:00
+es 3 dic 2026 | 29 feb 2024
+es 3/12/26, 14:05:09 | 29/2/24, 3:00:00
+es jue, 3 dic | jue, 29 feb
+es diciembre de 2026 | febrero de 2024
+es 3/12 | 29/2
+es 14:05 | 3:00
+es 14 | 3
+es 2:05 p. m. | 3:00 a. m.
+es 3/12/2026, 15:05 CET | 29/2/2024, 04:00 CET
+es 29 de febrero – 2 de marzo de 2024 | 3,00-5,00 SEK
+es ayer | hace 3 semanas | dentro de 2 meses | dentro de 1,5 horas
+es A, B y C | A, B o C
+es other | one | other | other | other | other | other | other | other | other | other | other
+es Suecia | portugués de Brasil | alemán (Suecia) | cirílico | dólar estadounidense | mes
+es 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+es 1234,5 | 3/12/2026 | 1.234.567
+es-MX -1,234,567.891
+es-MX SEK 1,499.00
+es-MX -USD 0.50
+es-MX 2.00 euros
+es-MX -EUR 1,234.50
+es-MX 12.3%
+es-MX 1.2 M
+es-MX -46 mil
+es-MX USD 1250 M
+es-MX 90 km/h
+es-MX 3 días
+es-MX 1.235E4
+es-MX 3/12/2026 | 29/2/2024
+es-MX jueves, 3 de diciembre de 2026 | jueves, 29 de febrero de 2024
+es-MX 3 de diciembre de 2026 a las 2:05 p.m. | 29 de febrero de 2024 a las 3:00 a.m.
+es-MX 3 dic 2026 | 29 feb 2024
+es-MX 03/12/26, 2:05:09 p.m. | 29/02/24, 3:00:00 a.m.
+es-MX jue 3 de dic | jue 29 de feb
+es-MX diciembre de 2026 | febrero de 2024
+es-MX 03/12 | 29/02
+es-MX 2:05 p.m. | 3:00 a.m.
+es-MX 2 p.m. | 3 a.m.
+es-MX 2:05 p.m. | 3:00 a.m.
+es-MX 3/12/2026, 03:05 p.m. GMT+1 | 29/2/2024, 04:00 a.m. GMT+1
+es-MX 29 de febrero – 2 de marzo de 2024 | SEK 3.00-5.00
+es-MX ayer | hace 3 semanas | en 2 meses | dentro de 1.5 horas
+es-MX A, B y C | A, B o C
+es-MX other | one | other | other | other | other | other | other | other | other | other | other
+es-MX Suecia | portugués de Brasil | alemán (Suecia) | cirílico | dólar estadounidense | mes
+es-MX 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+es-MX 1,234.5 | 3/12/2026 | 1,234,567
+it -1.234.567,891
+it 1499,00 SEK
+it -0,50 USD
+it 2,00 euro
+it -1234,50 €
+it 12,3%
+it 1,2 Mln
+it -46 mila
+it 1,3 Mld USD
+it 90 km/h
+it 3 giorni
+it 1,235E4
+it 03/12/2026 | 29/02/2024
+it giovedì 3 dicembre 2026 | giovedì 29 febbraio 2024
+it 3 dicembre 2026 alle ore 14:05 | 29 febbraio 2024 alle ore 03:00
+it 3 dic 2026 | 29 feb 2024
+it 03/12/26, 14:05:09 | 29/02/24, 03:00:00
+it gio 3 dic | gio 29 feb
+it dicembre 2026 | febbraio 2024
+it 03/12 | 29/02
+it 14:05 | 3:00
+it 14 | 3
+it 2:05 PM | 3:00 AM
+it 03/12/2026, 15:05 CET | 29/02/2024, 04:00 CET
+it 29 febbraio – 02 marzo 2024 | 3,00-5,00 SEK
+it ieri | 3 settimane fa | tra 2 mesi | tra 1,5 ore
+it A, B e C | A, B o C
+it other | one | other | other | other | other | other | other | other | other | other | many
+it Svezia | portoghese brasiliano | tedesco (Svezia) | cirillico | dollaro statunitense | mese
+it 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+it 1234,5 | 03/12/2026 | 1.234.567
+pt-BR -1.234.567,891
+pt-BR SEK 1.499,00
+pt-BR -US$ 0,50
+pt-BR 2,00 Euros
+pt-BR -€ 1.234,50
+pt-BR 12,3%
+pt-BR 1,2 mi
+pt-BR -46 mil
+pt-BR US$ 1,3 bi
+pt-BR 90 km/h
+pt-BR 3 dias
+pt-BR 1,235E4
+pt-BR 03/12/2026 | 29/02/2024
+pt-BR quinta-feira, 3 de dezembro de 2026 | quinta-feira, 29 de fevereiro de 2024
+pt-BR 3 de dezembro de 2026 às 14:05 | 29 de fevereiro de 2024 às 03:00
+pt-BR 3 de dez. de 2026 | 29 de fev. de 2024
+pt-BR 03/12/2026, 14:05:09 | 29/02/2024, 03:00:00
+pt-BR qui., 3 de dez. | qui., 29 de fev.
+pt-BR dezembro de 2026 | fevereiro de 2024
+pt-BR 03/12 | 29/02
+pt-BR 14:05 | 3:00
+pt-BR 14 | 03
+pt-BR 2:05 PM | 3:00 AM
+pt-BR 03/12/2026, 15:05 GMT+1 | 29/02/2024, 04:00 GMT+1
+pt-BR 29 de fevereiro – 2 de março de 2024 | SEK 3,00–5,00
+pt-BR ontem | há 3 semanas | em 2 meses | em 1,5 hora
+pt-BR A, B e C | A, B ou C
+pt-BR one | one | other | other | other | other | one | other | other | other | other | other
+pt-BR Suécia | português (Brasil) | alemão (Suécia) | cirílico | Dólar americano | mês
+pt-BR 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+pt-BR 1.234,5 | 03/12/2026 | 1.234.567
+pt-PT -1 234 567,891
+pt-PT 1499,00 SEK
+pt-PT -0,50 US$
+pt-PT 2,00 euros
+pt-PT (1234,50 €)
+pt-PT 12,3%
+pt-PT 1,2 M
+pt-PT -46 mil
+pt-PT 1,3 mM US$
+pt-PT 90 km/h
+pt-PT 3 dias
+pt-PT 1,235E4
+pt-PT 03/12/2026 | 29/02/2024
+pt-PT quinta-feira, 3 de dezembro de 2026 | quinta-feira, 29 de fevereiro de 2024
+pt-PT 3 de dezembro de 2026 às 14:05 | 29 de fevereiro de 2024 às 03:00
+pt-PT 03/12/2026 | 29/02/2024
+pt-PT 03/12/26, 14:05:09 | 29/02/24, 03:00:00
+pt-PT quinta, 3/12 | quinta, 29/02
+pt-PT dezembro de 2026 | fevereiro de 2024
+pt-PT 03/12 | 29/02
+pt-PT 14:05 | 3:00
+pt-PT 14 | 03
+pt-PT 2:05 p.m. | 3:00 a.m.
+pt-PT 03/12/2026, 15:05 CET | 29/02/2024, 04:00 CET
+pt-PT 29 de fevereiro – 2 de março de 2024 | 3,00 - 5,00 SEK
+pt-PT ontem | há 3 semanas | dentro de 2 meses | dentro de 1,5 horas
+pt-PT A, B e C | A, B ou C
+pt-PT other | one | other | other | other | other | other | other | other | other | other | other
+pt-PT Suécia | português do Brasil | alemão (Suécia) | cirílico | dólar dos Estados Unidos | mês
+pt-PT 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+pt-PT 1234,5 | 03/12/2026 | 1 234 567
+pl -1 234 567,891
+pl 1499,00 SEK
+pl -0,50 USD
+pl 2,00 euro
+pl (1234,50 €)
+pl 12,3%
+pl 1,2 mln
+pl -46 tysięcy
+pl 1,3 mld USD
+pl 90 km/godz.
+pl 3 dni
+pl 1,235E4
+pl 3.12.2026 | 29.02.2024
+pl czwartek, 3 grudnia 2026 | czwartek, 29 lutego 2024
+pl 3 grudnia 2026 14:05 | 29 lutego 2024 03:00
+pl 3 gru 2026 | 29 lut 2024
+pl 3.12.2026, 14:05:09 | 29.02.2024, 03:00:00
+pl czw., 3 gru | czw., 29 lut
+pl grudzień 2026 | luty 2024
+pl 03.12 | 29.02
+pl 14:05 | 3:00
+pl 14 | 03
+pl 2:05 PM | 3:00 AM
+pl 3.12.2026, 15:05 CET | 29.02.2024, 04:00 CET
+pl 29 lutego – 2 marca 2024 | 3,00–5,00 SEK
+pl wczoraj | 3 tygodnie temu | za 2 miesiące | za 1,5 godziny
+pl A, B i C | A, B lub C
+pl many | one | few | few | many | many | other | other | other | other | other | other
+pl Szwecja | brazylijski portugalski | niemiecki (Szwecja) | cyrylica | dolar amerykański | miesiąc
+pl 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+pl 1234,5 | 3.12.2026 | 1 234 567
+cs -1 234 567,891
+cs 1 499,00 SEK
+cs -0,50 US$
+cs 2,00 eura
+cs -1 234,50 €
+cs 12,3 %
+cs 1,2 mil.
+cs -46 tisíc
+cs 1,3 mld. US$
+cs 90 km/h
+cs 3 dny
+cs 1,235E4
+cs 3. 12. 2026 | 29. 2. 2024
+cs čtvrtek 3. prosince 2026 | čtvrtek 29. února 2024
+cs 3. prosince 2026 v 14:05 | 29. února 2024 v 3:00
+cs 3. 12. 2026 | 29. 2. 2024
+cs 03.12.26 14:05:09 | 29.02.24 3:00:00
+cs čt 3. 12. | čt 29. 2.
+cs prosinec 2026 | únor 2024
+cs 03. 12. | 29. 02.
+cs 14:05 | 3:00
+cs 14 | 3
+cs 2:05 odp. | 3:00 dop.
+cs 3. 12. 2026 15:05 SEČ | 29. 2. 2024 04:00 SEČ
+cs 29. 2. – 2. 3. 2024 | 3,00–5,00 SEK
+cs včera | před 3 týdny | za 2 měsíce | za 1,5 hodiny
+cs A, B a C | A, B nebo C
+cs other | one | few | few | other | other | many | other | other | other | other | other
+cs Švédsko | portugalština (Brazílie) | němčina (Švédsko) | cyrilice | americký dolar | měsíc
+cs 1 | Ångström | apa | äpple | ärta | czar | cha | öl | zebra | Zoo | б
+cs 1 234,5 | 3. 12. 2026 | 1 234 567
+hu -1 234 567,891
+hu 1499,00 SEK
+hu -0,50 USD
+hu 2,00 euró
+hu -1234,50 EUR
+hu 12,3%
+hu 1,2 M
+hu -46 ezer
+hu 1,3 Mrd USD
+hu 90 km/h
+hu 3 nap
+hu 1,235E4
+hu 2026. 12. 03. | 2024. 02. 29.
+hu 2026. december 3., csütörtök | 2024. február 29., csütörtök
+hu 2026. december 3. 14:05 | 2024. február 29. 3:00
+hu 2026. dec. 3. | 2024. febr. 29.
+hu 2026. 12. 03. 14:05:09 | 2024. 02. 29. 3:00:00
+hu dec. 3., Cs | febr. 29., Cs
+hu 2026. december | 2024. február
+hu 12. 03. | 02. 29.
+hu 14:05 | 3:00
+hu 14 | 3
+hu du. 2:05 | de. 3:00
+hu 2026. 12. 03. 15:05 CET | 2024. 02. 29. 04:00 CET
+hu 2024. február 29. – március 2. | 3,00–5,00 SEK
+hu tegnap | 3 héttel ezelőtt | 2 hónap múlva | 1,5 óra múlva
+hu A, B és C | A, B vagy C
+hu other | one | other | other | other | other | other | one | other | other | other | other
+hu Svédország | brazíliai portugál | német (Svédország) | Cirill | USA-dollár | hónap
+hu 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+hu 1234,5 | 2026. 12. 03. | 1 234 567
+ro -1.234.567,891
+ro 1.499,00 SEK
+ro -0,50 USD
+ro 2,00 euro
+ro (1.234,50 EUR)
+ro 12,3 %
+ro 1,2 mil.
+ro -46 de mii
+ro 1,3 mld. USD
+ro 90 km/h
+ro 3 zile
+ro 1,235E4
+ro 03.12.2026 | 29.02.2024
+ro joi, 3 decembrie 2026 | joi, 29 februarie 2024
+ro 3 decembrie 2026 la 14:05 | 29 februarie 2024 la 03:00
+ro 3 dec. 2026 | 29 feb. 2024
+ro 03.12.2026, 14:05:09 | 29.02.2024, 03:00:00
+ro joi, 3 dec. | joi, 29 feb.
+ro decembrie 2026 | februarie 2024
+ro 03.12 | 29.02
+ro 14:05 | 3:00
+ro 14 | 03
+ro 2:05 p.m. | 3:00 a.m.
+ro 03.12.2026, 15:05 CET | 29.02.2024, 04:00 CET
+ro 29 februarie – 2 martie 2024 | 3,00 - 5,00 SEK
+ro ieri | acum 3 săptămâni | peste 2 luni | peste 1,5 ore
+ro A, B și C | A, B sau C
+ro few | one | few | few | few | few | few | one | other | other | other | other
+ro Suedia | portugheză (Brazilia) | germană (Suedia) | chirilică | dolar american | lună
+ro 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+ro 1.234,5 | 03.12.2026 | 1.234.567
+ru -1 234 567,891
+ru 1 499,00 SEK
+ru -0,50 $
+ru 2,00 евро
+ru -1 234,50 €
+ru 12,3 %
+ru 1,2 млн
+ru -46 тысяч
+ru 1,3 млрд $
+ru 90 км/ч
+ru 3 дня
+ru 1,235E4
+ru 03.12.2026 | 29.02.2024
+ru четверг, 3 декабря 2026 г. | четверг, 29 февраля 2024 г.
+ru 3 декабря 2026 г. в 14:05 | 29 февраля 2024 г. в 03:00
+ru 3 дек. 2026 г. | 29 февр. 2024 г.
+ru 03.12.2026, 14:05:09 | 29.02.2024, 03:00:00
+ru чт, 3 дек. | чт, 29 февр.
+ru декабрь 2026 г. | февраль 2024 г.
+ru 03.12 | 29.02
+ru 14:05 | 3:00
+ru 14 | 3
+ru 2:05 PM | 3:00 AM
+ru 03.12.2026, 15:05 GMT+1 | 29.02.2024, 04:00 GMT+1
+ru 29 февраля – 2 марта 2024 г. | 3,00–5,00 SEK
+ru вчера | 3 недели назад | через 2 месяца | через 1,5 часа
+ru A, B и C | A, B или C
+ru many | one | few | few | many | many | other | other | other | other | other | other
+ru Швеция | бразильский португальский | немецкий (Швеция) | кириллица | доллар США | месяц
+ru 1 | б | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo
+ru 1 234,5 | 03.12.2026 | 1 234 567
+uk -1 234 567,891
+uk 1 499,00 SEK
+uk -0,50 USD
+uk 2,00 євро
+uk -1 234,50 EUR
+uk 12,3%
+uk 1,2 млн
+uk -46 тисяч
+uk 1,3 млрд USD
+uk 90 км/год
+uk 3 дні
+uk 1,235Е4
+uk 03.12.2026 | 29.02.2024
+uk четвер, 3 грудня 2026 р. | четвер, 29 лютого 2024 р.
+uk 3 грудня 2026 р. о 14:05 | 29 лютого 2024 р. о 03:00
+uk 3 груд. 2026 р. | 29 лют. 2024 р.
+uk 03.12.26, 14:05:09 | 29.02.24, 03:00:00
+uk чт, 3 груд. | чт, 29 лют.
+uk грудень 2026 р. | лютий 2024 р.
+uk 03.12 | 29.02
+uk 14:05 | 3:00
+uk 14 | 3
+uk 2:05 пп | 3:00 дп
+uk 03.12.2026, 15:05 GMT+1 | 29.02.2024, 04:00 GMT+1
+uk 29 лютого – 2 березня 2024 р. | 3,00–5,00 SEK
+uk учора | 3 тижні тому | через 2 місяці | через 1,5 години
+uk A, B і C | A, B або C
+uk many | one | few | few | many | many | other | other | other | few | other | other
+uk Швеція | португальська (Бразилія) | німецька (Швеція) | кирилиця | долар США | місяць
+uk 1 | б | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo
+uk 1 234,5 | 03.12.2026 | 1 234 567
+bg -1 234 567,891
+bg 1499,00 SEK
+bg -0,50 щ.д.
+bg 2,00 евро
+bg (1234,50 €)
+bg 12,3%
+bg 1,2 млн.
+bg -46 хиляди
+bg 1,3 млрд. щ.д.
+bg 90 km/h
+bg 3 дни
+bg 1,235E4
+bg 3.12.2026 г. | 29.02.2024 г.
+bg четвъртък, 3 декември 2026 г. | четвъртък, 29 февруари 2024 г.
+bg 3 декември 2026 г. в 14:05 | 29 февруари 2024 г. в 3:00
+bg 3.12.2026 г. | 29.02.2024 г.
+bg 3.12.26 г., 14:05:09 | 29.02.24 г., 3:00:00
+bg чт, 3.12 | чт, 29.02
+bg декември 2026 г. | февруари 2024 г.
+bg 03.12 | 29.02
+bg 14:05 | 3:00
+bg 14 ч. | 03 ч.
+bg 2:05 ч. pm | 3:00 ч. am
+bg 3.12.2026 г., 15:05 ч. Гринуич+1 | 29.02.2024 г., 04:00 ч. Гринуич+1
+bg 29 февруари – 2 март 2024 г. | 3,00 – 5,00 SEK
+bg вчера | преди 3 седмици | след 2 месеца | след 1,5 часа
+bg A, B и C | A, B или C
+bg other | one | other | other | other | other | other | other | other | other | other | other
+bg Швеция | португалски (Бразилия) | немски (Швеция) | кирилица | Щатски долар | месец
+bg 1 | б | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo
+bg 1234,5 | 3.12.2026 г. | 1 234 567
+tr -1.234.567,891
+tr SEK 1.499,00
+tr -$0,50
+tr 2,00 Euro
+tr (€1.234,50)
+tr %12,3
+tr 1,2 Mn
+tr -46 bin
+tr $1,3 Mr
+tr 90 km/sa
+tr 3 gün
+tr 1,235E4
+tr 03.12.2026 | 29.02.2024
+tr 3 Aralık 2026 Perşembe | 29 Şubat 2024 Perşembe
+tr 3 Aralık 2026 14:05 | 29 Şubat 2024 03:00
+tr 3 Ara 2026 | 29 Şub 2024
+tr 3.12.2026 14:05:09 | 29.02.2024 03:00:00
+tr 3 Ara Per | 29 Şub Per
+tr Aralık 2026 | Şubat 2024
+tr 03/12 | 29/02
+tr 14:05 | 3:00
+tr 14 | 03
+tr ÖS 2:05 | ÖÖ 3:00
+tr 03.12.2026 15:05 GMT+1 | 29.02.2024 04:00 GMT+1
+tr 29 Şubat – 2 Mart 2024 | SEK 3,00–5,00
+tr dün | 3 hafta önce | 2 ay sonra | 1,5 saat sonra
+tr A, B ve C | A, B veya C
+tr other | one | other | other | other | other | other | other | other | other | other | other
+tr İsveç | Brezilya Portekizcesi | Almanca (İsveç) | Kiril | ABD doları | ay
+tr 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+tr 1.234,5 | 03.12.2026 | 1.234.567
+el -1.234.567,891
+el 1.499,00 SEK
+el -0,50 $
+el 2,00 ευρώ
+el -1.234,50 €
+el 12,3%
+el 1,2 εκ.
+el -46 χιλιάδες
+el 1,3 δισ. $
+el 90 χλμ./ώρα
+el 3 ημέρες
+el 1,235e4
+el 3/12/2026 | 29/2/2024
+el Πέμπτη 3 Δεκεμβρίου 2026 | Πέμπτη 29 Φεβρουαρίου 2024
+el 3 Δεκεμβρίου 2026 στις 2:05 μ.μ. | 29 Φεβρουαρίου 2024 στις 3:00 π.μ.
+el 3 Δεκ 2026 | 29 Φεβ 2024
+el 3/12/26, 2:05:09 μ.μ. | 29/2/24, 3:00:00 π.μ.
+el Πέμ 3 Δεκ | Πέμ 29 Φεβ
+el Δεκέμβριος 2026 | Φεβρουάριος 2024
+el 03/12 | 29/02
+el 2:05 μ.μ. | 3:00 π.μ.
+el 2 μ.μ. | 3 π.μ.
+el 2:05 μ.μ. | 3:00 π.μ.
+el 3/12/2026, 03:05 μ.μ. CET | 29/2/2024, 04:00 π.μ. CET
+el 29 Φεβρουαρίου – 2 Μαρτίου 2024 | 3,00–5,00 SEK
+el χθες | πριν από 3 εβδομάδες | σε 2 μήνες | σε 1,5 ώρες
+el A, B και C | A, B ή C
+el other | one | other | other | other | other | other | other | other | other | other | other
+el Σουηδία | Πορτογαλικά Βραζιλίας | Γερμανικά (Σουηδία) | Κυριλλικό | Δολάριο ΗΠΑ | μήνας
+el 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+el 1.234,5 | 3/12/2026 | 1.234.567
+lt −1 234 567,891
+lt 1 499,00 SEK
+lt −0,50 USD
+lt 2,00 eurai
+lt −1 234,50 €
+lt 12,3 %
+lt 1,2 mln.
+lt −46 tūkstančiai
+lt 1,3 mlrd. USD
+lt 90 km/val.
+lt 3 dienos
+lt 1,235×10^4
+lt 2026-12-03 | 2024-02-29
+lt 2026 m. gruodžio 3 d., ketvirtadienis | 2024 m. vasario 29 d., ketvirtadienis
+lt 2026 m. gruodžio 3 d. 14:05 | 2024 m. vasario 29 d. 03:00
+lt 2026-12-03 | 2024-02-29
+lt 2026-12-03 14:05:09 | 2024-02-29 03:00:00
+lt 12-03, kt | 02-29, kt
+lt 2026 m. gruodis | 2024 m. vasaris
+lt 12-03 | 02-29
+lt 14:05 | 3:00
+lt 14 | 03
+lt 02:05 popiet | 03:00 priešpiet
+lt 2026-12-03 15:05; GMT+1 | 2024-02-29 04:00; GMT+1
+lt 2024 vasario 29 – kovo 2 | 3,00–5,00 SEK
+lt vakar | prieš 3 savaites | po 2 mėnesių | po 1,5 valandos
+lt A, B ir C | A, B ar C
+lt other | one | few | few | few | other | many | other | other | other | other | other
+lt Švedija | portugalų (Brazilija) | vokiečių (Švedija) | kirilica | JAV doleris | mėnuo
+lt 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+lt 1 234,5 | 2026-12-03 | 1 234 567
+ja -1,234,567.891
+ja SEK 1,499.00
+ja -$0.50
+ja 2.00ユーロ
+ja (€1,234.50)
+ja 12.3%
+ja 123万
+ja -4.6万
+ja $13億
+ja 90 km/h
+ja 3 日
+ja 1.235E4
+ja 2026/12/3 | 2024/2/29
+ja 2026年12月3日木曜日 | 2024年2月29日木曜日
+ja 2026年12月3日 14:05 | 2024年2月29日 3:00
+ja 2026/12/03 | 2024/02/29
+ja 2026/12/03 14:05:09 | 2024/02/29 3:00:00
+ja 12月3日(木) | 2月29日(木)
+ja 2026年12月 | 2024年2月
+ja 12/03 | 02/29
+ja 14:05 | 3:00
+ja 14時 | 3時
+ja 午後2:05 | 午前3:00
+ja 2026/12/3 15:05 GMT+1 | 2024/2/29 04:00 GMT+1
+ja 2024/02/29～2024/03/02 | SEK 3.00～5.00
+ja 昨日 | 3 週間前 | 2 か月後 | 1.5 時間後
+ja A、B、C | A、B、またはC
+ja other | other | other | other | other | other | other | other | other | other | other | other
+ja スウェーデン | ポルトガル語 (ブラジル) | ドイツ語 (スウェーデン) | キリル文字 | 米ドル | 月
+ja 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+ja 1,234.5 | 2026/12/3 | 1,234,567
+zh-CN -1,234,567.891
+zh-CN SEK 1,499.00
+zh-CN -US$0.50
+zh-CN 2.00欧元
+zh-CN (€1,234.50)
+zh-CN 12.3%
+zh-CN 123万
+zh-CN -4.6万
+zh-CN US$13亿
+zh-CN 90 km/h
+zh-CN 3天
+zh-CN 1.235E4
+zh-CN 2026/12/3 | 2024/2/29
+zh-CN 2026年12月3日星期四 | 2024年2月29日星期四
+zh-CN 2026年12月3日 14:05 | 2024年2月29日 03:00
+zh-CN 2026年12月3日 | 2024年2月29日
+zh-CN 2026/12/3 14:05:09 | 2024/2/29 03:00:00
+zh-CN 12月3日周四 | 2月29日周四
+zh-CN 2026年12月 | 2024年2月
+zh-CN 12/03 | 02/29
+zh-CN 14:05 | 3:00
+zh-CN 14时 | 3时
+zh-CN 下午2:05 | 上午3:00
+zh-CN 2026/12/3 GMT+1 15:05 | 2024/2/29 GMT+1 04:00
+zh-CN 2024/2/29 – 2024/3/2 | SEK 3.00-5.00
+zh-CN 昨天 | 3周前 | 2个月后 | 1.5小时后
+zh-CN A、B和C | A、B或C
+zh-CN other | other | other | other | other | other | other | other | other | other | other | other
+zh-CN 瑞典 | 巴西葡萄牙语 | 德语（瑞典） | 西里尔文 | 美元 | 月
+zh-CN 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+zh-CN 1,234.5 | 2026/12/3 | 1,234,567
+zh-TW -1,234,567.891
+zh-TW SEK 1,499.00
+zh-TW -US$0.50
+zh-TW 2.00 歐元
+zh-TW (€1,234.50)
+zh-TW 12.3%
+zh-TW 123萬
+zh-TW -4.6萬
+zh-TW US$13億
+zh-TW 90 公里/小時
+zh-TW 3 天
+zh-TW 1.235E4
+zh-TW 2026/12/3 | 2024/2/29
+zh-TW 2026年12月3日 星期四 | 2024年2月29日 星期四
+zh-TW 2026年12月3日 下午2:05 | 2024年2月29日 凌晨3:00
+zh-TW 2026年12月3日 | 2024年2月29日
+zh-TW 2026/12/3 下午2:05:09 | 2024/2/29 凌晨3:00:00
+zh-TW 12月3日週四 | 2月29日週四
+zh-TW 2026年12月 | 2024年2月
+zh-TW 12/03 | 02/29
+zh-TW 下午2:05 | 上午3:00
+zh-TW 下午2時 | 上午3時
+zh-TW 下午2:05 | 上午3:00
+zh-TW 2026/12/3 下午03:05 [GMT+1] | 2024/2/29 上午04:00 [GMT+1]
+zh-TW 2024/2/29至2024/3/2 | SEK 3.00-5.00
+zh-TW 昨天 | 3 週前 | 2 個月後 | 1.5 小時後
+zh-TW A、B和C | A、B或C
+zh-TW other | other | other | other | other | other | other | other | other | other | other | other
+zh-TW 瑞典 | 葡萄牙文（巴西） | 德文（瑞典） | 西里爾文字 | 美元 | 月
+zh-TW 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+zh-TW 1,234.5 | 2026/12/3 | 1,234,567
+ko -1,234,567.891
+ko SEK 1,499.00
+ko -US$0.50
+ko 2.00 유로
+ko (€1,234.50)
+ko 12.3%
+ko 123만
+ko -4.6만
+ko US$13억
+ko 90km/h
+ko 3일
+ko 1.235E4
+ko 2026. 12. 3. | 2024. 2. 29.
+ko 2026년 12월 3일 목요일 | 2024년 2월 29일 목요일
+ko 2026년 12월 3일 오후 2:05 | 2024년 2월 29일 오전 3:00
+ko 2026. 12. 3. | 2024. 2. 29.
+ko 26. 12. 3. 오후 2:05:09 | 24. 2. 29. 오전 3:00:00
+ko 12월 3일 (목) | 2월 29일 (목)
+ko 2026년 12월 | 2024년 2월
+ko 12. 03. | 02. 29.
+ko 오후 2:05 | 오전 3:00
+ko 오후 2시 | 오전 3시
+ko 오후 2:05 | 오전 3:00
+ko 2026. 12. 3. 오후 03:05 GMT+1 | 2024. 2. 29. 오전 04:00 GMT+1
+ko 2024년 2월 29일~3월 2일 | SEK 3.00~5.00
+ko 어제 | 3주 전 | 2개월 후 | 1.5시간 후
+ko A, B 및 C | A, B 또는 C
+ko other | other | other | other | other | other | other | other | other | other | other | other
+ko 스웨덴 | 포르투갈어(브라질) | 독일어(스웨덴) | 키릴 문자 | 미국 달러 | 월
+ko 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+ko 1,234.5 | 2026. 12. 3. | 1,234,567
+ar-EG ؜-١٬٢٣٤٬٥٦٧٫٨٩١
+ar-EG ‏١٬٤٩٩٫٠٠ SEK
+ar-EG ؜-‏٠٫٥٠ US$
+ar-EG ٢٫٠٠ يورو
+ar-EG ؜-‏١٬٢٣٤٫٥٠ €
+ar-EG ١٢٫٣٪؜
+ar-EG ١٫٢ مليون
+ar-EG ؜-٤٦ ألف
+ar-EG ‏١٫٣ مليار US$
+ar-EG ٩٠ كم/س
+ar-EG ٣ أيام
+ar-EG ١٫٢٣٥أس٤
+ar-EG ٣‏/١٢‏/٢٠٢٦ | ٢٩‏/٢‏/٢٠٢٤
+ar-EG الخميس، ٣ ديسمبر ٢٠٢٦ | الخميس، ٢٩ فبراير ٢٠٢٤
+ar-EG ٣ ديسمبر ٢٠٢٦ في ٢:٠٥ م | ٢٩ فبراير ٢٠٢٤ في ٣:٠٠ ص
+ar-EG ٠٣‏/١٢‏/٢٠٢٦ | ٢٩‏/٠٢‏/٢٠٢٤
+ar-EG ٣‏/١٢‏/٢٠٢٦، ٢:٠٥:٠٩ م | ٢٩‏/٢‏/٢٠٢٤، ٣:٠٠:٠٠ ص
+ar-EG الخميس، ٣ ديسمبر | الخميس، ٢٩ فبراير
+ar-EG ديسمبر ٢٠٢٦ | فبراير ٢٠٢٤
+ar-EG ٠٣‏/١٢ | ٢٩‏/٠٢
+ar-EG ٢:٠٥ م | ٣:٠٠ ص
+ar-EG ٢ م | ٣ ص
+ar-EG ٢:٠٥ م | ٣:٠٠ ص
+ar-EG ٣‏/١٢‏/٢٠٢٦، ٠٣:٠٥ م غرينتش+١ | ٢٩‏/٢‏/٢٠٢٤، ٠٤:٠٠ ص غرينتش+١
+ar-EG ٢٩ فبراير – ٢ مارس ٢٠٢٤ | ‏٣٫٠٠–٥٫٠٠ SEK
+ar-EG أمس | قبل ٣ أسابيع | خلال شهرين | خلال ١٫٥ ساعة
+ar-EG A وB وC | A أو B أو C
+ar-EG zero | one | two | few | few | many | other | other | other | other | other | other
+ar-EG السويد | البرتغالية البرازيلية | الألمانية (السويد) | السيريلية | دولار أمريكي | الشهر
+ar-EG 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+ar-EG ١٬٢٣٤٫٥ | ٣‏/١٢‏/٢٠٢٦ | ١٬٢٣٤٬٥٦٧
+he ‎-1,234,567.891
+he ‏1,499.00 ‏SEK
+he ‏‎-0.50 ‏$
+he 2.00 אירו
+he ‏‎-1,234.50 ‏€
+he 12.3%
+he 1.2M‏
+he ‎-‏46 אלף
+he ‏1.3B‏ ‏$
+he 90 קמ״ש
+he 3 ימים
+he 1.235E4
+he 3.12.2026 | 29.2.2024
+he יום חמישי, 3 בדצמבר 2026 | יום חמישי, 29 בפברואר 2024
+he 3 בדצמבר 2026 בשעה 14:05 | 29 בפברואר 2024 בשעה 3:00
+he 3 בדצמ׳ 2026 | 29 בפבר׳ 2024
+he 3.12.2026, 14:05:09 | 29.2.2024, 3:00:00
+he יום ה׳, 3 בדצמ׳ | יום ה׳, 29 בפבר׳
+he דצמבר 2026 | פברואר 2024
+he 03.12 | 29.02
+he 14:05 | 3:00
+he 14 | 3
+he 2:05 PM | 3:00 AM
+he 3.12.2026, 15:05 GMT‎+1‎ | 29.2.2024, 04:00 GMT‎+1‎
+he 29 פברואר – 2 מרץ 2024 | ‏3.00–5.00 ‏SEK
+he אתמול | לפני 3 שבועות | בעוד חודשיים (2) | בעוד 1.5 שעות
+he A, B ו-C | A, B או C
+he other | one | two | other | other | other | other | other | other | other | other | other
+he שוודיה | פורטוגזית (ברזיל) | גרמנית (שוודיה) | קירילי | דולר אמריקאי | חודש
+he 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+he 1,234.5 | 3.12.2026 | 1,234,567
+hi -12,34,567.891
+hi SEK 1,499.00
+hi -$0.50
+hi 2.00 यूरो
+hi -€1,234.50
+hi 12.3%
+hi 12 लाख
+hi -46 हज़ार
+hi $1.3 अ॰
+hi 90 कि॰मी॰/घं॰
+hi 3 दिन
+hi 1.235E4
+hi 3/12/2026 | 29/2/2024
+hi गुरुवार, 3 दिसंबर 2026 | गुरुवार, 29 फ़रवरी 2024
+hi 3 दिसंबर 2026 को 2:05 pm बजे | 29 फ़रवरी 2024 को 3:00 am बजे
+hi 3 दिस॰ 2026 | 29 फ़र॰ 2024
+hi 3/12/26, 2:05:09 pm | 29/2/24, 3:00:00 am
+hi गुरु, 3 दिस॰ | गुरु, 29 फ़र॰
+hi दिसंबर 2026 | फ़रवरी 2024
+hi 03/12 | 29/02
+hi 2:05 pm | 3:00 am
+hi 2 pm | 3 am
+hi 2:05 pm | 3:00 am
+hi 3/12/2026, 03:05 pm GMT+1 | 29/2/2024, 04:00 am GMT+1
+hi 29 फ़रवरी – 2 मार्च 2024 | SEK 3.00–5.00
+hi कल | 3 सप्ताह पहले | 2 माह में | 1.5 घंटे में
+hi A, B, और C | A, B या C
+hi one | one | other | other | other | other | other | one | two | two | few | other
+hi स्वीडन | ब्राज़ीली पुर्तगाली | जर्मन (स्वीडन) | सिरिलिक | यूएस डॉलर | माह
+hi 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+hi 1,234.5 | 3/12/2026 | 12,34,567
+en-IN -12,34,567.891
+en-IN SEK 1,499.00
+en-IN -$0.50
+en-IN 2.00 euros
+en-IN (€1,234.50)
+en-IN 12.3%
+en-IN 12L
+en-IN -46 thousand
+en-IN $125Cr
+en-IN 90 kph
+en-IN 3 days
+en-IN 1.235E4
+en-IN 3/12/2026 | 29/2/2024
+en-IN Thursday, 3 December 2026 | Thursday, 29 February 2024
+en-IN 3 December 2026 at 2:05 pm | 29 February 2024 at 3:00 am
+en-IN 3 Dec 2026 | 29 Feb 2024
+en-IN 03/12/26, 2:05:09 pm | 29/02/24, 3:00:00 am
+en-IN Thu, 3 Dec | Thu, 29 Feb
+en-IN December 2026 | February 2024
+en-IN 03/12 | 29/02
+en-IN 2:05 pm | 3:00 am
+en-IN 2 pm | 3 am
+en-IN 2:05 pm | 3:00 am
+en-IN 3/12/2026, 03:05 pm GMT+1 | 29/2/2024, 04:00 am GMT+1
+en-IN 29 February – 2 March 2024 | SEK 3.00–5.00
+en-IN yesterday | 3 weeks ago | in 2 months | in 1.5 hours
+en-IN A, B and C | A, B or C
+en-IN other | one | other | other | other | other | other | one | two | few | other | other
+en-IN Sweden | Brazilian Portuguese | German (Sweden) | Cyrillic | US Dollar | month
+en-IN 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+en-IN 1,234.5 | 3/12/2026 | 12,34,567
+bn -১২,৩৪,৫৬৭.৮৯১
+bn ১,৪৯৯.০০ SEK
+bn -০.৫০ US$
+bn ২.০০ ইউরো
+bn (১,২৩৪.৫০€)
+bn ১২.৩%
+bn ১২ লা
+bn -৪৬ হাজার
+bn ১২৫ কোUS$
+bn ৯০ km/h
+bn ৩ দিন
+bn ১.২৩৫E৪
+bn ৩/১২/২০২৬ | ২৯/২/২০২৪
+bn বৃহস্পতিবার, ৩ ডিসেম্বর, ২০২৬ | বৃহস্পতিবার, ২৯ ফেব্রুয়ারি, ২০২৪
+bn ৩ ডিসেম্বর, ২০২৬ এ ২:০৫ PM | ২৯ ফেব্রুয়ারি, ২০২৪ এ ৩:০০ AM
+bn ৩ ডিসে, ২০২৬ | ২৯ ফেব, ২০২৪
+bn ৩/১২/২৬, ২:০৫:০৯ PM | ২৯/২/২৪, ৩:০০:০০ AM
+bn বৃহস্পতি ৩ ডিসে | বৃহস্পতি ২৯ ফেব
+bn ডিসেম্বর ২০২৬ | ফেব্রুয়ারি ২০২৪
+bn ০৩-১২ | ২৯-০২
+bn ২:০৫ PM | ৩:০০ AM
+bn ২ PM | ৩ AM
+bn ২:০৫ PM | ৩:০০ AM
+bn ৩/১২/২০২৬, ০৩:০৫ PM GMT +১ | ২৯/২/২০২৪, ০৪:০০ AM GMT +১
+bn ২৯ ফেব্রুয়ারি – ২ মার্চ, ২০২৪ | ৩.০০–৫.০০ SEK
+bn গতকাল | ৩ সপ্তাহ আগে | ২ মাসে | ১.৫ ঘণ্টায়
+bn A, B এবং C | A, B, বা C
+bn one | one | other | other | other | other | other | one | two | two | few | other
+bn সুইডেন | পর্তুগিজ (ব্রাজিল) | জার্মান (সুইডেন) | সিরিলিক | মার্কিন ডলার | মাস
+bn 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+bn ১,২৩৪.৫ | ৩/১২/২০২৬ | ১২,৩৪,৫৬৭
+vi -1.234.567,891
+vi 1.499,00 SEK
+vi -0,50 US$
+vi 2,00 euro
+vi -1.234,50 €
+vi 12,3%
+vi 1,2 Tr
+vi -46 nghìn
+vi 1,3 T US$
+vi 90 km/h
+vi 3 ngày
+vi 1,235E4
+vi 3/12/2026 | 29/2/2024
+vi Thứ Năm, 3 tháng 12, 2026 | Thứ Năm, 29 tháng 2, 2024
+vi lúc 14:05 3 tháng 12, 2026 | lúc 03:00 29 tháng 2, 2024
+vi 3 thg 12, 2026 | 29 thg 2, 2024
+vi 14:05:09 3/12/26 | 03:00:00 29/2/24
+vi Thứ 5, 3 thg 12 | Thứ 5, 29 thg 2
+vi tháng 12 năm 2026 | tháng 2 năm 2024
+vi 03-12 | 29-02
+vi 14:05 | 3:00
+vi 14 giờ | 03 giờ
+vi 2:05 CH | 3:00 SA
+vi 15:05 GMT+1 3/12/2026 | 04:00 GMT+1 29/2/2024
+vi 29 tháng 2 – 2 tháng 3, 2024 | 3,00-5,00 SEK
+vi Hôm qua | 3 tuần trước | sau 2 tháng nữa | sau 1,5 giờ nữa
+vi A, B và C | A, B hoặc C
+vi other | other | other | other | other | other | other | one | other | other | other | other
+vi Thụy Điển | Tiếng Bồ Đào Nha (Brazil) | Tiếng Đức (Thụy Điển) | Chữ Kirin | Đô la Mỹ | Tháng
+vi 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+vi 1.234,5 | 3/12/2026 | 1.234.567
+id -1.234.567,891
+id SEK 1.499,00
+id -US$0,50
+id 2,00 Euro
+id -€1.234,50
+id 12,3%
+id 1,2 jt
+id -46 ribu
+id US$1,3 M
+id 90 km/j
+id 3 hari
+id 1,235E4
+id 3/12/2026 | 29/2/2024
+id Kamis, 03 Desember 2026 | Kamis, 29 Februari 2024
+id 3 Desember 2026 pukul 14.05 | 29 Februari 2024 pukul 03.00
+id 3 Des 2026 | 29 Feb 2024
+id 03/12/26, 14.05.09 | 29/02/24, 03.00.00
+id Kam, 3 Des | Kam, 29 Feb
+id Desember 2026 | Februari 2024
+id 03/12 | 29/02
+id 14.05 | 3.00
+id 14 | 03
+id 2.05 PM | 3.00 AM
+id 3/12/2026, 15.05 GMT+1 | 29/2/2024, 04.00 GMT+1
+id 29 Februari – 2 Maret 2024 | SEK 3,00–5,00
+id kemarin | 3 minggu yang lalu | dalam 2 bulan | dalam 1,5 jam
+id A, B, dan C | A, B, atau C
+id other | other | other | other | other | other | other | other | other | other | other | other
+id Swedia | Portugis (Brasil) | Jerman (Swedia) | Sirilik | Dolar Amerika Serikat | bulan
+id 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+id 1.234,5 | 3/12/2026 | 1.234.567
+sw -1,234,567.891
+sw SEK 1,499.00
+sw -US$ 0.50
+sw yuro 2.00
+sw -€ 1,234.50
+sw 12.3%
+sw 1.2M
+sw elfu -46
+sw US$ 1.3B
+sw km 90/saa
+sw siku 3
+sw 1.235E4
+sw 3/12/2026 | 29/2/2024
+sw Alhamisi, 3 Desemba 2026 | Alhamisi, 29 Februari 2024
+sw 3 Desemba 2026, 14:05 | 29 Februari 2024, 03:00
+sw 3 Des 2026 | 29 Feb 2024
+sw 03/12/2026, 14:05:09 | 29/02/2024, 03:00:00
+sw Alhamisi, 3 Des | Alhamisi, 29 Feb
+sw Desemba 2026 | Februari 2024
+sw 03/12 | 29/02
+sw 14:05 | 3:00
+sw 14 | 03
+sw 2:05 PM | 3:00 AM
+sw 3/12/2026, 15:05 GMT +1 | 29/2/2024, 04:00 GMT +1
+sw 29 – 2 Machi 2024 | SEK 3.00–5.00
+sw jana | wiki 3 zilizopita | baada ya miezi 2 | baada ya saa 1.5
+sw A, B na C | A, B au C
+sw other | one | other | other | other | other | other | other | other | other | other | other
+sw Uswidi | Kireno (Brazili) | Kijerumani (Uswidi) | Kisiriliki | Dola ya Marekani | mwezi
+sw 1 | Ångström | apa | äpple | ärta | cha | czar | öl | zebra | Zoo | б
+sw 1,234.5 | 3/12/2026 | 1,234,567

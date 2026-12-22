@@ -6,9 +6,17 @@ use boa_engine::{
     Context, JsData, JsObject, JsResult, JsString, JsValue, object::builtins::JsUint8Array,
 };
 use boa_gc::{Finalize, Trace};
-use ring::{aead, digest, hmac, pbkdf2};
+use ring::{aead, digest, hkdf, hmac, pbkdf2};
 use std::{cell::Cell, num::NonZeroU32, rc::Rc};
 struct Usage(Rc<Cell<usize>>);
+
+/// How many bytes HKDF is asked for.
+struct Length(usize);
+impl hkdf::KeyType for Length {
+    fn len(&self) -> usize {
+        self.0
+    }
+}
 
 #[derive(JsData, Trace)]
 struct Secret {
@@ -64,26 +72,30 @@ fn run(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let int = |i: usize| a.get(i).and_then(JsValue::as_number).unwrap_or_default() as usize;
     let input = |i: usize, ctx: &mut Context| encoding::bytes(a.get(i).ok_or_else(illegal)?, ctx);
     let op = str_at(0);
-    let (digest, hmac, kdf) = match str_at(1).as_str() {
+    let (digest, hmac, kdf, hkdf) = match str_at(1).as_str() {
         "SHA-1" => (
             &digest::SHA1_FOR_LEGACY_USE_ONLY,
             hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY,
             pbkdf2::PBKDF2_HMAC_SHA1,
+            hkdf::HKDF_SHA1_FOR_LEGACY_USE_ONLY,
         ),
         "SHA-384" => (
             &digest::SHA384,
             hmac::HMAC_SHA384,
             pbkdf2::PBKDF2_HMAC_SHA384,
+            hkdf::HKDF_SHA384,
         ),
         "SHA-512" => (
             &digest::SHA512,
             hmac::HMAC_SHA512,
             pbkdf2::PBKDF2_HMAC_SHA512,
+            hkdf::HKDF_SHA512,
         ),
         _ => (
             &digest::SHA256,
             hmac::HMAC_SHA256,
             pbkdf2::PBKDF2_HMAC_SHA256,
+            hkdf::HKDF_SHA256,
         ),
     };
     match op.as_str() {
@@ -165,26 +177,32 @@ fn run(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             }
             buffer(data, ctx)
         }
-        "deriveBits" | "deriveKey" => {
+        "PBKDF2" | "HKDF" => {
             let salt = input(3, ctx)?;
-            let rounds = int(4);
             let len = int(5);
-            if rounds > 100_000
-                || salt.len() > 4096
-                || !(1..=512).contains(&len)
-                || rounds * len.div_ceil(digest.output_len()) > 200_000
-            {
+            if salt.len() > 4096 || !(1..=512).contains(&len) {
                 return Err(bad());
             }
             let mut out = vec![0; len];
-            pbkdf2::derive(
-                kdf,
-                NonZeroU32::new(rounds as u32).ok_or_else(bad)?,
-                &salt,
-                bytes,
-                &mut out,
-            );
-            if op == "deriveKey" {
+            if op == "HKDF" {
+                let info = input(4, ctx)?;
+                if info.len() > 4096 {
+                    return Err(bad());
+                }
+                hkdf::Salt::new(hkdf, &salt)
+                    .extract(bytes)
+                    .expand(&[&info], Length(len))
+                    .and_then(|key| key.fill(&mut out))
+                    .map_err(|_| bad())?;
+            } else {
+                let rounds = int(4);
+                if rounds > 100_000 || rounds * len.div_ceil(digest.output_len()) > 200_000 {
+                    return Err(bad());
+                }
+                let rounds = NonZeroU32::new(rounds as u32).ok_or_else(bad)?;
+                pbkdf2::derive(kdf, rounds, &salt, bytes, &mut out);
+            }
+            if a[7].to_boolean() {
                 secret(ctx, out, a[6].to_boolean())
             } else {
                 buffer(out, ctx)
