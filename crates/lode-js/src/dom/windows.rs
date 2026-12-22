@@ -81,7 +81,8 @@ impl Message {
     pub(super) fn read(&self, ports: &[JsObject], ctx: &mut Context) -> JsResult<JsValue> {
         self.0.read_with_ports(ctx, ports)
     }
-    pub(super) fn charge(&self) -> usize {
+    /// What the copy counts for in the budgets, about its size in bytes.
+    pub fn charge(&self) -> usize {
         self.0.charge()
     }
     fn same(&self, other: &Message) -> bool {
@@ -114,6 +115,10 @@ pub trait WindowsHost {
     }
     fn start_port(&self, _id: u64) {}
     fn close_port(&self, _id: u64) {}
+    /// The other end of a port. `None`: it is not in this thread, or a broadcast has none.
+    fn peer(&self, id: u64) -> Option<u64> {
+        Some(id)
+    }
     fn send_port(&self, _id: u64, _message: Message) {}
     fn receive_ports(&self, _ports: &[u64]) -> bool {
         false

@@ -2417,9 +2417,9 @@ document. Rules:
   script load, whose bytes skip the CORS check, through `fetch()`. The bytes of a script load go
   to the worker's parser, never to script; errors of another origin's script are generic. The
   policy in a worker script's own response is not applied (the creator's is).
-  Four workers per view share 64 queued messages and 1 MiB across both
+  Four workers per view share 64 queued messages and 8 MiB across both
   directions. Each has a 64 MiB thread stack, a 2 MiB source cap, the page's deadline
-  per turn and the normal 64 KiB clone limit.
+  per turn. A message to or from a worker copies at most 1 MiB (`MAX_DATA_BYTES`).
   See [Dedicated workers](design/DEDICATED_WORKERS.md).
 - A view without a transport has no `blob:` URLs: no document there has a tuple origin
   (`load_html` commits an opaque origin, `file:` origins are opaque, `http(s)` needs the
@@ -2590,7 +2590,7 @@ frame without `allow-same-origin`), so the TAO check would see it.
 A view has 128 channel endpoints, up to 16 objects in a transfer (ports and `ArrayBuffer`s; the
 buffers are detached only once the whole message is copied) and 1024 bytes per broadcast name.
 `structuredClone` takes buffers only. The 256-message queue includes paused ports. Each graph retains the 64 KiB structured
-clone budget, for at most 16 MiB of charged payload in that queue. A pump delivers up to 64
+clone budget, or 1 MiB on a port to a worker, and the queue holds at most 16 MiB of charged payload. A pump delivers up to 64
 messages. The window tree checks owner identity and target origins. A closed or replaced window
 cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers.
 
@@ -2639,8 +2639,8 @@ Dropping the host cancels pending requests as before.
 
 IndexedDB uses the same origin and engine lifetime as in-memory local storage. Up to 64 origins
 have separate areas. Each is capped at the configured storage byte quota or 2 MiB, whichever
-is lower, with up to 8 databases and 512 records in total. The 64 KiB structured clone limit
-applies separately to the schema and each record (including keys). Transactions commit a
+is lower, with up to 8 databases and 512 records in total. A schema copies at most 64 KiB
+and each record (including keys) at most 1 MiB (`MAX_DATA_BYTES`). Transactions commit a
 revision-checked replacement only after validation. Each database allows 16 object stores
 with 16 indexes per store. Names and key paths allow 256 UTF-16 units. Key-path lists allow
 16 paths, keys allow 8192 string or binary bytes, 256 components, arrays of length 32 and
@@ -3561,3 +3561,11 @@ reporting / security advisories). There is no bug bounty.
   `MAX_PARSE_LAYOUTS` (64) times per parse (cached while the document is unchanged), each at most
   `MAX_PARSE_LAYOUT_NODES` (4 000 000) nodes; then `QuotaExceededError`. The layout host is
   filled only during a run and removed when the parse ends; outside a run the queries throw.
+- Reading ahead (`crates/lodestone/src/preload.rs`): the source of a page with scripts, up to
+  8 MiB, is parsed once more without running anything, and at most 64 classic scripts and its style
+  sheets are requested before the parser gets to them. The requests pass the same checks (schemes,
+  mixed content, the embedder's policy, every redirect hop), under the Content Security Policy of
+  the header and every `<meta>` in the source, so never a laxer one. The answers are used only by
+  an element whose URL, mode, credentials, nonce, integrity and referrer policy are the same; a
+  refusal is not reported before the element asks. A page can cause requests that its scripts
+  would have prevented, as in other browsers.

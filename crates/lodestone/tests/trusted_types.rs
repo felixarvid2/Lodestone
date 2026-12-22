@@ -8,7 +8,10 @@ use std::{
 };
 
 use lode_net::MockFetcher;
-use lodestone::{AllowAll, Engine, EngineConfig, View, ViewConfig, ViewEvent, ViewServices};
+use lodestone::{
+    AllowAll, CancelToken, Engine, EngineConfig, FetchError, FetchRequest, FetchResponse, Fetcher,
+    View, ViewConfig, ViewEvent, ViewServices,
+};
 
 const PAGE: &str = "https://a.test/dir/page";
 const SAME: &str = "https://a.test/dir/code.js";
@@ -22,6 +25,26 @@ fn big_stack(body: impl FnOnce() + Send + 'static) {
         .expect("script thread")
         .join()
         .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+/// The script that arrives only after a running script has asked for [`GO`].
+const ASYNC: &str = "https://a.test/dir/async.js";
+const GO: &str = "https://a.test/dir/go";
+
+struct Gated(Arc<MockFetcher>);
+
+impl Fetcher for Gated {
+    fn fetch(&self, req: &FetchRequest, cancel: &CancelToken) -> Result<FetchResponse, FetchError> {
+        let start = Instant::now();
+        while req.url.as_str() == ASYNC
+            && !self.0.calls().iter().any(|c| c.url.as_str() == GO)
+            && !cancel.is_cancelled()
+            && start.elapsed() < Duration::from_secs(8)
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.0.fetch(req, cancel)
+    }
 }
 
 /// Loads `html` with the given response headers and returns the console lines and the mock.
@@ -42,6 +65,7 @@ fn run_with(
     let mut all = vec![("Content-Type", "text/html")];
     all.extend_from_slice(headers);
     mock.respond(PAGE, 200, &all, html.as_bytes())
+        .respond(GO, 200, &[], b"")
         .respond(SAME, 200, &[JS], b"console.log('same ran')")
         .respond(CDN, 200, &[JS], b"console.log('cdn ran')");
     let e = Engine::new(EngineConfig {
@@ -52,7 +76,7 @@ fn run_with(
         ViewConfig::default(),
         ViewServices {
             delegate: Box::new(AllowAll),
-            fetcher: Some(mock.clone()),
+            fetcher: Some(Arc::new(Gated(mock.clone()))),
             policy: None,
         },
     );
@@ -379,7 +403,6 @@ fn a_parser_inserted_script_rewritten_before_it_runs_needs_a_trusted_source() {
 #[test]
 fn an_async_script_cannot_rewrite_the_script_the_parser_just_finished() {
     big_stack(|| {
-        const ASYNC: &str = "https://a.test/dir/async.js";
         // The parser finishes `t`, then runs the async script (loaded during the busy one)
         // before preparing `t`.
         let source = "const el = document.getElementById('t');
@@ -387,6 +410,7 @@ fn an_async_script_cannot_rewrite_the_script_the_parser_just_finished() {
             else console.log('early')";
         let html = format!(
             r#"<head><script async src="{ASYNC}"></script><script>
+            fetch("{GO}");
             function spin() {{ for (let i = 0; i < 10000; i++) {{}} }}
             const t = Date.now(); while (Date.now() - t < 200) spin();</script>
             </head><body><script id=t>console.log("original")</script>"#
@@ -412,7 +436,6 @@ fn an_async_script_cannot_rewrite_the_script_the_parser_just_finished() {
 #[test]
 fn an_async_script_runs_under_a_meta_policy_parsed_before_it_ran() {
     big_stack(|| {
-        const ASYNC: &str = "https://a.test/dir/async.js";
         let source = "if (!document.querySelector('meta')) console.log('early'); else try {
             document.createElement('div').innerHTML = 'x'; console.log('allowed');
             } catch (e) { console.log(e.name) }";
@@ -420,6 +443,7 @@ fn an_async_script_runs_under_a_meta_policy_parsed_before_it_ran() {
         // reaches the last script, after the `<meta>`.
         let html = format!(
             r#"<head><script async src="{ASYNC}"></script><script>
+            fetch("{GO}");
             function spin() {{ for (let i = 0; i < 10000; i++) {{}} }}
             const t = Date.now(); while (Date.now() - t < 200) spin();</script>
             <meta http-equiv=Content-Security-Policy content="require-trusted-types-for 'script'">
