@@ -106,7 +106,7 @@ note = "`:hover` and `:active` (the element under the pointer or being pressed, 
 [[category.feature]]
 name = "Pseudo-elements (`::before`, `::after`, `::marker`, `::first-letter`, `::first-line`, `::placeholder`)"
 status = "partial"
-note = "`::before` and `::after` with `content` of strings, counters, `attr()`, quotes and a single `url()` / `image-set()`; `::marker` (color, font, white-space, text-transform, letter-spacing, content, custom properties, transitions and `display: none`, outside and inside); `::first-letter` of block containers (punctuation, `::before` text, nested blocks; `initial-letter` drop caps, see its entry; no float drop caps); `::first-line` of block containers and their first block child (font, color, background-color, line-height, text-transform, spacing, text-decoration, text-shadow; a bigger font moves the break; no other background properties or vertical-align); `::selection` (color and background-color only); `::placeholder` on text fields and `textarea` (color, font properties and opacity; the UA default is #757575; other properties ignored)"
+note = "`::before` and `::after` with `content` of strings, counters, `attr()`, quotes and a single `url()` / `image-set()`; `::marker` (color, font, white-space, text-transform, letter-spacing, content, custom properties, transitions and `display: none`, outside and inside); `::first-letter` of block containers (punctuation, `::before` text, nested blocks; `initial-letter` drop caps and `float` drop caps, see their entries); `::first-line` of block containers and their first block child (font, color, background-color, line-height, text-transform, spacing, text-decoration, text-shadow; a bigger font moves the break; no other background properties or vertical-align); `::selection` (color and background-color only); `::placeholder` on text fields and `textarea` (color, font properties and opacity; the UA default is #757575; other properties ignored)"
 
 [[category]]
 name = "CSS cascade and values"
@@ -682,6 +682,11 @@ note = "`first`, `last`, `force-end`, `allow-end` hang an opening bracket or quo
 name = "`initial-letter` drop caps (`::first-letter`)"
 status = "partial"
 note = "`normal | <number [1,∞]> <integer [1,∞]>?` on `::first-letter` only (not a block container's first inline child); the sink defaults to the floor of the size; size and sink capped at 1 000 000 lines; the letter's font is scaled to span `size` lines of the block's first line (used font size capped at `MAX_FONT_SIZE`), placed so its bottom is `sink` lines down, and the following lines wrap beside it like a left float in the same inline formatting context (left-to-right without bidi; the cap does not grow a short block; line breaking still counts it on line 1; no wrap beside it in nested blocks; a `::first-letter` box's padding or background stays on the line)"
+
+[[category.feature]]
+name = "Float drop caps (`::first-letter`)"
+status = "supported"
+note = "`float: left | right | inline-start | inline-end` in a `::first-letter` rule computes `display: block` and makes the letter a block-level float box (with the pseudo-element's padding, border, margins, background and font) followed by an anonymous block with the rest of the content; following lines wrap beside it and a block formatting context grows to include it (CSS 2.1 §9.5, §10.6.7), while a plain block whose auto height ignores floats stays as tall as its lines"
 
 [[category.feature]]
 name = "Bidirectional text (RTL)"
