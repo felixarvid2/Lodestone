@@ -965,7 +965,7 @@ note = "`attachShadow` (open and closed, `delegatesFocus`, manual slot assignmen
 [[category.feature]]
 name = "Element interfaces and legacy page scripts"
 status = "partial"
-note = "An interface for every HTML and SVG element with its plain reflecting attributes, `Symbol.toStringTag` on interface prototypes, `innerText` as rendered, `document.write()` from the script the parser waits for (not in frames, never replacing a loaded document), `a.click()` and `window.open()` (a new view only with user activation, without a handle to it), `createEvent` and the `init*Event` methods, `window.event`, `setAttributeNS`, `createContextualFragment`, `indeterminate`, `label.control`, `RegExp.$1` and `Error.captureStackTrace`. `Intl.DateTimeFormat` knows the IANA time zones. No `document.all`."
+note = "An interface for every HTML and SVG element with its plain reflecting attributes, `Symbol.toStringTag` on interface prototypes, `innerText` as rendered, `document.write()` from the script the parser waits for (not in frames, never replacing a loaded document), `a.click()` and `window.open()` (a new view only with user activation, without a handle to it), `createEvent` and the `init*Event` methods, `window.event`, `setAttributeNS`, `createContextualFragment`, `indeterminate`, `label.control`, `RegExp.$1` and `Error.captureStackTrace`. `Intl` formats numbers, dates, lists, relative times and names in the 573 locales of CLDR, with the IANA time zones and the Gregorian calendar only. No `document.all`."
 
 [[category.feature]]
 name = "Files and idle work in JavaScript"

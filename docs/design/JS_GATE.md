@@ -1871,11 +1871,15 @@ through captured bindings.
 
 ### Documents, language, media and controls
 
-The lazy Intl subset uses embedded English formatting, deterministic comparisons and Unicode
-segmentation. It canonicalizes a subset of language tags and supports English with en-US as
-the fallback and UTC as the only time zone. Date and number formatting, numeric collation
-and English plural rules run on captured intrinsics. Formatters retain their own bound
-functions. Full ICU tailoring, other calendars and time zones are outside this subset.
+`Intl` (`web/intl/`) knows the 573 locales of CLDR 48.2. `intl.js` reads the options, and
+`number.rs`, `date.rs` and `collate.rs` format and compare. `tools/intl_locales.py` packs what
+they need of CLDR into `locales.bin` (1.4 MiB, one deflate stream per language); a page unpacks
+only the languages it names, and a context keeps six. The defaults stay `en-US` and UTC whatever
+the machine's are, so a page does not learn them. The choice of a date pattern, compact and
+currency patterns, plural rules and ranges follow ICU's algorithms as documented, and
+`tests/intl/expected.txt` is V8's output with the same data for 39 locales. Not supported:
+calendars other than the Gregorian (Thai and Persian dates have its years), the order of Chinese
+characters by reading, collation types such as `phonebk`, and `DurationFormat`.
 
 XPath supports HTML case folding, predicates, axes, scalar
 expressions, namespace resolvers and all ten result kinds. There are no variables or namespace

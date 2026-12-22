@@ -29,6 +29,8 @@ mod inherited_traps;
 mod inline_style;
 #[path = "interfaces.rs"]
 mod interfaces;
+#[path = "intl.rs"]
+mod intl;
 #[path = "lazy_bindings.rs"]
 mod lazy_bindings;
 #[path = "listener_errors.rs"]

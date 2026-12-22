@@ -1215,7 +1215,7 @@ fn intl_locale_lists_and_formatter_slots_are_bounded() {
  const locales={0:'en-US',get length(){return ++calls===1?1:65},get 1(){throw Error("past declared length")}};
  ok(Intl.getCanonicalLocales(locales).join()==="en-US"&&calls===1,"length snapshot");
  ok(Intl.getCanonicalLocales(["EN-us","zh-hant-tw","en-US"]).join()==="en-US,zh-Hant-TW","canonical");
- ok(Intl.DateTimeFormat.supportedLocalesOf(["ja","en-us",,"en"]).join()==="en-US,en","supported");
+ ok(Intl.DateTimeFormat.supportedLocalesOf(["ja","tlh","en-us",,"en"]).join()==="ja,en-US,en","supported");
  throws("RangeError",()=>Intl.getCanonicalLocales({length:65}));
  throws("RangeError",()=>Intl.getCanonicalLocales(["en-UK-US"]));
  throws("RangeError",()=>Intl.getCanonicalLocales("en-x"));
@@ -1313,7 +1313,7 @@ fn intl_utc_and_prototype_helpers_ignore_replaced_formatters() {
  ok(z("europe/stockholm",{hour:"numeric",timeZoneName:"short"})==="5 AM GMT+1","zone name");
  ok(z("America/New_York",{timeStyle:"long"})==="11:26:40 PM EST","New York");
  ok(z("America/New_York",{timeStyle:"long"},1783000000000)==="9:46:40 AM EDT","summer");
- ok(z("Asia/Kolkata",{timeStyle:"full"})==="9:56:40 AM GMT+05:30","long offset");
+ ok(z("Asia/Kolkata",{timeStyle:"full"})==="9:56:40 AM India Standard Time","zone in full");
  ok(z("UTC",{timeZoneName:"long",hour:"numeric"})==="4 AM Coordinated Universal Time","UTC");
  ok(Intl.DateTimeFormat("en",{timeZone:"asia/tokyo"}).resolvedOptions().timeZone==="Asia/Tokyo","canonical");
  ok(Intl.DateTimeFormat().resolvedOptions().timeZone==="UTC","default zone");

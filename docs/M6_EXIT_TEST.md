@@ -132,6 +132,11 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-22, late night: gate 2, `Intl` in every language of CLDR, where it wrote English in all of
+  them. On Elgiganten (028) React threw away the server's page because `Intl.NumberFormat("sv")`
+  wrote "1,499.00". In 100 languages every number, date, list, plural and relative time of a
+  comparison with V8 is the same, but for a few interval formats and calendars other than the
+  Gregorian. Not a counted run.
 - 2026-12-22, night: gate 2, the corpus on our own JavaScript engine (D21) in the sandbox. 42 of 50
   sites load with a nonblank first view, against 40 with Boa the same hour, and the run takes 123 s
   of CPU time instead of 190. Al Jazeera, Apple, Dropbox and React.dev load in about half
