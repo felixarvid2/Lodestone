@@ -2,7 +2,9 @@
 //! radio button's ring and dot, the arrow of a `select`. They are built from the ordinary display
 //! items (rounded rects, discs, rects), so they need no rasterizer support and are clipped,
 //! faded and hit-tested like the rest of the box. Colours follow the common browser form
-//! controls: a grey border, a white face, a blue accent when checked, grey when disabled. Also
+//! controls: a grey border, a white face, a blue accent when checked, grey when disabled;
+//! `accent-color` recolours the accent parts of the checkbox, radio button, `range` slider and
+//! `progress` bar (a disabled control stays grey and the `meter` keeps its colours). Also
 //! the bars of `progress` and `meter`, the track and thumb of a `range` input and the swatch of a
 //! `color` input (HTML §15.5.11 to 15.5.14). `appearance: none` removes the marks of
 //! checkboxes, radio buttons, `range`, `progress` and `meter` and the `select` arrow (CSS
@@ -60,7 +62,12 @@ fn round(r: f32) -> CornerRadii {
 /// radio button is drawn in its content box `content` (so a border, padding or background that
 /// an author gives it stay around the mark); the arrow of a select sits in the border box
 /// `border`.
-pub(crate) fn items(mark: ControlMark, border: Rect, content: Rect) -> Vec<(DisplayItem, Rect)> {
+pub(crate) fn items(
+    mark: ControlMark,
+    border: Rect,
+    content: Rect,
+    accent_color: Option<Color>,
+) -> Vec<(DisplayItem, Rect)> {
     let mut out = Vec::new();
     let rect = match mark {
         ControlMark::SelectArrow { .. } => border,
@@ -87,7 +94,7 @@ pub(crate) fn items(mark: ControlMark, border: Rect, content: Rect) -> Vec<(Disp
             let (border, face, accent) = if disabled {
                 (BORDER_OFF, FACE_OFF, ACCENT_OFF)
             } else {
-                (BORDER, FACE, ACCENT)
+                (BORDER, FACE, accent_color.unwrap_or(ACCENT))
             };
             if checked {
                 rounded(rect, accent, 2.0);
@@ -134,7 +141,7 @@ pub(crate) fn items(mark: ControlMark, border: Rect, content: Rect) -> Vec<(Disp
             let (border, face, accent) = if disabled {
                 (BORDER_OFF, FACE_OFF, ACCENT_OFF)
             } else {
-                (BORDER, FACE, ACCENT)
+                (BORDER, FACE, accent_color.unwrap_or(ACCENT))
             };
             let ring = if checked { accent } else { border };
             let mut disc = |r: Rect, color: Color| {
@@ -169,7 +176,7 @@ pub(crate) fn items(mark: ControlMark, border: Rect, content: Rect) -> Vec<(Disp
                     width: w,
                     height: rect.height,
                 };
-                rounded(fill, PROGRESS, r.min(w / 2.0));
+                rounded(fill, accent_color.unwrap_or(PROGRESS), r.min(w / 2.0));
             }
         }
         ControlMark::Meter { permille, region } => {
@@ -195,7 +202,7 @@ pub(crate) fn items(mark: ControlMark, border: Rect, content: Rect) -> Vec<(Disp
             let (accent, rest) = if disabled {
                 (ACCENT_OFF, SLIDER_TRACK_OFF)
             } else {
-                (ACCENT, SLIDER_TRACK)
+                (accent_color.unwrap_or(ACCENT), SLIDER_TRACK)
             };
             let cx = rect.x + r + part(permille, rect.width - d);
             let track = Rect {

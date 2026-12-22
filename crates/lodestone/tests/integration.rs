@@ -125,6 +125,8 @@ mod font_synthesis;
 mod font_units;
 #[path = "form_appearance.rs"]
 mod form_appearance;
+#[path = "form_colors.rs"]
+mod form_colors;
 #[path = "form_controls.rs"]
 mod form_controls;
 #[path = "form_controls_part5.rs"]
