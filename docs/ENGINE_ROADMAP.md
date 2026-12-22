@@ -2689,8 +2689,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Pointer input (M3.9): **Implemented** (partial). `InputEvent::PointerMove | PointerLeave |
   PointerDown | PointerUp` (CSS px in the viewport, scroll added by the view; `Modifiers`,
   `PointerButton`). Events: `CursorChanged` (computed `cursor` keyword, `auto` resolved to text over
-  text and the arrow elsewhere; the UA sheet gives `a[href]` `cursor: pointer`; `cursor` keywords
-  only, a `url()` list is invalid), `HoveredLinkChanged`, `OpenInNewViewRequested` (Ctrl or Meta
+  text and the arrow elsewhere; the UA sheet gives `a[href]` `cursor: pointer`; up to eight cursor image URLs
+  precede the required keyword. The regular CSS image loader applies CSP and image budgets.
+  `View::cursor_image` supplies the first usable main-document image up to 128 by 128 pixels
+  and a clamped hotspot. The native window displays a static frame, falling back to the keyword), `HoveredLinkChanged`, `OpenInNewViewRequested` (Ctrl or Meta
   click, middle click, `target=_blank`). A primary press and release on the same link navigates with
   `NavigationCause::LinkClick` through the delegate's `navigation_request` (which may deny); a press
   and release on different links, or the secondary button, does nothing. Only `http`, `https` and
@@ -2752,7 +2754,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   scroll containers. Inert text is skipped. The mode resets on document
   replacement. Cross-frame movement, vertical writing, visual bidi movement
   and grapheme clusters split between fragments are outside this subset.
-  Find in page: **Implemented** (partial, `crates/lodestone/src/find.rs`). `View::find(query, FindOptions)` ->
+  Find in page: **Implemented** (`crates/lodestone/src/find.rs`). `View::find(query, FindOptions)` ->
   `FindResult { matches, active }`, `find_next`, `find_previous` (wrap-around), `stop_finding`. Searches the
   rendered text (collapsed white space, `text-transform` applied, a soft wrap is a space) per block; matches span
   inline element boundaries, not blocks; hidden text (`display: none`, `visibility: hidden`, closed `<details>`)
@@ -2772,7 +2774,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   4,000,000 cell cap per document including wrap separators. Highlight offsets
   still include trailing combining marks. No transliteration or compatibility folding.
   `View::find_at` selects a zero-based match without stepping through earlier ones.
-  Not done: regular expressions or form field values.
+  Displayed text field values and selected option labels are searchable, excluding passwords,
+  placeholders and hidden values. Find keeps its own control offsets for painting.
+  With `FindOptions::regex`, regex-lite searches each visible block independently.
+  Case-insensitive regex matching uses ASCII folding. Invalid patterns produce no results,
+  empty matches are ignored. Each search shares a 4 MiB budget for the sum of input suffixes
+  supplied to regex searches, including retries and frame searches. Expressions have at most
+  32 nesting levels and a compiled size limit of 64 KiB. Exhaustion can truncate results.
   `<base href>`: **Implemented** (`crates/lodestone/src/base_url.rs`). The base is the first `<base>` with an `href`
   in tree order (not inside `<template>`), resolved against the document URL; a value that does not parse or whose
   scheme is `data` or `javascript` leaves the document URL as the base (later `<base>` elements are not tried).

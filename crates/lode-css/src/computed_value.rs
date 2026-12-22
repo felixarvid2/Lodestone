@@ -1289,7 +1289,18 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     }),
     ("counter-reset", |s, _| text::counters(&s.counter_reset)),
     ("counter-set", |s, _| text::counters(&s.counter_set)),
-    ("cursor", |s, _| cursor(s.cursor).into()),
+    ("cursor", |s, _| {
+        let mut out = String::new();
+        for c in s.cursor_images.iter() {
+            out.push_str(&url(&c.url));
+            if let Some((x, y)) = c.hotspot {
+                out.push_str(&format!(" {} {}", scalar(x), scalar(y)));
+            }
+            out.push_str(", ");
+        }
+        out.push_str(cursor(s.cursor));
+        out
+    }),
     ("direction", |s, _| {
         match s.direction {
             Direction::Ltr => "ltr",

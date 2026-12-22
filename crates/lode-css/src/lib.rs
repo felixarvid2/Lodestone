@@ -2087,8 +2087,14 @@ pub enum UserSelect {
     All,
 }
 
-/// `cursor` (CSS UI 4 §6.1.1), keywords only; `url()` images are not supported (the declaration
-/// is invalid). Inherited. `Auto` leaves the choice to the engine: the text cursor over text, the
+/// A CSS cursor image candidate, in source order before the mandatory keyword.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CursorSource {
+    pub url: std::sync::Arc<str>,
+    pub hotspot: Option<(f32, f32)>,
+}
+
+/// The fallback keyword for `cursor` (CSS UI 4 §6.1.1). Inherited. `Auto` leaves the choice to the engine: the text cursor over text, the
 /// default arrow elsewhere.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum Cursor {
@@ -3627,6 +3633,7 @@ pub struct ComputedStyle {
     pub smooth_scroll: bool,
     /// Inherited.
     pub cursor: Cursor,
+    pub cursor_images: std::sync::Arc<[CursorSource]>,
     /// `user-select` (inherited).
     pub user_select: UserSelect,
     pub text_transform: TextTransform,
@@ -4312,6 +4319,7 @@ impl Default for ComputedStyle {
             touch_none: false,
             smooth_scroll: false,
             cursor: Cursor::Auto,
+            cursor_images: Default::default(),
             user_select: UserSelect::Auto,
             text_transform: TextTransform::None,
             text_transform_extra: TextTransformExtra::default(),
@@ -4806,6 +4814,7 @@ impl ComputedStyle {
             image_orientation: parent.image_orientation,
             pointer_events: parent.pointer_events,
             cursor: parent.cursor,
+            cursor_images: parent.cursor_images.clone(),
             user_select: parent.user_select,
             text_transform: parent.text_transform,
             text_transform_extra: parent.text_transform_extra,

@@ -74,8 +74,8 @@ fn cursor_and_pointer_events_parse_inherit_and_reject_invalid() {
     // `a[href]`'s `cursor: pointer` has the same origin and more specificity than `body`.
     assert_eq!(st.get(p.link).unwrap().cursor, Cursor::Pointer);
     assert_eq!(st.get(p.anchor).unwrap().cursor, Cursor::Grab);
-    // The invalid `cursor` (a url list) and `pointer-events` (an SVG keyword) are dropped: the
-    // inline `crosshair` stays, and the inherited `none` stays.
+    // The inline cursor wins over the image list, and the SVG keyword is invalid.
+    assert!(st.get(p.div).unwrap().cursor_images.is_empty());
     assert_eq!(st.get(p.div).unwrap().cursor, Cursor::Crosshair);
     assert_eq!(st.get(p.div).unwrap().pointer_events, PointerEvents::None);
 
@@ -84,6 +84,10 @@ fn cursor_and_pointer_events_parse_inherit_and_reject_invalid() {
         "cursor: pointer pointer",
         "cursor:",
         "cursor: Bogus",
+        "cursor:url(a)",
+        "cursor:url(a) 5, grab",
+        "cursor:url(a),url(b) hand",
+        "cursor:url(a),url(b),url(c),url(d),url(e),url(f),url(g),url(h),url(i),wait",
     ] {
         let st = styles(&p.doc, &format!("a{{{bad}}}"));
         assert_eq!(st.get(p.anchor).unwrap().cursor, Cursor::Auto, "{bad}");

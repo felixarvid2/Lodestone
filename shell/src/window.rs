@@ -83,6 +83,7 @@ struct Shared {
 
 /// What the view had to say after a batch of operations (what `sync_events` reads).
 struct Report {
+    bitmap: Option<lodestone::CursorBitmap>,
     caret: bool,
     find: Option<lode_ipc::FindCount>,
     next_wakeup: Option<Instant>,
@@ -95,12 +96,19 @@ struct Report {
 impl Report {
     fn of(view: &mut View) -> Report {
         let status = view.pump(Instant::now());
+        let events = view.drain_events();
+        let bitmap = events
+            .iter()
+            .any(|e| matches!(e, ViewEvent::CursorChanged { .. }))
+            .then(|| view.cursor_image())
+            .flatten();
         Report {
+            bitmap,
             caret: view.caret_browsing(),
             find: crate::find::count(view),
             next_wakeup: status.next_wakeup,
             title: view.title().unwrap_or_default(),
-            events: view.drain_events(),
+            events,
             scale: view.effective_scale(),
         }
     }
@@ -398,6 +406,7 @@ fn show(mut view: WindowView, options: &crate::Options) -> Result<(), String> {
         }))
     });
     let mut app = App {
+        pending_cursor: None,
         caret: false,
         find: Default::default(),
         proxy: event_loop.create_proxy(),
@@ -436,6 +445,7 @@ fn cpu_presenter(window: &Arc<Window>) -> Result<Presenter, String> {
 }
 
 struct App {
+    pending_cursor: Option<lodestone::CursorBitmap>,
     caret: bool,
     find: crate::find::Dialog,
     proxy: winit::event_loop::EventLoopProxy<Wake>,
@@ -499,6 +509,7 @@ impl App {
         self.find.report(report.find);
         self.caret = report.caret;
         let Report {
+            bitmap,
             caret: _,
             find: _,
             next_wakeup,
@@ -508,6 +519,12 @@ impl App {
         } = report;
         self.next_wakeup = next_wakeup;
         self.scale = scale;
+        if events
+            .iter()
+            .any(|e| matches!(e, ViewEvent::CursorChanged { .. }))
+        {
+            self.pending_cursor = bitmap;
+        }
         for event in &events {
             match event {
                 ViewEvent::CursorChanged { cursor } => {
@@ -937,6 +954,19 @@ impl ApplicationHandler<Wake> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(bitmap) = self.pending_cursor.take()
+            && let Some(gfx) = &self.gfx
+            && let Ok(source) = winit::window::CustomCursor::from_rgba(
+                bitmap.rgba,
+                bitmap.width,
+                bitmap.height,
+                bitmap.hotspot.0,
+                bitmap.hotspot.1,
+            )
+        {
+            gfx.window
+                .set_cursor(event_loop.create_custom_cursor(source));
+        }
         event_loop.set_control_flow(
             self.next_wakeup
                 .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),

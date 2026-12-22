@@ -897,6 +897,7 @@ pub fn background_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<str>
             .iter()
             .flatten()
             .chain(marker)
+            .chain(b.style.cursor_images.iter().map(|c| &c.url))
             .chain(b.style.content_image())
             .chain(b.style.border_image.source_url.iter())
             .chain(b.style.mask_border.source_url.iter())

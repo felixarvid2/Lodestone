@@ -3122,11 +3122,10 @@ fn compute_element_into(
         Act::Value(Value::PointerEvents(v)) => *v,
         Act::Value(_) => parent.pointer_events,
     };
-    s.cursor = match act(cascaded, Prop::Cursor) {
-        Act::Inherit => parent.cursor,
-        Act::Initial => Cursor::Auto,
-        Act::Value(Value::Cursor(v)) => *v,
-        Act::Value(_) => parent.cursor,
+    (s.cursor, s.cursor_images) = match act(cascaded, Prop::Cursor) {
+        Act::Initial => (Cursor::Auto, Default::default()),
+        Act::Value(Value::Cursor(v, images)) => (*v, images.clone()),
+        Act::Inherit | Act::Value(_) => (parent.cursor, parent.cursor_images.clone()),
     };
     s.user_select = match act(cascaded, Prop::UserSelect) {
         Act::Inherit => parent.user_select,

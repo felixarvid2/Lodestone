@@ -355,11 +355,11 @@ fn cursor_keywords_and_invalid_values() {
     ));
     mv(&mut v, 10.0, 10.0);
     assert_eq!(cursors(&v.drain_events()), vec![Cursor::NotAllowed]);
-    // A `url()` list is not supported: the declaration is invalid, the cursor stays `auto`.
+    // Unavailable URLs fall through to the specified keyword.
     mv(&mut v, 10.0, 30.0);
-    assert_eq!(cursors(&v.drain_events()), vec![Cursor::Default]);
+    assert_eq!(cursors(&v.drain_events()), vec![Cursor::Pointer]);
     mv(&mut v, 10.0, 50.0);
-    assert_eq!(cursors(&v.drain_events()), vec![]);
+    assert_eq!(cursors(&v.drain_events()), vec![Cursor::Default]);
 }
 
 #[test]

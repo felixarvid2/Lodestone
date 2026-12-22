@@ -149,7 +149,7 @@ pub use lode_js::ConsoleLevel;
 pub use lode_layout::LayoutTimings;
 pub use lode_layout::Rect;
 pub use lode_layout::StickyShift;
-pub use pointer::{Cursor, Modifiers, OpenDisposition, PointerButton};
+pub use pointer::{Cursor, CursorBitmap, Modifiers, OpenDisposition, PointerButton};
 pub use scroll::MAX_WHEEL_REGIONS;
 pub use scrollbar::{MAX_SCROLLBAR_BOXES, MIN_THUMB, ScrollbarInfo, THICKNESS, THIN_THICKNESS};
 pub use stylesheets::StylesheetStats;
@@ -794,7 +794,7 @@ pub enum ViewEvent {
     },
     /// The rendered output changed; call [`View::render`].
     FrameInvalidated,
-    /// The cursor under the pointer changed (never [`Cursor::Auto`]); see [`InputEvent`].
+    /// The cursor changed. Use [`View::cursor_image`] when available, otherwise the keyword.
     CursorChanged {
         cursor: Cursor,
     },
