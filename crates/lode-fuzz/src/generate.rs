@@ -2874,14 +2874,15 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
         6 => (Message::Mask(1), vec![]),
         0 => (Message::Frame(size), vec![0; 16]),
         1 => (
-            Message::Response {
-                status: 200,
-                headers: vec![("x".into(), "y".into())],
+            Message::Fetched {
+                id: 3,
+                response: Some((200, vec![("x".into(), "y".into())])),
             },
             vec![1],
         ),
         2 => (
             Message::Fetch {
+                id: 2,
                 url: "https://site.test".into(),
                 kind: Kind::Connect,
                 method: lode_ipc::Method::Post,

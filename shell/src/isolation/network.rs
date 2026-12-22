@@ -1,6 +1,13 @@
 //! Shared policy, applied independently by the broker and network service.
 use lode_ipc::{Kind, MAX_URL, Message, Method};
 use lode_net::{Destination, Initiator, Url, Verdict, policy::check_request};
+use std::time::Duration;
+
+/// For one request to the page's own origin, with its body.
+pub(super) const OWN_TIMEOUT: Duration = lode_net::limits::TOTAL_TIMEOUT;
+/// For one request to another origin, with its body. A blocking script of a host that never
+/// answers must not use up the time of the broker's command.
+pub(super) const FOREIGN_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(super) fn can_navigate(from: &Url, target: &Url) -> bool {
     allowed(target)
@@ -212,6 +219,7 @@ mod tests {
             request(
                 &root,
                 &Message::Fetch {
+                    id: 1,
                     url: url.into(),
                     kind,
                     method,

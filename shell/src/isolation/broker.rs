@@ -1,17 +1,18 @@
 //! Process ownership, request routing and bounded crash recovery.
 #[path = "children.rs"]
 mod children;
-#[path = "foreign.rs"]
-mod foreign;
 #[path = "history.rs"]
 mod history;
 #[path = "process.rs"]
 mod process;
+#[path = "requests.rs"]
+mod requests;
 use super::network;
 use lode_ipc::{Input, Message, Size};
 use lode_net::{AddressSpace, CookieJar, SameSite, SiteContext};
 use lodestone::{Frame, Url};
 use process::Process;
+use requests::{Done, Own, Requests, refusal};
 use std::io::{self, ErrorKind};
 use std::time::{Duration, Instant};
 #[derive(Clone)]
@@ -146,13 +147,15 @@ struct Site {
     document_status: Option<u16>,
     candidate: Option<Candidate>,
     renderer: Process,
-    service: Option<Process>,
-    foreign: foreign::Foreign,
-    executable: std::path::PathBuf,
+    /// `None` for a local page, which has no network.
+    requests: Option<Requests>,
     /// The page's own request was redirected here, to another origin. The renderer is refused
     /// the answer; the session opens the address in a new one.
     redirect: Option<Url>,
-    requests: usize,
+    /// How many requests came, and how many of them for the document. Only the answer to the
+    /// last of those counts.
+    asked: usize,
+    documents: usize,
     /// The page itself. A frame of another origin gets no cookies (third-party cookies are
     /// blocked) and only GET.
     top: bool,
@@ -186,7 +189,7 @@ fn visible(jar: &CookieJar, root: &Url, url: &str) -> Vec<lode_ipc::Cookie> {
 impl Site {
     fn start(source: &Source, settings: &Settings, top: bool) -> io::Result<Self> {
         settings.size.bytes()?;
-        let service = if source.local.is_none() {
+        let requests = if source.local.is_none() {
             if !settings.network || !network::allowed(&source.url) {
                 return Err(io::Error::other("network denied"));
             }
@@ -197,7 +200,12 @@ impl Site {
                 Some(AddressSpace::Private) => Some("--private"),
                 Some(AddressSpace::Loopback) | None => None,
             });
-            Some(Process::spawn(&settings.executable, &args)?)
+            let args = args.into_iter().map(str::to_owned).collect();
+            Some(Requests::new(
+                settings.executable.clone(),
+                &source.url,
+                args,
+            ))
         } else {
             None
         };
@@ -224,17 +232,129 @@ impl Site {
         }
         Ok(Self {
             renderer,
-            service,
+            requests,
             candidate: None,
-            requests: 0,
+            asked: 0,
+            documents: 0,
             top,
             cookies: settings.cookies.clone().filter(|_| top),
             entered: source.foreign,
-            foreign: Default::default(),
-            executable: settings.executable.clone(),
             redirect: None,
             document_status: None,
         })
+    }
+    /// Checks a request to the page's own origin and adds its cookies. `None` refuses it.
+    fn own(&mut self, root: &Url, message: &mut Message) -> io::Result<Option<Own>> {
+        self.asked += 1;
+        if self.asked > 1024 {
+            return Err(io::Error::other("renderer request limit"));
+        }
+        let target = network::request(root, message);
+        let Message::Fetch {
+            kind,
+            method,
+            credentials,
+            cookie,
+            ..
+        } = message
+        else {
+            return Ok(None);
+        };
+        let (method, credentials) = (*method, *credentials);
+        let document = *kind == lode_ipc::Kind::Document;
+        if document {
+            // A newer navigation takes the place of the one before it.
+            self.documents += 1;
+            self.document_status = None;
+            self.redirect = None;
+            if let Some(candidate) = &mut self.candidate {
+                candidate.response = None;
+            }
+        }
+        if !self.top && method != lode_ipc::Method::Get {
+            return Ok(None);
+        }
+        let Some(target) = target else {
+            return Ok(None);
+        };
+        let entry = self.entered && document;
+        // Everything here is of the page's own origin, except what led to it.
+        let context = match (entry, method) {
+            (false, _) => SiteContext::SameSite,
+            (true, lode_ipc::Method::Get) => SiteContext::CrossSiteNavigation,
+            (true, _) => SiteContext::CrossSiteUnsafeNavigation,
+        };
+        *cookie = (self.cookies.as_ref())
+            .filter(|_| credentials)
+            .and_then(|jar| jar.cookie_header(&target, context));
+        Ok(Some(Own {
+            target,
+            method,
+            credentials,
+            entry,
+            document: document.then_some(self.documents),
+        }))
+    }
+    /// One finished request for the renderer, or `Queued`.
+    fn poll(&mut self, root: &Url, wait: Duration) -> Packet {
+        let end = Instant::now() + wait;
+        while let Some(requests) = &mut self.requests
+            && let Some(done) = requests.poll(end.saturating_duration_since(Instant::now()))
+        {
+            if let Some(packet) = self.finish(root, done) {
+                return packet;
+            }
+        }
+        (Message::Queued, vec![])
+    }
+    /// Takes from an answer what the renderer must not see. `None` when it was refused before.
+    fn finish(&mut self, root: &Url, done: Done) -> Option<Packet> {
+        let Done {
+            id,
+            mut response,
+            mut body,
+            own,
+        } = done;
+        let mut set = vec![];
+        if let Some((_, headers)) = &mut response {
+            set.extend(
+                headers
+                    .extract_if(.., |(n, _)| n.eq_ignore_ascii_case("set-cookie"))
+                    .map(|(_, v)| v),
+            );
+        }
+        if let Some(own) = own
+            && let Some((status, headers)) = &response
+        {
+            if own.credentials
+                && let Some(jar) = &self.cookies
+            {
+                jar.store_response(&own.target, &set);
+            }
+            if own.entry && !(300..400).contains(status) {
+                self.entered = false;
+            }
+            let last = id.is_some() && own.document == Some(self.documents);
+            if last {
+                self.document_status = Some(*status);
+            }
+            if self.top
+                && own.document.is_some()
+                && let Some(next) = network::leaves(root, &own.target, own.method, *status, headers)
+            {
+                // Its address can hold a secret for the other origin.
+                self.redirect = last.then_some(next).or(self.redirect.take());
+                (response, body) = (None, vec![]);
+            } else if last
+                && *status == 200
+                && own.method == lode_ipc::Method::Get
+                && let Some(candidate) = &mut self.candidate
+                && Instant::now() < candidate.expires
+            {
+                candidate.response = Some((own.target.to_string(), body.clone()));
+            }
+        }
+        Some((Message::Fetched { id: id?, response }, body))
     }
     fn request(&mut self, root: &Url, mut packet: Packet) -> io::Result<Packet> {
         let copying = matches!(packet.0, Message::Copy);
@@ -260,121 +380,43 @@ impl Site {
                     };
                     packet = (Message::CookieList(list), vec![]);
                 }
-                Message::Foreign { .. } | Message::Poll { .. } if Instant::now() >= deadline => {
+                Message::Fetch { .. } | Message::Foreign { .. } | Message::Poll { .. }
+                    if Instant::now() >= deadline =>
+                {
                     return Err(ErrorKind::TimedOut.into());
                 }
-                Message::Foreign { head, .. } => {
-                    let time = deadline - RESERVE > Instant::now();
+                Message::Foreign { id, head, .. } => {
                     // A frame of another origin keeps GET only.
-                    packet = if self.service.is_some() && time && (self.top || !head) {
-                        self.foreign.ask(&self.executable, root, msg)
-                    } else {
-                        self.foreign.refuse(msg)
+                    let allowed = (self.top || !head) && network::foreign(root, &msg).is_some();
+                    packet = match &mut self.requests {
+                        Some(requests) if allowed && deadline - RESERVE > Instant::now() => {
+                            requests.ask(msg, vec![], None)
+                        }
+                        _ => refusal(id),
                     };
-                }
-                Message::Poll { wait } => {
-                    let time = deadline - RESERVE > Instant::now();
-                    let wait = if wait && time { POLL } else { Duration::ZERO };
-                    packet = self.foreign.poll(wait);
-                    if !time && packet.0 == Message::Queued {
-                        self.foreign.give_up();
-                        packet = self.foreign.poll(Duration::ZERO);
-                    }
                 }
                 // Only the broker chooses the cookies of a request.
                 Message::Fetch {
                     cookie: Some(_), ..
                 } => return Err(invalid()),
-                Message::Fetch {
-                    ref url,
-                    kind,
-                    method,
-                    credentials,
-                    ..
-                } => {
-                    self.requests += 1;
-                    if self.requests > 1024 {
-                        return Err(io::Error::other("renderer request limit"));
-                    }
-                    if self
-                        .candidate
-                        .as_ref()
-                        .is_some_and(|c| Instant::now() >= c.expires)
-                    {
-                        self.candidate = None;
-                    }
-                    if kind == lode_ipc::Kind::Document {
-                        // A newer navigation takes the place of the one that led away.
-                        self.redirect = None;
-                    }
-                    let entry = self.entered && kind == lode_ipc::Kind::Document;
-                    let document = if matches!(kind, lode_ipc::Kind::Document)
-                        && method == lode_ipc::Method::Get
-                        && let Some(candidate) = self.candidate.as_mut()
-                    {
-                        candidate.response = None;
-                        Some(url.clone())
-                    } else {
-                        None
+                Message::Fetch { id, .. } => {
+                    let own = self.own(root, &mut msg)?;
+                    packet = match (&mut self.requests, own) {
+                        (Some(requests), Some(own)) if deadline - RESERVE > Instant::now() => {
+                            requests.ask(msg, bytes, Some(own))
+                        }
+                        _ => refusal(id),
                     };
-                    packet = if let Some(net) = &mut self.service
-                        && (self.top || method == lode_ipc::Method::Get)
-                        && let Some(target) = network::request(root, &msg)
-                    {
-                        let jar = self.cookies.as_ref().filter(|_| credentials);
-                        // Everything here is of the page's own origin, except what led to it.
-                        let context = match (entry, method) {
-                            (false, _) => SiteContext::SameSite,
-                            (true, lode_ipc::Method::Get) => SiteContext::CrossSiteNavigation,
-                            (true, _) => SiteContext::CrossSiteUnsafeNavigation,
-                        };
-                        if let Message::Fetch { cookie, .. } = &mut msg {
-                            *cookie = jar.and_then(|jar| jar.cookie_header(&target, context));
+                }
+                Message::Poll { wait } => {
+                    let time = deadline - RESERVE > Instant::now();
+                    packet = self.poll(root, if wait && time { POLL } else { Duration::ZERO });
+                    if !time && packet.0 == Message::Queued {
+                        if let Some(requests) = &mut self.requests {
+                            requests.give_up();
                         }
-                        let mut reply = net.exchange((msg, bytes), deadline)?;
-                        match &mut reply.0 {
-                            Message::Response { status, headers } => {
-                                let set: Vec<String> = headers
-                                    .extract_if(.., |(n, _)| n.eq_ignore_ascii_case("set-cookie"))
-                                    .map(|(_, v)| v)
-                                    .collect();
-                                if let Some(jar) = jar {
-                                    jar.store_response(&target, &set);
-                                }
-                                if entry && !(300..400).contains(status) {
-                                    self.entered = false;
-                                }
-                            }
-                            Message::Refused => {}
-                            _ => return Err(invalid()),
-                        }
-                        if matches!(kind, lode_ipc::Kind::Document) {
-                            self.document_status = match reply.0 {
-                                Message::Response { status, .. } => Some(status),
-                                _ => None,
-                            };
-                        }
-                        if self.top
-                            && matches!(kind, lode_ipc::Kind::Document)
-                            && let Message::Response { status, headers } = &reply.0
-                            && let Some(next) =
-                                network::leaves(root, &target, method, *status, headers)
-                        {
-                            // Its address can hold a secret for the other origin.
-                            self.redirect = Some(next);
-                            reply = (Message::Refused, vec![]);
-                        }
-                        if let Some(url) = document
-                            && let Some(candidate) = self.candidate.as_mut()
-                            && matches!(reply.0, Message::Response { status: 200, .. })
-                            && Instant::now() < candidate.expires
-                        {
-                            candidate.response = Some((url, reply.1.clone()));
-                        }
-                        reply
-                    } else {
-                        (Message::Refused, vec![])
-                    };
+                        packet = self.poll(root, Duration::ZERO);
+                    }
                 }
                 Message::Update { .. } if !bytes.is_empty() && !copying => return Err(invalid()),
                 Message::Failure(error) => return Err(io::Error::other(clean(&error))),

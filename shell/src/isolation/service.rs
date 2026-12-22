@@ -3,8 +3,8 @@
 //! process and does the opposite: GET and HEAD to other origins, without cookies, to addresses
 //! the page's address space reaches. Page headers pass the shared policy again here, and
 //! `Origin`, `User-Agent` and the framing are the service's own.
-use super::network::{allowed, destination, foreign, request};
-use lode_ipc::{Kind, MAX_BODY, MAX_FOREIGN, Message, Method, Sender, receive, send};
+use super::network::{FOREIGN_TIMEOUT, OWN_TIMEOUT, allowed, destination, foreign, request};
+use lode_ipc::{Kind, MAX_BODY, MAX_WAITING, Message, Method, Sender, receive, send};
 use lode_net::{
     AddressSpace, CancelToken, FetchError, FetchRequest, Fetcher, HttpFetcher, Origin, RequestMode,
     Url,
@@ -16,20 +16,16 @@ use std::time::{Duration, Instant};
 
 /// Bytes of `Set-Cookie` in one answer. The jar takes at most 4 KiB per cookie.
 const MAX_SET_COOKIE: usize = 24 << 10;
-/// For one request to another origin, with its body. A blocking script of a host that never
-/// answers must not use up the time of the broker's command.
-const FOREIGN_TIMEOUT: Duration = Duration::from_secs(10);
-const FOREIGN_THREADS: usize = 8;
+/// Requests that one service makes at a time. A page itself does not wait for a free thread.
+const THREADS: usize = 8;
 /// How long a host that did not answer in time is left alone. A page often has several scripts
 /// from the same one, and each would hold it up.
 const DEAD: Duration = Duration::from_secs(30);
 
-fn get(
-    fetcher: &HttpFetcher,
-    root: &Url,
-    message: Message,
-    body: Vec<u8>,
-) -> Option<(Message, Vec<u8>)> {
+/// One answer: status, headers and body.
+type Answer = (u16, Vec<(String, String)>, Vec<u8>);
+
+fn get(fetcher: &HttpFetcher, root: &Url, message: Message, body: Vec<u8>) -> Option<Answer> {
     let target = request(root, &message)?;
     let Message::Fetch {
         kind,
@@ -83,13 +79,7 @@ fn get(
     if bytes.len() > MAX_BODY {
         return None;
     }
-    Some((
-        Message::Response {
-            status: res.status,
-            headers: res.headers,
-        },
-        bytes,
-    ))
+    Some((res.status, res.headers, bytes))
 }
 
 /// `within`: another origin's redirect led to this page, so its addresses are checked too.
@@ -99,27 +89,74 @@ pub(super) fn serve(origin: &str, within: Option<AddressSpace>) -> io::Result<()
         return Err(io::Error::other("invalid service origin"));
     }
     let client = within.map_or_else(HttpFetcher::new, |space| {
-        HttpFetcher::within(space, lode_net::limits::TOTAL_TIMEOUT)
+        HttpFetcher::within(space, OWN_TIMEOUT)
     });
-    let (mut input, mut out) = (io::stdin().lock(), io::stdout().lock());
-    send(&mut out, &Message::Ready { landlock: false }, &[])?;
-    while let (message @ Message::Fetch { .. }, body) = receive(&mut input)? {
-        let (response, body) =
-            get(&client, &root, message, body).unwrap_or((Message::Refused, vec![]));
-        match send(&mut out, &response, &body) {
-            // Nothing is written of an answer whose headers do not fit in a packet.
-            Err(e) if e.kind() == ErrorKind::InvalidData => {
-                send(&mut out, &Message::Refused, &[])?;
-            }
-            sent => sent?,
-        }
-    }
-    Err(io::Error::other("unexpected network service message"))
+    work(|message, body| get(&client, &root, message, body))
 }
 
-/// One answer from another origin: status, headers without cookies and body.
-type Answer = (u16, Vec<(String, String)>, Vec<u8>);
+/// Answers the requests on standard input with `answer`, in parallel, until the broker is gone.
+fn work(answer: impl Fn(Message, Vec<u8>) -> Option<Answer> + Sync) -> io::Result<()> {
+    let (jobs, queue) = mpsc::sync_channel::<(u32, Message, Vec<u8>)>(MAX_WAITING);
+    let queue = Mutex::new(queue);
+    let output = Mutex::new(io::stdout());
+    let run = |(id, message, body)| {
+        let (response, body) = match answer(message, body) {
+            Some((status, headers, body)) => (Some((status, headers)), body),
+            None => (None, vec![]),
+        };
+        let mut output = output.lock().unwrap();
+        let sent = match send(&mut *output, &Message::Fetched { id, response }, &body) {
+            // Nothing is written of an answer whose headers do not fit in a packet.
+            Err(e) if e.kind() == ErrorKind::InvalidData => {
+                send(&mut *output, &Message::Fetched { id, response: None }, &[])
+            }
+            sent => sent,
+        };
+        if sent.is_err() {
+            // The broker is gone.
+            std::process::exit(1);
+        }
+    };
+    let (queue, run) = (&queue, &run);
+    std::thread::scope(|scope| {
+        for _ in 0..THREADS {
+            scope.spawn(move || {
+                while let Ok(job) = { queue.lock().unwrap().recv() } {
+                    run(job);
+                }
+            });
+        }
+        let mut input = io::stdin().lock();
+        let error = loop {
+            let (message, body) = match receive(&mut input) {
+                Ok(packet) => packet,
+                Err(e) => break e,
+            };
+            let (Message::Fetch { id, .. } | Message::Foreign { id, .. }) = message else {
+                break io::Error::other("unexpected network service message");
+            };
+            let page = matches!(
+                &message,
+                Message::Fetch {
+                    kind: Kind::Document,
+                    ..
+                }
+            );
+            let job = (id, message, body);
+            if page {
+                // Long polls of the page before it may hold every thread.
+                scope.spawn(move || run(job));
+            } else if jobs.send(job).is_err() {
+                break ErrorKind::BrokenPipe.into();
+            }
+        };
+        // Nobody reads the answers of what still runs.
+        eprintln!("{error}");
+        std::process::exit(1)
+    })
+}
 
+/// An answer from another origin has no cookies.
 fn get_foreign(
     fetcher: &HttpFetcher,
     root: &Url,
@@ -186,44 +223,5 @@ pub(super) fn serve_foreign(origin: &str) -> io::Result<()> {
     }
     let client = HttpFetcher::within(AddressSpace::of_page(&root), FOREIGN_TIMEOUT);
     let dead = Mutex::default();
-    let (jobs, queue) = mpsc::sync_channel::<Message>(MAX_FOREIGN);
-    let queue = Mutex::new(queue);
-    let output = Mutex::new(io::stdout());
-    std::thread::scope(|scope| {
-        for _ in 0..FOREIGN_THREADS {
-            scope.spawn(|| {
-                while let Ok(job) = { queue.lock().unwrap().recv() } {
-                    let Message::Foreign { id, .. } = job else {
-                        break;
-                    };
-                    let answer = get_foreign(&client, &root, &job, &dead);
-                    let (response, body) = match answer {
-                        Some((status, headers, body)) => (Some((status, headers)), body),
-                        None => (None, vec![]),
-                    };
-                    let mut output = output.lock().unwrap();
-                    let sent = match send(&mut *output, &Message::Fetched { id, response }, &body) {
-                        // Nothing is written of an answer whose headers do not fit.
-                        Err(e) if e.kind() == ErrorKind::InvalidData => {
-                            send(&mut *output, &Message::Fetched { id, response: None }, &[])
-                        }
-                        sent => sent,
-                    };
-                    if sent.is_err() {
-                        // The broker is gone.
-                        std::process::exit(1);
-                    }
-                }
-            });
-        }
-        // Moved in, so the threads end with the loop.
-        let jobs = jobs;
-        let mut input = io::stdin().lock();
-        while let (message @ Message::Foreign { .. }, _) = receive(&mut input)? {
-            if jobs.send(message).is_err() {
-                break;
-            }
-        }
-        Err(io::Error::other("unexpected network service message"))
-    })
+    work(|message, _| get_foreign(&client, &root, &message, &dead))
 }

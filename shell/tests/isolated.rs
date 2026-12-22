@@ -330,10 +330,6 @@ fn service_rejects_foreign_requests_even_without_a_broker() {
         .unwrap();
     let mut out = child.stdout.take().unwrap();
     let mut input = child.stdin.take().unwrap();
-    assert!(matches!(
-        receive(&mut out).unwrap().0,
-        Message::Ready { .. }
-    ));
     for url in [
         "file:///etc/hosts",
         "http://a.example/",
@@ -344,6 +340,7 @@ fn service_rejects_foreign_requests_even_without_a_broker() {
         send(
             &mut input,
             &Message::Fetch {
+                id: 7,
                 url: url.into(),
                 kind: Kind::Document,
                 method: lode_ipc::Method::Post,
@@ -355,7 +352,11 @@ fn service_rejects_foreign_requests_even_without_a_broker() {
             &[],
         )
         .unwrap();
-        assert_eq!(receive(&mut out).unwrap(), (Message::Refused, vec![]));
+        let refused = Message::Fetched {
+            id: 7,
+            response: None,
+        };
+        assert_eq!(receive(&mut out).unwrap(), (refused, vec![]));
     }
     drop(input);
     assert!(!child.wait().unwrap().success());
@@ -413,10 +414,7 @@ fn isolated_renderer_accepts_at_most_one_font_snapshot_before_open() {
 #[test]
 fn renderer_rejects_truncated_or_oversized_packets() {
     use lode_ipc::{Message, receive};
-    for packet in [
-        &b"LD\0\x09\xff\xff\xff\xff"[..],
-        &b"LD\0\x09\x06\0\0\0\0\0\0\0\"Ti"[..],
-    ] {
+    for packet in [&b"\xff\xff\xff\xff"[..], &b"\x06\0\0\0\0\0\0\0\"Ti"[..]] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_lode-shell"))
             .arg("--renderer-process")
             .stdin(Stdio::piped())
@@ -428,7 +426,8 @@ fn renderer_rejects_truncated_or_oversized_packets() {
             receive(&mut out).unwrap().0,
             Message::Ready { .. }
         ));
-        child.stdin.take().unwrap().write_all(packet).unwrap();
+        let packet = [&lode_ipc::MAGIC[..], packet].concat();
+        child.stdin.take().unwrap().write_all(&packet).unwrap();
         assert!(!child.wait().unwrap().success());
         assert!(receive(&mut out).is_err());
     }
@@ -2178,9 +2177,9 @@ fn the_service_checks_methods_and_headers_itself() {
         .unwrap();
     let mut out = child.stdout.take().unwrap();
     let mut input = child.stdin.take().unwrap();
-    receive(&mut out).unwrap();
     let mut ask = |kind, method, header: (&str, &str)| {
         let message = Message::Fetch {
+            id: 1,
             url: site.url.to_string(),
             kind,
             method,
@@ -2190,7 +2189,14 @@ fn the_service_checks_methods_and_headers_itself() {
             cookie: None,
         };
         send(&mut input, &message, &[]).unwrap();
-        matches!(receive(&mut out).unwrap().0, Message::Response { .. })
+        let (answer, _) = receive(&mut out).unwrap();
+        matches!(
+            answer,
+            Message::Fetched {
+                id: 1,
+                response: Some(_)
+            }
+        )
     };
     assert!(ask(Kind::Connect, Method::Delete, ("X-A", "1")));
     assert!(!ask(Kind::Document, Method::Delete, ("X-A", "1")));
@@ -2512,4 +2518,98 @@ fn a_download_behind_a_redirect_to_another_origin_is_offered_on_the_page_of_the_
     );
     assert_eq!(item.origin, store.origin().ascii_serialization());
     assert_eq!((s.address(), s.title.as_str()), (shop.as_str(), "shop"));
+}
+
+#[test]
+fn a_page_fetches_its_own_files_in_parallel_and_can_leave_while_they_wait() {
+    use std::sync::{Arc, Condvar, Mutex};
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", server.local_addr().unwrap());
+    let seen = Arc::new((Mutex::new(Vec::<String>::new()), Condvar::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in server.incoming() {
+            let log = log.clone();
+            std::thread::spawn(move || {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut first, mut line) = (String::new(), String::new());
+                reader.read_line(&mut first).unwrap();
+                while reader.read_line(&mut line).unwrap() > 2 {
+                    line.clear();
+                }
+                let path = first.split(' ').nth(1).unwrap_or_default().to_owned();
+                let count =
+                    |seen: &[String], start| seen.iter().filter(|p| p.starts_with(start)).count();
+                let mut seen = log.0.lock().unwrap();
+                seen.push(path.clone());
+                log.1.notify_all();
+                let body = match path.as_str() {
+                    "/" => {
+                        "<title>0</title><body style='margin:0'>
+                         <a style='display:block;height:40px' href=/next>Next</a>
+                         <img src=/pair1><img src=/pair2><script>
+                         for (const i of document.images) i.onload = () => {
+                             if (++document.title == 2)
+                                 for (let n = 0; n < 4; n++) fetch('/poll' + n);
+                         }</script>"
+                    }
+                    "/next" => "<img src=/last onload='document.title=\"next\"'>",
+                    "/last" => "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'/>",
+                    path if path.starts_with("/pair") => {
+                        // Neither is answered before both are asked for.
+                        let alone = |seen: &mut Vec<String>| count(seen, "/pair") < 2;
+                        let wait = Duration::from_secs(5);
+                        let (_seen, late) = log.1.wait_timeout_while(seen, wait, alone).unwrap();
+                        if late.timed_out() {
+                            return;
+                        }
+                        "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'/>"
+                    }
+                    _ => {
+                        drop(seen);
+                        // A long poll: no answer while the page is there.
+                        let _ = std::io::Read::read(&mut stream, &mut [0]);
+                        return;
+                    }
+                };
+                let answer = page("", body);
+                let kind = if body.starts_with("<svg") {
+                    "image/svg+xml"
+                } else {
+                    "text/html"
+                };
+                let _ = stream.write_all(answer.replacen("text/html", kind, 1).as_bytes());
+            });
+        }
+    });
+    let mut s = broker::Session::new(
+        broker::Source::remote(url.parse().unwrap(), true).unwrap(),
+        history_settings(true),
+    )
+    .unwrap();
+    until(&mut s, "2");
+    let renderer = s.renderer_id();
+    // A long poll holds every network thread of the engine.
+    for _ in 0..200 {
+        if seen
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p.starts_with("/poll"))
+            .count()
+            == 4
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        s.step(lode_ipc::Message::Tick).unwrap();
+    }
+    assert_eq!(seen.0.lock().unwrap().len(), 7);
+    let start = std::time::Instant::now();
+    press(&mut s, 9., 9.);
+    until(&mut s, "next");
+    assert!(start.elapsed() < Duration::from_secs(3));
+    assert_eq!(s.renderer_id(), renderer);
 }

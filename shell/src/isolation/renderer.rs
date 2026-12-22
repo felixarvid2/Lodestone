@@ -21,12 +21,18 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 type Packet = (Message, Vec<u8>);
+/// Status, headers and body.
+type Answer = (u16, Vec<(String, String)>, Vec<u8>);
 enum Out {
-    Load(Message, Vec<u8>, SyncSender<Packet>),
-    /// A [`Message::Foreign`], numbered by the pipe's owner. Its answer comes when it comes.
-    Foreign(Message, SyncSender<Packet>),
+    /// A question about cookies, answered at once.
+    Ask(Message, SyncSender<Packet>),
+    /// A [`Message::Fetch`] or [`Message::Foreign`], numbered by the pipe's owner. Its answer
+    /// comes when it comes.
+    Request(Message, Vec<u8>, SyncSender<Packet>),
     Reply(Packet),
 }
+/// How soon a cancelled request lets its thread go.
+const CANCEL: Duration = Duration::from_millis(50);
 struct Transport {
     out: SyncSender<Out>,
     container: Mutex<Option<(Url, String)>>,
@@ -35,9 +41,48 @@ struct Transport {
     own: Url,
 }
 impl Transport {
+    fn request(
+        &self,
+        message: Message,
+        body: Vec<u8>,
+        cancel: &CancelToken,
+    ) -> Result<Answer, FetchError> {
+        let refused = || FetchError::Network("isolated request denied".into());
+        // A packet over the limits would end this process.
+        message.check(body.len()).map_err(|_| refused())?;
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.out
+            .send(Out::Request(message, body, tx))
+            .map_err(|_| refused())?;
+        let reply = loop {
+            match rx.recv_timeout(CANCEL) {
+                // The page is gone. Its long polls must not keep the engine's few threads.
+                Err(RecvTimeoutError::Timeout) if cancel.is_cancelled() => {
+                    return Err(FetchError::Cancelled);
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                reply => break reply,
+            }
+        };
+        match reply {
+            Ok((
+                Message::Fetched {
+                    response: Some((status, headers)),
+                    ..
+                },
+                body,
+            )) => Ok((status, headers, body)),
+            _ => Err(refused()),
+        }
+    }
     /// A subresource of another origin: no body, no cookies, GET or HEAD. A request with a
     /// preflight (`OPTIONS`) or another method is refused.
-    fn foreign(&self, r: &FetchRequest, kind: Kind) -> Result<Packet, FetchError> {
+    fn foreign(
+        &self,
+        r: &FetchRequest,
+        kind: Kind,
+        cancel: &CancelToken,
+    ) -> Result<Answer, FetchError> {
         let refused = || FetchError::Network("isolated request denied".into());
         let head = match r.method {
             Method::Get => false,
@@ -61,23 +106,10 @@ impl Transport {
                 Some(_) => Sender::Own,
             },
         };
-        if network::foreign(&self.own, &message).is_none() || message.check(0).is_err() {
+        if network::foreign(&self.own, &message).is_none() {
             return Err(refused());
         }
-        let (tx, rx) = mpsc::sync_channel(1);
-        self.out
-            .send(Out::Foreign(message, tx))
-            .map_err(|_| refused())?;
-        match rx.recv() {
-            Ok((
-                Message::Fetched {
-                    response: Some((status, headers)),
-                    ..
-                },
-                body,
-            )) => Ok((Message::Response { status, headers }, body)),
-            _ => Err(refused()),
-        }
+        self.request(message, vec![], cancel)
     }
 }
 
@@ -93,7 +125,7 @@ impl Cookies {
     }
     fn ask(&self, url: &Url, message: Message) -> Vec<Cookie> {
         let (tx, rx) = mpsc::sync_channel(1);
-        if self.out.send(Out::Load(message, vec![], tx)).is_err() {
+        if self.out.send(Out::Ask(message, tx)).is_err() {
             return vec![];
         }
         let Ok((Message::CookieList(list), _)) = rx.recv() else {
@@ -199,10 +231,7 @@ impl Fetcher for Transport {
             Destination::Connect => Kind::Connect,
             _ => return Err(refused()),
         };
-        let answer = |(message, bytes)| {
-            let Message::Response { status, headers } = message else {
-                return Err(refused());
-            };
+        let answer = |(status, headers, bytes)| {
             if cancel.is_cancelled() {
                 return Err(FetchError::Cancelled);
             }
@@ -213,7 +242,7 @@ impl Fetcher for Transport {
             ))
         };
         if r.url.origin() != self.own.origin() && !matches!(kind, Kind::Document | Kind::Frame) {
-            return answer(self.foreign(r, kind)?);
+            return answer(self.foreign(r, kind, cancel)?);
         }
         let method = match r.method {
             Method::Get => lode_ipc::Method::Get,
@@ -231,6 +260,7 @@ impl Fetcher for Transport {
             });
         }
         let message = Message::Fetch {
+            id: 0,
             url: r.url.to_string(),
             kind,
             method,
@@ -245,15 +275,9 @@ impl Fetcher for Transport {
             credentials: r.include_credentials(),
             cookie: None,
         };
-        // A packet over the limits would end this process.
-        message.check(body.len()).map_err(|_| refused())?;
-        let (tx, rx) = mpsc::sync_channel(1);
-        self.out
-            .send(Out::Load(message, body, tx))
-            .map_err(|_| refused())?;
-        let reply = rx.recv();
+        let reply = self.request(message, body, cancel);
         self.cookies.forget();
-        answer(reply.map_err(|_| refused())?)
+        answer(reply?)
     }
 }
 
@@ -833,9 +857,9 @@ impl Page {
     }
 }
 
-/// How long the page runs before the pipe's owner looks for answers from other origins.
+/// How long the page runs before the pipe's owner looks for answers to its requests.
 const PATIENCE: Duration = Duration::from_millis(2);
-/// Requests to other origins that have not been answered.
+/// Requests that have not been answered.
 #[derive(Default)]
 struct Pending {
     last: u32,
@@ -845,16 +869,17 @@ impl Pending {
     fn ask(
         &mut self,
         mut message: Message,
+        body: &[u8],
         tx: SyncSender<Packet>,
         input: &mut impl Read,
         output: &mut impl Write,
     ) -> io::Result<()> {
         self.last = self.last.wrapping_add(1);
-        if let Message::Foreign { id, .. } = &mut message {
+        if let Message::Fetch { id, .. } | Message::Foreign { id, .. } = &mut message {
             *id = self.last;
         }
         self.waiting.insert(self.last, tx);
-        send(&mut *output, &message, &[])?;
+        send(&mut *output, &message, body)?;
         self.settle(receive(input)?).map(drop)
     }
     /// Whether an answer came.
@@ -879,7 +904,7 @@ impl Pending {
                 }
                 Ok(true)
             }
-            _ => Err(io::Error::other("unexpected answer from another origin")),
+            _ => Err(io::Error::other("unexpected answer to a request")),
         }
     }
 }
@@ -951,16 +976,16 @@ pub(super) fn serve() -> io::Result<()> {
         },
         &[],
     )?;
-    let mut foreign = Pending::default();
+    let mut requests = Pending::default();
     loop {
         let command = receive(&mut input)?;
         // What came in since the last command. The page sees it in this one.
-        while foreign.poll(false, &mut input, &mut output)? {}
+        while requests.poll(false, &mut input, &mut output)? {}
         to_view
             .send(command)
             .map_err(|_| io::Error::other("view exited"))?;
         loop {
-            let next = if foreign.waiting.is_empty() {
+            let next = if requests.waiting.is_empty() {
                 replies.recv().map_err(|_| RecvTimeoutError::Disconnected)
             } else {
                 replies.recv_timeout(PATIENCE)
@@ -971,17 +996,17 @@ pub(super) fn serve() -> io::Result<()> {
                 }
                 // The page may be waiting for a blocking script.
                 Err(RecvTimeoutError::Timeout) => {
-                    foreign.poll(true, &mut input, &mut output)?;
+                    requests.poll(true, &mut input, &mut output)?;
                     continue;
                 }
                 Ok(next) => next,
             };
             match next {
-                Out::Foreign(message, tx) => {
-                    foreign.ask(message, tx, &mut input, &mut output)?;
+                Out::Request(message, body, tx) => {
+                    requests.ask(message, &body, tx, &mut input, &mut output)?;
                 }
-                Out::Load(m, body, tx) => {
-                    send(&mut output, &m, &body)?;
+                Out::Ask(m, tx) => {
+                    send(&mut output, &m, &[])?;
                     let _ = tx.send(receive(&mut input)?);
                 }
                 Out::Reply((m, data)) => {
