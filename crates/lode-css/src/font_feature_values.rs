@@ -393,7 +393,7 @@ pub(crate) struct FontVariantShorthand {
 /// numeric keywords share this parser with their longhands
 /// (`font_features::{push_ligature, push_numeric}`).
 pub(crate) fn parse_font_variant_shorthand(toks: &[Token]) -> Option<FontVariantShorthand> {
-    use crate::FontVariantCaps::{self, AllSmallCaps, Normal, SmallCaps};
+    use crate::FontVariantCaps::{self, Normal};
     use crate::FontVariantEmoji;
     use crate::FontVariantPosition;
     let defaults = || FontVariantShorthand {
@@ -409,18 +409,6 @@ pub(crate) fn parse_font_variant_shorthand(toks: &[Token]) -> Option<FontVariant
         let d = defaults();
         match k.to_ascii_lowercase().as_str() {
             "normal" => return Some(d),
-            "small-caps" => {
-                return Some(FontVariantShorthand {
-                    caps: SmallCaps,
-                    ..d
-                });
-            }
-            "all-small-caps" => {
-                return Some(FontVariantShorthand {
-                    caps: AllSmallCaps,
-                    ..d
-                });
-            }
             "none" => {
                 return Some(FontVariantShorthand {
                     ligatures: crate::FontVariantLigatures {
@@ -447,12 +435,8 @@ pub(crate) fn parse_font_variant_shorthand(toks: &[Token]) -> Option<FontVariant
             [Token::Ident(k)] => {
                 let lower = k.to_ascii_lowercase();
                 match lower.as_str() {
-                    "small-caps" | "all-small-caps" => {
-                        let c = if lower == "small-caps" {
-                            SmallCaps
-                        } else {
-                            AllSmallCaps
-                        };
+                    k if FontVariantCaps::keyword(k).is_some() => {
+                        let c = FontVariantCaps::keyword(k)?;
                         if caps.replace(c).is_some() {
                             return None;
                         }

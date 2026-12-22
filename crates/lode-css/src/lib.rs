@@ -1887,17 +1887,35 @@ pub struct TextTransformExtra {
     pub full_size_kana: bool,
 }
 
-/// `font-variant-caps` (CSS Fonts 4 §6.5): `normal | small-caps | all-small-caps`. There is no
+/// `font-variant-caps` (CSS Fonts 4 §6.5). There is no
 /// OpenType `smcp` / `c2sc` support, so the capitals are always synthesized by layout (lowercase
 /// letters are uppercased and drawn at 0.7x the font size; `AllSmallCaps` also shrinks the
 /// uppercase letters). `petite-caps`, `all-petite-caps`, `unicase` and `titling-caps` are
-/// rejected by the parser.
+/// requested as OpenType features without synthesis.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum FontVariantCaps {
     #[default]
     Normal,
     SmallCaps,
     AllSmallCaps,
+    PetiteCaps,
+    AllPetiteCaps,
+    Unicase,
+    TitlingCaps,
+}
+
+impl FontVariantCaps {
+    pub(crate) fn keyword(k: &str) -> Option<Self> {
+        Some(match k {
+            "small-caps" => Self::SmallCaps,
+            "all-small-caps" => Self::AllSmallCaps,
+            "petite-caps" => Self::PetiteCaps,
+            "all-petite-caps" => Self::AllPetiteCaps,
+            "unicase" => Self::Unicase,
+            "titling-caps" => Self::TitlingCaps,
+            _ => return None,
+        })
+    }
 }
 
 /// `word-break` (CSS Text 3 §5.2). `break-word` is the deprecated value that behaves as `normal`
@@ -2599,6 +2617,8 @@ pub enum TextUnderlinePosition {
     /// In vertical writing modes, the underline is aligned on the right side of the text as for
     /// `under`; in horizontal writing modes the value acts as `auto`.
     Right,
+    UnderLeft,
+    UnderRight,
 }
 
 /// One decoration set by an element, with its colour resolved (`currentcolor` is the colour of
@@ -3144,13 +3164,15 @@ pub struct BackgroundRepeat {
     pub y: BackgroundRepeatStyle,
 }
 
-/// One dimension of a `background-size`, computed: non-negative and finite.
+/// One dimension of a `background-size`. Mixed terms are clamped after resolving the percentage.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum BackgroundSizeDim {
     Auto,
     Px(f32),
     /// Of the background positioning area's size on that axis (`50.0` is half).
     Percent(f32),
+    /// Percentage and CSS pixels, resolved against the positioning area.
+    Calc(f32, f32),
 }
 
 /// `background-size` of one layer (CSS Backgrounds 3 §3.9).
@@ -3653,6 +3675,8 @@ pub struct ComputedStyle {
     /// Inherited; applies to table captions.
     pub caption_side: CaptionSide,
     pub table_layout: TableLayout,
+    /// `contain: none | layout`. Not inherited.
+    pub contain_layout: bool,
     /// Not inherited. Auto keeps geometry available for scrolling and search.
     pub content_visibility: ContentVisibility,
     /// `contain-intrinsic-width` (the width axis; `contain-intrinsic-inline-size` maps to it).
@@ -4290,6 +4314,7 @@ impl Default for ComputedStyle {
             border_collapse: BorderCollapse::Separate,
             caption_side: CaptionSide::Top,
             table_layout: TableLayout::Auto,
+            contain_layout: false,
             content_visibility: ContentVisibility::Visible,
             contain_intrinsic_width: ContainIntrinsic::default(),
             contain_intrinsic_height: ContainIntrinsic::default(),
@@ -4573,6 +4598,29 @@ impl ComputedStyle {
         self.will_change
             .iter()
             .any(|f| f.eq_ignore_ascii_case(property))
+    }
+
+    /// Layout containment requires a principal box and excludes non-atomic
+    /// inlines, internal ruby boxes and internal table boxes other than cells.
+    pub fn has_layout_containment(&self) -> bool {
+        self.contain_layout
+            && !matches!(
+                self.display,
+                Display::None
+                    | Display::Contents
+                    | Display::Inline
+                    | Display::Ruby
+                    | Display::RubyBase
+                    | Display::RubyBaseContainer
+                    | Display::RubyText
+                    | Display::RubyTextContainer
+                    | Display::TableColumn
+                    | Display::TableColumnGroup
+                    | Display::TableHeaderGroup
+                    | Display::TableFooterGroup
+                    | Display::TableRowGroup
+                    | Display::TableRow
+            )
     }
 
     /// Whether `will-change` makes the box a stacking context (CSS Will Change 1 §2.1):

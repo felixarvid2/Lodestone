@@ -8,9 +8,7 @@
 //! ([`MAX_AUTO_DIR_VISITS`] nodes per document) so nested `dir=auto` elements cannot make it
 //! quadratic; once the budget is gone elements resolve to `ltr`.
 //!
-//! Deviations from HTML: `input` and `textarea` values are not looked at, and an element's
-//! direction is resolved once at style time, so a `match-parent` `text-align` on a `dir=auto`
-//! element sees the direction it had before resolution.
+//! Deviations from HTML: `input` and `textarea` values are not looked at.
 
 use lode_dom::{Document, ElementData, NodeData, NodeId};
 use unicode_bidi::{BidiClass, bidi_class};

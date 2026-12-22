@@ -832,6 +832,7 @@ fn establishes_bfc(style: &ComputedStyle) -> bool {
     let scrolls = |o| !matches!(o, Overflow::Visible | Overflow::Clip);
     matches!(style.display, Display::FlowRoot | Display::FlowRootListItem)
         || style.float != Float::None
+        || style.has_layout_containment()
         || style.content_visibility != lode_css::ContentVisibility::Visible
         || scrolls(style.overflow_x)
         || scrolls(style.overflow_y)
@@ -1036,6 +1037,7 @@ fn geometry(
         || !style.filter.is_empty()
         || !style.backdrop_filter.is_empty()
         || style.perspective.is_some()
+        || style.has_layout_containment()
         || style.content_visibility != lode_css::ContentVisibility::Visible
         || style.will_change_containing_block();
     g.claims = match flow {

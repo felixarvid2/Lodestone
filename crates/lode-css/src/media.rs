@@ -7,6 +7,7 @@
 //! `light`), `prefers-reduced-motion` (`no-preference`), `hover`/`any-hover` (`hover`) and
 //! `pointer`/`any-pointer` (`fine`), `prefers-contrast` (`no-preference`), `forced-colors`
 //! (`none`), `inverted-colors` (`none`), `dynamic-range` / `video-dynamic-range` (`standard`),
+//! `update` (`fast`), `display-mode` (`browser`), `prefers-reduced-transparency` (`no-preference`),
 //! `color-gamut` (`srgb`), `color` (8 bits per channel), `color-index` (0), `monochrome` (0;
 //! the three of them plain, `min-`/`max-` and range syntax with an `<integer>`) and
 //! `resolution` (the view's device pixel ratio; `dpi`, `dpcm`, `dppx`, `x` and `infinite`,
@@ -96,6 +97,9 @@ enum Feature {
     AnyPointer,
     ColorScheme,
     ReducedMotion,
+    ReducedTransparency,
+    Update,
+    DisplayMode,
     Contrast,
     ForcedColors,
     InvertedColors,
@@ -122,6 +126,9 @@ impl Feature {
             "pointer" => Feature::Pointer,
             "any-pointer" => Feature::AnyPointer,
             "prefers-color-scheme" => Feature::ColorScheme,
+            "prefers-reduced-transparency" => Feature::ReducedTransparency,
+            "update" => Feature::Update,
+            "display-mode" => Feature::DisplayMode,
             "prefers-reduced-motion" => Feature::ReducedMotion,
             "prefers-contrast" => Feature::Contrast,
             "forced-colors" => Feature::ForcedColors,
@@ -169,7 +176,16 @@ impl Feature {
             Feature::Hover | Feature::AnyHover => &["none", "hover"],
             Feature::Pointer | Feature::AnyPointer => &["none", "coarse", "fine"],
             Feature::ColorScheme => &["light", "dark"],
-            Feature::ReducedMotion => &["no-preference", "reduce"],
+            Feature::ReducedMotion | Feature::ReducedTransparency => &["no-preference", "reduce"],
+            Feature::Update => &["none", "slow", "fast"],
+            Feature::DisplayMode => &[
+                "browser",
+                "fullscreen",
+                "standalone",
+                "minimal-ui",
+                "picture-in-picture",
+                "window-controls-overlay",
+            ],
             Feature::Contrast => &["no-preference", "more", "less", "custom"],
             Feature::ForcedColors => &["none", "active"],
             Feature::InvertedColors => &["none", "inverted"],
@@ -185,6 +201,8 @@ impl Feature {
             Feature::Hover | Feature::AnyHover => "hover",
             Feature::Pointer | Feature::AnyPointer => "fine",
             Feature::ColorScheme => "light",
+            Feature::DisplayMode => "browser",
+            Feature::Update => "fast",
             Feature::ForcedColors | Feature::InvertedColors => "none",
             Feature::DynamicRange | Feature::VideoDynamicRange => "standard",
             Feature::ColorGamut => "srgb",
@@ -212,7 +230,7 @@ impl Feature {
                 }
             }
             // `no-preference` is the "off" value of these.
-            Feature::Contrast => Tri::False,
+            Feature::Contrast | Feature::ReducedTransparency => Tri::False,
             Feature::Width | Feature::Height | Feature::InlineSize | Feature::BlockSize => {
                 env.size(self).map_or(Tri::Unknown, |s| Tri::of(s > 0.0))
             }
@@ -333,6 +351,8 @@ enum Operand {
     /// `env(name <integer>* [, fallback]?)` in a size feature: resolved at evaluation time
     /// against the environment of the view (never copied, so not `Copy`).
     Env(Box<EnvOperand>),
+    /// The environment is view-specific, so substitute before evaluating the math.
+    EnvMath(Arc<[Token]>),
     Ratio(f64, f64),
     /// A non-negative `<integer>` (`color`, `color-index`, `monochrome`).
     Int(f64),
@@ -394,12 +414,12 @@ fn eval_compare(f: Feature, op: Cmp, o: &Operand, env: Env) -> Tri {
     match (f, o) {
         (
             Feature::Width | Feature::Height | Feature::InlineSize | Feature::BlockSize,
-            Operand::Env(e),
+            Operand::Env(_) | Operand::EnvMath(_),
         ) => {
             let Some(side) = env.size(f) else {
                 return Tri::Unknown;
             };
-            match eval_env_length(e, env, 0) {
+            match eval_length_operand(o, env, 0) {
                 Some(v) => Tri::of(op.holds(f64::from(side), v)),
                 None => Tri::Unknown,
             }
@@ -468,6 +488,30 @@ fn eval_env_length(e: &EnvOperand, env: Env, depth: usize) -> Option<f64> {
     }
 }
 
+/// A fallback is a slice of the prelude, visited only when the name is
+/// unknown. Each call consumes its full input span and emits at most that
+/// many tokens, so the existing prelude and nesting limits still apply.
+fn expand_env(mut t: &[Token], env: Env, depth: usize, out: &mut Vec<Token>) -> Option<()> {
+    while let Some(tok) = t.first() {
+        if matches!(tok, Token::Function(n) if n.eq_ignore_ascii_case("env")) {
+            if depth >= MAX_ENV_DEPTH {
+                return None;
+            }
+            let (name, indices, fallback, end) = crate::env::parse_env_call(t)?;
+            if let Some(px) = env.env_var(&name, indices) {
+                out.push(crate::env::px_token(px));
+            } else {
+                expand_env(fallback?, env, depth + 1, out)?;
+            }
+            t = &t[end..];
+        } else {
+            out.push(tok.clone());
+            t = &t[1..];
+        }
+    }
+    Some(())
+}
+
 fn eval_length_operand(o: &Operand, env: Env, depth: usize) -> Option<f64> {
     match o {
         Operand::Dim(l) => {
@@ -479,6 +523,17 @@ fn eval_length_operand(o: &Operand, env: Env, depth: usize) -> Option<f64> {
             v.is_finite().then_some(v)
         }
         Operand::Env(e) => eval_env_length(e, env, depth),
+        Operand::EnvMath(t) => {
+            let mut expanded = Vec::with_capacity(t.len());
+            expand_env(t, env, depth, &mut expanded)?;
+            let CalcValue::Dim(c) = parse_math(&expanded)? else {
+                return None;
+            };
+            if !c.is_plain() || c.has_percent() {
+                return None;
+            }
+            eval_length_operand(&Operand::Calc(c.value), env, depth)
+        }
         _ => None,
     }
 }
@@ -790,6 +845,13 @@ fn parse_operand_at(feature: Feature, t: &[Token], depth: usize) -> Option<Opera
                 return parse_env_operand(feature, t, depth);
             }
             match t {
+                [Token::Function(_), ..]
+                    if t.iter().any(
+                        |tok| matches!(tok, Token::Function(n) if n.eq_ignore_ascii_case("env")),
+                    ) =>
+                {
+                    Some(Operand::EnvMath(t.into()))
+                }
                 [Token::Function(_), ..] => match parse_math(t)? {
                     CalcValue::Dim(c) if c.is_plain() && !c.has_percent() => {
                         Some(Operand::Calc(c.value))
@@ -1053,6 +1115,26 @@ mod tests {
         assert!(!m("(min-aspect-ratio: 1/0)", d()));
         assert!(!m("(orientation: sideways)", d()));
         assert!(!m("(min-orientation: portrait)", d()));
+    }
+
+    #[test]
+    fn desktop_display_features() {
+        for (feature, current, other, boolean) in [
+            ("update", "fast", "slow", true),
+            ("display-mode", "browser", "standalone", true),
+            (
+                "prefers-reduced-transparency",
+                "no-preference",
+                "reduce",
+                false,
+            ),
+        ] {
+            assert_eq!(m(&format!("({feature})"), d()), boolean);
+            assert!(m(&format!("({feature}: {current})"), d()));
+            assert!(!m(&format!("({feature}: {other})"), d()));
+            assert!(m(&format!("not ({feature}: {other})"), d()));
+            assert!(!m(&format!("(min-{feature}: {current})"), d()));
+        }
     }
 
     #[test]

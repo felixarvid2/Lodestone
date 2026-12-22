@@ -371,7 +371,7 @@ fn env_fallback_in_media_queries() {
         &env
     ));
     // Undefined without a valid fallback, indices, empty fallback, negative fallback and
-    // `env()` inside `calc()` are invalid (the query does not match).
+    // trailing tokens are invalid (the query does not match).
     assert!(!matches("(min-width: env(titlebar-area-x))", &zero));
     assert!(!matches("(min-width: env(safe-area-inset-left 1))", &zero));
     assert!(!matches("(min-width: env(titlebar-area-x,))", &zero));
@@ -381,7 +381,7 @@ fn env_fallback_in_media_queries() {
         "(min-width: env(safe-area-inset-top, 100px) + 1px)",
         &zero
     ));
-    assert!(!matches(
+    assert!(matches(
         "(min-width: calc(env(safe-area-inset-top, 100px) + 10px))",
         &zero
     ));
@@ -549,4 +549,37 @@ fn media_query_env_is_bounded() {
     // A very long query is over the prelude token cap: never matches.
     let huge = format!("({}) and (min-width: 1px)", "a: b;".repeat(2000));
     assert!(!matches(&huge, &Environment::default()));
+}
+
+#[test]
+fn media_math_reuses_the_query_when_insets_change() {
+    let q =
+        MediaCondition::parse("(width >= calc(env(missing, env(safe-area-inset-left)) + 20px))");
+    let vp = Viewport {
+        width: 500.0,
+        height: 400.0,
+        device_pixel_ratio: 1.0,
+    };
+    for (left, expected) in [(480.0, true), (481.0, false), (0.0, true)] {
+        assert_eq!(
+            q.matches_with_environment(
+                vp,
+                &Environment {
+                    safe_area_inset_left: left,
+                    ..Environment::default()
+                }
+            ),
+            expected
+        );
+    }
+    for bad in [
+        "env(missing)",
+        "env(missing, 1%)",
+        "env(safe-area-inset-left 2)",
+    ] {
+        assert!(!matches(
+            &format!("(min-width: calc({bad} + 1px))"),
+            &Environment::default()
+        ));
+    }
 }

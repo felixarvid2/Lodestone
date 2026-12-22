@@ -1511,35 +1511,36 @@ impl<T: TextSystem> InlineContext<'_, T> {
             ),
         }
     }
+}
 
-    /// The decoration lines of one fragment with font `f` on `baseline`, whole px, `width`
+impl<T: TextSystem> InkCache<'_, T> {
+    /// The decoration lines of one fragment with a given font on `baseline`, whole px, `width`
     /// wide, shaped at `ink_size`. Where `text-decoration-skip-ink` asks for it, a line is cut
     /// around the ink of `glyphs` that crosses it.
     ///
-    /// In a vertical writing mode (`self.vertical`) the layout is transposed (see
+    /// In a vertical writing mode (`vertical`) the layout is transposed (see
     /// [`crate::vertical`]): the transposed top side maps to the physical right (the line-over
     /// side) and the transposed bottom side to the physical left (the line-under side) in both
     /// `vertical-rl` and `vertical-lr` (CSS Writing Modes 4 §6.4). So the overline is on the
     /// right and the underline on the left by default. `text-underline-position: left | right`
     /// picks the physical side of the underline, aligned as for `under`, and when it puts the
     /// underline on the over side the overline moves to the under side.
-    fn decoration_lines(
+    pub(crate) fn decoration_lines(
         &mut self,
         decorations: &[TextDecoration],
-        f: ItemFont,
+        (font, size): (FontId, f32),
         baseline: f32,
         glyphs: &[ShapedGlyph],
-        ink_size: f32,
-        width: f32,
+        (ink_size, width): (f32, f32),
+        vertical: Option<lode_css::WritingMode>,
     ) -> Vec<DecorationLine> {
         if decorations.is_empty() || width.is_nan() || width <= 0.0 {
             return Vec::new();
         }
-        let dm = self.text.decoration_metrics(f.font, f.size);
-        let fm = self.text.metrics(f.font, f.size);
+        let dm = self.text.decoration_metrics(font, size);
+        let fm = self.text.metrics(font, size);
         let ascent = finite(fm.ascent);
         let descent = finite(fm.descent);
-        let vertical = self.vertical;
         let mut out = Vec::new();
         for d in decorations {
             // `auto` and `from-font` use the font's metric of the kind of line; lengths are
@@ -1550,7 +1551,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                         font_thickness
                     }
                     TextDecorationThickness::Px(v) => v,
-                    TextDecorationThickness::Em(v) => v * f.size,
+                    TextDecorationThickness::Em(v) => v * size,
                 };
                 finite(thickness.round()).clamp(1.0, MAX_DECORATION_THICKNESS)
             };
@@ -1570,13 +1571,18 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 let given = match d.underline_offset {
                     TextUnderlineOffset::Auto => None,
                     TextUnderlineOffset::Px(v) => Some(v),
-                    TextUnderlineOffset::Em(v) => Some(v * f.size),
+                    TextUnderlineOffset::Em(v) => Some(v * size),
                 };
                 let given =
                     given.map(|v| finite(v).clamp(-MAX_UNDERLINE_OFFSET, MAX_UNDERLINE_OFFSET));
                 let top = match vertical {
                     None => {
-                        let under = d.underline_position == TextUnderlinePosition::Under;
+                        let under = matches!(
+                            d.underline_position,
+                            TextUnderlinePosition::Under
+                                | TextUnderlinePosition::UnderLeft
+                                | TextUnderlinePosition::UnderRight
+                        );
                         match (under, given) {
                             (false, None) => baseline + finite(dm.underline_offset),
                             (false, Some(v)) => baseline + v,
@@ -1589,7 +1595,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                         // Physical right is the transposed top (the over side), physical left
                         // the bottom (the under side): `auto` and `under` stay on the under
                         // side, `left` and `right` pick the physical side.
-                        let side_right = d.underline_position == P::Right;
+                        let side_right = matches!(d.underline_position, P::Right | P::UnderRight);
                         // `under`, `left` and `right` align against the text edge; `auto`
                         // measures a given offset from the baseline.
                         let edge = d.underline_position != P::Auto;
@@ -1616,7 +1622,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     &mut out,
                     d.skip_ink,
                     line(DecorationKind::Underline, top, dm.underline_thickness),
-                    &mut self.ink,
+                    self,
                     baseline,
                     glyphs,
                     ink_size,
@@ -1630,7 +1636,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                         // The over side is the right (the transposed top) in both vertical
                         // modes; an underline forced to the right (`right`) is on the over
                         // side, so the overline moves to the under side (the left).
-                        let on_right = d.underline_position != P::Right;
+                        let on_right = !matches!(d.underline_position, P::Right | P::UnderRight);
                         if on_right {
                             baseline - ascent
                         } else {
@@ -1642,7 +1648,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     &mut out,
                     d.skip_ink,
                     line(DecorationKind::Overline, top, dm.underline_thickness),
-                    &mut self.ink,
+                    self,
                     baseline,
                     glyphs,
                     ink_size,
@@ -1654,7 +1660,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     &mut out,
                     d.skip_ink,
                     line(DecorationKind::LineThrough, top, dm.strikeout_thickness),
-                    &mut self.ink,
+                    self,
                     baseline,
                     glyphs,
                     ink_size,
@@ -1663,7 +1669,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }
         out
     }
+}
 
+impl<T: TextSystem> InlineContext<'_, T> {
     /// Lays out paragraph `index` of the paragraphs of the context (the index picks the paragraph
     /// of a `pretty` trial's forced break, see [`Self::force_break`]); `after_break` is true
     /// when the paragraph starts after a forced break (`text-indent: each-line`).
@@ -1743,7 +1751,30 @@ impl<T: TextSystem> InlineContext<'_, T> {
             // `box-decoration-break: clone`: a break here ends the fragments of the elements
             // still open, which then get their own end edges.
             let reserve = self.clone_end_edges(&stack, clone_end, &segment, &mut extra);
-            let fits = line_width + body + hyphen + reserve <= avail + FIT_EPSILON;
+            let needed = line_width + body + hyphen + reserve;
+            // Do not wrap the last word just because its closing punctuation
+            // crosses the edge. Reuse the cluster checks from alignment. Only
+            // the final segment is inspected, never rescan every partial line.
+            let fits = needed <= avail + FIT_EPSILON
+                || (end == p.text.len()
+                    && !p.forced_end
+                    && !self.rtl
+                    && self.bidi.is_none()
+                    && reserve == 0.0
+                    && hyphen == 0.0
+                    && self.block.hanging_punctuation.last
+                    && needed
+                        <= avail
+                            + FIT_EPSILON
+                            + hanging_widths(
+                                self.block.hanging_punctuation,
+                                &p.text,
+                                &segment,
+                                false,
+                                true,
+                                true,
+                            )
+                            .1);
             if !line.is_empty() && !all_hang && !fits {
                 // The line breaks at the cut before this one: `text-wrap: pretty` moves that
                 // break there (`None` at the start of a paragraph).
@@ -2383,6 +2414,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             && !has_border
             && outline.is_none()
             && !tracked
+            && !hit_padding(s, self.width)
         {
             return None;
         }
@@ -2650,6 +2682,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 && b.gradients.is_none()
                 && !has_border
                 && b.outline.is_none()
+                && !hit_padding(s, self.width)
             {
                 silent[i] = true;
             }
@@ -3130,8 +3163,14 @@ impl<T: TextSystem> InlineContext<'_, T> {
             } else {
                 f.size
             };
-            let decorations =
-                self.decoration_lines(&style.text_decorations, f, base, &glyphs, ink_size, width);
+            let decorations = self.ink.decoration_lines(
+                &style.text_decorations,
+                (f.font, f.size),
+                base,
+                &glyphs,
+                (ink_size, width),
+                self.vertical,
+            );
             let text = text.get(para);
             let emphasis = match self.vertical {
                 None => crate::emphasis::marks(
@@ -3415,6 +3454,17 @@ impl<T: TextSystem> InlineContext<'_, T> {
         self.refresh_range();
         carried
     }
+}
+
+/// Text hit regions exclude padding. Keep the inline fragment for the extra
+/// target area even if the element has no background or border.
+fn hit_padding(s: &ComputedStyle, width: f32) -> bool {
+    let p = &s.padding;
+    s.pointer_events == lode_css::PointerEvents::Auto
+        && s.visibility == lode_css::Visibility::Visible
+        && [&p.left, &p.right, &p.top, &p.bottom]
+            .iter()
+            .any(|v| resolve_lp(v, width) > 0.0)
 }
 
 /// The outline an inline element paints around each fragment, if it has a visible one.
@@ -3831,13 +3881,13 @@ fn shape_key(
 /// Outline extraction (including synthetic bold) can dominate long, underlined runs.
 /// Keep only pen-relative bounds, never outlines or the position of a particular glyph.
 /// The text system and its font ids are fixed for the lifetime of this inline layout.
-struct InkCache<'a, T> {
+pub(crate) struct InkCache<'a, T> {
     text: &'a T,
     bounds: HashMap<(FontId, u16, u32), Option<InkBox>>,
 }
 
 impl<'a, T: TextSystem> InkCache<'a, T> {
-    fn new(text: &'a T) -> Self {
+    pub(crate) fn new(text: &'a T) -> Self {
         Self {
             text,
             bounds: HashMap::new(),
@@ -4244,8 +4294,8 @@ fn char_advance(p: &Piece, at: usize, len: usize) -> Option<f32> {
 /// and `last_line` tell which lines the `first` and `last` values apply to; `overflows` is
 /// whether the line is wider than its box, which is when `allow-end` hangs a stop or comma.
 ///
-/// Deviations: the hanging character still counts towards where a line breaks (only alignment,
-/// justification and the position of the line use the narrower content); `first` and `last`
+/// Only the final segment of a left-to-right paragraph discounts a closing character
+/// during line fitting. The `first` and `last` keywords
 /// apply to the first and last line of the block, not of each element; right-to-left and bidi
 /// lines hang nothing.
 fn hanging_widths(
@@ -4312,7 +4362,8 @@ fn hanging_widths(
 /// Distributes the free space of a line `avail` px wide equally over its justification
 /// opportunities by widening the glyph advance of each slot (the last glyph of the cluster).
 /// Does nothing when the line overflows, is full, has no opportunity or `text-justify: none`,
-/// and skips hanging spaces. `text-justify: inter-word` (and `auto`) uses word separators;
+/// and skips hanging spaces. `auto` chooses inter-character spacing for unspaced CJK
+/// lines and inter-word spacing elsewhere. `inter-word` uses word separators.
 /// `inter-character` uses the gaps between grapheme clusters (the shaper's clusters, so not
 /// inside a cluster or ligature) and between inline text pieces.
 fn justify(pieces: &mut [Piece], para: &str, avail: f32, mode: TextJustify, line_bidi: bool) {
@@ -4332,7 +4383,15 @@ fn justify(pieces: &mut [Piece], para: &str, avail: f32, mode: TextJustify, line
             bidi::visual_order(&levels)
         });
     let order = order.as_deref();
-    let count = if mode == TextJustify::InterCharacter {
+    // On lines without word spaces use the existing cluster-aware path
+    // for CJK. Never fall back to letter spacing on a single Latin word.
+    let between_clusters = mode == TextJustify::InterCharacter
+        || (mode == TextJustify::Auto
+            && !pieces.iter().any(|p| p.text.get(para).contains(' '))
+            && pieces
+                .iter()
+                .any(|p| p.text.get(para).chars().any(is_autospace_ideograph)));
+    let count = if between_clusters {
         count_inter_character(pieces, para, order)
     } else {
         let mut count = 0usize;
@@ -4351,7 +4410,7 @@ fn justify(pieces: &mut [Piece], para: &str, avail: f32, mode: TextJustify, line
         return;
     }
     let extra = finite(free / count as f32);
-    if mode == TextJustify::InterCharacter {
+    if between_clusters {
         apply_inter_character(pieces, para, order, extra);
         return;
     }

@@ -216,6 +216,7 @@ pub(crate) enum Prop {
     BorderSpacing,
     BorderCollapse,
     CaptionSide,
+    Contain,
     ContentVisibility,
     ContainIntrinsicWidth,
     ContainIntrinsicHeight,
@@ -514,6 +515,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::BorderSpacing,
     Prop::BorderCollapse,
     Prop::CaptionSide,
+    Prop::Contain,
     Prop::ContentVisibility,
     Prop::ContainIntrinsicWidth,
     Prop::ContainIntrinsicHeight,
@@ -1145,7 +1147,7 @@ pub(crate) enum Value {
     ZIndex(Option<i32>),
     Overflow(Overflow),
     /// `overflow-clip-margin`: the visual box and a non-negative length.
-    OverflowClipMargin(OverflowClipBox, Length),
+    OverflowClipMargin(OverflowClipBox, Lp),
     TextTransform(TextTransform, TextTransformExtra),
     /// `box-shadow`: empty for `none`, at most [`MAX_BOX_SHADOWS`] entries.
     BoxShadow(Vec<ShadowSpec>),
@@ -1155,6 +1157,7 @@ pub(crate) enum Value {
     WordBreak(WordBreak),
     BorderCollapse(BorderCollapse),
     CaptionSide(CaptionSide),
+    ContainLayout(bool),
     ContentVisibility(crate::ContentVisibility),
     TableLayout(TableLayout),
     EmptyCells(EmptyCells),
@@ -2504,6 +2507,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "border-spacing" => vec![Prop::BorderSpacing],
         "border-collapse" => vec![Prop::BorderCollapse],
         "caption-side" => vec![Prop::CaptionSide],
+        "contain" => vec![Prop::Contain],
         "content-visibility" => vec![Prop::ContentVisibility],
         "contain-intrinsic-width" => vec![Prop::ContainIntrinsicWidth],
         "contain-intrinsic-height" => vec![Prop::ContainIntrinsicHeight],
@@ -4925,32 +4929,27 @@ fn overflow_keyword(tok: &Token) -> Option<Overflow> {
 }
 
 /// `overflow-clip-margin`: `<visual-box> || <length [0,∞]>` (at most one of each, any order,
-/// at least one). Negative lengths and `calc()` are invalid.
-fn parse_overflow_clip_margin(toks: &[Token]) -> Option<(OverflowClipBox, Length)> {
-    if toks.is_empty() || toks.len() > 2 {
-        return None;
-    }
-    let (mut b, mut l) = (None, None);
-    for t in toks {
-        let key = if let Token::Ident(_) = t { kw(t) } else { None };
-        match key.as_deref() {
-            Some("content-box") if b.is_none() => b = Some(OverflowClipBox::ContentBox),
-            Some("padding-box") if b.is_none() => b = Some(OverflowClipBox::PaddingBox),
-            Some("border-box") if b.is_none() => b = Some(OverflowClipBox::BorderBox),
-            Some(_) => return None,
-            None if l.is_none() => {
-                let len = parse_length(t)?;
-                if matches!(len, Length::Px(v) | Length::Em(v) | Length::Rem(v) | Length::Vw(v)
-                    | Length::Vh(v) | Length::Vmin(v) | Length::Vmax(v) if v < 0.0)
-                {
-                    return None;
-                }
-                l = Some(len);
-            }
-            None => return None,
-        }
-    }
-    Some((b.unwrap_or_default(), l.unwrap_or(Length::Px(0.0))))
+/// at least one). A negative literal is invalid, math is clamped at computed-value time.
+fn parse_overflow_clip_margin(toks: &[Token]) -> Option<(OverflowClipBox, Lp)> {
+    let visual_box = |t: &Token| match kw(t)?.as_str() {
+        "content-box" => Some(OverflowClipBox::ContentBox),
+        "padding-box" => Some(OverflowClipBox::PaddingBox),
+        "border-box" => Some(OverflowClipBox::BorderBox),
+        _ => None,
+    };
+    let (b, rest) = if let Some(b) = visual_box(toks.first()?) {
+        (b, &toks[1..])
+    } else if let Some(b) = visual_box(toks.last()?) {
+        (b, &toks[..toks.len() - 1])
+    } else {
+        (OverflowClipBox::default(), toks)
+    };
+    let len = if rest.is_empty() {
+        Lp::Len(Length::Px(0.0))
+    } else {
+        parse_length_only(rest, false)?
+    };
+    Some((b, len))
 }
 
 /// `color-scheme: normal | [light | dark]+ && only?` (CSS Color Adjust 1 §2.1): `normal` alone,
@@ -5906,9 +5905,7 @@ fn parse_specified(
         "font-variant-caps" => {
             let c = match kw(one()?)?.as_str() {
                 "normal" => FontVariantCaps::Normal,
-                "small-caps" => FontVariantCaps::SmallCaps,
-                "all-small-caps" => FontVariantCaps::AllSmallCaps,
-                _ => return None,
+                k => FontVariantCaps::keyword(k)?,
             };
             spec(out, Prop::FontVariantCaps, Value::FontVariantCaps(c));
         }
@@ -6839,6 +6836,14 @@ fn parse_specified(
                 Value::ContainIntrinsic(h.0, h.1),
             );
         }
+        "contain" => {
+            let layout = match kw(one()?)?.as_str() {
+                "none" => false,
+                "layout" => true,
+                _ => return None,
+            };
+            spec(out, Prop::Contain, Value::ContainLayout(layout));
+        }
         "content-visibility" => {
             let v = match kw(one()?)?.as_str() {
                 "visible" => crate::ContentVisibility::Visible,
@@ -7050,12 +7055,23 @@ fn parse_specified(
         "text-underline-position" => spec(
             out,
             Prop::TextUnderlinePosition,
-            Value::TextUnderlinePosition(match kw(one()?)?.as_str() {
-                "auto" => crate::TextUnderlinePosition::Auto,
-                "under" => crate::TextUnderlinePosition::Under,
-                "left" => crate::TextUnderlinePosition::Left,
-                "right" => crate::TextUnderlinePosition::Right,
-                _ => return None,
+            Value::TextUnderlinePosition({
+                use crate::TextUnderlinePosition::*;
+                match toks {
+                    [a] => match kw(a)?.as_str() {
+                        "auto" => Auto,
+                        "under" => Under,
+                        "left" => Left,
+                        "right" => Right,
+                        _ => return None,
+                    },
+                    [a, b] => match (kw(a)?.as_str(), kw(b)?.as_str()) {
+                        ("under", "left") | ("left", "under") => UnderLeft,
+                        ("under", "right") | ("right", "under") => UnderRight,
+                        _ => return None,
+                    },
+                    _ => return None,
+                }
             }),
         ),
         "text-emphasis-style" => spec(

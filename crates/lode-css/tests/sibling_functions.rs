@@ -155,11 +155,13 @@ fn sibling_functions_update_on_sibling_insertion_and_removal_with_restyle() {
     let body = el(&mut d, html, "body", &[]);
     let list = el(&mut d, body, "div", &[("id", "list")]);
     let a = el(&mut d, list, "div", &[]);
+    let space = d.create_text(" ");
+    d.append_child(list, space).unwrap();
     let b = el(&mut d, list, "div", &[]);
     let c = el(&mut d, list, "div", &[]);
     d.enable_mutation_log();
     let sheet = parse_stylesheet(
-        "#list > div { display: block; width: calc(sibling-index() * 10px); \
+        "#list::before, #list::after { content: 'generated' } #list > div { display: block; width: calc(sibling-index() * 10px); \
          height: calc(sibling-count() * 1px); }",
         Origin::Author,
     );

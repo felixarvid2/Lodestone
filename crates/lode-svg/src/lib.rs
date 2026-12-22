@@ -202,7 +202,7 @@ impl<'a> Scene<'a> {
     }
     fn draw(&mut self, pix: &mut Pixmap, p: Path, style: &Style<'a>, sp: Space) -> Option<()> {
         self.work(&p, sp, (pix.width(), pix.height()))?;
-        for key in ["fill", "stroke"] {
+        for key in style.paint_order() {
             if key == "fill"
                 && let Some(&pattern) = fragment(style.get(key))
                     .and_then(|k| self.ids.get(k))

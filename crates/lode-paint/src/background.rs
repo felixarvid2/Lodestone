@@ -94,6 +94,7 @@ pub(crate) fn place_image(
         BackgroundSizeDim::Auto => of,
         BackgroundSizeDim::Px(v) => v,
         BackgroundSizeDim::Percent(p) => of * p / 100.0,
+        BackgroundSizeDim::Calc(p, x) => (of * p / 100.0 + x).max(0.0),
     };
     let (w, h) = match (size, intrinsic) {
         (BackgroundSize::Cover | BackgroundSize::Contain, None) => (area.width, area.height),

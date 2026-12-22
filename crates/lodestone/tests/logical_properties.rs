@@ -148,3 +148,19 @@ fn ua_list_padding_follows_direction() {
     let f = render(&format!("<div dir=rtl><ul>{li}</ul></div>"));
     assert_eq!(bounds(&f, [255, 0, 0]).map(|b| (b.0, b.1)), Some((0, 359)));
 }
+
+#[test]
+fn auto_direction_maps_logical_edges_before_layout() {
+    // The first strong character follows neutral digits. The parent's
+    // direction cannot be used to resolve padding on the label.
+    let pair = |dir: &str, rule: &str| {
+        render(&format!(
+            "<div dir='{dir}' style='padding-inline-start:24px;{rule}'>123 مرحبا Sverige
+        <div class=r style='height:10px'></div></div>"
+        ))
+        .rgba
+    };
+    assert_eq!(pair("auto", ""), pair("rtl", ""));
+    assert_eq!(pair("auto", "direction:ltr"), pair("ltr", ""));
+    assert_ne!(pair("rtl", ""), pair("ltr", ""));
+}

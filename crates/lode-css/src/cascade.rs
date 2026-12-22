@@ -2174,13 +2174,18 @@ fn resolve_border_width(v: &Lp, ctx: &Ctx) -> f32 {
     }
 }
 
-/// `-webkit-text-stroke-width`: a non-negative length in px, clamped to the painted cap.
-fn resolve_text_stroke_width(v: &Lp, ctx: &Ctx) -> f32 {
-    let px = match v {
+/// For properties whose grammar excludes percentages, even in math.
+fn resolve_pure_length(v: &Lp, ctx: &Ctx) -> f32 {
+    match v {
         Lp::Len(l) => l.resolve(ctx),
         Lp::Percent(_) => 0.0,
         Lp::Calc(c) => calc_px(c, ctx, 0.0),
-    };
+    }
+}
+
+/// `-webkit-text-stroke-width`: a non-negative length in px, clamped to the painted cap.
+fn resolve_text_stroke_width(v: &Lp, ctx: &Ctx) -> f32 {
+    let px = resolve_pure_length(v, ctx);
     clamp_to(px, 0.0, crate::MAX_TEXT_STROKE_WIDTH)
 }
 
@@ -3236,6 +3241,11 @@ fn compute_element_into(
         Act::Value(Value::CaptionSide(v)) => *v,
         Act::Value(_) => parent.caption_side,
     };
+    s.contain_layout = match act(cascaded, Prop::Contain) {
+        Act::Inherit => parent.contain_layout,
+        Act::Value(Value::ContainLayout(v)) => *v,
+        _ => false,
+    };
     s.content_visibility = match act(cascaded, Prop::ContentVisibility) {
         Act::Inherit => parent.content_visibility,
         Act::Value(Value::ContentVisibility(v)) => *v,
@@ -3763,7 +3773,9 @@ fn compute_element_into(
     );
     (s.overflow_clip_box, s.overflow_clip_margin) = match act(cascaded, Prop::OverflowClipMargin) {
         Act::Inherit => (parent.overflow_clip_box, parent.overflow_clip_margin),
-        Act::Value(Value::OverflowClipMargin(b, l)) => (*b, clamp_non_negative(l.resolve(&ctx))),
+        Act::Value(Value::OverflowClipMargin(b, l)) => {
+            (*b, clamp_non_negative(resolve_pure_length(l, &ctx)))
+        }
         _ => (OverflowClipBox::PaddingBox, 0.0),
     };
     for (side, prop) in [
@@ -5118,48 +5130,12 @@ fn cascade_declarations(
     applicable.sort_by_key(|a| a.0);
     let mut winners: [Option<&DeclKind>; PROP_COUNT] = [None; PROP_COUNT];
     let mut custom: Vec<(&Arc<str>, &CustomValue)> = Vec::new();
-    // Logical properties (`margin-inline-start`, ...) depend on the element's `writing-mode`
-    // and `direction`, which are themselves cascaded values. Each is taken from its winning
-    // declaration of this same set of rules (no logical property sets either, so there is no
-    // cycle) and otherwise inherited from the parent. One that is `inherit`/`unset` is the
-    // parent's; `initial` is `horizontal-tb` / `ltr`; one set with `var()` is not known yet
-    // and counts as the parent's. `dir=auto` is resolved from the text after the cascade, so
-    // on such an element logical properties see the direction the element would have without
-    // it.
-    let flow = if applicable
+    // When logical properties occur, resolve their axes before mapping any
+    // competing physical declarations. The properties needed to compute
+    // registered variables and the axes are themselves never logical.
+    let logical = applicable
         .iter()
-        .any(|(_, d, _)| matches!(d.kind, DeclKind::Logical(_)))
-    {
-        let dir = applicable
-            .iter()
-            .rev()
-            .find_map(|(_, d, _)| match &d.kind {
-                DeclKind::Longhand(Prop::Direction, v) => Some(match v {
-                    DeclValue::Specified(Value::Direction(d)) => *d,
-                    DeclValue::Initial => Direction::Ltr,
-                    _ => env.parent.direction,
-                }),
-                DeclKind::Pending(Prop::Direction, _) => Some(env.parent.direction),
-                _ => None,
-            })
-            .unwrap_or(env.parent.direction);
-        let mode = applicable
-            .iter()
-            .rev()
-            .find_map(|(_, d, _)| match &d.kind {
-                DeclKind::Longhand(Prop::WritingMode, v) => Some(match v {
-                    DeclValue::Specified(Value::WritingMode(m)) => *m,
-                    DeclValue::Initial => WritingMode::HorizontalTb,
-                    _ => env.parent.writing_mode,
-                }),
-                DeclKind::Pending(Prop::WritingMode, _) => Some(env.parent.writing_mode),
-                _ => None,
-            })
-            .unwrap_or(env.parent.writing_mode);
-        Some(crate::logical::flow_index(mode, dir))
-    } else {
-        None
-    };
+        .any(|(_, d, _)| matches!(d.kind, DeclKind::Logical(_)));
     // `revert` / `revert-layer` need the declarations that lost, so a per-longhand history is
     // kept (in cascade order) only when some declaration uses them.
     let any_revert = applicable.iter().any(|(_, d, _)| has_rollback(&d.kind));
@@ -5174,52 +5150,66 @@ fn cascade_declarations(
     let mut important = Priority::default();
     let mut protected = std::collections::HashSet::new();
     let mut hint_winners = [false; PROP_COUNT];
-    for (key, d, lo) in &applicable {
-        let kind = match &d.kind {
-            DeclKind::Logical(flows) => match flow {
-                Some(i) => &flows[i],
-                None => continue,
-            },
-            k => k,
-        };
-        match kind {
-            DeclKind::Longhand(p, _) | DeclKind::Pending(p, _) => {
-                let mut won = Some(kind);
-                let mut from_hint = is_hint(key);
-                if any_revert {
-                    let pos = history_pos(key, *lo);
-                    let hist = &mut history[*p as usize];
-                    if let DeclKind::Longhand(_, v @ (DeclValue::Revert | DeclValue::RevertLayer)) =
-                        kind
-                    {
-                        match roll_back(hist, pos, matches!(v, DeclValue::Revert), &mut steps) {
-                            Some((w, h)) => {
-                                won = Some(w);
-                                from_hint = h;
-                            }
-                            None => {
-                                won = None;
-                                from_hint = false;
-                            }
-                        }
-                    }
-                    hist.push((pos, won, from_hint));
-                }
-                if d.important && !important.props.contains(p) {
-                    important.props.push(*p);
-                }
-                winners[*p as usize] = won;
-                hint_winners[*p as usize] = from_hint;
+    for (_, d, _) in &applicable {
+        if let DeclKind::Custom(name, v) = &d.kind {
+            if d.important && env.samples.is_some() {
+                protected.insert(name.as_ref());
             }
-            DeclKind::Custom(name, v) => {
-                if d.important && env.samples.is_some() {
-                    protected.insert(name.as_ref());
-                }
-                custom.push((name, v));
-            }
-            DeclKind::Logical(_) => {}
+            custom.push((name, v));
         }
     }
+    let mut choose = |flow: Option<usize>, winners: &mut [Option<_>], important: &mut Priority| {
+        for (key, d, lo) in &applicable {
+            let kind = match &d.kind {
+                DeclKind::Logical(flows) => match flow {
+                    Some(i) => &flows[i],
+                    None => continue,
+                },
+                k => k,
+            };
+            match kind {
+                DeclKind::Longhand(p, _) | DeclKind::Pending(p, _) => {
+                    let early = matches!(
+                        p,
+                        Prop::Direction | Prop::WritingMode | Prop::MathDepth | Prop::FontSize
+                    );
+                    if logical && early != flow.is_none() {
+                        continue;
+                    }
+                    let mut won = Some(kind);
+                    let mut from_hint = is_hint(key);
+                    if any_revert {
+                        let pos = history_pos(key, *lo);
+                        let hist = &mut history[*p as usize];
+                        if let DeclKind::Longhand(
+                            _,
+                            v @ (DeclValue::Revert | DeclValue::RevertLayer),
+                        ) = kind
+                        {
+                            match roll_back(hist, pos, matches!(v, DeclValue::Revert), &mut steps) {
+                                Some((w, h)) => {
+                                    won = Some(w);
+                                    from_hint = h;
+                                }
+                                None => {
+                                    won = None;
+                                    from_hint = false;
+                                }
+                            }
+                        }
+                        hist.push((pos, won, from_hint));
+                    }
+                    if d.important && !important.props.contains(p) {
+                        important.props.push(*p);
+                    }
+                    winners[*p as usize] = won;
+                    hint_winners[*p as usize] = from_hint;
+                }
+                DeclKind::Custom(..) | DeclKind::Logical(_) => {}
+            }
+        }
+    };
+    choose(None, &mut winners, &mut important);
     // Registered properties (`@property`): non-inheriting ones start from their initial value,
     // and declared values are computed against the element's own font size.
     let parent_vars = env.vars;
@@ -5290,6 +5280,44 @@ fn cascade_declarations(
     let mut cascaded = pool.take();
     let mut pending_cache: PendingCache = Vec::new();
     let mut budget_started = !custom.is_empty();
+    if logical {
+        // Share the substitution cache with the final pass: a pending
+        // direction/writing-mode must not spend its substitution budget twice.
+        let mut axis = |prop: Prop| match winners[prop as usize] {
+            Some(DeclKind::Longhand(_, v)) => v.clone(),
+            Some(DeclKind::Pending(_, pending)) => {
+                if !budget_started {
+                    var_budget.start_element();
+                    budget_started = true;
+                }
+                resolve_pending(
+                    prop,
+                    pending,
+                    &vars,
+                    &rc,
+                    hasher,
+                    var_budget,
+                    &mut pending_cache,
+                )
+            }
+            _ => DeclValue::Inherit,
+        };
+        let direction = match axis(Prop::Direction) {
+            DeclValue::Specified(Value::Direction(d)) => d,
+            DeclValue::Initial => Direction::Ltr,
+            _ => env.parent.direction,
+        };
+        let mode = match axis(Prop::WritingMode) {
+            DeclValue::Specified(Value::WritingMode(m)) => m,
+            DeclValue::Initial => WritingMode::HorizontalTb,
+            _ => env.parent.writing_mode,
+        };
+        choose(
+            Some(crate::logical::flow_index(mode, direction)),
+            &mut winners,
+            &mut important,
+        );
+    }
     // Only slots with a winning declaration are written (most elements set few).
     for (slot, winner) in cascaded.iter_mut().zip(winners) {
         let Some(winner) = winner else { continue };
@@ -6039,7 +6067,17 @@ impl<'a, 'o> Pass<'a, 'o> {
             _ if doc.inline_styles_blocked() => None,
             attr => attr,
         };
-        let hint_css = presentational_hint_css(doc, el, data);
+        let mut hint_css = presentational_hint_css(doc, el, data);
+        // Resolve once, before logical declarations are mapped to physical sides.
+        // An author direction still wins over this HTML hint.
+        if crate::bidi::is_auto(data) {
+            hint_css.push_str(
+                match crate::bidi::auto_direction(doc, el, &mut auto_dir_budget) {
+                    Direction::Rtl => "direction:rtl;",
+                    Direction::Ltr => "direction:ltr;",
+                },
+            );
+        }
         // Only form controls have a default size from their presentational hints that
         // `field-sizing: content` replaces.
         let field_sizing = data.namespace == lode_dom::Namespace::Html
@@ -6213,15 +6251,6 @@ impl<'a, 'o> Pass<'a, 'o> {
                 (Some(cascaded), style, extra, vars, *next_id, source)
             }
         };
-        // `dir=auto` and `<bdi>` take their direction from their text (see `bidi.rs`); a
-        // `direction` declared by the author wins.
-        if crate::bidi::is_auto(data)
-            && cascaded
-                .as_ref()
-                .is_none_or(|c| c[Prop::Direction as usize].is_none())
-        {
-            style.direction = crate::bidi::auto_direction(doc, el, &mut auto_dir_budget);
-        }
         if Some(el) == *root_el {
             style.display = root_display(style.display);
             if previous_rem != style.font_size {

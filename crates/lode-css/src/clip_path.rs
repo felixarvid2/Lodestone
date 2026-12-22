@@ -247,7 +247,60 @@ fn direction<'a>(parts: &'a [&'a [Token]]) -> Option<(bool, &'a [&'a [Token]])> 
 
 /// A `<position>` given as components (`to` end points and `from` points).
 fn position_parts(parts: &[&[Token]]) -> Option<(Lp, Lp)> {
-    parse_position(parts)
+    use crate::gradient::{Side, position_keyword};
+    if parts.len() <= 2 {
+        return parse_position(parts);
+    }
+    if parts.len() > 4 {
+        return None;
+    }
+    // An offset is attached to the preceding edge. Keep end-edge lengths
+    // relative to the reference box until layout (100% minus the offset).
+    let mut rest = parts;
+    let mut axis = || {
+        let [key] = *rest.first()? else { return None };
+        let (side, percent) = position_keyword(key)?;
+        rest = &rest[1..];
+        let value = match rest.first().and_then(|v| parse_lp(v, true)) {
+            None => Lp::Percent(percent),
+            Some(offset) => {
+                let part = rest[0];
+                rest = &rest[1..];
+                if side == Side::Either {
+                    return None;
+                }
+                if percent == 0.0 {
+                    offset
+                } else if let Lp::Percent(p) = offset {
+                    Lp::Percent(100.0 - p)
+                } else if matches!(part, [Token::Number { value: 0.0, .. }]) {
+                    Lp::Percent(100.0)
+                } else {
+                    let mut expr = vec![
+                        Token::Function("calc".into()),
+                        Token::Percentage(100.0),
+                        Token::Delim('-'),
+                    ];
+                    expr.extend_from_slice(part);
+                    expr.push(Token::RParen);
+                    parse_lp(&expr, true)?
+                }
+            }
+        };
+        Some((side, value))
+    };
+    let (a, x) = axis()?;
+    let (b, y) = axis()?;
+    if !rest.is_empty() {
+        return None;
+    }
+    if a != Side::Y && b != Side::X {
+        Some((x, y))
+    } else if a != Side::X && b != Side::Y {
+        Some((y, x))
+    } else {
+        None
+    }
 }
 
 /// A `<coordinate-pair>`: exactly two `<length-percentage>` values (no keywords).
