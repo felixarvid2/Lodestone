@@ -2726,7 +2726,7 @@ fn calc_min_max_clamp_use_the_layout_basis() {
         body,
         "div",
         ComputedStyle {
-            width: LPA::calc(min),
+            width: LPA::calc(min.clone()),
             ..block()
         },
     );
@@ -2742,7 +2742,7 @@ fn calc_min_max_clamp_use_the_layout_basis() {
         narrow_parent,
         "div",
         ComputedStyle {
-            width: LPA::calc(min),
+            width: LPA::calc(min.clone()),
             ..block()
         },
     );
@@ -4115,10 +4115,10 @@ fn calc_offsets_resolve_like_other_lengths() {
         ..Default::default()
     };
     let (t, _, _, b, _) = abc(relative(
-        LPA::calc(calc),
+        LPA::calc(calc.clone()),
         LPA::Auto,
         LPA::Auto,
-        LPA::calc(calc),
+        LPA::calc(calc.clone()),
     ));
     let bb = get(&t, b).dimensions.content;
     // Left: 10 + 50% of 800; top has an indefinite basis and is auto.
@@ -4253,10 +4253,10 @@ fn huge_and_non_finite_offsets_stay_finite() {
         ..Default::default()
     };
     let (t, _, _, b, _) = abc(relative(
-        LPA::calc(calc),
+        LPA::calc(calc.clone()),
         LPA::Auto,
         LPA::Auto,
-        LPA::calc(calc),
+        LPA::calc(calc.clone()),
     ));
     let bb = get(&t, b).dimensions.content;
     assert!(bb.x.is_finite() && bb.y.is_finite());
@@ -4948,6 +4948,7 @@ fn text_indent_negative_and_percentage() {
                 lo: [None, None],
                 nl: None,
                 hi: [None, None],
+                hypot: None,
             });
         }),
     );
