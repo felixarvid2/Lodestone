@@ -5420,10 +5420,15 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   `font-variant-numeric` to the shorthand's longhands so `font-variant: initial`/`inherit` cover
   them. Tests in `lode-css/tests/font_features.rs` cover every keyword, combinations, resets,
   inheritance, serialization round-trips and the invalid-value list.
-- [ ] `accent-color` and `caret-color` on form controls and the text caret
+- [x] `accent-color` and `caret-color` on form controls and the text caret
   Both are parsed and computed but unused. `accent-color` colours checkbox and radio marks, the
   `range` track and thumb and the `progress` fill (disabled controls stay grey, `meter` keeps its
   own colours); `caret-color` colours the caret, `auto` using the text colour. Pixel tests.
+  Done: `lode-paint::controls::items` takes the box's computed `accent-color` and recolours the
+  checked checkbox and radio accent, the `range` fill and thumb and the `progress` fill (a
+  disabled control stays grey and `meter`, the colour swatch and the select arrow keep their
+  colours); `forms::caret_item` and `interaction::edit_caret` paint the caret in `caret-color`,
+  falling back to `color` for `auto`; 4 pixel tests in `lodestone/tests/form_colors.rs`.
 - [x] `appearance: none` on form controls
   Parsed and computed but unused. `none` removes the marks the engine draws for checkboxes, radio
   buttons, `range`, `progress`, `meter` and the `select` arrow so only the author's background,
