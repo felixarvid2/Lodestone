@@ -29,13 +29,11 @@ use crate::net::{ResourceDecision, ResourcePolicy, ResourceRequest};
 pub(crate) fn document_csp(document: &Document, header: Csp) -> Csp {
     let mut csp = header;
     for n in document.descendants(document.root()) {
-        if document.in_template_contents(n) {
-            continue;
-        }
         let Some(el) = document.element(n) else {
             continue;
         };
         if el.name != "meta"
+            || document.in_template_contents(n)
             || !el
                 .attr("http-equiv")
                 .is_some_and(|v| v.trim().eq_ignore_ascii_case("content-security-policy"))

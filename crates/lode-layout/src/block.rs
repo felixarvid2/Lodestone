@@ -75,6 +75,7 @@ use crate::flex::FlexArea;
 use crate::inline::{layout_inline, vertical_metrics};
 use crate::intrinsic::Intrinsic;
 use crate::list::place_marker;
+use crate::subtree::Begun;
 use crate::table::{TableArea, TableMetrics};
 use crate::text_system::{MAX_COORD, TextSystem, finite, non_negative};
 use crate::{Dimensions, EdgeSizes, LayoutBox, LineBox, ListMarker, Rect, translate};
@@ -88,6 +89,9 @@ pub(crate) struct CollapsedMargin {
 }
 
 impl CollapsedMargin {
+    pub(crate) fn parts(self) -> (f32, f32) {
+        (self.positive, self.negative)
+    }
     pub fn new(m: f32) -> Self {
         CollapsedMargin::default().join(m)
     }
@@ -613,6 +617,16 @@ pub(crate) struct AbsFlow {
     margin_v: (f32, f32),
     /// Used content height when it does not depend on the content (clamped).
     height: Option<f32>,
+}
+
+impl AbsFlow {
+    pub(crate) fn floats(&self) -> [f32; 6] {
+        let ((l, r), (t, b)) = (self.margin_h, self.margin_v);
+        [self.x, self.width, l, r, t, b]
+    }
+    pub(crate) fn height(&self) -> Option<f32> {
+        self.height
+    }
 }
 
 /// Where an in-flow child goes in [`BlockLayout::flow_blocks_range`] (see
@@ -1626,7 +1640,7 @@ fn adjust_abs_y(r: &mut BlockResult<'_>, known_y: Option<f32>, vertical: &AbsVer
 }
 
 /// Whether an inset of `style` is an `anchor()` function.
-fn has_anchor_inset(style: &ComputedStyle) -> bool {
+pub(crate) fn has_anchor_inset(style: &ComputedStyle) -> bool {
     matches!(&style.inset.top, LengthPercentageAuto::Anchor(_))
         || matches!(&style.inset.right, LengthPercentageAuto::Anchor(_))
         || matches!(&style.inset.bottom, LengthPercentageAuto::Anchor(_))
@@ -1634,7 +1648,7 @@ fn has_anchor_inset(style: &ComputedStyle) -> bool {
 }
 
 /// Whether a sizing or margin property of `style` is an `anchor-size()` function.
-fn has_anchor_size(style: &ComputedStyle) -> bool {
+pub(crate) fn has_anchor_size(style: &ComputedStyle) -> bool {
     let is = |v: &LengthPercentageAuto| matches!(v, LengthPercentageAuto::AnchorSize(_));
     is(&style.width)
         || is(&style.height)
@@ -2802,7 +2816,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 }
             }
         }
-        self.block_pass(b, cb, y, incoming, flow, adjoin)
+        let begun = self.begin_subtree(b, cb, y, incoming, flow, adjoin);
+        if let Begun::Hit(hit) = begun {
+            return hit;
+        }
+        let result = self.block_pass(b, cb, y, incoming, flow, adjoin);
+        self.end_subtree(result, begun)
     }
 
     /// One layout of `b` with its margin box after content ending at `y` (see
@@ -2903,6 +2922,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let local = y != 0.0 && self.floats.borrow().is_empty() && self.local_container(b);
             let origin = if local { 0.0 } else { y };
             let mut result = match cache {
+                Some(_) if !plain && self.marked(b) => {
+                    match self.begin_subtree(b, cb, origin, incoming, Flow::Normal, adjoin) {
+                        Begun::Hit(hit) => hit,
+                        begun => self.end_subtree(pass(origin), begun),
+                    }
+                }
                 Some(blocks) => {
                     crate::block_cache::container(self, blocks, b, placement, origin, || {
                         pass(origin)

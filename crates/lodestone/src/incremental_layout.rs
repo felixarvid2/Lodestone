@@ -810,7 +810,8 @@ fn flow_root_containers_with_floats_are_reused_whole() {
         verify(&v, step);
         hits.push(reused_containers(&v) - before);
     }
-    assert_eq!(hits, [1, 1, 0, 1]);
+    assert!(hits[0] >= 1 && hits[1] >= 1 && hits[3] >= 1, "{hits:?}");
+    assert_eq!(hits[2], 0);
 }
 
 /// Kept boxes of whole containers (`lode_layout` box reuse): edits inside a kept subtree and
@@ -1138,7 +1139,9 @@ fn containers_with_inline_boxes_are_reused_whole() {
     verify(&v, 0);
     let long = "a much longer replacement text that wraps onto several lines at this width";
     let mut reused = Vec::new();
-    for (step, text) in ["one", "two", long, "one", long, "two"]
+    let longer = "another much longer replacement text that wraps onto several lines here";
+    // Another text every time: a layout seen before is reused as one.
+    for (step, text) in ["one", "two", long, "six", longer, "ten"]
         .into_iter()
         .enumerate()
     {
@@ -1168,8 +1171,9 @@ fn containers_with_inline_boxes_are_reused_whole() {
     }
     // The later sections move when the paragraph first grows. Their
     // local layout is reusable immediately, even at a new position.
-    // Three whole sections plus the unchanged heading and two sibling paragraphs.
-    assert_eq!(reused[..6], [6; 6], "{reused:?}");
+    // Three whole sections plus the unchanged heading and two sibling paragraphs, or a kept
+    // version of all of section 1 from two edits ago.
+    assert!(reused[..6].iter().all(|&n| n >= 4), "{reused:?}");
     assert!(reused[9] >= 2, "{reused:?}");
 }
 
@@ -1199,7 +1203,9 @@ fn containers_with_breaks_and_atomic_inlines_are_reused_whole() {
     // The first text of the fifth paragraph (section 1), and the reused containers per pass.
     let mut reused = Vec::new();
     let long = "a much longer replacement text that wraps onto several lines at this width";
-    for (step, text) in ["one", "two", long, "one", long, "two"]
+    let longer = "another much longer replacement text that wraps onto several lines here";
+    // Another text every time: a layout seen before is reused as one.
+    for (step, text) in ["one", "two", long, "six", longer, "ten"]
         .into_iter()
         .enumerate()
     {
@@ -1212,8 +1218,9 @@ fn containers_with_breaks_and_atomic_inlines_are_reused_whole() {
         verify(&v, step);
         reused.push(reused_containers(&v) - before);
     }
-    // Three whole sections and both untouched mixed paragraphs in section 1.
-    assert_eq!(reused, [5; 6]);
+    // Three whole sections and the untouched mixed paragraphs in section 1, or a kept version of
+    // all of section 1 from two edits ago.
+    assert!(reused.iter().all(|&n| n >= 4), "{reused:?}");
     // Edits inside section 2 (its third paragraph): each is laid out again with its section, then
     // the section is reused when the first paragraph's text changes again.
     for step in 0..7 {
@@ -1254,7 +1261,7 @@ fn containers_with_breaks_and_atomic_inlines_are_reused_whole() {
         verify(&v, 11 + 2 * step);
         // Section 1's paragraph keeps its height: the other three sections are reused, the edited
         // one with its new atomic inlines and breaks.
-        assert_eq!(reused_containers(&v) - before, 3, "edit {step}");
+        assert!(reused_containers(&v) - before >= 3, "edit {step}");
     }
 }
 
@@ -1636,11 +1643,11 @@ fn randomized_edits_match_uncached_layout_and_paint() {
 /// lists, floats, out-of-flow boxes, a table, a flex row, mixed inline content and percentage
 /// heights; after every flush the kept layout and display list must equal a full layout's, bit
 /// for bit. `seed` picks the sequence.
-/// Containers reused as a whole by the layout cache of `v`'s page.
+/// Containers and other subtrees reused as a whole by the layout cache of `v`'s page.
 fn reused_containers(v: &View) -> u64 {
-    v.page
-        .as_ref()
-        .map_or(0, |p| p.layout_cache.reused_containers())
+    v.page.as_ref().map_or(0, |p| {
+        p.layout_cache.reused_containers() + p.layout_cache.reused_subtrees()
+    })
 }
 
 /// Runs `steps` random edits on a nested page, checking each; returns the text blocks reused, the
@@ -1900,7 +1907,9 @@ fn a_paragraph_that_grows_relays_out_only_its_ancestors() {
     };
     let long = "a much longer text that wraps onto several lines at this width, with more words \
         to break, and more, and still more of them, until it is several lines tall";
-    for text in [long, "short", long] {
+    // Not the same text again: that layout is kept whole.
+    let longer = format!("{long} or more");
+    for text in [long, "short", &longer] {
         let (reused, laid_out) = grow(&mut v, text);
         // Everything after the paragraph moved; only it and its ancestors (the root, the body,
         // the ten sections) are laid out again.
@@ -3513,4 +3522,391 @@ fn moved_mixed_runs_and_decorated_subtrees_skip_reflow() {
         v.pump(Instant::now());
         verify(&v, step + 4);
     }
+}
+
+/// Pages of flex, grid and table containers inside each other with positioned boxes, controls and
+/// markers (`lode_layout` subtree reuse): random edits of what a layout reads, each compared with
+/// a full layout, layout and display list. Unrelated parts must be reused.
+#[test]
+fn nested_flex_and_grid_pages_follow_random_edits() {
+    let mut html = String::from(
+        "<style>.row{display:flex;gap:4px} .col{display:flex;flex-direction:column;flex:1}\
+         .grid{display:grid;grid-template-columns:1fr 2fr auto;gap:3px} .rel{position:relative}\
+         .badge{position:absolute;top:1px;right:2px} .big{font-size:21px} .wide{width:70%}\
+         .up{text-transform:uppercase} .order{order:-1} .gone{display:none} .f{float:left}\
+         .ib{display:inline-block;padding:2px}</style><header>top</header>",
+    );
+    for i in 0..6 {
+        html.push_str(&format!(
+            "<section class=row><div class='col rel'><h2>Card {i}</h2><p>some text to wrap in a \
+             narrow <b class=ib>column {i}</b> of the row</p><i class=badge>{i}</i></div>\
+             <div class=grid><p>one</p><p>two words</p><p>three</p><ul><li>item<li>next</ul>\
+             <details><summary>more</summary>hidden {i}</details><input type=checkbox></div>\
+             <table><tr><td>a<td>b<tr><td>wide cell<td>d</table></section>"
+        ));
+    }
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut random = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 20) as usize % n
+    };
+    let mut v = loaded(&html);
+    verify(&v, 0);
+    let mut reused = 0;
+    for step in 1..=150 {
+        let before = reused_containers(&v);
+        v.mutate(|d| {
+            let tags = [
+                "p", "b", "td", "h2", "i", "li", "div", "section", "ul", "table",
+            ];
+            let all = d.elements_by_tag(tags[random(tags.len())]);
+            let Some(&n) = all.get(random(all.len().max(1))) else {
+                return;
+            };
+            match random(9) {
+                0 | 1 => {
+                    if let Some(&t) = d.children(n).first() {
+                        d.set_text(
+                            t,
+                            ["short", "a longer text that takes some lines"][random(2)],
+                        );
+                    }
+                }
+                2 | 3 => {
+                    let class = [
+                        "row", "col", "grid", "rel", "badge", "big", "wide", "up", "order", "gone",
+                        "f", "ib", "",
+                    ];
+                    d.set_attribute(n, "class", class[random(class.len())]);
+                }
+                4 => {
+                    let cells = d.elements_by_tag("td");
+                    if let Some(&c) = cells.get(random(cells.len().max(1))) {
+                        d.set_attribute(c, "colspan", ["1", "2"][random(2)]);
+                    }
+                }
+                5 => {
+                    let all = d.elements_by_tag("details");
+                    if let Some(&x) = all.get(random(all.len().max(1))) {
+                        d.set_attribute(x, "open", "");
+                    }
+                }
+                6 => {
+                    d.set_attribute(n, "lang", ["el", "en"][random(2)]);
+                }
+                7 => {
+                    // A new box before all others moves their tree-order keys.
+                    let header = d.elements_by_tag("header")[0];
+                    let new = d.create_element("p");
+                    let first = d.children(header).first().copied();
+                    d.insert_before(header, new, first);
+                }
+                _ => {
+                    let header = d.elements_by_tag("header")[0];
+                    d.set_attribute(header, "style", &format!("height:{}px", random(90)));
+                }
+            }
+        });
+        v.pump(Instant::now());
+        verify(&v, step);
+        reused += reused_containers(&v) - before;
+    }
+    assert!(reused > 300, "{reused}");
+}
+
+/// Fades and moves of every kind of box are painted without a layout where that is the same as a
+/// full one, and laid out where it is not.
+#[test]
+fn opacity_and_transform_changes_match_a_full_layout() {
+    let html = "<style>
+        .flex { display: flex } .grid { display: grid; grid-template-columns: 1fr 1fr }
+        .rel { position: relative } .abs { position: absolute; left: 3px; top: 4px }
+        .ib { display: inline-block } .float { float: left } .half { opacity: .5 }
+        .none { display: none } .contents { display: contents }
+        li { display: list-item } .lt::first-letter { float: left; opacity: .3 }
+        .before::before { content: 'x'; display: block; opacity: inherit; transform: inherit }
+        .kid { opacity: inherit; transform: inherit }
+        .gen::before { content: 'g'; opacity: var(--o, 1); transform: var(--t);
+            background: var(--b) }
+        .gen.block::before { display: block } .gen.flow { position: relative }
+        .gen.flow::before { position: absolute; top: 2px } .gen.ib::before { display: inline-block }
+        .gen.flex { display: flex } .gen.flex::before { display: flex }
+        .gen.two::before, .gen.two::after { content: 'g'; display: block; opacity: var(--o, 1) }
+        td { empty-cells: hide } .col { columns: 2 }
+        </style>
+        <div class=t>text <span class=t>in <b>line</b></span> <i class='t ib'>block <u>in</u></i></div>
+        <div class='t flex'><span class=t>item</span><div class=t>item <span class=t>x</span></div>
+            <img class=t width=9 height=8></div>
+        <div class='t grid'><a class=t>cell</a><p class=t>cell</p></div>
+        <div class='t rel'><div class='t abs'>out <div class='t abs'>of flow</div></div></div>
+        <span class=half>half <i class='t ib'>block</i> <span class=t><div class=t>split</div></span></span>
+        <div class=contents><p class=t>below contents</p></div>
+        <span class=t>before <div class=t>split</div> after</span>
+        <ul class=t><li class=t>one<li class=t>two</ul>
+        <p class='t lt'>First letter</p><p class='t before'>Generated</p>
+        <p class='t gen block'>block</p><p class='t gen flow'>out of flow</p>
+        <p class='t gen inline'>inline</p><span class='t gen ib'>atomic</span>
+        <p class='t gen flex'>flex</p><p class='t gen two'>both</p>
+        <div class=t>parent <p class='kid t'>inherits</p></div>
+        <table class=t><caption class=t>c</caption><tr class=t><td class=t>1</td><td class=t></td></tr></table>
+        <ruby class=t>base<rt class=t>note</rt></ruby>
+        <button class=t>button</button><input class=t value=v><textarea class=t>area</textarea>
+        <svg class=t width=20 height=20><g class=t><rect class=t width=9 height=9 fill=red /></g></svg>
+        <fieldset class=t><legend class=t>l</legend>field</fieldset>
+        <div class='t col'><p class=t>one</p><p class=t>two</p></div>
+        <div class='t none'>hidden</div><div class='t float'>float</div><p class=t>beside</p>
+        <details class=t open><summary class=t>s</summary>d</details><hr class=t>";
+    let mut v = loaded(html);
+    verify(&v, 0);
+    let targets: Vec<lode_dom::NodeId> = {
+        let page = v.page.as_ref().unwrap();
+        let d = &page.document;
+        d.descendants(d.root())
+            .filter(|&n| {
+                d.element(n)
+                    .and_then(|e| e.attr("class"))
+                    .is_some_and(|c| c.split(' ').any(|c| c == "t"))
+            })
+            .collect()
+    };
+    let styles = [
+        "opacity: .5",
+        "opacity: .25",
+        "opacity: 0",
+        "opacity: 1",
+        "",
+        "transform: translate(3px, 4px)",
+        "transform: rotate(3deg)",
+        "transform: rotate(4deg) scale(2); opacity: .4",
+        "transform: rotate(5deg); opacity: .6; background-color: red",
+        "transform: rotate(6deg); opacity: 0; background-color: blue",
+        "transform: none; opacity: .7",
+        "opacity: 0",
+        "--o: .5; --t: rotate(9deg)",
+        "--o: .25; --t: rotate(8deg); --b: red",
+        "--o: 0; --t: rotate(7deg); --b: red; opacity: .5",
+    ];
+    let start = v.debug_counters();
+    let set = |v: &mut View, n: lode_dom::NodeId, style: &str| {
+        v.mutate(|d| {
+            d.set_attribute(crate::NodeHandle(n), "style", style);
+        });
+    };
+    for (i, &n) in targets.iter().enumerate() {
+        for (j, style) in styles.iter().enumerate() {
+            set(&mut v, n, style);
+            v.pump(Instant::now());
+            verify(&v, i * 100 + j);
+        }
+    }
+    let alone = v.debug_counters().paint_only_updates - start.paint_only_updates;
+    assert!(alone > targets.len() as u64 * 4, "{alone} painted");
+    // Several at a time, on top of each other.
+    let mut seed = 7_u64;
+    for step in 0..300 {
+        for _ in 0..3 {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(99);
+            let n = targets[(seed >> 33) as usize % targets.len()];
+            set(&mut v, n, styles[(seed >> 13) as usize % styles.len()]);
+        }
+        v.pump(Instant::now());
+        verify(&v, 10_000 + step);
+    }
+}
+
+/// The state of form controls reaches the layout and other controls without a full restyle.
+#[test]
+fn form_states_match_a_full_layout() {
+    let mut v = loaded(
+        "<style>:checked + label { font-size: 20px } form:has(:invalid) p { opacity: .5 }
+        :default { margin: 3px } :disabled { letter-spacing: 2px } :indeterminate { width: 9px }
+        input:focus { color: red } select:has(option:checked) { padding: 2px }</style>
+        <form><input type=checkbox id=c><label>c</label>
+        <input type=radio name=r id=r1><label>one</label>
+        <input type=radio name=r id=r2><label>two</label>
+        <input id=t required><textarea id=a>x</textarea><p>text</p>
+        <select id=s><option id=o1>1<option id=o2>2</select>
+        <button id=b1>b</button><button id=b2>b</button></form>
+        <div id=d></div>",
+    );
+    verify(&v, 0);
+    let id = |v: &View, id: &str| {
+        let d = &v.page.as_ref().unwrap().document;
+        d.descendants(d.root())
+            .find(|&n| d.element(n).and_then(|e| e.attr("id")) == Some(id))
+            .unwrap()
+    };
+    let edits: [(&str, &str, Option<&str>); 18] = [
+        ("c", "checked", Some("")),
+        ("r1", "checked", Some("")),
+        ("r2", "checked", Some("")),
+        ("t", "value", Some("v")),
+        ("t", "value", Some("")),
+        ("t", "required", None),
+        ("o2", "selected", Some("")),
+        ("b1", "disabled", Some("")),
+        ("b1", "class", Some("x")),
+        ("c", "checked", None),
+        ("s", "disabled", Some("")),
+        ("r2", "name", Some("q")),
+        ("r1", "type", Some("text")),
+        ("a", "required", Some("")),
+        ("s", "size", Some("2")),
+        ("o2", "selected", None),
+        ("b1", "disabled", None),
+        ("t", "type", Some("checkbox")),
+    ];
+    for (i, (node, name, value)) in edits.into_iter().enumerate() {
+        let n = id(&v, node);
+        v.mutate(|d| match value {
+            Some(value) => {
+                d.set_attribute(crate::NodeHandle(n), name, value);
+            }
+            None => {
+                d.remove_attribute(crate::NodeHandle(n), name);
+            }
+        });
+        v.pump(Instant::now());
+        verify(&v, i + 1);
+    }
+    // The focus, which no attribute shows.
+    // (Not of a text control: the full layout has no caret.)
+    for (i, node) in ["c", "r2", "c", "t", "b2", "s"].into_iter().enumerate() {
+        let n = id(&v, node);
+        let page = v.page.as_mut().unwrap();
+        page.document.set_focus(Some(n), i % 2 == 0);
+        v.pump(Instant::now());
+        verify(&v, 100 + i);
+    }
+}
+
+/// Generated boxes fade and move without a layout, as elements do.
+#[test]
+fn animated_generated_boxes_are_only_painted() {
+    let mut v = loaded(
+        "<style>p { position: relative }
+        p::before { content: ''; position: absolute; width: 9px; height: 9px; background: red;
+            opacity: var(--o); transform: translateX(var(--x)) }
+        p::after { content: 'x'; display: block; opacity: var(--o) }</style>
+        <p style='--o: .1; --x: 1px'>one</p><p style='--o: .1; --x: 1px'>two</p>",
+    );
+    let p: Vec<lode_dom::NodeId> = {
+        let d = &v.page.as_ref().unwrap().document;
+        d.descendants(d.root())
+            .filter(|&n| d.is_element(n, "p"))
+            .collect()
+    };
+    let start = v.debug_counters();
+    for i in 0..8_u32 {
+        v.mutate(|d| {
+            let style = format!("--o: .{}; --x: {}px", i + 2, i + 2);
+            d.set_attribute(crate::NodeHandle(p[i as usize % 2]), "style", &style);
+        });
+        v.pump(Instant::now());
+        verify(&v, i as usize);
+    }
+    let end = v.debug_counters();
+    assert_eq!(end.paint_only_updates - start.paint_only_updates, 8);
+    assert_eq!(end.relayouts, start.relayouts);
+}
+
+/// With frame pacing, what changes within a frame is one update, and nothing is lost.
+#[test]
+fn paced_updates_are_one_per_frame() {
+    let engine = Engine::new(EngineConfig {
+        frame_pacing: true,
+        ..Default::default()
+    });
+    let mut v = engine.create_view(ViewConfig::default(), Box::new(crate::AllowAll));
+    v.load_html(
+        "<style>p { width: 90px }</style><p>one</p><style id=s>i { color: red }</style>",
+        Url::parse("https://a.test/").unwrap(),
+    );
+    let mut now = Instant::now();
+    v.pump(now);
+    let find = |v: &View, tag: &str| {
+        let d = &v.page.as_ref().unwrap().document;
+        d.descendants(d.root())
+            .filter(|&n| d.is_element(n, tag))
+            .last()
+            .unwrap()
+    };
+    let (p, sheet) = (find(&v, "p"), find(&v, "style"));
+    now += Duration::from_secs(1);
+    let start = v.debug_counters().relayouts;
+    for i in 0..5_u32 {
+        v.mutate(|d| {
+            let style = format!("height: {}px", 20 + i);
+            d.set_attribute(crate::NodeHandle(p), "style", &style);
+            if i == 2 {
+                let text = d.children(crate::NodeHandle(sheet))[0];
+                assert!(d.set_text(text, "p { width: 50px }"));
+            }
+        });
+        let status = v.pump(now + Duration::from_millis(u64::from(i)));
+        assert_eq!(status.next_wakeup.is_some(), i > 0, "{i}");
+    }
+    assert_eq!(v.debug_counters().relayouts - start, 1);
+    v.pump(now + Duration::from_secs(1));
+    assert_eq!(v.debug_counters().relayouts - start, 2);
+    verify(&v, 0);
+    // Rendering takes everything in at once.
+    v.mutate(|d| {
+        d.set_attribute(crate::NodeHandle(p), "style", "height: 7px");
+    });
+    v.render();
+    assert_eq!(v.debug_counters().relayouts - start, 3);
+    verify(&v, 1);
+}
+
+/// A sheet that is added, changed or removed restyles the elements it can match, and the page
+/// looks as if it had been there from the start.
+#[test]
+fn changed_sheets_match_a_full_layout() {
+    let mut v = loaded(
+        "<style>p { width: 90px } .a { color: red }</style><style id=s>i { color: red }</style>
+        <p class=a>one <b>two</b></p><p>three <i>four</i></p><ul><li>five<li class=a>six</ul>",
+    );
+    let sheet = {
+        let d = &v.page.as_ref().unwrap().document;
+        let mut styles = d
+            .descendants(d.root())
+            .filter(|&n| d.is_element(n, "style"));
+        crate::NodeHandle(styles.nth(1).unwrap())
+    };
+    let start = v.debug_counters();
+    let sheets = [
+        "p { height: 30px }",
+        "li { margin: 4px } .a::before { content: 'x' }",
+        "@keyframes k { from { left: 1px } to { left: 2px } }",
+        "",
+        "b { display: block; width: 4ch } @media print { p { color: blue } }",
+        "@font-face { font-family: F; src: url(f.ttf) } p { color: green }",
+        "p { height: 30px }",
+    ];
+    for (i, css) in sheets.iter().enumerate() {
+        v.mutate(|d| {
+            let text = d.children(sheet)[0];
+            assert!(d.set_text(text, css));
+        });
+        v.pump(Instant::now());
+        verify(&v, i);
+    }
+    let end = v.debug_counters();
+    assert_eq!(end.restyles, start.restyles);
+    assert_eq!(
+        end.incremental_restyles - start.incremental_restyles,
+        sheets.len() as u64
+    );
+    v.mutate(|d| {
+        let text = d.children(sheet)[0];
+        assert!(d.set_text(text, "@layer x { p { height: 9px } }"));
+    });
+    v.pump(Instant::now());
+    verify(&v, sheets.len());
+    assert_eq!(v.debug_counters().restyles, start.restyles + 1);
 }

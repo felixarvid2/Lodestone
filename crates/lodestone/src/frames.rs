@@ -4622,6 +4622,8 @@ impl FrameDoc {
                     laid_out &= t.kind == lode_css::ChangeKind::None;
                     o.kind = o.kind.max(t.kind);
                     o.changes.extend(t.changes);
+                    // The boxes show the styles from before the first of the two.
+                    o.painted.extend(t.painted);
                     o.recomputed += t.recomputed;
                 }
                 crate::transitions::Settled::RestyleAll => outcome = None,
@@ -4648,9 +4650,12 @@ impl FrameDoc {
             if o.kind == lode_css::ChangeKind::None {
                 return;
             }
-            let nodes: HashSet<NodeId> = o.changes.iter().map(|(n, _)| *n).collect();
-            if lode_layout::patch_background(&mut self.layout, &self.document, &self.styles, &nodes)
-            {
+            if lode_layout::repaint_styles(
+                &mut self.layout,
+                &self.document,
+                &self.styles,
+                &o.painted,
+            ) {
                 self.stale = true;
                 return;
             }

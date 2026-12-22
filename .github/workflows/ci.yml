@@ -92,9 +92,6 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     env:
-      # The pinned JavaScript engine has a constant that only its Linux code uses. Drop this
-      # when third_party/javascript-lodestone has the fix.
-      RUSTFLAGS: -D warnings -A dead_code
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:

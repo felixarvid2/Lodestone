@@ -154,6 +154,17 @@ impl Store {
         });
     }
 
+    /// Keeps the entries of the blocks in `layout`, a kept subtree (see [`crate::subtree`]).
+    pub(crate) fn keep_blocks_of(&mut self, layout: &LayoutBox) {
+        let mut nested: Vec<NodeId> = layout.node.into_iter().collect();
+        keep_below(&mut self.entries, layout, &mut nested);
+        for n in nested {
+            if let Some(c) = self.containers.get_mut(&n) {
+                c.used = true;
+            }
+        }
+    }
+
     // Stale generations, removed blocks and blocks that changed to a more
     // complex formatting context shouldn't permanently occupy the cache.
     pub(crate) fn finish_pass(&mut self) {
@@ -581,7 +592,11 @@ fn place_box_only(result: &mut BlockResult<'_>, y: f32) {
 /// Whether the text of `leaf` is upper-cased as Greek: the one input of the layout that comes from
 /// an ancestor's `lang` attribute rather than from the styles, so a `lang` change or a move to
 /// another language does not show in the other keys.
-fn greek_uppercase(doc: &lode_dom::Document, text_id: NodeId, text_style: &ComputedStyle) -> bool {
+pub(crate) fn greek_uppercase(
+    doc: &lode_dom::Document,
+    text_id: NodeId,
+    text_style: &ComputedStyle,
+) -> bool {
     text_style.text_transform == TextTransform::Uppercase
         && crate::whitespace::lang_is_greek(doc, text_id)
 }

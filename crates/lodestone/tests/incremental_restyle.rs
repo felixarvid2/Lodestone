@@ -166,18 +166,27 @@ fn a_change_that_leaves_every_style_alone_does_nothing() {
 }
 
 #[test]
-fn a_stylesheet_change_is_a_full_restyle() {
+fn a_stylesheet_change_restyles_what_its_rules_can_match() {
     let e = engine();
-    let mut v = loaded(&e, PAGE);
-    let before = v.debug_counters();
-    v.mutate(|d| {
-        let s = d.elements_by_tag("style")[0];
-        let t = d.children(s)[0];
-        assert!(d.set_text(t, ".on{background:#f00}"));
-    });
-    v.pump(Instant::now());
-    let (full, inc, relayouts, paint, _) = since(&v, before);
-    assert_eq!((full, inc, relayouts, paint), (1, 0, 1, 0));
+    // A sheet that does more than match elements restyles everything.
+    for (sheet, counts) in [
+        (".on{background:#f00}", (0, 1, 1, 0)),
+        ("@layer x{.on{background:#f00}}", (1, 0, 1, 0)),
+    ] {
+        let mut v = loaded(&e, PAGE);
+        let before = v.debug_counters();
+        v.mutate(|d| {
+            let s = d.elements_by_tag("style")[0];
+            let t = d.children(s)[0];
+            assert!(d.set_text(t, sheet));
+        });
+        v.pump(Instant::now());
+        let (full, inc, relayouts, paint, _) = since(&v, before);
+        assert_eq!((full, inc, relayouts, paint), counts, "{sheet}");
+        let start = PAGE.find("</style>").unwrap();
+        let html = format!("<style>{sheet}{}", &PAGE[start..]);
+        assert_eq!(v.render(), fresh(&e, &html), "{sheet}");
+    }
 }
 
 #[test]
@@ -397,12 +406,12 @@ fn views_with_incremental_restyle_render_like_views_that_restyle_everything() {
         let mut b = loaded(&e, &html);
         for i in 0..30 {
             step(&mut rng, &mut [&mut a, &mut b]);
-            // `b` restyles everything: its sheet's text changes with every step.
+            // `b` restyles everything: its sheet, which has a layer, changes with every step.
             b.mutate(|d| {
                 let s = d.elements_by_tag("style")[0];
                 let t = d.children(s)[0];
                 let text = d.text_content(s);
-                d.set_text(t, &format!("{text} "));
+                d.set_text(t, &format!("{text}@layer x;"));
             });
             a.pump(Instant::now());
             b.pump(Instant::now());
