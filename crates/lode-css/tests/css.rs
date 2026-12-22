@@ -6062,8 +6062,13 @@ fn justify_items_and_self() {
         ("first baseline", Baseline),
         ("last baseline", LastBaseline),
     ] {
-        let s = one(&format!("justify-items: {keyword}; justify-self: {keyword}"));
-        assert_eq!((s.justify_items, s.justify_self), (expected, Some(expected)));
+        let s = one(&format!(
+            "justify-items: {keyword}; justify-self: {keyword}"
+        ));
+        assert_eq!(
+            (s.justify_items, s.justify_self),
+            (expected, Some(expected))
+        );
     }
     for bad in ["legacy", "left", "self-start", "foo"] {
         let s = one(&format!("justify-items: {bad}; justify-self: {bad}"));
