@@ -26,7 +26,8 @@ use crate::properties::{
 };
 use crate::registered::Registry;
 use crate::selector::{
-    Combinator, ElementInfo, MatchBudget, Need, Selector, SiblingIndex, Specificity, matches_scoped,
+    Combinator, ElementInfo, Feature, MatchBudget, Need, Selector, SiblingIndex, Specificity,
+    feature_bit, feature_hash, matches_scoped,
 };
 use crate::tokenizer::{Token, tokenize};
 use crate::transform::SpecFn;
@@ -299,6 +300,8 @@ struct Buckets {
     by_class: ByName,
     by_tag: ByName,
     universal: Vec<Candidate>,
+    /// [`feature_bit`]s of the names the maps have: a name with no bit needs no lookup.
+    names: u128,
 }
 
 /// The selectors whose rightmost compound has a name.
@@ -318,16 +321,17 @@ impl Buckets {
             need: Need::of(sel),
             entry,
         };
-        let (map, name) = if let Some(id) = c.ids.first() {
-            (&mut self.by_id, id)
+        let (map, kind, name) = if let Some(id) = c.ids.first() {
+            (&mut self.by_id, Feature::Id, id)
         } else if let Some(cl) = c.classes.first() {
-            (&mut self.by_class, cl)
+            (&mut self.by_class, Feature::Class, cl)
         } else if let Some(t) = &c.tag {
-            (&mut self.by_tag, t)
+            (&mut self.by_tag, Feature::Tag, t)
         } else {
             self.universal.push(e);
             return;
         };
+        self.names |= feature_bit(feature_hash(kind, name));
         match map.get_mut(name.as_str()) {
             Some(list) => list.push(e),
             None => {
@@ -602,11 +606,20 @@ impl<'a> RuleIndex<'a> {
         // A host seen from inside its tree has no name, id or class.
         if !matches!(view.seen, Seen::Host) {
             let data = el.data();
-            if let Some(v) = el.id().and_then(|id| b.by_id.get(id)) {
+            let named = |h: u32| b.names & feature_bit(h) != 0;
+            // In the order of `ElementInfo::hashes`: the tag, the id, the classes.
+            let mut hashes = el.hashes.iter().copied();
+            let tag_named = hashes.next().is_none_or(named);
+            if let Some(id) = el.id()
+                && hashes.next().is_none_or(named)
+                && let Some(v) = b.by_id.get(id)
+            {
                 test(v);
             }
             for c in el.classes() {
-                if let Some(v) = b.by_class.get(&**c) {
+                if hashes.next().is_none_or(named)
+                    && let Some(v) = b.by_class.get(&**c)
+                {
                     test(v);
                 }
             }
@@ -618,7 +631,7 @@ impl<'a> RuleIndex<'a> {
             } else {
                 data.name.as_str()
             };
-            if let Some(v) = b.by_tag.get(tag) {
+            if tag_named && let Some(v) = b.by_tag.get(tag) {
                 test(v);
             }
         }
@@ -5196,6 +5209,8 @@ fn cascade_declarations(
     let mut important = Priority::default();
     let mut protected = std::collections::HashSet::new();
     let mut hint_winners = [false; PROP_COUNT];
+    // The longhands some declaration set: a few of the many.
+    let mut set = [0u64; PROP_COUNT.div_ceil(64)];
     for (_, d, _) in &applicable {
         if let DeclKind::Custom(name, v) = &d.kind {
             if d.important && env.samples.is_some() {
@@ -5249,6 +5264,7 @@ fn cascade_declarations(
                         important.props.push(*p);
                     }
                     winners[*p as usize] = won;
+                    set[*p as usize / 64] |= 1 << (*p as usize % 64);
                     hint_winners[*p as usize] = from_hint;
                 }
                 DeclKind::Custom(..) | DeclKind::Logical(_) => {}
@@ -5364,10 +5380,16 @@ fn cascade_declarations(
             &mut important,
         );
     }
-    // Only slots with a winning declaration are written (most elements set few).
-    for (slot, winner) in cascaded.iter_mut().zip(winners) {
-        let Some(winner) = winner else { continue };
-        *slot = match winner {
+    // Only slots with a winning declaration are written (most elements set few), in the order of
+    // the properties.
+    let set_slots = set.iter().enumerate().flat_map(|(word, &bits)| {
+        std::iter::successors(Some(bits), |b| Some(b & b.wrapping_sub(1)))
+            .take_while(|&b| b != 0)
+            .map(move |b| word * 64 + b.trailing_zeros() as usize)
+    });
+    for i in set_slots {
+        let Some(winner) = winners[i] else { continue };
+        cascaded[i] = match winner {
             DeclKind::Custom(..) | DeclKind::Logical(_) => continue,
             DeclKind::Longhand(_, v) => Some(v.clone()),
             DeclKind::Pending(p, pending) => {

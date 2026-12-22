@@ -2321,7 +2321,7 @@ impl AncestorFilter {
 }
 
 /// The bit of a [`feature_hash`] in a set of 128.
-fn feature_bit(h: u32) -> u128 {
+pub(crate) fn feature_bit(h: u32) -> u128 {
     1 << (h >> 25)
 }
 
@@ -2566,7 +2566,7 @@ pub(crate) struct ElementInfo<'a> {
     host: bool,
     /// Tag, id, classes and attribute names, as inserted into the [`AncestorFilter`].
     /// Empty for light elements.
-    pub hashes: Vec<u32>,
+    pub(crate) hashes: Vec<u32>,
     /// Bits of the hashes, and the states and `:root` (see [`Need`]).
     own: u128,
     flags: u8,
