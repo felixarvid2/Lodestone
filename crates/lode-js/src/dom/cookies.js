@@ -1,8 +1,8 @@
 // Read and write through the same document, URL and cookie jar as document.cookie.
-(function(snapshot){
+(function(snapshot,execute){
     "use strict";
     const def=Object.defineProperty,str=String, queue=globalThis.queueMicrotask??(f=>Promise.resolve().then(f)),doc=document;
-    const exec=Function.call.bind(RegExp.prototype.exec), starts=Function.call.bind(String.prototype.startsWith);
+    const exec=Function.call.bind(execute), starts=Function.call.bind(String.prototype.startsWith);
     const write=Function.call.bind(Object.getOwnPropertyDescriptor(Document.prototype,"cookie").set);
     // The snapshot, the last list kept for change events and the lists built from them are
     // internal: read and written by index, never handed to a method the page can replace.

@@ -2,7 +2,7 @@
 // Evaluated when the context is made, before any page script, so every value here is the one the
 // engine created. The record is frozen, has no prototype and is only ever passed to trusted code
 // as an argument. The DOM's values are added when the document is attached (primordials_dom.js).
-(function () {
+(function (regexpExec) {
     "use strict";
     const O = Object, F = Function.prototype, R = Reflect;
     const uncurry = F.bind.call(F.bind, F.call);
@@ -27,7 +27,8 @@
         reflectOwnKeys: R.ownKeys,
         bind: uncurry(F.bind),
         ObjectPrototype: O.prototype,
-        regexpExec: uncurry(RegExp.prototype.exec),
+        // Leaves the page's `RegExp.$1` alone.
+        regexpExec: uncurry(regexpExec),
         stringify: JSON.stringify,
         parse: JSON.parse,
         isFinite: Number.isFinite,
@@ -70,4 +71,4 @@
         asyncIterator: Symbol.asyncIterator,
     };
     return O.freeze(record);
-})()
+})

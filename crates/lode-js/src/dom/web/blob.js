@@ -1,4 +1,4 @@
-(function(allocate, append, read, discard, objectURL, revokeURL){
+(function(allocate, append, read, discard, objectURL, revokeURL, execute){
     "use strict";
     const blobs=new WeakMap(), files=new WeakMap(), bind=f=>Function.call.bind(f);
     const get=bind(WeakMap.prototype.get), set=bind(WeakMap.prototype.set);
@@ -8,7 +8,7 @@
     const only=(map,o)=>{const s=get(map,o); if(!s) throw new TypeError("Illegal invocation");return s};
     const lower=bind(String.prototype.toLowerCase), create=Object.create;
     const bufferOf=bind(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype),"buffer").get);
-    const exec=bind(RegExp.prototype.exec),Exception=DOMException;
+    const exec=bind(execute),Exception=DOMException;
     const mime=t=>{t=str(t);return exec(/[^\x20-\x7e]/,t)?"":lower(t)};
     class Blob {
         constructor(parts=[],options={}) {

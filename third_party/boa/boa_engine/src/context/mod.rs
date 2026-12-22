@@ -184,6 +184,19 @@ impl Context {
         &mut self.last_match
     }
 
+    /// Lodestone patch: `RegExp.prototype.exec` for scripts of the host, which leaves `RegExp.$1`
+    /// and the other legacy properties as the page's own last match set them.
+    pub fn unrecorded_regexp_exec(
+        this: &JsValue,
+        args: &[JsValue],
+        context: &mut Self,
+    ) -> JsResult<JsValue> {
+        let page = std::mem::take(&mut context.last_match);
+        let result = builtins::regexp::RegExp::exec(this, args, context);
+        context.last_match = page;
+        result
+    }
+
     /// Create a new [`ContextBuilder`] to specify the [`Interner`] and/or
     /// the icu data provider.
     #[must_use]

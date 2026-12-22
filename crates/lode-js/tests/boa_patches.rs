@@ -332,6 +332,15 @@ fn the_legacy_regexp_properties_describe_the_last_match() {
             ),
             "bb||c||bbc|bbc|c|aa|d|aabbcd|aabbcd"
         );
+        // The built-ins written in JavaScript leave them alone.
+        assert_eq!(
+            text(
+                "/(b)/.exec('abc'); new Intl.Collator('de-DE-u-co-phonebk'); new Blob(['x'], { type: 'a/b' }); \
+                 new URLPattern({ pathname: '/:x' }); \
+                 [RegExp.$1, RegExp.input, RegExp.rightContext].join()"
+            ),
+            "b,abc,c"
+        );
         // A failed match changes nothing; String methods and other scripts count too.
         assert_eq!(
             text(

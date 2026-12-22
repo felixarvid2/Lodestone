@@ -246,7 +246,11 @@ pub(super) fn cookies_work(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsR
 
 fn install(ctx: &mut Context) -> JsResult<()> {
     ctx.insert_data(CookieWatch::default());
-    super::platform::factory(ctx, include_str!("cookies.js"), &[snapshot])?;
+    super::platform::factory(
+        ctx,
+        include_str!("cookies.js"),
+        &[snapshot, Context::unrecorded_regexp_exec],
+    )?;
     let interface = interfaces::define(ctx, "Storage", None, members)?;
     let factory = boa_engine::Script::parse(
         boa_engine::Source::from_bytes(include_str!("storage.js")),

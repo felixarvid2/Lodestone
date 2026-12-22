@@ -22,7 +22,7 @@
     const trim = K.trim, data = K.rectData;
     const list=()=>P.setPrototypeOf([],null), publish=a=>P.setPrototypeOf(a,P.arrayPrototype);
     const document=P.page;
-    const match = K.exec, stringify = K.String;
+    const match = P.regexpExec, stringify = K.String;
     const now = K.now;
     const ratio = K.ratio;
     let targets = 0;
