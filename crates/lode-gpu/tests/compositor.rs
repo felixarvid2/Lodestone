@@ -277,6 +277,7 @@ fn missing_tiles_show_the_background_and_are_listed() {
     let out = c.composite(vp).unwrap();
     assert_eq!(out.missing, c.needed_tiles(vp, 0));
     assert!(!out.missing.is_empty());
+    assert_eq!(out.holes, out.missing.len());
     let bg = scene.checkerboard();
     assert_eq!(bg, [0xf4, 0xf1, 0xea, 255]);
     assert!(out.frame.rgba.chunks(4).all(|p| p == bg));
@@ -796,6 +797,7 @@ fn a_changed_tile_shows_until_its_successor_arrives() {
     // The new tiles are not there yet: the old ones stand in, not the background.
     let out = c.composite(at).unwrap();
     assert!(!out.missing.is_empty());
+    assert_eq!(out.holes, 0);
     assert!(c.stats().tiles_stale > 0);
     assert_exact(&out.frame, &first, &fonts, at, 0, "the old tiles");
     // Then the new tiles replace them.
@@ -3150,8 +3152,9 @@ fn a_page_with_more_carousels_than_layers_keeps_the_biggest_on_the_compositor() 
 /// then never pumped again, as if a script held the main thread for the whole scroll. A wheel
 /// of 100 CSS px is sent every 1/60 s over the middle of the viewport, down to the end of the
 /// page or 40 wheels. A page scrolls at display rate when the thread takes every wheel and each
-/// frame arrives within the 1/60 s; the report counts frames with tiles still missing (shown as
-/// the background) and the slowest frame.
+/// frame arrives within the 1/60 s. Count holes (tiles with no stand-in) separately from
+/// frames still waiting for a fresh tile. For a separate stress run, set LODE_SCROLL_BURST
+/// to 2 through 8 to coalesce that many deltas every eighth frame.
 #[test]
 #[ignore = "a measurement over the site corpus; needs LODE_SITES"]
 fn scrolling_the_corpus_at_display_rate() {
@@ -3180,6 +3183,12 @@ fn scrolling_the_corpus_at_display_rate() {
             None => vec![r.parse().unwrap()],
         })
         .collect();
+    let burst = std::env::var("LODE_SCROLL_BURST")
+        .map_or(1, |v| v.parse::<i32>().expect("wheel burst size"));
+    assert!((1..=8).contains(&burst));
+    if burst != 1 {
+        println!("Stress only: {burst} coalesced deltas on every eighth frame");
+    }
     let tick = Duration::from_micros(16_667);
     for &(width, height, scale) in &sizes {
         let (mut fluid, mut measured, mut holes, mut frames, mut fits) = (0, 0, 0, 0, 0);
@@ -3276,6 +3285,7 @@ fn scrolling_the_corpus_at_display_rate() {
             let (mut at, mut taken_all) = (0, limit.is_some_and(|m| m > 0));
             let (mut page_holes, mut page_frames, mut worst) = (0, 0, Duration::ZERO);
             let mut late = 0;
+            let mut samples = Vec::with_capacity(40);
             let start = Instant::now();
             for n in 0..40u32 {
                 let Some(max) = limit else { break };
@@ -3286,8 +3296,13 @@ fn scrolling_the_corpus_at_display_rate() {
                 let due = start + tick * n;
                 std::thread::sleep(due.saturating_duration_since(Instant::now()));
                 let sent = Instant::now();
-                let target = (at + step).min(max);
-                t.wheel_at(x, y, step);
+                let delta = if n % 8 == 7 {
+                    step.saturating_mul(burst)
+                } else {
+                    step
+                };
+                let target = at.saturating_add(delta).min(max);
+                t.wheel_at(x, y, delta);
                 t.redraw();
                 let mut done = false;
                 while !done {
@@ -3301,10 +3316,22 @@ fn scrolling_the_corpus_at_display_rate() {
                             viewport,
                         } if viewport.scroll_y == target => {
                             page_frames += 1;
-                            page_holes += usize::from(!composited.missing.is_empty());
-                            worst = worst.max(sent.elapsed());
-                            late += usize::from(sent.elapsed() > tick);
-                            times.push(sent.elapsed());
+                            let elapsed = sent.elapsed();
+                            page_holes += usize::from(composited.holes != 0);
+                            worst = worst.max(elapsed);
+                            late += usize::from(elapsed > tick);
+                            times.push(elapsed);
+                            if !composited.missing.is_empty() {
+                                samples.push((
+                                    n,
+                                    target,
+                                    sent.duration_since(due),
+                                    elapsed,
+                                    composited.holes,
+                                    composited.missing.len(),
+                                    composited.missing[0],
+                                ));
+                            }
                             done = true;
                         }
                         CompositorEvent::Failed(e) => panic!("{e}"),
@@ -3320,6 +3347,13 @@ fn scrolling_the_corpus_at_display_rate() {
                 fits += 1;
                 println!("{width}x{height}@{scale} {i:03} fits the viewport");
                 continue;
+            }
+            for (n, y, delay, elapsed, holes, missing, first) in samples {
+                println!(
+                    "TILE {width}x{height}@{scale} {i:03} wheel={} y={y} delay={delay:?} \
+                          elapsed={elapsed:?} holes={holes} missing={missing} first={first:?}",
+                    n + 1
+                );
             }
             let ok = taken_all && worst <= tick;
             fluid += usize::from(ok);
