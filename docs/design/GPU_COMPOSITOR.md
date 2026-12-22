@@ -93,8 +93,11 @@ of M5.
   are queued once each, those in view first, and drawn as each comes back; until then they show
   the background. A scroll drops the queued tiles it left behind, so a fast scroll does not
   rasterize the pages it passed. Once the page has scrolled, the tiles of the next viewport in
-  the direction it moved are queued after those (`PREFETCH_AHEAD`), up to the scroll limit.
-  This skips live layers, which keep one offset per place. The thread drops late results for a
+  the direction it moved are queued after those, up to the scroll limit. After two steps in the
+  same direction, the thread covers up to four times the smaller of the two steps,
+  at most two viewports ahead in all. The extension takes at most 16 more tiles (4 MiB)
+  within the tile budget, counting resident tiles too. This skips live layers, which keep
+  one offset per place. The thread drops late results for a
   previous live offset or a previous viewport size before upload. Other tiles outside the frame
   are uploaded without redrawing the window or waiting another display frame.
 - **When the compositor may scroll**: `PaintSnapshot::scroll_limit` is `Some(max)` when a wheel
@@ -544,7 +547,11 @@ each page with scripts on, commits it to a compositor thread once, and then neve
 view again, as if a script held the main thread throughout. Every 1/60 s it sends a wheel of
 100 CSS px over the middle of the viewport, up to 40 wheels or the end of the page. It reports
 whether the thread took every wheel, how long each frame took to come back, and how many frames
-had tiles still missing.
+had tiles still missing. The current report counts a hole only when no earlier tile can
+stand in. A separate TILE line records pending tiles, including those with a stand-in, and
+how far behind schedule the wheel was sent. Timing and coverage are independent measures.
+For a separate stress test, set `LODE_SCROLL_BURST=4` to combine four wheel deltas on every
+eighth frame (allowed range 1–8, default 1). Keep stress results separate from the exit test.
 
 Results on December 21, 2026, from a 4-core cloud machine with no GPU: wgpu on Mesa's lavapipe,
 which runs the GPU's work on the same cores as the raster threads, plus a read-back of every
