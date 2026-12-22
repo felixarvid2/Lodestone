@@ -440,6 +440,9 @@ impl FrameScript {
         self.host.fullscreen = allowed;
         self
     }
+    pub(crate) fn set_environment(&mut self, environment: lode_css::Environment) {
+        self.host.environment = environment;
+    }
     /// The encoding the frame's document was decoded with: what its `document.characterSet`
     /// reports and what its classic scripts fall back to.
     pub(crate) fn with_encoding(mut self, encoding: lode_html::Encoding) -> Self {

@@ -4073,7 +4073,7 @@ impl FrameDoc {
         sheet_cache.set_origin(origin.clone());
         let sheet_state =
             crate::frame_script::FrameSheets::shared(sheet_cache, base.clone(), origin.clone());
-        let script = script_net.map(|net| {
+        let mut script = script_net.map(|net| {
             crate::frame_script::FrameScript::new(
                 window.as_ref().map(crate::windows::WindowHandle::context),
                 &crate::net::ScriptNet {
@@ -4091,7 +4091,8 @@ impl FrameDoc {
             .with_modals(!sandbox.active || sandbox.modals)
             .with_fullscreen(!sandbox.fullscreen_blocked)
         });
-        if script.is_some() {
+        if let Some(script) = script.as_mut() {
+            script.set_environment(env.environment);
             sheet_state.borrow_mut().cache.events.enable();
         }
         let blobs = script
@@ -4156,7 +4157,7 @@ impl FrameDoc {
             &origin_url,
             &base,
             env.allow_file,
-            viewport,
+            (viewport, env.environment),
             (Some(image_net), referrer_policy),
             None,
         );
@@ -4411,6 +4412,14 @@ impl FrameDoc {
             self.size = size;
             self.dpr = cx.env.dpr;
             self.environment = cx.env.environment;
+            self.images.reselect(
+                &self.document,
+                viewport_of(size, self.dpr),
+                self.environment,
+            );
+            if let Some(script) = self.script.as_mut() {
+                script.set_environment(self.environment);
+            }
         }
         // A CSSOM mutation of a link sheet: the author sheets are collected again.
         let mut sheets_changed = std::mem::take(&mut self.sheets.borrow_mut().dirty);
@@ -4640,9 +4649,12 @@ impl FrameDoc {
         // A restyle may start using a family that has a declared `@font-face`: then the whole
         // document is restyled and laid out with it.
         if o.kind >= lode_css::ChangeKind::Layout
-            && self
-                .fonts
-                .update(&sheets, viewport, &self.styles.used_font_families())
+            && self.fonts.update(
+                &sheets,
+                viewport,
+                &self.environment,
+                &self.styles.used_font_families(),
+            )
         {
             drop(sheets);
             self.layout_cache = lode_layout::LayoutCache::new();
@@ -5541,7 +5553,7 @@ fn style_with_fonts(
         (styles, layout)
     };
     let (styles, layout) = run(fonts, cache, transitions, &mut old);
-    if fonts.update(sheets, viewport, &styles.used_font_families()) {
+    if fonts.update(sheets, viewport, &environment, &styles.used_font_families()) {
         *cache = lode_layout::LayoutCache::new();
         let mut old = styles;
         return run(fonts, cache, transitions, &mut old);

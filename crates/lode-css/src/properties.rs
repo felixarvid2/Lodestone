@@ -1084,7 +1084,7 @@ pub(crate) enum Value {
     /// `line-clamp` / `-webkit-line-clamp`: `None` is `none`; the flag is set by the prefixed name.
     LineClamp(Option<u32>, bool),
     /// `line-clamp: auto` (the standard name only).
-    LineClampAuto,
+    LineClampAuto(Option<u32>),
     /// `display: -webkit-box` (true) or any other `display` (false); `-webkit-box-orient: vertical`.
     Flag(bool),
     Visibility(Visibility),
@@ -6345,26 +6345,26 @@ fn parse_specified(
             spec(out, Prop::TextBoxEdge, Value::TextBoxEdge(edge));
         }
         "line-clamp" | "-webkit-line-clamp" => {
-            // `none | <integer [1,inf]>`, plus `auto` for the standard name; the `<percentage>`,
-            // the integer-with-`auto` and the block-ellipsis forms are unsupported, so they are
-            // invalid.
             let legacy = name.starts_with('-');
-            let t = one()?;
-            if !legacy && kw(t).as_deref() == Some("auto") {
-                spec(out, Prop::LineClamp, Value::LineClampAuto);
-            } else {
-                let v = match t {
-                    Token::Number {
-                        value,
-                        is_int: true,
-                    } if value.is_finite() && *value >= 1.0 => {
-                        Some((*value).min(f64::from(crate::MAX_LINE_CLAMP)) as u32)
-                    }
-                    t if kw(t).as_deref() == Some("none") => None,
-                    _ => return None,
-                };
-                spec(out, Prop::LineClamp, Value::LineClamp(v, legacy));
-            }
+            let count = |t: &Token| match t {
+                Token::Number {
+                    value,
+                    is_int: true,
+                } if value.is_finite() && *value >= 1.0 => {
+                    Some((*value).min(f64::from(crate::MAX_LINE_CLAMP)) as u32)
+                }
+                _ => None,
+            };
+            let auto = |t: &Token| !legacy && kw(t).as_deref() == Some("auto");
+            let value = match toks {
+                [t] if auto(t) => Value::LineClampAuto(None),
+                [t] if kw(t).as_deref() == Some("none") => Value::LineClamp(None, legacy),
+                [t] => Value::LineClamp(Some(count(t)?), legacy),
+                [a, b] if auto(a) => Value::LineClampAuto(Some(count(b)?)),
+                [a, b] if auto(b) => Value::LineClampAuto(Some(count(a)?)),
+                _ => return None,
+            };
+            spec(out, Prop::LineClamp, value);
         }
         "-webkit-box-orient" => {
             // `horizontal` and `inline-axis` are accepted but make the clamp inert: only the
@@ -7061,11 +7061,14 @@ fn parse_specified(
                     [a] => match kw(a)?.as_str() {
                         "auto" => Auto,
                         "under" => Under,
+                        "from-font" => FromFont,
                         "left" => Left,
                         "right" => Right,
                         _ => return None,
                     },
                     [a, b] => match (kw(a)?.as_str(), kw(b)?.as_str()) {
+                        ("from-font", "left") | ("left", "from-font") => FromFontLeft,
+                        ("from-font", "right") | ("right", "from-font") => FromFontRight,
                         ("under", "left") | ("left", "under") => UnderLeft,
                         ("under", "right") | ("right", "under") => UnderRight,
                         _ => return None,

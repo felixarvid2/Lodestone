@@ -583,3 +583,24 @@ fn media_math_reuses_the_query_when_insets_change() {
         ));
     }
 }
+
+#[test]
+fn gated_page_and_font_rules_follow_the_same_insets() {
+    let sheet = parse_stylesheet(
+        "@media (min-width:env(safe-area-inset-left)){@page{margin:1cm}@font-face{font-family:Inset;src:url(face.woff2)}}",
+        Origin::Author,
+    );
+    let vp = Viewport::default();
+    let env = Environment {
+        safe_area_inset_left: vp.width + 1.,
+        ..Default::default()
+    };
+    assert_eq!(sheet.matching_page_rules(vp).len(), 1);
+    assert_eq!(sheet.font_faces(vp).len(), 1);
+    assert!(
+        sheet
+            .matching_page_rules_with_environment(vp, &env)
+            .is_empty()
+    );
+    assert!(sheet.font_faces_with_environment(vp, &env).is_empty());
+}

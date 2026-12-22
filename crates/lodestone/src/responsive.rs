@@ -15,7 +15,7 @@
 //!   `1x` candidate that comes last. A later candidate with the density of an earlier one is
 //!   dropped. The result is the candidate with the smallest density that is at least the device
 //!   pixel ratio, or the one with the largest density.
-//! - [`select`] applies that to an element: the first `<source>` before the `<img>` in a
+//! - [`select_with_environment`] applies that to an element: the first `<source>` before the `<img>` in a
 //!   `<picture>` whose `srcset` has a candidate, whose `media` matches and whose `type` is
 //!   `image/bmp`, `image/png`, `image/jpeg`, `image/gif` or `image/webp` supplies `srcset` and `sizes` (and
 //!   `src` is not used, nor is a `<source src>`); else the `<img>` does. At most
@@ -308,7 +308,12 @@ fn type_supported(t: &str) -> bool {
 }
 
 /// The `srcset` and `sizes` of the `<source>` that applies to `img`, if any (see the module docs).
-fn picture_source(doc: &Document, img: NodeId, vp: Viewport) -> Option<(Vec<Candidate>, String)> {
+fn picture_source(
+    doc: &Document,
+    img: NodeId,
+    vp: Viewport,
+    env: &lode_css::Environment,
+) -> Option<(Vec<Candidate>, String)> {
     let parent = doc.node(img).parent()?;
     if !doc.is_element(parent, "picture") {
         return None;
@@ -332,7 +337,7 @@ fn picture_source(doc: &Document, img: NodeId, vp: Viewport) -> Option<(Vec<Cand
             continue;
         }
         if let Some(media) = source.attr("media")
-            && !lode_css::MediaCondition::parse(media).matches(vp)
+            && !lode_css::MediaCondition::parse(media).matches_with_environment(vp, env)
         {
             continue;
         }
@@ -347,13 +352,22 @@ fn picture_source(doc: &Document, img: NodeId, vp: Viewport) -> Option<(Vec<Cand
 
 /// Selects the image source of the `<img>` `img` for the viewport `vp` (its size in CSS px and
 /// the device pixel ratio). `None` when nothing is usable.
-pub(crate) fn select(doc: &Document, img: NodeId, vp: Viewport) -> Option<Chosen> {
+#[cfg(test)]
+fn select(doc: &Document, img: NodeId, vp: Viewport) -> Option<Chosen> {
+    select_with_environment(doc, img, vp, &lode_css::Environment::default())
+}
+pub(crate) fn select_with_environment(
+    doc: &Document,
+    img: NodeId,
+    vp: Viewport,
+    env: &lode_css::Environment,
+) -> Option<Chosen> {
     let el = doc.element(img)?;
-    if let Some((candidates, sizes)) = picture_source(doc, img, vp) {
+    if let Some((candidates, sizes)) = picture_source(doc, img, vp, env) {
         return choose(
             &candidates,
             None,
-            || lode_css::source_size(&sizes, vp),
+            || lode_css::source_size_with_environment(&sizes, vp, env),
             vp.device_pixel_ratio,
         );
     }
@@ -361,7 +375,7 @@ pub(crate) fn select(doc: &Document, img: NodeId, vp: Viewport) -> Option<Chosen
     choose(
         &candidates,
         el.attr("src"),
-        || lode_css::source_size(el.attr("sizes").unwrap_or(""), vp),
+        || lode_css::source_size_with_environment(el.attr("sizes").unwrap_or(""), vp, env),
         vp.device_pixel_ratio,
     )
 }
@@ -671,6 +685,24 @@ mod tests {
         assert_eq!(select(&doc, img, vp(400.0, 1.0)).unwrap().url, "m.png");
     }
 
+    #[test]
+    fn picture_media_and_sizes_use_current_insets() {
+        let doc = lode_html::parse(
+            "<picture><source media='(min-width:env(safe-area-inset-left))' sizes='(max-width:env(safe-area-inset-top)) 100px, 400px' srcset='small 100w, large 400w'><img src='fallback'></picture>",
+        );
+        let img = first_img(&doc);
+        let mut env = lode_css::Environment::default();
+        let chosen = |e: &lode_css::Environment| {
+            select_with_environment(&doc, img, vp(400., 1.), e)
+                .unwrap()
+                .url
+        };
+        assert_eq!(chosen(&env), "large");
+        env.safe_area_inset_top = 500.;
+        assert_eq!(chosen(&env), "small");
+        env.safe_area_inset_left = 500.;
+        assert_eq!(chosen(&env), "fallback");
+    }
     #[test]
     fn picture_takes_the_first_matching_supported_source() {
         let doc = lode_html::parse(

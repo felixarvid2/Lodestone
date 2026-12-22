@@ -42,12 +42,12 @@ pub(crate) struct SpecAxis {
 impl SpecAxis {
     /// `(percent, px)` with the length resolved.
     pub(crate) fn compute(self, ctx: &Ctx) -> (f32, f32) {
+        let calc = self.lin.map_or(0.0, |l| finite(l.resolve(ctx)));
         let px = self.len.map_or(0.0, |(l, neg)| {
-            let v = finite(l.resolve(ctx));
+            let v = finite(l.resolve(ctx) + calc);
             if neg { -v } else { v }
         });
-        let calc = self.lin.map_or(0.0, |l| finite(l.resolve(ctx)));
-        (self.percent, finite(px + calc))
+        (self.percent, px)
     }
 }
 
@@ -349,77 +349,6 @@ fn fit(x: AxisItem, y: AxisItem) -> Option<SpecPoint> {
     (x.0 != Side::Y && y.0 != Side::X).then_some(SpecPoint { x: x.1, y: y.1 })
 }
 
-/// `<position>` (CSS Values 4 §9.3): one to four values, with the edge-offset forms.
-pub(crate) fn parse_position(toks: &[Token]) -> Option<SpecPoint> {
-    if toks.iter().any(|t| matches!(t, Token::Function(_))) {
-        return parse_position_calc(toks);
-    }
-    match toks.len() {
-        1 | 2 => {
-            let item = |t: &Token| -> Option<AxisItem> {
-                match position_keyword(t) {
-                    Some((side, percent)) => Some((
-                        side,
-                        SpecAxis {
-                            percent,
-                            len: None,
-                            lin: None,
-                        },
-                    )),
-                    None => parse_pos(t).map(|p| (Side::Either, axis_from(p))),
-                }
-            };
-            let first = item(&toks[0])?;
-            if toks.len() == 1 {
-                // A lone `top` or `bottom` is the y axis, with x centred.
-                let c = (Side::Either, CENTER_AXIS);
-                return fit(first, c).or_else(|| fit(c, first));
-            }
-            let second = item(&toks[1])?;
-            // Keyword pairs may come in either order; a length or percentage is x first.
-            let both_keywords =
-                position_keyword(&toks[0]).is_some() && position_keyword(&toks[1]).is_some();
-            fit(first, second).or_else(|| {
-                if both_keywords {
-                    fit(second, first)
-                } else {
-                    None
-                }
-            })
-        }
-        3 | 4 => {
-            // `<edge> <offset>?` groups, two of them.
-            let mut groups: Vec<AxisItem> = Vec::new();
-            let mut i = 0;
-            while i < toks.len() {
-                let (side, base) = position_keyword(&toks[i])?;
-                let mut axis = SpecAxis {
-                    percent: base,
-                    len: None,
-                    lin: None,
-                };
-                i += 1;
-                if let Some(off) = toks.get(i).and_then(parse_pos) {
-                    if side == Side::Either {
-                        return None;
-                    }
-                    i += 1;
-                    match off {
-                        SpecPos::Percent(p) => {
-                            axis.percent = if base == 0.0 { p } else { 100.0 - p };
-                        }
-                        SpecPos::Len(l) => axis.len = Some((l, base != 0.0)),
-                    }
-                }
-                groups.push((side, axis));
-            }
-            let [a, b] = groups[..] else { return None };
-            fit(a, b).or_else(|| fit(b, a))
-        }
-        _ => None,
-    }
-}
-
 /// The non-percentage terms of `l` as lengths, one per unit.
 #[inline(never)]
 fn lin_lengths(l: &Lin) -> Vec<Length> {
@@ -445,11 +374,9 @@ fn lin_lengths(l: &Lin) -> Vec<Length> {
     .collect()
 }
 
-/// The one- and two-value forms of `<position>` where a value is a `calc()` of lengths and
-/// percentages (at most two distinct units besides the percentage). The edge-offset forms
-/// (`right calc(...)`) are not supported.
+/// Group by component, keeping math with its edge in the three- and four-value forms.
 #[inline(never)]
-fn parse_position_calc(toks: &[Token]) -> Option<SpecPoint> {
+pub(crate) fn parse_position(toks: &[Token]) -> Option<SpecPoint> {
     let groups = crate::values::components(toks)?;
     let item = |g: &[Token]| -> Option<AxisItem> {
         match g {
@@ -508,6 +435,38 @@ fn parse_position_calc(toks: &[Token]) -> Option<SpecPoint> {
                     None
                 }
             })
+        }
+        [_, _, _] | [_, _, _, _] => {
+            let mut parts = groups.iter().copied().peekable();
+            let mut edge = || -> Option<AxisItem> {
+                let [keyword] = parts.next()? else {
+                    return None;
+                };
+                let (side, base) = position_keyword(keyword)?;
+                let mut axis = SpecAxis {
+                    percent: base,
+                    len: None,
+                    lin: None,
+                };
+                if let Some(&next) = parts.peek()
+                    && !matches!(next,[t] if position_keyword(t).is_some())
+                {
+                    if side == Side::Either {
+                        return None;
+                    }
+                    axis = item(parts.next()?)?.1;
+                    if base != 0.0 {
+                        axis.percent = finite(100. - axis.percent);
+                        axis.len = axis.len.map(|(l, _)| (l, true));
+                    }
+                }
+                Some((side, axis))
+            };
+            let (a, b) = (edge()?, edge()?);
+            if parts.next().is_some() {
+                return None;
+            }
+            fit(a, b).or_else(|| fit(b, a))
         }
         _ => None,
     }

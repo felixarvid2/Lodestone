@@ -4010,15 +4010,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // `line-clamp`: the content ends after line N, or after the last line that fits the
         // definite height or `max-height` (`line-clamp: auto`).
         let clamp_style = self.style_of(b);
-        let cut = if let Some(n) = clamp_style.effective_line_clamp() {
-            crate::line_clamp::clamp(
-                self.text,
-                (&clamp_style, b.node),
-                &mut st.children,
-                &mut st.lines,
-                n,
-            )
-        } else if clamp_style.effective_line_clamp_auto() {
+        let cut = if clamp_style.effective_line_clamp_auto() {
             // The limit of the content box: `height` / `max-height` (already content-box sizes),
             // the maximum first and then `min-height` (which wins when they conflict).
             let limit = match (g.specified_height, g.max_h) {
@@ -4040,6 +4032,19 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         } else {
             None
         };
+        // Apply the count after the block-size limit. The earlier cut wins.
+        let cut = clamp_style
+            .effective_line_clamp()
+            .and_then(|n| {
+                crate::line_clamp::clamp(
+                    self.text,
+                    (&clamp_style, b.node),
+                    &mut st.children,
+                    &mut st.lines,
+                    n,
+                )
+            })
+            .or(cut);
         if let Some(cut) = cut {
             st.cursor = cut.bottom;
             st.baseline = cut.baseline;
