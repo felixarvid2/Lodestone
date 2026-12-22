@@ -132,11 +132,11 @@ pub use font_feature_values::{
     MAX_FEATURE_NAME_BYTES, MAX_FEATURE_NAMES, MAX_FONT_FEATURE_VALUES_RULES,
 };
 pub use font_features::{
-    EastAsianVariant, EastAsianWidth, FontFeatureSetting, FontKerning, FontOpticalSizing,
-    FontSizeAdjust, FontVariantEastAsian, FontVariantEmoji, FontVariantLigatures,
-    FontVariantNumeric, FontVariantPosition, FontVariationSetting, MAX_FONT_FEATURES,
-    MAX_FONT_VARIATION_VALUE, MAX_FONT_VARIATIONS, MAX_SIZE_ADJUST, NumericFigure, NumericFraction,
-    NumericSpacing,
+    EastAsianVariant, EastAsianWidth, FontAspect, FontFeatureSetting, FontKerning,
+    FontOpticalSizing, FontSizeAdjust, FontVariantEastAsian, FontVariantEmoji,
+    FontVariantLigatures, FontVariantNumeric, FontVariantPosition, FontVariationSetting,
+    MAX_FONT_FEATURES, MAX_FONT_VARIATION_VALUE, MAX_FONT_VARIATIONS, MAX_SIZE_ADJUST,
+    NumericFigure, NumericFraction, NumericSpacing,
 };
 pub use image_set::{ImageSet, ImageSetOption, MAX_IMAGE_SET_OPTIONS, MAX_IMAGE_SET_TYPE_BYTES};
 pub use properties::{
@@ -6628,6 +6628,29 @@ pub fn snap_line_width(width: f32, scale: f32) -> f32 {
 /// Where the cascade gets the metrics behind `ch` and `ex` (this crate has no font code; the
 /// embedder implements this on its text system).
 pub trait FontMetricsSource {
+    /// Reference fraction for `font-size-adjust: from-font`. Embedders with
+    /// outlines override the cap height and ideographic fallback estimates.
+    fn aspect_ratio(&self, style: &ComputedStyle, metric: FontAspect) -> f32 {
+        match metric {
+            FontAspect::CapHeight => 0.7,
+            FontAspect::IcWidth | FontAspect::IcHeight => 1.,
+            _ => {
+                let ratios = self
+                    .unit_ratios(
+                        style.font_family,
+                        &style.font_family_names,
+                        style.font_weight,
+                        style.font_style != FontStyle::Normal,
+                    )
+                    .unwrap_or_else(|| font_unit_ratios(style.font_family, style.font_weight));
+                if metric == FontAspect::ExHeight {
+                    ratios.ex
+                } else {
+                    ratios.ch
+                }
+            }
+        }
+    }
     /// `ch` (advance of "0") and `ex` (x-height) as parts of the font size, for the face the
     /// text system picks for these named families (before the first generic keyword), the
     /// generic family, weight and style. `None` when it has no better answer than the bundled

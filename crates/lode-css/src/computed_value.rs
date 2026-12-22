@@ -1368,6 +1368,8 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("font-size-adjust", |s, _| match s.font_size_adjust {
         crate::FontSizeAdjust::None => "none".into(),
         crate::FontSizeAdjust::ExHeight(v) => scalar(v),
+        crate::FontSizeAdjust::Metric(m, v) => format!("{}{}", m.prefix(), scalar(v)),
+        crate::FontSizeAdjust::FromFont(m) => format!("{}from-font", m.prefix()),
     }),
     ("font-style", |s, _| match s.font_style {
         FontStyle::Normal => "normal".into(),

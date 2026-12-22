@@ -616,6 +616,8 @@ mod text_shadow {
     ) -> DisplayItem {
         let (font, run) = shaped(f, s);
         DisplayItem::TextShadow {
+            vertical: None,
+            stroke_width: 0.,
             origin: ORIGIN,
             font,
             font_size: SIZE,

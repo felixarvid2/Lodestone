@@ -137,9 +137,9 @@ pub(crate) fn marks<T: TextSystem>(
         return None;
     }
     let (font, m_ascent, m_descent) = mark_metrics(sys, style);
-    let run = sys.shape(font, msize, &mark);
+    let run = shape_mark(sys, font, msize, &mark);
     // No face (not even the fallback) has the mark: glyph 0 is the "missing" box, which is not
-    // drawn as a mark. (The sesame marks U+FE45 / U+FE46 are not in the bundled faces.)
+    // drawn as a mark.
     if run.glyphs.is_empty() || run.glyphs.iter().any(|g| g.glyph_id == 0) {
         return None;
     }
@@ -205,7 +205,7 @@ pub(crate) fn marks_vertical<T: TextSystem>(
         return None;
     }
     let (font, m_ascent, m_descent) = mark_metrics(sys, style);
-    let run = sys.shape(font, msize, &mark);
+    let run = shape_mark(sys, font, msize, &mark);
     if run.glyphs.is_empty() || run.glyphs.iter().any(|g| g.glyph_id == 0) {
         return None;
     }
@@ -249,4 +249,23 @@ pub(crate) fn marks_vertical<T: TextSystem>(
         glyphs: out,
         count: centres.len(),
     })
+}
+
+/// Prefer the actual sesame glyph. With a Latin-only font, approximate
+/// its open/filled outline with a small diamond instead of drawing .notdef.
+fn shape_mark<T: TextSystem>(
+    sys: &T,
+    font: lode_text::FontId,
+    size: f32,
+    mark: &str,
+) -> lode_text::ShapedRun {
+    let run = sys.shape(font, size, mark);
+    if run.glyphs.is_empty() || run.glyphs.iter().any(|g| g.glyph_id == 0) {
+        match mark {
+            "﹅" => return sys.shape(font, size, "◆"),
+            "﹆" => return sys.shape(font, size, "◇"),
+            _ => {}
+        }
+    }
+    run
 }

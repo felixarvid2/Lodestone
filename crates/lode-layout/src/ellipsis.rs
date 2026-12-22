@@ -74,8 +74,7 @@ struct Marker {
 /// If not even the marker fits, it is placed at the line start and clipped. A right-to-left
 /// block aligns an overflowing line to its right edge, so its content overflows line-left.
 /// Markers use the block’s decorations. Clusters are the shaper's (ligature parts
-/// may separate); markers are shaped as one left-to-right run without bidi isolation; in
-/// vertical writing modes only `clip` is supported. Linear in the line's glyphs.
+/// may separate). A marker is a separate bidi paragraph. Linear in the line's glyphs.
 pub(crate) fn apply_ellipsis<T: TextSystem>(
     cx: &Ellipsis<'_, T>,
     line: (f32, f32, f32),
@@ -241,11 +240,30 @@ fn shape_marker<T: TextSystem>(text: &T, style: &ComputedStyle, side: Side<'_>) 
     let s = side.text()?;
     let font = select_font(text, style);
     let size = used_font_size(text, font, style);
-    let run = text.shape(font, size, &s);
-    let width = non_negative(finite(run.width));
+    // Treat the bounded marker string as an isolated paragraph. Keep the
+    // original byte clusters even when the visual runs change order.
+    let mut glyphs = Vec::new();
+    let mut width = 0.;
+    let bidi = unicode_bidi::BidiInfo::new(&s, None);
+    for para in &bidi.paragraphs {
+        let (levels, runs) = bidi.visual_runs(para, para.range.clone());
+        for range in runs {
+            if range.is_empty() {
+                continue;
+            }
+            let mut run =
+                text.shape_dir(font, size, &s[range.clone()], levels[range.start].is_rtl());
+            width += run.width;
+            for g in &mut run.glyphs {
+                g.cluster = g.cluster.saturating_add(range.start as u32);
+            }
+            glyphs.extend(run.glyphs);
+        }
+    }
+    let width = non_negative(finite(width));
     Some(Marker {
         text: Arc::from(s.as_ref()),
-        glyphs: run.glyphs.into(),
+        glyphs: glyphs.into(),
         width,
         font,
         size,

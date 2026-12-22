@@ -186,7 +186,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   flex, grid, multicol, list items, replaced, out-of-flow, positioned or transformed boxes,
   size keywords, `direction: rtl`, a vertical `<html>`, a vertical box as a flex/grid item,
   float or `inline-block` or beside floats, inline-block in vertical content, text-decoration,
-  text-emphasis, text-shadow, `text-overflow: ellipsis`, `line-clamp`, `::first-line`,
+  `::first-line`,
   `initial-letter`, bidi in vertical content, relative inline positioning, a horizontal child
   with replaced boxes, list markers, collapsed table borders or out-of-flow boxes in its
   subtree, and more than 10 000 boxes, 20 000 inline items or 100 000 text bytes in one
@@ -773,15 +773,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `font-kerning`: **Implemented** (inherited). `auto | normal | none`: `normal` adds `kern` 1 and
   `none` `kern` 0 to the front of the feature list (`auto`, the initial value, adds nothing, so the
   face's own kerning applies); `font-feature-settings` still wins for the `kern` tag.
-- `font-size-adjust`: **Implemented** (partial; inherited). `none | <number> | ex-height <number>`
-  (a bare number or number math gives the ex-height ratio. Other ratios such as `ch-height` and
-  `from-font` are invalid). The ratio is clamped to `lode_css::MAX_SIZE_ADJUST` (1000). Layout's
-  `used_font_size` scales the specified `font-size` so that the face's x-height is the ratio of
-  it, measured by the new `TextSystem::x_height` (`FontContext` returns the real x-height of the
-  face's `x` outline; the default returns `None` for text systems that cannot measure it, which
-  leaves the size alone). The used size is capped at `MAX_FONT_SIZE` (10 000 px) and is what
-  shaping, metrics, decorations, `text-overflow: ellipsis`, list markers and emphasis marks use;
-  `em` lengths (`text-indent`, `column-gap: normal`, ...) keep the computed `font-size`.
+- `font-size-adjust` is inherited. An optional metric (`ex-height`, `cap-height`, `ch-width`,
+  `ic-width` or `ic-height`) selects the reference for a non-negative number or `from-font`.
+  The latter resolves against the selected face before inheritance. An absent ideograph
+  falls back to one em in both axes. The existing caps of 1000 on ratios and 10 000 px on
+  used font sizes apply. The computed font size still determines em lengths.
 - `math-depth` and `font-size: math` (MathML Core §4.5): **Partial**. `math-depth: auto-add |
   add(<integer>) | <integer>` (inherited, initial `0`; integers clamped to the `i32` range,
   `add()` saturating) computes to an integer: `add(n)` adds to the inherited depth, `<integer>`
@@ -2043,7 +2039,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   as it is drawn; a dotted, dashed or wavy line starts its pattern again in each segment.
   It also applies in `::first-letter` and `::first-line` rules.
 - `text-emphasis-style`, `text-emphasis-color`, `text-emphasis-position` and the `text-emphasis`
-  shorthand: **Implemented (horizontal text)**, all inherited. Styles: `none`, `[filled | open] ||
+  shorthand: **Implemented**, all inherited. Styles: `none`, `[filled | open] ||
   [dot | circle | double-circle | triangle | sesame]` (a missing shape is `circle`, a missing fill
   `filled`) and a `<string>` (its first grapheme cluster, at most 8 characters). A mark is the
   style's character (U+2022/25E6 dot, U+25CF/25CB circle, U+25C9/25CE double circle, U+25B2/25B3
@@ -2053,10 +2049,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   Punctuation, CJK and fullwidth forms). The line box ascent (descent) grows to the text's
   ascent (descent) plus the mark's height unless the leading already has room, so marks do not
   overlap other lines. At most 4096 marks per text fragment. In vertical text `left` and `right` pick the side.
-  Horizontal marks cast the same `text-shadow` layers as their text. Vertical marks
-  have no shadow. A ligature gets one mark and the sesame marks are not in the bundled faces, so
-  nothing is drawn for them (no missing-glyph box) while the line still makes room; the other
-  nine shapes and strings render with the bundled faces; not applied in `::first-line` rules.
+  Marks and text share shadow transforms in both orientations. A ligature receives one
+  mark. If the face lacks sesame marks the corresponding open or filled diamond is used.
+  The stroke and shadow passes use the COLR v0 layer outlines for colour glyphs. The
+  shadow mask includes visible stroke width before the existing bounded blur.
 - `opacity`: **Implemented**. Group compositing with offscreen layers. At most 32 nested layers;
   deeper layers are flattened by multiplying alpha. Layer budget 2^27 pixels. Documented deviation:
   opacity on inline elements is applied per text fragment (a block hoisted out of one is an
@@ -2536,7 +2532,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   max-height. An integer with `auto` takes the earlier of the two limits. A flex or grid item can clamp its own block text. Not supported: percentages and the block-ellipsis
   forms (invalid), lines in tables, flex or grid items and inline-blocks (they count as no lines),
   and floats that follow line N in the clamped block's own inline content stay.
-- `text-overflow` (CSS Overflow 3 §5.1, CSS Overflow 4 §4.1): **Implemented** (partial) for the
+- `text-overflow` (CSS Overflow 3 §5.1, CSS Overflow 4 §4.1): **Implemented** for the
   edges of a line in a block with `overflow-x` other than `visible` (also in the anonymous blocks
   of such a block). Not inherited. `[ clip | ellipsis | <string> ]{1,2}`: one value applies only
   to the inline-end edge (line-right in a left-to-right block, line-left in a right-to-left one);
@@ -2553,8 +2549,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   U+2028 and U+2029: consecutive breaks and surrounding spaces/tabs become one, replaced by a
   space or removed between two East Asian wide or full-width characters). Markers
   take the block’s decorations and skip-ink settings. Clusters are the shaper's, so ligature parts may separate; markers
-  are shaped as one left-to-right run without bidi isolation; in vertical writing modes only
-  `clip` is supported; in a right-to-left block an overflowing line (aligned to its right edge)
+  have independent bidi ordering and follow vertical columns. Clamps count columns
+  before transposition. In a right-to-left block an overflowing line (aligned to its right edge)
   loses whole clusters from its visual left end; mixed-direction lines are cut by position, not
   logical order.
 - Render culls and translates the display list per frame. `lodestone` builds a `DisplayIndex` (an

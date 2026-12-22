@@ -835,8 +835,7 @@ fn vertical_lines_use_the_physical_height_for_breaking() {
 
 #[test]
 fn unsupported_inline_content_stays_horizontal() {
-    // An `inline-block` the module does not support (here with `text-overflow: ellipsis`, which
-    // assumes horizontal coordinates) stays horizontal: the container is laid out horizontally
+    // A relatively positioned inline block stays horizontal. The container is laid out horizontally
     // (as wide as the viewport).
     let mode = WritingMode::VerticalLr;
     let mut d = Doc::new();
@@ -848,7 +847,7 @@ fn unsupported_inline_content_stays_horizontal() {
         ComputedStyle {
             display: Display::InlineBlock,
             writing_mode: mode,
-            text_overflow: lode_css::TextOverflow::Ellipsis,
+            position: lode_css::Position::Relative,
             ..inline()
         },
     );
@@ -1452,5 +1451,29 @@ fn vertical_align_keywords_keep_their_css2_offsets_in_vertical_writing_modes() {
                 l.fragments.iter().map(|f| f.origin).collect::<Vec<_>>()
             );
         }
+    }
+}
+
+#[test]
+fn markers_follow_vertical_inline_axis_and_clamps_count_columns() {
+    for mode in [WritingMode::VerticalLr, WritingMode::VerticalRl] {
+        let (tree, c, _) = vertical_text(mode, "abcdefghijklmnopqrstuv", |s| {
+            s.text_wrap_mode = lode_css::TextWrapMode::Nowrap;
+            s.overflow_y = lode_css::Overflow::Hidden;
+            s.text_overflow = lode_css::TextOverflow::Ellipsis;
+        });
+        let lines = &get(&tree, c).lines;
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].vertical);
+        let marker = lines[0].fragments.last().unwrap();
+        assert_eq!(&*marker.text, "…");
+        assert!(marker.vertical.is_some() && marker.origin.y > 0.);
+        let (tree, c, _) = vertical_text(mode, "abcde abcde abcde abcde abcde abcde abcde", |s| {
+            s.line_clamp = Some(2)
+        });
+        let lines = &get(&tree, c).lines;
+        assert_eq!(lines.len(), 2);
+        assert!(lines[1].vertical);
+        assert_eq!(&*lines[1].fragments.last().unwrap().text, "…");
     }
 }
