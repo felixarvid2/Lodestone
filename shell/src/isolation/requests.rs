@@ -4,14 +4,14 @@
 //! The broker checks a request before it comes here and an answer before the renderer gets it.
 use super::super::network::{FOREIGN_TIMEOUT, OWN_TIMEOUT};
 use super::process;
-use lode_ipc::{MAX_WAITING, Message, Method, receive, send};
-use lode_net::CookieJar;
+use lode_ipc::{MAX_WAITING, Message, Method, Socket, receive, send};
+use lode_net::{CookieJar, websocket::MESSAGE_COST};
 use lodestone::Url;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::time::{Duration, Instant};
 
 /// A service ends every request in time. One that is silent for this much longer hangs.
@@ -23,6 +23,10 @@ const MAX_REQUESTS: usize = 1024;
 const MAX_ASIDE: usize = 64;
 /// All of them, with those for the page itself, which a full queue must not refuse.
 const MAX_ALL: usize = MAX_WAITING + MAX_ASIDE + 32;
+/// WebSockets of one renderer that are open at a time. The engine has the same bound for a page.
+const MAX_SOCKETS: usize = 32;
+/// What one renderer may have waiting to be sent on its WebSockets, as the engine counts it.
+const MAX_UNSENT: usize = 16 << 20;
 /// How long a request that changes something on the server may take after its page is gone.
 const FAREWELL: Duration = Duration::from_secs(30);
 /// Renderers whose last requests are awaited at the same time.
@@ -41,7 +45,7 @@ enum Lane {
 
 struct Service {
     child: std::process::Child,
-    commands: SyncSender<Packet>,
+    commands: Sender<Packet>,
 }
 impl Service {
     fn spawn(
@@ -54,23 +58,30 @@ impl Service {
         let mut child = process::command(executable, &args).spawn()?;
         let mut input = child.stdout.take().unwrap();
         let mut output = child.stdin.take().unwrap();
-        // The service always reads, so this does not fill up: each request is cancelled once.
-        let (commands, queue) = mpsc::sync_channel::<Packet>(2 * MAX_ALL);
+        // The service always reads. What can be here has bounds of its own: the number of
+        // requests, each cancelled once, and the unsent and unread bytes of the sockets.
+        let (commands, queue) = mpsc::channel::<Packet>();
         let service = Self { child, commands };
         let refuse = replies.clone();
         std::thread::Builder::new()
             .name("lode-net-out".into())
             .spawn(move || {
                 while let Ok((message, body)) = queue.recv() {
-                    let id = match &message {
-                        Message::Fetch { id, .. } | Message::Foreign { id, .. } => Some(*id),
+                    let no = match &message {
+                        Message::Fetch { id, .. } | Message::Foreign { id, .. } => {
+                            Some(refusal(*id))
+                        }
+                        Message::Socket {
+                            id,
+                            act: Socket::Open { .. },
+                        } => Some(ended(*id)),
                         _ => None,
                     };
-                    match (send(&mut output, &message, &body), id) {
+                    match (send(&mut output, &message, &body), no) {
                         (Ok(()), _) => {}
                         // Its headers and cookies do not fit in a packet. Nothing was written.
-                        (Err(e), Some(id)) if e.kind() == io::ErrorKind::InvalidData => {
-                            if refuse.send((lane, start, Some(refusal(id)))).is_err() {
+                        (Err(e), Some(no)) if e.kind() == io::ErrorKind::InvalidData => {
+                            if refuse.send((lane, start, Some(no))).is_err() {
                                 break;
                             }
                         }
@@ -164,6 +175,27 @@ impl Done {
     }
 }
 
+/// A WebSocket that has not ended.
+struct Line {
+    /// The renderer's number for it.
+    id: u32,
+    lane: Lane,
+    /// The URL of the handshake to the page's own origin, whose cookies count.
+    own: Option<Url>,
+    /// What each message on its way out costs, oldest first.
+    unsent: VecDeque<usize>,
+    /// What the messages cost that the renderer has and its page has not taken.
+    unread: usize,
+    closing: bool,
+}
+
+/// What came in from a service.
+pub(super) enum News {
+    Done(Done),
+    /// For the renderer as it is.
+    Socket(Packet),
+}
+
 pub(super) struct Requests {
     executable: PathBuf,
     own: Server,
@@ -176,9 +208,18 @@ pub(super) struct Requests {
     /// By this side's number, which is never used twice.
     waiting: BTreeMap<u32, Waiting>,
     refused: Vec<u32>,
+    /// Open WebSockets, by a number of the same kind.
+    lines: BTreeMap<u32, Line>,
+    /// The renderer's numbers of those that ended with their service.
+    lost: Vec<u32>,
 }
 pub(super) fn refusal(id: u32) -> Packet {
     (Message::Fetched { id, response: None }, vec![])
+}
+/// The end of a WebSocket that was refused or failed.
+pub(super) fn ended(id: u32) -> Packet {
+    let act = Socket::failed();
+    (Message::Socket { id, act }, vec![])
 }
 impl Requests {
     /// `own`: the arguments of the service for the page's origin, `root`.
@@ -195,6 +236,8 @@ impl Requests {
             last: 0,
             waiting: BTreeMap::new(),
             refused: vec![],
+            lines: BTreeMap::new(),
+            lost: vec![],
         }
     }
     fn server(&mut self, lane: Lane) -> &mut Server {
@@ -236,7 +279,7 @@ impl Requests {
             server.until = Instant::now() + server.patience;
         }
         let sent =
-            (server.service.as_ref()).is_some_and(|s| s.commands.try_send((message, body)).is_ok());
+            (server.service.as_ref()).is_some_and(|s| s.commands.send((message, body)).is_ok());
         if !sent {
             self.fail(lane);
             return refusal(id);
@@ -244,6 +287,141 @@ impl Requests {
         let id = Some(id);
         self.waiting.insert(number, Waiting { id, lane, own });
         (Message::Queued, vec![])
+    }
+    /// Opens a WebSocket that the broker has checked. `own` is the URL of its handshake when
+    /// that goes to the page's own origin. The answer is `Queued` or the end.
+    pub(super) fn open(&mut self, id: u32, act: Socket, own: Option<Url>) -> Packet {
+        let lane = if own.is_some() {
+            Lane::Own
+        } else {
+            Lane::Foreign
+        };
+        if !matches!(act, Socket::Open { .. })
+            || self.lines.len() + self.lost.len() >= MAX_SOCKETS
+            || self.lines.values().any(|l| l.id == id)
+            || self.server(lane).requests == MAX_REQUESTS
+            || (self.server(lane).service.is_none() && !self.start(lane))
+        {
+            return ended(id);
+        }
+        self.last += 1;
+        self.server(lane).requests += 1;
+        let line = Line {
+            id,
+            lane,
+            own,
+            unsent: VecDeque::new(),
+            unread: 0,
+            closing: false,
+        };
+        self.lines.insert(self.last, line);
+        self.tell(lane, self.last, act, vec![]);
+        (Message::Queued, vec![])
+    }
+    /// Passes on what the renderer says about an open WebSocket. One that has ended meanwhile
+    /// needs nothing. `false` when the renderer breaks the rules.
+    pub(super) fn say(&mut self, id: u32, act: Socket, body: Vec<u8>) -> bool {
+        let unsent: usize = self.lines.values().flat_map(|l| &l.unsent).sum();
+        let Some((&number, line)) = self.lines.iter_mut().find(|(_, l)| l.id == id) else {
+            return !matches!(
+                act,
+                Socket::Open { .. }
+                    | Socket::Opened { .. }
+                    | Socket::Sent(_)
+                    | Socket::Closed { .. }
+            );
+        };
+        let lane = line.lane;
+        let act = match act {
+            Socket::Text | Socket::Binary => {
+                if line.closing {
+                    return true;
+                }
+                let cost = body.len() + MESSAGE_COST;
+                if unsent + cost > MAX_UNSENT {
+                    self.hang_up(number);
+                    self.lost.push(id);
+                    return true;
+                }
+                line.unsent.push_back(cost);
+                act
+            }
+            Socket::Close { .. } => {
+                if std::mem::replace(&mut line.closing, true) {
+                    return true;
+                }
+                act
+            }
+            Socket::Read(cost) => {
+                let cost = (cost as usize).min(line.unread);
+                if cost < MESSAGE_COST {
+                    return true;
+                }
+                line.unread -= cost;
+                Socket::Read(cost as u32)
+            }
+            Socket::Drop => {
+                self.hang_up(number);
+                return true;
+            }
+            _ => return false,
+        };
+        self.tell(lane, number, act, body);
+        true
+    }
+    /// Forgets a WebSocket and lets the service do the same.
+    fn hang_up(&mut self, number: u32) -> Option<Line> {
+        let line = self.lines.remove(&number)?;
+        self.tell(line.lane, number, Socket::Drop, vec![]);
+        Some(line)
+    }
+    fn tell(&mut self, lane: Lane, id: u32, act: Socket, body: Vec<u8>) {
+        let message = (Message::Socket { id, act }, body);
+        let sent =
+            (self.server(lane).service.as_ref()).is_some_and(|s| s.commands.send(message).is_ok());
+        if !sent {
+            self.fail(lane);
+        }
+    }
+    /// What a service says about a WebSocket, for the renderer: without the cookies, which go in
+    /// the jar. `None` for one that the renderer has given up.
+    fn heard(
+        &mut self,
+        number: u32,
+        act: Socket,
+        body: Vec<u8>,
+        jar: Option<&CookieJar>,
+    ) -> Option<Packet> {
+        let line = self.lines.get_mut(&number)?;
+        let id = line.id;
+        let act = match act {
+            Socket::Opened { protocol, cookies } => {
+                if let (Some(jar), Some(target)) = (jar, &line.own) {
+                    jar.store_response(target, &cookies);
+                }
+                Socket::Opened {
+                    protocol,
+                    cookies: vec![],
+                }
+            }
+            Socket::Sent(_) => {
+                line.unsent.pop_front()?;
+                act
+            }
+            Socket::Text | Socket::Binary => {
+                line.unread += body.len() + MESSAGE_COST;
+                act
+            }
+            Socket::Closed { .. } => {
+                self.hang_up(number);
+                act
+            }
+            _ => {
+                self.hang_up(number);
+                return Some(ended(id));
+            }
+        };
+        Some((Message::Socket { id, act }, body))
     }
     fn start(&mut self, lane: Lane) -> bool {
         let (executable, replies) = (self.executable.clone(), self.sender.clone());
@@ -257,19 +435,23 @@ impl Requests {
         server.service.is_some()
     }
 
-    /// One finished request, waiting for it up to `wait`.
-    pub(super) fn poll(&mut self, wait: Duration) -> Option<Done> {
+    /// One finished request or one event of a WebSocket, waiting for it up to `wait`. `jar` takes
+    /// the cookies of a handshake.
+    pub(super) fn poll(&mut self, wait: Duration, jar: Option<&CookieJar>) -> Option<News> {
         let end = Instant::now() + wait;
         loop {
             if let Some(id) = self.refused.pop() {
-                return Some(Done {
+                return Some(News::Done(Done {
                     id: Some(id),
                     response: None,
                     body: vec![],
                     own: None,
-                });
+                }));
             }
-            if self.waiting.is_empty() {
+            if let Some(id) = self.lost.pop() {
+                return Some(News::Socket(ended(id)));
+            }
+            if self.waiting.is_empty() && self.lines.is_empty() {
                 return None;
             }
             let now = Instant::now();
@@ -290,18 +472,29 @@ impl Requests {
                         continue; // From one that was given up.
                     }
                     server.until = Instant::now() + server.patience;
-                    let Some((Message::Fetched { id, response }, body)) = packet else {
-                        self.fail(lane);
-                        continue;
+                    let (id, response, body) = match packet {
+                        Some((Message::Fetched { id, response }, body)) => (id, response, body),
+                        Some((Message::Socket { id, act }, body))
+                            if self.lines.get(&id).is_none_or(|l| l.lane == lane) =>
+                        {
+                            if let Some(packet) = self.heard(id, act, body, jar) {
+                                return Some(News::Socket(packet));
+                            }
+                            continue;
+                        }
+                        _ => {
+                            self.fail(lane);
+                            continue;
+                        }
                     };
                     match self.waiting.remove(&id) {
                         Some(w) if w.lane == lane => {
-                            return Some(Done {
+                            return Some(News::Done(Done {
                                 id: w.id,
                                 response,
                                 body,
                                 own: w.own,
-                            });
+                            }));
                         }
                         other => {
                             self.waiting.extend(other.map(|w| (id, w)));
@@ -329,8 +522,8 @@ impl Requests {
         waiting.id = None;
         let lane = waiting.lane;
         let message = (Message::Cancel { id: number }, vec![]);
-        let sent = (self.server(lane).service.as_ref())
-            .is_some_and(|s| s.commands.try_send(message).is_ok());
+        let sent =
+            (self.server(lane).service.as_ref()).is_some_and(|s| s.commands.send(message).is_ok());
         if !sent {
             self.fail(lane);
         }
@@ -358,6 +551,9 @@ impl Requests {
         if !self.waiting.values().any(counts) {
             return;
         }
+        for number in self.lines.keys().copied().collect::<Vec<_>>() {
+            self.hang_up(number);
+        }
         // The others give their places to these.
         let others = self.waiting.values().filter(|w| !counts(w));
         for id in others.filter_map(|w| w.id).collect::<Vec<_>>() {
@@ -369,11 +565,14 @@ impl Requests {
         }
         let work = move || {
             self.refused.clear();
+            self.lost.clear();
             let end = Instant::now() + FAREWELL;
             while self.waiting.values().any(counts)
-                && let Some(mut done) = self.poll(end.saturating_duration_since(Instant::now()))
+                && let Some(news) = self.poll(end.saturating_duration_since(Instant::now()), None)
             {
-                done.keep_cookies(Some(&jar));
+                if let News::Done(mut done) = news {
+                    done.keep_cookies(Some(&jar));
+                }
             }
             RUNNING.fetch_sub(1, Ordering::Relaxed);
         };
@@ -387,6 +586,8 @@ impl Requests {
         self.server(lane).service = None;
         let gone = self.waiting.extract_if(.., |_, w| w.lane == lane);
         self.refused.extend(gone.filter_map(|(_, w)| w.id));
+        let gone = self.lines.extract_if(.., |_, l| l.lane == lane);
+        self.lost.extend(gone.map(|(_, l)| l.id));
     }
 }
 
@@ -421,13 +622,16 @@ fn a_service_that_dies_refuses_its_own_requests_and_is_started_a_few_times_only(
         entry: false,
         document: None,
     };
-    let wait = Duration::from_secs(10);
+    let answer = |requests: &mut Requests| match requests.poll(Duration::from_secs(10), None)? {
+        News::Done(done) => Some(done),
+        News::Socket(packet) => panic!("{packet:?}"),
+    };
     for start in 1..=MAX_STARTS as u32 {
         assert_eq!(
             requests.ask(foreign(start), vec![], None).0,
             Message::Queued
         );
-        let done = requests.poll(wait).unwrap();
+        let done = answer(&mut requests).unwrap();
         assert_eq!((done.id, done.response.is_none()), (Some(start), true));
     }
     assert_eq!(requests.ask(foreign(9), vec![], None), refusal(9));
@@ -437,8 +641,82 @@ fn a_service_that_dies_refuses_its_own_requests_and_is_started_a_few_times_only(
         Message::Queued
     );
     requests.give_up();
-    assert_eq!(requests.poll(wait).unwrap().id, Some(4));
-    assert!(requests.poll(wait).is_none());
+    assert_eq!(answer(&mut requests).unwrap().id, Some(4));
+    assert!(answer(&mut requests).is_none());
     // A request in the wrong lane goes nowhere.
     assert_eq!(requests.ask(own(5), vec![], None).0, Message::Refused);
+}
+
+#[test]
+fn sockets_have_bounds_and_end_with_their_service() {
+    let root = Url::parse("https://a.example/").unwrap();
+    let program = std::env::current_exe().unwrap();
+    let mut requests = Requests::new(program, &root, vec!["--no-such-argument".into()]);
+    let open = || Socket::Open {
+        url: "wss://a.example/".into(),
+        protocols: vec![],
+        cookie: None,
+    };
+    let hear = |requests: &mut Requests, number, act, len: usize| {
+        requests.heard(number, act, vec![0; len], None).map(|p| p.0)
+    };
+    let queued = (Message::Queued, vec![]);
+    assert_eq!(requests.open(7, open(), Some(root.clone())), queued);
+    // The same number twice, or something that is no opening.
+    assert_eq!(requests.open(7, open(), Some(root.clone())), ended(7));
+    assert_eq!(requests.open(8, Socket::Drop, None), ended(8));
+
+    // The renderer never sees a cookie, and learns nothing with a number that is not its own.
+    let opened = |cookies: &[&str]| Socket::Opened {
+        protocol: "p".into(),
+        cookies: cookies.iter().map(|c| c.to_string()).collect(),
+    };
+    let act = opened(&[]);
+    assert_eq!(
+        hear(&mut requests, 1, opened(&["a=1"]), 0),
+        Some(Message::Socket { id: 7, act })
+    );
+    assert_eq!(hear(&mut requests, 7, Socket::Text, 1), None);
+    // `Sent` without a message is nothing.
+    assert_eq!(hear(&mut requests, 1, Socket::Sent(1), 0), None);
+
+    // Only what the renderer got can be read.
+    assert!(hear(&mut requests, 1, Socket::Binary, 10).is_some());
+    assert_eq!(requests.lines[&1].unread, 10 + MESSAGE_COST);
+    assert!(requests.say(7, Socket::Read(1), vec![]));
+    assert_eq!(requests.lines[&1].unread, 10 + MESSAGE_COST);
+    assert!(requests.say(7, Socket::Read(u32::MAX), vec![]));
+    assert_eq!(requests.lines[&1].unread, 0);
+
+    // What only a service says is a broken renderer.
+    assert!(!requests.say(7, Socket::failed(), vec![]));
+    assert!(!requests.say(9, Socket::Sent(1), vec![]));
+    assert!(requests.say(9, Socket::Text, vec![]));
+
+    // Too much on its way out ends the connection.
+    let half = MAX_UNSENT / 2;
+    assert!(requests.say(7, Socket::Binary, vec![0; half]));
+    assert!(requests.lost.is_empty());
+    assert!(requests.say(7, Socket::Binary, vec![0; half]));
+    let wait = Duration::from_secs(10);
+    let mut end = |id| match requests.poll(wait, None) {
+        Some(News::Socket(packet)) => assert_eq!(packet, ended(id)),
+        _ => panic!("no end of {id}"),
+    };
+    end(7);
+
+    // The harness that plays the service has ended by now, or does so soon.
+    for id in 0..=MAX_SOCKETS as u32 {
+        let own = Some(root.clone());
+        let answer = requests.open(id, open(), own);
+        assert!(answer == queued || answer == ended(id));
+    }
+    assert!(requests.lines.len() + requests.lost.len() <= MAX_SOCKETS);
+    let mut ends = 0;
+    while let Some(News::Socket((Message::Socket { act, .. }, _))) = requests.poll(wait, None) {
+        assert_eq!(act, Socket::failed());
+        ends += 1;
+    }
+    assert!((1..=MAX_SOCKETS).contains(&ends));
+    assert!(requests.lines.is_empty());
 }

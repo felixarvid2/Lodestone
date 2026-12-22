@@ -3,6 +3,10 @@ mod blob;
 pub(super) fn byte_source(v: &JsValue, ctx: &mut Context) -> JsResult<Vec<u8>> {
     encoding::bytes(v, ctx)
 }
+/// The bytes of a buffer or a view of one, `None` when they are more than `max`.
+pub(super) fn bytes_up_to(v: &JsValue, max: usize, ctx: &mut Context) -> JsResult<Option<Vec<u8>>> {
+    encoding::bytes_up_to(v, max, ctx)
+}
 pub(super) fn blob_bytes(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     blob::read_blob(a, ctx)
 }

@@ -599,23 +599,25 @@ fn link_mutations_load_async_and_removal_drops_the_sheet() {
     assert_color(&v.render(), BLUE);
 }
 
-/// 300 links: at most 256 sheets are loaded, with at most `MAX_CONCURRENT_FETCHES_PER_VIEW`
+/// 1100 links: at most 1024 sheets are loaded, with at most `MAX_CONCURRENT_FETCHES_PER_VIEW`
 /// fetches at a time; the rest is counted as skipped.
 #[test]
 fn the_page_cap_holds_for_async_sheets() {
     let gate = Gated::new();
-    for i in 0..300 {
+    for i in 0..100 {
         gate.release(&format!("s{i}"), ".a{background:red}");
     }
     let mut v = deferred(&gate, None);
-    let links: String = (0..300).map(|i| link(&format!("s{i}"))).collect();
+    // Each arrival collects all the sheets, so most of them come with the page.
+    let mut links = "<link rel=stylesheet href='data:text/css,.b{color:red}'>".repeat(1000);
+    links.extend((0..100).map(|i| link(&format!("s{i}"))));
     load(&mut v, &page(&links));
     pump_until(&mut v, |v| v.pending_subresources() == 0);
     let s = v.stylesheet_stats();
-    assert_eq!(s.applied, 256, "{s:?}");
-    assert_eq!(s.imports_skipped, 44, "{s:?}");
+    assert_eq!(s.applied, 1024, "{s:?}");
+    assert_eq!(s.imports_skipped, 76, "{s:?}");
     assert!(gate.max_running.load(Ordering::SeqCst) <= 6);
-    assert_eq!(gate.started().len(), 256);
+    assert_eq!(gate.started().len(), 24);
     assert_color(&v.render(), RED);
 }
 

@@ -26,7 +26,7 @@ getrandom = "0.4"
 default = []
 # The built-in HTTP(S) fetcher (`HttpFetcher`): ureq 3, rustls with the ring provider and the
 # platform certificate verifier, gzip/deflate/br decoding. Not a default feature (D10).
-http-client = ["dep:ureq", "dep:rustls", "dep:flate2", "dep:brotli-decompressor"]
+http-client = ["dep:ureq", "dep:rustls", "dep:rustls-platform-verifier", "dep:ring", "dep:base64", "dep:flate2", "dep:brotli-decompressor"]
 
 [dependencies.ureq]
 version = "3.6"
@@ -40,6 +40,20 @@ optional = true
 version = "0.23"
 default-features = false
 features = ["ring", "std", "logging", "tls12"]
+optional = true
+
+# WebSocket connections, which ureq does not make: the same verifier as ureq's, SHA-1 and base64
+# for the opening handshake.
+[dependencies.rustls-platform-verifier]
+version = "0.7"
+optional = true
+
+[dependencies.ring]
+workspace = true
+optional = true
+
+[dependencies.base64]
+workspace = true
 optional = true
 
 [dependencies.flate2]

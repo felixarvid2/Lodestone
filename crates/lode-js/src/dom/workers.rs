@@ -69,15 +69,9 @@ fn start(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     if url.len() > limit {
         return Err(quota(&proto));
     }
-    if !url
-        .get(..5)
-        .is_some_and(|s| s.eq_ignore_ascii_case("blob:"))
-    {
-        return Err(exception(
-            &proto,
-            "NotSupportedError",
-            "Only blob workers are supported",
-        ));
+    let blob = (url.get(..5)).is_some_and(|s| s.eq_ignore_ascii_case("blob:"));
+    if !blob && super::navigation::request_url(&*super::events::shared_of(ctx)?, &url).is_err() {
+        return Err(exception(&proto, "SyntaxError", "Invalid worker URL"));
     }
     let owner = owner(ctx)?;
     let id = owner

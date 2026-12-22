@@ -9,12 +9,14 @@ mod ipc;
 mod net;
 pub mod rng;
 mod script;
+mod websocket;
 pub mod wire;
 
 pub use csp::fuzz_csp;
 pub use ipc::fuzz_ipc;
 pub use net::{fuzz_http_headers, fuzz_redirects, fuzz_sniff, fuzz_url_policy};
 pub use script::fuzz_script;
+pub use websocket::fuzz_websocket;
 
 use lode_css::Origin;
 use lodestone::{AllowAll, Engine, EngineConfig, InputEvent, Url, ViewConfig};
@@ -43,6 +45,7 @@ pub const TARGETS: &[(&str, FuzzFn)] = &[
     ("http_headers", fuzz_http_headers),
     ("csp", fuzz_csp),
     ("ipc", fuzz_ipc),
+    ("websocket", fuzz_websocket),
     ("script", fuzz_script),
 ];
 
@@ -1366,6 +1369,7 @@ mod tests {
                 "url_policy" => generate::url_policy(&mut rng),
                 "http_headers" => generate::http_headers(&mut rng),
                 "ipc" => generate::ipc(&mut rng),
+                "websocket" => generate::websocket(&mut rng),
                 "pipeline" => {
                     let mut v: Vec<u8> = (0..6).map(|_| rng.next_u32() as u8).collect();
                     v.extend(generate::html(&mut rng, 2000));
@@ -1477,6 +1481,7 @@ mod tests {
         http_headers,
         csp,
         ipc,
+        websocket,
         script[s0 = 0, s1 = 1, s2 = 2],
     );
 

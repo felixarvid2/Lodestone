@@ -117,12 +117,17 @@ pub struct ScriptLimits {
     /// External classic scripts a page may start fetching; later ones fire `error`. At most 16
     /// are pending at once whatever this is. Default 64.
     pub fetches: usize,
+    /// How long the parser-blocking and deferred scripts of one page may keep it waiting for the
+    /// network, all together; classic and module scripts each have their own. Once it is used
+    /// up, those that have not arrived fire `error`. Default 10 s.
+    pub fetch_wait: Duration,
 }
 
 impl ScriptLimits {
     /// The bounds for a sandboxed renderer process that the browser can stop (D12): 5 s per
     /// task, 30 s of script time per load, 1024 classic script fetches, 16 MiB per script and
-    /// 24 MiB per page. Measured on the live corpus (docs/M6_EXIT_TEST.md): the default 1 s and
+    /// 24 MiB per page, and 20 s of waiting for them, which is when the browser process stops
+    /// serving a command's requests. Measured on the live corpus (docs/M6_EXIT_TEST.md): the default 1 s and
     /// 5 s stop scripting on 9 of 50 sites, 7 of which finish within these; Dropbox's sign-in
     /// page is one script of 6.9 MB and Discord's one of 13.6 MB plus some 600 small ones. In a
     /// release build of Boa 0.22 these two take 2.8 s and 450 MB, and 5.8 s and 900 MB, to
@@ -136,6 +141,7 @@ impl ScriptLimits {
             script_bytes: 24 << 20,
             source_bytes: 16 << 20,
             fetches: 1024,
+            fetch_wait: Duration::from_secs(20),
         }
     }
 }
@@ -149,6 +155,7 @@ impl Default for ScriptLimits {
             script_bytes: MAX_SCRIPT_BYTES_PER_PAGE,
             source_bytes: Limits::default().max_source_bytes,
             fetches: MAX_SCRIPT_FETCHES,
+            fetch_wait: crate::script_loader::TIMEOUT,
         }
     }
 }
@@ -648,17 +655,12 @@ impl ScriptHost {
                         .element(script)
                         .is_some_and(|e| e.attr("defer").is_some() && e.attr("async").is_none());
                 let result = loader.start(doc, &url, script, &policy, inserted);
-                let refusal = loader.take_refusal();
+                self.log_refusal();
                 match result {
                     Ok(Some(done)) => self.completed(doc, done),
                     Ok(None) if deferred => self.deferred.push_back((script, false)),
                     Ok(None) => {}
-                    Err(()) => {
-                        if let Some(message) = refusal {
-                            self.out.console(ConsoleLevel::Warn, message);
-                        }
-                        self.script_event(doc, script, "error");
-                    }
+                    Err(()) => self.script_event(doc, script, "error"),
                 }
                 return;
             }
@@ -667,6 +669,13 @@ impl ScriptHost {
             return;
         }
         self.execute(doc, script, &source, false, None, start);
+    }
+
+    /// Says in the console why the loader did not load a script, if a bound was the reason.
+    fn log_refusal(&mut self) {
+        if let Some(message) = self.loader.as_mut().and_then(Loader::take_refusal) {
+            self.out.console(ConsoleLevel::Warn, message);
+        }
     }
 
     /// The CSP check of an inline script, module or import map; reports the first block.
@@ -1578,6 +1587,7 @@ impl ScriptHost {
                 }
             } else if let Some(done) = self.loader.as_mut().and_then(Loader::deferred) {
                 debug_assert_eq!(done.0, id, "classic deferred scripts keep document order");
+                self.log_refusal();
                 self.completed(doc, done);
             }
             self.schedule_inserted(doc);

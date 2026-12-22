@@ -132,6 +132,16 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-22, evening: gate 2, Discord's sign-in page (042) shows its whole form in the sandbox,
+  styles and fonts included. It needed `WebSocket`, 1024 stylesheets per page instead of 256, and
+  longer waiting for its 311 deferred scripts: the page's 10 s for them ran out at number 260, and
+  the rest failed without a word. That wait is now 20 s in the sandbox and says so when it ends.
+  Most of it was our own doing: the fetcher looked up the host name for every file, and each lost
+  DNS answer cost 2 s. It keeps an answer for a minute now, and the scripts arrive in 3 s instead
+  of 11. The page is drawn in full after about 26 s, nearly all of it script under Boa, so `run.py`,
+  which takes its picture 5 s after the first view, still lists it as unfinished: review it with
+  `--wait 20000`. `new Worker()` with a network URL gives an `error` event instead of throwing.
+  Not a counted run.
 - 2026-12-22, afternoon: gate 2, the blank sign-in pages. LinkedIn (041) and Dropbox (044) show
   their forms in the sandbox. LinkedIn sizes its page in `dvh`, which was no unit here, and has
   absolutely positioned pseudo-elements in its flex boxes, which counted as items. Dropbox's

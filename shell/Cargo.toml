@@ -26,3 +26,5 @@ lode-sandbox = { path = "../crates/lode-sandbox" }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rustix = { version = "1.1", features = ["process"] }
+# The handshake of the tests' WebSocket server.
+ring.workspace = true

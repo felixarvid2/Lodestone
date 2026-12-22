@@ -329,16 +329,16 @@ up (counted failed, the blocked page is released); a new navigation cancels them
 inline on the calling thread inside the build (also for `<link>` mutations), one after the other, with the 2 s budget
 shared by all of them; a sheet not yet started when the budget is gone is handed to the pool and restyles the page on
 arrival (it was dropped before), one that times out mid-fetch fails. `data:` and `file:` sheets are always read inline.
-Each arrival collects (and parses) all sheets again, bounded by the 256-sheet and 4 MiB caps and coalesced per pump.
+Each arrival collects (and parses) all sheets again, bounded by the 1024-sheet and 4 MiB caps and coalesced per pump.
 **Deviations:** (1) not done: no `<link>` `load`/`error` events (no scripting), no `rel=preload`, an `alternate`
 sheet is not loaded. (2) The render block applies to the first paint of a page only; a `<link>` inserted later never blocks. (3) the blocked first frame is a white page, not the previous page. (4) `@import` is supported
 (the design said no): at the top, `@charset` allowed first, optional media list; `layer()` and `supports()` drop the
-import; 8 levels, 256 sheets per page (every use counts), cycles skipped. (5) `media` on a link or import does not
+import; 8 levels, 1024 sheets per page (every use counts), cycles skipped. (5) `media` on a link or import does not
 skip loading: the sheet is parsed and gated like an `@media` block, so it follows the viewport (resize) without a
 reload. (6) `<link>` changes by DOM mutation re-resolve the sheets; URLs seen before are not fetched again (a per-page
 cache). (7) `<base href>` is honoured (first `<base href>` in tree order; a `data:` / `javascript:` or unparsable value falls back to the document URL); `url()` in a sheet resolves against the sheet's own URL, in `<style>` against the base; `@import` in `<style>` elements is loaded too. (8) Network sheets need a 2xx status and a `text/css` type if one is named (a missing
 type is accepted unless `nosniff` is set, M3.12); `data:` and `file:` sheets are not type-checked. (9) UTF-8 only, BOM removed; `@charset` and the
-HTTP charset are ignored (since lifted: CSS Syntax decoding with all of them). (10) Stylesheet bytes count toward the 128 MiB total and the request count toward 256 sheets
+HTTP charset are ignored (since lifted: CSS Syntax decoding with all of them). (10) Stylesheet bytes count toward the 128 MiB total and the request count toward 1024 sheets
 separately from images.
 
 | M3.7 | **Part 1 done (no network):** `lode-image` decoder with limits, `<img>` from `data:` and `file:`, replaced inline and block layout, `Image` item, resource map by URL, `image_decode` fuzz target. **Part 2 done:** `http(s)` images and `background-image` fetched on the worker pool through the view's `Fetcher` and decoded on the worker, relayout on arrival (`pump`), at most 6 fetches in flight per view, cancelled by a new navigation or `stop()`, `ResourcePolicy` asked per hop, `LoadFinished` waits for pending images, `View::pending_subresources()`; tests in `crates/lodestone/tests/http_images.rs`. Background images from `data:`/`file:` came earlier. WebP is decoded too, as D10 lists it. | PNG reftest; header claiming 100k×100k rejected before allocation; corrupt files |

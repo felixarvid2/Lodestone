@@ -418,13 +418,13 @@ fn import_depth_is_capped() {
 #[test]
 fn sheets_per_page_are_capped() {
     let one = link("data:text/css,.a%7Bbackground:red%7D");
-    let head = one.repeat(300);
+    let head = one.repeat(1100);
     let mut v = view(false);
     assert_color(&render(&mut v, &head, "https://example.test/"), RED);
     let s = v.stylesheet_stats();
-    assert_eq!(s.links, 300);
-    assert_eq!(s.applied, 256);
-    assert_eq!(s.imports_skipped, 44);
+    assert_eq!(s.links, 1100);
+    assert_eq!(s.applied, 1024);
+    assert_eq!(s.imports_skipped, 76);
 }
 
 // ---- network through a Fetcher ----

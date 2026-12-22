@@ -8,11 +8,11 @@ mod process;
 #[path = "requests.rs"]
 mod requests;
 use super::network;
-use lode_ipc::{Input, Message, Size};
+use lode_ipc::{Input, Message, Size, Socket};
 use lode_net::{AddressSpace, CookieJar, SameSite, SiteContext};
 use lodestone::{Frame, Url};
 use process::Process;
-use requests::{Done, Own, Requests, refusal};
+use requests::{Done, News, Own, Requests, ended, refusal};
 use std::io::{self, ErrorKind};
 use std::time::{Duration, Instant};
 #[derive(Clone)]
@@ -314,6 +314,29 @@ impl Site {
             document: document.then_some(self.documents),
         }))
     }
+    /// Opens a WebSocket for the page itself. A frame of another origin gets none: it keeps GET
+    /// only. Those to the page's own origin have its cookies.
+    fn open_socket(&mut self, root: &Url, id: u32, mut act: Socket) -> io::Result<Packet> {
+        let Socket::Open { url, cookie, .. } = &mut act else {
+            return Err(invalid());
+        };
+        // Only the broker chooses the cookies.
+        if cookie.is_some() {
+            return Err(invalid());
+        }
+        self.catch_up(root);
+        let target = Url::parse(url)
+            .ok()
+            .and_then(|url| network::socket(root, &url))
+            .filter(|_| self.top);
+        let (Some(target), Some(requests)) = (target, &mut self.requests) else {
+            return Ok(ended(id));
+        };
+        let own = Some(target).filter(|t| t.origin() == root.origin());
+        *cookie = (self.cookies.as_ref().zip(own.as_ref()))
+            .and_then(|(jar, target)| jar.cookie_header(target, SiteContext::SameSite));
+        Ok(requests.open(id, act, own))
+    }
     /// Reads what has finished, up to the first answer for the renderer. The rest is of requests
     /// that it no longer waits for, but their cookies count.
     fn catch_up(&mut self, root: &Url) {
@@ -329,10 +352,18 @@ impl Site {
         }
         let end = Instant::now() + wait;
         while let Some(requests) = &mut self.requests
-            && let Some(done) = requests.poll(end.saturating_duration_since(Instant::now()))
+            && let Some(news) = requests.poll(
+                end.saturating_duration_since(Instant::now()),
+                self.cookies.as_ref(),
+            )
         {
-            if let Some(packet) = self.finish(root, done) {
-                return packet;
+            match news {
+                News::Socket(packet) => return packet,
+                News::Done(done) => {
+                    if let Some(packet) = self.finish(root, done) {
+                        return packet;
+                    }
+                }
             }
         }
         (Message::Queued, vec![])
@@ -404,6 +435,7 @@ impl Site {
                 | Message::Foreign { .. }
                 | Message::Poll { .. }
                 | Message::Cancel { .. }
+                | Message::Socket { .. }
                     if Instant::now() >= deadline =>
                 {
                     return Err(ErrorKind::TimedOut.into());
@@ -447,6 +479,16 @@ impl Site {
                     if loading && !self.loading() {
                         limit = limit.max((Instant::now() + LATE_PAGE).min(last));
                     }
+                }
+                Message::Socket {
+                    id,
+                    act: act @ Socket::Open { .. },
+                } => packet = self.open_socket(root, id, act)?,
+                Message::Socket { id, act } => {
+                    if !(self.requests.as_mut()).is_none_or(|r| r.say(id, act, bytes)) {
+                        return Err(invalid());
+                    }
+                    packet = (Message::Queued, vec![]);
                 }
                 Message::Cancel { id } => {
                     if let Some(requests) = &mut self.requests {

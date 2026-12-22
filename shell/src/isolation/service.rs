@@ -3,19 +3,20 @@
 //! process and does the opposite: GET and HEAD to other origins, without cookies, to addresses
 //! the page's address space reaches. Page headers pass the shared policy again here, and
 //! `Origin`, `User-Agent` and the framing are the service's own.
-use super::network::{FOREIGN_TIMEOUT, OWN_TIMEOUT, allowed, destination, foreign, request};
-use lode_ipc::{Kind, MAX_BODY, Message, Method, Sender, receive, send};
+use super::network::{
+    FOREIGN_TIMEOUT, OWN_TIMEOUT, allowed, destination, foreign, request, socket,
+};
+use lode_ipc::{Kind, MAX_BODY, MAX_SET_COOKIE, Message, Method, Sender, Socket, receive, send};
+use lode_net::websocket::{self, SocketEvent, SocketMessage, SocketSink};
 use lode_net::{
     AddressSpace, CancelToken, FetchError, FetchRequest, Fetcher, HttpFetcher, Origin, RequestMode,
     Url,
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, ErrorKind, Read};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Bytes of `Set-Cookie` in one answer. The jar takes at most 4 KiB per cookie.
-const MAX_SET_COOKIE: usize = 24 << 10;
 /// Requests that one service makes at a time, apart from those for a page itself and those that
 /// nobody waits for any more.
 const THREADS: usize = 8;
@@ -25,6 +26,71 @@ const DEAD: Duration = Duration::from_secs(30);
 
 /// One answer: status, headers and body.
 type Answer = (u16, Vec<(String, String)>, Vec<u8>);
+type Connection = Box<dyn websocket::Socket>;
+
+/// Opens a WebSocket for a page of `root`'s origin: to that origin when `own`, else to another
+/// and without cookies.
+fn connect(
+    fetcher: &HttpFetcher,
+    root: &Url,
+    own: bool,
+    act: Socket,
+    sink: SocketSink,
+) -> Option<Connection> {
+    let Socket::Open {
+        url,
+        protocols,
+        cookie,
+    } = act
+    else {
+        return None;
+    };
+    let target = socket(root, &Url::parse(&url).ok()?)?;
+    if (target.origin() == root.origin()) != own {
+        return None;
+    }
+    let mut req = FetchRequest::new(target, lode_net::Destination::Connect);
+    req.mode = RequestMode::WebSocket;
+    req.initiator = Some(Origin::of(root));
+    req.top_level_url = Some(root.clone());
+    req.cookie = cookie.filter(|_| own);
+    fetcher.open_socket(&req, &protocols, sink)
+}
+
+/// An event as a packet, with the cookies that the jar may take.
+fn packet(event: SocketEvent) -> (Socket, Vec<u8>) {
+    match event {
+        SocketEvent::Opened {
+            protocol,
+            mut cookies,
+        } => {
+            let mut room = MAX_SET_COOKIE;
+            cookies.retain(|c| {
+                let keep = c.len() <= 4096 && c.len() <= room;
+                if keep {
+                    room -= c.len();
+                }
+                keep
+            });
+            (Socket::Opened { protocol, cookies }, vec![])
+        }
+        SocketEvent::Message(SocketMessage::Text(text)) => (Socket::Text, text.into_bytes()),
+        SocketEvent::Message(SocketMessage::Binary(bytes)) => (Socket::Binary, bytes),
+        SocketEvent::Sent(n) => (Socket::Sent(n as u32), vec![]),
+        SocketEvent::Closed {
+            code,
+            reason,
+            clean,
+        } => (
+            Socket::Closed {
+                code,
+                reason,
+                clean,
+            },
+            vec![],
+        ),
+    }
+}
 
 fn get(
     fetcher: &HttpFetcher,
@@ -98,7 +164,10 @@ pub(super) fn serve(origin: &str, within: Option<AddressSpace>) -> io::Result<()
     let client = within.map_or_else(HttpFetcher::new, |space| {
         HttpFetcher::within(space, OWN_TIMEOUT)
     });
-    work(|message, body, cancel| get(&client, &root, message, body, cancel))
+    work(
+        |message, body, cancel| get(&client, &root, message, body, cancel),
+        |act, sink| connect(&client, &root, true, act, sink),
+    )
 }
 
 struct Job {
@@ -145,12 +214,40 @@ impl Board {
     }
 }
 
-/// Answers the requests on standard input with `answer`, in parallel, until the broker is gone.
+/// Tells the broker what happened on a WebSocket. A broker that does not read holds up the
+/// socket's thread, and with it the server.
+fn tell(output: &Mutex<io::Stdout>, id: u32, event: SocketEvent) {
+    let (act, body) = packet(event);
+    let mut output = output.lock().unwrap();
+    if send(&mut *output, &Message::Socket { id, act }, &body).is_err() {
+        // The broker is gone.
+        std::process::exit(1);
+    }
+}
+
+/// `false` for something that is not said to an open WebSocket.
+fn say(socket: &Connection, act: Socket, body: Vec<u8>) -> bool {
+    match act {
+        Socket::Text => match String::from_utf8(body) {
+            Ok(text) => socket.send(SocketMessage::Text(text)),
+            Err(_) => return false,
+        },
+        Socket::Binary => socket.send(SocketMessage::Binary(body)),
+        Socket::Close { code, reason } => socket.close(code.map(|c| (c, reason))),
+        Socket::Read(cost) => socket.taken(cost as usize),
+        _ => return false,
+    }
+    true
+}
+
+/// Answers the requests on standard input with `answer`, in parallel, until the broker is gone,
+/// and opens WebSockets with `connect`.
 fn work(
     answer: impl Fn(Message, Vec<u8>, &CancelToken) -> Option<Answer> + Sync,
+    connect: impl Fn(Socket, SocketSink) -> Option<Connection>,
 ) -> io::Result<()> {
     let board = Mutex::new(Board::default());
-    let output = Mutex::new(io::stdout());
+    let output = Arc::new(Mutex::new(io::stdout()));
     let reply = |id, answer: Option<Answer>| {
         let (response, body) = match answer {
             Some((status, headers, body)) => (Some((status, headers)), body),
@@ -183,6 +280,8 @@ fn work(
         }
     };
     let (board, run, reply) = (&board, &run, &reply);
+    // The broker says when one that has ended can go.
+    let mut sockets = BTreeMap::new();
     std::thread::scope(|scope| {
         let mut input = io::stdin().lock();
         let error = loop {
@@ -226,6 +325,32 @@ fn work(
                         running.cancel.cancel();
                     }
                     board.next()
+                }
+                Message::Socket { id, act } => {
+                    drop(board);
+                    match act {
+                        Socket::Open { .. } => {
+                            let out = output.clone();
+                            let sink = Box::new(move |event| tell(&out, id, event));
+                            match connect(act, sink) {
+                                Some(socket) => drop(sockets.insert(id, socket)),
+                                // Not on this thread, which must keep reading.
+                                None => {
+                                    let out = output.clone();
+                                    scope.spawn(move || tell(&out, id, SocketEvent::failed()));
+                                }
+                            }
+                        }
+                        Socket::Drop => drop(sockets.remove(&id)),
+                        act => {
+                            if let Some(socket) = sockets.get(&id)
+                                && !say(socket, act, body)
+                            {
+                                break io::Error::other("unexpected WebSocket message");
+                            }
+                        }
+                    }
+                    continue;
                 }
                 _ => break io::Error::other("unexpected network service message"),
             };
@@ -312,5 +437,8 @@ pub(super) fn serve_foreign(origin: &str) -> io::Result<()> {
     }
     let client = HttpFetcher::within(AddressSpace::of_page(&root), FOREIGN_TIMEOUT);
     let dead = Mutex::default();
-    work(|message, _, cancel| get_foreign(&client, &root, &message, &dead, cancel))
+    work(
+        |message, _, cancel| get_foreign(&client, &root, &message, &dead, cancel),
+        |act, sink| connect(&client, &root, false, act, sink),
+    )
 }

@@ -1623,10 +1623,13 @@ dependencies = [
 name = "lode-net"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "brotli-decompressor",
  "flate2",
  "getrandom 0.4.3",
+ "ring",
  "rustls",
+ "rustls-platform-verifier",
  "ureq",
  "url",
 ]
@@ -1665,6 +1668,7 @@ dependencies = [
  "lode-net",
  "lode-sandbox",
  "lodestone",
+ "ring",
  "rustix 1.1.6",
  "serde_json",
  "softbuffer",

@@ -105,7 +105,7 @@ type Key = (Url, CrossOrigin);
 /// Deepest `@import` nesting loaded: a `<link>` sheet is level 0, what it imports level 1.
 pub const MAX_IMPORT_DEPTH: usize = 8;
 /// Most external sheets (links and imports, every use counted) applied to one page.
-pub const MAX_SHEETS_PER_PAGE: usize = 256;
+pub const MAX_SHEETS_PER_PAGE: usize = 1024;
 /// Time all inline network sheet fetches of one page build may take together
 /// ([`FetchMode::Inline`]), and how long the first paint of a page waits for the sheets that
 /// were pending at the build ([`FetchMode::Async`]), measured from the start of the build.

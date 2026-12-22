@@ -141,6 +141,15 @@ pub(super) fn bytes(value: &JsValue, ctx: &mut Context) -> JsResult<Vec<u8>> {
     if value.is_undefined() {
         return Ok(vec![]);
     }
+    bytes_up_to(value, MAX_BYTES, ctx)?.ok_or_else(limit)
+}
+
+/// The bytes of a buffer or a view of one, `None` when they are more than `max`.
+pub(super) fn bytes_up_to(
+    value: &JsValue,
+    max: usize,
+    ctx: &mut Context,
+) -> JsResult<Option<Vec<u8>>> {
     let o = value.as_object().ok_or_else(illegal)?;
     let (buf, offset, len) = if let Ok(a) = JsTypedArray::from_object(o.clone()) {
         (
@@ -159,11 +168,12 @@ pub(super) fn bytes(value: &JsValue, ctx: &mut Context) -> JsResult<Vec<u8>> {
         let len = b.byte_length();
         (b, 0, len)
     };
-    if len > MAX_BYTES {
-        return Err(limit());
+    if len > max {
+        return Ok(None);
     }
     let data = buf.data().ok_or_else(illegal)?;
-    Ok(data.get(offset..offset + len).ok_or_else(illegal)?.to_vec())
+    let bytes = data.get(offset..offset + len).ok_or_else(illegal)?;
+    Ok(Some(bytes.to_vec()))
 }
 
 fn decoder<T>(this: &JsValue, f: impl FnOnce(&TextDecoder) -> JsResult<T>) -> JsResult<T> {

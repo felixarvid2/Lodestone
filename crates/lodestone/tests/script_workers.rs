@@ -111,7 +111,7 @@ fn reservations_overflow_and_termination_before_startup() {
         const u=url("postMessage('sentinel')");
         function attempt(f) {try{f();console.log("unexpected")}catch(e){console.log(e.name)}}
         attempt(()=>new Worker(u,{type:"module"}));
-        attempt(()=>new Worker("https://a.test/x"));
+        attempt(()=>new Worker("https://"));
         const all=[0,1,2,3].map(()=>watch(new Worker(u)));
         attempt(()=>new Worker(u));
         const a=all[0];
@@ -132,12 +132,39 @@ fn reservations_overflow_and_termination_before_startup() {
             "",
             &[
                 "NotSupportedError",
-                "NotSupportedError",
+                "SyntaxError",
                 "QuotaExceededError",
                 "DataCloneError",
                 "DataCloneError",
                 "QuotaExceededError",
                 "QuotaExceededError",
+                "done",
+            ],
+        )
+    });
+}
+
+#[test]
+fn a_worker_that_cannot_load_gets_an_error_event_and_gives_its_place_back() {
+    big_stack(|| {
+        check(
+            r#"
+        const all=["https://a.test/x.js","/y.js","data:text/javascript,1","blob:https://a.test/no"]
+            .map(u=>watch(new Worker(u)));
+        let left=all.length;
+        for (const w of all) w.addEventListener("error",()=>{
+            if(--left===0) watch(new Worker(url("postMessage('done');close()")));
+        });
+        all[0].postMessage("early");
+        console.log("made "+all.length);
+    "#,
+            "",
+            &[
+                "made 4",
+                "Script error.",
+                "Script error.",
+                "Script error.",
+                "Script error.",
                 "done",
             ],
         )

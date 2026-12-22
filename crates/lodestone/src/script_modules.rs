@@ -203,6 +203,7 @@ impl Modules {
     pub(crate) fn new(net: &ScriptNet, origin: Origin, referrer: ReferrerPolicy) -> Self {
         let limits = net.limits.script_bytes;
         let max_bytes = net.limits.source_bytes;
+        let wait_left = net.limits.fetch_wait;
         let net = (!origin.is_opaque())
             .then(|| net.fetcher.clone())
             .flatten()
@@ -245,7 +246,7 @@ impl Modules {
             dirty: false,
             blocked: Vec::new(),
             timings: Vec::new(),
-            wait_left: TIMEOUT,
+            wait_left,
         }
     }
 
