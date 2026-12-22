@@ -192,6 +192,33 @@ then exercises location, search cancellation, two loopback origins,
 back, forward, reload, zoom, find and keyboard isolation. No search
 query is submitted.
 
+### Repeated navigation in a single window
+
+On Linux with the X11 tools above, procfs and procps, run:
+
+```sh
+python3 -B shell/tests/isolated_stability.py target/release/lode-shell --output stability.csv
+```
+
+The test uses a private X server and two temporary loopback HTTP origins.
+Its default 150 cross-origin link clicks exceed the history bound of
+128. Every tenth page opens a second tab, switches between tabs, checks
+script state and closes it. Once there is history, the test also goes
+back and forward. It checks the request sequence, replacement of renderer
+and network processes, sandbox startup and final cleanup. The browser
+must answer each observed action within five seconds and the p95 time
+from key to title update must be at most 200 ms.
+
+Use a new output file per run. Each row records click-to-title time,
+key-to-title times, resident memory by process and the host's open file
+descriptor count. Times include X11 and scheduling overhead. The memory
+samples describe a settled page before the click and are not peak RSS.
+Use `--cpu` for the CPU presenter or read the printed adapter for the
+default path. The test accepts 1–10000 clicks (`--pages`) and 0–60 seconds
+per page (`--dwell`). With at least one second of dwell, a key also checks
+that the page's periodic timer has changed the DOM. These observations
+cannot establish responsiveness between actions or replace the live tests.
+
 ## Clipboard in isolated windows
 
 In a focused Linux page, Ctrl+C and Ctrl+V copy and paste plain UTF-8
