@@ -165,6 +165,11 @@ impl DirtySet {
         self.sheets = true;
     }
 
+    /// The author sheets were collected again, and they are the ones from before.
+    pub(crate) fn sheets_unchanged(&mut self) {
+        self.sheets = false;
+    }
+
     fn everything(&mut self) {
         self.everything = true;
         self.sheets = true;
@@ -190,7 +195,8 @@ impl DirtySet {
                     if !connected(doc, *node) {
                         continue;
                     }
-                    if is_sheet_source(doc, *node) {
+                    self.sheets |= is_sheet_source(doc, *node);
+                    if doc.is_element(*node, "base") {
                         self.everything();
                     } else {
                         let mut bits = if name == "style" {
@@ -222,7 +228,9 @@ impl DirtySet {
                     // `:hover` / `:active` rules can restyle the element and anything a
                     // combinator reaches from it.
                     if connected(doc, *node) {
-                        self.mark(doc, *node, STYLE_SUBTREE);
+                        // The mark, the text and the caret of a control are drawn from its state.
+                        let own = if form { LAYOUT_SELF } else { 0 };
+                        self.mark(doc, *node, STYLE_SUBTREE | own);
                         let root = self.root(*node);
                         root.state = true;
                         root.form |= form;
@@ -238,9 +246,8 @@ impl DirtySet {
                         continue;
                     }
                     let Some(parent) = n.parent() else { continue };
-                    if doc.is_element(parent, "style") {
-                        self.everything();
-                    } else {
+                    self.sheets |= doc.is_element(parent, "style");
+                    {
                         // The design says "the containing block"; layout reruns for the whole
                         // document anyway, so the parent element is as good a mark.
                         self.mark(doc, parent, LAYOUT_SELF);
@@ -265,12 +272,10 @@ impl DirtySet {
                     let root = self.root(*parent);
                     root.subtree = true;
                     root.form |= form;
-                    if is_sheet_source(doc, *parent)
-                        || added
-                            .iter()
-                            .chain(removed)
-                            .any(|n| contains_sheet_source(doc, *n))
-                    {
+                    let mut moved = added.iter().chain(removed);
+                    self.sheets |= is_sheet_source(doc, *parent)
+                        || moved.clone().any(|n| contains_sheet_source(doc, *n));
+                    if moved.any(|n| contains_base(doc, *n)) {
                         self.everything();
                     }
                 }
@@ -314,6 +319,13 @@ fn is_sheet_source(doc: &Document, node: NodeId) -> bool {
 fn contains_sheet_source(doc: &Document, node: NodeId) -> bool {
     doc.get(node).is_some()
         && (is_sheet_source(doc, node) || doc.descendants(node).any(|n| is_sheet_source(doc, n)))
+}
+
+/// Whether `node` or one of its descendants is a `<base>`, which every URL can depend on.
+fn contains_base(doc: &Document, node: NodeId) -> bool {
+    doc.get(node).is_some()
+        && (doc.is_element(node, "base")
+            || doc.descendants(node).any(|n| doc.is_element(n, "base")))
 }
 
 #[cfg(test)]

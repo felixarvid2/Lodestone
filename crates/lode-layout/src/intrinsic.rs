@@ -39,6 +39,7 @@ use crate::box_gen::{AtomicItem, BoxContent, BoxNode, InlineItem};
 use crate::inline::{
     break_cuts, cluster_widths, edge_widths, hyphen_run, resolve_indent, tabbed_width,
 };
+use crate::subtree::KeptWidths;
 use crate::text_system::{
     MAX_COORD, TextSystem, emoji_variant, finite, non_negative, select_font, used_font_size,
 };
@@ -147,7 +148,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         {
             return *i;
         }
-        let i = self.content_intrinsic_uncached(b);
+        let i = match self.kept_intrinsic(b) {
+            KeptWidths::Found(i) => i,
+            KeptWidths::No => self.content_intrinsic_uncached(b),
+            KeptWidths::Open => {
+                let i = self.content_intrinsic_uncached(b);
+                self.keep_intrinsic(i);
+                i
+            }
+        };
         if !self.overridden(b) {
             self.intrinsics.borrow_mut().insert(key, i);
         }

@@ -3352,13 +3352,27 @@ pub struct Gradient {
 #[derive(Clone, Default)]
 pub struct SharedStyle(Arc<Shared>);
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Shared {
     style: ComputedStyle,
     /// The style this one was derived from and the key of the derivation. Holding the parent
     /// keeps its allocation alive, so no other style can take its address, and a write through
     /// any other holder of the parent copies it first.
     origin: Option<(SharedStyle, u64)>,
+    /// The styles derived from this one that still exist, by key: deriving one again gives the
+    /// same allocation. There are as many as there are derivations in the layout, a handful.
+    derived: std::sync::Mutex<Vec<(u64, std::sync::Weak<Shared>)>>,
+}
+
+/// A copy of the style, to be written to: nothing was derived from it yet.
+impl Clone for Shared {
+    fn clone(&self) -> Self {
+        Self {
+            style: self.style.clone(),
+            origin: None,
+            derived: Default::default(),
+        }
+    }
 }
 
 impl SharedStyle {
@@ -3366,6 +3380,7 @@ impl SharedStyle {
         Self(Arc::new(Shared {
             style,
             origin: None,
+            derived: Default::default(),
         }))
     }
     /// The style `derive` computes from `parent`. `key` names the computation, arguments
@@ -3377,10 +3392,27 @@ impl SharedStyle {
         key: u64,
         derive: impl FnOnce(&ComputedStyle) -> ComputedStyle,
     ) -> Self {
-        Self(Arc::new(Shared {
+        // A panic while the lock is held leaves a usable list.
+        let known = || match parent.0.derived.lock() {
+            Ok(list) => list,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let found = known()
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, s)| s.upgrade());
+        if let Some(Some(style)) = found {
+            return Self(style);
+        }
+        let style = Arc::new(Shared {
             style: derive(parent),
             origin: Some((parent.clone(), key)),
-        }))
+            derived: Default::default(),
+        });
+        let mut list = known();
+        list.retain(|(k, s)| *k != key && s.strong_count() > 0);
+        list.push((key, Arc::downgrade(&style)));
+        Self(style)
     }
     /// Whether `a` and `b` share one allocation (then they are equal without a comparison).
     pub fn ptr_eq(a: &Self, b: &Self) -> bool {
@@ -3418,6 +3450,11 @@ impl std::ops::DerefMut for SharedStyle {
     fn deref_mut(&mut self) -> &mut ComputedStyle {
         let shared = Arc::make_mut(&mut self.0);
         shared.origin = None;
+        // What was derived holds this style, so a style that is written to has none left.
+        match shared.derived.get_mut() {
+            Ok(list) => list.clear(),
+            Err(poisoned) => poisoned.into_inner().clear(),
+        }
         &mut shared.style
     }
 }
@@ -4889,6 +4926,8 @@ pub struct StyledDocument {
     /// Some style was computed from a `ch` or `ex`, so from the metrics of a font.
     pub(crate) font_units: bool,
     vars: Vec<Option<(u32, varmap::VarMap)>>,
+    /// The `class` attribute each element had when it was styled (`None`: it had none).
+    classes: Vec<Option<(u32, Option<Box<str>>)>>,
     /// The computed styles of the position try fallback options of each element (in the order
     /// of its `position-try-fallbacks`), tagged with the node generation.
     try_styles: Vec<Option<(u32, Vec<SharedStyle>)>>,
@@ -4942,8 +4981,9 @@ pub struct StyledDocument {
 
 impl PseudoSet {
     /// What a change from `old` to `new` needs: the boxes change if a generated box appeared or
-    /// vanished, a `::selection`-only change is painted, anything else relays out (the boxes of
-    /// a layout carry copies of their styles).
+    /// vanished, a `::selection`-only change is painted, a change of the style of `::before` or
+    /// `::after` is what the same change of an element is, anything else relays out (the boxes
+    /// of a layout carry copies of their styles).
     pub(crate) fn change_kind(old: &PseudoSet, new: &PseudoSet) -> ChangeKind {
         if old.before.is_some() != new.before.is_some()
             || old.after.is_some() != new.after.is_some()
@@ -4959,10 +4999,18 @@ impl PseudoSet {
         let mut same_selection = old.clone();
         same_selection.selection = new.selection;
         same_selection.highlights.clone_from(&new.highlights);
+        let mut kind = ChangeKind::Paint;
+        for (a, b) in [(&old.before, &new.before), (&old.after, &new.after)] {
+            if let (Some(a), Some(b)) = (a, b) {
+                kind = kind.max(classify(a, b));
+            }
+        }
+        same_selection.before.clone_from(&new.before);
+        same_selection.after.clone_from(&new.after);
         if same_selection == *new {
-            ChangeKind::Paint
+            kind
         } else {
-            ChangeKind::Layout
+            kind.max(ChangeKind::Layout)
         }
     }
 }
@@ -5086,6 +5134,7 @@ impl StyledDocument {
             first_line_pseudo: HashMap::new(),
             counter_styles: Arc::new(CounterStyles::default()),
             extras: vec![None; node_count],
+            classes: vec![None; node_count],
             inherits: 0,
             font_units: false,
             vars: vec![None; node_count],
@@ -5213,6 +5262,37 @@ impl StyledDocument {
             std::mem::take(&mut self.pseudo_hidden),
             std::mem::take(&mut self.shown),
         )
+    }
+
+    /// Takes the styles of `old`, the document's styles before a full restyle, that equal the
+    /// new ones instead of them, as [`restyle`] does: what a layout kept for a style (see
+    /// [`SharedStyle::address`]) then still counts where the restyle changed nothing. `old` keeps
+    /// its styles. Does nothing when a rule the layout reads beside the styles may have changed.
+    pub fn share_equal(&mut self, old: &StyledDocument) {
+        let more = |d: &StyledDocument| {
+            !d.first_line.is_empty()
+                || !d.first_line_roots.is_empty()
+                || !d.first_line_pseudo.is_empty()
+                || d.try_styles.iter().any(Option::is_some)
+        };
+        if more(self) || more(old) || self.counter_styles != old.counter_styles {
+            return;
+        }
+        for (new, old) in self.styles.iter_mut().zip(&old.styles) {
+            if let (Some((g, new)), Some((h, old))) = (new, old)
+                && g == h
+                && **new == **old
+            {
+                new.clone_from(old);
+            }
+        }
+        for (key, new) in &mut self.pseudo {
+            if let Some(old) = old.pseudo.get(key)
+                && **new == **old
+            {
+                new.clone_from(old);
+            }
+        }
     }
     /// Keeps the styles of `old`, the document a full restyle replaces with this one, as the
     /// before-change styles of CSS transitions: a property whose value the full restyle (a
@@ -5711,19 +5791,39 @@ impl StyledDocument {
         id: NodeId,
         extra: cascade::Extra,
         vars: varmap::VarMap,
+        class: Option<&str>,
     ) -> (Option<cascade::Extra>, Option<varmap::VarMap>) {
         let i = id.index();
         if i >= self.extras.len() {
             self.extras.resize(i + 1, None);
             self.vars.resize(i + 1, None);
+            self.classes.resize(i + 1, None);
         }
         let g = id.generation();
+        if !matches!(&self.classes[i], Some((h, c)) if *h == g && c.as_deref() == class) {
+            self.classes[i] = Some((g, class.map(Box::from)));
+        }
         let old_extra = self.extras[i].replace((g, extra));
         let old_vars = self.vars[i].replace((g, vars));
         (
             old_extra.filter(|(og, _)| *og == g).map(|(_, e)| e),
             old_vars.filter(|(og, _)| *og == g).map(|(_, v)| v),
         )
+    }
+
+    /// The classes that `id` gained and lost since it was styled, in lower case; `None` when it
+    /// has no style.
+    pub(crate) fn changed_classes(&self, doc: &Document, id: NodeId) -> Option<Vec<String>> {
+        let (g, old) = self.classes.get(id.index())?.as_ref()?;
+        if *g != id.generation() {
+            return None;
+        }
+        fn set(class: Option<&str>) -> std::collections::HashSet<&str> {
+            class.unwrap_or("").split_ascii_whitespace().collect()
+        }
+        let (old, new) = (set(old.as_deref()), set(doc.element(id)?.attr("class")));
+        let changed = old.symmetric_difference(&new);
+        Some(changed.map(|c| c.to_ascii_lowercase()).collect())
     }
 
     /// Stores the position try fallback styles of `id` (`None` clears them).
@@ -5761,6 +5861,7 @@ impl StyledDocument {
         clear(&mut self.styles, i);
         clear(&mut self.extras, i);
         clear(&mut self.vars, i);
+        clear(&mut self.classes, i);
         clear(&mut self.try_styles, i);
         self.take_pseudos(id);
     }
@@ -5809,6 +5910,11 @@ impl StyledDocument {
             }
         }
         for (i, e) in self.try_styles.iter_mut().enumerate() {
+            if e.as_ref().is_some_and(|(g, _)| stale(i, *g)) {
+                *e = None;
+            }
+        }
+        for (i, e) in self.classes.iter_mut().enumerate() {
             if e.as_ref().is_some_and(|(g, _)| stale(i, *g)) {
                 *e = None;
             }
@@ -5917,6 +6023,16 @@ pub struct Stylesheet {
     /// The shadow roots the sheet belongs to, with its place among the sheets of each (see
     /// [`Stylesheet::add_to_tree`]); empty for a sheet of the document.
     pub(crate) trees: Vec<(lode_dom::NodeId, u32)>,
+}
+
+impl Stylesheet {
+    /// Whether the two are the same sheet, with the same (shared) content in the same place.
+    #[must_use]
+    pub fn is(&self, other: &Stylesheet) -> bool {
+        std::sync::Arc::ptr_eq(&self.content, &other.content)
+            && self.scope_owner == other.scope_owner
+            && self.trees == other.trees
+    }
 }
 
 impl std::ops::Deref for Stylesheet {

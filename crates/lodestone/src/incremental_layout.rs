@@ -1139,7 +1139,9 @@ fn containers_with_inline_boxes_are_reused_whole() {
     verify(&v, 0);
     let long = "a much longer replacement text that wraps onto several lines at this width";
     let mut reused = Vec::new();
-    for (step, text) in ["one", "two", long, "one", long, "two"]
+    let longer = "another much longer replacement text that wraps onto several lines here";
+    // Another text every time: a layout seen before is reused as one.
+    for (step, text) in ["one", "two", long, "six", longer, "ten"]
         .into_iter()
         .enumerate()
     {
@@ -1201,7 +1203,9 @@ fn containers_with_breaks_and_atomic_inlines_are_reused_whole() {
     // The first text of the fifth paragraph (section 1), and the reused containers per pass.
     let mut reused = Vec::new();
     let long = "a much longer replacement text that wraps onto several lines at this width";
-    for (step, text) in ["one", "two", long, "one", long, "two"]
+    let longer = "another much longer replacement text that wraps onto several lines here";
+    // Another text every time: a layout seen before is reused as one.
+    for (step, text) in ["one", "two", long, "six", longer, "ten"]
         .into_iter()
         .enumerate()
     {
@@ -1903,7 +1907,9 @@ fn a_paragraph_that_grows_relays_out_only_its_ancestors() {
     };
     let long = "a much longer text that wraps onto several lines at this width, with more words \
         to break, and more, and still more of them, until it is several lines tall";
-    for text in [long, "short", long] {
+    // Not the same text again: that layout is kept whole.
+    let longer = format!("{long} or more");
+    for text in [long, "short", &longer] {
         let (reused, laid_out) = grow(&mut v, text);
         // Everything after the paragraph moved; only it and its ancestors (the root, the body,
         // the ten sections) are laid out again.
@@ -3608,4 +3614,175 @@ fn nested_flex_and_grid_pages_follow_random_edits() {
         reused += reused_containers(&v) - before;
     }
     assert!(reused > 300, "{reused}");
+}
+
+/// Fades and moves of every kind of box are painted without a layout where that is the same as a
+/// full one, and laid out where it is not.
+#[test]
+fn opacity_and_transform_changes_match_a_full_layout() {
+    let html = "<style>
+        .flex { display: flex } .grid { display: grid; grid-template-columns: 1fr 1fr }
+        .rel { position: relative } .abs { position: absolute; left: 3px; top: 4px }
+        .ib { display: inline-block } .float { float: left } .half { opacity: .5 }
+        .none { display: none } .contents { display: contents }
+        li { display: list-item } .lt::first-letter { float: left; opacity: .3 }
+        .before::before { content: 'x'; display: block; opacity: inherit; transform: inherit }
+        .kid { opacity: inherit; transform: inherit }
+        .gen::before { content: 'g'; opacity: var(--o, 1); transform: var(--t);
+            background: var(--b) }
+        .gen.block::before { display: block } .gen.flow { position: relative }
+        .gen.flow::before { position: absolute; top: 2px } .gen.ib::before { display: inline-block }
+        .gen.flex { display: flex } .gen.flex::before { display: flex }
+        .gen.two::before, .gen.two::after { content: 'g'; display: block; opacity: var(--o, 1) }
+        td { empty-cells: hide } .col { columns: 2 }
+        </style>
+        <div class=t>text <span class=t>in <b>line</b></span> <i class='t ib'>block <u>in</u></i></div>
+        <div class='t flex'><span class=t>item</span><div class=t>item <span class=t>x</span></div>
+            <img class=t width=9 height=8></div>
+        <div class='t grid'><a class=t>cell</a><p class=t>cell</p></div>
+        <div class='t rel'><div class='t abs'>out <div class='t abs'>of flow</div></div></div>
+        <span class=half>half <i class='t ib'>block</i> <span class=t><div class=t>split</div></span></span>
+        <div class=contents><p class=t>below contents</p></div>
+        <span class=t>before <div class=t>split</div> after</span>
+        <ul class=t><li class=t>one<li class=t>two</ul>
+        <p class='t lt'>First letter</p><p class='t before'>Generated</p>
+        <p class='t gen block'>block</p><p class='t gen flow'>out of flow</p>
+        <p class='t gen inline'>inline</p><span class='t gen ib'>atomic</span>
+        <p class='t gen flex'>flex</p><p class='t gen two'>both</p>
+        <div class=t>parent <p class='kid t'>inherits</p></div>
+        <table class=t><caption class=t>c</caption><tr class=t><td class=t>1</td><td class=t></td></tr></table>
+        <ruby class=t>base<rt class=t>note</rt></ruby>
+        <button class=t>button</button><input class=t value=v><textarea class=t>area</textarea>
+        <svg class=t width=20 height=20><g class=t><rect class=t width=9 height=9 fill=red /></g></svg>
+        <fieldset class=t><legend class=t>l</legend>field</fieldset>
+        <div class='t col'><p class=t>one</p><p class=t>two</p></div>
+        <div class='t none'>hidden</div><div class='t float'>float</div><p class=t>beside</p>
+        <details class=t open><summary class=t>s</summary>d</details><hr class=t>";
+    let mut v = loaded(html);
+    verify(&v, 0);
+    let targets: Vec<lode_dom::NodeId> = {
+        let page = v.page.as_ref().unwrap();
+        let d = &page.document;
+        d.descendants(d.root())
+            .filter(|&n| {
+                d.element(n)
+                    .and_then(|e| e.attr("class"))
+                    .is_some_and(|c| c.split(' ').any(|c| c == "t"))
+            })
+            .collect()
+    };
+    let styles = [
+        "opacity: .5",
+        "opacity: .25",
+        "opacity: 0",
+        "opacity: 1",
+        "",
+        "transform: translate(3px, 4px)",
+        "transform: rotate(3deg)",
+        "transform: rotate(4deg) scale(2); opacity: .4",
+        "transform: rotate(5deg); opacity: .6; background-color: red",
+        "transform: rotate(6deg); opacity: 0; background-color: blue",
+        "transform: none; opacity: .7",
+        "opacity: 0",
+        "--o: .5; --t: rotate(9deg)",
+        "--o: .25; --t: rotate(8deg); --b: red",
+        "--o: 0; --t: rotate(7deg); --b: red; opacity: .5",
+    ];
+    let start = v.debug_counters();
+    let set = |v: &mut View, n: lode_dom::NodeId, style: &str| {
+        v.mutate(|d| {
+            d.set_attribute(crate::NodeHandle(n), "style", style);
+        });
+    };
+    for (i, &n) in targets.iter().enumerate() {
+        for (j, style) in styles.iter().enumerate() {
+            set(&mut v, n, style);
+            v.pump(Instant::now());
+            verify(&v, i * 100 + j);
+        }
+    }
+    let alone = v.debug_counters().paint_only_updates - start.paint_only_updates;
+    assert!(alone > targets.len() as u64 * 4, "{alone} painted");
+    // Several at a time, on top of each other.
+    let mut seed = 7_u64;
+    for step in 0..300 {
+        for _ in 0..3 {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(99);
+            let n = targets[(seed >> 33) as usize % targets.len()];
+            set(&mut v, n, styles[(seed >> 13) as usize % styles.len()]);
+        }
+        v.pump(Instant::now());
+        verify(&v, 10_000 + step);
+    }
+}
+
+/// The state of form controls reaches the layout and other controls without a full restyle.
+#[test]
+fn form_states_match_a_full_layout() {
+    let mut v = loaded(
+        "<style>:checked + label { font-size: 20px } form:has(:invalid) p { opacity: .5 }
+        :default { margin: 3px } :disabled { letter-spacing: 2px } :indeterminate { width: 9px }
+        input:focus { color: red } select:has(option:checked) { padding: 2px }</style>
+        <form><input type=checkbox id=c><label>c</label>
+        <input type=radio name=r id=r1><label>one</label>
+        <input type=radio name=r id=r2><label>two</label>
+        <input id=t required><textarea id=a>x</textarea><p>text</p>
+        <select id=s><option id=o1>1<option id=o2>2</select>
+        <button id=b1>b</button><button id=b2>b</button></form>
+        <div id=d></div>",
+    );
+    verify(&v, 0);
+    let id = |v: &View, id: &str| {
+        let d = &v.page.as_ref().unwrap().document;
+        d.descendants(d.root())
+            .find(|&n| d.element(n).and_then(|e| e.attr("id")) == Some(id))
+            .unwrap()
+    };
+    let edits: [(&str, &str, Option<&str>); 18] = [
+        ("c", "checked", Some("")),
+        ("r1", "checked", Some("")),
+        ("r2", "checked", Some("")),
+        ("t", "value", Some("v")),
+        ("t", "value", Some("")),
+        ("t", "required", None),
+        ("o2", "selected", Some("")),
+        ("b1", "disabled", Some("")),
+        ("b1", "class", Some("x")),
+        ("c", "checked", None),
+        ("s", "disabled", Some("")),
+        ("r2", "name", Some("q")),
+        ("r1", "type", Some("text")),
+        ("a", "required", Some("")),
+        ("s", "size", Some("2")),
+        ("o2", "selected", None),
+        ("b1", "disabled", None),
+        ("t", "type", Some("checkbox")),
+    ];
+    for (i, (node, name, value)) in edits.into_iter().enumerate() {
+        let n = id(&v, node);
+        v.mutate(|d| match value {
+            Some(value) => {
+                d.set_attribute(crate::NodeHandle(n), name, value);
+            }
+            None => {
+                d.remove_attribute(crate::NodeHandle(n), name);
+            }
+        });
+        v.pump(Instant::now());
+        verify(&v, i + 1);
+    }
+    // The focus, which no attribute shows.
+    // (Not of a text control: the full layout has no caret.)
+    for (i, node) in ["c", "r1", "r2", "c", "t", "b2", "s"]
+        .into_iter()
+        .enumerate()
+    {
+        let n = id(&v, node);
+        let page = v.page.as_mut().unwrap();
+        page.document.set_focus(Some(n), i % 2 == 0);
+        v.pump(Instant::now());
+        verify(&v, 100 + i);
+    }
 }

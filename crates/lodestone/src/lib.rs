@@ -5050,6 +5050,12 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             &mut page.sheet_cache,
             sheet_mode,
         );
+        let same = page.author.len() == loaded.sheets.len()
+            && page.author.iter().zip(&loaded.sheets).all(|(a, b)| a.is(b));
+        if same {
+            // A `<link rel=preload>`, or a sheet that has not arrived.
+            page.dirty.sheets_unchanged();
+        }
         page.author = loaded.sheets;
         page.images.svg_sheets(&page.document, &page.author);
         page.sheet_stats = loaded.stats;
@@ -5092,6 +5098,9 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     }
     if let (Some(nav), false) = (page.nav, blocked.is_empty()) {
         env.queue_blocked(nav, blocked);
+    }
+    if page.dirty.is_clean() {
+        return;
     }
     let restyle = page.dirty.needs_restyle();
     let everything = page.dirty.restyle_everything();
@@ -5160,6 +5169,8 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
                 laid_out &= t.kind == lode_css::ChangeKind::None;
                 o.kind = o.kind.max(t.kind);
                 o.changes.extend(t.changes);
+                // The boxes show the styles from before the first of the two.
+                o.painted.extend(t.painted);
                 o.recomputed += t.recomputed;
             }
             // The full restyle below applies the new animated values.
@@ -5183,10 +5194,12 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
                 // The styles came out as they were: nothing to lay out or paint.
                 return;
             }
-            let nodes: std::collections::HashSet<lode_dom::NodeId> =
-                o.changes.iter().map(|(n, _)| *n).collect();
-            if lode_layout::patch_background(&mut page.layout, &page.document, &page.styles, &nodes)
-            {
+            if lode_layout::repaint_styles(
+                &mut page.layout,
+                &page.document,
+                &page.styles,
+                &o.painted,
+            ) {
                 env.counters.paint_only_updates += 1;
                 page.rebuild_paint(env.scroll_y);
                 env.counters.display_list_builds += 1;
@@ -5473,6 +5486,9 @@ fn style_and_layout_animated(
             overrides,
             &environment,
         );
+        if let Anim::Live { old, .. } = &anim {
+            styles.share_equal(old);
+        }
         let last = !queries || pass >= MAX_STYLE_LAYOUT_PASSES;
         if last {
             settle(&mut anim, &mut styles, &sizes);

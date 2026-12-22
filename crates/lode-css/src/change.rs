@@ -31,9 +31,10 @@ pub enum ChangeKind {
 /// are only used as paint: `color`, `background-color`, the border colours, `outline-color`,
 /// `text-decoration-color`, `text-emphasis-color`, `-webkit-text-fill-color` and the text
 /// stroke properties (`-webkit-text-stroke-*`), which only change painted glyphs, plus
-/// `paint-order`, which only changes the order of the fill and stroke paint. Everything else,
-/// `opacity` and `visibility` included (they can create stacking contexts or change what is
-/// hit), is layout.
+/// `paint-order`, which only changes the order of the fill and stroke paint. `opacity` and
+/// `transform` are paint too, as long as the element goes on being transformed (a transform makes
+/// it a containing block): stacking contexts are found while painting. Everything else,
+/// `visibility` included (it can change what is hit), is layout.
 pub const PAINT_ONLY_PROPERTIES: &[&str] = &[
     "color",
     "background-color",
@@ -48,6 +49,7 @@ pub const PAINT_ONLY_PROPERTIES: &[&str] = &[
     "-webkit-text-stroke-color",
     "-webkit-text-stroke-width",
     "paint-order",
+    "opacity",
 ];
 
 /// Whether `style` has a gradient or an image URL among its background layers.
@@ -74,6 +76,10 @@ pub fn classify(old: &ComputedStyle, new: &ComputedStyle) -> ChangeKind {
     same_but_paint.webkit_text_stroke_color = new.webkit_text_stroke_color;
     same_but_paint.webkit_text_stroke_width = new.webkit_text_stroke_width;
     same_but_paint.paint_order = new.paint_order;
+    same_but_paint.opacity = new.opacity;
+    if !old.transform.is_empty() && !new.transform.is_empty() {
+        same_but_paint.transform.clone_from(&new.transform);
+    }
     // The `transition-*` properties change nothing that is drawn.
     same_but_paint.transition = new.transition.clone();
     // The `background` shorthand also writes the layer list (one layer without an image where
@@ -188,10 +194,21 @@ mod tests {
     }
 
     #[test]
-    fn opacity_and_visibility_are_not_paint_only() {
+    fn another_opacity_or_transform_is_paint() {
         let mut s = base();
         s.opacity = 0.5;
-        assert_eq!(classify(&base(), &s), ChangeKind::Layout);
+        assert_eq!(classify(&base(), &s), ChangeKind::Paint);
+        let (mut a, mut b) = (base(), base());
+        a.transform = vec![crate::TransformFunction::Rotate(1.0)];
+        // Gaining or losing a transform changes what the element contains.
+        assert_eq!(classify(&base(), &a), ChangeKind::Layout);
+        assert_eq!(classify(&a, &base()), ChangeKind::Layout);
+        b.transform = vec![crate::TransformFunction::Rotate(2.0)];
+        assert_eq!(classify(&a, &b), ChangeKind::Paint);
+    }
+
+    #[test]
+    fn visibility_is_not_paint_only() {
         let mut s = base();
         s.visibility = crate::Visibility::Hidden;
         assert_eq!(classify(&base(), &s), ChangeKind::Layout);

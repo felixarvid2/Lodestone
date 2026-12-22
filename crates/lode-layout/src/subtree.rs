@@ -32,6 +32,7 @@ use crate::{
     LayoutBox, Lines,
     block::{Adjoin, BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Flow},
     box_gen::{BoxContent, BoxExtra, BoxNode, InlineItem},
+    intrinsic::Intrinsic,
     list::MarkerSpec,
     text_system::TextSystem,
 };
@@ -57,6 +58,31 @@ struct Hash {
 fn fold(x: u64, y: u64) -> u64 {
     let p = u128::from(x) * u128::from(y);
     (p as u64) ^ ((p >> 64) as u64)
+}
+
+/// The hasher of maps by an address or a [`Hash`]: neither is a page's choice.
+#[derive(Clone, Copy, Default)]
+struct Fold(u64);
+type Folded = std::hash::BuildHasherDefault<Fold>;
+
+impl std::hash::Hasher for Fold {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.write_u64(u64::from(*b));
+        }
+    }
+    fn write_u64(&mut self, w: u64) {
+        self.0 = fold(self.0 ^ w ^ 0x9e37_79b9_7f4a_7c15, 0xd6e8_feb8_6659_fd93);
+    }
+    fn write_usize(&mut self, w: usize) {
+        self.write_u64(w as u64);
+    }
+    fn write_u128(&mut self, w: u128) {
+        self.write_u64(w as u64);
+    }
 }
 
 impl Hash {
@@ -104,7 +130,7 @@ struct Mark {
 /// The numbers of the styles of the last box trees.
 #[derive(Default)]
 struct Styles {
-    by_address: HashMap<usize, Known>,
+    by_address: HashMap<usize, Known, Folded>,
     /// The last style of each place: its element, and which style there it was.
     by_place: HashMap<(NodeId, u32), usize>,
     next: u64,
@@ -120,27 +146,30 @@ struct Known {
 impl Styles {
     /// The number of `style`, the `seq`-th style that needed one for `node`.
     fn number(&mut self, style: &SharedStyle, node: NodeId, seq: &mut u32, pass: u64) -> u64 {
-        if let Some((parent, key)) = style.derivation() {
-            let n = self.number(parent, node, seq, pass);
-            return fold(n ^ 0xa076_1d64_78bd_642f, key | 1);
-        }
+        *seq += 1;
+        let place = (node, *seq);
         let address = style.address();
         if let Some(k) = self.by_address.get_mut(&address) {
             k.pass = pass;
             return k.number;
         }
-        // A new allocation: often of a style equal to the one that was here before.
-        *seq += 1;
-        let before = self
-            .by_place
-            .insert((node, *seq), address)
-            .and_then(|a| self.by_address.get(&a))
-            .filter(|k| k.style == *style)
-            .map(|k| k.number);
-        let number = before.unwrap_or_else(|| {
-            self.next += 1;
-            self.next
-        });
+        let number = if let Some((parent, key)) = style.derivation() {
+            let n = self.number(parent, node, seq, pass);
+            fold(n ^ 0xa076_1d64_78bd_642f, (key << 1) | 1)
+        } else {
+            // A new allocation: often of a style equal to the one that was here before.
+            let before = self
+                .by_place
+                .insert(place, address)
+                .and_then(|a| self.by_address.get(&a))
+                .filter(|k| k.style == *style)
+                .map(|k| k.number);
+            before.unwrap_or_else(|| {
+                self.next += 1;
+                self.next
+            })
+        };
+        // Held here, a derived style is also there for the next box tree.
         self.by_address.insert(
             address,
             Known {
@@ -241,15 +270,34 @@ enum Begun<'b> {
     Open,
 }
 
+/// What [`BlockLayout::kept_intrinsic`] found.
+pub(crate) enum KeptWidths {
+    No,
+    Open,
+    Found(Intrinsic),
+}
+
+/// The content widths of a box, and what measuring them took.
+struct Widths {
+    widths: Intrinsic,
+    spent: Spent,
+    pass: u64,
+}
+
 /// The kept subtrees, between passes, and the state of the running pass.
 #[derive(Default)]
 pub(crate) struct Store {
-    kept: HashMap<u128, Kept>,
+    kept: HashMap<u128, Kept, Folded>,
     weight: usize,
+    /// The content widths of boxes. They are small, so they stay until there are many: a
+    /// kept subtree is not measured, and what is in it is needed again when it changes.
+    intrinsics: HashMap<u128, Widths, Folded>,
+    /// The boxes being measured, to be kept.
+    measuring: Vec<(u128, Spent)>,
     styles: Styles,
     seed: (u64, u64),
     pass: u64,
-    marks: HashMap<usize, Mark>,
+    marks: HashMap<usize, Mark, Folded>,
     open: Vec<Open>,
     /// The subtrees kept or hit since the innermost layout being made began.
     log: Vec<u128>,
@@ -275,6 +323,7 @@ impl Store {
         self.pass += 1;
         self.log.clear();
         self.open.clear();
+        self.measuring.clear();
         self.largest = 0;
         self.marks.clear();
         for root in roots {
@@ -308,6 +357,9 @@ impl Store {
             keep
         });
         self.weight = weight;
+        if self.intrinsics.len() > MAX_KEPT {
+            self.intrinsics.retain(|_, k| k.pass + 1 >= pass);
+        }
         self.styles.by_address.retain(|_, k| k.pass + 1 >= pass);
         let known = &self.styles.by_address;
         self.styles.by_place.retain(|_, a| known.contains_key(a));
@@ -692,14 +744,65 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         store.is_some_and(|s| self.mark_of(&s.borrow(), b).is_some())
     }
 
+    /// The content widths of `b` an earlier pass kept. [`KeptWidths::Open`] asks for
+    /// [`Self::keep_intrinsic`] after they are measured.
+    #[inline(never)]
+    pub(crate) fn kept_intrinsic(&self, b: &BoxNode) -> KeptWidths {
+        let Some(store) = self.cache.and_then(|c| c.subtrees.as_ref()) else {
+            return KeptWidths::No;
+        };
+        let s = &mut *store.borrow_mut();
+        let Some((_, key)) = self.mark_beside_floats(s, b) else {
+            return KeptWidths::No;
+        };
+        let pass = s.pass;
+        match s.intrinsics.get_mut(&key) {
+            Some(k) if k.spent.again(self) => {
+                k.pass = pass;
+                KeptWidths::Found(k.widths)
+            }
+            _ => {
+                s.measuring.push((key, Spent::now(self)));
+                KeptWidths::Open
+            }
+        }
+    }
+
+    /// Keeps the widths of the box whose measuring began last.
+    #[inline(never)]
+    pub(crate) fn keep_intrinsic(&self, widths: Intrinsic) {
+        let Some(store) = self.cache.and_then(|c| c.subtrees.as_ref()) else {
+            return;
+        };
+        let s = &mut *store.borrow_mut();
+        if let Some((key, before)) = s.measuring.pop()
+            && let Some(spent) = Spent::since(before, self)
+        {
+            let pass = s.pass;
+            s.intrinsics.insert(
+                key,
+                Widths {
+                    widths,
+                    spent,
+                    pass,
+                },
+            );
+        }
+    }
+
     /// The mark of `b` and its key, when nothing around it is in the way.
     fn mark_of(&self, s: &Store, b: &BoxNode) -> Option<(Mark, u128)> {
+        self.mark_beside_floats(s, b)
+            .filter(|_| self.floats.borrow().is_empty())
+    }
+
+    /// [`Self::mark_of`] for what floats do not change.
+    fn mark_beside_floats(&self, s: &Store, b: &BoxNode) -> Option<(Mark, u128)> {
         let mark = *s.marks.get(&std::ptr::from_ref(b).addr())?;
         (mark.weight >= MIN_WEIGHT
             && self.vertical_depth.get() == 0
             && self.subgrid.borrow().is_empty()
-            && self.style_overrides.borrow().is_empty()
-            && self.floats.borrow().is_empty())
+            && self.style_overrides.borrow().is_empty())
         .then_some((mark, mark.key?))
     }
 

@@ -577,10 +577,11 @@ fn a_has_that_stays_true_restyles_nothing_else() {
         assert_eq!(styled.first_difference(&full, doc), None);
         done.recomputed
     };
-    // The first change asks; after that the answer is known.
-    assert!(recomputed(&mut doc, last, "x") > 60);
+    // Classes that `:has()` does not name do not even ask.
+    assert!(recomputed(&mut doc, last, "x") < 30);
     assert!(recomputed(&mut doc, last, "y") < 30);
-    assert!(recomputed(&mut doc, last, "open") < 30);
+    // The first change that can matter asks; after that the answer is known.
+    assert!(recomputed(&mut doc, last, "open") > 60);
     assert!(recomputed(&mut doc, marked, "") < 30);
     assert!(recomputed(&mut doc, last, "") > 60);
 }
@@ -655,8 +656,8 @@ fn equal_styles_keep_their_allocation_across_a_restyle() {
     assert_eq!(SharedStyle::new((*before_a).clone()), before_a);
 }
 
-/// Styles derived with the same key from one allocation are equal without a field comparison;
-/// any other pair is compared field by field, and a write forgets the derivation.
+/// Styles derived with the same key from one allocation are one allocation while one of them
+/// exists; any other pair is compared field by field, and a write forgets the derivation.
 #[test]
 fn derived_styles_compare_by_origin_and_key() {
     let parent = SharedStyle::new(ComputedStyle {
@@ -666,7 +667,7 @@ fn derived_styles_compare_by_origin_and_key() {
     let inherit = |s: &ComputedStyle| ComputedStyle::inherit_from(s);
     let a = SharedStyle::derived(&parent, 1, inherit);
     let b = SharedStyle::derived(&parent, 1, inherit);
-    assert!(!SharedStyle::ptr_eq(&a, &b));
+    assert!(SharedStyle::ptr_eq(&a, &b));
     assert!(SharedStyle::ptr_eq(a.origin().unwrap(), &parent));
     assert_eq!(a, b);
     assert_eq!(a.color, Color::rgb(9, 8, 7));
@@ -1039,7 +1040,7 @@ fn generated_boxes_follow_their_element() {
 }
 
 /// A write through `DerefMut` forgets the derivation whether the derived style is uniquely
-/// owned (written in place) or shared (copied first); a write through the parent copies it
+/// owned or shared (copied first); a write through the parent copies it
 /// (the derived styles hold it), so a later derivation from the written parent is not taken for
 /// the old one. No case leaves two different styles equal by origin and key.
 #[test]
@@ -1050,15 +1051,10 @@ fn writes_never_leave_a_stale_origin() {
     });
     let inherit = |s: &ComputedStyle| ComputedStyle::inherit_from(s);
 
-    // Uniquely owned: written in place.
+    // Uniquely owned: the next derivation from the same parent does not find it.
     let mut a = SharedStyle::derived(&parent, 1, inherit);
-    let reference = SharedStyle::derived(&parent, 1, inherit);
-    let addr = &*a as *const ComputedStyle;
     a.color = Color::rgb(1, 1, 1);
-    assert_eq!(
-        &*a as *const ComputedStyle, addr,
-        "a unique style is written in place"
-    );
+    let reference = SharedStyle::derived(&parent, 1, inherit);
     assert!(a.origin().is_none());
     assert_ne!(a, reference);
     assert_ne!(reference, a);
@@ -1216,4 +1212,73 @@ fn the_answer_of_a_has_is_not_kept_while_nobody_asks() {
             ("q", "q", Some("")),
         ],
     );
+}
+
+/// Changes of one element recompute what a selector can reach from them, not all that is below.
+#[test]
+fn a_change_recomputes_only_what_selectors_can_reach_from_it() {
+    let mut doc = Document::new();
+    let mut rng = Rng(78);
+    build(&mut rng, &mut doc, 60);
+    let body = elements(&doc)[1];
+    let input = doc.create_element("input", vec![Attribute::new("type", "checkbox")]);
+    let label = doc.create_element("label", vec![Attribute::new("class", "near")]);
+    let button = doc.create_element("button", vec![]);
+    for n in [input, label, button] {
+        doc.append_child(body, n).unwrap();
+    }
+    doc.enable_mutation_log();
+    let sheet = parse_stylesheet(
+        "a:hover span, .Open li, body[class^=big] p { color: red } :checked + label { color: blue }",
+        Origin::Author,
+    );
+    let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
+    let mut styled = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+    let mut recomputed = |doc: &mut Document, node: NodeId, name: &str, value: &str| {
+        doc.set_attribute(node, name, value);
+        let batch = doc.take_mutations();
+        let roots = roots_from_mutations(doc, &batch).unwrap();
+        let done = restyle(doc, &sheets, VP, &mut styled, &roots).unwrap();
+        let full = compute_styles_with_containers(doc, &sheets, VP, &ContainerSizes::new());
+        assert_eq!(styled.first_difference(&full, doc), None, "{name}={value}");
+        done.recomputed
+    };
+    // Its children too: they inherit from another style.
+    assert!(recomputed(&mut doc, body, "style", "top: 1px") < 20);
+    assert_eq!(recomputed(&mut doc, body, "data-x", "1"), 1);
+    assert_eq!(recomputed(&mut doc, body, "aria-hidden", "true"), 1);
+    // What a form control's state can reach: the other controls and what follows them.
+    assert!(recomputed(&mut doc, input, "checked", "") > 60);
+    assert_eq!(recomputed(&mut doc, button, "aria-label", "x"), 1);
+    // `[class^=big]` reads the whole attribute.
+    assert!(recomputed(&mut doc, body, "class", "small") > 60);
+}
+
+/// The classes that changed decide, and in a quirks document their case does not.
+#[test]
+fn a_class_no_selector_names_restyles_nothing_below() {
+    let mut doc = Document::new();
+    let mut rng = Rng(79);
+    build(&mut rng, &mut doc, 60);
+    let body = elements(&doc)[1];
+    doc.enable_mutation_log();
+    let sheet = parse_stylesheet(".Open li { color: red } .b { color: blue }", Origin::Author);
+    let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
+    let mut styled = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+    let mut recomputed = |doc: &mut Document, class: &str| {
+        doc.set_attribute(body, "class", class);
+        let batch = doc.take_mutations();
+        let roots = roots_from_mutations(doc, &batch).unwrap();
+        let done = restyle(doc, &sheets, VP, &mut styled, &roots).unwrap();
+        let full = compute_styles_with_containers(doc, &sheets, VP, &ContainerSizes::new());
+        assert_eq!(styled.first_difference(&full, doc), None, "{class}");
+        done.recomputed
+    };
+    assert_eq!(recomputed(&mut doc, "a"), 1);
+    assert!(recomputed(&mut doc, "a Open") > 60);
+    assert_eq!(recomputed(&mut doc, "Open x a"), 1);
+    // `.b` names the element itself; what it inherits to its children changes.
+    assert!(recomputed(&mut doc, "Open b") > 1);
+    assert!(recomputed(&mut doc, "open b") > 1);
+    assert_eq!(recomputed(&mut doc, "open c b"), 1);
 }

@@ -7265,7 +7265,8 @@ impl<'a, 'o> Pass<'a, 'o> {
             Some(old) if old.same(&vars) => old.clone(),
             _ => vars,
         };
-        let (old_extra, old_vars) = out.set_state(el, extra.clone(), vars.clone());
+        let (old_extra, old_vars) =
+            out.set_state(el, extra.clone(), vars.clone(), data.attr("class"));
         let computed = style.clone();
         // An equal style keeps the stored allocation, so the layout of a restyled page finds
         // the style it cached by pointer.

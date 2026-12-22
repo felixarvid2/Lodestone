@@ -896,32 +896,62 @@ fn complex_uses_target_state(parts: &[Part]) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Names {
     pub classes: bool,
+    /// The classes, in lower case (whether case matters is up to the document).
+    pub class_names: std::collections::HashSet<String>,
     pub ids: bool,
     /// Lower-case attribute names (attribute selectors and the attributes that state
     /// pseudo-classes read).
     pub attrs: std::collections::HashSet<String>,
-    /// A state pseudo-class sits in this position: every attribute and state change matters.
+    /// A state pseudo-class sits in this position: every state change matters, and every
+    /// attribute that is not known to have nothing to do with one.
     pub all: bool,
 }
 
 impl Names {
     fn add(&mut self, other: Names) {
         self.classes |= other.classes;
+        self.class_names.extend(other.class_names);
         self.ids |= other.ids;
         self.all |= other.all;
         self.attrs.extend(other.attrs);
     }
 
+    /// Records that the checkedness or validity of a form control matters in this position.
+    fn form_state(&mut self) {
+        self.attrs.insert(crate::restyle::FORM_STATE.into());
+    }
+
     /// Whether a change of the attribute `name` of an element can change what its descendants
     /// (or siblings) match.
     pub(crate) fn attr_matters(&self, name: &str) -> bool {
-        self.all
+        (self.all && !is_stateless(name))
+            || self.attrs.contains(name)
             || match name {
                 "class" => self.classes,
                 "id" => self.ids,
-                n => self.attrs.contains(n),
+                _ => false,
             }
     }
+
+    /// [`Names::attr_matters`] for the `class` attribute, when it gained and lost the classes
+    /// `changed` (`None`: not known).
+    pub(crate) fn classes_matter(&self, changed: Option<&[String]>) -> bool {
+        match changed {
+            Some(c) => {
+                self.attrs.contains("class") || c.iter().any(|c| self.class_names.contains(c))
+            }
+            None => self.attr_matters("class"),
+        }
+    }
+}
+
+/// Whether no state pseudo-class depends on the attribute `name`.
+fn is_stateless(name: &str) -> bool {
+    matches!(
+        name,
+        "alt" | "class" | "height" | "role" | "src" | "srcset" | "style" | "title" | "width"
+    ) || name.starts_with("aria-")
+        || name.starts_with("data-")
 }
 
 /// What a set of selectors can depend on beyond the element itself, for incremental restyle
@@ -1150,6 +1180,8 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, f: &mut Feature
     mark(f, pos, |n| {
         n.ids |= !c.ids.is_empty();
         n.classes |= !c.classes.is_empty();
+        n.class_names
+            .extend(c.classes.iter().map(|c| c.to_ascii_lowercase()));
         n.attrs
             .extend(c.attrs.iter().map(|a| a.name.to_ascii_lowercase()));
     });
@@ -1218,6 +1250,7 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, f: &mut Feature
             Pseudo::State(State::Form(s)) => match s {
                 FormState::Checked | FormState::Default | FormState::Indeterminate => {
                     f.form = true;
+                    mark(f, pos, Names::form_state);
                 }
                 FormState::Disabled
                 | FormState::Enabled
@@ -1233,6 +1266,7 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, f: &mut Feature
                 FormState::Validity(_, user) => {
                     f.form = true;
                     f.user_validity |= user;
+                    mark(f, pos, Names::form_state);
                 }
                 FormState::Required | FormState::Optional => {}
                 FormState::PlaceholderShown => f.text = true,
