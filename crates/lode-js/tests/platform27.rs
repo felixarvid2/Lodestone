@@ -1216,7 +1216,8 @@ fn intl_locale_lists_and_formatter_slots_are_bounded() {
  ok(Intl.getCanonicalLocales(locales).join()==="en-US"&&calls===1,"length snapshot");
  ok(Intl.getCanonicalLocales(["EN-us","zh-hant-tw","en-US"]).join()==="en-US,zh-Hant-TW","canonical");
  ok(Intl.DateTimeFormat.supportedLocalesOf(["ja","tlh","en-us",,"en"]).join()==="ja,en-US,en","supported");
- throws("RangeError",()=>Intl.getCanonicalLocales({length:65}));
+ ok(Intl.NumberFormat.supportedLocalesOf(Array.from({length:1024},(_,i)=>"en-x-"+i)).length===1024,"long list");
+ throws("RangeError",()=>Intl.getCanonicalLocales({length:1025}));
  throws("RangeError",()=>Intl.getCanonicalLocales(["en-UK-US"]));
  throws("RangeError",()=>Intl.getCanonicalLocales("en-x"));
  throws("TypeError",()=>Intl.getCanonicalLocales([3]));

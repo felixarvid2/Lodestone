@@ -69,14 +69,14 @@ pub struct Locale {
 
 impl Locale {
     /// `tag` is one that [`available`] returned, or `und` for what belongs to no language.
-    pub fn load(tag: &str) -> Self {
+    fn load(tag: &str, texts: &mut Texts) -> Self {
         let mut locale = Self::default();
-        locale.fill(tag, 0);
+        locale.fill(tag, 0, texts);
         locale
     }
 
-    fn fill(&mut self, tag: &str, depth: u8) {
-        let Some(text) = tag.split('-').next().and_then(unpack) else {
+    fn fill(&mut self, tag: &str, depth: u8, texts: &mut Texts) {
+        let Some(text) = tag.split('-').next().and_then(|l| texts.get(l)) else {
             return;
         };
         // Parents come first in a group, but a parent can also be in another one.
@@ -84,7 +84,7 @@ impl Locale {
             return;
         };
         if parent != "-" && depth < 8 {
-            self.fill(parent, depth + 1);
+            self.fill(parent, depth + 1, texts);
         }
         for line in entries.lines() {
             match line.split_once('\t') {
@@ -144,9 +144,27 @@ fn section<'a>(text: &'a str, tag: &str) -> Option<(&'a str, &'a str)> {
     ))
 }
 
+/// The groups unpacked last: the regions of a language share one, and so do most parents.
+#[derive(Default)]
+struct Texts(Vec<(String, Rc<str>)>);
+
+impl Texts {
+    fn get(&mut self, language: &str) -> Option<Rc<str>> {
+        if let Some((_, text)) = self.0.iter().find(|(l, _)| l == language) {
+            return Some(text.clone());
+        }
+        let text: Rc<str> = unpack(language)?.into();
+        if self.0.len() >= 2 {
+            self.0.remove(0);
+        }
+        self.0.push((language.into(), text.clone()));
+        Some(text)
+    }
+}
+
 /// The locales a context has used, most recent last.
 #[derive(Default)]
-pub struct Cache(Vec<(String, Rc<Locale>)>);
+pub struct Cache(Vec<(String, Rc<Locale>)>, Texts);
 
 impl Cache {
     const MAX: usize = 6;
@@ -161,7 +179,7 @@ impl Cache {
         if self.0.len() >= Self::MAX {
             self.0.remove(0);
         }
-        let locale = Rc::new(Locale::load(tag));
+        let locale = Rc::new(Locale::load(tag, &mut self.1));
         self.0.push((tag.into(), locale.clone()));
         locale
     }
@@ -170,6 +188,10 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn load(tag: &str) -> Locale {
+        Locale::load(tag, &mut Texts::default())
+    }
 
     #[test]
     fn every_group_unpacks_and_every_tag_has_a_section() {
@@ -190,14 +212,14 @@ mod tests {
         assert_eq!(available("zh-TW"), Some("zh-TW"));
         assert_eq!(available("tlh"), None);
         assert_eq!(available("und"), None);
-        let gb = Locale::load("en-GB");
+        let gb = load("en-GB");
         assert_eq!(gb.text("df.short"), "dd/MM/y");
         assert_eq!(gb.item("dM.f.w", 0), "January");
         // A list in English from outside the United States has no comma before "and".
         assert_eq!(gb.item("l.c.l", 2), "{0} and {1}");
         // Taiwan names the parts of the day; Hong Kong, below the same parent, has a.m. and p.m.
-        assert_eq!(Locale::load("zh-TW").text("dt.short"), "Bh:mm");
-        assert_eq!(Locale::load("zh-HK").text("dt.short"), "ah:mm");
-        assert_eq!(Locale::load("und").text("f.JPY"), "0");
+        assert_eq!(load("zh-TW").text("dt.short"), "Bh:mm");
+        assert_eq!(load("zh-HK").text("dt.short"), "ah:mm");
+        assert_eq!(load("und").text("f.JPY"), "0");
     }
 }

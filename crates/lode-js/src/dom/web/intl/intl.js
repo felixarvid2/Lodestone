@@ -25,7 +25,20 @@
     const renamed={__proto__:null,iw:"he",in:"id",ji:"yi",mo:"ro",sh:"sr-Latn",tl:"fil",jw:"jv"};
     function canonical(value){
         if(value===null||typeof value!=="string"&&typeof value!=="object"&&typeof value!=="function")illegal();
-        const tag=text(value);
+        return known(text(value)).tag;
+    }
+    // What a tag means: its canonical form, its parts and the locale with data for it. A page
+    // names the same few over and over.
+    let memo={__proto__:null},kept=0;
+    function known(raw){
+        const old=memo["$"+raw];
+        if(old)return old;
+        const tag=canonicalize(raw),{base,found}=keywords(tag);
+        const made={__proto__:null,tag,found,best:available(base)};
+        if(++kept>5000){memo={__proto__:null};kept=1}
+        return memo["$"+raw]=made;
+    }
+    function canonicalize(tag){
         if(tag.length>128||!P.regexpExec(/^(?:[a-zA-Z]{2,3}|[a-zA-Z]{5,8})(?:-[a-zA-Z0-9]{1,8})*$/,tag))invalid();
         let out="",start=0,part=0,script=false,region=false,ext=false,privateUse=false,needs=false;
         const seen={__proto__:null};
@@ -58,13 +71,12 @@
         if(arg===null)illegal();
         const src=typeof arg==="string"?[arg]:arg??[],out=[];
         // Get length once. Its getter can change both the object and future reads.
-        const length=P.floor(+src.length)||0;
-        if(length>64)invalid();
+        const length=P.floor(+src.length)||0,had={__proto__:null};
+        if(length>1024)invalid();
         for(let i=0;i<length;i++){
             if(!(i in src))continue;
             const tag=canonical(src[i]);
-            let seen=false;for(let j=0;j<out.length;j++)if(out[j]===tag)seen=true;
-            if(!seen)push(out,tag);
+            if(!had["$"+tag]){had["$"+tag]=true;push(out,tag)}
         }
         return out;
     }
@@ -89,7 +101,7 @@
         const list=locales(arg),out=[];
         if(options===null)illegal();
         if(options!==undefined)choice(options.localeMatcher,/^(lookup|best fit)$/,"best fit");
-        for(let i=0;i<list.length;i++)if(available(keywords(list[i]).base))push(out,list[i]);
+        for(let i=0;i<list.length;i++)if(known(list[i]).best)push(out,list[i]);
         return out;
     }
     const digitsOf=nu=>nu&&data("und","D."+nu)!==undefined;
@@ -97,7 +109,7 @@
     function pick(arg){
         const list=locales(arg);
         for(let i=0;i<list.length;i++){
-            const {base,found}=keywords(list[i]),tag=available(base);
+            const {found,best:tag}=known(list[i]);
             if(tag)return {__proto__:null,tag,found};
         }
         return {__proto__:null,tag:"en-US",found:{__proto__:null}};
