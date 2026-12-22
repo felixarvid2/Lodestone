@@ -1,7 +1,7 @@
 //! Shared policy, applied independently by the broker and network service.
 use lode_ipc::{Kind, MAX_URL, Message, Method};
 use lode_net::websocket::request_url;
-use lode_net::{Destination, Initiator, Url, Verdict, policy::check_request};
+use lode_net::{AddressSpace, Destination, Initiator, Url, Verdict, policy::check_request};
 use std::time::Duration;
 
 /// For one request to the page's own origin, with its body.
@@ -16,6 +16,14 @@ pub(super) fn can_navigate(from: &Url, target: &Url) -> bool {
             check_request(target, Destination::Document, Initiator::Document(from)),
             Verdict::Allow
         )
+}
+
+/// What a redirect or a frame of `page` reaches. Neither needs a click, so a public page must not
+/// send the tab to a router or a service on this machine, or frame one. `within` is the same of
+/// the pages that led to it.
+pub(super) fn reach(page: &Url, within: Option<AddressSpace>) -> AddressSpace {
+    let own = AddressSpace::of_page(page);
+    within.map_or(own, |w| w.min(own))
 }
 
 pub(super) fn can_frame(owner: &Url, target: &Url) -> bool {

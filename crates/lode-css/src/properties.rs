@@ -6143,6 +6143,9 @@ fn parse_specified(
                 "end" => TextAlign::End,
                 "center" => TextAlign::Center,
                 "justify" => TextAlign::Justify,
+                "-webkit-left" => TextAlign::WebkitLeft,
+                "-webkit-right" => TextAlign::WebkitRight,
+                "-webkit-center" => TextAlign::WebkitCenter,
                 "match-parent" => {
                     spec(out, Prop::TextAlign, Value::TextAlignMatchParent);
                     return Some(());

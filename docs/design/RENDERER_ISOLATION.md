@@ -33,7 +33,9 @@ cargo run -p lode-shell -- --isolated --remote-frames --allow-network --gpu --wi
   the engine. A compromised renderer can issue same-origin requests, with that
   origin's cookies, and see their responses. It can also read what any public server
   gives to a GET without cookies, see [other origins](#subresources-and-redirects-of-other-origins). Document policies inside that process cannot protect
-  against its compromise. The network process itself is outside the sandbox.
+  against its compromise. The network process has no syscall
+  allowlist: it is only kept from programs, local sockets, other processes and, with Landlock, the
+  user's files.
 - The process boundary uses **scheme, host and effective port**. By default
   each renderer refuses cross-origin network frames. Local data and
   inline frames use the engine's existing rules. The renderer can request
@@ -561,6 +563,10 @@ cookies.
   or a loopback address to all. The check is on the resolved address that the connection uses, so
   neither a DNS name nor a redirect gets around it. An intranet page with a name counts as public
   and cannot use other intranet hosts.
+  The page's own host stays in the address space of its first answer (the widest one in it), so a
+  name that later leads to this machine or the local network is refused (DNS rebinding). If its
+  service has to be started again, a public page's gets public addresses only; an intranet page
+  with a name must then be reloaded. Frames reach at most what the page that owns them reaches.
 - The engine still applies CORS, CSP, integrity, `nosniff` and the opaque response rules. They
   protect a page from its own scripts, not from a compromised renderer: that one can read every
   public answer. Without cookies and private addresses this is what anyone can fetch, except for

@@ -383,18 +383,16 @@ struct Plan<'d> {
 
 impl Plan<'_> {
     fn add(&mut self, node: NodeId, scope: Scope) {
-        // The document node itself is not styled: its element children stand in for it. So does
-        // the host for a shadow root.
+        // The document node itself is not styled, and neither are the contents of a template:
+        // their element children stand in for them. So does the host for a shadow root.
         if self.doc.element(node).is_none() {
             if let Some(host) = self.doc.shadow_init(node).and(self.doc.node(node).parent()) {
-                self.add(host, Scope::Subtree);
+                return self.add(host, Scope::Subtree);
             }
-            if node == self.doc.root() {
-                let kids: Vec<NodeId> = self.doc.children(node).collect();
-                for c in kids {
-                    if self.doc.element(c).is_some() {
-                        self.add(c, Scope::Subtree);
-                    }
+            let kids: Vec<NodeId> = self.doc.children(node).collect();
+            for c in kids {
+                if self.doc.element(c).is_some() {
+                    self.add(c, Scope::Subtree);
                 }
             }
             return;
@@ -713,7 +711,10 @@ fn restyle_from(
                 // `attr()` in a declaration reads the element's own attributes.
                 plan.add(node, Scope::SelfOnly);
             }
-            if matters(&features.anc) {
+            if matters(&features.anc)
+                || crate::legacy_html::reaches_cells(a)
+                    && doc.element(node).is_some_and(|el| el.name == "table")
+            {
                 plan.add(node, Scope::Subtree);
             }
             if matters(&features.sib) {

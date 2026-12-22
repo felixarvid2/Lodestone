@@ -1076,6 +1076,12 @@ pub struct ScrollThumb {
     pub ratio: f32,
 }
 
+/// See `Page::near_seen`.
+type NearSeen = (
+    (u64, u32),
+    std::collections::HashMap<lode_dom::NodeId, (f32, f32)>,
+);
+
 /// A loaded page: the full pipeline output.
 struct Page {
     /// Nodes the [`DomEditor`] created or detached last, kept alive for the embedder's handles
@@ -1101,6 +1107,9 @@ struct Page {
     layout: lode_layout::LayoutTree,
     /// Where the boxes of a node are in `layout`; emptied with every update of it.
     boxes: boxes::Boxes,
+    /// The display list, viewport scroll and container scrolls the lazy images were last
+    /// looked at with (see [`View::load_near_images`]).
+    near_seen: Option<NearSeen>,
     /// The decoded images of the page's `<img>` elements (see [`images`]).
     images: images::PageImages,
     /// The page's web fonts and the font context they live in (see [`fonts`]); every layout
@@ -2283,6 +2292,9 @@ impl View {
                 next_wakeup = Some(next_wakeup.map_or(deadline, |w: Instant| w.min(deadline)));
             }
         }
+        if !deferred && self.load_near_images() {
+            next_wakeup = Some(now);
+        }
         // `LoadFinished` follows the rendering update of the last arrival.
         if !deferred
             && self.load_finished_waiting.is_some()
@@ -2311,6 +2323,35 @@ impl View {
             next_wakeup,
             wants_frame: self.frame_wanted,
         }
+    }
+
+    /// Starts the page's lazy images that a layout or a scroll brought near the viewport (see
+    /// the `images` module), once the sheets the first paint waits for are there: without them
+    /// the images are elsewhere. Returns whether the page must be laid out again.
+    fn load_near_images(&mut self) -> bool {
+        let Some(page) = &mut self.page else {
+            return false;
+        };
+        if !page.images.any_put_off() || page.render_block.is_some() {
+            return false;
+        }
+        let seen = (self.counters.display_list_builds, self.scroll_y.to_bits());
+        if page.near_seen.as_ref() == Some(&(seen, page.offsets.clone())) {
+            return false;
+        }
+        page.near_seen = Some((seen, page.offsets.clone()));
+        let scrolled = (!page.offsets.is_empty())
+            .then(|| lode_layout::apply_scroll(&page.layout, &page.offsets));
+        let layout = scrolled.as_ref().unwrap_or(&page.layout);
+        let nodes = (&page.document, &page.styles);
+        let size = self.viewport.css_size();
+        let settled = page.images.load_near((size.width, size.height), |n| {
+            cssom::viewport_box(nodes, (layout, &page.boxes), self.scroll_y, n)
+        });
+        if settled {
+            page.dirty.relayout(&page.document);
+        }
+        settled
     }
 
     /// Runs the scripts of the page's frame documents (see the `frame_script` module), queues
@@ -2864,6 +2905,7 @@ impl View {
         // Repeat layout only in that case, as on a viewport change.
         for pass in 0..2 {
             let mut old = std::mem::replace(&mut page.styles, lode_css::StyledDocument::new(0));
+            page.boxes = boxes::Boxes::default();
             (page.styles, page.layout, _, _) = style_and_layout_animated(
                 &page.document,
                 &sheets,
@@ -2949,6 +2991,7 @@ impl View {
             let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
             sheets.extend(page.author.iter());
             let mut old = std::mem::replace(&mut page.styles, lode_css::StyledDocument::new(0));
+            page.boxes = boxes::Boxes::default();
             (page.styles, page.layout, _, _) = style_and_layout_animated(
                 &page.document,
                 &sheets,
@@ -3489,11 +3532,15 @@ impl View {
 
     fn pending_resources(&self, kind: script::Pending) -> usize {
         self.page.as_ref().map_or(0, |p| {
-            p.images.pending()
+            let images = match kind {
+                script::Pending::Load => p.images.pending_load(),
+                script::Pending::Pump => p.images.pending(),
+            };
+            images
                 + p.sheet_cache.pending()
                 + usize::from(p.sheet_cache.uncollected)
                 + p.fonts.pending()
-                + p.subframes.pending_count()
+                + p.subframes.pending_count(kind)
                 + p.script.as_ref().map_or(0, |s| s.pending_tasks(kind))
                 + p.subframes.pending_scripts(kind)
         })
@@ -4811,6 +4858,7 @@ impl View {
             styles,
             layout,
             boxes: boxes::Boxes::default(),
+            near_seen: None,
             images,
             fonts,
             sheet_cache,

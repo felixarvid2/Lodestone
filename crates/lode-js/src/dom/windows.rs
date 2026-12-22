@@ -539,14 +539,16 @@ pub(super) fn iframe_members(b: &mut Builder<'_>) {
     });
     getter(b, "contentWindow", |this, _, ctx| {
         let (id, s) = super::this_element(this)?;
-        let Some(host) = host_of(&s) else {
-            return Ok(JsValue::null());
-        };
-        match host.content_window(id) {
-            Some(window) => window_value(&s, window, ctx),
-            None => Ok(JsValue::null()),
-        }
+        content_window(&s, id, ctx)
     });
+}
+
+/// The window of the frame `iframe`, or `null`.
+pub(super) fn content_window(s: &Shared, iframe: NodeId, ctx: &mut Context) -> JsResult<JsValue> {
+    match host_of(s).and_then(|host| host.content_window(iframe)) {
+        Some(window) => window_value(s, window, ctx),
+        None => Ok(JsValue::null()),
+    }
 }
 
 /// The `data`, `origin`, `source`, `lastEventId` and `ports` of a `message` event.

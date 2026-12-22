@@ -2,6 +2,7 @@
 //! own entries (including popstate and scroll restoration). Once it exits,
 //! keep only validated top-level URLs that the broker actually observed.
 use super::{Source, network};
+use lode_net::AddressSpace;
 use lodestone::Url;
 use std::collections::{BTreeMap, VecDeque};
 
@@ -14,6 +15,8 @@ pub(super) struct History {
     // Sparse: scripts can make several changes between two updates. Never
     // reserve space or run a loop proportional to a renderer-supplied count.
     live: BTreeMap<u32, Url>,
+    /// Where the pages of `live` may be loaded from. They are of one origin and one renderer.
+    within: Option<AddressSpace>,
     position: Option<(u32, u32)>,
 }
 
@@ -45,6 +48,7 @@ impl History {
         self.position = position;
         if current.local.is_none() {
             self.live.insert(index, current.url.clone());
+            self.within = current.within;
             if self.live.len() > LIMIT {
                 let first = *self.live.first_key_value().unwrap().0;
                 let last = *self.live.last_key_value().unwrap().0;
@@ -79,7 +83,7 @@ impl History {
                         url,
                         local: None,
                         foreign: false,
-                        within: None,
+                        within: self.within,
                     },
                 );
             }
@@ -90,7 +94,7 @@ impl History {
                         url,
                         local: None,
                         foreign: false,
-                        within: None,
+                        within: self.within,
                     },
                 );
             }

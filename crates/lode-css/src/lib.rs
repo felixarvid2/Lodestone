@@ -56,6 +56,7 @@ mod gradient;
 mod has;
 mod image_set;
 mod known_sheets;
+mod legacy_html;
 mod logical;
 mod mask;
 mod mask_border;
@@ -1385,6 +1386,44 @@ pub enum TextAlign {
     Center,
     /// Stretches the word spaces of every line but the last and those before a forced break.
     Justify,
+    /// `-webkit-left`: like `left`, and places the block children too. This and the next two
+    /// are what `<center>` and `align` mean (HTML "align descendants").
+    WebkitLeft,
+    /// `-webkit-right`.
+    WebkitRight,
+    /// `-webkit-center`.
+    WebkitCenter,
+}
+
+/// Where a box places its block children that are narrower than it (see
+/// [`TextAlign::WebkitCenter`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BlockSide {
+    Left,
+    Center,
+    Right,
+}
+
+impl TextAlign {
+    /// The side of the block children, for a `-webkit-` value.
+    pub fn block_side(self) -> Option<BlockSide> {
+        match self {
+            TextAlign::WebkitLeft => Some(BlockSide::Left),
+            TextAlign::WebkitCenter => Some(BlockSide::Center),
+            TextAlign::WebkitRight => Some(BlockSide::Right),
+            _ => None,
+        }
+    }
+
+    /// The value for the text itself.
+    pub fn of_text(self) -> TextAlign {
+        match self {
+            TextAlign::WebkitLeft => TextAlign::Left,
+            TextAlign::WebkitCenter => TextAlign::Center,
+            TextAlign::WebkitRight => TextAlign::Right,
+            other => other,
+        }
+    }
 }
 
 /// `text-justify` (CSS Text 3 §6.4): how `text-align: justify` distributes the free space
@@ -3656,6 +3695,8 @@ pub struct ComputedStyle {
     pub font_style: FontStyle,
     pub line_height: LineHeight,
     pub text_align: TextAlign,
+    /// Where the parent's `text-align` places this box, if it is one of the `-webkit-` values.
+    pub parent_align: Option<BlockSide>,
     /// A table column alignment character. Other boxes use the keyword alone.
     pub text_align_char: Option<char>,
     /// Inherited.
@@ -4376,6 +4417,7 @@ impl Default for ComputedStyle {
             font_style: FontStyle::Normal,
             line_height: LineHeight::Normal,
             text_align: TextAlign::Start,
+            parent_align: None,
             text_align_char: None,
             text_align_last: TextAlignLast::Auto,
             text_justify: TextJustify::Auto,

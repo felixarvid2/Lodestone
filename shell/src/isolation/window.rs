@@ -146,7 +146,7 @@ impl App {
                     self.size.width,
                     self.scale,
                     &titles,
-                    self.tabs.active,
+                    (self.tabs.active, &self.tabs.current().url),
                     self.tabs.current().failed.is_some(),
                 )
             });
@@ -426,10 +426,10 @@ impl ApplicationHandler<()> for App {
         self.serve(el);
         let mut redraw = false;
         for (i, tab) in self.tabs.items.iter_mut().enumerate() {
-            let previous = tab.title.clone();
+            let previous = (tab.title.clone(), tab.url.clone());
             let failed = tab.failed;
             let mut update = tab.poll();
-            if tab.title != previous || failed != tab.failed {
+            if (&tab.title, &tab.url) != (&previous.0, &previous.1) || failed != tab.failed {
                 self.chrome = None;
                 redraw = true;
             }

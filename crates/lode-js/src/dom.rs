@@ -119,6 +119,7 @@ mod markup;
 mod matrix;
 mod media;
 mod mime;
+mod named_window;
 pub mod navigation;
 mod node;
 mod numeric;
@@ -357,6 +358,7 @@ pub(crate) struct Shared {
     storage: RefCell<Option<Rc<dyn storage::StorageHost>>>,
     /// The other windows (see [`windows`]); no host until one is attached.
     windows: RefCell<windows::Windows>,
+    names: named_window::Names,
     events: events::EventsShared,
 }
 
@@ -391,6 +393,7 @@ impl Shared {
             navigation: RefCell::new(None),
             storage: RefCell::new(None),
             windows: RefCell::default(),
+            names: Default::default(),
             events,
         })
     }
@@ -804,6 +807,7 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
         Attribute::WRITABLE | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
     )?;
     platform::lifecycle(ctx)?;
+    named_window::install(ctx, &protos.window, &protos.event_target)?;
     let matrix = matrix::install(ctx)?;
     // Before any page script: the DOM's primordials for the lazy bindings are captured here.
     let lazy = lazy::Lazy::extend_with_dom(ctx, matrix)?;

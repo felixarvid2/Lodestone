@@ -1598,7 +1598,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `<table cellpadding>` is the padding of the `td` / `th` of that table (the nearest `table`
     ancestor; author CSS wins), `width` / `height` on `table`, `td`, `th` and `width` on `col` are
     dimensions as on `<img>`; `cellspacing` / `cellpadding` are non-negative integers capped at
-    10 000 px. Not mapped: `border`, `align`, `valign`, `bgcolor`, `rules`, `frame`.
+    10 000 px. `border`, `align`, `valign`, `bgcolor` and `nowrap` are mapped too, as are `<font>`,
+    `<hr>`, `<body bgcolor text>` and `align` of blocks and images (`lode-css/src/legacy_html.rs`).
+    Not mapped: `rules`, `frame`, `bordercolor`, `<br clear>`.
   - Anonymous tables: the table wrapped around table parts whose parent is an inline element is an
     `inline-table` (an atomic inline in the line, CSS 2.1 §17.2.1), not a block that splits it. A
     table in a block formatting context next to floats goes below them when its minimum content
@@ -1746,8 +1748,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - `<img crossorigin>` (`anonymous`, empty or invalid, `use-credentials`) fetches in CORS mode; a failed CORS check
     is a failed load (see the CORS entry). The same URL with and without the attribute is two loads. There is
     no canvas, so there is no tainting to observe beyond the failure.
-  - Every `<img src>` loads, also under `display: none` and with `loading="lazy"` (loading is
-    synchronous, there is nothing to defer to).
+  - Every `<img src>` loads, also under `display: none`, except `http(s)` ones with `loading="lazy"`
+    in a document with scripting: they are requested when a box of theirs comes near the viewport,
+    and do not hold back `load`.
   - Not supported: `usemap` and the size keywords (`min-content`, ...) on an image.
   - `<iframe>` (`lodestone::frames`, parts 1 to 3i, **Implemented, partial**): a replaced box
     (`ControlMark::Frame`, `display: inline` is atomic inline) with the natural size 300 x 150
@@ -2853,7 +2856,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   apply. A new document or `View::stop` cancels the page's fetches; late results are ignored by a
   per-page generation. `LoadFinished` waits until the page's images arrived, failed or were
   blocked; `View::pending_subresources()` tells how many are pending. No fetcher: they stay
-  broken. Not done: no retry, no per-host connection limit, no lazy loading, no
+  broken. Not done: no retry, no per-host connection limit, no
   `Content-Type` check (the type is sniffed); `<link>` sheets are fetched asynchronously too (see the stylesheet entry).
   Part 2a, `background-image: url()`: **Implemented**. `url()` (unquoted, quoted, with escapes; at
   most 8192 bytes, no modifiers) is a `background-image` layer value next to gradients and `none`,
