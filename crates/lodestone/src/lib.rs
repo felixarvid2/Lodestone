@@ -1076,6 +1076,12 @@ pub struct ScrollThumb {
     pub ratio: f32,
 }
 
+/// See `Page::near_seen`.
+type NearSeen = (
+    (u64, u32),
+    std::collections::HashMap<lode_dom::NodeId, (f32, f32)>,
+);
+
 /// A loaded page: the full pipeline output.
 struct Page {
     /// Nodes the [`DomEditor`] created or detached last, kept alive for the embedder's handles
@@ -1103,10 +1109,7 @@ struct Page {
     boxes: boxes::Boxes,
     /// The display list, viewport scroll and container scrolls the lazy images were last
     /// looked at with (see [`View::load_near_images`]).
-    near_seen: Option<(
-        (u64, u32),
-        std::collections::HashMap<lode_dom::NodeId, (f32, f32)>,
-    )>,
+    near_seen: Option<NearSeen>,
     /// The decoded images of the page's `<img>` elements (see [`images`]).
     images: images::PageImages,
     /// The page's web fonts and the font context they live in (see [`fonts`]); every layout
