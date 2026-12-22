@@ -659,6 +659,7 @@ pub(super) fn document_members(b: &mut Builder<'_>) {
     method(b, "adoptNode", 1, |t, a, c| copy::transfer(t, a, c, true));
     method(b, "importNode", 1, |t, a, c| copy::transfer(t, a, c, false));
     method(b, "createElement", 1, create_element);
+    method(b, "createEvent", 1, super::event_types::create_event);
     method(b, "createTextNode", 1, create_text_node);
     method(b, "createComment", 1, create_comment);
     method(b, "createDocumentFragment", 0, |this, _, _| {

@@ -1,7 +1,7 @@
 //! The patches in `third_party/boa` (see its README): each keeps the language's behaviour, and
 //! those against quadratic work finish on inputs that upstream needs minutes for.
 
-use lode_js::{JsContext, JsError, Limits, Value};
+use lode_js::{EventLoop, JsContext, JsError, Limits, LoopLimits, Value};
 use std::time::{Duration, Instant};
 
 fn limits() -> Limits {
@@ -257,6 +257,62 @@ fn literals_share_a_compiled_pattern_but_not_their_state() {
                  try{new RegExp('(')}catch(x){e++} } n+','+e"
             ),
             "600,600"
+        );
+    });
+}
+
+#[test]
+fn buffers_are_transferred_within_the_size_limit() {
+    on_big_stack(|| {
+        assert_eq!(
+            text(
+                "const a = new Uint8Array([1, 2, 3]).buffer, b = a.transfer(), c = b.transfer(5); \
+                 [a.detached, a.byteLength, b.detached, c.detached, [...new Uint8Array(c)]].join()"
+            ),
+            "true,0,true,false,1,2,3,0,0"
+        );
+        assert_eq!(
+            text(
+                "const r = new ArrayBuffer(2, { maxByteLength: 8 }); \
+                 const s = r.transfer(4), t = s.transferToFixedLength(); \
+                 [s.resizable, s.byteLength, t.resizable, t.byteLength].join()"
+            ),
+            "true,0,false,4"
+        );
+        // Past the limit, and what a length that cannot be allocated would do: the buffer stays.
+        assert_eq!(
+            text(
+                "const d = new ArrayBuffer(8), out = []; \
+                 for (const n of [2 ** 40, 2 ** 53 - 1]) \
+                     try { d.transfer(n) } catch (e) { out.push(e.name) } \
+                 try { d.transfer(-1) } catch (e) { out.push(e.name) } \
+                 out.push(d.byteLength, d.detached); d.transfer(); \
+                 try { d.transfer() } catch (e) { out.push(e.name) } out.join()"
+            ),
+            "RangeError,RangeError,RangeError,8,false,TypeError"
+        );
+    });
+}
+
+#[test]
+fn from_async_and_is_error_are_there() {
+    on_big_stack(|| {
+        let mut l = EventLoop::new(limits(), LoopLimits::default());
+        l.queue_script(
+            "var got = []; Array.fromAsync((async function* () { yield 1; yield 2 })()) \
+             .then(a => got.push(...a)); \
+             Array.fromAsync([Promise.resolve(3), 4], x => x * 2).then(a => got.push(...a));",
+        )
+        .unwrap();
+        l.run_until_idle();
+        assert!(
+            matches!(l.js_mut().eval("got.sort().join()"), Ok(Value::String(s)) if s == "1,2,6,8")
+        );
+        assert_eq!(
+            text(
+                "[Error.isError(new TypeError), Error.isError({ __proto__: Error.prototype })].join()"
+            ),
+            "true,false"
         );
     });
 }

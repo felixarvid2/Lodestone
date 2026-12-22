@@ -346,7 +346,7 @@ impl IntrinsicObject for ArrayBuffer {
             .name(js_string!("get maxByteLength"))
             .build();
 
-        #[cfg(feature = "experimental")]
+        // Lodestone patch: standard since ES2024, not experimental.
         let get_detached = BuiltInBuilder::callable(realm, Self::get_detached)
             .name(js_string!("get detached"))
             .build();
@@ -385,7 +385,7 @@ impl IntrinsicObject for ArrayBuffer {
                 Attribute::READONLY | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
             );
 
-        #[cfg(feature = "experimental")]
+        // Lodestone patch: standard since ES2024, not experimental.
         let builder = builder
             .accessor(
                 js_string!("detached"),
@@ -572,7 +572,7 @@ impl ArrayBuffer {
     /// [`get ArrayBuffer.prototype.detached`][spec].
     ///
     /// [spec]: https://tc39.es/proposal-arraybuffer-transfer/#sec-get-arraybuffer.prototype.detached
-    #[cfg(feature = "experimental")]
+    // Lodestone patch: standard since ES2024, not experimental.
     fn get_detached(
         this: &JsValue,
         _args: &[JsValue],
@@ -750,7 +750,7 @@ impl ArrayBuffer {
     ///
     /// [transfer]: https://tc39.es/proposal-arraybuffer-transfer/#sec-arraybuffer.prototype.transfer
     /// [transferFL]: https://tc39.es/proposal-arraybuffer-transfer/#sec-arraybuffer.prototype.transfertofixedlength
-    #[cfg(feature = "experimental")]
+    // Lodestone patch: standard since ES2024, not experimental.
     fn transfer<const TO_FIXED_LENGTH: bool>(
         this: &JsValue,
         args: &[JsValue],
@@ -786,6 +786,13 @@ impl ArrayBuffer {
             //     a. Let newByteLength be ? ToIndex(newLength).
             new_length.to_index(context)?
         };
+
+        // Lodestone patch: the size limit of a new buffer holds here too.
+        if new_len > context.host_hooks().max_buffer_size(context) && !buf.borrow().data().is_detached() {
+            return Err(JsNativeError::range()
+                .with_message("cannot allocate a buffer that exceeds the maximum buffer size")
+                .into());
+        }
 
         // 5. If IsDetachedBuffer(arrayBuffer) is true, throw a TypeError exception.
         let Some(mut bytes) = buf.borrow_mut().data_mut().data.take() else {

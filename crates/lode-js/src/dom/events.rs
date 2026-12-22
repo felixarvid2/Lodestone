@@ -1198,6 +1198,9 @@ fn native_begin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
                 "The event is already being dispatched.",
             ));
         }
+        if st.uninitialized {
+            return Err(shared.exc("InvalidStateError", "The event is not initialized."));
+        }
         st.ty.clone()
     };
     if shared.events.frames.borrow().len() >= MAX_DISPATCH_DEPTH {

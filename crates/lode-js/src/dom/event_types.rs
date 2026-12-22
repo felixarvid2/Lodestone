@@ -80,6 +80,8 @@ pub(super) struct EvState {
     pub stop_imm: bool,
     pub in_passive: bool,
     pub dispatching: bool,
+    /// Made by `createEvent()` and not initialized: it cannot be dispatched yet.
+    pub uninitialized: bool,
     pub trusted: bool,
     /// `eventPhase`: 0 none, 1 capturing, 2 at target, 3 bubbling.
     pub phase: u8,
@@ -504,6 +506,18 @@ fn with_kind<R>(
     })?
 }
 
+/// [`with_kind`] for a method that answers `undefined`.
+fn with_kind_mut(
+    this: &JsValue,
+    ok: fn(Kind) -> bool,
+    f: impl FnOnce(&EventData, &mut EvState),
+) -> JsResult<JsValue> {
+    with_kind(this, ok, |e, st| {
+        f(e, st);
+        JsValue::undefined()
+    })
+}
+
 fn js_str(s: &str) -> JsValue {
     JsString::from(s).into()
 }
@@ -918,23 +932,145 @@ fn event_members(b: &mut ConstructorBuilder<'_>) {
                 "Failed to execute 'initEvent' on 'Event': 1 argument required, but only 0 present.",
             ));
         }
-        let ty = args[0].to_string(ctx)?.to_std_string_escaped();
-        let bubbles = args.get(1).is_some_and(JsValue::to_boolean);
-        let cancelable = args.get(2).is_some_and(JsValue::to_boolean);
+        let init = legacy_init(args, ctx)?;
         with_event(this, |e| {
-            let mut st = e.st.borrow_mut();
-            if !st.dispatching {
-                st.ty = ty;
-                st.bubbles = bubbles;
-                st.cancelable = cancelable;
-                st.canceled = false;
-                st.stop = false;
-                st.stop_imm = false;
-                st.trusted = false;
-            }
+            init.apply(&mut e.st.borrow_mut());
             JsValue::undefined()
         })
     });
+}
+
+/// The arguments every `init…Event()` method starts with.
+struct LegacyInit {
+    ty: String,
+    bubbles: bool,
+    cancelable: bool,
+}
+
+fn legacy_init(args: &[JsValue], ctx: &mut Context) -> JsResult<LegacyInit> {
+    let ty = args
+        .first()
+        .ok_or_else(|| type_error("1 argument required, but only 0 present."))?;
+    Ok(LegacyInit {
+        ty: ty.to_string(ctx)?.to_std_string_escaped(),
+        bubbles: args.get(1).is_some_and(JsValue::to_boolean),
+        cancelable: args.get(2).is_some_and(JsValue::to_boolean),
+    })
+}
+
+impl LegacyInit {
+    /// The standard's "initialize an event". `false` while it is being dispatched: the caller
+    /// changes nothing then.
+    fn apply(self, st: &mut EvState) -> bool {
+        if st.dispatching {
+            return false;
+        }
+        st.uninitialized = false;
+        st.ty = self.ty;
+        st.bubbles = self.bubbles;
+        st.cancelable = self.cancelable;
+        st.canceled = false;
+        st.stop = false;
+        st.stop_imm = false;
+        st.trusted = false;
+        true
+    }
+}
+
+/// The `view` argument of the legacy methods: whether it is the window.
+fn legacy_view(v: Option<&JsValue>, ctx: &mut Context) -> JsResult<bool> {
+    let shared = shared_of(ctx)?;
+    match v {
+        None => Ok(false),
+        Some(v) if v.is_null_or_undefined() => Ok(false),
+        Some(v) => match v.as_object() {
+            Some(o) if JsObject::equals(&o, shared.events.global()) => Ok(true),
+            _ => Err(type_error("The view is not of type 'Window'.")),
+        },
+    }
+}
+
+/// `document.createEvent(interface)` (DOM §4.5): an event of the interface that the legacy name
+/// stands for. It cannot be dispatched before one of its `init…Event()` methods is called.
+pub(super) fn create_event(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let shared = shared_of(ctx)?;
+    super::this_document(this)?;
+    let name = args
+        .first()
+        .ok_or_else(|| {
+            type_error(
+                "Failed to execute 'createEvent' on 'Document': 1 argument required, but only 0 present.",
+            )
+        })?
+        .to_string(ctx)?
+        .to_std_string_lossy()
+        .to_ascii_lowercase();
+    let kind = match name.as_str() {
+        "event" | "events" | "htmlevents" | "svgevents" => Kind::Event,
+        "customevent" => Kind::Custom,
+        "uievent" | "uievents" => Kind::Ui,
+        "mouseevent" | "mouseevents" => Kind::Mouse,
+        "keyboardevent" => Kind::Keyboard,
+        "focusevent" => Kind::Focus,
+        // These interfaces are defined in script: the page's own constructor makes the object. A
+        // name without an interface here gives a plain event.
+        "beforeunloadevent"
+        | "compositionevent"
+        | "devicemotionevent"
+        | "deviceorientationevent"
+        | "dragevent"
+        | "hashchangeevent"
+        | "messageevent"
+        | "storageevent"
+        | "textevent"
+        | "touchevent" => {
+            let class = match name.as_str() {
+                "compositionevent" | "textevent" => "CompositionEvent",
+                "dragevent" => "DragEvent",
+                "hashchangeevent" => "HashChangeEvent",
+                "messageevent" => "MessageEvent",
+                "storageevent" => "StorageEvent",
+                "touchevent" => "TouchEvent",
+                "beforeunloadevent" => "BeforeUnloadEvent",
+                "devicemotionevent" => "DeviceMotionEvent",
+                _ => "DeviceOrientationEvent",
+            };
+            let made = ctx
+                .global_object()
+                .get(js_string!(class), ctx)?
+                .as_object()
+                .filter(JsObject::is_constructor)
+                .map(|c| c.construct(&[js_string!().into()], None, ctx))
+                .transpose()?;
+            if let Some(event) = made {
+                let is_event = event.downcast_ref::<EventData>().map(|data| {
+                    data.st.borrow_mut().uninitialized = true;
+                });
+                if is_event.is_some() {
+                    return Ok(event.into());
+                }
+            }
+            Kind::Event
+        }
+        _ => {
+            return Err(shared.exc(
+                "NotSupportedError",
+                format!("The provided event type ('{name}') is invalid."),
+            ));
+        }
+    };
+    let st = EvState {
+        kind,
+        time: shared.events.now_ms(),
+        uninitialized: true,
+        ..EvState::default()
+    };
+    let proto = shared.protos.events.of(kind).clone();
+    Ok(JsObject::from_proto_and_data(proto, EventData::new(st)).into())
 }
 
 fn method(b: &mut ConstructorBuilder<'_>, name: &'static str, len: usize, f: Native) {
@@ -969,6 +1105,19 @@ fn custom_event_members(b: &mut ConstructorBuilder<'_>) {
             |e, _| e.detail.borrow().clone(),
         )
     });
+    method(b, "initCustomEvent", 1, |this, args, ctx| {
+        let init = legacy_init(args, ctx)?;
+        let detail = args.get(3).cloned().unwrap_or_else(JsValue::null);
+        with_kind_mut(
+            this,
+            |k| k == Kind::Custom,
+            |e, st| {
+                if init.apply(st) {
+                    *e.detail.borrow_mut() = detail;
+                }
+            },
+        )
+    });
 }
 
 fn ui_event_members(b: &mut ConstructorBuilder<'_>) {
@@ -984,6 +1133,17 @@ fn ui_event_members(b: &mut ConstructorBuilder<'_>) {
     });
     getter(b, "detail", |this, _, _| {
         with_kind(this, Kind::is_ui, |_, st| JsValue::from(st.detail))
+    });
+    method(b, "initUIEvent", 1, |this, args, ctx| {
+        let init = legacy_init(args, ctx)?;
+        let view = legacy_view(args.get(3), ctx)?;
+        let detail = args.get(4).map_or(Ok(0), |v| v.to_i32(ctx))?;
+        with_kind_mut(this, Kind::is_ui, |_, st| {
+            if init.apply(st) {
+                st.view_window = view;
+                st.detail = detail;
+            }
+        })
     });
 }
 
@@ -1037,6 +1197,43 @@ fn mouse_event_members(b: &mut ConstructorBuilder<'_>) {
     modifier!(b, "metaKey", meta);
     getter(b, "relatedTarget", |this, _, _| {
         with_kind(this, Kind::is_mouse, |e, _| obj_or_null(&e.related))
+    });
+    method(b, "initMouseEvent", 1, |this, args, ctx| {
+        let init = legacy_init(args, ctx)?;
+        let view = legacy_view(args.get(3), ctx)?;
+        // detail, screenX, screenY, clientX, clientY
+        let mut n = [0; 5];
+        for (n, v) in n.iter_mut().zip(args.iter().skip(4)) {
+            *n = v.to_i32(ctx)?;
+        }
+        let flag = |i: usize| args.get(i).is_some_and(JsValue::to_boolean);
+        let (ctrl, alt, shift, meta) = (flag(9), flag(10), flag(11), flag(12));
+        let button = args.get(13).map_or(Ok(0), |v| v.to_i32(ctx))? as i16;
+        let related = match args.get(14) {
+            None => None,
+            Some(v) if v.is_null_or_undefined() => None,
+            Some(v) => {
+                let shared = shared_of(ctx)?;
+                let target = v
+                    .as_object()
+                    .filter(|o| recv_of_object(&shared, o).is_some())
+                    .ok_or_else(|| type_error("relatedTarget is not of type 'EventTarget'."))?;
+                Some(target)
+            }
+        };
+        with_kind_mut(this, Kind::is_mouse, |e, st| {
+            if init.apply(st) {
+                st.view_window = view;
+                st.detail = n[0];
+                (st.screen_x, st.screen_y) = (n[1].into(), n[2].into());
+                (st.client_x, st.client_y) = (n[3].into(), n[4].into());
+                (st.page_x, st.page_y) = (st.client_x, st.client_y);
+                (st.offset_x, st.offset_y) = (st.client_x, st.client_y);
+                (st.ctrl, st.alt, st.shift, st.meta) = (ctrl, alt, shift, meta);
+                st.button = button;
+                *e.related.borrow_mut() = related;
+            }
+        })
     });
 }
 
@@ -1169,6 +1366,28 @@ fn wheel_event_members(b: &mut ConstructorBuilder<'_>) {
     });
 }
 fn keyboard_event_members(b: &mut ConstructorBuilder<'_>) {
+    method(b, "initKeyboardEvent", 1, |this, args, ctx| {
+        let init = legacy_init(args, ctx)?;
+        let view = legacy_view(args.get(3), ctx)?;
+        let key = match args.get(4) {
+            Some(v) => v.to_string(ctx)?.to_std_string_escaped(),
+            None => String::new(),
+        };
+        let location = args.get(5).map_or(Ok(0), |v| v.to_u32(ctx))?;
+        let flag = |i: usize| args.get(i).is_some_and(JsValue::to_boolean);
+        let (ctrl, alt, shift, meta) = (flag(6), flag(7), flag(8), flag(9));
+        with_kind_mut(
+            this,
+            |k| k == Kind::Keyboard,
+            |_, st| {
+                if init.apply(st) {
+                    st.view_window = view;
+                    (st.key, st.location) = (key, location);
+                    (st.ctrl, st.alt, st.shift, st.meta) = (ctrl, alt, shift, meta);
+                }
+            },
+        )
+    });
     getter(b, "keyCode", |this, _, _| {
         with_kind(this, |k| k == Kind::Keyboard, |_, s| s.key_code.into())
     });

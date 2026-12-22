@@ -30,6 +30,7 @@ has it.
 | `boa_parser/src/parser/expression/primary/mod.rs` | A parenthesized expression is moved | It was cloned at every level of parentheses |
 | `boa_parser/src/lexer/identifier.rs` | ASCII identifiers without a Unicode table | Speed |
 | `boa_engine/src/builtins/regexp/mod.rs` | Compiled patterns are shared and remembered, a Latin-1 subject is widened once, `y` is anchored | `exec` cloned the compiled pattern and copied the whole subject each time, and a sticky search ran to the end of the string: `split` with a regular expression was quadratic (32 s on svt.se) |
+| `boa_engine/src/builtins/{array_buffer,array,error}`, `object/builtins/jspromise.rs` | `ArrayBuffer.prototype.transfer`, `transferToFixedLength` and `detached`, `Array.fromAsync` and `Error.isError` are always there; `transfer` keeps the size limit of buffers | Behind Boa's `experimental` feature, which also has proposals. Pages use them (Merriam-Webster's Vue bundle) |
 
 ## Changing it
 
