@@ -570,7 +570,7 @@ pub fn restyle_run(data: &[u8]) -> u64 {
                 }
                 11 => {
                     if let Some(root) = doc.attach_shadow(n, lode_dom::ShadowInit::default()) {
-                        let e = doc.create_element(*rng.pick(&["p", "slot"]), Vec::new());
+                        let e = doc.create_element(rng.pick(&["p", "slot"]), Vec::new());
                         let _ = doc.append_child(root, e);
                     }
                 }

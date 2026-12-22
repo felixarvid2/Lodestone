@@ -5833,15 +5833,27 @@ impl<'a, 'o> Pass<'a, 'o> {
     }
 
     /// Drops the styles of the children of `el` (and of everything below them) that are not in
-    /// the flat tree: those of a host that no slot takes, and the fallback of a slot in use.
+    /// the flat tree: those of a host that no slot takes, or only a slot that is not rendered
+    /// itself, and the fallback of a slot in use.
     pub(crate) fn forget_unslotted(&mut self, el: lode_dom::NodeId) {
         let doc = self.doc;
         if doc.shadow_root(el).is_none() && doc.assigned_nodes(el).is_empty() {
             return;
         }
+        // Children in a row are mostly in the same slot: it is looked at once.
+        let mut last = None;
         for c in doc.children(el) {
             // Below an unstyled one is nothing styled: what was put there is a root of its own.
-            if self.out.get(c).is_some() && doc.flat_parent(c).is_none() {
+            if self.out.get(c).is_none() {
+                continue;
+            }
+            let slot = doc.flat_parent(c);
+            let rendered = match last {
+                Some((of, rendered)) if of == slot => rendered,
+                _ => slot.is_some_and(|s| doc.is_flat_inclusive_ancestor(doc.root(), s)),
+            };
+            last = Some((slot, rendered));
+            if !rendered {
                 self.out.forget_tree(doc, c);
             }
         }

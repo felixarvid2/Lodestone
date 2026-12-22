@@ -359,4 +359,16 @@ fn a_change_restyles_across_the_trees_it_reaches_only() {
     assert_eq!(z(restyled(html, set("c", "slot", "none")), "c"), None);
     let html = &html.replace("slot=n", "slot=none");
     assert_eq!(z(restyled(html, set("c", "slot", "n")), "c"), Some(None));
+    // The first slot moves to where it is not rendered. The slot after it, which is not
+    // rendered either, takes over what the first one showed.
+    let html = "<div id=h><template shadowrootmode=open><p id=p><slot></slot></p>
+        <div id=in><template shadowrootmode=open></template><slot></slot></div></template>
+        <b id=a><i id=i></i></b></div>";
+    let moved = restyled(html, |d| {
+        let (p, inner) = (by_id(d, "p"), by_id(d, "in"));
+        d.insert_before(inner, p, None).unwrap();
+    });
+    for id in ["p", "a", "i"] {
+        assert!(moved.1.get(by_id(&moved.0, id)).is_none(), "{id}");
+    }
 }
