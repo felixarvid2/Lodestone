@@ -184,6 +184,8 @@ impl Foreign {
 fn a_service_that_dies_refuses_what_waits_and_is_started_a_few_times_only() {
     let root = Url::parse("https://a.example/").unwrap();
     let mut foreign = Foreign::default();
+    // The test harness ends at once: it does not know the arguments of a service.
+    let program = std::env::current_exe().unwrap();
     let ask = |foreign: &mut Foreign, id| {
         let message = Message::Foreign {
             id,
@@ -193,7 +195,7 @@ fn a_service_that_dies_refuses_what_waits_and_is_started_a_few_times_only() {
             headers: vec![],
             sender: lode_ipc::Sender::Unnamed,
         };
-        foreign.ask(Path::new("/bin/true"), &root, message).0
+        foreign.ask(&program, &root, message).0
     };
     for id in 0..MAX_STARTS as u32 {
         assert_eq!(ask(&mut foreign, id), Message::Queued);
