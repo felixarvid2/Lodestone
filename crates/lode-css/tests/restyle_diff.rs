@@ -1144,3 +1144,76 @@ fn revisiting_the_root_keeps_rem_lengths_stable() {
         assert!(restyle(&t.doc, &sheets, VP, &mut t.styled, &roots).is_none());
     }
 }
+
+/// Runs `steps` one restyle at a time on the elements of `html` and compares each with a full
+/// one.
+fn stepwise(html: &str, css: &str, steps: &[(&str, &str, Option<&str>)]) {
+    let mut doc = lode_html::parse_document(html).document;
+    doc.enable_mutation_log();
+    let sheet = parse_stylesheet(css, Origin::Author);
+    let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
+    let mut styled = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+    // Taken now: a step can take an element out of the document.
+    let ids: std::collections::HashMap<String, NodeId> = elements(&doc)
+        .into_iter()
+        .filter_map(|n| Some((doc.element(n)?.id()?.to_string(), n)))
+        .collect();
+    for (i, (id, name, value)) in steps.iter().enumerate() {
+        let node = ids[*id];
+        match (*name, value) {
+            ("move to", Some(to)) => doc.append_child(ids[*to], node).unwrap(),
+            ("move to", None) => doc.detach(node),
+            (_, Some(v)) => drop(doc.set_attribute(node, name, *v)),
+            (_, None) => drop(doc.remove_attribute(node, name)),
+        }
+        let batch = doc.take_mutations();
+        let roots = roots_from_mutations(&doc, &batch).unwrap();
+        let full = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+        match restyle(&doc, &sheets, VP, &mut styled, &roots) {
+            Some(_) => assert_eq!(styled.first_difference(&full, &doc), None, "step {i}"),
+            None => styled = full,
+        }
+    }
+}
+
+#[test]
+fn a_has_whose_arguments_look_above_the_anchor_follows_changes_there() {
+    stepwise(
+        "<div id=top><p id=a><b class=c></b></p></div>",
+        "#a:has(:is(.b .c)) { color: red }",
+        &[("top", "class", Some("b")), ("top", "class", None)],
+    );
+    stepwise(
+        "<fieldset id=top><p id=a><input></p></fieldset>",
+        "#a:has(:disabled) { color: red }",
+        &[("top", "disabled", Some("")), ("top", "disabled", None)],
+    );
+}
+
+#[test]
+fn the_answer_of_a_has_is_not_kept_while_nobody_asks() {
+    // While `a` is no anchor, its answer changes unseen.
+    stepwise(
+        "<div id=a class=x><i id=q></i><p></p></div>",
+        ".x:has([q]) p { color: red }",
+        &[
+            ("q", "q", Some("")),
+            ("a", "class", None),
+            ("q", "q", None),
+            ("a", "class", Some("x")),
+            ("q", "q", Some("")),
+        ],
+    );
+    // And while it is not in the document.
+    stepwise(
+        "<div id=b><div id=a class=x><i id=q></i><p></p></div></div>",
+        ".x:has([q]) p { color: red }",
+        &[
+            ("q", "q", Some("")),
+            ("a", "move to", None),
+            ("q", "q", None),
+            ("a", "move to", Some("b")),
+            ("q", "q", Some("")),
+        ],
+    );
+}
