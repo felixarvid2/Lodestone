@@ -627,11 +627,11 @@ comes out of system memory.
 4. **GPU rasterization** of the display list (the Vello question in COMPETITIVE_ENGINE_PLAN.md),
    checked against tiny-skia with the same reference frames.
 
-## Transform and opacity animation
+## Transform, opacity and filter animation
 
 The paint snapshot marks complete, isolated groups. The shell passes these to
 `Scene::with_motion`. Each accepted group splits its document layer at paint-order
-boundaries. Rasterization draws the contents without the outer transform and opacity.
+boundaries. Rasterization draws the contents without the outer transform, filter and opacity.
 The compositor thread wakes on frame ticks while the copied timeline advances. It
 samples the same easing and property tracks as the view, then sends a matrix and
 premultiplied opacity per tile to the GPU. The transform uses the CSS origin, device
@@ -644,4 +644,12 @@ most 64 tiles on them. Bounds beyond 16,777,216 device pixels, nested or clipped
 groups, fixed or sticky descendants, backdrop effects, script-controlled transitions
 and tracks that also change layout or paint stay on the regular path. The GPU
 composites rasterized surfaces. A transformed surface can sample edges differently
-from a fresh CPU raster. Filter animation and GPU rasterization remain separate work.
+from a fresh CPU raster. The GPU evaluates up to two pointwise filter primitives per promoted layer.
+The shader uses the same RGB coefficients as the CPU renderer. Intercepts
+multiply alpha and the intermediate RGB channels clamp to premultiplied
+8-bit values before the second primitive. Filter opacity scales layer alpha.
+Every endpoint, including implicit bases and future keyframes, must fit.
+Spatial filters (blur and drop-shadow), longer lists, masks and clip paths
+use the document renderer. Shorter lists interpolate against identity functions.
+Mismatched functions require a discrete change. The instance buffer uses
+160 bytes per tile, including six four-component filter rows.

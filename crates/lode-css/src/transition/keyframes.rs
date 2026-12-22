@@ -470,6 +470,7 @@ pub struct LayerMotion {
     transitions: Vec<Run>,
     opacity: f32,
     transform: Vec<TransformFunction>,
+    filters: Vec<crate::FilterFunction>,
     pub origin: crate::TransformOrigin,
 }
 impl LayerMotion {
@@ -487,6 +488,15 @@ impl LayerMotion {
     }
     /// Sample both properties together, with the same ordering as the cascade.
     pub fn sample(&self, at: Instant) -> (f32, Vec<TransformFunction>) {
+        let (alpha, matrix, _) = self.sample_with_filters(at);
+        (alpha, matrix)
+    }
+    /// Sample the complete layer once, including its pre-opacity filter list.
+    pub fn sample_with_filters(
+        &self,
+        at: Instant,
+    ) -> (f32, Vec<TransformFunction>, Vec<crate::FilterFunction>) {
+        let mut filters = self.filters.clone();
         let mut opacity = self.opacity;
         let mut transform = self.transform.clone();
         let mut scratch = self.animations.clone();
@@ -508,10 +518,11 @@ impl LayerMotion {
             match (prop, value) {
                 (Prop::Opacity, AnimValue::Number(n)) => opacity = n.clamp(0., 1.),
                 (Prop::Transform, AnimValue::Transform(t)) => transform = t,
+                (Prop::Filter, AnimValue::Filters(f)) => filters = f,
                 _ => {}
             }
         }
-        (opacity, transform)
+        (opacity, transform, filters)
     }
 }
 impl ComputedStyle {
@@ -521,7 +532,7 @@ impl ComputedStyle {
             a.effects.iter().any(|e| {
                 e.tracks
                     .iter()
-                    .any(|t| matches!(t.prop, Prop::Transform | Prop::Opacity))
+                    .any(|t| matches!(t.prop, Prop::Transform | Prop::Opacity | Prop::Filter))
             })
         })
     }
@@ -531,7 +542,19 @@ impl Transitions {
         let key = (node, None);
         let stack = self.animations.targets.get(&key);
         let runs = self.records.get(&key).map_or(&[][..], |r| &r.running[..]);
-        let supported = |prop| matches!(prop, Prop::Opacity | Prop::Transform);
+        let supported = |prop| matches!(prop, Prop::Opacity | Prop::Transform | Prop::Filter);
+        // Keep two independent matrix stages so that clamping is preserved between
+        // primitives. Inspect future keyframes too, even if the current value is none.
+        let eligible = |list: &[crate::FilterFunction]| {
+            list.len() <= 2
+                && list.iter().all(|f| {
+                    !matches!(
+                        f,
+                        crate::FilterFunction::Blur(_) | crate::FilterFunction::DropShadow { .. }
+                    )
+                })
+        };
+        let fits = |v: &AnimValue| !matches!(v,AnimValue::Filters(fs) if !eligible(fs));
         if self.records.get(&key).is_some_and(|r| !r.custom.is_empty())
             || runs.iter().any(|r| r.control.is_some())
         {
@@ -540,11 +563,17 @@ impl Transitions {
         if runs.is_empty() && stack.is_none_or(|s| s.running() == 0) {
             return None;
         }
-        if runs.iter().any(|r| !supported(r.prop) || r.start.is_none())
+        if runs
+            .iter()
+            .any(|r| !supported(r.prop) || r.start.is_none() || !fits(&r.from) || !fits(&r.to))
             || stack.is_some_and(|s| {
                 s.runs.iter().any(|r| {
                     !r.effect.variables.is_empty()
-                        || r.effect.tracks.iter().any(|t| !supported(t.prop))
+                        || r.effect.tracks.iter().any(|t| {
+                            !supported(t.prop)
+                                || t.base.as_deref().is_some_and(|v| !fits(v))
+                                || t.points.iter().any(|(_, v, _)| !fits(v))
+                        })
                         || (r.advancing() && r.anchor.is_none())
                 })
             })
@@ -552,7 +581,15 @@ impl Transitions {
             return None;
         }
         let style = styles.get(node)?;
+        let filters = match styles.anim_base(node, Prop::Filter) {
+            Some(AnimValue::Filters(fs)) => fs,
+            _ => &style.filter,
+        };
+        if !eligible(filters) || !eligible(&style.filter) {
+            return None;
+        }
         Some(LayerMotion {
+            filters: filters.clone(),
             node,
             animations: stack.cloned().unwrap_or_default(),
             transitions: runs.to_vec(),

@@ -154,7 +154,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   to the underlying value. Compatible transform lists can accumulate. Other values use
   replacement. Iteration accumulation, script targeting of pseudo-elements and scroll
   timelines remain open. See [limits](SECURITY_MODEL.md#css-animations).
-- The [GPU compositor](design/GPU_COMPOSITOR.md) can sample eligible opacity and transform
+- The [GPU compositor](design/GPU_COMPOSITOR.md) can sample eligible opacity, filter and transform
   effects independently of the view. Layout, hit testing, events and script readback use
   the document timeline. Mixed and unsupported effects stay on the normal paint path.
 
@@ -2589,7 +2589,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - GPU rendering with wgpu: **Partial** (steps 1 to 3 of the compositor, `lode-gpu`): CPU-rastered
   tiles composited on the GPU, scrolling without painting, fixed layers, a main-thread fallback
   for scroll-dependent pages; see [design/GPU_COMPOSITOR.md](design/GPU_COMPOSITOR.md).
-  Eligible transform and opacity layers animate over cached tiles.
+  Eligible transform, opacity and colour filter layers animate over cached tiles.
   `lode-shell --window --gpu` presents through it (a wgpu surface, no readback) on a compositor
   thread that scrolls pages without non-passive `wheel` listeners by itself (a wheel over a
   scrollable box or a frame goes to the view), for wheels and for scroll keys without focus.

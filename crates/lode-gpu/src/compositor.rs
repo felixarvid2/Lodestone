@@ -13,8 +13,8 @@ pub const DEFAULT_TILE_BUDGET: usize = 256;
 
 /// Bytes per instance: the tile's target rectangle (4 × f32), the target size (2 × f32), a motion
 /// layer's placement (a 2 × 2 matrix, a shift and an opacity: 7 × f32) and the mask's origin
-/// and presence (3 × f32).
-const INSTANCE_BYTES: u64 = 64;
+/// and presence (3 × f32), plus two independent filter stages (6 × vec4).
+const INSTANCE_BYTES: u64 = 160;
 
 /// Counters, for tests and the embedder's statistics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -404,6 +404,11 @@ impl Compositor {
         }
         let device = &self.gpu.device;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let filter_row = |i: u32| wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: 64 + 16 * u64::from(i),
+            shader_location: 5 + i,
+        };
         let attributes = [
             wgpu::VertexAttribute {
                 format: wgpu::VertexFormat::Float32x4,
@@ -430,6 +435,12 @@ impl Compositor {
                 offset: 52,
                 shader_location: 4,
             },
+            filter_row(0),
+            filter_row(1),
+            filter_row(2),
+            filter_row(3),
+            filter_row(4),
+            filter_row(5),
         ];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("lode-gpu composite"),
@@ -992,10 +1003,15 @@ impl Compositor {
                 vp.width as f32,
                 vp.height as f32,
             ];
-            let placement = layers[key.layer as usize].4;
+            let (placement, rows) = layers[key.layer as usize].4;
             let [mx, my] = mask.0;
             let clip_mask = [mx, my, f32::from(mask.1.is_some())];
-            for v in instance.into_iter().chain(placement).chain(clip_mask) {
+            for v in instance
+                .into_iter()
+                .chain(placement)
+                .chain(clip_mask)
+                .chain(rows.into_iter().flatten())
+            {
                 bytes.extend_from_slice(&v.to_le_bytes());
             }
             draws.push(Draw {

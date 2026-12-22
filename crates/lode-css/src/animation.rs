@@ -1629,6 +1629,34 @@ fn value_to_anim(p: Prop, v: &Value) -> Option<AnimValue> {
         (Prop::Order, Value::Order(n)) => AnimValue::Integer(*n),
         (Prop::ZIndex, Value::ZIndex(z)) => AnimValue::ZIndex(*z),
         (Prop::Visibility, Value::Visibility(v)) => AnimValue::Visibility(*v),
+        (Prop::Filter, Value::Filter(list)) => {
+            use crate::{FilterFunction as F, filter::SpecFilter};
+            let px = |l: &Lp| match lp_value(l)? {
+                LengthPercentage::Px(v) => Some(v),
+                _ => None,
+            };
+            AnimValue::Filters(
+                list.iter()
+                    .map(|f| {
+                        Some(match f {
+                            SpecFilter::Plain(f) => *f,
+                            SpecFilter::Blur(l) => F::Blur(px(l)?.max(0.)),
+                            SpecFilter::DropShadow {
+                                color: c,
+                                x,
+                                y,
+                                blur,
+                            } => F::DropShadow {
+                                offset_x: px(x)?,
+                                offset_y: px(y)?,
+                                blur: px(blur)?.max(0.),
+                                color: Some(color(c)),
+                            },
+                        })
+                    })
+                    .collect::<Option<_>>()?,
+            )
+        }
         (Prop::Transform, Value::Transform(list)) => AnimValue::Transform(
             list.iter()
                 .map(|f| match f {
