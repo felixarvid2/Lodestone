@@ -147,7 +147,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         {
             return *i;
         }
-        let i = self.content_intrinsic_uncached(b, true);
+        let i = self.content_intrinsic_uncached(b);
         if !self.overridden(b) {
             self.intrinsics.borrow_mut().insert(key, i);
         }
@@ -155,11 +155,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     }
 
     #[inline(never)]
-    pub(crate) fn content_intrinsic_uncached(
-        &self,
-        b: &BoxNode,
-        transfer_ratio: bool,
-    ) -> Intrinsic {
+    fn content_intrinsic_uncached(&self, b: &BoxNode) -> Intrinsic {
+        self.measure_intrinsic(b, true)
+    }
+
+    #[inline(never)]
+    pub(crate) fn measure_intrinsic(&self, b: &BoxNode, transfer_ratio: bool) -> Intrinsic {
         // Inline-size containment (`container-type: inline-size | size`, skipped contents, CSS
         // Containment 2 §3): the intrinsic inline size is that of a box without contents, which
         // is `contain-intrinsic-width` (CSS Sizing 4 §5.1) when it has a length, else 0.

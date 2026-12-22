@@ -2950,7 +2950,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let intr = if ratio_min && matches!(flow, Flow::Normal) {
             // The cached width includes the ratio itself. Measure this box
             // without transfer, retaining normal caching on its descendants.
-            Some(self.content_intrinsic_uncached(b, false))
+            Some(self.measure_intrinsic(b, false))
         } else {
             (st.size_keywords.any() && matches!(flow, Flow::Normal | Flow::Root))
                 .then(|| self.content_intrinsic(b))
