@@ -4,8 +4,8 @@ use crate::lexer::{
     Cursor, Error, StringLiteral, Token, TokenKind, Tokenizer, token::ContainsEscapeSequence,
 };
 use crate::source::ReadChar;
-use boa_ast::PositionGroup;
-use boa_interner::Interner;
+use boa_ast::{Keyword, PositionGroup};
+use boa_interner::{Interner, Sym};
 use icu_properties::props::{IdContinue, IdStart};
 use icu_properties::{CodePointSetData, CodePointSetDataBorrowed};
 /// Identifier lexing.
@@ -79,6 +79,12 @@ impl<R> Tokenizer<R> for Identifier {
             Self::take_identifier_name(cursor, start_pos, self.init)?;
 
         let token_kind = match identifier_name.parse() {
+            // Lodestone patch: `using` is a name like any other. The parser recognises the
+            // declaration by what follows (see `is_using_declaration`).
+            Ok(Keyword::Using) => TokenKind::IdentifierName((
+                Sym::USING,
+                ContainsEscapeSequence(contains_escaped_chars),
+            )),
             Ok(keyword) => TokenKind::Keyword((keyword, contains_escaped_chars)),
             Err(_) if identifier_name == "true" => {
                 TokenKind::BooleanLiteral((true, ContainsEscapeSequence(contains_escaped_chars)))

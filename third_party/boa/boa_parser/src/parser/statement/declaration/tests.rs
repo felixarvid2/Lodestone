@@ -807,7 +807,12 @@ fn using_no_destructuring_object() {
 /// Checks that destructuring patterns are rejected for `using` declarations.
 #[test]
 fn using_no_destructuring_array() {
-    check_invalid_script("using [a, b] = resource;");
+    // Lodestone patch: a member of the variable `using`, `[a, b]` is a comma expression.
+    assert!(
+        Parser::new(Source::from_bytes("using [a, b] = resource;"))
+            .parse_script(&Scope::new_global(), &mut Interner::default())
+            .is_ok()
+    );
 }
 
 /// Checks that destructuring patterns are rejected for `await using` declarations.
