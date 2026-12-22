@@ -13,7 +13,10 @@ use crate::object::internal_methods::InternalMethodCallContext;
 use crate::value::JsVariant;
 use crate::{
     Context, JsNativeError, JsObject, JsResult, JsValue,
-    builtins::{OrdinaryObject, function::ConstructorKind},
+    builtins::{
+        OrdinaryObject,
+        function::{BuiltInFunctionObject, ConstructorKind},
+    },
     context::intrinsics::StandardConstructors,
     object::{
         FunctionObjectBuilder, JsData, JsFunction, JsPromise,
@@ -26,6 +29,9 @@ use crate::{
 };
 
 mod continuation;
+
+const FUNCTION_CALL: NativeFunctionPointer = BuiltInFunctionObject::call;
+const FUNCTION_APPLY: NativeFunctionPointer = BuiltInFunctionObject::apply;
 
 pub(crate) use continuation::{CoroutineBranch, CoroutineState, NativeCoroutine};
 
@@ -325,6 +331,10 @@ pub(crate) fn native_function_call(
     argument_count: usize,
     context: &mut InternalMethodCallContext<'_>,
 ) -> JsResult<CallValue> {
+    if let Some(call) = tail_call(obj, argument_count, context)? {
+        return Ok(call);
+    }
+
     let args = context
         .vm
         .stack
@@ -374,6 +384,66 @@ pub(crate) fn native_function_call(
     context.vm.stack.push(result?);
 
     Ok(CallValue::Complete)
+}
+
+/// `Function.prototype.call` and `apply` as the tail calls the standard makes of them: the target
+/// takes their place on the VM stack, so the call costs no native stack and no second run loop.
+///
+/// Lodestone patch: every module of a webpack bundle is started with `call`, one inside another.
+fn tail_call(
+    obj: &JsObject,
+    argument_count: usize,
+    context: &mut InternalMethodCallContext<'_>,
+) -> JsResult<Option<CallValue>> {
+    let apply = {
+        let function = obj
+            .downcast_ref::<NativeFunctionObject>()
+            .expect("the object should be a native function object");
+        match function.f.inner {
+            Inner::PointerFn(f) if std::ptr::fn_addr_eq(f, FUNCTION_CALL) => false,
+            Inner::PointerFn(f) if std::ptr::fn_addr_eq(f, FUNCTION_APPLY) => true,
+            _ => return Ok(None),
+        }
+    };
+    let stack = &context.vm.stack;
+    // The native function throws for a `this` that is not callable.
+    let Some(target) = stack
+        .calling_convention_get_this(argument_count)
+        .as_callable()
+    else {
+        return Ok(None);
+    };
+    context.check_runtime_limits()?;
+
+    // The array-like is read while the call is still on the stack: its getters are page code.
+    let list = if apply {
+        let array = stack.calling_convention_get_argument(argument_count, 1);
+        if array.is_null_or_undefined() {
+            Some(Vec::new())
+        } else {
+            Some(
+                array
+                    .create_list_from_array_like(&[], context)
+                    .map_err(|err| err.inject_realm(context.realm().clone()))?,
+            )
+        }
+    } else {
+        None
+    };
+
+    let stack = &mut context.vm.stack;
+    let this = stack.calling_convention_get_argument(argument_count, 0);
+    stack.calling_convention_set_this(argument_count, this);
+    stack.calling_convention_set_function(argument_count, target.clone().into());
+    let count = if let Some(list) = list {
+        stack.calling_convention_pop_arguments(argument_count);
+        stack.calling_convention_push_arguments(&list);
+        list.len()
+    } else {
+        stack.calling_convention_remove_first_argument(argument_count);
+        argument_count.saturating_sub(1)
+    };
+    Ok(Some(target.__call__(count)))
 }
 
 /// Construct an instance of this object with the specified arguments.

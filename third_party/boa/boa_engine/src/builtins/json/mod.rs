@@ -327,7 +327,7 @@ impl Json {
         );
 
         context.realm().resize_global_env();
-        let record = context.run();
+        let record = context.run_nested();
         context.vm.pop_frame();
 
         let unfiltered = record.consume()?;

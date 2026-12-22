@@ -1307,7 +1307,17 @@ fn intl_utc_and_prototype_helpers_ignore_replaced_formatters() {
  ok(new Intl.DateTimeFormat("en",{timeStyle:"short",hour12:false}).format(0)==="00:00","time");
  ok(new Intl.DateTimeFormat("en",{dateStyle:"short"}).format(0)==="1/1/70","short");
  throws("TypeError",()=>Intl.DateTimeFormat("en",{dateStyle:"short",year:"numeric"}));
- throws("RangeError",()=>Intl.DateTimeFormat("en",{timeZone:"Europe/Stockholm"}));
+ throws("RangeError",()=>Intl.DateTimeFormat("en",{timeZone:"Europe/Nowhere"}));
+ const z=(timeZone,o,t=1798000000000)=>new Date(t).toLocaleString("en",{timeZone,...o});
+ ok(z("Europe/Stockholm")==="12/23/2026, 5:26:40 AM","Stockholm");
+ ok(z("europe/stockholm",{hour:"numeric",timeZoneName:"short"})==="5 AM GMT+1","zone name");
+ ok(z("America/New_York",{timeStyle:"long"})==="11:26:40 PM EST","New York");
+ ok(z("America/New_York",{timeStyle:"long"},1783000000000)==="9:46:40 AM EDT","summer");
+ ok(z("Asia/Kolkata",{timeStyle:"full"})==="9:56:40 AM GMT+05:30","long offset");
+ ok(z("UTC",{timeZoneName:"long",hour:"numeric"})==="4 AM Coordinated Universal Time","UTC");
+ ok(Intl.DateTimeFormat("en",{timeZone:"asia/tokyo"}).resolvedOptions().timeZone==="Asia/Tokyo","canonical");
+ ok(Intl.DateTimeFormat().resolvedOptions().timeZone==="UTC","default zone");
+ throws("TypeError",()=>Intl.DateTimeFormat("en",{dateStyle:"short",timeZoneName:"short"}));
  throws("RangeError",()=>f.format(NaN));
  const bad=()=>{throw Error("replaced")};
  for(const C of [Intl.Collator,Intl.NumberFormat,Intl.DateTimeFormat]){

@@ -189,6 +189,45 @@ pub(super) fn normalize(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsRes
     Ok(JsValue::undefined())
 }
 
+/// What an insertion below a node of `dest` takes for the argument `value`: `None` for a node that
+/// is of `dest` afterwards, adopted when it was another document's (DOM "insert"). A fragment
+/// stays where it is and empties, so for another document's it is the adopted children, to be
+/// kept alive until they are inserted.
+pub(super) fn adopt_argument(
+    dest: &std::rc::Rc<Shared>,
+    value: &JsValue,
+    ctx: &mut Context,
+) -> JsResult<Option<Vec<JsValue>>> {
+    let Ok((id, source)) = this_wrapper(value) else {
+        return Ok(None);
+    };
+    if std::rc::Rc::ptr_eq(dest, &source) {
+        return Ok(None);
+    }
+    let children = {
+        let doc = source.doc()?;
+        live(&source, &doc, &[Some(id)])?;
+        if is_kind(&doc, id, Kind::Document) || doc.shadow_init(id).is_some() {
+            return Err(dest.exc(
+                "HierarchyRequestError",
+                "a document or shadow root cannot be inserted",
+            ));
+        }
+        is_kind(&doc, id, Kind::Fragment).then(|| visible_children(&doc, id).collect::<Vec<_>>())
+    };
+    let root = dest.doc()?.root();
+    let owner = wrap(dest, root)?;
+    let Some(children) = children else {
+        transfer(&owner, std::slice::from_ref(value), ctx, true)?;
+        return Ok(None);
+    };
+    children
+        .into_iter()
+        .map(|child| transfer(&owner, &[wrap(&source, child)?], ctx, true))
+        .collect::<JsResult<Vec<_>>>()
+        .map(Some)
+}
+
 /// Cross-document adoption transfers existing wrappers (including those of
 /// descendants) to the destination arena. Validate the entire copy first.
 pub(super) fn transfer(

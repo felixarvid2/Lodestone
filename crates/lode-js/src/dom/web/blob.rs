@@ -154,7 +154,15 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     let blob = crate::dom::platform::factory(
         ctx,
         include_str!("blob.js"),
-        &[allocate, append, read, discard, object_url, revoke_url],
+        &[
+            allocate,
+            append,
+            read,
+            discard,
+            object_url,
+            revoke_url,
+            Context::unrecorded_regexp_exec,
+        ],
     )?;
     ctx.insert_data(Reader(blob.as_callable().ok_or_else(illegal)?));
     crate::dom::navigation::install_copier(ctx, blob)

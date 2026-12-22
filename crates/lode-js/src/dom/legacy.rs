@@ -1,0 +1,558 @@
+//! Small members of `window`, `document` and the form and table elements that pages use and no
+//! other module owns: legacy names, answers that are the same for every page here (there are no
+//! browser bars and no way for a page to move the window), `window.open()`, `document.write()`
+//! and `innerText`.
+
+use boa_engine::object::ConstructorBuilder;
+use boa_engine::property::{PropertyDescriptor, PropertyKey};
+use boa_engine::{
+    Context, JsNativeError, JsObject, JsResult, JsString, JsSymbol, JsValue, js_string,
+};
+use lode_dom::{Document, NodeId, forms};
+
+use super::collections::{HtmlList, Source, live_list};
+use super::{
+    Builder, Shared, accessor, arg_string, cssom, events, getter, illegal, lazy, lookup, markup,
+    method, node, read, this_document, this_element, tree, wrap_opt,
+};
+
+/// What the scripts of one document may write with `document.write()` in all.
+const MAX_WRITTEN: usize = 4 << 20;
+
+/// The parser's insertion point (HTML §8.4): open while the parser waits for a script of its
+/// own. `document.write()` does nothing outside one: a document that is loaded is never
+/// replaced.
+#[derive(Default)]
+pub(super) struct InsertionPoint {
+    open: Option<String>,
+    total: usize,
+}
+
+impl crate::JsContext {
+    /// The parser is about to run a script it made: `document.write()` has a place to write.
+    pub fn open_insertion_point(&mut self) {
+        if let Some(s) = &self.dom {
+            s.insertion.borrow_mut().open = Some(String::new());
+        }
+    }
+
+    /// The script is done. What it wrote is the parser's next input.
+    pub fn close_insertion_point(&mut self) -> Option<String> {
+        self.dom
+            .as_ref()?
+            .insertion
+            .borrow_mut()
+            .open
+            .take()
+            .filter(|s| !s.is_empty())
+    }
+}
+
+fn write(this: &JsValue, args: &[JsValue], line: bool, ctx: &mut Context) -> JsResult<JsValue> {
+    let (_, s) = this_document(this)?;
+    if s.xml.get().is_some() {
+        return Err(s.exc(
+            "InvalidStateError",
+            "document.write() needs an HTML document",
+        ));
+    }
+    let mut text = String::new();
+    for value in args {
+        text += &markup::markup(&s, value, false, Some("Document write"), ctx)?;
+    }
+    if line {
+        text.push('\n');
+    }
+    let mut point = s.insertion.borrow_mut();
+    let total = point.total + text.len();
+    let Some(open) = &mut point.open else {
+        return Ok(JsValue::undefined());
+    };
+    if total > MAX_WRITTEN {
+        return Err(s.exc(
+            "QuotaExceededError",
+            "too much written with document.write()",
+        ));
+    }
+    open.push_str(&text);
+    point.total = total;
+    Ok(JsValue::undefined())
+}
+
+/// The members of `Document.prototype`.
+pub(super) fn document_members(b: &mut Builder<'_>) {
+    method(b, "write", 0, |t, a, c| write(t, a, false, c));
+    method(b, "writeln", 0, |t, a, c| write(t, a, true, c));
+    method(b, "open", 0, |t, _, _| {
+        this_document(t)?;
+        Ok(t.clone())
+    });
+    for name in ["close", "clear", "captureEvents", "releaseEvents"] {
+        method(b, name, 0, |t, _, _| {
+            this_document(t)?;
+            Ok(JsValue::undefined())
+        });
+    }
+    // No command can be run (`execCommand()` answers `false` too, but for the clipboard).
+    for name in [
+        "queryCommandEnabled",
+        "queryCommandIndeterm",
+        "queryCommandState",
+    ] {
+        method(b, name, 1, |t, _, _| {
+            this_document(t)?;
+            Ok(false.into())
+        });
+    }
+    method(b, "queryCommandSupported", 1, |t, args, ctx| {
+        this_document(t)?;
+        let name = arg_string(args, 0, ctx)?.to_ascii_lowercase();
+        Ok(matches!(name.as_str(), "copy" | "cut").into())
+    });
+    method(b, "queryCommandValue", 1, |t, _, _| {
+        this_document(t)?;
+        Ok(js_string!("").into())
+    });
+    for name in ["prerendering", "wasDiscarded"] {
+        getter(b, name, |t, _, _| {
+            this_document(t)?;
+            Ok(false.into())
+        });
+    }
+    accessor(
+        b,
+        "designMode",
+        |t, _, _| {
+            this_document(t)?;
+            Ok(js_string!("off").into())
+        },
+        |t, _, _| {
+            this_document(t)?;
+            Ok(JsValue::undefined())
+        },
+    );
+    getter(b, "scrollingElement", |t, _, _| {
+        let (id, s) = this_document(t)?;
+        let element = read(&s, id, |d| {
+            if d.quirks_mode() {
+                node::document_body(d)
+            } else {
+                d.document_element()
+            }
+        })?;
+        wrap_opt(&s, element)
+    });
+    getter(b, "rootElement", |t, _, _| {
+        let (id, s) = this_document(t)?;
+        let root = read(&s, id, |d| {
+            d.document_element().filter(|&n| {
+                d.element(n)
+                    .is_some_and(|e| e.namespace == lode_dom::Namespace::Svg && e.name == "svg")
+            })
+        })?;
+        wrap_opt(&s, root)
+    });
+}
+
+/// The members of `Element.prototype`.
+pub(super) fn element_members(b: &mut Builder<'_>) {
+    method(b, "webkitMatchesSelector", 1, lookup::matches);
+}
+
+/// The control a `label` labels (HTML §4.10.4).
+fn labeled_control(d: &Document, label: NodeId) -> Option<NodeId> {
+    let labelable = |n: NodeId| {
+        d.is_html_element(n)
+            && d.element(n).is_some_and(|e| {
+                matches!(
+                    e.name.as_str(),
+                    "button" | "input" | "meter" | "output" | "progress" | "select" | "textarea"
+                ) && forms::input_type(e) != Some(forms::InputType::Hidden)
+            })
+    };
+    match d.element(label)?.attr("for") {
+        Some("") => None,
+        Some(id) => forms::find_by_id(d, label, id).filter(|&n| labelable(n)),
+        None => d
+            .descendants(label)
+            .take(forms::MAX_FORM_ID_SCAN)
+            .find(|&n| labelable(n)),
+    }
+}
+
+fn html(this: &JsValue, tag: &str) -> JsResult<(NodeId, std::rc::Rc<Shared>)> {
+    let (id, s) = this_element(this)?;
+    if !read(&s, id, |d| d.is_html_element(id) && d.is_element(id, tag))? {
+        return Err(illegal());
+    }
+    Ok((id, s))
+}
+
+fn list(this: &JsValue, tag: &str, kind: HtmlList, ctx: &mut Context) -> JsResult<JsValue> {
+    let (id, s) = html(this, tag)?;
+    live_list(ctx, &s, id, Source::Html { kind }, true)
+}
+
+/// A dimension attribute of an `input` as a number.
+fn dimension(this: &JsValue, name: &str) -> JsResult<JsValue> {
+    let (id, s) = html(this, "input")?;
+    let value = read(&s, id, |d| {
+        d.element(id)
+            .and_then(|e| e.attr(name))
+            .and_then(|v| v.trim().parse::<u32>().ok())
+    })?;
+    Ok(value.unwrap_or(0).into())
+}
+
+fn set_dimension(
+    this: &JsValue,
+    name: &str,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let n = args.first().ok_or_else(illegal)?.to_u32(ctx)?;
+    let (id, s) = html(this, "input")?;
+    node::set_named_attribute(&s, id, name, &n.to_string())?;
+    Ok(JsValue::undefined())
+}
+
+/// The members of the HTML interface `name` that are not plain reflection (see `idl`).
+pub(super) fn html_members(b: &mut ConstructorBuilder<'_>, name: &str) {
+    match name {
+        "HTMLElement" => accessor(b, "innerText", inner_text, set_inner_text),
+        "HTMLBaseElement" => accessor(
+            b,
+            "href",
+            |t, _, _| {
+                let (id, s) = html(t, "base")?;
+                let raw = read(&s, id, |d| {
+                    d.element(id)
+                        .and_then(|e| e.attr("href"))
+                        .map(str::to_owned)
+                })?
+                .unwrap_or_default();
+                // Resolved without itself: against the document's own URL.
+                let url = match super::navigation::document_url(&s) {
+                    Some(document) => document.join(&raw).map_or(raw, String::from),
+                    None => raw,
+                };
+                Ok(JsString::from(url).into())
+            },
+            |t, args, ctx| {
+                let value = arg_string(args, 0, ctx)?;
+                let (id, s) = html(t, "base")?;
+                node::set_named_attribute(&s, id, "href", &value)?;
+                Ok(JsValue::undefined())
+            },
+        ),
+        "HTMLTitleElement" => accessor(
+            b,
+            "text",
+            |t, _, _| {
+                let (id, s) = html(t, "title")?;
+                let text = read(&s, id, |d| d.text_content(id))?;
+                Ok(JsString::from(text).into())
+            },
+            |t, args, ctx| {
+                html(t, "title")?;
+                tree::set_text_content(t, args, ctx)
+            },
+        ),
+        "HTMLLabelElement" => {
+            getter(b, "control", |t, _, _| {
+                let (id, s) = html(t, "label")?;
+                let control = read(&s, id, |d| labeled_control(d, id))?;
+                wrap_opt(&s, control)
+            });
+            getter(b, "form", |t, _, _| {
+                let (id, s) = html(t, "label")?;
+                let form = read(&s, id, |d| {
+                    labeled_control(d, id).and_then(|c| forms::form_owner(d, c))
+                })?;
+                wrap_opt(&s, form)
+            });
+        }
+        "HTMLLegendElement" => getter(b, "form", |t, _, _| {
+            let (id, s) = html(t, "legend")?;
+            let form = read(&s, id, |d| {
+                d.dom_parent(id)
+                    .filter(|&p| d.is_html_element(p) && d.is_element(p, "fieldset"))
+                    .and_then(|p| forms::form_owner(d, p))
+            })?;
+            wrap_opt(&s, form)
+        }),
+        "HTMLMapElement" => getter(b, "areas", |t, _, c| list(t, "map", HtmlList::Areas, c)),
+        "HTMLFieldSetElement" => {
+            getter(b, "elements", |t, _, c| {
+                list(t, "fieldset", HtmlList::Fieldset, c)
+            });
+            getter(b, "type", |t, _, _| {
+                html(t, "fieldset")?;
+                Ok(js_string!("fieldset").into())
+            });
+        }
+        "HTMLOutputElement" => {
+            getter(b, "labels", |t, _, c| {
+                list(t, "output", HtmlList::Labels, c)
+            });
+        }
+        "HTMLObjectElement" => {
+            for name in ["contentDocument", "contentWindow"] {
+                getter(b, name, |t, _, _| {
+                    html(t, "object")?;
+                    Ok(JsValue::null())
+                });
+            }
+        }
+        "HTMLInputElement" => {
+            accessor(
+                b,
+                "indeterminate",
+                |t, _, _| {
+                    let (id, s) = html(t, "input")?;
+                    Ok(read(&s, id, |d| d.input_indeterminate(id))?.into())
+                },
+                |t, args, _| {
+                    let (id, s) = html(t, "input")?;
+                    let on = args.first().is_some_and(JsValue::to_boolean);
+                    s.doc_mut()?.set_input_indeterminate(id, on);
+                    Ok(JsValue::undefined())
+                },
+            );
+            getter(b, "list", |t, _, _| {
+                let (id, s) = html(t, "input")?;
+                let list = read(&s, id, |d| {
+                    let name = d.element(id)?.attr("list")?;
+                    forms::find_by_id(d, id, name)
+                        .filter(|&n| d.is_html_element(n) && d.is_element(n, "datalist"))
+                })?;
+                wrap_opt(&s, list)
+            });
+            accessor(
+                b,
+                "width",
+                |t, _, _| dimension(t, "width"),
+                |t, a, c| set_dimension(t, "width", a, c),
+            );
+            accessor(
+                b,
+                "height",
+                |t, _, _| dimension(t, "height"),
+                |t, a, c| set_dimension(t, "height", a, c),
+            );
+        }
+        "HTMLScriptElement" => {
+            let supports = boa_engine::NativeFunction::from_fn_ptr(|_, args, ctx| {
+                let kind = args
+                    .first()
+                    .ok_or_else(|| JsNativeError::typ().with_message("a script type is required"))?
+                    .to_string(ctx)?
+                    .to_std_string_lossy();
+                Ok(matches!(kind.as_str(), "classic" | "module" | "importmap").into())
+            });
+            b.static_method(supports, js_string!("supports"), 1);
+        }
+        _ => {}
+    }
+}
+
+/// `innerText` (HTML §3.2.7): the text as rendered. An element that is not rendered gives its
+/// `textContent`.
+fn inner_text(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let (id, s) = this_element(this)?;
+    let rendered = cssom::query(&s, |host, doc| host.rendered_text(doc, id))
+        .ok()
+        .flatten();
+    let text = match rendered {
+        Some(text) => text,
+        None => read(&s, id, |d| d.text_content(id))?,
+    };
+    Ok(JsString::from(text).into())
+}
+
+/// Text with a `br` for every line break. A script keeps its line breaks: they are part of its
+/// source.
+fn set_inner_text(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (id, s) = this_element(this)?;
+    let empty = JsValue::from(js_string!(""));
+    let value = args.first().filter(|v| !v.is_null()).unwrap_or(&empty);
+    let script = read(&s, id, |d| d.is_element(id, "script"))?;
+    if script {
+        return tree::set_text_content(this, std::slice::from_ref(value), ctx);
+    }
+    let text = value.to_string(ctx)?;
+    let plain = text.to_std_string_lossy();
+    if !plain.contains(['\n', '\r']) {
+        return tree::set_text_content(this, &[text.into()], ctx);
+    }
+    let mut html = String::with_capacity(plain.len() + 16);
+    let mut chars = plain.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' if chars.peek() == Some(&'\n') => {}
+            '\n' | '\r' => html.push_str("<br>"),
+            '&' => html.push_str("&amp;"),
+            '<' => html.push_str("&lt;"),
+            c => html.push(c),
+        }
+    }
+    markup::replace_children(this, &html)
+}
+
+pub(super) static BINDING: lazy::Binding = lazy::Binding {
+    source: include_str!("legacy.js"),
+    hooks: &[super::navigation::follow],
+};
+
+pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
+    use lazy::{ENUMERABLE as RW, HIDDEN, READ_ONLY};
+    // `window.event`: the event whose listeners are running, but not inside a shadow tree.
+    super::windows::global_getter(ctx, "event", true, |s, _| Ok(events::current_event(s)))?;
+    let global = ctx.global_object();
+    // In the order legacy.js defines them.
+    let groups: [(u8, &[&str]); 6] = [
+        (
+            RW | READ_ONLY,
+            &[
+                "closed",
+                "frameElement",
+                "crossOriginIsolated",
+                "originAgentCluster",
+            ],
+        ),
+        (
+            RW,
+            &[
+                "opener",
+                "origin",
+                "clientInformation",
+                "offscreenBuffering",
+                "screenX",
+                "screenY",
+                "screenLeft",
+                "screenTop",
+                "outerWidth",
+                "outerHeight",
+                "status",
+            ],
+        ),
+        (HIDDEN, &["BarProp", "External"]),
+        (
+            RW,
+            &[
+                "locationbar",
+                "menubar",
+                "personalbar",
+                "scrollbars",
+                "statusbar",
+                "toolbar",
+                "external",
+                "focus",
+                "blur",
+                "close",
+                "stop",
+                "moveTo",
+                "moveBy",
+                "resizeTo",
+                "resizeBy",
+                "captureEvents",
+                "releaseEvents",
+                "find",
+                "webkitRequestAnimationFrame",
+                "webkitCancelAnimationFrame",
+            ],
+        ),
+        (HIDDEN, &["webkitURL", "WebKitMutationObserver"]),
+        (RW, &["open"]),
+    ];
+    let surface: Vec<_> = groups
+        .iter()
+        .flat_map(|(flags, names)| names.iter().map(|n| (&global, *n, *flags)))
+        .collect();
+    let captured = lazy::capture(
+        ctx,
+        "(function(){return Object.freeze({__proto__:null,URL,MutationObserver,\
+         cancel:globalThis.cancelAnimationFrame})})()",
+    )?;
+    lazy.defer_with(ctx, &BINDING, &surface, Some(captured))?;
+    Ok(())
+}
+
+/// Gives every interface prototype its `Symbol.toStringTag`, the interface's name (Web IDL
+/// §3.7.6): `Object.prototype.toString.call(element)` is how libraries tell platform objects
+/// from plain ones. Runs last, before any page script; a lazy binding's classes get theirs in
+/// `lazy.js`.
+///
+/// In Rust: the same loop in JavaScript makes a descriptor object for each of a thousand names,
+/// and was 7 percent of what a page costs to start.
+pub(super) fn name_prototypes(ctx: &mut Context) -> JsResult<()> {
+    let value = |o: &JsObject, key: &PropertyKey| {
+        let descriptor = o.borrow().properties().get(key)?;
+        descriptor.value().cloned()
+    };
+    let (name, prototype) = (js_string!("name").into(), js_string!("prototype").into());
+    let tag: PropertyKey = JsSymbol::to_string_tag().into();
+    let global = ctx.global_object();
+    let typed = value(&global, &js_string!("Uint8Array").into())
+        .and_then(|c| c.as_object())
+        .and_then(|c| c.prototype());
+    let keys: Vec<PropertyKey> = global.borrow().shape().keys();
+    for key in keys {
+        let PropertyKey::String(global_name) = &key else {
+            continue;
+        };
+        if !global_name
+            .code_unit_at(0)
+            .is_some_and(|c| (0x41..=0x5a).contains(&c))
+            || UNTAGGED.iter().any(|n| *global_name == *n)
+        {
+            continue;
+        }
+        let Some(class) = value(&global, &key).and_then(|c| c.as_object()) else {
+            continue;
+        };
+        // An alias (`webkitURL`, `Image`) is not the interface's name.
+        if !class.is_callable()
+            || (typed.is_some() && class.prototype() == typed)
+            || value(&class, &name)
+                .and_then(|n| n.as_string())
+                .is_none_or(|n| n != *global_name)
+        {
+            continue;
+        }
+        let Some(proto) = value(&class, &prototype).and_then(|p| p.as_object()) else {
+            continue;
+        };
+        if proto.borrow().properties().contains_key(&tag) {
+            continue;
+        }
+        let descriptor = PropertyDescriptor::builder()
+            .value(global_name.clone())
+            .writable(false)
+            .enumerable(false)
+            .configurable(true);
+        proto.define_property_or_throw(tag.clone(), descriptor, ctx)?;
+    }
+    Ok(())
+}
+
+/// The constructors of the language whose prototypes have no `Symbol.toStringTag`.
+const UNTAGGED: [&str; 17] = [
+    "Object",
+    "Function",
+    "Array",
+    "String",
+    "Number",
+    "Boolean",
+    "Date",
+    "RegExp",
+    "Error",
+    "EvalError",
+    "RangeError",
+    "ReferenceError",
+    "SyntaxError",
+    "TypeError",
+    "URIError",
+    "AggregateError",
+    "SuppressedError",
+];

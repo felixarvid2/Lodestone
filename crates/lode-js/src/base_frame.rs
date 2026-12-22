@@ -17,8 +17,8 @@
 //! base frame returns and the stack is restored, whatever the work threw. Global declarations
 //! are unchanged because the script itself is still evaluated as a classic script.
 //!
-//! Two frames (the base function and the host call into it) count towards Boa's recursion
-//! limit; [`DEPTH`] is added to the configured limit so scripts keep the depth they had.
+//! The base function's frame counts towards Boa's recursion limit and the host call into it
+//! towards the native one; [`DEPTH`] is added to both so scripts get the configured depth.
 //!
 //! Boa describes an `Error` object by the position of the outermost frame on its call stack,
 //! which is now the base frame. Its source has the path [`PATH`] and its native function that
@@ -45,9 +45,8 @@ use boa_engine::{
 };
 use boa_gc::{Finalize, Trace};
 
-/// Frames the base frame adds to Boa's recursion count: the base function's frame and the
-/// host call into it.
-pub(crate) const DEPTH: usize = 2;
+/// What the base frame adds to each of Boa's two recursion counts.
+pub(crate) const DEPTH: usize = 1;
 
 /// The source path of the base frame, as Boa prints it in positions (`(PATH:1:43)`), and the
 /// name of the native function it calls.

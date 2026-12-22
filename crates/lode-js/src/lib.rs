@@ -20,6 +20,7 @@
 //! | [`Limits::max_nesting`], [`Limits::max_operator_run`] | source that nests brackets or prefix operators far enough to overflow Boa's recursive parser (an abort, not an error), checked lexically before parsing | other recursive constructs (`a?b:a?b:...`, `a=a=...`, `new new ...`), see [`check_nesting`] |
 //! | [`Limits::loop_iteration_limit`] | `while(true){}`, `for(;;){}` and every other bytecode loop, counted per call frame | loops that run inside one native call (see below) |
 //! | [`Limits::recursion_limit`] | unbounded JS recursion | |
+//! | [`Limits::native_recursion_limit`] | recursion through native calls, before it overflows the native stack (an abort) | |
 //! | [`Limits::stack_size_limit`] | a JS value stack that grows without recursing (huge argument lists, spread) | |
 //! | [`Limits::deadline`] | any run of bytecode in the script's own frames, checked every [`Limits::budget`] "clock cycles" | a native call that does not return (below) |
 //!
@@ -84,9 +85,12 @@ pub struct Limits {
     pub max_operator_run: usize,
     /// Loop iterations allowed per call frame. Default 1,000,000.
     pub loop_iteration_limit: u64,
-    /// Nested JS calls allowed. Default 256.
+    /// Nested JS calls allowed. They live on the heap. Default 8192, near what browsers allow.
     pub recursion_limit: usize,
-    /// Boa VM value-stack size, in values. Default 10,240 (Boa's own default).
+    /// Nested calls from native code into JS allowed (callbacks of `forEach` and `replace`,
+    /// getters, generators, `eval`): these use the native stack. Default 256.
+    pub native_recursion_limit: usize,
+    /// Boa VM value-stack size, in values (8 bytes each). Default 262,144.
     pub stack_size_limit: usize,
     /// Wall-clock budget of one [`JsContext::eval`], or `None`. Default 1 s.
     pub deadline: Option<Duration>,
@@ -101,8 +105,9 @@ impl Default for Limits {
             max_nesting: 128,
             max_operator_run: 128,
             loop_iteration_limit: 1_000_000,
-            recursion_limit: 256,
-            stack_size_limit: 10 * 1024,
+            recursion_limit: 8192,
+            native_recursion_limit: 256,
+            stack_size_limit: 256 * 1024,
             deadline: Some(Duration::from_secs(1)),
             budget: 256,
         }
@@ -293,6 +298,11 @@ impl JsContext {
         let rt = ctx.runtime_limits_mut();
         rt.set_loop_iteration_limit(limits.loop_iteration_limit);
         rt.set_recursion_limit(limits.recursion_limit.saturating_add(base_frame::DEPTH));
+        rt.set_native_recursion_limit(
+            limits
+                .native_recursion_limit
+                .saturating_add(base_frame::DEPTH),
+        );
         rt.set_stack_size_limit(limits.stack_size_limit);
         Self {
             ctx,

@@ -198,6 +198,31 @@ pub const HANDLER_EVENTS: &[&str] = &[
     "gamepaddisconnected",
     "selectionchange",
     "readystatechange",
+    "transitionrun",
+    "transitionstart",
+    "transitionend",
+    "transitioncancel",
+    "abort",
+    "progress",
+    "suspend",
+    "stalled",
+    "loadedmetadata",
+    "loadeddata",
+    "canplay",
+    "canplaythrough",
+    "playing",
+    "waiting",
+    "seeking",
+    "seeked",
+    "ended",
+    "durationchange",
+    "timeupdate",
+    "play",
+    "pause",
+    "ratechange",
+    "volumechange",
+    "cuechange",
+    "selectstart",
 ];
 
 /// The handler attributes of `<body>` that belong to `window`.
@@ -349,7 +374,7 @@ fn attrs_of(doc: &Document, id: NodeId) -> Vec<(&'static str, String, Option<Sta
     }
     e.attrs
         .iter()
-        .filter(|a| a.prefix.is_none())
+        .filter(|a| a.is_plain())
         .filter_map(|a| {
             let start = || {
                 doc.attribute_start(id, &a.name)

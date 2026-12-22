@@ -175,18 +175,29 @@ pub fn parse_document_with_script_hook(
     options: ParserOptions,
     hook: &mut dyn FnMut(&mut Document, lode_dom::NodeId),
 ) -> ParseOutput {
-    tree_builder::TreeBuilder::new(input, options)
-        .run_with_hook(&mut |doc, node, _| hook(doc, node), false)
+    tree_builder::TreeBuilder::new(input, options).run_with_hook(
+        &mut |doc, node, _| {
+            hook(doc, node);
+            None
+        },
+        false,
+    )
 }
+
+/// What [`parse_document_with_script_and_preload_hook`] calls: the document so far, the element and
+/// where its text starts. The text it returns is parsed next.
+pub type ScriptHook<'a> =
+    dyn FnMut(&mut Document, lode_dom::NodeId, Option<ScriptStart>) -> Option<String> + 'a;
 
 /// Like [`parse_document_with_script_hook`], also reporting HTML link elements whose
 /// `rel` contains `modulepreload`, immediately after insertion. As for scripts, template
 /// contents are inert. The host chooses whether to fetch a module. The hook also gets where a
-/// script's text starts in `input` ([`ScriptStart`]; `None` for a link).
+/// script's text starts in `input` ([`ScriptStart`]; `None` for a link). What it returns is parsed
+/// next, before the rest of `input`: the text the script gave to `document.write()`.
 pub fn parse_document_with_script_and_preload_hook(
     input: &str,
     options: ParserOptions,
-    hook: &mut dyn FnMut(&mut Document, lode_dom::NodeId, Option<ScriptStart>),
+    hook: &mut ScriptHook<'_>,
 ) -> ParseOutput {
     tree_builder::TreeBuilder::new(input, options).run_with_hook(hook, true)
 }

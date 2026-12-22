@@ -352,6 +352,13 @@ impl PanicError {
 
 impl From<PanicError> for JsError {
     fn from(err: PanicError) -> Self {
+        // Lodestone patch: a call that "cannot fail" still can reach a runtime limit, and that is
+        // no bug of the engine.
+        if let Some(source) = &err.source
+            && let Repr::Engine(EngineError::RuntimeLimit(limit)) = &source.inner
+        {
+            return (*limit).into();
+        }
         EngineError::from(err).into()
     }
 }

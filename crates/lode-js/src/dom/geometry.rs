@@ -208,6 +208,9 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy, element: &JsObject) -> JsR
         &[
             (&global, "ResizeObserver", lazy::HIDDEN),
             (&global, "IntersectionObserver", lazy::HIDDEN),
+            (&global, "IntersectionObserverEntry", lazy::HIDDEN),
+            (&global, "ResizeObserverEntry", lazy::HIDDEN),
+            (&global, "ResizeObserverSize", lazy::HIDDEN),
         ],
         Some(captured),
     )?;
@@ -238,7 +241,7 @@ const LAYOUT_CAPTURE: &str = r#"(function () {
         RangeError, freeze: O.freeze, isArray: Array.isArray, Number, isFinite: Number.isFinite,
         sort: bind(Array.prototype.sort), join: bind(Array.prototype.join), min: Math.min,
         max: Math.max, round: Math.round, trim: bind(String.prototype.trim),
-        rectData: bind(DOMRectReadOnly.prototype.toJSON), exec: bind(RegExp.prototype.exec), String,
+        rectData: bind(DOMRectReadOnly.prototype.toJSON), String,
         now: globalThis.performance?.now?.bind(globalThis.performance) ?? (() => 0),
         ratio: O.getOwnPropertyDescriptor(globalThis, "devicePixelRatio").get,
     });

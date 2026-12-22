@@ -101,7 +101,7 @@ Arguments: `arg_string(args, i, ctx)` is WebIDL `DOMString` conversion (`undefin
 `"undefined"`); `arg_string_required(args, i, ctx, "method")` also throws the `TypeError` WebIDL
 specifies when the call has too few arguments (use it for every required parameter);
 `arg_node(shared, &value, "parameter 1")` takes a node wrapper of the same document (`TypeError` for
-anything else, `WrongDocumentError` for a node of another document) and `arg_node_opt` is the
+anything else, `WrongDocumentError` for a node of another document; insertions adopt it first, see `tree/copy.rs`) and `arg_node_opt` is the
 nullable form (`null` and `undefined` give `None`). Convert every argument **before** borrowing the
 document: `ToString` runs script (`toString` of an object), and script must never run while the
 document is borrowed.

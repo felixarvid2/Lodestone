@@ -103,6 +103,10 @@ pub struct Attribute {
     pub prefix: Option<String>,
     pub name: String,
     pub value: String,
+    /// The namespace script gave the attribute (`setAttributeNS`) when neither the prefix nor
+    /// the element implies it. The engine's own lookups ([`ElementData::attr`]) never see such
+    /// an attribute under its bare name.
+    pub namespace: Option<Box<str>>,
 }
 
 impl Attribute {
@@ -112,6 +116,7 @@ impl Attribute {
             prefix: None,
             name: name.into().to_ascii_lowercase(),
             value: value.into(),
+            namespace: None,
         }
     }
 
@@ -121,6 +126,7 @@ impl Attribute {
             prefix: prefix.map(str::to_string),
             name: name.to_string(),
             value: value.into(),
+            namespace: None,
         }
     }
 
@@ -146,13 +152,19 @@ impl Attribute {
                     && n[..p.len()].eq_ignore_ascii_case(p.as_bytes())
                     && n[p.len() + 1..].eq_ignore_ascii_case(self.name.as_bytes())
             }
-            None => self.name.eq_ignore_ascii_case(name),
+            None => self.is_plain() && self.name.eq_ignore_ascii_case(name),
         }
+    }
+
+    /// True if the attribute is in no namespace.
+    pub fn is_plain(&self) -> bool {
+        self.prefix.is_none() && self.namespace.is_none()
     }
 
     fn matches_dom(&self, namespace: Namespace, name: &str) -> bool {
         if namespace == Namespace::Html {
-            return self.matches(name);
+            return self.matches(name)
+                || (self.prefix.is_none() && self.name.eq_ignore_ascii_case(name));
         }
         match &self.prefix {
             Some(p) => {
@@ -170,10 +182,23 @@ impl Attribute {
             (Some(a), Some(b)) => {
                 a.eq_ignore_ascii_case(b) && self.name.eq_ignore_ascii_case(&other.name)
             }
-            (None, None) => self.name.eq_ignore_ascii_case(&other.name),
+            (None, None) => {
+                self.namespace == other.namespace && self.name.eq_ignore_ascii_case(&other.name)
+            }
             _ => false,
         }
     }
+}
+
+/// Which existing attribute a write replaces.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lookup {
+    /// The one in no namespace, ASCII case-insensitively.
+    Folded,
+    /// The first with the qualified name.
+    Qualified,
+    /// The one in no namespace, with the case rules of `Qualified`.
+    Plain,
 }
 
 /// Data carried by an element node.
@@ -202,7 +227,7 @@ impl ElementData {
                 if namespace == Namespace::Html {
                     b.same_name(&a)
                 } else {
-                    b.prefix == a.prefix && b.name == a.name
+                    b.prefix == a.prefix && b.name == a.name && b.namespace == a.namespace
                 }
             }) {
                 out.push(a);
@@ -659,7 +684,7 @@ impl Document {
             .element(id)?
             .attrs
             .iter()
-            .find(|a| a.prefix.is_none() && a.name == name)?;
+            .find(|a| a.is_plain() && a.name == name)?;
         (current.value == *entry.value).then_some((entry.line, entry.column))
     }
 
@@ -1218,7 +1243,7 @@ impl Document {
     /// (ASCII lower-cased, like [`ElementData::set_attr`]). Returns false and
     /// changes nothing if `id` is not an element.
     pub fn set_attribute(&mut self, id: NodeId, name: &str, value: impl Into<String>) -> bool {
-        self.write_attribute(id, name, value.into(), false)
+        self.write_attribute(id, name, value.into(), Lookup::Folded)
     }
 
     /// Element.setAttribute matches an existing qualified name, preserving
@@ -1229,10 +1254,21 @@ impl Document {
         name: &str,
         value: impl Into<String>,
     ) -> bool {
-        self.write_attribute(id, name, value.into(), true)
+        self.write_attribute(id, name, value.into(), Lookup::Qualified)
     }
 
-    fn write_attribute(&mut self, id: NodeId, name: &str, value: String, qualified: bool) -> bool {
+    /// `setAttributeNS` without a namespace: like [`Document::set_qualified_attribute`], but
+    /// an attribute in a namespace never matches.
+    pub fn set_plain_attribute(
+        &mut self,
+        id: NodeId,
+        name: &str,
+        value: impl Into<String>,
+    ) -> bool {
+        self.write_attribute(id, name, value.into(), Lookup::Plain)
+    }
+
+    fn write_attribute(&mut self, id: NodeId, name: &str, value: String, by: Lookup) -> bool {
         let lowered = name.to_ascii_lowercase();
         // Attribute writes clear an explicit reference, including same-value writes.
         self.clear_invoker_attribute(id, &lowered);
@@ -1246,12 +1282,10 @@ impl Document {
             name: lowered,
         };
         let ns = e.namespace;
-        let old = if let Some(a) = e.attrs.iter_mut().find(|a| {
-            if qualified {
-                a.matches_dom(ns, name)
-            } else {
-                a.prefix.is_none() && a.name.eq_ignore_ascii_case(name)
-            }
+        let old = if let Some(a) = e.attrs.iter_mut().find(|a| match by {
+            Lookup::Qualified => a.matches_dom(ns, name),
+            Lookup::Plain => a.is_plain() && a.matches_dom(ns, name),
+            Lookup::Folded => a.is_plain() && a.name.eq_ignore_ascii_case(name),
         }) {
             if a.value == value {
                 // A same-value write is observable but needs no restyle.
@@ -1264,7 +1298,7 @@ impl Document {
             }
             Some(std::mem::replace(&mut a.value, value))
         } else {
-            if qualified && ns != Namespace::Html {
+            if by != Lookup::Folded && ns != Namespace::Html {
                 e.attrs.push(Attribute::adjusted(None, name, value));
             } else {
                 e.set_attr(name, value);
@@ -1301,6 +1335,32 @@ impl Document {
                 }
             }
         }
+        true
+    }
+
+    /// Sets or replaces the attribute `new` stands for: the one with the same prefix, local
+    /// name and namespace (all compared exactly). For an attribute in a namespace; one in none
+    /// is written with [`Document::set_qualified_attribute`]. Returns false if `id` is not an
+    /// element.
+    pub fn set_namespaced_attribute(&mut self, id: NodeId, new: Attribute) -> bool {
+        let Some(NodeData::Element(e)) = self.get_mut(id).map(|n| &mut n.data) else {
+            return false;
+        };
+        let change = Mutation::Attribute {
+            node: id,
+            name: new.qualified_name().to_ascii_lowercase(),
+        };
+        let same = |a: &&mut Attribute| {
+            a.prefix == new.prefix && a.name == new.name && a.namespace == new.namespace
+        };
+        let old = match e.attrs.iter_mut().find(same) {
+            Some(a) => Some(std::mem::replace(&mut a.value, new.value)),
+            None => {
+                e.attrs.push(new);
+                None
+            }
+        };
+        self.record_detail(change, old.as_deref(), None, None);
         true
     }
 

@@ -2005,7 +2005,7 @@ impl SourceTextModule {
         // 10. Else,
         //    a. Assert: capability is a PromiseCapability Record.
         //    b. Perform AsyncBlockStart(capability, module.[[ECMAScriptCode]], moduleContext).
-        let result = context.run();
+        let result = context.run_nested();
 
         context.vm.pop_frame();
 

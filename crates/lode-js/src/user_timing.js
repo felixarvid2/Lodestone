@@ -20,7 +20,7 @@
     function store(name, entryType, startTime, duration, detail, record = true) {
         // Options getters may already have filled the final slot. Do not
         // clone arbitrary detail for an entry we cannot retain.
-        if ((record && entries.length >= 256) || name.length > 1024)
+        if ((record && entries.length >= 4096) || name.length > 1024)
             throw new Exception("User Timing limit", "QuotaExceededError");
         const copy = detail === undefined ? null : clone(detail);
         const entry = freeze({ name, entryType, startTime, duration, detail: copy });

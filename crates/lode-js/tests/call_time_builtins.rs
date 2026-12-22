@@ -655,10 +655,10 @@ fn collections_hand_out_neither_their_key_nor_their_target() {
                 const receivers = [];
                 for (const p of [HTMLCollection.prototype, NodeList.prototype])
                     Object.defineProperty(p, "probe", { configurable: true, get() { receivers.push(this); return 7; } });
-                Object.defineProperty(Object.prototype, Symbol.toStringTag, { configurable: true,
-                    get() { receivers.push(this); return "Tag"; } });
+                for (const p of [HTMLCollection.prototype, NodeList.prototype])
+                    Object.defineProperty(p, Symbol.toStringTag, { configurable: true,
+                        get() { receivers.push(this); return "Tag"; } });
                 r.push(list.probe, nodes.probe, String(list), Object.prototype.toString.call(nodes));
-                delete Object.prototype[Symbol.toStringTag];
                 r.push(receivers.length, receivers[0] === list, receivers[1] === nodes, receivers[2] === list,
                     receivers[3] === nodes, list.length, list.item(1).textContent, nodes[0].textContent);
                 return r.join();

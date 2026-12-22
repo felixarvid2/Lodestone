@@ -111,7 +111,7 @@ fn text(c: &mut Page, src: &str) -> String {
 /// Own property names, in order, of the global object and of the prototype of every global
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
-    const lazy = ["Animation","KeyframeEffect","AnimationEffect","CSSAnimation","CSSTransition","AnimationTimeline","DocumentTimeline","AnimationPlaybackEvent","HTMLOptionsCollection","RadioNodeList","HTMLFormControlsCollection","Option",
+    const lazy = ["BarProp","External","webkitURL","WebKitMutationObserver","Animation","KeyframeEffect","AnimationEffect","CSSAnimation","CSSTransition","AnimationTimeline","DocumentTimeline","AnimationPlaybackEvent","HTMLOptionsCollection","RadioNodeList","HTMLFormControlsCollection","Option",
         "DOMTokenList","DOMStringMap","Image","Audio","MediaError","TimeRanges","DOMImplementation","XMLSerializer","ValidityState","CompositionEvent","SubmitEvent","ToggleEvent","CommandEvent","PromiseRejectionEvent", "Touch","TouchList","TouchEvent",
         "DragEvent","ClipboardEvent","DataTransfer","DataTransferItem","DataTransferItemList",
         "FileList","Notification",
@@ -133,7 +133,8 @@ const NAMES: &str = r#"(() => {
         "WritableStream", "WritableStreamDefaultWriter", "WritableStreamDefaultController",
         "TransformStream", "TransformStreamDefaultController", "TextEncoderStream",
         "TextDecoderStream", "CountQueuingStrategy", "ByteLengthQueuingStrategy",
-        "CompressionStream", "DecompressionStream", "ResizeObserver", "IntersectionObserver", "TreeWalker",
+        "CompressionStream", "DecompressionStream", "ResizeObserver", "IntersectionObserver",
+        "IntersectionObserverEntry", "ResizeObserverEntry", "ResizeObserverSize", "TreeWalker",
         "NodeIterator", "NodeFilter", "matchMedia", "MediaQueryList", "MediaQueryListEvent",
         "Screen", "ScreenOrientation", "NamedNodeMap", "Attr", "FileReader", "ProgressEvent", "XMLHttpRequest", "XMLHttpRequestEventTarget", "XMLHttpRequestUpload", "EventSource", "MessageEvent", "Range", "Selection", "CaretPosition", "getSelection",
         "PermissionStatus", "ClipboardItem", "CryptoKey", "SubtleCrypto", "TaskController", "TaskSignal", "scheduler", "Lock", "LockManager",
@@ -211,6 +212,7 @@ fn shapes(c: &mut Page) -> Vec<String> {
 fn touch(c: &mut Page) {
     for src in [
         "typeof DOMTokenList",
+        "typeof BarProp",
         "typeof Image",
         "typeof Audio",
         "typeof document.createElement('table').rows",
@@ -1004,7 +1006,11 @@ fn an_install_that_fails_runs_again_and_leaves_no_partial_surface() {
     on_big_stack(|| {
         let mut eager = context(true, Limits::default());
         touch(&mut eager);
-        let mut lazy = context(false, Limits::default());
+        let limits = Limits {
+            recursion_limit: 256,
+            ..Limits::default()
+        };
+        let mut lazy = context(false, limits);
         // The deepest call that still fits the recursion limit without the binding...
         let declare = "function plain(n) { return n ? plain(n - 1) : 1 } \
                        function touch(n) { return n ? touch(n - 1) : typeof ImageData } 1";
@@ -2037,7 +2043,7 @@ fn user_timing_detached_marks_clone_detail_without_notifying_or_consuming_a_slot
             const value=new Special("off",{startTime:12,detail:d});
             const untouched=!obs.takeRecords().length && !performance.getEntriesByName("off").length;
             d.data[0]=0;
-            for(let i=0;i<256;i++)performance.mark("in");
+            for(let i=0;i<4096;i++)performance.mark("in");
             const last=new PerformanceMark("detached");
             const error=fn=>{try{fn()}catch(e){return e.name}};
             untouched && value instanceof Special && value instanceof PerformanceEntry &&
@@ -2048,7 +2054,7 @@ fn user_timing_detached_marks_clone_detail_without_notifying_or_consuming_a_slot
             error(()=>new PerformanceMark())==="TypeError" &&
             error(()=>new PerformanceMark("bad",{startTime:-1}))==="TypeError" &&
             error(()=>new PerformanceMark("no",{detail:()=>{}}))==="DataCloneError" &&
-            obs.takeRecords().length===256
+            obs.takeRecords().length===512
         "#),Ok(Value::Bool(true)));
     });
 }

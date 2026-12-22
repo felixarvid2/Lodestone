@@ -94,6 +94,7 @@ pub mod interaction;
 pub mod permissions;
 mod tables;
 mod timeline;
+mod transferables;
 pub use document::ReadyState;
 pub use timeline::{ResourcePhases, ResourceTiming};
 mod channels;
@@ -105,12 +106,14 @@ mod extras;
 pub mod fetch;
 mod forms;
 mod geometry;
+mod idl;
 mod idle;
 mod image;
 mod inline_style;
 mod interfaces;
 pub(crate) mod layers;
 pub mod lazy;
+mod legacy;
 mod lookup;
 mod markup;
 mod matrix;
@@ -272,6 +275,8 @@ struct Protos {
     svg_element: JsObject,
     html_element: JsObject,
     extra_html: HashMap<&'static str, JsObject>,
+    /// The interfaces of the SVG elements that have one of their own.
+    extra_svg: HashMap<&'static str, JsObject>,
     input: JsObject,
     textarea: JsObject,
     select: JsObject,
@@ -324,6 +329,7 @@ pub(crate) struct Shared {
     controls: collections::controls::Controls,
     members: collections::members::Members,
     tokens: reflection::TokenCache,
+    insertion: RefCell<legacy::InsertionPoint>,
     /// Nodes whose wrapper (or collection) was finalized and whose pin is still held.
     released: RefCell<Vec<NodeId>>,
     scripts: RefCell<scripts::Created>,
@@ -364,6 +370,7 @@ impl Shared {
             controls: Default::default(),
             members: Default::default(),
             tokens: Default::default(),
+            insertion: Default::default(),
             released: RefCell::new(Vec::new()),
             scripts: RefCell::default(),
             protos,
@@ -611,112 +618,16 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
                 "iframe" => &p.iframe,
                 "template" => &p.template,
                 tag => p.extra_html.get(tag).unwrap_or_else(|| {
-                    if tag.contains('-')
-                        || matches!(
-                            tag,
-                            "html"
-                                | "head"
-                                | "body"
-                                | "title"
-                                | "base"
-                                | "meta"
-                                | "noscript"
-                                | "main"
-                                | "article"
-                                | "aside"
-                                | "header"
-                                | "hgroup"
-                                | "h1"
-                                | "h2"
-                                | "h3"
-                                | "h4"
-                                | "h5"
-                                | "h6"
-                                | "section"
-                                | "footer"
-                                | "nav"
-                                | "search"
-                                | "address"
-                                | "p"
-                                | "hr"
-                                | "pre"
-                                | "blockquote"
-                                | "ol"
-                                | "ul"
-                                | "menu"
-                                | "li"
-                                | "dl"
-                                | "dt"
-                                | "dd"
-                                | "figure"
-                                | "figcaption"
-                                | "div"
-                                | "em"
-                                | "strong"
-                                | "small"
-                                | "s"
-                                | "cite"
-                                | "q"
-                                | "dfn"
-                                | "abbr"
-                                | "ruby"
-                                | "rt"
-                                | "rp"
-                                | "b"
-                                | "i"
-                                | "u"
-                                | "bdi"
-                                | "bdo"
-                                | "mark"
-                                | "code"
-                                | "var"
-                                | "samp"
-                                | "kbd"
-                                | "sub"
-                                | "sup"
-                                | "span"
-                                | "br"
-                                | "wbr"
-                                | "ins"
-                                | "del"
-                                | "legend"
-                                | "summary"
-                                | "label"
-                                | "selectedcontent"
-                                | "picture"
-                                | "embed"
-                                | "map"
-                                | "col"
-                                | "colgroup"
-                                | "param"
-                                | "font"
-                                | "center"
-                                | "marquee"
-                                | "frameset"
-                                | "frame"
-                                | "big"
-                                | "tt"
-                                | "strike"
-                                | "dir"
-                                | "listing"
-                                | "xmp"
-                                | "plaintext"
-                                | "noframes"
-                                | "noembed"
-                                | "basefont"
-                                | "nobr"
-                                | "rb"
-                                | "rtc"
-                                | "acronym"
-                        )
-                    {
+                    if idl::is_plain(tag) {
                         &p.html_element
                     } else {
                         &p.extra_html["?"]
                     }
                 }),
             },
-            Some(NodeData::Element(e)) if e.namespace == Namespace::Svg => &p.svg_element,
+            Some(NodeData::Element(e)) if e.namespace == Namespace::Svg => {
+                p.extra_svg.get(e.name.as_str()).unwrap_or(&p.svg_element)
+            }
             Some(NodeData::Element(_)) => &p.element,
             Some(NodeData::Text(_)) => &p.text,
             Some(NodeData::Comment(_)) => &p.comment,
@@ -879,11 +790,13 @@ pub(crate) fn install(ctx: &mut Context, doc: Rc<RefCell<Document>>) -> JsResult
     let editing = interaction::install(ctx, &lazy, &ranges)?;
     permissions::install(ctx, &lazy, &protos.element, editing.clone(), ranges)?;
     layers::install(ctx, &lazy, &protos)?;
+    legacy::install(ctx, &lazy)?;
     capture::install(ctx, &lazy, &protos.element)?;
     timeline::install(ctx, &lazy, &protos.event_target)?;
     xpath::install(ctx, &lazy, &protos, nodes)?;
     channels::install(ctx)?;
     storage::install_indexed(ctx, &lazy)?;
     extras::install(ctx, &lazy, &protos)?;
+    legacy::name_prototypes(ctx)?;
     Ok(shared)
 }

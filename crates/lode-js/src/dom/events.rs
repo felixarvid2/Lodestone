@@ -1198,6 +1198,9 @@ fn native_begin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
                 "The event is already being dispatched.",
             ));
         }
+        if st.uninitialized {
+            return Err(shared.exc("InvalidStateError", "The event is not initialized."));
+        }
         st.ty.clone()
     };
     if shared.events.frames.borrow().len() >= MAX_DISPATCH_DEPTH {
@@ -1580,6 +1583,23 @@ fn step_frame(
         f.current_target = current;
         f.cur = Some(recv);
     }
+}
+
+/// `window.event`: the event of the innermost dispatch whose listener runs now; `undefined`
+/// outside one and for a listener inside a shadow tree.
+pub(super) fn current_event(shared: &Shared) -> JsValue {
+    let frames = shared.events.frames.borrow();
+    let Some(f) = frames.last() else {
+        return JsValue::undefined();
+    };
+    if let Some(Recv::Key(Tk::Node(n))) = &f.cur
+        && shared
+            .doc()
+            .is_ok_and(|d| d.containing_shadow_root(*n).is_some())
+    {
+        return JsValue::undefined();
+    }
+    f.event.clone().into()
 }
 
 /// `event.composedPath()`: the path of the dispatch the event is in, empty outside one.

@@ -12,6 +12,9 @@ pub struct RuntimeLimits {
 
     /// Max function recursion limit
     recursion: usize,
+
+    /// Max nesting of calls from native code (Lodestone patch)
+    native_recursion: usize,
 }
 
 impl Default for RuntimeLimits {
@@ -20,6 +23,7 @@ impl Default for RuntimeLimits {
         Self {
             loop_iteration: u64::MAX,
             recursion: 512,
+            native_recursion: 512,
             backtrace_limit: 50,
             stack_size: 1024 * 10,
         }
@@ -93,5 +97,22 @@ impl RuntimeLimits {
     #[inline]
     pub fn set_recursion_limit(&mut self, value: usize) {
         self.recursion = value;
+    }
+
+    /// Get the native recursion limit.
+    ///
+    /// Lodestone patch: a call from bytecode to bytecode costs a frame on the heap, a call from
+    /// native code (a callback of `forEach`, a getter, a generator's `next`) the native stack, so
+    /// the two have a limit each.
+    #[inline]
+    #[must_use]
+    pub const fn native_recursion_limit(&self) -> usize {
+        self.native_recursion
+    }
+
+    /// Set the native recursion limit before an error is thrown.
+    #[inline]
+    pub fn set_native_recursion_limit(&mut self, value: usize) {
+        self.native_recursion = value;
     }
 }

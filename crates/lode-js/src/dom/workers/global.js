@@ -17,9 +17,7 @@
         if (!arguments.length) throw new TypeError("Expected data");
         const list = typeof transfer === "object" && transfer !== null && !isArray(transfer)
             ? transfer.transfer : transfer;
-        if (list != null && !(isArray(list) && list.length === 0))
-            throw new Exception("No transfers","DataCloneError");
-        send(value);
+        send(value, list);
     };
     g.addEventListener = function(type, fn, options) {
         if (type !== "message" || typeof fn !== "function" || get(entries,fn)) return;

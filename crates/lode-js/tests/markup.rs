@@ -281,7 +281,17 @@ fn dom_parser_preserves_identity_with_separate_inert_documents() {
                 other.head.textContent + other.body.firstChild.firstChild.nodeName"#,
             "trueTB",
         );
-        exception(c, "m.appendChild(el)", "WrongDocumentError");
+        exception(
+            c,
+            "document.createTextNode('').appendChild(el)",
+            "HierarchyRequestError",
+        );
+        exception(c, "m.insertBefore(el, document.body)", "NotFoundError");
+        is(
+            c,
+            "String(el.ownerDocument === other && el.parentNode === other.body)",
+            "true",
+        );
         is(
             c,
             "other.body.innerHTML = '<noscript><i>ok</i></noscript>'; other.body.firstChild.firstChild.nodeName",
@@ -368,5 +378,157 @@ fn escaping_counts_towards_the_serialization_cap() {
             .append_text(id, &"&".repeat(MAX_FRAGMENT_BYTES / 5 + 1));
         exception(c, "m.innerHTML", "QuotaExceededError");
         exception(c, "m.outerHTML", "QuotaExceededError");
+    });
+}
+
+#[test]
+fn contextual_fragments_parse_in_the_range_start() {
+    page(|c, _, _| {
+        c.eval("var r = document.createRange();").unwrap();
+        // The document itself has no element context: parsed as in body.
+        is(
+            c,
+            "var f = r.createContextualFragment('<i>a</i>b<td>c'); m.replaceChildren(f); \
+             f.nodeType + m.innerHTML",
+            "11<i>a</i>bc",
+        );
+        is(
+            c,
+            "m.innerHTML = '<table><tbody></tbody></table>'; \
+             r.selectNodeContents(m.querySelector('tbody')); \
+             m.querySelector('tbody').append(r.createContextualFragment('<tr><td>x')); m.innerHTML",
+            "<table><tbody><tr><td>x</td></tr></tbody></table>",
+        );
+        // Text uses its parent.
+        is(
+            c,
+            "var s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); \
+             s.append('t'); r.setStart(s.firstChild, 0); \
+             r.createContextualFragment('<rect/>').firstChild.namespaceURI",
+            "http://www.w3.org/2000/svg",
+        );
+        exception(c, "r.createContextualFragment()", "TypeError");
+        exception(
+            c,
+            "Range.prototype.createContextualFragment.call({}, '')",
+            "TypeError",
+        );
+        exception(
+            c,
+            "var big = 'x'; for (let i = 0; i < 26; i++) big += big; r.createContextualFragment(big)",
+            "QuotaExceededError",
+        );
+    });
+}
+
+#[test]
+fn attributes_are_set_in_a_namespace() {
+    page(|c, doc, _| {
+        c.eval(
+            "var X = 'http://www.w3.org/1999/xlink', S = 'http://www.w3.org/2000/svg', \
+                 N = 'http://www.w3.org/2000/xmlns/', \
+                 e = document.createElementNS(S, 'use');",
+        )
+        .unwrap();
+        is(
+            c,
+            "e.setAttributeNS(null, 'viewBox', 1); e.setAttributeNS('', 'viewBox', 2); \
+             e.setAttributeNS(X, 'xlink:href', '#a'); e.setAttributeNS(X, 'href', '#b'); \
+             e.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:lang', 'sv'); \
+             e.setAttributeNS(N, 'xmlns:q', 'urn:q'); e.setAttributeNS('urn:q', 'q:z', 'zz'); \
+             [e.getAttribute('viewBox'), e.getAttributeNS(X, 'href'), \
+              e.getAttribute('xlink:href'), e.getAttribute('xml:lang'), \
+              e.getAttributeNS('urn:q', 'z'), e.attributes.length].join()",
+            "2,#b,#b,sv,zz,5",
+        );
+        // A namespace never makes the engine take the attribute for the plain one.
+        is(
+            c,
+            "m.setAttributeNS('urn:x', 'class', 'n'); m.setAttributeNS('urn:x', 'onclick', 'hit()'); \
+             [m.className, m.onclick, m.getAttribute('class'), m.getAttributeNS('urn:x', 'class'), \
+              m.getAttributeNS(null, 'class'), m.hasAttributeNS('urn:x', 'class'), \
+              m.getAttributeNode('class').namespaceURI].join()",
+            ",,n,n,,true,urn:x",
+        );
+        is(
+            c,
+            "m.setAttributeNS(null, 'class', 'real'); m.className + m.attributes.length + \
+             m.getAttributeNS('urn:x', 'class')",
+            "real4n",
+        );
+        exception(c, "e.setAttributeNS(null, 'a:b', '')", "NamespaceError");
+        exception(
+            c,
+            "e.setAttributeNS('urn:x', 'xml:b', '')",
+            "NamespaceError",
+        );
+        exception(
+            c,
+            "e.setAttributeNS('urn:x', 'xmlns', '')",
+            "NamespaceError",
+        );
+        exception(c, "e.setAttributeNS(N, 'a', '')", "NamespaceError");
+        exception(
+            c,
+            "e.setAttributeNS('urn:x', 'a:b:c', '')",
+            "InvalidCharacterError",
+        );
+        exception(
+            c,
+            "e.setAttributeNS('urn:x', '', '')",
+            "InvalidCharacterError",
+        );
+        exception(c, "e.setAttributeNS('urn:x', 'a')", "TypeError");
+        assert!(doc.borrow().live_count() > 0);
+    });
+}
+
+#[test]
+fn an_insertion_adopts_nodes_of_other_documents() {
+    page(|c, _, _| {
+        c.eval(
+            "const parse = s => new DOMParser().parseFromString(s, 'text/html'); \
+             let doc = parse('<p id=a>1</p><p id=b>2</p><i>3</i><template>x<b>y</b></template>');",
+        )
+        .unwrap();
+        // Every way to insert; the node keeps its identity.
+        is(
+            c,
+            "m.textContent = ''; const [a, b, i] = doc.body.children; const own = [a, b, i].map(n => { n.mark = 1; return n }); \
+             m.appendChild(a); m.insertBefore(b, a); m.replaceChild(i, a); m.append(a, 'z'); \
+             m.innerHTML + [a, b, i].every((n, k) => n === own[k] && n.mark === 1 && n.ownerDocument === document) \
+             + doc.body.children.length",
+            "<p id=\"b\">2</p><i>3</i><p id=\"a\">1</p>ztrue1",
+        );
+        // A fragment empties and stays; a template's content too.
+        is(
+            c,
+            "m.textContent = ''; const t = doc.querySelector('template'), f = doc.createDocumentFragment(); \
+             f.append('q', doc.createElement('u')); m.appendChild(f); m.insertBefore(t.content, m.firstChild); \
+             [m.innerHTML, f.childNodes.length, f.ownerDocument === doc, t.innerHTML === '', t.parentNode === doc.body, \
+              [...m.childNodes].every(n => n.ownerDocument === document)].join()",
+            "x<b>y</b>q<u></u>,0,true,true,true,true",
+        );
+        is(
+            c,
+            "const g = doc.createDocumentFragment(); g.append('1', '2'); m.replaceChild(g, m.lastChild); \
+             m.appendChild(doc.createDocumentFragment()); m.textContent",
+            "xyq12",
+        );
+        exception(c, "m.appendChild(doc)", "HierarchyRequestError");
+        exception(c, "m.append(1, doc)", "HierarchyRequestError");
+        exception(c, "m.moveBefore(doc.body, null)", "WrongDocumentError");
+    });
+}
+
+#[test]
+fn dropped_parsed_documents_do_not_count() {
+    page(|c, _, _| {
+        is(
+            c,
+            "let n = 0; for (let i = 0; i < 100; i++) \
+             n += new DOMParser().parseFromString('<p>' + i, 'text/html').body.children.length; String(n)",
+            "100",
+        );
     });
 }

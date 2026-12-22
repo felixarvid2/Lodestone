@@ -216,6 +216,16 @@ pub trait LayoutHost {
         Ok(vec![])
     }
 
+    /// The text of `node` as rendered (`innerText`); `None` when it is not rendered or the host
+    /// cannot tell.
+    fn rendered_text(
+        &mut self,
+        _: &mut Document,
+        _: NodeId,
+    ) -> Result<Option<String>, LayoutError> {
+        Ok(None)
+    }
+
     /// The CSS border fragments in viewport coordinates.
     fn client_rects(
         &mut self,

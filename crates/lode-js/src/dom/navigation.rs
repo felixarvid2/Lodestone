@@ -52,6 +52,14 @@ pub enum Request {
         replace: bool,
     },
     Traverse(i32),
+    /// `location.replace()` or `location.href = …` of the window that an `iframe` of this document
+    /// shows.
+    Frame {
+        iframe: NodeId,
+        url: Url,
+    },
+    /// A link a script clicked (`a.click()`) or `window.open()`.
+    Follow(Follow),
     Submit {
         form: NodeId,
         submitter: Option<NodeId>,
@@ -60,6 +68,19 @@ pub enum Request {
         /// [`FormFiles`](super::fetch::FormFiles)); the host refuses the submission on an error.
         files: Result<super::fetch::FormFiles, super::fetch::FormFilesError>,
     },
+}
+
+/// Following a link for a script. The host decides what navigates, as for a click by the user,
+/// with the differences that `activated` says whether the page may open a new view now.
+#[derive(Debug)]
+pub struct Follow {
+    /// The clicked link; `None` for `window.open()`.
+    pub node: Option<NodeId>,
+    pub url: Url,
+    /// The browsing context name `window.open()` was given.
+    pub target: Option<String>,
+    /// Transient user activation, consumed when the target is `_blank`.
+    pub activated: bool,
 }
 
 type Schedule = dyn Fn(&Document, &Url, Request);
@@ -258,6 +279,99 @@ fn href(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (_, n) = location(this, ctx)?;
     Ok(string(n.borrow().url.as_str()))
 }
+/// Navigates the window of `iframe`, an element of this document, for `location` of its stub.
+pub(super) fn navigate_frame(
+    shared: &Shared,
+    iframe: Option<NodeId>,
+    url: &JsValue,
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let input = text(shared, url, ctx)?;
+    let handle = nav(shared)?;
+    let mut n = handle.borrow_mut();
+    let url = resolve(shared, &n, &input)?;
+    check_url(shared, &url)?;
+    match iframe {
+        Some(iframe) => n.request(shared, Request::Frame { iframe, url }),
+        // A window this document does not show: an ancestor, or a frame of a frame.
+        None => Ok(JsValue::undefined()),
+    }
+}
+
+/// The nodes searched for a `<base target>`.
+const MAX_BASE_SCAN: usize = 100_000;
+
+/// `follow(link)` or `follow(null, url, target)`: queues a [`Request::Follow`]. Answers whether
+/// it may navigate: not a link without a usable URL, and not a new view without user activation.
+pub(super) fn follow(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let link = args.first().ok_or_else(illegal)?;
+    let (shared, node, url, target) = if link.is_null() {
+        let s = events::shared_of(ctx)?;
+        if s.navigation.borrow().is_none() {
+            return Ok(false.into());
+        }
+        let raw = text(&s, args.get(1).ok_or_else(illegal)?, ctx)?;
+        let target = text(&s, args.get(2).ok_or_else(illegal)?, ctx)?;
+        let url = resolve(&s, &nav(&s)?.borrow(), &raw)?;
+        check_url(&s, &url)?;
+        (s, None, url, Some(target))
+    } else {
+        let (id, s) = super::this_element(link)?;
+        if s.navigation.borrow().is_none() {
+            return Ok(false.into());
+        }
+        let attr = |name| {
+            super::read(&s, id, |d| {
+                d.element(id).and_then(|e| e.attr(name)).map(str::to_owned)
+            })
+        };
+        let raw = attr("href")?.unwrap_or_default();
+        let target = match attr("target")? {
+            Some(target) => Some(target),
+            None => super::read(&s, id, |d| {
+                let base = d.descendants(d.root()).take(MAX_BASE_SCAN).find(|&n| {
+                    d.is_html_element(n)
+                        && d.is_element(n, "base")
+                        && d.element(n).is_some_and(|e| e.attr("target").is_some())
+                })?;
+                d.element(base)?.attr("target").map(str::to_owned)
+            })?,
+        };
+        // A link to nowhere (or to a script, which is not run) does nothing and does not throw.
+        let Ok(url) = resolve(&s, &nav(&s)?.borrow(), &raw) else {
+            return Ok(false.into());
+        };
+        if check_url(&s, &url).is_err() {
+            return Ok(false.into());
+        }
+        (s, Some(id), url, target)
+    };
+    // A name of `window.open()` that no frame has is a new view too; only the host knows. One
+    // activation is one new view, so it is spent whenever there could be one.
+    let name = target.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+    let blank = name == "_blank";
+    let new_view =
+        blank || node.is_none() && !matches!(name.as_str(), "" | "_self" | "_parent" | "_top");
+    let activated = if new_view {
+        super::permissions::activate(ctx)
+    } else {
+        super::permissions::activation(ctx).0
+    };
+    if blank && !activated {
+        return Ok(false.into());
+    }
+    nav(&shared)?.borrow_mut().request(
+        &shared,
+        Request::Follow(Follow {
+            node,
+            url,
+            target: target.filter(|_| node.is_none()),
+            activated,
+        }),
+    )?;
+    Ok((!new_view || activated).into())
+}
+
 fn assign(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (s, _) = location(this, ctx)?;
     navigate(&s, args, false, ctx)

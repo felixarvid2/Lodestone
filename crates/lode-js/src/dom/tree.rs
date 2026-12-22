@@ -349,13 +349,83 @@ fn child_edit(this: &JsValue, args: &[JsValue], op: Operation) -> JsResult<Child
     })
 }
 
-fn append_child(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+/// Makes the element `value` one of `shared`'s document.
+pub(super) fn adopt_element(
+    shared: &Rc<Shared>,
+    value: &JsValue,
+    ctx: &mut Context,
+) -> JsResult<()> {
+    copy::adopt_argument(shared, value, ctx).map(drop)
+}
+
+/// The adoption that comes with an insertion (see [`copy::adopt_argument`]). What the standard
+/// checks before it is checked here: a parent that cannot have the child refuses it where it is.
+/// A fragment of another document is inserted here, and the caller is done.
+fn adopt_child(
+    this: &JsValue,
+    args: &[JsValue],
+    op: Operation,
+    ctx: &mut Context,
+) -> JsResult<bool> {
+    let (Ok((parent, shared)), Some(value)) = (this_wrapper(this), args.first()) else {
+        return Ok(false);
+    };
+    let foreign = this_wrapper(value).is_ok_and(|(_, source)| !Rc::ptr_eq(&shared, &source));
+    if !foreign || op != Operation::Append && args.len() < 2 {
+        return Ok(false);
+    }
+    let reference = match args.get(1) {
+        Some(v)
+            if op == Operation::Replace || op == Operation::Insert && !v.is_null_or_undefined() =>
+        {
+            let (id, source) =
+                this_wrapper(v).map_err(|_| type_error("parameter 2 is not of type 'Node'"))?;
+            Some((id, Rc::ptr_eq(&shared, &source)))
+        }
+        _ => None,
+    };
+    {
+        let doc = shared.doc()?;
+        live(&shared, &doc, &[Some(parent)])?;
+        if !matches!(
+            kind(doc.data(parent)),
+            Kind::Element | Kind::Document | Kind::Fragment
+        ) {
+            return Err(shared.exc("HierarchyRequestError", "this node cannot have children"));
+        }
+        if reference.is_some_and(|(id, own)| {
+            !own || doc.get(id).is_none() || super::node::parent(&doc, id) != Some(parent)
+        }) {
+            return Err(shared.exc("NotFoundError", "the reference is not a child of this node"));
+        }
+    }
+    let Some(children) = copy::adopt_argument(&shared, value, ctx)? else {
+        return Ok(false);
+    };
+    let reference = reference.map(|(id, _)| id);
+    batch::adopted(
+        &shared,
+        parent,
+        &children,
+        reference,
+        op == Operation::Replace,
+    )?;
+    Ok(true)
+}
+
+fn append_child(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    if adopt_child(this, args, Operation::Append, ctx)? {
+        return Ok(args[0].clone());
+    }
     let edit = child_edit(this, args, Operation::Append)?;
     pre_insert(&edit.shared, edit.parent, edit.node, None)?;
     Ok(args[0].clone())
 }
 
-fn insert_before(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+fn insert_before(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    if adopt_child(this, args, Operation::Insert, ctx)? {
+        return Ok(args[0].clone());
+    }
     let edit = child_edit(this, args, Operation::Insert)?;
     pre_insert(&edit.shared, edit.parent, edit.node, edit.reference)?;
     Ok(args[0].clone())
@@ -398,7 +468,10 @@ fn remove_child(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<J
     Ok(args[0].clone())
 }
 
-fn replace_child(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+fn replace_child(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    if adopt_child(this, args, Operation::Replace, ctx)? {
+        return Ok(args[1].clone());
+    }
     let edit = child_edit(this, args, Operation::Replace)?;
     replace(
         &edit.shared,
@@ -659,6 +732,7 @@ pub(super) fn document_members(b: &mut Builder<'_>) {
     method(b, "adoptNode", 1, |t, a, c| copy::transfer(t, a, c, true));
     method(b, "importNode", 1, |t, a, c| copy::transfer(t, a, c, false));
     method(b, "createElement", 1, create_element);
+    method(b, "createEvent", 1, super::event_types::create_event);
     method(b, "createTextNode", 1, create_text_node);
     method(b, "createComment", 1, create_comment);
     method(b, "createDocumentFragment", 0, |this, _, _| {

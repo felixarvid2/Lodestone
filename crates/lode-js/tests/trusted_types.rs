@@ -46,7 +46,10 @@ fn page(policy: Option<Policy>, run: impl FnOnce(&mut JsContext) + Send + 'stati
         .spawn(move || {
             let doc = lode_html::parse("<main id=m></main><p id=o></p><script id=s></script>");
             let doc = Rc::new(RefCell::new(doc));
-            let mut c = JsContext::new(Limits::default());
+            let mut c = JsContext::new(Limits {
+                recursion_limit: 256,
+                ..Limits::default()
+            });
             c.attach_document(doc.clone()).unwrap();
             c.set_eval_allowed(true);
             c.set_trusted_types(policy.map(|p| Rc::new(p) as Rc<dyn TrustedTypesPolicy>));

@@ -1892,3 +1892,66 @@ fn transition_events() {
         is(&mut c, "log.join()", "true,color,1,\"::before\",false,true");
     });
 }
+
+/// `document.createEvent` and the `init…Event` methods, which older libraries (lazysizes) use.
+#[test]
+fn legacy_events_are_created_uninitialized_and_dispatched_after_their_init() {
+    big_stack(|| {
+        let (_f, mut c) = ready();
+        yes(
+            &mut c,
+            "var made = [['Event', Event], ['hTmLeVeNtS', Event], ['events', Event], ['CustomEvent', CustomEvent], \
+              ['UIEvents', UIEvent], ['MouseEvents', MouseEvent], ['KeyboardEvent', KeyboardEvent], \
+              ['FocusEvent', FocusEvent], ['HashChangeEvent', HashChangeEvent]]; \
+             made.every(([name, C]) => { \
+                 const e = document.createEvent(name); \
+                 return Object.getPrototypeOf(e) === C.prototype && e.type === '' && !e.bubbles && !e.isTrusted; \
+             })",
+        );
+        assert!(thrown(&mut c, "document.createEvent()").contains("1 argument required"));
+        assert!(
+            thrown(&mut c, "document.createEvent('PointerEvent')").contains("NotSupportedError")
+        );
+        assert!(
+            thrown(&mut c, "Document.prototype.createEvent.call({}, 'Event')")
+                .contains("Illegal invocation")
+        );
+        yes(
+            &mut c,
+            "var btn = document.getElementById('btn'), seen = []; \
+             document.body.addEventListener('go', e => seen.push(e.type, e.detail, e.eventPhase)); \
+             var e = document.createEvent('CustomEvent'), early = ''; \
+             try { btn.dispatchEvent(e) } catch (x) { early = x.name } \
+             e.initCustomEvent('go', true, true, 7); \
+             early === 'InvalidStateError' && btn.dispatchEvent(e) && seen.join() === 'go,7,3'",
+        );
+        yes(
+            &mut c,
+            "var m = document.createEvent('MouseEvent'); \
+             m.initMouseEvent('click', true, false, window, 2, 10, 20, 30, 40, true, false, true, false, 1, btn); \
+             [m.type, m.bubbles, m.cancelable, m.view === window, m.detail, m.screenX, m.screenY, m.clientX, \
+              m.clientY, m.pageX, m.ctrlKey, m.altKey, m.shiftKey, m.metaKey, m.button, m.relatedTarget === btn].join() \
+             === 'click,true,false,true,2,10,20,30,40,30,true,false,true,false,1,true'",
+        );
+        yes(
+            &mut c,
+            "var k = document.createEvent('KeyboardEvent'); \
+             k.initKeyboardEvent('keydown', true, true, null, 'a', 1, false, true); \
+             var u = new UIEvent('x'); u.initUIEvent('y', false, true, null, 5); \
+             [k.type, k.key, k.location, k.ctrlKey, k.altKey, k.view, u.type, u.detail, u.cancelable].join() \
+             === 'keydown,a,1,false,true,,y,5,true'",
+        );
+        // Nothing changes while it is dispatched.
+        yes(
+            &mut c,
+            "var late = document.createEvent('CustomEvent'); late.initCustomEvent('late', false, false, 1); \
+             btn.addEventListener('late', e => e.initCustomEvent('other', true, true, 2)); \
+             btn.dispatchEvent(late); late.type === 'late' && late.detail === 1",
+        );
+        assert!(thrown(&mut c, "k.initMouseEvent('x')").contains("not a callable"));
+        assert!(
+            thrown(&mut c, "MouseEvent.prototype.initMouseEvent.call(k, 'x')")
+                .contains("Illegal invocation")
+        );
+    });
+}

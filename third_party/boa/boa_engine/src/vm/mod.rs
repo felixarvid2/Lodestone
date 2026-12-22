@@ -263,6 +263,33 @@ impl Stack {
         self.stack[index] = function;
     }
 
+    /// The `this` value at the top of the stack according to the calling convention.
+    #[track_caller]
+    pub(crate) fn calling_convention_get_this(&self, argument_count: usize) -> &JsValue {
+        &self.stack[self.stack.len() - 2 - argument_count]
+    }
+
+    /// One of the arguments at the top of the stack, `undefined` when there are fewer.
+    #[track_caller]
+    pub(crate) fn calling_convention_get_argument(
+        &self,
+        argument_count: usize,
+        index: usize,
+    ) -> JsValue {
+        if index < argument_count {
+            self.stack[self.stack.len() - argument_count + index].clone()
+        } else {
+            JsValue::undefined()
+        }
+    }
+
+    /// Remove the first of the arguments at the top of the stack, if there is one.
+    pub(crate) fn calling_convention_remove_first_argument(&mut self, argument_count: usize) {
+        if argument_count > 0 {
+            self.stack.remove(self.stack.len() - argument_count);
+        }
+    }
+
     /// Insert the function arguments at the top of the stack according to the calling convention.
     /// This will insert the given values at the position of the function arguments.
     pub(crate) fn calling_convention_insert_arguments(
@@ -985,6 +1012,17 @@ impl Context {
         CompletionRecord::Throw(JsError::from_native(JsNativeError::error()))
     }
 
+    /// [`run`](Self::run) for native code that enters the VM other than through
+    /// [`JsObject::call`](crate::object::JsObject::call), which counts itself.
+    ///
+    /// Lodestone patch: these were not counted, so they had no limit but that on frames.
+    pub(crate) fn run_nested(&mut self) -> CompletionRecord {
+        self.vm.host_call_depth += 1;
+        let result = self.run();
+        self.vm.host_call_depth -= 1;
+        result
+    }
+
     pub(crate) fn run(&mut self) -> CompletionRecord {
         while let Some(byte) = self
             .vm
@@ -1020,8 +1058,10 @@ impl Context {
         // `host_call_depth` accounts for nested host calls that re-enter the VM by invoking
         // `Context::run()` recursively (for example, accessor calls).
         // Subtract 1 to exclude the dummy frame at index 0.
-        let recursion_depth = (self.vm.frames.len() - 1).saturating_add(self.vm.host_call_depth);
-        if self.vm.runtime_limits.recursion_limit() <= recursion_depth {
+        // Lodestone patch: a limit of its own, not the sum of both.
+        if self.vm.runtime_limits.recursion_limit() < self.vm.frames.len()
+            || self.vm.runtime_limits.native_recursion_limit() <= self.vm.host_call_depth
+        {
             return Err(RuntimeLimitError::Recursion.into());
         }
         // Must throw if the stack size exceeds the defined maximum length.

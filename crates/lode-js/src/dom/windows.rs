@@ -4,8 +4,10 @@
 //! Every window runs in a context of its own, and no object crosses contexts. Another window is
 //! a *stub*: a frozen object with a `null` prototype that holds only the host's id of that window
 //! and has only the members a cross-origin window has in a browser that script can use here:
-//! `postMessage`, `parent`, `top`, `self`, `window`, `frames`, `length` and `closed`. Anything
-//! else reads as `undefined` (a browser throws `SecurityError` for a cross-origin window, and
+//! `postMessage`, `parent`, `top`, `self`, `window`, `frames`, `length`, `closed` and a
+//! `location`. A window of this document's own origin lets it be read (strings, no object of the
+//! other context); every other throws `SecurityError`. Setting it navigates the frame of an
+//! `iframe` of this document, and no other window. Anything else reads as `undefined` (a browser throws `SecurityError` for a cross-origin window, and
 //! gives a same-origin one in full: neither is offered). Stubs are cached per id, so
 //! `event.source === iframe.contentWindow` holds.
 //!
@@ -15,7 +17,7 @@
 //! check at delivery, and the delivery itself as a task of the target's own event loop (the host
 //! dispatches a `message` [`HostEvent`](super::HostEvent) with a [`MessageEventInit`]).
 
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, ops::Range, rc::Rc};
 
 use boa_engine::{
     Context, JsObject, JsResult, JsString, JsValue, NativeFunction, js_string,
@@ -23,7 +25,7 @@ use boa_engine::{
     property::{Attribute, PropertyDescriptor},
 };
 use lode_dom::NodeId;
-use url::Url;
+use url::{Position, Url};
 
 use super::{Builder, Shared, events, getter, navigation::state::HistoryState};
 
@@ -143,6 +145,14 @@ pub trait WindowsHost {
     fn closed(&self, id: WindowId) -> bool;
     /// The window of the frame that the `iframe` element `iframe` of this document shows.
     fn content_window(&self, iframe: NodeId) -> Option<WindowId>;
+    /// The `iframe` element of this document that shows the window `id`.
+    fn frame_of(&self, _id: WindowId) -> Option<NodeId> {
+        None
+    }
+    /// The document URL of the window `id`, when its origin is this window's own.
+    fn url_of(&self, _id: WindowId) -> Option<Url> {
+        None
+    }
     /// Queues `message` for `target`. The host checks `target_origin` against the target's
     /// origin when it delivers, and drops what it cannot deliver.
     fn post(&self, target: WindowId, target_origin: TargetOrigin, message: Message);
@@ -194,6 +204,87 @@ fn stub_getter(
     .to_js_function(ctx.realm())
 }
 
+/// `f(url)` navigates the window `id`.
+fn navigator(id: WindowId) -> NativeFunction {
+    NativeFunction::from_copy_closure(move |_, args, ctx| {
+        let s = events::shared_of(ctx)?;
+        let url = args
+            .first()
+            .ok_or_else(|| super::type_error("a URL is required"))?;
+        let iframe = host_of(&s).and_then(|h| h.frame_of(id));
+        super::navigation::navigate_frame(&s, iframe, url, ctx)
+    })
+}
+
+/// The parts of a window's URL that its `location` has besides `href`.
+const URL_PARTS: [(&str, Range<Position>); 8] = [
+    ("protocol", Position::BeforeScheme..Position::BeforeUsername),
+    ("host", Position::BeforeHost..Position::AfterPort),
+    ("hostname", Position::BeforeHost..Position::AfterHost),
+    ("port", Position::BeforePort..Position::AfterPort),
+    ("pathname", Position::BeforePath..Position::AfterPath),
+    ("search", Position::AfterPath..Position::AfterQuery),
+    ("hash", Position::AfterQuery..Position::AfterFragment),
+    ("origin", Position::BeforeScheme..Position::BeforeScheme),
+];
+
+/// The `location` of the window `id`: a same-origin one can be read, every one can be set.
+fn location_stub(id: WindowId, ctx: &mut Context) -> JsResult<JsObject> {
+    let url = move |ctx: &mut Context| -> JsResult<Url> {
+        let s = events::shared_of(ctx)?;
+        host_of(&s)
+            .and_then(|h| h.url_of(id))
+            .ok_or_else(|| s.exc("SecurityError", "the location of a cross-origin window"))
+    };
+    let read = move || {
+        NativeFunction::from_copy_closure(move |_, _, ctx| {
+            Ok(JsString::from(url(ctx)?.as_str()).into())
+        })
+    };
+    let href = read().to_js_function(ctx.realm());
+    let set = navigator(id).to_js_function(ctx.realm());
+    let parts: Vec<_> = (0..URL_PARTS.len())
+        .map(|i| {
+            let part = NativeFunction::from_copy_closure(move |_, _, ctx| {
+                let url = url(ctx)?;
+                let (name, range) = &URL_PARTS[i];
+                Ok(match *name {
+                    "origin" => JsString::from(url.origin().ascii_serialization()),
+                    // The scheme with its colon, without the slashes after it.
+                    "protocol" => JsString::from(format!("{}:", url.scheme())),
+                    // An empty query or fragment has no `?` or `#` here.
+                    "search" | "hash" if url[range.clone()].len() == 1 => JsString::default(),
+                    _ => JsString::from(&url[range.clone()]),
+                }
+                .into())
+            });
+            (URL_PARTS[i].0, part.to_js_function(ctx.realm()))
+        })
+        .collect();
+    let mut init = ObjectInitializer::new(ctx);
+    init.function(navigator(id), js_string!("replace"), 1);
+    init.function(navigator(id), js_string!("assign"), 1);
+    init.function(read(), js_string!("toString"), 0);
+    init.accessor(
+        js_string!("href"),
+        Some(href),
+        Some(set),
+        Attribute::ENUMERABLE,
+    );
+    for (name, part) in parts {
+        init.accessor(
+            JsString::from(name),
+            Some(part),
+            None,
+            Attribute::ENUMERABLE,
+        );
+    }
+    let object = init.build();
+    object.set_prototype(None);
+    object.set_integrity_level(IntegrityLevel::Frozen, ctx)?;
+    Ok(object)
+}
+
 /// The stub for the window `id`.
 fn stub(id: WindowId, ctx: &mut Context) -> JsResult<JsObject> {
     let post = NativeFunction::from_copy_closure(move |_, args, ctx| post_message(id, args, ctx));
@@ -222,8 +313,21 @@ fn stub(id: WindowId, ctx: &mut Context) -> JsResult<JsObject> {
     let closed = stub_getter(ctx, id, |s, id, _| {
         Ok(host_of(s).is_none_or(|h| h.closed(id)).into())
     });
+    let location = location_stub(id, ctx)?;
+    let set_location = navigator(id).to_js_function(ctx.realm());
+    let get_location = NativeFunction::from_copy_closure_with_captures(
+        |_, _, l, _| Ok(l.clone().into()),
+        location,
+    )
+    .to_js_function(ctx.realm());
     let flags = Attribute::ENUMERABLE;
     let mut init = ObjectInitializer::new(ctx);
+    init.accessor(
+        js_string!("location"),
+        Some(get_location),
+        Some(set_location),
+        flags,
+    );
     init.function(post, js_string!("postMessage"), 1);
     init.accessor(js_string!("parent"), Some(parent), None, flags)
         .accessor(js_string!("top"), Some(top), None, flags)
@@ -281,7 +385,7 @@ fn post_message(target: WindowId, args: &[JsValue], ctx: &mut Context) -> JsResu
 /// Defines an accessor on the global object. A `replaceable` one (WebIDL `[Replaceable]`:
 /// `parent`, `frames`, `length`) becomes a plain data property when script assigns to it, so
 /// that `var frames = 0` in a page script works as in a browser; `top` ignores assignments.
-fn global_getter(
+pub(super) fn global_getter(
     ctx: &mut Context,
     name: &'static str,
     replaceable: bool,
@@ -408,6 +512,11 @@ pub(super) fn iframe_members(b: &mut Builder<'_>) {
         |this, _, _| iframe_attribute(this, "srcdoc"),
         |this, args, ctx| set_iframe_attribute(this, "srcdoc", args, ctx),
     );
+    // A document of another context is never reachable, as for a cross-origin frame.
+    getter(b, "contentDocument", |this, _, _| {
+        super::this_element(this)?;
+        Ok(JsValue::null())
+    });
     getter(b, "contentWindow", |this, _, ctx| {
         let (id, s) = super::this_element(this)?;
         let Some(host) = host_of(&s) else {

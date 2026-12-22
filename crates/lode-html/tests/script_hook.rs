@@ -312,6 +312,7 @@ fn modulepreload_notifications_are_opt_in_and_follow_source_order() {
                 .unwrap_or("script")
                 .to_owned(),
         );
+        None
     });
     assert_eq!(seen, ["a.js", "script", "b.js"]);
 }
@@ -322,6 +323,7 @@ fn the_hook_gets_where_each_script_text_starts() {
         let mut seen = Vec::new();
         lode_html::parse_document_with_script_and_preload_hook(html, ON, &mut |doc, node, at| {
             seen.push((doc.text_content(node), at.map(|s| (s.line, s.column))));
+            None
         });
         seen
     };
@@ -339,4 +341,30 @@ fn the_hook_gets_where_each_script_text_starts() {
             ("c".to_owned(), Some((7, 2))),
         ]
     );
+}
+
+#[test]
+fn text_the_hook_returns_is_parsed_next() {
+    let mut seen = Vec::new();
+    let html = "<!DOCTYPE html><body><script>a</script><p>end</p>\n<script>b</script>";
+    let out =
+        lode_html::parse_document_with_script_and_preload_hook(html, ON, &mut |doc, n, at| {
+            let text = doc.text_content(n);
+            seen.push((text.clone(), at.map(|s| (s.line, s.column))));
+            match text.as_str() {
+                // An open element and a script of its own, whose text goes in before the rest.
+                "a" => Some("<b>one<script>c</script>two".into()),
+                "c" => Some("<i>in</i>".into()),
+                _ => None,
+            }
+        });
+    let doc = out.document;
+    let body = doc.body().unwrap();
+    assert_eq!(doc.text_content(body), "aonecintwoend\nb");
+    let b = doc.child_element(body, "b").unwrap();
+    assert!(doc.child_element(b, "i").is_some() && doc.child_element(b, "p").is_some());
+    let order: Vec<_> = seen.iter().map(|(text, _)| text.as_str()).collect();
+    assert_eq!(order, ["a", "c", "b"]);
+    // The written text does not move the source's own positions.
+    assert_eq!(seen[2].1, Some((2, 9)));
 }

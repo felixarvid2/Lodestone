@@ -155,7 +155,7 @@ fn window_references_are_stubs_with_a_stable_identity() {
             <script>
             const p = parent;
             console.log('frame', p === parent, p === top, p !== window, Object.isFrozen(p),
-                Object.getPrototypeOf(p), p.document, p.location, p.self === p,
+                Object.getPrototypeOf(p), p.document, p.location + "", p.self === p,
                 p.frames === p, p.closed, typeof p.postMessage);
             </script>"#
         ));
@@ -173,7 +173,7 @@ fn window_references_are_stubs_with_a_stable_identity() {
         assert_eq!(
             sorted(console(&events)),
             [
-                "frame true true true true null undefined undefined true true false function",
+                "frame true true true true null undefined https://a.test/page true true false function",
                 "inner true 2 1 true true 0",
                 // The page's script ran before its frames existed.
                 "page true true true 0 null",
@@ -521,14 +521,17 @@ fn a_port_can_transfer_a_second_channel_and_reject_duplicate_lists() {
             r#"<script>
         const a=new MessageChannel(),b=new MessageChannel();
         a.port1.onmessage=e=>{
-            console.log('same',e.ports[0]===e.data.port,e.origin==='');
+            console.log('same',e.ports[0]===e.data.port&&e.ports.length===1,e.origin==='',e.data.bytes.length);
             e.data.port.postMessage(88);
         };
         b.port1.onmessage=e=>{console.log(e.data);b.port1.close()};
         try{a.port2.postMessage(null,[b.port2,b.port2])}catch(e){console.log(e.name)}
         try{a.port2.postMessage(null,[a.port2])}catch(e){console.log(e.name)}
         try{a.port2.postMessage(b.port2)}catch(e){console.log(e.name)}
-        a.port2.postMessage({port:b.port2},{transfer:[b.port2]});
+        const bytes=new Uint8Array(3);
+        try{a.port2.postMessage(null,[bytes.buffer,b.port2,b.port2])}catch(e){console.log(e.name,bytes.length)}
+        a.port2.postMessage({port:b.port2,bytes},{transfer:[bytes.buffer,b.port2]});
+        console.log(bytes.length);
         </script>"#,
             5,
         );
@@ -538,7 +541,9 @@ fn a_port_can_transfer_a_second_channel_and_reject_duplicate_lists() {
                 "DataCloneError",
                 "DataCloneError",
                 "DataCloneError",
-                "same true true",
+                "DataCloneError 3",
+                "0",
+                "same true true 3",
                 "88"
             ],
             "{events:?}"
@@ -615,5 +620,143 @@ fn iframe_src_completes_once_even_on_denial_or_unsupported_content() {
             sorted(console(&events)),
             ["https://a.test/denied true", "https://a.test/unknown true"]
         );
+    });
+}
+
+#[test]
+fn a_page_navigates_its_frames_through_their_location() {
+    big_stack(|| {
+        let mock = page(
+            "<iframe src='https://b.test/one'></iframe><iframe></iframe><iframe src=three></iframe>\
+             <script>const w = i => frames_()[i].contentWindow, frames_ = () => document.querySelectorAll('iframe');\
+             const thrown = f => { try { f(); return 'none' } catch (e) { return e.name } };\
+             onload = () => {\
+               console.log(thrown(() => w(0).location.href), w(0).location.reload, w(0).location === w(0).location,\
+                 thrown(() => w(0).location.replace('javascript:1')), thrown(() => w(0).location.replace('http://')));\
+               w(0).location.replace('https://b.test/lost'); w(0).location.replace('https://b.test/two');\
+               w(1).location.href = 'https://b.test/two?1';\
+               w(2).location = '#there';\
+               console.log(frames_()[0].src);\
+             }</script>",
+        );
+        let body: &[u8] = b"<script>console.log(location.href);\
+            parent.location.href = 'https://b.test/taken'; top.location = 'https://b.test/taken'</script>";
+        for url in [
+            "https://b.test/one",
+            "https://b.test/two",
+            "https://b.test/two?1",
+            "https://b.test/lost",
+            "https://b.test/taken",
+            "https://a.test/three",
+        ] {
+            mock.respond(url, 200, &[HTML], body);
+        }
+        let mut v = view(mock.clone());
+        let events = run_until(&mut v, 6);
+        assert_eq!(errors(&events), [""; 0]);
+        let mut log = console(&events);
+        log.sort();
+        assert_eq!(
+            log,
+            [
+                "SecurityError undefined true SecurityError SyntaxError",
+                "https://a.test/three",
+                "https://b.test/one",
+                "https://b.test/one",
+                "https://b.test/two",
+                "https://b.test/two?1",
+            ]
+        );
+        let urls: Vec<_> = mock.calls().iter().map(|r| r.url.to_string()).collect();
+        assert!(
+            !urls
+                .iter()
+                .any(|u| u.contains("lost") || u.contains("taken")),
+            "{urls:?}"
+        );
+    });
+}
+
+#[test]
+fn the_location_of_a_window_can_be_read_by_its_own_origin_only() {
+    big_stack(|| {
+        let mock = page(
+            "<iframe src='/f?q=1#h'></iframe><iframe src='https://b.test/f'></iframe>\
+             <iframe sandbox=allow-scripts src='/f?s'></iframe><iframe></iframe>\
+             <iframe sandbox srcdoc=x></iframe>\
+             <script>const l = i => document.querySelectorAll('iframe')[i].contentWindow.location;\
+             const thrown = f => { try { return f() } catch (e) { return e.name } };\
+             onload = () => {\
+               const o = l(0);\
+               console.log([o.protocol, o.host, o.hostname, o.port, o.pathname, o.search, o.hash, o.origin,\
+                 new URL(o).href, o + ''].join());\
+               console.log([1, 2, 4].map(i => ['href', 'origin', 'search', 'hash'].map(k => thrown(() => l(i)[k]))\
+                 .concat(thrown(() => l(i) + ''), thrown(() => l(i).toString()))).join());\
+               console.log(l(3) == 'about:blank', l(3).origin, l(3).search === '');\
+               l(0).replace('/f?q=1#other');\
+               setTimeout(() => console.log(l(0).hash), 100);\
+             }</script>",
+        );
+        let body: &[u8] =
+            b"<script>let r; try { r = parent.location.href } catch (e) { r = e.name }\
+            console.log('frame ' + location.href + ' ' + r)</script>";
+        for url in [
+            "https://a.test/f?q=1",
+            "https://a.test/f?s",
+            "https://b.test/f",
+        ] {
+            mock.respond(url, 200, &[HTML], body);
+        }
+        let mut v = view(mock);
+        let events = run_until(&mut v, 7);
+        assert_eq!(errors(&events), [""; 0]);
+        let mut log = console(&events);
+        log.sort();
+        assert_eq!(
+            log,
+            [
+                "#other".to_owned(),
+                ["SecurityError"; 18].join(","),
+                "frame https://a.test/f?q=1 https://a.test/page".to_owned(),
+                "frame https://a.test/f?s SecurityError".to_owned(),
+                "frame https://b.test/f SecurityError".to_owned(),
+                "https:,a.test,a.test,,/f,?q=1,,https://a.test,https://a.test/f?q=1,https://a.test/f?q=1"
+                    .to_owned(),
+                "true null true".to_owned(),
+            ]
+        );
+    });
+}
+
+#[test]
+fn every_form_keeps_its_own_planned_submission() {
+    big_stack(|| {
+        let mock = page(
+            "<iframe name=a></iframe><iframe name=b></iframe>\
+             <form id=f target=a action=/f><input name=q value=1></form>\
+             <form id=g target=b action=/f><input name=q value=2></form>\
+             <script>onload = () => {\
+               const [f, g] = document.forms; f.submit(); f.elements.q.value = 3; f.submit(); g.submit();\
+               history.go(5);\
+             }</script>",
+        );
+        for url in [
+            "https://a.test/f?q=1",
+            "https://a.test/f?q=2",
+            "https://a.test/f?q=3",
+        ] {
+            mock.respond(
+                url,
+                200,
+                &[HTML],
+                b"<script>console.log(location.search)</script>",
+            );
+        }
+        let mut v = view(mock);
+        let events = run_until(&mut v, 2);
+        assert_eq!(errors(&events), [""; 0]);
+        let mut log = console(&events);
+        log.sort();
+        assert_eq!(log, ["?q=2", "?q=3"]);
     });
 }

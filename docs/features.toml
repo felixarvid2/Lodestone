@@ -956,6 +956,11 @@ status = "partial"
 note = "`attachShadow` (open and closed, `delegatesFocus`, manual slot assignment, `clonable`, `serializable`), declarative roots (`<template shadowrootmode>`, `setHTMLUnsafe`, `parseHTMLUnsafe`, `getHTML`), named and default slots with fallback, `slotchange`, `assignedNodes` / `assignedElements` / `assign`, event retargeting and `composedPath`, and `adoptedStyleSheets`. Each tree has its own sheets, with `:host`, `:host()`, `:host-context()`, `::slotted()`, `::part()` and `exportparts`. Layout, painting, input, focus order, selection and find read the flat tree. No scoped custom element registries."
 
 [[category.feature]]
+name = "Element interfaces and legacy page scripts"
+status = "partial"
+note = "An interface for every HTML and SVG element with its plain reflecting attributes, `Symbol.toStringTag` on interface prototypes, `innerText` as rendered, `document.write()` from the script the parser waits for (not in frames, never replacing a loaded document), `a.click()` and `window.open()` (a new view only with user activation, without a handle to it), `createEvent` and the `init*Event` methods, `window.event`, `setAttributeNS`, `createContextualFragment`, `indeterminate`, `label.control`, `RegExp.$1` and `Error.captureStackTrace`. `Intl.DateTimeFormat` knows the IANA time zones. No `document.all`."
+
+[[category.feature]]
 name = "Files and idle work in JavaScript"
 status = "partial"
 note = "Bounded in-memory Blob and File data, FileReader, Response.blob(), Blob and File request bodies for fetch and XMLHttpRequest (1 MiB), idle callbacks after rendering and point queries through the paint hit map. `URL.createObjectURL` / `revokeObjectURL` with one bounded `blob:` store per document: fetch, XMLHttpRequest, images, classic and module scripts, stylesheets, `@font-face` and `FontFace` sources and `<iframe src>` resolve the document's own URLs only (each under its CSP directive with an explicit `blob:` source; a `blob:` frame takes its creator's origin and CSP). Classic dedicated workers accept document-owned blob URLs under worker-src with CSP fallback. Four per view, 64 queued messages and 1 MiB aggregate clone data. No worker transfers, network or module workers, or view navigation to blob URLs."
@@ -983,7 +988,7 @@ note = "Bounded navigation, resource, paint and user timing entries and observer
 [[category.feature]]
 name = "ResizeObserver and IntersectionObserver"
 status = "partial"
-note = "Top-level View updates after layout. Element roots, px and percentage root margins, thresholds, scroll and resize events. Up to 64 active observers and 256 targets per realm."
+note = "Top-level View updates after layout. Element roots, px and percentage root margins, thresholds, scroll and resize events. Up to 1024 active observers and 4096 targets per realm."
 
 [[category.feature]]
 name = "Forms and form controls"

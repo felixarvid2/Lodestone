@@ -26,6 +26,18 @@
         o.configurable = has(d, "configurable") ? !!d.configurable : false;
         return o;
     }
+    // An interface a binding puts on the global names its prototype, as `name_prototypes` in
+    // legacy.rs does for the eager ones.
+    function name(target, key, d) {
+        if (target !== G || !has(d, "value") || typeof d.value !== "function") return;
+        const c = key[0];
+        if (c < "A" || c > "Z") return;
+        const p = own(d.value, "prototype");
+        if (p === undefined || !has(p, "value")) return;
+        const o = p.value;
+        if (typeof o !== "object" || o === null || has(o, P.toStringTag) || !P.isExtensible(o)) return;
+        def(o, P.toStringTag, { __proto__: null, value: key, configurable: true });
+    }
     function current(target, key) {
         const d = own(target, key);
         if (d !== undefined) proto(d, null);
@@ -98,6 +110,7 @@
             done = true;
             exports = result;
             for (let i = 0; i < c; i++) {
+                name(t[i], k[i], d[i]);
                 if (now) { def(t[i], k[i], d[i]); continue; }
                 for (let j = 0; j < n; j++) {
                     if (targets[j] !== t[i] || keys[j] !== k[i]) continue;

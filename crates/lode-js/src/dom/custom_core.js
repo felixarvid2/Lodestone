@@ -20,9 +20,11 @@
     }
     HTMLElement.prototype=H.prototype;
     setProto(HTMLElement,Element);
-    for(const ctor of [HTMLInputElement,HTMLTextAreaElement,HTMLSelectElement,HTMLOptionElement,
-        HTMLButtonElement,HTMLFormElement,HTMLTemplateElement,HTMLScriptElement,HTMLStyleElement,
-        HTMLLinkElement,HTMLIFrameElement,HTMLDialogElement,HTMLCanvasElement])setProto(ctor,HTMLElement);
+    for(const name of Object.getOwnPropertyNames(globalThis)){
+        if(!name.startsWith("HTML"))continue;
+        const ctor=desc(globalThis,name).value;
+        if(ctor&&Object.getPrototypeOf(ctor)===H)setProto(ctor,HTMLElement);
+    }
     def(H.prototype,"constructor",{__proto__:null,value:HTMLElement,configurable:true,writable:true});
     def(globalThis,"HTMLElement",{__proto__:null,value:HTMLElement,writable:true,configurable:true});
 

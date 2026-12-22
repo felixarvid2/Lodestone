@@ -31,7 +31,7 @@ use lode_net::{
 
 use crate::{
     ResourcePolicy,
-    net::{ScriptNet, WakeHub, WorkerPool},
+    net::{POOL_RETRY_DELAY, ScriptNet, SubmitError, WakeHub, WorkerPool},
     referrer,
     script_fetch::valid_url,
     script_loader::{Outcome, Request, TIMEOUT},
@@ -157,6 +157,8 @@ pub(crate) struct Modules {
     entries: HashMap<String, Entry>,
     /// Internal entry key and request URL (different for preload hints).
     queue: VecDeque<(String, String)>,
+    /// When to submit `queue` again after the pool was busy.
+    retry_at: Option<Instant>,
     preloads: Vec<Preload>,
     preload_links: usize,
     in_flight: usize,
@@ -229,6 +231,7 @@ impl Modules {
             resume_cancelled: false,
             entries: HashMap::new(),
             queue: VecDeque::new(),
+            retry_at: None,
             preloads: Vec::new(),
             preload_links: 0,
             in_flight: 0,
@@ -551,11 +554,19 @@ impl Modules {
                 self.dirty = true;
             }
         }
+        if self.retry_at.is_some_and(|at| at <= now) {
+            self.retry_at = None;
+        }
         loop {
-            while self.in_flight < MAX_IN_FLIGHT
+            while self.retry_at.is_none()
+                && self.in_flight < MAX_IN_FLIGHT
                 && let Some((key, url)) = self.queue.pop_front()
             {
-                self.fetch(key, &url);
+                if !self.fetch(&key, &url) {
+                    // Other loads fill the pool's queue: keep the order and try again soon.
+                    self.queue.push_front((key, url));
+                    self.retry_at = Some(now + POOL_RETRY_DELAY);
+                }
             }
             // Scan only when consumed, using the import map at script preparation.
             // Scanning can discover other hints. Avoid recursion for cycles and long chains.
@@ -583,13 +594,16 @@ impl Modules {
         }
     }
 
-    fn fetch(&mut self, key: String, url: &str) {
-        let Some(Entry::Queued(options, hashes)) = self.entries.remove(&key) else {
-            return;
+    /// Starts the queued fetch of `key`. False: the worker pool is busy, it stays queued.
+    fn fetch(&mut self, key: &str, url: &str) -> bool {
+        let Some(Entry::Queued(options, hashes)) = self.entries.get(key) else {
+            return true;
         };
+        let (options, hashes) = (options.clone(), hashes.clone());
+        let key = key.to_owned();
         let (Some(net), Ok(url)) = (&self.net, Url::parse(url)) else {
             self.entries.insert(key, Entry::Failed);
-            return;
+            return true;
         };
         let requested = url.clone();
         let mut req = FetchRequest::new(url, Destination::Script);
@@ -626,24 +640,28 @@ impl Modules {
                 },
             );
             self.received((key, outcome));
-            return;
+            return true;
         }
         let token = CancelToken::new();
         let cancel = token.clone();
         let tx = net.tx.clone();
         let hub = net.hub.clone();
         let sent_key = key.clone();
-        let submitted = net.pool.submit(Box::new(move || {
+        let submitted = net.pool.try_submit(Box::new(move || {
             let outcome = catch_unwind(AssertUnwindSafe(|| request.fetch(req, &cancel)))
                 .unwrap_or(Outcome::Failed);
             if !cancel.is_cancelled() && tx.send((sent_key, outcome)).is_ok() {
                 hub.wake();
             }
         }));
-        if submitted.is_err() {
-            self.entries.insert(key, Entry::Failed);
-            self.dirty = true;
-            return;
+        match submitted {
+            Ok(()) => {}
+            Err(SubmitError::Busy) => return false,
+            Err(_) => {
+                self.entries.insert(key, Entry::Failed);
+                self.dirty = true;
+                return true;
+            }
         }
         self.in_flight += 1;
         self.entries.insert(
@@ -655,6 +673,12 @@ impl Modules {
                 url: requested,
             },
         );
+        true
+    }
+
+    /// When [`Modules::pump`] must run again to submit what the busy pool refused.
+    fn retry_deadline(&self) -> Option<Instant> {
+        self.retry_at.filter(|_| !self.queue.is_empty())
     }
 
     fn received(&mut self, (key, outcome): (String, Outcome)) {
@@ -777,6 +801,7 @@ impl Modules {
                     Entry::Fetching { deadline, .. } => Some(*deadline),
                     _ => None,
                 })
+                .chain(self.retry_deadline())
                 .min();
             let now = Instant::now();
             let got = match (&self.net, fetching) {
@@ -844,6 +869,7 @@ impl Modules {
                 Entry::Fetching { deadline, .. } => Some(*deadline),
                 _ => None,
             })
+            .chain(self.retry_deadline())
             .min()
     }
 
@@ -866,6 +892,7 @@ impl Modules {
         }
         self.preloads.clear();
         self.queue.clear();
+        self.retry_at = None;
         self.in_flight = 0;
         self.ready.clear();
         if let Some(net) = &self.net {

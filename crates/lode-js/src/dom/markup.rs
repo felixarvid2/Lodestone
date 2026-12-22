@@ -6,7 +6,7 @@ mod parser;
 pub(super) mod sanitize;
 mod serialize;
 pub(super) mod xml;
-pub(super) use parser::{inert, install_parser};
+pub(super) use parser::{inert, install_parser, response_document};
 
 use boa_engine::{Context, JsResult, JsString, JsValue, js_string};
 use lode_dom::{Document, NodeData, NodeId};
@@ -70,7 +70,7 @@ fn get_html(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
 /// Convert before borrowing the document. Only the two attribute setters use
 /// Web IDL's LegacyNullToEmptyString. A Trusted Types sink (`sink`, the name the default policy
 /// and the reports see) checks the value first ([`super::trusted::compliant`]).
-fn markup(
+pub(super) fn markup(
     shared: &Shared,
     value: &JsValue,
     setter: bool,
@@ -312,6 +312,74 @@ fn replace(
     Ok(())
 }
 
+/// `Range.createContextualFragment` for the start container `args[0]` and the markup `args[1]`.
+/// Unlike `innerHTML`, the scripts of the fragment run once they are inserted.
+pub(super) fn contextual_fragment(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let [node, value] = args else {
+        return Err(type_error("missing HTML"));
+    };
+    let (_, shared) = this_wrapper(node)?;
+    let input = markup(
+        &shared,
+        value,
+        false,
+        Some("Range createContextualFragment"),
+        ctx,
+    )?;
+    let (id, shared) = this_wrapper(node)?;
+    let fragment = {
+        let mut doc = shared.doc_mut()?;
+        let start = doc.get(id).ok_or_else(|| shared.stale())?;
+        let context = match start.data() {
+            NodeData::Element(_) => Some(id),
+            NodeData::Text(_) | NodeData::Comment(_) | NodeData::ProcessingInstruction { .. } => {
+                start.parent().filter(|&p| doc.element(p).is_some())
+            }
+            _ => None,
+        }
+        .filter(|&n| !(doc.is_html_element(n) && doc.is_element(n, "html")));
+        let options = ParserOptions {
+            scripting: shared.scripting(),
+            keep_shadow_templates: true,
+        };
+        let source = match context {
+            Some(n) => lode_html::parse_fragment_in(&doc, n, &input, options)
+                .ok_or_else(|| shared.stale())?,
+            None => lode_html::parse_fragment_with_options("body", &input, options),
+        }
+        .document;
+        let root = source.document_element().ok_or_else(|| shared.stale())?;
+        let capacity = MAX_DOC_NODES.saturating_sub(doc.live_count() + 1);
+        validate(&shared, &source, root, MAX_TREE_DEPTH, capacity)?;
+        let fragment = doc.create_template_contents();
+        import(&shared, &mut doc, fragment, None, &source, root)?;
+        if shared.scripting() {
+            let mut scripts = shared.scripts.borrow_mut();
+            for n in doc.descendants(fragment) {
+                if doc.is_html_element(n)
+                    && let Some(e) = doc.element(n)
+                    && matches!(e.name.as_str(), "script" | "link")
+                {
+                    scripts.parsed(n, e.name == "link");
+                }
+            }
+        }
+        fragment
+    };
+    super::wrap(&shared, fragment)
+}
+
+/// Replaces the children of the element with trusted markup of the bindings' own.
+pub(super) fn replace_children(this: &JsValue, html: &str) -> JsResult<JsValue> {
+    let (id, shared) = this_target(this)?;
+    replace(&shared, id, Change::Inner, html, None, false)?;
+    Ok(JsValue::undefined())
+}
+
 fn set_html(
     this: &JsValue,
     args: &[JsValue],
@@ -391,14 +459,13 @@ fn adjacent_element(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     this_element(this)?;
     let (position, value) = adjacent_args(args, ctx)?;
     let (id, shared) = this_element(this)?;
-    let child = arg_node(&shared, value, "parameter 2")?;
-    if !read(&shared, child, |d| d.element(child).is_some())? {
-        return Err(type_error("parameter 2 must be an Element"));
-    }
+    this_element(value).map_err(|_| type_error("parameter 2 must be an Element"))?;
     let pos = Position::parse(&shared, &position)?;
     let Some((parent, reference)) = read(&shared, id, |d| pos.target(d, id))? else {
         return Ok(JsValue::null());
     };
+    tree::adopt_element(&shared, value, ctx)?;
+    let child = arg_node(&shared, value, "parameter 2")?;
     tree::pre_insert(&shared, parent, child, reference)?;
     Ok(value.clone())
 }
