@@ -63,8 +63,12 @@ impl HitMap {
             width: 0.0,
             height: 0.0,
         };
+        let mut transparent = 0usize;
         for (item, owner) in self.list.items.iter().zip(&self.owners) {
             match item {
+                DisplayItem::PushLayer { .. } => transparent += 1,
+                DisplayItem::PopLayer => transparent = transparent.saturating_sub(1),
+                _ if transparent != 0 => continue,
                 DisplayItem::PushFixed => {
                     groups.push(now);
                     fixed.push(std::mem::take(&mut clips));

@@ -960,6 +960,25 @@ impl ListBuilder {
         self.hit_owners.push(Some(node));
     }
 
+    // Keep transparent targets in the pointer walk, but not the page reader's
+    // painted targets. These markers live only in the hit list.
+    fn begin_transparent_hits(&mut self) {
+        self.hit_clip(DisplayItem::PushLayer {
+            bounds: Rect::default(),
+            opacity: 0.0,
+        });
+    }
+
+    fn inline_hit(&mut self, rect: Rect, node: lode_dom::NodeId, opacity: f32) {
+        if opacity <= 0.0 {
+            self.begin_transparent_hits();
+        }
+        self.hit_region(rect, CornerRadii::ZERO, node);
+        if opacity <= 0.0 {
+            self.hit_clip(DisplayItem::PopLayer);
+        }
+    }
+
     fn hit_clip(&mut self, item: DisplayItem) {
         if self.record_hits {
             self.hits.push(item);
@@ -2409,6 +2428,7 @@ fn build_lists(
                     // CSS Color 4: opacity does not affect hit testing. Isolate
                     // extents too, so no transparent child expands a parent layer.
                     out.push_layer(0.0);
+                    out.begin_transparent_hits();
                     stack.push(Work::DiscardTransparent(motion.len()));
                 }
                 // A transform or parent perspective that is not invertible (or not finite)
@@ -2738,7 +2758,7 @@ fn build_lists(
                         width: f.width,
                         height: line.height,
                     };
-                    out.hit_region(rect, CornerRadii::ZERO, f.node);
+                    out.inline_hit(rect, f.node, f.opacity);
                 }
                 if f.visible && f.option_selected {
                     push_option_highlight(&mut out, f, line);
@@ -2774,6 +2794,7 @@ fn build_lists(
                     out.items.truncate(start);
                 }
                 motion.truncate(keep);
+                out.hit_clip(DisplayItem::PopLayer);
             }
             Work::EndMotion(node, start, skip, rect) => {
                 let end = out.items.len();
@@ -4283,7 +4304,7 @@ fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment, at
         return;
     }
     if f.hittable {
-        out.hit_region(rect, CornerRadii::ZERO, f.node);
+        out.inline_hit(rect, f.node, f.opacity);
     }
     if opacity <= 0.0 {
         return;
