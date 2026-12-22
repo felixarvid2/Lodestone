@@ -546,10 +546,9 @@ The archived 100 pages, their interactions and the test suites pass as before. S
 could not stop now end at the deadline: long native calls, catastrophic regular expressions and
 allocation loops; `s += s` throws a `RangeError` instead of aborting the process.
 
-**Known losses.** The engine frees rings between host objects while a page lives, but not those
-still reachable when the context is dropped. `Shared::close` in lode-js undoes the ones that hold
-a document (node and `Attr` wrappers, listeners); a page's own host object that listens to itself
-is still left behind.
+**Teardown.** When a context is dropped, the engine lets go of the data of every host object, so
+rings among them go too. It cannot see a wrapper that no script ever got; `Shared::close` in
+lode-js undoes the rings of those.
 
 **Alternatives.** Stay with Boa: slower everywhere, and its patches are ours to carry. An engine
 from scratch: months for the same result. LibJS: code from another browser engine, which the README
