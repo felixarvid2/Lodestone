@@ -17,7 +17,7 @@
 //! ellipsis. Without a definite `height` or `max-height` (an indefinite percentage included)
 //! nothing clamps.
 //!
-//! Not done: the block-ellipsis forms, `line-clamp: <integer> auto`, lines inside tables, flex or
+//! Not done: the block-ellipsis forms, lines inside tables, flex or
 //! grid containers, inline-blocks and floats (they count as no lines and are kept whole when they
 //! come before line N), the legacy flex-like layout of `display: -webkit-box`, vertical writing
 //! modes.

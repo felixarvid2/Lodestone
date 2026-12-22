@@ -92,6 +92,7 @@ mod repaint;
 mod replaced;
 mod scroll;
 mod shape;
+pub use shape::flatten_shape;
 mod sticky;
 mod table;
 mod table_grid;

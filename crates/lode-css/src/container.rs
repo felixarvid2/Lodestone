@@ -60,6 +60,7 @@ pub(crate) struct CqUnits {
 }
 
 pub(crate) struct CqState<'a> {
+    environment: crate::Environment,
     sizes: &'a ContainerSizes,
     /// Whether any sheet has an `@container` rule; if not, nothing here does any work.
     pub(crate) enabled: bool,
@@ -74,9 +75,11 @@ impl<'a> CqState<'a> {
         sizes: &'a ContainerSizes,
         sheets: &[&Stylesheet],
         doc: &lode_dom::Document,
+        environment: crate::Environment,
     ) -> Self {
         let nodes = doc.len();
         CqState {
+            environment,
             sizes,
             enabled: crate::needs_container_pass(doc, sheets),
             stack: Vec::new(),
@@ -222,6 +225,7 @@ impl<'a> CqState<'a> {
         };
         // `inline-size` contains the inline axis only (horizontal writing mode: the width).
         q.matches(ContainerEnv {
+            environment: self.environment,
             width: Some(w),
             height: (c.ty == ContainerType::Size).then_some(h),
             font_size: c.font_size,

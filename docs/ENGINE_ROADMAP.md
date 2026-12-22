@@ -895,7 +895,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   advances to spread it. In `vertical-rl` the annotation is placed to the right of the base.
   Not supported: multi-keyword `block ruby` / `inline ruby`, `inter-character` placement, and
   spreading for a multi-line or multi-fragment annotation (falls back to centring or start).
-- Media size queries evaluate `env()` in length math using the current insets.
+- Media and container size queries evaluate `env()` in length math using the current insets.
+  The same insets reach picture sources, sizes conditions, module preloads and conditional font,
+  palette, property and page rules. Safe-area changes reselect responsive images in the page
+  and frames. Background and gradient positions accept calculated offsets on either edge,
+  including two length units alongside a percentage.
   Substitution shares the prelude and nesting limits. The selected fallback can only
   shrink the token stream.
 - Not supported: `url()` in `border-image-source` and `mask-image`, `@import ... layer()` / `supports()`.
@@ -1363,7 +1367,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `min-height` / `max-height` clamp the grown height (§10.7).
   `shape-outside` and `shape-margin` (CSS Shapes 1 §3, §4): **Implemented** (partial). On a
   float, `shape-outside: none | [<basic-shape> || <shape-box>]` accepts `inset()` (with round),
-  `circle()`, `ellipse()`, `polygon()` (nonzero or evenodd, at most 1024 vertices) and a
+  `circle()`, `ellipse()`, `shape()`, `polygon()` (nonzero or evenodd, at most 1024 vertices) and a
   reference box (`margin-box`, `border-box`, `padding-box`, `content-box`; `margin-box` when
   not given); `shape-margin` is a non-negative length-percentage of the containing block's
   width. The shape is resolved against the reference box, clipped to it and grown by the
@@ -1994,8 +1998,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `text-underline-position` (`auto`, `under`, `left`, `right`, `under left`, `under right`): **Implemented**, both inherited. The decorating
   element's values are used for its underline, also on descendants. A given offset is measured
   from the baseline (from the font's descent with `under`); `auto` is the font's underline
-  position. A side keyword selects the vertical side and combines with `under` in either
-  order. `from-font` remains unsupported. These properties move only the underline in horizontal text and also apply in `::first-letter` rules.
+  position. A side keyword selects the vertical side and combines with `under` or `from-font` in either
+  order. `from-font` uses the face metric for an automatic offset. These properties move only the underline in horizontal text and also apply in `::first-letter` rules.
 - `hanging-punctuation: none | [first || [force-end | allow-end] || last]` (CSS Text 3 §8.2.1):
   **Partial** (see the limits below), inherited. `first` hangs an opening bracket or quote (a listed set of Ps / Pi
   characters and the ASCII quotes) at the start of the block's first line; `last` hangs a closing
@@ -2153,8 +2157,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   <angle>`) and `close`; a `shape()` is capped at 1024 commands and flattened to at most 65 536
   points, with coordinates clamped to 1e7 px. `clip-path` transitions interpolate two `shape()`
   values at the same reference box when the fill rule, command kinds, directions, control counts and
-  reference kinds, and arc `cw`/`large` flags match; otherwise the change is discrete. `shape()` is
-  not accepted in `shape-outside` (invalid there); the geometry box (`border-box` by default,
+  reference kinds, and arc `cw`/`large` flags match; otherwise the change is discrete. `shape-outside`
+  shares this flattener. A move starts a separate contour. The 1024-point polygon limit applies
+  across all contours of a float exclusion. Larger exclusions are empty. The geometry box (`border-box` by default,
   `padding-box`, `content-box`, `margin-box`)
   may come before or after the shape and alone clips to that box. `url()`, `path()`, `rect()`, `xywh()` and
   the SVG boxes `fill-box`, `stroke-box`, `view-box` make the declaration invalid; so does a polygon with
@@ -2528,7 +2533,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `-webkit-box-orient: vertical` (the one use browsers support; a `-webkit-box` is laid out as a
   block, there is no legacy flex-like box layout, `-webkit-box-orient: horizontal` is accepted but
   makes the clamp inert). `line-clamp: auto` uses the last line fitting a definite height or
-  max-height. A flex or grid item can clamp its own block text. Not supported: percentages and the block-ellipsis
+  max-height. An integer with `auto` takes the earlier of the two limits. A flex or grid item can clamp its own block text. Not supported: percentages and the block-ellipsis
   forms (invalid), lines in tables, flex or grid items and inline-blocks (they count as no lines),
   and floats that follow line N in the clamped block's own inline content stay.
 - `text-overflow` (CSS Overflow 3 §5.1, CSS Overflow 4 §4.1): **Implemented** (partial) for the

@@ -148,7 +148,7 @@ pub use restyle::{
     DirtyKind, DirtyRoot, MAX_RESTYLE_ROOTS, RestyleOutcome, changes_form_state, restyle,
     restyle_animated, restyle_animated_with_environment, restyle_with_fonts, roots_from_mutations,
 };
-pub use sizes::{MAX_SIZES_ENTRIES, source_size};
+pub use sizes::{MAX_SIZES_ENTRIES, source_size, source_size_with_environment};
 pub use supports::css_supports;
 pub use text_stroke::{MAX_TEXT_STROKE_WIDTH, PaintOrder, PaintOrderComponent};
 pub use transform::{MAX_TRANSFORM_FUNCTIONS, geometry_transforms};
@@ -2603,8 +2603,7 @@ pub enum TextUnderlineOffset {
     Em(f32),
 }
 
-/// A computed `text-underline-position` (`auto | under | left | right`; `from-font` and the two
-/// keyword combinations such as `under left` are not supported).
+/// A computed `text-underline-position`. The metric and physical side are independent.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum TextUnderlinePosition {
     #[default]
@@ -2619,6 +2618,9 @@ pub enum TextUnderlinePosition {
     Right,
     UnderLeft,
     UnderRight,
+    FromFont,
+    FromFontLeft,
+    FromFontRight,
 }
 
 /// One decoration set by an element, with its colour resolved (`currentcolor` is the colour of
@@ -6029,11 +6031,6 @@ impl Stylesheet {
     /// list and those of all enclosing blocks match). Parents precede their children, so one
     /// pass suffices. An `@container` block counts as applying when its enclosing blocks do:
     /// its own condition depends on the element and is checked by the cascade.
-    pub(crate) fn active_media(&self, viewport: Viewport) -> Vec<bool> {
-        self.active_media_with_env(viewport, &Environment::default())
-    }
-    /// [`Stylesheet::active_media`] with the environment variables `env` that `env()` in the
-    /// media queries resolves against.
     pub(crate) fn active_media_with_env(&self, viewport: Viewport, env: &Environment) -> Vec<bool> {
         let mut active: Vec<bool> = Vec::with_capacity(self.media.len());
         for b in &self.media {
@@ -6072,7 +6069,15 @@ impl Stylesheet {
     /// Page rules whose enclosing media conditions match the screen viewport.
     /// The screen renderer never applies them.
     pub fn matching_page_rules(&self, viewport: Viewport) -> Vec<&PageRule> {
-        let active = self.active_media(viewport);
+        self.matching_page_rules_with_environment(viewport, &Environment::default())
+    }
+    /// Page rules whose enclosing media conditions match the supplied safe area.
+    pub fn matching_page_rules_with_environment(
+        &self,
+        viewport: Viewport,
+        env: &Environment,
+    ) -> Vec<&PageRule> {
+        let active = self.active_media_with_env(viewport, env);
         self.pages
             .iter()
             .filter(|r| {

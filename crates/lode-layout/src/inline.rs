@@ -1595,10 +1595,16 @@ impl<T: TextSystem> InkCache<'_, T> {
                         // Physical right is the transposed top (the over side), physical left
                         // the bottom (the under side): `auto` and `under` stay on the under
                         // side, `left` and `right` pick the physical side.
-                        let side_right = matches!(d.underline_position, P::Right | P::UnderRight);
+                        let side_right = matches!(
+                            d.underline_position,
+                            P::Right | P::UnderRight | P::FromFontRight
+                        );
                         // `under`, `left` and `right` align against the text edge; `auto`
                         // measures a given offset from the baseline.
-                        let edge = d.underline_position != P::Auto;
+                        let edge = !matches!(
+                            d.underline_position,
+                            P::Auto | P::FromFont | P::FromFontLeft | P::FromFontRight
+                        );
                         if side_right {
                             if edge {
                                 baseline - ascent - given.unwrap_or(0.0) - thickness
@@ -1636,7 +1642,10 @@ impl<T: TextSystem> InkCache<'_, T> {
                         // The over side is the right (the transposed top) in both vertical
                         // modes; an underline forced to the right (`right`) is on the over
                         // side, so the overline moves to the under side (the left).
-                        let on_right = !matches!(d.underline_position, P::Right | P::UnderRight);
+                        let on_right = !matches!(
+                            d.underline_position,
+                            P::Right | P::UnderRight | P::FromFontRight
+                        );
                         if on_right {
                             baseline - ascent
                         } else {

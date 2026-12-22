@@ -1272,6 +1272,9 @@ fn text_underline_position_left_and_right_pick_the_side_in_vertical_text() {
             (TextUnderlinePosition::Under, false, true),
             (TextUnderlinePosition::Left, false, true),
             (TextUnderlinePosition::Right, true, false),
+            (TextUnderlinePosition::FromFont, false, true),
+            (TextUnderlinePosition::FromFontLeft, false, true),
+            (TextUnderlinePosition::FromFontRight, true, false),
         ] {
             let (t, c, _) = vertical_text(mode, "ab", |s| {
                 s.text_decorations = vec![deco_with(true, true, false, pos)];
@@ -1291,15 +1294,22 @@ fn text_underline_position_left_and_right_pick_the_side_in_vertical_text() {
             if underline_right {
                 // On the over (right) side of the baseline, at the text's right edge.
                 assert!(u.y > base, "{mode:?} {pos:?}: {u:?}");
-                assert!(
-                    approx(u.y + u.thickness, left + 19.2),
-                    "{mode:?} {pos:?}: {u:?}"
-                );
+                if pos == TextUnderlinePosition::FromFontRight {
+                    assert!(u.y + u.thickness < left + 19.2);
+                } else {
+                    assert!(
+                        approx(u.y + u.thickness, left + 19.2),
+                        "{mode:?} {pos:?}: {u:?}"
+                    );
+                }
             } else {
                 // On the under (left) side; `left` and `under` align with the text's left
                 // edge, `auto` measures from the baseline.
                 assert!(u.y < base, "{mode:?} {pos:?}: {u:?}");
-                if pos != TextUnderlinePosition::Auto {
+                if matches!(
+                    pos,
+                    TextUnderlinePosition::Left | TextUnderlinePosition::Under
+                ) {
                     // `under` and `left` align with the text's left (under) edge.
                     assert!(
                         approx(u.y + u.thickness, left + 1.2),

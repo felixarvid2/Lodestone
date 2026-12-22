@@ -274,6 +274,7 @@ pub(crate) enum Env {
 /// that `em` / `rem` resolve against, and the viewport for viewport units.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct ContainerEnv {
+    pub environment: Environment,
     pub width: Option<f32>,
     pub height: Option<f32>,
     pub font_size: f32,
@@ -303,12 +304,11 @@ impl Env {
             Env::Container(c) => Ctx::new(c.font_size, c.root_font_size, c.viewport),
         }
     }
-    /// The px value of the environment variable `name` (`None`: undefined; container queries
-    /// have no environment variables).
+    /// The px value of the environment variable `name` (`None`: undefined).
     fn env_var(self, name: &str, indices: bool) -> Option<f32> {
         match self {
             Env::Viewport(_, ua) => ua.lookup(name, indices),
-            Env::Container(_) => None,
+            Env::Container(c) => c.environment.lookup(name, indices),
         }
     }
 }
@@ -1409,6 +1409,7 @@ mod tests {
 
     fn cenv(w: Option<f32>, h: Option<f32>) -> ContainerEnv {
         ContainerEnv {
+            environment: Environment::default(),
             width: w,
             height: h,
             font_size: 20.0,
