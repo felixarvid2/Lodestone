@@ -63,6 +63,7 @@
 mod animations;
 mod base_url;
 mod boundary;
+mod boxes;
 mod context;
 mod crossorigin;
 mod csp;
@@ -1084,6 +1085,8 @@ struct Page {
     author: Vec<lode_css::Stylesheet>,
     styles: lode_css::StyledDocument,
     layout: lode_layout::LayoutTree,
+    /// Where the boxes of a node are in `layout`; emptied with every update of it.
+    boxes: boxes::Boxes,
     /// The decoded images of the page's `<img>` elements (see [`images`]).
     images: images::PageImages,
     /// The page's web fonts and the font context they live in (see [`fonts`]); every layout
@@ -4643,6 +4646,7 @@ impl View {
             author,
             styles,
             layout,
+            boxes: boxes::Boxes::default(),
             images,
             fonts,
             sheet_cache,
@@ -5021,6 +5025,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     if page.dirty.is_clean() {
         return;
     }
+    page.boxes = boxes::Boxes::default();
     page.layout_cache.forget_nodes(&page.dirty.take_text());
     let mut blocked = Vec::new();
     let sheets_dirty = page.dirty.sheets_dirty();

@@ -36,7 +36,7 @@ pub(crate) fn pick(
 ) -> Option<Url> {
     let mut first: Option<Url> = None;
     for n in doc.tree_descendants(doc.root()) {
-        if doc.in_template_contents(n) || !doc.is_element(n, "link") {
+        if !doc.is_element(n, "link") || doc.in_template_contents(n) {
             continue;
         }
         let Some(el) = doc.element(n) else { continue };

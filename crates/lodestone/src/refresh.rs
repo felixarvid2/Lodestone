@@ -160,7 +160,7 @@ pub(crate) fn discover(
         return Some(s);
     }
     for n in document.tree_descendants(document.root()) {
-        if document.in_template_contents(n) || !document.is_element(n, "meta") {
+        if !document.is_element(n, "meta") || document.in_template_contents(n) {
             continue;
         }
         let Some(el) = document.element(n) else {
