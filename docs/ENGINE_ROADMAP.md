@@ -947,13 +947,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `lode-shell --system-fonts`; `FontContext::with_system_fonts`). Discovery is `fontique` (fontconfig
   loaded with `dlopen` on Linux, so no build-time library; DirectWrite, Core Text elsewhere). A named
   `font-family` (the entries before the first generic keyword, tried in order) is matched
-  case-insensitively against the system collection by weight and style; width is always normal (there is
-  no `font-stretch`). Generic families keep their bundled faces, and so does a list with no installed
+  case-insensitively against the system collection by weight, style and width
+  (`font-stretch` or `font-width`). Generic families keep their bundled faces, and so does a list with no installed
   name. Faces load lazily and get new `FontId`s from 14 on. Fallback order: requested face, system faces
   matched by name, the DejaVu faces, system faces loaded earlier as script fallbacks, then a new lookup
   through the platform's fallback list for a rough script of the character (regular weight, upright).
-  Caps: 64 system faces, 32 MiB per file, unparsable files skipped (`docs/SECURITY_MODEL.md`). Not done:
-  `font-stretch`, variable-font axes, synthetic bold for system faces, `font-family` names
+  Caps: 64 system faces, 32 MiB per file, unparsable files skipped (`docs/SECURITY_MODEL.md`). Named faces
+  support synthetic bold on static regular faces and variable wght and wdth axes, with explicit
+  variation settings taking priority. Remaining limitations include `font-family` names
   in `font` for system UI keywords, locale-aware fallback. Output with system fonts on depends on the
   machine; tests, reftests and demos use the bundled fonts only.
 - `@font-face` (phase 6 / long-term plan C, part 1): **Implemented** (partial). `lode-css` parses the rule
@@ -1491,8 +1492,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   clipping block stays clipped. Box edges snap to device pixels (see "Pixel snapping of box
   edges" in the paint section).
   Flex and grid items paint atomically like inline blocks at step 7 (Flexbox 1 §4.2, Grid 1 §5.4), in order-modified order, over the block backgrounds of in-flow siblings; a float that is a stacking context (opacity, transform, ...) or positioned paints with the
-  layer 0 boxes, as the spec says; outlines paint with the inline content of their box, not above
-  everything (step 10). A positioned box with
+  layer 0 boxes, as the spec says; flow outlines follow positive layers of their own
+  stacking context (step 10). They remain local across intervening clips and effects, on
+  pseudos and split 3D surfaces, and when 4096 outlines are already pending. A positioned box with
   an integer `z-index`, every `position: fixed` or `sticky` box (CSS Positioned Layout 3) and any box
   with `opacity < 1` start a context (an opacity box that is not
   positioned counts as layer 0; its `z-index` is ignored, like on any non-positioned box). A

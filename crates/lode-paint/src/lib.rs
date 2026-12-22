@@ -1791,6 +1791,9 @@ enum Work<'a> {
     InlineBox(&'a lode_layout::InlineBoxFragment, Point),
     /// The outline ring of an inline element's fragment, after the content of its line.
     InlineOutline(&'a lode_layout::InlineBoxFragment, Point),
+    /// Appendix E step 10, immediately before this context's clip closes.
+    FinishOutlines,
+    FlowOutline(Box<DisplayItem>),
     /// A list marker (inside the box's clip, before its lines).
     Marker(&'a lode_layout::LayoutBox, Point),
     /// A box's outline, painted after its content (and outside its overflow clip). Boxed:
@@ -2356,8 +2359,44 @@ fn build_lists(
             .is_some_and(|r| std::ptr::eq(r, b))
             .then_some(canvas)
     };
+    // Delay ordinary flow outlines until after the positive layers of their
+    // own stacking context. Never transport a ring out of an intervening
+    // overflow clip, transform or effect group. A group's own outline already
+    // follows the group's descendants and stays outside its overflow clip.
+    enum Deferred<'a> {
+        Block(Box<DisplayItem>),
+        Inline(&'a lode_layout::InlineBoxFragment, Point),
+    }
+    let mut outline_scopes = Vec::<(usize, usize, usize)>::new();
+    let mut outlines = Vec::new();
     while let Some(work) = stack.pop() {
+        if matches!(work, Work::FlowOutline(_) | Work::InlineOutline(..))
+            && outlines.len() < MAX_INLINE_OUTLINES
+            && let Some(&(layers, clips, _)) = outline_scopes.last()
+            && layers == out.open.len()
+            && clips == out.clips.len()
+        {
+            match work {
+                Work::FlowOutline(item) => outlines.push(Deferred::Block(item)),
+                Work::InlineOutline(f, at) if f.outline.is_some() => {
+                    outlines.push(Deferred::Inline(f, at))
+                }
+                _ => {}
+            }
+            continue;
+        }
         match work {
+            Work::FinishOutlines => {
+                if let Some((_, _, start)) = outline_scopes.pop() {
+                    for w in outlines.drain(start..) {
+                        match w {
+                            Deferred::Inline(f, at) => push_inline_outline(&mut out, f, at),
+                            Deferred::Block(item) => push_outline_item(&mut out, *item),
+                        }
+                    }
+                }
+            }
+            Work::FlowOutline(item) => push_outline_item(&mut out, *item),
             Work::Pseudo(b, frame, ctx3d, away) => {
                 let acc = ctx3d.filter(|m| m.iter().all(|v| v.is_finite()));
                 let away = match &acc {
@@ -2434,13 +2473,7 @@ fn build_lists(
                 if let Some(p) = projection {
                     out.push_box_transform(p);
                 }
-                let extent = match &*item {
-                    DisplayItem::Border { rect, .. } | DisplayItem::RoundedBorder { rect, .. } => {
-                        Extent::of_rect(*rect)
-                    }
-                    _ => None,
-                };
-                out.push(*item, extent);
+                push_outline_item(&mut out, *item);
                 if projection.is_some() {
                     out.pop_group();
                 }
@@ -2716,6 +2749,8 @@ fn build_lists(
                 let mut zero = entries.split_off(first_zero);
                 let mut below = entries;
                 // Pushed in reverse of the painting order.
+                outline_scopes.push((out.open.len(), out.clips.len(), outlines.len()));
+                stack.push(Work::FinishOutlines);
                 stack.extend(above.drain(..).rev().map(Work::Entry));
                 stack.extend(zero.drain(..).rev().map(Work::Entry));
                 push_flow(&mut stack, b, frame, floats, false);
@@ -3080,7 +3115,11 @@ fn paint_head<'a>(
         && phase != Phase::Block
         && let Some(item) = outline_item(&b.style, rect)
     {
-        stack.push(Work::Outline(Box::new(item), outline_projection));
+        if phase == Phase::Inline {
+            stack.push(Work::FlowOutline(Box::new(item)));
+        } else {
+            stack.push(Work::Outline(Box::new(item), outline_projection));
+        }
     }
     if b.style.overflow_x.clips() || b.style.overflow_y.clips() {
         push_overflow_clip(out, stack, &overflow_clip(b, &dims));
@@ -4266,14 +4305,18 @@ fn push_inline_outline(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment
     let color = fade(o.color, opacity);
     if let Some(item) = outline_ring(o.width, o.offset, o.style, color, &o.radius, frect) {
         out.inline_outlines += 1;
-        let extent = match &item {
-            DisplayItem::Border { rect, .. } | DisplayItem::RoundedBorder { rect, .. } => {
-                Extent::of_rect(*rect)
-            }
-            _ => None,
-        };
-        out.push(item, extent);
+        push_outline_item(out, item);
     }
+}
+
+fn push_outline_item(out: &mut ListBuilder, item: DisplayItem) {
+    let extent = match &item {
+        DisplayItem::Border { rect, .. } | DisplayItem::RoundedBorder { rect, .. } => {
+            Extent::of_rect(*rect)
+        }
+        _ => None,
+    };
+    out.push(item, extent);
 }
 
 /// Maximum resolved stops across inline gradient layers in a display list. A

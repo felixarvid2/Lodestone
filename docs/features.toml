@@ -356,8 +356,8 @@ note = "Laid out in flow, moved at the current scroll offset within the viewport
 
 [[category.feature]]
 name = "`z-index` and stacking contexts"
-status = "partial"
-note = "CSS 2.1 Appendix E paint order for positioned boxes (relative, absolute and fixed) and `opacity < 1` contexts (layer 0); z-index is `auto | <integer>` (clamped to i32), ignored on non-positioned boxes, ties in document tree order (also for absolute boxes, which layout places after their in-flow siblings; positioned `::before`/`::after` included); `position: fixed`/`sticky`, `transform` and `filter` always create a stacking context, as does `will-change` naming a property that would create one (`opacity`, `transform`, `perspective`, `filter`, `backdrop-filter`, `clip-path`, `mask`, `mix-blend-mode`, `isolation`, `z-index`, `position`, `contain`). Flex and grid items with an integer `z-index` create a context even when static (Flexbox 4.3, Grid 9.5). Not supported: outlines above everything (step 10). Floats paint in their own step 5 (above in-flow block backgrounds, below inline content), as do atomic inline boxes in step 7; flex and grid items paint atomically like inline blocks in step 7 (Flexbox 4.2, Grid 5.4), in `order`-modified order; a block hoisted out of a positioned inline element joins that element's layer"
+status = "supported"
+note = "CSS 2.1 Appendix E paint order for positioned boxes (relative, absolute and fixed) and `opacity < 1` contexts (layer 0); z-index is `auto | <integer>` (clamped to i32), ignored on non-positioned boxes, ties in document tree order (also for absolute boxes, which layout places after their in-flow siblings; positioned `::before`/`::after` included); `position: fixed`/`sticky`, `transform` and `filter` always create a stacking context, as does `will-change` naming a property that would create one (`opacity`, `transform`, `perspective`, `filter`, `backdrop-filter`, `clip-path`, `mask`, `mix-blend-mode`, `isolation`, `z-index`, `position`, `contain`). Flex and grid items with an integer `z-index` create a context even when static (Flexbox 4.3, Grid 9.5). In-flow outlines paint after positive layers (step 10) within their own context. Rings stay local across clip and effect boundaries, on split 3D surfaces and pseudos, and when 4096 rings are already pending. Floats paint in their own step 5 (above in-flow block backgrounds, below inline content), as do atomic inline boxes in step 7; flex and grid items paint atomically like inline blocks in step 7 (Flexbox 4.2, Grid 5.4), in `order`-modified order; a block hoisted out of a positioned inline element joins that element's layer"
 demo = "layout"
 
 [[category.feature]]
@@ -455,8 +455,8 @@ demo = "text"
 
 [[category.feature]]
 name = "System fonts (opt-in)"
-status = "partial"
-note = "Off by default (`EngineConfig::system_fonts`, `lode-shell --system-fonts`); on, a named `font-family` is matched against the OS fonts (fontique) by name, weight and style, loaded lazily, with fallback order requested, matched system faces, bundled faces, then the platform's script fallback; generic families keep the bundled faces; at most 64 system faces and 32 MiB per file, unparsable files skipped; no `font-stretch`, variable axes or synthetic bold (`@font-face` is separate); output then depends on the machine"
+status = "supported"
+note = "Off by default (`EngineConfig::system_fonts`, `lode-shell --system-fonts`); on, a named `font-family` is matched against the OS fonts (fontique) by name, weight, style and width, loaded lazily, with fallback order requested, matched system faces, bundled faces, then the platform's script fallback; generic families keep the bundled faces; at most 64 system faces and 32 MiB per file, unparsable files skipped; `font-stretch` / `font-width`, implicit wght and wdth axes with explicit variation overrides and synthetic bold for regular static named faces (`@font-face` is separate); output then depends on the machine"
 
 [[category.feature]]
 name = "Font fallback across the bundled faces"
