@@ -135,7 +135,9 @@ def completed_task(before, after, reported="", forced="", lane=None, lanes=()):
     pending = tasks(before, OPEN_TASK)
     remaining = tasks(after, OPEN_TASK)
     checked = tasks(after, DONE_TASK) - tasks(before, DONE_TASK)
-    if pending:
+    # Reserved, claimed and blocked tasks stay open for others: with nothing else left, the queue
+    # is empty (decide picks no task then either).
+    if any(True for _ in eligible_tasks(before)):
         # A split ticks the original and the first subtask. Keep the original key so
         # failures and escalations are attributed to the same task across attempts.
         removed = pending - remaining
@@ -147,7 +149,9 @@ def completed_task(before, after, reported="", forced="", lane=None, lanes=()):
         if not forced and not in_lane(task, lane, lanes):
             raise ValueError("The completed task belongs to another agent's lane; take only the chosen task.")
     else:
-        # PROMPT.md allows seeding a completely empty queue from the roadmap.
+        # PROMPT.md allows seeding an empty queue from the roadmap.
+        if not pending <= remaining:
+            raise ValueError("Leave reserved and blocked tasks unchanged.")
         if len(checked) != 1:
             raise ValueError("Tick one new task when replenishing an empty queue.")
         task = next(iter(checked))

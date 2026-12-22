@@ -268,6 +268,16 @@ class CompletionTest(unittest.TestCase):
             with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "reserved"):
                 choose.completed_task(before, before.replace("[ ]", "[x]", 1))
 
+    def test_refill_when_only_reserved_tasks_are_open(self):
+        for mark in choose.SKIP_MARKERS:
+            before = f"- [x] Old\n- [ ] {mark} Ferrite"
+            after = before + "\n- [x] New\n- [ ] Later"
+            self.assertEqual(choose.completed_task(before, after), "New")
+            self.assertEqual(choose.decide(before, [], True, 3), ("deepseek", ""))
+            for bad in (after.replace("[ ] " + mark, "[x] " + mark), "- [x] Old\n- [x] New"):
+                with self.assertRaises(ValueError):
+                    choose.completed_task(before, bad)
+
     def test_roadmap_refill(self):
         self.assertEqual(choose.completed_task("- [x] Old", "- [x] Old\n- [x] New\n- [ ] Later"), "New")
 
