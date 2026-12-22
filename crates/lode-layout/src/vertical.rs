@@ -52,7 +52,7 @@
 //! `text-emphasis` marks are
 //! upright beside the characters, on the right unless `text-emphasis-position` says `left`
 //! (`over` / `under` apply to horizontal text only). Clamps and overflow markers
-//! are placed before transposition. `::first-line`, `initial-letter`, `unicode-bidi`, `position: relative` on
+//! are placed before transposition. `::first-line`, `initial-letter`, `position: relative` on
 //! inline content, selection and find highlights (which stay horizontal) are not supported in
 //! vertical inline content: the subtree is then laid out horizontally, as before.
 //!
@@ -74,7 +74,7 @@
 //!
 //! Not supported (the box is then laid out as a horizontal one, as before): tables,
 //! flex, grid, multicol, list items, replaced boxes, out-of-flow, positioned, transformed or
-//! size-contained boxes, intrinsic size keywords, `direction: rtl`, a mixed writing mode in the
+//! size-contained boxes, intrinsic size keywords, a mixed writing mode in the
 //! subtree (a vertical box of the other vertical mode included), an orthogonal (horizontal) child
 //! that floats, a vertical box laid out as a flex or grid item, float or `inline-block` in a
 //! horizontal parent, a vertical `<html>` root, a vertical box beside floats, and more than
@@ -91,7 +91,7 @@ use std::collections::HashMap;
 use lode_css::{
     BoxSizing, ComputedStyle, ContainerType, ContentVisibility, Direction, Display, Edges, Float,
     InitialLetter, LengthPercentage, LengthPercentageAuto, Position, SharedStyle, SizeKeyword,
-    TextOrientation, TextOverflow, UnicodeBidi, WritingMode,
+    TextOrientation, TextOverflow, WritingMode,
 };
 use lode_dom::{Document, NodeData};
 use lode_text::ShapedGlyph;
@@ -160,9 +160,7 @@ struct Budget {
 /// physical axes, see [`Mapper::map_line`]).
 fn inline_style_ok(s: &ComputedStyle, mode: WritingMode) -> bool {
     s.writing_mode == mode
-        && s.direction == Direction::Ltr
         && s.position == Position::Static
-        && s.unicode_bidi == UnicodeBidi::Normal
         && s.initial_letter == InitialLetter::Normal
         && s.transform.is_empty()
         && s.filter.is_empty()
@@ -241,7 +239,6 @@ fn eligible_atomic(
     let plain = b.kind == BoxKind::InlineBlock
         && s.display == Display::InlineBlock
         && (s.writing_mode == mode || s.writing_mode == WritingMode::HorizontalTb)
-        && s.direction == Direction::Ltr
         && s.position == Position::Static
         && s.float == Float::None
         && s.column_span == lode_css::ColumnSpan::None
@@ -311,7 +308,6 @@ fn eligible(
         && (matches!(s.display, Display::Block | Display::FlowRoot)
             || b.kind == BoxKind::AnonymousBlock && s.display == Display::Inline)
         && (s.writing_mode == mode || s.writing_mode == WritingMode::HorizontalTb)
-        && s.direction == Direction::Ltr
         && s.position == Position::Static
         && (s.float == Float::None || s.writing_mode != WritingMode::HorizontalTb)
         && s.column_span == lode_css::ColumnSpan::None
@@ -1117,7 +1113,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             x: 0.0,
             width: available,
             height: Some(cb.width),
-            rtl: false,
+            rtl: b.style.direction == Direction::Rtl,
             trim_start: false,
             trim_end: false,
         };

@@ -143,6 +143,7 @@ pub(crate) enum Prop {
     Bottom,
     Left,
     OverflowX,
+    OverflowAnchor,
     OverflowClipMargin,
     OverflowY,
     TextTransform,
@@ -444,6 +445,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::Bottom,
     Prop::Left,
     Prop::OverflowX,
+    Prop::OverflowAnchor,
     Prop::OverflowClipMargin,
     Prop::OverflowY,
     Prop::TextTransform,
@@ -1154,6 +1156,7 @@ pub(crate) enum Value {
     ZIndex(Option<i32>),
     Overflow(Overflow),
     /// `overflow-clip-margin`: the visual box and a non-negative length.
+    OverflowAnchor(bool),
     OverflowClipMargin(OverflowClipBox, Lp),
     TextTransform(TextTransform, TextTransformExtra),
     /// `box-shadow`: empty for `none`, at most [`MAX_BOX_SHADOWS`] entries.
@@ -2743,6 +2746,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "bottom" => vec![Prop::Bottom],
         "left" => vec![Prop::Left],
         "overflow" => vec![Prop::OverflowX, Prop::OverflowY],
+        "overflow-anchor" => vec![Prop::OverflowAnchor],
         "overflow-clip-margin" => vec![Prop::OverflowClipMargin],
         "overflow-x" => vec![Prop::OverflowX],
         "overflow-y" => vec![Prop::OverflowY],
@@ -7531,6 +7535,15 @@ fn parse_specified(
             spec(out, Prop::GridColumnStart, Value::GridLine(cs));
             spec(out, Prop::GridRowEnd, Value::GridLine(re));
             spec(out, Prop::GridColumnEnd, Value::GridLine(ce));
+        }
+        "overflow-anchor" => {
+            let [t] = toks else { return None };
+            let active = match kw(t).as_deref()? {
+                "auto" => true,
+                "none" => false,
+                _ => return None,
+            };
+            spec(out, Prop::OverflowAnchor, Value::OverflowAnchor(active));
         }
         "overflow-clip-margin" => {
             let (b, l) = parse_overflow_clip_margin(toks)?;

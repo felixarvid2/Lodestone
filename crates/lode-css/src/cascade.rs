@@ -3962,6 +3962,11 @@ fn compute_element_into(
         axis(Prop::OverflowX, parent.overflow_x),
         axis(Prop::OverflowY, parent.overflow_y),
     );
+    s.overflow_anchor = match act(cascaded, Prop::OverflowAnchor) {
+        Act::Inherit => parent.overflow_anchor,
+        Act::Value(Value::OverflowAnchor(v)) => *v,
+        Act::Initial | Act::Value(_) => true,
+    };
     (s.overflow_clip_box, s.overflow_clip_margin) = match act(cascaded, Prop::OverflowClipMargin) {
         Act::Inherit => (parent.overflow_clip_box, parent.overflow_clip_margin),
         Act::Value(Value::OverflowClipMargin(b, l)) => {
