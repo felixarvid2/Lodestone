@@ -93,9 +93,10 @@ of M5.
   are queued once each, those in view first, and drawn as each comes back; until then they show
   the background. A scroll drops the queued tiles it left behind, so a fast scroll does not
   rasterize the pages it passed. Once the page has scrolled, the tiles of the next viewport in
-  the direction it moved are queued after those (`PREFETCH_AHEAD`), and a tile that comes back
-  for anything but the frame shown is uploaded without drawing a frame for it (a window would
-  present the same frame again and wait a display frame for it).
+  the direction it moved are queued after those (`PREFETCH_AHEAD`), up to the scroll limit.
+  This skips live layers, which keep one offset per place. The thread drops late results for a
+  previous live offset or a previous viewport size before upload. Other tiles outside the frame
+  are uploaded without redrawing the window or waiting another display frame.
 - **When the compositor may scroll**: `PaintSnapshot::scroll_limit` is `Some(max)` when a wheel
   outside the page's scrollable boxes can only scroll the page. That means no script listener that
   may cancel `wheel` (see below), no box the user can scroll or `<iframe>` that the compositor
