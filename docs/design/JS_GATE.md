@@ -1350,7 +1350,8 @@ already queued), in `<img>` and in CSS images, in classic and module scripts
 `<iframe src>` of the document that created them, each under its CSP directive with an
 explicit `blob:` source (see "`blob:` URLs" in `docs/SECURITY_MODEL.md`). Downloads and
 navigation of the view refuse them. Classic dedicated workers resolve them
-through the same store under the worker CSP fallback chain. See
+through the same store under the worker CSP fallback chain, and also run same-origin
+network scripts, with `fetch`, timers, ports and `importScripts`. See
 [Dedicated workers](DEDICATED_WORKERS.md) for admission, scheduling and quotas. Other documents, including same-origin frames, do not see a
 document's URLs; a frame's loads use the frame's own store. An image decoded from the document's own store is origin-clean for a canvas of that
 document, also after the URL is revoked.
@@ -1592,7 +1593,7 @@ uses the existing window task pump.
 
 gzip, deflate and deflate-raw transform streams use flate2. The secure context gate considers
 each window ancestor. SubtleCrypto uses ring for SHA-1/256/384/512, HMAC (raw and symmetric
-JWK keys), PBKDF2 and AES-GCM. AES accepts 128- and 256-bit raw keys, 96-bit IVs, additional
+JWK keys), PBKDF2, HKDF and AES-GCM. AES accepts 128- and 256-bit raw keys, 96-bit IVs, additional
 authenticated data and a 128-bit tag. Other tag lengths are rejected. Numeric key lengths
 and derived outputs use whole bytes. PBKDF2 runs synchronously under its work cap.
 The binding reads each JWK member once and checks a bounded copy of `key_ops`.
@@ -1871,11 +1872,15 @@ through captured bindings.
 
 ### Documents, language, media and controls
 
-The lazy Intl subset uses embedded English formatting, deterministic comparisons and Unicode
-segmentation. It canonicalizes a subset of language tags and supports English with en-US as
-the fallback and UTC as the only time zone. Date and number formatting, numeric collation
-and English plural rules run on captured intrinsics. Formatters retain their own bound
-functions. Full ICU tailoring, other calendars and time zones are outside this subset.
+`Intl` (`web/intl/`) knows the 573 locales of CLDR 48.2. `intl.js` reads the options, and
+`number.rs`, `date.rs` and `collate.rs` format and compare. `tools/intl_locales.py` packs what
+they need of CLDR into `locales.bin` (1.4 MiB, one deflate stream per language); a page unpacks
+only the languages it names, and a context keeps six. The defaults stay `en-US` and UTC whatever
+the machine's are, so a page does not learn them. The choice of a date pattern, compact and
+currency patterns, plural rules and ranges follow ICU's algorithms as documented, and
+`tests/intl/expected.txt` is V8's output with the same data for 39 locales. Not supported:
+calendars other than the Gregorian (Thai and Persian dates have its years), the order of Chinese
+characters by reading, collation types such as `phonebk`, and `DurationFormat`.
 
 XPath supports HTML case folding, predicates, axes, scalar
 expressions, namespace resolvers and all ten result kinds. There are no variables or namespace

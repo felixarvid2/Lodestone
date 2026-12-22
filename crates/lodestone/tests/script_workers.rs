@@ -1,7 +1,15 @@
 //! Worker admission and delivery through the page, with the same mock
 //! transport and event loop as the module tests.
 use super::script_modules::{big_stack, console, errors, page, run, start};
-use std::time::{Duration, Instant};
+use lode_net::MockFetcher;
+use lodestone::{CancelToken, FetchError, FetchRequest, FetchResponse, Fetcher};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
 fn check(source: &str, policy: &str, expected: &[&str]) {
     let html = format!(
@@ -46,7 +54,7 @@ fn dedicated_clone_fifo_isolation_and_close() {
             "",
             &[
                 "created",
-                "undefined,undefined,undefined,undefined,undefined,undefined,undefined,true,https://a.test",
+                "undefined,undefined,function,function,undefined,undefined,object,true,https://a.test",
                 "1",
                 "2",
             ],
@@ -147,7 +155,7 @@ fn reservations_overflow_and_termination_before_startup() {
 #[test]
 fn a_worker_that_cannot_load_gets_an_error_event_and_gives_its_place_back() {
     big_stack(|| {
-        check(
+        let shown = served(
             r#"
         const all=["https://a.test/x.js","/y.js","data:text/javascript,1","blob:https://a.test/no"]
             .map(u=>watch(new Worker(u)));
@@ -159,15 +167,11 @@ fn a_worker_that_cannot_load_gets_an_error_event_and_gives_its_place_back() {
         console.log("made "+all.length);
     "#,
             "",
-            &[
-                "made 4",
-                "Script error.",
-                "Script error.",
-                "Script error.",
-                "Script error.",
-                "done",
-            ],
-        )
+            &[],
+            6,
+        );
+        let error = "error Script error.";
+        assert_eq!(shown, ["made 4", error, error, error, error, "done"]);
     });
 }
 
@@ -208,7 +212,7 @@ fn a_runaway_worker_isolated_from_its_sibling_and_owner() {
         new Worker(url("postMessage(1);close()")).onmessage=done;
     "#,
             "",
-            &["both"],
+            &["both", "script deadline exceeded"],
         )
     });
 }
@@ -410,11 +414,9 @@ fn an_empty_transfer_list_is_the_same_as_none() {
         const w=watch(new Worker(u));
         w.postMessage("a", []);
         w.postMessage("b", {transfer: []});
-        try { w.postMessage("c", [new MessageChannel().port1]); } catch (x) { console.log(x.name); }
     "#,
             "",
             &[
-                "DataCloneError",
                 "a",
                 "a+",
                 "a!",
@@ -464,5 +466,363 @@ fn a_transferred_buffer_moves_to_the_worker_and_back() {
                 "left 0",
             ],
         )
+    });
+}
+
+/// Runs `source` in a page with these files until it has written this many lines.
+fn served(source: &str, policy: &str, files: &[(&str, &str, &str)], lines: usize) -> Vec<String> {
+    let html = format!(
+        r#"<!doctype html><script>
+    function url(code) {{ return URL.createObjectURL(new Blob([code],{{type:"text/javascript"}})); }}
+    function watch(w) {{
+        w.onmessage = e => console.log(typeof e.data === "string" ? e.data : JSON.stringify(e.data));
+        w.onerror = e => {{ e.preventDefault(); console.log("error", e.message); }};
+        return w;
+    }}
+    {source}
+    </script>"#
+    );
+    let mock = page(&html, policy);
+    for (url, kind, body) in files {
+        mock.respond(url, 200, &[("Content-Type", kind)], body.as_bytes());
+    }
+    let mut view = start(mock);
+    let mut events = vec![];
+    let until = Instant::now() + Duration::from_secs(8);
+    while console(&events).len() < lines && Instant::now() < until {
+        view.pump(Instant::now());
+        events.extend(view.drain_events());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(errors(&events), Vec::<&str>::new(), "{source}");
+    console(&events).into_iter().map(Into::into).collect()
+}
+
+const JS: &str = "text/javascript";
+
+#[test]
+fn a_worker_runs_a_script_from_the_network_and_imports_more() {
+    big_stack(|| {
+        let shown = served(
+            r#"watch(new Worker("/w/main.js?1", {name: "helper"}))"#,
+            "",
+            &[
+                (
+                    "https://a.test/w/main.js?1",
+                    JS,
+                    r#"importScripts("one.js", "https://cdn.test/two.js");
+                    postMessage([one, two, name, location.href, location.pathname, String(self),
+                        self instanceof DedicatedWorkerGlobalScope, self instanceof EventTarget]);
+                    try { importScripts("missing.js"); } catch (e) { postMessage(e.name); }
+                    try { importScripts("page.html"); } catch (e) { postMessage(e.name); }
+                    try { importScripts("bad.js"); } catch (e) { postMessage(e.name + e.message); }
+                    try { importScripts("https://cdn.test/bad.js"); } catch (e) { postMessage(e.name); }
+                    close();"#,
+                ),
+                ("https://a.test/w/one.js", JS, "const one = 1"),
+                ("https://cdn.test/two.js", JS, "var two = one + 1"),
+                ("https://a.test/w/page.html", "text/html", "var x = 1"),
+                ("https://a.test/w/bad.js", JS, "throw new RangeError('own')"),
+                (
+                    "https://cdn.test/bad.js",
+                    JS,
+                    "throw new RangeError('secret')",
+                ),
+            ],
+            5,
+        );
+        assert_eq!(
+            shown,
+            [
+                r#"[1,2,"helper","https://a.test/w/main.js?1","/w/main.js","[object DedicatedWorkerGlobalScope]",true,true]"#,
+                "NetworkError",
+                "NetworkError",
+                "RangeErrorown",
+                "NetworkError",
+            ]
+        );
+    });
+}
+
+#[test]
+fn a_worker_script_has_to_be_the_pages_own_javascript_and_allowed() {
+    big_stack(|| {
+        let files = [
+            ("https://a.test/w.js", JS, "postMessage('ran')"),
+            ("https://b.test/w.js", JS, "postMessage('ran')"),
+            ("https://a.test/w.txt", "text/plain", "postMessage('ran')"),
+            (
+                "https://a.test/import.js",
+                JS,
+                "try { importScripts('/w.js'); } catch (e) { postMessage(e.name); }",
+            ),
+            (
+                "https://a.test/fetch.js",
+                JS,
+                "fetch('/w.txt').then(() => postMessage('got'), e => postMessage(e.name))",
+            ),
+        ];
+        let shown = |url: &str, policy: &str| {
+            served(&format!("watch(new Worker('{url}'))"), policy, &files, 1)
+        };
+        assert_eq!(shown("/w.js", ""), ["ran"]);
+        assert_eq!(shown("https://b.test/w.js", ""), ["error Script error."]);
+        assert_eq!(shown("/w.txt", ""), ["error Script error."]);
+        let inline = "script-src 'unsafe-inline'";
+        assert_eq!(shown("/w.js", inline), ["error Script error."]);
+        assert_eq!(
+            shown("/w.js", &format!("{inline}; worker-src 'self'")),
+            ["ran"]
+        );
+        assert_eq!(shown("/w.js", "worker-src blob:"), ["error Script error."]);
+        assert_eq!(shown("/w.js", "child-src 'none'"), ["error Script error."]);
+        // Its imports and requests are under the page's policy too.
+        assert_eq!(
+            shown("/import.js", &format!("{inline}; worker-src 'self'")),
+            ["NetworkError"]
+        );
+        assert_eq!(shown("/fetch.js", "connect-src 'none'"), ["TypeError"]);
+        assert_eq!(shown("/fetch.js", ""), ["got"]);
+        let typed = "require-trusted-types-for 'script'; trusted-types p";
+        let source = "watch(new Worker(trustedTypes.createPolicy('p', {createScriptURL: s => s})
+            .createScriptURL('/import.js')))";
+        assert_eq!(served(source, typed, &files, 1), ["TypeError"]);
+    });
+}
+
+#[test]
+fn a_worker_fetches_through_its_page() {
+    big_stack(|| {
+        let shown = served(
+            r#"watch(new Worker(url(`(async () => {
+                const r = await fetch("https://a.test/data.json");
+                postMessage([r.status, r.headers.get("content-type"), await r.json()]);
+                await fetch("https://b.test/data.json").catch(e => postMessage(e.name));
+                await fetch("https://a.test/data.json", {signal: AbortSignal.abort()})
+                    .catch(e => postMessage(e.name));
+                const c = new AbortController();
+                const late = fetch("https://a.test/data.json", {signal: c.signal});
+                c.abort();
+                await late.catch(e => postMessage(e.name));
+                const x = new XMLHttpRequest();
+                x.open("GET", "https://a.test/data.json");
+                x.responseType = "json";
+                x.onload = () => { postMessage(["xhr", x.status, x.response]); close(); };
+                x.send();
+            })()`)))"#,
+            "",
+            &[
+                (
+                    "https://a.test/data.json",
+                    "application/json",
+                    r#"{"a":[1]}"#,
+                ),
+                ("https://b.test/data.json", "application/json", "{}"),
+            ],
+            5,
+        );
+        assert_eq!(
+            shown,
+            [
+                r#"[200,"application/json",{"a":[1]}]"#,
+                "TypeError",
+                "AbortError",
+                "AbortError",
+                r#"["xhr",200,{"a":[1]}]"#,
+            ]
+        );
+    });
+}
+
+#[test]
+fn timers_run_in_a_worker_and_an_error_does_not_end_it() {
+    big_stack(|| {
+        let shown = served(
+            r#"const w = watch(new Worker(url(`
+                let n = 0;
+                const t = setInterval(() => { postMessage(++n); if (n === 3) clearInterval(t); }, 1);
+                setTimeout(() => { throw new Error("late"); }, 20);
+                setTimeout(() => { postMessage(performance.now() >= 30); close(); postMessage("last"); }, 30);
+                self.onerror = m => { postMessage("saw " + m); };
+                onmessage = () => { throw new Error("handled"); };
+                queueMicrotask(() => postMessage("first"));
+                console.log("from the worker", 1);
+            `)));
+            w.postMessage(0);"#,
+            "",
+            &[],
+            11,
+        );
+        let mut sorted = shown.clone();
+        sorted.sort();
+        assert_eq!(
+            sorted,
+            [
+                "1",
+                "2",
+                "3",
+                "error Error: handled",
+                "error Error: late",
+                "first",
+                "from the worker 1",
+                "last",
+                "saw Error: handled",
+                "saw Error: late",
+                "true",
+            ],
+            "{shown:?}"
+        );
+    });
+}
+
+#[test]
+fn ports_reach_into_a_worker_and_out_of_it() {
+    big_stack(|| {
+        let shown = served(
+            r#"const w = watch(new Worker(url(`
+                onmessage = e => {
+                    const [p] = e.ports;
+                    p.onmessage = m => {
+                        p.postMessage("echo " + m.data);
+                        if (m.ports[0]) m.ports[0].postMessage("nested");
+                    };
+                    const c = new MessageChannel();
+                    c.port1.onmessage = m => { c.port1.postMessage(m.data + 1); };
+                    c.port2.postMessage;
+                    postMessage("made", [c.port2]);
+                    const own = new MessageChannel();
+                    own.port1.onmessage = m => postMessage("inside " + m.data);
+                    own.port2.postMessage(7);
+                };
+            `)));
+            const c = new MessageChannel(), d = new MessageChannel();
+            const say = p => p.onmessage = e => console.log(String(e.data));
+            c.port1.postMessage("early");
+            w.postMessage(0, [c.port2]);
+            say(c.port1); say(d.port1);
+            c.port1.postMessage("late", [d.port2]);
+            w.addEventListener("message", e => {
+                if (e.data !== "made") return;
+                say(e.ports[0]);
+                e.ports[0].postMessage(41);
+            });"#,
+            "",
+            &[],
+            6,
+        );
+        let mut sorted = shown.clone();
+        sorted.sort();
+        assert_eq!(
+            sorted,
+            [
+                "42",
+                "echo early",
+                "echo late",
+                "inside 7",
+                "made",
+                "nested"
+            ],
+            "{shown:?}"
+        );
+    });
+}
+
+#[test]
+fn a_worker_has_no_window() {
+    big_stack(|| {
+        let shown = served(
+            r#"watch(new Worker(url(`
+                const known = new Set(["Object", "Function"]);
+                const found = Object.getOwnPropertyNames(globalThis)
+                    .filter(n => /^(HTML|SVG|CSS|Document|Node|Element|Window|History|Storage|IDB|Range|Shadow|Media|Audio|local|session|indexed|parent|top|frames|open|alert|screen|get[CS])(?!Error)/.test(n)
+                        || /^(document|window|history|cookieStore|caches|customElements|Worker|WebSocket|EventSource|SharedArrayBuffer|Atomics)$/.test(n));
+                postMessage(found);
+                postMessage([typeof URL, typeof TextDecoder, typeof Blob, typeof crypto.subtle, typeof atob,
+                    typeof structuredClone, typeof Intl, typeof Response, typeof AbortController,
+                    typeof MessageChannel, typeof performance.now(), typeof navigator.userAgent,
+                    navigator.onLine, isSecureContext, String(navigator), String(location)]);
+                try { location = "https://b.test/"; } catch {}
+                postMessage(self.constructor.name);
+                close();
+            `)))"#,
+            "",
+            &[],
+            3,
+        );
+        assert_eq!(shown[0], "[]");
+        assert!(
+            shown[1].starts_with(
+                r#"["function","function","function","object","function","function","object","function","function","function","number","string",true,true,"[object WorkerNavigator]","blob:https://a.test/"#
+            ),
+            "{}",
+            shown[1]
+        );
+        assert_eq!(shown[2], "DedicatedWorkerGlobalScope");
+    });
+}
+
+/// Holds `/hang*` until it is cancelled, and counts what it began and what was cancelled.
+struct Hang(Arc<MockFetcher>, AtomicUsize, AtomicUsize);
+
+impl Fetcher for Hang {
+    fn fetch(&self, req: &FetchRequest, cancel: &CancelToken) -> Result<FetchResponse, FetchError> {
+        if !req.url.path().starts_with("/hang") {
+            return self.0.fetch(req, cancel);
+        }
+        self.1.fetch_add(1, Ordering::SeqCst);
+        let until = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < until {
+            if cancel.is_cancelled() {
+                self.2.fetch_add(1, Ordering::SeqCst);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Err(FetchError::Cancelled)
+    }
+}
+
+#[test]
+fn terminating_a_worker_ends_its_requests_and_wakes_it_from_an_import() {
+    big_stack(|| {
+        let html = r#"<script>
+            const url = c => URL.createObjectURL(new Blob([c], {type: "text/javascript"}));
+            const all = ["importScripts('https://a.test/hang1')",
+                "fetch('https://a.test/hang2')"].map(c => new Worker(url(c)));
+            all.push(new Worker("/hang3"));
+            function stop() { for (const w of all) w.terminate(); }
+            function again() {
+                // Every place is free again.
+                for (let i = 0; i < 4; i++) {
+                    const w = new Worker(url("postMessage('ready')"));
+                    w.onmessage = e => console.log(e.data);
+                }
+            }
+        </script>"#;
+        let net = Arc::new(Hang(
+            page(html, ""),
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+        ));
+        let mut view = start(net.clone());
+        let mut events = vec![];
+        let mut pump = |view: &mut lodestone::View,
+                        done: &dyn Fn(&[lodestone::ViewEvent]) -> bool| {
+            let until = Instant::now() + Duration::from_secs(5);
+            while !done(&events) {
+                assert!(Instant::now() < until, "{events:?}");
+                view.pump(Instant::now());
+                events.extend(view.drain_events());
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(errors(&events).is_empty(), "{:?}", errors(&events));
+        };
+        pump(&mut view, &|_| net.1.load(Ordering::SeqCst) == 3);
+        assert!(view.evaluate_script("stop()"));
+        pump(&mut view, &|_| net.2.load(Ordering::SeqCst) == 3);
+        // The threads give their places back on their own time.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(view.evaluate_script("again()"));
+        pump(&mut view, &|events| console(events) == ["ready"; 4]);
     });
 }

@@ -1,28 +1,52 @@
 //! Classic dedicated workers. Every bridge belongs to exactly one document
 //! context and disappears with it. No page object is sent to another thread.
+//!
+//! A worker's context has the bindings of a page over an empty document, less what only windows
+//! have (`workers/scope.js`). What it needs from outside its thread, its page does for it: see
+//! `docs/design/DEDICATED_WORKERS.md`.
 mod pipe;
+mod realm;
 mod runtime;
 use super::{
-    errors::exception, illegal, lazy, navigation::HistoryState, transferables::Transferables,
-    trusted, web,
+    Shared, channels,
+    errors::exception,
+    events, fetch, illegal, lazy, navigation, trusted, web,
+    windows::{Message, host_of},
 };
-use boa_engine::{Context, JsObject, JsResult, JsValue, object::builtins::JsArray};
+use boa_engine::{Context, JsObject, JsResult, JsString, JsValue, object::builtins::JsArray};
 pub use pipe::Budget;
-use pipe::{Packet, Pipe, Slot};
+use pipe::{Item, Moved, Out, Packet, Pipe, Slot};
+use realm::Use;
+pub(super) use realm::{Realm, fetched, progress};
 use std::{
     cell::{Cell, RefCell},
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     rc::Rc,
     sync::Arc,
     time::Duration,
 };
+use url::Url;
 
 const MAX_WORKERS: usize = 4;
+/// UTF-16 units of a worker's name.
+const MAX_NAME: usize = 1024;
 pub(super) struct Messages(pub JsObject);
+
+/// How far a worker is on its way to its script.
+enum Start {
+    /// A URL of the document's own store.
+    Blob(String),
+    /// To be fetched by the next task.
+    Network(Url),
+    Loading,
+    /// The response, or nothing when it failed or may not run.
+    Loaded(Option<fetch::Response>),
+}
 
 struct Route {
     id: u32,
-    start: Option<(String, Slot)>,
+    name: String,
+    start: Option<(Start, Slot)>,
     pipe: Arc<Pipe>,
 }
 
@@ -33,8 +57,9 @@ impl Drop for Route {
 }
 
 enum Delivery {
-    Message(u32, Packet),
+    Out(u32, Out),
     End(u32, bool),
+    Load(u32, Url),
 }
 
 struct Owner {
@@ -43,6 +68,58 @@ struct Owner {
     next: Cell<u32>,
     routes: RefCell<VecDeque<Route>>,
     delivery: RefCell<Option<Delivery>>,
+    /// The page's requests that are for a worker.
+    requests: RefCell<HashMap<u64, (u32, Use)>>,
+    /// The page's ports that a worker holds, with the key of each there.
+    ports: RefCell<HashMap<u64, (u32, u64)>>,
+}
+
+impl Owner {
+    fn pipe(&self, id: u32) -> Option<Arc<Pipe>> {
+        let routes = self.routes.borrow();
+        routes.iter().find(|r| r.id == id).map(|r| r.pipe.clone())
+    }
+
+    /// The worker `id` holds the port `port` of this window as `key`.
+    fn lend(&self, s: &Shared, port: u64, id: u32, key: u64) {
+        self.ports.borrow_mut().insert(port, (id, key));
+        if let Some(h) = host_of(s) {
+            h.start_port(port)
+        }
+    }
+
+    /// Takes back the port that the worker `id` knows as `key`.
+    fn port(&self, id: u32, key: u64) -> Option<u64> {
+        let ports = self.ports.borrow();
+        ports
+            .iter()
+            .find(|(_, v)| **v == (id, key))
+            .map(|(&p, _)| p)
+    }
+
+    /// Ends the requests and closes the ports of a worker that is gone.
+    fn retire(&self, id: u32, ctx: &Context) {
+        let requests: Vec<_> = self
+            .requests
+            .borrow_mut()
+            .extract_if(|_, (worker, _)| *worker == id)
+            .collect();
+        if let Some(host) = fetch::host_of(ctx) {
+            for (request, _) in requests {
+                host.abort(request)
+            }
+        }
+        let ports: Vec<_> = self
+            .ports
+            .borrow_mut()
+            .extract_if(|_, (worker, _)| *worker == id)
+            .collect();
+        if let Some(host) = events::shared_of(ctx).ok().and_then(|s| host_of(&s)) {
+            for (port, _) in ports {
+                host.close_port(port)
+            }
+        }
+    }
 }
 
 fn quota(proto: &JsObject) -> boa_engine::JsError {
@@ -60,9 +137,10 @@ fn start(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
         Some(s) => s,
         None => value.to_string(ctx)?,
     };
+    let name = args.get(1).and_then(JsValue::as_string).unwrap_or_default();
     let proto = web::exception_proto(ctx)?;
-    let limit = super::navigation::MAX_URL_BYTES;
-    if raw.len() > limit {
+    let limit = navigation::MAX_URL_BYTES;
+    if raw.len() > limit || name.len() > MAX_NAME {
         return Err(quota(&proto));
     }
     let url = raw.to_std_string_lossy();
@@ -70,9 +148,14 @@ fn start(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
         return Err(quota(&proto));
     }
     let blob = (url.get(..5)).is_some_and(|s| s.eq_ignore_ascii_case("blob:"));
-    if !blob && super::navigation::request_url(&*super::events::shared_of(ctx)?, &url).is_err() {
-        return Err(exception(&proto, "SyntaxError", "Invalid worker URL"));
-    }
+    let first = if blob {
+        Start::Blob(url)
+    } else {
+        Start::Network(
+            navigation::request_url(&*events::shared_of(ctx)?, &url)
+                .map_err(|_| exception(&proto, "SyntaxError", "Invalid worker URL"))?,
+        )
+    };
     let owner = owner(ctx)?;
     let id = owner
         .next
@@ -85,53 +168,204 @@ fn start(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
     let slot = owner.budget.reserve().ok_or_else(|| quota(&proto))?;
     owner.routes.borrow_mut().push_back(Route {
         id,
-        start: Some((url, slot)),
+        name: name.to_std_string_lossy(),
+        start: Some((first, slot)),
         pipe: Arc::new(Pipe::new(owner.budget.clone(), owner.wake.clone())),
     });
     owner.next.set(id);
     Ok(id.into())
 }
 
-fn post(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let id = args
+fn id_of(args: &[JsValue]) -> JsResult<u32> {
+    Ok(args
         .first()
         .and_then(JsValue::as_number)
-        .ok_or_else(illegal)? as u32;
+        .ok_or_else(illegal)? as u32)
+}
+
+fn post(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let id = id_of(args)?;
+    let owner = owner(ctx)?;
     // Cloning a message may run getters which terminate this very worker.
-    let pipe = owner(ctx)?
-        .routes
-        .borrow()
-        .iter()
-        .find(|r| r.id == id)
-        .map(|r| r.pipe.clone());
-    if let Some(pipe) = pipe {
+    if let Some(pipe) = owner.pipe(id) {
         let list = args.get(2).cloned().unwrap_or_default();
-        pipe.post(false, args.get(1).ok_or_else(illegal)?, &list, ctx)?;
+        let s = events::shared_of(ctx)?;
+        let packet = Packet::reserve(&owner.budget)
+            .ok_or_else(|| s.exc("QuotaExceededError", "Too many messages wait"))?;
+        let value = args.get(1).ok_or_else(illegal)?;
+        let message = channels::copy(&s, value, &list, None, packet.bytes, ctx)?;
+        for &port in message.ports() {
+            owner.lend(&s, port, id, port);
+        }
+        pipe.push(Item::Message(packet.fill(message)));
     }
     Ok(JsValue::undefined())
 }
 
 fn terminate(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let id = args
-        .first()
-        .and_then(JsValue::as_number)
-        .ok_or_else(illegal)? as u32;
-    owner(ctx)?.routes.borrow_mut().retain(|r| r.id != id);
+    let id = id_of(args)?;
+    let owner = owner(ctx)?;
+    owner.routes.borrow_mut().retain(|r| r.id != id);
+    owner.retire(id, ctx);
     Ok(JsValue::undefined())
 }
 
+/// A message for a port of this window that a worker holds.
+pub(super) fn forward(s: &Shared, ctx: &Context, port: u64, message: &Message) {
+    let Ok(owner) = owner(ctx) else { return };
+    let Some((id, key)) = owner.ports.borrow().get(&port).copied() else {
+        return;
+    };
+    let (Some(pipe), Some(host)) = (owner.pipe(id), host_of(s)) else {
+        return;
+    };
+    let ports = message.ports();
+    if !ports.is_empty() && !host.receive_ports(ports) {
+        return;
+    }
+    for &port in ports {
+        owner.lend(s, port, id, port);
+    }
+    if let Some(packet) = Packet::of(&owner.budget, message.clone()) {
+        pipe.push(Item::Port(key, packet));
+    }
+}
+
+/// Makes a request of this document for the worker `id`.
+fn request(s: &Shared, ctx: &Context, id: u32, mut request: fetch::Request, purpose: Use) {
+    let Ok(owner) = owner(ctx) else { return };
+    let started = (|| {
+        let host = fetch::host_of(ctx)?;
+        host.normalize(&mut request).ok()?;
+        let source = navigation::document_url(s)?;
+        host.start(&*s.doc().ok()?, &source, request).ok()
+    })();
+    if let Some(started) = started {
+        owner.requests.borrow_mut().insert(started, (id, purpose));
+        return;
+    }
+    let routes = &mut owner.routes.borrow_mut();
+    let Some(route) = routes.iter_mut().find(|r| r.id == id) else {
+        return;
+    };
+    match purpose {
+        Use::Fetch(id) => route.pipe.push(Item::Fetched(fetch::Completion {
+            id,
+            result: Err(fetch::Failure::Network),
+            timing: None,
+        })),
+        Use::Import(ticket) => route.pipe.imported(ticket, None),
+        Use::Main => {
+            if let Some((start, _)) = &mut route.start {
+                *start = Start::Loaded(None)
+            }
+        }
+    }
+}
+
+fn script(url: Url, script: fetch::WorkerScript) -> fetch::Request {
+    fetch::Request {
+        url,
+        method: "GET".into(),
+        headers: vec![],
+        body: None,
+        mode: match script {
+            fetch::WorkerScript::Main => "same-origin",
+            fetch::WorkerScript::Import => "no-cors",
+        }
+        .into(),
+        credentials: "same-origin".into(),
+        use_cors_preflight: false,
+        progress: false,
+        script: Some(script),
+    }
+}
+
+/// Does what a worker asked for. Script has a part in messages, errors and ends only.
 fn take(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let task = owner(ctx)?.delivery.borrow_mut().take();
+    let owner = owner(ctx)?;
+    let Some(task) = owner.delivery.borrow_mut().take() else {
+        return Ok(JsValue::undefined());
+    };
+    let s = events::shared_of(ctx)?;
+    let text = |s: String| JsValue::from(JsString::from(s));
     let fields = match task {
-        None => return Ok(JsValue::undefined()),
-        Some(Delivery::Message(id, p)) => [
-            id.into(),
-            false.into(),
-            p.data.as_ref().ok_or_else(illegal)?.read(ctx)?,
-        ],
-        Some(Delivery::End(id, error)) => [id.into(), true.into(), error.into()],
+        Delivery::Out(id, Out::Post(key, packet, moved)) => {
+            let ports: Vec<u64> = moved
+                .into_iter()
+                .filter_map(|port| match port {
+                    Moved::Held(key) => {
+                        let port = owner.port(id, key)?;
+                        owner.ports.borrow_mut().remove(&port);
+                        Some(port)
+                    }
+                    Moved::New(key) => {
+                        let (here, there) = host_of(&s)?.open_ports(None)?;
+                        owner.lend(&s, there, id, key);
+                        Some(here)
+                    }
+                })
+                .collect();
+            let graph = packet.data.as_ref().ok_or_else(illegal)?;
+            let wanted = graph.ports().len();
+            let message = graph.clone().with(ports);
+            if message.ports().len() != wanted {
+                return Ok(JsValue::undefined());
+            }
+            if let Some(key) = key {
+                if let (Some(port), Some(host)) = (owner.port(id, key), host_of(&s)) {
+                    host.send_port(port, message)
+                }
+                return Ok(JsValue::undefined());
+            }
+            let ports = channels::adopt(&s, message.ports(), ctx)?;
+            let data = message.read(&ports, ctx)?;
+            let ports = JsArray::from_iter(ports.into_iter().map(JsValue::from), ctx);
+            [id.into(), 0.into(), data, ports.into()]
+        }
+        Delivery::Out(_, Out::ClosePort(_)) | Delivery::Out(_, Out::Abort(_)) => {
+            unreachable!("handled in `poll_workers`")
+        }
+        Delivery::Out(id, Out::Fetch(number, mut wanted)) => {
+            wanted.script = None;
+            request(&s, ctx, id, wanted, Use::Fetch(number));
+            return Ok(JsValue::undefined());
+        }
+        Delivery::Out(id, Out::Import(ticket, url)) => {
+            let wanted = script(url, fetch::WorkerScript::Import);
+            request(&s, ctx, id, wanted, Use::Import(ticket));
+            return Ok(JsValue::undefined());
+        }
+        Delivery::Load(id, url) => {
+            let wanted = script(url, fetch::WorkerScript::Main);
+            request(&s, ctx, id, wanted, Use::Main);
+            return Ok(JsValue::undefined());
+        }
+        Delivery::Out(_, Out::Log(level, line)) => {
+            crate::console::relay(ctx, level, line);
+            return Ok(JsValue::undefined());
+        }
+        Delivery::Out(id, Out::Error(message, file)) => {
+            // The event says what was thrown, the console also where.
+            let short = message.split("\n    at ").next().unwrap_or_default();
+            let fields = [id.into(), 1.into(), text(short.into()), text(file)];
+            let fields = fields.into_iter().chain([text(message)]);
+            return Ok(JsArray::from_iter(fields, ctx).into());
+        }
+        Delivery::End(id, error) => {
+            owner.retire(id, ctx);
+            [id.into(), 2.into(), error.into(), JsValue::undefined()]
+        }
     };
     Ok(JsArray::from_iter(fields, ctx).into())
+}
+
+/// An error that no listener in the page took care of.
+fn uncaught(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    if let Some(line) = args.first().and_then(JsValue::as_string) {
+        crate::console::relay(ctx, crate::ConsoleLevel::Error, line.to_std_string_lossy());
+    }
+    Ok(JsValue::undefined())
 }
 
 pub(super) static BINDING: lazy::Binding = lazy::Binding {
@@ -141,19 +375,36 @@ pub(super) static BINDING: lazy::Binding = lazy::Binding {
         post,
         terminate,
         take,
+        uncaught,
         super::event_handlers::target_handler,
     ],
 };
 
-/// A script admitted by the host from the creator's document-local store.
+/// The script of a worker, for the host to admit.
+#[derive(Debug)]
+pub enum Script {
+    /// The `blob:` URL that the page gave.
+    Blob(String),
+    /// The response to a request with [`fetch::Request::script`].
+    Fetched(fetch::Response),
+}
+
+/// A script admitted by the host: from the creator's document-local store, or fetched under the
+/// creator's policy.
 #[derive(Debug)]
 pub struct Source {
-    /// UTF-8 classic script, checked before decoding.
+    /// The decoded classic script.
     pub text: String,
+    /// The script's URL, after redirects.
+    pub url: Url,
     /// Serialized creator origin, never inferred from the blob URL.
     pub origin: String,
     /// Whether the creator's CSP permits dynamic compilation.
     pub eval: bool,
+    /// Whether `importScripts` takes strings: not under a policy that requires Trusted Types.
+    pub imports: bool,
+    /// The host's checks of a request.
+    pub guards: fetch::Guards,
 }
 
 /// Result of polling a document's worker routes once.
@@ -190,6 +441,8 @@ impl crate::JsContext {
                 next: Cell::default(),
                 routes: RefCell::default(),
                 delivery: RefCell::default(),
+                requests: RefCell::default(),
+                ports: RefCell::default(),
             }));
             let global = ctx.global_object();
             let errors = global.get(boa_engine::js_string!("ErrorEvent"), ctx)?;
@@ -208,8 +461,11 @@ impl crate::JsContext {
     /// Discard startup reservations, queued messages and routes synchronously.
     pub fn cancel_workers(&self) {
         if let Ok(o) = owner(&self.ctx) {
-            o.routes.borrow_mut().clear();
+            let ended: Vec<u32> = o.routes.borrow_mut().drain(..).map(|r| r.id).collect();
             o.delivery.borrow_mut().take();
+            for id in ended {
+                o.retire(id, &self.ctx)
+            }
         }
     }
 
@@ -218,18 +474,22 @@ impl crate::JsContext {
     pub fn worker_delay(&self) -> Option<Duration> {
         let o = owner(&self.ctx).ok()?;
         let routes = o.routes.borrow();
-        if routes.iter().any(|r| r.start.is_some()) {
+        let due = |r: &Route| {
+            let start = r.start.as_ref();
+            start.is_some_and(|(start, _)| !matches!(start, Start::Loading))
+        };
+        if routes.iter().any(due) {
             return Some(Duration::ZERO);
         }
         routes
             .iter()
-            .any(|r| r.pipe.pending())
+            .any(|r| r.start.is_none() && r.pipe.pending())
             .then_some(Duration::from_millis(5))
     }
 
     /// Rotate after one ready task. Resolve the URL with the active owner's
     /// policy and blob store here, after the creating turn and its microtasks.
-    pub fn poll_workers(&self, load: impl FnOnce(&str) -> Option<Source>) -> Step {
+    pub fn poll_workers(&self, load: impl FnOnce(Script) -> Option<Source>) -> Step {
         let Ok(o) = owner(&self.ctx) else {
             return Step::Idle;
         };
@@ -238,11 +498,34 @@ impl crate::JsContext {
             let Some(mut r) = o.routes.borrow_mut().pop_front() else {
                 break;
             };
-            if let Some((url, slot)) = r.start.take() {
-                let pipe = r.pipe.clone();
+            if let Some((start, slot)) = r.start.take() {
+                let script = match start {
+                    Start::Blob(url) => Some(Script::Blob(url)),
+                    Start::Loaded(response) => response.map(Script::Fetched),
+                    Start::Loading => {
+                        r.start = Some((Start::Loading, slot));
+                        o.routes.borrow_mut().push_back(r);
+                        continue;
+                    }
+                    Start::Network(url) => {
+                        r.start = Some((Start::Loading, slot));
+                        *o.delivery.borrow_mut() = Some(Delivery::Load(r.id, url));
+                        o.routes.borrow_mut().push_back(r);
+                        return Step::Deliver;
+                    }
+                };
+                let (pipe, name) = (r.pipe.clone(), r.name.clone());
                 o.routes.borrow_mut().push_back(r);
-                if let Some(source) = load(&url) {
-                    runtime::launch(pipe, slot, source, self.limits);
+                pipe.start();
+                if let Some(source) = script.and_then(load) {
+                    let setup = runtime::Setup {
+                        name,
+                        limits: self.limits,
+                        secure: web::secure(&self.ctx),
+                        agent: super::platform::user_agent(&self.ctx),
+                        online: super::platform::online(&self.ctx),
+                    };
+                    runtime::launch(pipe, slot, source, setup);
                 } else {
                     drop(slot);
                     pipe.finish(true);
@@ -253,9 +536,36 @@ impl crate::JsContext {
             if !matches!(delivery, Some(Delivery::End(..))) {
                 o.routes.borrow_mut().push_back(r);
             }
-            if delivery.is_some() {
-                *o.delivery.borrow_mut() = delivery;
-                return Step::Deliver;
+            match delivery {
+                None => {}
+                // These run no script.
+                Some(Delivery::Out(id, Out::ClosePort(key))) => {
+                    if let Some(port) = o.port(id, key) {
+                        o.ports.borrow_mut().remove(&port);
+                        if let Some(host) = self.dom.as_ref().and_then(|s| host_of(s)) {
+                            host.close_port(port)
+                        }
+                    }
+                    return Step::Started;
+                }
+                Some(Delivery::Out(id, Out::Abort(number))) => {
+                    let mut requests = o.requests.borrow_mut();
+                    let found = requests
+                        .iter()
+                        .find(|(_, (w, u))| *w == id && matches!(u, Use::Fetch(n) if *n == number))
+                        .map(|(&request, _)| request);
+                    if let Some(request) = found {
+                        requests.remove(&request);
+                        if let Some(host) = fetch::host_of(&self.ctx) {
+                            host.abort(request)
+                        }
+                    }
+                    return Step::Started;
+                }
+                delivery => {
+                    *o.delivery.borrow_mut() = delivery;
+                    return Step::Deliver;
+                }
             }
         }
         Step::Idle
