@@ -33,6 +33,7 @@ base64.workspace = true
 ring.workspace = true
 unicode-segmentation.workspace = true
 icu_normalizer.workspace = true
+regex-lite = "0.1.9"
 
 [dev-dependencies]
 # `tests/engine_panic.rs`: a panic on request, in test builds only.

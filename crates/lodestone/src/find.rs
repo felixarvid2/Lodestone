@@ -13,7 +13,8 @@
 //!   `display: none` text and closed `<details>` content have no boxes and are not searched;
 //!   `visibility: hidden` text is not searched either and ends the text before it (nothing
 //!   matches across it). `user-select: none` text **is** searched, as in browsers. Generated
-//!   content, list markers, replaced elements and the values of form fields are not searched.
+//!   content, list markers, placeholders and passwords are excluded. Rendered text
+//!   field values and selected option labels participate independently of selection.
 //! - **Comparison**: every white space char (including U+00A0 and a newline of preformatted
 //!   text) counts as a plain space, and a run of white space in the *query* is one space. Case
 //!   folding (unless [`FindOptions::case_sensitive`]) is the simple one-to-one Unicode
@@ -26,7 +27,8 @@
 //! - **Caps**: [`MAX_MATCHES`] matches are counted and highlighted (the search stops there,
 //!   the page's and every frame's together); a query longer than [`MAX_QUERY_CHARS`] chars finds
 //!   nothing; at most [`MAX_CELLS`] chars of each document are searched (the rest of a very long
-//!   document is ignored). The work is linear in the searched text.
+//!   document is ignored). Literal search is linear. Regex searches share
+//!   a 4 MiB suffix-scan budget across the page, including frames.
 //! - **Frames**: the `<iframe>` documents are searched too (each one as above), and their
 //!   matches count together with the page's, in document tree order: a frame's matches sit at
 //!   its `<iframe>`, so a match of the page's text before the element comes before the frame's
@@ -61,7 +63,7 @@ use lode_dom::{Document, NodeId};
 use lode_layout::{LayoutTree, Rect, TextSelection};
 
 use crate::frames::FrameSet;
-use crate::selection::{boundaries, collect_runs};
+use crate::selection::{Run, boundaries};
 use crate::{Page, View};
 
 /// Most matches counted and highlighted.
@@ -97,6 +99,9 @@ pub struct FindOptions {
     /// Compare base characters, skipping marks with nonzero canonical
     /// combining class. No compatibility folding or transliteration.
     pub ignore_accents: bool,
+    /// Match a regex-lite pattern. Invalid expressions yield no matches.
+    /// Case folding follows regex-lite (ASCII). Empty matches are ignored.
+    pub regex: bool,
 }
 
 /// The outcome of a find command.
@@ -214,7 +219,7 @@ fn fold(c: char, options: FindOptions) -> char {
     if c.is_whitespace() {
         return ' ';
     }
-    if options.case_sensitive {
+    if options.case_sensitive || options.regex {
         return c;
     }
     let mut lower = c.to_lowercase();
@@ -227,6 +232,16 @@ fn fold(c: char, options: FindOptions) -> char {
 /// The query as chars to compare (white space runs collapsed); empty when it is empty or over
 /// [`MAX_QUERY_CHARS`].
 fn normalize_query(query: &str, options: FindOptions) -> Vec<char> {
+    if options.regex {
+        if query.chars().take(MAX_QUERY_CHARS + 1).count() > MAX_QUERY_CHARS {
+            return Vec::new();
+        }
+        return query
+            .chars()
+            .filter(|&c| !options.ignore_accents || !accent(c))
+            .map(|c| if options.ignore_accents { base(c) } else { c })
+            .collect();
+    }
     let mut out: Vec<char> = Vec::new();
     for c in query.chars() {
         let c = fold(c, options);
@@ -331,6 +346,117 @@ fn pieces(cells: &[Cell]) -> Match {
     out
 }
 
+// Keep exactly the same run order as selection for painting. Only the find
+// walk assigns character offsets to visible, non-secret control values.
+fn collect_runs<'a>(
+    doc: &'a Document,
+    styles: &'a lode_css::StyledDocument,
+    layout: &'a LayoutTree,
+) -> Vec<Run<'a>> {
+    use lode_dom::forms::{InputType, control_text, input_type};
+    let mut runs = crate::selection::collect_runs(doc, styles, layout);
+    let mut offsets = HashMap::<NodeId, Option<usize>>::new();
+    for r in &mut runs {
+        if r.len != 0 {
+            continue;
+        }
+        let Some(el) = doc.element(r.node) else {
+            continue;
+        };
+        if !matches!(el.name.as_str(), "input" | "textarea" | "select") {
+            continue;
+        }
+        let offset = offsets.entry(r.node).or_insert_with(|| {
+            if el.name.as_str() == "input"
+                && !input_type(el).is_some_and(|ty| ty.is_text_field() && ty != InputType::Password)
+            {
+                return None;
+            }
+            let value = control_text(doc, r.node)?;
+            (!value.placeholder && !value.text.is_empty()).then_some(0)
+        });
+        if let Some(start) = offset {
+            r.start = *start;
+            r.len = r.frag.text.chars().count();
+            *start += r.len;
+        }
+    }
+    runs
+}
+
+struct Pattern {
+    re: regex_lite::Regex,
+    remaining: usize,
+}
+
+impl Pattern {
+    fn new(needle: &[char], options: FindOptions) -> Option<Self> {
+        let re = regex_lite::RegexBuilder::new(&needle.iter().collect::<String>())
+            .case_insensitive(!options.case_sensitive)
+            .size_limit(64 * 1024)
+            .nest_limit(32)
+            .build()
+            .ok()?;
+        Some(Self {
+            re,
+            remaining: 4 * 1024 * 1024,
+        })
+    }
+
+    fn ranges(&mut self, cells: &[Cell], options: FindOptions, room: usize) -> Vec<(usize, usize)> {
+        // Charge every attempted search for its entire remaining suffix.
+        // This bounds repeated scans even for a greedy alternative that fails late.
+        let mut out = Vec::new();
+        if self.remaining == 0 || cells.is_empty() {
+            return out;
+        }
+        let mut text = String::new();
+        let mut positions = Vec::new();
+        for (i, c) in cells.iter().enumerate() {
+            if options.ignore_accents && accent(c.ch) {
+                continue;
+            }
+            if text.len() + c.ch.len_utf8() > self.remaining {
+                self.remaining = 0;
+                return out;
+            }
+            positions.push((text.len() as u32, i as u32));
+            text.push(c.ch);
+        }
+        positions.push((text.len() as u32, cells.len() as u32));
+        let offset =
+            |n: usize| positions[positions.partition_point(|&(b, _)| (b as usize) < n)].1 as usize;
+        let mut from = 0;
+        while from < text.len() && out.len() < room {
+            let cost = text.len() - from;
+            if self.remaining < cost {
+                self.remaining = 0;
+                break;
+            }
+            self.remaining -= cost;
+            let Some(m) = self.re.find_at(&text, from) else {
+                break;
+            };
+            if m.is_empty() {
+                let Some(next) = text[m.end()..].chars().next() else {
+                    break;
+                };
+                from = m.end() + next.len_utf8();
+                continue;
+            }
+            from = m.end();
+            if options.whole_word
+                && (text[..m.start()].chars().next_back().is_some_and(is_word)
+                    || text[m.end()..].chars().next().is_some_and(is_word))
+            {
+                continue;
+            }
+            out.push((offset(m.start()), offset(m.end())));
+        }
+        out
+    }
+}
+
 /// All matches of `needle` in `doc`'s rendered text, in layout order, at most `room`.
 fn find_matches(
     doc: &Document,
@@ -339,6 +465,7 @@ fn find_matches(
     needle: &[char],
     options: FindOptions,
     room: usize,
+    pattern: &mut Option<Pattern>,
 ) -> Vec<Match> {
     if needle.is_empty() || room == 0 {
         return Vec::new();
@@ -392,7 +519,12 @@ fn find_matches(
     let mut out: Vec<Match> = Vec::new();
     for (_, cells) in &done {
         let left = room - out.len();
-        for (a, b) in search(cells, needle, options, left) {
+        let ranges = match pattern {
+            Some(p) if p.remaining == 0 => break,
+            Some(p) => p.ranges(cells, options, left),
+            None => search(cells, needle, options, left),
+        };
+        for (a, b) in ranges {
             out.push(pieces(&cells[a..b]));
         }
         if out.len() >= room {
@@ -405,6 +537,7 @@ fn find_matches(
 /// The search of the page's and of every frame's text for one find.
 struct DocSearch<'a> {
     needle: &'a [char],
+    pattern: Option<Pattern>,
     options: FindOptions,
     /// Most matches still to find.
     room: usize,
@@ -427,7 +560,15 @@ impl DocSearch<'_> {
             return;
         }
         let entry = self.out.len();
-        let matches = find_matches(doc, styles, layout, self.needle, self.options, self.room);
+        let matches = find_matches(
+            doc,
+            styles,
+            layout,
+            self.needle,
+            self.options,
+            self.room,
+            &mut self.pattern,
+        );
         self.room -= matches.len();
         self.out.push(DocMatches {
             path: self.path.clone(),
@@ -519,7 +660,16 @@ impl Page {
         if needle.is_empty() {
             return (Vec::new(), Vec::new());
         }
+        let pattern = if options.regex {
+            let Some(p) = Pattern::new(&needle, options) else {
+                return (Vec::new(), Vec::new());
+            };
+            Some(p)
+        } else {
+            None
+        };
         let mut search = DocSearch {
+            pattern,
             needle: &needle,
             options,
             room: MAX_MATCHES,
