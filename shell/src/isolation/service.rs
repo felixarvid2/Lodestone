@@ -158,6 +158,7 @@ fn get(
 /// `within`: another origin's redirect or frame led to this page, so its addresses are checked
 /// too. In any case the host stays in the address space it is first found in.
 pub(super) fn serve(origin: &str, within: Option<AddressSpace>) -> io::Result<()> {
+    lode_sandbox::confine_service().map_err(io::Error::other)?;
     let root = Url::parse(origin).map_err(io::Error::other)?;
     if !allowed(&root) {
         return Err(io::Error::other("invalid service origin"));
@@ -430,6 +431,7 @@ fn get_foreign(
 }
 
 pub(super) fn serve_foreign(origin: &str) -> io::Result<()> {
+    lode_sandbox::confine_service().map_err(io::Error::other)?;
     let root = Url::parse(origin).map_err(io::Error::other)?;
     if !allowed(&root) {
         return Err(io::Error::other("invalid service origin"));
