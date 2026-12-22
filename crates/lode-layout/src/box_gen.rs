@@ -633,7 +633,7 @@ impl Builder<'_> {
         if !self.control_children(el, style, &mut children) {
             self.collect(el, style, 1.0, depth, &mut children);
         }
-        let (mut content, abs) = group_from(&mut children, style, self.doc);
+        let (mut content, mut abs) = group_from(&mut children, style, self.doc);
         // `group_from` emptied the list: keep it for the next container.
         let mut spare = self.spare.borrow_mut();
         if children.is_empty()
@@ -643,7 +643,7 @@ impl Builder<'_> {
             spare.push(children);
         }
         drop(spare);
-        crate::first_letter::apply(self.doc, self.styles, el, &mut content);
+        crate::first_letter::apply(self.doc, self.styles, el, style, &mut content, &mut abs);
         let first_line = crate::first_line::apply(self.doc, self.styles, el, &mut content);
         BoxNode {
             kind,
@@ -3463,8 +3463,23 @@ fn boxed_copy(style: &ComputedStyle) -> SharedStyle {
 /// The style of an anonymous block inside `style`'s box: inherited properties only, plus the
 /// `text-overflow` of a block that clips (its lines are the anonymous block's lines).
 #[inline(never)]
-fn boxed_anonymous(style: &ComputedStyle) -> SharedStyle {
+pub(crate) fn boxed_anonymous(style: &ComputedStyle) -> SharedStyle {
     SharedStyle::new(anonymous_style(style))
+}
+
+/// An anonymous block around `items` in the block `style`'s box (see [`group_from`]).
+pub(crate) fn anonymous_block(style: &ComputedStyle, items: Vec<InlineItem>) -> BoxNode {
+    BoxNode {
+        first_line: None,
+        kind: BoxKind::AnonymousBlock,
+        node: None,
+        order: 0,
+        style: boxed_anonymous(style),
+        content: BoxContent::Inline(items),
+        extra: None,
+        abs: Vec::new(),
+        inline_relative: None,
+    }
 }
 
 /// [`boxed_anonymous`], not shared.
@@ -4029,7 +4044,7 @@ pub(crate) fn has_quotes(ps: &ComputedStyle) -> bool {
 
 /// Whether the inline item `i` leaves a run of such items blank: such a run between blocks gets
 /// no anonymous block (see [`group_from`]).
-fn blank_item(i: &InlineItem, doc: &Document) -> bool {
+pub(crate) fn blank_item(i: &InlineItem, doc: &Document) -> bool {
     match i {
         InlineItem::Open(o) => o.abs.is_some() || !empty_inline_box(o),
         InlineItem::Close => true,

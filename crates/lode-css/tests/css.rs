@@ -8754,6 +8754,34 @@ fn initial_letter_parses_computes_and_clamps() {
 }
 
 #[test]
+fn float_drop_cap_computes_on_first_letter() {
+    use lode_css::{Display, Float};
+    let (mut d, _, _, body) = skeleton(
+        "p::first-letter { float: left }         p#a::first-letter { float: right }         p#b::first-letter { float: none }",
+    );
+    let p = el(&mut d, body, "p", &[]);
+    let a = el(&mut d, body, "p", &[("id", "a")]);
+    let b = el(&mut d, body, "p", &[("id", "b")]);
+    let s = styled(&d);
+    let fl = s.first_letter_style(p, s.get(p).unwrap()).unwrap();
+    assert_eq!(fl.float, Float::Left);
+    assert_eq!(fl.display, Display::Block);
+    let fl = s.first_letter_style(a, s.get(a).unwrap()).unwrap();
+    assert_eq!(fl.float, Float::Right);
+    assert_eq!(fl.display, Display::Block);
+    let fl = s.first_letter_style(b, s.get(b).unwrap()).unwrap();
+    assert_eq!(fl.float, Float::None);
+    assert_eq!(fl.display, Display::Inline);
+    // Without a `float` declaration the letter stays inline.
+    let (mut d, _, _, body) = skeleton("p::first-letter { color: red }");
+    let p = el(&mut d, body, "p", &[]);
+    let s = styled(&d);
+    let fl = s.first_letter_style(p, s.get(p).unwrap()).unwrap();
+    assert_eq!(fl.float, Float::None);
+    assert_eq!(fl.display, Display::Inline);
+}
+
+#[test]
 fn initial_letter_serializes_computed() {
     use lode_css::InitialLetter as I;
     let mut s = one("initial-letter: normal");

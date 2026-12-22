@@ -10,7 +10,8 @@
 //!   `flow-root` or any other box ends the search without a first letter, as does an atomic
 //!   inline (`inline-block`) or a forced line break reached before any text. Empty children and
 //!   children that hold only collapsible white space are skipped. Out-of-flow boxes are not in
-//!   the item lists, and floats are not supported. The text of `::before` is text like any other.
+//!   the item lists, and a float child is skipped (it is not on the block's first line). The
+//!   text of `::before` is text like any other.
 //! - In the first text item with something in it, preceding collapsible white space is skipped
 //!   (under `white-space: normal | nowrap`; under `pre-line` only spaces and tabs, a line feed
 //!   ends the search; under the preserving values white space is not skipped, and a text
@@ -24,19 +25,28 @@
 //!   ([`is_punctuation`]); the punctuation of other scripts is not recognised.
 //! - The letter unit becomes its own text item (the text item is split; the pieces are generated
 //!   text with the same node), wrapped in an `Open` / `Close` pair when the `::first-letter` style
-//!   has a box to paint (see `box_gen::has_inline_box`). Its style inherits from the innermost
-//!   inline element around the letter (the style of the text item), with the declared properties
-//!   of the rules on top (see `StyledDocument::first_letter_style`). On the first line of a block
-//!   with `::first-line` rules the letter's first-line variant inherits from the text's first-line
-//!   style instead (`StyledDocument::first_letter_style_in_first_line`).
+//!   has a box to paint (see `box_gen::has_inline_box`). When the rule floats the letter
+//!   (`float: left | right | inline-start | inline-end`, CSS Pseudo-Elements 4 §2.2), it becomes
+//!   a block-level float instead: the block holding the inline content gets a block child for the
+//!   letter (a float box with the letter's text and the pseudo-element's padding, border,
+//!   margins, background and font) followed by an anonymous block with the rest. The following
+//!   lines wrap beside the float (CSS 2.1 §9.5) and a block formatting context grows to include
+//!   it (§10.6.7); a plain block whose auto height ignores floats does not. Its style inherits
+//!   from the innermost inline element around the letter (the style of the text item), with the
+//!   declared properties of the rules on top (see `StyledDocument::first_letter_style`). On the
+//!   first line of a block with `::first-line` rules the letter's first-line variant inherits
+//!   from the text's first-line style instead (`StyledDocument::first_letter_style_in_first_line`).
 
 use std::sync::Arc;
 
-use lode_css::{Display, StyledDocument, WhiteSpaceCollapse};
+use lode_css::{ComputedStyle, Display, Float, SharedStyle, StyledDocument, WhiteSpaceCollapse};
 use lode_dom::{Document, NodeData, NodeId};
 
 use crate::BoxKind;
-use crate::box_gen::{BoxContent, InlineItem, boxed_text_style, has_inline_box, open_item};
+use crate::box_gen::{
+    AbsChild, BoxContent, BoxNode, InlineItem, anonymous_block, blank_item, boxed_text_style,
+    has_inline_box, open_item,
+};
 
 /// How the search for the first letter ended.
 enum Outcome {
@@ -49,25 +59,55 @@ enum Outcome {
 }
 
 /// Wraps the first letter of `el`'s content (see the module docs), if `el` has a
-/// `::first-letter` style.
-pub(crate) fn apply(doc: &Document, styles: &StyledDocument, el: NodeId, content: &mut BoxContent) {
+/// `::first-letter` style. `block_style` is the style of the box holding `content`.
+pub(crate) fn apply(
+    doc: &Document,
+    styles: &StyledDocument,
+    el: NodeId,
+    block_style: &ComputedStyle,
+    content: &mut BoxContent,
+    abs: &mut Vec<AbsChild>,
+) {
     if styles.has_first_letter(el) {
-        search(doc, styles, el, content);
+        search(doc, styles, el, block_style, content, abs);
     }
+}
+
+/// What happened when the first letter was looked for.
+enum InItems {
+    /// The letter was wrapped in place.
+    Done,
+    /// There is no first letter.
+    Stop,
+    /// Nothing that could hold the letter was seen: look in the next sibling.
+    Empty,
+    /// A floated letter box and the items after it.
+    Float(BoxNode, Vec<InlineItem>),
 }
 
 fn search(
     doc: &Document,
     styles: &StyledDocument,
     el: NodeId,
+    block_style: &ComputedStyle,
     content: &mut BoxContent,
+    abs: &mut Vec<AbsChild>,
 ) -> Outcome {
-    match content {
-        BoxContent::Inline(items) => in_items(doc, styles, el, items),
+    let mut floated: Option<(BoxNode, Vec<InlineItem>)> = None;
+    let out = match content {
+        BoxContent::Inline(items) => match in_items(doc, styles, el, items) {
+            InItems::Done => Outcome::Done,
+            InItems::Stop => Outcome::Stop,
+            InItems::Empty => Outcome::Empty,
+            InItems::Float(b, rest) => {
+                floated = Some((b, rest));
+                Outcome::Done
+            }
+        },
         BoxContent::Blocks(blocks) => {
             for b in blocks {
                 // A float is out of flow: it is not the block's first line.
-                if b.style.float != lode_css::Float::None {
+                if b.style.float != Float::None {
                     continue;
                 }
                 let plain = b.kind == BoxKind::AnonymousBlock
@@ -75,14 +115,29 @@ fn search(
                 if !plain {
                     return Outcome::Stop;
                 }
-                match search(doc, styles, el, &mut b.content) {
+                match search(doc, styles, el, &b.style, &mut b.content, &mut b.abs) {
                     Outcome::Empty => {}
                     done => return done,
                 }
             }
             Outcome::Empty
         }
+    };
+    if let Some((float_box, rest)) = floated {
+        let blocks = if rest.is_empty() || rest.iter().all(|i| blank_item(i, doc)) {
+            // Nothing is left on a line: no anonymous block. The out-of-flow boxes stay on
+            // this box (their markers were in the blank items).
+            vec![float_box]
+        } else {
+            // The markers in `rest` index this box's out-of-flow list: the anonymous block
+            // that now holds them takes the list.
+            let mut block = anonymous_block(block_style, rest);
+            block.abs = std::mem::take(abs);
+            vec![float_box, block]
+        };
+        *content = BoxContent::Blocks(blocks);
     }
+    out
 }
 
 fn in_items(
@@ -90,30 +145,30 @@ fn in_items(
     styles: &StyledDocument,
     el: NodeId,
     items: &mut Vec<InlineItem>,
-) -> Outcome {
+) -> InItems {
     for i in 0..items.len() {
         let (node, style, generated, line_style) = match &items[i] {
             InlineItem::Open(_) | InlineItem::Close => continue,
-            InlineItem::LineBreak | InlineItem::Atomic(_) => return Outcome::Stop,
+            InlineItem::LineBreak | InlineItem::Atomic(_) => return InItems::Stop,
             InlineItem::Text {
                 node,
                 style,
                 generated,
                 first_line,
                 ..
-            } => (*node, style, generated, first_line),
+            } => (*node, style.clone(), generated.clone(), first_line.clone()),
         };
-        let Some(text) = text_of(doc, node, generated) else {
+        let Some(text) = text_of(doc, node, &generated) else {
             continue;
         };
         let (start, end, only_punct) = match split(text, style.white_space_collapse) {
             Split::Empty => continue,
-            Split::None => return Outcome::Stop,
+            Split::None => return InItems::Stop,
             Split::At(a, b) => (a, b, false),
             Split::Punct(a, b) => (a, b, true),
         };
-        let Some(fl) = styles.first_letter_style(el, style) else {
-            return Outcome::Stop;
+        let Some(fl) = styles.first_letter_style(el, &style) else {
+            return InItems::Stop;
         };
         let alpha = style.opacity;
         // The pieces of the letter unit as (node, text), and the text after it with its style.
@@ -135,17 +190,18 @@ fn in_items(
                 ..
             }) = items.get(i + 1)
             else {
-                return Outcome::Stop;
+                return InItems::Stop;
             };
-            let Some(t2) = text_of(doc, *n2, g2) else {
-                return Outcome::Stop;
+            let (n2, s2, g2, f2) = (*n2, s2.clone(), g2.clone(), f2.clone());
+            let Some(t2) = text_of(doc, n2, &g2) else {
+                return InItems::Stop;
             };
             let Split::At(0, e) = split(t2, WhiteSpaceCollapse::Preserve) else {
-                return Outcome::Stop;
+                return InItems::Stop;
             };
-            letter.push((*n2, t2[..e].to_string()));
+            letter.push((n2, t2[..e].to_string()));
             if e < t2.len() {
-                rest = Some((*n2, s2.clone(), f2.clone(), t2[e..].to_string()));
+                rest = Some((n2, s2, f2, t2[e..].to_string()));
             }
             consumed = 2;
         } else if end < text.len() {
@@ -156,19 +212,73 @@ fn in_items(
                 text[end..].to_string(),
             ));
         }
+        let before = (start > 0).then(|| text[..start].to_string());
+        if fl.float != Float::None {
+            // The letter is a block-level float: its own box holds the letter's text, and
+            // the rest of the content is an anonymous block beside it.
+            let effective = fl_in_line.unwrap_or_else(|| fl.clone());
+            let mut box_style = effective;
+            box_style.opacity = alpha.clamp(0.0, 1.0);
+            let shared = SharedStyle::new(box_style);
+            let text_style = boxed_text_style(&shared, 1.0);
+            let letter_items = letter
+                .into_iter()
+                .map(|(n, t)| InlineItem::Text {
+                    node: n,
+                    style: text_style.clone(),
+                    generated: Some(t.into()),
+                    first_line: None,
+                    option_selected: false,
+                })
+                .collect();
+            let float_box = BoxNode {
+                kind: BoxKind::Block,
+                node: None,
+                order: 0,
+                style: shared,
+                content: BoxContent::Inline(letter_items),
+                extra: None,
+                abs: Vec::new(),
+                inline_relative: None,
+                first_line: None,
+            };
+            let mut rest_items = std::mem::take(items);
+            let tail = rest_items.split_off((i + consumed).min(rest_items.len()));
+            rest_items.truncate(i.min(rest_items.len()));
+            if let Some(t) = before {
+                rest_items.push(InlineItem::Text {
+                    node,
+                    style: style.clone(),
+                    generated: Some(t.into()),
+                    first_line: line_style.clone(),
+                    option_selected: false,
+                });
+            }
+            if let Some((n, st, fls, t)) = rest {
+                rest_items.push(InlineItem::Text {
+                    node: n,
+                    style: st,
+                    generated: Some(t.into()),
+                    first_line: fls,
+                    option_selected: false,
+                });
+            }
+            rest_items.extend(tail);
+            return InItems::Float(float_box, rest_items);
+        }
         let mut out: Vec<InlineItem> = Vec::with_capacity(6);
-        if start > 0 {
+        if let Some(t) = before {
             out.push(InlineItem::Text {
                 node,
                 style: style.clone(),
-                generated: Some(text[..start].into()),
+                generated: Some(t.into()),
                 first_line: line_style.clone(),
                 option_selected: false,
             });
         }
         let boxed = has_inline_box(&fl);
         if boxed {
-            let shared = lode_css::SharedStyle::new(fl.clone());
+            let shared = SharedStyle::new(fl.clone());
             out.push(open_item(el, &shared, alpha, fl_in_line.as_ref()));
         }
         for (n, t) in letter {
@@ -193,9 +303,9 @@ fn in_items(
             });
         }
         items.splice(i..i + consumed, out);
-        return Outcome::Done;
+        return InItems::Done;
     }
-    Outcome::Empty
+    InItems::Empty
 }
 
 fn text_of<'a>(

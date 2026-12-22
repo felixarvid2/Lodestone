@@ -286,8 +286,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `::before` text counts, plain block children entered; not inline-blocks, tables, flex/grid, list
     items); the allowed properties are font, color, line-height, text-transform, letter/word-spacing,
     text-decoration, text-shadow, vertical-align, background, margin, padding, border and
-    border-radius and `initial-letter`; no `float` drop caps, and punctuation of scripts beyond Latin, General Punctuation, CJK
-    and fullwidth forms is not recognised.
+    border-radius, `initial-letter` and `float` (a floated letter becomes a block-level float
+    with an anonymous block for the rest, so following lines wrap beside it and a block
+    formatting context grows to include it); punctuation of scripts beyond Latin, General
+    Punctuation, CJK and fullwidth forms is not recognised.
     `::first-line` (also `:first-line`; CSS Pseudo 4 §2.1, CSS 2.1 §5.12.1) styles the first
     formatted line of a block container (`block`, `list-item`, `flow-root`, `inline-block`,
     `table-cell`, `table-caption`; not inline) and of its first in-flow plain block child,
@@ -1382,7 +1384,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   left out of the line height and the block's height. Only a left-to-right line without bidi text;
   a `::first-letter` box's padding, border or background stays on the line, not on the cap.
   Tests: `lode-css/tests/css.rs`, `lode-layout/src/tests.rs` (Ahem metrics), and
-  `lodestone/tests/first_letter.rs` (Ahem pixels). Not supported: `float` drop caps.
+  `lodestone/tests/first_letter.rs` (Ahem pixels).
+- Float drop caps on `::first-letter` (`float: left | right | inline-start | inline-end` in a
+  `::first-letter` rule): **Implemented**. The floated letter computes to `display: block` and
+  becomes a block-level float box (with the pseudo-element's padding, border, margins, background
+  and font) followed by an anonymous block with the rest of the content; following lines wrap
+  beside it (CSS 2.1 §9.5) and a block formatting context grows to include it (§10.6.7), while a
+  plain block whose auto height ignores floats stays as tall as its lines. Tests:
+  `lode-css/tests/css.rs`, `lode-layout/src/tests.rs` and `lodestone/tests/first_letter.rs`
+  (Ahem pixels).
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
   `right` and `top` over `bottom`): **Implemented**. The box and its descendants are offset after
   layout without affecting siblings. Inline elements (their text, background and border on every

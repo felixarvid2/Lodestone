@@ -342,3 +342,68 @@ fn initial_letter_drop_cap_sizes_the_letter_and_wraps_three_lines() {
     let x = first_black_x(&f, 70).expect("black text");
     assert!(x < 2, "line 4 starts at the block start: {x}");
 }
+
+#[test]
+fn float_drop_cap_shortens_the_lines_on_both_sides() {
+    let page = |side: &str| {
+        format!(
+            "<!DOCTYPE html><style>@font-face{{font-family:Ahem;src:url(data:font/ttf;base64,{})}}\
+             body{{margin:0;font:20px/20px Ahem;background:#fff}}\
+             p{{margin:0;width:200px}}\
+             p::first-letter{{float:{};font-size:40px;line-height:40px;color:red}}</style>\
+             <p>AA AA AA AA AA AA AA AA AA AA AA AA AA AA AA</p>",
+            base64(AHEM),
+            side
+        )
+    };
+    let render_page = |side: &str| {
+        let engine = Engine::new(EngineConfig::default());
+        let mut view = engine.create_view(
+            ViewConfig {
+                width: 220,
+                height: 120,
+                scale_factor: 1.0,
+            },
+            Box::new(AllowAll),
+        );
+        view.load_html(&page(side), Url::parse("https://example.test/").unwrap());
+        view.render()
+    };
+    // Left: the red 40x40 letter sits at x = 0..40 and the next two lines start beside it.
+    let f = render_page("left");
+    let (a, b) = red_columns(&f).expect("a red letter");
+    assert!(a < 2 && (38..=42).contains(&b), "{a}..{b}");
+    let red_rows = (0..f.height)
+        .filter(|&y| {
+            let i = ((y * f.width + 5) * 4) as usize;
+            f.rgba[i] > 200 && f.rgba[i + 1] < 60 && f.rgba[i + 2] < 60
+        })
+        .count();
+    assert!((38..=42).contains(&red_rows), "{red_rows}");
+    for y in [10, 30] {
+        let x = first_black_x(&f, y).expect("black text");
+        assert!(
+            (38..=42).contains(&x),
+            "row {y} starts beside the letter: {x}"
+        );
+    }
+    let x = first_black_x(&f, 50).expect("black text");
+    assert!(x < 2, "line 3 starts at the block start: {x}");
+    // Right: the red letter sits at x = 160..200 and the following lines wrap before it.
+    let f = render_page("right");
+    let (a, b) = red_columns(&f).expect("a red letter");
+    assert!((158..=162).contains(&a) && b >= 199, "{a}..{b}");
+    for y in [10, 30] {
+        let last = (0..f.width)
+            .rfind(|&x| {
+                let i = ((y * f.width + x) * 4) as usize;
+                f.rgba[i] < 60 && f.rgba[i + 1] < 60 && f.rgba[i + 2] < 60
+            })
+            .expect("black text");
+        assert!(last < 160, "row {y} stays clear of the letter: {last}");
+        let x = first_black_x(&f, y).expect("black text");
+        assert!(x < 2, "row {y} starts at the block start: {x}");
+    }
+    let row = &f.rgba[(50 * f.width * 4) as usize..(51 * f.width * 4) as usize];
+    assert!(row.chunks(4).any(|p| p[0] < 60 && p[1] < 60 && p[2] < 60));
+}

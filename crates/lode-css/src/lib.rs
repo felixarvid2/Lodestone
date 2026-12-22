@@ -5359,7 +5359,8 @@ impl StyledDocument {
     /// innermost inline ancestor has the inherited style `base` (the style of the text item;
     /// its `opacity` is not used). The box inherits from that ancestor: `base` with the declared
     /// properties of the `::first-letter` rules on top. `None` when no rule matched. `display` is
-    /// `inline`; text decorations of `base` stay, the declared ones are added.
+    /// `inline`, or `block` when a `float` was declared (the letter becomes a block-level float);
+    /// text decorations of `base` stay, the declared ones are added.
     pub fn first_letter_style(&self, id: NodeId, base: &ComputedStyle) -> Option<ComputedStyle> {
         self.letter_style(id, base, false)
     }
@@ -5465,6 +5466,11 @@ impl StyledDocument {
                 | Prop::TextDecorationStyle
                 | Prop::TextDecorationThickness => decoration = true,
                 Prop::InitialLetter => s.initial_letter = fl.initial_letter,
+                Prop::Float => {
+                    s.float = fl.float;
+                    s.display = fl.display;
+                    s.inline_origin = fl.inline_origin;
+                }
                 Prop::BackgroundColor
                 | Prop::BackgroundImage
                 | Prop::BackgroundSize
