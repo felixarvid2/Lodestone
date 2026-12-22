@@ -299,3 +299,12 @@ fn invisible_inline_padding_still_hits_the_link() {
     );
     assert_eq!(at(&v, 10., 8.), "go");
 }
+
+#[test]
+fn pointer_events_can_be_restored_inside_an_inert_pointer_subtree() {
+    let v = view(&format!(
+        "{BASE}<div id=back></div><div style='position:absolute;inset:0;pointer-events:none'><div id=skip style='height:40px'></div><div id=target style='height:40px;pointer-events:auto'></div></div>"
+    ));
+    assert_eq!(at(&v, 20.0, 20.0), "back");
+    assert_eq!(at(&v, 20.0, 60.0), "target");
+}

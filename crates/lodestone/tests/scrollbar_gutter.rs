@@ -141,3 +141,32 @@ fn wheel_scrolling_still_works_with_a_gutter() {
     assert_eq!(px(&f, 50, 5), RED);
     assert_eq!(px(&f, 95, 5), WHITE);
 }
+
+#[test]
+fn rtl_reserves_inline_end_or_both_edges() {
+    for (gutter, right) in [("stable", RED), ("stable both-edges", WHITE)] {
+        let f = view(&format!("<body style='margin:0'><div dir=rtl style='width:100px;height:40px;overflow:auto;scrollbar-gutter:{gutter}'><div style='height:80px;background:red'></div></div>")).render();
+        assert_eq!(px(&f, 4, 5), WHITE);
+        assert_eq!(px(&f, 10, 5), RED);
+        assert_eq!(px(&f, 95, 5), right);
+    }
+}
+
+#[test]
+fn rtl_overlay_tracks_use_reserved_gutters_and_leave_the_corner_free() {
+    let mut v = view_with(
+        "<body style='margin:0'><div dir=rtl style='height:80px;width:100px;overflow:scroll;scrollbar-gutter:stable'><div style='height:180px;width:180px'></div></div>",
+        true,
+    );
+    v.render();
+    let bars = v.scrollbars();
+    assert_eq!(bars.len(), 2);
+    assert!(
+        bars.iter()
+            .any(|b| b.track.x == 0.0 && b.track.width == 8.0)
+    );
+    assert!(
+        bars.iter()
+            .any(|b| b.track.x == 8.0 && b.track.width == 92.0)
+    );
+}

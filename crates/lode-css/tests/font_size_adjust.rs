@@ -31,6 +31,14 @@ fn initial_value_is_none() {
 #[test]
 fn numbers_and_ex_height() {
     assert_eq!(
+        one("font-size-adjust: ex-height calc(1 / 2)").font_size_adjust,
+        FontSizeAdjust::ExHeight(0.5)
+    );
+    assert_eq!(
+        one("font-size-adjust: calc(0 - 1)").font_size_adjust,
+        FontSizeAdjust::ExHeight(0.0)
+    );
+    assert_eq!(
         one("font-size-adjust: 0.5").font_size_adjust,
         FontSizeAdjust::ExHeight(0.5)
     );
@@ -81,7 +89,7 @@ fn invalid_values_are_dropped() {
         "ch-height 0.5",
         "ic-width 0.5",
         "from-font",
-        "calc(0.5)",
+        "calc(0.5px)",
         "ex-height",
         "ex-height 0.5 0.6",
         "0.5 0.6",

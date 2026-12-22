@@ -106,3 +106,16 @@ fn grows_the_rounded_corner() {
     // (42, 42) is outside the grown radius.
     assert_eq!(px(&grown, 42, 42), WHITE);
 }
+
+#[test]
+fn computed_margin_matches_fixed_pixels_even_on_curves() {
+    for overflow in ["clip", "hidden"] {
+        let draw = |len| {
+            render(&margin_page(&format!(
+                "overflow:{overflow};border-radius:16px;overflow-clip-margin:{len}"
+            )))
+            .rgba
+        };
+        assert!(draw("calc(2px + 4px)") == draw("6px"));
+    }
+}

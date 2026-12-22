@@ -22,7 +22,7 @@
 //! colour syntax (`rgb()`, `hsl()`, `hwb()`, `lab()`, `lch()`, `oklab()`,
 //! `oklch()` and `color()` with `from`) takes the channel keywords as numbers, also inside
 //! math functions. Math functions are components of the other forms too, and percentages of
-//! `color-mix()`; angles inside math functions are not supported. A relative colour with
+//! `color-mix()`; hue math accepts angles as a distinct dimension. A relative colour with
 //! `currentcolor` as origin is kept as tokens and resolved against the element's `color` at
 //! used-value time (background and border colours inherit it unresolved). Legacy comma syntax
 //! for the new functions and mixing spaces other than srgb, srgb-linear, lab, lch, oklab, oklch, hsl and hwb are invalid.
@@ -962,18 +962,31 @@ impl Channel<'_> {
             [Token::Percentage(p)] if !self.hue => p / 100.0 * self.pct_ref,
             [t @ Token::Dimension { .. }] if self.hue => parse_hue(t)?,
             [Token::Function(_), ..] => {
-                let subst: Vec<Token> = item
-                    .iter()
-                    .map(|t| match keyword(t) {
-                        Some(v) => Token::Number {
-                            value: v,
+                // Reuse calc's dimension algebra with one canonical unit (degrees).
+                // Reject lengths first. The channel h is a number, not an angle:
+                // calc(h + 1turn) must not type-check.
+                let mut subst = Vec::with_capacity(item.len());
+                for t in item {
+                    subst.push(if let Some(value) = keyword(t) {
+                        Token::Number {
+                            value,
                             is_int: false,
-                        },
-                        None => t.clone(),
-                    })
-                    .collect();
+                        }
+                    } else if self.hue && matches!(t, Token::Dimension { .. }) {
+                        Token::Dimension {
+                            value: parse_hue(t)?,
+                            unit: "px".into(),
+                            is_int: false,
+                        }
+                    } else if self.hue && matches!(t, Token::Percentage(_)) {
+                        return None;
+                    } else {
+                        t.clone()
+                    });
+                }
                 match parse_math(&subst)? {
                     CalcValue::Number(n) => n,
+                    CalcValue::Dim(c) if self.hue && c.is_plain() && !c.has_percent() => c.value.px,
                     CalcValue::Dim(c) if !self.hue => c.percentage()? / 100.0 * self.pct_ref,
                     CalcValue::Dim(_) => return None,
                 }
@@ -1419,6 +1432,17 @@ mod tests {
     }
 
     #[test]
+    fn relative_hue_math_preserves_angle_types() {
+        for angle in ["0.5turn - 60deg", "2.09439510239rad", "60deg * 2", "120deg"] {
+            near(
+                &format!("hsl(from red calc({angle}) s l)"),
+                [0, 255, 0, 255],
+                1,
+            );
+        }
+    }
+
+    #[test]
     fn relative_colours() {
         near("rgb(from red r g b)", [255, 0, 0, 255], 0);
         near("rgb(from #102030 b g r)", [0x30, 0x20, 0x10, 255], 0);
@@ -1509,6 +1533,8 @@ mod tests {
             "rgb(from red x g b)",
             "rgb(from red h g b)",
             "hsl(from red r g b)",
+            "hsl(from red calc(h + 1turn) s l)",
+            "hsl(from red calc(10px) s l)",
             "lab(from red l a)",
             "lab(from red l a b c)",
             "lch(from red l c 50%)",

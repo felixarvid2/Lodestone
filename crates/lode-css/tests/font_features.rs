@@ -547,7 +547,7 @@ fn font_variant_shorthand_sets_east_asian_and_position() {
         "normal jis78",
         "jis78 none",
         "ligatures",
-        "petite-caps",
+        "petite-caps unicase",
         "ruby ruby",
         "",
     ] {
@@ -878,7 +878,7 @@ fn supports_reports_east_asian_and_position() {
         "(font-variant: none common-ligatures)",
         "(font-variant: none small-caps)",
         "(font-variant: ordinal ordinal)",
-        "(font-variant: petite-caps)",
+        "(font-variant: petite-caps unicase)",
     ] {
         assert_eq!(width(q), LengthPercentageAuto::Px(1.0), "{q}");
     }
@@ -997,7 +997,7 @@ fn font_variant_emoji_invalid_values_are_dropped() {
         "normal text",
         "small-caps small-caps",
         "small-caps normal",
-        "petite-caps",
+        "petite-caps unicase",
         "ligatures",
         "",
     ] {
@@ -1014,4 +1014,27 @@ fn font_variant_emoji_invalid_values_are_dropped() {
     let s = one(&format!("font-variant-emoji: text; font-variant: {long}"));
     assert_eq!(s.font_variant_emoji, FontVariantEmoji::Text);
     assert!(start.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
+fn additional_caps_reach_shaping_and_reset() {
+    for (k, tags) in [
+        ("petite-caps", vec!["pcap"]),
+        ("all-petite-caps", vec!["pcap", "c2pc"]),
+        ("unicase", vec!["unic"]),
+        ("titling-caps", vec!["titl"]),
+    ] {
+        for prop in ["font-variant", "font-variant-caps"] {
+            let css = format!("{prop}:{k}");
+            assert_eq!(
+                features(&css),
+                tags.iter().map(|t| (t.to_string(), 1)).collect::<Vec<_>>()
+            );
+            assert!(features(&format!("{css};font-variant:normal")).is_empty());
+        }
+    }
+    assert_eq!(
+        features("font-variant:unicase; font-feature-settings:'unic' off").last(),
+        Some(&("unic".to_owned(), 0))
+    );
 }

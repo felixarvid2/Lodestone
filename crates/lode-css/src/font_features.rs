@@ -299,22 +299,17 @@ pub(crate) fn parse_variation_settings(toks: &[Token]) -> Option<Vec<FontVariati
 
 /// `none | <number> | ex-height <number>` (`<number>` is non-negative).
 pub(crate) fn parse_size_adjust(toks: &[Token]) -> Option<FontSizeAdjust> {
-    let ratio = |t: Option<&Token>| match t {
-        Some(Token::Number { value, .. }) if value.is_finite() && *value >= 0.0 => {
-            Some(*value as f32)
-        }
-        _ => None,
+    let parts = match toks {
+        [Token::Ident(k)] if k.eq_ignore_ascii_case("none") => return Some(FontSizeAdjust::None),
+        [Token::Ident(k), rest @ ..] if k.eq_ignore_ascii_case("ex-height") => rest,
+        _ => toks,
     };
-    match toks {
-        [Token::Ident(k)] if k.eq_ignore_ascii_case("none") => Some(FontSizeAdjust::None),
-        [Token::Ident(k), _] if k.eq_ignore_ascii_case("ex-height") => {
-            ratio(toks.get(1)).map(|r| FontSizeAdjust::ExHeight(r.min(MAX_SIZE_ADJUST)))
-        }
-        [Token::Number { .. }] => {
-            ratio(toks.first()).map(|r| FontSizeAdjust::ExHeight(r.min(MAX_SIZE_ADJUST)))
-        }
-        _ => None,
-    }
+    let ratio = match parts {
+        [Token::Number { value, .. }] if value.is_finite() && *value >= 0.0 => *value as f32,
+        [Token::Function(_), ..] => crate::values::parse_calc_number(parts)?.max(0.0),
+        _ => return None,
+    };
+    Some(FontSizeAdjust::ExHeight(ratio.min(MAX_SIZE_ADJUST)))
 }
 
 /// Adds one `font-variant-ligatures` keyword `k` (lower-case) to `v`: `none` (turning all
@@ -482,6 +477,18 @@ impl crate::ComputedStyle {
             FontKerning::Auto => {}
             FontKerning::Normal => push(b"kern", true),
             FontKerning::None => push(b"kern", false),
+        }
+        use crate::FontVariantCaps as Caps;
+        match self.font_variant_caps {
+            Caps::PetiteCaps => push(b"pcap", true),
+            Caps::AllPetiteCaps => {
+                push(b"pcap", true);
+                push(b"c2pc", true);
+            }
+            Caps::Unicase => push(b"unic", true),
+            Caps::TitlingCaps => push(b"titl", true),
+            // These are synthesized by layout.
+            Caps::Normal | Caps::SmallCaps | Caps::AllSmallCaps => {}
         }
         let l = self.font_variant_ligatures;
         if let Some(on) = l.common {

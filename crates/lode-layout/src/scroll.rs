@@ -8,11 +8,11 @@
 //! the content of each scrolled container moved by its offset, so painting (inside the
 //! container's existing clip) and hit testing work on ordinary geometry, like
 //! [`crate::apply_sticky`]. Scrollbars are overlays; `scrollbar-gutter: stable` reserves a
-//! gutter of the bar's width on the physical right edge (`both-edges`: both edges) of a scroll
+//! gutter of the bar's width at inline end in horizontal writing (`both-edges`: both edges) of a scroll
 //! container, and on the root element's viewport, whether or not the content overflows. The
 //! gutter is reserved inside the padding box: the box keeps its border box, its content width
 //! shrinks by the gutter, and the scrollport excludes it. A `scrollbar-width: none` box reserves
-//! none. Writing modes do not move the gutter (always the physical right, or both sides).
+//! none. Vertical writing retains the physical right edge or both sides.
 //!
 //! The scrollable overflow area is the padding box united with the border boxes of the
 //! descendants (text lines through their fragments and inline boxes), extended at the end edges
@@ -53,6 +53,8 @@ pub fn scrollbar_gutter(style: &ComputedStyle) -> (f32, f32) {
     };
     if both_edges {
         (thickness, thickness)
+    } else if style.direction == lode_css::Direction::Rtl && !style.writing_mode.is_vertical() {
+        (thickness, 0.0)
     } else {
         (0.0, thickness)
     }

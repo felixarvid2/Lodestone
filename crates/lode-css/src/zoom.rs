@@ -255,7 +255,7 @@ fn scale_border_radius(r: &mut BorderRadius, z: f32) {
 }
 
 fn scale_size_dim(d: &mut BackgroundSizeDim, z: f32) {
-    if let BackgroundSizeDim::Px(v) = d {
+    if let BackgroundSizeDim::Px(v) | BackgroundSizeDim::Calc(_, v) = d {
         *v = scale_len(*v, z);
     }
 }

@@ -1811,6 +1811,7 @@ fn is_stacking_context(b: &lode_layout::LayoutBox) -> bool {
         || b.style.mask_border.source_url.is_some()
         || b.style.mix_blend_mode != lode_css::BlendMode::Normal
         || b.style.isolate
+        || b.style.has_layout_containment()
         || b.style.will_change_stacking_context()
         || matches!(
             b.style.position,
@@ -2584,6 +2585,7 @@ fn build_lists(
                     || !b.style.filter.is_empty()
                     || has_backdrop
                     || b.style.perspective.is_some()
+                    || b.style.has_layout_containment()
                     || b.style.will_change_containing_block()
                 {
                     out.no_fixed += 1;
@@ -4679,6 +4681,22 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
             .filter(|r| r.width > 0.0 && r.height > 0.0)
             .collect();
         let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+        // Share the mark glyphs across the shadow layers, like the text run.
+        let marks = f
+            .emphasis
+            .as_ref()
+            .filter(|m| !m.glyphs.is_empty())
+            .map(|m| {
+                (
+                    Point {
+                        x: at.x + m.origin.x,
+                        y: at.y + m.origin.y,
+                    },
+                    m.font,
+                    m.font_size,
+                    std::sync::Arc::<[lode_text::ShapedGlyph]>::from(m.glyphs.as_slice()),
+                )
+            });
         // The first shadow is on top, so the last one is painted first.
         for sh in f.shadows.iter().rev() {
             let color = fade(sh.color.unwrap_or(f.color), opacity);
@@ -4690,6 +4708,23 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
                 y: finite(sh.offset_y),
             };
             let blur = finite(sh.blur).clamp(0.0, MAX_SHADOW_BLUR);
+            if let Some((at, font, size, glyphs)) = &marks {
+                let b = text_shadow_bounds(*at, *size, glyphs, &[], offset, blur, 0.0);
+                out.push(
+                    DisplayItem::TextShadow {
+                        origin: *at,
+                        font: *font,
+                        font_size: *size,
+                        glyphs: glyphs.clone(),
+                        lines: Vec::new(),
+                        color,
+                        offset,
+                        blur,
+                        skew: 0.0,
+                    },
+                    Extent::of_rect(b),
+                );
+            }
             let b =
                 text_shadow_bounds(origin, f.font_size, &f.glyphs, &lines, offset, blur, f.skew);
             out.push(
@@ -4795,7 +4830,7 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment, at: Point
     if !stroke_first && let Some(item) = stroke {
         out.push_lazy(item, stroke_extent);
     }
-    // `text-emphasis` marks: one more text item (no shadow, no skew). In a vertical column the
+    // `text-emphasis` marks: one more text item (no skew). In a vertical column the
     // marks are upright glyphs advancing down the column beside the characters.
     if let Some(m) = &f.emphasis {
         let color = fade(m.color, opacity);

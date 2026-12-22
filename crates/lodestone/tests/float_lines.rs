@@ -109,3 +109,21 @@ fn a_float_in_a_nested_block_shortens_the_text_after_it() {
     assert!(solid(&f, (0, 80), (0, 80), GREEN));
     assert!(has_ink(&f, (80, 300), (0, 80)));
 }
+
+#[test]
+fn layout_containment_keeps_floats_and_margins_and_anchors_positioned_children() {
+    let draw = |css| {
+        render(&format!(
+            "<body style='margin:0'><div style='margin-left:20px;background:blue;{css}'><div style='margin-top:10px;height:5px'></div><div style='float:left;width:40px;height:30px;background:red'></div><div style='position:fixed;left:2px;top:2px;width:5px;height:5px;background:lime'></div></div>"
+        ))
+    };
+    let contained = draw("contain:layout");
+    assert_eq!(px(&contained, 24, 4), [0, 255, 0, 255]);
+    assert_eq!(px(&contained, 80, 40), [0, 0, 255, 255]);
+    assert_eq!(px(&contained, 80, 46), [255, 255, 255, 255]);
+    let reference = draw("display:flow-root;transform:translate(0px)");
+    assert!(contained.rgba == reference.rgba);
+    let reset = draw("contain:layout;contain:none");
+    assert_eq!(px(&reset, 4, 4), [0, 255, 0, 255]);
+    assert_eq!(px(&reset, 80, 40), [255, 255, 255, 255]);
+}

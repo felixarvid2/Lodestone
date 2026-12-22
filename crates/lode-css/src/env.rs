@@ -17,8 +17,8 @@
 //!   value after substitution. The nesting cap is [`crate::custom::MAX_VAR_NESTING`] (shared
 //!   with `var()` fallbacks).
 //! - `env()` is valid in the values of `@media` queries (and in the conditions of stylesheets
-//!   gated by `<link media>` / `@import`). It is not supported inside `calc()` in a media query
-//!   nor in `@container` conditions (there it is invalid, so the query does not match).
+//!   gated by `<link media>` / `@import`). Size queries also substitute `env()` in length math
+//!   at evaluation time. Container conditions do not have viewport insets.
 //!
 //! # Not supported
 //!

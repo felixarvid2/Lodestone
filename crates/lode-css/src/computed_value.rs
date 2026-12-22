@@ -1242,6 +1242,13 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("column-width", |s, _| {
         s.column_width.map_or_else(|| "auto".into(), px)
     }),
+    ("contain", |s, _| {
+        if s.contain_layout {
+            "layout".into()
+        } else {
+            "none".into()
+        }
+    }),
     ("contain-intrinsic-height", |s, _| {
         contain_intrinsic_text(s.contain_intrinsic_height)
     }),
@@ -1399,6 +1406,10 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             crate::FontVariantCaps::Normal => "normal",
             crate::FontVariantCaps::SmallCaps => "small-caps",
             crate::FontVariantCaps::AllSmallCaps => "all-small-caps",
+            crate::FontVariantCaps::PetiteCaps => "petite-caps",
+            crate::FontVariantCaps::AllPetiteCaps => "all-petite-caps",
+            crate::FontVariantCaps::Unicase => "unicase",
+            crate::FontVariantCaps::TitlingCaps => "titling-caps",
         }
         .into()
     }),
@@ -2013,6 +2024,8 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             crate::TextUnderlinePosition::Under => "under",
             crate::TextUnderlinePosition::Left => "left",
             crate::TextUnderlinePosition::Right => "right",
+            crate::TextUnderlinePosition::UnderLeft => "under left",
+            crate::TextUnderlinePosition::UnderRight => "under right",
         }
         .into()
     }),

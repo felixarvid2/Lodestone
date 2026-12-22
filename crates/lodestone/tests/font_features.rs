@@ -322,3 +322,44 @@ fn font_variant_emoji_picks_the_face_for_u2764() {
         "{inherited:?}"
     );
 }
+
+#[test]
+fn noto_position_and_numeric_features_select_real_alternates() {
+    let ids = |decl: &str| {
+        glyph_ids(
+            &format!("p{{font:32px system-ui;{decl}}}"),
+            "<p>0123456789</p>",
+        )
+    };
+    let normal = ids("");
+    for (prop, value, tag) in [
+        ("position", "super", "sups"),
+        ("position", "sub", "subs"),
+        ("numeric", "oldstyle-nums", "onum"),
+    ] {
+        let variant = ids(&format!("font-variant-{prop}:{value}"));
+        assert_ne!(variant, normal, "{tag}");
+        assert_eq!(variant, ids(&format!("font-feature-settings:'{tag}' on")));
+        assert_eq!(
+            normal,
+            ids(&format!(
+                "font-variant-{prop}:{value};font-feature-settings:'{tag}' off"
+            ))
+        );
+    }
+}
+
+#[test]
+fn computed_x_height_ratio_matches_manual_for_two_faces() {
+    for name in ["'Open Sans'", "system-ui"] {
+        let widths = |value| {
+            runs(
+                &format!("p{{font:32px {name};font-size-adjust:{value}}}"),
+                "<p>x-height</p>",
+            )
+        };
+        let adjusted = widths("0.4");
+        assert_ne!(widths("none"), adjusted);
+        assert_eq!(adjusted, widths("ex-height calc(2 / 5)"));
+    }
+}

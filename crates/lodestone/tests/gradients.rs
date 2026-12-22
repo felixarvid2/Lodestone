@@ -554,3 +554,62 @@ fn hostile_new_gradient_values_do_not_panic() {
         let _ = render(&page(style), 160, 90);
     }
 }
+
+#[test]
+fn hard_conic_edges_and_zero_period_repetitions() {
+    let f = render(
+        &page("background:conic-gradient(red 0deg,red 180deg,blue 180deg,blue 360deg)"),
+        160,
+        90,
+    );
+    assert_near(&f, 69, 55, [0, 0, 255, 255], 0);
+    assert_near(&f, 70, 55, [255, 0, 0, 255], 0);
+    for grad in [
+        "repeating-linear-gradient(red 0px,blue 0px)",
+        "repeating-conic-gradient(red 0deg,blue 0deg)",
+    ] {
+        let f = render(&page(&format!("background:{grad}")), 160, 90);
+        for x in [30, 70, 110] {
+            assert_near(&f, x, 40, [128, 0, 128, 255], 1);
+        }
+    }
+}
+
+#[test]
+fn calculated_tile_size_matches_fixed_size_on_wrapped_links_and_blocks() {
+    for tag in ["div", "a"] {
+        let draw = |w| {
+            render(
+                &format!(
+                    "<body style='margin:0;width:80px;font:18px/30px monospace'><{tag} style='color:transparent;background-image:linear-gradient(to right,red,blue);background-size:{w} 24px'>one two three four</{tag}>"
+                ),
+                100,
+                130,
+            )
+        };
+        let reference = draw("32px");
+        let tile = draw("calc(40px - 8px)");
+        assert!(reference.rgba == tile.rgba, "{tag}");
+        for y in [12, 42] {
+            let c = px(&tile, 4, y);
+            assert!(c[0] > c[2] && c[1] < 20, "{tag} {y} {c:?}");
+        }
+    }
+}
+
+#[test]
+fn percentage_minus_length_tile_tracks_the_positioning_area() {
+    let draw = |size| {
+        render(
+            &format!(
+                "<body style='margin:0'><div style='width:100px;height:60px;background:linear-gradient(to right,red,blue) 0 0 / {size} 20px'></div>"
+            ),
+            120,
+            70,
+        )
+    };
+    let mixed = draw("calc(50% - 10px)");
+    assert!(mixed.rgba == draw("40px").rgba);
+    assert_near(&mixed, 2, 12, px(&mixed, 42, 12), 1);
+    assert!(px(&mixed, 2, 12)[1] < 20);
+}

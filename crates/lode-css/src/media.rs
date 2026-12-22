@@ -351,6 +351,8 @@ enum Operand {
     /// `env(name <integer>* [, fallback]?)` in a size feature: resolved at evaluation time
     /// against the environment of the view (never copied, so not `Copy`).
     Env(Box<EnvOperand>),
+    /// The environment is view-specific, so substitute before evaluating the math.
+    EnvMath(Arc<[Token]>),
     Ratio(f64, f64),
     /// A non-negative `<integer>` (`color`, `color-index`, `monochrome`).
     Int(f64),
@@ -412,12 +414,12 @@ fn eval_compare(f: Feature, op: Cmp, o: &Operand, env: Env) -> Tri {
     match (f, o) {
         (
             Feature::Width | Feature::Height | Feature::InlineSize | Feature::BlockSize,
-            Operand::Env(e),
+            Operand::Env(_) | Operand::EnvMath(_),
         ) => {
             let Some(side) = env.size(f) else {
                 return Tri::Unknown;
             };
-            match eval_env_length(e, env, 0) {
+            match eval_length_operand(o, env, 0) {
                 Some(v) => Tri::of(op.holds(f64::from(side), v)),
                 None => Tri::Unknown,
             }
@@ -486,6 +488,30 @@ fn eval_env_length(e: &EnvOperand, env: Env, depth: usize) -> Option<f64> {
     }
 }
 
+/// A fallback is a slice of the prelude, visited only when the name is
+/// unknown. Each call consumes its full input span and emits at most that
+/// many tokens, so the existing prelude and nesting limits still apply.
+fn expand_env(mut t: &[Token], env: Env, depth: usize, out: &mut Vec<Token>) -> Option<()> {
+    while let Some(tok) = t.first() {
+        if matches!(tok, Token::Function(n) if n.eq_ignore_ascii_case("env")) {
+            if depth >= MAX_ENV_DEPTH {
+                return None;
+            }
+            let (name, indices, fallback, end) = crate::env::parse_env_call(t)?;
+            if let Some(px) = env.env_var(&name, indices) {
+                out.push(crate::env::px_token(px));
+            } else {
+                expand_env(fallback?, env, depth + 1, out)?;
+            }
+            t = &t[end..];
+        } else {
+            out.push(tok.clone());
+            t = &t[1..];
+        }
+    }
+    Some(())
+}
+
 fn eval_length_operand(o: &Operand, env: Env, depth: usize) -> Option<f64> {
     match o {
         Operand::Dim(l) => {
@@ -497,6 +523,17 @@ fn eval_length_operand(o: &Operand, env: Env, depth: usize) -> Option<f64> {
             v.is_finite().then_some(v)
         }
         Operand::Env(e) => eval_env_length(e, env, depth),
+        Operand::EnvMath(t) => {
+            let mut expanded = Vec::with_capacity(t.len());
+            expand_env(t, env, depth, &mut expanded)?;
+            let CalcValue::Dim(c) = parse_math(&expanded)? else {
+                return None;
+            };
+            if !c.is_plain() || c.has_percent() {
+                return None;
+            }
+            eval_length_operand(&Operand::Calc(c.value), env, depth)
+        }
         _ => None,
     }
 }
@@ -808,6 +845,13 @@ fn parse_operand_at(feature: Feature, t: &[Token], depth: usize) -> Option<Opera
                 return parse_env_operand(feature, t, depth);
             }
             match t {
+                [Token::Function(_), ..]
+                    if t.iter().any(
+                        |tok| matches!(tok, Token::Function(n) if n.eq_ignore_ascii_case("env")),
+                    ) =>
+                {
+                    Some(Operand::EnvMath(t.into()))
+                }
                 [Token::Function(_), ..] => match parse_math(t)? {
                     CalcValue::Dim(c) if c.is_plain() && !c.has_percent() => {
                         Some(Operand::Calc(c.value))

@@ -165,3 +165,14 @@ fn hostile_text_is_bounded() {
     let f = page("text-emphasis-style: filled circle", &text);
     assert!(red_box(&f).is_some());
 }
+
+#[test]
+fn horizontal_emphasis_casts_its_own_shadow() {
+    let f = page(
+        "text-emphasis-style:filled circle;text-emphasis-color:blue;text-shadow:12px 0 red",
+        "HHH",
+    );
+    let plain = page("text-shadow:12px 0 red", "HHH");
+    let top = red_box(&f).unwrap().1;
+    assert!(top < red_box(&plain).unwrap().1);
+}

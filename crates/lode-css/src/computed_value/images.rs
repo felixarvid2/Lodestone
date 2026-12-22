@@ -147,6 +147,7 @@ fn size(d: BackgroundSize) -> String {
         BackgroundSizeDim::Auto => "auto".into(),
         BackgroundSizeDim::Px(p) => px(p),
         BackgroundSizeDim::Percent(p) => percent(p),
+        BackgroundSizeDim::Calc(p, x) => axis(p, x),
     };
     match d {
         BackgroundSize::Cover => "cover".into(),

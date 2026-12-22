@@ -18,7 +18,7 @@ fn one(decl: &str) -> ComputedStyle {
 
 use BackgroundBox::{BorderBox, ContentBox, PaddingBox};
 use BackgroundRepeatStyle::{NoRepeat, Repeat, Round, Space};
-use BackgroundSizeDim::{Auto, Percent, Px};
+use BackgroundSizeDim::{Auto, Calc, Percent, Px};
 
 fn layer(s: &ComputedStyle, i: usize) -> BackgroundLayerStyle {
     s.background_layers[i]
@@ -66,7 +66,12 @@ fn background_size_values() {
     assert_eq!(size("50% auto"), BackgroundSize::Dims(Percent(50.0), Auto));
     assert_eq!(size("auto 3em"), BackgroundSize::Dims(Auto, Px(48.0)));
     assert_eq!(size("0 0"), BackgroundSize::Dims(Px(0.0), Px(0.0)));
-    // Invalid: negative, too many values, keywords combined, calc, junk.
+    assert_eq!(size("calc(1px + 2px)"), BackgroundSize::Dims(Px(3.0), Auto));
+    assert_eq!(
+        size("calc(50% - 1em) calc(-3px)"),
+        BackgroundSize::Dims(Calc(50.0, -16.0), Px(0.0))
+    );
+    // Invalid: negative literals, too many values, keywords combined, non-length math, junk.
     for bad in [
         "-1px",
         "10px -5%",
@@ -74,7 +79,7 @@ fn background_size_values() {
         "cover cover",
         "cover 10px",
         "10px contain",
-        "calc(1px + 2px)",
+        "calc(1px + 2deg)",
         "foo",
         "10",
         "",

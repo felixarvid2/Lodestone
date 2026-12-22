@@ -195,3 +195,19 @@ fn monochrome_glyphs_when_the_face_or_glyph_has_no_colr_layers() {
         "no text-coloured pixels"
     );
 }
+
+#[test]
+fn stroke_respects_colr_layers_without_a_monochrome_outline() {
+    let reference = page(
+        "p{-webkit-text-fill-color:purple;text-decoration:underline;text-shadow:1px 2px black}",
+        "A",
+    );
+    let colr = page(
+        "p{-webkit-text-fill-color:purple;-webkit-text-stroke:2px yellow;text-decoration:underline;text-shadow:1px 2px black}",
+        "A",
+    );
+    assert!(reference.rgba == colr.rgba);
+    assert_eq!(px(&colr, BIG.0, BIG.1), RED);
+    assert_eq!(px(&colr, SMALL.0, SMALL.1), BLUE);
+    assert!(page("", "B").rgba != page("p{-webkit-text-stroke:2px yellow}", "B").rgba);
+}

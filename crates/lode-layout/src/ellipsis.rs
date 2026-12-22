@@ -73,7 +73,7 @@ struct Marker {
 /// ends (their edge goes with the removed content); an element after the cut loses its box.
 /// If not even the marker fits, it is placed at the line start and clipped. A right-to-left
 /// block aligns an overflowing line to its right edge, so its content overflows line-left.
-/// Deviations: markers have no text decoration; clusters are the shaper's (ligature parts
+/// Markers use the block’s decorations. Clusters are the shaper's (ligature parts
 /// may separate); markers are shaped as one left-to-right run without bidi isolation; in
 /// vertical writing modes only `clip` is supported. Linear in the line's glyphs.
 pub(crate) fn apply_ellipsis<T: TextSystem>(
@@ -176,7 +176,7 @@ pub(crate) fn apply_ellipsis<T: TextSystem>(
         } else {
             start_x(m.width)
         };
-        Some(marker_fragment(style, node, m, x, baseline))
+        Some(marker_fragment(text, style, node, m, x, baseline))
     });
     let right_frag = right_marker.as_ref().and_then(|m| {
         let node = right_node?;
@@ -188,7 +188,7 @@ pub(crate) fn apply_ellipsis<T: TextSystem>(
         } else {
             start_x(m.width)
         };
-        Some(marker_fragment(style, node, m, x, baseline))
+        Some(marker_fragment(text, style, node, m, x, baseline))
     });
     let insert_left = left_frag.is_some() && !rtl;
     let insert_right = right_frag.is_some() && rtl;
@@ -253,7 +253,8 @@ fn shape_marker<T: TextSystem>(text: &T, style: &ComputedStyle, side: Side<'_>) 
 }
 
 /// The fragment of a marker at `x` on `baseline`.
-fn marker_fragment(
+fn marker_fragment<T: TextSystem>(
+    text: &T,
     style: &ComputedStyle,
     node: NodeId,
     m: &Marker,
@@ -274,7 +275,14 @@ fn marker_fragment(
         origin: Point { x, y: baseline },
         glyphs: m.glyphs.clone(),
         width: m.width,
-        decorations: Vec::new(),
+        decorations: crate::inline::InkCache::new(text).decoration_lines(
+            &style.text_decorations,
+            (m.font, m.size),
+            baseline,
+            &m.glyphs,
+            (m.size, m.width),
+            None,
+        ),
         shadows: crate::fragment_shadows(style),
         opacity: 1.0,
         visible: style.visibility == lode_css::Visibility::Visible,

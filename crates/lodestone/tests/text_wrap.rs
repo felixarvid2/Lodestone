@@ -444,3 +444,16 @@ fn pretty_keeps_the_middle_lines_justified() {
     assert!((l[1].width() - 250.0).abs() < 0.5, "{l:?}");
     assert_eq!(l[2].text, ab(3));
 }
+
+#[test]
+fn stable_last_word_edit_keeps_the_earlier_breaks() {
+    let before = lines("", &para("text-wrap:stable", 15));
+    let after = lines(
+        "",
+        &para("text-wrap:stable", 15).replace("ab</div>", "ac</div>"),
+    );
+    assert!(before.len() > 1);
+    assert_eq!(before.len(), after.len());
+    assert_ne!(before.last().unwrap().text, after.last().unwrap().text);
+    assert_eq!(before[..before.len() - 1], after[..after.len() - 1]);
+}

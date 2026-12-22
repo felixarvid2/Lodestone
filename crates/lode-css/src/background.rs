@@ -2,8 +2,7 @@
 //! shorthand (CSS Backgrounds 3 §3).
 //!
 //! Tokens are whitespace-free. Every property is a comma-separated list with one entry per
-//! layer, at most [`MAX_BACKGROUND_LAYERS`]. Sizes and positions accept lengths and
-//! percentages only (no `calc()`); anything else makes the declaration invalid.
+//! layer, at most [`MAX_BACKGROUND_LAYERS`]. Sizes and positions share the bounded linear math parser.
 
 use crate::gradient::{
     Side, SpecAxis, SpecGradient, SpecPoint, SpecPos, is_gradient_function, parse_gradient_call,
@@ -22,6 +21,7 @@ pub(crate) enum SpecDim {
     Auto,
     Len(Length),
     Percent(f32),
+    Calc(SpecAxis),
 }
 
 /// A specified `background-size` layer.
@@ -38,6 +38,16 @@ impl SpecBgSize {
             SpecDim::Auto => BackgroundSizeDim::Auto,
             SpecDim::Len(l) => BackgroundSizeDim::Px(finite(l.resolve(ctx)).max(0.0)),
             SpecDim::Percent(p) => BackgroundSizeDim::Percent(p),
+            SpecDim::Calc(axis) => {
+                let (p, x) = axis.compute(ctx);
+                if p == 0.0 {
+                    BackgroundSizeDim::Px(x.max(0.0))
+                } else if x == 0.0 {
+                    BackgroundSizeDim::Percent(p.max(0.0))
+                } else {
+                    BackgroundSizeDim::Calc(p, x)
+                }
+            }
         };
         match self {
             SpecBgSize::Cover => BackgroundSize::Cover,
@@ -73,13 +83,16 @@ pub(crate) fn parse_dim(t: &Token) -> Option<SpecDim> {
 
 /// One layer of `background-size`: `cover | contain | <dim>{1,2}`.
 pub(crate) fn parse_size_layer(toks: &[Token]) -> Option<SpecBgSize> {
-    match toks {
-        [t] => match ident_lc(t).as_deref() {
-            Some("cover") => Some(SpecBgSize::Cover),
-            Some("contain") => Some(SpecBgSize::Contain),
-            _ => Some(SpecBgSize::Dims(parse_dim(t)?, SpecDim::Auto)),
-        },
-        [a, b] => Some(SpecBgSize::Dims(parse_dim(a)?, parse_dim(b)?)),
+    let dim = |part: &[Token]| match part {
+        [t] => parse_dim(t),
+        [Token::Function(_), ..] => Some(SpecDim::Calc(parse_position(part)?.x)),
+        _ => None,
+    };
+    match crate::values::components(toks)?.as_slice() {
+        [[t]] if ident_lc(t).as_deref() == Some("cover") => Some(SpecBgSize::Cover),
+        [[t]] if ident_lc(t).as_deref() == Some("contain") => Some(SpecBgSize::Contain),
+        [a] => Some(SpecBgSize::Dims(dim(a)?, SpecDim::Auto)),
+        [a, b] => Some(SpecBgSize::Dims(dim(a)?, dim(b)?)),
         _ => None,
     }
 }
@@ -324,8 +337,26 @@ pub(crate) struct Shorthand {
     pub(crate) layers: Vec<Layer>,
 }
 
-pub(crate) fn is_size_token(t: &Token) -> bool {
-    parse_dim(t).is_some() || matches!(ident_lc(t).as_deref(), Some("cover" | "contain"))
+/// Consume at most two complete values after the slash. Leave a following
+/// colour or image function for the rest of the shorthand.
+pub(crate) fn size_end(toks: &[Token], mut i: usize) -> usize {
+    for _ in 0..2 {
+        let Some(t) = toks.get(i) else { break };
+        if matches!(t, Token::Function(_)) {
+            let (end, closed) = crate::parser::skip_block(toks, i);
+            if !closed || parse_size_layer(&toks[i..end]).is_none() {
+                break;
+            }
+            i = end;
+        } else if parse_dim(t).is_some()
+            || matches!(ident_lc(t).as_deref(), Some("cover" | "contain"))
+        {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    i
 }
 
 pub(crate) fn is_position_token(t: &Token) -> bool {
@@ -423,10 +454,7 @@ fn parse_layer(toks: &[Token], want_color: bool) -> Option<(Layer, Option<ColorV
                 position = Some(parse_position(&toks[i..end])?);
                 i = end;
                 if matches!(toks.get(i), Some(Token::Delim('/'))) {
-                    let mut end = i + 1;
-                    while end < toks.len() && end - i - 1 < 2 && is_size_token(&toks[end]) {
-                        end += 1;
-                    }
+                    let end = size_end(toks, i + 1);
                     size = Some(parse_size_layer(&toks[i + 1..end])?);
                     i = end;
                 }

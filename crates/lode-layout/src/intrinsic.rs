@@ -163,6 +163,19 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let w = b.style.contain_intrinsic_width.length.map_or(0.0, finite);
             return Intrinsic::new(w, w);
         }
+        // The non-breaking space keeping the editor line alive is not a
+        // typed character. Reserve only the caret when there is no placeholder.
+        if b.style.field_sizing == lode_css::FieldSizing::Content
+            && let Some(n) = b.node
+            && self
+                .doc
+                .element(n)
+                .is_some_and(|e| matches!(e.name.as_str(), "input" | "textarea"))
+            && lode_dom::forms::control_text(self.doc, n)
+                .is_some_and(|ct| ct.placeholder && ct.text.is_empty())
+        {
+            return Intrinsic::new(1.0, 1.0);
+        }
         let single = self.content_intrinsic_single(b);
         let st = &b.style;
         if !st.is_multicol()
