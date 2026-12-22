@@ -43,6 +43,15 @@ pub(crate) trait TextSystem {
         let _ = names;
         self.select_with(query, synthesize_bold)
     }
+    fn select_named_width(
+        &self,
+        query: &FontQuery,
+        names: &[String],
+        synthesize_bold: bool,
+        _width: f32,
+    ) -> FontId {
+        self.select_named_with(query, names, synthesize_bold)
+    }
     /// Applies user-space variation `settings` (`tag`, value) to `font` and returns the font id
     /// to use for shaping, metrics and outlines. The default (test text systems) ignores them.
     fn vary_font(&self, font: FontId, settings: &[([u8; 4], f32)]) -> FontId {
@@ -141,6 +150,15 @@ impl TextSystem for FontContext {
     ) -> FontId {
         FontContext::select_named_with(self, query, names, synthesize_bold)
     }
+    fn select_named_width(
+        &self,
+        query: &FontQuery,
+        names: &[String],
+        synthesize_bold: bool,
+        width: f32,
+    ) -> FontId {
+        FontContext::select_named_width(self, query, names, synthesize_bold, width)
+    }
     fn vary_font(&self, font: FontId, settings: &[([u8; 4], f32)]) -> FontId {
         FontContext::vary_font(self, font, settings)
     }
@@ -234,16 +252,27 @@ pub(crate) fn emoji_code(emoji: EmojiVariant) -> u8 {
 /// `font-variation-settings` plus, for `font-optical-sizing: auto` without an explicit `opsz`,
 /// the used font size in CSS px.
 pub(crate) fn select_font<T: TextSystem + ?Sized>(text: &T, style: &ComputedStyle) -> FontId {
-    let base = text.select_named_with(
+    let base = text.select_named_width(
         &font_query(style),
         &style.font_family_names,
         style.font_synthesis_weight,
+        style.font_stretch,
     );
     let mut variations: Vec<([u8; 4], f32)> = style
         .font_variation_settings
         .iter()
         .map(|v| (v.tag, v.value))
         .collect();
+    if base.is_system_face() {
+        for (tag, value) in [
+            (*b"wdth", style.font_stretch),
+            (*b"wght", f32::from(font_query(style).weight)),
+        ] {
+            if !variations.iter().any(|(t, _)| *t == tag) {
+                variations.push((tag, value));
+            }
+        }
+    }
     if style.font_optical_sizing == lode_css::FontOpticalSizing::Auto
         && !variations.iter().any(|(tag, _)| tag == b"opsz")
     {

@@ -38,7 +38,7 @@ struct Inner {
     cache: SourceCache,
     /// `(source id, index in file)` to the loaded slot (`None`: skipped).
     by_source: HashMap<(u64, u32), Option<u16>>,
-    names: HashMap<(String, u16, bool), Option<u16>>,
+    names: HashMap<(String, u16, bool, u32), Option<u16>>,
     fallback: HashMap<char, Option<u16>>,
 }
 
@@ -174,15 +174,21 @@ impl SystemFonts {
         &self,
         query: &FontQuery,
         names: &[S],
+        width: f32,
     ) -> Option<FontId> {
         let mut inner = self.inner.lock().ok()?;
         for name in names {
             let name = name.as_ref();
-            let key = (name.to_ascii_lowercase(), query.weight, query.italic);
+            let key = (
+                name.to_ascii_lowercase(),
+                query.weight,
+                query.italic,
+                width.to_bits(),
+            );
             let slot = match inner.names.get(&key) {
                 Some(&hit) => hit,
                 None => {
-                    let found = self.match_name(&mut inner, name, query);
+                    let found = self.match_name(&mut inner, name, query, width);
                     if inner.names.len() < MAX_CACHE_ENTRIES {
                         inner.names.insert(key, found);
                     }
@@ -196,7 +202,13 @@ impl SystemFonts {
         None
     }
 
-    fn match_name(&self, inner: &mut Inner, name: &str, query: &FontQuery) -> Option<u16> {
+    fn match_name(
+        &self,
+        inner: &mut Inner,
+        name: &str,
+        query: &FontQuery,
+        width: f32,
+    ) -> Option<u16> {
         let family = inner.collection.family_by_name(name)?;
         let style = if query.italic {
             FontStyle::Italic
@@ -204,7 +216,7 @@ impl SystemFonts {
             FontStyle::Normal
         };
         let info = family.match_font(
-            FontWidth::NORMAL,
+            FontWidth::from_percentage(width),
             style,
             FontWeight::new(f32::from(query.weight)),
             false,

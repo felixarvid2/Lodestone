@@ -39,6 +39,8 @@ pub(crate) enum Reach {
 
 /// The union of what a set of roots records.
 struct Changed<'r> {
+    /// The classes elements gained and lost (`None`: not known).
+    classes: Option<Vec<String>>,
     attrs: HashSet<&'r str>,
     state: bool,
     text: bool,
@@ -47,7 +49,11 @@ struct Changed<'r> {
 
 impl Changed<'_> {
     fn matters(&self, names: &crate::selector::Names) -> bool {
-        (self.state && names.all) || self.attrs.iter().any(|a| names.attr_matters(a))
+        (self.state && names.all)
+            || self.attrs.iter().any(|&a| match a {
+                "class" => names.classes_matter(self.classes.as_deref()),
+                a => names.attr_matters(a),
+            })
     }
 
     fn concerns(&self, rule: &HasRule) -> bool {
@@ -61,6 +67,7 @@ pub(crate) fn invalidate(
     doc: &Document,
     rules: &HasRules,
     roots: &[&DirtyRoot],
+    classes: Option<Vec<String>>,
     siblings: &SiblingIndex,
     answers: &mut Answers,
     mut reach: impl FnMut(NodeId, Reach),
@@ -70,6 +77,7 @@ pub(crate) fn invalidate(
     }
     answers.forget_changed(doc, roots);
     let changed = Changed {
+        classes,
         attrs: roots
             .iter()
             .flat_map(|r| r.attrs.iter().map(String::as_str))

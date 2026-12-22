@@ -352,7 +352,7 @@ fn parse_style(v: &[Token]) -> Option<FontFaceStyle> {
 }
 
 /// `font-stretch`: a keyword, or one or two percentages (>= 0).
-fn parse_stretch(v: &[Token]) -> Option<(f32, f32)> {
+pub(crate) fn parse_stretch(v: &[Token]) -> Option<(f32, f32)> {
     let kw = |k: &str| -> Option<f32> {
         Some(match k {
             "ultra-condensed" => 50.0,

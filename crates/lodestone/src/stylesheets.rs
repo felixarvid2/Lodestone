@@ -86,7 +86,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use crate::referrer::NavReferrer;
-use lode_css::{ImportLayer, MediaCondition, Origin, Stylesheet};
+use lode_css::{ImportLayer, KnownSheets, MediaCondition, Stylesheet};
 use lode_dom::{Document, NodeData, NodeId};
 use lode_net::limits;
 use lode_net::policy::{self, Initiator, Verdict};
@@ -289,6 +289,8 @@ pub(crate) struct SheetCache {
     early: Option<Receiver<SheetResult>>,
     /// How many sheets have arrived or failed.
     pub(crate) arrivals: usize,
+    /// The parsed sheets the page uses.
+    known: KnownSheets,
 }
 
 impl std::fmt::Debug for SheetCache {
@@ -332,6 +334,7 @@ impl SheetCache {
             preload_only: HashSet::new(),
             early: None,
             arrivals: 0,
+            known: KnownSheets::default(),
         }
     }
 
@@ -653,7 +656,8 @@ pub(crate) fn author_sheets(
         FetchMode::Inline(timeout) => Some(Instant::now() + timeout),
         FetchMode::Async => None,
     };
-    let loader = Loader::new(services, cache, deadline);
+    let known = std::mem::take(&mut cache.known);
+    let loader = Loader::new(services, cache, &known, deadline);
     let base = services.base_url;
     // The loader is used by both callbacks, one after the other, never at the same time.
     let loader = std::cell::RefCell::new(loader);
@@ -674,8 +678,9 @@ pub(crate) fn author_sheets(
             }
             allowed
         },
+        &known,
     ));
-    append_constructed(&mut sheets, document, services.csp, Some(base));
+    append_constructed(&mut sheets, document, services.csp, Some(base), &known);
     let mut loader = loader.into_inner();
     // Replacement text survives only for the links this collection saw (connected ones).
     let visited = std::mem::take(&mut loader.visited);
@@ -689,10 +694,12 @@ pub(crate) fn author_sheets(
     loader.cache.events.collected(seen);
     loader.stats.bytes = loader.cache.bytes;
     loader.stats.pending = loader.cache.pending.len();
+    let Loader { cache, stats, .. } = loader;
+    cache.known = known;
     PageSheets {
         sheets,
-        stats: loader.stats,
-        newly_blocked: std::mem::take(&mut loader.cache.blocked),
+        stats,
+        newly_blocked: std::mem::take(&mut cache.blocked),
     }
 }
 
@@ -704,7 +711,8 @@ pub(crate) fn preload_links(
     services: &SheetServices<'_>,
     cache: &mut SheetCache,
 ) {
-    let mut loader = Loader::new(services, cache, None);
+    let known = KnownSheets::default();
+    let mut loader = Loader::new(services, cache, &known, None);
     for &node in links {
         let Some(el) = document.element(node) else {
             continue;
@@ -729,17 +737,18 @@ pub(crate) fn append_constructed(
     doc: &Document,
     csp: &lode_net::Csp,
     base: Option<&Url>,
+    known: &KnownSheets,
 ) {
     if csp.allows_inline(lode_net::InlineStyle::Element { nonce: None }) {
         sheets.extend(
             doc.adopted_styles()
                 .iter()
                 .chain(doc.registered_properties().iter().map(|(_, rule)| rule))
-                .map(|text| lode_css::parse_stylesheet_with_base(text, Origin::Author, &[], base)),
+                .map(|text| known.parse(text, &[], base, None)),
         );
         // One parsed sheet for all the shadow roots that adopt it, after their own elements.
         for (text, uses) in doc.shadow_sheets_in_use() {
-            let mut sheet = lode_css::parse_stylesheet_with_base(text, Origin::Author, &[], base);
+            let mut sheet = known.parse(text, &[], base, None);
             for (root, place) in uses {
                 sheet.add_to_tree(root, ADOPTED_PLACE + place as u32);
             }
@@ -751,6 +760,7 @@ pub(crate) fn append_constructed(
 struct Loader<'a, 'b> {
     services: &'a SheetServices<'a>,
     cache: &'b mut SheetCache,
+    known: &'a KnownSheets,
     /// The end of the inline budget; `None` in [`FetchMode::Async`].
     deadline: Option<Instant>,
     stats: StylesheetStats,
@@ -1120,11 +1130,13 @@ impl<'a, 'b> Loader<'a, 'b> {
     fn new(
         services: &'a SheetServices<'a>,
         cache: &'b mut SheetCache,
+        known: &'a KnownSheets,
         deadline: Option<Instant>,
     ) -> Self {
         Loader {
             services,
             cache,
+            known,
             deadline,
             stats: StylesheetStats::default(),
             pending_uses: 0,
@@ -1387,13 +1399,7 @@ impl Loader<'_, '_> {
             Some(t) if depth == 0 && loaded.clean => t,
             _ => fetched,
         };
-        let sheet = lode_css::parse_stylesheet_with_base_and_layer(
-            &text,
-            Origin::Author,
-            gates,
-            Some(base),
-            layer,
-        );
+        let sheet = self.known.parse(&text, gates, Some(base), layer);
         stack.push(url.clone());
         for import in sheet.imports() {
             let Some(target) = resolve(base, &import.href) else {

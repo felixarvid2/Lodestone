@@ -10348,3 +10348,18 @@ fn gradient_methods_hints_and_calculated_stops() {
         );
     }
 }
+
+#[test]
+fn font_stretch_accepts_keyword_and_percentage_and_resets() {
+    assert_eq!(one("font-stretch:expanded").font_stretch, 125.);
+    assert_eq!(one("font-width:85%").font_stretch, 85.);
+    assert_eq!(one("font: condensed bold 16px serif").font_stretch, 75.);
+    assert_eq!(
+        one("font-stretch:60%;font:16px sans-serif").font_stretch,
+        100.
+    );
+    assert_eq!(
+        one("font-stretch:60%;font-stretch: 50% 80%").font_stretch,
+        60.
+    );
+}

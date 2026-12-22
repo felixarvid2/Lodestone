@@ -130,6 +130,13 @@ fn a_named_family_is_matched_by_name_weight_and_style() {
     let serif = c.select_named(&q(400, false), &["DejaVu Serif"]);
     assert!(!c.is_bundled(serif), "{serif:?}");
     assert_eq!(c.system_faces_loaded(), 1);
+    let heavy = c.select_named_with(&q(700, false), &["DejaVu Serif"], true);
+    assert_ne!(heavy, serif);
+    assert_eq!(
+        c.select_named_with(&q(700, false), &["DejaVu Serif"], false),
+        serif
+    );
+    assert!(c.shape(heavy, 20., "Test").width > c.shape(serif, 20., "Test").width);
     // Case-insensitive, and the same face is not loaded twice.
     assert_eq!(c.select_named(&q(400, false), &["dejavu SERIF"]), serif);
     assert_eq!(c.system_faces_loaded(), 1);

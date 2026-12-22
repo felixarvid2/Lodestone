@@ -50,8 +50,7 @@
 //! # What falls back to a full restyle (`None`)
 //!
 //! `@scope`, `::first-line` rules, a `style` attribute that is the first to use container query
-//! units, a change to a form control when there is a `:checked`, `:default`, `:indeterminate` or
-//! validity pseudo-class, a change
+//! units, sheets that came or went and do more than match elements (see `sheet_roots`), a change
 //! of the root element's `font-size` (every `rem`), a viewport that differs from the one the
 //! styles were computed for, more than [`MAX_RESTYLE_ROOTS`] roots, and any walk that spends a
 //! match, custom property, generated content or `dir=auto` budget (their results depend on the
@@ -61,11 +60,13 @@ use std::collections::{HashMap, HashSet};
 
 use lode_dom::{Document, Mutation, MutationBatch, NodeId};
 
-use crate::cascade::Pass;
+use crate::cascade::{MAX_INDEXED_SELECTORS, Pass, candidates};
 use crate::has::Reach;
-use crate::selector::{Features, SiblingIndex};
-use crate::trees::{RuleSets, SheetList};
-use crate::{ChangeKind, Environment, StyledDocument, Stylesheet, Viewport, classify};
+use crate::selector::{Features, Names, SiblingIndex};
+use crate::trees::{KeptSets, RuleSets, SheetList};
+use crate::{
+    ChangeKind, Environment, PseudoElement, StyledDocument, Stylesheet, Viewport, classify,
+};
 
 /// Most dirty roots one [`restyle`] call plans for; more makes it return `None`.
 pub const MAX_RESTYLE_ROOTS: usize = 4096;
@@ -170,12 +171,15 @@ impl DirtyRoot {
 }
 
 /// What [`restyle`] did.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct RestyleOutcome {
     /// The elements whose styles changed and how, in tree order. Unchanged elements are not
     /// listed.
     pub changes: Vec<(NodeId, ChangeKind)>,
+    /// The styles from before of the elements whose change is [`ChangeKind::Paint`], and of
+    /// their `::before` and `::after`, for an embedder that updates its boxes in place.
+    pub painted: Vec<(NodeId, Option<PseudoElement>, crate::SharedStyle)>,
     /// The largest kind in `changes` ([`ChangeKind::None`] when nothing changed).
     pub kind: ChangeKind,
     /// How many elements were recomputed.
@@ -229,30 +233,38 @@ pub fn roots_from_mutations(doc: &Document, batch: &MutationBatch) -> Option<Vec
     Some(roots.into_values().collect())
 }
 
+/// The attribute name that stands for the checkedness and the validity of a form control in
+/// [`Features`] and [`DirtyRoot::attrs`]: no attribute can have it.
+pub(crate) const FORM_STATE: &str = " form";
+
+/// Whether the element `n` can match `:checked`, `:default`, `:indeterminate` or a validity
+/// pseudo-class, or can change which other elements do.
+fn has_form_state(doc: &Document, n: NodeId) -> bool {
+    doc.is_associated(n)
+        || doc.element(n).is_some_and(|e| {
+            matches!(
+                e.name.as_str(),
+                "input"
+                    | "select"
+                    | "option"
+                    | "optgroup"
+                    | "textarea"
+                    | "button"
+                    | "form"
+                    | "fieldset"
+                    | "legend"
+                    | "output"
+                    | "object"
+                    | "datalist"
+            )
+        })
+}
+
 /// Whether the mutation can change what `:checked`, `:default`, `:indeterminate` or the validity
 /// pseudo-classes match, for its own element or for others: it concerns a form control, or what
 /// form controls belong to. For [`DirtyRoot::form`].
 pub fn changes_form_state(doc: &Document, m: &Mutation) -> bool {
-    let of_form = |n: NodeId| {
-        doc.is_associated(n)
-            || doc.element(n).is_some_and(|e| {
-                matches!(
-                    e.name.as_str(),
-                    "input"
-                        | "select"
-                        | "option"
-                        | "optgroup"
-                        | "textarea"
-                        | "button"
-                        | "form"
-                        | "fieldset"
-                        | "legend"
-                        | "output"
-                        | "object"
-                        | "datalist"
-                )
-            })
-    };
+    let of_form = |n: NodeId| has_form_state(doc, n);
     // An `<option>` and a `<textarea>` have their value from the text in them.
     let holds_value = |n: Option<NodeId>| {
         std::iter::successors(n, |&n| doc.get(n)?.parent()).any(|n| {
@@ -265,7 +277,7 @@ pub fn changes_form_state(doc: &Document, m: &Mutation) -> bool {
         })
     };
     match m {
-        Mutation::Attribute { node, .. } => of_form(*node),
+        Mutation::Attribute { node, name } => is_form_attribute(name) && of_form(*node),
         // Not what the pointer and the focus do to a `<button>` or a `<form>`; see
         // `Features::user_validity`.
         Mutation::State { node } => {
@@ -288,6 +300,49 @@ pub fn changes_form_state(doc: &Document, m: &Mutation) -> bool {
         }
         _ => true,
     }
+}
+
+/// Whether the checkedness or validity of any form control can depend on the attribute `name` of
+/// a control, option or form (`id`: the `form` attribute names it).
+fn is_form_attribute(name: &str) -> bool {
+    matches!(
+        name,
+        "checked"
+            | "disabled"
+            | "form"
+            | "id"
+            | "max"
+            | "maxlength"
+            | "min"
+            | "minlength"
+            | "multiple"
+            | "name"
+            | "pattern"
+            | "readonly"
+            | "required"
+            | "selected"
+            | "size"
+            | "step"
+            | "type"
+            | "value"
+    )
+}
+
+/// Every element that can match a form state, as changed by [`FORM_STATE`].
+fn form_state_roots(doc: &Document) -> Vec<DirtyRoot> {
+    let mut found = Vec::new();
+    let mut stack = vec![doc.flat_children(doc.root())];
+    while let Some(top) = stack.last_mut() {
+        let Some(n) = top.next() else {
+            stack.pop();
+            continue;
+        };
+        if has_form_state(doc, n) {
+            found.push(DirtyRoot::new(n).attr(FORM_STATE));
+        }
+        stack.push(doc.flat_children(n));
+    }
+    found
 }
 
 /// The `Features` of every selector of `sheets` (and of their `@scope` preludes).
@@ -451,8 +506,110 @@ pub fn restyle_animated(
 /// [`restyle_animated`] with the environment variables `env` that `env()` in values and media
 /// queries resolved against when `styled` was computed; `styled` must have been computed with
 /// the same environment (see [`crate::compute_styles_with_environment`]).
+///
+/// The sheets may be others than `styled` was computed with: the elements that those which came
+/// or went can change are recomputed too, if that can be told.
 #[allow(clippy::too_many_arguments)]
 pub fn restyle_animated_with_environment(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    viewport: Viewport,
+    styled: &mut StyledDocument,
+    roots: &[DirtyRoot],
+    fonts: &dyn crate::FontMetricsSource,
+    anim: &crate::Overrides,
+    env: &Environment,
+) -> Option<RestyleOutcome> {
+    let inc = styled.inc()?;
+    let new_sheets = inc.sheets.len() != sheets.len()
+        || !inc.sheets.iter().zip(sheets).all(|(old, new)| old.is(new));
+    if !new_sheets {
+        return restyle_from(doc, sheets, viewport, styled, roots, fonts, anim, env);
+    }
+    if !inc.ok {
+        return None;
+    }
+    // The names that matter to the sheets from before decide what the mutations reach. What
+    // only a new sheet asks for is an element it can match, which is recomputed anyway.
+    let mut all = roots.to_vec();
+    all.extend(sheet_roots(doc, &inc.sheets, sheets, styled)?);
+    let outcome = restyle_from(doc, sheets, viewport, styled, &all, fonts, anim, env)?;
+    let inc = styled.inc_mut()?;
+    let list = SheetList::new(doc, sheets);
+    if !inc.sets.fits(doc, &list) {
+        // Nothing was recomputed.
+        inc.sets = KeptSets::build(doc, &list, inc.vp, inc.env);
+    }
+    inc.features = inc.sets.features.clone();
+    inc.sheets = sheets.iter().map(|&s| s.clone()).collect();
+    Some(outcome)
+}
+
+/// The elements that style sheets which came or went can change, when they only have style
+/// rules and `@media`, `@keyframes`, `@font-face` and `@page` rules. `None`: everything.
+fn sheet_roots(
+    doc: &Document,
+    old: &[Stylesheet],
+    new: &[&Stylesheet],
+    styled: &StyledDocument,
+) -> Option<Vec<DirtyRoot>> {
+    if doc.has_shadow_roots() {
+        return None;
+    }
+    // Both lists without their common start and end.
+    let start = old.iter().zip(new).take_while(|(a, b)| a.is(b)).count();
+    let end = old[start..]
+        .iter()
+        .rev()
+        .zip(new[start..].iter().rev())
+        .take_while(|(a, b)| a.is(b))
+        .count();
+    let (went, came) = (&old[start..old.len() - end], &new[start..new.len() - end]);
+    let stays = |a: &&Stylesheet| came.iter().any(|b| a.is(b));
+    let stayed = |b: &&Stylesheet| went.iter().any(|a| a.is(b));
+    let mut kept = came.iter().copied().filter(stayed);
+    if !went
+        .iter()
+        .filter(stays)
+        .all(|a| kept.next().is_some_and(|b| a.is(b)))
+        || kept.next().is_some()
+    {
+        // In another order.
+        return None;
+    }
+    let differ: Vec<&Stylesheet> = went
+        .iter()
+        .filter(|a| !stays(a))
+        .chain(came.iter().copied().filter(|b| !stayed(b)))
+        .collect();
+    if !differ.iter().all(|s| s.only_adds_rules()) {
+        return None;
+    }
+    // Indexes leave out rules above a limit, which these would move.
+    let selectors = |s: &Stylesheet| s.rules.iter().map(|r| r.selectors.len()).sum::<usize>();
+    if old.iter().map(selectors).sum::<usize>() > MAX_INDEXED_SELECTORS
+        || new.iter().map(|s| selectors(s)).sum::<usize>() > MAX_INDEXED_SELECTORS
+    {
+        return None;
+    }
+    let mut nodes = candidates(doc, &differ, &SiblingIndex::build(doc), MAX_RESTYLE_ROOTS)?;
+    if differ.iter().any(|s| !s.keyframes.is_empty()) {
+        nodes.extend(styled.animated_elements(doc));
+    }
+    Some(
+        nodes
+            .into_iter()
+            .map(|node| DirtyRoot {
+                own: true,
+                ..DirtyRoot::new(node)
+            })
+            .collect(),
+    )
+}
+
+/// [`restyle_animated_with_environment`] for `roots` alone.
+#[allow(clippy::too_many_arguments)]
+fn restyle_from(
     doc: &Document,
     sheets: &[&Stylesheet],
     viewport: Viewport,
@@ -467,7 +624,24 @@ pub fn restyle_animated_with_environment(
     }
     let vp = crate::cascade::sane_viewport(viewport);
     let env = env.sane();
-    let inc = styled.inc()?.clone();
+    // Without the parts that are big and not read here.
+    let inc = {
+        let inc = styled.inc()?;
+        crate::cascade::IncState {
+            registry: Default::default(),
+            hasher: inc.hasher.clone(),
+            rem: inc.rem,
+            vp: inc.vp,
+            env: inc.env,
+            generated_bytes: inc.generated_bytes,
+            features: inc.features.clone(),
+            sheets: Vec::new(),
+            sets: inc.sets.clone(),
+            has: Default::default(),
+            sizes: inc.sizes.clone(),
+            ok: inc.ok,
+        }
+    };
     if inc.vp != vp || inc.env != env {
         return None;
     }
@@ -498,16 +672,25 @@ pub fn restyle_animated_with_environment(
                     matches!(e.name.as_str(), "button" | "object" | "output" | "fieldset")
                 }))
     };
-    if (features.global && roots.iter().any(matching)) || (features.form && roots.iter().any(form))
-    {
+    if features.global && roots.iter().any(matching) {
         return None;
     }
+    // Which controls are checked or valid can have changed anywhere in the document.
+    let mut with_forms = Vec::new();
+    let roots = if features.form && roots.iter().any(form) {
+        with_forms.extend_from_slice(roots);
+        with_forms.extend(form_state_roots(doc));
+        &with_forms[..]
+    } else {
+        roots
+    };
 
     // ---- plan ----
     let mut plan = Plan {
         doc,
         scopes: HashMap::new(),
     };
+    let mut all_classes = Some(Vec::new());
     for r in roots {
         if doc.get(r.node).is_none() || !connected(doc, r.node) {
             continue;
@@ -517,17 +700,29 @@ pub fn restyle_animated_with_environment(
         if !text_only || features.text {
             plan.add(node, Scope::SelfOnly);
         }
+        let classes = match r.attrs.iter().any(|a| a == "class") {
+            true => styled.changed_classes(doc, node),
+            false => Some(Vec::new()),
+        };
         for a in &r.attrs {
+            let matters = |names: &Names| match a.as_str() {
+                "class" => names.classes_matter(classes.as_deref()),
+                a => names.attr_matters(a),
+            };
             if features.attr {
                 // `attr()` in a declaration reads the element's own attributes.
                 plan.add(node, Scope::SelfOnly);
             }
-            if features.anc.attr_matters(a) {
+            if matters(&features.anc) {
                 plan.add(node, Scope::Subtree);
             }
-            if features.sib.attr_matters(a) {
+            if matters(&features.sib) {
                 plan.add_parent_subtree(node);
             }
+        }
+        match (&mut all_classes, classes) {
+            (Some(all), Some(c)) => all.extend(c),
+            (all, _) => *all = None,
         }
         if r.state {
             if features.anc.all {
@@ -564,6 +759,7 @@ pub fn restyle_animated_with_environment(
         doc,
         &features.has,
         &matched,
+        all_classes,
         &sibling_index,
         answers,
         |node, reach| match reach {
@@ -601,12 +797,18 @@ pub fn restyle_animated_with_environment(
 
     // ---- walk ----
     let list = SheetList::new(doc, sheets);
-    let sets = RuleSets::build(doc, &list, vp, env);
+    let kept = if inc.sets.fits(doc, &list) {
+        inc.sets.clone()
+    } else {
+        KeptSets::build(doc, &list, vp, env)
+    };
+    let sets = RuleSets::of(&list, kept.clone());
     if sets.has_first_line {
         return None;
     }
     let containers = inc.sizes.clone().unwrap_or_default();
     let mut out_changes: Vec<(NodeId, ChangeKind)> = Vec::new();
+    let mut painted = Vec::new();
     let mut kind = ChangeKind::None;
     let mut recomputed = 0usize;
     let (rem, hasher, generated) = (inc.rem, inc.hasher.clone(), inc.generated_bytes);
@@ -725,6 +927,18 @@ pub fn restyle_animated_with_environment(
                 out_changes.push((node, k));
                 kind = kind.max(k);
             }
+            if k == ChangeKind::Paint
+                && let Some(old) = old
+            {
+                painted.push((node, None, old));
+                for which in [PseudoElement::Before, PseudoElement::After] {
+                    if let Some(old) = old_pseudos.get(which)
+                        && styled.pseudo(node, which) != Some(&**old)
+                    {
+                        painted.push((node, Some(which), old.clone()));
+                    }
+                }
+            }
         }
         (rem, generated, ok)
     };
@@ -733,10 +947,12 @@ pub fn restyle_animated_with_environment(
     }
     if let Some(inc) = styled.inc_mut() {
         inc.rem = final_rem;
+        inc.sets = kept;
         inc.generated_bytes = final_generated;
     }
     Some(RestyleOutcome {
         changes: out_changes,
+        painted,
         kind,
         recomputed,
     })

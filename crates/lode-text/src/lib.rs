@@ -82,6 +82,12 @@ pub struct FontQuery {
 /// A face inside a [`FontContext`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FontId(pub u16);
+impl FontId {
+    /// A face from the opt-in platform or explicit local collection.
+    pub fn is_system_face(self) -> bool {
+        (FIRST_DYNAMIC_FONT_ID..FIRST_DYNAMIC_FONT_ID + MAX_SYSTEM_FACES as u16).contains(&self.0)
+    }
+}
 
 /// The synthetic bold of the serif face (see [`FontContext::select_with`]). Metrics, coverage
 /// and fallback are those of the regular serif face; only the outlines and advances differ.
@@ -110,6 +116,18 @@ impl FontId {
 /// synthetic bolds; system faces are allocated from here on, in load order. The only place that
 /// knows how many built-in ids exist.
 pub(crate) const FIRST_DYNAMIC_FONT_ID: u16 = OPEN_SANS_BOLD_ITALIC.0 + 1;
+// One parallel id per system face. The remaining ids below 0x1000 are unused.
+const SYSTEM_BOLD_OFFSET: u16 = 0x100;
+fn system_base_id(id: u16) -> u16 {
+    if (FIRST_DYNAMIC_FONT_ID + SYSTEM_BOLD_OFFSET
+        ..FIRST_DYNAMIC_FONT_ID + SYSTEM_BOLD_OFFSET + MAX_SYSTEM_FACES as u16)
+        .contains(&id)
+    {
+        id - SYSTEM_BOLD_OFFSET
+    } else {
+        id
+    }
+}
 
 /// How much a synthetic bold widens each glyph at `size_px`, in px: the total stroke width, as
 /// Skia's fake bold uses it (`size / 24` up to 9 px text, `size / 32` from 36 px on, interpolated
@@ -1038,7 +1056,10 @@ impl FontContext {
             return Some(FaceRef::System(self.web_face(font.0)?));
         }
         if font.0 >= FIRST_DYNAMIC_FONT_ID
-            && let Some(face) = self.system.as_ref().and_then(|s| s.face(font.0))
+            && let Some(face) = self
+                .system
+                .as_ref()
+                .and_then(|s| s.face(system_base_id(font.0)))
         {
             return Some(FaceRef::System(face));
         }
@@ -1065,6 +1086,7 @@ impl FontContext {
         match font {
             SYNTHETIC_BOLD_SERIF => Some(2),
             SYNTHETIC_BOLD_MONO => Some(3),
+            FontId(id) if system_base_id(id) != id => Some(usize::from(system_base_id(id))),
             _ => None,
         }
     }
@@ -1107,15 +1129,48 @@ impl FontContext {
 
     /// As [`FontContext::select_named`], and [`FontContext::select_with`] when no name matches.
     /// A matched system family answers a bold request with its own bold face when it has one;
-    /// only the bundled serif and monospace fall back to a synthetic bold.
+    /// a static regular system face can be emboldened when synthesis is enabled.
     pub fn select_named_with<S: AsRef<str>>(
         &self,
         query: &FontQuery,
         names: &[S],
         synthesize_bold: bool,
     ) -> FontId {
-        self.named_face(query, names, false)
-            .unwrap_or_else(|| self.select_with(query, synthesize_bold))
+        self.select_named_width(query, names, synthesize_bold, 100.)
+    }
+
+    /// Match a named system font using CSS width percentages. Bundled
+    /// aliases and web fonts retain their own selection policy.
+    pub fn select_named_width<S: AsRef<str>>(
+        &self,
+        query: &FontQuery,
+        names: &[S],
+        synthesize_bold: bool,
+        width: f32,
+    ) -> FontId {
+        use skrifa::raw::TableProvider;
+        let width = if width.is_finite() && width >= 0.0 {
+            width
+        } else {
+            100.
+        };
+        let Some(id) = self.named_face(query, names, false, width) else {
+            return self.select_with(query, synthesize_bold);
+        };
+        if synthesize_bold
+            && query.weight >= 600
+            && id.is_system_face()
+            && let Some(face) = self.face(id)
+            && face.font.axes().is_empty()
+            && face
+                .font
+                .tables()
+                .os2()
+                .is_ok_and(|t| t.us_weight_class() < 600)
+        {
+            return FontId(id.0 + SYSTEM_BOLD_OFFSET);
+        }
+        id
     }
 
     /// The first available named face for `ex` and `ch` (CSS Fonts 3 §5.1). A web face
@@ -1126,7 +1181,7 @@ impl FontContext {
         query: &FontQuery,
         names: &[S],
     ) -> Option<FontId> {
-        self.named_face(query, names, true)
+        self.named_face(query, names, true, 100.)
     }
 
     fn named_face<S: AsRef<str>>(
@@ -1134,6 +1189,7 @@ impl FontContext {
         query: &FontQuery,
         names: &[S],
         require_space: bool,
+        width: f32,
     ) -> Option<FontId> {
         if names.is_empty() {
             return None;
@@ -1149,7 +1205,7 @@ impl FontContext {
                 }
             }
             if let Some(system) = &self.system
-                && let Some(id) = system.select_named(query, &[name])
+                && let Some(id) = system.select_named(query, &[name], width)
             {
                 return Some(id);
             }
@@ -1492,7 +1548,7 @@ impl FontContext {
                 && self
                     .system
                     .as_ref()
-                    .is_some_and(|s| s.face(font.0).is_some()))
+                    .is_some_and(|s| s.face(system_base_id(font.0)).is_some()))
         {
             font
         } else {

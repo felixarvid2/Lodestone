@@ -89,10 +89,18 @@ use url::Url;
 /// life of one style pass, so resolving many lengths measures a face once.
 pub(crate) struct FontUnits<'a> {
     ctx: &'a FontContext,
-    cache: std::cell::RefCell<std::collections::HashMap<UnitKey, Option<lode_css::FontUnitRatios>>>,
+    cache: std::cell::RefCell<UnitCache>,
 }
 
-type UnitKey = (Vec<String>, u8, u16, bool);
+/// By (generic, weight, italic), then by families: the cascade asks twice per element, so a
+/// hit must not copy the family list to make a key.
+#[derive(Default)]
+struct UnitCache {
+    answers: std::collections::HashMap<(u8, u16, bool), FamilyAnswers>,
+    len: usize,
+}
+
+type FamilyAnswers = std::collections::HashMap<Vec<String>, Option<lode_css::FontUnitRatios>>;
 
 /// The size the faces are measured at: large, so the rounding of glyph metrics is negligible.
 const MEASURE_PX: f32 = 1000.0;
@@ -159,8 +167,8 @@ impl lode_css::FontMetricsSource for FontUnits<'_> {
             lode_css::GenericFamily::Serif => Family::Serif,
             lode_css::GenericFamily::Monospace => Family::Monospace,
         };
-        let key = (names.to_vec(), generic as u8, weight, italic);
-        if let Some(hit) = self.cache.borrow().get(&key) {
+        let key = (generic as u8, weight, italic);
+        if let Some(hit) = (self.cache.borrow().answers.get(&key)).and_then(|m| m.get(names)) {
             return *hit;
         }
         let query = FontQuery {
@@ -183,8 +191,10 @@ impl lode_css::FontMetricsSource for FontUnits<'_> {
         // Bounded by the distinct `font-family` lists of the document; a hostile page cannot
         // grow it past the cap (past it nothing more is cached).
         let mut cache = self.cache.borrow_mut();
-        if cache.len() < 4096 {
-            cache.insert(key, ratios);
+        if cache.len < 4096 {
+            cache.len += 1;
+            let families = cache.answers.entry(key).or_default();
+            families.insert(names.to_vec(), ratios);
         }
         ratios
     }

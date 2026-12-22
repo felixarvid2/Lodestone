@@ -457,3 +457,34 @@ fn accent_option_and_direct_selection_survive_relayout() {
     v.stop_finding();
     assert!(v.find_at(0).is_none());
 }
+
+#[test]
+fn find_rendered_controls_excludes_passwords_hidden_values_and_placeholders() {
+    let mut v = view(&page(
+        "<input value=needle><textarea>needle</textarea><input type=password value=needle><input type=hidden value=needle><input placeholder=needle><input style='display:none' value=needle>",
+    ));
+    assert_eq!(v.find("needle", opts()).matches, 2);
+    assert!(count(&mut v, is_orange) > 0);
+    assert_eq!(v.find_next().active, Some(1));
+    assert_eq!(v.find("••", opts()).matches, 0);
+}
+
+#[test]
+fn regex_find_preserves_offsets_and_bounds_empty_and_invalid_patterns() {
+    let mut v = view(&page(
+        "<p>Ö <b>Cat</b>42 CAT73 cat4 concatenate42</p><p>Café23</p>",
+    ));
+    let mut o = with(|o| o.regex = true);
+    assert_eq!(v.find(r"cat\d{2}", o).matches, 2);
+    assert!(count(&mut v, is_orange) > 0);
+    assert_eq!(v.find(r"cat\d*", o).matches, 4);
+    o.whole_word = true;
+    assert_eq!(v.find(r"cat\d*", o).matches, 3);
+    o.case_sensitive = true;
+    assert_eq!(v.find(r"cat\d*", o).matches, 1);
+    o.ignore_accents = true;
+    assert_eq!(v.find(r"Cafe\d+", o).matches, 1);
+    for bad in ["(", "^", "a{99999999}", "[", r"\b"] {
+        assert_eq!(v.find(bad, o).matches, 0);
+    }
+}

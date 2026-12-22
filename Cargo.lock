@@ -1416,6 +1416,7 @@ dependencies = [
  "lode-svg",
  "lode-text",
  "png",
+ "regex-lite",
  "ring",
  "unicode-segmentation",
  "url",

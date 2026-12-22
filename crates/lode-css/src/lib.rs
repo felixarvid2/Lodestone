@@ -30,6 +30,7 @@ mod computed_value;
 mod inline_style;
 mod rule_text;
 pub use inline_style::InlineStyle;
+pub use known_sheets::KnownSheets;
 pub use rule_text::{RuleText, page_parts, split_rule_text};
 mod attr;
 mod container;
@@ -54,6 +55,7 @@ pub use page::{
 mod gradient;
 mod has;
 mod image_set;
+mod known_sheets;
 mod logical;
 mod mask;
 mod mask_border;
@@ -2087,8 +2089,14 @@ pub enum UserSelect {
     All,
 }
 
-/// `cursor` (CSS UI 4 §6.1.1), keywords only; `url()` images are not supported (the declaration
-/// is invalid). Inherited. `Auto` leaves the choice to the engine: the text cursor over text, the
+/// A CSS cursor image candidate, in source order before the mandatory keyword.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CursorSource {
+    pub url: std::sync::Arc<str>,
+    pub hotspot: Option<(f32, f32)>,
+}
+
+/// The fallback keyword for `cursor` (CSS UI 4 §6.1.1). Inherited. `Auto` leaves the choice to the engine: the text cursor over text, the
 /// default arrow elsewhere.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum Cursor {
@@ -3370,13 +3378,27 @@ pub struct Gradient {
 #[derive(Clone, Default)]
 pub struct SharedStyle(Arc<Shared>);
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Shared {
     style: ComputedStyle,
     /// The style this one was derived from and the key of the derivation. Holding the parent
     /// keeps its allocation alive, so no other style can take its address, and a write through
     /// any other holder of the parent copies it first.
     origin: Option<(SharedStyle, u64)>,
+    /// The styles derived from this one that still exist, by key: deriving one again gives the
+    /// same allocation. There are as many as there are derivations in the layout, a handful.
+    derived: std::sync::Mutex<Vec<(u64, std::sync::Weak<Shared>)>>,
+}
+
+/// A copy of the style, to be written to: nothing was derived from it yet.
+impl Clone for Shared {
+    fn clone(&self) -> Self {
+        Self {
+            style: self.style.clone(),
+            origin: None,
+            derived: Default::default(),
+        }
+    }
 }
 
 impl SharedStyle {
@@ -3384,6 +3406,7 @@ impl SharedStyle {
         Self(Arc::new(Shared {
             style,
             origin: None,
+            derived: Default::default(),
         }))
     }
     /// The style `derive` computes from `parent`. `key` names the computation, arguments
@@ -3395,14 +3418,40 @@ impl SharedStyle {
         key: u64,
         derive: impl FnOnce(&ComputedStyle) -> ComputedStyle,
     ) -> Self {
-        Self(Arc::new(Shared {
+        // A panic while the lock is held leaves a usable list.
+        let known = || match parent.0.derived.lock() {
+            Ok(list) => list,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let found = known()
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, s)| s.upgrade());
+        if let Some(Some(style)) = found {
+            return Self(style);
+        }
+        let style = Arc::new(Shared {
             style: derive(parent),
             origin: Some((parent.clone(), key)),
-        }))
+            derived: Default::default(),
+        });
+        let mut list = known();
+        list.retain(|(k, s)| *k != key && s.strong_count() > 0);
+        list.push((key, Arc::downgrade(&style)));
+        Self(style)
     }
     /// Whether `a` and `b` share one allocation (then they are equal without a comparison).
     pub fn ptr_eq(a: &Self, b: &Self) -> bool {
         Arc::ptr_eq(&a.0, &b.0)
+    }
+    /// Where the style is: no other one is there while this one exists.
+    pub fn address(&self) -> usize {
+        Arc::as_ptr(&self.0).addr()
+    }
+    /// The style this one was derived from and the key of the derivation (see
+    /// [`SharedStyle::derived`]).
+    pub fn derivation(&self) -> Option<(&SharedStyle, u64)> {
+        self.0.origin.as_ref().map(|(p, k)| (p, *k))
     }
     /// The style this one was derived from, which it keeps alive.
     pub fn origin(&self) -> Option<&SharedStyle> {
@@ -3427,6 +3476,11 @@ impl std::ops::DerefMut for SharedStyle {
     fn deref_mut(&mut self) -> &mut ComputedStyle {
         let shared = Arc::make_mut(&mut self.0);
         shared.origin = None;
+        // What was derived holds this style, so a style that is written to has none left.
+        match shared.derived.get_mut() {
+            Ok(list) => list.clear(),
+            Err(poisoned) => poisoned.into_inner().clear(),
+        }
         &mut shared.style
     }
 }
@@ -3627,6 +3681,7 @@ pub struct ComputedStyle {
     pub smooth_scroll: bool,
     /// Inherited.
     pub cursor: Cursor,
+    pub cursor_images: std::sync::Arc<[CursorSource]>,
     /// `user-select` (inherited).
     pub user_select: UserSelect,
     pub text_transform: TextTransform,
@@ -3666,6 +3721,8 @@ pub struct ComputedStyle {
     pub font_kerning: FontKerning,
     /// Inherited. `font-optical-sizing`: with `auto`, an `opsz` axis follows the used size.
     pub font_optical_sizing: FontOpticalSizing,
+    /// Preferred face width as a percentage of normal.
+    pub font_stretch: f32,
     /// Inherited. `font-variation-settings`: explicit variation axis values, at most
     /// [`MAX_FONT_VARIATIONS`] entries.
     pub font_variation_settings: Vec<FontVariationSetting>,
@@ -4312,6 +4369,7 @@ impl Default for ComputedStyle {
             touch_none: false,
             smooth_scroll: false,
             cursor: Cursor::Auto,
+            cursor_images: Default::default(),
             user_select: UserSelect::Auto,
             text_transform: TextTransform::None,
             text_transform_extra: TextTransformExtra::default(),
@@ -4327,6 +4385,7 @@ impl Default for ComputedStyle {
             font_variant_emoji: FontVariantEmoji::Normal,
             font_feature_settings: Vec::new(),
             font_kerning: FontKerning::Auto,
+            font_stretch: 100.,
             font_optical_sizing: FontOpticalSizing::Auto,
             font_variation_settings: Vec::new(),
             font_size_adjust: FontSizeAdjust::None,
@@ -4806,6 +4865,7 @@ impl ComputedStyle {
             image_orientation: parent.image_orientation,
             pointer_events: parent.pointer_events,
             cursor: parent.cursor,
+            cursor_images: parent.cursor_images.clone(),
             user_select: parent.user_select,
             text_transform: parent.text_transform,
             text_transform_extra: parent.text_transform_extra,
@@ -4821,6 +4881,7 @@ impl ComputedStyle {
             font_variant_emoji: parent.font_variant_emoji,
             font_feature_settings: parent.font_feature_settings.clone(),
             font_kerning: parent.font_kerning,
+            font_stretch: parent.font_stretch,
             font_optical_sizing: parent.font_optical_sizing,
             font_variation_settings: parent.font_variation_settings.clone(),
             font_size_adjust: parent.font_size_adjust,
@@ -4910,9 +4971,11 @@ pub struct StyledDocument {
     extras: Vec<Option<(u32, cascade::Extra)>>,
     /// The properties of `cascade::LONERS` that some element takes from its parent by `inherit`.
     pub(crate) inherits: u8,
-    /// Some style was computed from a `ch` or `ex`, so from the metrics of a font.
-    pub(crate) font_units: bool,
+    /// See [`StyledDocument::font_unit_elements`].
+    font_units: std::collections::HashSet<NodeId>,
     vars: Vec<Option<(u32, varmap::VarMap)>>,
+    /// The `class` attribute each element had when it was styled (`None`: it had none).
+    classes: Vec<Option<(u32, Option<Box<str>>)>>,
     /// The computed styles of the position try fallback options of each element (in the order
     /// of its `position-try-fallbacks`), tagged with the node generation.
     try_styles: Vec<Option<(u32, Vec<SharedStyle>)>>,
@@ -4966,8 +5029,9 @@ pub struct StyledDocument {
 
 impl PseudoSet {
     /// What a change from `old` to `new` needs: the boxes change if a generated box appeared or
-    /// vanished, a `::selection`-only change is painted, anything else relays out (the boxes of
-    /// a layout carry copies of their styles).
+    /// vanished, a `::selection`-only change is painted, a change of the style of `::before` or
+    /// `::after` is what the same change of an element is, anything else relays out (the boxes
+    /// of a layout carry copies of their styles).
     pub(crate) fn change_kind(old: &PseudoSet, new: &PseudoSet) -> ChangeKind {
         if old.before.is_some() != new.before.is_some()
             || old.after.is_some() != new.after.is_some()
@@ -4983,10 +5047,18 @@ impl PseudoSet {
         let mut same_selection = old.clone();
         same_selection.selection = new.selection;
         same_selection.highlights.clone_from(&new.highlights);
+        let mut kind = ChangeKind::Paint;
+        for (a, b) in [(&old.before, &new.before), (&old.after, &new.after)] {
+            if let (Some(a), Some(b)) = (a, b) {
+                kind = kind.max(classify(a, b));
+            }
+        }
+        same_selection.before.clone_from(&new.before);
+        same_selection.after.clone_from(&new.after);
         if same_selection == *new {
-            ChangeKind::Paint
+            kind
         } else {
-            ChangeKind::Layout
+            kind.max(ChangeKind::Layout)
         }
     }
 }
@@ -5110,8 +5182,9 @@ impl StyledDocument {
             first_line_pseudo: HashMap::new(),
             counter_styles: Arc::new(CounterStyles::default()),
             extras: vec![None; node_count],
+            classes: vec![None; node_count],
             inherits: 0,
-            font_units: false,
+            font_units: std::collections::HashSet::new(),
             vars: vec![None; node_count],
             try_styles: Vec::new(),
             inc: None,
@@ -5237,6 +5310,37 @@ impl StyledDocument {
             std::mem::take(&mut self.pseudo_hidden),
             std::mem::take(&mut self.shown),
         )
+    }
+
+    /// Takes the styles of `old`, the document's styles before a full restyle, that equal the
+    /// new ones instead of them, as [`restyle`] does: what a layout kept for a style (see
+    /// [`SharedStyle::address`]) then still counts where the restyle changed nothing. `old` keeps
+    /// its styles. Does nothing when a rule the layout reads beside the styles may have changed.
+    pub fn share_equal(&mut self, old: &StyledDocument) {
+        let more = |d: &StyledDocument| {
+            !d.first_line.is_empty()
+                || !d.first_line_roots.is_empty()
+                || !d.first_line_pseudo.is_empty()
+                || d.try_styles.iter().any(Option::is_some)
+        };
+        if more(self) || more(old) || self.counter_styles != old.counter_styles {
+            return;
+        }
+        for (new, old) in self.styles.iter_mut().zip(&old.styles) {
+            if let (Some((g, new)), Some((h, old))) = (new, old)
+                && g == h
+                && **new == **old
+            {
+                new.clone_from(old);
+            }
+        }
+        for (key, new) in &mut self.pseudo {
+            if let Some(old) = old.pseudo.get(key)
+                && **new == **old
+            {
+                new.clone_from(old);
+            }
+        }
     }
     /// Keeps the styles of `old`, the document a full restyle replaces with this one, as the
     /// before-change styles of CSS transitions: a property whose value the full restyle (a
@@ -5528,6 +5632,7 @@ impl StyledDocument {
                     s.font_feature_settings = fl.font_feature_settings.clone()
                 }
                 Prop::FontKerning => s.font_kerning = fl.font_kerning,
+                Prop::FontStretch => s.font_stretch = fl.font_stretch,
                 Prop::FontOpticalSizing => s.font_optical_sizing = fl.font_optical_sizing,
                 Prop::FontVariationSettings => {
                     s.font_variation_settings = fl.font_variation_settings.clone()
@@ -5719,10 +5824,30 @@ impl StyledDocument {
         }
     }
 
-    /// Whether a style was computed from a `ch` or `ex`: a font that arrives can change the
-    /// styles then, and only the layout otherwise.
-    pub fn uses_font_units(&self) -> bool {
-        self.font_units
+    /// The elements whose style (or a generated box's) was computed from a `ch` or `ex`, so from
+    /// the metrics of a font: with another font it can change.
+    pub fn font_unit_elements(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.font_units.iter().copied()
+    }
+
+    /// The elements with an `animation-name`, or with a generated box that has one.
+    pub(crate) fn animated_elements(&self, doc: &Document) -> Vec<NodeId> {
+        let has_one = |s: &SharedStyle| s.animation.is_some();
+        let boxes = self.pseudo.iter().filter(|(_, s)| has_one(s));
+        let boxes = boxes.map(|((node, _), _)| *node);
+        doc.descendants(doc.root())
+            .filter(|&n| self.get(n).is_some_and(|s| s.animation.is_some()))
+            .chain(boxes.filter(|&n| doc.contains(n)))
+            .collect()
+    }
+
+    /// Records whether the style of `id` was computed from a `ch` or `ex`.
+    pub(crate) fn note_font_units(&mut self, id: NodeId, uses: bool) {
+        if uses {
+            self.font_units.insert(id);
+        } else if !self.font_units.is_empty() {
+            self.font_units.remove(&id);
+        }
     }
 
     /// The extra data stored for `id`.
@@ -5743,19 +5868,39 @@ impl StyledDocument {
         id: NodeId,
         extra: cascade::Extra,
         vars: varmap::VarMap,
+        class: Option<&str>,
     ) -> (Option<cascade::Extra>, Option<varmap::VarMap>) {
         let i = id.index();
         if i >= self.extras.len() {
             self.extras.resize(i + 1, None);
             self.vars.resize(i + 1, None);
+            self.classes.resize(i + 1, None);
         }
         let g = id.generation();
+        if !matches!(&self.classes[i], Some((h, c)) if *h == g && c.as_deref() == class) {
+            self.classes[i] = Some((g, class.map(Box::from)));
+        }
         let old_extra = self.extras[i].replace((g, extra));
         let old_vars = self.vars[i].replace((g, vars));
         (
             old_extra.filter(|(og, _)| *og == g).map(|(_, e)| e),
             old_vars.filter(|(og, _)| *og == g).map(|(_, v)| v),
         )
+    }
+
+    /// The classes that `id` gained and lost since it was styled, in lower case; `None` when it
+    /// has no style.
+    pub(crate) fn changed_classes(&self, doc: &Document, id: NodeId) -> Option<Vec<String>> {
+        let (g, old) = self.classes.get(id.index())?.as_ref()?;
+        if *g != id.generation() {
+            return None;
+        }
+        fn set(class: Option<&str>) -> std::collections::HashSet<&str> {
+            class.unwrap_or("").split_ascii_whitespace().collect()
+        }
+        let (old, new) = (set(old.as_deref()), set(doc.element(id)?.attr("class")));
+        let changed = old.symmetric_difference(&new);
+        Some(changed.map(|c| c.to_ascii_lowercase()).collect())
     }
 
     /// Stores the position try fallback styles of `id` (`None` clears them).
@@ -5793,7 +5938,9 @@ impl StyledDocument {
         clear(&mut self.styles, i);
         clear(&mut self.extras, i);
         clear(&mut self.vars, i);
+        clear(&mut self.classes, i);
         clear(&mut self.try_styles, i);
+        self.font_units.remove(&id);
         self.take_pseudos(id);
     }
 
@@ -5826,6 +5973,7 @@ impl StyledDocument {
         self.first_letter.retain(|id, _| live(id));
         self.first_line.retain(|id, _| live(id));
         self.first_line_roots.retain(live);
+        self.font_units.retain(live);
         self.selection.retain(|id, _| live(id));
         self.highlights.retain(|id, _| live(id));
         self.first_line_pseudo.retain(|(id, _), _| live(id));
@@ -5841,6 +5989,11 @@ impl StyledDocument {
             }
         }
         for (i, e) in self.try_styles.iter_mut().enumerate() {
+            if e.as_ref().is_some_and(|(g, _)| stale(i, *g)) {
+                *e = None;
+            }
+        }
+        for (i, e) in self.classes.iter_mut().enumerate() {
             if e.as_ref().is_some_and(|(g, _)| stale(i, *g)) {
                 *e = None;
             }
@@ -5938,9 +6091,40 @@ impl StyledDocument {
     }
 }
 
-/// A parsed stylesheet: rules in source order plus diagnostics for everything dropped.
+/// A parsed stylesheet: rules in source order plus diagnostics for everything dropped. Cloning
+/// one does not copy the rules.
 #[derive(Clone, Debug)]
 pub struct Stylesheet {
+    content: std::sync::Arc<SheetContent>,
+    /// The scoping root of a prelude-less `@scope`: the parent element of the `<style>` element
+    /// the sheet came from. `None` (a sheet without an owner node) means the document element.
+    pub(crate) scope_owner: Option<lode_dom::NodeId>,
+    /// The shadow roots the sheet belongs to, with its place among the sheets of each (see
+    /// [`Stylesheet::add_to_tree`]); empty for a sheet of the document.
+    pub(crate) trees: Vec<(lode_dom::NodeId, u32)>,
+}
+
+impl Stylesheet {
+    /// Whether the two are the same sheet, with the same (shared) content in the same place.
+    #[must_use]
+    pub fn is(&self, other: &Stylesheet) -> bool {
+        std::sync::Arc::ptr_eq(&self.content, &other.content)
+            && self.scope_owner == other.scope_owner
+            && self.trees == other.trees
+    }
+}
+
+impl std::ops::Deref for Stylesheet {
+    type Target = SheetContent;
+    fn deref(&self) -> &SheetContent {
+        &self.content
+    }
+}
+
+/// What the text of a stylesheet parses to. It never changes, so that sheets can share it.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct SheetContent {
     svg_presentation: Option<(std::sync::Arc<str>, Vec<MediaCondition>)>,
     pub(crate) origin: Origin,
     pub(crate) rules: Vec<parser::Rule>,
@@ -5952,12 +6136,6 @@ pub struct Stylesheet {
     pub(crate) layer_events: Vec<parser::LayerEvent>,
     /// The `@scope` blocks of the sheet; style rules refer to them by index.
     pub(crate) scopes: Vec<parser::ScopeBlock>,
-    /// The scoping root of a prelude-less `@scope`: the parent element of the `<style>` element
-    /// the sheet came from. `None` (a sheet without an owner node) means the document element.
-    pub(crate) scope_owner: Option<lode_dom::NodeId>,
-    /// The shadow roots the sheet belongs to, with its place among the sheets of each (see
-    /// [`Stylesheet::add_to_tree`]); empty for a sheet of the document.
-    pub(crate) trees: Vec<(lode_dom::NodeId, u32)>,
     /// The `@counter-style` rules in source order.
     pub(crate) counter_styles: Vec<counter_style::SheetCounterStyle>,
     /// The valid `@font-face` rules in source order.
@@ -6029,7 +6207,7 @@ impl Stylesheet {
 
 impl Default for Stylesheet {
     fn default() -> Self {
-        Stylesheet {
+        Stylesheet::of(SheetContent {
             origin: Origin::Author,
             svg_presentation: None,
             rules: Vec::new(),
@@ -6037,8 +6215,6 @@ impl Default for Stylesheet {
             layers: Vec::new(),
             layer_events: Vec::new(),
             scopes: Vec::new(),
-            scope_owner: None,
-            trees: Vec::new(),
             counter_styles: Vec::new(),
             font_faces: Vec::new(),
             position_tries: Vec::new(),
@@ -6050,11 +6226,23 @@ impl Default for Stylesheet {
             cq_units: false,
             imports: Vec::new(),
             diagnostics: Vec::new(),
-        }
+        })
     }
 }
 
 impl Stylesheet {
+    fn of(content: SheetContent) -> Self {
+        Stylesheet::shared(std::sync::Arc::new(content))
+    }
+
+    fn shared(content: std::sync::Arc<SheetContent>) -> Self {
+        Stylesheet {
+            content,
+            scope_owner: None,
+            trees: Vec::new(),
+        }
+    }
+
     /// Human-readable notes about dropped rules, declarations and skipped at-rules.
     pub fn diagnostics(&self) -> &[String] {
         &self.diagnostics
@@ -6095,6 +6283,55 @@ impl Stylesheet {
             .iter()
             .any(|b| matches!(b.cond, parser::BlockCond::Container(_)))
     }
+    /// Whether all that the sheet does to the styles is that its rules match elements, and that
+    /// its keyframes have a name (see [`restyle`]).
+    pub(crate) fn only_adds_rules(&self) -> bool {
+        let SheetContent {
+            // Read by the caller, for the SVG images of the page.
+            svg_presentation: _,
+            origin,
+            rules,
+            media: _,
+            layers,
+            layer_events,
+            scopes,
+            counter_styles,
+            // Loaded and laid out with by the caller.
+            font_faces: _,
+            position_tries,
+            keyframes: _,
+            // For printing.
+            pages: _,
+            palettes,
+            feature_values,
+            properties,
+            cq_units,
+            // Sheets of their own.
+            imports: _,
+            diagnostics: _,
+        } = &*self.content;
+        let plain = |s: &selector::Selector| {
+            let mut f = selector::Features::default();
+            s.scan_features(&mut f);
+            f.has.is_empty() && s.highlight_name.is_none() && s.part.is_empty()
+        };
+        *origin == Origin::Author
+            && self.trees.is_empty()
+            && layers.is_empty()
+            && layer_events.is_empty()
+            && scopes.is_empty()
+            && counter_styles.is_empty()
+            && position_tries.is_empty()
+            && palettes.is_empty()
+            && feature_values.is_empty()
+            && properties.is_empty()
+            && !cq_units
+            && !self.has_container_queries()
+            && rules
+                .iter()
+                .all(|r| !r.starting && r.selectors.iter().all(plain))
+    }
+
     /// Whether the sheet's source may use a container query length unit (`cqw` ...).
     pub fn uses_cq_units(&self) -> bool {
         self.cq_units
@@ -6245,7 +6482,7 @@ pub fn parse_declaration_list(source: &str) -> DeclarationBlock {
 
 /// A media query list that gates a whole stylesheet (`<link media>`, `@import ... <media>`),
 /// evaluated like an `@media` prelude against the viewport at every style computation.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MediaCondition(pub(crate) media::MediaQueryList);
 
 impl MediaCondition {
@@ -6335,7 +6572,7 @@ pub fn parse_stylesheet_with_base_and_layer(
 ) -> Stylesheet {
     let mut diagnostics = Vec::new();
     let parsed = parser::parse_rules(source, &mut diagnostics, gates, base, layer);
-    Stylesheet {
+    Stylesheet::of(SheetContent {
         origin,
         svg_presentation: (origin == Origin::Author
             && source.len() <= 65536
@@ -6349,8 +6586,6 @@ pub fn parse_stylesheet_with_base_and_layer(
         layers: parsed.layers,
         layer_events: parsed.layer_events,
         scopes: parsed.scopes,
-        scope_owner: None,
-        trees: Vec::new(),
         counter_styles: parsed.counter_styles,
         font_faces: parsed.font_faces,
         position_tries: parsed.position_tries,
@@ -6362,7 +6597,7 @@ pub fn parse_stylesheet_with_base_and_layer(
         cq_units: mentions_cq_units(source),
         imports: parsed.imports,
         diagnostics,
-    }
+    })
 }
 
 /// Whether `text` contains `cq` (ASCII case-insensitive): a cheap, conservative test for the
@@ -6429,18 +6664,20 @@ pub fn author_stylesheets_with_base(
     link: impl FnMut(NodeId) -> Vec<Stylesheet>,
     style_imports: impl FnMut(&Stylesheet) -> Vec<Stylesheet>,
 ) -> Vec<Stylesheet> {
-    author_stylesheets_gated(doc, base, link, style_imports, |_| true)
+    let known = KnownSheets::default();
+    author_stylesheets_gated(doc, base, link, style_imports, |_| true, &known)
 }
 
 /// [`author_stylesheets_with_base`] where `style_allowed` decides for each `<style>` element
 /// whether its sheet (and its `@import`s) is used at all (a Content Security Policy that forbids
-/// inline styles, see `lode_net::csp`).
+/// inline styles, see `lode_net::csp`). `known` are the sheets parsed before.
 pub fn author_stylesheets_gated(
     doc: &Document,
     base: Option<&url::Url>,
     mut link: impl FnMut(NodeId) -> Vec<Stylesheet>,
     mut style_imports: impl FnMut(&Stylesheet) -> Vec<Stylesheet>,
     mut style_allowed: impl FnMut(NodeId) -> bool,
+    known: &KnownSheets,
 ) -> Vec<Stylesheet> {
     let mut out: Vec<Stylesheet> = Vec::new();
     // The components of a page repeat the same `<style>` in every shadow tree: it is parsed and
@@ -6448,7 +6685,8 @@ pub fn author_stylesheets_gated(
     let mut repeated: HashMap<(String, Option<String>), usize> = HashMap::new();
     let mut place = 0;
     for n in doc.descendants(doc.root()) {
-        if doc.in_template_contents(n) {
+        if !(doc.is_element(n, "style") || doc.is_element(n, "link")) || doc.in_template_contents(n)
+        {
             continue;
         }
         let from = out.len();
@@ -6470,11 +6708,11 @@ pub fn author_stylesheets_gated(
                 out[same].add_to_tree(*root, place);
                 continue;
             }
-            let mut sheet = parse_stylesheet_with_base(
+            let mut sheet = known.parse(
                 &text,
-                Origin::Author,
                 media.map(MediaCondition::parse).as_slice(),
                 base,
+                None,
             );
             out.extend(style_imports(&sheet));
             // A prelude-less `@scope` is rooted at the parent element of its `<style>`.

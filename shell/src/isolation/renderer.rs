@@ -627,6 +627,7 @@ impl Page {
                 scripting: scripts,
                 error_pages: window && !local && lock.child.is_none(),
                 show_scrollbars: window,
+                frame_pacing: true,
                 system_fonts: !fonts.is_empty(),
                 allow_file_urls: false,
                 // The browser can stop this process, so pages get the larger bounds real sites

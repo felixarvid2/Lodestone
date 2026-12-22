@@ -156,6 +156,7 @@ pub(crate) enum Prop {
     FontVariantEmoji,
     FontFeatureSettings,
     FontKerning,
+    FontStretch,
     FontOpticalSizing,
     FontVariationSettings,
     FontSizeAdjust,
@@ -456,6 +457,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::FontVariantEmoji,
     Prop::FontFeatureSettings,
     Prop::FontKerning,
+    Prop::FontStretch,
     Prop::FontOpticalSizing,
     Prop::FontVariationSettings,
     Prop::FontSizeAdjust,
@@ -762,6 +764,7 @@ impl Prop {
                 | Prop::FontVariantEmoji
                 | Prop::FontFeatureSettings
                 | Prop::FontKerning
+                | Prop::FontStretch
                 | Prop::FontOpticalSizing
                 | Prop::FontVariationSettings
                 | Prop::FontSizeAdjust
@@ -1111,7 +1114,7 @@ pub(crate) enum Value {
     /// `position-try-order` (CSS Anchor Positioning 1 §4.4).
     PositionTryOrder(crate::PositionTryOrder),
     PointerEvents(PointerEvents),
-    Cursor(Cursor),
+    Cursor(Cursor, Arc<[crate::CursorSource]>),
     UserSelect(UserSelect),
     ListStyleType(ListStyleType),
     ListStyleImage(Option<background::SpecImg>),
@@ -2422,6 +2425,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
             Prop::FontVariantEmoji,
             Prop::FontFeatureSettings,
             Prop::FontKerning,
+            Prop::FontStretch,
             Prop::FontOpticalSizing,
             Prop::FontVariationSettings,
             Prop::FontSizeAdjust,
@@ -2455,6 +2459,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "font-variant-position" => vec![Prop::FontVariantPosition],
         "font-feature-settings" => vec![Prop::FontFeatureSettings],
         "font-kerning" => vec![Prop::FontKerning],
+        "font-stretch" | "font-width" => vec![Prop::FontStretch],
         "font-optical-sizing" => vec![Prop::FontOpticalSizing],
         "font-variation-settings" => vec![Prop::FontVariationSettings],
         "font-size-adjust" => vec![Prop::FontSizeAdjust],
@@ -3324,13 +3329,13 @@ fn oblique_angle(tok: &Token) -> Option<f32> {
 /// `font` (CSS Fonts 4): `[ <style> || <variant> || <weight> || <stretch> ]? <size>
 /// [ / <line-height> ]? <family>`. The optional prefix items may come in any order, each at
 /// most once; `normal` stands for any of them. `small-caps` (the only `font-variant` value the
-/// shorthand accepts) sets `font-variant-caps`; `font-stretch` keywords are parsed and ignored. System font keywords (`caption`, `menu`, ...) are
+/// shorthand accepts) sets `font-variant-caps`; `font-stretch` keywords select the preferred width. System font keywords (`caption`, `menu`, ...) are
 /// not font sizes, so they make the declaration invalid. Longhands not set explicitly reset
 /// to their initial values.
 fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
     let mut style = None;
     let mut weight = None;
-    let (mut variant, mut stretch) = (false, false);
+    let (mut variant, mut stretch) = (false, None);
     let mut normals = 0;
     let mut i = 0;
     while let Some(t) = toks.get(i) {
@@ -3354,9 +3359,9 @@ fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
                 "small-caps" if !variant => variant = true,
                 "ultra-condensed" | "extra-condensed" | "condensed" | "semi-condensed"
                 | "semi-expanded" | "expanded" | "extra-expanded" | "ultra-expanded"
-                    if !stretch =>
+                    if stretch.is_none() =>
                 {
-                    stretch = true;
+                    stretch = Some(crate::font_face::parse_stretch(std::slice::from_ref(t))?.0);
                 }
                 "bold" | "bolder" | "lighter" if weight.is_none() => {
                     weight = parse_font_weight(t);
@@ -3375,7 +3380,7 @@ fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
     }
     // `normal` fills any of the four optional slots, but only as many as are left.
     let set = usize::from(style.is_some()) + usize::from(weight.is_some());
-    if normals + set + usize::from(variant) + usize::from(stretch) > 4 {
+    if normals + set + usize::from(variant) + usize::from(stretch.is_some()) > 4 {
         return None;
     }
     // Size and line-height are one component each; a `calc()` spans several tokens.
@@ -3464,6 +3469,11 @@ fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
         out,
         Prop::FontKerning,
         Value::FontKerning(FontKerning::Auto),
+    );
+    spec(
+        out,
+        Prop::FontStretch,
+        Value::Number(stretch.unwrap_or(100.0)),
     );
     spec(
         out,
@@ -5967,6 +5977,13 @@ fn parse_specified(
             Prop::FontKerning,
             Value::FontKerning(crate::font_features::parse_kerning(toks)?),
         ),
+        "font-stretch" | "font-width" => {
+            let width = crate::font_face::parse_stretch(std::slice::from_ref(one()?))?.0;
+            if !width.is_finite() {
+                return None;
+            }
+            spec(out, Prop::FontStretch, Value::Number(width));
+        }
         "font-optical-sizing" => spec(
             out,
             Prop::FontOpticalSizing,
@@ -6780,9 +6797,38 @@ fn parse_specified(
             spec(out, Prop::UserSelect, Value::UserSelect(v));
         }
         "cursor" => {
-            // Keywords only: a `url()` image list is not supported, so it is invalid.
-            let v = Cursor::from_keyword(&kw(one()?)?)?;
-            spec(out, Prop::Cursor, Value::Cursor(v));
+            let mut candidates = Vec::new();
+            let mut i = 0;
+            while let Some((url, end)) = background::url_at(toks, i) {
+                if candidates.len() >= 8 {
+                    return None;
+                }
+                i = end;
+                let hotspot = if let [
+                    Token::Number { value: x, .. },
+                    Token::Number { value: y, .. },
+                    ..,
+                ] = &toks[i..]
+                {
+                    i += 2;
+                    Some((finite(*x as f32), finite(*y as f32)))
+                } else {
+                    None
+                };
+                if !matches!(toks.get(i), Some(Token::Comma)) {
+                    return None;
+                }
+                i += 1;
+                candidates.push(crate::CursorSource {
+                    url: Arc::from(url),
+                    hotspot,
+                });
+            }
+            let [last] = &toks[i..] else {
+                return None;
+            };
+            let v = Cursor::from_keyword(&kw(last)?)?;
+            spec(out, Prop::Cursor, Value::Cursor(v, candidates.into()));
         }
         "text-transform" => {
             // `none | [capitalize | uppercase | lowercase] || full-width || full-size-kana`:

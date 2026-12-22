@@ -577,7 +577,7 @@ impl Loader {
     }
 
     /// Gives the element `id` the early request that is the same as its own, if there is one
-    /// that was started and not refused.
+    /// that was started.
     fn take_early(
         &mut self,
         id: NodeId,
@@ -588,17 +588,16 @@ impl Loader {
         while let Ok(done) = self.rx.try_recv() {
             self.received(done);
         }
-        let Some(early) = (self.early.iter_mut()).find(|e| {
+        let Some(index) = self.early.iter().position(|e| {
             !matches!(e.state, EarlyState::Taken(_)) && e.req == *req && e.request.same(request)
         }) else {
             return false;
         };
+        let early = &mut self.early[index];
         let old = std::mem::replace(&mut early.state, EarlyState::Taken(None));
         let outcome = match old {
             EarlyState::Running => None,
-            EarlyState::Queued | EarlyState::Taken(_) | EarlyState::Done(Outcome::Blocked(_)) => {
-                return false;
-            }
+            EarlyState::Queued | EarlyState::Taken(_) => return false,
             EarlyState::Done(outcome) => Some(outcome),
         };
         early.state = EarlyState::Taken(Some(id));
@@ -612,7 +611,7 @@ impl Loader {
             },
         );
         if let Some(outcome) = outcome {
-            self.received((Ticket::Element(id), outcome));
+            self.received((Ticket::Early(index), outcome));
             if asynchronous {
                 self.hub.wake();
             }
