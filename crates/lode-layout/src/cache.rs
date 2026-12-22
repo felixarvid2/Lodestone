@@ -168,6 +168,8 @@ pub struct LayoutCache {
     /// The plain block boxes of the last box tree (blocks of plain inline content and plain
     /// containers with their subtree), with block reuse (see [`crate::box_reuse`]).
     pub(crate) boxes: Option<RefCell<crate::box_reuse::Store>>,
+    /// The laid-out subtrees of the last passes, with block reuse (see [`crate::subtree`]).
+    pub(crate) subtrees: Option<RefCell<crate::subtree::Store>>,
     /// Blocks the last pass with this cache laid out itself (see [`LayoutCache::laid_out_blocks`]).
     pub(crate) laid_out_blocks: std::cell::Cell<usize>,
 }
@@ -185,6 +187,7 @@ impl LayoutCache {
         Self {
             blocks: Some(RefCell::default()),
             boxes: Some(RefCell::default()),
+            subtrees: Some(RefCell::default()),
             ..Self::default()
         }
     }
@@ -202,6 +205,22 @@ impl LayoutCache {
         self.blocks
             .as_ref()
             .map_or(0, |blocks| blocks.borrow().container_hits)
+    }
+
+    /// Cumulative subtrees of any kind reused as a whole since creation or the last clear (see
+    /// [`crate::subtree`]).
+    pub fn reused_subtrees(&self) -> u64 {
+        self.subtrees.as_ref().map_or(0, |s| s.borrow().hits)
+    }
+
+    /// [`LayoutCache::with_block_reuse`] without the reuse of whole subtrees, which would leave
+    /// the block cache little to do.
+    #[cfg(test)]
+    pub(crate) fn with_only_block_reuse() -> Self {
+        Self {
+            subtrees: None,
+            ..Self::with_block_reuse()
+        }
     }
 
     /// Cumulative kept block boxes box generation used instead of generating them again, since
@@ -224,6 +243,9 @@ impl LayoutCache {
         }
         if let Some(boxes) = &self.boxes {
             *boxes.borrow_mut() = Default::default();
+        }
+        if let Some(subtrees) = &self.subtrees {
+            *subtrees.borrow_mut() = Default::default();
         }
     }
 

@@ -175,7 +175,7 @@ pub struct ReplacedContent {
 /// What a form control paints that has no content to lay out: the box of a checkbox or radio
 /// button (a replaced box sized by the UA stylesheet, 13 x 13 px) and the arrow of a `select`
 /// (HTML §15.5). The state comes from the attributes; `disabled` greys the mark.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ControlMark {
     Checkbox {
         checked: bool,

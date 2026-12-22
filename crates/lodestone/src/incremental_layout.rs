@@ -810,7 +810,8 @@ fn flow_root_containers_with_floats_are_reused_whole() {
         verify(&v, step);
         hits.push(reused_containers(&v) - before);
     }
-    assert_eq!(hits, [1, 1, 0, 1]);
+    assert!(hits[0] >= 1 && hits[1] >= 1 && hits[3] >= 1, "{hits:?}");
+    assert_eq!(hits[2], 0);
 }
 
 /// Kept boxes of whole containers (`lode_layout` box reuse): edits inside a kept subtree and
@@ -1168,8 +1169,9 @@ fn containers_with_inline_boxes_are_reused_whole() {
     }
     // The later sections move when the paragraph first grows. Their
     // local layout is reusable immediately, even at a new position.
-    // Three whole sections plus the unchanged heading and two sibling paragraphs.
-    assert_eq!(reused[..6], [6; 6], "{reused:?}");
+    // Three whole sections plus the unchanged heading and two sibling paragraphs, or a kept
+    // version of all of section 1 from two edits ago.
+    assert!(reused[..6].iter().all(|&n| n >= 4), "{reused:?}");
     assert!(reused[9] >= 2, "{reused:?}");
 }
 
@@ -1212,8 +1214,9 @@ fn containers_with_breaks_and_atomic_inlines_are_reused_whole() {
         verify(&v, step);
         reused.push(reused_containers(&v) - before);
     }
-    // Three whole sections and both untouched mixed paragraphs in section 1.
-    assert_eq!(reused, [5; 6]);
+    // Three whole sections and the untouched mixed paragraphs in section 1, or a kept version of
+    // all of section 1 from two edits ago.
+    assert!(reused.iter().all(|&n| n >= 4), "{reused:?}");
     // Edits inside section 2 (its third paragraph): each is laid out again with its section, then
     // the section is reused when the first paragraph's text changes again.
     for step in 0..7 {
@@ -1254,7 +1257,7 @@ fn containers_with_breaks_and_atomic_inlines_are_reused_whole() {
         verify(&v, 11 + 2 * step);
         // Section 1's paragraph keeps its height: the other three sections are reused, the edited
         // one with its new atomic inlines and breaks.
-        assert_eq!(reused_containers(&v) - before, 3, "edit {step}");
+        assert!(reused_containers(&v) - before >= 3, "edit {step}");
     }
 }
 
@@ -1636,11 +1639,11 @@ fn randomized_edits_match_uncached_layout_and_paint() {
 /// lists, floats, out-of-flow boxes, a table, a flex row, mixed inline content and percentage
 /// heights; after every flush the kept layout and display list must equal a full layout's, bit
 /// for bit. `seed` picks the sequence.
-/// Containers reused as a whole by the layout cache of `v`'s page.
+/// Containers and other subtrees reused as a whole by the layout cache of `v`'s page.
 fn reused_containers(v: &View) -> u64 {
-    v.page
-        .as_ref()
-        .map_or(0, |p| p.layout_cache.reused_containers())
+    v.page.as_ref().map_or(0, |p| {
+        p.layout_cache.reused_containers() + p.layout_cache.reused_subtrees()
+    })
 }
 
 /// Runs `steps` random edits on a nested page, checking each; returns the text blocks reused, the
@@ -3513,4 +3516,96 @@ fn moved_mixed_runs_and_decorated_subtrees_skip_reflow() {
         v.pump(Instant::now());
         verify(&v, step + 4);
     }
+}
+
+/// Pages of flex, grid and table containers inside each other with positioned boxes, controls and
+/// markers (`lode_layout` subtree reuse): random edits of what a layout reads, each compared with
+/// a full layout, layout and display list. Unrelated parts must be reused.
+#[test]
+fn nested_flex_and_grid_pages_follow_random_edits() {
+    let mut html = String::from(
+        "<style>.row{display:flex;gap:4px} .col{display:flex;flex-direction:column;flex:1}\
+         .grid{display:grid;grid-template-columns:1fr 2fr auto;gap:3px} .rel{position:relative}\
+         .badge{position:absolute;top:1px;right:2px} .big{font-size:21px} .wide{width:70%}\
+         .up{text-transform:uppercase} .order{order:-1} .gone{display:none} .f{float:left}\
+         .ib{display:inline-block;padding:2px}</style><header>top</header>",
+    );
+    for i in 0..6 {
+        html.push_str(&format!(
+            "<section class=row><div class='col rel'><h2>Card {i}</h2><p>some text to wrap in a \
+             narrow <b class=ib>column {i}</b> of the row</p><i class=badge>{i}</i></div>\
+             <div class=grid><p>one</p><p>two words</p><p>three</p><ul><li>item<li>next</ul>\
+             <details><summary>more</summary>hidden {i}</details><input type=checkbox></div>\
+             <table><tr><td>a<td>b<tr><td>wide cell<td>d</table></section>"
+        ));
+    }
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut random = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 20) as usize % n
+    };
+    let mut v = loaded(&html);
+    verify(&v, 0);
+    let mut reused = 0;
+    for step in 1..=150 {
+        let before = reused_containers(&v);
+        v.mutate(|d| {
+            let tags = [
+                "p", "b", "td", "h2", "i", "li", "div", "section", "ul", "table",
+            ];
+            let all = d.elements_by_tag(tags[random(tags.len())]);
+            let Some(&n) = all.get(random(all.len().max(1))) else {
+                return;
+            };
+            match random(9) {
+                0 | 1 => {
+                    if let Some(&t) = d.children(n).first() {
+                        d.set_text(
+                            t,
+                            ["short", "a longer text that takes some lines"][random(2)],
+                        );
+                    }
+                }
+                2 | 3 => {
+                    let class = [
+                        "row", "col", "grid", "rel", "badge", "big", "wide", "up", "order", "gone",
+                        "f", "ib", "",
+                    ];
+                    d.set_attribute(n, "class", class[random(class.len())]);
+                }
+                4 => {
+                    let cells = d.elements_by_tag("td");
+                    if let Some(&c) = cells.get(random(cells.len().max(1))) {
+                        d.set_attribute(c, "colspan", ["1", "2"][random(2)]);
+                    }
+                }
+                5 => {
+                    let all = d.elements_by_tag("details");
+                    if let Some(&x) = all.get(random(all.len().max(1))) {
+                        d.set_attribute(x, "open", "");
+                    }
+                }
+                6 => {
+                    d.set_attribute(n, "lang", ["el", "en"][random(2)]);
+                }
+                7 => {
+                    // A new box before all others moves their tree-order keys.
+                    let header = d.elements_by_tag("header")[0];
+                    let new = d.create_element("p");
+                    let first = d.children(header).first().copied();
+                    d.insert_before(header, new, first);
+                }
+                _ => {
+                    let header = d.elements_by_tag("header")[0];
+                    d.set_attribute(header, "style", &format!("height:{}px", random(90)));
+                }
+            }
+        });
+        v.pump(Instant::now());
+        verify(&v, step);
+        reused += reused_containers(&v) - before;
+    }
+    assert!(reused > 300, "{reused}");
 }
