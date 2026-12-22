@@ -79,7 +79,8 @@ pub(crate) struct ScriptFetch {
     rx: Receiver<Task>,
     next_id: Cell<u64>,
     /// Accepted network requests without a completion, the waiting ones included.
-    pending: RefCell<HashMap<u64, CancelToken>>,
+    /// With whether stopping one changes nothing on the server (GET and HEAD).
+    pending: RefCell<HashMap<u64, (CancelToken, bool)>>,
     /// Those not yet on the worker pool, in order.
     waiting: RefCell<VecDeque<Waiting>>,
     /// When to submit `waiting` again after the pool was busy.
@@ -424,7 +425,7 @@ impl ScriptFetch {
                 item.result = Err(Failure::Aborted);
             }
         }
-        for (id, token) in self.pending.borrow_mut().drain() {
+        for (id, (token, _)) in self.pending.borrow_mut().drain() {
             token.cancel();
             ready.push_back(Task::Done(Completion {
                 id,
@@ -475,9 +476,23 @@ impl ScriptFetch {
     }
 }
 
+impl ScriptFetch {
+    /// The page is about to be replaced. Its long polls must not hold the network threads that
+    /// the next one's blocking scripts need. What changes something on a server goes on until
+    /// the page is dropped.
+    pub(crate) fn leave(&self) {
+        for (token, safe) in self.pending.borrow().values() {
+            if *safe {
+                token.cancel();
+            }
+        }
+        self.sources.borrow_mut().stop();
+    }
+}
+
 impl Drop for ScriptFetch {
     fn drop(&mut self) {
-        for token in self.pending.get_mut().values() {
+        for (token, _) in self.pending.get_mut().values() {
             token.cancel()
         }
     }
@@ -520,7 +535,7 @@ impl FetchHost for ScriptFetch {
     fn abort(&self, id: u64) {
         self.sources.borrow_mut().close(id);
         self.waiting.borrow_mut().retain(|v| v.id != id);
-        if let Some(token) = self.pending.borrow_mut().remove(&id) {
+        if let Some((token, _)) = self.pending.borrow_mut().remove(&id) {
             token.cancel();
         }
         self.ready.borrow_mut().retain(|v| match v {
@@ -605,7 +620,9 @@ impl FetchHost for ScriptFetch {
             if waiting.len() >= MAX_WAITING || bytes + item.body_bytes() > MAX_WAITING_BYTES {
                 return Err(Failure::Network);
             }
-            self.pending.borrow_mut().insert(id, item.token.clone());
+            let safe = matches!(item.req.method, Method::Get | Method::Head);
+            let entry = (item.token.clone(), safe);
+            self.pending.borrow_mut().insert(id, entry);
             waiting.push_back(item);
         }
         self.fill();

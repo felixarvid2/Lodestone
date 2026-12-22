@@ -4243,6 +4243,13 @@ impl View {
         }
         let old_title = self.title();
         self.save_scroll();
+        if let Some(old) = &self.page {
+            old.images.leave();
+            old.fonts.leave();
+            if let Some(fetch) = old.script.as_ref().and_then(|s| s.fetch.as_ref()) {
+                fetch.leave();
+            }
+        }
         let (mut page, mut html_errors, css_errors) =
             self.build_page(url.clone(), html, encoding, origin);
         page.nav = Some(nav);

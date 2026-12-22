@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, ErrorKind::InvalidData, Read, Write};
 
-pub const MAGIC: [u8; 4] = *b"LD\0\x0a";
+pub const MAGIC: [u8; 4] = *b"LD\0\x0b";
 pub const MAX_META: usize = 64 * 1024;
 /// Raw UTF-8 bytes for a single physical copy or paste gesture.
 pub const MAX_CLIPBOARD: usize = 512 * 1024;
@@ -135,8 +135,8 @@ pub enum Method {
     Patch,
     Delete,
 }
-/// Requests to other origins that one renderer may have outstanding.
-pub const MAX_FOREIGN: usize = 32;
+/// Requests that one renderer may have outstanding.
+pub const MAX_WAITING: usize = 32;
 /// The `Origin` header of a request to another origin. The service writes it, so a renderer can
 /// hide its origin but never name another.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -263,9 +263,11 @@ pub enum Message {
     },
     Tick,
     Render,
-    /// A request; its body is the payload. The service adds what it takes from nobody else:
-    /// `Origin`, the framing and its own `User-Agent`.
+    /// A request to the page's own origin; its body is the payload. The service adds what it
+    /// takes from nobody else: `Origin`, the framing and its own `User-Agent`. The broker answers
+    /// at once with `Queued` or `Fetched`, so a slow server holds nothing up.
     Fetch {
+        id: u32,
         url: String,
         kind: Kind,
         method: Method,
@@ -276,8 +278,8 @@ pub enum Message {
         /// The `Cookie` header, from the broker to the service only.
         cookie: Option<String>,
     },
-    /// A subresource of another origin: GET or HEAD, no body and no cookies. The broker answers
-    /// at once with `Queued` or `Fetched`, so a slow server holds nothing up.
+    /// A subresource of another origin: GET or HEAD, no body and no cookies. Answered like
+    /// `Fetch`.
     Foreign {
         id: u32,
         url: String,
@@ -287,12 +289,17 @@ pub enum Message {
         sender: Sender,
     },
     Queued,
-    /// Asks for one finished `Foreign` request, answered by `Fetched` or `Queued`. With `wait`
+    /// Asks for one finished request, answered by `Fetched` or `Queued`. With `wait`
     /// the broker may take a moment for one to finish.
     Poll {
         wait: bool,
     },
-    /// The answer to a `Foreign` request with its body, `None` when it was refused or failed.
+    /// Nobody waits for this request any more, so it must not take the place of another. It has
+    /// no answer of its own; the broker says `Queued`.
+    Cancel {
+        id: u32,
+    },
+    /// The answer to a request with its body, `None` when it was refused or failed.
     Fetched {
         id: u32,
         response: Option<(u16, Vec<(String, String)>)>,
@@ -307,10 +314,6 @@ pub enum Message {
         value: String,
     },
     CookieList(Vec<Cookie>),
-    Response {
-        status: u16,
-        headers: Vec<(String, String)>,
-    },
     Refused,
     // Events are plain text. The broker decides what, if anything, to display.
     Update {
@@ -375,11 +378,6 @@ impl Message {
                     return Err(bad());
                 }
                 if url.len() > MAX_URL || len > MAX_BODY || (!local && len != 0) {
-                    return Err(bad());
-                }
-            }
-            Self::Response { status, headers } => {
-                if !(100..=599).contains(status) || headers.len() > 256 || len > MAX_BODY {
                     return Err(bad());
                 }
             }
@@ -547,6 +545,7 @@ impl Content {
 #[test]
 fn requests_are_bounded() {
     let fetch = |method, headers: Vec<(String, String)>| Message::Fetch {
+        id: 1,
         url: "https://a.test/".into(),
         kind: Kind::Document,
         method,
