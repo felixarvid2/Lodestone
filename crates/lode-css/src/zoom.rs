@@ -130,7 +130,7 @@ fn scale_gradient_point(p: &mut GradientPoint, z: f32) {
 }
 
 fn scale_gradient_position(p: &mut GradientPosition, z: f32) {
-    if let GradientPosition::Px(v) = p {
+    if let GradientPosition::Px(v) | GradientPosition::Calc(_, v) = p {
         *v = scale_len(*v, z);
     }
 }

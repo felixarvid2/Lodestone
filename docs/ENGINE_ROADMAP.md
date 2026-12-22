@@ -451,8 +451,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `min()`/`round()`/...), only one such term fits in a sum, and it cannot be an argument of
   `min()`/`max()`/`clamp()` (all invalid). `sign()` of a length is accepted only for a single unit
   (e.g. `sign(-3em)`; `sign(10% - 3px)` is invalid). NaN becomes 0 and infinity the largest length where a
-  value is used; `calc(1 / 0)` stays invalid. Not supported: trig, `pow()`, `sqrt()`, `hypot()`, `log()`,
-  `exp()`.
+  value is used; `calc(1 / 0)` stays invalid. Scalar functions include `pow()`, `sqrt()`, `hypot()`, `log()`, `exp()`,
+  trigonometric and inverse functions. Numbers in trigonometry are radians. Angles retain
+  their type through arithmetic and can be used in transforms. Dimensional `atan2()` and
+  `hypot()` require comparable units. These calls use the same term and depth budgets.
 - `calc-size()` and `interpolate-size` (CSS Box Sizing 4 §7, formerly CSS Values 5 §10.4, §10.5):
   **Partial**. `calc-size(<basis>, <calc>)` is accepted in `width`, `height` and their `min-` / `max-`
   forms (also through the logical size properties); `size` in the `<calc-sum>` stands for the basis.
@@ -2065,8 +2067,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `matrix3d()` (CSS Transforms 2 §13; a zero `rotate3d()` axis is no rotation) and `perspective()`
   (distance clamped to at least 1px; negative or percentage literals and malformed values
   invalid, a negative `calc()` clamps to 1px at computed-value time) compute to a 4x4
-  `matrix3d()` and are composed in 4x4 before projecting; 3D matrices do not interpolate (a
-  transition or animation between them is discrete). When the plane `z = 0` projects without a
+  `matrix3d()` and are composed in 4x4 before projecting; 3D matrices interpolate by decomposition
+  into perspective, translation, rotation, skew and scale. The quaternion follows the shortest
+  arc. Singular endpoints, unrepresentable matrices and mismatched lists requiring a
+  percentage basis use discrete changes. When the plane `z = 0` projects without a
   perspective row the painter projects orthographically (z dropped); with a perspective row (or a
   parent's `perspective`, a length clamped to at least 1px, not inherited) it composites the box's
   offscreen surface through a homography: bilinear sampling of premultiplied pixels at destination
@@ -2313,7 +2317,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   is not consulted). Not done: `background-clip` of the root does not apply to the canvas images
   (they always cover it). `background-attachment: fixed` on the root works (see below).
 - Gradient backgrounds (`background-image` and the `background` shorthand): `linear-gradient()`, `radial-gradient()`,
-  `conic-gradient()` and the three `repeating-` forms: **Partial**.
+  `conic-gradient()` and the three `repeating-` forms: **Implemented**.
   CSS Images 3 §3.1: `<angle>` (deg, grad, rad, turn, unitless 0) or `to <side-or-corner>` (default
   `to bottom`; "magic corners" for corners; line length `abs(W sin A) + abs(H cos A)`), colour stops
   with one or two `<length-percentage>` positions, the §3.4.3 stop fixup, transition hints (the
@@ -2333,8 +2337,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the box as a pattern, so conic edges between hard stops are not anti-aliased. `repeating-*`: the
   stop pattern (first to last stop) repeats outward (conic: around); a period shorter than 0.01 px
   (1e-4 turn), such as equal first and last stops, paints the average colour. Colours interpolate in
-  sRGB for all kinds. Not supported (invalid): `url()` and `calc()` in stop positions, `in <colorspace>`
-  interpolation. `background-size` (`auto | cover | contain |
+  sRGB by default. An explicit `in <colorspace>` and optional polar hue direction reuse
+  color-mix conversions, sampling 32 steps per interval after stop colors resolve to sRGB.
+  Calculated stops and hints accept a percentage and up to two length units, or angles
+  or percentages separately in conic gradients. A URL cannot be a stop. `background-size` (`auto | cover | contain |
   <length-percentage>{1,2}`; a gradient has no intrinsic size, so `auto`, `cover` and `contain` are
   the positioning area), `background-position` (the one to four value syntax, plus `-x` / `-y`),
   `background-repeat` (`repeat-x | repeat-y` and the two-value form of `repeat | no-repeat | space |

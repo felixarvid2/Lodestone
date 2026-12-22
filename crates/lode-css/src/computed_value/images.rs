@@ -37,6 +37,7 @@ pub(super) fn point(p: GradientPoint) -> String {
 fn stop(p: GradientPosition) -> String {
     match p {
         GradientPosition::Px(x) => px(x),
+        GradientPosition::Calc(p, x) => axis(p, x),
         GradientPosition::Percent(v) => percent(v),
     }
 }
@@ -89,6 +90,12 @@ fn gradient(g: &Gradient) -> String {
             prelude.push(' ')
         }
         prelude.push_str(&format!("at {}", point(center)));
+    }
+    if let Some(method) = g.interpolation {
+        if !prelude.is_empty() {
+            prelude.push(' ');
+        }
+        prelude.push_str(&method.css());
     }
     let mut args = Vec::new();
     if !prelude.is_empty() {

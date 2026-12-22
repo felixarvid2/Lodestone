@@ -160,8 +160,8 @@ demo = "queries"
 
 [[category.feature]]
 name = "`calc()`, `min()`, `max()`, `clamp()`"
-status = "partial"
-note = "Lengths, percentages and numbers in sizes, margins, padding, borders, font-size, line-height, radius; also round(), mod(), rem(), abs(), sign() and the constants e, pi, infinity, NaN (no nesting of non-linear terms in lengths, no trig/pow/sqrt/log); no calc in non-length properties; a percentage that cancels (`10% - 10%`) still counts as a percentage (auto against an indefinite basis); calc() of lengths in media-query width/height features (negative clamps to 0) and in gradient/background `<position>` values (at most two units besides the percentage; including three- and four-component edge offsets and single-axis background positions)"
+status = "supported"
+note = "Lengths, percentages and numbers in sizes, margins, padding, borders, font-size, line-height, radius; also round(), mod(), rem(), abs(), sign() and the constants e, pi, infinity, NaN (no nesting of non-linear terms in lengths); scalar pow(), sqrt(), exp(), log(), hypot(), trigonometry and inverse functions, with typed angles in transforms. Dimensional hypot() and atan2() need matching units. Property grammars still determine where calculations are accepted; a percentage that cancels (`10% - 10%`) still counts as a percentage (auto against an indefinite basis); calc() of lengths in media-query width/height features (negative clamps to 0) and in gradient/background `<position>` values (at most two units besides the percentage; including three- and four-component edge offsets and single-axis background positions)"
 demo = "boxmodel"
 
 [[category.feature]]
@@ -729,8 +729,8 @@ demo = "effects"
 
 [[category.feature]]
 name = "Transforms (`transform`, `transform-origin`, `perspective`, `perspective-origin`, `backface-visibility`)"
-status = "partial"
-note = "matrix, translate, scale, rotate, skew, the 3D functions (`translateZ()`, `translate3d()`, `scaleZ()`, `scale3d()`, `rotateX/Y/Z()`, `rotate3d()`, `matrix3d()` with a perspective row) and `perspective()`, composed in 4x4 and projected orthographically or through a homography (bilinear per pixel, boxes with a corner on or behind the viewer plane paint nothing); `perspective` and `perspective-origin` on a parent apply to its children, create a stacking context and a containing block for absolute/fixed boxes; `transform-style: preserve-3d` accumulates 4x4 transforms and perspectives from the 3D rendering context root and projects each plane separately in paint order (no depth sorting; grouping properties, overflow clips, fixed/sticky and `will-change` naming a grouping property flatten; animated or transitioned 3D contexts stay on the CPU); `backface-visibility: hidden` hides a box whose projected normal faces away (including the accumulated 3D context transform); painted through an offscreen surface; 3D matrices do not interpolate, upscaled content is resampled"
+status = "supported"
+note = "matrix, translate, scale, rotate, skew, the 3D functions (`translateZ()`, `translate3d()`, `scaleZ()`, `scale3d()`, `rotateX/Y/Z()`, `rotate3d()`, `matrix3d()` with a perspective row) and `perspective()`, composed in 4x4 and projected orthographically or through a homography (bilinear per pixel, boxes with a corner on or behind the viewer plane paint nothing); `perspective` and `perspective-origin` on a parent apply to its children, create a stacking context and a containing block for absolute/fixed boxes; `transform-style: preserve-3d` accumulates 4x4 transforms and perspectives from the 3D rendering context root and projects each plane separately in paint order (no depth sorting; grouping properties, overflow clips, fixed/sticky and `will-change` naming a grouping property flatten; animated or transitioned 3D contexts stay on the CPU); `backface-visibility: hidden` hides a box whose projected normal faces away (including the accumulated 3D context transform); painted through an offscreen surface; 3D matrices use perspective, translation, skew, scale and quaternion interpolation. Singular matrices and incompatible lists requiring a percentage basis fall back to discrete changes. Upscaled content is resampled"
 demo = "layout"
 
 [[category.feature]]
@@ -825,8 +825,8 @@ demo = "paint"
 
 [[category.feature]]
 name = "Radial, conic and repeating gradients"
-status = "partial"
-note = "radial-gradient() (circle/ellipse, side/corner keywords or explicit sizes, at <position>), conic-gradient() (from, at, angle/percent stops) and repeating-linear/radial/conic-gradient() (a zero-length pattern paints the average colour); same stop rules as linear, sRGB interpolation only, @supports reports them. Conic is painted per pixel (no anti-aliasing between hard stops); same layer, tile and background-* support and limits as linear"
+status = "supported"
+note = "radial-gradient() (circle/ellipse, side/corner keywords or explicit sizes, at <position>), conic-gradient() (from, at, angle/percent stops) and repeating-linear/radial/conic-gradient() (a zero-length pattern paints the average colour); Calculated stops and hints preserve a percentage and up to two length units. Conic calculations take angles or percentages separately. An explicit color space and hue direction use the color-mix conversions in 32 steps per segment between resolved sRGB stops. The default is sRGB. Conic is painted per pixel (no anti-aliasing between hard stops); same layer, tile and background-* support and limits as linear"
 demo = "tables"
 
 [[category.feature]]

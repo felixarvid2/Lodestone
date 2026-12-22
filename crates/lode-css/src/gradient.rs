@@ -1,8 +1,8 @@
 //! Gradient function parsing (CSS Images 3 §3, Images 4 §3.3) and `background-image` list
 //! parsing: `linear-`, `radial-` and `conic-gradient()` and their `repeating-` forms.
 //!
-//! Tokens are whitespace-free (see [`crate::properties`]). `url()` and `calc()` in stop
-//! positions are not supported and make the value invalid.
+//! Tokens are whitespace-free (see [`crate::properties`]). A calculated stop keeps
+//! its percentage until the gradient line or radius is known.
 
 use crate::calc::{CalcValue, Lin, parse_math};
 use crate::parser::skip_block;
@@ -24,9 +24,15 @@ pub(crate) enum SpecPos {
 pub(crate) enum SpecItem {
     Stop {
         color: ColorValue,
-        position: Option<SpecPos>,
+        position: Option<StopPosition>,
     },
-    Hint(SpecPos),
+    Hint(StopPosition),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) enum StopPosition {
+    Single(SpecPos),
+    Math(SpecAxis),
 }
 
 /// One axis of a specified `<position>`: `percent% + len` (`len` negated when the flag is set,
@@ -74,6 +80,7 @@ enum SpecKind {
 /// A specified gradient function.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SpecGradient {
+    interpolation: Option<crate::GradientInterpolation>,
     kind: SpecKind,
     repeating: bool,
     items: Vec<SpecItem>,
@@ -86,6 +93,13 @@ impl SpecGradient {
         let pos = |p: SpecPos| match p {
             SpecPos::Len(l) => GradientPosition::Px(finite(l.resolve(ctx))),
             SpecPos::Percent(v) => GradientPosition::Percent(v),
+        };
+        let stop = |p: StopPosition| match p {
+            StopPosition::Single(v) => pos(v),
+            StopPosition::Math(a) => {
+                let (pc, px) = a.compute(ctx);
+                GradientPosition::Calc(pc, px)
+            }
         };
         let axis = |a: SpecAxis| a.compute(ctx);
         let point = |p: SpecPoint| {
@@ -114,6 +128,7 @@ impl SpecGradient {
             },
         };
         Gradient {
+            interpolation: self.interpolation,
             kind,
             repeating: self.repeating,
             items: self
@@ -122,9 +137,9 @@ impl SpecGradient {
                 .map(|i| match i {
                     SpecItem::Stop { color: c, position } => GradientItem::Stop {
                         color: c.resolve(color, dark),
-                        position: position.map(pos),
+                        position: position.map(stop),
                     },
-                    SpecItem::Hint(p) => GradientItem::Hint(pos(*p)),
+                    SpecItem::Hint(p) => GradientItem::Hint(stop(*p)),
                 })
                 .collect(),
         }
@@ -221,12 +236,53 @@ fn parse_conic_pos(tok: &Token) -> Option<SpecPos> {
     }
 }
 
-type PosParser = fn(&Token) -> Option<SpecPos>;
+fn math_axis(g: &[Token]) -> Option<SpecAxis> {
+    let CalcValue::Dim(c) = parse_math(g)? else {
+        return None;
+    };
+    if !c.is_plain() {
+        return None;
+    }
+    let lens = lin_lengths(&c.value);
+    let (len, lin) = match lens.as_slice() {
+        [] => (None, None),
+        [a] => (Some((*a, false)), None),
+        [a, b] => (Some((*a, false)), Some(*b)),
+        _ => return None,
+    };
+    Some(SpecAxis {
+        percent: finite(c.value.pct as f32),
+        len,
+        lin,
+    })
+}
+
+type PosParser = fn(&[Token]) -> Option<StopPosition>;
+fn linear_stop(g: &[Token]) -> Option<StopPosition> {
+    match g {
+        [t] => parse_pos(t).map(StopPosition::Single),
+        _ => math_axis(g).map(StopPosition::Math),
+    }
+}
+fn conic_stop(g: &[Token]) -> Option<StopPosition> {
+    if let [t] = g {
+        return parse_conic_pos(t).map(StopPosition::Single);
+    }
+    let pct = match parse_math(g)? {
+        CalcValue::Angle(deg) => deg / 3.6,
+        CalcValue::Dim(c) => c.percentage()?,
+        _ => return None,
+    };
+    Some(StopPosition::Single(SpecPos::Percent(finite(pct as f32))))
+}
 
 /// `<color> <position>{0,2}`, appended to `items` (two positions make two stops).
 fn parse_stop(arg: &[Token], items: &mut Vec<SpecItem>, parse_pos: PosParser) -> Option<()> {
     let (color, n) = parse_color(arg)?;
-    let positions: Vec<SpecPos> = arg[n..].iter().map(parse_pos).collect::<Option<_>>()?;
+    let positions: Vec<StopPosition> = crate::values::components(&arg[n..])?
+        .into_iter()
+        .map(parse_pos)
+        .collect::<Option<_>>()?;
     match positions.as_slice() {
         [] => items.push(SpecItem::Stop {
             color,
@@ -256,9 +312,7 @@ fn parse_stop_list(rest: &[&[Token]], parse_pos: PosParser) -> Option<Vec<SpecIt
     for arg in rest {
         // A lone position is a transition hint (a colour is never one token of those);
         // everything else must be a colour stop.
-        if let [t] = arg
-            && let Some(p) = parse_pos(t)
-        {
+        if let Some(p) = parse_pos(arg) {
             if !matches!(items.last(), Some(SpecItem::Stop { .. })) {
                 return None; // first, or after another hint
             }
@@ -295,9 +349,10 @@ fn parse_linear_args(inner: &[Token], repeating: bool) -> Option<SpecGradient> {
         (GradientDirection::Angle(180.0), &args[..])
     };
     Some(SpecGradient {
+        interpolation: None,
         kind: SpecKind::Linear(direction),
         repeating,
-        items: parse_stop_list(rest, parse_pos)?,
+        items: parse_stop_list(rest, linear_stop)?,
     })
 }
 
@@ -393,30 +448,7 @@ pub(crate) fn parse_position(toks: &[Token]) -> Option<SpecPoint> {
                 )),
                 None => parse_pos(t).map(|p| (Side::Either, axis_from(p))),
             },
-            [Token::Function(_), ..] => {
-                let CalcValue::Dim(c) = parse_math(g)? else {
-                    return None;
-                };
-                if !c.is_plain() {
-                    return None;
-                }
-                // At most two distinct units besides the percentage.
-                let lens = lin_lengths(&c.value);
-                let (len, lin) = match lens.as_slice() {
-                    [] => (None, None),
-                    [a] => (Some((*a, false)), None),
-                    [a, b] => (Some((*a, false)), Some(*b)),
-                    _ => return None,
-                };
-                Some((
-                    Side::Either,
-                    SpecAxis {
-                        percent: finite(c.value.pct as f32),
-                        len,
-                        lin,
-                    },
-                ))
-            }
+            [Token::Function(_), ..] => Some((Side::Either, math_axis(g)?)),
             _ => None,
         }
     };
@@ -577,9 +609,10 @@ fn parse_radial_args(inner: &[Token], repeating: bool) -> Option<SpecGradient> {
         (DEFAULT_SIZE, CENTER_POINT, &args[..])
     };
     Some(SpecGradient {
+        interpolation: None,
         kind: SpecKind::Radial { size, center },
         repeating,
-        items: parse_stop_list(rest, parse_pos)?,
+        items: parse_stop_list(rest, linear_stop)?,
     })
 }
 
@@ -605,9 +638,10 @@ fn parse_conic_args(inner: &[Token], repeating: bool) -> Option<SpecGradient> {
         (0.0, CENTER_POINT, &args[..])
     };
     Some(SpecGradient {
+        interpolation: None,
         kind: SpecKind::Conic { from, center },
         repeating,
-        items: parse_stop_list(rest, parse_conic_pos)?,
+        items: parse_stop_list(rest, conic_stop)?,
     })
 }
 
@@ -637,12 +671,56 @@ pub(crate) fn parse_gradient_call(toks: &[Token], i: usize) -> Option<(SpecGradi
     };
     let (end, closed) = skip_block(toks, i);
     let inner = &toks[i + 1..if closed { end - 1 } else { end }];
-    let g = match kind {
+    // A standalone interpolation clause consumes the prelude comma.
+    // Alongside geometry the clause must precede or follow all of it.
+    let first = split_commas(inner).into_iter().next()?;
+    let is_in = |t: &Token| matches!(t,Token::Ident(word) if word.eq_ignore_ascii_case("in"));
+    let mut interpolation = None;
+    let stripped;
+    let mut depth = 0usize;
+    let clause = first.iter().position(|t| match t {
+        Token::Function(_) | Token::LParen => {
+            depth += 1;
+            false
+        }
+        Token::RParen => {
+            depth = depth.saturating_sub(1);
+            false
+        }
+        _ => depth == 0 && is_in(t),
+    });
+    let inner = if let Some(start) = clause {
+        let len = if matches!(first.get(start+3),Some(Token::Ident(hue)) if hue.eq_ignore_ascii_case("hue"))
+        {
+            4
+        } else {
+            2
+        };
+        let end = start + len;
+        if start != 0 && end != first.len() {
+            return None;
+        }
+        interpolation = Some(crate::GradientInterpolation::parse(first.get(start..end)?)?);
+        if start == 0 && end == first.len() {
+            inner.get(end + 1..)?
+        } else {
+            stripped = inner[..start]
+                .iter()
+                .chain(&inner[end..])
+                .cloned()
+                .collect::<Vec<_>>();
+            &stripped
+        }
+    } else {
+        inner
+    };
+    let mut g = match kind {
         "linear-gradient" => parse_linear_args(inner, repeating)?,
         "radial-gradient" => parse_radial_args(inner, repeating)?,
         "conic-gradient" => parse_conic_args(inner, repeating)?,
         _ => return None,
     };
+    g.interpolation = interpolation;
     Some((g, end))
 }
 

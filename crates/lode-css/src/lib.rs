@@ -25,6 +25,7 @@ mod cascade;
 mod change;
 mod clip_path;
 mod color4;
+pub use color4::GradientInterpolation;
 mod computed_value;
 mod inline_style;
 mod rule_text;
@@ -3012,6 +3013,8 @@ pub const MAX_BACKGROUND_LAYERS: usize = 16;
 /// at paint time.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum GradientPosition {
+    /// A percentage of the used line length plus a CSS pixel offset.
+    Calc(f32, f32),
     Px(f32),
     Percent(f32),
 }
@@ -3352,6 +3355,7 @@ pub enum GradientKind {
 /// the gradient line / ray.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gradient {
+    pub interpolation: Option<GradientInterpolation>,
     pub kind: GradientKind,
     /// `repeating-*-gradient()`: the stop pattern repeats.
     pub repeating: bool,
