@@ -93,6 +93,7 @@ struct Snapshot<'a> {
     styles: &'a StyledDocument,
     /// The layout as painted: scroll containers scrolled, sticky boxes placed.
     layout: &'a LayoutTree,
+    scroll_x: f32,
     scroll_y: f32,
 }
 
@@ -299,6 +300,7 @@ impl Snapshot<'_> {
             if !(x >= 0. && y >= 0. && x < vp.width && y < vp.height) {
                 return None;
             }
+            let x = x + self.scroll_x;
             let y = y + self.scroll_y;
             let i = nearest_run(&runs, x, y)?;
             let r = &runs[i];
@@ -409,7 +411,7 @@ impl Snapshot<'_> {
                 let (x, y) = (*edges.get(a)?, *edges.get(b)?);
                 Some(
                     [
-                        r.origin_x + x.min(y),
+                        r.origin_x + x.min(y) - self.scroll_x,
                         r.line.y - self.scroll_y,
                         (y - x).abs(),
                         r.line.height,
@@ -440,7 +442,7 @@ impl Snapshot<'_> {
         }
         let doc = self.doc;
         let to_viewport = if viewport {
-            Matrix::translate(0.0, -f64::from(self.scroll_y))
+            Matrix::translate(-f64::from(self.scroll_x), -f64::from(self.scroll_y))
         } else {
             Matrix::IDENTITY
         };
@@ -532,7 +534,7 @@ impl Snapshot<'_> {
                 f.b,
                 f.frame,
                 Rect {
-                    x: 0.,
+                    x: self.scroll_x,
                     y: self.scroll_y,
                     width: self.layout.viewport.width,
                     height: self.layout.viewport.height,
@@ -568,7 +570,7 @@ impl Snapshot<'_> {
                 (vp.height - gt - gb).max(0.),
             ];
             g.scroll = [
-                0.,
+                self.scroll_x,
                 self.scroll_y,
                 self.layout.document_width,
                 self.layout.document_height,
@@ -720,12 +722,14 @@ fn relative_inset(style: &ComputedStyle, width: f32, height: f32) -> [f32; 4] {
 
 // ---- The page lease ----
 
+type GeometryKey = (u64, u64, u64, [u32; 2]);
+
 /// The page and the rendering environment of a script run, in the layout slot of the context.
 pub(crate) struct PageHost {
     page: Page,
     env: FlushEnv,
     /// The scrolled and sticky tree, with the counters it was made at.
-    tree: Option<((u64, u64, u64, u32), LayoutTree)>,
+    tree: Option<(GeometryKey, LayoutTree)>,
 }
 
 /// The host in the slot is this handle, so that the run's guard can take the [`PageHost`] back
@@ -783,7 +787,7 @@ impl PageHost {
             c.relayouts,
             c.display_list_builds,
             c.restyles,
-            self.env.scroll_y.to_bits(),
+            [p.scroll_x.to_bits(), self.env.scroll_y.to_bits()],
         );
         if self.tree.as_ref().is_some_and(|(k, _)| *k == key) {
             return;
@@ -795,7 +799,7 @@ impl PageHost {
             lode_layout::apply_sticky(
                 tree,
                 Point {
-                    x: 0.0,
+                    x: p.scroll_x,
                     y: self.env.scroll_y,
                 },
             )
@@ -810,6 +814,7 @@ impl PageHost {
             doc: &self.page.document,
             styles: &self.page.styles,
             layout: self.tree.as_ref().map_or(&self.page.layout, |(_, t)| t),
+            scroll_x: self.page.scroll_x,
             scroll_y: self.env.scroll_y,
         }
     }
@@ -824,11 +829,11 @@ impl Snapshot<'_> {
         let mut seen = std::collections::HashSet::new();
         let mut result = Vec::new();
         let scroll = Point {
-            x: 0.,
+            x: self.scroll_x,
             y: self.scroll_y,
         };
         for id in map
-            .hit_stack_scrolled(x, y + scroll.y, scroll)
+            .hit_stack_scrolled(x + scroll.x, y + scroll.y, scroll)
             .into_iter()
             .chain(self.doc.document_element())
         {
@@ -1037,6 +1042,7 @@ impl LayoutHost for PageLease {
                     .get(&id)
                     .is_some_and(|c| p.smooth.box_fits(id, p.offset(id), c.clamp((tx, ty))))
             });
+            let fits = if viewport { tx == p.scroll_x } else { fits };
             if p.smooth
                 .request(node.filter(|_| !viewport), smooth, (tx, ty), fits)
             {
@@ -1049,10 +1055,15 @@ impl LayoutHost for PageLease {
                     return;
                 }
             } else {
-                let old = env.scroll_y;
-                env.scroll_y = y;
+                let old = (p.scroll_x, env.scroll_y);
+                if x.is_finite() {
+                    p.scroll_x = x.clamp(0., p.max_scroll_x())
+                }
+                if y.is_finite() {
+                    env.scroll_y = y
+                }
                 env.clamp_scroll(p);
-                if env.scroll_y == old {
+                if (p.scroll_x, env.scroll_y) == old {
                     return;
                 }
             }
@@ -1325,6 +1336,7 @@ impl ParseHost {
             doc,
             styles,
             layout: tree.as_ref().unwrap_or(layout),
+            scroll_x: scroll.x,
             scroll_y: scroll.y,
         };
         Ok(f(&snap))
@@ -1336,6 +1348,7 @@ impl ParseHost {
 #[derive(Default)]
 pub(crate) struct ScrollState {
     pub(crate) smooth: crate::smooth::Scrolls,
+    pub(crate) x: f32,
     pub(crate) y: f32,
     pub(crate) offsets: std::collections::HashMap<NodeId, (f32, f32)>,
 }
@@ -1395,6 +1408,7 @@ impl LayoutHost for ParseHost {
             doc,
             styles,
             layout,
+            scroll_x: scroll.x,
             scroll_y: scroll.y,
         };
         let c = node.and_then(|id| {
@@ -1448,6 +1462,7 @@ impl LayoutHost for ParseHost {
                 scroll.offsets.insert(id, c.clamp((tx, ty)));
             }
         } else {
+            scroll.x = x.clamp(0., (layout.document_width - layout.viewport.width).max(0.));
             scroll.y = y.clamp(
                 0.,
                 (layout.document_height - layout.viewport.height).max(0.),

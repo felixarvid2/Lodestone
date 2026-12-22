@@ -1138,3 +1138,31 @@ fn first_geometry_query_uses_original_viewport_and_layout_operations() {
         assert_eq!(messages(&v.drain_events()), ["resize 480 320"]);
     })
 }
+
+#[test]
+fn horizontal_viewport_metrics_follow_parse_and_live_scroll() {
+    big_stack(|| {
+        let (mut v, logs) = load(
+            r#"<!doctype html><style>body{margin:0}main{width:700px;height:20px}</style>
+            <main id="wide"></main><script>window.scrollTo(75,0);console.log(scrollX)</script>"#,
+        );
+        assert_eq!(logs, ["75"]);
+        assert_eq!(v.scroll_x(), 75.);
+        assert_eq!(
+            one(
+                &mut v,
+                "scrollBy(100,0);console.log([scrollX,pageXOffset,visualViewport.pageLeft,document.documentElement.scrollLeft,document.querySelector('main').getBoundingClientRect().left].join(','))"
+            ),
+            "175,175,175,175,-175"
+        );
+        assert_eq!(one(&mut v, "scrollTo(500,0);console.log(scrollX)"), "300");
+        assert_eq!(
+            one(
+                &mut v,
+                "document.querySelector('main').style.width='100px';console.log(scrollX)"
+            ),
+            "0"
+        );
+        assert_eq!(v.scroll_x(), 0.);
+    });
+}

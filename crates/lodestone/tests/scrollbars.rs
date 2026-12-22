@@ -502,3 +502,18 @@ fn a_bar_in_a_fixed_box_stays_in_the_viewport() {
     assert_eq!(v.scroll_offset_of(s).unwrap().1, 100.0);
     assert_eq!(v.scroll_y(), 300.0);
 }
+
+#[test]
+fn horizontal_page_thumb_drags_and_track_stays_at_the_viewport_edge() {
+    let mut v =
+        view("<!doctype html><style>body{margin:0;width:800px;height:40px}</style><body>wide");
+    let bar = bar_of(&v, None, false).unwrap();
+    let (x, y) = center(bar.thumb);
+    down(&mut v, x, y);
+    mv(&mut v, x + 30., y);
+    up(&mut v, x + 30., y);
+    assert!(v.scroll_x() > 0.);
+    let moved = bar_of(&v, None, false).unwrap();
+    assert_eq!(moved.track.x, bar.track.x);
+    assert!(moved.thumb.x > bar.thumb.x);
+}

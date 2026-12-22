@@ -347,7 +347,8 @@ impl crate::View {
             return false;
         };
         let old = &mut host.reported_scroll;
-        let viewport = old.y != self.scroll_y;
+        let viewport = old.y != self.scroll_y || old.x != p.scroll_x;
+        old.x = p.scroll_x;
         old.y = self.scroll_y;
         let mut changed = Vec::new();
         if old.offsets != p.offsets {

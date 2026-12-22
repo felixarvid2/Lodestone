@@ -56,7 +56,7 @@ impl Scrolls {
             return false;
         }
         let handed = match node {
-            None => self.handoff,
+            None => self.handoff && fits,
             // The compositor glides one box at a time.
             Some(id) => {
                 fits && !self
@@ -146,9 +146,9 @@ impl View {
                 (p.offset(id), c.clamp(m.target))
             } else {
                 (
-                    (0., self.scroll_y),
+                    (p.scroll_x, self.scroll_y),
                     (
-                        0.,
+                        m.target.0.clamp(0., p.max_scroll_x()),
                         m.target.1.clamp(
                             0.,
                             (p.layout.document_height - p.layout.viewport.height).max(0.),
@@ -188,6 +188,7 @@ impl View {
                 if let Some(id) = m.node {
                     p.set_offset(id, value);
                 } else {
+                    p.scroll_x = value.0;
                     self.scroll_y = value.1;
                 }
             }

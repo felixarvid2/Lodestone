@@ -842,3 +842,49 @@ fn overflow_anchor_keeps_visible_content_stable_unless_excluded() {
         }
     }
 }
+
+#[test]
+fn horizontal_viewport_chains_and_moves_content_but_not_fixed_boxes() {
+    let mut v = view(
+        "<!doctype html><style>body{margin:0}main{width:400px;height:80px;background:red}#blue{margin-left:200px;width:200px;height:80px;background:blue}#pin{position:fixed;top:0;left:0;width:10px;height:10px;background:yellow}#inner{width:100px;height:80px;overflow:auto}#inner div{width:150px;height:20px}</style><main><div id=blue></div></main><div id=pin></div><div id=inner><div></div></div>",
+    );
+    assert_eq!(px(&v.render(), 120, 25), RED);
+    wheel(&mut v, 10., 90., 150., 0.);
+    assert_eq!(v.scroll_x(), 0.);
+    wheel(&mut v, 10., 90., 100., 0.);
+    assert_eq!(offset(&mut v, "inner"), Some((50., 0.)));
+    assert_eq!(v.scroll_x(), 100.);
+    assert_eq!(hit(&v, 120., 25.), "blue");
+    assert_eq!(px(&v.render(), 120, 25), BLUE);
+    assert_eq!(hit(&v, 5., 5.), "pin");
+    assert_eq!(px(&v.render(), 5, 5), YELLOW);
+    wheel(&mut v, 110., 20., 900., 0.);
+    assert_eq!(v.scroll_x(), 200.);
+    wheel(&mut v, 110., 20., -900., 0.);
+    assert_eq!(v.scroll_x(), 0.);
+}
+
+#[test]
+fn viewport_x_snaps_forward_and_back() {
+    let mut v = view(
+        "<!doctype html><style>html{scroll-snap-type:x mandatory}body{margin:0;width:600px}div{width:200px;height:30px;scroll-snap-align:start}</style><div></div><div style='margin-left:200px'></div>",
+    );
+    wheel(&mut v, 10., 10., 10., 0.);
+    assert_eq!(v.scroll_x(), 200.);
+    wheel(&mut v, 10., 10., -10., 0.);
+    assert_eq!(v.scroll_x(), 0.);
+}
+
+#[test]
+fn horizontal_viewport_reveals_fragments_and_keyboard_focus() {
+    let html = "<!doctype html><style>body{margin:0;width:500px}html{scroll-padding-right:10px}a{display:block;width:40px;height:20px;margin-left:300px;scroll-margin-right:5px}</style><a id=here href='#'>link</a>";
+    let mut v = view(html);
+    press(&mut v, Key::ArrowRight);
+    assert!(v.scroll_x() > 0.);
+    press(&mut v, Key::ArrowLeft);
+    assert_eq!(v.scroll_x(), 0.);
+    press(&mut v, Key::Tab);
+    assert_eq!(v.scroll_x(), 155.);
+    let frag = view_at(html, "https://example.test/#here");
+    assert_eq!(frag.scroll_x(), 155.);
+}

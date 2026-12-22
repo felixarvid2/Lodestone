@@ -804,7 +804,7 @@ impl Page {
         let tree = scrolled.as_ref().unwrap_or(&self.layout);
         if self.has_viewport_effects {
             let at = lode_layout::Point {
-                x: 0.0,
+                x: self.scroll_x,
                 y: scroll_y,
             };
             f(&lode_layout::apply_sticky(tree, at))
@@ -861,12 +861,12 @@ impl Page {
         let Some(sel) = self.selection else {
             return false;
         };
-        let (dx, dy) = (x, y + scroll_y);
+        let (dx, dy) = (x + self.scroll_x, y + scroll_y);
         let region = self.hit_map.hit_scrolled(
             dx,
             dy,
             lode_layout::Point {
-                x: 0.0,
+                x: self.scroll_x,
                 y: scroll_y,
             },
         );
@@ -886,13 +886,13 @@ impl Page {
         exact: bool,
         clicks: u32,
     ) -> Option<Selection> {
-        let (dx, dy) = (x, y + scroll_y);
+        let (dx, dy) = (x + self.scroll_x, y + scroll_y);
         let region = if exact {
             self.hit_map.hit_scrolled(
                 dx,
                 dy,
                 lode_layout::Point {
-                    x: 0.0,
+                    x: self.scroll_x,
                     y: scroll_y,
                 },
             )
