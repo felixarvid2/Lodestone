@@ -5486,10 +5486,11 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   evaluated after units resolve and at layout. Shares the 16-level nesting and 64-term caps
   and finite clamping; tests in `lode-css/tests/exponential_math.rs`. Not done: `hypot()` of
   bounded or `round()`-like arguments, and two non-linear terms in one sum.
-- [ ] Trigonometric math functions in `calc()`
+- [x] Trigonometric math functions in `calc()`
   `sin()`, `cos()`, `tan()`, `asin()`, `acos()`, `atan()` and `atan2()` with angle units and
   numbers, small results rounded to 0, the existing math caps and finite clamping; tests for each
   function, unit conversion, argument types and hostile input.
+  Done: already built on main in `lode-css/src/calc.rs` by a Claude session.
 - [ ] `@media` features `scripting`, `update`, `display-mode` and `prefers-reduced-transparency`
   Evaluate them per Media Queries 5 from the view's real settings (scripting on or off, screen
   updates, `browser` display mode, no transparency preference), in sheets, `media` attributes and
