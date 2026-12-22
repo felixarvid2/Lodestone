@@ -2262,6 +2262,34 @@ impl WhiteSpaceCollapse {
     }
 }
 
+/// `white-space-trim` (CSS Text 4 §4.2): whether collapsible white space at the inline
+/// boundaries of the element, or all white space at its inner start and end, is discarded.
+/// Not inherited.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub struct WhiteSpaceTrim {
+    /// Collapsible white space immediately before the element's start.
+    pub discard_before: bool,
+    /// Collapsible white space immediately after the element's end.
+    pub discard_after: bool,
+    /// White space at the beginning and end of the element's contents (for a block container,
+    /// up to and including the last segment break before the first content and from the first
+    /// segment break after the last content).
+    pub discard_inner: bool,
+}
+
+impl WhiteSpaceTrim {
+    pub const NONE: WhiteSpaceTrim = WhiteSpaceTrim {
+        discard_before: false,
+        discard_after: false,
+        discard_inner: false,
+    };
+
+    /// Whether no trimming is asked for (`none`).
+    pub fn is_none(self) -> bool {
+        self == WhiteSpaceTrim::NONE
+    }
+}
+
 /// The single keywords of the `white-space` shorthand (CSS Text 4 §4.2) that stand for a pair of
 /// `white-space-collapse` and `text-wrap-mode` values. The longhands are what is stored and
 /// read; this is a table of the legacy keywords and a convenience for tests.
@@ -3522,8 +3550,10 @@ pub struct ComputedStyle {
     /// `ruby-align`; computed and inherited.
     pub ruby_align: RubyAlign,
     /// `white-space-collapse` (inherited): decides collapsing; the `white-space` shorthand sets
-    /// it together with `text-wrap-mode`.
+    /// it together with `text-wrap-mode` and `white-space-trim`.
     pub white_space_collapse: WhiteSpaceCollapse,
+    /// `white-space-trim` (not inherited).
+    pub white_space_trim: WhiteSpaceTrim,
     /// `text-wrap-mode` (inherited): decides soft wrapping.
     pub text_wrap_mode: TextWrapMode,
     /// `text-wrap-style` (inherited).
@@ -4213,6 +4243,7 @@ impl Default for ComputedStyle {
             ruby_position: RubyPosition::Over,
             ruby_align: RubyAlign::SpaceAround,
             white_space_collapse: WhiteSpaceCollapse::Collapse,
+            white_space_trim: WhiteSpaceTrim::NONE,
             text_wrap_mode: TextWrapMode::Wrap,
             text_wrap_style: TextWrapStyle::Auto,
             text_box_trim: TextBoxTrim::None,
