@@ -4,7 +4,10 @@
 //! and `innerText`.
 
 use boa_engine::object::ConstructorBuilder;
-use boa_engine::{Context, JsNativeError, JsResult, JsString, JsValue, js_string};
+use boa_engine::property::{PropertyDescriptor, PropertyKey};
+use boa_engine::{
+    Context, JsNativeError, JsObject, JsResult, JsString, JsSymbol, JsValue, js_string,
+};
 use lode_dom::{Document, NodeId, forms};
 
 use super::collections::{HtmlList, Source, live_list};
@@ -479,25 +482,77 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
 /// §3.7.6): `Object.prototype.toString.call(element)` is how libraries tell platform objects
 /// from plain ones. Runs last, before any page script; a lazy binding's classes get theirs in
 /// `lazy.js`.
+///
+/// In Rust: the same loop in JavaScript makes a descriptor object for each of a thousand names,
+/// and was 7 percent of what a page costs to start.
 pub(super) fn name_prototypes(ctx: &mut Context) -> JsResult<()> {
-    lazy::capture(
-        ctx,
-        r#"(function(){
-            const skip={__proto__:null,Object:1,Function:1,Array:1,String:1,Number:1,Boolean:1,Date:1,RegExp:1,
-                Error:1,EvalError:1,RangeError:1,ReferenceError:1,SyntaxError:1,TypeError:1,URIError:1,
-                AggregateError:1,SuppressedError:1};
-            const tag=Symbol.toStringTag,own=Object.getOwnPropertyDescriptor,Typed=Object.getPrototypeOf(Uint8Array);
-            const names=Object.getOwnPropertyNames(globalThis);
-            for(let i=0;i<names.length;i++){
-                const name=names[i],first=name.charCodeAt(0);
-                if(first<65||first>90||skip[name])continue;
-                const c=own(globalThis,name).value;
-                if(typeof c!=="function"||c.name!==name||Object.getPrototypeOf(c)===Typed)continue;
-                const p=own(c,"prototype");
-                if(p===undefined||typeof p.value!=="object"||p.value===null||own(p.value,tag))continue;
-                Object.defineProperty(p.value,tag,{value:name,configurable:true});
-            }
-        })()"#,
-    )?;
+    let value = |o: &JsObject, key: &PropertyKey| {
+        let descriptor = o.borrow().properties().get(key)?;
+        descriptor.value().cloned()
+    };
+    let (name, prototype) = (js_string!("name").into(), js_string!("prototype").into());
+    let tag: PropertyKey = JsSymbol::to_string_tag().into();
+    let global = ctx.global_object();
+    let typed = value(&global, &js_string!("Uint8Array").into())
+        .and_then(|c| c.as_object())
+        .and_then(|c| c.prototype());
+    let keys: Vec<PropertyKey> = global.borrow().shape().keys();
+    for key in keys {
+        let PropertyKey::String(global_name) = &key else {
+            continue;
+        };
+        if !global_name
+            .code_unit_at(0)
+            .is_some_and(|c| (0x41..=0x5a).contains(&c))
+            || UNTAGGED.iter().any(|n| *global_name == *n)
+        {
+            continue;
+        }
+        let Some(class) = value(&global, &key).and_then(|c| c.as_object()) else {
+            continue;
+        };
+        // An alias (`webkitURL`, `Image`) is not the interface's name.
+        if !class.is_callable()
+            || (typed.is_some() && class.prototype() == typed)
+            || value(&class, &name)
+                .and_then(|n| n.as_string())
+                .is_none_or(|n| n != *global_name)
+        {
+            continue;
+        }
+        let Some(proto) = value(&class, &prototype).and_then(|p| p.as_object()) else {
+            continue;
+        };
+        if proto.borrow().properties().contains_key(&tag) {
+            continue;
+        }
+        let descriptor = PropertyDescriptor::builder()
+            .value(global_name.clone())
+            .writable(false)
+            .enumerable(false)
+            .configurable(true);
+        proto.define_property_or_throw(tag.clone(), descriptor, ctx)?;
+    }
     Ok(())
 }
+
+/// The constructors of the language whose prototypes have no `Symbol.toStringTag`.
+const UNTAGGED: [&str; 17] = [
+    "Object",
+    "Function",
+    "Array",
+    "String",
+    "Number",
+    "Boolean",
+    "Date",
+    "RegExp",
+    "Error",
+    "EvalError",
+    "RangeError",
+    "ReferenceError",
+    "SyntaxError",
+    "TypeError",
+    "URIError",
+    "AggregateError",
+    "SuppressedError",
+];

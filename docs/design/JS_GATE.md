@@ -184,6 +184,13 @@ keeps all objects local to the realm. The first-use and eager comparison
 tests are in `crates/lode-js/tests/lazy_bindings.rs`. See
 [Lazy bindings](#lazy-bindings) for the surfaces and limitations.
 
+### Element interfaces (2026-12-22)
+
+One page context costs 226 million instructions with an interface for every element and a
+`Symbol.toStringTag` on every interface prototype, against 210 million before (`fa0ddffd`), measured
+as above. Naming the prototypes in JavaScript made it 249 million: the loop allocated a descriptor
+for every global name and forced one more garbage collection. It is in Rust now.
+
 ### Native tree operations and lazy form collections (2026-12-16)
 
 The follow-up profile attributed roughly 11.1 million instructions on a
