@@ -94,6 +94,7 @@ mod scroll;
 mod shape;
 pub use shape::flatten_shape;
 mod sticky;
+mod subtree;
 mod table;
 mod table_grid;
 mod text_system;
@@ -115,7 +116,7 @@ pub use box_gen::MAX_DEPTH;
 pub use coords::{content_origin, placed, placed_border_box};
 pub use emphasis::{EmphasisMarks, MAX_EMPHASIS_MARKS};
 pub use list::{BulletShape, ListMarker};
-pub use repaint::patch_background;
+pub use repaint::repaint_styles;
 pub use replaced::{
     ControlMark, FRAME_HEIGHT, FRAME_WIDTH, ImageEntry, ImageMap, MAX_ALT_CHARS, MAX_DENSITY,
     MIN_DENSITY, ReplacedContent,
@@ -742,6 +743,12 @@ pub(crate) fn layout_images<T: TextSystem>(
             trim_start: false,
             trim_end: false,
         };
+        if let Some(subtrees) = cache.and_then(|c| c.subtrees.as_ref()) {
+            let roots: Vec<&box_gen::BoxNode> =
+                std::iter::once(&root_box).chain(layers.iter()).collect();
+            let viewport = (viewport.height, inner_width);
+            subtrees.borrow_mut().begin(doc, styles, &roots, viewport);
+        }
         let engine = BlockLayout {
             doc,
             styles,
@@ -829,6 +836,9 @@ pub(crate) fn layout_images<T: TextSystem>(
     });
     if let Some(blocks) = cache.and_then(|cache| cache.blocks.as_ref()) {
         blocks.borrow_mut().finish_pass();
+    }
+    if let Some(subtrees) = cache.and_then(|c| c.subtrees.as_ref()) {
+        subtrees.borrow_mut().finish();
     }
     let canvas_background = match root.as_mut() {
         Some(r) => propagate_background(doc, styles, r),

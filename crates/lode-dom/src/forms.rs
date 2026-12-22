@@ -1466,7 +1466,7 @@ pub fn progress_fraction(doc: &Document, node: NodeId) -> Option<f64> {
 }
 
 /// Which region of a `meter` the value is in, compared with the optimum (HTML §4.10.14).
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum MeterRegion {
     Optimum,
     Suboptimal,

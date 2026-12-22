@@ -268,9 +268,9 @@ struct WrapCell {
 }
 
 impl WrapCell {
-    /// Lets go of the wrapper, when its context goes. The collector sees through the ring of a
-    /// cell and its wrapper, but no collection follows the last one, and a wrapper that was
-    /// still reachable would keep its document for good.
+    /// Lets go of the wrapper, when its context goes. The engine breaks the ring of a cell and
+    /// its wrapper for the objects in its heap, but a wrapper that no script ever got is not
+    /// there, and would keep its document for good.
     fn close(weak: &WeakGc<Self>) {
         if let Some(cell) = weak.upgrade() {
             let obj = cell.obj.borrow_mut().take();

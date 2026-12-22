@@ -478,7 +478,7 @@ fn an_http_font_arrives_after_the_first_layout() {
 }
 
 /// Only `ch` and `ex` take something of the font into the styles: without them a face that
-/// arrives lays the page out and restyles nothing, on the page as in a frame.
+/// arrives lays the page out and restyles nothing, and with them only the elements that use one.
 #[test]
 fn an_arriving_font_restyles_only_a_page_with_font_units() {
     let sized = |width: &str, family: &str, face: &str| {
@@ -495,11 +495,14 @@ fn an_arriving_font_restyles_only_a_page_with_font_units() {
         let html = sized(width, "Webby, sans-serif", &webby);
         v.load_html(&html, u(&format!("{origin}/")));
         v.render();
-        let before = v.debug_counters().restyles;
+        let before = v.debug_counters();
         release.store(true, Ordering::SeqCst);
         pump_until(&mut v, |v| v.pending_subresources() == 0);
         let shown = v.render().rgba;
-        assert_eq!(v.debug_counters().restyles - before, restyles, "{width}");
+        let after = v.debug_counters();
+        assert_eq!(after.restyles, before.restyles, "{width}");
+        let some = after.incremental_restyles - before.incremental_restyles;
+        assert_eq!(some, restyles, "{width}");
         let same = sized(width, "serif", "");
         assert_eq!(shown, render_page(&same, "https://x.test/").rgba, "{width}");
     }

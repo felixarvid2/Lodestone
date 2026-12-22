@@ -26,7 +26,8 @@ use crate::properties::{
 };
 use crate::registered::Registry;
 use crate::selector::{
-    Combinator, ElementInfo, MatchBudget, Selector, SiblingIndex, Specificity, matches_scoped,
+    Combinator, ElementInfo, Feature, MatchBudget, Need, Selector, SiblingIndex, Specificity,
+    feature_bit, feature_hash, matches_scoped,
 };
 use crate::tokenizer::{Token, tokenize};
 use crate::transform::SpecFn;
@@ -111,9 +112,16 @@ const HAS_BUDGET_PER_NODE: u64 = 32;
 /// Location of one selector of one rule.
 #[derive(Copy, Clone)]
 pub(crate) struct Entry {
-    sheet: usize,
-    rule: usize,
-    sel: usize,
+    sheet: u32,
+    rule: u32,
+    sel: u32,
+}
+
+/// A selector in a bucket, with what an element needs for it to match.
+#[derive(Copy, Clone)]
+pub(crate) struct Candidate {
+    need: Need,
+    entry: Entry,
 }
 
 /// Rules bucketed by the id / class / type of their rightmost compound.
@@ -122,27 +130,40 @@ pub(crate) struct Entry {
 /// [`RuleSets`] has them all.
 pub(crate) struct RuleIndex<'a> {
     sheets: &'a [&'a Stylesheet],
+    core: Arc<IndexCore>,
+}
+
+impl std::ops::Deref for RuleIndex<'_> {
+    type Target = IndexCore;
+    fn deref(&self) -> &IndexCore {
+        &self.core
+    }
+}
+
+/// What a [`RuleIndex`] finds rules by. It names them by their place in the sheets, so it can be
+/// kept for the next computation with the same sheets (see [`crate::trees::KeptSets`]).
+pub(crate) struct IndexCore {
     /// Selectors without a pseudo-element, and those ending in `::before` / `::after` / `::marker`.
-    normal: Buckets<'a>,
-    before: Buckets<'a>,
-    after: Buckets<'a>,
-    marker: Buckets<'a>,
-    first_letter: Buckets<'a>,
-    first_line: Buckets<'a>,
-    selection: Buckets<'a>,
-    placeholder: Buckets<'a>,
+    normal: Buckets,
+    before: Buckets,
+    after: Buckets,
+    marker: Buckets,
+    first_letter: Buckets,
+    first_line: Buckets,
+    selection: Buckets,
+    placeholder: Buckets,
     /// By the numbers of [`RuleSets::highlights`].
-    highlights: Vec<Buckets<'a>>,
-    backdrop: Buckets<'a>,
+    highlights: Vec<Buckets>,
+    backdrop: Buckets,
     /// Selectors that end in `::slotted()` and `::part()` (then `::before` and so on).
-    slotted: Buckets<'a>,
-    parts: Buckets<'a>,
+    slotted: Buckets,
+    parts: Buckets,
     /// The selectors of `@starting-style` rules (CSS Transitions 2 §3.3), without a
     /// pseudo-element and ending in `::before` / `::after` / `::marker`: they only take part in
     /// starting styles (see [`RuleIndex::matching_starting_rules`]); the others are not indexed.
-    starting: [Buckets<'a>; 4],
+    starting: [Buckets; 4],
     /// Active keyframes by name, resolved by origin, layer and source order.
-    keyframes: KeyframeIndex<'a>,
+    keyframes: KeyframeIndex,
     /// The active `@position-try` rules by name (the last one wins).
     position_tries: HashMap<Arc<str>, (usize, usize)>,
     /// Whether any `@starting-style` selector is indexed (most documents have none).
@@ -157,7 +178,8 @@ pub(crate) struct RuleIndex<'a> {
 pub(crate) type Hit = (usize, usize, Specificity, u32, u8);
 pub(crate) const NO_SCOPE: u32 = u32::MAX;
 
-type KeyframeIndex<'a> = HashMap<Arc<str>, ((u8, u32), &'a crate::animation::Keyframes)>;
+/// The rank of a name's keyframes, and their `(sheet, rule)`.
+type KeyframeIndex = HashMap<Arc<str>, ((u8, u32), (usize, usize))>;
 
 /// Cascade-layer sort keys: `(normal, important)`. Normal declarations: a larger key wins and
 /// unlayered styles are above every layer. Important ones: the order reverses (a larger key
@@ -273,14 +295,19 @@ pub(crate) fn layer_keys(
 }
 
 #[derive(Default)]
-struct Buckets<'a> {
-    by_id: HashMap<&'a str, Vec<Entry>>,
-    by_class: HashMap<&'a str, Vec<Entry>>,
-    by_tag: HashMap<&'a str, Vec<Entry>>,
-    universal: Vec<Entry>,
+struct Buckets {
+    by_id: ByName,
+    by_class: ByName,
+    by_tag: ByName,
+    universal: Vec<Candidate>,
+    /// [`feature_bit`]s of the names the maps have: a name with no bit needs no lookup.
+    names: u128,
 }
 
-impl<'a> Buckets<'a> {
+/// The selectors whose rightmost compound has a name.
+type ByName = HashMap<Box<str>, Vec<Candidate>>;
+
+impl Buckets {
     #[inline]
     fn is_empty(&self) -> bool {
         self.by_id.is_empty()
@@ -288,16 +315,35 @@ impl<'a> Buckets<'a> {
             && self.by_tag.is_empty()
             && self.universal.is_empty()
     }
-    fn insert(&mut self, c: &'a crate::selector::Compound, e: Entry) {
-        if let Some(id) = c.ids.first() {
-            self.by_id.entry(id).or_default().push(e);
+    fn insert(&mut self, sel: &Selector, entry: Entry) {
+        let c = sel.rightmost();
+        let e = Candidate {
+            need: Need::of(sel),
+            entry,
+        };
+        let (map, kind, name) = if let Some(id) = c.ids.first() {
+            (&mut self.by_id, Feature::Id, id)
         } else if let Some(cl) = c.classes.first() {
-            self.by_class.entry(cl).or_default().push(e);
+            (&mut self.by_class, Feature::Class, cl)
         } else if let Some(t) = &c.tag {
-            self.by_tag.entry(t).or_default().push(e);
+            (&mut self.by_tag, Feature::Tag, t)
         } else {
             self.universal.push(e);
+            return;
+        };
+        self.names |= feature_bit(feature_hash(kind, name));
+        match map.get_mut(name.as_str()) {
+            Some(list) => list.push(e),
+            None => {
+                map.insert(name.as_str().into(), vec![e]);
+            }
         }
+    }
+}
+
+impl IndexCore {
+    pub(crate) fn has_selection(&self) -> bool {
+        !self.selection.is_empty()
     }
 }
 
@@ -313,9 +359,8 @@ impl<'a> RuleIndex<'a> {
         layer_keys: &LayerKeys,
         highlights: &mut Vec<Arc<str>>,
         indexed: &mut usize,
-    ) -> Self {
-        let mut ix = RuleIndex {
-            sheets,
+    ) -> Arc<IndexCore> {
+        let mut ix = IndexCore {
             normal: Buckets::default(),
             before: Buckets::default(),
             after: Buckets::default(),
@@ -352,13 +397,13 @@ impl<'a> RuleIndex<'a> {
                 }
                 for (k, sel) in rule.selectors.iter().enumerate() {
                     if *indexed >= MAX_INDEXED_SELECTORS {
-                        return ix;
+                        return Arc::new(ix);
                     }
                     *indexed += 1;
                     let e = Entry {
-                        sheet: si,
-                        rule: ri,
-                        sel: k,
+                        sheet: si as u32,
+                        rule: ri as u32,
+                        sel: k as u32,
                     };
                     if let Some(c) = sel.crosses() {
                         // Starting styles of slotted elements and parts are not supported.
@@ -367,7 +412,7 @@ impl<'a> RuleIndex<'a> {
                                 Combinator::Part => &mut ix.parts,
                                 _ => &mut ix.slotted,
                             };
-                            across.insert(sel.rightmost(), e);
+                            across.insert(sel, e);
                         }
                         continue;
                     }
@@ -376,7 +421,7 @@ impl<'a> RuleIndex<'a> {
                             continue;
                         };
                         ix.has_starting = true;
-                        ix.starting[slot].insert(sel.rightmost(), e);
+                        ix.starting[slot].insert(sel, e);
                         continue;
                     }
                     let buckets = match sel.pseudo_element {
@@ -410,10 +455,10 @@ impl<'a> RuleIndex<'a> {
                             &mut ix.first_line
                         }
                     };
-                    buckets.insert(sel.rightmost(), e);
+                    buckets.insert(sel, e);
                 }
             }
-            for rule in &sheet.keyframes {
+            for (ki, rule) in sheet.keyframes.iter().enumerate() {
                 if rule
                     .media
                     .is_some_and(|m| !active.get(m).copied().unwrap_or(false))
@@ -432,7 +477,7 @@ impl<'a> RuleIndex<'a> {
                     .get(&rule.name)
                     .is_none_or(|(old, _)| *old <= rank)
                 {
-                    ix.keyframes.insert(rule.name.clone(), (rank, rule));
+                    ix.keyframes.insert(rule.name.clone(), (rank, (si, ki)));
                 }
             }
             for (ri, rule) in sheet.position_tries.iter().enumerate() {
@@ -445,7 +490,12 @@ impl<'a> RuleIndex<'a> {
                 ix.position_tries.insert(rule.name.clone(), (si, ri));
             }
         }
-        ix
+        Arc::new(ix)
+    }
+
+    /// The index `core` made of `sheets`.
+    pub(crate) fn of(sheets: &'a [&'a Stylesheet], core: Arc<IndexCore>) -> Self {
+        RuleIndex { sheets, core }
     }
 
     pub(crate) fn position_try(&self, name: &str) -> Option<&'a [Declaration]> {
@@ -454,21 +504,13 @@ impl<'a> RuleIndex<'a> {
     }
 
     pub(crate) fn keyframes(&self, name: &str) -> Option<&'a crate::animation::Keyframes> {
-        self.keyframes.get(name).map(|(_, rule)| *rule)
-    }
-
-    pub(crate) fn has_selection(&self) -> bool {
-        !self.selection.is_empty()
-    }
-
-    fn selector(&self, e: Entry) -> &'a Selector {
-        &self.sheets[e.sheet].rules[e.rule].selectors[e.sel]
+        let &(_, (si, ki)) = self.keyframes.get(name)?;
+        Some(&self.sheets[si].keyframes[ki])
     }
 
     /// Adds the rules of this tree that match `el` (or its `pseudo` generated box) to `hits`,
     /// one entry per matching selector, in no particular order. `starting`: the
     /// `@starting-style` rules only (an element, or its `::before` / `::after` / `::marker` box).
-    /// `cands` is only a buffer.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn matching(
         &self,
@@ -477,7 +519,6 @@ impl<'a> RuleIndex<'a> {
         budget: &mut MatchBudget,
         pseudo: Option<PseudoElement>,
         starting: bool,
-        cands: &mut Vec<Entry>,
         hits: &mut Vec<Hit>,
     ) {
         let across = matches!(view.seen, Seen::Slotted | Seen::Part(_));
@@ -506,19 +547,80 @@ impl<'a> RuleIndex<'a> {
         if b.is_empty() {
             return;
         }
+        let View { path, filter, .. } = *view;
+        let depth = path.len().saturating_sub(1);
+        // A host seen from inside its tree and an element of another tree are matched in their
+        // own ways (see `matches_host`, `matches_across`), which `Need` says nothing about.
+        let quick = !across && !matches!(view.seen, Seen::Host);
+        let mut test = |list: &[Candidate]| {
+            for c in list {
+                if quick && !c.need.may_match(el, filter) {
+                    continue;
+                }
+                let Entry { sheet, rule, sel } = c.entry;
+                let (si, ri) = (sheet as usize, rule as usize);
+                let rule = &self.sheets[si].rules[ri];
+                let sel = &rule.selectors[sel as usize];
+                if across {
+                    let named = match &view.seen {
+                        Seen::Part(names) => sel.part.iter().all(|n| names.contains(&n.as_str())),
+                        _ => true,
+                    };
+                    if !named || sel.pseudo_element != pseudo {
+                        continue;
+                    }
+                }
+                let mut holds = |scope: Option<lode_dom::NodeId>| {
+                    if across {
+                        crate::selector::matches_across(sel, el, path, filter, budget, scope)
+                    } else {
+                        matches_scoped(sel, path, filter, budget, scope)
+                    }
+                };
+                match rule.scope {
+                    None => {
+                        if holds(None) {
+                            hits.push((si, ri, sel.specificity, NO_SCOPE, view.rank));
+                        }
+                    }
+                    // A scoped rule: tried against each scoping root the element is in scope
+                    // of, nearest first; the first that matches gives the proximity.
+                    Some(local) => {
+                        let Some(g) = view.scopes.global(si, local) else {
+                            continue;
+                        };
+                        for &r in view.scopes.roots(g, depth).iter().rev() {
+                            if holds(Some(path[r as usize].node)) {
+                                let near = depth as u32 - r;
+                                hits.push((si, ri, sel.specificity, near, view.rank));
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        };
         // Candidates are unique: each selector sits in one bucket, and each bucket is
         // visited at most once (the class set has no duplicates).
-        cands.clear();
-        cands.extend_from_slice(&b.universal);
+        test(&b.universal);
         // A host seen from inside its tree has no name, id or class.
         if !matches!(view.seen, Seen::Host) {
             let data = el.data();
-            if let Some(v) = el.id().and_then(|id| b.by_id.get(id)) {
-                cands.extend_from_slice(v);
+            let named = |h: u32| b.names & feature_bit(h) != 0;
+            // In the order of `ElementInfo::hashes`: the tag, the id, the classes.
+            let mut hashes = el.hashes.iter().copied();
+            let tag_named = hashes.next().is_none_or(named);
+            if let Some(id) = el.id()
+                && hashes.next().is_none_or(named)
+                && let Some(v) = b.by_id.get(id)
+            {
+                test(v);
             }
             for c in el.classes() {
-                if let Some(v) = b.by_class.get(c) {
-                    cands.extend_from_slice(v);
+                if hashes.next().is_none_or(named)
+                    && let Some(v) = b.by_class.get(&**c)
+                {
+                    test(v);
                 }
             }
             // Tags are bucketed in lower case; most names already are.
@@ -529,54 +631,82 @@ impl<'a> RuleIndex<'a> {
             } else {
                 data.name.as_str()
             };
-            if let Some(v) = b.by_tag.get(tag) {
-                cands.extend_from_slice(v);
-            }
-        }
-        let View { path, filter, .. } = *view;
-        let depth = path.len().saturating_sub(1);
-        hits.reserve(cands.len());
-        for &e in &*cands {
-            let sel = self.selector(e);
-            if across {
-                let named = match &view.seen {
-                    Seen::Part(names) => sel.part.iter().all(|n| names.contains(&n.as_str())),
-                    _ => true,
-                };
-                if !named || sel.pseudo_element != pseudo {
-                    continue;
-                }
-            }
-            let mut holds = |scope: Option<lode_dom::NodeId>| {
-                if across {
-                    crate::selector::matches_across(sel, el, path, filter, budget, scope)
-                } else {
-                    matches_scoped(sel, path, filter, budget, scope)
-                }
-            };
-            match self.sheets[e.sheet].rules[e.rule].scope {
-                None => {
-                    if holds(None) {
-                        hits.push((e.sheet, e.rule, sel.specificity, NO_SCOPE, view.rank));
-                    }
-                }
-                // A scoped rule: tried against each scoping root the element is in scope of,
-                // nearest first; the first that matches gives the proximity.
-                Some(local) => {
-                    let Some(g) = view.scopes.global(e.sheet, local) else {
-                        continue;
-                    };
-                    for &r in view.scopes.roots(g, depth).iter().rev() {
-                        if holds(Some(path[r as usize].node)) {
-                            let near = depth as u32 - r;
-                            hits.push((e.sheet, e.rule, sel.specificity, near, view.rank));
-                            break;
-                        }
-                    }
-                }
+            if tag_named && let Some(v) = b.by_tag.get(tag) {
+                test(v);
             }
         }
     }
+}
+
+/// The elements of `doc`, which has no shadow roots, that a rule of `sheets` may match (or a
+/// generated box of theirs): a few too many, none too few. `None` when there are more than
+/// `most`.
+pub(crate) fn candidates(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    siblings: &SiblingIndex,
+    most: usize,
+) -> Option<Vec<lode_dom::NodeId>> {
+    let mut b = Buckets::default();
+    let entry = Entry {
+        sheet: 0,
+        rule: 0,
+        sel: 0,
+    };
+    for sel in sheets
+        .iter()
+        .flat_map(|s| &s.rules)
+        .flat_map(|r| &r.selectors)
+    {
+        b.insert(sel, entry);
+    }
+    let mut found = Vec::new();
+    if b.is_empty() {
+        return Some(found);
+    }
+    let mut filter = crate::selector::AncestorFilter::default();
+    // The children to visit, and the hashes of the element they are in.
+    let mut stack = vec![(doc.children(doc.root()), Vec::new())];
+    let mut templates = Vec::new();
+    loop {
+        let Some((children, _)) = stack.last_mut() else {
+            match templates.pop() {
+                Some(n) => stack.push((doc.children(n), Vec::new())),
+                None => break,
+            }
+            continue;
+        };
+        let Some(n) = children.next() else {
+            if let Some((_, hashes)) = stack.pop() {
+                filter.remove_all(&hashes);
+            }
+            continue;
+        };
+        let Some(data) = doc.element(n) else {
+            // Styled without the ancestors around it (see `compute_styles_with`).
+            if matches!(doc.data(n), lode_dom::NodeData::TemplateContents) {
+                templates.push(n);
+            }
+            continue;
+        };
+        let el = ElementInfo::new(doc, n, data, siblings, None);
+        let any = |list: Option<&Vec<Candidate>>| {
+            list.is_some_and(|l| l.iter().any(|c| c.need.may_match(&el, &filter)))
+        };
+        if any(Some(&b.universal))
+            || el.id().is_some_and(|id| any(b.by_id.get(id)))
+            || el.classes().iter().any(|&c| any(b.by_class.get(c)))
+            || any(b.by_tag.get(data.name.to_ascii_lowercase().as_str()))
+        {
+            if found.len() == most {
+                return None;
+            }
+            found.push(n);
+        }
+        filter.insert_all(&el.hashes);
+        stack.push((doc.children(n), el.hashes));
+    }
+    Some(found)
 }
 
 /// Puts what [`RuleIndex::matching`] found in source order, one entry per rule and tree: its
@@ -5188,6 +5318,8 @@ fn cascade_declarations(
     let mut important = Priority::default();
     let mut protected = std::collections::HashSet::new();
     let mut hint_winners = [false; PROP_COUNT];
+    // The longhands some declaration set: a few of the many.
+    let mut set = [0u64; PROP_COUNT.div_ceil(64)];
     for (_, d, _) in &applicable {
         if let DeclKind::Custom(name, v) = &d.kind {
             if d.important && env.samples.is_some() {
@@ -5241,6 +5373,7 @@ fn cascade_declarations(
                         important.props.push(*p);
                     }
                     winners[*p as usize] = won;
+                    set[*p as usize / 64] |= 1 << (*p as usize % 64);
                     hint_winners[*p as usize] = from_hint;
                 }
                 DeclKind::Custom(..) | DeclKind::Logical(_) => {}
@@ -5356,10 +5489,16 @@ fn cascade_declarations(
             &mut important,
         );
     }
-    // Only slots with a winning declaration are written (most elements set few).
-    for (slot, winner) in cascaded.iter_mut().zip(winners) {
-        let Some(winner) = winner else { continue };
-        *slot = match winner {
+    // Only slots with a winning declaration are written (most elements set few), in the order of
+    // the properties.
+    let set_slots = set.iter().enumerate().flat_map(|(word, &bits)| {
+        std::iter::successors(Some(bits), |b| Some(b & b.wrapping_sub(1)))
+            .take_while(|&b| b != 0)
+            .map(move |b| word * 64 + b.trailing_zeros() as usize)
+    });
+    for i in set_slots {
+        let Some(winner) = winners[i] else { continue };
+        cascaded[i] = match winner {
             DeclKind::Custom(..) | DeclKind::Logical(_) => continue,
             DeclKind::Longhand(_, v) => Some(v.clone()),
             DeclKind::Pending(p, pending) => {
@@ -5683,6 +5822,10 @@ pub(crate) struct IncState {
     /// Upper bound of the bytes of generated content charged so far.
     pub generated_bytes: usize,
     pub features: std::sync::Arc<crate::selector::Features>,
+    /// The sheets the styles were computed with.
+    pub sheets: Vec<Stylesheet>,
+    /// The rule indexes of the sheets, for the next computation with them.
+    pub sets: Arc<crate::trees::KeptSets>,
     /// What is known of the `:has()` anchors.
     pub has: crate::has::Answers,
     /// The container sizes the styles were computed with, when they can depend on them (see
@@ -5729,6 +5872,8 @@ struct ShareEntry {
     extra: Extra,
     vars: VarMap,
     id: u64,
+    /// The computation converted a `ch` or `ex`.
+    font_units: bool,
 }
 
 /// One walk over (part of) a document's elements: the state of the cascade that is shared by
@@ -5849,7 +5994,6 @@ impl<'a, 'o> Pass<'a, 'o> {
                 }
             }
         }
-        crate::values::take_font_units();
         Pass {
             doc,
             list,
@@ -5936,7 +6080,6 @@ impl<'a, 'o> Pass<'a, 'o> {
     /// Finishes the walk: the data an incremental restyle needs, and the custom property budget.
     pub(crate) fn finish(self) -> (Budget, bool, f32, usize, RandomState) {
         let capped = self.capped();
-        self.out.font_units |= crate::values::take_font_units();
         (
             self.var_budget,
             capped,
@@ -6015,6 +6158,7 @@ impl<'a, 'o> Pass<'a, 'o> {
     /// Computes the style of `el` and everything generated for it, and stores them in the
     /// output (replacing what it had). `None` if `el` is not an element.
     pub(crate) fn visit(&mut self, el: lode_dom::NodeId) -> Option<Visit> {
+        crate::values::take_font_units();
         let vp = self.vp;
         let env = self.env;
         let fonts = self.fonts;
@@ -6172,6 +6316,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             _ => None,
         };
         let parent_anim = pextra.anim_inherit.clone();
+        let shared_units = shared.is_some_and(|i| share_cache[i].font_units);
         let mut out_inherits = 0;
         let (cascaded, mut style, mut extra, vars, result_id, mut share_source) = match shared {
             Some(i) => {
@@ -6183,7 +6328,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                 debug_assert!(replayed);
                 (
                     None,
-                    crate::SharedStyle::new(ComputedStyle::clone(&e.style)),
+                    // One allocation for both: a write copies it first.
+                    e.style.clone(),
                     e.extra.clone(),
                     e.vars.clone(),
                     e.id,
@@ -7274,7 +7420,8 @@ impl<'a, 'o> Pass<'a, 'o> {
             Some(old) if old.same(&vars) => old.clone(),
             _ => vars,
         };
-        let (old_extra, old_vars) = out.set_state(el, extra.clone(), vars.clone());
+        let (old_extra, old_vars) =
+            out.set_state(el, extra.clone(), vars.clone(), data.attr("class"));
         let computed = style.clone();
         // An equal style keeps the stored allocation, so the layout of a restyled page finds
         // the style it cached by pointer.
@@ -7305,6 +7452,8 @@ impl<'a, 'o> Pass<'a, 'o> {
         if shown {
             out.note_shown(el);
         }
+        let font_units = crate::values::take_font_units() || shared_units;
+        out.note_font_units(el, font_units);
         // A kept earlier allocation is only equal to the result, not a copy of it: children
         // compare their parent by id, so it gets an id of its own and is not offered.
         let result_id = if same {
@@ -7333,6 +7482,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     extra: extra.clone(),
                     vars: vars.clone(),
                     id: result_id,
+                    font_units,
                 },
             );
         }
@@ -7390,7 +7540,8 @@ fn run_with_budget(
         &env,
     ));
     let sibling_index = SiblingIndex::build(doc);
-    let sets = RuleSets::build(doc, &list, vp, env);
+    let kept = crate::trees::KeptSets::build(doc, &list, vp, env);
+    let sets = RuleSets::of(&list, kept.clone());
     // Custom properties: one random hash key per computation (see `varmap.rs`), and the
     // substitution budgets (see `custom.rs`).
     let mut pass = Pass::new(
@@ -7437,7 +7588,6 @@ fn run_with_budget(
     let (tried, hits) = (pass.share_tried, pass.share_hits);
     let registry = std::mem::take(&mut pass.registry);
     let (var_budget, capped, rem, generated_bytes, hasher) = pass.finish();
-    let features = crate::restyle::scan_features(sheets);
     let ok = !capped && !has_first_line && crate::scope::incremental(sheets);
     out.set_inc(IncState {
         registry,
@@ -7446,7 +7596,9 @@ fn run_with_budget(
         vp,
         env,
         generated_bytes,
-        features: std::sync::Arc::new(features),
+        features: kept.features.clone(),
+        sheets: sheets.iter().map(|&s| s.clone()).collect(),
+        sets: kept,
         has: crate::has::Answers::default(),
         sizes: crate::needs_container_pass(doc, sheets)
             .then(|| std::sync::Arc::new(containers.clone())),

@@ -662,6 +662,11 @@ fn sockets_have_bounds_and_end_with_their_service() {
     };
     let queued = (Message::Queued, vec![]);
     assert_eq!(requests.open(7, open(), Some(root.clone())), queued);
+    // The harness that plays the service ends at once. Until the end has been read, no write may
+    // find that out: the messages go to a queue that nobody writes to it.
+    let (commands, _queue) = mpsc::channel();
+    let server = requests.server(Lane::Own);
+    server.service.as_mut().unwrap().commands = commands;
     // The same number twice, or something that is no opening.
     assert_eq!(requests.open(7, open(), Some(root.clone())), ended(7));
     assert_eq!(requests.open(8, Socket::Drop, None), ended(8));
@@ -705,7 +710,7 @@ fn sockets_have_bounds_and_end_with_their_service() {
     };
     end(7);
 
-    // The harness that plays the service has ended by now, or does so soon.
+    // Now the end of the service is read, sooner or later.
     for id in 0..=MAX_SOCKETS as u32 {
         let own = Some(root.clone());
         let answer = requests.open(id, open(), own);

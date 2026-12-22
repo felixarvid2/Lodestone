@@ -350,7 +350,7 @@ pub(crate) fn build_root(
 /// its descendants) its `::after`, so comparing keys compares positions in the document's tree
 /// order, which is the order CSS 2.1 Appendix E paints positioned boxes in. Keys start at 1 (0
 /// means no key). Iterative; one pass over the tree. Slots that are not reached have no keys.
-fn tree_order_keys(doc: &Document, root: NodeId) -> Vec<[u32; 3]> {
+pub(crate) fn tree_order_keys(doc: &Document, root: NodeId) -> Vec<[u32; 3]> {
     let mut keys = vec![[0u32; 3]; doc.len()];
     let mut next = 1u32;
     // (element, its children not yet visited)
@@ -707,7 +707,7 @@ impl Builder<'_> {
     fn alt_box(&self, kind: BoxKind, el: NodeId, style: &SharedStyle, alt: Arc<str>) -> BoxNode {
         let text = Child::Inline(InlineItem::Text {
             node: el,
-            style: boxed_text_style(style, 1.0),
+            style: shared_text_style(style, 1.0),
             generated: Some(alt),
             first_line: None,
             option_selected: false,
@@ -827,7 +827,7 @@ impl Builder<'_> {
                 .into_iter()
                 .filter(|row| self.option_shown(row.option))
                 .collect();
-            let text_style = boxed_text_style(style, 1.0);
+            let text_style = shared_text_style(style, 1.0);
             if rows.is_empty() {
                 out.push(Child::Inline(InlineItem::Text {
                     node: el,
@@ -892,7 +892,7 @@ impl Builder<'_> {
                     boxed_text_style(ps, alpha)
                 }
                 None => {
-                    let mut ts = boxed_text_style(style, 1.0);
+                    let mut ts = shared_text_style(style, 1.0);
                     if ct.placeholder {
                         ts.color = lode_css::Color {
                             r: 117,
@@ -1038,8 +1038,8 @@ impl Builder<'_> {
     fn flex_children(
         &self,
         el: NodeId,
-        container: &ComputedStyle,
-        text: &ComputedStyle,
+        container: &SharedStyle,
+        text: &SharedStyle,
         depth: usize,
         run: &mut Vec<InlineItem>,
         items: &mut Vec<BoxNode>,
@@ -1056,7 +1056,7 @@ impl Builder<'_> {
             match self.doc.data(c) {
                 NodeData::Text(_) => run.push(InlineItem::Text {
                     node: c,
-                    style: boxed_text_style(text, 1.0),
+                    style: shared_text_style(text, 1.0),
                     generated: None,
                     first_line: None,
                     option_selected: false,
@@ -1132,7 +1132,7 @@ impl Builder<'_> {
         &self,
         el: NodeId,
         which: PseudoElement,
-        style: &ComputedStyle,
+        style: &SharedStyle,
         run: &mut Vec<InlineItem>,
         items: &mut Vec<BoxNode>,
         abs: &mut Vec<AbsChild>,
@@ -1234,8 +1234,7 @@ impl Builder<'_> {
     /// One element flex item: its `display` blockified (CSS Display 3 §2.7).
     #[inline(never)]
     fn flex_item(&self, c: NodeId, cs: &SharedStyle, ordinal: i32, depth: usize) -> BoxNode {
-        let mut item_style = boxed_clone(cs);
-        item_style.display = match cs.display {
+        let display = match cs.display {
             Display::Inline | Display::InlineBlock | Display::Ruby => Display::Block,
             Display::InlineFlex => Display::Flex,
             Display::InlineGrid => Display::Grid,
@@ -1252,12 +1251,24 @@ impl Builder<'_> {
             | Display::TableCaption => Display::Block,
             d => d,
         };
+        let item_style = if display == cs.display {
+            boxed_clone(cs)
+        } else {
+            SharedStyle::derived(cs, derive::DISPLAY | display as u64, |s| {
+                let mut s = s.clone();
+                s.display = display;
+                s
+            })
+        };
         let marker = cs
             .display
             .is_list_item()
             .then(|| self.marker_for(c, cs, ordinal))
             .flatten();
-        let mut b = self.container(BoxKind::Block, c, &item_style, depth);
+        let mut b = match self.reused(c, &item_style, depth) {
+            Some(b) => b,
+            None => self.block(c, &item_style, depth),
+        };
         if cs.display.is_list_item() {
             self.attach_marker(&mut b, c, cs, marker);
         }
@@ -1377,7 +1388,8 @@ impl Builder<'_> {
         };
         let item = InlineItem::Text {
             node: el,
-            style: boxed_text_style(ms.as_deref().unwrap_or(cs), 1.0),
+            // Not derived: this tells the marker from generated text (`box_reuse`).
+            style: boxed_text_style(ms.as_ref().unwrap_or(cs), 1.0),
             generated: Some(text),
             first_line: if ms.is_none() {
                 self.first_line_text(el, 1.0)
@@ -3475,15 +3487,28 @@ fn boxed_copy(style: &ComputedStyle) -> SharedStyle {
     SharedStyle::new(style.clone())
 }
 
+/// The keys of the styles derived in this crate (see [`SharedStyle::derived`]). The low 32 bits
+/// are the argument, when there is one.
+pub(crate) mod derive {
+    pub(crate) const TEXT: u64 = 1 << 32;
+    pub(crate) const ANONYMOUS: u64 = 2 << 32;
+    pub(crate) const INHERIT: u64 = 3 << 32;
+    /// The argument is the display's number.
+    pub(crate) const DISPLAY: u64 = 4 << 32;
+    pub(crate) const ZOOM: u64 = 5 << 32;
+    /// The argument is the display's number.
+    pub(crate) const TABLE_PART: u64 = 6 << 32;
+}
+
 /// The style of an anonymous block inside `style`'s box: inherited properties only, plus the
 /// `text-overflow` of a block that clips (its lines are the anonymous block's lines).
 #[inline(never)]
-pub(crate) fn boxed_anonymous(style: &ComputedStyle) -> SharedStyle {
-    SharedStyle::new(anonymous_style(style))
+pub(crate) fn boxed_anonymous(style: &SharedStyle) -> SharedStyle {
+    SharedStyle::derived(style, derive::ANONYMOUS, anonymous_style)
 }
 
 /// An anonymous block around `items` in the block `style`'s box (see [`group_from`]).
-pub(crate) fn anonymous_block(style: &ComputedStyle, items: Vec<InlineItem>) -> BoxNode {
+pub(crate) fn anonymous_block(style: &SharedStyle, items: Vec<InlineItem>) -> BoxNode {
     BoxNode {
         first_line: None,
         kind: BoxKind::AnonymousBlock,
@@ -3519,7 +3544,7 @@ fn anonymous_style(style: &ComputedStyle) -> ComputedStyle {
 
 /// The marker `Open` item of the out-of-flow box number `abs` of a block with style `style`.
 #[inline(never)]
-fn marker_open(node: NodeId, style: &ComputedStyle, abs: usize) -> InlineItem {
+fn marker_open(node: NodeId, style: &SharedStyle, abs: usize) -> InlineItem {
     InlineItem::Open(Box::new(OpenItem {
         node,
         style: boxed_inherit(style),
@@ -3530,8 +3555,8 @@ fn marker_open(node: NodeId, style: &ComputedStyle, abs: usize) -> InlineItem {
 }
 
 #[inline(never)]
-fn boxed_inherit(style: &ComputedStyle) -> SharedStyle {
-    SharedStyle::new(ComputedStyle::inherit_from(style))
+fn boxed_inherit(style: &SharedStyle) -> SharedStyle {
+    SharedStyle::derived(style, derive::INHERIT, ComputedStyle::inherit_from)
 }
 
 /// The style and the first-line style of the text children of one element (see
@@ -3550,8 +3575,7 @@ pub(crate) fn boxed_text_style(style: &ComputedStyle, alpha: f32) -> SharedStyle
 #[inline(never)]
 fn shared_text_style(style: &SharedStyle, alpha: f32) -> SharedStyle {
     // The key: this function, and the opacity bits.
-    const TEXT_STYLE: u64 = 1 << 32;
-    SharedStyle::derived(style, TEXT_STYLE | u64::from(alpha.to_bits()), |s| {
+    SharedStyle::derived(style, derive::TEXT | u64::from(alpha.to_bits()), |s| {
         text_style(s, alpha)
     })
 }
@@ -3629,7 +3653,7 @@ fn insert_inside_marker(b: &mut BoxNode, item: InlineItem) {
 /// recursive frames small.
 fn group(
     mut children: Vec<Child>,
-    style: &ComputedStyle,
+    style: &SharedStyle,
     doc: &Document,
 ) -> (BoxContent, Vec<AbsChild>) {
     group_from(&mut children, style, doc)
@@ -3640,7 +3664,7 @@ fn group(
 #[inline(never)]
 fn group_from(
     children: &mut Vec<Child>,
-    style: &ComputedStyle,
+    style: &SharedStyle,
     doc: &Document,
 ) -> (BoxContent, Vec<AbsChild>) {
     let mut abs: Vec<AbsChild> = Vec::new();
@@ -4071,7 +4095,7 @@ pub(crate) fn blank_item(i: &InlineItem, doc: &Document) -> bool {
 fn flush_anonymous(
     run: &mut Vec<InlineItem>,
     items: &mut Vec<BoxNode>,
-    style: &ComputedStyle,
+    style: &SharedStyle,
     doc: &Document,
 ) {
     if run.is_empty() {
@@ -4230,23 +4254,29 @@ fn is_proper(level: Level, display: Display) -> bool {
 /// An anonymous table-internal box with `display`, inheriting from `style`.
 fn anonymous_table_box(
     display: Display,
-    style: &ComputedStyle,
+    style: &SharedStyle,
     content: BoxContent,
     abs: Vec<AbsChild>,
 ) -> BoxNode {
-    let mut s = boxed_inherit(style);
-    s.display = display;
     BoxNode {
         first_line: None,
         kind: BoxKind::AnonymousBlock,
         node: None,
         order: 0,
-        style: s,
+        style: table_part_style(display, style),
         content,
         extra: None,
         abs,
         inline_relative: None,
     }
+}
+
+fn table_part_style(display: Display, style: &SharedStyle) -> SharedStyle {
+    SharedStyle::derived(style, derive::TABLE_PART | display as u64, |s| {
+        let mut s = ComputedStyle::inherit_from(s);
+        s.display = display;
+        s
+    })
 }
 
 /// CSS 2.1 §17.2.1 stage 2 ("missing child wrappers") for the children of a table, row group or
@@ -4258,7 +4288,7 @@ fn anonymous_table_box(
 fn fix_children(
     level: Level,
     children: Vec<Child>,
-    style: &ComputedStyle,
+    style: &SharedStyle,
     doc: &Document,
 ) -> (Vec<BoxNode>, Vec<AbsChild>) {
     let mut out: Vec<BoxNode> = Vec::new();
@@ -4290,7 +4320,7 @@ fn wrap_run(
     level: Level,
     run: &mut Vec<Child>,
     out: &mut Vec<BoxNode>,
-    style: &ComputedStyle,
+    style: &SharedStyle,
     doc: &Document,
 ) {
     let all_blank = run
@@ -4311,8 +4341,7 @@ fn wrap_run(
             anonymous_table_box(Display::TableRow, style, BoxContent::Blocks(cells), abs)
         }
         Level::Row => {
-            let mut cell_style = ComputedStyle::inherit_from(style);
-            cell_style.display = Display::TableCell;
+            let cell_style = table_part_style(Display::TableCell, style);
             let (content, abs) = group(taken, &cell_style, doc);
             anonymous_table_box(Display::TableCell, style, content, abs)
         }
@@ -4326,7 +4355,7 @@ fn wrap_run(
 /// (its parent is an inline box) the table is an `inline-table`, an atomic inline in the line,
 /// instead of a block that would split the line.
 #[inline(never)]
-fn wrap_in_tables(children: Vec<Child>, style: &ComputedStyle, doc: &Document) -> Vec<Child> {
+fn wrap_in_tables(children: Vec<Child>, style: &SharedStyle, doc: &Document) -> Vec<Child> {
     let mut out: Vec<Child> = Vec::with_capacity(children.len());
     let mut run: Vec<Child> = Vec::new();
     let mut seen_internal = false;
