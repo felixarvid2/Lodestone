@@ -208,6 +208,9 @@ pub(super) fn install(ctx: &mut Context, lazy: &Lazy, element: &JsObject) -> JsR
         &[
             (&global, "ResizeObserver", lazy::HIDDEN),
             (&global, "IntersectionObserver", lazy::HIDDEN),
+            (&global, "IntersectionObserverEntry", lazy::HIDDEN),
+            (&global, "ResizeObserverEntry", lazy::HIDDEN),
+            (&global, "ResizeObserverSize", lazy::HIDDEN),
         ],
         Some(captured),
     )?;

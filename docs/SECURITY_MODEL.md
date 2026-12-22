@@ -1409,8 +1409,9 @@ the lazy binding hands to Rust at install; page code cannot forge or reach it.
 Deviations: Boa's compilation hook sees strings, not the arguments (no HostGetCodeForEval), so
 `eval(trustedScript)` returns the object unevaluated, and compilation (and a script-inserted
 script) is trusted when its source equals trusted data made in this context: a string equal to
-code a policy already approved passes. `document.write` and `innerText` are not bound, so they are not
-sinks. Writes to attached attributes through `Attr.value`, `Node.nodeValue` and
+code a policy already approved passes. `document.write` and `writeln` are HTML sinks
+("Document write"), and `innerText` of a script element is the script sink its `textContent` is.
+Writes to attached attributes through `Attr.value`, `Node.nodeValue` and
 `Node.textContent` use the same sink check as `setAttribute` before updating the DOM.
 After value conversion and any default policy callback the engine checks the original
 attribute's identity again. A detached write can only update the detached value.
@@ -3128,6 +3129,19 @@ these facts:
   a fetcher can load external scripts. Data blocks, XHTML, SVG scripts, templates,
   iframe documents, HTML fragments and DOMParser documents remain inert. The host prepares
   explicit `createElement("script")` insertions at the end of the current script turn.
+- **`document.write()`.** Text written by a script the parser waits for becomes the parser's next
+  input, before the rest of the source. Scripts in it pass the same CSP, Trusted Types, count, byte
+  and time limits as any other parser-inserted script. One document can write 4 MiB
+  (`MAX_WRITTEN`). Outside that point (a deferred, async, module or inserted script, a timer, a
+  loaded document, a frame) nothing is written, and a document is never replaced. Written text
+  has no position in the source, so it does not move the lines of later errors.
+- **Links and windows from script.** `a.click()` and `window.open()` go through
+  `View::follow_link`, the path of a user's click, with cause `Script`, so the delegate, the URL
+  policy, the `blob:` rule and the download rule apply; `javascript:` is refused before that. A new
+  view needs transient user activation, which one request spends, and is only an
+  `OpenInNewViewRequested` event: the embedder decides about its URL, as for a user's click. The
+  page gets no handle to it: `window.open()` returns null or a frozen stub that says it is closed,
+  and the new view has no opener. In a frame neither navigates.
 - **Module scripts.** The engine's module loader never fetches and never reads the
   filesystem; it only returns sources the host fetched. The host fetches a module graph with
   CORS, the page's CSP and resource policy on every request and redirect, and the root's
@@ -3136,7 +3150,8 @@ these facts:
   The module cache separates types. JSON is parsed as data. CSS uses the constructed
   sheet parser with its 262144-byte cap and no @import fetches. Only HTTP(S) URLs resolve, and `blob:` URLs of the document's own
   store (see "`blob:` URLs"; no `data:` or `file:`). Caps: 256 modules per page, 16 fetches in flight, 256 requests per module, the
-  page's script byte budget, a 10 s timeout per fetch and a shared 10 s wait for deferred
+  page's script byte budget (a module or `fetch()` the full worker queue refuses is tried again
+  when a worker is free, inside the same caps and timeouts), a 10 s timeout per fetch and a shared 10 s wait for deferred
   graphs. A document can submit up to 256 uncached dynamic import requests, including
   concurrent waiters. Suspended jobs resume on the script thread and count against the
   microtask limits. Inline import maps share 256 KiB of input and 4096 entries. After
@@ -3196,6 +3211,8 @@ these facts:
   Script File and Blob parts use this path. ArrayBuffer and view inputs are copied
   from their native byte ranges. Native multipart form navigation uses the same encoder.
   `XMLHttpRequest` uses the same Fetch host, cancellation, guards and filtered headers.
+  A `document` response is parsed into an inert document: nothing in it runs or loads. An
+  overridden MIME type changes only how the page's own copy is decoded.
   **XHR progress.** Any listener or handler on `xhr.upload` at `send()` (sampled natively,
   so a page wrapper of `addEventListener` cannot hide one) sets the request's
   use-CORS-preflight flag: every cross-origin hop, including one reached by a redirect, gets

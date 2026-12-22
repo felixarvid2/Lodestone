@@ -500,3 +500,37 @@ fn navigator_says_what_every_browser_says() {
         }
     });
 }
+
+#[test]
+fn observer_entries_have_interfaces_and_media_and_transition_events_have_handlers() {
+    run("<!DOCTYPE html><body>", |c| {
+        // The usual feature test; without it a page loads a polyfill.
+        is(
+            c,
+            "'IntersectionObserverEntry' in window && 'intersectionRatio' in IntersectionObserverEntry.prototype",
+            "true",
+        );
+        is(
+            c,
+            "(() => { const r = { x: 1, y: 2, width: 3, height: 4 }, e = new IntersectionObserverEntry({ time: 5, rootBounds: null, \
+             boundingClientRect: r, intersectionRect: r, isIntersecting: true, intersectionRatio: .5, target: document.body }); \
+             return [e.time, e.rootBounds, e.boundingClientRect.right, e.isIntersecting, e.intersectionRatio, e.target === document.body, e] })()",
+            "5,,4,true,0.5,true,[object IntersectionObserverEntry]",
+        );
+        for name in ["ResizeObserverEntry", "ResizeObserverSize"] {
+            is(
+                c,
+                &format!(
+                    "(() => {{ try {{ new {name}() }} catch (e) {{ return e.name + {name}.length }} }})()"
+                ),
+                "TypeError0",
+            );
+        }
+        is(
+            c,
+            "['transitionend', 'play', 'progress', 'canplay', 'abort'].map(t => { const e = make('div'); let n = 0; \
+             e['on' + t] = () => n++; e.dispatchEvent(new Event(t)); return n })",
+            "1,1,1,1,1",
+        );
+    });
+}
