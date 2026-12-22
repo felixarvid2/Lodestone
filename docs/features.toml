@@ -909,8 +909,8 @@ note = "`View::find(query, options)` -> `FindResult { matches, active }`, `find_
 
 [[category.feature]]
 name = "`cursor` and `pointer-events`"
-status = "partial"
-note = "`cursor` keywords (inherited; auto resolves to text over text, the arrow elsewhere; UA gives links pointer); no url() cursor images. `pointer-events: auto | none` (inherited) for hit testing and pointer input; the SVG keywords are invalid"
+status = "supported"
+note = "`cursor` keywords (inherited; auto resolves to text over text, the arrow elsewhere; UA gives links pointer); up to eight URL candidates, optional hotspot clamped to image bounds, and a required keyword fallback. The host can use View::cursor_image for loaded images up to 128 by 128 pixels under the existing image policy. Native window support covers the main document and a static frame of an animated image. `pointer-events: auto | none` (inherited) for hit testing and pointer input; the SVG keywords are invalid"
 
 [[category.feature]]
 name = "Scrolling"

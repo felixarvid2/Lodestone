@@ -2689,8 +2689,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Pointer input (M3.9): **Implemented** (partial). `InputEvent::PointerMove | PointerLeave |
   PointerDown | PointerUp` (CSS px in the viewport, scroll added by the view; `Modifiers`,
   `PointerButton`). Events: `CursorChanged` (computed `cursor` keyword, `auto` resolved to text over
-  text and the arrow elsewhere; the UA sheet gives `a[href]` `cursor: pointer`; `cursor` keywords
-  only, a `url()` list is invalid), `HoveredLinkChanged`, `OpenInNewViewRequested` (Ctrl or Meta
+  text and the arrow elsewhere; the UA sheet gives `a[href]` `cursor: pointer`; up to eight cursor image URLs
+  precede the required keyword. The regular CSS image loader applies CSP and image budgets.
+  `View::cursor_image` supplies the first usable main-document image up to 128 by 128 pixels
+  and a clamped hotspot. The native window displays a static frame, falling back to the keyword), `HoveredLinkChanged`, `OpenInNewViewRequested` (Ctrl or Meta
   click, middle click, `target=_blank`). A primary press and release on the same link navigates with
   `NavigationCause::LinkClick` through the delegate's `navigation_request` (which may deny); a press
   and release on different links, or the secondary button, does nothing. Only `http`, `https` and

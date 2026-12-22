@@ -82,6 +82,26 @@ pub enum OpenDisposition {
 /// `auto` resolved to [`Cursor::Text`] over text and [`Cursor::Default`] elsewhere.
 pub use lode_css::Cursor;
 
+/// A cursor image for a native host. The hotspot is clamped to its bounds.
+#[derive(Debug, Clone)]
+pub struct CursorBitmap {
+    pub width: u16,
+    pub height: u16,
+    pub hotspot: (u16, u16),
+    pub rgba: Vec<u8>,
+}
+
+#[derive(Clone)]
+struct CursorHandle {
+    image: std::sync::Arc<lode_image::DecodedImage>,
+    hotspot: (u16, u16),
+}
+impl PartialEq for CursorHandle {
+    fn eq(&self, other: &Self) -> bool {
+        self.hotspot == other.hotspot && std::sync::Arc::ptr_eq(&self.image, &other.image)
+    }
+}
+
 /// What the pointer is over, resolved against the current layout.
 pub(crate) struct Target {
     /// The innermost element (the parent of a text node).
@@ -99,6 +119,7 @@ pub(crate) struct Target {
     /// events never see it.
     in_frame: bool,
     cursor: Cursor,
+    bitmap: Option<CursorHandle>,
 }
 
 impl Target {
@@ -138,6 +159,7 @@ pub(crate) struct PointerState {
     pub(crate) hover: Option<NodeId>,
     pub(crate) active: Option<NodeId>,
     cursor: Option<Cursor>,
+    bitmap: Option<CursorHandle>,
     link: Option<Url>,
     /// The press in progress: button and the link it started on.
     pub(crate) press: Option<(PointerButton, Option<NodeId>)>,
@@ -266,6 +288,7 @@ impl View {
                 frame_link: None,
                 in_frame: false,
                 cursor: Cursor::Default,
+                bitmap: None,
             });
         }
         if x.is_finite()
@@ -284,6 +307,7 @@ impl View {
                 frame_link: None,
                 in_frame: true,
                 cursor: Cursor::Default,
+                bitmap: None,
             });
         }
         let (element, local, text) = self.locate(x, y)?;
@@ -308,8 +332,26 @@ impl View {
             Cursor::Auto => Cursor::Default,
             c => c,
         };
+        // The normal image loader has already applied its request,
+        // CSP and decode policy. Never fetch while handling pointer input.
+        let bitmap = page.styles.get(element).filter(|_| !inside).and_then(|st| {
+            st.cursor_images.iter().find_map(|source| {
+                let image = page.images.backgrounds.get(&source.url)?;
+                let (w, h) = (image.width(), image.height());
+                if !(1..=128).contains(&w) || !(1..=128).contains(&h) {
+                    return None;
+                }
+                let (x, y) = source.hotspot.unwrap_or_default();
+                let limit = |v: f32, n: u32| v.round().clamp(0., (n - 1) as f32) as u16;
+                Some(CursorHandle {
+                    image: image.clone(),
+                    hotspot: (limit(x, w), limit(y, h)),
+                })
+            })
+        });
         Some(Target {
             element,
+            bitmap,
             local,
             link,
             frame,
@@ -939,9 +981,26 @@ impl View {
         }
         // The first report compares against the default cursor, so a page that never leaves it
         // emits nothing.
-        if self.pointer.cursor.unwrap_or(Cursor::Default) != cursor {
+        let bitmap = target.and_then(|t| t.bitmap.clone());
+        if self.pointer.cursor.unwrap_or(Cursor::Default) != cursor || self.pointer.bitmap != bitmap
+        {
+            self.pointer.bitmap = bitmap;
             self.events.push_back(ViewEvent::CursorChanged { cursor });
         }
         self.pointer.cursor = Some(cursor);
+    }
+}
+
+impl View {
+    /// Current CSS cursor bitmap after a CursorChanged event. Otherwise
+    /// the host should use the event's fallback keyword.
+    pub fn cursor_image(&self) -> Option<CursorBitmap> {
+        let c = self.pointer.bitmap.as_ref()?;
+        Some(CursorBitmap {
+            width: c.image.width() as u16,
+            height: c.image.height() as u16,
+            hotspot: c.hotspot,
+            rgba: c.image.rgba().to_vec(),
+        })
     }
 }

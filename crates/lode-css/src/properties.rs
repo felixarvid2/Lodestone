@@ -1111,7 +1111,7 @@ pub(crate) enum Value {
     /// `position-try-order` (CSS Anchor Positioning 1 §4.4).
     PositionTryOrder(crate::PositionTryOrder),
     PointerEvents(PointerEvents),
-    Cursor(Cursor),
+    Cursor(Cursor, Arc<[crate::CursorSource]>),
     UserSelect(UserSelect),
     ListStyleType(ListStyleType),
     ListStyleImage(Option<background::SpecImg>),
@@ -6780,9 +6780,38 @@ fn parse_specified(
             spec(out, Prop::UserSelect, Value::UserSelect(v));
         }
         "cursor" => {
-            // Keywords only: a `url()` image list is not supported, so it is invalid.
-            let v = Cursor::from_keyword(&kw(one()?)?)?;
-            spec(out, Prop::Cursor, Value::Cursor(v));
+            let mut candidates = Vec::new();
+            let mut i = 0;
+            while let Some((url, end)) = background::url_at(toks, i) {
+                if candidates.len() >= 8 {
+                    return None;
+                }
+                i = end;
+                let hotspot = if let [
+                    Token::Number { value: x, .. },
+                    Token::Number { value: y, .. },
+                    ..,
+                ] = &toks[i..]
+                {
+                    i += 2;
+                    Some((finite(*x as f32), finite(*y as f32)))
+                } else {
+                    None
+                };
+                if !matches!(toks.get(i), Some(Token::Comma)) {
+                    return None;
+                }
+                i += 1;
+                candidates.push(crate::CursorSource {
+                    url: Arc::from(url),
+                    hotspot,
+                });
+            }
+            let [last] = &toks[i..] else {
+                return None;
+            };
+            let v = Cursor::from_keyword(&kw(last)?)?;
+            spec(out, Prop::Cursor, Value::Cursor(v, candidates.into()));
         }
         "text-transform" => {
             // `none | [capitalize | uppercase | lowercase] || full-width || full-size-kana`:

@@ -525,3 +525,40 @@ fn image_set_in_content_and_list_style_image() {
         assert_eq!(v.image_stats().decoded, 1, "one candidate is loaded");
     }
 }
+
+#[test]
+fn cursor_candidates_use_loaded_images_and_clamp_hotspots() {
+    use lodestone::{Cursor, InputEvent, ViewEvent};
+    let (mut v, _) = render(&format!(
+        "cursor:{} 1 1, {} 8 -1, crosshair",
+        solid(129, 2, RED),
+        solid(3, 2, GREEN)
+    ));
+    v.send_input(InputEvent::PointerMove { x: 20., y: 20. });
+    assert!(v.drain_events().iter().any(|e| matches!(
+        e,
+        ViewEvent::CursorChanged {
+            cursor: Cursor::Crosshair
+        }
+    )));
+    let bitmap = v.cursor_image().unwrap();
+    assert_eq!(
+        (bitmap.width, bitmap.height, bitmap.hotspot),
+        (3, 2, (2, 0))
+    );
+    assert_eq!(bitmap.rgba, GREEN.repeat(6));
+    v.send_input(InputEvent::PointerLeave);
+    assert!(v.cursor_image().is_none());
+}
+#[test]
+fn cursor_loader_obeys_csp() {
+    let (_e, mut v) = view(120, 60);
+    let html = page(&format!("cursor:{}, pointer", solid(2, 2, RED))).replace(
+        "<style>",
+        r#"<meta http-equiv=Content-Security-Policy content="img-src 'none'"><style>"#,
+    );
+    v.load_html(&html, Url::parse("https://example.test/").unwrap());
+    v.render();
+    v.send_input(lodestone::InputEvent::PointerMove { x: 20., y: 20. });
+    assert!(v.cursor_image().is_none());
+}
