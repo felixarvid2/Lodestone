@@ -3146,6 +3146,11 @@ these facts:
   `OpenInNewViewRequested` event: the embedder decides about its URL, as for a user's click. The
   page gets no handle to it: `window.open()` returns null or a frozen stub that says it is closed,
   and the new view has no opener. In a frame neither navigates.
+- **The location of a frame's window.** `iframe.contentWindow.location` can be set, not read
+  (`SecurityError`), for every origin: a page may always navigate the frames it shows. The
+  navigation takes the path of a link with that frame as `target`: URL policy, `frame-src`, the
+  frame's sandbox flags and `X-Frame-Options` apply, `javascript:` is refused, and 64 can wait
+  (`MAX_FRAME_REQUESTS`). Set by a script of a frame, on any window, it does nothing.
 - **Module scripts.** The engine's module loader never fetches and never reads the
   filesystem; it only returns sources the host fetched. The host fetches a module graph with
   CORS, the page's CSP and resource policy on every request and redirect, and the root's

@@ -4,8 +4,9 @@
 //! Every window runs in a context of its own, and no object crosses contexts. Another window is
 //! a *stub*: a frozen object with a `null` prototype that holds only the host's id of that window
 //! and has only the members a cross-origin window has in a browser that script can use here:
-//! `postMessage`, `parent`, `top`, `self`, `window`, `frames`, `length` and `closed`. Anything
-//! else reads as `undefined` (a browser throws `SecurityError` for a cross-origin window, and
+//! `postMessage`, `parent`, `top`, `self`, `window`, `frames`, `length`, `closed` and a `location`
+//! that can only be set (`replace()`, `href`, or the member itself). Setting it navigates the
+//! frame of an `iframe` of this document, and no other window. Anything else reads as `undefined` (a browser throws `SecurityError` for a cross-origin window, and
 //! gives a same-origin one in full: neither is offered). Stubs are cached per id, so
 //! `event.source === iframe.contentWindow` holds.
 //!
@@ -143,6 +144,10 @@ pub trait WindowsHost {
     fn closed(&self, id: WindowId) -> bool;
     /// The window of the frame that the `iframe` element `iframe` of this document shows.
     fn content_window(&self, iframe: NodeId) -> Option<WindowId>;
+    /// The `iframe` element of this document that shows the window `id`.
+    fn frame_of(&self, _id: WindowId) -> Option<NodeId> {
+        None
+    }
     /// Queues `message` for `target`. The host checks `target_origin` against the target's
     /// origin when it delivers, and drops what it cannot deliver.
     fn post(&self, target: WindowId, target_origin: TargetOrigin, message: Message);
@@ -194,6 +199,39 @@ fn stub_getter(
     .to_js_function(ctx.realm())
 }
 
+/// `f(url)` navigates the window `id`.
+fn navigator(id: WindowId) -> NativeFunction {
+    NativeFunction::from_copy_closure(move |_, args, ctx| {
+        let s = events::shared_of(ctx)?;
+        let url = args
+            .first()
+            .ok_or_else(|| super::type_error("a URL is required"))?;
+        let iframe = host_of(&s).and_then(|h| h.frame_of(id));
+        super::navigation::navigate_frame(&s, iframe, url, ctx)
+    })
+}
+
+/// The `location` of the window `id`: what a cross-origin one has.
+fn location_stub(id: WindowId, ctx: &mut Context) -> JsResult<JsObject> {
+    let refuse = NativeFunction::from_fn_ptr(|_, _, ctx| {
+        Err(events::shared_of(ctx)?.exc("SecurityError", "the location of another window"))
+    })
+    .to_js_function(ctx.realm());
+    let set = navigator(id).to_js_function(ctx.realm());
+    let mut init = ObjectInitializer::new(ctx);
+    init.function(navigator(id), js_string!("replace"), 1);
+    init.accessor(
+        js_string!("href"),
+        Some(refuse),
+        Some(set),
+        Attribute::ENUMERABLE,
+    );
+    let object = init.build();
+    object.set_prototype(None);
+    object.set_integrity_level(IntegrityLevel::Frozen, ctx)?;
+    Ok(object)
+}
+
 /// The stub for the window `id`.
 fn stub(id: WindowId, ctx: &mut Context) -> JsResult<JsObject> {
     let post = NativeFunction::from_copy_closure(move |_, args, ctx| post_message(id, args, ctx));
@@ -222,8 +260,21 @@ fn stub(id: WindowId, ctx: &mut Context) -> JsResult<JsObject> {
     let closed = stub_getter(ctx, id, |s, id, _| {
         Ok(host_of(s).is_none_or(|h| h.closed(id)).into())
     });
+    let location = location_stub(id, ctx)?;
+    let set_location = navigator(id).to_js_function(ctx.realm());
+    let get_location = NativeFunction::from_copy_closure_with_captures(
+        |_, _, l, _| Ok(l.clone().into()),
+        location,
+    )
+    .to_js_function(ctx.realm());
     let flags = Attribute::ENUMERABLE;
     let mut init = ObjectInitializer::new(ctx);
+    init.accessor(
+        js_string!("location"),
+        Some(get_location),
+        Some(set_location),
+        flags,
+    );
     init.function(post, js_string!("postMessage"), 1);
     init.accessor(js_string!("parent"), Some(parent), None, flags)
         .accessor(js_string!("top"), Some(top), None, flags)

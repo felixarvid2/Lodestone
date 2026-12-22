@@ -155,7 +155,7 @@ fn window_references_are_stubs_with_a_stable_identity() {
             <script>
             const p = parent;
             console.log('frame', p === parent, p === top, p !== window, Object.isFrozen(p),
-                Object.getPrototypeOf(p), p.document, p.location, p.self === p,
+                Object.getPrototypeOf(p), p.document, Object.keys(p.location) + "", p.self === p,
                 p.frames === p, p.closed, typeof p.postMessage);
             </script>"#
         ));
@@ -173,7 +173,7 @@ fn window_references_are_stubs_with_a_stable_identity() {
         assert_eq!(
             sorted(console(&events)),
             [
-                "frame true true true true null undefined undefined true true false function",
+                "frame true true true true null undefined href true true false function",
                 "inner true 2 1 true true 0",
                 // The page's script ran before its frames existed.
                 "page true true true 0 null",
@@ -614,6 +614,60 @@ fn iframe_src_completes_once_even_on_denial_or_unsupported_content() {
         assert_eq!(
             sorted(console(&events)),
             ["https://a.test/denied true", "https://a.test/unknown true"]
+        );
+    });
+}
+
+#[test]
+fn a_page_navigates_its_frames_through_their_location() {
+    big_stack(|| {
+        let mock = page(
+            "<iframe src='https://b.test/one'></iframe><iframe></iframe><iframe src=three></iframe>\
+             <script>const w = i => frames_()[i].contentWindow, frames_ = () => document.querySelectorAll('iframe');\
+             const thrown = f => { try { f(); return 'none' } catch (e) { return e.name } };\
+             onload = () => {\
+               console.log(thrown(() => w(0).location.href), w(0).location.reload, w(0).location === w(0).location,\
+                 thrown(() => w(0).location.replace('javascript:1')), thrown(() => w(0).location.replace('http://')));\
+               w(0).location.replace('https://b.test/lost'); w(0).location.replace('https://b.test/two');\
+               w(1).location.href = 'https://b.test/two?1';\
+               w(2).location = '#there';\
+               console.log(frames_()[0].src);\
+             }</script>",
+        );
+        let body: &[u8] = b"<script>console.log(location.href);\
+            parent.location.href = 'https://b.test/taken'; top.location = 'https://b.test/taken'</script>";
+        for url in [
+            "https://b.test/one",
+            "https://b.test/two",
+            "https://b.test/two?1",
+            "https://b.test/lost",
+            "https://b.test/taken",
+            "https://a.test/three",
+        ] {
+            mock.respond(url, 200, &[HTML], body);
+        }
+        let mut v = view(mock.clone());
+        let events = run_until(&mut v, 6);
+        assert_eq!(errors(&events), [""; 0]);
+        let mut log = console(&events);
+        log.sort();
+        assert_eq!(
+            log,
+            [
+                "SecurityError undefined true SecurityError SyntaxError",
+                "https://a.test/three",
+                "https://b.test/one",
+                "https://b.test/one",
+                "https://b.test/two",
+                "https://b.test/two?1",
+            ]
+        );
+        let urls: Vec<_> = mock.calls().iter().map(|r| r.url.to_string()).collect();
+        assert!(
+            !urls
+                .iter()
+                .any(|u| u.contains("lost") || u.contains("taken")),
+            "{urls:?}"
         );
     });
 }

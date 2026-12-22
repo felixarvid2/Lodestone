@@ -622,6 +622,12 @@ impl WindowsHost for ContextWindows {
             .map(|(id, _)| *id)
     }
 
+    fn frame_of(&self, id: WindowId) -> Option<NodeId> {
+        let tree = self.tree.borrow();
+        let entry = tree.windows.get(&id)?;
+        entry.iframe.filter(|_| entry.parent == Some(self.own))
+    }
+
     fn post(&self, target: WindowId, target_origin: TargetOrigin, data: Message) {
         let mut tree = self.tree.borrow_mut();
         let Some(sender_origin) = tree.windows.get(&self.own).map(|e| e.origin.clone()) else {

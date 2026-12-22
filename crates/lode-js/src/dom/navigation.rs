@@ -52,6 +52,12 @@ pub enum Request {
         replace: bool,
     },
     Traverse(i32),
+    /// `location.replace()` or `location.href = …` of the window that an `iframe` of this document
+    /// shows.
+    Frame {
+        iframe: NodeId,
+        url: Url,
+    },
     /// A link a script clicked (`a.click()`) or `window.open()`.
     Follow(Follow),
     Submit {
@@ -273,6 +279,25 @@ fn href(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (_, n) = location(this, ctx)?;
     Ok(string(n.borrow().url.as_str()))
 }
+/// Navigates the window of `iframe`, an element of this document, for `location` of its stub.
+pub(super) fn navigate_frame(
+    shared: &Shared,
+    iframe: Option<NodeId>,
+    url: &JsValue,
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let input = text(shared, url, ctx)?;
+    let handle = nav(shared)?;
+    let mut n = handle.borrow_mut();
+    let url = resolve(shared, &n, &input)?;
+    check_url(shared, &url)?;
+    match iframe {
+        Some(iframe) => n.request(shared, Request::Frame { iframe, url }),
+        // A window this document does not show: an ancestor, or a frame of a frame.
+        None => Ok(JsValue::undefined()),
+    }
+}
+
 /// The nodes searched for a `<base target>`.
 const MAX_BASE_SCAN: usize = 100_000;
 

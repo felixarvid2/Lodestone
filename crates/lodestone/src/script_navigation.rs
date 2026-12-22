@@ -56,9 +56,17 @@ enum Action {
     },
 }
 
+/// Frames that scripts of the page navigated and no pump has started yet; more are dropped.
+const MAX_FRAME_REQUESTS: usize = 64;
+
+/// `iframe.contentWindow.location.replace(url)`: the iframe, the URL and the referrer.
+type FrameRequest = (NodeId, Url, NavReferrer);
+
 pub(crate) struct ScriptNavigation {
     pub(crate) model: Rc<RefCell<Navigation>>,
     pending: Rc<RefCell<Option<Action>>>,
+    /// Apart from `pending`, of which only the last counts: these are other windows.
+    frames: Rc<RefCell<Vec<FrameRequest>>>,
     // Parsing and the initial load event precede the host's history commit.
     active: bool,
 }
@@ -116,6 +124,8 @@ impl ScriptNavigation {
         position.length = position.length.max(1);
         let pending = Rc::new(RefCell::new(None));
         let queue = Rc::clone(&pending);
+        let frames = Rc::new(RefCell::new(Vec::new()));
+        let frame_queue = Rc::clone(&frames);
         let model = Navigation::new(
             url,
             position,
@@ -123,7 +133,24 @@ impl ScriptNavigation {
             can_rewrite,
             move |doc, source, request| {
                 let policy = || crate::referrer::document_policy(doc, header_policy);
+                let request = match request {
+                    Request::Frame { iframe, url } => {
+                        let mut frames = frame_queue.borrow_mut();
+                        // The last navigation of a frame counts.
+                        frames.retain(|(n, ..): &FrameRequest| *n != iframe);
+                        if frames.len() < MAX_FRAME_REQUESTS {
+                            let referrer = NavReferrer {
+                                source: source.clone(),
+                                policy: policy(),
+                            };
+                            frames.push((iframe, url, referrer));
+                        }
+                        return;
+                    }
+                    request => request,
+                };
                 *queue.borrow_mut() = Some(match request {
+                    Request::Frame { .. } => return,
                     Request::Load { url, replace } => {
                         let mut entry = HistoryEntry::new(url, Source::Url);
                         entry.referrer = Some(Box::new(NavReferrer {
@@ -164,6 +191,7 @@ impl ScriptNavigation {
         Self {
             model: Rc::new(RefCell::new(model)),
             pending,
+            frames,
             active: false,
         }
     }
@@ -222,6 +250,7 @@ impl ScriptNavigation {
         Self {
             model: Rc::new(RefCell::new(model)),
             pending,
+            frames: Rc::default(),
             active: false,
         }
     }
@@ -383,12 +412,13 @@ impl View {
     pub(crate) fn cancel_script_request(&self) {
         if let Some(nav) = self.script_navigation() {
             nav.pending.borrow_mut().take();
+            nav.frames.borrow_mut().clear();
         }
     }
 
     pub(crate) fn has_script_request(&self) -> bool {
         self.script_navigation()
-            .is_some_and(|nav| nav.pending.borrow().is_some())
+            .is_some_and(|nav| nav.pending.borrow().is_some() || !nav.frames.borrow().is_empty())
     }
 
     /// Whether `window.open(url, target)` is a new view: `_blank`, or a name no frame has.
@@ -400,6 +430,12 @@ impl View {
     }
 
     pub(crate) fn run_script_request(&mut self) {
+        let frames = self
+            .script_navigation()
+            .map(|nav| std::mem::take(&mut *nav.frames.borrow_mut()));
+        for (iframe, url, referrer) in frames.unwrap_or_default() {
+            self.navigate_frame((&[], &[iframe]), url, Some(referrer), false, None);
+        }
         let Some(action) = self
             .script_navigation()
             .and_then(|nav| nav.pending.borrow_mut().take())
