@@ -492,3 +492,69 @@ fn hostile_scopes_stay_fast() {
     );
     assert!(st.get(cur).is_some());
 }
+
+#[test]
+fn incremental_scope_rebuilds_boundary_paths_and_skips_unrelated_siblings() {
+    let (mut d, body) = skeleton();
+    d.enable_mutation_log();
+    let outer = el(&mut d, body, "section", "card");
+    let inner = el(&mut d, outer, "article", "entry");
+    let limit = el(&mut d, inner, "section", "");
+    let p = el(&mut d, limit, "p", "");
+    let other = el(&mut d, body, "p", "");
+    for _ in 0..50 {
+        el(&mut d, body, "p", "");
+    }
+    let sheet = parse_stylesheet(
+        "@scope (.card) to ([data-stop]) { p { width:20px } @scope (.entry) { p {width:40px} } }",
+        Origin::Author,
+    );
+    let sheets = [&sheet];
+    let mut st = compute_styles(&d, &sheets);
+    assert_eq!(st.get(p).unwrap().width, LengthPercentageAuto::Px(40.));
+    d.take_mutations();
+    for (node, name, value) in [
+        (p, "class", Some("new")),
+        (limit, "data-stop", Some("1")),
+        (limit, "data-stop", None),
+        (inner, "class", Some("")),
+        (outer, "class", Some("other")),
+        (outer, "class", Some("card")),
+        (inner, "class", Some("entry")),
+    ] {
+        if let Some(value) = value {
+            d.set_attribute(node, name, value);
+        } else {
+            d.remove_attribute(node, name);
+        }
+        let batch = d.take_mutations();
+        let roots = roots_from_mutations(&d, &batch).unwrap();
+        let outcome =
+            restyle(&d, &sheets, Viewport::default(), &mut st, &roots).expect("bounded scope");
+        assert!((1..=4).contains(&outcome.recomputed), "{outcome:?}");
+        let fresh = compute_styles(&d, &sheets);
+        for id in [p, outer, inner, limit, other] {
+            assert_eq!(st.get(id), fresh.get(id), "{name} = {value:?}");
+        }
+    }
+}
+
+#[test]
+fn incremental_scope_keeps_full_fallback_for_complex_or_excessive_boundaries() {
+    let (mut d, body) = skeleton();
+    d.enable_mutation_log();
+    let p = el(&mut d, body, "p", "");
+    for css in [
+        "@scope (.a + .b) { p { color:red } }".to_owned(),
+        "@scope (.a) to (.b) { p {color:red} }".repeat(4),
+    ] {
+        let sheet = parse_stylesheet(&css, Origin::Author);
+        let mut st = compute_styles(&d, &[&sheet]);
+        d.take_mutations();
+        d.set_attribute(p, "class", "a");
+        let batch = d.take_mutations();
+        let roots = roots_from_mutations(&d, &batch).unwrap();
+        assert!(restyle(&d, &[&sheet], Viewport::default(), &mut st, &roots).is_none());
+        d.remove_attribute(p, "class");
+    }
+}

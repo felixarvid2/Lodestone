@@ -49,7 +49,7 @@
 //!
 //! # What falls back to a full restyle (`None`)
 //!
-//! `@scope`, `::first-line` rules, a `style` attribute that is the first to use container query
+//! Complex or over-budget `@scope` boundaries, `::first-line` rules, a `style` attribute first using container query
 //! units, a change to a form control when there is a `:checked`, `:default`, `:indeterminate` or
 //! validity pseudo-class, a change
 //! of the root element's `font-size` (every `rem`), a viewport that differs from the one the
@@ -308,7 +308,7 @@ pub(crate) fn scan_features(sheets: &[&Stylesheet]) -> Features {
         }
         for scope in &sheet.scopes {
             for sel in scope.start.iter().flatten().chain(&scope.end) {
-                sel.scan_features(&mut f);
+                sel.scan_boundary(&mut f);
             }
         }
     }

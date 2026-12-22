@@ -2809,7 +2809,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `View::mutate`, debug counters: **Implemented** (step 2 of the invalidation design). Since
   step 6 a flush restyles incrementally (`lode_css::restyle`, change kinds, see
   [design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md)) and a change that
-  only alters a block's `background-color` skips layout. Sheet changes, `@scope`, container queries, `::first-line` rules, unanchored
+  only alters a block's `background-color` skips layout. Simple explicit `@scope` boundaries invalidate the affected subtree.
+  Nested roots and limits count up to eight checks per selector toward a 32-check
+  budget per tree entry. Complex, implicit-owner and over-budget scopes, unsupported
+  sheet or container changes, `::first-line` rules, unanchored
   `:has()` and viewport changes restyle everything. Parent-relative layout coordinates are **Implemented**
   (step 5: the layout tree stores every position relative to the content-box origin of the box that
   holds it; layout still computes in document coordinates and converts at the end). Incremental
