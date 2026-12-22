@@ -149,7 +149,7 @@ re-entered"), so its inputs must come from data the delegate owns.
 - **Stylesheets.** Replace `lode_css::author_stylesheets` with `author_stylesheet_sources(doc) ->
   Vec<SheetSource>` (`Inline(String)` / `External(Url)`, tree order, `<base href>` honoured). One
   slot per source keeps cascade order independent of arrival order. Sheets known at parse time block
-  rendering for up to 2 s. Arrival triggers a full restyle and relayout, coalesced per `pump()`.
+  rendering for up to 2 s. Arrival restyles what the sheet can match and lays out, coalesced per `pump()`.
   No `@import`.
 - **Images.** `image` with features `png`, `jpeg` (zune-jpeg), `gif` (first frame). `jpeg-decoder`
   alone was rejected (maintenance mode; `image` gives one `Limits` API). Decoded on the decode thread

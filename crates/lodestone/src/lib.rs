@@ -63,6 +63,7 @@
 mod animations;
 mod base_url;
 mod boundary;
+mod boxes;
 mod context;
 mod crossorigin;
 mod csp;
@@ -118,7 +119,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 mod dirty;
 #[cfg(test)]
@@ -184,6 +185,13 @@ pub struct EngineConfig {
     /// default, so a page renders exactly as its layout says and full-page comparisons do not
     /// get a scrollbar; an embedder with a window turns it on.
     pub show_scrollbars: bool,
+    /// Whether [`View::pump`] paces the rendering updates of a page: at most one per frame
+    /// (1/60 s), and after a slow one (for example a big page whose resources arrive one by one)
+    /// it leaves other work as much time as the update took, at most 50 ms. What waits is part
+    /// of the next update; input, [`View::render`] and scripts that read geometry never wait. Off
+    /// by default, so that one pump shows everything done before it; an embedder with a window
+    /// turns it on.
+    pub frame_pacing: bool,
     /// Whether HTML pages run classic scripts. External scripts require an HTTP(S) document
     /// and fetcher (see the `script` module and decision D16). Off by default: no
     /// script context is created, `<noscript>` renders, and nothing about a page changes. With it
@@ -217,6 +225,7 @@ impl Default for EngineConfig {
             system_fonts: false,
             error_pages: false,
             show_scrollbars: false,
+            frame_pacing: false,
             scripting: false,
             script_limits: ScriptLimits::default(),
         }
@@ -286,6 +295,8 @@ impl Engine {
         View {
             engine_config: self.config.clone(),
             anim_now: None,
+            updating: None,
+            last_update: None,
             windows: windows::WindowTree::new_tree(),
             frame_turn: 0,
             outer_origins: None,
@@ -1084,6 +1095,8 @@ struct Page {
     author: Vec<lode_css::Stylesheet>,
     styles: lode_css::StyledDocument,
     layout: lode_layout::LayoutTree,
+    /// Where the boxes of a node are in `layout`; emptied with every update of it.
+    boxes: boxes::Boxes,
     /// The decoded images of the page's `<img>` elements (see [`images`]).
     images: images::PageImages,
     /// The page's web fonts and the font context they live in (see [`fonts`]); every layout
@@ -1096,6 +1109,8 @@ struct Page {
     /// The first paint waits for the sheets that were pending at the build until this time (see
     /// [`View::pump`]); `None` once released or if nothing was pending.
     render_block: Option<Instant>,
+    /// `author` is not what the styles were computed with.
+    new_sheets: bool,
     /// The navigation that created the page, for `ResourceBlocked` events of later rebuilds.
     nav: Option<NavigationId>,
     /// Sheets the resource policy blocked while the page was built, reported by the commit.
@@ -1889,6 +1904,10 @@ pub struct View {
     /// The `now` of the running [`View::pump`], `None` outside one: the start time of the
     /// transitions a rendering update starts (see the `transitions` module).
     anim_now: Option<Instant>,
+    /// The rendering update of the pump that runs.
+    updating: Option<Update>,
+    /// When the last rendering update began and ended, on the clock of [`View::pump`].
+    last_update: Option<(Instant, Instant)>,
     /// Counts the pumps that ran frame scripts (see `frame_script::FrameRun::turn`).
     frame_turn: u64,
     hidden: bool,
@@ -2119,7 +2138,7 @@ impl View {
     /// that arrived are applied (the page is restyled and laid out again, and `FrameInvalidated`
     /// queued). A page whose build left sheets pending is not painted until they have arrived,
     /// or 2 s (`stylesheets::BLOCKING_TIMEOUT`) from the start of the build has passed: until
-    /// then [`View::render`] returns a blank (white) frame, no `FrameInvalidated` is queued and
+    /// then there is no rendering update either, [`View::render`] returns a blank (white) frame, no `FrameInvalidated` is queued and
     /// `next_wakeup` is that deadline. Sheets that arrive after the deadline restyle the page
     /// then.
     ///
@@ -2183,7 +2202,21 @@ impl View {
         // Transitions: advance to `now`, dispatch their events, then the rendering update
         // restyles what changed (and starts the transitions of style changes made so far).
         self.tick_transitions(now);
+        let waits = self.update_waits(now);
+        self.updating = Some(match waits {
+            Some(_) => Update::Collect,
+            None => Update::Now,
+        });
+        let began = Instant::now();
+        let layouts = self.counters.display_list_builds;
         self.flush_rendering(true);
+        let deferred = self.updating.take() == Some(Update::Deferred);
+        if self.counters.display_list_builds != layouts {
+            self.last_update = Some((now, now + began.elapsed()));
+        }
+        if let (true, Some(wake)) = (deferred, waits) {
+            next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
+        }
         if let Some(wake) = self.selection_tick(now) {
             next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
         }
@@ -2195,12 +2228,15 @@ impl View {
         if let Some(wake) = self.tick_image_animations(now) {
             next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
         }
-        let crossed = self.refresh_boundaries();
+        // What reads the layout (scroll-driven work, the observers) belongs to the update.
+        let crossed = !deferred && self.refresh_boundaries();
         let loads_fired = self.fire_image_events() | self.fire_sheet_events();
-        if self.post_layout_scripts() || crossed || loads_fired {
+        if (!deferred && self.post_layout_scripts()) || crossed || loads_fired {
             // Callbacks can write styles, scroll, or schedule a task. Paint their
             // writes now and sample again on the next pump, never recursively.
-            self.flush_rendering(true);
+            if !deferred && self.update_waits(now).is_none() {
+                self.flush_rendering(true);
+            }
             next_wakeup = Some(now);
         }
         if self.idle_scripts(idle_end) {
@@ -2233,7 +2269,8 @@ impl View {
             }
         }
         // `LoadFinished` follows the rendering update of the last arrival.
-        if self.load_finished_waiting.is_some()
+        if !deferred
+            && self.load_finished_waiting.is_some()
             && self.pending_resources(script::Pending::Load) == 0
         {
             self.release_load_finished();
@@ -2540,7 +2577,7 @@ impl View {
         let Some(page) = self.page.as_ref() else {
             return Ok(());
         };
-        if page.document.has_pending_mutations() || !page.dirty.is_clean() {
+        if page.document.has_pending_mutations() || !page.dirty.is_clean() || page.new_sheets {
             return Err("edits are waiting for a rendering update".into());
         }
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
@@ -2990,6 +3027,8 @@ impl View {
     }
 
     pub fn send_input(&mut self, event: InputEvent) {
+        // The answer to it does not wait.
+        self.last_update = None;
         if matches!(event, InputEvent::Wheel { .. } | InputEvent::WheelAt { .. })
             && let Some(p) = self.page.as_mut()
         {
@@ -4671,11 +4710,13 @@ impl View {
             author,
             styles,
             layout,
+            boxes: boxes::Boxes::default(),
             images,
             fonts,
             sheet_cache,
             sheet_stats: loaded.stats,
             render_block: None,
+            new_sheets: false,
             nav: None,
             blocked_at_build: Vec::new(),
             started_at_build: false,
@@ -4863,6 +4904,27 @@ impl View {
         self.put_flush_env(env);
     }
 
+    /// Until when the rendering update of a pump at `now` waits, if it does: a page that is not
+    /// painted yet waits for its stylesheets, and a painted one for its next frame (see
+    /// [`EngineConfig::frame_pacing`]).
+    fn update_waits(&self, now: Instant) -> Option<Instant> {
+        let page = self.page.as_ref()?;
+        if let Some(deadline) = page.render_block {
+            return (page.sheet_cache.pending_applied() > 0 && now < deadline).then_some(deadline);
+        }
+        if !self.engine_config.frame_pacing {
+            return None;
+        }
+        let (start, end) = self.last_update?;
+        let frame = start + script_loop::FRAME_INTERVAL;
+        // An animation that runs keeps its frames as close as they can be.
+        let rest = match self.transitions_wakeup(now) {
+            Some(_) => Duration::ZERO,
+            None => (end - start).min(MAX_UPDATE_REST),
+        };
+        Some(frame.max(end + rest)).filter(|&due| now < due)
+    }
+
     /// The part of the view a rendering update needs besides the page (see [`FlushEnv`]); the
     /// view's queued events move into it and come back with [`View::put_flush_env`].
     fn take_flush_env(&mut self) -> FlushEnv {
@@ -4880,6 +4942,7 @@ impl View {
             shown_favicon: self.shown_favicon.clone(),
             frame_wanted: false,
             anim_now: self.anim_now,
+            updating: self.updating,
         }
     }
 
@@ -4889,6 +4952,7 @@ impl View {
         self.counters = env.counters;
         self.shown_favicon = env.shown_favicon;
         self.frame_wanted |= env.frame_wanted;
+        self.updating = env.updating;
         // The events the view had (they went into the environment) come first.
         self.events.extend(env.events);
     }
@@ -4915,7 +4979,21 @@ pub(crate) struct FlushEnv {
     pub(crate) frame_wanted: bool,
     /// See [`View::anim_now`].
     anim_now: Option<Instant>,
+    updating: Option<Update>,
 }
+
+/// The rendering update of a [`View::pump`], while it runs.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Update {
+    Now,
+    /// Only take in what changed and start the loads it asks for: the update waits.
+    Collect,
+    /// There was something to update, and it waits.
+    Deferred,
+}
+
+/// Most time that is left to other work after a slow rendering update.
+const MAX_UPDATE_REST: Duration = Duration::from_millis(50);
 
 impl FlushEnv {
     /// [`View::invalidate_frame`] for the page being updated.
@@ -4957,7 +5035,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     // scroll ranges: run a few style/layout passes until the animated values settle.
     for _ in 0..4 {
         flush_page_once(page, env, notify);
-        if page.dirty.is_clean() {
+        if (page.dirty.is_clean() && !page.new_sheets) || env.updating == Some(Update::Deferred) {
             break;
         }
     }
@@ -5037,7 +5115,10 @@ fn take_in_changes(page: &mut Page, env: &mut FlushEnv) {
 fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     // A frame's `:hover`, `:active` or focus changed: restyle and lay out that frame and
     // rebuild the page's display list around it, even when the page's own tree is clean.
-    if page.frames_stale {
+    let waits = matches!(env.updating, Some(Update::Collect | Update::Deferred));
+    if page.frames_stale && waits {
+        env.updating = Some(Update::Deferred);
+    } else if page.frames_stale {
         page.frames_stale = false;
         page.rebuild_paint(env.scroll_y);
         env.counters.display_list_builds += 1;
@@ -5046,9 +5127,10 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
         }
     }
     take_in_changes(page, env);
-    if page.dirty.is_clean() {
+    if page.dirty.is_clean() && !page.new_sheets {
         return;
     }
+    page.boxes = boxes::Boxes::default();
     page.layout_cache.forget_nodes(&page.dirty.take_text());
     let mut blocked = Vec::new();
     let sheets_dirty = page.dirty.sheets_dirty();
@@ -5073,6 +5155,10 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             &mut page.sheet_cache,
             sheet_mode,
         );
+        // The same after a `<link rel=preload>`, or with a sheet that has not arrived.
+        page.new_sheets |= page.author.len() != loaded.sheets.len()
+            || !page.author.iter().zip(&loaded.sheets).all(|(a, b)| a.is(b));
+        page.dirty.sheets_collected();
         page.author = loaded.sheets;
         page.images.svg_sheets(&page.document, &page.author);
         page.sheet_stats = loaded.stats;
@@ -5116,9 +5202,23 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     if let (Some(nav), false) = (page.nav, blocked.is_empty()) {
         env.queue_blocked(nav, blocked);
     }
-    let restyle = page.dirty.needs_restyle();
-    let everything = page.dirty.restyle_everything();
-    let layout_needed = page.dirty.needs_layout();
+    if page.dirty.is_clean() && !page.new_sheets {
+        return;
+    }
+    if waits {
+        env.updating = Some(Update::Deferred);
+        return;
+    }
+    let new_sheets = std::mem::take(&mut page.new_sheets);
+    // A sheet that arrives while the first paint still waits for the sheets pending at the
+    // build is part of the document's first styles (CSS Transitions 2 §3.3): no element has
+    // a before-change style, so the transition records of the build are dropped and its
+    // styles are not kept as the before-change styles of the new ones.
+    let first_style = new_sheets && page.render_block.is_some();
+    let restyle = page.dirty.needs_restyle() || new_sheets;
+    let everything = page.dirty.restyle_everything() || first_style;
+    // New sheets can bring faces and keyframes besides the styles.
+    let layout_needed = page.dirty.needs_layout() || new_sheets;
     let roots = page.dirty.take_roots();
     page.dirty.clear();
     let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
@@ -5127,7 +5227,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     // `lode_css::restyle`); `None` means the whole document is restyled below.
     let mut outcome = if everything {
         None
-    } else if roots.is_empty() {
+    } else if roots.is_empty() && !new_sheets {
         // Only a layout, for example for an image that arrived: with container queries it must
         // leave the containers their sizes, which is checked below.
         (!restyle && page.styles.container_sizes().is_some())
@@ -5183,6 +5283,8 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
                 laid_out &= t.kind == lode_css::ChangeKind::None;
                 o.kind = o.kind.max(t.kind);
                 o.changes.extend(t.changes);
+                // The boxes show the styles from before the first of the two.
+                o.painted.extend(t.painted);
                 o.recomputed += t.recomputed;
             }
             // The full restyle below applies the new animated values.
@@ -5206,10 +5308,12 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
                 // The styles came out as they were: nothing to lay out or paint.
                 return;
             }
-            let nodes: std::collections::HashSet<lode_dom::NodeId> =
-                o.changes.iter().map(|(n, _)| *n).collect();
-            if lode_layout::patch_background(&mut page.layout, &page.document, &page.styles, &nodes)
-            {
+            if lode_layout::repaint_styles(
+                &mut page.layout,
+                &page.document,
+                &page.styles,
+                &o.painted,
+            ) {
                 env.counters.paint_only_updates += 1;
                 page.rebuild_paint(env.scroll_y);
                 env.counters.display_list_builds += 1;
@@ -5221,7 +5325,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
         }
         // A restyle may start using a family that has a declared `@font-face`: then the
         // whole document is restyled and laid out with it.
-        if o.kind >= lode_css::ChangeKind::Layout
+        if (o.kind >= lode_css::ChangeKind::Layout || new_sheets)
             && page.fonts.update(
                 &sheets,
                 env.viewport.style_viewport(),
@@ -5233,11 +5337,6 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             full = true;
         }
     }
-    // A sheet that arrives while the first paint still waits for the sheets pending at the
-    // build is part of the document's first styles (CSS Transitions 2 §3.3): no element has
-    // a before-change style, so the transition records of the build are dropped and its
-    // styles are not kept as the before-change styles of the new ones.
-    let first_style = sheets_dirty && page.render_block.is_some();
     if !full && !laid_out {
         page.layout = layout_kept_styles(
             (&page.document, &page.styles, &page.fonts.ctx),
@@ -5498,6 +5597,9 @@ fn style_and_layout_animated(
             overrides,
             &environment,
         );
+        if let Anim::Live { old, .. } = &anim {
+            styles.share_equal(old);
+        }
         let last = !queries || pass >= MAX_STYLE_LAYOUT_PASSES;
         if last {
             settle(&mut anim, &mut styles, &sizes);

@@ -1583,8 +1583,8 @@ impl RegCtx<'_> {
     }
 
     fn sibling_position(&self) -> Option<(u32, u32)> {
-        let (_, el) = self.attrs?;
-        self.siblings?.count_and_index(el)
+        let (doc, el) = self.attrs?;
+        self.siblings?.count_and_index(doc, el)
     }
 
     fn sibling_index(&self) -> Option<u32> {
@@ -1731,6 +1731,22 @@ pub(crate) fn compute_element_vars(
     budget: &mut Budget,
 ) -> VarMap {
     budget.start_element();
+    // A sheet that sets properties on `*` mostly declares what the element inherits anyway: the
+    // very value that is there, which changes nothing and costs no budget below either.
+    let kept = |&(name, value): &(&Arc<str>, &CustomValue)| {
+        let CustomValue::Tokens(t) = value else {
+            return false;
+        };
+        t.tokens.len() <= MAX_SUBSTITUTED_TOKENS
+            && rc.reg.get(name).is_none()
+            && matches!(
+                base.get(hasher.hash_one(&**name), name),
+                Some(Some(old)) if Arc::ptr_eq(old, t)
+            )
+    };
+    if declared.iter().all(kept) {
+        return base.clone();
+    }
     // The winning declaration per name.
     let mut seen: HashSet<&str> = HashSet::with_capacity(declared.len());
     let mut locals: Vec<Local<'_>> = Vec::with_capacity(declared.len());

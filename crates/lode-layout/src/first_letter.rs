@@ -39,7 +39,7 @@
 
 use std::sync::Arc;
 
-use lode_css::{ComputedStyle, Display, Float, SharedStyle, StyledDocument, WhiteSpaceCollapse};
+use lode_css::{Display, Float, SharedStyle, StyledDocument, WhiteSpaceCollapse};
 use lode_dom::{Document, NodeData, NodeId};
 
 use crate::BoxKind;
@@ -64,7 +64,7 @@ pub(crate) fn apply(
     doc: &Document,
     styles: &StyledDocument,
     el: NodeId,
-    block_style: &ComputedStyle,
+    block_style: &SharedStyle,
     content: &mut BoxContent,
     abs: &mut Vec<AbsChild>,
 ) {
@@ -89,7 +89,7 @@ fn search(
     doc: &Document,
     styles: &StyledDocument,
     el: NodeId,
-    block_style: &ComputedStyle,
+    block_style: &SharedStyle,
     content: &mut BoxContent,
     abs: &mut Vec<AbsChild>,
 ) -> Outcome {

@@ -896,32 +896,62 @@ fn complex_uses_target_state(parts: &[Part]) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Names {
     pub classes: bool,
+    /// The classes, in lower case (whether case matters is up to the document).
+    pub class_names: std::collections::HashSet<String>,
     pub ids: bool,
     /// Lower-case attribute names (attribute selectors and the attributes that state
     /// pseudo-classes read).
     pub attrs: std::collections::HashSet<String>,
-    /// A state pseudo-class sits in this position: every attribute and state change matters.
+    /// A state pseudo-class sits in this position: every state change matters, and every
+    /// attribute that is not known to have nothing to do with one.
     pub all: bool,
 }
 
 impl Names {
     fn add(&mut self, other: Names) {
         self.classes |= other.classes;
+        self.class_names.extend(other.class_names);
         self.ids |= other.ids;
         self.all |= other.all;
         self.attrs.extend(other.attrs);
     }
 
+    /// Records that the checkedness or validity of a form control matters in this position.
+    fn form_state(&mut self) {
+        self.attrs.insert(crate::restyle::FORM_STATE.into());
+    }
+
     /// Whether a change of the attribute `name` of an element can change what its descendants
     /// (or siblings) match.
     pub(crate) fn attr_matters(&self, name: &str) -> bool {
-        self.all
+        (self.all && !is_stateless(name))
+            || self.attrs.contains(name)
             || match name {
                 "class" => self.classes,
                 "id" => self.ids,
-                n => self.attrs.contains(n),
+                _ => false,
             }
     }
+
+    /// [`Names::attr_matters`] for the `class` attribute, when it gained and lost the classes
+    /// `changed` (`None`: not known).
+    pub(crate) fn classes_matter(&self, changed: Option<&[String]>) -> bool {
+        match changed {
+            Some(c) => {
+                self.attrs.contains("class") || c.iter().any(|c| self.class_names.contains(c))
+            }
+            None => self.attr_matters("class"),
+        }
+    }
+}
+
+/// Whether no state pseudo-class depends on the attribute `name`.
+fn is_stateless(name: &str) -> bool {
+    matches!(
+        name,
+        "alt" | "class" | "height" | "role" | "src" | "srcset" | "style" | "title" | "width"
+    ) || name.starts_with("aria-")
+        || name.starts_with("data-")
 }
 
 /// What a set of selectors can depend on beyond the element itself, for incremental restyle
@@ -1150,6 +1180,8 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, f: &mut Feature
     mark(f, pos, |n| {
         n.ids |= !c.ids.is_empty();
         n.classes |= !c.classes.is_empty();
+        n.class_names
+            .extend(c.classes.iter().map(|c| c.to_ascii_lowercase()));
         n.attrs
             .extend(c.attrs.iter().map(|a| a.name.to_ascii_lowercase()));
     });
@@ -1218,6 +1250,7 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, f: &mut Feature
             Pseudo::State(State::Form(s)) => match s {
                 FormState::Checked | FormState::Default | FormState::Indeterminate => {
                     f.form = true;
+                    mark(f, pos, Names::form_state);
                 }
                 FormState::Disabled
                 | FormState::Enabled
@@ -1233,6 +1266,7 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, f: &mut Feature
                 FormState::Validity(_, user) => {
                     f.form = true;
                     f.user_validity |= user;
+                    mark(f, pos, Names::form_state);
                 }
                 FormState::Required | FormState::Optional => {}
                 FormState::PlaceholderShown => f.text = true,
@@ -2286,89 +2320,279 @@ impl AncestorFilter {
     }
 }
 
-/// Positions of every element among its element siblings, computed once per style
-/// computation: 1-based `[from start, from end, of its type from start, of its type from end]`.
-/// Elements outside the indexed tree have all zeros, which matches no structural test.
-#[derive(Debug, Default)]
+/// The bit of a [`feature_hash`] in a set of 128.
+pub(crate) fn feature_bit(h: u32) -> u128 {
+    1 << (h >> 25)
+}
+
+/// Interaction states that [`Need`] and [`ElementInfo`] record.
+const HOVER: u8 = 1;
+const ACTIVE: u8 = 2;
+const FOCUS: u8 = 4;
+const FOCUS_WITHIN: u8 = 8;
+const TARGET: u8 = 16;
+const ROOT: u8 = 32;
+/// Shown in a top layer (fullscreen, modal or popover).
+const LAYER: u8 = 64;
+/// No element has it (`:visited`).
+const NEVER: u8 = 128;
+
+/// What an element must have for a selector to match it: necessary conditions only, small enough
+/// to sit next to the rule index entry, so that most candidates are turned down without reading
+/// the selector. It only repeats tests that spend no match budget, so budgets are used as before.
+#[derive(Copy, Clone, Debug, Default)]
+pub(crate) struct Need {
+    /// Bits of the tags, ids, classes and attribute names the element must have.
+    own: u128,
+    /// When not 0, the element has one of these too (from `:is()` and `:where()`).
+    any: u128,
+    /// The first ancestor hashes of the selector.
+    ancestors: [Option<u32>; 2],
+    /// Interaction states and `:root`.
+    flags: u8,
+}
+
+/// The names a compound asks its element for itself.
+fn name_bits(c: &Compound) -> u128 {
+    c.tag
+        .iter()
+        .map(|t| (Feature::Tag, t))
+        .chain(c.ids.iter().map(|i| (Feature::Id, i)))
+        .chain(c.classes.iter().map(|cl| (Feature::Class, cl)))
+        // A qualified name matches a prefixed attribute, whose hash is of the local name.
+        .chain(
+            c.attrs
+                .iter()
+                .filter(|a| !a.name.contains(':'))
+                .map(|a| (Feature::Attr, &a.name)),
+        )
+        .fold(0, |set, (kind, name)| {
+            set | feature_bit(feature_hash(kind, name))
+        })
+}
+
+/// Whether testing `p` spends no budget, whatever the element.
+fn spends_nothing(p: &Pseudo) -> bool {
+    match p {
+        Pseudo::State(_) | Pseudo::Nth(_) | Pseudo::Only { .. } => true,
+        Pseudo::Logical(_, args) => args
+            .iter()
+            .all(|a| a.len() == 1 && a[0].compound.pseudos.iter().all(spends_nothing)),
+        _ => false,
+    }
+}
+
+impl Need {
+    pub(crate) fn of(sel: &Selector) -> Need {
+        let c = sel.rightmost();
+        let mut need = Need::default();
+        // Matching a compound stops at its first failing test, so nothing after a test that
+        // may spend budget can turn the element down early.
+        if need.add(c) {
+            for (slot, &h) in need.ancestors.iter_mut().zip(&sel.ancestor_hashes) {
+                *slot = Some(h);
+            }
+        }
+        need
+    }
+
+    /// Adds what `c` asks of its element; `false` when testing it may spend budget.
+    fn add(&mut self, c: &Compound) -> bool {
+        self.own |= name_bits(c);
+        if c.root {
+            self.flags |= ROOT;
+        }
+        for p in &c.pseudos {
+            match p {
+                Pseudo::State(state) => {
+                    self.flags |= match state {
+                        State::Hover => HOVER,
+                        State::Active => ACTIVE,
+                        State::Focus | State::FocusVisible => FOCUS,
+                        State::FocusWithin => FOCUS_WITHIN,
+                        State::Target => TARGET,
+                        State::Fullscreen | State::Modal | State::PopoverOpen => LAYER,
+                        State::Visited => NEVER,
+                        _ => 0,
+                    };
+                }
+                // The rightmost compound of an argument is tested before its combinators.
+                Pseudo::Logical(Logical::Is | Logical::Where, args) => {
+                    if let [only] = &args[..]
+                        && let Some(last) = only.last()
+                    {
+                        self.add(&last.compound);
+                    } else if self.any == 0 {
+                        // One name of each argument, if every argument has one.
+                        self.any = args
+                            .iter()
+                            .try_fold(0, |set, a| {
+                                let bits = name_bits(&a.last()?.compound);
+                                (bits != 0).then(|| set | (bits & bits.wrapping_neg()))
+                            })
+                            .unwrap_or(0);
+                    }
+                }
+                _ => {}
+            }
+            if !spends_nothing(p) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// `false`: a selector with this need cannot match `el`, whose ancestors `filter` holds.
+    /// `el` must be the subject as [`ElementInfo::new`] made it.
+    #[inline]
+    pub(crate) fn may_match(&self, el: &ElementInfo<'_>, filter: &AncestorFilter) -> bool {
+        self.own & !el.own == 0
+            && (self.any == 0 || self.any & el.own != 0)
+            && (self.flags == 0 || self.flags & !el.states() == 0)
+            && self
+                .ancestors
+                .iter()
+                .all(|h| h.is_none_or(|h| filter.might_contain(h)))
+    }
+}
+
+/// Positions of the elements among their element siblings: 1-based `[from start, from end, of its
+/// type from start, of its type from end]`. Found for all children of a parent when one of them is
+/// first asked for, and kept, so that selectors that ask often cost no more than a walk over the
+/// tree. Elements outside the indexed tree have all zeros, which matches no structural test.
+#[derive(Debug)]
 pub(crate) struct SiblingIndex {
-    entries: Vec<[u32; 4]>,
-    // Precompute this during the same walk so repeated :empty tests never
-    // rescan a long sequence of comments or zero-length text nodes.
-    empty: Vec<bool>,
+    /// The root of the indexed tree.
+    top: NodeId,
+    entries: std::cell::RefCell<Vec<[u32; 4]>>,
+    /// Whether a node has no element and no text in it (0: not asked yet, 1: no, 2: yes). Kept so
+    /// repeated `:empty` tests never rescan a long sequence of comments or zero-length text nodes.
+    empty: std::cell::RefCell<Vec<u8>>,
+    /// Whether a node is in the indexed tree, as `empty`.
+    inside: std::cell::RefCell<Vec<u8>>,
 }
 
 impl SiblingIndex {
-    /// Cost: `O(n)` plus a sort of each parent's element children by tag name.
+    /// Cost of all answers together: `O(n)` plus a sort of each parent's element children by tag
+    /// name.
     pub(crate) fn build(doc: &Document) -> Self {
         Self::build_under(doc, doc.root())
     }
 
     /// [`SiblingIndex::build`] for the tree below `top` (inclusive): the root of a detached
     /// tree, for selector queries on nodes that are not in the document. Nodes outside that
-    /// tree keep all-zero entries.
+    /// tree have all-zero entries.
     pub(crate) fn build_under(doc: &Document, top: NodeId) -> Self {
-        let mut entries = vec![[0u32; 4]; doc.len()];
-        let mut empty = vec![false; doc.len()];
-        let mut kids: Vec<(NodeId, &str)> = Vec::new();
-        let mut order: Vec<usize> = Vec::new();
-        for parent in doc.descendants(top) {
-            kids.clear();
-            let mut has_text = false;
-            for c in doc.children(parent) {
-                if let Some(d) = doc.element(c) {
-                    kids.push((c, d.name.as_str()));
-                } else if matches!(doc.node(c).data(), lode_dom::NodeData::Text(t) if !t.is_empty())
-                {
-                    has_text = true;
-                }
-            }
-            // Text-only and empty nodes need no sibling positions or sort.
-            if kids.is_empty() {
-                empty[parent.index()] = !has_text;
-                continue;
-            }
-            let n = kids.len();
-            let total = u32::try_from(n).unwrap_or(u32::MAX);
-            for (i, (node, _)) in kids.iter().enumerate() {
-                let pos = u32::try_from(i + 1).unwrap_or(u32::MAX);
-                if let Some(e) = entries.get_mut(node.index()) {
-                    e[0] = pos;
-                    e[1] = total.saturating_sub(pos).saturating_add(1);
-                }
-            }
-            // Positions among elements of the same type: group by name (stable sort keeps
-            // document order inside a group).
-            order.clear();
-            order.extend(0..n);
-            order.sort_by(|&x, &y| kids[x].1.cmp(kids[y].1));
-            let mut i = 0;
-            while i < n {
-                let mut j = i;
-                while j < n && kids[order[j]].1 == kids[order[i]].1 {
-                    j += 1;
-                }
-                let group = u32::try_from(j - i).unwrap_or(u32::MAX);
-                for (k, &ix) in order[i..j].iter().enumerate() {
-                    let pos = u32::try_from(k + 1).unwrap_or(u32::MAX);
-                    if let Some(e) = entries.get_mut(kids[ix].0.index()) {
-                        e[2] = pos;
-                        e[3] = group.saturating_sub(pos).saturating_add(1);
-                    }
-                }
-                i = j;
-            }
+        SiblingIndex {
+            top,
+            entries: vec![[0; 4]; doc.len()].into(),
+            empty: vec![0; doc.len()].into(),
+            inside: vec![0; doc.len()].into(),
         }
-        SiblingIndex { entries, empty }
     }
 
-    fn get(&self, node: NodeId) -> [u32; 4] {
-        self.entries.get(node.index()).copied().unwrap_or([0; 4])
+    /// Fills in the children of `parent`.
+    fn number(&self, doc: &Document, parent: NodeId) {
+        let mut entries = self.entries.borrow_mut();
+        let kids: Vec<(NodeId, &str)> = doc
+            .children(parent)
+            .filter_map(|c| Some((c, doc.element(c)?.name.as_str())))
+            .collect();
+        let n = kids.len();
+        let total = u32::try_from(n).unwrap_or(u32::MAX);
+        for (i, (node, _)) in kids.iter().enumerate() {
+            let pos = u32::try_from(i + 1).unwrap_or(u32::MAX);
+            if let Some(e) = entries.get_mut(node.index()) {
+                e[0] = pos;
+                e[1] = total.saturating_sub(pos).saturating_add(1);
+            }
+        }
+        // Positions among elements of the same type: group by name (stable sort keeps
+        // document order inside a group).
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by(|&x, &y| kids[x].1.cmp(kids[y].1));
+        let mut i = 0;
+        while i < n {
+            let mut j = i;
+            while j < n && kids[order[j]].1 == kids[order[i]].1 {
+                j += 1;
+            }
+            let group = u32::try_from(j - i).unwrap_or(u32::MAX);
+            for (k, &ix) in order[i..j].iter().enumerate() {
+                let pos = u32::try_from(k + 1).unwrap_or(u32::MAX);
+                if let Some(e) = entries.get_mut(kids[ix].0.index()) {
+                    e[2] = pos;
+                    e[3] = group.saturating_sub(pos).saturating_add(1);
+                }
+            }
+            i = j;
+        }
+    }
+
+    fn get(&self, doc: &Document, node: NodeId) -> [u32; 4] {
+        let known = |i: &Self| i.entries.borrow().get(node.index()).copied();
+        let e = known(self).unwrap_or([0; 4]);
+        if e[0] != 0 {
+            return e;
+        }
+        let Some(parent) = doc.get(node).and_then(|n| n.parent()) else {
+            return e;
+        };
+        if !self.is_inside(doc, parent) {
+            return e;
+        }
+        self.number(doc, parent);
+        known(self).unwrap_or([0; 4])
+    }
+
+    /// Whether `node` is in the indexed tree.
+    fn is_inside(&self, doc: &Document, node: NodeId) -> bool {
+        let mut known = self.inside.borrow_mut();
+        let mut path = Vec::new();
+        let mut cur = node;
+        let inside = loop {
+            match known.get(cur.index()) {
+                _ if cur == self.top => break true,
+                Some(1) => break false,
+                Some(2) => break true,
+                _ => path.push(cur),
+            }
+            match doc.get(cur).and_then(|n| n.parent()) {
+                Some(p) => cur = p,
+                None => break false,
+            }
+        };
+        for n in path {
+            if let Some(k) = known.get_mut(n.index()) {
+                *k = 1 + u8::from(inside);
+            }
+        }
+        inside
+    }
+
+    /// Whether `node` has no element and no text in it.
+    fn is_empty(&self, doc: &Document, node: NodeId) -> bool {
+        let known = self.empty.borrow().get(node.index()).copied();
+        match known {
+            Some(1) => false,
+            Some(2) => true,
+            _ => {
+                let empty = !doc.children(node).any(|c| {
+                    doc.element(c).is_some()
+                        || matches!(doc.data(c), lode_dom::NodeData::Text(t) if !t.is_empty())
+                });
+                if let Some(e) = self.empty.borrow_mut().get_mut(node.index()) {
+                    *e = 1 + u8::from(empty);
+                }
+                empty
+            }
+        }
     }
 
     /// The element's 1-based position among its element siblings and their total count
     /// (`sibling-index()` / `sibling-count()`). `None` for a node outside the indexed tree.
-    pub(crate) fn count_and_index(&self, node: NodeId) -> Option<(u32, u32)> {
-        let e = self.get(node);
+    pub(crate) fn count_and_index(&self, doc: &Document, node: NodeId) -> Option<(u32, u32)> {
+        let e = self.get(doc, node);
         (e[0] != 0).then(|| (e[0], e[0].saturating_add(e[1]).saturating_sub(1)))
     }
 }
@@ -2396,7 +2620,11 @@ pub(crate) struct ElementInfo<'a> {
     host: bool,
     /// Tag, id, classes and attribute names, as inserted into the [`AncestorFilter`].
     /// Empty for light elements.
-    pub hashes: Vec<u32>,
+    pub(crate) hashes: Vec<u32>,
+    /// Bits of the hashes, and the states and `:root` (see [`Need`]; found when first asked
+    /// for, as the states walk up the tree).
+    own: u128,
+    flags: std::cell::OnceCell<u8>,
 }
 
 impl<'a> ElementInfo<'a> {
@@ -2426,7 +2654,10 @@ impl<'a> ElementInfo<'a> {
                 .iter()
                 .map(|a| feature_hash(Feature::Attr, &a.name)),
         );
+        let own = hashes.iter().fold(0, |set, &h| set | feature_bit(h));
         ElementInfo {
+            own,
+            flags: std::cell::OnceCell::new(),
             node,
             doc,
             sibling_index,
@@ -2467,7 +2698,29 @@ impl<'a> ElementInfo<'a> {
             is_root: self.doc.node(node).parent() == Some(self.doc.root()),
             host: false,
             hashes: Vec::new(),
+            // Not a subject of `Need::may_match`: it turns nothing down.
+            own: u128::MAX,
+            flags: std::cell::OnceCell::from(u8::MAX),
         }
+    }
+
+    /// The interaction states and `:root`, as [`Need`] has them.
+    fn states(&self) -> u8 {
+        *self.flags.get_or_init(|| {
+            let (doc, node) = (self.doc, self.node);
+            let focus = doc.focus();
+            [
+                (HOVER, doc.in_chain_of(node, doc.hover())),
+                (ACTIVE, doc.in_chain_of(node, doc.active())),
+                (FOCUS, focus == Some(node)),
+                (FOCUS_WITHIN, doc.in_chain_of(node, focus)),
+                (TARGET, doc.target() == Some(node)),
+                (ROOT, self.is_root),
+                (LAYER, doc.layer(node).is_some()),
+            ]
+            .into_iter()
+            .fold(0, |set, (flag, on)| if on { set | flag } else { set })
+        })
     }
 
     pub(crate) fn data(&self) -> &'a ElementData {
@@ -2703,7 +2956,7 @@ impl MatchBudget {
 fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
     match p {
         Pseudo::Nth(n) => {
-            let e = el.sibling_index.get(el.node);
+            let e = el.sibling_index.get(el.doc, el.node);
             let pos = match (n.of_type, n.from_end) {
                 (false, false) => e[0],
                 (false, true) => e[1],
@@ -2714,7 +2967,7 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
         }
         Pseudo::NthOf { nth, of } => matches_nth_of(nth, of, el, m),
         Pseudo::Only { of_type } => {
-            let e = el.sibling_index.get(el.node);
+            let e = el.sibling_index.get(el.doc, el.node);
             if *of_type {
                 e[2] == 1 && e[3] == 1
             } else {
@@ -2729,7 +2982,7 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
             el.doc.layer(el.node),
             Some(lode_dom::Layer::Auto | lode_dom::Layer::Manual)
         ),
-        Pseudo::State(State::Empty) => el.sibling_index.empty[el.node.index()],
+        Pseudo::State(State::Empty) => el.sibling_index.is_empty(el.doc, el.node),
         Pseudo::State(State::Defined) => el.doc.is_defined(el.node),
         Pseudo::State(State::Hover) => el.doc.in_chain_of(el.node, el.doc.hover()),
         Pseudo::State(State::Active) => el.doc.in_chain_of(el.node, el.doc.active()),
@@ -3472,6 +3725,54 @@ mod tests {
             f.remove_all(&e.hashes);
         }
         assert!(!f.might_contain(feature_hash(Feature::Tag, "div")));
+    }
+
+    #[test]
+    fn need_turns_down_no_selector_that_matches() {
+        let (mut d, ids) = chain();
+        d.set_hover(Some(ids[3]));
+        d.set_active(Some(ids[2]));
+        d.set_focus(Some(ids[3]), true);
+        d.set_target(Some(ids[1]));
+        let ix = SiblingIndex::build(&d);
+        let selectors = [
+            "*",
+            "html",
+            "HTML",
+            ":root",
+            "div",
+            "#main",
+            "div.box",
+            ".t",
+            "p.t",
+            "[class]",
+            "[ID=main]",
+            "#main .t > span",
+            "div:hover",
+            "p:active",
+            "span:focus",
+            "span:focus-visible",
+            "p:focus-within",
+            "div:target",
+            ":first-child:hover",
+            "html:root span",
+            "body span",
+            ".none",
+            "p:focus",
+            "span:target",
+            "[data-x]",
+        ];
+        for n in 1..=ids.len() {
+            let p = path(&d, &ids[..n], &ix);
+            let filter = exact_filter(&p);
+            for s in selectors {
+                let sel = sel(s);
+                let mut budget = MatchBudget::new(1000);
+                if matches(&sel, &p, &filter, &mut budget) {
+                    assert!(Need::of(&sel).may_match(&p[n - 1], &filter), "{s} {n}");
+                }
+            }
+        }
     }
 
     #[test]

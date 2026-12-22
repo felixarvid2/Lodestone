@@ -23,7 +23,7 @@ use url::Url;
 /// The document base URL of `doc`, whose URL is `document_url`.
 pub(crate) fn document_base(doc: &Document, document_url: &Url) -> Url {
     for n in doc.tree_descendants(doc.root()) {
-        if doc.in_template_contents(n) || !doc.is_element(n, "base") {
+        if !doc.is_element(n, "base") || doc.in_template_contents(n) {
             continue;
         }
         let Some(href) = doc.element(n).and_then(|e| e.attr("href")) else {

@@ -274,7 +274,9 @@ fn the_first_paint_waits_until_the_deadline_then_the_late_sheet_restyles() {
     });
     events.extend(v.drain_events());
     let after = v.debug_counters();
-    assert!(after.restyles > before.restyles && after.relayouts > before.relayouts);
+    assert_eq!(after.restyles, before.restyles);
+    assert!(after.incremental_restyles > before.incremental_restyles);
+    assert!(after.relayouts > before.relayouts);
     assert_color(&v.render(), RED);
     let inval = events
         .iter()
