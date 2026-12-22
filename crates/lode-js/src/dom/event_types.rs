@@ -12,6 +12,7 @@
 //! The host creates trusted events with [`HostEvent`] ([`crate::JsContext::dispatch_event`]).
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use boa_engine::object::ConstructorBuilder;
@@ -206,6 +207,96 @@ pub(super) struct EventProtos {
     pub input: JsObject,
     pub transition: JsObject,
     pub animation: JsObject,
+    /// The interfaces of [`RECORDS`], by the type of the trusted events made with them.
+    pub records: HashMap<&'static str, JsObject>,
+}
+
+/// How a member of an event interface in [`RECORDS`] is converted, with its default.
+#[derive(Clone, Copy)]
+enum Member {
+    /// `any` or a nullable interface: `null`.
+    Any,
+    /// `DOMString?`: `null`.
+    Nullable,
+    Text,
+    Bool,
+    Number,
+}
+
+/// An event interface that only adds members to `Event`: the interface, the type of the trusted
+/// events the host makes with it (or `""`) and its dictionary, in WebIDL order. The members are
+/// own data properties of the event, for a trusted event as well (see [`host_event`]).
+type Record = (
+    &'static str,
+    &'static str,
+    &'static [(&'static str, Member)],
+);
+const RECORDS: &[Record] = &[
+    (
+        "PopStateEvent",
+        "popstate",
+        &[
+            ("hasUAVisualTransition", Member::Bool),
+            ("state", Member::Any),
+        ],
+    ),
+    (
+        "HashChangeEvent",
+        "hashchange",
+        &[("newURL", Member::Text), ("oldURL", Member::Text)],
+    ),
+    (
+        "PageTransitionEvent",
+        "pageshow",
+        &[("persisted", Member::Bool)],
+    ),
+    (
+        "StorageEvent",
+        "",
+        &[
+            ("key", Member::Nullable),
+            ("newValue", Member::Nullable),
+            ("oldValue", Member::Nullable),
+            ("storageArea", Member::Any),
+            ("url", Member::Text),
+        ],
+    ),
+    (
+        "CloseEvent",
+        "",
+        &[
+            ("code", Member::Number),
+            ("reason", Member::Text),
+            ("wasClean", Member::Bool),
+        ],
+    ),
+    ("TrackEvent", "", &[("track", Member::Any)]),
+];
+
+/// `new PopStateEvent(type, init)` and the other interfaces of [`RECORDS`].
+fn construct_record(
+    (iface, _, members): &Record,
+    new_target: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let event = construct(Kind::Event, iface, new_target, args, ctx)?;
+    let object = event.as_object().ok_or_else(illegal)?;
+    let init = dict_arg(args, 1, iface)?;
+    for &(name, kind) in *members {
+        let given = member(&init, name, ctx)?;
+        let value = match (kind, given) {
+            (Member::Any, v) => v.unwrap_or_else(JsValue::null),
+            (Member::Nullable, None) => JsValue::null(),
+            (Member::Nullable, Some(v)) if v.is_null() => v,
+            (Member::Nullable | Member::Text, Some(v)) => v.to_string(ctx)?.into(),
+            (Member::Text, None) => js_string!("").into(),
+            (Member::Bool, v) => v.is_some_and(|v| v.to_boolean()).into(),
+            (Member::Number, v) => v.map_or(Ok(0), |v| v.to_u32(ctx))?.into(),
+        };
+        object.create_data_property_or_throw(JsString::from(name), value, ctx)?;
+    }
+    Ok(event)
 }
 
 impl EventProtos {
@@ -449,13 +540,26 @@ pub(super) fn create_host_event(
     let data = EventData::new(st);
     *data.detail.borrow_mut() = error;
     *data.related.borrow_mut() = related;
-    let obj = JsObject::from_proto_and_data(shared.protos.events.of(kind).clone(), data);
+    let protos = &shared.protos.events;
+    let proto = match h.type_.as_str() {
+        // Both are `PageTransitionEvent`.
+        "pagehide" => protos.records.get("pageshow"),
+        ty if kind == Kind::Event => protos.records.get(ty),
+        _ => None,
+    };
+    let proto = proto.unwrap_or_else(|| protos.of(kind)).clone();
+    let obj = JsObject::from_proto_and_data(proto, data);
     if matches!(h.type_.as_str(), "pageshow" | "pagehide") {
         obj.create_data_property_or_throw(boa_engine::js_string!("persisted"), false, ctx)?;
     }
     if h.type_ == "popstate" {
         let state = super::navigation::current_state(ctx)?;
         obj.create_data_property_or_throw(boa_engine::js_string!("state"), state, ctx)?;
+        obj.create_data_property_or_throw(
+            boa_engine::js_string!("hasUAVisualTransition"),
+            false,
+            ctx,
+        )?;
     }
     if let Some((old, new)) = &h.hash_urls {
         obj.create_data_property_or_throw(
@@ -1134,6 +1238,19 @@ fn ui_event_members(b: &mut ConstructorBuilder<'_>) {
     getter(b, "detail", |this, _, _| {
         with_kind(this, Kind::is_ui, |_, st| JsValue::from(st.detail))
     });
+    // Legacy: the pressed button counted from 1 (0 for none, as a pointer event's button is -1
+    // when none changed), or the key's code.
+    getter(b, "which", |this, _, _| {
+        with_kind(this, Kind::is_ui, |_, st| {
+            if st.kind == Kind::Keyboard {
+                st.char_code.max(st.key_code).into()
+            } else if st.kind.is_mouse() {
+                (i32::from(st.button) + 1).max(0).into()
+            } else {
+                0.into()
+            }
+        })
+    });
     method(b, "initUIEvent", 1, |this, args, ctx| {
         let init = legacy_init(args, ctx)?;
         let view = legacy_view(args.get(3), ctx)?;
@@ -1198,6 +1315,27 @@ fn mouse_event_members(b: &mut ConstructorBuilder<'_>) {
     getter(b, "relatedTarget", |this, _, _| {
         with_kind(this, Kind::is_mouse, |e, _| obj_or_null(&e.related))
     });
+    // Legacy aliases: the element the pointer comes from and goes to.
+    getter(b, "fromElement", |this, _, _| {
+        with_kind(this, Kind::is_mouse, |e, st| {
+            obj_or_null(if leaves(&st.ty) {
+                &e.target
+            } else {
+                &e.related
+            })
+        })
+    });
+    getter(b, "toElement", |this, _, _| {
+        with_kind(this, Kind::is_mouse, |e, st| {
+            obj_or_null(if leaves(&st.ty) {
+                &e.related
+            } else {
+                &e.target
+            })
+        })
+    });
+    mouse_num!(b, "layerX", offset_x);
+    mouse_num!(b, "layerY", offset_y);
     method(b, "initMouseEvent", 1, |this, args, ctx| {
         let init = legacy_init(args, ctx)?;
         let view = legacy_view(args.get(3), ctx)?;
@@ -1237,6 +1375,14 @@ fn mouse_event_members(b: &mut ConstructorBuilder<'_>) {
     });
 }
 
+/// Whether the pointer leaves the target of a mouse event of this type.
+fn leaves(ty: &str) -> bool {
+    matches!(
+        ty,
+        "mouseout" | "mouseleave" | "pointerout" | "pointerleave"
+    )
+}
+
 fn modifier_method(b: &mut ConstructorBuilder<'_>) {
     method(b, "getModifierState", 1, |this, args, ctx| {
         let key = args
@@ -1256,6 +1402,13 @@ fn modifier_method(b: &mut ConstructorBuilder<'_>) {
     });
 }
 fn pointer_event_members(b: &mut ConstructorBuilder<'_>) {
+    // The host sends every move on its own: there is nothing coalesced or predicted.
+    for name in ["getCoalescedEvents", "getPredictedEvents"] {
+        method(b, name, 0, |this, _, ctx| {
+            with_kind(this, |k| k == Kind::Pointer, |_, _| JsValue::null())?;
+            Ok(boa_engine::object::builtins::JsArray::new(ctx)?.into())
+        });
+    }
     getter(b, "height", |this, _, _| {
         with_kind(
             this,
@@ -1327,6 +1480,17 @@ fn pointer_event_members(b: &mut ConstructorBuilder<'_>) {
         )
     });
 }
+fn wheel_delta(this: &JsValue, delta: fn(&EvState) -> f64) -> JsResult<JsValue> {
+    with_kind(
+        this,
+        |k| k == Kind::Wheel,
+        |_, s| {
+            let scale = if s.delta_mode == 0 { -1.2 } else { -40. };
+            ((delta(s) * scale).round() as i32).into()
+        },
+    )
+}
+
 fn wheel_event_members(b: &mut ConstructorBuilder<'_>) {
     for (name, v) in [
         ("DOM_DELTA_PIXEL", 0),
@@ -1336,6 +1500,22 @@ fn wheel_event_members(b: &mut ConstructorBuilder<'_>) {
         b.static_property(JsString::from(name), v, Attribute::ENUMERABLE);
         b.property(JsString::from(name), v, Attribute::ENUMERABLE);
     }
+    // Legacy: the opposite sign, and 120 for one notch of a wheel (which scrolls 100 px here).
+    getter(b, "wheelDelta", |this, _, _| {
+        wheel_delta(this, |s| {
+            if s.delta_y == 0. {
+                s.delta_x
+            } else {
+                s.delta_y
+            }
+        })
+    });
+    getter(b, "wheelDeltaX", |this, _, _| {
+        wheel_delta(this, |s| s.delta_x)
+    });
+    getter(b, "wheelDeltaY", |this, _, _| {
+        wheel_delta(this, |s| s.delta_y)
+    });
     getter(b, "deltaMode", |this, _, _| {
         with_kind(
             this,
@@ -1390,13 +1570,6 @@ fn keyboard_event_members(b: &mut ConstructorBuilder<'_>) {
     });
     getter(b, "keyCode", |this, _, _| {
         with_kind(this, |k| k == Kind::Keyboard, |_, s| s.key_code.into())
-    });
-    getter(b, "which", |this, _, _| {
-        with_kind(
-            this,
-            |k| k == Kind::Keyboard,
-            |_, s| s.char_code.max(s.key_code).into(),
-        )
     });
     getter(b, "charCode", |this, _, _| {
         with_kind(this, |k| k == Kind::Keyboard, |_, s| s.char_code.into())
@@ -1647,7 +1820,31 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<EventProtos> {
         Some((&event_c, &event_p)),
         animation_event_members,
     )?;
+    let mut records = HashMap::new();
+    for record in RECORDS {
+        let ctor = NativeFunction::from_copy_closure(move |nt, args, ctx| {
+            construct_record(record, nt, args, ctx)
+        });
+        let parent = Some((&event_c, &event_p));
+        let (_, proto) = define(ctx, record.0, ctor, 1, parent, |_| {})?;
+        if !record.1.is_empty() {
+            records.insert(record.1, proto);
+        }
+    }
+    // `beforeunload` has an interface without a constructor; its `returnValue` is `Event`'s.
+    let illegal_ctor =
+        NativeFunction::from_fn_ptr(|_, _, _| Err(type_error("Illegal constructor")));
+    let (_, unload_p) = define(
+        ctx,
+        "BeforeUnloadEvent",
+        illegal_ctor,
+        0,
+        Some((&event_c, &event_p)),
+        |_| {},
+    )?;
+    records.insert("beforeunload", unload_p);
     Ok(EventProtos {
+        records,
         event: event_p,
         custom: custom_p,
         error: error_p,

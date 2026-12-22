@@ -70,7 +70,7 @@ fn get_html(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
 /// Convert before borrowing the document. Only the two attribute setters use
 /// Web IDL's LegacyNullToEmptyString. A Trusted Types sink (`sink`, the name the default policy
 /// and the reports see) checks the value first ([`super::trusted::compliant`]).
-fn markup(
+pub(super) fn markup(
     shared: &Shared,
     value: &JsValue,
     setter: bool,
@@ -371,6 +371,13 @@ pub(super) fn contextual_fragment(
         fragment
     };
     super::wrap(&shared, fragment)
+}
+
+/// Replaces the children of the element with trusted markup of the bindings' own.
+pub(super) fn replace_children(this: &JsValue, html: &str) -> JsResult<JsValue> {
+    let (id, shared) = this_target(this)?;
+    replace(&shared, id, Change::Inner, html, None, false)?;
+    Ok(JsValue::undefined())
 }
 
 fn set_html(

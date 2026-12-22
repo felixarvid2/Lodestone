@@ -61,8 +61,11 @@
         deleteProperty(t,k){return index(k)?+k>=run(t,"length"):removeKey(t,k)},
         preventExtensions(){return false},
         get(t,k,r){
-            if (k===iterator || k!=="constructor" && has(api,k)) return fallback(api,k,r);
-            if (typeof k!=="string" || k==="constructor")return fallback(t,k,r);
+            // Not `has(api,k)`: a symbol a page put on Object.prototype comes after the
+            // prototype's own (`Symbol.toStringTag`).
+            if (typeof k!=="string")return fallback(k===iterator?api:t,k,r);
+            if (k==="constructor")return fallback(t,k,r);
+            if (has(api,k)) return fallback(api,k,r);
             if (index(k))return run(r,"item",k)||undefined;
             return run(r,"get",cssName(k));
         },

@@ -1902,7 +1902,7 @@ fn legacy_events_are_created_uninitialized_and_dispatched_after_their_init() {
             &mut c,
             "var made = [['Event', Event], ['hTmLeVeNtS', Event], ['events', Event], ['CustomEvent', CustomEvent], \
               ['UIEvents', UIEvent], ['MouseEvents', MouseEvent], ['KeyboardEvent', KeyboardEvent], \
-              ['FocusEvent', FocusEvent], ['HashChangeEvent', Event]]; \
+              ['FocusEvent', FocusEvent], ['HashChangeEvent', HashChangeEvent]]; \
              made.every(([name, C]) => { \
                  const e = document.createEvent(name); \
                  return Object.getPrototypeOf(e) === C.prototype && e.type === '' && !e.bubbles && !e.isTrusted; \

@@ -192,7 +192,7 @@ fn local_active(a: &Access) -> bool {
         .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
 }
 /// (transient, sticky) activation of this context's window. No handler means none.
-fn activation(ctx: &Context) -> (bool, bool) {
+pub(super) fn activation(ctx: &Context) -> (bool, bool) {
     let Some(a) = ctx.get_data::<Access>() else {
         return (false, false);
     };

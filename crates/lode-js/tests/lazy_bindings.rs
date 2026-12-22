@@ -111,7 +111,7 @@ fn text(c: &mut Page, src: &str) -> String {
 /// Own property names, in order, of the global object and of the prototype of every global
 /// constructor reachable through a data property, without reading any accessor.
 const NAMES: &str = r#"(() => {
-    const lazy = ["Animation","KeyframeEffect","AnimationEffect","CSSAnimation","CSSTransition","AnimationTimeline","DocumentTimeline","AnimationPlaybackEvent","HTMLOptionsCollection","RadioNodeList","HTMLFormControlsCollection","Option",
+    const lazy = ["BarProp","External","webkitURL","WebKitMutationObserver","Animation","KeyframeEffect","AnimationEffect","CSSAnimation","CSSTransition","AnimationTimeline","DocumentTimeline","AnimationPlaybackEvent","HTMLOptionsCollection","RadioNodeList","HTMLFormControlsCollection","Option",
         "DOMTokenList","DOMStringMap","Image","Audio","MediaError","TimeRanges","DOMImplementation","XMLSerializer","ValidityState","CompositionEvent","SubmitEvent","ToggleEvent","CommandEvent","PromiseRejectionEvent", "Touch","TouchList","TouchEvent",
         "DragEvent","ClipboardEvent","DataTransfer","DataTransferItem","DataTransferItemList",
         "FileList","Notification",
@@ -211,6 +211,7 @@ fn shapes(c: &mut Page) -> Vec<String> {
 fn touch(c: &mut Page) {
     for src in [
         "typeof DOMTokenList",
+        "typeof BarProp",
         "typeof Image",
         "typeof Audio",
         "typeof document.createElement('table').rows",

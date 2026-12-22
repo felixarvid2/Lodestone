@@ -688,7 +688,8 @@ fn doctype_quirks(
 
 /// The host's callback for a finished `script` element (see `parse_document_with_script_hook`).
 /// The position is where the script's text starts (`None` for a module preload link).
-pub(crate) type ScriptHook<'a> = dyn FnMut(&mut Document, NodeId, Option<crate::ScriptStart>) + 'a;
+pub(crate) type ScriptHook<'a> =
+    dyn FnMut(&mut Document, NodeId, Option<crate::ScriptStart>) -> Option<String> + 'a;
 
 #[derive(Debug)]
 pub(crate) struct TreeBuilder {
@@ -900,7 +901,9 @@ impl TreeBuilder {
             .chain([script])
             .filter(|&id| self.doc.pin(id))
             .collect();
-        hook(&mut self.doc, script, start);
+        if let Some(text) = hook(&mut self.doc, script, start) {
+            self.tok.insert(&text);
+        }
         for id in held {
             self.doc.unpin(id);
         }

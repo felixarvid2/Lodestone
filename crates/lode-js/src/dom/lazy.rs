@@ -96,6 +96,7 @@ static BINDINGS: &[&Binding] = &[
     &super::aria::BINDING,
     &super::markup::xml::BINDING,
     &super::layers::BINDING,
+    &super::legacy::BINDING,
     &super::navigation::BINDING,
     &super::reporting::BINDING,
     &super::touch::BINDING,

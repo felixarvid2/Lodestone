@@ -300,6 +300,8 @@ pub(crate) struct ScriptHost {
     /// trusted source under Trusted Types (`ScriptHost::trusted_parsed`).
     /// With it, where the parser saw the script's text start in the document's source.
     parsed_sources: std::collections::HashMap<NodeId, (ScriptSource, Option<ScriptStart>)>,
+    /// See [`ScriptHost::take_written`].
+    written: Option<String>,
     pub(crate) observed_csp: Csp,
     /// Changes whenever `observed_csp` does (see `csp::InForce`).
     pub(crate) observed_version: u64,
@@ -482,6 +484,7 @@ impl ScriptHost {
             observed_version: 0,
             header_csp,
             parsed_sources: Default::default(),
+            written: None,
             scripts: 0,
             bytes: 0,
             spent: Duration::ZERO,
@@ -559,8 +562,21 @@ impl ScriptHost {
         // Before any other script can run (an async one, below): what the parser made.
         self.note_parsed(doc, script, start);
         self.run_async(doc, Duration::from_millis(4));
+        // Only the parser's own script has an insertion point to write at.
+        if let Some(el) = self.el.as_mut() {
+            el.js_mut().open_insertion_point();
+        }
         self.prepare(doc, script, None);
+        self.written = self
+            .el
+            .as_mut()
+            .and_then(|el| el.js_mut().close_insertion_point());
         self.schedule_inserted(doc);
+    }
+
+    /// What the last script the parser finished wrote with `document.write()`.
+    pub(crate) fn take_written(&mut self) -> Option<String> {
+        self.written.take()
     }
 
     fn prepare(&mut self, doc: &mut Document, script: NodeId, inserted: Option<bool>) {

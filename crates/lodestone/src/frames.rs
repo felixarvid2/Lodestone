@@ -4027,7 +4027,10 @@ impl FrameDoc {
                         scripting: true,
                         ..Default::default()
                     },
-                    &mut |_, node, start| parsed_scripts.push((node, start)),
+                    &mut |_, node, start| {
+                        parsed_scripts.push((node, start));
+                        None
+                    },
                 )
                 .document
             }

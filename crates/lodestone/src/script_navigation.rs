@@ -5,15 +5,18 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use lode_dom::NodeId;
+use lode_dom::{Document, NodeId};
 use lode_js::dom::{
     HostEvent, HostTarget,
-    navigation::{Edit, Navigation, Position, Request},
+    navigation::{Edit, Follow, Navigation, Position, Request},
 };
 
 use crate::{
     HistoryEntry, NavTarget, NavigationCause, NavigationId, Source, Url, View, ViewEvent,
-    base_url::document_base, referrer::NavReferrer, submit,
+    base_url::document_base,
+    pointer::{self, Link},
+    referrer::NavReferrer,
+    submit,
 };
 
 // HTML's URL rewrite rules. Comparing only the origin would also let a page
@@ -35,9 +38,22 @@ pub(crate) fn can_rewrite(old: &Url, new: &Url) -> bool {
 }
 
 enum Action {
-    Load { entry: HistoryEntry, replace: bool },
+    Load {
+        entry: HistoryEntry,
+        replace: bool,
+    },
     Traverse(i32),
-    Submit { form: NodeId, plan: submit::Plan },
+    Submit {
+        form: NodeId,
+        plan: submit::Plan,
+    },
+    Follow {
+        link: Link,
+        /// The page may open a new view (transient user activation).
+        activated: bool,
+        /// `window.open()`: a name no frame has is a new view, not this one.
+        open: bool,
+    },
 }
 
 pub(crate) struct ScriptNavigation {
@@ -45,6 +61,34 @@ pub(crate) struct ScriptNavigation {
     pending: Rc<RefCell<Option<Action>>>,
     // Parsing and the initial load event precede the host's history commit.
     active: bool,
+}
+
+/// The link a script follows, with its attributes as they are now: the page can remove it before
+/// the navigation runs.
+fn link(doc: &Document, source: &Url, follow: Follow, policy: lode_net::ReferrerPolicy) -> Link {
+    let Follow {
+        node, url, target, ..
+    } = follow;
+    match node {
+        Some(node) => Link {
+            target: pointer::link_target(doc, node),
+            // The page's origin is that of its URL, unless it is opaque: then nothing is.
+            download: pointer::download_hint(doc, node, &url, |url| {
+                lode_net::Origin::of(source).same_origin(&lode_net::Origin::of(url))
+            }),
+            referrer: crate::referrer::navigation_referrer(doc, node, source, policy),
+            url,
+        },
+        None => Link {
+            url,
+            target,
+            download: None,
+            referrer: Some(Box::new(NavReferrer {
+                source: source.clone(),
+                policy,
+            })),
+        },
+    }
 }
 
 impl ScriptNavigation {
@@ -89,6 +133,11 @@ impl ScriptNavigation {
                         Action::Load { entry, replace }
                     }
                     Request::Traverse(delta) => Action::Traverse(delta),
+                    Request::Follow(follow) => Action::Follow {
+                        activated: follow.activated,
+                        open: follow.node.is_none(),
+                        link: link(doc, source, follow, policy()),
+                    },
                     Request::Submit {
                         form,
                         submitter,
@@ -342,6 +391,14 @@ impl View {
             .is_some_and(|nav| nav.pending.borrow().is_some())
     }
 
+    /// Whether `window.open(url, target)` is a new view: `_blank`, or a name no frame has.
+    fn opens_view(&self, target: &str) -> bool {
+        !["", "_self", "_parent", "_top"]
+            .iter()
+            .any(|k| target.eq_ignore_ascii_case(k))
+            && self.named_frame(target).is_none()
+    }
+
     pub(crate) fn run_script_request(&mut self) {
         let Some(action) = self
             .script_navigation()
@@ -371,6 +428,24 @@ impl View {
                 }
             }
             Action::Submit { form, plan } => self.apply_form_plan(form, plan),
+            Action::Follow {
+                mut link,
+                activated,
+                open,
+            } => {
+                let target = link.target.as_deref().unwrap_or("");
+                if open && self.opens_view(target) {
+                    link.target = Some("_blank".into());
+                }
+                let blank = link
+                    .target
+                    .as_deref()
+                    .is_some_and(|t| t.eq_ignore_ascii_case("_blank"));
+                // A script opens a new view only for the user.
+                if !blank || activated {
+                    self.follow_link(link, false, NavigationCause::Script);
+                }
+            }
         }
     }
 }

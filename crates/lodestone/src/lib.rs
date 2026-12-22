@@ -80,6 +80,7 @@ mod frames;
 pub use frames::remote::RemoteFrame;
 mod image_document;
 mod images;
+mod inner_text;
 mod interaction;
 mod keyboard;
 mod pointer;
@@ -4440,6 +4441,7 @@ impl View {
                     },
                     &mut |doc, node, start| {
                         host.guarded(doc, |host, doc| host.script_ended(doc, node, start));
+                        host.take_written()
                     },
                 );
                 host.guarded(&mut parsed.document, |host, doc| host.finish(doc));

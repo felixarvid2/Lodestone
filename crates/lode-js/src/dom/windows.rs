@@ -281,7 +281,7 @@ fn post_message(target: WindowId, args: &[JsValue], ctx: &mut Context) -> JsResu
 /// Defines an accessor on the global object. A `replaceable` one (WebIDL `[Replaceable]`:
 /// `parent`, `frames`, `length`) becomes a plain data property when script assigns to it, so
 /// that `var frames = 0` in a page script works as in a browser; `top` ignores assignments.
-fn global_getter(
+pub(super) fn global_getter(
     ctx: &mut Context,
     name: &'static str,
     replaceable: bool,
@@ -408,6 +408,11 @@ pub(super) fn iframe_members(b: &mut Builder<'_>) {
         |this, _, _| iframe_attribute(this, "srcdoc"),
         |this, args, ctx| set_iframe_attribute(this, "srcdoc", args, ctx),
     );
+    // A document of another context is never reachable, as for a cross-origin frame.
+    getter(b, "contentDocument", |this, _, _| {
+        super::this_element(this)?;
+        Ok(JsValue::null())
+    });
     getter(b, "contentWindow", |this, _, ctx| {
         let (id, s) = super::this_element(this)?;
         let Some(host) = host_of(&s) else {

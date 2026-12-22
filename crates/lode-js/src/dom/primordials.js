@@ -17,7 +17,7 @@
         setPrototypeOf: O.setPrototypeOf,
         keys: O.keys,
         freeze: O.freeze,
-        isFrozen: O.isFrozen,
+        isFrozen: O.isFrozen, isExtensible: O.isExtensible,
         hasOwn: O.hasOwn,
         reflectGet: R.get,
         reflectSet: R.set,

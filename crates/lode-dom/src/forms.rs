@@ -51,6 +51,8 @@ struct SelectionAnchor {
 pub struct FormState {
     values: HashMap<NodeId, String>,
     checked: HashMap<NodeId, bool>,
+    /// The checkboxes whose `indeterminate` a script set.
+    indeterminate: std::collections::HashSet<NodeId>,
     // An empty vector is an explicit empty selection, distinct from the HTML default.
     selected: HashMap<NodeId, Vec<NodeId>>,
     // The anchor (where a Shift range starts) and cursor (the keyboard position) of a
@@ -71,6 +73,7 @@ impl FormState {
         self.files.retain(|k| !gone.contains(k));
         self.values.retain(|k, _| !gone.contains(k));
         self.checked.retain(|k, _| !gone.contains(k));
+        self.indeterminate.retain(|k| !gone.contains(k));
         self.selected.retain(|k, v| {
             let empty = v.is_empty();
             v.retain(|node| !gone.contains(node));
@@ -105,6 +108,9 @@ impl Document {
         }
         if let Some(checked) = self.form.checked.remove(&old) {
             dest.form.checked.insert(new, checked);
+        }
+        if self.form.indeterminate.remove(&old) {
+            dest.form.indeterminate.insert(new);
         }
         if let Some(caret) = self.form.carets.remove(&old) {
             dest.form.carets.insert(new, caret);
@@ -240,6 +246,25 @@ impl Document {
         }
         self.write_checked(node, checked);
         true
+    }
+
+    /// `HTMLInputElement.indeterminate`: a look of a checkbox that only script sets.
+    pub fn input_indeterminate(&self, node: NodeId) -> bool {
+        self.form.indeterminate.contains(&node)
+    }
+
+    pub fn set_input_indeterminate(&mut self, node: NodeId, on: bool) {
+        let changed = if on {
+            self.form.indeterminate.insert(node)
+        } else {
+            self.form.indeterminate.remove(&node)
+        };
+        if changed {
+            self.record(Mutation::Attribute {
+                node,
+                name: "checked".to_owned(),
+            });
+        }
     }
 
     fn write_checked(&mut self, node: NodeId, checked: bool) {
@@ -1118,8 +1143,8 @@ pub fn is_submit_button(d: &ElementData) -> bool {
     }
 }
 
-/// `:indeterminate`: a radio button whose group has no checked member, or a `progress` without
-/// a usable `value` ([`progress_fraction`]). (A checkbox's `indeterminate` is a script property and never set here.) The group
+/// `:indeterminate`: a checkbox whose `indeterminate` a script set, a radio button whose group has
+/// no checked member, or a `progress` without a usable `value` ([`progress_fraction`]). The group
 /// is the radios with the same non-empty `name` under the same form (or the same tree root); a
 /// radio without a name is a group of its own.
 pub fn is_indeterminate(doc: &Document, node: NodeId) -> bool {
@@ -1131,6 +1156,9 @@ pub fn is_indeterminate(doc: &Document, node: NodeId) -> bool {
     }
     if d.name == "progress" {
         return progress_fraction(doc, node).is_none();
+    }
+    if input_type(d) == Some(InputType::Checkbox) {
+        return doc.input_indeterminate(node);
     }
     if input_type(d) != Some(InputType::Radio) || checkedness(doc, node) {
         return false;

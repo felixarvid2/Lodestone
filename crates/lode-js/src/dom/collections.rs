@@ -111,6 +111,10 @@ pub(super) enum HtmlList {
     Selected,
     DataList,
     Anchors,
+    /// The listed elements of a `fieldset`.
+    Fieldset,
+    /// The `area` elements of a `map`.
+    Areas,
 }
 impl HtmlList {
     pub(super) fn ids(&self, d: &Document, root: NodeId) -> Vec<NodeId> {
@@ -119,6 +123,18 @@ impl HtmlList {
         match self {
             Self::Options => lode_dom::forms::options(d, root),
             Self::Labels => super::forms::labels(d, root),
+            Self::Areas => d.descendants(root).filter(|&n| is(n, "area")).collect(),
+            Self::Fieldset => d
+                .descendants(root)
+                .filter(|&n| {
+                    n != root
+                        && [
+                            "button", "fieldset", "input", "object", "output", "select", "textarea",
+                        ]
+                        .iter()
+                        .any(|t| is(n, t))
+                })
+                .collect(),
             Self::Section => children("tr"),
             Self::Bodies => children("tbody"),
             Self::Cells => d
