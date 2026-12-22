@@ -728,6 +728,46 @@ impl ScriptHost {
         Some((document, base))
     }
 
+    /// Requests the module scripts among `scripts` (elements of `ahead`, see `preload::Scan`) for
+    /// the document at `document`, which is about to be parsed, each under the policy at its place.
+    pub(crate) fn preload_modules(
+        &mut self,
+        ahead: &Document,
+        document: &lode_net::Url,
+        scripts: &[(NodeId, std::sync::Arc<lode_net::Csp>)],
+    ) {
+        let base = crate::base_url::document_base(ahead, document);
+        let Some(modules) = self.modules.as_mut().filter(|m| m.has_network()) else {
+            return;
+        };
+        for &(id, ref csp) in scripts {
+            let Some(el) = ahead.element(id) else {
+                continue;
+            };
+            let link = el.name == "link";
+            let source = match link {
+                true => el.attr("href").filter(|_| {
+                    let rel = el.attr("rel").unwrap_or("");
+                    let mut rel = rel.split_ascii_whitespace();
+                    rel.any(|t| t.eq_ignore_ascii_case("modulepreload"))
+                        && ["as", "type", "media"]
+                            .iter()
+                            .all(|a| el.attr(a).is_none_or(|v| v.is_empty() || v == "script"))
+                }),
+                false if classify(ahead, id) == Kind::Module(None) => el.attr("src"),
+                false => None,
+            };
+            if let Some(source) = source.map(str::trim).filter(|s| !s.is_empty())
+                && let Ok(url) = base.join(source)
+                && let Some(hashes) =
+                    crate::script_integrity::parse(el.attr("integrity").unwrap_or(""))
+                && let Some(options) = modules.options(ahead, id, document, csp)
+            {
+                modules.look_ahead(url, options, hashes);
+            }
+        }
+    }
+
     /// Starts the graph of a module script. Parser-inserted ones without `async` are deferred;
     /// the others run as soon as their graph is there. `start` is where the text of a
     /// parser-inserted inline module starts in the document's source.
@@ -893,7 +933,11 @@ impl ScriptHost {
                 muted,
                 url,
                 timing,
+                prepared,
             } => {
+                if let (Some(prepared), Some(modules)) = (prepared, &self.modules) {
+                    prepared.keep(&modules.partition);
+                }
                 if let Some(timing) = timing
                     && let Some(base) = self.url()
                     && let Some(src) = doc.element(id).and_then(|e| e.attr("src"))
@@ -1290,6 +1334,9 @@ impl ScriptHost {
             el.js_mut().set_user_agent(lode_net::DEFAULT_USER_AGENT);
             el.configure_view(self.hidden, self.max_touch);
             el.js_mut().set_online(self.online);
+            if let Some(modules) = &self.modules {
+                el.js_mut().set_code_partition(modules.partition.clone());
+            }
             el.js_mut()
                 .set_lifecycle(self.window_name.clone(), self.modified);
             if let Some(windows) = self.windows.clone() {

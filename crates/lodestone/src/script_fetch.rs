@@ -30,7 +30,7 @@ use lode_net::{CancelToken, Csp, Destination, Method, Origin, ReferrerPolicy, Re
 
 use crate::{
     ResourceDecision, ResourcePolicy, ResourceRequest,
-    net::{POOL_RETRY_DELAY, ScriptNet, SubmitError, WakeHub, WorkerPool},
+    net::{POOL_RETRY_DELAY, Place, ScriptNet, SubmitError, WakeHub, WorkerPool},
     referrer,
 };
 
@@ -338,7 +338,8 @@ impl ScriptFetch {
         });
         let (client, req) = (item.client.clone(), item.req.clone());
         let (source, csp, preflight) = (item.source.clone(), item.csp.clone(), item.preflight);
-        let submitted = self.pool.try_submit(Box::new(move || {
+        let place = Place::at(&req.url);
+        let job = Box::new(move || {
             let result = catch_unwind(AssertUnwindSafe(|| {
                 client.fetch(req, &source, &csp, &cancel, preflight, notify)
             }))
@@ -351,7 +352,8 @@ impl ScriptFetch {
             if !cancel.is_cancelled() && tx.send(completion).is_ok() {
                 hub.wake()
             }
-        }));
+        });
+        let submitted = self.pool.try_submit(place, job);
         match submitted {
             Ok(()) => {}
             Err(SubmitError::Busy) => return Some(item),

@@ -2,8 +2,8 @@
 //!
 //! The parser stops at every classic script until it has arrived and run, so without help the
 //! scripts of a page arrive one after the other and its style sheets after them all. [`Scan`]
-//! reads the source once ahead, without running anything, and the scripts and style sheets it
-//! finds are requested together. That changes when a request is made, not what it may do: the
+//! runs the source through the tokenizer alone, and the scripts (modules too), the style sheets
+//! and the first images it finds are requested together. That changes when a request is made, not what it may do: the
 //! same policy checks run, under the policy that the whole source declares, and nothing of the
 //! scan is used but the answers. An element that turns out to ask for something else (a script
 //! wrote a `<base>`, say) makes its own request.
@@ -17,7 +17,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use lode_css::Stylesheet;
-use lode_dom::{Document, NodeId};
+use lode_dom::{Attribute, Document, NodeId};
+use lode_html::{TextState, Token, Tokenizer};
 use lode_net::{Csp, Fetcher, ReferrerPolicy};
 use url::Url;
 
@@ -26,12 +27,21 @@ use crate::{Encoding, ResourcePolicy, base_url, csp, referrer, script};
 
 /// The largest source that is read ahead; the time is linear in it.
 const MAX_SCAN_BYTES: usize = 8 << 20;
+/// Most elements that are looked at. A page with more finds the rest as it is parsed.
+const MAX_ELEMENTS: usize = 1024;
+/// Most images among them: those at the top of the page.
+const MAX_IMAGES: usize = 24;
+const CSP: &str = "content-security-policy";
 
 /// What the source of a page names.
 pub(crate) struct Scan {
+    /// Only the elements that matter here (see [`read`]).
     pub(crate) document: Document,
-    /// The classic scripts with a `src`, in order.
-    pub(crate) scripts: Vec<NodeId>,
+    /// The classic scripts with a `src`, in order, and the policy at each: a `<meta>` policy
+    /// after a script does not apply to it.
+    pub(crate) scripts: Vec<(NodeId, Arc<Csp>)>,
+    /// The other scripts with a `src`, and the `modulepreload` links.
+    pub(crate) modules: Vec<(NodeId, Arc<Csp>)>,
     pub(crate) links: Vec<NodeId>,
     /// The header's policies and those of the source.
     pub(crate) csp: Arc<Csp>,
@@ -48,40 +58,144 @@ impl Scan {
         if !scripts {
             return None;
         }
-        let document = lode_html::parse_with_options(
-            html,
-            lode_html::ParserOptions {
-                scripting: true,
-                ..Default::default()
-            },
-        );
-        let (mut scripts, mut links) = (Vec::new(), Vec::new());
+        let document = read(html);
+        let mut csp = Arc::new(header.clone());
+        let (mut scripts, mut modules, mut links) = (Vec::new(), Vec::new(), Vec::new());
         for node in document.descendants(document.root()) {
             let Some(el) = document.element(node) else {
                 continue;
             };
-            let list = match el.name.as_str() {
-                "script" if el.attr("src").is_some() => &mut scripts,
-                "link" => &mut links,
-                _ => continue,
-            };
-            if !document.in_template_contents(node) {
-                list.push(node);
+            match el.name.as_str() {
+                "script" if script::is_external_classic(&document, node) => {
+                    scripts.push((node, csp.clone()));
+                }
+                "script" => modules.push((node, csp.clone())),
+                "link" => {
+                    modules.push((node, csp.clone()));
+                    links.push(node);
+                }
+                "meta" => {
+                    if let Some(policy) = csp::meta_policy(&document, node) {
+                        Arc::make_mut(&mut csp).extend(Csp::parse_meta(policy));
+                    }
+                }
+                _ => {}
             }
         }
-        scripts.retain(|&node| script::is_external_classic(&document, node));
         Some(Scan {
-            csp: Arc::new(csp::document_csp(&document, header.clone())),
+            csp,
             document,
             scripts,
+            modules,
             links,
         })
     }
 }
 
+fn is(attrs: &[(String, String)], name: &str, value: &str) -> bool {
+    let value_of = |(n, v): &(String, String)| {
+        n == name
+            && v.split_ascii_whitespace()
+                .any(|t| t.eq_ignore_ascii_case(value))
+    };
+    attrs.iter().any(value_of)
+}
+
+/// Whether a loader or a URL depends on the element.
+fn matters(name: &str, attrs: &[(String, String)]) -> bool {
+    let has = |name: &str| attrs.iter().any(|(n, _)| n == name);
+    match name {
+        "base" => has("href"),
+        "meta" => is(attrs, "name", "referrer") || is(attrs, "http-equiv", CSP),
+        "script" => has("src"),
+        "img" => (has("src") || has("srcset")) && !is(attrs, "loading", "lazy"),
+        "link" => {
+            let rels = ["stylesheet", "modulepreload", "preload"];
+            has("href") && rels.iter().any(|rel| is(attrs, "rel", rel))
+        }
+        _ => false,
+    }
+}
+
+/// The elements of `html`, a page with scripting, that name what it loads or say how, as children
+/// of a `<head>`: the loaders read them as they read the real ones. Nothing is seen inside
+/// `<template>`, `<noscript>`, `<svg>` and `<math>`. An image of a `<picture>` is left out: its
+/// sources are more than the element.
+fn read(html: &str) -> Document {
+    let mut found = Document::new();
+    let html_element = found.create_element("html", Vec::new());
+    let head = found.create_element("head", Vec::new());
+    let root = found.root();
+    if found.append_child(root, html_element).is_err()
+        || found.append_child(html_element, head).is_err()
+    {
+        return found;
+    }
+    let mut tokens = Tokenizer::new(html);
+    let mut left = MAX_ELEMENTS;
+    let mut images = MAX_IMAGES;
+    let mut picture = false;
+    // How deep the scan is in elements whose contents are not the page's.
+    let (mut templates, mut foreign) = (0usize, 0usize);
+    while left > 0 {
+        match tokens.next_token() {
+            Token::StartTag {
+                name,
+                attrs,
+                self_closing,
+            } => {
+                match name.as_str() {
+                    "template" => templates += 1,
+                    "svg" | "math" if !self_closing => foreign += 1,
+                    "plaintext" => break,
+                    "picture" => picture = true,
+                    _ => {}
+                }
+                if foreign > 0 {
+                    continue;
+                }
+                tokens.set_state(match name.as_str() {
+                    "title" | "textarea" => TextState::Rcdata,
+                    "style" | "xmp" | "iframe" | "noembed" | "noframes" | "noscript" => {
+                        TextState::Rawtext
+                    }
+                    "script" => TextState::Script,
+                    _ => TextState::Data,
+                });
+                if templates == 0
+                    && matters(&name, &attrs)
+                    && (name != "img" || (!picture && images > 0))
+                {
+                    images -= usize::from(name == "img");
+                    let attrs = attrs
+                        .into_iter()
+                        .map(|(name, value)| Attribute::new(&name, value))
+                        .collect();
+                    let element = found.create_element(&name, attrs);
+                    if found.append_child(head, element).is_err() {
+                        break;
+                    }
+                    left -= 1;
+                }
+            }
+            Token::EndTag { name } => match name.as_str() {
+                "template" => templates = templates.saturating_sub(1),
+                "svg" | "math" => foreign = foreign.saturating_sub(1),
+                "picture" => picture = false,
+                _ => {}
+            },
+            Token::Eof => break,
+            _ => {}
+        }
+    }
+    found
+}
+
 /// The style sheets of a page that is being parsed.
 pub(crate) struct ParseSheets {
     pub(crate) cache: SheetCache,
+    /// The images that were requested ahead.
+    pub(crate) images: Option<crate::images::PageImages>,
     pub(crate) url: Url,
     pub(crate) allow_file: bool,
     pub(crate) fetcher: Option<Arc<dyn Fetcher>>,
@@ -188,4 +302,70 @@ fn fingerprint(doc: &Document) -> u64 {
     doc.registered_properties().hash(&mut hash);
     doc.shadow_sheets_in_use().hash(&mut hash);
     hash.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn found(html: &str) -> Vec<String> {
+        let doc = read(html);
+        doc.descendants(doc.root())
+            .filter_map(|n| doc.element(n))
+            .filter(|e| e.name != "html" && e.name != "head")
+            .map(|e| {
+                let value = ["src", "href", "content"].iter().find_map(|a| e.attr(a));
+                format!("{} {}", e.name, value.unwrap_or(""))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn it_finds_what_the_loaders_load() {
+        let html = "<!doctype html><base href=/b/><meta name=referrer content=origin>\
+            <link rel='preload stylesheet' href=a.css><link rel=icon href=i.png>\
+            <link rel=modulepreload href=m.js><script>var s = '<script src=no.js>'</script>\
+            <script src='x.js?a=1&amp;b=2' async></script><style>a{}</style><p>text<img src=p.png>\
+            <img src=lazy.png loading=lazy><picture><source srcset=s.png><img src=q.png></picture>\
+            <SCRIPT SRC=y.js type=module></SCRIPT>";
+        assert_eq!(
+            found(html),
+            [
+                "base /b/",
+                "meta origin",
+                "link a.css",
+                "link m.js",
+                "script x.js?a=1&b=2",
+                "img p.png",
+                "script y.js"
+            ]
+        );
+    }
+
+    #[test]
+    fn it_skips_what_is_not_in_the_page() {
+        let html = "<!-- <script src=1.js></script> --><noscript><link rel=stylesheet href=2.css>\
+            </noscript><template><script src=3.js></script><template></template>\
+            <script src=4.js></script></template><textarea><script src=5.js></script></textarea>\
+            <svg><title><script src=6.js></script></title></svg><script src=7.js></script>\
+            <iframe><script src=8.js></script></iframe><script src=9.js></script>";
+        assert_eq!(found(html), ["script 7.js", "script 9.js"]);
+    }
+
+    #[test]
+    fn a_policy_counts_from_its_place_on() {
+        let html = "<script src=1.js></script>\
+            <meta http-equiv=Content-Security-Policy content=\"script-src 'none'\">\
+            <script src=2.js></script>";
+        let scan = Scan::new(html, &Csp::default()).unwrap();
+        let policies: Vec<_> = scan.scripts.iter().map(|(_, csp)| &**csp).collect();
+        assert_eq!(policies, [&Csp::default(), &*scan.csp]);
+        assert_ne!(*scan.csp, Csp::default());
+    }
+
+    #[test]
+    fn it_has_a_limit() {
+        let many = "<script src=1.js></script>".repeat(MAX_ELEMENTS + 5);
+        assert_eq!(found(&many).len(), MAX_ELEMENTS);
+    }
 }

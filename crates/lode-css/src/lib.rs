@@ -30,7 +30,7 @@ mod computed_value;
 mod inline_style;
 mod rule_text;
 pub use inline_style::InlineStyle;
-pub use known_sheets::KnownSheets;
+pub use known_sheets::{KnownSheets, ParsedSheet, SheetContext};
 pub use rule_text::{RuleText, page_parts, split_rule_text};
 mod attr;
 mod container;
@@ -5354,6 +5354,19 @@ impl StyledDocument {
         let all = std::mem::replace(&mut self.restyled_all, false);
         (std::mem::take(&mut self.restyled), all)
     }
+    /// Makes these the document's first styles for CSS transitions: no element has a before-change
+    /// style, and all of them are looked at (see [`crate::Transitions::after_style`]).
+    pub fn count_as_first(&mut self) {
+        self.before_change.clear();
+        self.pseudo_before_change.clear();
+        self.prior.clear();
+        self.prior_pseudo.clear();
+        self.pseudo_hidden.clear();
+        self.shown.clear();
+        self.restyled.clear();
+        self.restyled_all = true;
+    }
+
     pub(crate) fn take_before_change(&mut self) -> transition::BeforeChange {
         transition::BeforeChange::new(
             (
@@ -5505,7 +5518,15 @@ impl StyledDocument {
     /// of `@font-face` fetches a face only when its family is in this set.
     pub fn used_font_families(&self) -> std::collections::HashSet<String> {
         let mut out = std::collections::HashSet::new();
+        // Most elements share the list of an ancestor.
+        let mut seen = std::collections::HashSet::new();
+        let mut last = std::ptr::null();
         let mut add = |s: &ComputedStyle| {
+            let list = Arc::as_ptr(&s.font_family_names).cast::<String>();
+            if list == last || !seen.insert(list) {
+                return;
+            }
+            last = list;
             for n in s.font_family_names.iter() {
                 if out.len() < 4096 {
                     out.insert(n.to_ascii_lowercase());
@@ -5906,9 +5927,11 @@ impl StyledDocument {
     pub fn has_scroll_timelines(&self, doc: &Document) -> bool {
         let follows =
             |t: &AnimationTimeline| !matches!(t, AnimationTimeline::Auto | AnimationTimeline::None);
-        doc.descendants(doc.root())
-            .filter_map(|n| self.get(n)?.animation.as_deref())
-            .any(|a| a.timeline.iter().any(follows))
+        self.has_transitions
+            && doc
+                .descendants(doc.root())
+                .filter_map(|n| self.get(n)?.animation.as_deref())
+                .any(|a| a.timeline.iter().any(follows))
     }
 
     /// Records whether the style of `id` was computed from a `ch` or `ex`.
@@ -6229,6 +6252,9 @@ pub struct SheetContent {
     /// The `@import` rules at the top, in order (see [`Stylesheet::imports`]).
     pub(crate) imports: Vec<ImportRule>,
     pub(crate) diagnostics: Vec<String>,
+    /// [`Stylesheet::uses_pointer_state`], [`Stylesheet::uses_target_state`] and
+    /// [`Stylesheet::has_starting_styles`], once asked.
+    uses_state: OnceLock<(bool, bool, bool)>,
 }
 
 impl Stylesheet {
@@ -6236,11 +6262,7 @@ impl Stylesheet {
     /// somewhere in a selector). `@scope` blocks count as using it (their start selectors are
     /// not inspected). A page without such rules needs no restyle when the pointer moves.
     pub fn uses_pointer_state(&self) -> bool {
-        !self.scopes.is_empty()
-            || self
-                .rules
-                .iter()
-                .any(|r| r.selectors.iter().any(|s| s.uses_pointer_state()))
+        self.uses_state().0
     }
 
     /// Whether any rule can match differently when the document's fragment target changes
@@ -6248,11 +6270,24 @@ impl Stylesheet {
     /// it (their start selectors are not inspected). A page without such rules needs no restyle
     /// when the fragment changes.
     pub fn uses_target_state(&self) -> bool {
-        !self.scopes.is_empty()
-            || self
-                .rules
-                .iter()
-                .any(|r| r.selectors.iter().any(|s| s.uses_target_state()))
+        self.uses_state().1
+    }
+
+    /// Whether any rule is in an `@starting-style` block.
+    pub fn has_starting_styles(&self) -> bool {
+        self.uses_state().2
+    }
+
+    fn uses_state(&self) -> (bool, bool, bool) {
+        *self.uses_state.get_or_init(|| {
+            let selectors = || self.rules.iter().flat_map(|r| r.selectors.iter());
+            let scoped = !self.scopes.is_empty();
+            (
+                scoped || selectors().any(|s| s.uses_pointer_state()),
+                scoped || selectors().any(|s| s.uses_target_state()),
+                self.rules.iter().any(|r| r.starting),
+            )
+        })
     }
 }
 
@@ -6300,6 +6335,7 @@ impl Default for Stylesheet {
             cq_units: false,
             imports: Vec::new(),
             diagnostics: Vec::new(),
+            uses_state: OnceLock::new(),
         })
     }
 }
@@ -6390,6 +6426,8 @@ impl Stylesheet {
             // Sheets of their own.
             imports: _,
             diagnostics: _,
+            // Of the rules.
+            uses_state: _,
         } = &*self.content;
         let plain = |s: &selector::Selector| {
             s.highlight_name.is_none() && (across || s.crosses().is_none())
@@ -6671,6 +6709,7 @@ pub fn parse_stylesheet_with_base_and_layer(
         cq_units: mentions_cq_units(source),
         imports: parsed.imports,
         diagnostics,
+        uses_state: OnceLock::new(),
     })
 }
 
@@ -6695,11 +6734,12 @@ pub fn needs_container_pass(doc: &Document, sheets: &[&Stylesheet]) -> bool {
 }
 
 fn style_attrs_use_cq_units(doc: &Document) -> bool {
-    doc.descendants(doc.root()).any(|n| {
-        doc.element(n)
-            .and_then(|e| e.attr("style"))
-            .is_some_and(mentions_cq_units)
-    })
+    doc.styles_may_use_cq_units()
+        && doc.descendants(doc.root()).any(|n| {
+            doc.element(n)
+                .and_then(|e| e.attr("style"))
+                .is_some_and(mentions_cq_units)
+        })
 }
 
 /// The built-in user-agent stylesheet (display of HTML elements, default margins, headings, ...).

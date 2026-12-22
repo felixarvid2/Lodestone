@@ -3353,6 +3353,44 @@ fn a_reinserted_element_does_not_transition_from_its_old_style() {
     verify(&v, 0);
 }
 
+/// Sheets that come while the first paint waits, with a script that reads geometry in between:
+/// each restyles only what it can match, and what it changes starts no transition.
+#[test]
+fn a_sheet_before_the_first_paint_restyles_what_it_matches() {
+    let html = "<style>a { color: rgb(0, 0, 200); transition: color 1s linear }\
+                @keyframes k { from { opacity: 0 } } #at { animation: k 1s }</style>\
+                <a href=#x id=a>a</a><p id=p>text</p><div id=at></div>";
+    let mut v = loaded(html);
+    let later = Instant::now() + Duration::from_secs(60);
+    v.page.as_mut().unwrap().render_block = Some(later);
+    for css in ["a { color: rgb(200, 0, 0) }", "p { padding: 3px }"] {
+        let before = v.counters;
+        v.mutate(|d| {
+            let (at, style) = (d.element_by_id("at").unwrap(), d.create_element("style"));
+            let text = d.create_text(css);
+            assert!(d.append_child(style, text) && d.append_child(at, style));
+        });
+        v.flush_rendering(false);
+        assert_eq!(v.counters.restyles, before.restyles, "{css}");
+        assert_eq!(
+            v.counters.incremental_restyles,
+            before.incremental_restyles + 1
+        );
+        let page = v.page.as_ref().unwrap();
+        // The animation started again; no transition did.
+        assert_eq!(page.transitions.running(), 1, "{css}");
+        verify(&v, 0);
+    }
+    // Once the page was painted there is something to change from.
+    v.page.as_mut().unwrap().render_block = None;
+    v.mutate(|d| {
+        let a = d.element_by_id("a").unwrap();
+        d.set_attribute(a, "style", "color: rgb(0, 200, 0)");
+    });
+    v.flush_rendering(false);
+    assert_eq!(v.page.as_ref().unwrap().transitions.running(), 2);
+}
+
 /// An overflowed mutation log does not say what was inserted: elements with running
 /// transitions keep them, the others start none in that update.
 #[test]

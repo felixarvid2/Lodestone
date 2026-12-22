@@ -237,7 +237,7 @@ use lode_net::{CancelToken, Csp, Destination, FetchRequest, Fetcher, ReferrerPol
 use lode_text::FontContext;
 use url::Url;
 
-use crate::net::{ResourceDecision, ResourcePolicy, ResourceRequest, WakeHub, WorkerPool};
+use crate::net::{Place, ResourceDecision, ResourcePolicy, ResourceRequest, WakeHub, WorkerPool};
 use crate::referrer::NavReferrer;
 use crate::scrollbar::BarHit;
 use crate::selection::{self, Selection};
@@ -3144,7 +3144,7 @@ fn spawn_fetch(
             hub.wake();
         }
     });
-    match net.pool.submit(work) {
+    match net.pool.submit(Place::default(), work) {
         Ok(()) => Step::Running(cancel, id),
         Err(_) => {
             net.in_flight.fetch_sub(1, Ordering::AcqRel);
@@ -4479,7 +4479,7 @@ impl FrameDoc {
         // URL can only exist once the frame's scripts ran) or set one on a detached image,
         // and a detached image may have been collected. A full restyle syncs anyway.
         if !full
-            && ((mutated && images::affects(&batch))
+            && ((mutated && images::affects(&self.document, &batch))
                 || self.images.lost_detached_image(&self.document))
         {
             let revision = self.images.inline_revision;

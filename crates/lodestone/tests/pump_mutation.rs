@@ -450,8 +450,8 @@ fn log_overflow_collapses_to_one_full_update() {
     let before = counters(&v);
     v.mutate(|d| {
         let b = d.element_by_id("box").unwrap();
-        // More records than the log keeps (1024 for a document this small).
-        for i in 0..3000 {
+        // More records than the log keeps (its least for a document this small).
+        for i in 0..lode_dom::MIN_MUTATION_LOG_CAP + 1 {
             d.set_attribute(b, "data-i", &i.to_string());
         }
         d.set_attribute(b, "class", "on");

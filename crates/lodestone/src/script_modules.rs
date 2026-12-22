@@ -24,6 +24,7 @@ use std::{
 use lode_dom::{Document, NodeId};
 use lode_html::ScriptStart;
 use lode_js::modules::{Import, ImportHost, ModuleType, PageMap, Resolver, graph_requests};
+use lode_js::prepare::{CodePartition, Preparation};
 use lode_net::{
     CancelToken, CredentialsMode, Csp, Destination, FetchRequest, Fetcher, Origin, ReferrerPolicy,
     RequestMode, Url,
@@ -31,7 +32,7 @@ use lode_net::{
 
 use crate::{
     ResourcePolicy,
-    net::{POOL_RETRY_DELAY, ScriptNet, SubmitError, WakeHub, WorkerPool},
+    net::{POOL_RETRY_DELAY, Place, ScriptNet, SubmitError, WakeHub, WorkerPool},
     referrer,
     script_fetch::valid_url,
     script_loader::{Outcome, Request, TIMEOUT},
@@ -147,6 +148,8 @@ type Sources = Vec<(String, String, Rc<str>)>;
 
 /// The module graphs and the module map of one page.
 pub(crate) struct Modules {
+    /// Where the page's compiled scripts, classic ones too, are kept.
+    pub(crate) partition: CodePartition,
     net: Option<Net>,
     /// The `Referrer-Policy` header of the document.
     referrer: ReferrerPolicy,
@@ -204,6 +207,7 @@ impl Modules {
         let limits = net.limits.script_bytes;
         let max_bytes = net.limits.source_bytes;
         let wait_left = net.limits.fetch_wait;
+        let partition = crate::script_loader::code_partition(net.top_level.as_ref(), &origin);
         let net = (!origin.is_opaque())
             .then(|| net.fetcher.clone())
             .flatten()
@@ -224,6 +228,7 @@ impl Modules {
                 }
             });
         Modules {
+            partition,
             net,
             referrer,
             map: Rc::default(),
@@ -390,21 +395,7 @@ impl Modules {
             return Err(());
         }
         self.preload_links += 1;
-        let url: String = url.into();
-        let key = if let Some(hint) = self.matching_hint(&url, &options, &hashes) {
-            hint.key.clone()
-        } else {
-            let key = format!("preload:{}", self.preload_links);
-            self.queue_fetch(&key, &url, &options, hashes.clone());
-            self.preloads.push(Preload {
-                key: key.clone(),
-                url,
-                options,
-                hashes,
-                waiting: false,
-            });
-            key
-        };
+        let key = self.hinted(url.into(), options, hashes);
         self.graphs.push(Graph {
             id,
             root: key,
@@ -415,6 +406,33 @@ impl Modules {
         self.dirty = true;
         self.pump();
         Ok(())
+    }
+
+    /// Fetches the module at `url` before the parser comes to the element that asks for it: a
+    /// hint like a `modulepreload` link, but none that anything waits for.
+    pub(crate) fn look_ahead(&mut self, mut url: Url, options: Options, hashes: Vec<String>) {
+        url.set_fragment(None);
+        if valid_url(&url) && self.preloads.len() < MAX_MODULES_PER_PAGE {
+            self.hinted(url.into(), options, hashes);
+            self.pump();
+        }
+    }
+
+    /// The entry of the hint for this fetch, which starts if there was none.
+    fn hinted(&mut self, url: String, options: Options, hashes: Vec<String>) -> String {
+        if let Some(hint) = self.matching_hint(&url, &options, &hashes) {
+            return hint.key.clone();
+        }
+        let key = format!("preload:{}", self.preloads.len() + 1);
+        self.queue_fetch(&key, &url, &options, hashes.clone());
+        self.preloads.push(Preload {
+            key: key.clone(),
+            url,
+            options,
+            hashes,
+            waiting: false,
+        });
+        key
     }
 
     fn matching_hint(
@@ -488,6 +506,7 @@ impl Modules {
             max_source_bytes: self.source_bytes,
             ..lode_js::Limits::default()
         };
+        self.partition.enter();
         let Ok(requests) = graph_requests(&source, &limits) else {
             return Entry::Failed;
         };
@@ -626,6 +645,14 @@ impl Modules {
             module: Some(ModuleType::split(&key).0),
             encoding: lode_html::Encoding::Utf8,
             max_bytes: net.max_bytes,
+            preparation: Preparation::new(
+                Some(ModuleType::split(&key).0),
+                lode_js::Limits {
+                    max_source_bytes: net.max_bytes,
+                    ..lode_js::Limits::default()
+                },
+                &self.partition,
+            ),
         };
         if requested.scheme() == "blob" {
             // Resolved now in the document's own store, then settled like a fetch.
@@ -648,13 +675,15 @@ impl Modules {
         let tx = net.tx.clone();
         let hub = net.hub.clone();
         let sent_key = key.clone();
-        let submitted = net.pool.try_submit(Box::new(move || {
+        let place = Place::at(&req.url);
+        let job = Box::new(move || {
             let outcome = catch_unwind(AssertUnwindSafe(|| request.fetch(req, &cancel)))
                 .unwrap_or(Outcome::Failed);
             if !cancel.is_cancelled() && tx.send((sent_key, outcome)).is_ok() {
                 hub.wake();
             }
-        }));
+        });
+        let submitted = net.pool.try_submit(place, job);
         match submitted {
             Ok(()) => {}
             Err(SubmitError::Busy) => return false,
@@ -702,6 +731,7 @@ impl Modules {
                 source,
                 mut url,
                 timing,
+                prepared,
                 ..
             } if self.bytes.saturating_add(source.len()) <= self.max_bytes => {
                 self.bytes += source.len();
@@ -719,6 +749,9 @@ impl Modules {
                         .push(crate::net::timing_record(&requested, kind, &timing));
                 }
                 url.set_fragment(None);
+                if let Some(prepared) = prepared {
+                    prepared.keep(&self.partition);
+                }
                 if key.starts_with("preload:")
                     || ModuleType::split(&key).0 != ModuleType::JavaScript
                 {

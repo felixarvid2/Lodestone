@@ -543,14 +543,14 @@ fn the_pool_and_its_queue_are_bounded() {
     let engine = Engine::new(EngineConfig::default());
     let h = blocking(html_mock("http://slow.test/", "x"), false);
     let mut views: Vec<View> = Vec::new();
-    // Four workers each take one blocked fetch.
-    for _ in 0..4 {
+    // Sixteen workers each take one blocked fetch.
+    for _ in 0..16 {
         let mut v = view_with(&engine, Some(h.fetcher.clone()));
         v.load_url("http://slow.test/");
         v.pump(Instant::now());
         views.push(v);
     }
-    for _ in 0..4 {
+    for _ in 0..16 {
         h.entered.recv_timeout(WAIT).expect("a worker started");
     }
     // The queue holds 16 more; the next ones fail at once instead of spawning threads.

@@ -984,7 +984,7 @@ Known limits of these controls:
 
 ### Mutation log and rendering updates (`lode-dom`, `lodestone`)
 
-- The mutation log holds at most `max(1024, nodes / 8)` records
+- The mutation log holds at most `max(8192, nodes / 2)` records
   (`Document::mutation_log_cap`). The next record frees them all and sets `overflowed`, which
   `lodestone` treats as "everything dirty", so a script that edits the tree in a loop cannot grow
   the log, and the cost of a flush after any number of edits is at most one full restyle and
@@ -1788,13 +1788,20 @@ Hit tests and wheel scrolling descend at most 8 levels (the nesting cap).
 
 ### Network workers and cancellation (`lodestone`, phase 6 M3.2)
 
-- A fixed pool of 4 threads per `Engine` (`lode-net-0` to `lode-net-3`), started on the first
-  `http(s)` load of a deferred view, never grown. Jobs wait in a bounded queue (16); when it is
-  full the load fails at once with `LoadError::Network("network busy ...")` instead of spawning
-  or queueing more. At most one navigation per view is in flight, and starting another cancels
-  the first, so one view cannot hold more than one worker (a cancelled fetch that ignores its
-  token still occupies a worker until it returns; `Fetcher`s must honour the token and apply
-  their read timeouts, `limits::READ_TIMEOUT`).
+- A pool of at most 16 threads per `Engine` (`lode-net-0` and so on), each started when a job of a
+  deferred view finds no idle one. Jobs wait in a bounded queue (16 more than there are idle
+  threads); when it is full the load fails at once with `LoadError::Network("network busy ...")`
+  instead of spawning or queueing more. At most 6 threads fetch the files of pages from one host.
+  At most one navigation per view is in flight, and starting another cancels
+  the first, so one view cannot hold more than one worker with them (a cancelled fetch that
+  ignores its token still occupies a worker until it returns; `Fetcher`s must honour the token and
+  apply their read timeouts, `limits::READ_TIMEOUT`).
+- At most 4 other threads (`lode-work-0` and so on) decode images, parse stylesheets and compile
+  scripts for the workers, all without the page and under the same limits as on the page's thread.
+  A panic there fails that one load. The threads are shared by the views of the process, so work
+  of one page can wait for work of another. Compiled scripts are handed over, and kept in the engine's code cache, per top-level and document origin
+  (`lode_js::prepare::CodePartition`): the time a compilation takes tells a page nothing about
+  what another site has loaded.
 - The built-in fetcher keeps the addresses of a name for 60 s (256 names at most), or until a
   request to it fails. Which of them a page may reach is decided for every request, so an answer
   kept for one page opens nothing for another, and a name cannot change address within that time.
@@ -3562,10 +3569,13 @@ reporting / security advisories). There is no bug bounty.
   `MAX_PARSE_LAYOUT_NODES` (4 000 000) nodes; then `QuotaExceededError`. The layout host is
   filled only during a run and removed when the parse ends; outside a run the queries throw.
 - Reading ahead (`crates/lodestone/src/preload.rs`): the source of a page with scripts, up to
-  8 MiB, is parsed once more without running anything, and at most 64 classic scripts and its style
-  sheets are requested before the parser gets to them. The requests pass the same checks (schemes,
-  mixed content, the embedder's policy, every redirect hop), under the Content Security Policy of
-  the header and every `<meta>` in the source, so never a laxer one. The answers are used only by
-  an element whose URL, mode, credentials, nonce, integrity and referrer policy are the same; a
+  8 MiB, first goes through the tokenizer alone, and what its first 1024 elements that matter name
+  is requested before the parser gets to them: at most 64 classic scripts, module scripts and
+  `modulepreload` links, style sheets and 24 images. The requests pass the same checks (schemes,
+  mixed content, the embedder's policy, every redirect hop). A script is requested under the
+  Content Security Policy of the header and of every `<meta>` before it, as the parser would;
+  sheets and images under those of the whole source, so never a laxer one, and if the page ends up
+  with another policy they are dropped. The answers are used only by an element whose URL, mode,
+  credentials, nonce, integrity and referrer policy are the same; a script's
   refusal is not reported before the element asks. A page can cause requests that its scripts
   would have prevented, as in other browsers.

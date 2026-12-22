@@ -2849,7 +2849,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the URL and every hop, `ResourceBlocked` events with destination `Image`) and decoded on the
   worker. Until `View::pump` applies the result the image is broken (specified size only); an
   arrival relayouts the page and invalidates the frame. One fetch per URL, at most 6 in flight per
-  view (the pool has 4 threads), the rest queued; the page caps and the 16 MiB per image limit
+  view, the rest queued; the page caps and the 16 MiB per image limit
   apply. A new document or `View::stop` cancels the page's fetches; late results are ignored by a
   per-page generation. `LoadFinished` waits until the page's images arrived, failed or were
   blocked; `View::pending_subresources()` tells how many are pending. No fetcher: they stay

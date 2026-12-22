@@ -36,6 +36,7 @@ pub mod dom;
 pub mod event_loop;
 pub mod modules;
 mod origin;
+pub mod prepare;
 mod sort;
 #[cfg(feature = "test-panic")]
 #[doc(hidden)]
@@ -311,6 +312,12 @@ impl JsContext {
     /// import from.
     pub fn set_module_resolver(&mut self, base: &str, resolver: modules::Resolver) {
         self.modules.set_resolver(base.to_owned(), resolver);
+    }
+
+    /// Keeps the compiled scripts of this context for others of the same `partition`. Without
+    /// one, none are kept.
+    pub fn set_code_partition(&mut self, partition: prepare::CodePartition) {
+        self.modules.set_partition(partition);
     }
 
     /// Whether [`JsContext::set_module_resolver`] was called.
@@ -760,6 +767,7 @@ impl JsContext {
         let path = origin::script_path(&self.ctx);
         let padded = self.pad(source, line, column);
         let src = Source::from_bytes(padded.as_deref().unwrap_or(source).as_bytes());
+        self.modules.partition().enter();
         let parsed = match &path {
             Some(p) => Script::parse(src.with_path(p), None, &mut self.ctx),
             None => Script::parse(src, None, &mut self.ctx),

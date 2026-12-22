@@ -169,6 +169,23 @@ impl DirtySet {
         self.sheets = true;
     }
 
+    /// Looks for a `<style>`, `<link>` or `<base>` in the subtree of `node`, without the parts of
+    /// it that are in `seen`.
+    fn note_sources(&mut self, doc: &Document, node: NodeId, seen: &mut HashSet<NodeId>) {
+        let mut stack = vec![node];
+        while let Some(n) = stack.pop() {
+            if doc.get(n).is_none() || !seen.insert(n) {
+                continue;
+            }
+            if doc.is_element(n, "base") {
+                // Every URL can depend on it.
+                self.everything();
+            }
+            self.sheets |= is_sheet_source(doc, n);
+            stack.extend(doc.children(n));
+        }
+    }
+
     /// Turns the records of `batch` into dirty bits. Mutations of nodes that are not in the
     /// document tree any more (a detached subtree being edited) are ignored: nothing renders them.
     /// `styles` are the styles of the last rendering update, from before these mutations.
@@ -182,6 +199,8 @@ impl DirtySet {
             self.everything();
             return;
         }
+        // The subtrees that were looked through: those of a loop that moves one are the same.
+        let mut seen = HashSet::new();
         for m in &batch.records {
             let form = lode_css::changes_form_state(doc, m);
             match m {
@@ -266,11 +285,9 @@ impl DirtySet {
                     let root = self.root(*parent);
                     root.add_children(added, removed);
                     root.form |= form;
-                    let mut moved = added.iter().chain(removed);
-                    self.sheets |= is_sheet_source(doc, *parent)
-                        || moved.clone().any(|n| contains_sheet_source(doc, *n));
-                    if moved.any(|n| contains_base(doc, *n)) {
-                        self.everything();
+                    self.sheets |= is_sheet_source(doc, *parent);
+                    for &n in added.iter().chain(removed) {
+                        self.note_sources(doc, n, &mut seen);
                     }
                 }
                 // `Mutation` is non_exhaustive: an unknown kind is treated as "anything changed".
@@ -307,19 +324,6 @@ fn is_sheet_source(doc: &Document, node: NodeId) -> bool {
         && (doc.is_element(node, "style")
             || doc.is_element(node, "link")
             || doc.is_element(node, "base"))
-}
-
-/// Whether `node` or one of its descendants is a `<style>`, `<link>` or `<base>`.
-fn contains_sheet_source(doc: &Document, node: NodeId) -> bool {
-    doc.get(node).is_some()
-        && (is_sheet_source(doc, node) || doc.descendants(node).any(|n| is_sheet_source(doc, n)))
-}
-
-/// Whether `node` or one of its descendants is a `<base>`, which every URL can depend on.
-fn contains_base(doc: &Document, node: NodeId) -> bool {
-    doc.get(node).is_some()
-        && (doc.is_element(node, "base")
-            || doc.descendants(node).any(|n| doc.is_element(n, "base")))
 }
 
 #[cfg(test)]

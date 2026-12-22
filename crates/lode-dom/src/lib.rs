@@ -439,11 +439,19 @@ pub struct MutationBatch {
     pub overflowed: bool,
 }
 
+/// Whether the `style` attribute has `cq` in it, in any case.
+fn style_has_cq(element: &ElementData) -> bool {
+    element.attr("style").is_some_and(|s| {
+        let pairs = s.as_bytes().windows(2);
+        pairs.into_iter().any(|w| w.eq_ignore_ascii_case(b"cq"))
+    })
+}
+
 /// Smallest length of the garbage candidate list that triggers pruning it.
 const MIN_CANDIDATE_PRUNE: usize = 1024;
 
 /// Fewest records the log keeps before it collapses to "everything changed".
-pub const MIN_MUTATION_LOG_CAP: usize = 1024;
+pub const MIN_MUTATION_LOG_CAP: usize = 8192;
 
 #[derive(Clone, Debug, Default)]
 struct MutationLog {
@@ -579,6 +587,10 @@ pub struct Document {
     registered_properties: Vec<(String, String)>,
     adopted_styles: Vec<String>,
     quirks_mode: bool,
+    /// Whether there ever was a `<base>` in the document.
+    had_base: bool,
+    /// Whether a `style` attribute ever had `cq` in it.
+    had_cq: bool,
     /// Where the HTML parser saw the values of some attributes start in the document's source
     /// (see [`Document::note_attribute_start`]), per element.
     attribute_starts: HashMap<NodeId, Vec<AttributeStart>>,
@@ -642,6 +654,8 @@ impl Document {
             registered_properties: Vec::new(),
             adopted_styles: Vec::new(),
             quirks_mode: false,
+            had_base: false,
+            had_cq: false,
             attribute_starts: HashMap::new(),
             attribute_start_count: 0,
         }
@@ -1028,12 +1042,24 @@ impl Document {
     /// Call it at a point where no pass is walking the tree, with no id of a freed node still
     /// needed: ids that the caller holds across the call and must keep go in `keep`. A call
     /// while mutation records are unread frees nothing (they may name detached nodes).
-    /// Cost: the candidate list plus the freed nodes plus the depth of each kept node.
+    /// Cost: the candidate list and, when a node on it is detached, the freed nodes, the kept
+    /// ones and their ancestors.
     pub fn collect_keeping(&mut self, keep: &[NodeId]) -> usize {
         if self.candidates.is_empty() || self.has_pending_mutations() || self.has_observations() {
             return 0;
         }
+        // Most calls find nothing detached. Nodes on the free list are not live.
+        let nodes = &self.nodes;
+        self.candidates.retain(|c| {
+            let n = &nodes[c.index()];
+            c.index() != 0 && n.live && n.generation == c.generation && n.parent.is_none()
+        });
+        if self.candidates.is_empty() {
+            return 0;
+        }
         let mut kept_roots: HashSet<NodeId> = HashSet::new();
+        // The nodes whose root is known.
+        let mut seen_nodes = vec![false; self.nodes.len()];
         let held = self
             .pins
             .keys()
@@ -1046,10 +1072,14 @@ impl Document {
                 continue;
             }
             let mut top = h;
-            while let Some(p) = self.nodes[top.index()].parent {
-                top = p;
+            while !std::mem::replace(&mut seen_nodes[top.index()], true) {
+                match self.nodes[top.index()].parent {
+                    Some(p) => top = p,
+                    None => {
+                        kept_roots.insert(top);
+                    }
+                }
             }
-            kept_roots.insert(top);
         }
         let candidates = std::mem::take(&mut self.candidates);
         let mut seen: HashSet<NodeId> = HashSet::new();
@@ -1121,11 +1151,11 @@ impl Document {
         self.log.enabled
     }
 
-    /// Most records the log keeps for this document right now: `max(1024, nodes / 8)`. One more
+    /// Most records the log keeps for this document right now: `max(8192, nodes / 2)`. One more
     /// record collapses the log (see [`MutationBatch::overflowed`]), so a script that changes
     /// the tree in a loop cannot make the log grow without bound.
     pub fn mutation_log_cap(&self) -> usize {
-        MIN_MUTATION_LOG_CAP.max(self.nodes.len() / 8)
+        MIN_MUTATION_LOG_CAP.max(self.nodes.len() / 2)
     }
 
     /// Whether there is anything for [`Document::take_mutations`] to return.
@@ -1179,7 +1209,10 @@ impl Document {
             if name == "type" {
                 self.file_type_changed(*node)
             }
-            self.reset_canvas(*node, name)
+            self.reset_canvas(*node, name);
+            if name == "style" && !self.had_cq {
+                self.had_cq = self.element(*node).is_some_and(style_has_cq);
+            }
         }
         if matches!(
             m,
@@ -1556,9 +1589,20 @@ impl Document {
         namespace: Namespace,
         attrs: Vec<Attribute>,
     ) -> NodeId {
-        self.push(NodeData::Element(ElementData::new_in(
-            namespace, name, attrs,
-        )))
+        let element = ElementData::new_in(namespace, name, attrs);
+        self.had_base |= element.name == "base";
+        self.had_cq |= style_has_cq(&element);
+        self.push(NodeData::Element(element))
+    }
+
+    /// Whether the document can have a `<base>`: when it cannot, nobody has to look for one.
+    pub fn may_have_base(&self) -> bool {
+        self.had_base
+    }
+
+    /// Whether a `style` attribute can have a container query length unit (`cqw` and so on).
+    pub fn styles_may_use_cq_units(&self) -> bool {
+        self.had_cq
     }
 
     /// The namespace of the element `id` (HTML for non-elements).
@@ -2443,10 +2487,10 @@ mod tests {
     #[test]
     fn log_cap_grows_with_the_document() {
         let mut d = Document::new();
-        for _ in 0..16_000 {
+        for _ in 0..20_000 {
             el(&mut d, "i");
         }
-        assert_eq!(d.mutation_log_cap(), d.len() / 8);
+        assert_eq!(d.mutation_log_cap(), d.len() / 2);
     }
 
     #[test]

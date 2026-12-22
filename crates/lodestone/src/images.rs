@@ -98,7 +98,7 @@ use lode_net::{CancelToken, Destination, FetchRequest, Fetcher, Origin, Referrer
 use crate::crossorigin::CrossOrigin;
 use url::Url;
 
-use crate::net::{Job, PoolPoll, PoolWait, SubmitError, WakeHub, WorkerPool};
+use crate::net::{Job, Place, PoolPoll, PoolWait, SubmitError, WakeHub, WorkerPool};
 use crate::responsive;
 use crate::{ResourceDecision, ResourcePolicy, ResourceRequest};
 
@@ -382,6 +382,24 @@ pub(crate) fn load_with_policy(
 }
 
 impl PageImages {
+    /// Makes the images of a `preload::Scan` those of `document`, which was parsed since
+    /// from the same source: what they fetched is there, or on its way.
+    pub(crate) fn adopt(
+        &mut self,
+        document: &Document,
+        base: &Url,
+        net: ImageNet,
+        referrer_policy: ReferrerPolicy,
+    ) {
+        self.net = Some(net);
+        self.referrer_policy = referrer_policy;
+        self.set_base(base);
+        // The nodes were the other document's.
+        self.by_node.clear();
+        self.node_choice.clear();
+        self.sync(document);
+    }
+
     /// A pending source change can leave the old bitmap on screen. Require
     /// the selected resource and the displayed pixels to agree before readback.
     pub(crate) fn canvas_source(
@@ -700,31 +718,35 @@ impl PageImages {
         if self.reported.len() == self.node_choice.len() + self.invalid.len() {
             return Vec::new();
         }
+        // Whether the image arrived (or failed), if there is something to say about it.
+        let news = |n: &NodeId| -> Option<bool> {
+            if self.reported.contains(n) {
+                return None;
+            }
+            if let Some(c) = self.node_choice.get(n) {
+                let key = (c.url.clone(), c.cors);
+                (!self.loading.contains(&key))
+                    .then(|| self.by_node.get(n).is_some_and(|e| e.image.is_some()))
+            } else {
+                self.invalid.contains(n).then_some(false)
+            }
+        };
+        let mut images = self.node_choice.keys().chain(&self.invalid);
+        if !images.any(|n| news(n).is_some()) {
+            return Vec::new();
+        }
         let mut out = Vec::new();
         for n in doc
             .descendants(doc.root())
             .chain(self.detached.iter().copied().filter(|&n| doc.is_pinned(n)))
         {
-            if self.reported.contains(&n) {
-                continue;
-            }
-            let loaded = if let Some(c) = self.node_choice.get(&n) {
-                let key = (c.url.clone(), c.cors);
-                if self.loading.contains(&key) {
-                    continue;
-                }
-                self.by_node.get(&n).is_some_and(|e| e.image.is_some())
-            } else if self.invalid.contains(&n) {
-                false
-            } else {
-                continue;
-            };
-            self.reported.insert(n);
+            let Some(loaded) = news(&n) else { continue };
             out.push((n, loaded));
             if out.len() == 128 {
                 break;
             }
         }
+        self.reported.extend(out.iter().map(|(n, _)| *n));
         out
     }
 
@@ -1134,7 +1156,7 @@ impl PageImages {
                 ),
                 decode_limits(self.stats.decoded_bytes),
             );
-            match net.pool.try_submit(job) {
+            match net.pool.try_submit(Place::later(&retry.fetch_url), job) {
                 Ok(()) => {
                     self.active.insert(request, ((next.url, next.cors), token));
                     self.wait.accepted();
@@ -1307,10 +1329,14 @@ fn fetch_image(
     };
     let encoded = body.len() as u64;
     // Under `nosniff` the declared type must be the image type the signature shows.
-    let decoded = match sniff_image(response.content_type(), response.nosniff(), &body) {
-        Some(ImageKind::Svg) => lode_svg::decode(&body, decode),
-        Some(_) => lode_image::decode(&body, decode),
-        None => return (encoded, ImageOutcome::Failed),
+    let kind = sniff_image(response.content_type(), response.nosniff(), &body);
+    let limits = *decode;
+    let decoded = crate::net::compute(move || match kind? {
+        ImageKind::Svg => Some(lode_svg::decode(&body, &limits)),
+        _ => Some(lode_image::decode(&body, &limits)),
+    });
+    let Some(decoded) = decoded else {
+        return (encoded, ImageOutcome::Failed);
     };
     match decoded {
         Ok(image) => {
@@ -1355,9 +1381,30 @@ pub(crate) fn load_backgrounds(images: &mut PageImages, tree: &lode_layout::Layo
 }
 
 /// Whether the mutations in `batch` can change the page's images: an overflowed log, a child
-/// list change, or an attribute change of `src`, `srcset`, `sizes` (an `<img>`) or `media` and
+/// list change with an image in it or in an image, or an attribute change of `src`, `srcset`, `sizes` (an `<img>`) or `media` and
 /// `type` (a `<source>`); the element is checked by the sync.
-pub(crate) fn affects(batch: &lode_dom::MutationBatch) -> bool {
+pub(crate) fn affects(doc: &Document, batch: &lode_dom::MutationBatch) -> bool {
+    let of_image = |n: NodeId| {
+        doc.element(n).is_some_and(|e| {
+            e.namespace == lode_dom::Namespace::Svg
+                || matches!(&*e.name, "img" | "svg" | "picture" | "source" | "video")
+        })
+    };
+    // Each node is looked at once, however often a script moved it.
+    let mut seen = HashSet::new();
+    let mut holds_image = |n: NodeId| {
+        let mut stack = vec![n];
+        while let Some(n) = stack.pop() {
+            if doc.get(n).is_none() || !seen.insert(n) {
+                continue;
+            }
+            if of_image(n) {
+                return true;
+            }
+            stack.extend(doc.children(n));
+        }
+        false
+    };
     batch.overflowed
         || batch.records.iter().any(|m| match m {
             lode_dom::Mutation::Attribute { name, .. } => {
@@ -1367,7 +1414,12 @@ pub(crate) fn affects(batch: &lode_dom::MutationBatch) -> bool {
                 )
             }
             lode_dom::Mutation::Text { .. } => false,
-            // `Children` and any kind added later.
+            lode_dom::Mutation::Children {
+                parent,
+                added,
+                removed,
+            } => of_image(*parent) || added.iter().chain(removed).any(|&n| holds_image(n)),
+            // Any kind added later.
             _ => true,
         })
 }

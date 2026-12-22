@@ -27,6 +27,7 @@ use boa_engine::{
 };
 use url::Url;
 
+use crate::prepare::CodePartition;
 use crate::{Limits, Token, check_nesting};
 mod maps;
 pub use maps::PageMap;
@@ -410,6 +411,7 @@ pub type ImportHost = Rc<dyn Fn(Import) -> bool>;
 
 #[derive(Default)]
 struct LoaderState {
+    partition: CodePartition,
     host: Option<ImportHost>,
     keys: HashMap<Module, String>,
     resolver: Option<Resolver>,
@@ -456,6 +458,14 @@ impl WebModuleLoader {
             }),
             settled: Settled::default(),
         }
+    }
+
+    pub(crate) fn set_partition(&self, partition: CodePartition) {
+        self.state.borrow_mut().partition = partition;
+    }
+
+    pub(crate) fn partition(&self) -> CodePartition {
+        self.state.borrow().partition.clone()
     }
 
     pub(crate) fn set_host(&self, host: ImportHost) {
@@ -566,12 +576,8 @@ impl WebModuleLoader {
                 // Attributed to the module's own URL, or muted while a muted script's location is in
                 // effect (see `crate::origin`).
                 let path = crate::origin::module_path(context, meta_url);
-                // Boa 0.22 reads past a final `export { ... }` for a `from` and fails with
-                // "abrupt end" at the end of the input, where a semicolon belongs by automatic
-                // insertion (Stencil bundles end that way). A trailing line break and empty
-                // statement give it the semicolon and change nothing else.
-                let text = format!("{}\n;", padded.unwrap_or(&source));
-                let src = Source::from_bytes(text.as_bytes());
+                self.partition().enter();
+                let src = Source::from_bytes(padded.unwrap_or(&source).as_bytes());
                 match &path {
                     Some(p) => Module::parse(src.with_path(p), None, context)?,
                     None => Module::parse(src, None, context)?,

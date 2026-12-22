@@ -18,6 +18,7 @@ use std::{
 
 use lode_dom::{Document, NodeId};
 use lode_html::Encoding;
+use lode_js::prepare::{CodePartition, Preparation, PreparedScript};
 use lode_net::blob::SharedBlobStore;
 use lode_net::{
     CancelToken, CredentialsMode, Csp, Destination, FetchError, FetchRequest, Fetcher, Initiator,
@@ -29,7 +30,7 @@ use lode_net::{
 use crate::{
     ResourceDecision, ResourcePolicy, ResourceRequest,
     base_url::document_base,
-    net::{POOL_RETRY_DELAY, ScriptNet, SubmitError, WakeHub, WorkerPool},
+    net::{POOL_RETRY_DELAY, Place, ScriptNet, SubmitError, WakeHub, WorkerPool},
     referrer,
     script::is_javascript_type,
     script_fetch::valid_url,
@@ -49,6 +50,8 @@ pub(crate) enum Outcome {
         url: Url,
         /// The Resource Timing of the fetch (none for a `blob:` URL, which is not fetched).
         timing: Option<Box<lode_net::timing::ResourceTiming>>,
+        /// The source compiled ahead, to keep on the page's thread before it runs.
+        prepared: Option<PreparedScript>,
     },
     Blocked(Url),
     /// The body was over the source cap of the engine (`lode_js::Limits::max_source_bytes`).
@@ -78,7 +81,7 @@ struct Early {
 enum EarlyState {
     Queued,
     Running,
-    Done(Outcome),
+    Done(Box<Outcome>),
     /// This element has it now, or nobody will (`None`).
     Taken(Option<NodeId>),
 }
@@ -102,6 +105,8 @@ pub(crate) struct Request {
     pub(crate) encoding: Encoding,
     /// The body cap (`ScriptLimits::source_bytes`).
     pub(crate) max_bytes: usize,
+    /// How the worker compiles the script once it has it.
+    pub(crate) preparation: Preparation,
 }
 
 impl Request {
@@ -236,10 +241,23 @@ impl Request {
             return Outcome::Failed;
         }
         let content_type = result.content_type().map(str::to_owned);
+        let mut url = result.url.clone();
+        if self.module.is_some() {
+            url.set_fragment(None);
+        }
+        let (wanted, from) = (!token.is_cancelled(), url.clone());
+        let (source, prepared) = crate::net::compute(move || {
+            let source = self.source(&bytes, content_type.as_deref());
+            let prepared = wanted
+                .then(|| self.preparation.run(&source, from.as_str(), muted))
+                .flatten();
+            (source, prepared)
+        });
         Outcome::Loaded {
-            source: self.source(&bytes, content_type.as_deref()),
+            source,
             muted,
-            url: result.url.clone(),
+            url,
+            prepared,
             timing: Some(Box::new(result.timing().clone())),
         }
     }
@@ -284,6 +302,7 @@ impl Request {
             muted: false,
             url,
             timing: None,
+            prepared: None,
         }
     }
 }
@@ -335,6 +354,17 @@ pub(crate) struct Loader {
     encoding: Encoding,
     /// The page's bounds (`fetches` and `source_bytes` apply here).
     limits: crate::ScriptLimits,
+    partition: CodePartition,
+}
+
+/// Where the compiled scripts of a document of `origin` are kept, on the page or in a frame of
+/// the page at `top_level`.
+pub(crate) fn code_partition(top_level: Option<&Url>, origin: &Origin) -> CodePartition {
+    let own = origin.ascii_serialization();
+    match top_level {
+        Some(url) => CodePartition::new(&Origin::of(url).ascii_serialization(), &own),
+        None => CodePartition::new(&own, &own),
+    }
 }
 
 impl Loader {
@@ -344,6 +374,7 @@ impl Loader {
         }
         let (tx, rx) = mpsc::channel();
         Some(Self {
+            partition: code_partition(net.top_level.as_ref(), &origin),
             reports: net.reports.clone(),
             pool: net.pool.clone(),
             hub: net.hub.clone(),
@@ -493,25 +524,32 @@ impl Loader {
                 .and_then(Encoding::from_label)
                 .unwrap_or(self.encoding),
             max_bytes: self.limits.source_bytes,
+            preparation: Preparation::new(
+                None,
+                lode_js::Limits {
+                    max_source_bytes: self.limits.source_bytes,
+                    ..lode_js::Limits::default()
+                },
+                &self.partition,
+            ),
         };
         Some((request, req))
     }
 
     /// Requests `scripts` (elements of `doc`, a scan of the page's source) before the parser
-    /// meets them, under the policy `csp` that the whole source declares. An element takes such
-    /// a request over when its own is the same in every part, the policy included.
+    /// meets them, each under the policy that applies at its place. An element takes such a
+    /// request over when its own is the same in every part, the policy included.
     pub(crate) fn preload(
         &mut self,
         doc: &Document,
         document: &Url,
-        scripts: &[NodeId],
-        csp: &Csp,
+        scripts: &[(NodeId, Arc<Csp>)],
     ) {
-        for &id in scripts {
+        for (id, csp) in scripts {
             if self.early.len() >= MAX_EARLY {
                 break;
             }
-            let Some((mut request, req)) = self.request(doc, document, id, csp) else {
+            let Some((mut request, req)) = self.request(doc, document, *id, csp) else {
                 continue;
             };
             if !matches!(req.url.scheme(), "http" | "https")
@@ -540,7 +578,10 @@ impl Loader {
         // The sources that wait for their element, at most what a page may run in all.
         let held: usize = (self.early.iter())
             .map(|e| match &e.state {
-                EarlyState::Done(Outcome::Loaded { source, .. }) => source.len(),
+                EarlyState::Done(outcome) => match &**outcome {
+                    Outcome::Loaded { source, .. } => source.len(),
+                    _ => 0,
+                },
                 _ => 0,
             })
             .sum();
@@ -555,6 +596,7 @@ impl Loader {
             if running >= MAX_PENDING {
                 return;
             }
+            let place = Place::at(&early.req.url);
             let job = self.job(
                 Ticket::Early(i),
                 early.request.clone(),
@@ -562,7 +604,7 @@ impl Loader {
                 early.token.clone(),
                 true,
             );
-            match self.pool.try_submit(job) {
+            match self.pool.try_submit(place, job) {
                 Ok(()) => {
                     self.early[i].state = EarlyState::Running;
                     running += 1;
@@ -598,7 +640,7 @@ impl Loader {
         let outcome = match old {
             EarlyState::Running => None,
             EarlyState::Queued | EarlyState::Taken(_) => return false,
-            EarlyState::Done(outcome) => Some(outcome),
+            EarlyState::Done(outcome) => Some(*outcome),
         };
         early.state = EarlyState::Taken(Some(id));
         self.waiting.insert(
@@ -653,13 +695,14 @@ impl Loader {
     fn submit(&mut self, queued: Box<Queued>) -> Result<(), Box<Queued>> {
         let token = CancelToken::new();
         let (id, asynchronous) = (queued.id, queued.asynchronous);
-        let submitted = self.pool.try_submit(self.job(
+        let job = self.job(
             Ticket::Element(id),
             queued.request.clone(),
             queued.req.clone(),
             token.clone(),
             asynchronous,
-        ));
+        );
+        let submitted = (self.pool).try_submit(Place::at(&queued.req.url), job);
         let outcome = match submitted {
             Ok(()) => None,
             Err(SubmitError::Busy) => return Err(queued),
@@ -714,7 +757,7 @@ impl Loader {
                     }
                     EarlyState::Taken(None) => return,
                     _ => {
-                        early.state = EarlyState::Done(outcome);
+                        early.state = EarlyState::Done(Box::new(outcome));
                         self.fill_early();
                         return;
                     }

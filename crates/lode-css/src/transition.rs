@@ -2392,6 +2392,12 @@ impl Overrides {
     pub fn is_empty(&self) -> bool {
         self.map.is_empty() && self.pseudo.is_empty() && self.variables.is_empty()
     }
+    /// The elements with an animated value, their generated boxes' included; some more than once.
+    pub fn elements(&self) -> impl Iterator<Item = NodeId> + '_ {
+        let boxes = self.pseudo.keys().map(|k| k.0);
+        let variables = self.variables.keys().map(|k| k.0);
+        self.map.keys().copied().chain(boxes).chain(variables)
+    }
     /// The animated value of `property` (its CSS name) on `el`, if any.
     pub fn value(&self, el: NodeId, property: &str) -> Option<&AnimValue> {
         self.get(el)?

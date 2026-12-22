@@ -4444,7 +4444,7 @@ impl View {
     }
 
     /// The sheets of the page at `url` while it parses. Starts the requests for
-    /// the page's classic scripts, and for its sheets when the view fetches them on the pool.
+    /// the page's classic scripts, and for the rest when the view fetches sheets on the pool.
     fn parse_sheets(
         &self,
         host: &mut script::ScriptHost,
@@ -4474,6 +4474,7 @@ impl View {
         }
         let mut sheets = preload::ParseSheets {
             cache,
+            images: None,
             url: url.clone(),
             allow_file: self.engine_config.allow_file_urls,
             fetcher: self.net.fetcher.clone(),
@@ -4488,10 +4489,25 @@ impl View {
         };
         if pooled {
             sheets.preload(scan);
+            let mut net = self.net.image_net();
+            net.policy = sheets.policy.clone();
+            sheets.images = Some(images::load_with_policy(
+                &scan.document,
+                url,
+                &base_url::document_base(&scan.document, url),
+                self.engine_config.allow_file_urls,
+                (self.viewport.style_viewport(), self.environment),
+                (
+                    Some(net),
+                    referrer::document_policy(&scan.document, self.header_referrer_policy),
+                ),
+                None,
+            ));
+            host.preload_modules(&scan.document, url, &scan.modules);
         }
         // Scripts are fetched on the pool in every mode.
         if let Some(loader) = &mut host.loader {
-            loader.preload(&scan.document, url, &scan.scripts, &scan.csp);
+            loader.preload(&scan.document, url, &scan.scripts);
         }
         Rc::new(RefCell::new(sheets))
     }
@@ -4635,12 +4651,13 @@ impl View {
             .map(RefCell::into_inner)
             .filter(|s| *s.csp == *csp);
         let (early, (policy, live_csp)) = match early {
-            Some(s) => (Some(s.cache), (s.policy, s.live_csp)),
+            Some(s) => (Some((s.cache, s.images)), (s.policy, s.live_csp)),
             None => (
                 None,
                 csp::wrap_reporting(&csp, self.net.policy.clone(), reports, script.is_some()),
             ),
         };
+        let (early, early_images) = early.unzip();
         // The parser built the tree without a log; from here on every change is recorded.
         document.enable_mutation_log();
         // A script that read layout while parsing turned the log on early: what it recorded is
@@ -4710,15 +4727,25 @@ impl View {
             .as_ref()
             .and_then(|h| h.fetch.as_ref())
             .map(|f| (f.blob_store(), origin.clone()));
-        let mut images = images::load_with_policy(
-            &document,
-            &url,
-            &base,
-            self.engine_config.allow_file_urls,
-            (self.viewport.style_viewport(), self.environment),
-            (Some(image_net), referrer_policy),
-            self.image_seed.take(),
-        );
+        let seed = self.image_seed.take();
+        let mut images = match early_images.flatten() {
+            Some(mut images) if seed.is_none() => {
+                while let Some(image) = self.net.try_recv_image() {
+                    images.apply(image);
+                }
+                images.adopt(&document, &base, image_net, referrer_policy);
+                images
+            }
+            _ => images::load_with_policy(
+                &document,
+                &url,
+                &base,
+                self.engine_config.allow_file_urls,
+                (self.viewport.style_viewport(), self.environment),
+                (Some(image_net), referrer_policy),
+                seed,
+            ),
+        };
         images.svg_sheets(&document, &author);
         let image_doc = images.seeded.then(|| {
             document
@@ -5168,7 +5195,7 @@ fn take_in_changes(page: &mut Page, env: &mut FlushEnv) {
         // An inserted or removed subtree or a changed `src` may change which images the
         // page shows; the layout that follows is already requested by the dirty bits.
         if base_changed
-            || images::affects(&batch)
+            || images::affects(&page.document, &batch)
             || page.images.lost_detached_image(&page.document)
             || batch.records.iter().any(|m| {
                 let d = &page.document;
@@ -5312,7 +5339,18 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     // styles are not kept as the before-change styles of the new ones.
     let first_style = new_sheets && page.render_block.is_some();
     let restyle = page.dirty.needs_restyle() || new_sheets;
-    let everything = page.dirty.restyle_everything() || first_style;
+    // The styles that are there can be kept where the sheet changes nothing: they only have to
+    // count as the first, without what was animated. Starting styles are worked out for elements
+    // that have no style yet.
+    let kept_first = first_style && !page.author.iter().any(|s| s.has_starting_styles());
+    if kept_first {
+        let animated: Vec<_> = page.transitions.overrides().elements().collect();
+        page.transitions.clear_for_first_style();
+        for n in animated {
+            page.dirty.restyle_element(&page.document, n);
+        }
+    }
+    let everything = page.dirty.restyle_everything() || (first_style && !kept_first);
     // New sheets can bring faces and keyframes besides the styles.
     let layout_needed = page.dirty.needs_layout() || new_sheets;
     let roots = page.dirty.take_roots();
@@ -5358,6 +5396,9 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
         if !container_sizes_hold(&page.styles, &page.layout) {
             outcome = None;
         }
+    }
+    if first_style && outcome.is_some() {
+        page.styles.count_as_first();
     }
     // The transitions of the style changes are decided before the layout, and the elements
     // whose animated values changed are restyled now: the update lays out once.

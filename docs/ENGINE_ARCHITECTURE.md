@@ -73,11 +73,15 @@ Principles:
 - `Engine` and `View` are `!Send`. They are used on the embedder's thread. `FontContext` is shared
   between views through an `Arc` and is itself thread-safe.
 - Threads (M3.2): the embedder thread owns `Engine`, `View`, the delegate, history and the page.
-  An `http(s)` document is fetched on a worker of the engine's fixed pool: 4 threads named
-  `lode-net-0` to `lode-net-3`, started on the first network load, fed by a bounded queue (16
-  jobs), plain `std::thread` and `mpsc`, no async runtime. A worker runs only the `Fetcher` and the
-  limited body read, holds clones of `Arc`s (fetcher, cancel token, result sender, waker hub) and
-  never the view. Results come back on the view's channel and are committed by `View::pump`, which
+  An `http(s)` document is fetched on a worker of the engine's pool: up to 16 threads
+  named `lode-net-0` and so on, each started when a job finds no idle one, fed by a bounded queue
+  (16 jobs more than idle threads), plain `std::thread`, no async runtime. At most 6 of them fetch
+  a page's files from one host, and images wait for sheets, scripts and fonts. A worker runs the
+  `Fetcher` and the limited body read. What can be done with the body without the page, decoding an
+  image, parsing a stylesheet or compiling a script, runs on at most 4 `lode-work-0` threads of
+  the process (`net::compute`), fewer than the machine has processors. A worker
+  holds clones of `Arc`s (fetcher, cancel token, result sender, waker hub) and never the view.
+  Results come back on the view's channel and are committed by `View::pump`, which
   drops results of cancelled navigations. At most one navigation per view is in flight. Pool
   threads exit when the engine and all its views are gone; they are never joined. `file:`,
   `about:blank` and `load_html` stay synchronous inside `pump()`; in `LoadMode::Immediate` an
@@ -85,6 +89,11 @@ Principles:
   through the redirect driver of `lode-net` (policy per hop) and sniffs the response; the page is
   committed under the final URL. The delegate is asked on the embedder thread, before the fetch
   (first URL) and after it (final URL, only if redirects changed it).
+- The source of a page with scripts is first run through the tokenizer alone (`preload`), and the
+  scripts that its tags ask for are fetched at once, under the same URL, policy, referrer and
+  limits as later. When subresources are fetched on the pool (`LoadMode::Deferred`) so are its
+  modules, module preloads, sheets and first images. The parser finds these fetches under way
+  instead of starting each after the script before it has run. Frames are not scanned.
 - Events are queued. The embedder drains them with `view.drain_events()`.
 - No re-entrant callbacks into the embedder while a view is borrowed.
 - The exception is the decision method of `EmbedderDelegate`. It must not call back into the view.
