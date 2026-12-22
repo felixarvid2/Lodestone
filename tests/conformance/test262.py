@@ -182,6 +182,8 @@ def main():
     current = {"revision": REV, "files": len(paths), "groups": counts, "totals": total,
                "aborts": aborts}
     if args.record:
+        # Kept by hand: one run cannot tell which modes vary.
+        current["variable_deadlines"] = json.loads(BASE.read_text())["variable_deadlines"]
         BASE.write_text(json.dumps(current, sort_keys=True, indent=2) + "\n")
     else:
         check(current, json.loads(BASE.read_text()), deadlines)
