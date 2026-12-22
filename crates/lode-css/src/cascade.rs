@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::WritingMode;
 use crate::border_image::{SpecOutset, SpecWidth};
-use crate::calc::{Lin, SCalc, SNl};
+use crate::calc::{Lin, SCalc, SHypot, SNl};
 use crate::clip_path::{SpecClipPath, SpecRadius, SpecShape, SpecShapeOutside};
 use crate::custom::{
     Budget, CustomValue, PendingCache, RegCtx, compute_element_vars, reset_non_inherited,
@@ -44,7 +44,7 @@ use crate::{
     FlexDirection, FlexWrap, Float, FontKerning, FontOpticalSizing, FontSizeAdjust, FontStyle,
     FontVariantAlternates, FontVariantCaps, FontVariantEastAsian, FontVariantEmoji,
     FontVariantLigatures, FontVariantNumeric, FontVariantPosition, Gap, Gradient, GradientPoint,
-    GridAutoFlow, GridLanesDirection, GridLine, GridPlacement, Hyphens, ImageOrientation,
+    GridAutoFlow, GridLanesDirection, GridLine, GridPlacement, Hyphens, Hypot, ImageOrientation,
     ImageRendering, JustifyContent, LengthPercentage, LengthPercentageAuto, LineBreak, LineHeight,
     Linear, MaskComposite, MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin, Overflow,
     OverflowClipBox, OverflowWrap, OverscrollBehavior, PointerEvents, Position, PositionTryTactic,
@@ -1492,11 +1492,22 @@ pub(crate) fn resolve_calc(c: &SCalc, ctx: &Ctx) -> Resolved {
             a: linear(&n.a, ctx),
             b: linear(&n.b, ctx),
         }),
+        hypot: c.hypot.as_ref().map(|h| {
+            Box::new(Hypot {
+                k: clamp_length(h.k as f32),
+                args: h.args.iter().map(|a| linear(a, ctx)).collect(),
+            })
+        }),
     };
     let has_percent = c.has_percent();
     if !has_percent {
         Resolved::Px(calc.resolve(0.0))
-    } else if lo.is_empty() && hi.is_empty() && value.px == 0.0 && calc.nl.is_none() {
+    } else if lo.is_empty()
+        && hi.is_empty()
+        && value.px == 0.0
+        && calc.nl.is_none()
+        && calc.hypot.is_none()
+    {
         Resolved::Percent(value.percent)
     } else {
         Resolved::Calc(calc)
@@ -2077,7 +2088,7 @@ fn computed_lp_lin(v: &LengthPercentage) -> Option<Lin> {
             ..Lin::default()
         }),
         LengthPercentage::Percent(p) => Some(percent_lin(p)),
-        LengthPercentage::Calc(ref c) if c.nl.is_none() => {
+        LengthPercentage::Calc(ref c) if c.nl.is_none() && c.hypot.is_none() => {
             // Bounds are strict here: only a plain linear combination substitutes.
             if c.lo.iter().all(Option::is_none) && c.hi.iter().all(Option::is_none) {
                 Some(Lin {
@@ -2139,6 +2150,12 @@ fn resolve_units_scalc(c: &SCalc, ctx: &Ctx) -> SCalc {
                 k: n.k,
                 a: lin(&n.a),
                 b: lin(&n.b),
+            })
+        }),
+        hypot: c.hypot.as_ref().map(|h| {
+            Box::new(SHypot {
+                k: h.k,
+                args: h.args.iter().map(lin).collect(),
             })
         }),
     }

@@ -42,7 +42,7 @@ fn px(v: f32) -> LengthPercentageAuto {
 
 fn calc_of(v: LengthPercentageAuto) -> Calc {
     match v {
-        LengthPercentageAuto::Calc(c) => *c,
+        LengthPercentageAuto::Calc(c) => (*c).clone(),
         other => panic!("expected a Calc, got {other:?}"),
     }
 }
@@ -756,8 +756,14 @@ fn calc_values_compare_by_value() {
         },
         ..Default::default()
     };
-    assert_eq!(LengthPercentage::calc(c), LengthPercentage::calc(c));
-    assert_eq!(LengthPercentageAuto::calc(c), LengthPercentageAuto::calc(c));
+    assert_eq!(
+        LengthPercentage::calc(c.clone()),
+        LengthPercentage::calc(c.clone())
+    );
+    assert_eq!(
+        LengthPercentageAuto::calc(c.clone()),
+        LengthPercentageAuto::calc(c.clone())
+    );
     let other = Calc {
         value: Linear {
             px: 11.0,
