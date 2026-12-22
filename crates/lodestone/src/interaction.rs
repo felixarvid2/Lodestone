@@ -46,7 +46,8 @@ pub(crate) fn edit_caret(
     if a != b || doc.focus() != Some(host) || doc.inert(host) {
         return None;
     }
-    let color = styles.get(host)?.color;
+    let style = styles.get(host)?;
+    let color = style.caret_color.unwrap_or(style.color);
     if let Some(sel) = edit_selection(doc) {
         let p = sel.focus;
         for r in selection::collect_runs(doc, styles, tree) {
@@ -72,7 +73,7 @@ pub(crate) fn edit_caret(
                     x: point.x,
                     y: point.y,
                     width: 1.,
-                    height: styles.get(host)?.font_size,
+                    height: style.font_size,
                 },
                 color,
             });

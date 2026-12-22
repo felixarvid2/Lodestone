@@ -1344,7 +1344,8 @@ fn caret_geometry(doc: &Document, tree: &LayoutTree, node: NodeId) -> Option<Car
 }
 
 /// The caret of the focused editable text control as a display item (a 1 px wide
-/// [`DisplayItem::SolidRect`] in the text colour), `None` when nothing is focused, the control
+/// [`DisplayItem::SolidRect`] in its `caret-color`, or the text colour for `auto`), `None`
+/// when nothing is focused, the control
 /// is not editable, has a selection, has no box, or the caret lies outside its content box.
 pub(crate) fn caret_item(
     doc: &Document,
@@ -1363,7 +1364,8 @@ pub(crate) fn caret_item(
     if x < g.content.x || x > g.content.x + g.content.width {
         return None;
     }
-    let color = styles.get(node)?.color;
+    let style = styles.get(node)?;
+    let color = style.caret_color.unwrap_or(style.color);
     Some(DisplayItem::SolidRect {
         rect: Rect {
             x,

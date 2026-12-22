@@ -2890,8 +2890,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   placeholder is one character wide (the no-break space that holds its line). `accent-color` and `caret-color`
   (inherited; `auto` or a colour, `currentcolor` against the element's own `color`) and
   `appearance: none | auto | <compat-auto>` (the 14 legacy keywords kept as written, all like
-  `auto`; `base` and `base-select` invalid) are parsed and computed: the accent parts still keep
-  the fixed blue and the caret the text colour (no control reads those two); the UA sheet sets
+  `auto`; `base` and `base-select` invalid) are parsed and computed: `accent-color` colours the
+  checked checkbox and radio accent marks, the `range` fill and thumb and the `progress` fill
+  (disabled controls stay grey, `meter` keeps its colours), and `caret-color` colours the caret
+  (`auto` uses the text colour); the UA sheet sets
   `appearance: auto` on `input`, `textarea`, `select`, `button`, `progress` and `meter`, and an
   author `appearance: none` removes the marks of checkboxes, radio buttons, `range`, `progress`
   and `meter` and the `select` arrow so only the author's background, border and content show

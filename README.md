@@ -223,9 +223,10 @@ and highlighting does not change it.
   disabled-looking button; with scripting, a click on a file input and `showPicker()` ask the
   host through `WebRequest::Picker`, and without a host nothing happens), vertical sliders and tick marks, `<datalist>`, `<dialog>`'s `showModal`, top layer and
   `::backdrop`. `<progress>` and `<meter>` are drawn as bars, `input type=range` as a slider (mouse and
-  keys) and `<dialog open>` as a centred box. `accent-color` and `caret-color` (inherited, `auto` or a
-  colour) are parsed and computed but not used by the controls yet (the accent parts stay blue and
-  the caret uses the text colour). `appearance: none | auto | <compat keywords>` is parsed and
+  keys) and `<dialog open>` as a centred box. `accent-color` (inherited, `auto` or a colour) recolours the accent parts of checkboxes, radio
+  buttons, `range` sliders and `progress` bars (disabled controls stay grey and `meter` keeps its
+  own colours); `caret-color` (inherited, `auto` or a colour) colours the text caret in fields and
+  contenteditable hosts. `appearance: none | auto | <compat keywords>` is parsed and
   computed, the UA sheet sets `appearance: auto` on the controls, and `appearance: none` removes
   the checkbox, radio, range, progress and meter marks and the select arrow (the colour swatch is
   the input's value and stays), leaving the author's background, border and content.

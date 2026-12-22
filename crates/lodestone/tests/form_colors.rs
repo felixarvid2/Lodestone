@@ -1,0 +1,214 @@
+//! `accent-color` and `caret-color` (CSS Basic User Interface 4 §7.2, §7.3), end to end through
+//! `View`: `accent-color` recolours the accent parts of the checkbox, radio button, `range`
+//! slider and `progress` bar (disabled controls stay grey and the `meter` keeps its colours);
+//! `caret-color` colours the text caret in a field and of a contenteditable host, `auto` using
+//! the text colour.
+
+use lodestone::{
+    AllowAll, Engine, EngineConfig, Frame, InputEvent, PointerButton, Url, View, ViewConfig,
+};
+
+fn view(body: &str) -> View {
+    let engine = Engine::new(EngineConfig::default());
+    let mut v = engine.create_view(
+        ViewConfig {
+            width: 200,
+            height: 60,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    v.load_html(
+        &format!("<!DOCTYPE html><style>body{{margin:0;background:#fff}}</style>{body}"),
+        Url::parse("https://example.test/").unwrap(),
+    );
+    v.drain_events();
+    v
+}
+
+fn render(body: &str) -> Frame {
+    view(body).render()
+}
+
+fn px(f: &Frame, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * f.width + x) * 4) as usize;
+    [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2], f.rgba[i + 3]]
+}
+
+fn count_pixels(f: &Frame, pred: impl Fn([u8; 4]) -> bool) -> usize {
+    (0..f.height)
+        .flat_map(|y| (0..f.width).map(move |x| (x, y)))
+        .filter(|&(x, y)| pred(px(f, x, y)))
+        .count()
+}
+
+fn green(p: [u8; 4]) -> bool {
+    p[1] > 200 && p[0] < 60 && p[2] < 60
+}
+
+fn blue(p: [u8; 4]) -> bool {
+    p[2] > 200 && p[0] < 60 && p[1] > 90
+}
+
+fn pure_blue(p: [u8; 4]) -> bool {
+    p[2] > 200 && p[0] < 60 && p[1] < 60
+}
+
+fn red(p: [u8; 4]) -> bool {
+    p[0] > 240 && p[1] < 30 && p[2] < 30
+}
+
+fn click(v: &mut View, x: f32, y: f32) {
+    for down in [true, false] {
+        let button = PointerButton::Primary;
+        v.send_input(if down {
+            InputEvent::PointerDown {
+                x,
+                y,
+                button,
+                modifiers: Default::default(),
+            }
+        } else {
+            InputEvent::PointerUp {
+                x,
+                y,
+                button,
+                modifiers: Default::default(),
+            }
+        });
+    }
+}
+
+#[test]
+fn accent_color_recolours_the_checkbox_and_radio_marks() {
+    for ty in ["checkbox", "radio"] {
+        // The accent mark is green and the default blue is gone.
+        let body = format!("<input type={ty} checked style='accent-color:#0f0'>");
+        let f = render(&body);
+        assert!(count_pixels(&f, green) > 0, "{ty}: accent mark");
+        assert_eq!(count_pixels(&f, blue), 0, "{ty}: default accent");
+        // Inherited from an ancestor.
+        let body = format!("<div style='accent-color:#0f0'><input type={ty} checked></div>");
+        let f = render(&body);
+        assert!(count_pixels(&f, green) > 0, "{ty}: inherited");
+        // An unchecked one keeps its grey border: no accent.
+        let body = format!("<input type={ty} style='accent-color:#0f0'>");
+        let f = render(&body);
+        assert_eq!(count_pixels(&f, green), 0, "{ty}: unchecked");
+        // A disabled one stays grey.
+        let body = format!("<input type={ty} checked disabled style='accent-color:#0f0'>");
+        let f = render(&body);
+        assert_eq!(count_pixels(&f, green), 0, "{ty}: disabled");
+        assert_eq!(count_pixels(&f, blue), 0, "{ty}: disabled default");
+    }
+}
+
+#[test]
+fn accent_color_recolours_range_and_progress_but_not_meter() {
+    for body in [
+        "<input type=range value=0.5>",
+        "<progress value=0.5></progress>",
+    ] {
+        let base = render(body);
+        assert!(count_pixels(&base, blue) > 0, "{body}: default blue");
+        let green_body = body.replace('>', " style='accent-color:#0f0'>");
+        let f = render(&green_body);
+        assert!(count_pixels(&f, green) > 0, "{body}: accent green");
+        assert_eq!(count_pixels(&f, blue), 0, "{body}: default blue gone");
+    }
+    // A disabled range stays grey.
+    let body = "<input type=range value=0.5 disabled style='accent-color:#0f0'>";
+    let f = render(body);
+    assert_eq!(count_pixels(&f, green), 0);
+    assert_eq!(count_pixels(&f, blue), 0);
+    // The meter keeps its own colours.
+    let base = render("<meter value=0.5></meter>");
+    let f = render("<meter value=0.5 style='accent-color:#f00'></meter>");
+    assert_eq!(f.rgba, base.rgba);
+    // So does the colour swatch and the select arrow.
+    for body in [
+        "<input type=color value='#0000ff'>",
+        "<select><option>One</option></select>",
+    ] {
+        let base = render(body);
+        let f = render(&body.replace('>', " style='accent-color:#f00'>"));
+        assert_eq!(f.rgba, base.rgba, "{body}");
+    }
+}
+
+#[test]
+fn caret_color_colours_the_text_caret() {
+    // In a text field: red caret, no blue caret or text pixels (the field is empty).
+    let mut v = view("<input id=a style='width:120px;color:#00f;caret-color:#f00'>");
+    click(&mut v, 20.0, 10.0);
+    let f = v.render();
+    assert!(count_pixels(&f, red) > 0, "red caret");
+    assert_eq!(count_pixels(&f, pure_blue), 0);
+    // Inherited from an ancestor.
+    let mut v =
+        view("<div style='caret-color:#f00'><input id=a style='width:120px;color:#00f'></div>");
+    click(&mut v, 20.0, 10.0);
+    let f = v.render();
+    assert!(count_pixels(&f, red) > 0, "inherited red caret");
+    assert_eq!(count_pixels(&f, pure_blue), 0);
+    // `auto` (and the initial value) uses the text colour.
+    let mut v = view("<input id=a style='width:120px;color:#00f;caret-color:auto'>");
+    click(&mut v, 20.0, 10.0);
+    let f = v.render();
+    assert_eq!(count_pixels(&f, red), 0);
+    assert!(count_pixels(&f, pure_blue) > 0, "auto uses the text colour");
+}
+
+fn big_stack(body: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(body)
+        .expect("spawn the script thread")
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+fn scripted_view(body: &str) -> View {
+    let engine = Engine::new(EngineConfig {
+        scripting: true,
+        ..Default::default()
+    });
+    let mut v = engine.create_view(
+        ViewConfig {
+            width: 200,
+            height: 60,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    v.load_html(
+        &format!("<!DOCTYPE html><style>body{{margin:0;background:#fff}}</style>{body}"),
+        Url::parse("https://example.test/").unwrap(),
+    );
+    v.pump(std::time::Instant::now());
+    v.drain_events();
+    v
+}
+
+#[test]
+fn caret_color_colours_the_editing_caret() {
+    big_stack(|| {
+        // A contenteditable host: red caret beside the blue text.
+        let mut v = scripted_view(
+            "<div id=e contenteditable style='display:inline-block;color:#00f;\
+             caret-color:#f00'>abc</div><script></script>",
+        );
+        click(&mut v, 1.0, 7.0);
+        let f = v.render();
+        assert!(count_pixels(&f, red) > 0, "red editing caret");
+        assert!(count_pixels(&f, pure_blue) > 0, "blue text");
+        // `auto` on the host uses its text colour: no red pixels.
+        let mut v = scripted_view(
+            "<div id=e contenteditable style='display:inline-block;color:#00f'>abc</div>\
+             <script></script>",
+        );
+        click(&mut v, 1.0, 7.0);
+        let f = v.render();
+        assert_eq!(count_pixels(&f, red), 0);
+    });
+}
