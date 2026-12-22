@@ -5464,10 +5464,17 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   `lodestone/tests/white_space_trim.rs` (pixels); a robustness test covers malformed values.
   Not done: trimming across block-level box edges and nested block containers (Phase I already
   removes collapsible spaces at line ends there).
-- [ ] Float drop caps on `::first-letter`
+- [x] Float drop caps on `::first-letter`
   `float: left | right` in a `::first-letter` rule floats the first letter of its block container,
   shortening the following lines and growing the block; computed style, layout and Ahem pixel
   tests for both sides.
+  Done: `float` is allowed in `::first-letter` rules (a floated letter computes to `display:
+  block`); layout turns it into a block-level float box (the pseudo-element's padding, border,
+  margins, background and font) followed by an anonymous block with the rest, so following lines
+  wrap beside it (either side, logical `inline-start`/`inline-end` too) and a block formatting
+  context grows to include it. Tests in `lode-css/tests/css.rs`, `lode-layout/src/tests.rs` and
+  `lodestone/tests/first_letter.rs` (Ahem pixels). A plain block whose auto height ignores
+  floats keeps its line height (CSS 2.1 §10.6.7).
 - [ ] Exponential math functions in `calc()`
   `pow()`, `sqrt()`, `hypot()`, `log()` and `exp()` (CSS Values 4 §10) with the spec's argument
   types, the existing math caps and finite clamping; tests for numbers, lengths, percentages,
