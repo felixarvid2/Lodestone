@@ -27,9 +27,11 @@
 //! Below a recomputed element that is not recomputed with its subtree, a child is recomputed only
 //! if the parent's computed style, inherited-from-parent extra data or custom properties changed
 //! (a child can read any property of its parent through `inherit`, so the check is on all of
-//! them, not only the inherited ones); the walk stops at the first element whose influence is
-//! unchanged. Ancestors of a recomputed element are recomputed too, to rebuild the matching
-//! state (Bloom filter, custom properties, `rem`); they come out unchanged. When the sheets have
+//! them, not only the inherited ones, except for a few that are animated often, see
+//! `cascade::LONERS`); the walk stops at the first element whose influence is
+//! unchanged. The walk passes by the ancestors of a recomputed element with the styles they
+//! have, to rebuild the matching
+//! state (Bloom filter, custom properties, containers). When the sheets have
 //! `@starting-style` rules, an element shown from `display: none` is recomputed with its subtree
 //! (stopping at `display: none` elements inside it), so that its descendants get the starting
 //! styles their transitions start from (see `transition.rs`).
@@ -176,7 +178,7 @@ pub struct RestyleOutcome {
     pub changes: Vec<(NodeId, ChangeKind)>,
     /// The largest kind in `changes` ([`ChangeKind::None`] when nothing changed).
     pub kind: ChangeKind,
-    /// How many elements were recomputed (ancestors rebuilt for matching included).
+    /// How many elements were recomputed.
     pub recomputed: usize,
 }
 
@@ -546,10 +548,8 @@ pub fn restyle_animated_with_environment(
         // Ancestors that take their direction from the text below them.
         let mut cur = Some(node);
         while let Some(a) = cur {
-            if let Some(d) = doc.element(a) {
-                if crate::bidi::is_auto(d) {
-                    plan.add(a, Scope::SelfOnly);
-                }
+            if doc.element(a).is_some_and(crate::bidi::is_auto) {
+                plan.add(a, Scope::SelfOnly);
             }
             cur = doc.get(a).and_then(|n| n.parent());
         }
@@ -688,6 +688,16 @@ pub fn restyle_animated_with_environment(
                     .is_some_and(crate::mentions_cq_units)
             {
                 return None;
+            }
+            // Only on the way to what changed.
+            if !(all || influence || shown || scope.is_some()) && pass.walk_by(c) {
+                stack.push(Frame {
+                    kids: doc.flat_children(c),
+                    all: false,
+                    influence: false,
+                    shown: false,
+                });
+                continue;
             }
             let v = pass.visit(c)?;
             recomputed += 1;

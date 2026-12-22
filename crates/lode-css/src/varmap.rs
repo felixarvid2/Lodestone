@@ -93,6 +93,41 @@ impl VarMap {
         }
     }
 
+    /// Whether both maps have the same entries. Both must use the same hash key. Subtrees that
+    /// they share are not looked at.
+    pub(crate) fn same(&self, other: &VarMap) -> bool {
+        // As deep as the trie: at most 17 levels.
+        fn same(a: &Arc<Node>, b: &Arc<Node>) -> bool {
+            Arc::ptr_eq(a, b)
+                || match (&**a, &**b) {
+                    (
+                        Node::Leaf { hash, key, value },
+                        Node::Leaf {
+                            hash: h,
+                            key: k,
+                            value: v,
+                        },
+                    ) => hash == h && key == k && value == v,
+                    (Node::Collision { entries: a, .. }, Node::Collision { entries: b, .. }) => {
+                        a == b
+                    }
+                    (
+                        Node::Branch { bitmap, children },
+                        Node::Branch {
+                            bitmap: m,
+                            children: c,
+                        },
+                    ) => bitmap == m && children.iter().zip(c).all(|(a, b)| same(a, b)),
+                    _ => false,
+                }
+        }
+        match (&self.root, &other.root) {
+            (Some(a), Some(b)) => self.len == other.len && same(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
     /// The entry for `key` (whose hash is `hash`), if any.
     pub(crate) fn get(&self, hash: u64, key: &str) -> Option<&Slot> {
         let mut node: &Node = self.root.as_deref()?;

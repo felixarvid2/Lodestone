@@ -1988,7 +1988,7 @@ pub fn relayout_doc(rng: &mut Rng, langs: &[&str], greek: bool) -> String {
 
 /// Rules for the restyle target that look at more than an element and its ancestors: `:has()`
 /// around the classes and ids its edits use, and the states of form controls.
-pub const RESTYLE_DEPENDENT_RULES: [&str; 18] = [
+pub const RESTYLE_DEPENDENT_RULES: [&str; 22] = [
     ":has(.a) { color: red }",
     "body:has(.b) .a { width: 3px }",
     ".a:has(+ .b, ~ #a) > * { margin: 1px }",
@@ -2007,11 +2007,15 @@ pub const RESTYLE_DEPENDENT_RULES: [&str; 18] = [
     ":user-invalid { color: pink }",
     "div:has(input:required:invalid) ~ * { height: 5px }",
     ":has(:disabled) > .a { width: 4px }",
+    ".b { opacity: inherit; background-color: inherit } .a { opacity: .5 }",
+    "div > div { transform: inherit } .b { transform: scale(2) }",
+    ".c { background: var(--none, inherit) } .a { background: lime }",
+    ":root { --x: 3px } .a { --y: 1px } div { margin: var(--x) var(--y) }",
 ];
 
 /// Rules whose effect on one element depends on others far from it or on the layout: query
 /// containers and their units, `:has()` in every position and form states.
-const RELAYOUT_DEPENDENT_RULES: [&str; 16] = [
+const RELAYOUT_DEPENDENT_RULES: [&str; 18] = [
     "section, .pad { container-type: inline-size } @container (width > 60px) { p { margin-left: 2px } }",
     "div { container-type: inline-size; container-name: a } @container a (width < 40px) { li { height: 6px } }",
     ".w { container: b / size; height: 30px } @container b (height > 20px) { em { font-size: 20px } }",
@@ -2028,6 +2032,8 @@ const RELAYOUT_DEPENDENT_RULES: [&str; 16] = [
     ":is(div, ul):has([data-k] > :empty) { border: 1px solid }",
     ":has([title=tt]) ~ p em { font-size: 9px }",
     "td:has(b, em) { padding: 3px }",
+    ".op { background: red } p, b { opacity: inherit; background-color: inherit }",
+    "@keyframes k { to { opacity: inherit; transform: inherit } } span { animation: k 40ms } .up { transform: scale(2) }",
 ];
 
 /// `html` with a declarative shadow root in some (`percent`) of its `div` and `section` elements,

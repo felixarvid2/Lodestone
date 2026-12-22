@@ -524,6 +524,35 @@ fn incremental_equals_full_with_has_in_every_position() {
     assert_all_kept(&stats, &[]);
 }
 
+/// Custom properties that come out the same reach nothing below, and neither does an opacity
+/// that nothing inherits.
+#[test]
+fn what_nothing_below_takes_recomputes_nothing_below() {
+    let recomputed = |css: &str, style: &str| {
+        let mut doc = Document::new();
+        let mut rng = Rng(77);
+        build(&mut rng, &mut doc, 60);
+        doc.enable_mutation_log();
+        let sheet = parse_stylesheet(css, Origin::Author);
+        let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
+        let mut styled = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+        let body = elements(&doc)[1];
+        doc.set_attribute(body, "style", style);
+        let batch = doc.take_mutations();
+        let roots = roots_from_mutations(&doc, &batch).unwrap();
+        let done = restyle(&doc, &sheets, VP, &mut styled, &roots).unwrap();
+        let full = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+        assert_eq!(styled.first_difference(&full, &doc), None);
+        done.recomputed
+    };
+    let vars = "body { --a: 1px; --b: red } * { width: var(--a) }";
+    assert_eq!(recomputed(vars, "opacity:0.5;transform:scale(2)"), 1);
+    assert_eq!(recomputed(vars, "background-color:red"), 1);
+    assert!(recomputed(vars, "--a:2px") > 60);
+    assert!(recomputed(vars, "color:red") > 20);
+    assert!(recomputed("li { opacity: inherit }", "opacity:0.5") > 1);
+}
+
 /// The answer to a `:has()` far up is kept, so that a change that does not change it does not
 /// restyle everything below.
 #[test]

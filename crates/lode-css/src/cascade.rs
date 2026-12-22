@@ -850,6 +850,28 @@ impl CascadedPool {
     }
 }
 
+/// Properties that are often animated and that nothing below the element takes from it unless it
+/// says `inherit`: while nothing does (see [`StyledDocument::inherits`]), a change of these alone
+/// recomputes no child.
+const LONERS: [Prop; 3] = [Prop::Opacity, Prop::Transform, Prop::BackgroundColor];
+
+/// The bit of `p` among the [`LONERS`], 0 for any other property.
+fn loner(p: Prop) -> u8 {
+    LONERS.iter().position(|&l| l == p).map_or(0, |i| 1 << i)
+}
+
+/// Whether `old` and `new` differ in nothing but [`LONERS`] that are not in `inherits`.
+fn only_loners_differ(old: &ComputedStyle, new: &ComputedStyle, inherits: u8) -> bool {
+    use crate::transition::{read, write};
+    let mut old = old.clone();
+    for p in LONERS.into_iter().filter(|&p| loner(p) & inherits == 0) {
+        if let Some(v) = read(new, p) {
+            write(&mut old, p, &v);
+        }
+    }
+    old == *new
+}
+
 enum Act<'a> {
     Inherit,
     Initial,
@@ -890,7 +912,8 @@ fn resolve_animations(
     left: &mut usize,
     marker: bool,
     web: &[lode_dom::WebAnimation],
-) {
+) -> u8 {
+    let mut inherits = 0;
     use crate::animation::{Part, Track, variables};
     let vars = important.base.as_ref().unwrap_or(v.vars);
     use crate::transition::{is_animatable, read};
@@ -999,6 +1022,9 @@ fn resolve_animations(
                 if !props.contains(&p) {
                     props.push(p);
                 }
+                if matches!(val, DeclValue::Inherit) {
+                    inherits |= loner(p);
+                }
                 c2[p as usize] = Some(val);
             }
             if !declared.is_empty() {
@@ -1097,6 +1123,7 @@ fn resolve_animations(
     if !effects.is_empty() {
         Arc::make_mut(style.animation.get_or_insert_with(Default::default)).effects = effects;
     }
+    inherits
 }
 
 fn compute_animation(
@@ -5867,6 +5894,45 @@ impl<'a, 'o> Pass<'a, 'o> {
         }
     }
 
+    /// Walks by `el`, whose style is known not to change, on the way to an element below it.
+    /// `false` when it has no style yet.
+    pub(crate) fn walk_by(&mut self, el: lode_dom::NodeId) -> bool {
+        let doc = self.doc;
+        let (Some(data), Some(style), Some(extra), Some(vars)) = (
+            doc.element(el),
+            self.out.shared(el).cloned(),
+            self.out.extra_of(el).cloned(),
+            self.out.vars_of(el).cloned(),
+        ) else {
+            return false;
+        };
+        self.leave_to(doc.flat_parent(el));
+        self.cq.enter(self.stack.depth());
+        let index = self.sibling_index;
+        let info = |parent_lang| ElementInfo::new(doc, el, data, index, parent_lang);
+        self.stack.enter(el, info, self.list, &mut self.budget);
+        self.cq.push(self.stack.depth(), el, &style);
+        self.next_id += 1;
+        self.id_path.push(self.next_id);
+        self.var_path.push(vars);
+        self.extra_path.push(extra);
+        self.fl_frames.push(None);
+        self.stack.descend();
+        true
+    }
+
+    /// Leaves the elements whose subtrees are finished. Afterwards the stack holds exactly the
+    /// flat tree ancestors of a child of `parent` (pre-order keeps them on it).
+    fn leave_to(&mut self, parent: Option<lode_dom::NodeId>) {
+        while self.stack.depth() > 0 && self.stack.parent() != parent {
+            self.stack.leave();
+            self.var_path.pop();
+            self.extra_path.pop();
+            self.id_path.pop();
+            self.fl_frames.pop();
+        }
+    }
+
     /// Computes the style of `el` and everything generated for it, and stores them in the
     /// output (replacing what it had). `None` if `el` is not an element.
     pub(crate) fn visit(&mut self, el: lode_dom::NodeId) -> Option<Visit> {
@@ -5885,6 +5951,8 @@ impl<'a, 'o> Pass<'a, 'o> {
         let mut generated_bytes = self.generated_bytes;
         let mut auto_dir_budget = self.auto_dir_budget;
         let mut fl_total = self.fl_total;
+        let parent_id = self.doc.flat_parent(el);
+        self.leave_to(parent_id);
         let Pass {
             doc,
             list,
@@ -5937,16 +6005,6 @@ impl<'a, 'o> Pass<'a, 'o> {
         } else {
             doc.web_animations(el)
         };
-        let parent_id = doc.flat_parent(el);
-        // Leave the elements whose subtrees are finished. Afterwards the stack holds exactly the
-        // flat tree ancestors of `el` (pre-order keeps them on it).
-        while stack.depth() > 0 && stack.parent() != parent_id {
-            stack.leave();
-            var_path.pop();
-            extra_path.pop();
-            id_path.pop();
-            fl_frames.pop();
-        }
         // The result id of the parent, when it was visited in this pass (it then is on top).
         let parent_result = id_path.last().copied();
         let shareable = *share
@@ -6025,6 +6083,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             _ => None,
         };
         let parent_anim = pextra.anim_inherit.clone();
+        let mut out_inherits = 0;
         let (cascaded, mut style, mut extra, vars, result_id, mut share_source) = match shared {
             Some(i) => {
                 *share_hits += 1;
@@ -6079,6 +6138,11 @@ impl<'a, 'o> Pass<'a, 'o> {
                 );
                 // A result whose substitution had a charge refused depends on the budget left,
                 // so it is never shared.
+                for p in LONERS {
+                    if matches!(cascaded[p as usize], Some(DeclValue::Inherit)) {
+                        out_inherits |= loner(p);
+                    }
+                }
                 let clean =
                     var_budget.refusals == refusals && var_budget.document_exhausted() == spent;
                 let var_used = var_budget.used - used;
@@ -6103,7 +6167,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     hasher,
                 );
                 if style.animation.is_some() || !web.is_empty() {
-                    resolve_animations(
+                    out_inherits |= resolve_animations(
                         &mut style,
                         &cascaded,
                         &important,
@@ -6362,6 +6426,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             None
         };
         out.set_starting(el, starting);
+        out.inherits |= out_inherits;
         // The animations origin: running transitions replace their properties' values, and the
         // after-change values they replace are kept for `Transitions::after_style`.
         let noted = style.has_motion() || out.get(el).is_some_and(|p| p.has_motion());
@@ -7120,6 +7185,11 @@ impl<'a, 'o> Pass<'a, 'o> {
         }
         out.set_try_styles(el, (!try_styles.is_empty()).then_some(try_styles));
         let old_pseudos = pseudos_before;
+        // Equal custom properties keep their map too: the elements below compare it by pointer.
+        let vars = match out.vars_of(el) {
+            Some(old) if old.same(&vars) => old.clone(),
+            _ => vars,
+        };
         let (old_extra, old_vars) = out.set_state(el, extra.clone(), vars.clone());
         let computed = style.clone();
         // An equal style keeps the stored allocation, so the layout of a restyled page finds
@@ -7129,6 +7199,11 @@ impl<'a, 'o> Pass<'a, 'o> {
             _ => (false, out.replace(el, style)),
         };
         let container = cq.enabled && !same && crate::container::changed(old.as_deref(), &computed);
+        // For what is below it.
+        let alike = same
+            || old
+                .as_ref()
+                .is_some_and(|old| only_loners_differ(old, &computed, out.inherits));
         // Shown from `display: none` (an incremental restyle; the stored style is the one
         // rendered, with the animated values): noted for `Transitions::after_style`, which then
         // knows that neither it nor its descendants had a before-change style (CSS Transitions
@@ -7178,7 +7253,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             );
         }
         id_path.push(result_id);
-        let influence = !same
+        let influence = !alike
             || old_extra.as_ref() != Some(&extra)
             || old_vars.as_ref().is_none_or(|v| !v.ptr_eq(&vars));
         let influence = influence || old.is_none();

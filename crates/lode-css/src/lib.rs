@@ -4752,6 +4752,8 @@ pub struct StyledDocument {
     /// Per element (by arena index): what its children inherit besides the computed style, and
     /// its custom properties. Kept for [`restyle`], which compares them with the new ones.
     extras: Vec<Option<(u32, cascade::Extra)>>,
+    /// The properties of `cascade::LONERS` that some element takes from its parent by `inherit`.
+    pub(crate) inherits: u8,
     vars: Vec<Option<(u32, varmap::VarMap)>>,
     /// The computed styles of the position try fallback options of each element (in the order
     /// of its `position-try-fallbacks`), tagged with the node generation.
@@ -4950,6 +4952,7 @@ impl StyledDocument {
             first_line_pseudo: HashMap::new(),
             counter_styles: Arc::new(CounterStyles::default()),
             extras: vec![None; node_count],
+            inherits: 0,
             vars: vec![None; node_count],
             try_styles: Vec::new(),
             inc: None,
@@ -5541,6 +5544,18 @@ impl StyledDocument {
             Some((g, old)) if g == id.generation() => Some(old),
             _ => None,
         }
+    }
+
+    /// The extra data stored for `id`.
+    pub(crate) fn extra_of(&self, id: NodeId) -> Option<&cascade::Extra> {
+        let (g, extra) = self.extras.get(id.index())?.as_ref()?;
+        (*g == id.generation()).then_some(extra)
+    }
+
+    /// The custom properties stored for `id`.
+    pub(crate) fn vars_of(&self, id: NodeId) -> Option<&varmap::VarMap> {
+        let (g, vars) = self.vars.get(id.index())?.as_ref()?;
+        (*g == id.generation()).then_some(vars)
     }
 
     /// Stores the extra data and custom properties of `id`; returns the old ones.

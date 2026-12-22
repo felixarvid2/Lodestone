@@ -541,8 +541,10 @@ pub fn restyle_run(data: &[u8]) -> u64 {
         "after the first style change",
     );
     const CLASSES: [&str; 4] = ["a", "b", "c", "a b"];
-    const STYLES: [&str; 7] = [
+    const STYLES: [&str; 9] = [
         "color:red",
+        "opacity:.3",
+        "transform:rotate(1deg);background-color:red",
         "width:30px",
         "display:none",
         "font-size:2em",
