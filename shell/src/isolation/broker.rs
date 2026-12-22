@@ -66,10 +66,14 @@ pub(super) struct Settings {
 type Packet = (Message, Vec<u8>);
 /// Redirects between origins that a tab follows on its own, without a click or a new address.
 const MAX_HOPS: usize = 20;
-/// How long the renderer waits here for a request to another origin before its page goes on.
+/// How long the renderer waits here for a request before its page goes on.
 const POLL: Duration = Duration::from_millis(10);
-/// Time that a command keeps when requests to other origins have used up the rest.
+/// Time that a command keeps when requests have used up the rest.
 const RESERVE: Duration = Duration::from_secs(10);
+/// The same while the page itself is awaited: without it there is nothing to keep time for.
+const PAGE_RESERVE: Duration = Duration::from_secs(2);
+/// What a page that came late still gets for its scripts and styles, as far as time allows.
+const LATE_PAGE: Duration = Duration::from_secs(5);
 /// Only the trusted service supplies file bytes. A renderer can at most
 /// nominate the most recent response to a top-level user navigation.
 pub(super) struct Download {
@@ -149,6 +153,8 @@ struct Site {
     renderer: Process,
     /// `None` for a local page, which has no network.
     requests: Option<Requests>,
+    /// An answer that was read before the renderer asked for one.
+    ready: Option<Packet>,
     /// The page's own request was redirected here, to another origin. The renderer is refused
     /// the answer; the session opens the address in a new one.
     redirect: Option<Url>,
@@ -185,6 +191,13 @@ fn visible(jar: &CookieJar, root: &Url, url: &str) -> Vec<lode_ipc::Cookie> {
             },
         })
         .collect()
+}
+impl Drop for Site {
+    fn drop(&mut self) {
+        if let (Some(requests), Some(jar)) = (self.requests.take(), self.cookies.take()) {
+            requests.finish(jar);
+        }
+    }
 }
 impl Site {
     fn start(source: &Source, settings: &Settings, top: bool) -> io::Result<Self> {
@@ -233,6 +246,7 @@ impl Site {
         Ok(Self {
             renderer,
             requests,
+            ready: None,
             candidate: None,
             asked: 0,
             documents: 0,
@@ -243,12 +257,17 @@ impl Site {
             document_status: None,
         })
     }
+    fn loading(&self) -> bool {
+        self.requests.as_ref().is_some_and(Requests::loading)
+    }
     /// Checks a request to the page's own origin and adds its cookies. `None` refuses it.
     fn own(&mut self, root: &Url, message: &mut Message) -> io::Result<Option<Own>> {
         self.asked += 1;
         if self.asked > 1024 {
             return Err(io::Error::other("renderer request limit"));
         }
+        // Its cookies are those of all answers that came before it.
+        self.catch_up(root);
         let target = network::request(root, message);
         let Message::Fetch {
             kind,
@@ -295,8 +314,19 @@ impl Site {
             document: document.then_some(self.documents),
         }))
     }
+    /// Reads what has finished, up to the first answer for the renderer. The rest is of requests
+    /// that it no longer waits for, but their cookies count.
+    fn catch_up(&mut self, root: &Url) {
+        if self.ready.is_none() {
+            let packet = self.poll(root, Duration::ZERO);
+            self.ready = Some(packet).filter(|p| p.0 != Message::Queued);
+        }
+    }
     /// One finished request for the renderer, or `Queued`.
     fn poll(&mut self, root: &Url, wait: Duration) -> Packet {
+        if let Some(packet) = self.ready.take() {
+            return packet;
+        }
         let end = Instant::now() + wait;
         while let Some(requests) = &mut self.requests
             && let Some(done) = requests.poll(end.saturating_duration_since(Instant::now()))
@@ -308,29 +338,17 @@ impl Site {
         (Message::Queued, vec![])
     }
     /// Takes from an answer what the renderer must not see. `None` when it was refused before.
-    fn finish(&mut self, root: &Url, done: Done) -> Option<Packet> {
+    fn finish(&mut self, root: &Url, mut done: Done) -> Option<Packet> {
+        done.keep_cookies(self.cookies.as_ref());
         let Done {
             id,
             mut response,
             mut body,
             own,
         } = done;
-        let mut set = vec![];
-        if let Some((_, headers)) = &mut response {
-            set.extend(
-                headers
-                    .extract_if(.., |(n, _)| n.eq_ignore_ascii_case("set-cookie"))
-                    .map(|(_, v)| v),
-            );
-        }
         if let Some(own) = own
             && let Some((status, headers)) = &response
         {
-            if own.credentials
-                && let Some(jar) = &self.cookies
-            {
-                jar.store_response(&own.target, &set);
-            }
             if own.entry && !(300..400).contains(status) {
                 self.entered = false;
             }
@@ -359,6 +377,8 @@ impl Site {
     fn request(&mut self, root: &Url, mut packet: Packet) -> io::Result<Packet> {
         let copying = matches!(packet.0, Message::Copy);
         let deadline = Instant::now() + Duration::from_secs(30);
+        let mut limit = deadline - RESERVE;
+        self.catch_up(root);
         loop {
             let (mut msg, bytes) = self.renderer.exchange(packet, deadline)?;
             match msg {
@@ -380,7 +400,10 @@ impl Site {
                     };
                     packet = (Message::CookieList(list), vec![]);
                 }
-                Message::Fetch { .. } | Message::Foreign { .. } | Message::Poll { .. }
+                Message::Fetch { .. }
+                | Message::Foreign { .. }
+                | Message::Poll { .. }
+                | Message::Cancel { .. }
                     if Instant::now() >= deadline =>
                 {
                     return Err(ErrorKind::TimedOut.into());
@@ -389,7 +412,7 @@ impl Site {
                     // A frame of another origin keeps GET only.
                     let allowed = (self.top || !head) && network::foreign(root, &msg).is_some();
                     packet = match &mut self.requests {
-                        Some(requests) if allowed && deadline - RESERVE > Instant::now() => {
+                        Some(requests) if allowed && limit > Instant::now() => {
                             requests.ask(msg, vec![], None)
                         }
                         _ => refusal(id),
@@ -401,15 +424,19 @@ impl Site {
                 } => return Err(invalid()),
                 Message::Fetch { id, .. } => {
                     let own = self.own(root, &mut msg)?;
+                    let page = own.as_ref().is_some_and(|o| o.document.is_some());
+                    let limit = if page { deadline - PAGE_RESERVE } else { limit };
                     packet = match (&mut self.requests, own) {
-                        (Some(requests), Some(own)) if deadline - RESERVE > Instant::now() => {
+                        (Some(requests), Some(own)) if limit > Instant::now() => {
                             requests.ask(msg, bytes, Some(own))
                         }
                         _ => refusal(id),
                     };
                 }
                 Message::Poll { wait } => {
-                    let time = deadline - RESERVE > Instant::now();
+                    let loading = self.loading();
+                    let last = deadline - PAGE_RESERVE;
+                    let time = if loading { last } else { limit } > Instant::now();
                     packet = self.poll(root, if wait && time { POLL } else { Duration::ZERO });
                     if !time && packet.0 == Message::Queued {
                         if let Some(requests) = &mut self.requests {
@@ -417,6 +444,15 @@ impl Site {
                         }
                         packet = self.poll(root, Duration::ZERO);
                     }
+                    if loading && !self.loading() {
+                        limit = limit.max((Instant::now() + LATE_PAGE).min(last));
+                    }
+                }
+                Message::Cancel { id } => {
+                    if let Some(requests) = &mut self.requests {
+                        requests.cancel(id);
+                    }
+                    packet = (Message::Queued, vec![]);
                 }
                 Message::Update { .. } if !bytes.is_empty() && !copying => return Err(invalid()),
                 Message::Failure(error) => return Err(io::Error::other(clean(&error))),

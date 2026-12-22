@@ -2520,6 +2520,153 @@ fn a_download_behind_a_redirect_to_another_origin_is_offered_on_the_page_of_the_
     assert_eq!((s.address(), s.title.as_str()), (shop.as_str(), "shop"));
 }
 
+/// A server that answers each request on a thread of its own, after some milliseconds or never.
+struct Slow {
+    url: lodestone::Url,
+    seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+impl Slow {
+    fn new(answer: impl Fn(&str) -> Option<(u64, String)> + Send + Sync + 'static) -> Self {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", server.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let (log, answer) = (seen.clone(), std::sync::Arc::new(answer));
+        std::thread::spawn(move || {
+            for stream in server.incoming() {
+                let (log, answer) = (log.clone(), answer.clone());
+                std::thread::spawn(move || {
+                    let mut stream = stream.unwrap();
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let (mut first, mut line) = (String::new(), String::new());
+                    reader.read_line(&mut first).unwrap();
+                    while reader.read_line(&mut line).unwrap() > 2 {
+                        line.clear();
+                    }
+                    let request = first.trim_end_matches(" HTTP/1.1\r\n");
+                    log.lock().unwrap().push(request.to_owned());
+                    if let Some((wait, answer)) = answer(request) {
+                        std::thread::sleep(Duration::from_millis(wait));
+                        let _ = stream.write_all(answer.as_bytes());
+                    } else {
+                        let _ = std::io::Read::read(&mut stream, &mut [0]);
+                    }
+                });
+            }
+        });
+        let url = url.parse().unwrap();
+        Self { url, seen }
+    }
+    fn open(&self, jar: &lode_net::CookieJar) -> broker::Session {
+        let source = broker::Source::remote(self.url.clone(), true).unwrap();
+        broker::Session::new(source, cookie_settings(jar)).unwrap()
+    }
+    fn count(&self, start: &str) -> usize {
+        let seen = self.seen.lock().unwrap();
+        seen.iter().filter(|r| r.starts_with(start)).count()
+    }
+}
+fn step_until(s: &mut broker::Session, what: &str, done: impl Fn(&broker::Session) -> bool) {
+    let start = std::time::Instant::now();
+    while !done(s) {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{what}: {}",
+            s.title
+        );
+        std::thread::sleep(Duration::from_millis(10));
+        s.step(lode_ipc::Message::Tick).unwrap();
+    }
+}
+const LINK: &str = "<body style='margin:0'><a style='display:block;height:40px' href=";
+
+#[test]
+fn long_polls_of_pages_that_are_gone_hold_up_no_other() {
+    let site = Slow::new(|request| match request {
+        "GET /" | "GET /2" | "GET /3" => {
+            let n = request[5..].parse().unwrap_or(1);
+            let html = format!(
+                "<title>{n}</title>{LINK}/{}>Next</a><script>
+                 for (let n = 0; n < 4; n++) fetch('/poll')</script>",
+                n + 1
+            );
+            Some((0, page("", &html)))
+        }
+        "GET /4" => Some((0, page("", "<script src=/s.js></script>"))),
+        "GET /s.js" => {
+            let script = page("", "document.title='done'");
+            Some((0, script.replacen("text/html", "text/javascript", 1)))
+        }
+        _ => None,
+    });
+    let mut s = site.open(&Default::default());
+    for n in 1..=3 {
+        step_until(&mut s, "polls", |_| site.count("GET /poll") == 4 * n);
+        let start = std::time::Instant::now();
+        press(&mut s, 9., 9.);
+        assert!(start.elapsed() < Duration::from_secs(3), "page {n}");
+    }
+    until(&mut s, "done");
+}
+
+#[test]
+fn aborted_requests_leave_their_places_and_a_late_cookie_still_counts() {
+    let site = Slow::new(|request| match request {
+        "GET /" => {
+            let html = format!(
+                "<title>0</title>{LINK}/next>Next</a><script>
+                 const ask = (url, method) => {{
+                     const c = new AbortController();
+                     fetch(url, {{method, signal: c.signal}}).catch(() => {{}});
+                     setTimeout(() => c.abort(), 60);
+                 }};
+                 let n = 0;
+                 ask('/login', 'POST');
+                 const timer = setInterval(() => {{
+                     if (++n > 36) return clearInterval(timer);
+                     ask('/search', 'GET');
+                 }}, 40)</script>"
+            );
+            Some((0, page("", &html)))
+        }
+        "POST /login" => Some((300, page("Set-Cookie: sid=1; HttpOnly\r\n", "in"))),
+        "GET /next" => Some((0, page("", "<title>next</title>"))),
+        _ => None,
+    });
+    let jar = lode_net::CookieJar::new();
+    let mut s = site.open(&jar);
+    // More than one renderer may have outstanding, were they not cancelled.
+    step_until(&mut s, "searches", |_| site.count("GET /search") >= 34);
+    assert_eq!((site.count("POST /login"), jar.len()), (1, 1));
+    press(&mut s, 9., 9.);
+    until(&mut s, "next");
+}
+
+#[test]
+fn a_logout_sent_while_leaving_for_another_site_ends_and_deletes_its_cookie() {
+    let other = Slow::new(|_| Some((0, page("", "<title>other</title>"))));
+    let link = other.url.to_string();
+    let site = Slow::new(move |request| match request {
+        "GET /" => {
+            let html = format!(
+                "<title>0</title>{LINK}'{link}'
+                 onclick=\"fetch('/logout',{{method:'POST',keepalive:true}})\">Out</a><script>
+                 for (let n = 0; n < 3; n++) fetch('/poll')</script>"
+            );
+            Some((0, page("Set-Cookie: sid=1; HttpOnly\r\n", &html)))
+        }
+        "POST /logout" => Some((200, page("Set-Cookie: sid=; Max-Age=0\r\n", "bye"))),
+        _ => None,
+    });
+    let jar = lode_net::CookieJar::new();
+    let mut s = site.open(&jar);
+    step_until(&mut s, "polls", |_| site.count("GET /poll") == 3);
+    assert_eq!(jar.len(), 1);
+    click(&mut s, 9., 9.);
+    until(&mut s, "other");
+    step_until(&mut s, "logout", |_| jar.is_empty());
+    assert_eq!(site.count("POST /logout"), 1);
+}
+
 #[test]
 fn a_page_fetches_its_own_files_in_parallel_and_can_leave_while_they_wait() {
     use std::sync::{Arc, Condvar, Mutex};

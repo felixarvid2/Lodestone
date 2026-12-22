@@ -294,6 +294,11 @@ pub enum Message {
     Poll {
         wait: bool,
     },
+    /// Nobody waits for this request any more, so it must not take the place of another. It has
+    /// no answer of its own; the broker says `Queued`.
+    Cancel {
+        id: u32,
+    },
     /// The answer to a request with its body, `None` when it was refused or failed.
     Fetched {
         id: u32,

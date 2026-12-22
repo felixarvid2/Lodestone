@@ -28,7 +28,7 @@ enum Out {
     Ask(Message, SyncSender<Packet>),
     /// A [`Message::Fetch`] or [`Message::Foreign`], numbered by the pipe's owner. Its answer
     /// comes when it comes.
-    Request(Message, Vec<u8>, SyncSender<Packet>),
+    Request(Message, Vec<u8>, SyncSender<Packet>, CancelToken),
     Reply(Packet),
 }
 /// How soon a cancelled request lets its thread go.
@@ -52,7 +52,7 @@ impl Transport {
         message.check(body.len()).map_err(|_| refused())?;
         let (tx, rx) = mpsc::sync_channel(1);
         self.out
-            .send(Out::Request(message, body, tx))
+            .send(Out::Request(message, body, tx, cancel.clone()))
             .map_err(|_| refused())?;
         let reply = loop {
             match rx.recv_timeout(CANCEL) {
@@ -859,18 +859,20 @@ impl Page {
 
 /// How long the page runs before the pipe's owner looks for answers to its requests.
 const PATIENCE: Duration = Duration::from_millis(2);
+/// How long the last requests of a page that leaves for another origin may take to come here.
+const LEAVING: Duration = Duration::from_millis(20);
 /// Requests that have not been answered.
 #[derive(Default)]
 struct Pending {
     last: u32,
-    waiting: BTreeMap<u32, SyncSender<Packet>>,
+    waiting: BTreeMap<u32, (SyncSender<Packet>, CancelToken)>,
 }
 impl Pending {
     fn ask(
         &mut self,
         mut message: Message,
         body: &[u8],
-        tx: SyncSender<Packet>,
+        waiting: (SyncSender<Packet>, CancelToken),
         input: &mut impl Read,
         output: &mut impl Write,
     ) -> io::Result<()> {
@@ -878,7 +880,7 @@ impl Pending {
         if let Message::Fetch { id, .. } | Message::Foreign { id, .. } = &mut message {
             *id = self.last;
         }
-        self.waiting.insert(self.last, tx);
+        self.waiting.insert(self.last, waiting);
         send(&mut *output, &message, body)?;
         self.settle(receive(input)?).map(drop)
     }
@@ -889,6 +891,13 @@ impl Pending {
         input: &mut impl Read,
         output: &mut impl Write,
     ) -> io::Result<bool> {
+        let cancelled = self.waiting.extract_if(.., |_, (_, c)| c.is_cancelled());
+        for (id, _) in cancelled {
+            send(&mut *output, &Message::Cancel { id }, &[])?;
+            if receive(&mut *input)?.0 != Message::Queued {
+                return Err(io::Error::other("unexpected answer to a cancelled request"));
+            }
+        }
         if self.waiting.is_empty() {
             return Ok(false);
         }
@@ -899,7 +908,7 @@ impl Pending {
         match packet.0 {
             Message::Queued => Ok(false),
             Message::Fetched { id, .. } => {
-                if let Some(tx) = self.waiting.remove(&id) {
+                if let Some((tx, _)) = self.waiting.remove(&id) {
                     let _ = tx.send(packet);
                 }
                 Ok(true)
@@ -1002,14 +1011,25 @@ pub(super) fn serve() -> io::Result<()> {
                 Ok(next) => next,
             };
             match next {
-                Out::Request(message, body, tx) => {
-                    requests.ask(message, &body, tx, &mut input, &mut output)?;
+                Out::Request(message, body, tx, cancel) => {
+                    requests.ask(message, &body, (tx, cancel), &mut input, &mut output)?;
                 }
                 Out::Ask(m, tx) => {
                     send(&mut output, &m, &[])?;
                     let _ = tx.send(receive(&mut input)?);
                 }
                 Out::Reply((m, data)) => {
+                    if matches!(m, Message::Update { link: Some(_), .. }) {
+                        // This process ends now. The click may have sent something, such as a
+                        // logout, that a network thread is still about to hand over.
+                        let end = Instant::now() + LEAVING;
+                        while let Ok(Out::Request(message, body, tx, cancel)) =
+                            replies.recv_timeout(end.saturating_duration_since(Instant::now()))
+                        {
+                            let waiting = (tx, cancel);
+                            requests.ask(message, &body, waiting, &mut input, &mut output)?;
+                        }
+                    }
                     send(&mut output, &m, &data)?;
                     break;
                 }

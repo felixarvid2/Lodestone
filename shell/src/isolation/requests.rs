@@ -5,10 +5,12 @@
 use super::super::network::{FOREIGN_TIMEOUT, OWN_TIMEOUT};
 use super::process;
 use lode_ipc::{MAX_WAITING, Message, Method, receive, send};
+use lode_net::CookieJar;
 use lodestone::Url;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::{Duration, Instant};
 
@@ -17,6 +19,14 @@ const SLACK: Duration = Duration::from_secs(20);
 const GRACE: Duration = Duration::from_millis(100);
 /// Per document process and service.
 const MAX_REQUESTS: usize = 1024;
+/// Requests that nobody waits for but that have not ended.
+const MAX_ASIDE: usize = 64;
+/// All of them, with those for the page itself, which a full queue must not refuse.
+const MAX_ALL: usize = MAX_WAITING + MAX_ASIDE + 32;
+/// How long a request that changes something on the server may take after its page is gone.
+const FAREWELL: Duration = Duration::from_secs(30);
+/// Renderers whose last requests are awaited at the same time.
+const MAX_FAREWELLS: usize = 8;
 const MAX_STARTS: usize = 3;
 
 pub(super) type Packet = (Message, Vec<u8>);
@@ -44,15 +54,27 @@ impl Service {
         let mut child = process::command(executable, &args).spawn()?;
         let mut input = child.stdout.take().unwrap();
         let mut output = child.stdin.take().unwrap();
-        // The service always reads, so this never fills up with at most `MAX_WAITING` waiting.
-        let (commands, queue) = mpsc::sync_channel::<Packet>(MAX_WAITING);
+        // The service always reads, so this does not fill up: each request is cancelled once.
+        let (commands, queue) = mpsc::sync_channel::<Packet>(2 * MAX_ALL);
         let service = Self { child, commands };
+        let refuse = replies.clone();
         std::thread::Builder::new()
             .name("lode-net-out".into())
             .spawn(move || {
                 while let Ok((message, body)) = queue.recv() {
-                    if send(&mut output, &message, &body).is_err() {
-                        break;
+                    let id = match &message {
+                        Message::Fetch { id, .. } | Message::Foreign { id, .. } => Some(*id),
+                        _ => None,
+                    };
+                    match (send(&mut output, &message, &body), id) {
+                        (Ok(()), _) => {}
+                        // Its headers and cookies do not fit in a packet. Nothing was written.
+                        (Err(e), Some(id)) if e.kind() == io::ErrorKind::InvalidData => {
+                            if refuse.send((lane, start, Some(refusal(id)))).is_err() {
+                                break;
+                            }
+                        }
+                        (Err(_), _) => break,
                     }
                 }
             })?;
@@ -123,6 +145,25 @@ pub(super) struct Done {
     pub(super) own: Option<Own>,
 }
 
+impl Done {
+    /// Removes the cookies from the answer, for the renderer must not see them, and stores them
+    /// when the request had credentials.
+    pub(super) fn keep_cookies(&mut self, jar: Option<&CookieJar>) {
+        let Some((_, headers)) = &mut self.response else {
+            return;
+        };
+        let set: Vec<String> = headers
+            .extract_if(.., |(n, _)| n.eq_ignore_ascii_case("set-cookie"))
+            .map(|(_, v)| v)
+            .collect();
+        if let (Some(jar), Some(own)) = (jar, &self.own)
+            && own.credentials
+        {
+            jar.store_response(&own.target, &set);
+        }
+    }
+}
+
 pub(super) struct Requests {
     executable: PathBuf,
     own: Server,
@@ -175,7 +216,12 @@ impl Requests {
             return (Message::Refused, vec![]);
         };
         let id = std::mem::replace(id, number);
-        let full = self.waiting.len() + self.refused.len() >= MAX_WAITING;
+        let aside = self.waiting.values().filter(|w| w.id.is_none()).count();
+        let full = if own.as_ref().is_some_and(|o| o.document.is_some()) {
+            self.waiting.len() + self.refused.len() >= MAX_ALL
+        } else {
+            self.waiting.len() - aside + self.refused.len() >= MAX_WAITING || aside >= MAX_ASIDE
+        };
         if full || self.server(lane).requests == MAX_REQUESTS {
             return refusal(id);
         }
@@ -269,11 +315,72 @@ impl Requests {
         }
     }
 
-    /// Refuses everything that waits, as the page has waited long enough. The requests still
-    /// count until they end, and their cookies are kept.
+    /// Whether the renderer waits for the page itself.
+    pub(super) fn loading(&self) -> bool {
+        (self.waiting.values())
+            .any(|w| w.id.is_some() && w.own.as_ref().is_some_and(|o| o.document.is_some()))
+    }
+    /// The renderer no longer waits for this one. It leaves its place to another.
+    pub(super) fn cancel(&mut self, id: u32) {
+        let found = self.waiting.iter_mut().find(|(_, w)| w.id == Some(id));
+        let Some((&number, waiting)) = found else {
+            return;
+        };
+        waiting.id = None;
+        let lane = waiting.lane;
+        let message = (Message::Cancel { id: number }, vec![]);
+        let sent = (self.server(lane).service.as_ref())
+            .is_some_and(|s| s.commands.try_send(message).is_ok());
+        if !sent {
+            self.fail(lane);
+        }
+    }
+    /// Refuses everything that waits, as the page has waited long enough.
     pub(super) fn give_up(&mut self) {
-        let ids = self.waiting.values_mut().filter_map(|w| w.id.take());
+        let ids: Vec<u32> = self.waiting.values().filter_map(|w| w.id).collect();
+        for &id in &ids {
+            self.cancel(id);
+        }
+        // Without those that `cancel` refused, as their service is gone.
         self.refused.extend(ids);
+        self.refused.sort_unstable();
+        self.refused.dedup();
+    }
+    /// The page is gone. What it sent to change something on its server, such as a logout, may
+    /// end, and its cookies are kept.
+    pub(super) fn finish(mut self, jar: CookieJar) {
+        static RUNNING: AtomicUsize = AtomicUsize::new(0);
+        fn counts(w: &Waiting) -> bool {
+            (w.own.as_ref())
+                .is_some_and(|o| o.credentials && !matches!(o.method, Method::Get | Method::Head))
+        }
+        self.fail(Lane::Foreign);
+        if !self.waiting.values().any(counts) {
+            return;
+        }
+        // The others give their places to these.
+        let others = self.waiting.values().filter(|w| !counts(w));
+        for id in others.filter_map(|w| w.id).collect::<Vec<_>>() {
+            self.cancel(id);
+        }
+        if RUNNING.fetch_add(1, Ordering::Relaxed) >= MAX_FAREWELLS {
+            RUNNING.fetch_sub(1, Ordering::Relaxed);
+            return;
+        }
+        let work = move || {
+            self.refused.clear();
+            let end = Instant::now() + FAREWELL;
+            while self.waiting.values().any(counts)
+                && let Some(mut done) = self.poll(end.saturating_duration_since(Instant::now()))
+            {
+                done.keep_cookies(Some(&jar));
+            }
+            RUNNING.fetch_sub(1, Ordering::Relaxed);
+        };
+        let thread = std::thread::Builder::new().name("lode-net-late".into());
+        if thread.spawn(work).is_err() {
+            RUNNING.fetch_sub(1, Ordering::Relaxed);
+        }
     }
     /// The service died or misbehaves.
     fn fail(&mut self, lane: Lane) {

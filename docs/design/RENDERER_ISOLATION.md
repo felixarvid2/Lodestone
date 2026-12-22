@@ -502,14 +502,26 @@ and values with control characters. The service adds its own `User-Agent`, the f
 request with a body, `Origin` with the origin it is locked to. It sends no `Referer`. A renderer
 for a frame of another origin keeps GET only.
 
-Requests run in parallel, as they do for other origins below. The renderer numbers them, the parent answers at once
-that a request is queued, and the renderer polls for finished ones while the page runs. The
-service has eight threads. A document gets a thread of its own, so long polls of one page
-cannot hold up the next. At most 32 requests are outstanding per renderer, to all origins
-together, and 1024 go to the page's own origin. A service that dies is started again, up to three
-times per renderer. A service that is silent for 20 s longer than a request may take is ended.
-When a command has 10 s left of its 30, the renderer is refused whatever still waits. Such a
-request still counts until it ends, and the parent keeps its cookies.
+Requests run in parallel, as they do for other origins below. The renderer numbers them, the
+parent answers at once that a request is queued, and the renderer polls for finished ones while
+the page runs. The service makes eight at a time. At most 32 are outstanding per renderer, to all
+origins together, and 1024 go to the page's own origin. A request for the page itself waits for
+none of these places. A service that dies is started again, twice per renderer. One that is silent
+for 20 s longer than a request may take is ended.
+
+A request that the page aborts, or that belongs to a page that is gone, leaves its place at once
+(`Cancel`). A GET stops. What was sent with another method goes on, as the server may have acted
+on it, and the parent keeps its cookies. At most 64 such requests may be under way before new
+ones are refused. The engine lets go of the old page's GETs before it loads the next page.
+
+When a command has 10 s left of its 30, the renderer is refused whatever still waits, in the same
+way. While the page itself is awaited it is 2 s instead, and a page that comes late gets up to 5 s
+more for its scripts.
+
+When the renderer ends because the tab goes to another origin, reloads or closes, the parent waits
+in the background for requests with another method than GET, such as a logout, for at most 30 s,
+and keeps their cookies. The service process lives that much longer. A renderer that leaves by a
+link has 20 ms to hand over what the click sent.
 
 The parent does its checks twice: the URL, the method, the headers and the `Cookie` header when a
 request comes, and `Set-Cookie`, redirects to other origins and downloads when the answer comes.
