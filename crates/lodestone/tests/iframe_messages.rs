@@ -722,3 +722,36 @@ fn the_location_of_a_window_can_be_read_by_its_own_origin_only() {
         );
     });
 }
+
+#[test]
+fn every_form_keeps_its_own_planned_submission() {
+    big_stack(|| {
+        let mock = page(
+            "<iframe name=a></iframe><iframe name=b></iframe>\
+             <form id=f target=a action=/f><input name=q value=1></form>\
+             <form id=g target=b action=/f><input name=q value=2></form>\
+             <script>onload = () => {\
+               const [f, g] = document.forms; f.submit(); f.elements.q.value = 3; f.submit(); g.submit();\
+               history.go(5);\
+             }</script>",
+        );
+        for url in [
+            "https://a.test/f?q=1",
+            "https://a.test/f?q=2",
+            "https://a.test/f?q=3",
+        ] {
+            mock.respond(
+                url,
+                200,
+                &[HTML],
+                b"<script>console.log(location.search)</script>",
+            );
+        }
+        let mut v = view(mock);
+        let events = run_until(&mut v, 2);
+        assert_eq!(errors(&events), [""; 0]);
+        let mut log = console(&events);
+        log.sort();
+        assert_eq!(log, ["?q=2", "?q=3"]);
+    });
+}

@@ -56,6 +56,28 @@ enum Action {
     },
 }
 
+/// Form submissions that wait for the next pump; the oldest are dropped.
+const MAX_SUBMISSIONS: usize = 16;
+
+/// Queues `action`. Every form has a planned navigation of its own, which a later submission of
+/// that form replaces (HTML §4.10.21.3): forms can have different targets. Of the others only
+/// the last counts, as they all navigate the page.
+fn enqueue(pending: &mut Vec<Action>, action: Action) {
+    pending.retain(|a| match (a, &action) {
+        (Action::Submit { form: a, .. }, Action::Submit { form: b, .. }) => a != b,
+        (Action::Submit { .. }, _) | (_, Action::Submit { .. }) => true,
+        _ => false,
+    });
+    let submissions = |a: &Action| matches!(a, Action::Submit { .. });
+    if submissions(&action)
+        && pending.iter().filter(|a| submissions(a)).count() >= MAX_SUBMISSIONS
+        && let Some(oldest) = pending.iter().position(submissions)
+    {
+        pending.remove(oldest);
+    }
+    pending.push(action);
+}
+
 /// Frames that scripts of the page navigated and no pump has started yet; more are dropped.
 const MAX_FRAME_REQUESTS: usize = 64;
 
@@ -64,8 +86,7 @@ type FrameRequest = (NodeId, Url, NavReferrer);
 
 pub(crate) struct ScriptNavigation {
     pub(crate) model: Rc<RefCell<Navigation>>,
-    pending: Rc<RefCell<Option<Action>>>,
-    /// Apart from `pending`, of which only the last counts: these are other windows.
+    pending: Rc<RefCell<Vec<Action>>>,
     frames: Rc<RefCell<Vec<FrameRequest>>>,
     // Parsing and the initial load event precede the host's history commit.
     active: bool,
@@ -122,7 +143,7 @@ impl ScriptNavigation {
             },
         );
         position.length = position.length.max(1);
-        let pending = Rc::new(RefCell::new(None));
+        let pending = Rc::new(RefCell::new(Vec::new()));
         let queue = Rc::clone(&pending);
         let frames = Rc::new(RefCell::new(Vec::new()));
         let frame_queue = Rc::clone(&frames);
@@ -149,7 +170,7 @@ impl ScriptNavigation {
                     }
                     request => request,
                 };
-                *queue.borrow_mut() = Some(match request {
+                let action = match request {
                     Request::Frame { .. } => return,
                     Request::Load { url, replace } => {
                         let mut entry = HistoryEntry::new(url, Source::Url);
@@ -185,7 +206,8 @@ impl ScriptNavigation {
                             policy(),
                         ),
                     },
-                });
+                };
+                enqueue(&mut queue.borrow_mut(), action);
             },
         );
         Self {
@@ -214,7 +236,7 @@ impl ScriptNavigation {
             state: None,
             manual: false,
         };
-        let pending = Rc::new(RefCell::new(None));
+        let pending = Rc::new(RefCell::new(Vec::new()));
         let queue = Rc::clone(&pending);
         let model = Navigation::new(
             url,
@@ -230,7 +252,8 @@ impl ScriptNavigation {
                 } = request
                 {
                     let policy = crate::referrer::document_policy(doc, header_policy);
-                    *queue.borrow_mut() = Some(Action::Submit {
+                    // A frame has one: the last.
+                    *queue.borrow_mut() = vec![Action::Submit {
                         form,
                         plan: submit::plan(
                             doc,
@@ -243,7 +266,7 @@ impl ScriptNavigation {
                             files,
                             policy,
                         ),
-                    });
+                    }];
                 }
             },
         );
@@ -257,13 +280,9 @@ impl ScriptNavigation {
 
     /// The form submission a frame script queued, if any (see [`ScriptNavigation::frame`]).
     pub(crate) fn take_submit(&self) -> Option<submit::Plan> {
-        let mut pending = self.pending.borrow_mut();
-        match pending.take() {
+        match self.pending.borrow_mut().pop() {
             Some(Action::Submit { plan, .. }) => Some(plan),
-            other => {
-                *pending = other;
-                None
-            }
+            _ => None,
         }
     }
 }
@@ -322,7 +341,7 @@ impl View {
         let Some(nav) = self.script_navigation().filter(|n| n.active) else {
             return;
         };
-        if nav.pending.borrow().is_some() {
+        if !nav.pending.borrow().is_empty() {
             self.wake();
         }
         let edits = nav.model.borrow_mut().take_edits();
@@ -411,14 +430,14 @@ impl View {
 
     pub(crate) fn cancel_script_request(&self) {
         if let Some(nav) = self.script_navigation() {
-            nav.pending.borrow_mut().take();
+            nav.pending.borrow_mut().clear();
             nav.frames.borrow_mut().clear();
         }
     }
 
     pub(crate) fn has_script_request(&self) -> bool {
         self.script_navigation()
-            .is_some_and(|nav| nav.pending.borrow().is_some() || !nav.frames.borrow().is_empty())
+            .is_some_and(|nav| !nav.pending.borrow().is_empty() || !nav.frames.borrow().is_empty())
     }
 
     /// Whether `window.open(url, target)` is a new view: `_blank`, or a name no frame has.
@@ -436,10 +455,22 @@ impl View {
         for (iframe, url, referrer) in frames.unwrap_or_default() {
             self.navigate_frame((&[], &[iframe]), url, Some(referrer), false, None);
         }
-        let Some(action) = self
+        let pending = self
             .script_navigation()
-            .and_then(|nav| nav.pending.borrow_mut().take())
-        else {
+            .map(|nav| std::mem::take(&mut *nav.pending.borrow_mut()));
+        // Submissions to frames all run. Only one action can navigate the page: the last.
+        let mut last = None;
+        for action in pending.unwrap_or_default() {
+            match action {
+                Action::Submit { form, plan }
+                    if plan.target().is_some_and(|t| self.named_frame(t).is_some()) =>
+                {
+                    self.apply_form_plan(form, plan);
+                }
+                action => last = Some(action),
+            }
+        }
+        let Some(action) = last else {
             return;
         };
         match action {
