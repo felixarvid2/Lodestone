@@ -59,6 +59,9 @@ pub(crate) trait TextSystem {
         let _ = (font, size_px);
         None
     }
+    fn ideographic_advance(&self, _font: FontId, size: f32, _vertical: bool) -> f32 {
+        size
+    }
     fn decoration_metrics(&self, font: FontId, size_px: f32) -> DecorationMetrics;
     /// The ink box of `glyph_id` at `size_px` in px, relative to the glyph's pen position on
     /// the baseline (x right, y down): the bounds of its outline, used to interrupt
@@ -148,6 +151,9 @@ impl TextSystem for FontContext {
     }
     fn cap_height(&self, font: FontId, size_px: f32) -> Option<f32> {
         Some(FontContext::cap_height(self, font, size_px))
+    }
+    fn ideographic_advance(&self, font: FontId, size: f32, vertical: bool) -> f32 {
+        FontContext::ideographic_advance(self, font, size, vertical)
     }
     fn decoration_metrics(&self, font: FontId, size_px: f32) -> DecorationMetrics {
         FontContext::decoration_metrics(self, font, size_px)
@@ -271,17 +277,25 @@ pub(crate) fn used_font_size<T: TextSystem + ?Sized>(
     style: &ComputedStyle,
 ) -> f32 {
     let size = font_size(style);
-    let FontSizeAdjust::ExHeight(ratio) = style.font_size_adjust else {
-        return size;
-    };
-    let Some(x_height) = text.x_height(font, size) else {
-        return size;
-    };
-    if size <= 0.0 || !x_height.is_finite() || x_height <= 0.0 {
+    use lode_css::FontAspect::*;
+    if size <= 0. {
         return size;
     }
-    // The used size times the ratio is the face's x-height (which scales with the size).
-    let used = size * ratio / (x_height / size);
+    let (metric, ratio) = match style.font_size_adjust {
+        FontSizeAdjust::None | FontSizeAdjust::FromFont(_) => return size,
+        FontSizeAdjust::ExHeight(ratio) => (ExHeight, ratio),
+        FontSizeAdjust::Metric(metric, ratio) => (metric, ratio),
+    };
+    let measured = match metric {
+        ExHeight => text.x_height(font, size),
+        CapHeight => text.cap_height(font, size),
+        ChWidth => Some(text.shape(font, size, "0").width),
+        IcWidth | IcHeight => Some(text.ideographic_advance(font, size, metric == IcHeight)),
+    };
+    let Some(value) = measured.filter(|v| v.is_finite() && *v > 0.) else {
+        return size;
+    };
+    let used = size * ratio / (value / size);
     if used.is_finite() {
         used.clamp(0.0, MAX_FONT_SIZE)
     } else {

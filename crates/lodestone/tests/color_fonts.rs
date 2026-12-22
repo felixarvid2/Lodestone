@@ -206,8 +206,21 @@ fn stroke_respects_colr_layers_without_a_monochrome_outline() {
         "p{-webkit-text-fill-color:purple;-webkit-text-stroke:2px yellow;text-decoration:underline;text-shadow:1px 2px black}",
         "A",
     );
-    assert!(reference.rgba == colr.rgba);
+    assert!(reference.rgba != colr.rgba);
+    assert_eq!(px(&colr, 0, 10), YELLOW);
     assert_eq!(px(&colr, BIG.0, BIG.1), RED);
     assert_eq!(px(&colr, SMALL.0, SMALL.1), BLUE);
     assert!(page("", "B").rgba != page("p{-webkit-text-stroke:2px yellow}", "B").rgba);
+}
+
+#[test]
+fn layer_only_glyph_casts_shadow_and_strokes_each_outline() {
+    let plain = page("", "A");
+    let ink = page(
+        "p{-webkit-text-stroke:2px navy;text-shadow:0 40px purple}",
+        "A",
+    );
+    assert_eq!(px(&ink, BIG.0, BIG.1 + 40), PURPLE);
+    assert_eq!(px(&plain, BIG.0, BIG.1 + 40), WHITE);
+    assert!((0..32).any(|x| (0..32).any(|y| px(&ink, x, y) == NAVY)));
 }

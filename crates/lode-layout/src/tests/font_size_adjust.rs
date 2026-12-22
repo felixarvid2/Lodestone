@@ -17,6 +17,9 @@ impl TextSystem for ExText {
     fn metrics(&self, font: FontId, size: f32) -> FontMetrics {
         FakeText.metrics(font, size)
     }
+    fn cap_height(&self, _: FontId, size: f32) -> Option<f32> {
+        Some(size * 0.75)
+    }
     fn x_height(&self, _font: FontId, size: f32) -> Option<f32> {
         Some(0.5 * size)
     }
@@ -121,4 +124,21 @@ fn the_computed_font_size_is_unchanged() {
     assert_eq!(style.font_size, 16.0);
     // The indent is 16px from the content edge, not 32px.
     assert!(near(b.lines[0].fragments[0].origin.x, 16.0));
+}
+
+#[test]
+fn metric_adjustments_follow_the_selected_glyph() {
+    use lode_css::FontAspect::*;
+    for (metric, r) in [
+        (CapHeight, 1.5),
+        (ChWidth, 1.),
+        (IcWidth, 2.),
+        (IcHeight, 2.),
+    ] {
+        let (size, width, _) = layout(FontSizeAdjust::Metric(metric, r), true);
+        assert!(
+            near(size, 32.) && near(width, 64.),
+            "{metric:?} {size} {width}"
+        );
+    }
 }

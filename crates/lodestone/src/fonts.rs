@@ -107,6 +107,34 @@ impl<'a> FontUnits<'a> {
 }
 
 impl lode_css::FontMetricsSource for FontUnits<'_> {
+    fn aspect_ratio(&self, style: &lode_css::ComputedStyle, metric: lode_css::FontAspect) -> f32 {
+        use lode_css::FontAspect::*;
+        let family = match style.font_family {
+            lode_css::GenericFamily::SansSerif => Family::SansSerif,
+            lode_css::GenericFamily::Serif => Family::Serif,
+            lode_css::GenericFamily::Monospace => Family::Monospace,
+        };
+        let query = FontQuery {
+            family,
+            weight: style.font_weight.clamp(100, 900),
+            italic: style.font_style != lode_css::FontStyle::Normal,
+        };
+        let font = self.ctx.select_named_with(
+            &query,
+            &style.font_family_names,
+            style.font_synthesis_weight,
+        );
+        let value = match metric {
+            ExHeight => self.ctx.x_height(font, MEASURE_PX),
+            CapHeight => self.ctx.cap_height(font, MEASURE_PX),
+            ChWidth => self.ctx.zero_advance(font, MEASURE_PX),
+            IcWidth | IcHeight => {
+                self.ctx
+                    .ideographic_advance(font, MEASURE_PX, metric == IcHeight)
+            }
+        };
+        value / MEASURE_PX
+    }
     fn unit_ratios(
         &self,
         family: lode_css::GenericFamily,

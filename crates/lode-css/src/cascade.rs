@@ -2922,6 +2922,15 @@ fn compute_element_into(
         font_rules.feature_values,
         font_rules.feature_family_index,
     );
+    if let FontSizeAdjust::FromFont(metric) = s.font_size_adjust {
+        crate::values::note_font_unit();
+        let r = fonts.aspect_ratio(s, metric);
+        s.font_size_adjust = if r.is_finite() && r > 0. {
+            metric.with_ratio(r.min(crate::MAX_SIZE_ADJUST))
+        } else {
+            FontSizeAdjust::None
+        };
+    }
     let ctx = Ctx::with_ratios(fs, rem, vp, unit_ratios(fonts, s)).with_cq(cq);
     s.direction = match act(cascaded, Prop::Direction) {
         Act::Inherit => parent.direction,

@@ -150,13 +150,26 @@ fn every_shape_and_a_string_paint() {
 }
 
 #[test]
-fn sesame_marks_are_not_drawn_without_a_glyph() {
-    // U+FE45 / U+FE46 are not in any bundled face: no mark is drawn (never the "missing glyph"
-    // box), but the line still makes room for it.
-    for v in ["filled sesame", "open sesame"] {
-        let f = page(&format!("text-emphasis-style: {v}"), "HH");
-        assert_eq!(red_box(&f), None, "{v}");
-    }
+fn sesame_falls_back_to_distinct_open_and_filled_marks() {
+    let filled = page("text-emphasis-style:filled sesame", "HH");
+    let open = page("text-emphasis-style:open sesame", "HH");
+    assert!(red_box(&filled).is_some() && red_box(&open).is_some());
+    assert!(filled.rgba != open.rgba);
+}
+
+#[test]
+fn vertical_marks_cast_a_shadow_beside_the_column() {
+    let plain = page(
+        "writing-mode:vertical-rl;height:110px;text-shadow:12px 0 red",
+        "HHH",
+    );
+    let marked = page(
+        "writing-mode:vertical-rl;height:110px;text-shadow:12px 0 red;text-emphasis:filled circle blue",
+        "HHH",
+    );
+    let (x, y, right, bottom) = red_box(&plain).unwrap();
+    assert!(bottom - y > right - x);
+    assert!(red_box(&marked).unwrap().2 > right);
 }
 
 #[test]
