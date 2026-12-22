@@ -1103,6 +1103,25 @@ fn scroll_into_view_validates_once_and_can_stop_at_the_nearest_container() {
 }
 
 #[test]
+fn scroll_into_view_in_a_fixed_box_leaves_the_page_where_it_is() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<div id=side style='position:fixed;top:0;height:200px;width:90px;overflow:auto'>
+             <div style='height:900px'></div><a id=a style='display:block;height:20px'>A</a>
+             <div style='height:900px'></div></div><div style='height:3000px'></div>",
+        );
+        assert_eq!(
+            one(
+                &mut v,
+                "a.scrollIntoView({block:'center'});side.scrollIntoView();
+                 console.log(side.scrollTop,scrollY)"
+            ),
+            "810 0"
+        );
+    })
+}
+
+#[test]
 fn first_geometry_query_uses_original_viewport_and_layout_operations() {
     big_stack(|| {
         let (mut v, _) = load(SCROLL_PAGE);
