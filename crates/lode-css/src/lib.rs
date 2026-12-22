@@ -3977,6 +3977,8 @@ pub struct ComputedStyle {
     /// `overflow-x` and `overflow-y`, computed (see [`Overflow::computed_pair`]).
     pub overflow_x: Overflow,
     pub overflow_y: Overflow,
+    /// `overflow-anchor` (non-inherited). False excludes the subtree from anchor selection.
+    pub overflow_anchor: bool,
     /// `overflow-clip-margin` (not inherited): the box edge and the outward growth in px (>= 0).
     /// Only used for an axis whose `overflow` is `clip`.
     pub overflow_clip_box: OverflowClipBox,
@@ -4477,6 +4479,7 @@ impl Default for ComputedStyle {
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
             overflow_clip_box: OverflowClipBox::PaddingBox,
+            overflow_anchor: true,
             overflow_clip_margin: 0.0,
             transform: Vec::new(),
             transition: None,

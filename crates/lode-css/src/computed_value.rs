@@ -1673,6 +1673,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("outline-offset", |s, _| px(s.outline_offset)),
     ("outline-style", |s, _| border_style(s.outline_style).into()),
     ("outline-width", |s, _| px(s.outline_width)),
+    ("overflow-anchor", |s, _| {
+        if s.overflow_anchor { "auto" } else { "none" }.into()
+    }),
     ("overflow-clip-margin", |s, _| {
         use crate::OverflowClipBox::*;
         let prefix = match s.overflow_clip_box {

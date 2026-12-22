@@ -100,6 +100,7 @@ mod script_loop;
 mod script_modules;
 mod script_navigation;
 mod scroll;
+mod scroll_anchor;
 mod scrollbar;
 mod selection;
 mod sheet_events;
@@ -5119,6 +5120,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     let restyle = page.dirty.needs_restyle();
     let everything = page.dirty.restyle_everything();
     let layout_needed = page.dirty.needs_layout();
+    let anchors = scroll_anchor::capture(page, env.scroll_y);
     let roots = page.dirty.take_roots();
     page.dirty.clear();
     let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
@@ -5304,6 +5306,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     }
     env.counters.relayouts += 1;
     images::load_backgrounds(&mut page.images, &page.layout);
+    scroll_anchor::restore(page, &mut env.scroll_y, anchors);
     page.refresh_scroll();
     env.clamp_scroll(page);
     let size = env.viewport.css_size();

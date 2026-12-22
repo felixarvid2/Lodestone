@@ -1506,3 +1506,82 @@ fn vertical_flow_roots_and_query_containers_stack_in_columns() {
         assert_rect(&t, b, 220., 0., 30., 200.);
     }
 }
+
+#[test]
+fn vertical_inline_gutters_reduce_the_port_and_align_rtl_at_the_bottom() {
+    use lode_css::{Direction, Overflow, ScrollbarGutter};
+    for mode in [WritingMode::VerticalLr, WritingMode::VerticalRl] {
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            for both_edges in [false, true] {
+                let mut d = Doc::new();
+                let (_, body) = d.html_body();
+                let outer = d.el(
+                    body,
+                    "div",
+                    vertical(mode, |s| {
+                        s.direction = direction;
+                        s.width = LPA::Px(100.);
+                        s.height = LPA::Px(100.);
+                        s.overflow_x = Overflow::Auto;
+                        s.overflow_y = Overflow::Auto;
+                        s.scrollbar_gutter = ScrollbarGutter::Stable { both_edges };
+                    }),
+                );
+                d.text(outer, "ab");
+                let t = crate::layout_with(&d.doc, &d.styles, &FakeText, VIEWPORT, None);
+                let b = get(&t, outer);
+                let top = if both_edges || direction == Direction::Rtl {
+                    8.
+                } else {
+                    0.
+                };
+                let h = if both_edges { 84. } else { 92. };
+                assert_eq!(
+                    (b.dimensions.content.width, b.dimensions.content.height),
+                    (100., h)
+                );
+                let c = crate::scroll_containers(&t)
+                    .into_iter()
+                    .find(|c| c.node == outer)
+                    .unwrap();
+                assert_eq!((c.port.y, c.port.width, c.port.height), (top, 100., h));
+                assert_eq!(
+                    (c.max_x(), c.max_y()),
+                    (0., 0.),
+                    "{direction:?} {both_edges} {c:?} {:?} {:?}",
+                    b.dimensions,
+                    b.lines[0].rect
+                );
+                let line = &b.lines[0];
+                assert!(line.vertical);
+                let f = &line.fragments[0];
+                let start = if direction == Direction::Rtl {
+                    h - f.width
+                } else {
+                    0.
+                };
+                assert!(
+                    approx(f.origin.y, start),
+                    "{direction:?} got {} expected {start}",
+                    f.origin.y
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn root_vertical_gutter_reduces_the_viewport_height_only() {
+    let mut d = Doc::new();
+    let (html, body) = d.html_body();
+    d.styles.set(
+        html,
+        vertical(WritingMode::VerticalRl, |s| {
+            s.scrollbar_gutter = lode_css::ScrollbarGutter::Stable { both_edges: true };
+            s.height = LPA::Percent(100.);
+        }),
+    );
+    d.text(body, "abc");
+    let t = d.layout();
+    assert_rect(&t, html, 0., 8., 800., 584.);
+}
