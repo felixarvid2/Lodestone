@@ -63,6 +63,7 @@ fn run(pipe: &Arc<Pipe>, source: &Source, parent: Limits) -> bool {
         max_operator_run: parent.max_operator_run.min(d.max_operator_run),
         loop_iteration_limit: parent.loop_iteration_limit.min(d.loop_iteration_limit),
         recursion_limit: parent.recursion_limit.min(d.recursion_limit),
+        native_recursion_limit: parent.native_recursion_limit.min(d.native_recursion_limit),
         stack_size_limit: parent.stack_size_limit.min(d.stack_size_limit),
         deadline: Some(parent.deadline.unwrap_or(second).min(second)),
         budget: parent.budget.min(d.budget),

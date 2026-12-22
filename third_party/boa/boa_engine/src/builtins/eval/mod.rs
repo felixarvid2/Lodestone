@@ -358,7 +358,7 @@ impl Eval {
                 context.vm.pop_frame();
             })?;
 
-        let record = context.run();
+        let record = context.run_nested();
         context.vm.pop_frame();
 
         record.consume()

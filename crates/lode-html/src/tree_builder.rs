@@ -686,11 +686,6 @@ fn doctype_quirks(
     QuirksMode::NoQuirks
 }
 
-/// The host's callback for a finished `script` element (see `parse_document_with_script_hook`).
-/// The position is where the script's text starts (`None` for a module preload link).
-pub(crate) type ScriptHook<'a> =
-    dyn FnMut(&mut Document, NodeId, Option<crate::ScriptStart>) -> Option<String> + 'a;
-
 #[derive(Debug)]
 pub(crate) struct TreeBuilder {
     tok: Tokenizer,
@@ -823,14 +818,14 @@ impl TreeBuilder {
     /// [`TreeBuilder::run`] with a script hook (see [`crate::parse_document_with_script_hook`]).
     pub(crate) fn run_with_hook(
         mut self,
-        hook: &mut ScriptHook<'_>,
+        hook: &mut crate::ScriptHook<'_>,
         preload_links: bool,
     ) -> ParseOutput {
         self.preload_links = preload_links;
         self.run_inner(Some(hook))
     }
 
-    fn run_inner(mut self, mut hook: Option<&mut ScriptHook<'_>>) -> ParseOutput {
+    fn run_inner(mut self, mut hook: Option<&mut crate::ScriptHook<'_>>) -> ParseOutput {
         if let Some(context) = self.context.clone() {
             self.start_fragment(&context);
         }
@@ -880,7 +875,7 @@ impl TreeBuilder {
     /// says. A script element in template contents is not connected and is not run.
     fn call_hook(
         &mut self,
-        hook: &mut ScriptHook<'_>,
+        hook: &mut crate::ScriptHook<'_>,
         script: NodeId,
         start: Option<crate::ScriptStart>,
     ) {

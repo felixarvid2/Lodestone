@@ -2932,8 +2932,12 @@ receives bytes only after the read completes and the abort state is checked agai
   prefix-operator characters exceeds 128 (`max_operator_run`). The scan is lexical and
   over-approximating; it does not cover every recursive construct (a 100 000-long `a?b:` chain still
   aborts), so scripts must also run on a thread with a large explicit stack (64 MiB or more).
-- Runtime: 1 000 000 loop iterations per call frame, recursion depth 256, 10 240 VM stack values
-  (Boa `RuntimeLimits`; the first two are not catchable by script).
+- Runtime: 1 000 000 loop iterations per call frame, 8192 nested JS calls, 256 nested calls from
+  native code into JS, 262 144 VM stack values of 8 bytes (Boa `RuntimeLimits`; the first three are
+  not catchable by script). Plain calls, `call` and `apply` live on the heap, so their depth costs
+  no native stack. Everything else that runs script inside a native call (callbacks, getters,
+  generators, `eval`, event listeners) uses it, and overflowing it aborts the process: the
+  limit of 256 is tested on a worker's 64 MiB stack in a debug build, for each kind.
 - VM stack hygiene: Boa 0.22 left a callee's frame on its value stack whenever an uncaught
   exception (or a limit error) unwound from a function into the frame the host entered through,
   so about 120 uncaught errors at the default limit made every later call fail with a stack-size
@@ -2961,7 +2965,7 @@ receives bytes only after the read completes and the abort state is checked agai
 (`LoopLimits`, `lode_js::dom`):
 
 - Queued tasks: 1024 (`max_tasks`); `queue_script` returns `QueueError::Full` beyond it.
-- Live timers: 512 (`max_timers`); `setTimeout` / `setInterval` throw a `RangeError` beyond it.
+- Live timers: 4096 (`max_timers`); `setTimeout` / `setInterval` throw a `RangeError` beyond it.
   Timer ids are never reused and stop at 2^31 - 1. A timer delay is clamped to `i32::MAX` ms; a
   timer nested more than 5 levels deep waits at least 4 ms, so a self-re-arming `setTimeout(f, 0)`
   cannot spin. Extra `setTimeout` arguments: 64 (`max_timer_args`).
@@ -3038,8 +3042,8 @@ on the documents that scripts can create and modify.
   Dynamic HTML is not sanitized. Handler attributes on the active page remain subject to its CSP.
 - `DOMParser` accepts only `text/html`. Up to 16 live parsed documents per realm
   (`MAX_PARSED_DOCUMENTS`) share the page's prototypes. Each has a separate node arena and
-  wrapper map, with no script execution, layout or resource loader. Passing a node between
-  documents raises `WrongDocumentError`. The registry holds only weak references.
+  wrapper map, with no script execution, layout or resource loader. An insertion adopts
+  a node of another document within the caps of `adoptNode`; its scripts stay inert. The registry holds only weak references.
 - Selectors: `querySelector` / `querySelectorAll` take at most 64 KiB of selector text
   (`MAX_SELECTOR_BYTES`, else `SyntaxError`); the selector parser's own caps apply (128 compounds,
   nesting 8, 512 nodes). One query builds the sibling index of its tree (`O(n)`) and walks the scope's
@@ -3323,7 +3327,7 @@ these facts:
     parser, matcher budgets and 64 KiB selector limit with `querySelector`.
   - `crypto.getRandomValues` accepts at most 65536 bytes of an integer typed array
     view. It and `crypto.randomUUID` use the operating system random source and fail
-    on source errors. User Timing retains up to 256 marks and measures per realm,
+    on source errors. User Timing retains up to 4096 marks and measures per realm,
     with names up to 1024 UTF-16 code units and the structured clone limits for detail.
   - Script errors at the window retain a single thrown value for dispatch and cap
     messages at 4096 characters. Timers, animation callbacks, DOM listeners and microtasks
@@ -3352,11 +3356,11 @@ these facts:
     realm. An intersection observer takes at most 256 thresholds and a root margin of at most
     256 trimmed UTF-16 units. Geometry sampling uses the native rectangle values and dispatch
     transfers only complete batches of entries to callbacks.
-  - Timers, animation frames and promise jobs run from `View::pump` (512 live timers and 512
+  - Timers, animation frames and promise jobs run from `View::pump` (4096 live timers and 512
     queued frame callbacks, as in `LoopLimits`): a pump starts at most **100 tasks** and stops
     starting tasks (and cuts a frame) after **16 ms** of wall-clock time
     (`script_loop::MAX_TASKS_PER_PUMP`, `TICK_BUDGET`); the rest waits for the next pump, so a
-    page that keeps 512 timers busy cannot hold the embedder's thread for more than about 16 ms
+    page that keeps 4096 timers busy cannot hold the embedder's thread for more than about 16 ms
     plus one task (at most the 1 s deadline) per pump. Frames run at most 60 times a second and
     only while callbacks are queued. A loop-limit, deadline or microtask-cap stop in a timer or
     frame callback ends scripting for the page. Errors of tasks after the parse (including

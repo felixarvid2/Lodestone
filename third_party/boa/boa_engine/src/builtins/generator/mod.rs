@@ -119,7 +119,7 @@ impl GeneratorContext {
         }
         context.vm.stack.push(resume_kind);
 
-        let result = context.run();
+        let result = context.run_nested();
 
         std::mem::swap(&mut context.vm.stack, &mut self.stack);
         self.call_frame = context.vm.pop_frame();

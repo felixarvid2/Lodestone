@@ -459,14 +459,13 @@ fn adjacent_element(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     this_element(this)?;
     let (position, value) = adjacent_args(args, ctx)?;
     let (id, shared) = this_element(this)?;
-    let child = arg_node(&shared, value, "parameter 2")?;
-    if !read(&shared, child, |d| d.element(child).is_some())? {
-        return Err(type_error("parameter 2 must be an Element"));
-    }
+    this_element(value).map_err(|_| type_error("parameter 2 must be an Element"))?;
     let pos = Position::parse(&shared, &position)?;
     let Some((parent, reference)) = read(&shared, id, |d| pos.target(d, id))? else {
         return Ok(JsValue::null());
     };
+    tree::adopt_element(&shared, value, ctx)?;
+    let child = arg_node(&shared, value, "parameter 2")?;
     tree::pre_insert(&shared, parent, child, reference)?;
     Ok(value.clone())
 }

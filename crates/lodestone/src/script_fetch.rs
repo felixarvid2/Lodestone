@@ -310,7 +310,7 @@ impl ScriptFetch {
     }
 
     /// Runs `item` on the pool. A busy pool gives it back; one that cannot run anything fails it.
-    fn submit(&self, item: Waiting) -> Result<(), Waiting> {
+    fn submit(&self, item: Waiting) -> Option<Waiting> {
         let id = item.id;
         let (tx, hub) = (self.tx.clone(), self.hub.clone());
         let cancel = item.token.clone();
@@ -338,7 +338,7 @@ impl ScriptFetch {
         }));
         match submitted {
             Ok(()) => {}
-            Err(SubmitError::Busy) => return Err(item),
+            Err(SubmitError::Busy) => return Some(item),
             Err(_) => {
                 self.pending.borrow_mut().remove(&id);
                 self.ready.borrow_mut().push_back(Task::Done(Completion {
@@ -349,7 +349,7 @@ impl ScriptFetch {
                 self.hub.wake();
             }
         }
-        Ok(())
+        None
     }
 
     /// Starts waiting requests while there are free slots. When the pool is busy, it tries again
@@ -363,7 +363,7 @@ impl ScriptFetch {
             let Some(item) = self.waiting.borrow_mut().pop_front() else {
                 break;
             };
-            if let Err(item) = self.submit(item) {
+            if let Some(item) = self.submit(item) {
                 self.waiting.borrow_mut().push_front(item);
                 self.retry_at.set(Some(Instant::now() + POOL_RETRY_DELAY));
                 break;

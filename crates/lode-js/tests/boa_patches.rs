@@ -374,3 +374,95 @@ fn capture_stack_trace_gives_an_own_stack() {
         );
     });
 }
+
+#[test]
+fn call_and_apply_are_tail_calls_that_keep_their_meaning() {
+    on_big_stack(|| {
+        assert_eq!(
+            text(
+                r#""use strict";
+                const show = function (...a) { return [String(this), ...a].join() }, out = [];
+                out.push(show.call(), show.call(1), show.call(1, 2, 3), show.apply(), show.apply(1),
+                    show.apply(1, null), show.apply(1, [2, 3], 4), show.apply(1, { length: 2, 1: 'b' }));
+                out.push(show.call.call(show, 5, 6), show.apply.call(show, 5, [6, 7]), show.call.apply(show, [8, 9]));
+                out.push(Function.prototype.call.bind(show)(1, 2), [1, 2].map(show.call, show).length);
+                const p = new Proxy(show, { apply: (t, self, a) => 'trap' + self + a });
+                out.push(p.call(1, 2), Math.max.apply(null, [1, 7, 3]), Reflect.apply(show.call, show, [1, 2]));
+                const fail = f => { try { f(); return 'none' } catch (e) { return e.name } };
+                out.push(fail(() => show.call.call(1)), fail(() => show.apply(1, 2)), fail(() => show.apply.call({}, 1)),
+                    fail(() => show.apply(1, { get length() { throw new RangeError() } })),
+                    fail(() => (class {}).call({})), fail(() => (() => { throw new URIError() }).call()));
+                // What failed left nothing behind on the stack.
+                const f = function () { try { null.x } catch { return show.apply(this, arguments) } };
+                out.push(f.call(3, 4), [...function* () { yield* arguments }.call(0, 1, 2)].join('+'));
+                out.join(' ')"#
+            ),
+            "undefined 1 1,2,3 undefined 1 1 1,2,3 1,,b 5,6 5,6,7 8,9 1,2 2 trap12 7 1,2 \
+             TypeError TypeError TypeError RangeError TypeError URIError 3,4 1+2"
+        );
+    });
+}
+
+#[test]
+fn script_recursion_costs_no_native_stack() {
+    // A small stack: 8000 calls that each took some of it would not fit.
+    std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(|| {
+            for f in [
+                "function f(n) { return n ? 1 + f(n - 1) : 0 }",
+                "function f(n) { return n ? 1 + f.call(null, n - 1) : 0 }",
+                "function f(n) { return n ? 1 + f.apply(null, [n - 1]) : 0 }",
+                "function g(n) { return n ? 1 + f(n - 1) : 0 } const f = g.bind(null)",
+            ] {
+                assert_eq!(text(&format!("{f}; String(f(8000))")), "8000", "{f}");
+            }
+        })
+        .expect("a thread")
+        .join()
+        .expect("the test body");
+}
+
+#[test]
+fn recursion_through_native_code_stops_before_the_native_stack_ends() {
+    // The stack of a worker, the smallest that scripts run on.
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            for f in [
+                "const f = () => [1].forEach(f)",
+                "const f = () => [1, 2].sort(f)",
+                "const f = () => 'a'.replace(/a/, f)",
+                "const f = () => new Set([1]).forEach(f)",
+                "const f = () => `${{ toString: f }}`",
+                "const o = { get x() { return this.x } }, f = () => o.x",
+                "const f = () => { for (const x of { [Symbol.iterator]: f }); }",
+                "const g = function* () { g().next() }, f = () => g().next()",
+                "const g = function* () { yield* g() }, f = () => [...g()]",
+                "const g = async () => { await g() }, f = g",
+                "const g = async function* () { g().next() }, f = () => g().next()",
+                "const f = () => eval('f()')",
+                "const f = () => (0, eval)('f()'); globalThis.f = f",
+                "const f = () => new Function('f()')(); globalThis.f = f",
+                "const f = () => JSON.parse('[1]', f)",
+                "const f = () => JSON.stringify({ toJSON: f })",
+                "const f = () => Reflect.apply(f, null, [])",
+                "const f = () => Reflect.construct(function () { f() }, [])",
+                "const p = new Proxy({}, { get: (t, k, r) => r[k] }), f = () => p.x",
+                "const f = () => Array.from([1], f)",
+                "class A { static x = 1; y = new A() } const f = () => new A()",
+                "const f = () => ({}) instanceof { [Symbol.hasInstance]: f }",
+                "let a = [() => 1, null, []]; for (let i = 0; i < 1e5; i++) a = [Reflect.apply, null, a]; \
+                 const f = () => Reflect.apply(...a)",
+            ] {
+                let got = JsContext::new(limits()).eval(&format!("{f}; f(); 'done'"));
+                assert!(
+                    matches!(got, Err(JsError::LimitExceeded(lode_js::LimitKind::Recursion))),
+                    "{f}: {got:?}"
+                );
+            }
+        })
+        .expect("a thread")
+        .join()
+        .expect("the test body");
+}

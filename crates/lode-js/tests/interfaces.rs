@@ -534,3 +534,41 @@ fn observer_entries_have_interfaces_and_media_and_transition_events_have_handler
         );
     });
 }
+
+#[test]
+fn recursion_through_the_dom_stops_before_the_native_stack_ends() {
+    // 64 MiB is a worker's stack; a page has more.
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            for f in [
+                "const e = document.body, f = () => e.dispatchEvent(new Event('x')); e.addEventListener('x', f)",
+                "const e = document.body, f = () => e.dispatchEvent(new Event('click')); e.onclick = f",
+                "const f = () => { const b = document.createElement('button'); b.onclick = f; b.click() }",
+                "const f = () => document.body.appendChild(document.createElement('x-a')); \
+                 customElements.define('x-a', class extends HTMLElement { connectedCallback() { f() } })",
+                "customElements.define('x-b', class extends HTMLElement { constructor() { super(); f() } }); \
+                 function f() { document.createElement('x-b') }",
+                "customElements.define('x-c', class extends HTMLElement { static observedAttributes = ['a']; \
+                 attributeChangedCallback() { this.setAttribute('a', 1) } }); \
+                 const e = document.createElement('x-c'), f = () => e.setAttribute('a', 1)",
+                "const f = () => document.createTreeWalker(document, 1, f).nextNode()",
+                "const f = () => { document.body.textContent = { toString: f } }",
+                "const f = () => customElements.define('x-d', class extends HTMLElement { \
+                 static get observedAttributes() { return f() } })",
+                "const f = () => document.querySelectorAll('body').forEach(f)",
+                "const c = new AbortController(), f = () => { const c = new AbortController(); \
+                 c.signal.onabort = f; c.abort() }",
+            ] {
+                let doc = lode_html::parse_document("<!DOCTYPE html><body>").document;
+                let mut c = JsContext::new(Limits::default());
+                c.attach_document(Rc::new(RefCell::new(doc))).unwrap();
+                // An error in a listener is reported, not thrown: what matters is that this returns.
+                let _ = c.eval(&format!("{f}; f()"));
+                assert_eq!(c.eval("2"), Ok(Value::Number(2.0)), "{f}");
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

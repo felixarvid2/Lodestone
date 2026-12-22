@@ -281,7 +281,17 @@ fn dom_parser_preserves_identity_with_separate_inert_documents() {
                 other.head.textContent + other.body.firstChild.firstChild.nodeName"#,
             "trueTB",
         );
-        exception(c, "m.appendChild(el)", "WrongDocumentError");
+        exception(
+            c,
+            "document.createTextNode('').appendChild(el)",
+            "HierarchyRequestError",
+        );
+        exception(c, "m.insertBefore(el, document.body)", "NotFoundError");
+        is(
+            c,
+            "String(el.ownerDocument === other && el.parentNode === other.body)",
+            "true",
+        );
         is(
             c,
             "other.body.innerHTML = '<noscript><i>ok</i></noscript>'; other.body.firstChild.firstChild.nodeName",
@@ -470,5 +480,55 @@ fn attributes_are_set_in_a_namespace() {
         );
         exception(c, "e.setAttributeNS('urn:x', 'a')", "TypeError");
         assert!(doc.borrow().live_count() > 0);
+    });
+}
+
+#[test]
+fn an_insertion_adopts_nodes_of_other_documents() {
+    page(|c, _, _| {
+        c.eval(
+            "const parse = s => new DOMParser().parseFromString(s, 'text/html'); \
+             let doc = parse('<p id=a>1</p><p id=b>2</p><i>3</i><template>x<b>y</b></template>');",
+        )
+        .unwrap();
+        // Every way to insert; the node keeps its identity.
+        is(
+            c,
+            "m.textContent = ''; const [a, b, i] = doc.body.children; const own = [a, b, i].map(n => { n.mark = 1; return n }); \
+             m.appendChild(a); m.insertBefore(b, a); m.replaceChild(i, a); m.append(a, 'z'); \
+             m.innerHTML + [a, b, i].every((n, k) => n === own[k] && n.mark === 1 && n.ownerDocument === document) \
+             + doc.body.children.length",
+            "<p id=\"b\">2</p><i>3</i><p id=\"a\">1</p>ztrue1",
+        );
+        // A fragment empties and stays; a template's content too.
+        is(
+            c,
+            "m.textContent = ''; const t = doc.querySelector('template'), f = doc.createDocumentFragment(); \
+             f.append('q', doc.createElement('u')); m.appendChild(f); m.insertBefore(t.content, m.firstChild); \
+             [m.innerHTML, f.childNodes.length, f.ownerDocument === doc, t.innerHTML === '', t.parentNode === doc.body, \
+              [...m.childNodes].every(n => n.ownerDocument === document)].join()",
+            "x<b>y</b>q<u></u>,0,true,true,true,true",
+        );
+        is(
+            c,
+            "const g = doc.createDocumentFragment(); g.append('1', '2'); m.replaceChild(g, m.lastChild); \
+             m.appendChild(doc.createDocumentFragment()); m.textContent",
+            "xyq12",
+        );
+        exception(c, "m.appendChild(doc)", "HierarchyRequestError");
+        exception(c, "m.append(1, doc)", "HierarchyRequestError");
+        exception(c, "m.moveBefore(doc.body, null)", "WrongDocumentError");
+    });
+}
+
+#[test]
+fn dropped_parsed_documents_do_not_count() {
+    page(|c, _, _| {
+        is(
+            c,
+            "let n = 0; for (let i = 0; i < 100; i++) \
+             n += new DOMParser().parseFromString('<p>' + i, 'text/html').body.children.length; String(n)",
+            "100",
+        );
     });
 }

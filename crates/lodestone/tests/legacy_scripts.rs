@@ -313,3 +313,19 @@ fn inner_text_is_the_rendered_text() {
         );
     });
 }
+
+#[test]
+fn a_parsed_script_stays_inert_when_an_insertion_adopts_it() {
+    big_stack(|| {
+        let (_, events) = load(
+            "<body><script>\
+             const doc = new DOMParser().parseFromString('<div><script>console.log(\"ran\")<\\/script></div>\
+             <script>console.log(\"ran too\")<\\/script>', 'text/html');\
+             document.body.appendChild(doc.querySelector('div'));\
+             document.body.append(...doc.querySelectorAll('script'));\
+             console.log(document.querySelectorAll('script').length, document.scripts[1].ownerDocument === document);\
+             </script>",
+        );
+        assert_eq!(log(&events), ["3 true"]);
+    });
+}

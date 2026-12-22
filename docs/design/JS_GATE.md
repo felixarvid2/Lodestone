@@ -1000,8 +1000,9 @@ parser waits for, in the top-level document; elsewhere it does nothing.
 element's context and no script hook. `insertAdjacentElement` moves an existing element and
 `insertAdjacentText` inserts literal text. `DOMParser.parseFromString(input, "text/html")`
 returns a separate inert document. Its nodes support the tree and query methods, including
-`ownerDocument`, `document.body` and `document.head`. Event dispatch, layout, adoption between
-documents and XML parsing through this API remain unsupported.
+`ownerDocument`, `document.body` and `document.head`. An insertion adopts a
+node of another document, and the children of its fragment, as `adoptNode` does; the scripts of a
+parsed document stay inert. Event dispatch and layout in such a document remain unsupported.
 
 ### Navigation and forms
 

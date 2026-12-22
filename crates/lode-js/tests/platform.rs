@@ -891,8 +891,9 @@ fn table_live_positions_share_the_collection_order_without_page_iterators() {
         const first=body.insertRow(),end=tail.insertRow(),direct=t.insertRow(1);
         const header=t.createTHead(),r=header.insertRow();
         const other=d.implementation.createHTMLDocument("elsewhere");
-        throws("WrongDocumentError",()=>{t.tHead=other.createElement("thead")});
-        ok(t.tHead===header&&r.parentElement===header,"unchanged");
+        const foreign=other.createElement("thead");t.tHead=foreign;
+        ok(t.tHead===foreign&&foreign.ownerDocument===d&&!header.parentNode,"adopted");
+        t.tHead=header;ok(t.tHead===header&&r.parentElement===header,"back");
         const s=d.createElement("select");
         s.innerHTML="<optgroup><option>one</option><option>two</option></optgroup>";
         const opt=s.options[1];
@@ -1244,8 +1245,7 @@ fn navigation_lists_follow_the_same_node_after_adoption() {
     let values=[];nodes.forEach(n=>values.push(n.id));
     ok(values.join()==="new,a" && [...kids][0]===p,"iteration");
     d.adoptNode(m);p.remove();
-    throws("WrongDocumentError",()=>m.append(b));
-    m.append(d.adoptNode(b));
+    m.append(b);ok(b.ownerDocument===d,"adopted");
     ok(kids.namedItem("b")===b && nodes[1]===b && classes[0]===b,"return trip");
     "###,
     );
@@ -2557,8 +2557,9 @@ fn adjacent_element_and_text_preflight_the_destination_after_conversions() {
         b.insertAdjacentText("beforebegin",move(d,"ok"));
         ok(b.previousSibling.nodeValue==="ok"&&b.previousSibling.ownerDocument===d,"text");
         const fresh=d.createElement("s");
-        throws("WrongDocumentError",()=>a.insertAdjacentElement(move(other,"afterend"),fresh));
-        ok(a.nextSibling===n&&!fresh.parentNode,"no edits");
+        other.adoptNode(fresh);
+        ok(a.insertAdjacentElement("afterend",fresh)===fresh&&a.nextSibling===fresh&&fresh.ownerDocument===d,"adopted");
+        fresh.remove();ok(a.nextSibling===n,"removed");
         throws("HierarchyRequestError",()=>a.insertAdjacentElement(move(d,"afterbegin"),m));
         ok(a.parentNode===m&&m.firstChild===a,"cycle");
     "###,
@@ -2594,13 +2595,16 @@ fn moving_an_earlier_argument_cannot_insert_its_old_arena_copy() {
         const other=d.implementation.createHTMLDocument();
         const detached=d.createElement("i"),external=other.createElement("u");
         const convert={toString(){other.adoptNode(detached);return "b"}};
-        throws("WrongDocumentError",()=>m.replaceChildren("a",detached,convert));
-        ok(m.firstChild===a&&m.lastChild===b&&detached.ownerDocument===other&&detached.parentNode===null,"atomic");
+        m.insertBefore(detached,b);
+        m.append("a",detached,convert);
+        ok(detached.ownerDocument===d&&detached.previousSibling.nodeValue==="a"&&m.lastChild.nodeValue==="b","adopted back");
+        m.lastChild.remove();detached.previousSibling.remove();detached.remove();
+        ok(m.firstChild===a&&m.lastChild===b,"clean");
         m.append(external,{toString(){d.adoptNode(external);return "x"}});
         ok(m.lastChild.nodeValue==="x"&&external.previousSibling===b,"adopt before preflight");
         const f=d.createDocumentFragment(),n=d.createElement("i");f.append(n);
-        throws("WrongDocumentError",()=>m.prepend(f,{toString(){other.adoptNode(m);return ""}}));
-        ok(f.firstChild===n&&a.parentNode===m&&m.firstChild===a,"fragment retained");
+        m.prepend(f,{toString(){other.adoptNode(m);return ""}});
+        ok(!f.firstChild&&n.parentNode===m&&n.ownerDocument===other&&f.ownerDocument===d,"the receiver's document wins");
     "###,
     );
 }

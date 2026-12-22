@@ -114,6 +114,11 @@ pub(super) fn create_document(
     let registry = page.parsed.as_ref().ok_or_else(illegal)?;
     registry.borrow_mut().retain(|d| d.strong_count() != 0);
     if registry.borrow().len() >= MAX_PARSED_DOCUMENTS {
+        // Documents the page dropped live until a collection.
+        boa_gc::force_collect();
+        registry.borrow_mut().retain(|d| d.strong_count() != 0);
+    }
+    if registry.borrow().len() >= MAX_PARSED_DOCUMENTS {
         return Err(page.exc("QuotaExceededError", "too many live DOMParser documents"));
     }
     let parsed = Shared::new(ctx, Rc::new(RefCell::new(doc)), page.protos.clone(), false);

@@ -432,6 +432,20 @@ impl JsObject {
         args: &[JsValue],
         context: &mut Context,
     ) -> JsResult<JsValue> {
+        // Lodestone patch: counted before the call is resolved, so that a native function called
+        // from a native function counts too.
+        context.vm.host_call_depth += 1;
+        let result = self.call_counted(this, args, context);
+        context.vm.host_call_depth -= 1;
+        result
+    }
+
+    fn call_counted(
+        &self,
+        this: &JsValue,
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
         // SKIP: 1. If argumentsList is not present, set argumentsList to a new empty List.
         // SKIP: 2. If IsCallable(F) is false, throw a TypeError exception.
         // NOTE(HalidOdat): For object's that are not callable we implement a special __call__ internal method
@@ -454,9 +468,7 @@ impl JsObject {
             context.vm.frames[frame_index + 1].set_exit_early(true);
         }
 
-        context.vm.host_call_depth += 1;
         let result = context.run().consume();
-        context.vm.host_call_depth = context.vm.host_call_depth.saturating_sub(1);
 
         context.vm.pop_frame().js_expect("frame must exist")?;
 
@@ -478,6 +490,19 @@ impl JsObject {
     #[track_caller]
     #[inline]
     pub fn construct(
+        &self,
+        args: &[JsValue],
+        new_target: Option<&Self>,
+        context: &mut Context,
+    ) -> JsResult<Self> {
+        // Lodestone patch: as in `call`.
+        context.vm.host_call_depth += 1;
+        let result = self.construct_counted(args, new_target, context);
+        context.vm.host_call_depth -= 1;
+        result
+    }
+
+    fn construct_counted(
         &self,
         args: &[JsValue],
         new_target: Option<&Self>,
@@ -510,9 +535,7 @@ impl JsObject {
             context.vm.frames[frame_index + 1].set_exit_early(true);
         }
 
-        context.vm.host_call_depth += 1;
         let result = context.run().consume();
-        context.vm.host_call_depth = context.vm.host_call_depth.saturating_sub(1);
 
         context.vm.pop_frame().js_expect("frame must exist")?;
 
