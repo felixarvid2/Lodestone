@@ -3786,3 +3786,33 @@ fn form_states_match_a_full_layout() {
         verify(&v, 100 + i);
     }
 }
+
+/// Generated boxes fade and move without a layout, as elements do.
+#[test]
+fn animated_generated_boxes_are_only_painted() {
+    let mut v = loaded(
+        "<style>p { position: relative }
+        p::before { content: ''; position: absolute; width: 9px; height: 9px; background: red;
+            opacity: var(--o); transform: translateX(var(--x)) }
+        p::after { content: 'x'; display: block; opacity: var(--o) }</style>
+        <p style='--o: .1; --x: 1px'>one</p><p style='--o: .1; --x: 1px'>two</p>",
+    );
+    let p: Vec<lode_dom::NodeId> = {
+        let d = &v.page.as_ref().unwrap().document;
+        d.descendants(d.root())
+            .filter(|&n| d.is_element(n, "p"))
+            .collect()
+    };
+    let start = v.debug_counters();
+    for i in 0..8_u32 {
+        v.mutate(|d| {
+            let style = format!("--o: .{}; --x: {}px", i + 2, i + 2);
+            d.set_attribute(crate::NodeHandle(p[i as usize % 2]), "style", &style);
+        });
+        v.pump(Instant::now());
+        verify(&v, i as usize);
+    }
+    let end = v.debug_counters();
+    assert_eq!(end.paint_only_updates - start.paint_only_updates, 8);
+    assert_eq!(end.relayouts, start.relayouts);
+}

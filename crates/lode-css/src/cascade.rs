@@ -5761,6 +5761,8 @@ struct ShareEntry {
     extra: Extra,
     vars: VarMap,
     id: u64,
+    /// The computation converted a `ch` or `ex`.
+    font_units: bool,
 }
 
 /// One walk over (part of) a document's elements: the state of the cascade that is shared by
@@ -5881,7 +5883,6 @@ impl<'a, 'o> Pass<'a, 'o> {
                 }
             }
         }
-        crate::values::take_font_units();
         Pass {
             doc,
             list,
@@ -5968,7 +5969,6 @@ impl<'a, 'o> Pass<'a, 'o> {
     /// Finishes the walk: the data an incremental restyle needs, and the custom property budget.
     pub(crate) fn finish(self) -> (Budget, bool, f32, usize, RandomState) {
         let capped = self.capped();
-        self.out.font_units |= crate::values::take_font_units();
         (
             self.var_budget,
             capped,
@@ -6047,6 +6047,7 @@ impl<'a, 'o> Pass<'a, 'o> {
     /// Computes the style of `el` and everything generated for it, and stores them in the
     /// output (replacing what it had). `None` if `el` is not an element.
     pub(crate) fn visit(&mut self, el: lode_dom::NodeId) -> Option<Visit> {
+        crate::values::take_font_units();
         let vp = self.vp;
         let env = self.env;
         let fonts = self.fonts;
@@ -6204,6 +6205,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             _ => None,
         };
         let parent_anim = pextra.anim_inherit.clone();
+        let shared_units = shared.is_some_and(|i| share_cache[i].font_units);
         let mut out_inherits = 0;
         let (cascaded, mut style, mut extra, vars, result_id, mut share_source) = match shared {
             Some(i) => {
@@ -7335,6 +7337,8 @@ impl<'a, 'o> Pass<'a, 'o> {
         if shown {
             out.note_shown(el);
         }
+        let font_units = crate::values::take_font_units() || shared_units;
+        out.note_font_units(el, font_units);
         // A kept earlier allocation is only equal to the result, not a copy of it: children
         // compare their parent by id, so it gets an id of its own and is not offered.
         let result_id = if same {
@@ -7363,6 +7367,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     extra: extra.clone(),
                     vars: vars.clone(),
                     id: result_id,
+                    font_units,
                 },
             );
         }

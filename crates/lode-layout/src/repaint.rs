@@ -58,7 +58,7 @@ pub fn repaint_styles(
     let root_el = doc.document_element();
     // The boxes of generated content have no node: they are known by their place in tree order.
     let orders = match changed.iter().any(|(_, which, _)| which.is_some()) {
-        true => crate::box_gen::tree_order_keys(doc, doc.root()),
+        true => root_el.map_or(Vec::new(), |r| crate::box_gen::tree_order_keys(doc, r)),
         false => Vec::new(),
     };
     let mut wanted: HashMap<BoxOf, Change<'_>> = HashMap::new();

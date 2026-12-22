@@ -144,14 +144,13 @@ impl DirtySet {
         self.root(node).own = true;
     }
 
-    /// Requests what a web font that arrived can change: the layout, and all styles when some
-    /// come from a `ch` or `ex`, which resolve against the font.
+    /// Requests what a web font that arrived can change: the layout, and the styles that come
+    /// from a `ch` or `ex`, which resolve against the font.
     pub(crate) fn font_arrived(&mut self, doc: &Document, styles: &lode_css::StyledDocument) {
-        if styles.uses_font_units() {
-            self.restyle_all();
-        } else {
-            self.relayout(doc);
+        for node in styles.font_unit_elements() {
+            self.restyle_element(doc, node);
         }
+        self.relayout(doc);
     }
 
     /// Requests restyling and laying out the whole document (the sheets are kept).

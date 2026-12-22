@@ -4923,8 +4923,8 @@ pub struct StyledDocument {
     extras: Vec<Option<(u32, cascade::Extra)>>,
     /// The properties of `cascade::LONERS` that some element takes from its parent by `inherit`.
     pub(crate) inherits: u8,
-    /// Some style was computed from a `ch` or `ex`, so from the metrics of a font.
-    pub(crate) font_units: bool,
+    /// See [`StyledDocument::font_unit_elements`].
+    font_units: std::collections::HashSet<NodeId>,
     vars: Vec<Option<(u32, varmap::VarMap)>>,
     /// The `class` attribute each element had when it was styled (`None`: it had none).
     classes: Vec<Option<(u32, Option<Box<str>>)>>,
@@ -5136,7 +5136,7 @@ impl StyledDocument {
             extras: vec![None; node_count],
             classes: vec![None; node_count],
             inherits: 0,
-            font_units: false,
+            font_units: std::collections::HashSet::new(),
             vars: vec![None; node_count],
             try_styles: Vec::new(),
             inc: None,
@@ -5767,10 +5767,19 @@ impl StyledDocument {
         }
     }
 
-    /// Whether a style was computed from a `ch` or `ex`: a font that arrives can change the
-    /// styles then, and only the layout otherwise.
-    pub fn uses_font_units(&self) -> bool {
-        self.font_units
+    /// The elements whose style (or a generated box's) was computed from a `ch` or `ex`, so from
+    /// the metrics of a font: with another font it can change.
+    pub fn font_unit_elements(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.font_units.iter().copied()
+    }
+
+    /// Records whether the style of `id` was computed from a `ch` or `ex`.
+    pub(crate) fn note_font_units(&mut self, id: NodeId, uses: bool) {
+        if uses {
+            self.font_units.insert(id);
+        } else if !self.font_units.is_empty() {
+            self.font_units.remove(&id);
+        }
     }
 
     /// The extra data stored for `id`.
@@ -5863,6 +5872,7 @@ impl StyledDocument {
         clear(&mut self.vars, i);
         clear(&mut self.classes, i);
         clear(&mut self.try_styles, i);
+        self.font_units.remove(&id);
         self.take_pseudos(id);
     }
 
@@ -5895,6 +5905,7 @@ impl StyledDocument {
         self.first_letter.retain(|id, _| live(id));
         self.first_line.retain(|id, _| live(id));
         self.first_line_roots.retain(live);
+        self.font_units.retain(live);
         self.selection.retain(|id, _| live(id));
         self.highlights.retain(|id, _| live(id));
         self.first_line_pseudo.retain(|(id, _), _| live(id));
