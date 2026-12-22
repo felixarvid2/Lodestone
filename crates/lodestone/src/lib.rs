@@ -3490,6 +3490,7 @@ impl View {
         self.page.as_ref().map_or(0, |p| {
             p.images.pending()
                 + p.sheet_cache.pending()
+                + usize::from(p.sheet_cache.uncollected)
                 + p.fonts.pending()
                 + p.subframes.pending_count()
                 + p.script.as_ref().map_or(0, |s| s.pending_tasks(kind))

@@ -289,6 +289,9 @@ pub(crate) struct SheetCache {
     early: Option<Receiver<SheetResult>>,
     /// How many sheets have arrived or failed.
     pub(crate) arrivals: usize,
+    /// A sheet has settled that no collection has seen: it is not applied yet, and its imports
+    /// are not requested.
+    pub(crate) uncollected: bool,
     /// The parsed sheets the page uses.
     known: KnownSheets,
 }
@@ -334,6 +337,7 @@ impl SheetCache {
             preload_only: HashSet::new(),
             early: None,
             arrivals: 0,
+            uncollected: false,
             known: KnownSheets::default(),
         }
     }
@@ -495,6 +499,7 @@ impl SheetCache {
         }
         self.results.insert(key, fetched);
         self.dispatch();
+        self.uncollected |= !preloaded;
         !preloaded
     }
 
@@ -656,6 +661,7 @@ pub(crate) fn author_sheets(
         FetchMode::Inline(timeout) => Some(Instant::now() + timeout),
         FetchMode::Async => None,
     };
+    cache.uncollected = false;
     let known = std::mem::take(&mut cache.known);
     let loader = Loader::new(services, cache, &known, deadline);
     let base = services.base_url;
