@@ -3498,3 +3498,42 @@ fn an_isolated_bitmap_cannot_supply_a_later_scene() {
     assert_eq!(shown.missing.len(), 1);
     assert!(shown.frame.rgba.iter().all(|&b| b == 255));
 }
+
+#[test]
+fn prefetched_tiles_cannot_replace_the_backdrop_at_the_current_scroll_offset() {
+    // At most one offset per live tile is resident. Once the header has
+    // caught up, a redraw without scrolling must never need it again.
+    for pos in ["fixed", "sticky"] {
+        let mut v = view(300, 200, 1.0, &frosted_page(pos));
+        let (t, commit, _) = thread_for(&mut v);
+        t.commit(commit);
+        let mut scrolled = Vec::new();
+        complete_frame(&t, 0, &mut scrolled);
+        for at in [95, 40] {
+            t.scroll_by(at - scrolled.last().copied().unwrap_or(0));
+            let complete = complete_frame(&t, at, &mut scrolled);
+            for _ in 0..4 {
+                t.redraw();
+                loop {
+                    match next_event(&t) {
+                        CompositorEvent::Frame {
+                            composited,
+                            viewport,
+                        } => {
+                            assert_eq!(viewport.scroll_y, at);
+                            assert!(
+                                composited.missing.is_empty(),
+                                "{pos} at {at}: {:?}",
+                                composited.missing
+                            );
+                            assert!(composited.frame.rgba == complete.rgba, "{pos} at {at}");
+                            break;
+                        }
+                        CompositorEvent::Failed(e) => panic!("{e}"),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+}
