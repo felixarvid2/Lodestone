@@ -931,6 +931,7 @@ fn flex_basis(b: FlexBasis) -> String {
     match b {
         FlexBasis::Auto => "auto".into(),
         FlexBasis::Content => "content".into(),
+        FlexBasis::Intrinsic(k) => size_keyword(k).unwrap_or_else(|| "content".into()),
         FlexBasis::Size(v) => lp(v),
     }
 }
@@ -1534,6 +1535,8 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             JustifyContent::SpaceEvenly => "space-evenly",
             JustifyContent::Start => "start",
             JustifyContent::End => "end",
+            JustifyContent::Left => "left",
+            JustifyContent::Right => "right",
         }
         .into()
     }),
@@ -1557,12 +1560,17 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         .into()
     }),
     ("line-clamp", |s, _| {
-        if s.line_clamp_auto {
+        let limit = if s.line_clamp_auto {
             s.line_clamp
                 .map_or_else(|| "auto".into(), |n| format!("{n} auto"))
         } else {
             s.line_clamp
                 .map_or_else(|| "none".into(), |v| v.to_string())
+        };
+        match &s.block_ellipsis {
+            TextOverflowSide::Ellipsis => limit,
+            TextOverflowSide::Clip => format!("{limit} no-ellipsis"),
+            TextOverflowSide::String(s) => format!("{limit} {}", string(s)),
         }
     }),
     ("line-height", |s, _| match s.line_height {

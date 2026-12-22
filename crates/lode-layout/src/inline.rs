@@ -3411,7 +3411,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 text: self.text,
                 style,
                 rtl: self.rtl,
-                force: false,
+                forced_marker: None,
                 fallback: self.items.iter().find_map(|i| match i {
                     InlineItem::Text { node, .. } => Some(*node),
                     _ => None,

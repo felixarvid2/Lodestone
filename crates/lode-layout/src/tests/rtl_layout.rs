@@ -65,11 +65,19 @@ fn row_reverse_in_an_rtl_container_runs_left_to_right() {
 
 #[test]
 fn justify_content_start_and_flex_start_pack_at_the_right_in_rtl() {
-    for j in [JustifyContent::FlexStart, JustifyContent::Start] {
+    for j in [
+        JustifyContent::FlexStart,
+        JustifyContent::Start,
+        JustifyContent::Right,
+    ] {
         let got = flex_xs(Direction::Rtl, |s| s.justify_content = j);
         near_all(&got, &[700.0, 650.0, 620.0]);
     }
-    for j in [JustifyContent::FlexEnd, JustifyContent::End] {
+    for j in [
+        JustifyContent::FlexEnd,
+        JustifyContent::End,
+        JustifyContent::Left,
+    ] {
         let got = flex_xs(Direction::Rtl, |s| s.justify_content = j);
         near_all(&got, &[80.0, 30.0, 0.0]);
     }
@@ -257,11 +265,19 @@ fn out_of_flow_children_of_a_flex_container_follow_its_direction() {
     );
     // `justify-content: start` / `end` follow the inline axis (`direction`) for a row; `flex-*`
     // follow the reversal of the main axis.
-    for j in [JustifyContent::FlexStart, JustifyContent::Start] {
+    for j in [
+        JustifyContent::FlexStart,
+        JustifyContent::Start,
+        JustifyContent::Right,
+    ] {
         let x = abs_static_x(Direction::Rtl, |s| s.justify_content = j, |_| {});
         assert!(approx(x, 700.0), "{j:?}: {x}");
     }
-    for j in [JustifyContent::FlexEnd, JustifyContent::End] {
+    for j in [
+        JustifyContent::FlexEnd,
+        JustifyContent::End,
+        JustifyContent::Left,
+    ] {
         let x = abs_static_x(Direction::Rtl, |s| s.justify_content = j, |_| {});
         assert!(approx(x, 0.0), "{j:?}: {x}");
     }
@@ -585,4 +601,21 @@ fn an_rtl_line_that_fits_or_is_too_narrow_for_the_ellipsis() {
     assert_eq!(l.fragments.len(), 1);
     assert_eq!(&*l.fragments[0].text, "\u{2026}");
     assert_close(l.fragments[0].origin.x, -4.0);
+}
+
+#[test]
+fn grid_physical_alignment_does_not_flip_with_direction() {
+    for (side, x) in [(JustifyContent::Left, 0.0), (JustifyContent::Right, 700.0)] {
+        for dir in [Direction::Ltr, Direction::Rtl] {
+            let got = grid_rect(
+                dir,
+                |s| {
+                    s.grid_template_columns = vec![px(100.0)];
+                    s.justify_content = side;
+                },
+                vec![it(|_| {})],
+            );
+            near_pairs(&got, &[(x, 100.0)]);
+        }
+    }
 }

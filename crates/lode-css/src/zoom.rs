@@ -299,7 +299,7 @@ fn scale_calc_size(c: &mut CalcSize, z: f32) {
 
 fn scale_track(t: &mut TrackSize, z: f32) {
     for b in [&mut t.min, &mut t.max] {
-        if let TrackBreadth::Length(l) = b {
+        if let TrackBreadth::Length(l) | TrackBreadth::FitContent(l) = b {
             scale_lp(l, z);
         }
     }
@@ -497,8 +497,10 @@ impl ComputedStyle {
             *w = scale_len(*w, zoom);
         }
         s.column_rule_width = scale_len(s.column_rule_width, zoom);
-        if let FlexBasis::Size(l) = &mut s.flex_basis {
-            scale_lp(l, zoom);
+        match &mut s.flex_basis {
+            FlexBasis::Size(l) => scale_lp(l, zoom),
+            FlexBasis::Intrinsic(k) => scale_size_keyword(k, zoom),
+            _ => {}
         }
         for t in &mut s.grid_template_columns {
             scale_track(t, zoom);

@@ -565,3 +565,17 @@ fn product_title_in_a_grid_or_flex_card_stops_at_two_lines() {
         assert_ellipsized(&lines[1], "word1");
     }
 }
+
+#[test]
+fn custom_marker_follows_the_cut_through_nested_blocks() {
+    let html = format!("<div class=c id=a><div>{}</div></div>", words());
+    let lines = texts(".c{width:125px;line-clamp:2 '++'}", &html, "a");
+    assert_eq!(lines.len(), 2);
+    assert!(lines[1].ends_with("++"));
+    assert_eq!(lines[1].chars().count(), 10);
+    let lines = texts(".c{line-clamp:2 no-ellipsis}", &html, "a");
+    assert_eq!(lines, texts("", &html, "a")[..2]);
+    let lines = texts(".c{max-height:40px;line-clamp:auto '++'}", &html, "a");
+    assert_eq!(lines.len(), 2);
+    assert!(lines[1].ends_with("++"));
+}

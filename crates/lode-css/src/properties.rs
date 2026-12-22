@@ -1086,9 +1086,9 @@ pub(crate) enum Value {
     TextBoxTrim(crate::TextBoxTrim),
     TextBoxEdge(crate::TextBoxEdge),
     /// `line-clamp` / `-webkit-line-clamp`: `None` is `none`; the flag is set by the prefixed name.
-    LineClamp(Option<u32>, bool),
+    LineClamp(Option<u32>, bool, TextOverflowSide),
     /// `line-clamp: auto` (the standard name only).
-    LineClampAuto(Option<u32>),
+    LineClampAuto(Option<u32>, TextOverflowSide),
     /// `display: -webkit-box` (true) or any other `display` (false); `-webkit-box-orient: vertical`.
     Flag(bool),
     Visibility(Visibility),
@@ -2030,6 +2030,7 @@ fn parse_container_type(tok: &Token) -> Option<crate::ContainerType> {
 /// A specified grid track breadth.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SpecBreadth {
+    FitContent(Lp),
     Length(Lp),
     Fr(f32),
     MinContent,
@@ -3752,9 +3753,15 @@ fn parse_breadth(toks: &[Token], flexible: bool) -> Option<SpecBreadth> {
 }
 
 /// One `<track-size>`: a breadth or `minmax(<inflexible-breadth>, <track-breadth>)`.
-/// `fit-content()` is not supported.
+/// A fit-content() track can stand alone or be repeated but cannot be a minmax() argument.
 fn parse_track_size(toks: &[Token]) -> Option<SpecTrack> {
     if let Some(Token::Function(name)) = toks.first() {
+        if name.eq_ignore_ascii_case("fit-content") && toks.last() == Some(&Token::RParen) {
+            return Some(SpecTrack {
+                min: SpecBreadth::Auto,
+                max: SpecBreadth::FitContent(parse_lp(&toks[1..toks.len() - 1], false)?),
+            });
+        }
         if !name.eq_ignore_ascii_case("minmax") || toks.last() != Some(&Token::RParen) {
             return None;
         }
@@ -4569,24 +4576,25 @@ fn align_keyword(toks: &[Token]) -> Option<AlignItems> {
 }
 
 /// `flex-basis`: `auto`, `content` (`None`), or a non-negative length-percentage.
-fn parse_flex_basis(toks: &[Token]) -> Option<Option<Lpa>> {
-    if let [t] = toks {
-        match kw(t).as_deref() {
-            Some("content") => return Some(None),
-            Some("auto") => return Some(Some(Lpa::Auto)),
-            _ => {}
-        }
+fn parse_flex_basis(toks: &[Token]) -> Option<Value> {
+    if let [t] = toks
+        && kw(t).as_deref() == Some("content")
+    {
+        return Some(Value::FlexBasis(None));
     }
-    Some(Some(parse_lpa(toks, false)?))
+    if let Some(size @ Value::Size(_)) = parse_size(toks, false, false) {
+        return Some(size);
+    }
+    Some(Value::FlexBasis(Some(parse_lpa(toks, false)?)))
 }
 
 /// The `flex` shorthand: `none | [ <grow> <shrink>? || <basis> ]`. An omitted grow or shrink
 /// is 1, an omitted basis `0%`.
-fn parse_flex(toks: &[Token]) -> Option<(f32, f32, Option<Lpa>)> {
+fn parse_flex(toks: &[Token]) -> Option<(f32, f32, Value)> {
     if let [t] = toks {
         match kw(t).as_deref() {
-            Some("none") => return Some((0.0, 0.0, Some(Lpa::Auto))),
-            Some("auto") => return Some((1.0, 1.0, Some(Lpa::Auto))),
+            Some("none") => return Some((0.0, 0.0, Value::FlexBasis(Some(Lpa::Auto)))),
+            Some("auto") => return Some((1.0, 1.0, Value::FlexBasis(Some(Lpa::Auto)))),
             _ => {}
         }
     }
@@ -4616,7 +4624,7 @@ fn parse_flex(toks: &[Token]) -> Option<(f32, f32, Option<Lpa>)> {
     Some((
         grow.unwrap_or(1.0),
         shrink.unwrap_or(1.0),
-        basis.unwrap_or(Some(Lpa::Percent(0.0))),
+        basis.unwrap_or(Value::FlexBasis(Some(Lpa::Percent(0.0)))),
     ))
 }
 
@@ -6397,13 +6405,30 @@ fn parse_specified(
                 }
                 _ => None,
             };
+            let mut marker = TextOverflowSide::Ellipsis;
+            let mut limits = toks;
+            if !legacy && let Some((last, rest)) = toks.split_last() {
+                match last {
+                    Token::String(s) if s.len() <= MAX_TEXT_OVERFLOW_BYTES => {
+                        marker = TextOverflowSide::String(Arc::from(s.as_str()));
+                        limits = rest;
+                    }
+                    _ if kw(last).as_deref() == Some("no-ellipsis") => {
+                        marker = TextOverflowSide::Clip;
+                        limits = rest;
+                    }
+                    _ => {}
+                }
+            }
             let auto = |t: &Token| !legacy && kw(t).as_deref() == Some("auto");
-            let value = match toks {
-                [t] if auto(t) => Value::LineClampAuto(None),
-                [t] if kw(t).as_deref() == Some("none") => Value::LineClamp(None, legacy),
-                [t] => Value::LineClamp(Some(count(t)?), legacy),
-                [a, b] if auto(a) => Value::LineClampAuto(Some(count(b)?)),
-                [a, b] if auto(b) => Value::LineClampAuto(Some(count(a)?)),
+            let value = match limits {
+                [t] if auto(t) => Value::LineClampAuto(None, marker),
+                [t] if toks.len() == 1 && kw(t).as_deref() == Some("none") => {
+                    Value::LineClamp(None, legacy, marker)
+                }
+                [t] => Value::LineClamp(Some(count(t)?), legacy, marker),
+                [a, b] if auto(a) => Value::LineClampAuto(Some(count(b)?), marker),
+                [a, b] if auto(b) => Value::LineClampAuto(Some(count(a)?), marker),
                 _ => return None,
             };
             spec(out, Prop::LineClamp, value);
@@ -7340,16 +7365,12 @@ fn parse_specified(
         }
         "flex-grow" => spec(out, Prop::FlexGrow, Value::Number(flex_factor(one()?)?)),
         "flex-shrink" => spec(out, Prop::FlexShrink, Value::Number(flex_factor(one()?)?)),
-        "flex-basis" => spec(
-            out,
-            Prop::FlexBasis,
-            Value::FlexBasis(parse_flex_basis(toks)?),
-        ),
+        "flex-basis" => spec(out, Prop::FlexBasis, parse_flex_basis(toks)?),
         "flex" => {
             let (grow, shrink, basis) = parse_flex(toks)?;
             spec(out, Prop::FlexGrow, Value::Number(grow));
             spec(out, Prop::FlexShrink, Value::Number(shrink));
-            spec(out, Prop::FlexBasis, Value::FlexBasis(basis));
+            spec(out, Prop::FlexBasis, basis);
         }
         "justify-content" => {
             let j = match kw(one()?)?.as_str() {
@@ -7363,6 +7384,8 @@ fn parse_specified(
                 "space-evenly" => JustifyContent::SpaceEvenly,
                 "start" => JustifyContent::Start,
                 "end" => JustifyContent::End,
+                "left" => JustifyContent::Left,
+                "right" => JustifyContent::Right,
                 _ => return None,
             };
             spec(out, Prop::JustifyContent, Value::JustifyContent(j));

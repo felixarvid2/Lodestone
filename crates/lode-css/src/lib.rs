@@ -745,6 +745,8 @@ pub enum Gap {
 /// One track breadth of a grid track size (CSS Grid 1 §7.2.3).
 #[derive(Clone, Debug, PartialEq)]
 pub enum TrackBreadth {
+    /// An intrinsic maximum capped by the argument of fit-content().
+    FitContent(LengthPercentage),
     /// A length or percentage (a percentage of an indefinite size behaves as `auto`).
     Length(LengthPercentage),
     /// A flexible `<flex>` factor (`fr`), finite and >= 0; only valid as a maximum.
@@ -756,7 +758,7 @@ pub enum TrackBreadth {
 
 /// A computed grid track size: `min` and `max` are the two arguments of `minmax()`. A single
 /// length is `minmax(len, len)`, `auto` is `minmax(auto, auto)`, `min-content` and `max-content`
-/// repeat, and `<flex>` is `minmax(auto, <flex>)`. `fit-content()` is not supported (invalid).
+/// repeat, and `<flex>` is `minmax(auto, <flex>)`. `fit-content()` uses an automatic minimum and a capped maximum.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrackSize {
     pub min: TrackBreadth,
@@ -1021,7 +1023,7 @@ pub enum BreakInside {
 }
 
 /// `justify-content` (the CSS Box Alignment 3 values that apply to flex and grid containers).
-/// `left`, `right` and the `safe` / `unsafe` keywords are not supported (invalid). `Start` / `End` are the start and end of the main axis in the
+/// The `safe` / `unsafe` keywords are not supported (invalid). `Start` / `End` are the start and end of the main axis in the
 /// writing direction (they differ from `FlexStart` / `FlexEnd` in the `-reverse` directions).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum JustifyContent {
@@ -1038,6 +1040,21 @@ pub enum JustifyContent {
     SpaceEvenly,
     Start,
     End,
+    Left,
+    Right,
+}
+
+impl JustifyContent {
+    /// Physical alignment on an inline axis. Both sides fall back to start
+    /// on the block axis (CSS Box Alignment §4.1).
+    pub fn logical(self, inline: bool, rtl: bool) -> Self {
+        match self {
+            Self::Left if inline && rtl => Self::End,
+            Self::Right if inline && !rtl => Self::End,
+            Self::Left | Self::Right => Self::Start,
+            other => other,
+        }
+    }
 }
 
 /// `align-items` / `align-self` (CSS Box Alignment 3 §4.2; `normal` computes to `Stretch`).
@@ -1063,14 +1080,14 @@ pub enum AlignItems {
     FlowEnd,
 }
 
-/// The computed `flex-basis` (CSS Flexbox 1 §7.2.3). `min-content`, `max-content`,
-/// `fit-content` and `stretch` are not supported (invalid).
+/// The computed `flex-basis` (CSS Flexbox 1 §7.2.3). Intrinsic sizes resolve on the main axis.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub enum FlexBasis {
     /// Use the item's `width` / `height`, else its content size.
     #[default]
     Auto,
     Content,
+    Intrinsic(SizeKeyword),
     Size(LengthPercentage),
 }
 
@@ -3592,6 +3609,8 @@ pub struct ComputedStyle {
     /// `line-clamp: auto` (not inherited): clamp at the last line that fits the definite
     /// `height` or `max-height`.
     pub line_clamp_auto: bool,
+    /// End marker of the last retained line, including in an in-flow descendant.
+    pub block_ellipsis: TextOverflowSide,
     /// `display: -webkit-box` (computes to `block`; not inherited).
     pub webkit_box: bool,
     /// `-webkit-box-orient: vertical` (not inherited).
@@ -4281,6 +4300,7 @@ impl Default for ComputedStyle {
             line_clamp: None,
             line_clamp_legacy: false,
             line_clamp_auto: false,
+            block_ellipsis: TextOverflowSide::Ellipsis,
             webkit_box: false,
             webkit_box_vertical: false,
             visibility: Visibility::Visible,

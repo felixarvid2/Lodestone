@@ -1784,6 +1784,7 @@ fn track_list(a: Act<'_>, inherited: &[TrackSize], ctx: &Ctx) -> Vec<TrackSize> 
 fn track_size(t: &SpecTrack, ctx: &Ctx) -> TrackSize {
     let breadth = |b: &SpecBreadth| match b {
         SpecBreadth::Length(lp) => TrackBreadth::Length(resolve_lp(lp, ctx)),
+        SpecBreadth::FitContent(lp) => TrackBreadth::FitContent(resolve_lp(lp, ctx)),
         SpecBreadth::Fr(f) => TrackBreadth::Fr(clamp_non_negative(*f)),
         SpecBreadth::MinContent => TrackBreadth::MinContent,
         SpecBreadth::MaxContent => TrackBreadth::MaxContent,
@@ -3174,15 +3175,21 @@ fn compute_element_into(
         Act::Value(Value::TextBoxEdge(v)) => *v,
         Act::Value(_) => parent.text_box_edge,
     };
-    (s.line_clamp, s.line_clamp_legacy, s.line_clamp_auto) = match act(cascaded, Prop::LineClamp) {
+    (
+        s.line_clamp,
+        s.line_clamp_legacy,
+        s.line_clamp_auto,
+        s.block_ellipsis,
+    ) = match act(cascaded, Prop::LineClamp) {
         Act::Inherit => (
             parent.line_clamp,
             parent.line_clamp_legacy,
             parent.line_clamp_auto,
+            parent.block_ellipsis.clone(),
         ),
-        Act::Value(Value::LineClamp(n, legacy)) => (*n, *legacy, false),
-        Act::Value(Value::LineClampAuto(n)) => (*n, false, true),
-        Act::Initial | Act::Value(_) => (None, false, false),
+        Act::Value(Value::LineClamp(n, legacy, marker)) => (*n, *legacy, false, marker.clone()),
+        Act::Value(Value::LineClampAuto(n, marker)) => (*n, false, true, marker.clone()),
+        Act::Initial | Act::Value(_) => (None, false, false, crate::TextOverflowSide::Ellipsis),
     };
     s.webkit_box = match act(cascaded, Prop::WebkitBox) {
         Act::Inherit => parent.webkit_box,
@@ -3603,6 +3610,7 @@ fn compute_element_into(
     s.flex_basis = match act(cascaded, Prop::FlexBasis) {
         Act::Inherit => parent.flex_basis.clone(),
         Act::Initial => FlexBasis::Auto,
+        Act::Value(Value::Size(k)) => FlexBasis::Intrinsic(resolve_size_kw(k, &ctx)),
         Act::Value(Value::FlexBasis(None)) => FlexBasis::Content,
         Act::Value(Value::FlexBasis(Some(v))) => match resolve_lpa(v, &ctx) {
             LengthPercentageAuto::Auto
