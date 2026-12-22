@@ -105,8 +105,8 @@ note = "`:hover` and `:active` (the element under the pointer or being pressed, 
 
 [[category.feature]]
 name = "Pseudo-elements (`::before`, `::after`, `::marker`, `::first-letter`, `::first-line`, `::placeholder`)"
-status = "partial"
-note = "`::before` and `::after` with `content` of strings, counters, `attr()`, quotes and a single `url()` / `image-set()`; `::marker` (color, font, white-space, text-transform, letter-spacing, content, custom properties, transitions and `display: none`, outside and inside); `::first-letter` of block containers (punctuation, `::before` text, nested blocks; `initial-letter` drop caps and `float` drop caps, see their entries); `::first-line` of block containers and their first block child (font, color, background-color, line-height, text-transform, spacing, text-decoration, text-shadow; a bigger font moves the break; no other background properties or vertical-align); `::selection` (color and background-color only); `::placeholder` on text fields and `textarea` (color, font properties and opacity; the UA default is #757575; other properties ignored)"
+status = "supported"
+note = "`::before` and `::after` with `content` of strings, counters, `attr()`, quotes and a single `url()` / `image-set()`; `::marker` (color, font, white-space, text-transform, letter-spacing, content, custom properties, transitions and `display: none`, outside and inside); `::first-letter` of block containers (punctuation, `::before` text, nested blocks; `initial-letter` drop caps and `float` drop caps, see their entries); `::first-line` of block containers and their first block child (font, color, background-color, line-height, text-transform, spacing, text-decoration, text-shadow; a bigger font moves the break; gradient backgrounds with inline positioning, sizing and repeat, no separate vertical alignment of the line wrapper); `::selection` (color, background-color and inherited text-shadow overrides); `::placeholder` on text fields and `textarea` (color, font properties and opacity; the UA default is #757575; other properties ignored)"
 
 [[category]]
 name = "CSS cascade and values"
@@ -345,8 +345,8 @@ demo = "effects"
 
 [[category.feature]]
 name = "`position: absolute`, `fixed`"
-status = "partial"
-note = "Containing block, CSS 2.1 10.3.7/10.6.4 equations, static position, out of flow, painted in z-index order; `fixed` boxes stay in the viewport at any scroll offset and scale (painting, hit testing, links, selection and find highlights; one display list for every offset), except inside a `transform`/`filter` ancestor, which scrolls them with it; a fixed box in an `<iframe>` document scrolls with the frame's document; among inline content the static position is the pen position on the line (inline-level as specified) or below the line (block-level), a flex container's child is aligned as the sole flex item in the container's direction, the root element may be positioned, and a `position: relative` inline element is a containing block (first to last fragment); not inside a block child of a positioned inline, not split by multicol, no vertical writing modes"
+status = "supported"
+note = "Containing block, CSS 2.1 10.3.7/10.6.4 equations, static position, out of flow, painted in z-index order; `fixed` boxes stay in the viewport at any scroll offset and scale (painting, hit testing, links, selection and find highlights; one display list for every offset), except inside a `transform`/`filter` ancestor, which scrolls them with it; a fixed box in an `<iframe>` document scrolls with the frame's document; among inline content the static position is the pen position on the line (inline-level as specified) or below the line (block-level), a flex container's child is aligned as the sole flex item in the container's direction, the root element may be positioned, and a `position: relative` inline element is a containing block (first to last fragment); vertical block roots resolve direct out-of-flow children in physical coordinates, with fixed children still reaching the viewport. Nested positioned vertical subtrees retain horizontal fallback, and positioned inline containing blocks do not extend into hoisted blocks or split across columns"
 demo = "layout"
 
 [[category.feature]]

@@ -73,7 +73,7 @@
 //! orthogonal (horizontal) box, a replaced box and the vertical root itself do not float.
 //!
 //! Not supported (the box is then laid out as a horizontal one, as before): tables,
-//! flex, grid, multicol, list items, replaced boxes, out-of-flow, positioned, transformed or
+//! flex, grid, multicol, list items, replaced boxes, nested positioned containers, transformed or
 //! size-contained boxes, intrinsic size keywords, a mixed writing mode in the
 //! subtree (a vertical box of the other vertical mode included), an orthogonal (horizontal) child
 //! that floats, a vertical box laid out as a flex or grid item, float or `inline-block` in a
@@ -203,7 +203,9 @@ fn eligible_item(
             b.text <= MAX_VERTICAL_TEXT
         }
         InlineItem::Open(o) => {
-            o.abs.is_none() && o.first_line.is_none() && inline_style_ok(&o.style, mode)
+            (o.abs.is_none() || depth == 0)
+                && o.first_line.is_none()
+                && inline_style_ok(&o.style, mode)
         }
         InlineItem::Close | InlineItem::LineBreak => true,
         InlineItem::Atomic(a) => eligible_atomic(&a.node, mode, doc, b, depth),
@@ -308,7 +310,7 @@ fn eligible(
         && (matches!(s.display, Display::Block | Display::FlowRoot)
             || b.kind == BoxKind::AnonymousBlock && s.display == Display::Inline)
         && (s.writing_mode == mode || s.writing_mode == WritingMode::HorizontalTb)
-        && s.position == Position::Static
+        && (s.position == Position::Static || (depth == 0 && s.position == Position::Relative))
         && (s.float == Float::None || s.writing_mode != WritingMode::HorizontalTb)
         && s.column_span == lode_css::ColumnSpan::None
         && s.transform.is_empty()
@@ -323,7 +325,7 @@ fn eligible(
         && b.extra.is_none()
         && b.first_line.is_none()
         && b.inline_relative.is_none()
-        && b.abs.is_empty();
+        && (b.abs.is_empty() || (depth == 0 && b.abs.len() <= MAX_VERTICAL_BOXES));
     if !plain {
         return false;
     }
@@ -535,7 +537,17 @@ fn transpose(b: &BoxNode, mode: WritingMode, root: Option<RootBasis>) -> Option<
         }
         BoxContent::Inline(items) => {
             let mut out = Vec::with_capacity(items.len());
-            for i in items {
+            // The empty open/close pair for an out-of-flow child must
+            // not generate a column of its own. Its physical position is
+            // resolved after mapping.
+            let mut input = items.iter();
+            while let Some(i) = input.next() {
+                if matches!(i,InlineItem::Open(o) if o.abs.is_some()) {
+                    if !matches!(input.next(), Some(InlineItem::Close)) {
+                        return None;
+                    }
+                    continue;
+                }
                 out.push(transpose_item(i, mode)?);
             }
             BoxContent::Inline(out)
@@ -1167,6 +1179,18 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             bottom,
             left,
         };
+        // Insets and the containing block are physical. Resolve the original
+        // boxes only after the logical lines have been mapped, so pending
+        // descendants can outlive the transposed tree. Fixed boxes continue
+        // to the nearest fixed containing block or viewport as usual.
+        let abs = if b.abs.is_empty() {
+            Vec::new()
+        } else {
+            self.vertical_depth.set(depth + 1);
+            let pending = self.vertical_positioned(b, &mut layout);
+            self.vertical_depth.set(depth);
+            pending
+        };
         Some(Box::new(BlockResult {
             layout,
             baseline: None,
@@ -1174,8 +1198,56 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             collapsed_through: false,
             first_baseline: None,
             last_baseline: None,
-            abs: Vec::new(),
+            abs,
         }))
+    }
+    #[inline(never)]
+    fn vertical_positioned<'b>(
+        &self,
+        b: &'b BoxNode,
+        layout: &mut LayoutBox,
+    ) -> Vec<crate::block::PendingAbs<'b>> {
+        use crate::block::{ClaimTarget, PendingAbs, StaticAlign};
+        let c = layout.dimensions.content;
+        let rl = b.style.writing_mode == WritingMode::VerticalRl;
+        let rtl = b.style.direction == Direction::Rtl;
+        let mut pending = Vec::with_capacity(b.abs.len());
+        for a in &b.abs {
+            let before = a.anchor.checked_sub(1).and_then(|i| match &b.content {
+                BoxContent::Blocks(_) => layout
+                    .children
+                    .get(i)
+                    .map(|child| child.dimensions.margin_box()),
+                BoxContent::Inline(_) => layout.lines.last().map(|line| line.rect),
+            });
+            let x = before.map_or(if rl { c.x + c.width } else { c.x }, |r| {
+                if rl { r.x } else { r.x + r.width }
+            });
+            let y = if rtl { c.y + c.height } else { c.y };
+            let mut item = PendingAbs::new(&a.node, x, y);
+            item.aligned(StaticAlign {
+                rect: Rect {
+                    x,
+                    y,
+                    width: 0.,
+                    height: 0.,
+                },
+                x: if rl { 1. } else { 0. },
+                y: if rtl { 1. } else { 0. },
+            });
+            pending.push(item);
+        }
+        if b.style.position == Position::Relative {
+            self.claim(
+                pending,
+                layout.dimensions.padding_box(),
+                b.node,
+                ClaimTarget::Box(layout),
+                false,
+            )
+        } else {
+            pending
+        }
     }
 }
 

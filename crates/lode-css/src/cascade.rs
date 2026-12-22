@@ -4880,41 +4880,10 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 70] = [
     Prop::Float,
 ];
 
-/// The properties that apply to `::placeholder` (CSS Pseudo-Elements 4 §3.4) among the supported
-/// ones: `color`, the font properties and `opacity`. Browsers also accept some other text and
-/// background properties; those are ignored here. Custom properties always apply.
-const PLACEHOLDER_PROPS: [Prop; 22] = [
-    Prop::Color,
-    Prop::FontSize,
-    Prop::FontWeight,
-    Prop::FontStyle,
-    Prop::FontPalette,
-    Prop::FontVariantCaps,
-    Prop::FontVariantAlternates,
-    Prop::FontVariantLigatures,
-    Prop::FontVariantNumeric,
-    Prop::FontVariantEmoji,
-    Prop::FontFeatureSettings,
-    Prop::FontKerning,
-    Prop::FontStretch,
-    Prop::FontOpticalSizing,
-    Prop::FontVariationSettings,
-    Prop::FontSizeAdjust,
-    Prop::FontSynthesisWeight,
-    Prop::FontSynthesisStyle,
-    Prop::FontSynthesisSmallCaps,
-    Prop::FontSynthesisPosition,
-    Prop::FontFamily,
-    Prop::Opacity,
-];
-
-/// The properties that apply to `::first-line` (CSS Pseudo-Elements 4 §2.1) among the supported
-/// ones: the font properties, `color`, `background-color`, `word-spacing`, `letter-spacing`,
-/// `text-decoration` and its longhands, `text-decoration-skip-ink`, `text-transform`,
-/// `line-height` and `text-shadow`. The
-/// other background properties and `vertical-align` are not supported on the first line
-/// (the first-line wrapper paints a background colour only), so they are ignored there.
-pub(crate) const FIRST_LINE_PROPS: [Prop; 33] = [
+/// The first-line property set also applies to placeholder text. The
+/// placeholder additionally accepts opacity. A first-line wrapper has no
+/// separate vertical alignment relative to the line it defines.
+pub(crate) const FIRST_LINE_PROPS: [Prop; 42] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -4948,6 +4917,15 @@ pub(crate) const FIRST_LINE_PROPS: [Prop; 33] = [
     Prop::TextUnderlineOffset,
     Prop::TextDecorationSkipInk,
     Prop::BackgroundColor,
+    Prop::BackgroundImage,
+    Prop::BackgroundPositionX,
+    Prop::BackgroundPositionY,
+    Prop::BackgroundRepeat,
+    Prop::BackgroundSize,
+    Prop::BackgroundOrigin,
+    Prop::BackgroundClip,
+    Prop::BackgroundAttachment,
+    Prop::BackgroundBlendMode,
 ];
 
 /// Most first-line styles computed for the descendants of one block with `::first-line` rules
@@ -7179,8 +7157,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                 );
             }
         }
-        // `::placeholder` of a text field or `textarea` (CSS Pseudo-Elements 4 §3.4): only
-        // `color`, the font properties and `opacity` are cascaded; it inherits from the control.
+        // `::placeholder` of a text field or `textarea` (CSS Pseudo-Elements 4 §3.4): the
+        // first-line properties and opacity are cascaded; it inherits from the control.
         if lode_dom::forms::text_control(doc, el).is_some() {
             let mut matched = views.matching(&mut *budget, Some(PseudoElement::Placeholder));
             cq.filter(sheets, &mut matched, vp, rem);
@@ -7210,7 +7188,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &mut *spare,
                 );
                 let mut allowed = spare.take();
-                for p in PLACEHOLDER_PROPS {
+                for p in FIRST_LINE_PROPS.into_iter().chain([Prop::Opacity]) {
                     allowed[p as usize] = pc[p as usize].take();
                 }
                 spare.give(pc);
@@ -7416,6 +7394,9 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &mut *spare,
                 );
                 let mut allowed = spare.take();
+                let shadows = pc[Prop::TextShadow as usize].take();
+                let has_shadows = shadows.is_some();
+                allowed[Prop::TextShadow as usize] = shadows;
                 let color = pc[Prop::Color as usize].take();
                 let background = pc[Prop::BackgroundColor as usize].take();
                 let (has_color, has_background) = (color.is_some(), background.is_some());
@@ -7436,6 +7417,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 out.set_selection(
                     el,
                     SelectionStyle {
+                        shadows: has_shadows.then(|| ps.text_shadow.into()),
                         color: has_color.then_some(ps.color),
                         background_color: has_background.then_some(ps.background_color),
                     },

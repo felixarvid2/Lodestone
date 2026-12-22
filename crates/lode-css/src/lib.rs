@@ -5104,7 +5104,7 @@ impl PseudoSet {
             return ChangeKind::Layout;
         }
         let mut same_selection = old.clone();
-        same_selection.selection = new.selection;
+        same_selection.selection = new.selection.clone();
         same_selection.highlights.clone_from(&new.highlights);
         let mut kind = ChangeKind::Paint;
         for (a, b) in [(&old.before, &new.before), (&old.after, &new.after)] {
@@ -5173,11 +5173,12 @@ impl StyledDocument {
     }
 }
 
-/// What a `::selection` rule declares (CSS Pseudo-Elements 4 §3.2; only these two properties
-/// apply). A `None` field was not declared and falls back to the parent's highlight, then to the
+/// What a `::selection` rule declares (CSS Pseudo-Elements 4 §3.2). A `None` field was not declared and falls back to the parent's highlight, then to the
 /// default highlight colours.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SelectionStyle {
+    /// An explicitly empty list suppresses inherited shadows.
+    pub shadows: Option<Arc<[TextShadow]>>,
     pub color: Option<Color>,
     pub background_color: Option<Color>,
 }
@@ -5529,7 +5530,7 @@ impl StyledDocument {
     /// inherited: the caller walks up the ancestors, as the highlight pseudo-element inherits
     /// from its parent's). `None` when no rule matched.
     pub fn selection_style(&self, id: NodeId) -> Option<SelectionStyle> {
-        self.selection.get(&id).copied()
+        self.selection.get(&id).cloned()
     }
     /// The style of the `::placeholder` of the text control `id` ([`PseudoElement::Placeholder`]),
     /// `None` when no rule matched it (layout then draws the default grey). Only the properties
@@ -6115,7 +6116,7 @@ impl StyledDocument {
             marker: self.pseudo.get(&(i, PseudoElement::Marker)).cloned(),
             backdrop: self.pseudo.get(&(i, PseudoElement::Backdrop)).cloned(),
             first_letter: self.first_letter.get(&i).cloned(),
-            selection: self.selection.get(&i).copied(),
+            selection: self.selection.get(&i).cloned(),
             highlights: self.highlights.get(&i).cloned(),
             placeholder: self.pseudo.get(&(i, PseudoElement::Placeholder)).cloned(),
         }

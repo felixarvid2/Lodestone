@@ -184,7 +184,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   placed in the transposed flow by its physical size and margins. Bidi runs and isolates
   resolve in the logical inline direction before the column is mapped to physical coordinates; nested orthogonal boxes
   alternate up to 8 deep. Not supported (laid out horizontally as before): floats, tables,
-  flex, grid, multicol, list items, replaced, out-of-flow, positioned or transformed boxes,
+  flex, grid, multicol, list items, replaced, nested positioned or transformed boxes,
   size keywords, a vertical `<html>`, a vertical box as a flex/grid item,
   float or `inline-block` or beside floats, inline-block in vertical content, text-decoration,
   `::first-line`,
@@ -295,9 +295,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `table-cell`, `table-caption`; not inline) and of its first in-flow plain block child,
     recursively (floats, empty and white-space-only children skipped; tables, flex/grid, list items
     and `flow-root` children end the search); not the text inside inline-blocks, tables, floats
-    or out-of-flow boxes. **Partial:** the allowed properties are the font properties, `color`,
+    or out-of-flow boxes. The allowed properties are the font properties, `color`,
     `background-color`, `line-height`, `text-transform`, letter/word-spacing, `text-decoration*`
-    and `text-shadow` (other background properties, `vertical-align` and everything else are
+    and `text-shadow`, plus inline gradient layers (separate `vertical-align` and unrelated properties are
     ignored; custom properties are used by the rule's own `var()`s but not inherited by the
     line's elements). Elements on the line inherit from the first-line style, their own
     declarations win (a second cascade for the subtrees of blocks with rules); the nearest
@@ -314,10 +314,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     Caps: at most 1024 first-line styles per block with rules and 16 384 per document (later
     elements keep their normal style on the line; later blocks with rules get none); the search
     for the block of the first line visits at most 100 000 boxes and items.
-    `::selection` supports `color` and `background-color` only (inherited down the tree).
+    `::selection` supports `color`, `background-color` and `text-shadow` (inherited down the tree).
     `::placeholder` (CSS Pseudo-Elements 4 §3.4) styles the placeholder text of text fields
-    (`input` of a text type) and `textarea`; only `color`, the font properties and `opacity`
-    apply (other properties are ignored), it inherits from the control, and the UA default is
+    (`input` of a text type) and `textarea`; first-line properties and `opacity` apply.
+    Layout geometry is ignored, it inherits from the control, and the UA default is
     the grey `#757575` (`input::placeholder, textarea::placeholder` in the UA sheet); its rule
     takes part in the cascade and `getComputedStyle(el, '::placeholder')`; selectors for other
     elements match nothing.
@@ -1449,7 +1449,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   container whose inline content holds it, so an out-of-flow box inside a block child of a
   positioned inline does not see that inline as its containing block; fragmentation by multicol
   does not split an inline containing block; with `text-wrap: balance` the positions follow the
-  balanced lines; vertical writing modes are not supported; `fixed` is laid out against the initial containing block
+  balanced lines. A vertical block root positions its direct absolute descendants against
+  physical padding edges after mapping the columns. Fixed boxes continue to the initial containing
+  block. This path shares the vertical budget of 10,000 boxes, with at most 10,000 direct
+  out-of-flow children and eight levels of orthogonal flow. Nested positioned vertical
+  containers keep the horizontal fallback. An inline static position uses the column edge.
+  `fixed` is laid out against the initial containing block
   (the viewport at the canvas origin) and stays in the viewport when the page scrolls (see below); an `inline-block` is treated as
   a containing block for its out-of-flow descendants (so are block-level boxes and `position:
   relative` inline elements, see above); the box is appended to its containing block's
@@ -2739,7 +2744,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   drag select text, a double click a word, a triple click a block; Ctrl or Meta + A selects all and + C queues
   `ViewEvent::CopyRequested` (no clipboard access); `View::selected_text()` (blocks and `<br>` are `\n`, soft
   wraps a space, collapsed white space stays collapsed). Painted as a translucent `#3390FF` highlight behind
-  the glyphs (text colour unchanged); `::selection { color; background-color }`; `user-select: auto | none |
+  the glyphs (text colour unchanged); `::selection { color; background-color; text-shadow }`; `user-select: auto | none |
   text | all` and `-webkit-user-select`. A press in selectable text under
   `all` selects the outermost contiguous element with that used value.
   Dragging into it or extending a keyboard selection includes the whole

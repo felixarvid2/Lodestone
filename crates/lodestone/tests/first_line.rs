@@ -719,3 +719,13 @@ fn soft_hyphens_at_the_end_of_the_first_line_still_show_the_hyphen() {
     assert!(first.ends_with('\u{2010}'), "{first:?}");
     assert!(l[0].iter().all(|f| f.color == RED));
 }
+
+#[test]
+fn first_line_gradient_stops_before_the_next_line() {
+    let f = render(
+        &format!("{PIXEL_CSS}p::first-line{{background-image:linear-gradient(red,red)}}"),
+        "<p>HH HH HH HH HH HH</p>",
+    );
+    let red = red_rows(&f);
+    assert!(red.len() > 15 && red.iter().all(|&y| y < 24), "{red:?}");
+}
