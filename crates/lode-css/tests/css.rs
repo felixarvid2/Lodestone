@@ -740,6 +740,7 @@ fn colours() {
     );
     assert_eq!(c("rgb(1, 2, 3)"), Color::rgb(1, 2, 3));
     assert_eq!(c("rgb(1 2 3)"), Color::rgb(1, 2, 3));
+    assert_eq!(c("rgb(calc(1) 2 3)"), Color::rgb(1, 2, 3));
     assert_eq!(c("rgb(100% 0% 50%)"), Color::rgb(255, 0, 128));
     assert_eq!(
         c("rgba(1, 2, 3, 0.5)"),
@@ -779,7 +780,7 @@ fn colours() {
         "rgb(1,2)",
         "rgb(1, 2%, 3)",
         "nonsense",
-        "rgb(calc(1) 2 3)",
+        "rgb(calc(1px) 2 3)",
         "rgb(1,2,3,4,5)",
     ] {
         assert_eq!(c(bad), Color::BLACK, "{bad}");

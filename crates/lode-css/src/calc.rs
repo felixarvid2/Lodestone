@@ -228,6 +228,23 @@ impl SCalc {
         }
     }
 
+    /// The percentage this expression is, when it is nothing else (`calc(0%)` is 0%, and
+    /// `calc(0px)` is none).
+    pub(crate) fn percentage(&self) -> Option<f64> {
+        let only = self.is_plain()
+            && self.value.sz == 0.0
+            && self.has_percent()
+            && Lin {
+                pct: 0.0,
+                pct_seen: 0.0,
+                ..self.value
+            }
+            .coefs()
+            .iter()
+            .all(|v| *v == 0.0);
+        only.then_some(self.value.pct)
+    }
+
     pub(crate) fn has_percent(&self) -> bool {
         self.nl
             .as_ref()

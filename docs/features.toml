@@ -185,6 +185,7 @@ demo = "layout"
 [[category.feature]]
 name = "Colors: named, hex, `rgb()`, `hsl()`, `currentcolor`, `transparent`"
 status = "supported"
+note = "Math functions (`calc()` and the rest) of numbers and percentages are components of every colour function, and the percentages of `color-mix()`; not with angles inside."
 
 [[category.feature]]
 name = "Colors: `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color-mix()`"
