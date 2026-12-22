@@ -26,10 +26,22 @@ use std::time::{Duration, Instant};
 /// Device pixels of tiles rasterized around the viewport, so a short scroll finds them ready.
 pub const PREFETCH: u32 = TILE_SIZE;
 
-/// While the page scrolls, the tiles of this many viewports ahead in the direction it last
-/// moved are rasterized too, after the tiles around the viewport. Live layers only keep
-/// one offset per tile, so they are painted for the current offset alone.
-pub const PREFETCH_AHEAD: i32 = 1;
+/// After the usual viewport ahead, cover up to four recent steps in case
+/// wheel deltas arrive together. Never look beyond a second viewport.
+fn lookahead(y: i32, height: i32, [previous, delta]: [i32; 2], limit: i32) -> [i32; 2] {
+    let towards = |distance: i32| {
+        y.saturating_add(delta.signum() * distance)
+            .clamp(0, limit.max(0))
+    };
+    // A single large jump (or a reversal) should not start extra raster work.
+    let step = if previous.signum() == delta.signum() {
+        previous.saturating_abs().min(delta.saturating_abs())
+    } else {
+        0
+    };
+    let span = step.saturating_mul(4).clamp(height, 2 * height);
+    [towards(height), towards(span)]
+}
 
 /// How long a [`CompositorThread::smooth_wheel_at`] scroll takes (ease-out).
 pub const SMOOTH_SCROLL: Duration = Duration::from_millis(150);
@@ -410,7 +422,7 @@ impl CompositorThread {
                     failed: false,
                     glide: None,
                     box_glide: None,
-                    heading: 0,
+                    steps: [0; 2],
                 };
                 state.run(rx);
             })
@@ -568,8 +580,8 @@ struct State {
     glide: Option<Glide>,
     /// A smooth wheel scroll of a scroll layer's box under way.
     box_glide: Option<BoxGlide>,
-    /// Which way the page last scrolled (-1 up, 1 down, 0 not yet), for [`PREFETCH_AHEAD`].
-    heading: i32,
+    /// Last two vertical steps actually taken (device pixels) for directional prefetch.
+    steps: [i32; 2],
 }
 
 /// [`Glide`]s of the box `node` along each axis (device px within the box); `last` is the
@@ -835,6 +847,7 @@ impl State {
                 // between device and CSS px does not).
                 if self.limit.is_none() || (c.scroll.1 - self.scroll.1).abs() > 1 {
                     self.glide = None;
+                    self.steps = [0; 2];
                 }
                 self.scroll.1 = c.scroll.1;
             }
@@ -1125,7 +1138,7 @@ impl State {
         if y == self.scroll.1 {
             return false;
         }
-        self.heading = (y - self.scroll.1).signum();
+        self.steps = [self.steps[1], y.saturating_sub(self.scroll.1)];
         self.scroll.1 = y;
         self.scrolls += 1;
         let _ = self.events.send(CompositorEvent::Scrolled {
@@ -1160,33 +1173,15 @@ impl State {
         // Ask for what the frame and its surroundings lack, once per tile, then what lies
         // ahead of a scroll.
         if let (Some(scene), Some(fonts)) = (self.compositor.scene().cloned(), self.fonts.clone()) {
-            let mut needed = self.compositor.needed_tiles(vp, PREFETCH);
-            if let Some(limit) = self.limit
-                && self.heading != 0
+            let needed = if let Some(limit) = self.limit
+                && self.steps[1] != 0
                 && scene.threaded()
             {
-                let mut seen: HashSet<TileKey> = needed.iter().copied().collect();
-                for n in 1..=PREFETCH_AHEAD {
-                    let ahead = Viewport {
-                        scroll_y: vp
-                            .scroll_y
-                            .saturating_add(self.heading * n * vp.clamped().height as i32)
-                            .clamp(0, limit.max(0)),
-                        ..vp
-                    };
-                    if ahead.scroll_y == vp.scroll_y {
-                        break;
-                    }
-                    needed.extend(
-                        self.compositor
-                            .needed_tiles(ahead, 0)
-                            .into_iter()
-                            .filter(|k| {
-                                !scene.plan().layers[k.layer as usize].live && seen.insert(*k)
-                            }),
-                    );
-                }
-            }
+                let offsets = lookahead(vp.scroll_y, vp.clamped().height as i32, self.steps, limit);
+                self.compositor.needed_for_scroll(vp, PREFETCH, offsets)
+            } else {
+                self.compositor.needed_tiles(vp, PREFETCH)
+            };
             let visible: HashSet<TileKey> =
                 self.compositor.needed_tiles(vp, 0).into_iter().collect();
             self.raster
@@ -1227,6 +1222,23 @@ mod tests {
             row,
             at: 0,
         }
+    }
+
+    #[test]
+    fn fast_steps_extend_lookahead_only_in_the_scroll_direction_and_within_bounds() {
+        assert_eq!(lookahead(2000, 800, [100, 400], 8000), [2800, 2800]);
+        assert_eq!(lookahead(2000, 800, [-400, 400], 8000), [2800, 2800]);
+        assert_eq!(lookahead(2000, 800, [300, 900], 8000), [2800, 3200]);
+        assert_eq!(lookahead(2000, 800, [100; 2], 8000), [2800, 2800]);
+        assert_eq!(lookahead(2000, 800, [300; 2], 8000), [2800, 3200]);
+        assert_eq!(lookahead(2000, 800, [-300; 2], 8000), [1200, 800]);
+        assert_eq!(lookahead(2000, 800, [i32::MIN; 2], 8000), [1200, 400]);
+        assert_eq!(lookahead(150, 800, [-300; 2], 8000), [0, 0]);
+        assert_eq!(lookahead(7500, 800, [300; 2], 8000), [8000, 8000]);
+        assert_eq!(
+            lookahead(i32::MAX, 800, [i32::MAX; 2], i32::MAX),
+            [i32::MAX; 2]
+        );
     }
 
     #[test]

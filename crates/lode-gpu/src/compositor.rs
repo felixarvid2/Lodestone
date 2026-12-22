@@ -4,7 +4,7 @@ use crate::scene::{BoxScroll, DeviceRect};
 use crate::scene::{RasteredTile, Scene, TILE_SIZE, TileKey, Viewport};
 use crate::{GpuContext, GpuError, LayerKind};
 use lode_paint::Image;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 /// How many tiles a compositor keeps by default (256 KiB each, 64 MiB in all). Tiles of the
@@ -138,6 +138,8 @@ pub struct Composited {
     /// The tiles the frame needed but did not have, bottom layer first. Rasterize them with
     /// [`Scene::raster`], upload them and composite again.
     pub missing: Vec<TileKey>,
+    /// Missing tiles left empty, without a substitute from an earlier frame.
+    pub holes: usize,
     /// The scene is painted on the main thread for another scroll offset than the viewport's:
     /// the frame shows that offset, and the embedder should build a new scene.
     pub stale: bool,
@@ -279,6 +281,45 @@ impl std::fmt::Debug for Compositor {
             .field("stats", &self.stats)
             .finish()
     }
+}
+
+// Include resident keys before deduplicating and capping speculative work.
+fn scroll_keys(
+    scene: &Scene,
+    vp: Viewport,
+    boxes: &BoxScroll,
+    margin: u32,
+    offsets: [i32; 2],
+    budget: usize,
+) -> Vec<TileKey> {
+    let mut keys = scene.tiles_for_boxes(vp, margin, boxes);
+    let mut seen: HashSet<_> = keys.iter().copied().collect();
+    let mut previous = vp.scroll_y;
+    for (index, scroll_y) in offsets.into_iter().enumerate() {
+        if scroll_y == previous {
+            break;
+        }
+        previous = scroll_y;
+        // Keep the extension inside the existing working set budget
+        // and at most 16 more tiles (4 MiB at 256 x 256 RGBA).
+        let cap = if index == 0 {
+            usize::MAX
+        } else {
+            budget.saturating_sub(seen.len()).min(16)
+        };
+        if cap == 0 {
+            break;
+        }
+        let ahead = Viewport { scroll_y, ..vp };
+        keys.extend(
+            scene
+                .tiles_for_boxes(ahead, 0, boxes)
+                .into_iter()
+                .filter(|k| !scene.plan().layers[k.layer as usize].live && seen.insert(*k))
+                .take(cap),
+        );
+    }
+    keys
 }
 
 /// Rounds `n` up to a multiple of `to` (a power of two).
@@ -581,6 +622,23 @@ impl Compositor {
             .into_iter()
             .filter(|k| !self.usable(k, &vp))
             .collect()
+    }
+
+    /// Queue the normal margin and first viewport before any extra work.
+    /// Count resident keys too, so another redraw cannot grow the extra set.
+    pub(crate) fn needed_for_scroll(
+        &self,
+        viewport: Viewport,
+        margin: u32,
+        offsets: [i32; 2],
+    ) -> Vec<TileKey> {
+        let Some(scene) = &self.scene else {
+            return Vec::new();
+        };
+        let vp = self.clamp(viewport);
+        let mut keys = scroll_keys(scene, vp, &self.boxes, margin, offsets, self.budget);
+        keys.retain(|key| !self.usable(key, &vp));
+        keys
     }
 
     /// Paints and uploads the masks of the scene's scroll layers inside clip paths (rounded
@@ -1159,6 +1217,7 @@ impl Compositor {
         Ok(Composited {
             frame: image,
             missing: frame.missing,
+            holes: frame.holes,
             stale: frame.stale,
         })
     }
@@ -1247,5 +1306,42 @@ impl Compositor {
             }
         }
         self.composite(vp)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_spare_capacity_can_extend_the_normal_lookahead() {
+        let scene = Scene::new(
+            Arc::new(lode_paint::DisplayList {
+                background: lode_css::Color::WHITE,
+                items: Vec::new(),
+            }),
+            1.0,
+            false,
+            (0, 0),
+        );
+        let vp = Viewport {
+            width: 4 * TILE_SIZE,
+            height: 6 * TILE_SIZE,
+            scroll_x: 0,
+            scroll_y: 0,
+        };
+        let h = vp.height as i32;
+        let keys = |offsets, budget| scroll_keys(&scene, vp, &BoxScroll::new(), 0, offsets, budget);
+        let normal = keys([h, h], 256);
+        assert_eq!(normal.len(), 48);
+        assert_eq!(keys([h, 2 * h], 0), normal);
+        let tight = keys([h, 2 * h], 50);
+        assert!(tight.starts_with(&normal));
+        assert_eq!(tight.len(), 50);
+        let ample = keys([h, 2 * h], 256);
+        assert!(ample.starts_with(&tight));
+        assert_eq!(ample.len(), 48 + 16);
+        // The second viewport overlaps the first by five rows.
+        assert_eq!(keys([h, h + TILE_SIZE as i32], 256).len(), 48 + 4);
     }
 }
