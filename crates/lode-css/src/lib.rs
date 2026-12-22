@@ -5465,6 +5465,11 @@ impl StyledDocument {
                 | Prop::TextDecorationStyle
                 | Prop::TextDecorationThickness => decoration = true,
                 Prop::InitialLetter => s.initial_letter = fl.initial_letter,
+                Prop::Float => {
+                    s.float = fl.float;
+                    s.display = fl.display;
+                    s.inline_origin = fl.inline_origin;
+                }
                 Prop::BackgroundColor
                 | Prop::BackgroundImage
                 | Prop::BackgroundSize

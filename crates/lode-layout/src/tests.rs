@@ -11698,6 +11698,114 @@ fn initial_letter_does_not_grow_a_short_block() {
 }
 
 #[test]
+fn float_drop_cap_shortens_the_following_lines_and_grows_a_bfc() {
+    // A left floated 32px letter (16px wide, 32px tall) beside 16px lines: lines 1 and 2
+    // start at x = 16 and are 184 wide; line 3 is full width. A block formatting context
+    // grows to include the float.
+    let css = format!(
+        "{DROP_CAP}p{{overflow:hidden}}p::first-letter{{float:left;font-size:32px;line-height:32px}}"
+    );
+    let (tree, p) = drop_cap_layout(&css, DROP_TEXT);
+    let pb = get(&tree, p);
+    let float = &pb.children[0];
+    assert_eq!(float.kind, BoxKind::Block);
+    assert_eq!(float.style.float, lode_css::Float::Left);
+    assert!(approx(float.dimensions.content.width, 16.0));
+    assert!(approx(float.dimensions.content.height, 32.0));
+    assert!(approx(float.dimensions.border_box().x, 0.0));
+    let rest = &pb.children[1];
+    assert_eq!(rest.kind, BoxKind::AnonymousBlock);
+    assert!(approx(rest.lines[0].rect.x, 16.0) && approx(rest.lines[0].rect.width, 184.0));
+    assert!(approx(rest.lines[1].rect.x, 16.0) && approx(rest.lines[1].rect.width, 184.0));
+    assert!(approx(rest.lines[2].rect.x, 0.0) && approx(rest.lines[2].rect.width, 200.0));
+    assert!(approx(rest.lines[0].fragments[0].origin.x, 16.0));
+    assert!(pb.dimensions.content.height >= rest.lines.len() as f32 * 16.0);
+}
+
+#[test]
+fn float_drop_cap_right_floats_the_letter_and_does_not_grow_a_plain_block() {
+    let css = format!("{DROP_CAP}p::first-letter{{float:right;font-size:32px;line-height:32px}}");
+    let (tree, p) = drop_cap_layout(&css, DROP_TEXT);
+    let pb = get(&tree, p);
+    let float = &pb.children[0];
+    assert_eq!(float.style.float, lode_css::Float::Right);
+    assert!(approx(float.dimensions.border_box().x, 184.0));
+    assert!(approx(float.dimensions.content.width, 16.0));
+    let rest = &pb.children[1];
+    assert!(approx(rest.lines[0].rect.x, 0.0) && approx(rest.lines[0].rect.width, 184.0));
+    assert!(approx(rest.lines[1].rect.x, 0.0) && approx(rest.lines[1].rect.width, 184.0));
+    assert!(approx(rest.lines[2].rect.x, 0.0) && approx(rest.lines[2].rect.width, 200.0));
+    // Without a block formatting context the block is as tall as its lines only.
+    assert!(approx(
+        pb.dimensions.content.height,
+        rest.lines.len() as f32 * 16.0
+    ));
+}
+
+#[test]
+fn a_float_drop_cap_alone_and_with_leading_punctuation() {
+    // Only the letter: the block has the float child and no anonymous block.
+    let css = format!("{DROP_CAP}p::first-letter{{float:left;font-size:32px;line-height:32px}}");
+    let (tree, p) = drop_cap_layout(&css, "H");
+    let pb = get(&tree, p);
+    assert_eq!(pb.children.len(), 1);
+    let float = &pb.children[0];
+    assert_eq!(float.style.float, lode_css::Float::Left);
+    assert_eq!(float.lines[0].fragments[0].text.as_ref(), "H");
+    assert!(approx(float.dimensions.content.width, 16.0));
+    // Leading punctuation from `::before` is part of the floated letter.
+    let css = format!(
+        "{DROP_CAP}p::before{{content:'\u{201C}'}}         p::first-letter{{float:right;font-size:32px;line-height:32px}}"
+    );
+    let (tree, p) = drop_cap_layout(&css, "Hello");
+    let pb = get(&tree, p);
+    let float = &pb.children[0];
+    assert_eq!(float.style.float, lode_css::Float::Right);
+    let texts: Vec<&str> = float.lines[0]
+        .fragments
+        .iter()
+        .map(|f| f.text.as_ref())
+        .collect();
+    assert_eq!(texts, ["\u{201C}", "H"]);
+    let rest = &pb.children[1];
+    assert_eq!(rest.lines[0].fragments[0].text.as_ref(), "ello");
+}
+
+#[test]
+fn a_float_drop_cap_in_a_nested_block_floats_in_that_block() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = d.create_element("html", vec![]);
+    d.append_child(root, html).unwrap();
+    let head = d.create_element("head", vec![]);
+    d.append_child(html, head).unwrap();
+    let style = d.create_element("style", vec![]);
+    d.append_child(head, style).unwrap();
+    let s = d.create_text(
+        "html,body{margin:0;padding:0}div{margin:0;width:200px;font-size:16px;line-height:16px}         #o::first-letter{float:left;font-size:32px;line-height:32px}",
+    );
+    d.append_child(style, s).unwrap();
+    let body = d.create_element("body", vec![]);
+    d.append_child(html, body).unwrap();
+    let o = d.create_element("div", vec![lode_dom::Attribute::new("id", "o")]);
+    d.append_child(body, o).unwrap();
+    let inner = d.create_element("div", vec![]);
+    d.append_child(o, inner).unwrap();
+    let t = d.create_text(DROP_TEXT);
+    d.append_child(inner, t).unwrap();
+    let author = lode_css::author_stylesheets(&d);
+    let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
+    sheets.extend(author.iter());
+    let styles = lode_css::compute_styles(&d, &sheets);
+    let tree = layout_with(&d, &styles, &FakeText, VIEWPORT, None);
+    let pb = get(&tree, inner);
+    let float = &pb.children[0];
+    assert_eq!(float.style.float, lode_css::Float::Left);
+    assert!(approx(float.dimensions.content.width, 16.0));
+    assert!(approx(pb.children[1].lines[0].rect.x, 16.0));
+}
+
+#[test]
 fn initial_letter_with_several_pieces_starts_at_the_first_and_spans_all() {
     // A leading quote from `::before` is part of the cap: the float starts at the first
     // piece and is as wide as all of them (2 * 32px * 0.5em = 32px), not just the last.
