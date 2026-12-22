@@ -143,6 +143,7 @@ pub(crate) enum Prop {
     Bottom,
     Left,
     OverflowX,
+    OverflowAnchor,
     OverflowClipMargin,
     OverflowY,
     TextTransform,
@@ -444,6 +445,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::Bottom,
     Prop::Left,
     Prop::OverflowX,
+    Prop::OverflowAnchor,
     Prop::OverflowClipMargin,
     Prop::OverflowY,
     Prop::TextTransform,
@@ -1154,6 +1156,7 @@ pub(crate) enum Value {
     ZIndex(Option<i32>),
     Overflow(Overflow),
     /// `overflow-clip-margin`: the visual box and a non-negative length.
+    OverflowAnchor(bool),
     OverflowClipMargin(OverflowClipBox, Lp),
     TextTransform(TextTransform, TextTransformExtra),
     /// `box-shadow`: empty for `none`, at most [`MAX_BOX_SHADOWS`] entries.
@@ -2050,6 +2053,7 @@ pub(crate) struct SpecTemplate {
     pub(crate) repeat: Option<SpecRepeat>,
     /// `subgrid`: the tracks come from the parent grid (CSS Grid 2 §7.2.5).
     pub(crate) subgrid: bool,
+    pub(crate) masonry: bool,
     /// The line names of a subgrid's `repeat(auto-fill, <line-names>+)`, one pattern entry per
     /// line.
     pub(crate) auto_names: Vec<Vec<Arc<str>>>,
@@ -2743,6 +2747,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "bottom" => vec![Prop::Bottom],
         "left" => vec![Prop::Left],
         "overflow" => vec![Prop::OverflowX, Prop::OverflowY],
+        "overflow-anchor" => vec![Prop::OverflowAnchor],
         "overflow-clip-margin" => vec![Prop::OverflowClipMargin],
         "overflow-x" => vec![Prop::OverflowX],
         "overflow-y" => vec![Prop::OverflowY],
@@ -3987,12 +3992,20 @@ fn parse_subgrid(toks: &[Token]) -> Option<SpecTemplate> {
 /// line names, `repeat(<integer>, ...)` and one `repeat(auto-fill | auto-fit, ...)` whose
 /// tracks (and all others then) are fixed sizes; a track of the repeat may also be
 /// content-sized (`auto`, `min-content`, `max-content`, CSS Grid 3 §3.1.1). The list stops at
-/// `max` tracks. `fit-content()` and `masonry` are invalid.
+/// `max` tracks. `masonry` must stand alone.
 fn parse_template(toks: &[Token], max: usize) -> Option<SpecTemplate> {
     if let [t] = toks
         && kw(t).as_deref() == Some("none")
     {
         return Some(SpecTemplate::default());
+    }
+    if let [t] = toks
+        && kw(t).as_deref() == Some("masonry")
+    {
+        return Some(SpecTemplate {
+            masonry: true,
+            ..Default::default()
+        });
     }
     if toks.first().and_then(kw).is_some_and(|k| k == "subgrid") {
         return parse_subgrid(toks);
@@ -4548,13 +4561,6 @@ fn parse_fit_tolerance(toks: &[Token]) -> Option<SpecFitTolerance> {
         }
     }
     Some(SpecFitTolerance::Size(parse_lp(toks, false)?))
-}
-
-/// `justify-items` / `justify-self` keyword: like [`align_keyword`] without `baseline`
-/// (`baseline` and `last baseline` both offer baselines in the inline axis, which these
-/// properties do not support).
-fn justify_keyword(toks: &[Token]) -> Option<AlignItems> {
-    align_keyword(toks).filter(|a| !matches!(a, AlignItems::Baseline | AlignItems::LastBaseline))
 }
 
 /// A `flex-grow` / `flex-shrink` factor: a non-negative number (clamped to a sane maximum).
@@ -5403,17 +5409,32 @@ fn parse_specified(
                 [t] => kw(t),
                 _ => None,
             };
+            let baseline = |a: &[Token], b: &[Token]| {
+                name != "place-content"
+                    && matches!(ident(a).as_deref(), Some("first" | "last"))
+                    && ident(b).as_deref() == Some("baseline")
+            };
             let joined: Vec<Token>;
+            let second: Vec<Token>;
             let (a, j) = match parts.as_slice() {
                 [a] => (*a, *a),
+                [a, b] if baseline(a, b) => {
+                    joined = [*a, *b].concat();
+                    (joined.as_slice(), joined.as_slice())
+                }
                 [a, j] => (*a, *j),
-                [a, b, j]
-                    if name != "place-content"
-                        && matches!(ident(a).as_deref(), Some("first" | "last"))
-                        && ident(b).as_deref() == Some("baseline") =>
-                {
-                    joined = a.iter().chain(b.iter()).cloned().collect();
+                [a, b, j] if baseline(a, b) => {
+                    joined = [*a, *b].concat();
                     (joined.as_slice(), *j)
+                }
+                [a, b, j] if baseline(b, j) => {
+                    joined = [*b, *j].concat();
+                    (*a, joined.as_slice())
+                }
+                [a, b, c, d] if baseline(a, b) && baseline(c, d) => {
+                    joined = [*a, *b].concat();
+                    second = [*c, *d].concat();
+                    (joined.as_slice(), second.as_slice())
                 }
                 _ => return None,
             };
@@ -7451,13 +7472,13 @@ fn parse_specified(
             spec(out, Prop::AlignSelf, Value::AlignSelf(a));
         }
         "justify-items" => {
-            let a = justify_keyword(toks)?;
+            let a = align_keyword(toks)?;
             spec(out, Prop::JustifyItems, Value::AlignItems(a));
         }
         "justify-self" => {
             let a = match toks {
                 [t] if kw(t).as_deref() == Some("auto") => None,
-                _ => Some(justify_keyword(toks)?),
+                _ => Some(align_keyword(toks)?),
             };
             spec(out, Prop::JustifySelf, Value::JustifySelf(a));
         }
@@ -7534,6 +7555,15 @@ fn parse_specified(
             spec(out, Prop::GridColumnStart, Value::GridLine(cs));
             spec(out, Prop::GridRowEnd, Value::GridLine(re));
             spec(out, Prop::GridColumnEnd, Value::GridLine(ce));
+        }
+        "overflow-anchor" => {
+            let [t] = toks else { return None };
+            let active = match kw(t).as_deref()? {
+                "auto" => true,
+                "none" => false,
+                _ => return None,
+            };
+            spec(out, Prop::OverflowAnchor, Value::OverflowAnchor(active));
         }
         "overflow-clip-margin" => {
             let (b, l) = parse_overflow_clip_margin(toks)?;

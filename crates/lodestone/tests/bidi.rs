@@ -390,3 +390,23 @@ fn hostile_deep_nesting_and_long_mixed_lines_finish_quickly() {
         start.elapsed()
     );
 }
+
+#[test]
+fn vertical_rtl_reorders_hebrew_and_isolated_latin_along_the_column() {
+    for mode in ["vertical-lr", "vertical-rl"] {
+        let f = render(
+            &format!(
+                "<!doctype html><style>body{{margin:0}}p{{writing-mode:{mode};direction:rtl;margin:0;width:90px;height:220px;font:22px sans-serif}}</style><p><span style='color:red'>אבג</span> <bdi dir=ltr style='color:blue'>ABC</bdi></p>"
+            ),
+            100,
+            230,
+        );
+        let first = |c| {
+            (0..f.height)
+                .find(|&y| (0..f.width).any(|x| is_color(px(&f, x, y), c)))
+                .unwrap()
+        };
+        let (red, blue) = (first(RED), first(BLUE));
+        assert!(red > blue && blue > 95, "{mode}: {red} vs {blue}");
+    }
+}

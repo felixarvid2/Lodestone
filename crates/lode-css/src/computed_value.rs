@@ -197,24 +197,49 @@ pub(crate) fn white_space_trim_text(t: WhiteSpaceTrim) -> String {
     }
 }
 
+/// A computed [`crate::Linear`] as a sum of px and percent terms.
+fn linear_text(l: crate::Linear) -> String {
+    let mut out = String::new();
+    let mut first = true;
+    if l.px != 0.0 {
+        push_term(&mut out, first, l.px < 0.0, &px(l.px.abs()));
+        first = false;
+    }
+    if l.percent != 0.0 {
+        push_term(&mut out, first, l.percent < 0.0, &percent(l.percent.abs()));
+    }
+    if out.is_empty() { "0px".into() } else { out }
+}
+
+/// A computed [`crate::Hypot`] term as `k * hypot(...)` (without its leading sign).
+fn hypot_text(h: &crate::Hypot) -> String {
+    let args: Vec<String> = h.args.iter().map(|l| linear_text(*l)).collect();
+    let op = format!("hypot({})", args.join(", "));
+    let mag = h.k.abs();
+    if mag == 1.0 {
+        op
+    } else {
+        format!("{} * {}", number(f64::from(mag)), op)
+    }
+}
+
 fn calc_text(c: &crate::Calc) -> String {
     let v = c.value;
-    let mut s = String::from("calc(");
-    match (v.px != 0.0, v.percent != 0.0) {
-        (true, true) => {
-            let _ = write!(
-                s,
-                "{} {} {}",
-                px(v.px),
-                if v.percent < 0.0 { '-' } else { '+' },
-                percent(v.percent.abs())
-            );
-        }
-        (_, true) => s.push_str(&percent(v.percent)),
-        _ => s.push_str(&px(v.px)),
+    let has_value = v.px != 0.0 || v.percent != 0.0;
+    let mut inner = if has_value {
+        linear_text(v)
+    } else {
+        String::new()
+    };
+    if let Some(h) = &c.hypot
+        && h.k != 0.0
+    {
+        push_term(&mut inner, !has_value, h.k < 0.0, &hypot_text(h));
     }
-    s.push(')');
-    s
+    if inner.is_empty() {
+        inner = "0px".into();
+    }
+    format!("calc({inner})")
 }
 
 fn lp(v: LengthPercentage) -> String {
@@ -831,6 +856,19 @@ fn calc_size_calc_text(c: &crate::calc::SCalc) -> String {
             };
             push_term(&mut sum, false, n.k < 0.0, &t);
         }
+    }
+    if let Some(h) = &c.hypot
+        && h.k != 0.0
+    {
+        let args: Vec<String> = h.args.iter().map(lin_size_text).collect();
+        let op = format!("hypot({})", args.join(", "));
+        let mag = h.k.abs();
+        let t = if mag == 1.0 {
+            op
+        } else {
+            format!("{} * {op}", number(mag))
+        };
+        push_term(&mut sum, false, h.k < 0.0, &t);
     }
     let mut out = sum;
     if !c.hi.is_empty() {
@@ -1673,6 +1711,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("outline-offset", |s, _| px(s.outline_offset)),
     ("outline-style", |s, _| border_style(s.outline_style).into()),
     ("outline-width", |s, _| px(s.outline_width)),
+    ("overflow-anchor", |s, _| {
+        if s.overflow_anchor { "auto" } else { "none" }.into()
+    }),
     ("overflow-clip-margin", |s, _| {
         use crate::OverflowClipBox::*;
         let prefix = match s.overflow_clip_box {

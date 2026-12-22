@@ -508,25 +508,29 @@ fn is_white(c: char) -> bool {
 
 /// The highlight colours of `::selection` rules on `start` and its ancestors: the
 /// background (the default when no rule sets one) and the text colour, if any.
-pub(crate) fn highlight_colors(
+pub(crate) fn highlight_style(
     doc: &Document,
     styles: &lode_css::StyledDocument,
     start: Option<NodeId>,
-) -> (Color, Option<Color>) {
-    let mut background = None;
-    let mut color = None;
+) -> lode_css::SelectionStyle {
+    let mut highlight = lode_css::SelectionStyle::default();
     let mut cur = start;
     while let Some(el) = cur {
         if let Some(s) = styles.selection_style(el) {
-            background = background.or(s.background_color);
-            color = color.or(s.color);
+            highlight.background_color = highlight.background_color.or(s.background_color);
+            highlight.color = highlight.color.or(s.color);
+            highlight.shadows = highlight.shadows.or(s.shadows);
         }
-        if background.is_some() && color.is_some() {
+        if highlight.background_color.is_some()
+            && highlight.color.is_some()
+            && highlight.shadows.is_some()
+        {
             break;
         }
         cur = doc.flat_parent(el);
     }
-    (background.unwrap_or(DEFAULT_BACKGROUND), color)
+    highlight.background_color.get_or_insert(DEFAULT_BACKGROUND);
+    highlight
 }
 
 /// The mark of every fragment of `tree` (by order of [`collect_runs`]) for the selection.
@@ -545,7 +549,7 @@ pub(crate) fn compute_marks(
         return Vec::new();
     };
     let mut marks = vec![None; runs.len()];
-    let mut colors: HashMap<NodeId, (Color, Option<Color>)> = HashMap::new();
+    let mut colors: HashMap<NodeId, lode_css::SelectionStyle> = HashMap::new();
     for s in spans(&runs, &dom, range) {
         let r = &runs[s.run];
         let (start, end) = if s.a == 0 && s.b == r.len {
@@ -555,14 +559,15 @@ pub(crate) fn compute_marks(
             let (p, q) = (bx[s.a.min(bx.len() - 1)], bx[s.b.min(bx.len() - 1)]);
             (p.min(q), p.max(q))
         };
-        let (background, color) = *colors
+        let highlight = colors
             .entry(r.node)
-            .or_insert_with(|| highlight_colors(doc, styles, doc.flat_parent(r.node)));
+            .or_insert_with(|| highlight_style(doc, styles, doc.flat_parent(r.node)));
         marks[s.run] = Some(TextSelection {
             start,
             end,
-            background,
-            color,
+            shadows: highlight.shadows.clone(),
+            background: highlight.background_color.unwrap_or(DEFAULT_BACKGROUND),
+            color: highlight.color,
         });
     }
     marks
@@ -578,7 +583,7 @@ pub(crate) fn apply_marks(tree: &mut LayoutTree, marks: &[Option<TextSelection>]
             l.atomics.is_empty()
                 && l.fragments.iter().all(|f| {
                     i += 1;
-                    f.selection == marks.get(i - 1).copied().flatten()
+                    f.selection == marks.get(i - 1).cloned().flatten()
                 })
         });
         if same {
@@ -593,7 +598,7 @@ pub(crate) fn apply_marks(tree: &mut LayoutTree, marks: &[Option<TextSelection>]
     fn apply_lines(b: &mut LayoutBox, marks: &[Option<TextSelection>], next: &mut usize) {
         for line in &mut b.lines {
             for f in &mut line.fragments {
-                f.selection = marks.get(*next).copied().flatten();
+                f.selection = marks.get(*next).cloned().flatten();
                 *next += 1;
             }
             for a in &mut line.atomics {

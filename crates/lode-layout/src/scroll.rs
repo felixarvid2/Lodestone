@@ -43,6 +43,22 @@ pub const THIN_SCROLLBAR_GUTTER: f32 = 4.0;
 /// reserves none. The caller only applies it to a scroll container (or, on the root element,
 /// the viewport).
 pub fn scrollbar_gutter(style: &ComputedStyle) -> (f32, f32) {
+    let [l, r, _, _] = scrollbar_gutters(style);
+    (l, r)
+}
+
+/// Reserved left, right, top and bottom scrollbar space in physical CSS pixels.
+/// A stable gutter belongs to the inline axis, including in the initial containing block.
+pub fn scrollbar_gutters(style: &ComputedStyle) -> [f32; 4] {
+    let (a, b) = inline_gutters(style);
+    if style.writing_mode.is_vertical() {
+        [0., 0., a, b]
+    } else {
+        [a, b, 0., 0.]
+    }
+}
+
+fn inline_gutters(style: &ComputedStyle) -> (f32, f32) {
     let ScrollbarGutter::Stable { both_edges } = style.scrollbar_gutter else {
         return (0.0, 0.0);
     };
@@ -53,7 +69,7 @@ pub fn scrollbar_gutter(style: &ComputedStyle) -> (f32, f32) {
     };
     if both_edges {
         (thickness, thickness)
-    } else if style.direction == lode_css::Direction::Rtl && !style.writing_mode.is_vertical() {
+    } else if style.direction == lode_css::Direction::Rtl {
         (thickness, 0.0)
     } else {
         (0.0, thickness)
@@ -63,10 +79,16 @@ pub fn scrollbar_gutter(style: &ComputedStyle) -> (f32, f32) {
 /// [`scrollbar_gutter`] for a box that reserves one only when it is a scroll container:
 /// `(left, right)` in CSS px, `(0, 0)` for `overflow` of `visible` or `clip` on both axes.
 pub fn container_gutter(style: &ComputedStyle) -> (f32, f32) {
+    let [l, r, _, _] = container_gutters(style);
+    (l, r)
+}
+
+/// Like [`scrollbar_gutters`], restricted to scroll containers.
+pub fn container_gutters(style: &ComputedStyle) -> [f32; 4] {
     if !scrolls(style.overflow_x) && !scrolls(style.overflow_y) {
-        return (0.0, 0.0);
+        return [0.; 4];
     }
-    scrollbar_gutter(style)
+    scrollbar_gutters(style)
 }
 
 /// A box that scrolls (or could be scrolled by script): its geometry for scroll offset zero.
@@ -180,11 +202,20 @@ pub(crate) fn content_extent(root: &LayoutBox, own: Point) -> Option<Extent> {
         for line in &b.lines {
             for f in &line.fragments {
                 add(
-                    Rect {
-                        x: own.x + f.origin.x,
-                        y: own.y + line.rect.y,
-                        width: f.width,
-                        height: line.rect.height,
+                    if line.vertical {
+                        Rect {
+                            x: own.x + line.rect.x,
+                            y: own.y + f.origin.y,
+                            width: line.rect.width,
+                            height: f.width,
+                        }
+                    } else {
+                        Rect {
+                            x: own.x + f.origin.x,
+                            y: own.y + line.rect.y,
+                            width: f.width,
+                            height: line.rect.height,
+                        }
                     },
                     flow,
                 );
@@ -376,12 +407,12 @@ fn container_of_shifted(
         return None;
     }
     let p = placed(b, frame).padding_box();
-    let (gl, gr) = container_gutter(&b.style);
+    let [gl, gr, gt, gb] = container_gutters(&b.style);
     let port = Rect {
         x: finite(p.x + gl),
-        y: p.y,
+        y: finite(p.y + gt),
         width: non_negative(finite(p.width - gl - gr)),
-        height: p.height,
+        height: non_negative(finite(p.height - gt - gb)),
     };
     Some(ScrollContainer {
         node,
@@ -405,14 +436,17 @@ pub fn overflow_area(b: &LayoutBox, frame: Point) -> Rect {
 fn shifted_area(b: &LayoutBox, frame: Point, offset: (f32, f32)) -> Rect {
     let d = placed(b, frame);
     let p = d.padding_box();
-    let (gl, gr) = container_gutter(&b.style);
-    let (x0, y0) = (finite(p.x + gl), p.y);
-    let (mut x1, mut y1) = (non_negative(finite(p.width - gl - gr)) + x0, p.y + p.height);
+    let [gl, gr, gt, gb] = container_gutters(&b.style);
+    let (x0, y0) = (finite(p.x + gl), finite(p.y + gt));
+    let (mut x1, mut y1) = (
+        non_negative(finite(p.width - gl - gr)) + x0,
+        y0 + non_negative(finite(p.height - gt - gb)),
+    );
     if let Some(edges) = content_extent(b, content_origin(b, frame)) {
         // The gutter is not end padding: only the padding right of the content extends it.
         let pr = non_negative(finite(d.padding.right - gr));
         x1 = x1.max(edges.right + offset.0 + pr);
-        y1 = y1.max(edges.bottom + offset.1 + d.padding.bottom);
+        y1 = y1.max(edges.bottom + offset.1 + non_negative(d.padding.bottom - gb));
     }
 
     Rect {

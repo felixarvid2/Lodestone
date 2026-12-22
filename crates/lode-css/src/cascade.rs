@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::WritingMode;
 use crate::border_image::{SpecOutset, SpecWidth};
-use crate::calc::{Lin, SCalc, SNl};
+use crate::calc::{Lin, SCalc, SHypot, SNl};
 use crate::clip_path::{SpecClipPath, SpecRadius, SpecShape, SpecShapeOutside};
 use crate::custom::{
     Budget, CustomValue, PendingCache, RegCtx, compute_element_vars, reset_non_inherited,
@@ -44,7 +44,7 @@ use crate::{
     FlexDirection, FlexWrap, Float, FontKerning, FontOpticalSizing, FontSizeAdjust, FontStyle,
     FontVariantAlternates, FontVariantCaps, FontVariantEastAsian, FontVariantEmoji,
     FontVariantLigatures, FontVariantNumeric, FontVariantPosition, Gap, Gradient, GradientPoint,
-    GridAutoFlow, GridLanesDirection, GridLine, GridPlacement, Hyphens, ImageOrientation,
+    GridAutoFlow, GridLanesDirection, GridLine, GridPlacement, Hyphens, Hypot, ImageOrientation,
     ImageRendering, JustifyContent, LengthPercentage, LengthPercentageAuto, LineBreak, LineHeight,
     Linear, MaskComposite, MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin, Overflow,
     OverflowClipBox, OverflowWrap, OverscrollBehavior, PointerEvents, Position, PositionTryTactic,
@@ -1492,11 +1492,22 @@ pub(crate) fn resolve_calc(c: &SCalc, ctx: &Ctx) -> Resolved {
             a: linear(&n.a, ctx),
             b: linear(&n.b, ctx),
         }),
+        hypot: c.hypot.as_ref().map(|h| {
+            Box::new(Hypot {
+                k: clamp_length(h.k as f32),
+                args: h.args.iter().map(|a| linear(a, ctx)).collect(),
+            })
+        }),
     };
     let has_percent = c.has_percent();
     if !has_percent {
         Resolved::Px(calc.resolve(0.0))
-    } else if lo.is_empty() && hi.is_empty() && value.px == 0.0 && calc.nl.is_none() {
+    } else if lo.is_empty()
+        && hi.is_empty()
+        && value.px == 0.0
+        && calc.nl.is_none()
+        && calc.hypot.is_none()
+    {
         Resolved::Percent(value.percent)
     } else {
         Resolved::Calc(calc)
@@ -1940,21 +1951,24 @@ fn template(
             names,
             repeat,
             subgrid,
+            masonry,
             auto_names,
         })) => {
-            let extra = (repeat.is_some() || !names.is_empty() || *subgrid).then(|| {
-                Arc::new(TemplateExtra {
-                    names: names.clone(),
-                    repeat: repeat.as_ref().map(|r| AutoRepeat {
-                        fit: r.fit,
-                        at: r.at,
-                        tracks: r.tracks.iter().map(|t| track_size(t, ctx)).collect(),
-                        names: r.names.clone(),
-                    }),
-                    subgrid: *subgrid,
-                    auto_names: auto_names.clone(),
-                })
-            });
+            let extra =
+                (repeat.is_some() || !names.is_empty() || *subgrid || *masonry).then(|| {
+                    Arc::new(TemplateExtra {
+                        names: names.clone(),
+                        repeat: repeat.as_ref().map(|r| AutoRepeat {
+                            fit: r.fit,
+                            at: r.at,
+                            tracks: r.tracks.iter().map(|t| track_size(t, ctx)).collect(),
+                            names: r.names.clone(),
+                        }),
+                        subgrid: *subgrid,
+                        masonry: *masonry,
+                        auto_names: auto_names.clone(),
+                    })
+                });
             (tracks.iter().map(|t| track_size(t, ctx)).collect(), extra)
         }
         Act::Initial | Act::Value(_) => (Vec::new(), None),
@@ -2077,7 +2091,7 @@ fn computed_lp_lin(v: &LengthPercentage) -> Option<Lin> {
             ..Lin::default()
         }),
         LengthPercentage::Percent(p) => Some(percent_lin(p)),
-        LengthPercentage::Calc(ref c) if c.nl.is_none() => {
+        LengthPercentage::Calc(ref c) if c.nl.is_none() && c.hypot.is_none() => {
             // Bounds are strict here: only a plain linear combination substitutes.
             if c.lo.iter().all(Option::is_none) && c.hi.iter().all(Option::is_none) {
                 Some(Lin {
@@ -2139,6 +2153,12 @@ fn resolve_units_scalc(c: &SCalc, ctx: &Ctx) -> SCalc {
                 k: n.k,
                 a: lin(&n.a),
                 b: lin(&n.b),
+            })
+        }),
+        hypot: c.hypot.as_ref().map(|h| {
+            Box::new(SHypot {
+                k: h.k,
+                args: h.args.iter().map(lin).collect(),
             })
         }),
     }
@@ -3946,6 +3966,11 @@ fn compute_element_into(
         axis(Prop::OverflowX, parent.overflow_x),
         axis(Prop::OverflowY, parent.overflow_y),
     );
+    s.overflow_anchor = match act(cascaded, Prop::OverflowAnchor) {
+        Act::Inherit => parent.overflow_anchor,
+        Act::Value(Value::OverflowAnchor(v)) => *v,
+        Act::Initial | Act::Value(_) => true,
+    };
     (s.overflow_clip_box, s.overflow_clip_margin) = match act(cascaded, Prop::OverflowClipMargin) {
         Act::Inherit => (parent.overflow_clip_box, parent.overflow_clip_margin),
         Act::Value(Value::OverflowClipMargin(b, l)) => {
@@ -4856,41 +4881,10 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 70] = [
     Prop::Float,
 ];
 
-/// The properties that apply to `::placeholder` (CSS Pseudo-Elements 4 §3.4) among the supported
-/// ones: `color`, the font properties and `opacity`. Browsers also accept some other text and
-/// background properties; those are ignored here. Custom properties always apply.
-const PLACEHOLDER_PROPS: [Prop; 22] = [
-    Prop::Color,
-    Prop::FontSize,
-    Prop::FontWeight,
-    Prop::FontStyle,
-    Prop::FontPalette,
-    Prop::FontVariantCaps,
-    Prop::FontVariantAlternates,
-    Prop::FontVariantLigatures,
-    Prop::FontVariantNumeric,
-    Prop::FontVariantEmoji,
-    Prop::FontFeatureSettings,
-    Prop::FontKerning,
-    Prop::FontStretch,
-    Prop::FontOpticalSizing,
-    Prop::FontVariationSettings,
-    Prop::FontSizeAdjust,
-    Prop::FontSynthesisWeight,
-    Prop::FontSynthesisStyle,
-    Prop::FontSynthesisSmallCaps,
-    Prop::FontSynthesisPosition,
-    Prop::FontFamily,
-    Prop::Opacity,
-];
-
-/// The properties that apply to `::first-line` (CSS Pseudo-Elements 4 §2.1) among the supported
-/// ones: the font properties, `color`, `background-color`, `word-spacing`, `letter-spacing`,
-/// `text-decoration` and its longhands, `text-decoration-skip-ink`, `text-transform`,
-/// `line-height` and `text-shadow`. The
-/// other background properties and `vertical-align` are not supported on the first line
-/// (the first-line wrapper paints a background colour only), so they are ignored there.
-pub(crate) const FIRST_LINE_PROPS: [Prop; 33] = [
+/// The first-line property set also applies to placeholder text. The
+/// placeholder additionally accepts opacity. A first-line wrapper has no
+/// separate vertical alignment relative to the line it defines.
+pub(crate) const FIRST_LINE_PROPS: [Prop; 42] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -4924,6 +4918,15 @@ pub(crate) const FIRST_LINE_PROPS: [Prop; 33] = [
     Prop::TextUnderlineOffset,
     Prop::TextDecorationSkipInk,
     Prop::BackgroundColor,
+    Prop::BackgroundImage,
+    Prop::BackgroundPositionX,
+    Prop::BackgroundPositionY,
+    Prop::BackgroundRepeat,
+    Prop::BackgroundSize,
+    Prop::BackgroundOrigin,
+    Prop::BackgroundClip,
+    Prop::BackgroundAttachment,
+    Prop::BackgroundBlendMode,
 ];
 
 /// Most first-line styles computed for the descendants of one block with `::first-line` rules
@@ -7154,8 +7157,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                 );
             }
         }
-        // `::placeholder` of a text field or `textarea` (CSS Pseudo-Elements 4 §3.4): only
-        // `color`, the font properties and `opacity` are cascaded; it inherits from the control.
+        // `::placeholder` of a text field or `textarea` (CSS Pseudo-Elements 4 §3.4): the
+        // first-line properties and opacity are cascaded; it inherits from the control.
         if lode_dom::forms::text_control(doc, el).is_some() {
             let mut matched = views.matching(&mut *budget, Some(PseudoElement::Placeholder));
             cq.filter(sheets, &mut matched, vp, rem);
@@ -7185,7 +7188,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &mut *spare,
                 );
                 let mut allowed = spare.take();
-                for p in PLACEHOLDER_PROPS {
+                for p in FIRST_LINE_PROPS.into_iter().chain([Prop::Opacity]) {
                     allowed[p as usize] = pc[p as usize].take();
                 }
                 spare.give(pc);
@@ -7391,6 +7394,9 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &mut *spare,
                 );
                 let mut allowed = spare.take();
+                let shadows = pc[Prop::TextShadow as usize].take();
+                let has_shadows = shadows.is_some();
+                allowed[Prop::TextShadow as usize] = shadows;
                 let color = pc[Prop::Color as usize].take();
                 let background = pc[Prop::BackgroundColor as usize].take();
                 let (has_color, has_background) = (color.is_some(), background.is_some());
@@ -7411,6 +7417,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 out.set_selection(
                     el,
                     SelectionStyle {
+                        shadows: has_shadows.then(|| ps.text_shadow.into()),
                         color: has_color.then_some(ps.color),
                         background_color: has_background.then_some(ps.background_color),
                     },

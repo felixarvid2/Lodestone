@@ -968,9 +968,10 @@ fn a_table_height_puts_the_bottom_caption_at_the_bottom() {
     let r0 = tr(&mut d, table);
     let a = td(&mut d, r0, &[], "a", cell_style());
     let t = d.layout();
-    assert_close(content(&t, table).height, 100.0);
-    assert_close(content(&t, cap).y, 100.0 - 19.2);
-    assert_close(content(&t, a).height, 100.0 - 19.2);
+    // The grid receives the specified height. The caption extends the wrapper.
+    assert_close(content(&t, table).height, 119.2);
+    assert_close(content(&t, cap).y, 100.0);
+    assert_close(content(&t, a).height, 100.0);
 }
 
 // ------------------------------------------------------------ vertical-align

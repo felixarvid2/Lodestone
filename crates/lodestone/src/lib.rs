@@ -102,6 +102,7 @@ mod script_loop;
 mod script_modules;
 mod script_navigation;
 mod scroll;
+mod scroll_anchor;
 mod scrollbar;
 mod selection;
 mod sheet_events;
@@ -5391,6 +5392,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     // With container queries the styles are only final when their layout gives the containers
     // the sizes they were computed with. If not, everything is restyled below, as often as it
     // takes. The transitions are decided on the final styles.
+    let anchors = scroll_anchor::capture(page, env.scroll_y);
     let mut laid_out = false;
     if let Some(o) = &outcome
         && page.styles.container_sizes().is_some()
@@ -5547,6 +5549,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     }
     env.counters.relayouts += 1;
     images::load_backgrounds(&mut page.images, &page.layout);
+    scroll_anchor::restore(page, &mut env.scroll_y, anchors);
     page.refresh_scroll();
     env.clamp_scroll(page);
     let size = env.viewport.css_size();

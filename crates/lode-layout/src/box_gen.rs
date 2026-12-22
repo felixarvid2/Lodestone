@@ -871,6 +871,7 @@ impl Builder<'_> {
             ct.text
         };
         {
+            let mut wrap = false;
             let ts = match has_placeholder
                 .then(|| self.styles.placeholder_style(el))
                 .flatten()
@@ -879,6 +880,15 @@ impl Builder<'_> {
                     // The placeholder's own opacity applies to its text; the control's opacity
                     // still fades the whole box.
                     let alpha = ps.opacity.clamp(0.0, 1.0);
+                    // Preserve backgrounds and decorations on a real inline
+                    // wrapper. The anonymous text only inherits text properties.
+                    if !ps.background_color.is_transparent()
+                        || !ps.background_image.is_empty()
+                        || ps.text_decoration_line != Default::default()
+                    {
+                        out.push(Child::Inline(open_item(el, &boxed_copy(ps), alpha, None)));
+                        wrap = true;
+                    }
                     boxed_text_style(ps, alpha)
                 }
                 None => {
@@ -901,6 +911,9 @@ impl Builder<'_> {
                 first_line: None,
                 option_selected: false,
             }));
+            if wrap {
+                out.push(Child::Inline(InlineItem::Close));
+            }
         }
         true
     }

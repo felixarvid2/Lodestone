@@ -1650,7 +1650,7 @@ pub(crate) fn mark_field(
     };
     let shown = shown_text(doc, node);
     let (sb, eb) = (byte_of(&shown, s), byte_of(&shown, e));
-    let (background, color) = crate::selection::highlight_colors(doc, styles, Some(node));
+    let highlight = crate::selection::highlight_style(doc, styles, Some(node));
     let Some(bx) = layout.root.as_mut().and_then(|r| find_box_mut(r, node)) else {
         return;
     };
@@ -1672,8 +1672,11 @@ pub(crate) fn mark_field(
         fr.selection = Some(TextSelection {
             start: p.min(q),
             end: p.max(q),
-            background,
-            color,
+            shadows: highlight.shadows.clone(),
+            background: highlight
+                .background_color
+                .unwrap_or(lode_css::Color::TRANSPARENT),
+            color: highlight.color,
         });
         marked = true;
     }

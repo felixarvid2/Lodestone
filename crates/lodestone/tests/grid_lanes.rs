@@ -373,3 +373,40 @@ fn a_row_lanes_container_baseline_comes_from_a_subgrid_child() {
         assert_eq!(bounds(&lanes, rgb), bounds(&grid, rgb), "{rgb:?}");
     }
 }
+
+#[test]
+fn legacy_masonry_axes_use_the_same_packing_as_explicit_grid_lanes() {
+    for (axis, lanes, tracks) in [("rows", "column", "columns"), ("columns", "row", "rows")] {
+        let body = |display: &str| {
+            format!(
+                "<div style='{display};width:120px;height:120px;grid-template-{tracks}:60px 60px;fit-tolerance:0'><div style='width:55px;height:55px;background:red'></div><div style='width:20px;height:20px'></div><div style='width:25px;height:25px;background:blue'></div></div>"
+            )
+        };
+        let legacy = render(
+            &body(&format!("display:grid;grid-template-{axis}:masonry")),
+            130,
+        );
+        let explicit = render(
+            &body(&format!("display:grid-lanes;grid-lanes-direction:{lanes}")),
+            130,
+        );
+        assert!(bounds(&legacy, BLUE).is_some());
+        assert_eq!(bounds(&legacy, BLUE), bounds(&explicit, BLUE), "{axis}");
+        let grid = render(&body("display:grid"), 130);
+        assert_ne!(bounds(&legacy, BLUE), bounds(&grid, BLUE), "{axis}");
+    }
+}
+
+#[test]
+fn inline_baselines_align_border_ends_in_the_same_column() {
+    for (align, x) in [("first baseline", 40), ("last baseline", 100)] {
+        let f = render(
+            &format!(
+                "<div style='display:grid;grid-template-columns:100px;justify-items:{align}'><div style='background:red;width:40px;height:15px'></div><div style='background:blue;width:20px;height:15px'></div></div>"
+            ),
+            50,
+        );
+        assert_eq!(bounds(&f, RED), Some((x - 40, x - 1, 0, 14)));
+        assert_eq!(bounds(&f, BLUE), Some((x - 20, x - 1, 15, 29)));
+    }
+}

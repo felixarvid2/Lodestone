@@ -579,3 +579,27 @@ fn custom_marker_follows_the_cut_through_nested_blocks() {
     assert_eq!(lines.len(), 2);
     assert!(lines[1].ends_with("++"));
 }
+
+#[test]
+fn float_on_a_discarded_line_neither_paints_nor_increases_flow_root_height() {
+    for rule in ["line-clamp:2", "line-clamp:auto;max-height:45px"] {
+        let p = format!(
+            "<div class=c id=a style='display:flow-root;{rule}'>one<br>two<br>three<br><span id=f style='float:left;width:20px;height:100px;background:red'></span>four</div>"
+        );
+        let (doc, tree) = layout("", &p);
+        let root = tree.root.as_ref().unwrap();
+        assert!(find(&doc, root, "f").is_none(), "{rule}");
+        assert_eq!(height("", &p, "a"), 40., "{rule}");
+    }
+}
+
+#[test]
+fn atomic_contexts_keep_their_own_line_budget_inside_a_clamp() {
+    for display in ["grid", "flex", "table"] {
+        let p = format!(
+            "<div class=c id=a style='line-clamp:2'><div style='display:{display}'><div id=child style='line-clamp:1'>a<br>b<br>c</div></div><div id=rest>one<br>two<br>three</div></div>"
+        );
+        assert_eq!(texts("", &p, "child").len(), 1, "{display}");
+        assert_eq!(texts("", &p, "rest").len(), 2, "{display}");
+    }
+}

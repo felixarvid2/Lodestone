@@ -363,9 +363,14 @@ pub(crate) fn left_gutter(style: &lode_css::ComputedStyle) -> bool {
     style.direction == lode_css::Direction::Rtl && lode_layout::scrollbar_gutter(style).0 > 0.0
 }
 
+pub(crate) fn top_gutter(style: &lode_css::ComputedStyle) -> bool {
+    style.direction == lode_css::Direction::Rtl && lode_layout::scrollbar_gutters(style)[2] > 0.0
+}
+
 /// Where a bar goes: its box's padding box, the clip around it and the box's scroll state.
 pub(crate) struct Place {
     pub left: bool,
+    pub top: bool,
     pub owner: Option<NodeId>,
     pub port: Rect,
     pub clip: Option<Rect>,
@@ -391,14 +396,18 @@ pub(crate) fn make_bar(
             } else {
                 port.x + port.width - thickness
             },
-            y: port.y,
+            y: port.y + if at.top { corner } else { 0. },
             width: thickness,
             height: port.height - corner,
         }
     } else {
         Rect {
             x: port.x + if at.left { corner } else { 0.0 },
-            y: port.y + port.height - thickness,
+            y: if at.top {
+                port.y
+            } else {
+                port.y + port.height - thickness
+            },
             width: port.width - corner,
             height: thickness,
         }
@@ -493,6 +502,7 @@ impl Page {
                 clip: f.clip,
                 thickness,
                 left: crate::scrollbar::left_gutter(style),
+                top: crate::scrollbar::top_gutter(style),
                 colors: colors(style.scrollbar_color),
             };
             let (sticky, fixed) = (self.sticky_of(*node), self.in_fixed(*node));
@@ -539,6 +549,7 @@ impl Page {
                 clip: None,
                 thickness,
                 left: crate::scrollbar::left_gutter(style),
+                top: crate::scrollbar::top_gutter(style),
                 colors: colors(style.scrollbar_color),
             };
             bars.extend(make_bar(&at, true, false, scroll_y, doc_h - vh));
@@ -829,6 +840,7 @@ mod tests {
             clip: None,
             thickness: 8.0,
             left: false,
+            top: false,
             colors: (DEFAULT_THUMB, Color::TRANSPARENT),
         };
         let v = make_bar(&at, true, true, 0.0, 100.0).unwrap();
