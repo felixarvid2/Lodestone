@@ -562,6 +562,12 @@ impl Page {
                 self.view.select_remote(id).ok_or("stale focus target")?;
             }
             Message::Advance(forward) => self.view.advance_remote(forward),
+            Message::QueryPaint if self.embedded.is_none() => {
+                return Ok((
+                    Message::ContentfulPaint(self.view.frame_has_content()),
+                    vec![],
+                ));
+            }
             Message::QueryCapture => {
                 return Ok((Message::Captured(self.view.remote_mouse_capture()), vec![]));
             }

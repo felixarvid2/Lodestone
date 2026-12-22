@@ -39,6 +39,8 @@ Options:
                   display if the compositor fails.
   --cpu           Use CPU display for an isolated window
   --events        Print view events to stderr
+  --measure-paint Report the first contentful frame to stdout as JSON
+                  (isolated viewport PNG with JavaScript enabled)
   --allow-network Allow http(s) URLs (built-in HTTP client with TLS certificate
                   verification, redirects, no cookies, in-memory HTTP cache); without it the shell
                   makes no network access and an http(s) URL is refused
@@ -100,6 +102,7 @@ pub struct Options {
     pub find_index: Option<u16>,
     pub full_page: bool,
     pub events: bool,
+    pub measure_paint: bool,
     /// Present through wgpu (default for isolated windows only).
     pub gpu: bool,
     /// `--system-fonts`: also use the operating system's fonts.
@@ -148,6 +151,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     let (mut width, mut height, mut scale) = (800u32, 600u32, 1.0f32);
     let (mut full_page, mut events, mut window) = (false, false, false);
     let mut readable = false;
+    let mut measure_paint = false;
     let (mut query, mut find_index) = (None, None);
     let (mut case_sensitive, mut whole_word, mut ignore_accents) = (false, false, false);
     let mut system_fonts = false;
@@ -203,6 +207,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             "--full-page" => full_page = true,
             "--window" => window = true,
             "--events" => events = true,
+            "--measure-paint" => measure_paint = true,
             "--isolated" => isolated = true,
             "--mcp" => (mcp, isolated) = (true, true),
             "--remote-frames" => remote_frames = true,
@@ -364,6 +369,16 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     if isolated && (bench.is_some() || timings.is_some()) {
         return Err("--isolated does not support --bench or --timings".into());
     }
+    if measure_paint
+        && (!isolated
+            || !enable_javascript
+            || png.is_none()
+            || full_page
+            || readable
+            || query.is_some())
+    {
+        return Err("--measure-paint needs --isolated --enable-javascript and a viewport --png without --find or --readable".into());
+    }
     if remote_frames && !(isolated && allow_network) {
         return Err("--remote-frames requires --isolated and --allow-network".into());
     }
@@ -387,6 +402,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         }),
         find_index,
         events,
+        measure_paint,
         gpu,
         system_fonts,
         enable_javascript,
@@ -533,6 +549,29 @@ mod tests {
             assert!(parse(&args(&["--mcp", with, "9", "a.html"])).is_err());
         }
         assert!(parse(&args(&["--isolated"])).is_err());
+    }
+
+    #[test]
+    fn paint_measurement_is_limited_to_scripted_isolated_viewports() {
+        let flags = [
+            "--measure-paint",
+            "--enable-javascript",
+            "--isolated",
+            "--png",
+            "out.png",
+            "a.html",
+        ];
+        assert!(parse(&args(&flags)).is_ok());
+        for omitted in ["--enable-javascript", "--isolated", "--png"] {
+            let mut bad = flags.to_vec();
+            bad.retain(|v| *v != omitted && !(omitted == "--png" && *v == "out.png"));
+            assert!(parse(&args(&bad)).is_err());
+        }
+        for extra in ["--readable", "--full-page"] {
+            let mut bad = flags.to_vec();
+            bad.push(extra);
+            assert!(parse(&args(&bad)).is_err());
+        }
     }
 
     #[test]

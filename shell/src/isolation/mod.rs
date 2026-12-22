@@ -99,6 +99,9 @@ pub(super) fn run(options: &Options) -> Result<(), String> {
     let source = Source::resolve(options).map_err(|e| e.to_string())?;
     let settings = Settings::from_options(options).map_err(|e| e.to_string())?;
     if let Some(path) = &options.png {
+        let started = Instant::now();
+        let mut first = None;
+        let mut sampled = None;
         let mut s = Session::new(source, settings).map_err(|e| e.to_string())?;
         // The first Update can precede asynchronous image decoding. Wait
         // for resources, not perpetual timers. Explicit --wait still wins.
@@ -108,6 +111,21 @@ pub(super) fn run(options: &Options) -> Result<(), String> {
             && Instant::now() < deadline
             && let Some(delay) = s.next
         {
+            // The ordinary PNG path takes only a final frame. During an
+            // opt-in measurement, also sample while resources are pending.
+            // Never make more than one extra request per display interval.
+            if options.measure_paint
+                && first.is_none()
+                && !s.quiet
+                && sampled.is_none_or(|at: Instant| at.elapsed() >= Duration::from_micros(16_667))
+            {
+                sampled = Some(Instant::now());
+                drop(s.frame().map_err(|e| e.to_string())?);
+                let elapsed = started.elapsed();
+                if s.contentful_paint().map_err(|e| e.to_string())? {
+                    first = Some(elapsed);
+                }
+            }
             std::thread::sleep(delay.min(deadline.saturating_duration_since(Instant::now())));
             s.step(Message::Tick).map_err(|e| e.to_string())?;
         }
@@ -129,6 +147,20 @@ pub(super) fn run(options: &Options) -> Result<(), String> {
         // Only a checked raw frame crosses IPC. Encoding and choosing the
         // output file are exclusively the broker's operations.
         let mut frame = s.frame().map_err(|e| e.to_string())?;
+        if options.measure_paint {
+            let elapsed = started.elapsed();
+            if s.contentful_paint().map_err(|e| e.to_string())? {
+                first.get_or_insert(elapsed);
+            }
+            let status = s
+                .document_status()
+                .map_or_else(|| "null".to_string(), |code| code.to_string());
+            let us = first.map_or_else(|| "null".to_string(), |t| t.as_micros().to_string());
+            println!(
+                r#"{{"first_contentful_paint_us":{us},"http_status":{status},"pending":{}}}"#,
+                s.pending
+            );
+        }
         if options.gpu {
             use lode_gpu::{Compositor, GpuContext, GpuOptions};
             let gpu = GpuContext::new(GpuOptions::default()).map_err(|e| e.to_string())?;

@@ -2198,3 +2198,23 @@ fn the_service_checks_methods_and_headers_itself() {
     drop(input);
     child.wait().unwrap();
 }
+
+#[test]
+fn a_recovered_snapshot_cannot_supply_a_paint_sample() {
+    let source = broker::Source {
+        url: lodestone::Url::parse("file:///document.html").unwrap(),
+        local: Some(b"<p>text</p>".to_vec()),
+        foreign: false,
+    };
+    let mut settings = history_settings(false);
+    settings.window = false;
+    let mut page = broker::Session::new(source, settings).unwrap();
+    page.frame().unwrap();
+    assert_eq!(page.document_status(), None);
+    assert!(page.contentful_paint().unwrap());
+    let first = page.renderer_id().unwrap();
+    stop_test_renderer(first as i32, std::process::id());
+    page.frame().unwrap();
+    assert_ne!(page.renderer_id(), Some(first));
+    assert!(page.contentful_paint().is_err());
+}
