@@ -282,11 +282,18 @@ impl std::fmt::Debug for PageImages {
     }
 }
 
-impl Drop for PageImages {
-    fn drop(&mut self) {
+impl PageImages {
+    /// The page is about to be replaced: stops its fetches.
+    pub(crate) fn leave(&self) {
         for (_, cancel) in self.active.values() {
             cancel.cancel()
         }
+    }
+}
+
+impl Drop for PageImages {
+    fn drop(&mut self) {
+        self.leave();
     }
 }
 

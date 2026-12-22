@@ -300,9 +300,16 @@ impl std::fmt::Debug for PageFonts {
     }
 }
 
+impl PageFonts {
+    /// The page is about to be replaced: stops its fetches.
+    pub(crate) fn leave(&self) {
+        self.cancel.cancel();
+    }
+}
+
 impl Drop for PageFonts {
     fn drop(&mut self) {
-        self.cancel.cancel();
+        self.leave();
     }
 }
 

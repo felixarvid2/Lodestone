@@ -330,10 +330,6 @@ fn service_rejects_foreign_requests_even_without_a_broker() {
         .unwrap();
     let mut out = child.stdout.take().unwrap();
     let mut input = child.stdin.take().unwrap();
-    assert!(matches!(
-        receive(&mut out).unwrap().0,
-        Message::Ready { .. }
-    ));
     for url in [
         "file:///etc/hosts",
         "http://a.example/",
@@ -344,6 +340,7 @@ fn service_rejects_foreign_requests_even_without_a_broker() {
         send(
             &mut input,
             &Message::Fetch {
+                id: 7,
                 url: url.into(),
                 kind: Kind::Document,
                 method: lode_ipc::Method::Post,
@@ -355,7 +352,11 @@ fn service_rejects_foreign_requests_even_without_a_broker() {
             &[],
         )
         .unwrap();
-        assert_eq!(receive(&mut out).unwrap(), (Message::Refused, vec![]));
+        let refused = Message::Fetched {
+            id: 7,
+            response: None,
+        };
+        assert_eq!(receive(&mut out).unwrap(), (refused, vec![]));
     }
     drop(input);
     assert!(!child.wait().unwrap().success());
@@ -413,10 +414,7 @@ fn isolated_renderer_accepts_at_most_one_font_snapshot_before_open() {
 #[test]
 fn renderer_rejects_truncated_or_oversized_packets() {
     use lode_ipc::{Message, receive};
-    for packet in [
-        &b"LD\0\x09\xff\xff\xff\xff"[..],
-        &b"LD\0\x09\x06\0\0\0\0\0\0\0\"Ti"[..],
-    ] {
+    for packet in [&b"\xff\xff\xff\xff"[..], &b"\x06\0\0\0\0\0\0\0\"Ti"[..]] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_lode-shell"))
             .arg("--renderer-process")
             .stdin(Stdio::piped())
@@ -428,7 +426,8 @@ fn renderer_rejects_truncated_or_oversized_packets() {
             receive(&mut out).unwrap().0,
             Message::Ready { .. }
         ));
-        child.stdin.take().unwrap().write_all(packet).unwrap();
+        let packet = [&lode_ipc::MAGIC[..], packet].concat();
+        child.stdin.take().unwrap().write_all(&packet).unwrap();
         assert!(!child.wait().unwrap().success());
         assert!(receive(&mut out).is_err());
     }
@@ -2178,9 +2177,9 @@ fn the_service_checks_methods_and_headers_itself() {
         .unwrap();
     let mut out = child.stdout.take().unwrap();
     let mut input = child.stdin.take().unwrap();
-    receive(&mut out).unwrap();
     let mut ask = |kind, method, header: (&str, &str)| {
         let message = Message::Fetch {
+            id: 1,
             url: site.url.to_string(),
             kind,
             method,
@@ -2190,7 +2189,14 @@ fn the_service_checks_methods_and_headers_itself() {
             cookie: None,
         };
         send(&mut input, &message, &[]).unwrap();
-        matches!(receive(&mut out).unwrap().0, Message::Response { .. })
+        let (answer, _) = receive(&mut out).unwrap();
+        matches!(
+            answer,
+            Message::Fetched {
+                id: 1,
+                response: Some(_)
+            }
+        )
     };
     assert!(ask(Kind::Connect, Method::Delete, ("X-A", "1")));
     assert!(!ask(Kind::Document, Method::Delete, ("X-A", "1")));
@@ -2512,4 +2518,245 @@ fn a_download_behind_a_redirect_to_another_origin_is_offered_on_the_page_of_the_
     );
     assert_eq!(item.origin, store.origin().ascii_serialization());
     assert_eq!((s.address(), s.title.as_str()), (shop.as_str(), "shop"));
+}
+
+/// A server that answers each request on a thread of its own, after some milliseconds or never.
+struct Slow {
+    url: lodestone::Url,
+    seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+impl Slow {
+    fn new(answer: impl Fn(&str) -> Option<(u64, String)> + Send + Sync + 'static) -> Self {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", server.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let (log, answer) = (seen.clone(), std::sync::Arc::new(answer));
+        std::thread::spawn(move || {
+            for stream in server.incoming() {
+                let (log, answer) = (log.clone(), answer.clone());
+                std::thread::spawn(move || {
+                    let mut stream = stream.unwrap();
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let (mut first, mut line) = (String::new(), String::new());
+                    reader.read_line(&mut first).unwrap();
+                    while reader.read_line(&mut line).unwrap() > 2 {
+                        line.clear();
+                    }
+                    let request = first.trim_end_matches(" HTTP/1.1\r\n");
+                    log.lock().unwrap().push(request.to_owned());
+                    if let Some((wait, answer)) = answer(request) {
+                        std::thread::sleep(Duration::from_millis(wait));
+                        let _ = stream.write_all(answer.as_bytes());
+                    } else {
+                        let _ = std::io::Read::read(&mut stream, &mut [0]);
+                    }
+                });
+            }
+        });
+        let url = url.parse().unwrap();
+        Self { url, seen }
+    }
+    fn open(&self, jar: &lode_net::CookieJar) -> broker::Session {
+        let source = broker::Source::remote(self.url.clone(), true).unwrap();
+        broker::Session::new(source, cookie_settings(jar)).unwrap()
+    }
+    fn count(&self, start: &str) -> usize {
+        let seen = self.seen.lock().unwrap();
+        seen.iter().filter(|r| r.starts_with(start)).count()
+    }
+}
+fn step_until(s: &mut broker::Session, what: &str, done: impl Fn(&broker::Session) -> bool) {
+    let start = std::time::Instant::now();
+    while !done(s) {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{what}: {}",
+            s.title
+        );
+        std::thread::sleep(Duration::from_millis(10));
+        s.step(lode_ipc::Message::Tick).unwrap();
+    }
+}
+const LINK: &str = "<body style='margin:0'><a style='display:block;height:40px' href=";
+
+#[test]
+fn long_polls_of_pages_that_are_gone_hold_up_no_other() {
+    let site = Slow::new(|request| match request {
+        "GET /" | "GET /2" | "GET /3" => {
+            let n = request[5..].parse().unwrap_or(1);
+            let html = format!(
+                "<title>{n}</title>{LINK}/{}>Next</a><script>
+                 for (let n = 0; n < 4; n++) fetch('/poll')</script>",
+                n + 1
+            );
+            Some((0, page("", &html)))
+        }
+        "GET /4" => Some((0, page("", "<script src=/s.js></script>"))),
+        "GET /s.js" => {
+            let script = page("", "document.title='done'");
+            Some((0, script.replacen("text/html", "text/javascript", 1)))
+        }
+        _ => None,
+    });
+    let mut s = site.open(&Default::default());
+    for n in 1..=3 {
+        step_until(&mut s, "polls", |_| site.count("GET /poll") == 4 * n);
+        let start = std::time::Instant::now();
+        press(&mut s, 9., 9.);
+        assert!(start.elapsed() < Duration::from_secs(3), "page {n}");
+    }
+    until(&mut s, "done");
+}
+
+#[test]
+fn aborted_requests_leave_their_places_and_a_late_cookie_still_counts() {
+    let site = Slow::new(|request| match request {
+        "GET /" => {
+            let html = format!(
+                "<title>0</title>{LINK}/next>Next</a><script>
+                 const ask = (url, method) => {{
+                     const c = new AbortController();
+                     fetch(url, {{method, signal: c.signal}}).catch(() => {{}});
+                     setTimeout(() => c.abort(), 60);
+                 }};
+                 let n = 0;
+                 ask('/login', 'POST');
+                 const timer = setInterval(() => {{
+                     if (++n > 36) return clearInterval(timer);
+                     ask('/search', 'GET');
+                 }}, 40)</script>"
+            );
+            Some((0, page("", &html)))
+        }
+        "POST /login" => Some((300, page("Set-Cookie: sid=1; HttpOnly\r\n", "in"))),
+        "GET /next" => Some((0, page("", "<title>next</title>"))),
+        _ => None,
+    });
+    let jar = lode_net::CookieJar::new();
+    let mut s = site.open(&jar);
+    // More than one renderer may have outstanding, were they not cancelled.
+    step_until(&mut s, "searches", |_| site.count("GET /search") >= 34);
+    assert_eq!((site.count("POST /login"), jar.len()), (1, 1));
+    press(&mut s, 9., 9.);
+    until(&mut s, "next");
+}
+
+#[test]
+fn a_logout_sent_while_leaving_for_another_site_ends_and_deletes_its_cookie() {
+    let other = Slow::new(|_| Some((0, page("", "<title>other</title>"))));
+    let link = other.url.to_string();
+    let site = Slow::new(move |request| match request {
+        "GET /" => {
+            let html = format!(
+                "<title>0</title>{LINK}'{link}'
+                 onclick=\"fetch('/logout',{{method:'POST',keepalive:true}})\">Out</a><script>
+                 for (let n = 0; n < 3; n++) fetch('/poll')</script>"
+            );
+            Some((0, page("Set-Cookie: sid=1; HttpOnly\r\n", &html)))
+        }
+        "POST /logout" => Some((200, page("Set-Cookie: sid=; Max-Age=0\r\n", "bye"))),
+        _ => None,
+    });
+    let jar = lode_net::CookieJar::new();
+    let mut s = site.open(&jar);
+    step_until(&mut s, "polls", |_| site.count("GET /poll") == 3);
+    assert_eq!(jar.len(), 1);
+    click(&mut s, 9., 9.);
+    until(&mut s, "other");
+    step_until(&mut s, "logout", |_| jar.is_empty());
+    assert_eq!(site.count("POST /logout"), 1);
+}
+
+#[test]
+fn a_page_fetches_its_own_files_in_parallel_and_can_leave_while_they_wait() {
+    use std::sync::{Arc, Condvar, Mutex};
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", server.local_addr().unwrap());
+    let seen = Arc::new((Mutex::new(Vec::<String>::new()), Condvar::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in server.incoming() {
+            let log = log.clone();
+            std::thread::spawn(move || {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut first, mut line) = (String::new(), String::new());
+                reader.read_line(&mut first).unwrap();
+                while reader.read_line(&mut line).unwrap() > 2 {
+                    line.clear();
+                }
+                let path = first.split(' ').nth(1).unwrap_or_default().to_owned();
+                let count =
+                    |seen: &[String], start| seen.iter().filter(|p| p.starts_with(start)).count();
+                let mut seen = log.0.lock().unwrap();
+                seen.push(path.clone());
+                log.1.notify_all();
+                let body = match path.as_str() {
+                    "/" => {
+                        "<title>0</title><body style='margin:0'>
+                         <a style='display:block;height:40px' href=/next>Next</a>
+                         <img src=/pair1><img src=/pair2><script>
+                         for (const i of document.images) i.onload = () => {
+                             if (++document.title == 2)
+                                 for (let n = 0; n < 4; n++) fetch('/poll' + n);
+                         }</script>"
+                    }
+                    "/next" => "<img src=/last onload='document.title=\"next\"'>",
+                    "/last" => "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'/>",
+                    path if path.starts_with("/pair") => {
+                        // Neither is answered before both are asked for.
+                        let alone = |seen: &mut Vec<String>| count(seen, "/pair") < 2;
+                        let wait = Duration::from_secs(5);
+                        let (_seen, late) = log.1.wait_timeout_while(seen, wait, alone).unwrap();
+                        if late.timed_out() {
+                            return;
+                        }
+                        "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'/>"
+                    }
+                    _ => {
+                        drop(seen);
+                        // A long poll: no answer while the page is there.
+                        let _ = std::io::Read::read(&mut stream, &mut [0]);
+                        return;
+                    }
+                };
+                let answer = page("", body);
+                let kind = if body.starts_with("<svg") {
+                    "image/svg+xml"
+                } else {
+                    "text/html"
+                };
+                let _ = stream.write_all(answer.replacen("text/html", kind, 1).as_bytes());
+            });
+        }
+    });
+    let mut s = broker::Session::new(
+        broker::Source::remote(url.parse().unwrap(), true).unwrap(),
+        history_settings(true),
+    )
+    .unwrap();
+    until(&mut s, "2");
+    let renderer = s.renderer_id();
+    // A long poll holds every network thread of the engine.
+    for _ in 0..200 {
+        if seen
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p.starts_with("/poll"))
+            .count()
+            == 4
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        s.step(lode_ipc::Message::Tick).unwrap();
+    }
+    assert_eq!(seen.0.lock().unwrap().len(), 7);
+    let start = std::time::Instant::now();
+    press(&mut s, 9., 9.);
+    until(&mut s, "next");
+    assert!(start.elapsed() < Duration::from_secs(3));
+    assert_eq!(s.renderer_id(), renderer);
 }

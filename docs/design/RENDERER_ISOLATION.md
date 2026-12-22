@@ -502,6 +502,32 @@ and values with control characters. The service adds its own `User-Agent`, the f
 request with a body, `Origin` with the origin it is locked to. It sends no `Referer`. A renderer
 for a frame of another origin keeps GET only.
 
+Requests run in parallel, as they do for other origins below. The renderer numbers them, the
+parent answers at once that a request is queued, and the renderer polls for finished ones while
+the page runs. The service makes eight at a time. At most 32 are outstanding per renderer, to all
+origins together, and 1024 go to the page's own origin. A request for the page itself waits for
+none of these places. A service that dies is started again, twice per renderer. One that is silent
+for 20 s longer than a request may take is ended.
+
+A request that the page aborts, or that belongs to a page that is gone, leaves its place at once
+(`Cancel`). A GET stops. What was sent with another method goes on, as the server may have acted
+on it, and the parent keeps its cookies. At most 64 such requests may be under way before new
+ones are refused. The engine lets go of the old page's GETs before it loads the next page.
+
+When a command has 10 s left of its 30, the renderer is refused whatever still waits, in the same
+way. While the page itself is awaited it is 2 s instead, and a page that comes late gets up to 5 s
+more for its scripts.
+
+When the renderer ends because the tab goes to another origin, reloads or closes, the parent waits
+in the background for requests with another method than GET, such as a logout, for at most 30 s,
+and keeps their cookies. The service process lives that much longer. A renderer that leaves by a
+link has 20 ms to hand over what the click sent.
+
+The parent does its checks twice: the URL, the method, the headers and the `Cookie` header when a
+request comes, and `Set-Cookie`, redirects to other origins and downloads when the answer comes.
+Of several requests for the page itself only the answer to the last one can redirect the tab or
+become a download.
+
 The parent owns one cookie jar per window (`CookieJar`, RFC 6265bis), shared by its tabs. It is in
 memory unless `--cookie-file` keeps the persistent cookies. For each request the parent
 picks the `Cookie` header and hands it to the service for that request alone. A header
@@ -539,11 +565,11 @@ cookies.
   protect a page from its own scripts, not from a compromised renderer: that one can read every
   public answer. Without cookies and private addresses this is what anyone can fetch, except for
   servers that trust the user's IP address.
-- Requests run in parallel, eight at a time, and never hold up the page's own. The renderer has
-  at most 32 outstanding and 1024 in total. Each gets 10 s with its body. An origin that let one time
-  out is left alone for 30 s, except by `fetch()`. When a command has 10 s left of its 30, whatever
-  still waits is refused, so silent hosts cannot end the page. One finished answer (at most
-  16 MiB) waits in the parent, the rest in the service.
+- Eight requests run at a time, apart from the eight to the page's own origin, and at most 1024 in
+  total. Each gets 10 s with its body. An origin that let one time
+  out is left alone for 30 s, except by `fetch()`. So silent hosts cannot end the page. One
+  finished answer (at most 16 MiB) waits in the parent and one more per service is being read. The
+  rest wait in the services.
 
 When the server of the top-level page answers with a redirect to another origin, the parent reads
 the target itself, refuses the answer to the renderer and opens the address as a fresh GET in new
@@ -564,8 +590,7 @@ A frame that is redirected to another origin is refused, as before.
 ## Remaining work
 
 A form that posts to another origin is refused, like every request to one with a body, another
-method than GET or HEAD, or a header that needs a CORS preflight. The page's own subresources are
-fetched one at a time.
+method than GET or HEAD, or a header that needs a CORS preflight.
 
 Changing the locked origin during frame navigation, delegating an owner's
 CSP, perspective transforms, partial coverage and blending, touch capture,

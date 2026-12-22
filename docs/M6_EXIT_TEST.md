@@ -149,6 +149,13 @@ checked on the tested commit.
   again yet. Of the missing features the corpus reported, non-`blob:` workers and `WebAssembly`
   are left.
 
+- 2026-12-22, noon: gate 2, the sandbox makes the page's own requests in parallel too, where it
+  made one at a time ([the design](design/RENDERER_ISOLATION.md)). 30 images of 100 ms load in
+  1.2 s, before in 4.4 s, against 1.0 s in one process. In sandboxed development runs of the 50
+  sites the tool counts 39 and 38 as loaded, and 37 in one run of the build before. That is about
+  the noise between runs, though 048 and 049 finished in both new runs and not before. The numbers
+  include the error pages of the six sites that the proxy here refuses, so none is the gate's
+  count. Most other load times differ little.
 - 2026-12-22, morning: gate 2, other origins in the sandbox, as the owner decided. A page now gets
   images, styles, fonts, scripts and `fetch()` (GET) from other origins without cookies, and a
   top-level redirect to another origin opens there
@@ -156,9 +163,7 @@ checked on the tested commit.
   sandboxed development run of the 50 sites 025 and 050 load, which failed on their redirects, and
   4 requests in all are blocked. No renderer restarted. 17 loads had not finished when the picture
   was taken, 5 s after the first view. 8 of those 17 are unfinished in one process too. LinkedIn, Discord and Dropbox are blank in
-  both modes now that their scripts and styles load. The
-  sandbox fetches the page's own resources one at a time (30 images of 100 ms: 4.2 s, against
-  1.0 s in one process or from another origin). Left: that, WebSocket, network workers,
+  both modes now that their scripts and styles load. Left: WebSocket, network workers,
   WebAssembly and RSA/EC keys. Not decided: forms that post to another origin.
 
 - 2026-12-22, night: style speed on the gate 2 sites. An incremental restyle now covers animated
