@@ -7584,7 +7584,6 @@ fn font_variant_caps_invalid_values_are_rejected() {
             "all-petite-caps",
             "unicase",
             "titling-caps",
-            "none",
             "small-caps small-caps",
             "small-caps normal",
             "10px",
@@ -7598,6 +7597,26 @@ fn font_variant_caps_invalid_values_are_rejected() {
             );
         }
     }
+    // `none` is valid alone in the shorthand (it resets the caps), but invalid for the
+    // caps longhand and when combined with another group.
+    assert_eq!(
+        one("font-variant: small-caps; font-variant: none").font_variant_caps,
+        FontVariantCaps::Normal
+    );
+    for bad in ["none", "none small-caps"] {
+        assert_eq!(
+            one(&format!(
+                "font-variant-caps: small-caps; font-variant-caps: {bad}"
+            ))
+            .font_variant_caps,
+            FontVariantCaps::SmallCaps,
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        one("font-variant: small-caps; font-variant: none small-caps").font_variant_caps,
+        FontVariantCaps::SmallCaps
+    );
 }
 
 #[test]

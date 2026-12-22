@@ -5408,11 +5408,18 @@ test for every new parser path, bounded work on adversarial input (caps in
 `docs/SECURITY_MODEL.md`), an entry in `docs/features.toml`, and a plain note of what is not
 supported instead of a stub. Split a task that grows past about 800 changed lines.
 
-- [ ] `font-variant` shorthand ligature and numeric values
+- [x] `font-variant` shorthand ligature and numeric values
   `none` and the `font-variant-ligatures` and `font-variant-numeric` keywords alongside the other
   groups, each group at most once in any order; omitted longhands (both of these included) reset,
   and `font` resets them. Canonical serialization, `@supports`, tests for every group and for
   invalid repeats.
+  Done: `font_features.rs` has `push_ligature`/`push_numeric` shared by the longhands and the
+  shorthand; `font_feature_values.rs` classifies each keyword group in
+  `parse_font_variant_shorthand` and returns all seven longhands (`none` is accepted only alone,
+  turning the ligatures off); `properties.rs` adds `font-variant-ligatures` and
+  `font-variant-numeric` to the shorthand's longhands so `font-variant: initial`/`inherit` cover
+  them. Tests in `lode-css/tests/font_features.rs` cover every keyword, combinations, resets,
+  inheritance, serialization round-trips and the invalid-value list.
 - [ ] `accent-color` and `caret-color` on form controls and the text caret
   Both are parsed and computed but unused. `accent-color` colours checkbox and radio marks, the
   `range` track and thumb and the `progress` fill (disabled controls stay grey, `meter` keeps its
