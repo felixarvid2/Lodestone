@@ -707,7 +707,7 @@ In place or being built:
 - `font-variant-emoji`: `text` and `emoji` expand the shaped text by at most 4x (one 3-byte selector
   per participating code point) in linear time, remap glyph cluster offsets back to the original
   text, and are part of the shaping cache key.
-- `text-overflow`: a `<string>` is at most `lode_css::MAX_TEXT_OVERFLOW_BYTES` (256) bytes; a
+- `text-overflow` and the `line-clamp` marker: a `<string>` is at most `lode_css::MAX_TEXT_OVERFLOW_BYTES` (256) bytes; a
   longer string makes the declaration invalid, so a marker is at most 256 bytes. Each line
   shapes at most two markers once, and collapsing the forced line breaks in a string is one
   linear pass over it. Layout trimming is linear in the line's fragments and glyphs and creates

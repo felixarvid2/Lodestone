@@ -21,7 +21,7 @@ pub(crate) struct Ellipsis<'a, T> {
     pub(crate) text: &'a T,
     pub(crate) style: &'a ComputedStyle,
     pub(crate) rtl: bool,
-    pub(crate) force: bool,
+    pub(crate) forced_marker: Option<&'a TextOverflowSide>,
     pub(crate) fallback: Option<NodeId>,
 }
 
@@ -86,17 +86,21 @@ pub(crate) fn apply_ellipsis<T: TextSystem>(
         text,
         style,
         rtl,
-        force,
+        forced_marker,
         fallback,
     } = *cx;
     let (left, avail, baseline) = line;
     let limit = finite(left + avail);
-    let (left_side, right_side) = if force {
-        // `line-clamp`: the end edge always gets U+2026, even if the content fits.
+    let force = forced_marker.is_some();
+    let (left_side, right_side) = if let Some(marker) = forced_marker {
+        if matches!(marker, TextOverflowSide::Clip) {
+            return;
+        }
+        let side = Side::of(marker);
         if rtl {
-            (Side::Ellipsis, Side::Clip)
+            (side, Side::Clip)
         } else {
-            (Side::Clip, Side::Ellipsis)
+            (Side::Clip, side)
         }
     } else {
         match &style.text_overflow {

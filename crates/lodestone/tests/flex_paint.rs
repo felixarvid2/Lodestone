@@ -246,3 +246,48 @@ fn a_flex_container_nested_in_a_grid_paints_atomically() {
     assert_eq!(px(&f, 5, 5), BLUE, "nested item over the later block");
     assert_eq!(px(&f, 75, 5), RED);
 }
+
+#[test]
+fn flex_intrinsic_bases_resolve_before_distribution() {
+    // Two 50px atomic items with a break between them.
+    for (basis, width) in [
+        ("min-content", 50),
+        ("fit-content(70px)", 70),
+        ("max-content", 100),
+    ] {
+        let f = render(&format!(
+            "<style>body{{margin:0}}div{{display:flex}}section{{flex:0 0 {basis};background:red;height:30px;font-size:0}}i{{display:inline-block;width:50px;height:5px}}</style><div><section><i></i> <i></i></section></div>"
+        ));
+        assert_eq!(px(&f, width - 1, 20), [255, 0, 0, 255], "{basis}");
+        assert_ne!(px(&f, width, 20), [255, 0, 0, 255], "{basis}");
+    }
+}
+
+#[test]
+fn grid_fit_content_respects_both_intrinsic_bounds() {
+    for (cap, width) in [("20px", 50), ("35%", 70), ("200px", 100)] {
+        let f = render(&format!(
+            "<style>body{{margin:0}}div{{display:grid;width:200px;grid-template-columns:fit-content({cap})}}section{{background:red;height:30px;font-size:0}}i{{display:inline-block;width:50px;height:5px}}</style><div><section><i></i> <i></i></section></div>"
+        ));
+        assert_eq!(px(&f, width - 1, 20), [255, 0, 0, 255], "{cap}");
+        assert_ne!(px(&f, width, 20), [255, 0, 0, 255], "{cap}");
+    }
+}
+
+#[test]
+fn intrinsic_block_size_precedes_cross_axis_stretch() {
+    for mode in ["flex", "grid"] {
+        for value in [
+            "min-content",
+            "max-content",
+            "fit-content",
+            "fit-content(8px)",
+        ] {
+            let frame = render(&format!(
+                "<style>body{{margin:0}}div{{display:{mode};height:100px}}section{{width:100px;background:red;height:{value}}}article{{height:20px}}</style><div><section><article></article></section></div>"
+            ));
+            assert_eq!(px(&frame, 5, 19), [255, 0, 0, 255], "{mode} {value}");
+            assert_ne!(px(&frame, 5, 20), [255, 0, 0, 255], "{mode} {value}");
+        }
+    }
+}

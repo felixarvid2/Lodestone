@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 fn breadth(b: &TrackBreadth) -> String {
     match b {
+        TrackBreadth::FitContent(v) => format!("fit-content({})", lp(v.clone())),
         TrackBreadth::Auto => "auto".into(),
         TrackBreadth::Length(v) => lp(v.clone()),
         TrackBreadth::Fr(f) => format!("{}fr", scalar(*f)),
@@ -17,7 +18,15 @@ fn breadth(b: &TrackBreadth) -> String {
     }
 }
 fn track(t: &TrackSize) -> String {
-    if t.min == t.max || matches!((&t.min, &t.max), (TrackBreadth::Auto, TrackBreadth::Fr(_))) {
+    if t.min == t.max
+        || matches!(
+            (&t.min, &t.max),
+            (
+                TrackBreadth::Auto,
+                TrackBreadth::Fr(_) | TrackBreadth::FitContent(_)
+            )
+        )
+    {
         breadth(&t.max)
     } else {
         format!("minmax({}, {})", breadth(&t.min), breadth(&t.max))

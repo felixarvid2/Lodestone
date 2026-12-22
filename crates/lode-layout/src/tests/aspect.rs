@@ -490,3 +490,51 @@ fn grid_items_size_their_rows_from_the_ratio() {
     assert_eq!(get(&t, c).dimensions.content.height, 25.0);
     assert_eq!(get(&t, grid).dimensions.content.height, 100.0);
 }
+
+#[test]
+fn wrapped_flex_lines_use_transferred_bases_before_collecting_items() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let flex = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            display: Display::Flex,
+            width: LPA::Px(150.0),
+            flex_wrap: lode_css::FlexWrap::Wrap,
+            ..ComputedStyle::default()
+        },
+    );
+    let st = ratio_block(2.0, |s| s.height = LPA::Px(50.0));
+    let a = d.el(flex, "div", st.clone());
+    let b = d.el(flex, "div", st);
+    let t = d.layout();
+    let first = get(&t, a).dimensions.content;
+    let second = get(&t, b).dimensions.content;
+    assert_eq!(first.width, 100.0);
+    assert_eq!(second.y - first.y, 50.0);
+}
+
+#[test]
+fn normal_flow_ratio_width_obeys_content_minimum_and_explicit_limits() {
+    fn width(set: impl FnOnce(&mut ComputedStyle)) -> f32 {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let div = d.el(
+            body,
+            "div",
+            ratio_block(1.0, |s| {
+                s.height = LPA::Px(20.0);
+                set(s);
+            }),
+        );
+        let mut child = block();
+        child.width = LPA::Px(80.0);
+        d.el(div, "div", child);
+        get(&d.layout(), div).dimensions.content.width
+    }
+    assert_eq!(width(|_| {}), 80.0);
+    assert_eq!(width(|s| s.max_width = LPA::Px(50.0)), 50.0);
+    assert_eq!(width(|s| s.min_width = LPA::Px(0.0)), 20.0);
+    assert_eq!(width(|s| s.overflow_x = lode_css::Overflow::Auto), 20.0);
+}

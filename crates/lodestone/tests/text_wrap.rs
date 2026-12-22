@@ -231,17 +231,23 @@ fn balance_beside_a_float_stays_in_the_shortened_range() {
 }
 
 #[test]
-fn balance_is_skipped_for_justified_text_and_atomic_inlines() {
+fn balance_uses_the_full_alignment_width_and_counts_atomic_inlines() {
     let plain = lines("", &para("text-align:justify", 15));
     let bal = lines("", &para("text-wrap:balance;text-align:justify", 15));
-    assert_eq!(bal, plain);
+    assert_eq!(bal.len(), plain.len());
+    assert_eq!(bal[0].text, ab(5));
+    assert!((bal[0].width() - 250.).abs() < 0.5);
     let body = |style: &str| {
         format!(
             "<div class=c id=a style=\"{style}\">{} <span style=\"display:inline-block\">x</span></div>",
             ab(15)
         )
     };
-    assert_eq!(lines("", &body("text-wrap:balance")), lines("", &body("")));
+    let bal = lines("", &body("text-wrap:balance"));
+    let plain = lines("", &body(""));
+    assert_eq!(bal.len(), plain.len());
+    assert!(bal[0].text.len() < plain[0].text.len(), "{bal:?}");
+    assert!(bal.last().unwrap().text.len() > plain.last().unwrap().text.len());
 }
 
 #[test]
@@ -340,14 +346,20 @@ fn pretty_lengthens_the_last_line() {
 }
 
 #[test]
-fn pretty_is_skipped_for_atomic_inlines_and_nowrap() {
+fn pretty_counts_atomic_inlines_and_skips_nowrap() {
     let body = |style: &str| {
         format!(
             "<div class=c id=a style=\"{style}\">{} <span style=\"display:inline-block\">x</span></div>",
             ab(15)
         )
     };
-    assert_eq!(lines("", &body("text-wrap:pretty")), lines("", &body("")));
+    let pretty = lines("", &body("text-wrap:pretty"));
+    let plain = lines("", &body(""));
+    assert_eq!(pretty.len(), plain.len());
+    assert!(
+        pretty.last().unwrap().text.len() > plain.last().unwrap().text.len(),
+        "{pretty:?}"
+    );
     assert_eq!(lines("", &para("text-wrap:nowrap pretty", 15)).len(), 1);
 }
 

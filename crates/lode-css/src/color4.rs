@@ -754,6 +754,7 @@ fn fold_math(inner: &[Token]) -> Option<Option<Vec<Token>>> {
                     is_int: false,
                 },
                 CalcValue::Dim(c) => Token::Percentage(finite(c.percentage()?)),
+                CalcValue::Angle(_) => return None,
             });
         } else {
             out.extend_from_slice(item);
@@ -975,7 +976,8 @@ impl Channel<'_> {
                     CalcValue::Number(n) => n,
                     CalcValue::Dim(c) if self.hue && c.is_plain() && !c.has_percent() => c.value.px,
                     CalcValue::Dim(c) if !self.hue => c.percentage()? / 100.0 * self.pct_ref,
-                    CalcValue::Dim(_) => return None,
+                    CalcValue::Angle(a) if self.hue => a,
+                    CalcValue::Dim(_) | CalcValue::Angle(_) => return None,
                 }
             }
             _ => return None,
@@ -1140,35 +1142,7 @@ fn parse_color_mix(inner: &[Token], depth: usize, current: Option<Raw>, dark: bo
     }
     // `in <space> [<method> hue]?`
     let head = groups[0];
-    let word = |t: &Token| match t {
-        Token::Ident(i) => Some(i.to_ascii_lowercase()),
-        _ => None,
-    };
-    if head.len() < 2 || word(&head[0])? != "in" {
-        return None;
-    }
-    let space = match word(&head[1])?.as_str() {
-        "lab" => Space::Lab,
-        "lch" => Space::Lch,
-        "oklab" => Space::Oklab,
-        "oklch" => Space::Oklch,
-        "hsl" => Space::Hsl,
-        "hwb" => Space::Hwb,
-        name => predefined_space(name)?,
-    };
-    let method = match head.len() {
-        2 => Method::Shorter,
-        4 if space.hue_index().is_some() && word(&head[3])? == "hue" => {
-            match word(&head[2])?.as_str() {
-                "shorter" => Method::Shorter,
-                "longer" => Method::Longer,
-                "increasing" => Method::Increasing,
-                "decreasing" => Method::Decreasing,
-                _ => return None,
-            }
-        }
-        _ => return None,
-    };
+    let GradientInterpolation(space, method) = GradientInterpolation::parse(head)?;
     let (c1, p1) = parse_mix_item(groups[1], depth, current, dark)?;
     let (c2, p2) = parse_mix_item(groups[2], depth, current, dark)?;
     // Percentage normalisation (Color 5 §3.1).
@@ -1209,7 +1183,7 @@ fn parse_mix_item(
     }
 }
 
-#[derive(Copy, Clone, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 enum Method {
     Shorter,
     Longer,
@@ -1277,6 +1251,81 @@ fn mix(a: &Raw, b: &Raw, space: Space, method: Method, p1: f64, p2: f64, alpha_m
         space,
         c: out,
         a: aa.map(|_| alpha * alpha_mult),
+    }
+}
+
+/// A validated CSS color interpolation method shared by image gradients
+/// and color-mix. The rasterizer samples this between resolved color stops.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct GradientInterpolation(Space, Method);
+
+impl GradientInterpolation {
+    pub(crate) fn parse(head: &[Token]) -> Option<Self> {
+        let word = |t: &Token| match t {
+            Token::Ident(i) => Some(i.to_ascii_lowercase()),
+            _ => None,
+        };
+        if head.len() < 2 || word(&head[0])? != "in" {
+            return None;
+        }
+        let space = match word(&head[1])?.as_str() {
+            "lab" => Space::Lab,
+            "lch" => Space::Lch,
+            "oklab" => Space::Oklab,
+            "oklch" => Space::Oklch,
+            "hsl" => Space::Hsl,
+            "hwb" => Space::Hwb,
+            name => predefined_space(name)?,
+        };
+        let method = match head.len() {
+            2 => Method::Shorter,
+            4 if space.hue_index().is_some() && word(&head[3])? == "hue" => {
+                match word(&head[2])?.as_str() {
+                    "shorter" => Method::Shorter,
+                    "longer" => Method::Longer,
+                    "increasing" => Method::Increasing,
+                    "decreasing" => Method::Decreasing,
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+
+        Some(Self(space, method))
+    }
+
+    pub(crate) fn css(self) -> String {
+        let space = match self.0 {
+            Space::Srgb => "srgb",
+            Space::SrgbLinear => "srgb-linear",
+            Space::Lab => "lab",
+            Space::Lch => "lch",
+            Space::Oklab => "oklab",
+            Space::Oklch => "oklch",
+            Space::Hsl => "hsl",
+            Space::Hwb => "hwb",
+            Space::DisplayP3 => "display-p3",
+            Space::DisplayP3Linear => "display-p3-linear",
+            Space::A98Rgb => "a98-rgb",
+            Space::ProphotoRgb => "prophoto-rgb",
+            Space::Rec2020 => "rec2020",
+            Space::XyzD50 => "xyz-d50",
+            Space::XyzD65 => "xyz-d65",
+        };
+        let hue = match self.1 {
+            Method::Shorter => "",
+            Method::Longer => " longer hue",
+            Method::Increasing => " increasing hue",
+            Method::Decreasing => " decreasing hue",
+        };
+        format!("in {space}{hue}")
+    }
+
+    pub fn sample(self, a: crate::Color, b: crate::Color, t: f32) -> crate::Color {
+        let raw = |c: crate::Color| Raw::srgb8(c.r, c.g, c.b, c.a);
+        let t = f64::from(t.clamp(0.0, 1.0));
+        let [r, g, b, a] = mix(&raw(a), &raw(b), self.0, self.1, 1.0 - t, t, 1.0).to_rgba8();
+        crate::Color { r, g, b, a }
     }
 }
 

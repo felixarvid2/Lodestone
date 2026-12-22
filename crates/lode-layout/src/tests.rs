@@ -12592,3 +12592,54 @@ fn hanging_final_bracket_does_not_wrap_the_last_word() {
         assert_eq!(get(&t, p).lines.len(), count);
     }
 }
+
+#[test]
+fn hanging_punctuation_discounts_both_edges_when_fitting_words() {
+    use lode_css::HangingEnd::{Allow, Force, None as N};
+    for (text, style, lines) in [
+        ("(aa bb", hp(true, false, N), 1),
+        ("(aa bb)", hp(true, true, N), 1),
+        ("aa bb,", hp(false, false, Allow), 1),
+        ("aa bb.", hp(false, false, Force), 1),
+        ("aa bb.", hp(true, true, N), 2),
+    ] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", hang_block(40., style));
+        d.text(p, text);
+        let t = d.layout();
+        assert_eq!(get(&t, p).lines.len(), lines, "{text}");
+    }
+}
+
+#[test]
+fn rtl_and_mixed_lines_hang_at_the_visual_edges() {
+    use lode_css::HangingEnd::None as N;
+    for text in ["(אב גד)", "(אב cd)"] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            text_block(40., |s| {
+                s.direction = lode_css::Direction::Rtl;
+                s.hanging_punctuation = hp(true, true, N);
+            }),
+        );
+        d.text(p, text);
+        let t = d.layout();
+        let lines = &get(&t, p).lines;
+        assert_eq!(lines.len(), 1, "{text}");
+        let fs = &lines[0].fragments;
+        assert_eq!(
+            fs.iter().map(|f| f.origin.x).fold(f32::INFINITY, f32::min),
+            -8.0
+        );
+        assert_eq!(
+            fs.iter()
+                .map(|f| f.origin.x + f.width)
+                .fold(f32::NEG_INFINITY, f32::max),
+            48.0
+        );
+    }
+}

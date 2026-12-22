@@ -931,6 +931,7 @@ fn flex_basis(b: FlexBasis) -> String {
     match b {
         FlexBasis::Auto => "auto".into(),
         FlexBasis::Content => "content".into(),
+        FlexBasis::Intrinsic(k) => size_keyword(k).unwrap_or_else(|| "content".into()),
         FlexBasis::Size(v) => lp(v),
     }
 }
@@ -1379,6 +1380,13 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         FontStyle::Oblique(d) => format!("oblique {}deg", number(f64::from(d))),
     }),
+    ("font-synthesis-position", |s, _| {
+        if s.font_synthesis_position {
+            "auto".into()
+        } else {
+            "none".into()
+        }
+    }),
     ("font-synthesis-small-caps", |s, _| {
         if s.font_synthesis_small_caps {
             "auto".into()
@@ -1527,6 +1535,8 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             JustifyContent::SpaceEvenly => "space-evenly",
             JustifyContent::Start => "start",
             JustifyContent::End => "end",
+            JustifyContent::Left => "left",
+            JustifyContent::Right => "right",
         }
         .into()
     }),
@@ -1550,12 +1560,17 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         .into()
     }),
     ("line-clamp", |s, _| {
-        if s.line_clamp_auto {
+        let limit = if s.line_clamp_auto {
             s.line_clamp
                 .map_or_else(|| "auto".into(), |n| format!("{n} auto"))
         } else {
             s.line_clamp
                 .map_or_else(|| "none".into(), |v| v.to_string())
+        };
+        match &s.block_ellipsis {
+            TextOverflowSide::Ellipsis => limit,
+            TextOverflowSide::Clip => format!("{limit} no-ellipsis"),
+            TextOverflowSide::String(s) => format!("{limit} {}", string(s)),
         }
     }),
     ("line-height", |s, _| match s.line_height {
@@ -1831,15 +1846,19 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         .into()
     }),
     ("text-align", |s, _| {
-        match s.text_align {
+        let keyword = match s.text_align {
             TextAlign::Left => "left",
             TextAlign::Right => "right",
             TextAlign::Start => "start",
             TextAlign::End => "end",
             TextAlign::Center => "center",
             TextAlign::Justify => "justify",
+        };
+        match s.text_align_char {
+            None => keyword.into(),
+            Some(c) if s.text_align == TextAlign::Start => string(&c.to_string()),
+            Some(c) => format!("{} {keyword}", string(&c.to_string())),
         }
-        .into()
     }),
     ("text-align-last", |s, _| {
         match s.text_align_last {
@@ -2413,6 +2432,7 @@ mod tests {
             ("font-feature-settings", "normal"),
             ("font-kerning", "auto"),
             ("font-size-adjust", "none"),
+            ("font-synthesis-position", "auto"),
             ("font-synthesis-small-caps", "auto"),
             ("font-synthesis-style", "auto"),
             ("font-synthesis-weight", "auto"),

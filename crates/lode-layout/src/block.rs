@@ -2441,6 +2441,18 @@ fn horizontal(
         && style.size_keywords.width == SizeKeyword::None
     {
         sizes.width = crate::aspect::atomic_width_from_height(style, cbw, cb.height);
+        // CSS Sizing 4 §4.3: on the ratio-dependent axis a non-scrollable
+        // normal-flow block keeps its min-content contribution, capped by
+        // the definite maximum. An explicit minimum wins as usual.
+        if sizes.width.is_some()
+            && matches!(style.min_width, LengthPercentageAuto::Auto)
+            && style.size_keywords.min_width == SizeKeyword::None
+            && !style.overflow_x.is_scrollable()
+            && !style.overflow_y.is_scrollable()
+            && let Some(measure) = intr
+        {
+            sizes.min = Some(measure.min.min(sizes.max.unwrap_or(MAX_COORD)));
+        }
     }
 
     let mut solved = if let Flow::Table { width } = flow {
@@ -2953,9 +2965,21 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         self.blocks_begun.set(self.blocks_begun.get() + 1);
         // Only block-level boxes in normal flow take their width from the style, so only they
         // need the content measure for a keyword (memoized, see `content_intrinsic`).
-        let intr = (self.style_of(b).size_keywords.any()
-            && matches!(flow, Flow::Normal | Flow::Root))
-        .then(|| self.content_intrinsic(b));
+        let st = self.style_of(b);
+        let ratio_min = st.aspect_ratio.is_some()
+            && matches!(st.width, LengthPercentageAuto::Auto)
+            && matches!(st.min_width, LengthPercentageAuto::Auto)
+            && !matches!(st.height, LengthPercentageAuto::Auto)
+            && !st.overflow_x.is_scrollable()
+            && !st.overflow_y.is_scrollable();
+        let intr = if ratio_min && matches!(flow, Flow::Normal) {
+            // The cached width includes the ratio itself. Measure this box
+            // without transfer, retaining normal caching on its descendants.
+            Some(self.measure_intrinsic(b, false))
+        } else {
+            (st.size_keywords.any() && matches!(flow, Flow::Normal | Flow::Root))
+                .then(|| self.content_intrinsic(b))
+        };
         // A replaced block-level box in normal flow takes its width from the replaced sizing
         // rules (CSS 2.2 §10.3.4) and then the margin rules of §10.3.3, which the table flow
         // runs for a decided width (auto margins centre the box).

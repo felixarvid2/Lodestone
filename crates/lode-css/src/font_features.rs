@@ -7,8 +7,8 @@
 //! resolved features join the list too.
 //!
 //! They are inherited. Layout hands [`ComputedStyle::font_features`] to the shaper, which
-//! applies the features to the whole text of a run. A feature the face lacks has no effect, as
-//! in browsers (so `font-variant-position` never synthesizes a superscript or subscript).
+//! applies the features to the whole text of a run. Missing position features fall back to
+//! synthesizing a shifted run when the corresponding synthesis longhand allows it.
 //! `font-size-adjust` scales the used `font-size` (in layout, not here).
 //! `font-variant-emoji: text | emoji` makes layout append VS15 / VS16 to emoji presentation
 //! participating code points before font fallback. The cascade resolves `from-font` before
@@ -521,7 +521,7 @@ impl crate::ComputedStyle {
             FontKerning::None => push(b"kern", false),
         }
         use crate::FontVariantCaps as Caps;
-        match self.font_variant_caps {
+        match self.native_caps.unwrap_or(self.font_variant_caps) {
             Caps::PetiteCaps => push(b"pcap", true),
             Caps::AllPetiteCaps => {
                 push(b"pcap", true);
@@ -529,7 +529,12 @@ impl crate::ComputedStyle {
             }
             Caps::Unicase => push(b"unic", true),
             Caps::TitlingCaps => push(b"titl", true),
-            // These are synthesized by layout.
+            Caps::SmallCaps | Caps::AllSmallCaps if self.native_caps.is_some() => {
+                push(b"smcp", true);
+                if self.native_caps == Some(Caps::AllSmallCaps) {
+                    push(b"c2sc", true);
+                }
+            }
             Caps::Normal | Caps::SmallCaps | Caps::AllSmallCaps => {}
         }
         let l = self.font_variant_ligatures;
@@ -595,4 +600,55 @@ impl crate::ComputedStyle {
         out.extend(self.font_feature_settings.iter().map(|s| (s.tag, s.value)));
         out
     }
+}
+
+impl crate::ComputedStyle {
+    /// Choose a fallback per face. Keep the requested value intact for inheritance and CSSOM.
+    pub(crate) fn resolve_variant_fallbacks(&mut self, fonts: &dyn crate::FontMetricsSource) {
+        use crate::FontVariantCaps::*;
+        let has = |tag: &[u8; 4]| {
+            crate::values::note_font_unit();
+            fonts.has_substitution(self, *tag)
+        };
+        let native = match self.font_variant_caps {
+            PetiteCaps if has(b"pcap") => Some(PetiteCaps),
+            AllPetiteCaps if has(b"pcap") && has(b"c2pc") => Some(AllPetiteCaps),
+            SmallCaps | PetiteCaps if has(b"smcp") => Some(SmallCaps),
+            AllSmallCaps | AllPetiteCaps if has(b"smcp") && has(b"c2sc") => Some(AllSmallCaps),
+            _ => None,
+        };
+        self.native_caps = native;
+    }
+}
+
+#[test]
+fn petite_caps_selects_a_complete_native_pair_before_synthesis() {
+    use crate::{ComputedStyle, FontVariantCaps::*};
+    struct Features(Vec<[u8; 4]>);
+    impl crate::FontMetricsSource for Features {
+        fn has_substitution(&self, _: &ComputedStyle, tag: [u8; 4]) -> bool {
+            self.0.contains(&tag)
+        }
+        fn unit_ratios(
+            &self,
+            _: crate::GenericFamily,
+            _: &[String],
+            _: u16,
+            _: bool,
+        ) -> Option<crate::FontUnitRatios> {
+            None
+        }
+    }
+    let mut s = ComputedStyle {
+        font_variant_caps: AllPetiteCaps,
+        ..ComputedStyle::default()
+    };
+    s.resolve_variant_fallbacks(&Features(vec![*b"pcap", *b"smcp", *b"c2sc"]));
+    assert_eq!(s.native_caps, Some(AllSmallCaps));
+    assert_eq!(s.font_features(), vec![(*b"smcp", 1), (*b"c2sc", 1)]);
+    assert_eq!(s.font_variant_caps, AllPetiteCaps);
+    s.resolve_variant_fallbacks(&Features(vec![*b"pcap", *b"c2pc"]));
+    assert_eq!(s.native_caps, Some(AllPetiteCaps));
+    s.resolve_variant_fallbacks(&Features(vec![*b"pcap"]));
+    assert!(s.native_caps.is_none());
 }

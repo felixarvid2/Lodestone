@@ -964,6 +964,7 @@ fn linear_gradient_default_direction_and_stops() {
     assert_eq!(
         g,
         vec![Gradient {
+            interpolation: None,
             kind: GradientKind::Linear(GradientDirection::Angle(180.0)),
             repeating: false,
             items: vec![stop(RED, None), stop(BLUE, None)],
@@ -1087,7 +1088,7 @@ fn linear_gradient_invalid() {
         "linear-gradient(90deg)",
         "linear-gradient(red 10% 20% 30%, blue)",
         "linear-gradient(red 5, blue)",
-        "linear-gradient(red calc(10% + 5px), blue)",
+        "linear-gradient(red calc(10% + 5deg), blue)",
         "linear-gradient(red, 50%)",
         "linear-gradient(50%, red, blue)",
         "linear-gradient(red, 20%, 30%, blue)",
@@ -1281,7 +1282,7 @@ fn radial_gradient_invalid() {
         "radial-gradient(circle, red 10px 20px 30px, blue)",
         "radial-gradient(circle, 10px, red, blue)",
         "radial-gradient(circle, red, 50%)",
-        "radial-gradient(circle, red calc(1px + 2%), blue)",
+        "radial-gradient(circle, red calc(1px + 2), blue)",
         "radial-gradient(circle, 45deg, red, blue)",
         "repeating-radial-gradient(red)",
         "repeating-radial-gradient(circle farthest, red, blue)",
@@ -4820,11 +4821,11 @@ fn invalid_flex_values_are_dropped() {
     let five = FlexBasis::Size(LengthPercentage::Px(5.0));
     assert_eq!(one("flex-basis: 5px; flex-basis: -5px").flex_basis, five);
     assert_eq!(
-        one("flex-basis: 5px; flex-basis: max-content").flex_basis,
+        one("flex-basis: 5px; flex-basis: max-content(4px)").flex_basis,
         five
     );
     assert_eq!(
-        one("justify-content: center; justify-content: left").justify_content,
+        one("justify-content: center; justify-content: left right").justify_content,
         JustifyContent::Center
     );
     assert_eq!(
@@ -5856,7 +5857,8 @@ fn invalid_grid_templates_are_dropped() {
         "grid-template-columns: repeat(2)",
         "grid-template-columns: repeat(2, )",
         "grid-template-columns: repeat(2, repeat(2, 1px))",
-        "grid-template-columns: fit-content(10px)",
+        "grid-template-columns: fit-content(-10px)",
+        "grid-template-columns: minmax(auto,fit-content(10px))",
         "grid-template-columns: minmax(1fr, 2fr)",
         "grid-template-columns: minmax(1px)",
         "grid-template-columns: minmax(1px, 2px, 3px)",
@@ -7276,8 +7278,8 @@ fn justify_content_for_grids_parses() {
         );
     }
     assert_eq!(
-        one("justify-content: left").justify_content,
-        JustifyContent::Normal
+        one("justify-content: right").justify_content,
+        JustifyContent::Right
     );
 }
 
@@ -8132,11 +8134,18 @@ fn text_align_justify_all_sets_both_text_align_and_last() {
 fn text_align_start_end_and_invalid_values() {
     assert_eq!(one("text-align: start").text_align, TextAlign::Start);
     assert_eq!(one("text-align: end").text_align, TextAlign::End);
-    // Invalid values (including <string> alignment, which is not supported) drop the
+    assert_eq!(one("text-align: '.'").text_align_char, Some('.'));
+    assert_eq!(one("text-align: right ','").text_align, TextAlign::Right);
+    assert_eq!(
+        nested_align("text-align: '.'", "text-align:inherit", "").text_align_char,
+        Some('.')
+    );
+    assert_eq!(one("text-align: '.';text-align:left").text_align_char, None);
+    // Invalid values drop the
     // declaration: the value stays the inherited one.
     for bad in [
-        "text-align: 'x'",
-        "text-align: \"-\"",
+        "text-align: 'xy'",
+        "text-align: ''",
         "text-align: justify-all match-parent",
         "text-align: left right",
         "text-align: justify-last",
@@ -8214,7 +8223,7 @@ fn font_synthesis_invalid_values_are_rejected() {
         "weight weight",
         "none weight",
         "weight none",
-        "position",
+        "position position",
         "small-caps, style",
         "bold",
         "10px",
@@ -10237,6 +10246,105 @@ fn shape_edges_require_distinct_axes_and_absolute_endpoints() {
             ))
             .clip_path,
             None
+        );
+    }
+}
+
+#[test]
+fn font_synthesis_position_is_independent_and_reset_by_the_shorthand() {
+    let s = one("font-synthesis: none; font-synthesis-position: auto");
+    assert!(s.font_synthesis_position);
+    assert!(!s.font_synthesis_small_caps);
+    assert!(!one("font-synthesis: weight small-caps").font_synthesis_position);
+    assert!(one("font-synthesis:none; font-synthesis:position style").font_synthesis_position);
+    assert!(!one("font-synthesis:none; font-synthesis:position position").font_synthesis_position);
+}
+
+#[test]
+fn intrinsic_basis_in_flex_shorthand() {
+    use lode_css::{FlexBasis, SizeKeyword};
+    let st = one("flex: 2 0 fit-content(35px)");
+    assert_eq!(
+        st.flex_basis,
+        FlexBasis::Intrinsic(SizeKeyword::FitContentLp(LengthPercentage::Px(35.0)))
+    );
+    assert_eq!(st.flex_grow, 2.0);
+    assert_eq!(st.flex_shrink, 0.0);
+    assert_eq!(
+        one("flex-basis: max-content").flex_basis,
+        FlexBasis::Intrinsic(SizeKeyword::MaxContent)
+    );
+}
+
+#[test]
+fn css_numeric_and_angle_functions_preserve_types() {
+    use lode_css::TransformFunction;
+    for (expr, expected) in [
+        ("hypot(3px,4px)", 5.0),
+        ("calc(pow(2,3) * sqrt(4) * 1px)", 16.0),
+        ("calc(log(8,2) * exp(0) * 1px)", 3.0),
+        ("calc((sin(30deg) + cos(0turn)) * 20px)", 30.0),
+        ("calc(tan(50grad) * 9px)", 9.0),
+        ("calc(hypot(3,4) * sin(asin(1)) * 2px)", 10.0),
+    ] {
+        assert_eq!(
+            one(&format!("width:{expr}")).width,
+            LengthPercentageAuto::Px(expected),
+            "{expr}"
+        );
+    }
+    for expr in [
+        "atan2(1px,1px)",
+        "calc(atan(1) + acos(1))",
+        "min(45deg,0.5turn)",
+    ] {
+        assert_eq!(
+            one(&format!("transform:rotate({expr})")).transform,
+            vec![TransformFunction::Rotate(45.0)]
+        );
+    }
+    for bad in [
+        "sin(1px)",
+        "hypot(1,2px)",
+        "sqrt(2px)",
+        "pow(1)",
+        "cos(1,2)",
+        "log(1deg)",
+        "atan2(1,2px)",
+    ] {
+        assert_eq!(
+            one(&format!("width:5px;width:calc({bad} * 1px)")).width,
+            LengthPercentageAuto::Px(5.0),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn gradient_methods_hints_and_calculated_stops() {
+    for value in [
+        "linear-gradient(to right in lab, red calc(10% + 5px), calc(50% - 1em), blue)",
+        "conic-gradient(in oklch longer hue, red calc(10deg + 0.1turn), blue)",
+        "radial-gradient(circle, red calc(1px + 2%), blue)",
+        "linear-gradient(color-mix(in srgb, red, blue),black)",
+    ] {
+        assert_eq!(
+            gradients(&format!("background-image:{value}")).len(),
+            1,
+            "{value}"
+        );
+    }
+    for value in [
+        "in bogus",
+        "in lab longer hue",
+        "in srgb in srgb",
+        "to in srgb right",
+    ] {
+        assert!(
+            gradients(&format!(
+                "background-image:linear-gradient({value},red,blue)"
+            ))
+            .is_empty()
         );
     }
 }

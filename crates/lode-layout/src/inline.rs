@@ -12,8 +12,7 @@
 //!   not fit on an empty line is placed alone and overflows. Collapsible spaces
 //!   at the end of a line are removed and do not count towards fitting.
 //! - `text-wrap: balance` and `text-wrap: pretty` (CSS Text 4 §5.5, §5.2) fill the
-//!   block again and keep the re-broken lines (see [`balance_lines`] and
-//!   [`pretty_lines`]); `text-wrap-style: stable` behaves as `auto`.
+//!   block in bounded trials (see [`choose_breaks`]). Stable keeps the forward greedy path.
 //! - Vertical metrics use the half-leading model: every fragment contributes its
 //!   font's ascent and descent plus half the leading of its `line-height`, and so
 //!   does the block's strut.
@@ -261,6 +260,8 @@ fn layout_lines<T: TextSystem>(
             first_strut: first_line.map(|f| vertical_metrics(engine.text, &f.style)),
             first_line,
             probe,
+            measuring: false,
+            last_content_width: 0.,
             cut: None,
             ellipsis: ellipsis.then_some(block_style),
             align: block_style.text_align,
@@ -315,29 +316,15 @@ fn layout_lines<T: TextSystem>(
     if paragraphs.is_empty() {
         return (Vec::new(), InlineStatics::default());
     }
+    let breaks = choose_breaks(&make, &paragraphs, &mut atomics, block_style, width);
     let mut cx = make(atomics, false);
+    cx.cap = breaks.cap;
+    cx.force_break = breaks.force;
     for (i, p) in paragraphs.iter().enumerate() {
         cx.layout_paragraph(p, i, starts_after_break(&paragraphs, i));
     }
-    let last_break = cx.last_break;
     let statics = take_statics(&mut cx);
-    let (lines, balanced) = balance_lines(
-        &make,
-        &paragraphs,
-        std::mem::take(&mut cx.lines),
-        (items, block_style, width),
-    );
-    let (lines, prettied) = pretty_lines(
-        &make,
-        &paragraphs,
-        lines,
-        (items, block_style, width),
-        last_break,
-    );
-    // The static positions follow the re-broken lines when `text-wrap: balance` or `pretty`
-    // re-broke them; otherwise they are those of the layout above (CSS Text 4 §5.5: the styles
-    // only move breaks).
-    (lines, prettied.or(balanced).unwrap_or(statics))
+    (cx.lines, statics)
 }
 
 /// Takes the static positions and containing blocks recorded in `cx` (see [`InlineStatics`]).
@@ -434,125 +421,87 @@ fn probe_first_line<'a, T: TextSystem + 'a>(
     Some((std::mem::take(&mut cx.atomics), Styling::until(end)))
 }
 
-/// `text-wrap: balance` (when it applies, else `lines` unchanged): binary search for the narrowest
-/// line width that keeps the line count of `lines`, laid out at the full `width`. `hi` always holds a width known to give `target` lines
-/// (the full width does), `lo` one that does not (or 0). A trial gives up as soon as it has more
-/// lines than the target, so each costs at most `target + 1` lines of text and the whole search
-/// `BALANCE_STEPS + 1` layouts. Kept out of line: the trial context would otherwise grow the frame
-/// of [`layout_inline`], which is on the recursive path through atomic inlines.
-#[inline(never)]
-fn balance_lines<'a, T: TextSystem + 'a>(
-    make: &impl Fn(Vec<Option<Box<PlacedAtomic>>>, bool) -> InlineContext<'a, T>,
-    paragraphs: &[Paragraph],
-    lines: Vec<LineBox>,
-    (items, block_style, width): (&[InlineItem], &ComputedStyle, f32),
-) -> (Vec<LineBox>, Option<InlineStatics>) {
-    // Only with no atomic inline in the way (they are laid out once and consumed) and a block of
-    // 2 to `MAX_BALANCE_LINES` lines.
-    let balance = block_style.text_wrap_style == lode_css::TextWrapStyle::Balance
-        && block_style.wraps()
-        && block_style.text_align != TextAlign::Justify
-        && block_style.text_align_last != TextAlignLast::Justify
-        && !items.iter().any(|i| matches!(i, InlineItem::Atomic(_)))
-        && (2..=lode_css::MAX_BALANCE_LINES).contains(&lines.len());
-    if !balance {
-        return (lines, None);
-    }
-    let target = lines.len();
-    let (mut lo, mut hi) = (0.0f32, width);
-    let mut best = lines;
-    let mut statics = None;
-    for _ in 0..BALANCE_STEPS {
-        let mid = finite((lo + hi) / 2.0);
-        let mut trial = make(Vec::new(), false);
-        trial.cap = Some(mid);
-        trial.abort_after = target;
-        for (i, p) in paragraphs.iter().enumerate() {
-            trial.layout_paragraph(p, i, starts_after_break(paragraphs, i));
-        }
-        if trial.lines.len() == target {
-            hi = mid;
-            best = std::mem::take(&mut trial.lines);
-            // The markers' positions and the containing blocks of the winning trial: the
-            // out-of-flow boxes follow the balanced lines (CSS Text 4 §5.5).
-            statics = Some(take_statics(&mut trial));
-        } else {
-            lo = mid;
-        }
-    }
-    (best, statics)
+#[derive(Default, Copy, Clone)]
+struct BreakPlan {
+    cap: Option<f32>,
+    force: Option<(usize, usize)>,
 }
 
-/// The width of what is drawn on `line`: the widths of its fragments (in the order they are
-/// drawn in, so the alignment of the line does not change it; atomics excluded, see
-/// [`pretty_lines`]).
-fn line_width_of(line: &LineBox) -> f32 {
-    finite(line.fragments.iter().map(|f| f.width).sum())
-}
-
-/// `text-wrap-style: pretty` (when it applies, else `lines` unchanged): the last line of a block
-/// keeps at least a quarter of the `width`. Moving words from the line before it makes the last
-/// line longer, so a trial breaks that line one break opportunity earlier (`last_break` is the cut
-/// where it starts now); the trials walk back [`PRETTY_STEPS`] opportunities and the first one
-/// that keeps the line count of `lines` and gives a last line of at least a quarter of `width`
-/// that fits it wins. A block of 1 line or more than `MAX_PRETTY_LINES` lines, a `nowrap` block
-/// and a block with atomic inlines (they are laid out once and consumed) are left alone. So is a
-/// last line after a forced break: `last_break` is `None` there, and otherwise no trial that
-/// breaks the paragraphs after the break can lengthen that line. Kept out of line: the trial
-/// context would otherwise grow the frame of [`layout_inline`], which is on the recursive path
-/// through atomic inlines.
+/// Measure breaks without moving, cloning or translating any atomic subtree. Only
+/// the final pass consumes boxes and commits the static positions and inline budget.
 #[inline(never)]
-fn pretty_lines<'a, T: TextSystem + 'a>(
+fn choose_breaks<'a, T: TextSystem + 'a>(
     make: &impl Fn(Vec<Option<Box<PlacedAtomic>>>, bool) -> InlineContext<'a, T>,
     paragraphs: &[Paragraph],
-    lines: Vec<LineBox>,
-    (items, block_style, width): (&[InlineItem], &ComputedStyle, f32),
-    last_break: Option<(usize, usize)>,
-) -> (Vec<LineBox>, Option<InlineStatics>) {
-    // "much shorter" is a quarter of the line width (a last line that is longer does not need
-    // the words, and one that overflows is wider than that).
-    let min = width / 4.0;
-    let last = lines.last().map_or(0.0, line_width_of);
-    let pretty = block_style.text_wrap_style == lode_css::TextWrapStyle::Pretty
-        && block_style.wraps()
-        && !items.iter().any(|i| matches!(i, InlineItem::Atomic(_)))
-        && (2..=lode_css::MAX_PRETTY_LINES).contains(&lines.len())
-        && last < min;
-    let Some((para, cut)) = last_break.filter(|_| pretty) else {
-        return (lines, None);
+    atomics: &mut Vec<Option<Box<PlacedAtomic>>>,
+    style: &ComputedStyle,
+    width: f32,
+) -> BreakPlan {
+    use lode_css::TextWrapStyle::{Balance, Pretty};
+    let mut plan = BreakPlan::default();
+    let limit = match style.text_wrap_style {
+        Balance if style.wraps() => lode_css::MAX_BALANCE_LINES,
+        Pretty if style.wraps() => lode_css::MAX_PRETTY_LINES,
+        _ => return plan,
     };
-    let target = lines.len();
-    let mut best = lines;
-    let mut statics = None;
-    for step in 1..=PRETTY_STEPS {
-        let Some(at) = cut.checked_sub(step) else {
-            break;
-        };
-        let mut trial = make(Vec::new(), false);
-        trial.force_break = Some((para, at));
-        trial.abort_after = target;
+    let mut measure = |plan: BreakPlan, limit: usize| {
+        let mut trial = make(std::mem::take(atomics), false);
+        trial.measuring = true;
+        trial.cap = plan.cap;
+        trial.force_break = plan.force;
+        trial.abort_after = limit;
         for (i, p) in paragraphs.iter().enumerate() {
             trial.layout_paragraph(p, i, starts_after_break(paragraphs, i));
+            if trial.lines.len() > limit {
+                break;
+            }
         }
-        // The trial must break the block the same way (no line added or lost) and end in a last
-        // line of at least a quarter of the width that fits the range there.
-        if trial.lines.len() != target {
-            continue;
-        }
-        let last = match trial.lines.last() {
-            Some(line) => (line_width_of(line), line.rect.width),
-            None => continue,
-        };
-        if last.0 < min || last.0 > last.1 + FIT_EPSILON {
-            continue;
-        }
-        best = std::mem::take(&mut trial.lines);
-        // The markers' positions and the containing blocks of the winning trial: the out-of-flow
-        // boxes follow the re-broken lines (CSS Text 4 §5.5).
-        statics = Some(take_statics(&mut trial));
-        break;
+        *atomics = std::mem::take(&mut trial.atomics);
+        let available = trial.lines.last().map_or(0., |l| l.rect.width);
+        (
+            trial.lines.len(),
+            trial.last_break,
+            trial.last_content_width,
+            available,
+        )
+    };
+    let (target, last_break, last, _) = measure(plan, limit);
+    if !(2..=limit).contains(&target) {
+        return plan;
     }
-    (best, statics)
+    if style.text_wrap_style == Balance {
+        let (mut lo, mut hi) = (0., width);
+        for _ in 0..BALANCE_STEPS {
+            let mid = finite((lo + hi) / 2.);
+            let trial = BreakPlan {
+                cap: Some(mid),
+                force: None,
+            };
+            if measure(trial, target).0 == target {
+                hi = mid;
+                plan = trial;
+            } else {
+                lo = mid;
+            }
+        }
+    } else if let Some((para, cut)) = last_break
+        && last < width / 4.
+    {
+        for step in 1..=PRETTY_STEPS {
+            let Some(at) = cut.checked_sub(step) else {
+                break;
+            };
+            let trial = BreakPlan {
+                cap: None,
+                force: Some((para, at)),
+            };
+            let (count, _, last, available) = measure(trial, target);
+            if count == target && last >= width / 4. && last <= available + FIT_EPSILON {
+                return trial;
+            }
+        }
+    }
+    plan
 }
 
 /// Whether paragraph `index` starts after a forced break: the previous paragraph ended at a
@@ -1168,6 +1117,8 @@ struct InlineContext<'a, T> {
     /// Only the first line is wanted, as far as where it ends (`cut`: the paragraph offset
     /// where it ended): nothing is placed.
     probe: bool,
+    measuring: bool,
+    last_content_width: f32,
     cut: Option<usize>,
     /// The block's style when `text-overflow: ellipsis` is in effect (see [`apply_ellipsis`]).
     ellipsis: Option<&'a ComputedStyle>,
@@ -1709,6 +1660,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         // carried start edges at its start (which `self.open` does not have yet), and their end
         // edges (`clone_end`), which `box-decoration-break: clone` reserves at a soft break.
         let (mut stack, mut clone_end) = self.line_open(&line);
+        let mut opening_discount = None;
         let mut line_width = line.iter().map(|p| p.width).sum::<f32>() + self.clone_start_edges();
         let mut extra: Vec<usize> = Vec::new();
         let mut start = 0;
@@ -1761,27 +1713,46 @@ impl<T: TextSystem> InlineContext<'_, T> {
             // still open, which then get their own end edges.
             let reserve = self.clone_end_edges(&stack, clone_end, &segment, &mut extra);
             let needed = line_width + body + hyphen + reserve;
-            // Do not wrap the last word just because its closing punctuation
-            // crosses the edge. Reuse the cluster checks from alignment. Only
-            // the final segment is inspected, never rescan every partial line.
-            let fits = needed <= avail + FIT_EPSILON
-                || (end == p.text.len()
-                    && !p.forced_end
-                    && !self.rtl
-                    && self.bidi.is_none()
-                    && reserve == 0.0
+            // Only inspect the new segment and cache the first edge. Rescanning a growing
+            // line of small segments would make the breaker quadratic.
+            let hp = self.block.hanging_punctuation;
+            let first = if hp.first
+                && self.lines.is_empty()
+                && !line.is_empty()
+                && self.clone_start_edges() == 0.0
+            {
+                *opening_discount.get_or_insert_with(|| {
+                    hanging_widths(
+                        lode_css::HangingPunctuation {
+                            first: true,
+                            ..Default::default()
+                        },
+                        &p.text,
+                        &line,
+                        true,
+                        false,
+                        false,
+                        self.base_level(),
+                    )
+                    .0
+                })
+            } else {
+                0.0
+            };
+            let available = avail + FIT_EPSILON + first;
+            let fits = needed <= available
+                || (reserve == 0.0
                     && hyphen == 0.0
-                    && self.block.hanging_punctuation.last
                     && needed
-                        <= avail
-                            + FIT_EPSILON
+                        <= available
                             + hanging_widths(
-                                self.block.hanging_punctuation,
+                                hp,
                                 &p.text,
                                 &segment,
                                 false,
+                                end == p.text.len() || mandatory,
                                 true,
-                                true,
+                                self.base_level(),
                             )
                             .1);
             if !line.is_empty() && !all_hang && !fits {
@@ -2402,7 +2373,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         before_fragment: usize,
         first: bool,
     ) -> Option<InlineBoxFragment> {
-        if self.probe || self.box_budget.get() == 0 {
+        if self.probe || self.measuring || self.box_budget.get() == 0 {
             return None;
         }
         let o = self.open_item(open)?;
@@ -2856,7 +2827,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             }
         }
         // `hanging-punctuation`: characters at the line's edges that stick out of the line box.
-        let (hang_start, hang_end) = if line_bidi || self.rtl || hanging > 0.0 {
+        let (hang_start, hang_end) = if hanging > 0.0 {
             (0.0, 0.0)
         } else {
             let used = pieces.iter().map(|p| p.width).sum::<f32>() + clone_start + clone_end;
@@ -2867,6 +2838,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 self.lines.is_empty(),
                 !carry,
                 used > avail + FIT_EPSILON,
+                self.base_level(),
             )
         };
         let hang_out = finite(hang_start + hang_end);
@@ -2959,6 +2931,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let content_width = non_negative(finite(
             runs.iter().map(|r| r.3).sum::<f32>() + clone_start + clone_end - hanging - hang_out,
         ));
+        self.last_content_width = content_width;
         let slack = non_negative(avail - content_width);
         let shift = match align {
             // A justified line is already full; one that could not be stretches from the start.
@@ -2979,7 +2952,12 @@ impl<T: TextSystem> InlineContext<'_, T> {
         // Preserved spaces hanging at the end of a right-to-left line are at its left (L1 gives
         // them the paragraph level): they stick out past the start of the content.
         let hang_left = if self.rtl { hanging } else { 0.0 };
-        let mut pen = finite(line_x + shift - hang_left - hang_start);
+        let punctuation_left = if self.base_level() % 2 == 1 {
+            hang_end
+        } else {
+            hang_start
+        };
+        let mut pen = finite(line_x + shift - hang_left - punctuation_left);
         // Elements continuing from an earlier line add their start edge here
         // (`box-decoration-break: clone`; elements opened on this line get theirs from their
         // `Open` edge).
@@ -3140,6 +3118,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 if self.probe {
                     continue;
                 }
+                if self.measuring {
+                    pen = finite(pen + width);
+                    continue;
+                }
                 if let Some(mut placed) = self.atomics.get_mut(item).and_then(Option::take) {
                     let (mut dx, mut dy) = rel.last().copied().unwrap_or((0.0, 0.0));
                     if placed.layout.style.position == lode_css::Position::Relative {
@@ -3167,6 +3149,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 cap_fragments.push(fragments.len());
                 cap_item = Some(item);
             }
+            let base = finite(
+                base + crate::text_system::position_shift(self.text, f.font, style).unwrap_or(0.),
+            );
             let ink_size = if small {
                 f.size * SMALL_CAPS_SCALE
             } else {
@@ -3426,7 +3411,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 text: self.text,
                 style,
                 rtl: self.rtl,
-                force: false,
+                forced_marker: None,
                 fallback: self.items.iter().find_map(|i| match i {
                     InlineItem::Text { node, .. } => Some(*node),
                     _ => None,
@@ -4297,16 +4282,8 @@ fn char_advance(p: &Piece, at: usize, len: usize) -> Option<f32> {
     (any && width.is_finite() && width > 0.0).then_some(width)
 }
 
-/// The widths that `hanging-punctuation` takes out of a left-to-right line made of `pieces`:
-/// `(start, end)`, in px. A character hangs only when its glyphs sit directly at that edge of
-/// the line (nothing with width, such as an inline element's padding, between). `first_line`
-/// and `last_line` tell which lines the `first` and `last` values apply to; `overflows` is
-/// whether the line is wider than its box, which is when `allow-end` hangs a stop or comma.
-///
-/// Only the final segment of a left-to-right paragraph discounts a closing character
-/// during line fitting. The `first` and `last` keywords
-/// apply to the first and last line of the block, not of each element; right-to-left and bidi
-/// lines hang nothing.
+/// Logical start and end discounts. A character at the paragraph level stays on the
+/// visual edge under bidi reordering. Interior isolates and inline borders block hanging.
 fn hanging_widths(
     hp: lode_css::HangingPunctuation,
     para: &str,
@@ -4314,6 +4291,7 @@ fn hanging_widths(
     first_line: bool,
     last_line: bool,
     overflows: bool,
+    base: u8,
 ) -> (f32, f32) {
     use lode_css::HangingEnd;
     if !hp.first && !hp.last && hp.end == HangingEnd::None {
@@ -4327,7 +4305,7 @@ fn hanging_widths(
         if let Some(p) = lead
             && p.edge == Edge::None
             && !p.hang
-            && p.level == 0
+            && p.level == base
             && let Some(c) = p.text.get(para).chars().next()
             && is_opening_punctuation(c)
         {
@@ -4339,11 +4317,11 @@ fn hanging_widths(
         let tail = pieces
             .iter()
             .rev()
-            .find(|p| p.edge == Edge::None || p.width != 0.0);
+            .find(|p| !p.hang && (p.edge == Edge::None || p.width != 0.0));
         if let Some(p) = tail
             && p.edge == Edge::None
             && !p.hang
-            && p.level == 0
+            && p.level == base
             && let text = p.text.get(para)
             && let Some(c) = text.chars().next_back()
         {

@@ -613,3 +613,48 @@ fn percentage_minus_length_tile_tracks_the_positioning_area() {
     assert_near(&mixed, 2, 12, px(&mixed, 42, 12), 1);
     assert!(px(&mixed, 2, 12)[1] < 20);
 }
+
+#[test]
+fn explicit_gradient_spaces_are_sampled_in_paint() {
+    for (gradient, x, y) in [
+        (
+            "linear-gradient(to right in srgb-linear, black, white)",
+            50,
+            50,
+        ),
+        (
+            "radial-gradient(in srgb-linear circle 50px, black, white)",
+            75,
+            50,
+        ),
+        ("conic-gradient(in srgb-linear, black, white)", 50, 90),
+        (
+            "repeating-linear-gradient(in srgb-linear to right, black 0px, white 50px)",
+            75,
+            50,
+        ),
+    ] {
+        let f = render(
+            &format!(
+                "<style>body{{margin:0;height:101px;background:{gradient}}}</style><body></body>"
+            ),
+            101,
+            101,
+        );
+        assert!(
+            near(px(&f, x, y), [188, 188, 188, 255], 5),
+            "{gradient}: {:?}",
+            px(&f, x, y)
+        );
+    }
+    let f = render(
+        "<style>body{margin:0;height:101px;background:linear-gradient(to right in hsl longer hue,red,blue)}</style><body></body>",
+        101,
+        101,
+    );
+    assert!(
+        near(px(&f, 50, 50), [0, 255, 0, 255], 5),
+        "{:?}",
+        px(&f, 50, 50)
+    );
+}

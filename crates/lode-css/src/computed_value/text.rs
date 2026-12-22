@@ -178,6 +178,9 @@ pub(super) fn synthesis(s: &ComputedStyle) -> String {
     if s.font_synthesis_small_caps {
         values.push("small-caps")
     }
+    if s.font_synthesis_position {
+        values.push("position")
+    }
     if values.is_empty() {
         "none".into()
     } else {

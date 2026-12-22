@@ -1044,6 +1044,21 @@ impl FontContext {
         }
         self.faces.get(self.face_index(font)).map(FaceRef::Bundled)
     }
+    /// The OpenType feature records are sorted by tag. Binary search keeps even a large
+    /// downloaded GSUB table logarithmic per query. Malformed or absent tables give no match.
+    pub fn has_substitution(&self, font: FontId, tag: [u8; 4]) -> bool {
+        use skrifa::raw::TableProvider;
+        let Some(face) = self.face(font) else {
+            return false;
+        };
+        let Ok(features) = face.font.tables().gsub().and_then(|g| g.feature_list()) else {
+            return false;
+        };
+        features
+            .feature_records()
+            .binary_search_by_key(&skrifa::Tag::new(&tag), |record| record.feature_tag())
+            .is_ok()
+    }
 
     /// The regular face a synthetic bold id is made from.
     fn synthetic_base(&self, font: FontId) -> Option<usize> {
