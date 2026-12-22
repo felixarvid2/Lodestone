@@ -1055,8 +1055,8 @@ Networking, the JavaScript foundation, Ferrite integration and public API breaks
   `text-wrap-mode`. Tests for each keyword's collapsing and the shorthand in declaration order.
   Done: `WhiteSpaceCollapse` longhand (inherited); `white-space` is a shorthand of
   `white-space-collapse` and `text-wrap-mode` (legacy keywords or either order); layout reads
-  the longhands, `preserve-spaces` turns segment breaks into spaces. `white-space-trim` is not
-  supported.
+  the longhands, `preserve-spaces` turns segment breaks into spaces. `white-space-trim` is
+  supported now (see below).
 - [x] Missing `@media` features: `color`, `color-index`, `monochrome`, `color-gamut`,
   `prefers-contrast`, `forced-colors`, `inverted-colors`, `dynamic-range` and `resolution` (with
   `dpi`, `dpcm`, `dppx`, `x`, using the view's device pixel ratio), whichever are not supported
@@ -5449,9 +5449,21 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   cut, marker fragments are hit-testable, and computed values serialize. Tests in
   `lode-css/tests/css.rs`, `lode-layout` `text_overflow`, `lodestone/tests/text_overflow.rs`
   (pixels and hit testing) and `lode-fuzz` regressions.
-- [ ] `white-space-trim`
+- [x] `white-space-trim`
   `none | discard-before || discard-after || discard-inner` (CSS Text 4 §4.1.3): parse, cascade,
   serialize and trim collapsible spaces in line layout and intrinsic widths; tests for each flag.
+  Done: `WhiteSpaceTrim` (`discard_before`, `discard_after`, `discard_inner`, not inherited),
+  parsed in canonical keyword order and included in the `white-space` shorthand (which sets and
+  resets it); layout trims the source ranges before Phase I collapsing in line layout and
+  intrinsic widths: `discard-before`/`discard-after` trim collapsible white space at inline
+  elements and inline-block block containers (not inline-flex or replaced boxes, across empty
+  inline boxes and enclosing inline edges), `discard-inner` trims all white space at an inline
+  element's start and end and, for a block container, up to and including the last segment break
+  before the first content and from the first segment break after the last content. Tests in
+  `lode-css/tests/text_wrap.rs`, `lode-layout` `white_space_trim` and
+  `lodestone/tests/white_space_trim.rs` (pixels); a robustness test covers malformed values.
+  Not done: trimming across block-level box edges and nested block containers (Phase I already
+  removes collapsible spaces at line ends there).
 - [ ] Float drop caps on `::first-letter`
   `float: left | right` in a `::first-letter` rule floats the first letter of its block container,
   shortening the following lines and growing the block; computed style, layout and Ahem pixel

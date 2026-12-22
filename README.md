@@ -314,7 +314,10 @@ and highlighting does not change it.
   Image markers use a one-em box. `line-clamp: auto` and the block-ellipsis forms of
   `line-clamp` are not supported (`text-wrap: balance` handles blocks of up to 6 lines and
   `text-wrap: pretty` the last line of blocks of up to 16 lines; `text-wrap: stable` lays out as
-  `auto`).
+  `auto`). `white-space-trim` (`none | discard-before || discard-after || discard-inner`, also in
+  the `white-space` shorthand) trims collapsible white space at inline elements and inline-block
+  boxes and, with `discard-inner`, all white space (across segment breaks) at a block container's
+  start and end, in line layout and intrinsic widths.
 - Fonts: the bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono), Liberation Sans,
   Open Sans and a fixed Noto Sans for `system-ui` (regular and bold), plus opt-in system fonts
   (`EngineConfig::system_fonts`, `lode-shell --system-fonts`; named `font-family` entries only, no

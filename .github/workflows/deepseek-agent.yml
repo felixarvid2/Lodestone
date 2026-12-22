@@ -139,6 +139,12 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
+      # The same system packages as ci.yml's test job: checks.sh runs `cargo test --workspace`,
+      # whose lode-gpu tests need a software Vulkan driver and whose window tests need Xvfb.
+      - name: Install the system packages the tests need
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends mesa-vulkan-drivers xvfb libxkbcommon-x11-0
       - name: Install the toolchain and Claude Code
         run: |
           rustup show
@@ -487,6 +493,12 @@ jobs:
           tool: cargo-deny
       - name: Install the toolchain
         run: rustup show
+      # The same system packages as ci.yml's test job: checks.sh runs `cargo test --workspace`,
+      # whose lode-gpu tests need a software Vulkan driver and whose window tests need Xvfb.
+      - name: Install the system packages the tests need
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends mesa-vulkan-drivers xvfb libxkbcommon-x11-0
       - name: Check the fixed change
         env:
           BASE_SHA: ${{ needs.base.outputs.sha }}

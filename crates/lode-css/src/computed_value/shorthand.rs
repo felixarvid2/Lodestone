@@ -101,6 +101,20 @@ fn variant(s: &ComputedStyle) -> String {
 fn white_space(s: &ComputedStyle) -> String {
     let collapse = get(s, "white-space-collapse");
     let mode = get(s, "text-wrap-mode");
+    let trim = get(s, "white-space-trim");
+    if trim != "none" {
+        // The legacy single keywords reset `white-space-trim`, so the combined value uses
+        // the components (omitting the initial ones).
+        let mut parts = Vec::new();
+        if collapse != "collapse" {
+            parts.push(collapse);
+        }
+        if mode != "wrap" {
+            parts.push(mode);
+        }
+        parts.push(trim);
+        return parts.join(" ");
+    }
     match (collapse.as_str(), mode.as_str()) {
         ("collapse", "wrap") => "normal".into(),
         ("collapse", "nowrap") => "nowrap".into(),

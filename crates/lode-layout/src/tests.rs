@@ -12112,3 +12112,327 @@ mod text_box {
         assert!(approx(get(&tree, item).dimensions.content.height, 19.2));
     }
 }
+
+// ---------------------------------------------------------------- white-space-trim
+
+fn ws_trim(before: bool, after: bool, inner: bool) -> lode_css::WhiteSpaceTrim {
+    lode_css::WhiteSpaceTrim {
+        discard_before: before,
+        discard_after: after,
+        discard_inner: inner,
+    }
+}
+
+fn trim_style(trim: lode_css::WhiteSpaceTrim) -> ComputedStyle {
+    ComputedStyle {
+        white_space_trim: trim,
+        ..inline()
+    }
+}
+
+fn trim_block(width: f32, trim: lode_css::WhiteSpaceTrim) -> ComputedStyle {
+    ComputedStyle {
+        width: LPA::Px(width),
+        white_space_trim: trim,
+        ..block()
+    }
+}
+
+fn pre_block(width: f32, trim: lode_css::WhiteSpaceTrim) -> ComputedStyle {
+    ComputedStyle {
+        white_space_collapse: WhiteSpace::Pre.collapse(),
+        text_wrap_mode: lode_css::TextWrapMode::Nowrap,
+        white_space_trim: trim,
+        ..trim_block(width, trim)
+    }
+}
+
+#[test]
+fn white_space_trim_discard_before_and_after_trim_collapsible_spaces() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let before = d.el(body, "p", text_block(400.0, |_| {}));
+    d.text(before, "a ");
+    let s = d.el(before, "span", trim_style(ws_trim(true, false, false)));
+    d.text(s, "b");
+    let after = d.el(body, "p", text_block(400.0, |_| {}));
+    let s = d.el(after, "span", trim_style(ws_trim(false, true, false)));
+    d.text(s, "a");
+    d.text(after, " b");
+    // `discard-after` on an inner box discards the space after an enclosing box too.
+    let nested = d.el(body, "p", text_block(400.0, |_| {}));
+    d.text(nested, "p");
+    let outer = d.el(nested, "span", inline());
+    let inner = d.el(outer, "b", trim_style(ws_trim(false, true, false)));
+    d.text(inner, "q");
+    d.text(nested, " r");
+    let t = d.layout();
+    for p in [before, after, nested] {
+        assert_eq!(
+            line_texts(get(&t, p)).join(""),
+            ["ab", "ab", "pqr"][[before, after, nested]
+                .iter()
+                .position(|&n| n == p)
+                .unwrap()]
+        );
+    }
+    let width = |n| {
+        get(&t, n).lines[0]
+            .fragments
+            .iter()
+            .map(|f| f.width)
+            .sum::<f32>()
+    };
+    assert_eq!(width(before), 16.0);
+    assert_eq!(width(nested), 24.0);
+}
+
+#[test]
+fn white_space_trim_discard_inner_trims_the_element_and_keeps_outside_spaces() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", text_block(400.0, |_| {}));
+    d.text(p, "g ");
+    let only = d.el(p, "span", trim_style(ws_trim(false, false, true)));
+    d.text(only, " ");
+    d.text(p, "h");
+    // Nested inline elements: the outer `discard-inner` trims whitespace inside a nested
+    // whitespace-only box and around the content.
+    let q = d.el(body, "p", text_block(400.0, |_| {}));
+    d.text(q, "[");
+    let outer = d.el(q, "span", trim_style(ws_trim(false, false, true)));
+    let inner = d.el(outer, "span", trim_style(ws_trim(false, false, true)));
+    d.text(inner, " ");
+    d.text(outer, " k ");
+    d.text(q, "]");
+    // A transparent nested box is crossed by the outer `discard-inner`.
+    let r = d.el(body, "p", text_block(400.0, |_| {}));
+    d.text(r, "m");
+    let s = d.el(r, "span", trim_style(ws_trim(false, false, true)));
+    let b = d.el(s, "b", inline());
+    d.text(b, " n ");
+    d.text(r, "o");
+    let t = d.layout();
+    assert_eq!(line_texts(get(&t, p)), ["g h"]);
+    assert_eq!(line_texts(get(&t, q)), ["[k]"]);
+    assert_eq!(line_texts(get(&t, r)), ["mno"]);
+}
+
+#[test]
+fn white_space_trim_preserved_spaces_only_trim_for_discard_inner() {
+    // `discard-before` and `discard-after` leave preserved spaces.
+    let build = |trim: lode_css::WhiteSpaceTrim| {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", pre_block(400.0, lode_css::WhiteSpaceTrim::NONE));
+        d.text(p, "a ");
+        let s = d.el(
+            p,
+            "span",
+            ComputedStyle {
+                white_space_collapse: WhiteSpace::Pre.collapse(),
+                text_wrap_mode: lode_css::TextWrapMode::Nowrap,
+                ..trim_style(trim)
+            },
+        );
+        d.text(s, "b");
+        d.text(p, " c");
+        let t = d.layout();
+        line_texts(get(&t, p)).join("\n")
+    };
+    assert_eq!(build(ws_trim(true, false, false)), "a b c");
+    assert_eq!(build(ws_trim(false, true, false)), "a b c");
+    // An inline `discard-inner` discards all whitespace at its start and end, preserved
+    // segment breaks included.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", pre_block(400.0, lode_css::WhiteSpaceTrim::NONE));
+    d.text(p, "[");
+    let s = d.el(
+        p,
+        "span",
+        ComputedStyle {
+            white_space_collapse: WhiteSpace::Pre.collapse(),
+            text_wrap_mode: lode_css::TextWrapMode::Nowrap,
+            ..trim_style(ws_trim(false, false, true))
+        },
+    );
+    d.text(s, "\n\n  b\n  c\n\n");
+    d.text(p, "]");
+    let t = d.layout();
+    assert_eq!(line_texts(get(&t, p)), ["[b", "  c]"]);
+    // A collapsible space before an element whose own `white-space` is `pre` is trimmed.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", text_block(400.0, |_| {}));
+    d.text(p, "a ");
+    let s = d.el(
+        p,
+        "span",
+        ComputedStyle {
+            white_space_collapse: WhiteSpace::Pre.collapse(),
+            text_wrap_mode: lode_css::TextWrapMode::Nowrap,
+            ..trim_style(ws_trim(true, false, false))
+        },
+    );
+    d.text(s, "b");
+    d.text(p, "c");
+    let t = d.layout();
+    assert_eq!(line_texts(get(&t, p)), ["abc"]);
+}
+
+#[test]
+fn white_space_trim_block_container_discard_inner_uses_segment_breaks() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", pre_block(400.0, ws_trim(false, false, true)));
+    d.text(p, "\n\n  some\npreformatted\n\n  text\n\n");
+    // No segment break at an edge: nothing is discarded.
+    let q = d.el(body, "p", pre_block(400.0, ws_trim(false, false, true)));
+    d.text(q, "  some text  ");
+    // Trailing spaces before the first segment break stay.
+    let r = d.el(body, "p", pre_block(400.0, ws_trim(false, false, true)));
+    d.text(r, "  some text  \t\n  \t\n");
+    // Only whitespace with segment breaks: everything is discarded.
+    let s = d.el(body, "p", pre_block(400.0, ws_trim(false, false, true)));
+    d.text(s, "\n   \n");
+    let t = d.layout();
+    assert_eq!(
+        line_texts(get(&t, p)),
+        ["  some", "preformatted", "", "  text"]
+    );
+    assert_eq!(line_texts(get(&t, q)), ["  some text  "]);
+    assert_eq!(line_texts(get(&t, r)), ["  some text  \t"]);
+    assert!(get(&t, s).lines.is_empty());
+}
+
+#[test]
+fn white_space_trim_stops_at_atomic_inlines_and_affects_intrinsic_widths() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", text_block(400.0, |_| {}));
+    d.text(p, "a ");
+    let atom = d.el(p, "span", ib_with(|s| s.width = LPA::Px(8.0)));
+    d.text(atom, "");
+    d.text(p, " ");
+    let s = d.el(p, "span", trim_style(ws_trim(true, false, false)));
+    d.text(s, "b");
+    d.text(p, "c");
+    let t = d.layout();
+    let line = &get(&t, p).lines[0];
+    // The space before the atomic inline is kept; the one after it before the
+    // `discard-before` box is discarded.
+    assert_eq!(
+        line.fragments
+            .iter()
+            .map(|f| f.text.as_ref())
+            .collect::<Vec<_>>(),
+        ["a ", "b", "c"]
+    );
+    assert_eq!(line.atomics.len(), 1);
+    assert_eq!(
+        line.fragments.iter().map(|f| f.width).collect::<Vec<_>>(),
+        [16.0, 8.0, 8.0]
+    );
+    // Max-content and min-content widths merge the words when the space is discarded.
+    let intrinsic = |trim: lode_css::WhiteSpaceTrim, avail: f32| {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = para(&mut d, body, Some(avail));
+        let box_ = d.el(p, "span", ib());
+        d.text(box_, "X ");
+        let s = d.el(box_, "span", trim_style(trim));
+        d.text(s, "YYYY");
+        let t = d.layout();
+        get_any(&t, box_).dimensions.content.width
+    };
+    // Max-content: "X YYYY" is 48px; "XYYYY" is 40px.
+    assert_eq!(intrinsic(lode_css::WhiteSpaceTrim::NONE, 800.0), 48.0);
+    assert_eq!(intrinsic(ws_trim(true, false, false), 800.0), 40.0);
+    // Min-content: "X YYYY" breaks at the space (widest word 32px); "XYYYY" is one word (40px).
+    assert_eq!(intrinsic(lode_css::WhiteSpaceTrim::NONE, 4.0), 32.0);
+    assert_eq!(intrinsic(ws_trim(true, false, false), 4.0), 40.0);
+    // `discard-after` at the end merges the same way.
+    let intrinsic_after = |trim: lode_css::WhiteSpaceTrim, avail: f32| {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = para(&mut d, body, Some(avail));
+        let box_ = d.el(p, "span", ib());
+        let s = d.el(box_, "span", trim_style(trim));
+        d.text(s, "YYYY");
+        d.text(box_, " X");
+        let t = d.layout();
+        get_any(&t, box_).dimensions.content.width
+    };
+    assert_eq!(intrinsic_after(lode_css::WhiteSpaceTrim::NONE, 800.0), 48.0);
+    assert_eq!(intrinsic_after(ws_trim(false, true, false), 800.0), 40.0);
+    assert_eq!(intrinsic_after(lode_css::WhiteSpaceTrim::NONE, 4.0), 32.0);
+    assert_eq!(intrinsic_after(ws_trim(false, true, false), 4.0), 40.0);
+}
+
+#[test]
+fn white_space_trim_applies_to_inline_block_atomics_only() {
+    let build = |atom: ComputedStyle, space_before: bool, space_after: bool| {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", text_block(400.0, |_| {}));
+        if space_before {
+            d.text(p, "a ");
+        } else {
+            d.text(p, "a");
+        }
+        let b = d.el(p, "span", atom);
+        d.text(b, "b");
+        if space_after {
+            d.text(p, " c");
+        } else {
+            d.text(p, "c");
+        }
+        let t = d.layout();
+        line_texts(get(&t, p)).into_iter().collect::<String>()
+    };
+    let ib_trim = |trim| ComputedStyle {
+        white_space_trim: trim,
+        ..ib()
+    };
+    assert_eq!(
+        build(ib_trim(ws_trim(true, false, false)), true, false),
+        "ac"
+    );
+    assert_eq!(
+        build(ib_trim(ws_trim(false, true, false)), false, true),
+        "ac"
+    );
+    assert_eq!(build(ib_trim(ws_trim(true, true, false)), true, true), "ac");
+    // Inline-flex is not a block container.
+    let flex_trim = ComputedStyle {
+        display: Display::InlineFlex,
+        white_space_trim: ws_trim(true, false, false),
+        ..inline()
+    };
+    assert_eq!(build(flex_trim, true, false), "a c");
+    // A replaced inline-block image is not a block container either.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", text_block(400.0, |_| {}));
+    d.text(p, "a ");
+    let img = d.el(
+        p,
+        "img",
+        ComputedStyle {
+            display: Display::InlineBlock,
+            width: LPA::Px(8.0),
+            height: LPA::Px(8.0),
+            white_space_trim: ws_trim(true, false, false),
+            ..inline()
+        },
+    );
+    d.text(p, "c");
+    let t = d.layout();
+    assert_eq!(
+        get(&t, p).lines[0].fragments[0].width,
+        16.0,
+        "space before a replaced inline-block is kept"
+    );
+    assert!(find_any(get(&t, p), img).is_some());
+}
