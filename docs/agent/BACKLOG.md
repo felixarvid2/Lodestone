@@ -5417,10 +5417,14 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   Both are parsed and computed but unused. `accent-color` colours checkbox and radio marks, the
   `range` track and thumb and the `progress` fill (disabled controls stay grey, `meter` keeps its
   own colours); `caret-color` colours the caret, `auto` using the text colour. Pixel tests.
-- [ ] `appearance: none` on form controls
+- [x] `appearance: none` on form controls
   Parsed and computed but unused. `none` removes the marks the engine draws for checkboxes, radio
   buttons, `range`, `progress`, `meter` and the `select` arrow so only the author's background,
   border and content show; `auto` and the compat keywords keep them. Pixel tests for each control.
+  Done: the UA sheet sets `appearance: auto` on `input`, `textarea`, `select`, `button`,
+  `progress` and `meter`; `appearance: none` removes the checkbox, radio, range, progress and
+  meter marks and the select arrow in paint (the colour input's swatch is its value and stays);
+  6 pixel tests in `form_appearance.rs` and a UA computed test in `lode-css`.
 - [ ] `text-overflow` two-value syntax and `<string>` values
   `[ clip | ellipsis | <string> ]{1,2}` (CSS Overflow 3 §5.1), painted at both inline ends with a
   bounded string length; computed values, layout, hit testing and pixel tests.

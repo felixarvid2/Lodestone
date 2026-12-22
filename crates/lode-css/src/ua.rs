@@ -101,7 +101,7 @@ small { font-size: smaller }
    boxes that do not inherit the font; their size comes from `size` / `cols` / `rows` (see the
    presentational hints) and from their content. */
 input, textarea, select, button {
-  display: inline-block; box-sizing: content-box; margin: 0em;
+  display: inline-block; box-sizing: content-box; margin: 0em; appearance: auto;
   font: 13.333px sans-serif; color: #000; text-align: start; text-indent: 0;
   text-transform: none; letter-spacing: normal; word-spacing: normal; text-shadow: none;
   cursor: text
@@ -141,7 +141,8 @@ input[type=file i] {
 }
 progress, meter {
   display: inline-block; box-sizing: content-box; width: 10em; height: 1em; margin: 0;
-  padding: 0; border: 0 none; background: none; vertical-align: -0.2em; cursor: default
+  padding: 0; border: 0 none; background: none; appearance: auto; vertical-align: -0.2em;
+  cursor: default
 }
 /* `iframe` (HTML §15.4.1): a replaced box of 300 x 150 px (lode-layout `replaced`) with an inset
    border; the nested document is painted by lodestone `frames`. */
