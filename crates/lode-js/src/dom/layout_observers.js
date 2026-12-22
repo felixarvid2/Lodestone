@@ -47,7 +47,7 @@
             });
             return;
         }
-        if (targets >= 256 || (!size(s.nodes) && size(active) >= 64)) quota();
+        if (targets >= 4096 || (!size(s.nodes) && size(active) >= 1024)) quota();
         put(s.nodes, node, {__proto__:null,box, last: null});
         put(active, obj, s);
         ++targets;

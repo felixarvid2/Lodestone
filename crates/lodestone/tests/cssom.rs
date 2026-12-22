@@ -604,7 +604,7 @@ fn explicit_intersection_root_and_observer_limits() {
           for(const opts of [{threshold:-1},{rootMargin:'1em'},{root:{}}]){
              try { new IntersectionObserver(()=>{},opts); }catch(e){console.log(e.name)}
           }
-          try { for(let i=0;i<65;i++)new ResizeObserver(()=>{}).observe(target); }catch(e){console.log(e.name)}"#
+          try { for(let i=0;i<1025;i++)new ResizeObserver(()=>{}).observe(target); }catch(e){console.log(e.name)}"#
             ),
             [
                 "RangeError",
@@ -624,11 +624,14 @@ fn observer_target_quota_recovers_after_disconnect() {
             run(
                 &mut v,
                 r#"let a=new ResizeObserver(()=>{});let b=new IntersectionObserver(()=>{});
-            for(let i=0;i<256;i++)a.observe(document.createElement('span'));
+            for(let i=0;i<4096;i++)a.observe(document.createElement('span'));
             try{b.observe(port)}catch(e){console.log(e.name)}
-            a.disconnect();b.observe(port);b.disconnect();console.log('done')"#
+            a.disconnect();b.observe(port);b.disconnect();
+            const all=[];try{for(;;){const o=new ResizeObserver(()=>{});o.observe(port);all.push(o)}}
+            catch(e){console.log(all.length,e.name)}
+            all.pop().disconnect();b.observe(port);console.log('done')"#
             ),
-            ["QuotaExceededError", "done"]
+            ["QuotaExceededError", "1024 QuotaExceededError", "done"]
         );
     })
 }
