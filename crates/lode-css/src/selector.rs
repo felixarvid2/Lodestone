@@ -2456,89 +2456,143 @@ impl Need {
     }
 }
 
-/// Positions of every element among its element siblings, computed once per style
-/// computation: 1-based `[from start, from end, of its type from start, of its type from end]`.
-/// Elements outside the indexed tree have all zeros, which matches no structural test.
-#[derive(Debug, Default)]
+/// Positions of the elements among their element siblings: 1-based `[from start, from end, of its
+/// type from start, of its type from end]`. Found for all children of a parent when one of them is
+/// first asked for, and kept, so that selectors that ask often cost no more than a walk over the
+/// tree. Elements outside the indexed tree have all zeros, which matches no structural test.
+#[derive(Debug)]
 pub(crate) struct SiblingIndex {
-    entries: Vec<[u32; 4]>,
-    // Precompute this during the same walk so repeated :empty tests never
-    // rescan a long sequence of comments or zero-length text nodes.
-    empty: Vec<bool>,
+    /// The root of the indexed tree.
+    top: NodeId,
+    entries: std::cell::RefCell<Vec<[u32; 4]>>,
+    /// Whether a node has no element and no text in it (0: not asked yet, 1: no, 2: yes). Kept so
+    /// repeated `:empty` tests never rescan a long sequence of comments or zero-length text nodes.
+    empty: std::cell::RefCell<Vec<u8>>,
+    /// Whether a node is in the indexed tree, as `empty`.
+    inside: std::cell::RefCell<Vec<u8>>,
 }
 
 impl SiblingIndex {
-    /// Cost: `O(n)` plus a sort of each parent's element children by tag name.
+    /// Cost of all answers together: `O(n)` plus a sort of each parent's element children by tag
+    /// name.
     pub(crate) fn build(doc: &Document) -> Self {
         Self::build_under(doc, doc.root())
     }
 
     /// [`SiblingIndex::build`] for the tree below `top` (inclusive): the root of a detached
     /// tree, for selector queries on nodes that are not in the document. Nodes outside that
-    /// tree keep all-zero entries.
+    /// tree have all-zero entries.
     pub(crate) fn build_under(doc: &Document, top: NodeId) -> Self {
-        let mut entries = vec![[0u32; 4]; doc.len()];
-        let mut empty = vec![false; doc.len()];
-        let mut kids: Vec<(NodeId, &str)> = Vec::new();
-        let mut order: Vec<usize> = Vec::new();
-        for parent in doc.descendants(top) {
-            kids.clear();
-            let mut has_text = false;
-            for c in doc.children(parent) {
-                if let Some(d) = doc.element(c) {
-                    kids.push((c, d.name.as_str()));
-                } else if matches!(doc.node(c).data(), lode_dom::NodeData::Text(t) if !t.is_empty())
-                {
-                    has_text = true;
-                }
-            }
-            // Text-only and empty nodes need no sibling positions or sort.
-            if kids.is_empty() {
-                empty[parent.index()] = !has_text;
-                continue;
-            }
-            let n = kids.len();
-            let total = u32::try_from(n).unwrap_or(u32::MAX);
-            for (i, (node, _)) in kids.iter().enumerate() {
-                let pos = u32::try_from(i + 1).unwrap_or(u32::MAX);
-                if let Some(e) = entries.get_mut(node.index()) {
-                    e[0] = pos;
-                    e[1] = total.saturating_sub(pos).saturating_add(1);
-                }
-            }
-            // Positions among elements of the same type: group by name (stable sort keeps
-            // document order inside a group).
-            order.clear();
-            order.extend(0..n);
-            order.sort_by(|&x, &y| kids[x].1.cmp(kids[y].1));
-            let mut i = 0;
-            while i < n {
-                let mut j = i;
-                while j < n && kids[order[j]].1 == kids[order[i]].1 {
-                    j += 1;
-                }
-                let group = u32::try_from(j - i).unwrap_or(u32::MAX);
-                for (k, &ix) in order[i..j].iter().enumerate() {
-                    let pos = u32::try_from(k + 1).unwrap_or(u32::MAX);
-                    if let Some(e) = entries.get_mut(kids[ix].0.index()) {
-                        e[2] = pos;
-                        e[3] = group.saturating_sub(pos).saturating_add(1);
-                    }
-                }
-                i = j;
-            }
+        SiblingIndex {
+            top,
+            entries: vec![[0; 4]; doc.len()].into(),
+            empty: vec![0; doc.len()].into(),
+            inside: vec![0; doc.len()].into(),
         }
-        SiblingIndex { entries, empty }
     }
 
-    fn get(&self, node: NodeId) -> [u32; 4] {
-        self.entries.get(node.index()).copied().unwrap_or([0; 4])
+    /// Fills in the children of `parent`.
+    fn number(&self, doc: &Document, parent: NodeId) {
+        let mut entries = self.entries.borrow_mut();
+        let kids: Vec<(NodeId, &str)> = doc
+            .children(parent)
+            .filter_map(|c| Some((c, doc.element(c)?.name.as_str())))
+            .collect();
+        let n = kids.len();
+        let total = u32::try_from(n).unwrap_or(u32::MAX);
+        for (i, (node, _)) in kids.iter().enumerate() {
+            let pos = u32::try_from(i + 1).unwrap_or(u32::MAX);
+            if let Some(e) = entries.get_mut(node.index()) {
+                e[0] = pos;
+                e[1] = total.saturating_sub(pos).saturating_add(1);
+            }
+        }
+        // Positions among elements of the same type: group by name (stable sort keeps
+        // document order inside a group).
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by(|&x, &y| kids[x].1.cmp(kids[y].1));
+        let mut i = 0;
+        while i < n {
+            let mut j = i;
+            while j < n && kids[order[j]].1 == kids[order[i]].1 {
+                j += 1;
+            }
+            let group = u32::try_from(j - i).unwrap_or(u32::MAX);
+            for (k, &ix) in order[i..j].iter().enumerate() {
+                let pos = u32::try_from(k + 1).unwrap_or(u32::MAX);
+                if let Some(e) = entries.get_mut(kids[ix].0.index()) {
+                    e[2] = pos;
+                    e[3] = group.saturating_sub(pos).saturating_add(1);
+                }
+            }
+            i = j;
+        }
+    }
+
+    fn get(&self, doc: &Document, node: NodeId) -> [u32; 4] {
+        let known = |i: &Self| i.entries.borrow().get(node.index()).copied();
+        let e = known(self).unwrap_or([0; 4]);
+        if e[0] != 0 {
+            return e;
+        }
+        let Some(parent) = doc.get(node).and_then(|n| n.parent()) else {
+            return e;
+        };
+        if !self.is_inside(doc, parent) {
+            return e;
+        }
+        self.number(doc, parent);
+        known(self).unwrap_or([0; 4])
+    }
+
+    /// Whether `node` is in the indexed tree.
+    fn is_inside(&self, doc: &Document, node: NodeId) -> bool {
+        let mut known = self.inside.borrow_mut();
+        let mut path = Vec::new();
+        let mut cur = node;
+        let inside = loop {
+            match known.get(cur.index()) {
+                _ if cur == self.top => break true,
+                Some(1) => break false,
+                Some(2) => break true,
+                _ => path.push(cur),
+            }
+            match doc.get(cur).and_then(|n| n.parent()) {
+                Some(p) => cur = p,
+                None => break false,
+            }
+        };
+        for n in path {
+            if let Some(k) = known.get_mut(n.index()) {
+                *k = 1 + u8::from(inside);
+            }
+        }
+        inside
+    }
+
+    /// Whether `node` has no element and no text in it.
+    fn is_empty(&self, doc: &Document, node: NodeId) -> bool {
+        let known = self.empty.borrow().get(node.index()).copied();
+        match known {
+            Some(1) => false,
+            Some(2) => true,
+            _ => {
+                let empty = !doc.children(node).any(|c| {
+                    doc.element(c).is_some()
+                        || matches!(doc.data(c), lode_dom::NodeData::Text(t) if !t.is_empty())
+                });
+                if let Some(e) = self.empty.borrow_mut().get_mut(node.index()) {
+                    *e = 1 + u8::from(empty);
+                }
+                empty
+            }
+        }
     }
 
     /// The element's 1-based position among its element siblings and their total count
     /// (`sibling-index()` / `sibling-count()`). `None` for a node outside the indexed tree.
-    pub(crate) fn count_and_index(&self, node: NodeId) -> Option<(u32, u32)> {
-        let e = self.get(node);
+    pub(crate) fn count_and_index(&self, doc: &Document, node: NodeId) -> Option<(u32, u32)> {
+        let e = self.get(doc, node);
         (e[0] != 0).then(|| (e[0], e[0].saturating_add(e[1]).saturating_sub(1)))
     }
 }
@@ -2902,7 +2956,7 @@ impl MatchBudget {
 fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
     match p {
         Pseudo::Nth(n) => {
-            let e = el.sibling_index.get(el.node);
+            let e = el.sibling_index.get(el.doc, el.node);
             let pos = match (n.of_type, n.from_end) {
                 (false, false) => e[0],
                 (false, true) => e[1],
@@ -2913,7 +2967,7 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
         }
         Pseudo::NthOf { nth, of } => matches_nth_of(nth, of, el, m),
         Pseudo::Only { of_type } => {
-            let e = el.sibling_index.get(el.node);
+            let e = el.sibling_index.get(el.doc, el.node);
             if *of_type {
                 e[2] == 1 && e[3] == 1
             } else {
@@ -2928,7 +2982,7 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
             el.doc.layer(el.node),
             Some(lode_dom::Layer::Auto | lode_dom::Layer::Manual)
         ),
-        Pseudo::State(State::Empty) => el.sibling_index.empty[el.node.index()],
+        Pseudo::State(State::Empty) => el.sibling_index.is_empty(el.doc, el.node),
         Pseudo::State(State::Defined) => el.doc.is_defined(el.node),
         Pseudo::State(State::Hover) => el.doc.in_chain_of(el.node, el.doc.hover()),
         Pseudo::State(State::Active) => el.doc.in_chain_of(el.node, el.doc.active()),

@@ -5773,6 +5773,17 @@ impl StyledDocument {
         self.font_units.iter().copied()
     }
 
+    /// The elements with an `animation-name`, or with a generated box that has one.
+    pub(crate) fn animated_elements(&self, doc: &Document) -> Vec<NodeId> {
+        let has_one = |s: &SharedStyle| s.animation.is_some();
+        let boxes = self.pseudo.iter().filter(|(_, s)| has_one(s));
+        let boxes = boxes.map(|((node, _), _)| *node);
+        doc.descendants(doc.root())
+            .filter(|&n| self.get(n).is_some_and(|s| s.animation.is_some()))
+            .chain(boxes.filter(|&n| doc.contains(n)))
+            .collect()
+    }
+
     /// Records whether the style of `id` was computed from a `ch` or `ex`.
     pub(crate) fn note_font_units(&mut self, id: NodeId, uses: bool) {
         if uses {
@@ -6220,6 +6231,55 @@ impl Stylesheet {
             .iter()
             .any(|b| matches!(b.cond, parser::BlockCond::Container(_)))
     }
+    /// Whether all that the sheet does to the styles is that its rules match elements, and that
+    /// its keyframes have a name (see [`restyle`]).
+    pub(crate) fn only_adds_rules(&self) -> bool {
+        let SheetContent {
+            // Read by the caller, for the SVG images of the page.
+            svg_presentation: _,
+            origin,
+            rules,
+            media: _,
+            layers,
+            layer_events,
+            scopes,
+            counter_styles,
+            // Loaded and laid out with by the caller.
+            font_faces: _,
+            position_tries,
+            keyframes: _,
+            // For printing.
+            pages: _,
+            palettes,
+            feature_values,
+            properties,
+            cq_units,
+            // Sheets of their own.
+            imports: _,
+            diagnostics: _,
+        } = &*self.content;
+        let plain = |s: &selector::Selector| {
+            let mut f = selector::Features::default();
+            s.scan_features(&mut f);
+            f.has.is_empty() && s.highlight_name.is_none() && s.part.is_empty()
+        };
+        *origin == Origin::Author
+            && self.trees.is_empty()
+            && layers.is_empty()
+            && layer_events.is_empty()
+            && scopes.is_empty()
+            && counter_styles.is_empty()
+            && position_tries.is_empty()
+            && palettes.is_empty()
+            && feature_values.is_empty()
+            && properties.is_empty()
+            && !cq_units
+            && !self.has_container_queries()
+            && rules
+                .iter()
+                .all(|r| !r.starting && r.selectors.iter().all(plain))
+    }
+
     /// Whether the sheet's source may use a container query length unit (`cqw` ...).
     pub fn uses_cq_units(&self) -> bool {
         self.cq_units

@@ -164,8 +164,8 @@ impl DirtySet {
         self.sheets = true;
     }
 
-    /// The author sheets were collected again, and they are the ones from before.
-    pub(crate) fn sheets_unchanged(&mut self) {
+    /// The author sheets were collected again.
+    pub(crate) fn sheets_collected(&mut self) {
         self.sheets = false;
     }
 

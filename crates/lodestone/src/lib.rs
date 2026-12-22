@@ -1109,8 +1109,8 @@ struct Page {
     /// The first paint waits for the sheets that were pending at the build until this time (see
     /// [`View::pump`]); `None` once released or if nothing was pending.
     render_block: Option<Instant>,
-    /// The sheets changed in a rendering update that waits.
-    sheets_waited: bool,
+    /// `author` is not what the styles were computed with.
+    new_sheets: bool,
     /// The navigation that created the page, for `ResourceBlocked` events of later rebuilds.
     nav: Option<NavigationId>,
     /// Sheets the resource policy blocked while the page was built, reported by the commit.
@@ -2577,7 +2577,7 @@ impl View {
         let Some(page) = self.page.as_ref() else {
             return Ok(());
         };
-        if page.document.has_pending_mutations() || !page.dirty.is_clean() {
+        if page.document.has_pending_mutations() || !page.dirty.is_clean() || page.new_sheets {
             return Err("edits are waiting for a rendering update".into());
         }
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
@@ -4688,7 +4688,7 @@ impl View {
             sheet_cache,
             sheet_stats: loaded.stats,
             render_block: None,
-            sheets_waited: false,
+            new_sheets: false,
             nav: None,
             blocked_at_build: Vec::new(),
             started_at_build: false,
@@ -5007,7 +5007,7 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     // scroll ranges: run a few style/layout passes until the animated values settle.
     for _ in 0..4 {
         flush_page_once(page, env, notify);
-        if page.dirty.is_clean() || env.updating == Some(Update::Deferred) {
+        if (page.dirty.is_clean() && !page.new_sheets) || env.updating == Some(Update::Deferred) {
             break;
         }
     }
@@ -5099,7 +5099,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
         }
     }
     take_in_changes(page, env);
-    if page.dirty.is_clean() {
+    if page.dirty.is_clean() && !page.new_sheets {
         return;
     }
     page.boxes = boxes::Boxes::default();
@@ -5127,12 +5127,10 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             &mut page.sheet_cache,
             sheet_mode,
         );
-        let same = page.author.len() == loaded.sheets.len()
-            && page.author.iter().zip(&loaded.sheets).all(|(a, b)| a.is(b));
-        if same {
-            // A `<link rel=preload>`, or a sheet that has not arrived.
-            page.dirty.sheets_unchanged();
-        }
+        // The same after a `<link rel=preload>`, or with a sheet that has not arrived.
+        page.new_sheets |= page.author.len() != loaded.sheets.len()
+            || !page.author.iter().zip(&loaded.sheets).all(|(a, b)| a.is(b));
+        page.dirty.sheets_collected();
         page.author = loaded.sheets;
         page.images.svg_sheets(&page.document, &page.author);
         page.sheet_stats = loaded.stats;
@@ -5176,23 +5174,23 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     if let (Some(nav), false) = (page.nav, blocked.is_empty()) {
         env.queue_blocked(nav, blocked);
     }
-    if page.dirty.is_clean() {
+    if page.dirty.is_clean() && !page.new_sheets {
         return;
     }
     if waits {
-        // The sheets are collected (their imports and fonts load): what is left is restyling.
-        if page.dirty.sheets_dirty() {
-            page.sheets_waited = true;
-            page.dirty.sheets_unchanged();
-            page.dirty.restyle_all();
-        }
         env.updating = Some(Update::Deferred);
         return;
     }
-    let sheets_dirty = sheets_dirty | std::mem::take(&mut page.sheets_waited);
-    let restyle = page.dirty.needs_restyle();
-    let everything = page.dirty.restyle_everything();
-    let layout_needed = page.dirty.needs_layout();
+    let new_sheets = std::mem::take(&mut page.new_sheets);
+    // A sheet that arrives while the first paint still waits for the sheets pending at the
+    // build is part of the document's first styles (CSS Transitions 2 §3.3): no element has
+    // a before-change style, so the transition records of the build are dropped and its
+    // styles are not kept as the before-change styles of the new ones.
+    let first_style = new_sheets && page.render_block.is_some();
+    let restyle = page.dirty.needs_restyle() || new_sheets;
+    let everything = page.dirty.restyle_everything() || first_style;
+    // New sheets can bring faces and keyframes besides the styles.
+    let layout_needed = page.dirty.needs_layout() || new_sheets;
     let roots = page.dirty.take_roots();
     page.dirty.clear();
     let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
@@ -5201,7 +5199,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     // `lode_css::restyle`); `None` means the whole document is restyled below.
     let mut outcome = if everything {
         None
-    } else if roots.is_empty() {
+    } else if roots.is_empty() && !new_sheets {
         // Only a layout, for example for an image that arrived: with container queries it must
         // leave the containers their sizes, which is checked below.
         (!restyle && page.styles.container_sizes().is_some())
@@ -5299,7 +5297,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
         }
         // A restyle may start using a family that has a declared `@font-face`: then the
         // whole document is restyled and laid out with it.
-        if o.kind >= lode_css::ChangeKind::Layout
+        if (o.kind >= lode_css::ChangeKind::Layout || new_sheets)
             && page.fonts.update(
                 &sheets,
                 env.viewport.style_viewport(),
@@ -5310,11 +5308,6 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             full = true;
         }
     }
-    // A sheet that arrives while the first paint still waits for the sheets pending at the
-    // build is part of the document's first styles (CSS Transitions 2 §3.3): no element has
-    // a before-change style, so the transition records of the build are dropped and its
-    // styles are not kept as the before-change styles of the new ones.
-    let first_style = sheets_dirty && page.render_block.is_some();
     if !full && !laid_out {
         page.layout = layout_kept_styles(
             (&page.document, &page.styles, &page.fonts.ctx),

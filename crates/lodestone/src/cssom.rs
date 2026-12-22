@@ -64,7 +64,6 @@
 //! [`MAX_PARSE_LAYOUT_NODES`] nodes laid out in all; one more throws `QuotaExceededError`.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -459,7 +458,9 @@ impl Snapshot<'_> {
         }
         // No box of its own: the boxes and the text of what is in it, in the order of the
         // layout (a box, then its lines).
-        let inside: HashSet<NodeId> = self.doc.flat_descendants(node).collect();
+        let mut inside: Vec<NodeId> = self.doc.flat_descendants(node).collect();
+        inside.sort_unstable();
+        let is_inside = |n: &NodeId| inside.binary_search(n).is_ok();
         let mut parts: Vec<(u32, Option<u32>)> = Vec::new();
         for &n in &inside {
             parts.extend(self.boxes.all(self.layout, n).map(|at| (at, None)));
@@ -500,7 +501,7 @@ impl Snapshot<'_> {
                 add(ib.rect.x, ib.rect);
                 continue;
             }
-            for f in line.fragments.iter().filter(|f| inside.contains(&f.node)) {
+            for f in line.fragments.iter().filter(|f| is_inside(&f.node)) {
                 add(
                     f.origin.x,
                     Rect {
@@ -509,11 +510,7 @@ impl Snapshot<'_> {
                     },
                 );
             }
-            for ib in line
-                .inline_boxes
-                .iter()
-                .filter(|ib| inside.contains(&ib.node))
-            {
+            for ib in line.inline_boxes.iter().filter(|ib| is_inside(&ib.node)) {
                 add(ib.rect.x, ib.rect);
             }
         }

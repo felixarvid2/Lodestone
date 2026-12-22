@@ -1282,3 +1282,117 @@ fn a_class_no_selector_names_restyles_nothing_below() {
     assert!(recomputed(&mut doc, "open b") > 1);
     assert_eq!(recomputed(&mut doc, "open c b"), 1);
 }
+
+/// Sheets come, go and change together with the document: what is recomputed for them leaves
+/// the styles of a full computation, now and at the restyles after it.
+#[test]
+fn sheets_that_come_and_go_restyle_what_they_can_change() {
+    // (source, whether a restyle must manage with it)
+    const POOL: &[(&str, bool)] = &[
+        (
+            ".a { color: red } .b .c { margin: 1px } #i1 { width: 9px }",
+            true,
+        ),
+        (
+            "li:nth-child(2n) { color: lime } p > .a, .d + .e { padding: 3px }",
+            true,
+        ),
+        (
+            ":is(.a, .b) li { --x: 4px } .e { width: var(--x); color: teal }",
+            true,
+        ),
+        (
+            ".c::before { content: 'x' } .d::after { content: attr(class) }",
+            true,
+        ),
+        (
+            "@media (max-width: 1px) { .a { color: pink } } @media all { .e { top: 1px } }",
+            true,
+        ),
+        (
+            "section { font-size: 20px } [class~=b] { line-height: 2ex }",
+            true,
+        ),
+        (
+            ".a:hover b, .b:not(.c) { color: navy } a { color: inherit }",
+            true,
+        ),
+        (
+            "@keyframes k { to { left: 9px } } .d { animation: k 1s }",
+            true,
+        ),
+        ("@keyframes k { to { left: 3px } }", true),
+        (
+            "body { direction: rtl } .c { margin-inline-start: 2px }",
+            true,
+        ),
+        (":root { --x: 7px }", true),
+        ("html { font-size: 11px } .a { width: 2rem }", false),
+        ("@layer u { .a { color: tan } }", false),
+        ("li:has(b) { color: gold }", false),
+        ("@counter-style z { system: cyclic; symbols: x }", false),
+        (
+            "@property --x { syntax: '<length>'; inherits: true; initial-value: 1px }",
+            false,
+        ),
+    ];
+    let pool: Vec<Stylesheet> = POOL
+        .iter()
+        .map(|(css, _)| parse_stylesheet(css, Origin::Author))
+        .collect();
+    let (mut managed, mut recomputed, mut all) = (0, 0, 0);
+    for seed in 1..=30 {
+        let mut rng = Rng(seed * 7919);
+        let mut doc = Document::new();
+        build(&mut rng, &mut doc, 80);
+        doc.enable_mutation_log();
+        let mut used: Vec<usize> = Vec::new();
+        let list = |used: &[usize]| -> Vec<&Stylesheet> {
+            std::iter::once(user_agent_stylesheet())
+                .chain(used.iter().map(|&i| &pool[i]))
+                .collect()
+        };
+        let full = |doc: &Document, sheets: &[&Stylesheet]| {
+            compute_styles_with_containers(doc, sheets, VP, &ContainerSizes::new())
+        };
+        let mut styled = full(&doc, &list(&used));
+        for step in 0..40 {
+            let mut must = used.iter().all(|&i| POOL[i].1);
+            if rng.below(4) != 0 {
+                let i = rng.below(pool.len());
+                match used.iter().position(|&u| u == i) {
+                    Some(at) => drop(used.remove(at)),
+                    None => used.insert(rng.below(used.len() + 1), i),
+                }
+                must &= POOL[i].1;
+            }
+            let edits = rng.below(3);
+            for _ in 0..edits {
+                mutate(&mut rng, &mut doc);
+            }
+            let batch = doc.take_mutations();
+            let sheets = list(&used);
+            let reference = full(&doc, &sheets);
+            let done = roots_from_mutations(&doc, &batch)
+                .and_then(|roots| restyle(&doc, &sheets, VP, &mut styled, &roots));
+            match done {
+                Some(done) => {
+                    managed += 1;
+                    recomputed += done.recomputed;
+                    all += elements(&doc).len();
+                }
+                None => {
+                    assert!(!must || edits > 0, "seed {seed} step {step}: {used:?}");
+                    styled = full(&doc, &sheets);
+                }
+            }
+            assert_eq!(
+                styled.first_difference(&reference, &doc),
+                None,
+                "seed {seed} step {step}: {used:?}"
+            );
+        }
+    }
+    assert!(managed > 300, "{managed}");
+    assert!(recomputed * 2 < all, "{recomputed} of {all}");
+}

@@ -3862,3 +3862,51 @@ fn paced_updates_are_one_per_frame() {
     assert_eq!(v.debug_counters().relayouts - start, 3);
     verify(&v, 1);
 }
+
+/// A sheet that is added, changed or removed restyles the elements it can match, and the page
+/// looks as if it had been there from the start.
+#[test]
+fn changed_sheets_match_a_full_layout() {
+    let mut v = loaded(
+        "<style>p { width: 90px } .a { color: red }</style><style id=s>i { color: red }</style>
+        <p class=a>one <b>two</b></p><p>three <i>four</i></p><ul><li>five<li class=a>six</ul>",
+    );
+    let sheet = {
+        let d = &v.page.as_ref().unwrap().document;
+        let mut styles = d
+            .descendants(d.root())
+            .filter(|&n| d.is_element(n, "style"));
+        crate::NodeHandle(styles.nth(1).unwrap())
+    };
+    let start = v.debug_counters();
+    let sheets = [
+        "p { height: 30px }",
+        "li { margin: 4px } .a::before { content: 'x' }",
+        "@keyframes k { from { left: 1px } to { left: 2px } }",
+        "",
+        "b { display: block; width: 4ch } @media print { p { color: blue } }",
+        "@font-face { font-family: F; src: url(f.ttf) } p { color: green }",
+        "p { height: 30px }",
+    ];
+    for (i, css) in sheets.iter().enumerate() {
+        v.mutate(|d| {
+            let text = d.children(sheet)[0];
+            assert!(d.set_text(text, css));
+        });
+        v.pump(Instant::now());
+        verify(&v, i);
+    }
+    let end = v.debug_counters();
+    assert_eq!(end.restyles, start.restyles);
+    assert_eq!(
+        end.incremental_restyles - start.incremental_restyles,
+        sheets.len() as u64
+    );
+    v.mutate(|d| {
+        let text = d.children(sheet)[0];
+        assert!(d.set_text(text, "@layer x { p { height: 9px } }"));
+    });
+    v.pump(Instant::now());
+    verify(&v, sheets.len());
+    assert_eq!(v.debug_counters().restyles, start.restyles + 1);
+}

@@ -61,7 +61,7 @@ use std::collections::{HashMap, HashSet};
 
 use lode_dom::{Document, Mutation, MutationBatch, NodeId};
 
-use crate::cascade::Pass;
+use crate::cascade::{MAX_INDEXED_SELECTORS, Pass, candidates};
 use crate::has::Reach;
 use crate::selector::{Features, Names, SiblingIndex};
 use crate::trees::{KeptSets, RuleSets, SheetList};
@@ -507,8 +507,110 @@ pub fn restyle_animated(
 /// [`restyle_animated`] with the environment variables `env` that `env()` in values and media
 /// queries resolved against when `styled` was computed; `styled` must have been computed with
 /// the same environment (see [`crate::compute_styles_with_environment`]).
+///
+/// The sheets may be others than `styled` was computed with: the elements that those which came
+/// or went can change are recomputed too, if that can be told.
 #[allow(clippy::too_many_arguments)]
 pub fn restyle_animated_with_environment(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    viewport: Viewport,
+    styled: &mut StyledDocument,
+    roots: &[DirtyRoot],
+    fonts: &dyn crate::FontMetricsSource,
+    anim: &crate::Overrides,
+    env: &Environment,
+) -> Option<RestyleOutcome> {
+    let inc = styled.inc()?;
+    let new_sheets = inc.sheets.len() != sheets.len()
+        || !inc.sheets.iter().zip(sheets).all(|(old, new)| old.is(new));
+    if !new_sheets {
+        return restyle_from(doc, sheets, viewport, styled, roots, fonts, anim, env);
+    }
+    if !inc.ok {
+        return None;
+    }
+    // The names that matter to the sheets from before decide what the mutations reach. What
+    // only a new sheet asks for is an element it can match, which is recomputed anyway.
+    let mut all = roots.to_vec();
+    all.extend(sheet_roots(doc, &inc.sheets, sheets, styled)?);
+    let outcome = restyle_from(doc, sheets, viewport, styled, &all, fonts, anim, env)?;
+    let inc = styled.inc_mut()?;
+    let list = SheetList::new(doc, sheets);
+    if !inc.sets.fits(doc, &list) {
+        // Nothing was recomputed.
+        inc.sets = KeptSets::build(doc, &list, inc.vp, inc.env);
+    }
+    inc.features = inc.sets.features.clone();
+    inc.sheets = sheets.iter().map(|&s| s.clone()).collect();
+    Some(outcome)
+}
+
+/// The elements that style sheets which came or went can change, when they only have style
+/// rules and `@media`, `@keyframes`, `@font-face` and `@page` rules. `None`: everything.
+fn sheet_roots(
+    doc: &Document,
+    old: &[Stylesheet],
+    new: &[&Stylesheet],
+    styled: &StyledDocument,
+) -> Option<Vec<DirtyRoot>> {
+    if doc.has_shadow_roots() {
+        return None;
+    }
+    // Both lists without their common start and end.
+    let start = old.iter().zip(new).take_while(|(a, b)| a.is(b)).count();
+    let end = old[start..]
+        .iter()
+        .rev()
+        .zip(new[start..].iter().rev())
+        .take_while(|(a, b)| a.is(b))
+        .count();
+    let (went, came) = (&old[start..old.len() - end], &new[start..new.len() - end]);
+    let stays = |a: &&Stylesheet| came.iter().any(|b| a.is(b));
+    let stayed = |b: &&Stylesheet| went.iter().any(|a| a.is(b));
+    let mut kept = came.iter().copied().filter(stayed);
+    if !went
+        .iter()
+        .filter(stays)
+        .all(|a| kept.next().is_some_and(|b| a.is(b)))
+        || kept.next().is_some()
+    {
+        // In another order.
+        return None;
+    }
+    let differ: Vec<&Stylesheet> = went
+        .iter()
+        .filter(|a| !stays(a))
+        .chain(came.iter().copied().filter(|b| !stayed(b)))
+        .collect();
+    if !differ.iter().all(|s| s.only_adds_rules()) {
+        return None;
+    }
+    // Indexes leave out rules above a limit, which these would move.
+    let selectors = |s: &Stylesheet| s.rules.iter().map(|r| r.selectors.len()).sum::<usize>();
+    if old.iter().map(selectors).sum::<usize>() > MAX_INDEXED_SELECTORS
+        || new.iter().map(|s| selectors(s)).sum::<usize>() > MAX_INDEXED_SELECTORS
+    {
+        return None;
+    }
+    let mut nodes = candidates(doc, &differ, &SiblingIndex::build(doc), MAX_RESTYLE_ROOTS)?;
+    if differ.iter().any(|s| !s.keyframes.is_empty()) {
+        nodes.extend(styled.animated_elements(doc));
+    }
+    Some(
+        nodes
+            .into_iter()
+            .map(|node| DirtyRoot {
+                own: true,
+                ..DirtyRoot::new(node)
+            })
+            .collect(),
+    )
+}
+
+/// [`restyle_animated_with_environment`] for `roots` alone.
+#[allow(clippy::too_many_arguments)]
+fn restyle_from(
     doc: &Document,
     sheets: &[&Stylesheet],
     viewport: Viewport,
@@ -523,7 +625,24 @@ pub fn restyle_animated_with_environment(
     }
     let vp = crate::cascade::sane_viewport(viewport);
     let env = env.sane();
-    let inc = styled.inc()?.clone();
+    // Without the parts that are big and not read here.
+    let inc = {
+        let inc = styled.inc()?;
+        crate::cascade::IncState {
+            registry: Default::default(),
+            hasher: inc.hasher.clone(),
+            rem: inc.rem,
+            vp: inc.vp,
+            env: inc.env,
+            generated_bytes: inc.generated_bytes,
+            features: inc.features.clone(),
+            sheets: Vec::new(),
+            sets: inc.sets.clone(),
+            has: Default::default(),
+            sizes: inc.sizes.clone(),
+            ok: inc.ok,
+        }
+    };
     if inc.vp != vp || inc.env != env {
         return None;
     }

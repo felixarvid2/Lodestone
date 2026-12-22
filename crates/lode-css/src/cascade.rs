@@ -638,6 +638,77 @@ impl<'a> RuleIndex<'a> {
     }
 }
 
+/// The elements of `doc`, which has no shadow roots, that a rule of `sheets` may match (or a
+/// generated box of theirs): a few too many, none too few. `None` when there are more than
+/// `most`.
+pub(crate) fn candidates(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    siblings: &SiblingIndex,
+    most: usize,
+) -> Option<Vec<lode_dom::NodeId>> {
+    let mut b = Buckets::default();
+    let entry = Entry {
+        sheet: 0,
+        rule: 0,
+        sel: 0,
+    };
+    for sel in sheets
+        .iter()
+        .flat_map(|s| &s.rules)
+        .flat_map(|r| &r.selectors)
+    {
+        b.insert(sel, entry);
+    }
+    let mut found = Vec::new();
+    if b.is_empty() {
+        return Some(found);
+    }
+    let mut filter = crate::selector::AncestorFilter::default();
+    // The children to visit, and the hashes of the element they are in.
+    let mut stack = vec![(doc.children(doc.root()), Vec::new())];
+    let mut templates = Vec::new();
+    loop {
+        let Some((children, _)) = stack.last_mut() else {
+            match templates.pop() {
+                Some(n) => stack.push((doc.children(n), Vec::new())),
+                None => break,
+            }
+            continue;
+        };
+        let Some(n) = children.next() else {
+            if let Some((_, hashes)) = stack.pop() {
+                filter.remove_all(&hashes);
+            }
+            continue;
+        };
+        let Some(data) = doc.element(n) else {
+            // Styled without the ancestors around it (see `compute_styles_with`).
+            if matches!(doc.data(n), lode_dom::NodeData::TemplateContents) {
+                templates.push(n);
+            }
+            continue;
+        };
+        let el = ElementInfo::new(doc, n, data, siblings, None);
+        let any = |list: Option<&Vec<Candidate>>| {
+            list.is_some_and(|l| l.iter().any(|c| c.need.may_match(&el, &filter)))
+        };
+        if any(Some(&b.universal))
+            || el.id().is_some_and(|id| any(b.by_id.get(id)))
+            || el.classes().iter().any(|&c| any(b.by_class.get(c)))
+            || any(b.by_tag.get(data.name.to_ascii_lowercase().as_str()))
+        {
+            if found.len() == most {
+                return None;
+            }
+            found.push(n);
+        }
+        filter.insert_all(&el.hashes);
+        stack.push((doc.children(n), el.hashes));
+    }
+    Some(found)
+}
+
 /// Puts what [`RuleIndex::matching`] found in source order, one entry per rule and tree: its
 /// most specific matching selector (the nearest root among equally specific ones, which sort
 /// first).
@@ -5713,6 +5784,8 @@ pub(crate) struct IncState {
     /// Upper bound of the bytes of generated content charged so far.
     pub generated_bytes: usize,
     pub features: std::sync::Arc<crate::selector::Features>,
+    /// The sheets the styles were computed with.
+    pub sheets: Vec<Stylesheet>,
     /// The rule indexes of the sheets, for the next computation with them.
     pub sets: Arc<crate::trees::KeptSets>,
     /// What is known of the `:has()` anchors.
@@ -7473,7 +7546,6 @@ fn run_with_budget(
     let (tried, hits) = (pass.share_tried, pass.share_hits);
     let registry = std::mem::take(&mut pass.registry);
     let (var_budget, capped, rem, generated_bytes, hasher) = pass.finish();
-    let features = crate::restyle::scan_features(sheets);
     let ok = !capped && !has_first_line && sheets.iter().all(|s| s.scopes.is_empty());
     out.set_inc(IncState {
         registry,
@@ -7482,7 +7554,8 @@ fn run_with_budget(
         vp,
         env,
         generated_bytes,
-        features: std::sync::Arc::new(features),
+        features: kept.features.clone(),
+        sheets: sheets.iter().map(|&s| s.clone()).collect(),
         sets: kept,
         has: crate::has::Answers::default(),
         sizes: crate::needs_container_pass(doc, sheets)

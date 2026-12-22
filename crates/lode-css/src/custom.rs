@@ -1581,8 +1581,8 @@ impl RegCtx<'_> {
     }
 
     fn sibling_position(&self) -> Option<(u32, u32)> {
-        let (_, el) = self.attrs?;
-        self.siblings?.count_and_index(el)
+        let (doc, el) = self.attrs?;
+        self.siblings?.count_and_index(doc, el)
     }
 
     fn sibling_index(&self) -> Option<u32> {

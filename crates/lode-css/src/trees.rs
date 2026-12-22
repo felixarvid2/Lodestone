@@ -131,8 +131,8 @@ pub(crate) struct KeptSets {
     document_rules: Arc<IndexCore>,
     user_agent_rules: Option<Arc<IndexCore>>,
     shadow_rules: Vec<Arc<IndexCore>>,
-    /// The sheets the indexes are of, by address, and how they are divided into lists.
-    sheets: Vec<usize>,
+    /// The sheets the indexes are of, and how they are divided into lists.
+    sheets: Vec<Stylesheet>,
     lists: (usize, Vec<std::ops::Range<usize>>),
     /// Per sheet, per layer of the sheet: the cascade keys of the layer, or `None` when it was
     /// dropped (layer cap) or never established.
@@ -143,6 +143,8 @@ pub(crate) struct KeptSets {
     pub(crate) has_starting: bool,
     pub(crate) has_first_line: bool,
     pub(crate) has_selection: bool,
+    /// What the selectors of the sheets depend on.
+    pub(crate) features: Arc<crate::selector::Features>,
 }
 
 impl std::fmt::Debug for KeptSets {
@@ -151,10 +153,6 @@ impl std::fmt::Debug for KeptSets {
             .field("sheets", &self.sheets.len())
             .finish_non_exhaustive()
     }
-}
-
-fn addresses(list: &SheetList<'_>) -> impl Iterator<Item = usize> {
-    list.sheets.iter().map(|&s| std::ptr::from_ref(s).addr())
 }
 
 impl KeptSets {
@@ -198,7 +196,8 @@ impl KeptSets {
             has_starting: any(|i| i.has_starting),
             has_first_line: any(|i| i.has_first_line),
             has_selection: any(|i| i.has_selection()),
-            sheets: addresses(list).collect(),
+            sheets: sheets.iter().map(|&s| s.clone()).collect(),
+            features: Arc::new(crate::restyle::scan_features(sheets)),
             lists: (list.document, list.lists.clone()),
             document_rules: document,
             user_agent_rules: user_agent,
@@ -214,7 +213,8 @@ impl KeptSets {
         self.user_agent_rules.is_some() == doc.has_shadow_roots()
             && self.lists.0 == list.document
             && self.lists.1 == list.lists
-            && self.sheets.iter().copied().eq(addresses(list))
+            && self.sheets.len() == list.sheets.len()
+            && self.sheets.iter().zip(&list.sheets).all(|(a, b)| a.is(b))
     }
 }
 
