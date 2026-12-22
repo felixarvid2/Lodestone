@@ -98,6 +98,20 @@ pub(super) fn parse(ctx: &mut Context, s: &str, mime: &str) -> JsResult<JsValue>
     });
     super::parser::create_document(ctx, doc, Some(mime))
 }
+
+/// [`parse`] for a response: `null` when the text is not well-formed. An unlisted `+xml` type
+/// is a document of type `application/xml`.
+pub(super) fn parse_response(ctx: &mut Context, s: &str, mime: &str) -> JsResult<JsValue> {
+    if build(s).is_none() {
+        return Ok(JsValue::null());
+    }
+    let mime = match mime {
+        "text/xml" | "application/xhtml+xml" | "image/svg+xml" => mime,
+        _ => "application/xml",
+    };
+    parse(ctx, s, mime)
+}
+
 fn resolve<'a>(doc: &'a Document, id: NodeId, prefix: &str) -> Option<&'a str> {
     if prefix == "xml" {
         return Some("http://www.w3.org/XML/1998/namespace");

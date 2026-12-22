@@ -604,8 +604,11 @@
     function readText(data) {
         return decodeText(blobBytes(data,"isBlob")?blobBytes(data,true)[1]:data);
     }
-    function decodeText(bytes) {
-        const dec=new Decoder();
+    function decodeText(bytes,label) {
+        let dec;
+        // A label no encoding has means UTF-8.
+        try{if(label!==undefined)dec=new Decoder(label)}catch(_){}
+        if(dec===undefined)dec=new Decoder();
         let text="", i=0;
         while (i+524288<bufferLength(bytes)) {
             text+=decode(dec,new Bytes(bytes,i,524288),{stream:true});
@@ -742,9 +745,13 @@
             return typeof body==="string"?byteCount(encode(body)):bufferLength(body);
         },
         read(response){
-            const bytes=consume(required(responses,response));
-            return {__proto__:null,text:decodeText(bytes),loaded:bufferLength(bytes)};
-        }
+            const body=consume(required(responses,response));
+            const bytes=blobBytes(body,"isBlob")?blobBytes(body,true)[1]:body;
+            return {__proto__:null,bytes,loaded:bufferLength(bytes)};
+        },
+        text:decodeText,
+        copy:snapshot,
+        blob:(bytes,type)=>blobBytes(bytes,"fromBytes",type)
     };
     const accessor=(ctor,k)=>P.uncurry(P.getOwnPropertyDescriptor(ctor.prototype,k).get);
     const xhr=P.freeze({__proto__:null,

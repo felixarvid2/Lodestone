@@ -849,6 +849,69 @@ fn xhr_uses_script_fetch_guards_and_reports_ordered_states() {
 }
 
 #[test]
+fn xhr_gives_every_response_type_and_an_overridden_mime_type() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        let xml: &[u8] = b"<r a='1'><c>t</c></r>";
+        for (path, mime, body) in [
+            ("bin", "image/x-raw", &[0u8, 255, 65][..]),
+            ("xml", "application/xml; charset=utf-8", xml),
+            ("bad", "text/xml", b"<r><c></r>"),
+            ("rss", "application/rss+xml", b"<rss/>"),
+            (
+                "html",
+                "text/html",
+                b"<title>T</title><p>x<script>window.ran=1</script>",
+            ),
+            ("latin", "text/plain; charset=iso-8859-1", b"\xe5"),
+        ] {
+            mock.respond(
+                &format!("https://a.test/{path}"),
+                200,
+                &[("Content-Type", mime)],
+                body,
+            );
+        }
+        let result = run(
+            &mut v,
+            r#"
+            const load = (path, type, mime) => new Promise(done => {
+                const x = new XMLHttpRequest(); x.open('GET', '/' + path); x.responseType = type;
+                if (mime) x.overrideMimeType(mime);
+                x.onload = () => done(x); x.send();
+            });
+            const thrown = f => { try { return f() } catch (e) { return e.name } };
+            (async () => {
+                const out = [];
+                let x = await load('bin', 'arraybuffer');
+                out.push(x.response instanceof ArrayBuffer, x.response === x.response, [...new Uint8Array(x.response)].join('.'),
+                    thrown(() => x.responseText), thrown(() => x.responseXML), thrown(() => x.overrideMimeType('a/b')));
+                x = await load('bin', 'blob');
+                out.push(x.response instanceof Blob, x.response.size, x.response.type);
+                x = await load('xml', '');
+                out.push(x.responseText.length, x.responseXML.documentElement.getAttribute('a'), x.responseXML === x.responseXML);
+                x = await load('bad', 'document');
+                out.push(x.response, (await load('rss', 'document')).response.documentElement.nodeName);
+                x = await load('html', 'document');
+                out.push(x.response.title, x.responseXML === x.response, typeof ran);
+                out.push((await load('html', '')).responseXML, (await load('bin', '')).responseXML);
+                out.push((await load('latin', 'text')).response, (await load('bin', '', 'text/plain; charset=x-user-defined')).response.charCodeAt(1));
+                out.push((await load('html', 'nonsense')).responseType === '');
+                console.log(out.join());
+            })();
+        "#,
+        );
+        assert_eq!(
+            result,
+            [
+                "true,true,0.255.65,InvalidStateError,InvalidStateError,InvalidStateError,true,3,image/x-raw,\
+              21,1,true,,rss,T,true,undefined,,,\u{e5},63487,true"
+            ]
+        );
+    });
+}
+
+#[test]
 fn xhr_exposes_only_cors_visible_headers_and_refuses_sync() {
     big_stack(|| {
         let (mut v, mock) = setup("");

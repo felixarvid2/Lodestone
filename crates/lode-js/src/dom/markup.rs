@@ -6,7 +6,7 @@ mod parser;
 pub(super) mod sanitize;
 mod serialize;
 pub(super) mod xml;
-pub(super) use parser::{inert, install_parser};
+pub(super) use parser::{inert, install_parser, response_document};
 
 use boa_engine::{Context, JsResult, JsString, JsValue, js_string};
 use lode_dom::{Document, NodeData, NodeId};

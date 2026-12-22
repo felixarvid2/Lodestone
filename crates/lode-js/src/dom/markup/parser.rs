@@ -63,6 +63,32 @@ pub(in crate::dom) fn parse_document(
     html_document(ctx, &input, sink.is_some())
 }
 
+/// `parseResponse(text, mime, html)`: the document of an `XMLHttpRequest` response; `null` when
+/// `mime` is no XML type (nor HTML, with `html`) or the XML is not well-formed. The text comes
+/// from the network, not from the page: it is no Trusted Types sink, and the document is inert.
+pub(in crate::dom) fn response_document(
+    _: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let page = events::shared_of(ctx)?;
+    let text = |i: usize| args.get(i).cloned().unwrap_or_default();
+    let mime = text(1)
+        .to_string(ctx)?
+        .to_std_string_lossy()
+        .to_ascii_lowercase();
+    let xml = matches!(mime.as_str(), "text/xml" | "application/xml") || mime.ends_with("+xml");
+    let html = mime == "text/html" && text(2).to_boolean();
+    if !xml && !html {
+        return Ok(JsValue::null());
+    }
+    let input = super::markup(&page, &text(0), false, None, ctx)?;
+    if html {
+        return html_document(ctx, &input, false);
+    }
+    super::xml::parse_response(ctx, &input, &mime)
+}
+
 fn html_document(ctx: &mut Context, input: &str, shadow_roots: bool) -> JsResult<JsValue> {
     let page = events::shared_of(ctx)?;
     let options = lode_html::ParserOptions {
