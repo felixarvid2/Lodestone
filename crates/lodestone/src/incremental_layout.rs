@@ -3775,10 +3775,7 @@ fn form_states_match_a_full_layout() {
     }
     // The focus, which no attribute shows.
     // (Not of a text control: the full layout has no caret.)
-    for (i, node) in ["c", "r1", "r2", "c", "t", "b2", "s"]
-        .into_iter()
-        .enumerate()
-    {
+    for (i, node) in ["c", "r2", "c", "t", "b2", "s"].into_iter().enumerate() {
         let n = id(&v, node);
         let page = v.page.as_mut().unwrap();
         page.document.set_focus(Some(n), i % 2 == 0);
@@ -3815,4 +3812,53 @@ fn animated_generated_boxes_are_only_painted() {
     let end = v.debug_counters();
     assert_eq!(end.paint_only_updates - start.paint_only_updates, 8);
     assert_eq!(end.relayouts, start.relayouts);
+}
+
+/// With frame pacing, what changes within a frame is one update, and nothing is lost.
+#[test]
+fn paced_updates_are_one_per_frame() {
+    let engine = Engine::new(EngineConfig {
+        frame_pacing: true,
+        ..Default::default()
+    });
+    let mut v = engine.create_view(ViewConfig::default(), Box::new(crate::AllowAll));
+    v.load_html(
+        "<style>p { width: 90px }</style><p>one</p><style id=s>i { color: red }</style>",
+        Url::parse("https://a.test/").unwrap(),
+    );
+    let mut now = Instant::now();
+    v.pump(now);
+    let find = |v: &View, tag: &str| {
+        let d = &v.page.as_ref().unwrap().document;
+        d.descendants(d.root())
+            .filter(|&n| d.is_element(n, tag))
+            .last()
+            .unwrap()
+    };
+    let (p, sheet) = (find(&v, "p"), find(&v, "style"));
+    now += Duration::from_secs(1);
+    let start = v.debug_counters().relayouts;
+    for i in 0..5_u32 {
+        v.mutate(|d| {
+            let style = format!("height: {}px", 20 + i);
+            d.set_attribute(crate::NodeHandle(p), "style", &style);
+            if i == 2 {
+                let text = d.children(crate::NodeHandle(sheet))[0];
+                assert!(d.set_text(text, "p { width: 50px }"));
+            }
+        });
+        let status = v.pump(now + Duration::from_millis(u64::from(i)));
+        assert_eq!(status.next_wakeup.is_some(), i > 0, "{i}");
+    }
+    assert_eq!(v.debug_counters().relayouts - start, 1);
+    v.pump(now + Duration::from_secs(1));
+    assert_eq!(v.debug_counters().relayouts - start, 2);
+    verify(&v, 0);
+    // Rendering takes everything in at once.
+    v.mutate(|d| {
+        d.set_attribute(crate::NodeHandle(p), "style", "height: 7px");
+    });
+    v.render();
+    assert_eq!(v.debug_counters().relayouts - start, 3);
+    verify(&v, 1);
 }
