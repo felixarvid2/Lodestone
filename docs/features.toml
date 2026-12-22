@@ -161,7 +161,7 @@ demo = "queries"
 [[category.feature]]
 name = "`calc()`, `min()`, `max()`, `clamp()`"
 status = "partial"
-note = "Lengths, percentages and numbers in sizes, margins, padding, borders, font-size, line-height, radius; also round(), mod(), rem(), abs(), sign() and the constants e, pi, infinity, NaN (no nesting of non-linear terms in lengths, no trig/pow/sqrt/log); no calc in non-length properties; a percentage that cancels (`10% - 10%`) still counts as a percentage (auto against an indefinite basis); calc() of lengths in media-query width/height features (negative clamps to 0) and in gradient/background `<position>` values (at most two units besides the percentage; not in the edge-offset forms)"
+note = "Lengths, percentages and numbers in sizes, margins, padding, borders, font-size, line-height, radius; also round(), mod(), rem(), abs(), sign(), pow(), sqrt(), hypot(), log(), exp() and the constants e, pi, infinity, NaN (one non-linear term per sum in lengths, no trig; hypot() of non-collinear lengths resolves at computed-value time, while percentage-only arguments fold); no calc in non-length properties; a percentage that cancels (`10% - 10%`) still counts as a percentage (auto against an indefinite basis); calc() of lengths in media-query width/height features (negative clamps to 0) and in gradient/background `<position>` values (at most two units besides the percentage; not in the edge-offset forms)"
 demo = "boxmodel"
 
 [[category.feature]]

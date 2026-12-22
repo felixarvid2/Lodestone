@@ -450,8 +450,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `min()`/`round()`/...), only one such term fits in a sum, and it cannot be an argument of
   `min()`/`max()`/`clamp()` (all invalid). `sign()` of a length is accepted only for a single unit
   (e.g. `sign(-3em)`; `sign(10% - 3px)` is invalid). NaN becomes 0 and infinity the largest length where a
-  value is used; `calc(1 / 0)` stays invalid. Not supported: trig, `pow()`, `sqrt()`, `hypot()`, `log()`,
-  `exp()`.
+  value is used; `calc(1 / 0)` stays invalid. **Exponential functions** (CSS Values 4 §10.5):
+  `pow()`, `sqrt()`, `log()` and `exp()` take numbers and fold at parse time; `hypot()` takes
+  one or more numbers, lengths or percentages (mixed types invalid) and folds numbers,
+  percentage-only calculations and collinear non-negative length combinations at parse time;
+  other length `hypot()` terms resolve after relative units resolve at computed-value time.
+  Shares the 16-level and 64-term caps; one non-linear term per sum. Not supported: trig.
 - `calc-size()` and `interpolate-size` (CSS Box Sizing 4 §7, formerly CSS Values 5 §10.4, §10.5):
   **Partial**. `calc-size(<basis>, <calc>)` is accepted in `width`, `height` and their `min-` / `max-`
   forms (also through the logical size properties); `size` in the `<calc-sum>` stands for the basis.

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::WritingMode;
 use crate::border_image::{SpecOutset, SpecWidth};
-use crate::calc::{Lin, SCalc, SNl};
+use crate::calc::{Lin, SCalc, SHypot, SNl};
 use crate::clip_path::{SpecClipPath, SpecRadius, SpecShape, SpecShapeOutside};
 use crate::custom::{
     Budget, CustomValue, PendingCache, RegCtx, compute_element_vars, reset_non_inherited,
@@ -1347,7 +1347,23 @@ fn reduce(items: &[Lin], ctx: &Ctx, keep_small: bool) -> Vec<Linear> {
 pub(crate) fn resolve_calc(c: &SCalc, ctx: &Ctx) -> Resolved {
     let lo = reduce(&c.lo, ctx, false);
     let hi = reduce(&c.hi, ctx, true);
-    let value = linear(&c.value, ctx);
+    let mut value = linear(&c.value, ctx);
+    if let Some(h) = c.hypot.as_deref() {
+        let at = |l: &Lin| -> Option<f64> {
+            if l.has_pct() || l.sz != 0.0 {
+                return None;
+            }
+            Some(f64::from(linear(l, ctx).px))
+        };
+        let mut sum = 0.0f64;
+        for arg in &h.args {
+            let v = arg.eval_with(&at).unwrap_or(0.0);
+            sum += v * v;
+        }
+        let r = sum.sqrt() * f64::from(clamp_length(h.k as f32));
+        let add = if r.is_nan() { 0.0 } else { r };
+        value.px = clamp_length((f64::from(value.px) + add) as f32);
+    }
     let pair = |v: &[Linear]| [v.first().copied(), v.get(1).copied()];
     let calc = Calc {
         value,
@@ -1360,6 +1376,7 @@ pub(crate) fn resolve_calc(c: &SCalc, ctx: &Ctx) -> Resolved {
             b: linear(&n.b, ctx),
         }),
     };
+    let value = calc.value;
     let has_percent = c.has_percent();
     if !has_percent {
         Resolved::Px(calc.resolve(0.0))
@@ -1997,6 +2014,12 @@ fn resolve_units_scalc(c: &SCalc, ctx: &Ctx) -> SCalc {
                 k: n.k,
                 a: lin(&n.a),
                 b: lin(&n.b),
+            })
+        }),
+        hypot: c.hypot.as_ref().map(|h| {
+            Box::new(SHypot {
+                k: h.k,
+                args: h.args.iter().map(|a| resolve_units_scalc(a, ctx)).collect(),
             })
         }),
     }

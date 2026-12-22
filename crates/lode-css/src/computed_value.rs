@@ -832,6 +832,19 @@ fn calc_size_calc_text(c: &crate::calc::SCalc) -> String {
             push_term(&mut sum, false, n.k < 0.0, &t);
         }
     }
+    if let Some(h) = &c.hypot
+        && h.k != 0.0
+    {
+        let args: Vec<String> = h.args.iter().map(calc_size_calc_text).collect();
+        let op = format!("hypot({})", args.join(", "));
+        let mag = h.k.abs();
+        let t = if mag == 1.0 {
+            op
+        } else {
+            format!("{} * {op}", number(mag))
+        };
+        push_term(&mut sum, false, h.k < 0.0, &t);
+    }
     let mut out = sum;
     if !c.hi.is_empty() {
         let args: Vec<String> = std::iter::once(out)

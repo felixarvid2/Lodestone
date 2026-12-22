@@ -1636,7 +1636,7 @@ fn fin_clip_path(c: &crate::ClipPath) -> crate::ClipPath {
 }
 
 fn fin_scalc(c: &crate::calc::SCalc) -> crate::calc::SCalc {
-    use crate::calc::{Lin, SCalc, SNl};
+    use crate::calc::{Lin, SCalc, SHypot, SNl};
     let lin = |l: &Lin| -> Lin {
         Lin {
             px: f64::from(fin(l.px as f32)),
@@ -1656,6 +1656,12 @@ fn fin_scalc(c: &crate::calc::SCalc) -> crate::calc::SCalc {
                 k: f64::from(fin(n.k as f32)),
                 a: lin(&n.a),
                 b: lin(&n.b),
+            })
+        }),
+        hypot: c.hypot.as_ref().map(|h| {
+            Box::new(SHypot {
+                k: f64::from(fin(h.k as f32)),
+                args: h.args.iter().map(fin_scalc).collect(),
             })
         }),
     }
@@ -1914,6 +1920,7 @@ fn public_calc_scalc(c: &Calc) -> crate::calc::SCalc {
                 b: linear_to_lin(&n.b),
             })
         }),
+        hypot: None,
     }
 }
 
@@ -2094,6 +2101,7 @@ fn interpolate_scalc(
         lo: Vec::new(),
         hi: Vec::new(),
         nl: None,
+        hypot: None,
     })
 }
 
@@ -3749,6 +3757,7 @@ mod tests {
                 ..crate::calc::Lin::default()
             }],
             nl: None,
+            hypot: None,
         };
         let b = size_calc_size(CalcSizeBasis::Auto, bounded);
         assert!(interpolate_with(&a, &b, 0.5, false).is_none());

@@ -337,7 +337,8 @@ viewport, fully opaque, `document_height()` finite and >= 0, `scroll_y()` within
   `cd fuzz && cargo +nightly fuzz run script -- -max_total_time=60`.
   The `fuzz-libfuzzer` job in `.github/workflows/ci.yml` lists the targets it runs.
 - The generators cover the newer features too: `calc()`/`min()`/`max()`/`clamp()` (including
-  division by zero and overflow), `var()` chains and cycles, `@media` queries and nesting,
+  division by zero and overflow) and exponential math functions (`pow()`, `sqrt()`, `hypot()`,
+  `log()`, `exp()`), `var()` chains and cycles, `@media` queries and nesting,
   `:is()`/`:not()`/`+`/`~` selectors, `border-radius`, `opacity`, `overflow`, `position` offsets,
   `font` shorthand, list-style types, `<ol start>`/`type`/`reversed`, and 3 to 600 levels of
   nested boxes with those styles.

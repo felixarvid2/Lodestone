@@ -297,11 +297,13 @@ In place or being built:
     need an ancestor walk stop matching. This is a deliberate deviation that affects only
     adversarial pages.
   - Math functions: nesting 16 and 64 operands per `calc()`, `min()`, `max()`, `clamp()`, `round()`,
-    `mod()`, `rem()`, `abs()` or `sign()`; the extra `round()`/`mod()`/`rem()`/`abs()` term of a
-    length is one boxed node (no recursion), NaN and infinite results are clamped where used.
-    Division by zero is invalid. Inside `calc-size()` the `<calc-sum>` has the same 16-level and
-    64-term caps, a nested `calc-size()` basis is at most 8 deep (`MAX_CALC_SIZE_DEPTH`, also
-    checked while layout resolves a basis), and resolved values are clamped to ±1e7 px.
+    `mod()`, `rem()`, `abs()`, `sign()`, `pow()`, `sqrt()`, `hypot()`, `log()` or `exp()`; the
+    extra `round()`/`mod()`/`rem()`/`abs()` term of a length is one boxed node, and a length
+    `hypot()` holds its arguments recursively within the same 16-level and 64-term caps, so
+    recursion is bounded; NaN and infinite results are clamped where used. Division by zero is
+    invalid. Inside `calc-size()` the `<calc-sum>` has the same 16-level and 64-term caps, a
+    nested `calc-size()` basis is at most 8 deep (`MAX_CALC_SIZE_DEPTH`, also checked while
+    layout resolves a basis), and resolved values are clamped to ±1e7 px.
   - Custom properties and `var()`:
     - 65 536 tokens per substituted value;
     - `var()` nested in fallbacks: 32;

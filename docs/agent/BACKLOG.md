@@ -5475,10 +5475,17 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   context grows to include it. Tests in `lode-css/tests/css.rs`, `lode-layout/src/tests.rs` and
   `lodestone/tests/first_letter.rs` (Ahem pixels). A plain block whose auto height ignores
   floats keeps its line height (CSS 2.1 §10.6.7).
-- [ ] Exponential math functions in `calc()`
+- [x] Exponential math functions in `calc()`
   `pow()`, `sqrt()`, `hypot()`, `log()` and `exp()` (CSS Values 4 §10) with the spec's argument
   types, the existing math caps and finite clamping; tests for numbers, lengths, percentages,
   nesting, bad arity and types, and hostile input.
+  Done: `pow()`, `sqrt()`, `log()` and `exp()` take numbers and fold at parse time; `hypot()`
+  takes one or more numbers, lengths or percentages (mixed types, length-percentage arguments
+  and `size` are invalid) and folds numbers, percentage-only calculations and collinear
+  non-negative length combinations at parse time; any other length `hypot()` is kept as one
+  `SCalc` term and evaluated after relative units resolve (`resolve_calc`). NaN becomes 0 and
+  infinity clamps where the value is used; shares the 16-level and 64-term math caps. Tests in
+  `lode-css/tests/exp_functions.rs`.
 - [ ] Trigonometric math functions in `calc()`
   `sin()`, `cos()`, `tan()`, `asin()`, `acos()`, `atan()` and `atan2()` with angle units and
   numbers, small results rounded to 0, the existing math caps and finite clamping; tests for each

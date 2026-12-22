@@ -26,6 +26,14 @@
 //! `sign()` of a length is only accepted when the argument is a single unit (its sign is then
 //! known); NaN and infinite numbers survive until a value is used.
 //!
+//! The exponential functions of CSS Values 4 §10.5 fold the same way: `pow()`, `sqrt()`, `log()`
+//! and `exp()` take numbers and fold while parsing; `hypot()` takes all numbers, or all lengths,
+//! or all percentages. Percentage arguments fold while parsing (every percentage scales with the
+//! basis). Length arguments that are collinear non-negative linear combinations fold too; any
+//! other length `hypot()` is kept as one extra term ([`SHypot`]) and evaluated after relative
+//! units resolve (`resolve_calc`). `hypot()` of mixed types, a length-percentage argument,
+//! non-collinear arguments inside `min()`/`max()`/`clamp()` and a `size` argument are invalid.
+//!
 //! Limits: nesting deeper than [`MAX_DEPTH`] or more than [`MAX_TERMS`] operands is invalid.
 //! Division by zero is invalid. All arithmetic is finite: coefficients saturate at ±[`BIG`].
 
@@ -145,6 +153,8 @@ pub(crate) struct SCalc {
     pub hi: Vec<Lin>,
     /// An extra term `k * op(a, b)` added to `value` (before the bounds apply).
     pub nl: Option<Box<SNl>>,
+    /// An extra term `k * hypot(args...)` of lengths (evaluated after units resolve).
+    pub hypot: Option<Box<SHypot>>,
 }
 
 /// `k * op(a, b)`: a `round()`, `mod()`, `rem()` or `abs()` (then `b` is unused).
@@ -156,6 +166,14 @@ pub(crate) struct SNl {
     pub b: Lin,
 }
 
+/// `k * hypot(args...)`: a length `hypot()` that was not collinear at parse time. The arguments
+/// are length-only calculations (no percentages or `size`), resolved recursively.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SHypot {
+    pub k: f64,
+    pub args: Vec<SCalc>,
+}
+
 impl SCalc {
     pub(crate) fn plain(value: Lin) -> SCalc {
         SCalc {
@@ -163,10 +181,11 @@ impl SCalc {
             lo: Vec::new(),
             hi: Vec::new(),
             nl: None,
+            hypot: None,
         }
     }
     pub(crate) fn is_plain(&self) -> bool {
-        self.lo.is_empty() && self.hi.is_empty() && self.nl.is_none()
+        self.lo.is_empty() && self.hi.is_empty() && self.nl.is_none() && self.hypot.is_none()
     }
     fn map(&self, f: impl Fn(Lin) -> Lin) -> SCalc {
         SCalc {
@@ -174,6 +193,7 @@ impl SCalc {
             lo: self.lo.iter().map(|l| f(*l)).collect(),
             hi: self.hi.iter().map(|l| f(*l)).collect(),
             nl: self.nl.clone(),
+            hypot: self.hypot.clone(),
         }
     }
     fn neg(&self) -> SCalc {
@@ -187,6 +207,12 @@ impl SCalc {
                     ..*n
                 })
             }),
+            hypot: self.hypot.as_deref().map(|h| {
+                Box::new(SHypot {
+                    k: sane(-h.k),
+                    args: h.args.clone(),
+                })
+            }),
         }
     }
     fn scale(&self, k: f64) -> SCalc {
@@ -198,6 +224,9 @@ impl SCalc {
             let mut s = self.map(|l| l.scale(k));
             if let Some(n) = &mut s.nl {
                 n.k = sane(n.k * k);
+            }
+            if let Some(h) = &mut s.hypot {
+                h.k = sane(h.k * k);
             }
             s
         }
@@ -249,6 +278,10 @@ impl SCalc {
         self.nl
             .as_ref()
             .is_some_and(|n| n.a.has_pct() || n.b.has_pct())
+            || self
+                .hypot
+                .as_ref()
+                .is_some_and(|h| h.args.iter().any(SCalc::has_percent))
             || self.value.has_pct()
             || self.lo.iter().any(Lin::has_pct)
             || self.hi.iter().any(Lin::has_pct)
@@ -263,6 +296,10 @@ impl SCalc {
                 .nl
                 .as_ref()
                 .is_some_and(|n| n.a.sz != 0.0 || n.b.sz != 0.0)
+            || self
+                .hypot
+                .as_ref()
+                .is_some_and(|h| h.args.iter().any(SCalc::has_size))
     }
 
     /// Whether this expression is exactly the `size` keyword (coefficient 1, no other term).
@@ -270,6 +307,7 @@ impl SCalc {
         self.lo.is_empty()
             && self.hi.is_empty()
             && self.nl.is_none()
+            && self.hypot.is_none()
             && self.value.sz == 1.0
             && self.value.pct_seen == 0.0
             && self
@@ -284,18 +322,40 @@ impl SCalc {
     /// `size`): `base` is the percentage basis (`None`: a percentage makes it unresolved) and
     /// `size` is the basis size in px. Clamped to `±1e7`; NaN becomes 0.
     pub(crate) fn eval(&self, base: Option<f32>, size: f32) -> Option<f32> {
+        let base = base.map(f64::from);
+        let size = f64::from(size);
         let at = |l: &Lin| -> Option<f64> {
             if l.has_pct() && base.is_none() {
                 return None;
             }
-            let base = base.map_or(0.0, f64::from);
-            Some(l.px + l.pct / 100.0 * base + l.sz * f64::from(size))
+            let base = base.unwrap_or(0.0);
+            Some(l.px + l.pct / 100.0 * base + l.sz * size)
         };
+        let v = self.eval_with(&at)?;
+        Some(if v.is_nan() {
+            0.0
+        } else {
+            v.clamp(-1e7, 1e7) as f32
+        })
+    }
+
+    /// Evaluates this calculation with `at` giving the value of each linear combination. Null
+    /// when an argument cannot be resolved (a percentage without a basis).
+    pub(crate) fn eval_with(&self, at: &dyn Fn(&Lin) -> Option<f64>) -> Option<f64> {
         let mut v = at(&self.value)?;
         if let Some(n) = &self.nl {
             let a = at(&n.a)?;
             let b = at(&n.b)?;
             let r = eval_nl(n.op, a, b) * n.k;
+            v += if r.is_nan() { 0.0 } else { r };
+        }
+        if let Some(h) = &self.hypot {
+            let mut sum = 0.0f64;
+            for arg in &h.args {
+                let x = arg.eval_with(at)?;
+                sum += x * x;
+            }
+            let r = sum.sqrt() * h.k;
             v += if r.is_nan() { 0.0 } else { r };
         }
         for h in &self.hi {
@@ -304,11 +364,7 @@ impl SCalc {
         for l in &self.lo {
             v = v.max(at(l)?);
         }
-        Some(if v.is_nan() {
-            0.0
-        } else {
-            v.clamp(-1e7, 1e7) as f32
-        })
+        Some(v)
     }
 }
 
@@ -463,6 +519,7 @@ fn clamp_fn(args: Vec<CalcValue>) -> Option<CalcValue> {
                 lo: vec![lo.value],
                 hi: vec![hi.value],
                 nl: None,
+                hypot: None,
             }))
         }
         _ => None,
@@ -547,6 +604,249 @@ fn only_px(l: &Lin) -> bool {
     let mut c = l.coefs();
     c[0] = 0.0;
     c.iter().all(|v| *v == 0.0)
+}
+
+/// The length units of `l`: `px`, `em`, `rem`, `vw`, `vh`, `vmin`, `vmax`, `ch`, `ex`, `cqw`,
+/// `cqh`, `cqmin`, `cqmax` (no percentage or `size`).
+fn length_units(l: &Lin) -> [f64; 13] {
+    [
+        l.px, l.em, l.rem, l.vw, l.vh, l.vmin, l.vmax, l.ch, l.ex, l.cqw, l.cqh, l.cqmin, l.cqmax,
+    ]
+}
+
+fn with_length_units(u: [f64; 13]) -> Lin {
+    Lin {
+        px: sane(u[0]),
+        em: sane(u[1]),
+        rem: sane(u[2]),
+        vw: sane(u[3]),
+        vh: sane(u[4]),
+        vmin: sane(u[5]),
+        vmax: sane(u[6]),
+        ch: sane(u[7]),
+        ex: sane(u[8]),
+        cqw: sane(u[9]),
+        cqh: sane(u[10]),
+        cqmin: sane(u[11]),
+        cqmax: sane(u[12]),
+        ..Lin::default()
+    }
+}
+
+/// Whether `l` has no coefficient other than its percentage terms.
+fn only_pct(l: &Lin) -> bool {
+    let mut c = l.coefs();
+    c[7] = 0.0;
+    c[15] = 0.0;
+    c.iter().all(|v| *v == 0.0)
+}
+
+/// Whether every term of `c` is a percentage (so its value scales with the percentage basis).
+fn pure_percentage(c: &SCalc) -> bool {
+    only_pct(&c.value)
+        && c.lo.iter().all(only_pct)
+        && c.hi.iter().all(only_pct)
+        && c.nl
+            .as_deref()
+            .is_none_or(|n| only_pct(&n.a) && only_pct(&n.b))
+        && c.hypot
+            .as_deref()
+            .is_none_or(|h| h.args.iter().all(pure_percentage))
+}
+
+/// The percentage coefficient of a percentage-only calculation (`50%` is `50.0`).
+fn percentage_coef(c: &SCalc) -> Option<f64> {
+    if !pure_percentage(c) {
+        return None;
+    }
+    let at = |l: &Lin| -> Option<f64> { only_pct(l).then_some(l.pct) };
+    let v = c.eval_with(&at)?;
+    Some(if v.is_nan() { 0.0 } else { v })
+}
+
+/// The `hypot()` of numbers (CSS Values 4 §10.5): NaN propagates, and infinities dominate.
+fn hypot_numbers(values: &[f64]) -> f64 {
+    if values.iter().any(|v| v.is_nan()) {
+        return f64::NAN;
+    }
+    values.iter().fold(0.0, |acc, &v| acc.hypot(v))
+}
+
+/// `hypot()` of plain length combinations that are all non-negative scalar multiples of one
+/// non-negative linear combination; `None` when they are not collinear.
+fn collinear_hypot(lins: &[Lin]) -> Option<Lin> {
+    let mut base: Option<[f64; 13]> = None;
+    for l in lins {
+        let u = length_units(l);
+        if u.iter().any(|&x| x != 0.0) {
+            base = Some(u);
+            break;
+        }
+    }
+    let Some(mut v) = base else {
+        return Some(Lin::default());
+    };
+    let neg = v.iter().any(|&x| x < 0.0);
+    let pos = v.iter().any(|&x| x > 0.0);
+    if neg && pos {
+        return None;
+    }
+    if neg {
+        for x in &mut v {
+            *x = -*x;
+        }
+    }
+    let idx = v.iter().position(|&x| x != 0.0)?;
+    let mut factors = Vec::with_capacity(lins.len());
+    for l in lins {
+        let u = length_units(l);
+        let s = u[idx] / v[idx];
+        if !s.is_finite() {
+            return None;
+        }
+        let mut scale = s.abs().max(1.0);
+        for x in u.iter().chain(v.iter()) {
+            scale = scale.max(x.abs());
+        }
+        if (0..13).any(|j| (u[j] - s * v[j]).abs() > 1e-9 * scale) {
+            return None;
+        }
+        factors.push(s);
+    }
+    let mag = hypot_numbers(&factors);
+    if !mag.is_finite() {
+        return None;
+    }
+    Some(with_length_units(std::array::from_fn(|i| mag * v[i])))
+}
+
+fn number_arg(v: CalcValue) -> Option<f64> {
+    match v {
+        CalcValue::Number(n) => Some(n),
+        CalcValue::Dim(_) => None,
+    }
+}
+
+/// The exponential functions that take only numbers: `pow()`, `sqrt()`, `log()` and `exp()`.
+fn exp_function(name: &str, args: Vec<CalcValue>) -> Option<CalcValue> {
+    match name {
+        "pow" => {
+            let [a, b] = <[CalcValue; 2]>::try_from(args).ok()?;
+            let (a, b) = (number_arg(a)?, number_arg(b)?);
+            Some(CalcValue::Number(if a.is_nan() || b.is_nan() {
+                f64::NAN
+            } else {
+                a.powf(b)
+            }))
+        }
+        "sqrt" => {
+            let [a] = <[CalcValue; 1]>::try_from(args).ok()?;
+            Some(CalcValue::Number(number_arg(a)?.sqrt()))
+        }
+        "exp" => {
+            let [a] = <[CalcValue; 1]>::try_from(args).ok()?;
+            Some(CalcValue::Number(number_arg(a)?.exp()))
+        }
+        "log" => {
+            let mut it = args.into_iter();
+            let a = number_arg(it.next()?)?;
+            let base = match it.next() {
+                Some(v) => Some(number_arg(v)?),
+                None => None,
+            };
+            if it.next().is_some() {
+                return None;
+            }
+            let r = if a.is_nan() || base.is_some_and(f64::is_nan) {
+                f64::NAN
+            } else {
+                match base {
+                    None => a.ln(),
+                    Some(b) => a.ln() / b.ln(),
+                }
+            };
+            Some(CalcValue::Number(r))
+        }
+        _ => None,
+    }
+}
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum ArgType {
+    Number,
+    Length,
+    Percentage,
+}
+
+fn arg_type(v: &CalcValue) -> Option<ArgType> {
+    match v {
+        CalcValue::Number(_) => Some(ArgType::Number),
+        CalcValue::Dim(c) => {
+            if c.has_size() {
+                return None;
+            }
+            if c.has_percent() {
+                pure_percentage(c).then_some(ArgType::Percentage)
+            } else {
+                Some(ArgType::Length)
+            }
+        }
+    }
+}
+
+/// `hypot(<calc-value>+)` (CSS Values 4 §10.5): all numbers, all lengths or all percentages.
+fn hypot_function(args: Vec<CalcValue>) -> Option<CalcValue> {
+    let ty = arg_type(args.first()?)?;
+    if args.iter().any(|a| arg_type(a) != Some(ty)) {
+        return None;
+    }
+    match ty {
+        ArgType::Number => {
+            let mut vals = Vec::with_capacity(args.len());
+            for a in args {
+                vals.push(number_arg(a)?);
+            }
+            Some(CalcValue::Number(hypot_numbers(&vals)))
+        }
+        ArgType::Percentage => {
+            let mut vals = Vec::with_capacity(args.len());
+            for a in args {
+                let CalcValue::Dim(c) = a else {
+                    return None;
+                };
+                vals.push(percentage_coef(&c)?);
+            }
+            let r = hypot_numbers(&vals);
+            let pct_seen = sane(r.abs().max(f64::MIN_POSITIVE));
+            Some(CalcValue::Dim(SCalc::plain(Lin {
+                pct: sane(r),
+                pct_seen,
+                ..Lin::default()
+            })))
+        }
+        ArgType::Length => {
+            let mut scalcs = Vec::with_capacity(args.len());
+            for a in args {
+                let CalcValue::Dim(c) = a else {
+                    return None;
+                };
+                scalcs.push(c);
+            }
+            if scalcs.iter().all(SCalc::is_plain) {
+                let lins: Vec<Lin> = scalcs.iter().map(|c| c.value).collect();
+                if let Some(l) = collinear_hypot(&lins) {
+                    return Some(CalcValue::Dim(SCalc::plain(l)));
+                }
+            }
+            Some(CalcValue::Dim(SCalc {
+                hypot: Some(Box::new(SHypot {
+                    k: 1.0,
+                    args: scalcs,
+                })),
+                ..SCalc::plain(Lin::default())
+            }))
+        }
+    }
 }
 
 /// `op(a, b)` for two arguments of the same type.
@@ -770,6 +1070,8 @@ impl Parser<'_> {
                     "clamp" => clamp_fn(args),
                     "round" | "mod" | "rem" | "abs" | "sign" => nl_function(&name, strategy, args),
                     "progress" => progress_fn(args),
+                    "pow" | "sqrt" | "log" | "exp" => exp_function(&name, args),
+                    "hypot" => hypot_function(args),
                     _ => None,
                 }
             }
@@ -845,10 +1147,21 @@ pub(crate) fn substitute_size(c: &SCalc, basis: &Lin) -> Option<SCalc> {
             b: sub(&n.b),
         })
     });
+    let hypot = match &c.hypot {
+        Some(h) => {
+            let mut args = Vec::with_capacity(h.args.len());
+            for arg in &h.args {
+                args.push(substitute_size(arg, basis)?);
+            }
+            Some(Box::new(SHypot { k: h.k, args }))
+        }
+        None => None,
+    };
     Some(SCalc {
         value: sub(&c.value),
         lo: map_list(&c.lo),
         hi: map_list(&c.hi),
         nl,
+        hypot,
     })
 }

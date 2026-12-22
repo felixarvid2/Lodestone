@@ -83,6 +83,9 @@ fn scale_scalc(c: &mut crate::calc::SCalc, z: f32) {
     if let Some(n) = &mut c.nl {
         scale_snl(n, z);
     }
+    if let Some(h) = &mut c.hypot {
+        h.k = clamp64(h.k * f64::from(z));
+    }
 }
 
 fn scale_calc(c: &mut Calc, z: f32) {

@@ -47,6 +47,8 @@ mod details;
 mod emphasis;
 #[path = "env.rs"]
 mod env;
+#[path = "exp_functions.rs"]
+mod exp_functions;
 #[path = "first_line.rs"]
 mod first_line;
 #[path = "float.rs"]
