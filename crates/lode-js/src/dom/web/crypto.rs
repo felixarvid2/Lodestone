@@ -1,14 +1,14 @@
 //! Random bytes only. No fallback to a predictable generator on OS errors.
 use super::{errors, exception_proto, illegal, type_error};
 use boa_engine::{
-    Context, JsResult, JsString, JsValue, NativeFunction,
+    Context, JsObject, JsResult, JsString, JsValue, NativeFunction,
     builtins::typed_array::TypedArrayKind,
     js_string,
     object::{
-        ObjectInitializer,
+        FunctionObjectBuilder, ObjectInitializer,
         builtins::{JsArrayBuffer, JsTypedArray},
     },
-    property::Attribute,
+    property::{Attribute, PropertyDescriptor},
 };
 
 fn random(bytes: &mut [u8], ctx: &Context) -> JsResult<()> {
@@ -69,8 +69,9 @@ fn uuid(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Ok(JsString::from(out).into())
 }
 
+/// `crypto` and its interface `Crypto`, which pages use to detect the API.
 pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
-    let crypto = ObjectInitializer::new(ctx)
+    let prototype = ObjectInitializer::new(ctx)
         .function(
             NativeFunction::from_fn_ptr(values),
             js_string!("getRandomValues"),
@@ -82,6 +83,35 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
             0,
         )
         .build();
+    let illegal_constructor =
+        NativeFunction::from_fn_ptr(|_, _, _| Err(type_error("Illegal constructor")));
+    let interface = FunctionObjectBuilder::new(ctx.realm(), illegal_constructor)
+        .name(js_string!("Crypto"))
+        .length(0)
+        .constructor(true)
+        .build();
+    interface.define_property_or_throw(
+        js_string!("prototype"),
+        PropertyDescriptor::builder()
+            .value(prototype.clone())
+            .writable(false)
+            .enumerable(false)
+            .configurable(false),
+        ctx,
+    )?;
+    let hidden = Attribute::WRITABLE | Attribute::CONFIGURABLE;
+    prototype.define_property_or_throw(
+        js_string!("constructor"),
+        PropertyDescriptor::builder()
+            .value(interface.clone())
+            .writable(true)
+            .enumerable(false)
+            .configurable(true),
+        ctx,
+    )?;
+    ctx.register_global_property(js_string!("Crypto"), interface, hidden)?;
+    let crypto = JsObject::with_object_proto(ctx.intrinsics());
+    crypto.set_prototype(Some(prototype));
     ctx.register_global_property(
         js_string!("crypto"),
         crypto,

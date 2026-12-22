@@ -474,6 +474,18 @@ fn navigator_says_what_every_browser_says() {
                 "Gecko,20030107,Mozilla,",
             ),
             (
+                "[crypto instanceof Crypto, Object.prototype.toString.call(crypto)]",
+                "true,[object Crypto]",
+            ),
+            (
+                "(() => { try { new Crypto() } catch (e) { return e.name } })()",
+                "TypeError",
+            ),
+            (
+                "crypto.getRandomValues(new Uint8Array(4)).length + crypto.randomUUID().length",
+                "40",
+            ),
+            (
                 "[navigator.plugins.length, navigator.mimeTypes.length, navigator.plugins.namedItem('x'), navigator.plugins[0]]",
                 "0,0,,",
             ),
