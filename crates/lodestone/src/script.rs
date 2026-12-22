@@ -121,20 +121,21 @@ pub struct ScriptLimits {
 
 impl ScriptLimits {
     /// The bounds for a sandboxed renderer process that the browser can stop (D12): 5 s per
-    /// task, 30 s of script time per load, 512 classic script fetches, 4 MiB per script and
-    /// 8 MiB per page. Measured on the live corpus (docs/M6_EXIT_TEST.md): the default 1 s and
-    /// 5 s stop scripting on 9 of 50 sites, 7 of which finish within these; 1 MiB per script
-    /// keeps the main bundle of 9 sites from running, and 64 fetches stops Discord. A 4 MiB
-    /// script peaks at about 650 MB and takes about 3.3 s in a release build of Boa 0.22, which
-    /// is why the page total stays at 8 MiB.
+    /// task, 30 s of script time per load, 1024 classic script fetches, 16 MiB per script and
+    /// 24 MiB per page. Measured on the live corpus (docs/M6_EXIT_TEST.md): the default 1 s and
+    /// 5 s stop scripting on 9 of 50 sites, 7 of which finish within these; Dropbox's sign-in
+    /// page is one script of 6.9 MB and Discord's one of 13.6 MB plus some 600 small ones. In a
+    /// release build of Boa 0.22 these two take 2.8 s and 450 MB, and 5.8 s and 900 MB, to
+    /// parse and start. Denser code takes more (650 MB for 4 MiB), so a page at the total can
+    /// reach the renderer's 2 GiB of address space: that ends the renderer, not the browser.
     pub fn renderer() -> Self {
         ScriptLimits {
             task_deadline: Duration::from_secs(5),
             load_time: Duration::from_secs(30),
             scripts: MAX_SCRIPTS_PER_PAGE,
-            script_bytes: 8 << 20,
-            source_bytes: 4 << 20,
-            fetches: 512,
+            script_bytes: 24 << 20,
+            source_bytes: 16 << 20,
+            fetches: 1024,
         }
     }
 }
@@ -1235,6 +1236,24 @@ impl ScriptHost {
         self.viewport = viewport;
         if let Some(el) = self.el.as_mut() {
             el.js_mut().set_viewport(viewport);
+        }
+    }
+
+    /// Dispatches `load` or `error` at the `<link>` and `<style>` elements of `events` that are
+    /// still there (see `sheet_events`).
+    pub(crate) fn dispatch_sheet_events(
+        &mut self,
+        doc: &mut Document,
+        events: Vec<(NodeId, bool)>,
+    ) {
+        for (id, ok) in events {
+            if doc.is_element(id, "link") || doc.is_element(id, "style") {
+                self.dispatch(
+                    doc,
+                    HostTarget::Node(id),
+                    &HostEvent::new(if ok { "load" } else { "error" }, false, false),
+                );
+            }
         }
     }
 

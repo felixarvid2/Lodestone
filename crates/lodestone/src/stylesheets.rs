@@ -69,11 +69,13 @@
 //! or malformed labels are ignored at every step.
 //!
 //! Results (text or failure) are kept per page by URL, so a restyle after a DOM mutation does
-//! not fetch again. Pending fetches are cancelled when the page is dropped (a new navigation
+//! not fetch again. A collection also says which `<link>` and `<style>` elements have loaded (see
+//! [`crate::sheet_events`]). Pending fetches are cancelled when the page is dropped (a new navigation
 //! committed) or by `View::stop` (they count as failed); a result of an earlier page or of a
 //! cancelled fetch is dropped by its generation.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{Hash, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -95,6 +97,7 @@ use crate::net::{
     Job, PoolPoll, PoolWait, ResourceDecision, ResourcePolicy, ResourceRequest, SubmitError,
     WakeHub, WorkerPool,
 };
+use crate::sheet_events::{MAX_STYLE_PRELOADS, Seen, SheetEvents, Source};
 
 /// What a sheet load is keyed by: the same URL with and without CORS are two loads.
 type Key = (Url, CrossOrigin);
@@ -274,6 +277,10 @@ pub(crate) struct SheetCache {
     /// The `blob:` sheets each `<link>` used at the last collection: a link keeps the sheet of
     /// a URL revoked since, any other new use of a revoked URL fails.
     blob_uses: HashMap<NodeId, HashSet<Key>>,
+    /// The `load` and `error` events of the document's `<link>` and `<style>` elements.
+    pub(crate) events: SheetEvents,
+    /// The part of `pending` that only a `<link rel=preload>` asked for so far.
+    preload_only: HashSet<Key>,
 }
 
 impl std::fmt::Debug for SheetCache {
@@ -313,6 +320,8 @@ impl SheetCache {
             blobs: None,
             encoding: Encoding::Utf8,
             blob_uses: HashMap::new(),
+            events: SheetEvents::default(),
+            preload_only: HashSet::new(),
         }
     }
 
@@ -353,6 +362,12 @@ impl SheetCache {
         self.pending.len()
     }
 
+    /// The part of [`SheetCache::pending`] that the page applies when it arrives: what the first
+    /// paint waits for. A sheet that is only preloaded does not hold it up.
+    pub(crate) fn pending_applied(&self) -> usize {
+        self.pending.len() - self.preload_only.len()
+    }
+
     /// Gives up every pending fetch (`View::stop`): running ones are cancelled, queued ones
     /// dropped, and all of them count as failed. Returns whether there were any.
     pub(crate) fn cancel_pending(&mut self) -> bool {
@@ -362,6 +377,7 @@ impl SheetCache {
         self.queue.clear();
         self.in_flight = 0;
         self.wait.clear();
+        self.preload_only.clear();
         for key in std::mem::take(&mut self.pending) {
             self.results.insert(key, Fetched::Failed);
         }
@@ -369,7 +385,8 @@ impl SheetCache {
     }
 
     /// Applies a worker's result. Returns whether it settled a pending URL (the sheets must be
-    /// collected again); a result of another page, or of a URL no longer pending, is ignored.
+    /// collected again); a result of another page, or of a URL no longer pending, is ignored. A
+    /// sheet that is only preloaded changes no style: it queues its element's event at once.
     pub(crate) fn apply(&mut self, result: SheetResult) -> bool {
         let key = (result.url.clone(), result.cors);
         if result.generation != self.generation || !self.pending.remove(&key) {
@@ -395,9 +412,14 @@ impl SheetCache {
                 Fetched::Blocked
             }
         };
+        let preloaded = self.preload_only.remove(&key);
+        if preloaded {
+            let ok = matches!(fetched, Fetched::Text(_));
+            self.events.preloaded(&key.0, key.1, ok);
+        }
         self.results.insert(key, fetched);
         self.dispatch();
-        true
+        !preloaded
     }
 
     /// Queues the fetch of an `http(s)` URL; `Failed` when it cannot be loaded at all.
@@ -441,8 +463,10 @@ impl SheetCache {
                 // The pool stayed full too long for this document: its queued sheets fail
                 // together (running ones still arrive).
                 for q in std::mem::take(&mut self.queue) {
-                    self.pending.remove(&(q.url.clone(), q.cors));
-                    self.results.insert((q.url, q.cors), Fetched::Failed);
+                    let key = (q.url, q.cors);
+                    self.pending.remove(&key);
+                    self.preload_only.remove(&key);
+                    self.results.insert(key, Fetched::Failed);
                 }
                 return (self.pending.len() < before, None);
             }
@@ -498,9 +522,10 @@ impl SheetCache {
                 }
                 Err(_) => {
                     // The pool is gone: the sheet fails.
-                    self.pending.remove(&(retry.url.clone(), retry.cors));
-                    self.results
-                        .insert((retry.url, retry.cors), Fetched::Failed);
+                    let key = (retry.url, retry.cors);
+                    self.pending.remove(&key);
+                    self.preload_only.remove(&key);
+                    self.results.insert(key, Fetched::Failed);
                 }
             }
         }
@@ -565,6 +590,8 @@ pub(crate) fn author_sheets(
         visited: HashSet::new(),
         holder: None,
         blob_seen: HashMap::new(),
+        seen: Vec::new(),
+        preloads: Vec::new(),
     };
     let base = services.base_url;
     // The loader is used by both callbacks, one after the other, never at the same time.
@@ -579,7 +606,13 @@ pub(crate) fn author_sheets(
         Some(base),
         |node| loader.borrow_mut().link(document, node),
         |sheet| loader.borrow_mut().style_imports(sheet),
-        |node| crate::csp::style_element_allowed(services.csp, document, node),
+        |node| {
+            let allowed = crate::csp::style_element_allowed(services.csp, document, node);
+            if allowed {
+                loader.borrow_mut().style(document, node);
+            }
+            allowed
+        },
     ));
     append_constructed(&mut sheets, document, services.csp, Some(base));
     let mut loader = loader.into_inner();
@@ -590,6 +623,9 @@ pub(crate) fn author_sheets(
         .overrides
         .retain(|node, _| visited.contains(node));
     loader.cache.blob_uses = std::mem::take(&mut loader.blob_seen);
+    loader.preload();
+    let seen = std::mem::take(&mut loader.seen);
+    loader.cache.events.collected(seen);
     loader.stats.bytes = loader.cache.bytes;
     loader.stats.pending = loader.cache.pending.len();
     PageSheets {
@@ -645,6 +681,11 @@ struct Loader<'a, 'b> {
     holder: Option<NodeId>,
     /// The `blob:` sheets each link used in this collection (see `SheetCache::blob_uses`).
     blob_seen: HashMap<NodeId, HashSet<Key>>,
+    /// What the elements seen so far load (see [`SheetEvents`]).
+    seen: Vec<Seen>,
+    /// The `<link rel=preload as=style>` elements, fetched after the sheets the page applies:
+    /// their place in `seen`, and what they load.
+    preloads: Vec<(usize, Key, NavReferrer)>,
 }
 
 /// Whether the `rel` value has the `stylesheet` token and not `alternate`.
@@ -657,6 +698,23 @@ fn rel_is_stylesheet(rel: &str) -> bool {
         stylesheet |= token.eq_ignore_ascii_case("stylesheet");
     }
     stylesheet
+}
+
+/// The cache key of a `<link rel=preload as=style>`.
+fn preload_key(el: &lode_dom::ElementData, base: &Url) -> Option<Key> {
+    let preload = el.attr("rel").is_some_and(|rel| {
+        rel.split(|c: char| c.is_ascii_whitespace())
+            .any(|t| t.eq_ignore_ascii_case("preload"))
+    });
+    if !preload
+        || !el
+            .attr("as")
+            .is_some_and(|a| a.eq_ignore_ascii_case("style"))
+    {
+        return None;
+    }
+    let url = el.attr("href").and_then(|h| resolve(base, h))?;
+    Some((url, CrossOrigin::from_attr(el.attr("crossorigin"))))
 }
 
 /// Resolves a reference (surrounding ASCII white space removed) against `base`, fragment
@@ -1034,6 +1092,17 @@ impl Loader<'_, '_> {
             return Vec::new();
         }
         let Some((url, cors)) = link_key(el, self.services.base_url) else {
+            if self.cache.events.enabled()
+                && self.preloads.len() < MAX_STYLE_PRELOADS
+                && let Some(key) = preload_key(el, self.services.base_url)
+            {
+                let referrer = NavReferrer {
+                    source: self.services.document_url.clone(),
+                    policy: crate::referrer::element_policy(el, self.services.referrer_policy),
+                };
+                self.preloads.push((self.seen.len(), key.clone(), referrer));
+                self.seen.push((node, Source::Preload(key.0, key.1), None));
+            }
             return Vec::new();
         };
         self.stats.links += 1;
@@ -1065,6 +1134,7 @@ impl Loader<'_, '_> {
             policy: crate::referrer::element_policy(el, self.services.referrer_policy),
         };
         let mut out = Vec::new();
+        let before = self.progress();
         self.holder = Some(node);
         self.load_sheet(
             &url,
@@ -1078,12 +1148,56 @@ impl Loader<'_, '_> {
         );
         self.holder = None;
         self.link_text = None;
+        let outcome = self.outcome_since(before);
+        self.seen.push((node, Source::Link(url, cors), outcome));
         out
+    }
+
+    /// A `<style>` element whose sheet is used: loaded once its imports are (they come next).
+    fn style(&mut self, document: &Document, node: NodeId) {
+        if self.cache.events.enabled() {
+            let mut hash = std::hash::DefaultHasher::new();
+            document.text_content(node).hash(&mut hash);
+            self.seen
+                .push((node, Source::Style(hash.finish()), Some(true)));
+        }
+    }
+
+    /// Fetches what the `<link rel=preload as=style>` elements name, on the worker pool. What
+    /// the page's own sheets fetched is there already.
+    fn preload(&mut self) {
+        self.deadline = None;
+        for (at, key, referrer) in std::mem::take(&mut self.preloads) {
+            let known = self.cache.pending.contains(&key);
+            let outcome = match self.fetch(&key.0, key.1, &referrer) {
+                Fetched::Text(_) => Some(true),
+                Fetched::Failed | Fetched::Blocked => Some(false),
+                Fetched::Pending => {
+                    if !known {
+                        self.cache.preload_only.insert(key);
+                    }
+                    None
+                }
+            };
+            self.seen[at].2 = outcome;
+        }
+    }
+
+    /// The counts [`Loader::outcome_since`] compares: sheets pending, failed and applied.
+    fn progress(&self) -> (usize, usize, usize) {
+        (self.pending_uses, self.stats.failed, self.stats.applied)
+    }
+
+    /// What became of the sheets loaded since `before`: `None` while one is pending.
+    fn outcome_since(&self, before: (usize, usize, usize)) -> Option<bool> {
+        let (pending, failed, applied) = self.progress();
+        (pending == before.0).then_some(failed == before.1 && applied > before.2)
     }
 
     /// The sheets the `@import` rules of a `<style>` sheet load, resolved against the document
     /// base URL; the imports are level 1 of the import tree (the `<style>` is level 0).
     fn style_imports(&mut self, sheet: &Stylesheet) -> Vec<Stylesheet> {
+        let before = self.progress();
         let mut out = Vec::new();
         let mut stack = Vec::new();
         let referrer = NavReferrer {
@@ -1107,6 +1221,11 @@ impl Loader<'_, '_> {
                 import.layer.as_ref(),
                 &mut out,
             );
+        }
+        // The `<style>` this sheet is of is the element seen last (see `Loader::style`).
+        let (pending, failed, _) = self.progress();
+        if let Some((_, Source::Style(_), outcome)) = self.seen.last_mut() {
+            *outcome = (pending == before.0).then_some(failed == before.1);
         }
         out
     }
@@ -1135,6 +1254,8 @@ impl Loader<'_, '_> {
             self.stats.imports_skipped += 1;
             return;
         }
+        // The page applies it: a preload that is still running is no longer only that.
+        self.cache.preload_only.remove(&(url.clone(), cors));
         let loaded = match self.fetch(url, cors, referrer) {
             Fetched::Text(t) => t,
             Fetched::Failed => {

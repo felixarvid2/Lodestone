@@ -647,6 +647,20 @@ impl View {
         true
     }
 
+    /// The `load` and `error` events of `<link>` and `<style>` elements that are due (see
+    /// `sheet_events`). Returns whether there were any.
+    pub(crate) fn fire_sheet_events(&mut self) -> bool {
+        let Some(p) = self.page.as_mut().filter(|p| p.script.is_some()) else {
+            return false;
+        };
+        let events = p.sheet_cache.events.take();
+        if events.is_empty() {
+            return false;
+        }
+        self.run_in_page(|host, doc| host.dispatch_sheet_events(doc, events));
+        true
+    }
+
     /// `load` at `window`, once per page, right before `LoadFinished`.
     pub(crate) fn dom_fire_load(&mut self) {
         if let Some(page) = self.page.as_mut()
@@ -682,6 +696,7 @@ impl View {
             return;
         }
         self.fire_image_events();
+        self.fire_sheet_events();
         self.run_in_page(|host, doc| host.set_ready(doc, lode_js::dom::ReadyState::Complete));
         self.dom_dispatch(HostTarget::Window, &HostEvent::new("load", false, false));
         self.dom_dispatch(

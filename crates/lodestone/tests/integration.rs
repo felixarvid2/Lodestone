@@ -331,6 +331,8 @@ mod selection;
 mod shadow_dom;
 #[path = "shape_outside.rs"]
 mod shape_outside;
+#[path = "sheet_events.rs"]
+mod sheet_events;
 #[path = "size_keywords.rs"]
 mod size_keywords;
 #[path = "small_caps.rs"]

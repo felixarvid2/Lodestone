@@ -132,6 +132,12 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-22, afternoon: gate 2, the blank sign-in pages. LinkedIn (041) and Dropbox (044) show
+  their forms in the sandbox. LinkedIn sizes its page in `dvh`, which was no unit here, and has
+  absolutely positioned pseudo-elements in its flex boxes, which counted as items. Dropbox's
+  script is 6.9 MB, over the old 4 MiB, and its components wait for the `load` event of their
+  `<link>`. Discord (042) is still blank: its main module needs `WebSocket`, and its page has 275
+  stylesheets in the markup alone, over the 256 of a page. Not a counted run.
 - 2026-12-22, morning: gate 2, the script errors that were left. Boa gave `this` in an arrow
   function inside an arrow function the global object (Yahoo's sign-in page), and did not parse a
   variable named `using` (Wikidata). On 43 of the live sites, in process with network access and a
@@ -185,7 +191,7 @@ checked on the tested commit.
 - 2026-12-21, night: the owner chose the separate release for gate 1 and AI agent runs over MCP
   for gate 7, and left the script bounds to us. The sandboxed renderer now uses
   `ScriptLimits::renderer()`: 5 s per task, 30 s per load, 4 MiB per script, 8 MiB per page and
-  512 classic script fetches (the single-process shell keeps 1 s, 5 s, 1 MiB, 4 MiB and 64). The
+  512 classic script fetches (raised on 2026-12-22 to 16 MiB, 24 MiB and 1024; the single-process shell keeps 1 s, 5 s, 1 MiB, 4 MiB and 64). The
   gate 2 runs must use the sandbox to see them; `run.py --in-process` still has the defaults.
 
 - 2026-12-21, late evening: gate 2 again, in process, after `document.defaultView`, the script

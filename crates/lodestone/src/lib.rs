@@ -102,6 +102,7 @@ mod script_navigation;
 mod scroll;
 mod scrollbar;
 mod selection;
+mod sheet_events;
 mod storage;
 mod stylesheets;
 mod submit;
@@ -2195,8 +2196,8 @@ impl View {
             next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
         }
         let crossed = self.refresh_boundaries();
-        let images_fired = self.fire_image_events();
-        if self.post_layout_scripts() || crossed || images_fired {
+        let loads_fired = self.fire_image_events() | self.fire_sheet_events();
+        if self.post_layout_scripts() || crossed || loads_fired {
             // Callbacks can write styles, scroll, or schedule a task. Paint their
             // writes now and sample again on the next pump, never recursively.
             self.flush_rendering(true);
@@ -2224,7 +2225,7 @@ impl View {
         if let Some(page) = &mut self.page
             && let Some(deadline) = page.render_block
         {
-            if page.sheet_cache.pending() == 0 || now >= deadline {
+            if page.sheet_cache.pending_applied() == 0 || now >= deadline {
                 page.render_block = None;
                 self.invalidate_frame();
             } else {
@@ -4501,6 +4502,9 @@ impl View {
             .as_ref()
             .and_then(|h| h.fetch.as_ref())
             .map(|f| (f.blob_store(), origin.clone()));
+        if script.is_some() {
+            sheet_cache.events.enable();
+        }
         let sheet_mode = self.sheet_fetch_mode();
         let loaded = stylesheets::author_sheets(
             &document,
@@ -4735,7 +4739,7 @@ impl View {
         if page.refresh_scroll_animations(0.0, size) {
             page.dirty.restyle_all();
         }
-        if page.sheet_cache.pending() > 0 {
+        if page.sheet_cache.pending_applied() > 0 {
             page.render_block = Some(started + stylesheets::BLOCKING_TIMEOUT);
         }
         page.rebuild_paint(0.0);
