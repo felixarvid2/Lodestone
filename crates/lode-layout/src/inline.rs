@@ -139,7 +139,7 @@ use crate::text_system::{
     shape_spaced, used_font_size,
 };
 use crate::whitespace::{
-    OBJECT_REPLACEMENT, Paragraph, Run, SMALL_CAPS_SCALE, Styling, process_with,
+    OBJECT_REPLACEMENT, Paragraph, Run, SMALL_CAPS_SCALE, Styling, process_with_trim,
 };
 use crate::{
     AtomicInline, DecorationKind, DecorationLine, EdgeSizes, InlineBoxFragment, LayoutBox,
@@ -302,14 +302,16 @@ fn layout_lines<T: TextSystem>(
     let mut styling = Styling::default();
     if first_line.is_some() {
         let Some((probed, until)) =
-            probe_first_line(&make, items, engine, || std::mem::take(&mut atomics))
+            probe_first_line(&make, items, engine, block_style.white_space_trim, || {
+                std::mem::take(&mut atomics)
+            })
         else {
             return (Vec::new(), InlineStatics::default());
         };
         atomics = probed;
         styling = until;
     }
-    let paragraphs = process_with(items, engine.doc, styling);
+    let paragraphs = process_with_trim(items, engine.doc, styling, block_style.white_space_trim);
     if paragraphs.is_empty() {
         return (Vec::new(), InlineStatics::default());
     }
@@ -413,9 +415,10 @@ fn probe_first_line<'a, T: TextSystem + 'a>(
     make: &impl Fn(Vec<Option<Box<PlacedAtomic>>>, bool) -> InlineContext<'a, T>,
     items: &[InlineItem],
     engine: &BlockLayout<'_, T>,
+    block_trim: lode_css::WhiteSpaceTrim,
     atomics: impl FnOnce() -> Vec<Option<Box<PlacedAtomic>>>,
 ) -> Option<(Vec<Option<Box<PlacedAtomic>>>, Styling)> {
-    let probe = process_with(items, engine.doc, Styling::probe());
+    let probe = process_with_trim(items, engine.doc, Styling::probe(), block_trim);
     if probe.is_empty() {
         return None;
     }

@@ -724,6 +724,10 @@ In place or being built:
   and `text-spacing-trim` make one linear pass over the shaped run's glyphs (bounded by the
   layout text caps and the vertical `MAX_VERTICAL_TEXT` budget of 100 000 bytes), changing at
   most one advance per character boundary; they create no caches or display items of their own.
+- `white-space-trim`: one linear pass over the inline items and text of a block container (plus
+  sorting at most one range per open element or trimmed edge), building one skip list per text
+  item; the ranges are only whitespace characters, so the pass allocates at most linear memory
+  in the text and items and changes no shaping.
 - Ruby layout: `display: ruby` and the four internal ruby display types generate one atomic
   inline segment per ruby base from the container's children, within the existing box-generation
   depth and count caps. Each segment adds two synthetic block boxes (base and annotation);

@@ -3371,7 +3371,8 @@ pub(crate) fn has_inline_box(s: &ComputedStyle) -> bool {
             || matches!(*v, LengthPercentageAuto::Px(p) if p == 0.0)
     };
     let b = s.border_width;
-    s.vertical_align != VerticalAlign::Baseline
+    !s.white_space_trim.is_none()
+        || s.vertical_align != VerticalAlign::Baseline
         // `alignment-baseline` and `dominant-baseline` align the element's box with its
         // parent's baselines and its contents with its own (CSS Inline Layout 3 §4.1,
         // §4.2.2).

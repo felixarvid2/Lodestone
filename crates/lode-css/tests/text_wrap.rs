@@ -452,3 +452,351 @@ fn white_space_shorthand_takes_the_longhand_combinations() {
     let (_, c) = pair("white-space: pre", "white-space: initial");
     assert_eq!((c.white_space_collapse, c.text_wrap_mode), (Collapse, Wrap));
 }
+
+#[test]
+fn white_space_trim_parses_inherits_and_serializes() {
+    use WhiteSpaceTrim as T;
+    let trim = |before: bool, after: bool, inner: bool| WhiteSpaceTrim {
+        discard_before: before,
+        discard_after: after,
+        discard_inner: inner,
+    };
+    assert_eq!(one("").white_space_trim, T::NONE);
+    for (v, want) in [
+        ("none", T::NONE),
+        ("discard-before", trim(true, false, false)),
+        ("discard-after", trim(false, true, false)),
+        ("discard-inner", trim(false, false, true)),
+        ("discard-before discard-after", trim(true, true, false)),
+        ("discard-before discard-inner", trim(true, false, true)),
+        ("discard-after discard-inner", trim(false, true, true)),
+        (
+            "discard-before discard-after discard-inner",
+            trim(true, true, true),
+        ),
+        // Order is normalised to the canonical grammar order.
+        ("discard-after discard-before", trim(true, true, false)),
+        ("discard-inner discard-before", trim(true, false, true)),
+        (
+            "discard-inner discard-after discard-before",
+            trim(true, true, true),
+        ),
+        ("DISCARD-INNER DISCARD-AFTER", trim(false, true, true)),
+    ] {
+        let s = one(&format!("white-space-trim: {v}"));
+        assert_eq!(s.white_space_trim, want, "{v}");
+        assert_eq!(
+            computed_property_value(&s, "white-space-trim", None).as_deref(),
+            Some(if want == T::NONE {
+                "none"
+            } else if want == trim(true, false, false) {
+                "discard-before"
+            } else if want == trim(false, true, false) {
+                "discard-after"
+            } else if want == trim(false, false, true) {
+                "discard-inner"
+            } else if want == trim(true, true, false) {
+                "discard-before discard-after"
+            } else if want == trim(true, false, true) {
+                "discard-before discard-inner"
+            } else if want == trim(false, true, true) {
+                "discard-after discard-inner"
+            } else {
+                "discard-before discard-after discard-inner"
+            }),
+            "{v}"
+        );
+    }
+    // Invalid values are dropped; the previous declaration stays.
+    for bad in [
+        "",
+        "auto",
+        "discard",
+        "discard-foo",
+        "discard-before discard-before",
+        "discard-after discard-after",
+        "discard-inner discard-inner",
+        "none discard-before",
+        "discard-before none",
+        "discard-before, discard-after",
+        "discard-before 1",
+    ] {
+        let s = one(&format!(
+            "white-space-trim: discard-after; white-space-trim: {bad}"
+        ));
+        assert_eq!(s.white_space_trim, trim(false, true, false), "{bad:?}");
+    }
+    // Not inherited, but `inherit` takes the parent's value and `initial` resets it.
+    let (p, c) = pair("white-space-trim: discard-before discard-inner", "");
+    assert_eq!(p.white_space_trim, trim(true, false, true));
+    assert_eq!(c.white_space_trim, T::NONE);
+    let (_, c) = pair(
+        "white-space-trim: discard-before discard-inner",
+        "white-space-trim: inherit",
+    );
+    assert_eq!(c.white_space_trim, trim(true, false, true));
+    let (_, c) = pair(
+        "white-space-trim: discard-before discard-inner",
+        "white-space-trim: initial",
+    );
+    assert_eq!(c.white_space_trim, T::NONE);
+}
+
+#[test]
+fn white_space_shorthand_sets_and_resets_white_space_trim() {
+    use TextWrapMode::*;
+    use WhiteSpaceCollapse::*;
+    use WhiteSpaceTrim as T;
+    let trim = |before: bool, after: bool, inner: bool| WhiteSpaceTrim {
+        discard_before: before,
+        discard_after: after,
+        discard_inner: inner,
+    };
+    for (v, want_collapse, want_mode, want_trim) in [
+        ("normal", Collapse, Wrap, T::NONE),
+        ("pre", Preserve, Nowrap, T::NONE),
+        ("discard-before", Collapse, Wrap, trim(true, false, false)),
+        ("discard-after", Collapse, Wrap, trim(false, true, false)),
+        ("discard-inner", Collapse, Wrap, trim(false, false, true)),
+        (
+            "collapse wrap discard-before",
+            Collapse,
+            Wrap,
+            trim(true, false, false),
+        ),
+        (
+            "wrap collapse discard-before",
+            Collapse,
+            Wrap,
+            trim(true, false, false),
+        ),
+        (
+            "discard-before collapse wrap",
+            Collapse,
+            Wrap,
+            trim(true, false, false),
+        ),
+        (
+            "preserve discard-before",
+            Preserve,
+            Wrap,
+            trim(true, false, false),
+        ),
+        (
+            "discard-before preserve",
+            Preserve,
+            Wrap,
+            trim(true, false, false),
+        ),
+        (
+            "nowrap discard-after",
+            Collapse,
+            Nowrap,
+            trim(false, true, false),
+        ),
+        (
+            "discard-after nowrap",
+            Collapse,
+            Nowrap,
+            trim(false, true, false),
+        ),
+        (
+            "preserve nowrap discard-inner",
+            Preserve,
+            Nowrap,
+            trim(false, false, true),
+        ),
+        (
+            "discard-inner nowrap preserve",
+            Preserve,
+            Nowrap,
+            trim(false, false, true),
+        ),
+        (
+            "discard-inner preserve nowrap",
+            Preserve,
+            Nowrap,
+            trim(false, false, true),
+        ),
+        (
+            "discard-after discard-before",
+            Collapse,
+            Wrap,
+            trim(true, true, false),
+        ),
+        (
+            "collapse wrap discard-after discard-before",
+            Collapse,
+            Wrap,
+            trim(true, true, false),
+        ),
+        (
+            "discard-before discard-after discard-inner",
+            Collapse,
+            Wrap,
+            trim(true, true, true),
+        ),
+        (
+            "discard-inner discard-after discard-before",
+            Collapse,
+            Wrap,
+            trim(true, true, true),
+        ),
+        (
+            "discard-after discard-inner discard-before",
+            Collapse,
+            Wrap,
+            trim(true, true, true),
+        ),
+        (
+            "collapse wrap discard-before discard-after discard-inner",
+            Collapse,
+            Wrap,
+            trim(true, true, true),
+        ),
+        (
+            "discard-inner discard-before discard-after collapse wrap",
+            Collapse,
+            Wrap,
+            trim(true, true, true),
+        ),
+        (
+            "preserve nowrap discard-inner discard-before discard-after",
+            Preserve,
+            Nowrap,
+            trim(true, true, true),
+        ),
+        (
+            "discard-after discard-inner discard-before preserve nowrap",
+            Preserve,
+            Nowrap,
+            trim(true, true, true),
+        ),
+    ] {
+        let s = one(&format!("white-space: {v}"));
+        assert_eq!(
+            (s.white_space_collapse, s.text_wrap_mode, s.white_space_trim),
+            (want_collapse, want_mode, want_trim),
+            "{v}"
+        );
+    }
+    // The pre-defined single keywords and duplicates are invalid.
+    for bad in [
+        "normal discard-before",
+        "discard-before normal",
+        "pre discard-before",
+        "pre-wrap discard-before",
+        "pre-line discard-before",
+        "discard-before discard-before",
+        "discard-before discard-after discard-inner discard-before",
+        "collapse none discard-before",
+        "none none",
+    ] {
+        let s = one(&format!(
+            "white-space: pre; white-space-trim: discard-after; white-space: {bad}"
+        ));
+        assert_eq!(
+            (s.white_space_collapse, s.text_wrap_mode, s.white_space_trim),
+            (Preserve, Nowrap, trim(false, true, false)),
+            "{bad:?} is invalid"
+        );
+    }
+    // `white-space` resets `white-space-trim`; a following longhand wins.
+    let s = one("white-space-trim: discard-before; white-space: pre");
+    assert_eq!(s.white_space_trim, T::NONE);
+    let s = one("white-space: pre; white-space-trim: discard-inner");
+    assert_eq!(s.white_space_trim, trim(false, false, true));
+    // Computed serialization of the shorthand.
+    for (css, want) in [
+        ("white-space: discard-before", "discard-before"),
+        (
+            "white-space: collapse wrap discard-before",
+            "discard-before",
+        ),
+        (
+            "white-space: preserve discard-before",
+            "preserve discard-before",
+        ),
+        ("white-space: nowrap discard-after", "nowrap discard-after"),
+        (
+            "white-space: preserve nowrap discard-inner",
+            "preserve nowrap discard-inner",
+        ),
+        (
+            "white-space: discard-after discard-before",
+            "discard-before discard-after",
+        ),
+        (
+            "white-space: collapse wrap discard-after discard-before",
+            "discard-before discard-after",
+        ),
+        (
+            "white-space: discard-inner discard-after discard-before",
+            "discard-before discard-after discard-inner",
+        ),
+        (
+            "white-space: preserve nowrap discard-inner discard-before discard-after",
+            "preserve nowrap discard-before discard-after discard-inner",
+        ),
+        ("white-space: pre", "pre"),
+        ("white-space: preserve-spaces", "preserve-spaces"),
+        ("white-space: break-spaces nowrap", "break-spaces nowrap"),
+    ] {
+        let s = one(css);
+        assert_eq!(
+            computed_property_value(&s, "white-space", None).as_deref(),
+            Some(want),
+            "{css}"
+        );
+    }
+    // `inherit` / `initial` apply to the trim longhand too.
+    let (_, c) = pair("white-space: discard-inner", "white-space: inherit");
+    assert_eq!(c.white_space_trim, trim(false, false, true));
+    let (_, c) = pair("white-space: discard-inner", "white-space: initial");
+    assert_eq!(c.white_space_trim, T::NONE);
+}
+
+#[test]
+fn white_space_trim_robustness() {
+    // Malformed and hostile values never panic and always fall back to a valid style.
+    let cases = [
+        "white-space-trim:",
+        "white-space-trim: ;",
+        "white-space-trim: discard-before discard-after discard-inner discard-before",
+        "white-space-trim: discard-before discard-after discard-inner extra",
+        "white-space-trim: none none",
+        "white-space-trim: calc(1px)",
+        "white-space-trim: discard-before/*x*/discard-after",
+        "white-space-trim: discard-before\\",
+        "white-space-trim: \0",
+        "white-space-trim: (discard-before)",
+        "white-space-trim: discard-before,",
+        "white-space: discard-before discard-after discard-inner preserve",
+        "white-space: preserve nowrap discard-before discard-inner discard-after none",
+        "white-space: normal none discard-before",
+        "white-space: preserve none",
+    ];
+    for css in cases {
+        // Neither the property nor the shorthand panics on a malformed value.
+        let s = one(css);
+        let _ = s.white_space_trim;
+    }
+    let s = one("white-space-trim: discard-inner; white-space-trim: none none");
+    assert_eq!(
+        s.white_space_trim,
+        WhiteSpaceTrim {
+            discard_inner: true,
+            ..WhiteSpaceTrim::NONE
+        }
+    );
+    // Very long values are rejected in linear time.
+    let long = format!("white-space-trim: {}", "discard-before ".repeat(1000));
+    let s = one(&format!("white-space-trim: discard-after; {long}"));
+    assert_eq!(
+        s.white_space_trim,
+        WhiteSpaceTrim {
+            discard_after: true,
+            ..WhiteSpaceTrim::NONE
+        }
+    );
+}

@@ -42,7 +42,7 @@ use crate::inline::{
 use crate::text_system::{
     MAX_COORD, TextSystem, emoji_variant, finite, non_negative, select_font, used_font_size,
 };
-use crate::whitespace::{Paragraph, Run, SMALL_CAPS_SCALE, process};
+use crate::whitespace::{Paragraph, Run, SMALL_CAPS_SCALE, Styling, process_with_trim};
 use lode_css::{
     ComputedStyle, Display, FlexDirection, FlexWrap, Gap, LengthPercentage, LineBreak, OverflowWrap,
 };
@@ -388,7 +388,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let (hanging, each_line) = (style.text_indent_hanging, style.text_indent_each_line);
         let mut first_para = true;
         let mut after_break = false;
-        for p in &process(items, self.doc) {
+        for p in &process_with_trim(items, self.doc, Styling::default(), style.white_space_trim) {
             // The line at the start of the paragraph: affected by the indent when it is the
             // first line of the block or, with `each-line`, follows a forced break; `hanging`
             // inverts the set.
