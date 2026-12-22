@@ -213,6 +213,8 @@ mod justify;
 mod keyboard;
 #[path = "layout_cache.rs"]
 mod layout_cache;
+#[path = "legacy_html.rs"]
+mod legacy_html;
 #[path = "legacy_scripts.rs"]
 mod legacy_scripts;
 #[path = "line_clamp.rs"]
@@ -241,6 +243,8 @@ mod media_features;
 mod multicol;
 #[path = "multipart_submission.rs"]
 mod multipart_submission;
+#[path = "named_window.rs"]
+mod named_window;
 #[path = "nesting.rs"]
 mod nesting;
 #[path = "net_security.rs"]
