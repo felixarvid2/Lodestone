@@ -3,9 +3,10 @@
 use super::{
     Shared, events, illegal,
     navigation::state::HistoryState,
+    transferables::Transferables,
     windows::{Message, host_of},
 };
-use boa_engine::{Context, JsObject, JsResult, JsValue, object::builtins::JsArray};
+use boa_engine::{Context, JsObject, JsResult, JsValue};
 use std::{cell::RefCell, collections::HashMap};
 
 struct Ports {
@@ -35,26 +36,18 @@ pub(super) fn copy(
     ctx: &mut Context,
 ) -> JsResult<Message> {
     let bad = || s.exc("DataCloneError", "Invalid or detached port");
-    let mut objects = vec![];
-    if !list.is_undefined() {
-        let a = JsArray::from_object(list.as_object().ok_or_else(bad)?).map_err(|_| bad())?;
-        let n = a.length(ctx)?;
-        if n > 16 {
-            return Err(s.exc("QuotaExceededError", "Too many ports"));
-        }
-        for i in 0..n {
-            objects.push(a.get(i as u32, ctx)?.as_object().ok_or_else(bad)?)
-        }
-    }
+    let transfer = Transferables::read(list, &s.protos.dom_exception, ctx)?;
+    let objects = &transfer.others;
     let mut ids = Vec::new();
-    for o in &objects {
+    for o in objects {
         let (id, bc) = lookup(ctx, o).ok_or_else(bad)?;
         if bc || Some(id) == source || ids.contains(&id) {
             return Err(bad());
         }
         ids.push(id);
     }
-    let graph = HistoryState::copy_with_ports(v, &s.protos.dom_exception, ctx, &objects)?;
+    let graph = HistoryState::copy_with_ports(v, &s.protos.dom_exception, ctx, objects)?;
+    transfer.check(&s.protos.dom_exception)?;
     let mut active = store(ctx)?.active.borrow_mut();
     if ids.iter().any(|id| !active.contains_key(id)) {
         return Err(bad());
@@ -62,6 +55,8 @@ pub(super) fn copy(
     for id in &ids {
         active.remove(id);
     }
+    drop(active);
+    transfer.detach()?;
     Ok(Message::with_ports(graph, ids))
 }
 pub(super) fn receive(s: &Shared, ids: &[u64], ctx: &mut Context) -> JsResult<Vec<JsObject>> {

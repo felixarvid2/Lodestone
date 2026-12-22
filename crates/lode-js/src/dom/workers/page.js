@@ -27,12 +27,9 @@
         }
         postMessage(value, transfer) {
             if (!arguments.length) throw new P.TypeError("Expected data");
-            // An empty transfer list (or options without one) is the same as none.
             const list = typeof transfer === "object" && transfer !== null && !isArray(transfer)
                 ? transfer.transfer : transfer;
-            if (list != null && !(isArray(list) && list.length === 0))
-                throw new P.DOMException("No transfers", "DataCloneError");
-            post(id(this), value);
+            post(id(this), value, list);
         }
     }
     const names = ["message", "error", "messageerror"];

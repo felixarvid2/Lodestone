@@ -116,7 +116,7 @@ fn reservations_overflow_and_termination_before_startup() {
         attempt(()=>new Worker(u));
         const a=all[0];
         attempt(()=>a.postMessage(()=>1));
-        attempt(()=>a.postMessage(0,[new ArrayBuffer(1)]));
+        attempt(()=>a.postMessage(0,[{}]));
         for(let i=0;i<64;i++) a.postMessage(i);
         attempt(()=>all[1].postMessage(0));
         a.terminate();
@@ -377,13 +377,13 @@ fn an_empty_transfer_list_is_the_same_as_none() {
                 postMessage(e.data, []);
                 postMessage(e.data + "+", {transfer: []});
                 postMessage(e.data + "!", {});
-                try { postMessage(1, [new ArrayBuffer(1)]); } catch (x) { postMessage(x.name); }
+                try { postMessage(1, [{}]); } catch (x) { postMessage(x.name); }
             });
         `);
         const w=watch(new Worker(u));
         w.postMessage("a", []);
         w.postMessage("b", {transfer: []});
-        try { w.postMessage("c", [new ArrayBuffer(1)]); } catch (x) { console.log(x.name); }
+        try { w.postMessage("c", [new MessageChannel().port1]); } catch (x) { console.log(x.name); }
     "#,
             "",
             &[
@@ -396,6 +396,45 @@ fn an_empty_transfer_list_is_the_same_as_none() {
                 "b+",
                 "b!",
                 "DataCloneError",
+            ],
+        )
+    });
+}
+
+#[test]
+fn a_transferred_buffer_moves_to_the_worker_and_back() {
+    big_stack(|| {
+        check(
+            r#"
+        const u = url(`
+            onmessage = e => {
+                const bytes = new Uint8Array(e.data.bytes.buffer ?? e.data.bytes);
+                bytes[0] += 1;
+                postMessage([...bytes].join(), {transfer: [bytes.buffer]});
+                postMessage("left " + bytes.length);
+            };
+        `);
+        const w = watch(new Worker(u));
+        const bytes = new Uint8Array([1, 2, 3]);
+        w.postMessage({ bytes }, [bytes.buffer]);
+        console.log("sent", bytes.length, bytes.buffer.detached);
+        for (const list of [[bytes.buffer], [new ArrayBuffer(1), {}]]) {
+            try { w.postMessage("never", list); } catch (e) { console.log(e.name); }
+        }
+        // A message that cannot be copied leaves the buffer alone.
+        const kept = new ArrayBuffer(4);
+        try { w.postMessage(() => 1, [kept]); } catch (e) { console.log(e.name, kept.byteLength); }
+        try { w.postMessage(1, [kept, kept]); } catch (e) { console.log(e.name, kept.byteLength); }
+    "#,
+            "",
+            &[
+                "sent 0 true",
+                "DataCloneError",
+                "DataCloneError",
+                "DataCloneError 4",
+                "DataCloneError 4",
+                "2,2,3",
+                "left 0",
             ],
         )
     });

@@ -94,6 +94,7 @@ pub mod interaction;
 pub mod permissions;
 mod tables;
 mod timeline;
+mod transferables;
 pub use document::ReadyState;
 pub use timeline::{ResourcePhases, ResourceTiming};
 mod channels;
