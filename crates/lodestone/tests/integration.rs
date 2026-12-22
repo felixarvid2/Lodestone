@@ -213,6 +213,8 @@ mod justify;
 mod keyboard;
 #[path = "layout_cache.rs"]
 mod layout_cache;
+#[path = "lazy_images.rs"]
+mod lazy_images;
 #[path = "legacy_html.rs"]
 mod legacy_html;
 #[path = "legacy_scripts.rs"]

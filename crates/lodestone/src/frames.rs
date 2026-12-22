@@ -1726,14 +1726,18 @@ impl FrameSet {
     }
 
     /// Loads still waiting or running (frames whose document has not arrived).
-    pub(crate) fn pending_count(&self) -> usize {
+    pub(crate) fn pending_count(&self, kind: crate::script::Pending) -> usize {
         self.slots
             .values()
             .map(|s| {
                 usize::from(s.pending.is_some() || s.arrived.is_some())
                     + s.doc.as_ref().map_or(0, |d| {
-                        d.frames.pending_count()
-                            + d.images.pending()
+                        let images = match kind {
+                            crate::script::Pending::Load => d.images.pending_load(),
+                            crate::script::Pending::Pump => d.images.pending(),
+                        };
+                        d.frames.pending_count(kind)
+                            + images
                             + d.fonts.pending()
                             + d.sheets.try_borrow().map_or(0, |s| s.cache.pending())
                     })
@@ -4521,6 +4525,23 @@ impl FrameDoc {
         true
     }
 
+    /// Starts the lazy images that are near the frame's viewport.
+    fn load_near_images(&mut self) {
+        let scrolled = (!self.offsets.is_empty())
+            .then(|| lode_layout::apply_scroll(&self.layout, &self.offsets));
+        let layout = scrolled.as_ref().unwrap_or(&self.layout);
+        let boxes = crate::boxes::Boxes::default();
+        let nodes = (&self.document, &self.styles);
+        let (scroll_x, scroll_y) = (f64::from(self.scroll_x), self.scroll_y);
+        let size = (self.size.width, self.size.height);
+        if self.images.load_near(size, |n| {
+            crate::cssom::viewport_box(nodes, (layout, &boxes), scroll_y, n)
+                .map(|[x, y, w, h]| [x - scroll_x, y, w, h])
+        }) {
+            self.dirty.relayout(&self.document);
+        }
+    }
+
     /// Styles and lays out the whole document again (a load, a resize, a sheet change, or what
     /// an incremental restyle cannot handle), deciding its transitions with the replaced styles
     /// as the before-change styles.
@@ -4796,7 +4817,7 @@ impl FrameDoc {
         (self.unscripted_load || self.script.as_ref().is_some_and(|s| s.load_due()))
             && !self.restyle
             && self.dirty.is_clean()
-            && self.images.pending() == 0
+            && self.images.pending_load() == 0
             && self.fonts.pending() == 0
             && self
                 .sheets
@@ -4813,6 +4834,9 @@ impl FrameDoc {
     }
 
     fn rebuild_paint(&mut self) {
+        if self.images.any_put_off() {
+            self.load_near_images();
+        }
         if std::mem::take(&mut self.reveal_field)
             && let Some(n) = self.document.focus()
             && crate::forms::is_text_control(&self.document, n)
