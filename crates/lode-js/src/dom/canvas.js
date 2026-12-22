@@ -246,11 +246,16 @@
         const s=state(o),temp={__proto__:null,d:s.d,path:fresh()};
         rect(temp,+x,+y,+w,+h);draw(s,op,temp.path);
     }
+    function unquoted(s){
+        let r="";
+        for(let i=0;i<s.length;i++)if(s[i]!=="'"&&s[i]!=='"')r+=s[i];
+        return r;
+    }
     function text(s,value,x,y,op){
-        const d=s.d,font=d.font,match=font.match(/([\d.]+)px\s+(.+)/i);
-        const info={__proto__:null,text:str(value),size:match?+match[1]:10,family:match?match[2].replace(/['"]/g,""):"sans-serif",
+        const d=s.d,font=d.font,match=P.regexpExec(/([\d.]+)px\s+(.+)/i,font);
+        const info={__proto__:null,text:str(value),size:match?+match[1]:10,family:match?unquoted(match[2]):"sans-serif",
             letter:parseFloat(d.letterSpacing),word:parseFloat(d.wordSpacing),kerning:d.fontKerning,rtl:d.direction==="rtl",
-            stretch:d.fontStretch,caps:d.fontVariantCaps,render:d.textRendering,bold:/bold|[6-9]00/.test(font),italic:/italic|oblique/.test(font)};
+            stretch:d.fontStretch,caps:d.fontVariantCaps,render:d.textRendering,bold:!!P.regexpExec(/bold|[6-9]00/,font),italic:!!P.regexpExec(/italic|oblique/,font)};
         const r=paint(s.el,stringify({__proto__:null,...info,op:"measure"}));
         const width=r[0],ascent=r[1],descent=r[2],align=d.textAlign;
         const dx=align==="center"?width/2:align==="right"||align===(info.rtl?"start":"end")?width:0;

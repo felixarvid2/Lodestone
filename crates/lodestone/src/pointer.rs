@@ -207,6 +207,43 @@ impl Page {
     }
 }
 
+/// A link to follow, as it was when it was clicked.
+pub(crate) struct Link {
+    pub(crate) url: Url,
+    /// Its `target`, else that of `<base>`.
+    pub(crate) target: Option<String>,
+    /// The suggested name when the link is a download.
+    pub(crate) download: Option<String>,
+    pub(crate) referrer: Option<Box<crate::referrer::NavReferrer>>,
+}
+
+/// The browsing context name the link `node` gives.
+pub(crate) fn link_target(doc: &lode_dom::Document, node: NodeId) -> Option<String> {
+    doc.element(node)
+        .and_then(|e| e.attr("target"))
+        .map(|t| t.trim_matches(|c: char| c.is_ascii_whitespace()).to_owned())
+        .or_else(|| crate::submit::base_target(doc))
+}
+
+/// The file-name hint of an `<a download>` link that may start a download: the link has a
+/// `download` attribute and `url` is same-origin with the document or a `data:` URL (the
+/// HTML Standard lets a cross-origin link navigate instead). The hint is the attribute
+/// value, trimmed (empty when there is none).
+pub(crate) fn download_hint(
+    doc: &lode_dom::Document,
+    node: NodeId,
+    url: &Url,
+    same_origin: impl FnOnce(&Url) -> bool,
+) -> Option<String> {
+    let hint = doc.element(node)?.attr("download")?;
+    let allowed = match url.scheme() {
+        "data" => true,
+        "http" | "https" => same_origin(url),
+        _ => false,
+    };
+    allowed.then(|| hint.trim().to_string())
+}
+
 impl View {
     /// What is under the viewport point `(x, y)`; `None` outside the viewport or without a
     /// document.
@@ -568,26 +605,46 @@ impl View {
         if button == PointerButton::Secondary {
             return;
         }
+        let Some(page) = &self.page else {
+            return;
+        };
+        let link = Link {
+            download: download_hint(&page.document, node, &url, |url| {
+                page.origin.same_origin(&Origin::of(url))
+            }),
+            target: link_target(&page.document, node),
+            referrer: crate::referrer::navigation_referrer(
+                &page.document,
+                node,
+                &page.url,
+                page.referrer_policy,
+            ),
+            url,
+        };
+        let background = button == PointerButton::Middle || mods.ctrl || mods.meta;
+        self.follow_link(link, background, NavigationCause::LinkClick);
+    }
+
+    /// Follows a link of the page for the user (`LinkClick`) or for a script that clicked it.
+    pub(crate) fn follow_link(&mut self, link: Link, background: bool, cause: NavigationCause) {
+        let Link {
+            url,
+            target,
+            download,
+            referrer,
+        } = link;
         // A `blob:` link navigates only a frame its `target` names (see `navigate_frame`):
         // never the view, a new view or a download.
         let blob = url.scheme() == "blob";
-        if let Some(hint) = self.download_hint(node, &url) {
+        if let Some(hint) = download {
             let mut entry = HistoryEntry::new(url, Source::Url);
             entry.download = Some(hint);
-            self.request(NavigationCause::LinkClick, NavTarget::Push(entry));
+            self.request(cause, NavTarget::Push(entry));
             return;
         }
-        let target = self.page.as_ref().and_then(|p| {
-            p.document
-                .element(node)
-                .and_then(|e| e.attr("target"))
-                .map(|t| t.trim_matches(|c: char| c.is_ascii_whitespace()).to_owned())
-                .or_else(|| crate::submit::base_target(&p.document))
-        });
         let blank = target
             .as_deref()
             .is_some_and(|t| t.eq_ignore_ascii_case("_blank"));
-        let background = button == PointerButton::Middle || mods.ctrl || mods.meta;
         if (background || blank) && blob {
             return;
         }
@@ -607,13 +664,7 @@ impl View {
         {
             let mut path = Vec::new();
             if page.subframes.find_named(&page.document, name, &mut path) {
-                let referrer = crate::referrer::navigation_referrer(
-                    &page.document,
-                    node,
-                    &page.url,
-                    page.referrer_policy,
-                )
-                .map(|b| *b);
+                let referrer = referrer.map(|b| *b);
                 self.navigate_frame((&[], &path), url, referrer, false, None);
                 return;
             }
@@ -622,15 +673,8 @@ impl View {
             return;
         }
         let mut entry = HistoryEntry::new(url, Source::Url);
-        if let Some(page) = &self.page {
-            entry.referrer = crate::referrer::navigation_referrer(
-                &page.document,
-                node,
-                &page.url,
-                page.referrer_policy,
-            );
-        }
-        self.request(NavigationCause::LinkClick, NavTarget::Push(entry));
+        entry.referrer = referrer;
+        self.request(cause, NavTarget::Push(entry));
     }
 
     /// A click on a link inside an `<iframe>`'s document. `target` picks what navigates (see the
@@ -834,22 +878,6 @@ impl View {
         page.dirty.relayout(&page.document);
         self.frame_wanted = true;
         self.events.push_back(ViewEvent::FrameInvalidated);
-    }
-
-    /// The file-name hint of an `<a download>` link that may start a download: the link has a
-    /// `download` attribute and `url` is same-origin with the document or a `data:` URL (the
-    /// HTML Standard lets a cross-origin link navigate instead). The hint is the attribute
-    /// value, trimmed (empty when there is none).
-    fn download_hint(&self, node: NodeId, url: &Url) -> Option<String> {
-        let page = self.page.as_ref()?;
-        let el = page.document.element(node)?;
-        let hint = el.attr("download")?;
-        let allowed = match url.scheme() {
-            "data" => true,
-            "http" | "https" => page.origin.same_origin(&Origin::of(url)),
-            _ => false,
-        };
-        allowed.then(|| hint.trim().to_string())
     }
 
     /// Moves `:hover` or `:active` into the innermost frame under the pointer (or off every

@@ -40,7 +40,7 @@ mod array_iterator;
 use crate::value::JsVariant;
 pub(crate) use array_iterator::ArrayIterator;
 
-#[cfg(feature = "experimental")]
+// Lodestone patch: standard since ES2026, not experimental.
 mod from_async;
 
 #[cfg(test)]
@@ -179,7 +179,7 @@ impl IntrinsicObject for Array {
                 Attribute::READONLY | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
             );
 
-        #[cfg(feature = "experimental")]
+        // Lodestone patch: standard since ES2026, not experimental.
         let builder = builder.static_method(Self::from_async, js_string!("fromAsync"), 1);
 
         builder.build();

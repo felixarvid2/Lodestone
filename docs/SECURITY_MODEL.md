@@ -1409,8 +1409,9 @@ the lazy binding hands to Rust at install; page code cannot forge or reach it.
 Deviations: Boa's compilation hook sees strings, not the arguments (no HostGetCodeForEval), so
 `eval(trustedScript)` returns the object unevaluated, and compilation (and a script-inserted
 script) is trusted when its source equals trusted data made in this context: a string equal to
-code a policy already approved passes. `document.write` and `innerText` are not bound, so they are not
-sinks. Writes to attached attributes through `Attr.value`, `Node.nodeValue` and
+code a policy already approved passes. `document.write` and `writeln` are HTML sinks
+("Document write"), and `innerText` of a script element is the script sink its `textContent` is.
+Writes to attached attributes through `Attr.value`, `Node.nodeValue` and
 `Node.textContent` use the same sink check as `setAttribute` before updating the DOM.
 After value conversion and any default policy callback the engine checks the original
 attribute's identity again. A detached write can only update the detached value.
@@ -2931,8 +2932,12 @@ receives bytes only after the read completes and the abort state is checked agai
   prefix-operator characters exceeds 128 (`max_operator_run`). The scan is lexical and
   over-approximating; it does not cover every recursive construct (a 100 000-long `a?b:` chain still
   aborts), so scripts must also run on a thread with a large explicit stack (64 MiB or more).
-- Runtime: 1 000 000 loop iterations per call frame, recursion depth 256, 10 240 VM stack values
-  (Boa `RuntimeLimits`; the first two are not catchable by script).
+- Runtime: 1 000 000 loop iterations per call frame, 8192 nested JS calls, 256 nested calls from
+  native code into JS, 262 144 VM stack values of 8 bytes (Boa `RuntimeLimits`; the first three are
+  not catchable by script). Plain calls, `call` and `apply` live on the heap, so their depth costs
+  no native stack. Everything else that runs script inside a native call (callbacks, getters,
+  generators, `eval`, event listeners) uses it, and overflowing it aborts the process: the
+  limit of 256 is tested on a worker's 64 MiB stack in a debug build, for each kind.
 - VM stack hygiene: Boa 0.22 left a callee's frame on its value stack whenever an uncaught
   exception (or a limit error) unwound from a function into the frame the host entered through,
   so about 120 uncaught errors at the default limit made every later call fail with a stack-size
@@ -2960,7 +2965,7 @@ receives bytes only after the read completes and the abort state is checked agai
 (`LoopLimits`, `lode_js::dom`):
 
 - Queued tasks: 1024 (`max_tasks`); `queue_script` returns `QueueError::Full` beyond it.
-- Live timers: 512 (`max_timers`); `setTimeout` / `setInterval` throw a `RangeError` beyond it.
+- Live timers: 4096 (`max_timers`); `setTimeout` / `setInterval` throw a `RangeError` beyond it.
   Timer ids are never reused and stop at 2^31 - 1. A timer delay is clamped to `i32::MAX` ms; a
   timer nested more than 5 levels deep waits at least 4 ms, so a self-re-arming `setTimeout(f, 0)`
   cannot spin. Extra `setTimeout` arguments: 64 (`max_timer_args`).
@@ -3037,8 +3042,8 @@ on the documents that scripts can create and modify.
   Dynamic HTML is not sanitized. Handler attributes on the active page remain subject to its CSP.
 - `DOMParser` accepts only `text/html`. Up to 16 live parsed documents per realm
   (`MAX_PARSED_DOCUMENTS`) share the page's prototypes. Each has a separate node arena and
-  wrapper map, with no script execution, layout or resource loader. Passing a node between
-  documents raises `WrongDocumentError`. The registry holds only weak references.
+  wrapper map, with no script execution, layout or resource loader. An insertion adopts
+  a node of another document within the caps of `adoptNode`; its scripts stay inert. The registry holds only weak references.
 - Selectors: `querySelector` / `querySelectorAll` take at most 64 KiB of selector text
   (`MAX_SELECTOR_BYTES`, else `SyntaxError`); the selector parser's own caps apply (128 compounds,
   nesting 8, 512 nodes). One query builds the sibling index of its tree (`O(n)`) and walks the scope's
@@ -3128,6 +3133,26 @@ these facts:
   a fetcher can load external scripts. Data blocks, XHTML, SVG scripts, templates,
   iframe documents, HTML fragments and DOMParser documents remain inert. The host prepares
   explicit `createElement("script")` insertions at the end of the current script turn.
+- **`document.write()`.** Text written by a script the parser waits for becomes the parser's next
+  input, before the rest of the source. Scripts in it pass the same CSP, Trusted Types, count, byte
+  and time limits as any other parser-inserted script. One document can write 4 MiB
+  (`MAX_WRITTEN`). Outside that point (a deferred, async, module or inserted script, a timer, a
+  loaded document, a frame) nothing is written, and a document is never replaced. Written text
+  has no position in the source, so it does not move the lines of later errors.
+- **Links and windows from script.** `a.click()` and `window.open()` go through
+  `View::follow_link`, the path of a user's click, with cause `Script`, so the delegate, the URL
+  policy, the `blob:` rule and the download rule apply; `javascript:` is refused before that. A new
+  view needs transient user activation, which one request spends, and is only an
+  `OpenInNewViewRequested` event: the embedder decides about its URL, as for a user's click. The
+  page gets no handle to it: `window.open()` returns null or a frozen stub that says it is closed,
+  and the new view has no opener. In a frame neither navigates.
+- **The location of another window.** Script reads the URL of a window of its own origin, as
+  strings; for any other origin, and for every opaque one, reading throws `SecurityError`. The
+  host compares the `Origin` values it computed, never URLs. `iframe.contentWindow.location` can
+  be set for every origin: a page may always navigate the frames it shows. The
+  navigation takes the path of a link with that frame as `target`: URL policy, `frame-src`, the
+  frame's sandbox flags and `X-Frame-Options` apply, `javascript:` is refused, and 64 can wait
+  (`MAX_FRAME_REQUESTS`). Set by a script of a frame, on any window, it does nothing.
 - **Module scripts.** The engine's module loader never fetches and never reads the
   filesystem; it only returns sources the host fetched. The host fetches a module graph with
   CORS, the page's CSP and resource policy on every request and redirect, and the root's
@@ -3136,7 +3161,8 @@ these facts:
   The module cache separates types. JSON is parsed as data. CSS uses the constructed
   sheet parser with its 262144-byte cap and no @import fetches. Only HTTP(S) URLs resolve, and `blob:` URLs of the document's own
   store (see "`blob:` URLs"; no `data:` or `file:`). Caps: 256 modules per page, 16 fetches in flight, 256 requests per module, the
-  page's script byte budget, a 10 s timeout per fetch and a shared 10 s wait for deferred
+  page's script byte budget (a module or `fetch()` the full worker queue refuses is tried again
+  when a worker is free, inside the same caps and timeouts), a 10 s timeout per fetch and a shared 10 s wait for deferred
   graphs. A document can submit up to 256 uncached dynamic import requests, including
   concurrent waiters. Suspended jobs resume on the script thread and count against the
   microtask limits. Inline import maps share 256 KiB of input and 4096 entries. After
@@ -3196,6 +3222,8 @@ these facts:
   Script File and Blob parts use this path. ArrayBuffer and view inputs are copied
   from their native byte ranges. Native multipart form navigation uses the same encoder.
   `XMLHttpRequest` uses the same Fetch host, cancellation, guards and filtered headers.
+  A `document` response is parsed into an inert document: nothing in it runs or loads. An
+  overridden MIME type changes only how the page's own copy is decoded.
   **XHR progress.** Any listener or handler on `xhr.upload` at `send()` (sampled natively,
   so a page wrapper of `addEventListener` cannot hide one) sets the request's
   use-CORS-preflight flag: every cross-origin hop, including one reached by a redirect, gets
@@ -3306,7 +3334,7 @@ these facts:
     parser, matcher budgets and 64 KiB selector limit with `querySelector`.
   - `crypto.getRandomValues` accepts at most 65536 bytes of an integer typed array
     view. It and `crypto.randomUUID` use the operating system random source and fail
-    on source errors. User Timing retains up to 256 marks and measures per realm,
+    on source errors. User Timing retains up to 4096 marks and measures per realm,
     with names up to 1024 UTF-16 code units and the structured clone limits for detail.
   - Script errors at the window retain a single thrown value for dispatch and cap
     messages at 4096 characters. Timers, animation callbacks, DOM listeners and microtasks
@@ -3335,11 +3363,11 @@ these facts:
     realm. An intersection observer takes at most 256 thresholds and a root margin of at most
     256 trimmed UTF-16 units. Geometry sampling uses the native rectangle values and dispatch
     transfers only complete batches of entries to callbacks.
-  - Timers, animation frames and promise jobs run from `View::pump` (512 live timers and 512
+  - Timers, animation frames and promise jobs run from `View::pump` (4096 live timers and 512
     queued frame callbacks, as in `LoopLimits`): a pump starts at most **100 tasks** and stops
     starting tasks (and cuts a frame) after **16 ms** of wall-clock time
     (`script_loop::MAX_TASKS_PER_PUMP`, `TICK_BUDGET`); the rest waits for the next pump, so a
-    page that keeps 512 timers busy cannot hold the embedder's thread for more than about 16 ms
+    page that keeps 4096 timers busy cannot hold the embedder's thread for more than about 16 ms
     plus one task (at most the 1 s deadline) per pump. Frames run at most 60 times a second and
     only while callbacks are queued. A loop-limit, deadline or microtask-cap stop in a timer or
     frame callback ends scripting for the page. Errors of tasks after the parse (including

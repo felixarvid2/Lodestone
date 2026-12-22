@@ -1,6 +1,6 @@
 // Deterministic English/root data, independent of OS locale and time zone.
 // The locale helpers share the original algorithms, not public constructors.
-(function(P,share,segments){
+(function(P,share,segments,zoneData){
     "use strict";
     const str=P.String,cut=P.stringSlice,def=P.defineProperty,abs=P.abs,lower=P.toLower;
     const two=i=>i<10?"0"+i:str(i);
@@ -19,7 +19,7 @@
     function choice(value,pattern,fallback){
         if(value===undefined)return fallback;
         const s=text(value);
-        if(!P.regexpExec(pattern,s))invalid();
+        if(!P.regexpExec(pattern,s))throw new P.RangeError("Invalid Intl option value: "+cut(s,0,64));
         return s;
     }
     const push=(a,v)=>def(a,a.length,{__proto__:null,value:v,writable:true,configurable:true,enumerable:true});
@@ -161,16 +161,18 @@
     function dateOptions(l,o={__proto__:null},usage="format"){
         const lang=locale(l),h12=o.hour12;
         const cycle=choice(o.hourCycle,/^(h11|h12|h23|h24)$/,"h12"),zone=o.timeZone;
-        if(zone!==undefined&&lower(text(zone))!=="utc")invalid();
+        const timeZone=zone===undefined?"UTC":zoneData(text(zone));
+        if(timeZone===undefined)throw new P.RangeError("Invalid time zone: "+cut(text(zone),0,64));
+        const zoneName=choice(o.timeZoneName,/^(short|long|shortOffset|longOffset|shortGeneric|longGeneric)$/);
         const num=/^(numeric|2-digit)$/,styles=/^(full|long|medium|short)$/;
         const year=choice(o.year,num),month=choice(o.month,/^(numeric|2-digit|long|short|narrow)$/);
         const day=choice(o.day,num),weekday=choice(o.weekday,/^(long|short|narrow)$/);
         const hour=choice(o.hour,num),minute=choice(o.minute,num),second=choice(o.second,num);
         const dateStyle=choice(o.dateStyle,styles),timeStyle=choice(o.timeStyle,styles);
         const date=year||month||day||weekday,time=hour||minute||second;
-        if((dateStyle||timeStyle)&&(date||time))illegal();
+        if((dateStyle||timeStyle)&&(date||time||zoneName))illegal();
         if(usage==="date"&&timeStyle||usage==="time"&&dateStyle)illegal();
-        const s={__proto__:null,locale:lang,calendar:"gregory",numberingSystem:"latn",timeZone:"UTC"};
+        const s={__proto__:null,locale:lang,calendar:"gregory",numberingSystem:"latn",timeZone};
         if(dateStyle||timeStyle){
             if(dateStyle)s.dateStyle=dateStyle;
             if(timeStyle)s.timeStyle=timeStyle;
@@ -184,6 +186,7 @@
             if(defaultTime||hour)s.hour=hour??"numeric";
             if(defaultTime||minute)s.minute=minute??"2-digit";
             if(defaultTime||second)s.second=second??"2-digit";
+            if(zoneName)s.timeZoneName=zoneName;
         }
         if(s.hour||timeStyle){
             s.hourCycle=h12===undefined?cycle:h12?"h12":"h23";
@@ -191,10 +194,26 @@
         }
         return s;
     }
+    // English names exist for the zones of the United States only; others show their offset.
+    function zoneText(zone,offset,abbreviation,width){
+        const plain=width==="short"||width==="long";
+        if(plain&&zone==="UTC")return width==="short"?"UTC":"Coordinated Universal Time";
+        if(width==="short"&&P.regexpExec(/^(?:[ECMP][SD]T|AK[SD]T|H[SD]T)$/,abbreviation)&&P.regexpExec(/^(?:America|Pacific|US)\//,zone))return abbreviation;
+        if(!offset)return "GMT";
+        const m=abs(offset)/60,h=P.floor(m/60),wide=P.regexpExec(/^long/,width);
+        return "GMT"+(offset<0?"-":"+")+(wide?two(h):str(h))+(wide||m%60?":"+two(m%60):"");
+    }
     const short=(name,width)=>width==="long"?name:cut(name,0,width==="short"?3:1);
     function formatDate(s,x,parts=false){
-        const d=x===undefined?new P.Date():new P.Date(+x);
+        let d=x===undefined?new P.Date():new P.Date(+x),offset=0,abbreviation="UTC";
         if(!P.isFinite(P.dateTime(d)))invalid();
+        if(s.timeZone!=="UTC"){
+            const v=zoneData(s.timeZone,P.dateTime(d));
+            offset=v[0];abbreviation=v[1];
+            d=new P.Date(P.dateTime(d)+offset*1000);
+            // The last hours before the largest date have no local form in a zone east of UTC.
+            if(!P.isFinite(P.dateTime(d)))invalid();
+        }
         const m=P.month(d),day=P.day(d),year=P.year(d),ds=s.dateStyle,ts=s.timeStyle;
         const mo=ds?ds==="short"?"numeric":ds==="medium"?"short":"long":s.month;
         const week=ds==="full"?"long":s.weekday;
@@ -229,7 +248,8 @@
         if(s.minute||ts)time("minute",two(P.minutes(d)));
         if(s.second||ts&&ts!=="short")time("second",two(P.seconds(d)));
         if(s.hour12){emit("literal"," ");emit("dayPeriod",h<12?"AM":"PM")}
-        if(ts==="long"||ts==="full"){emit("literal"," ");emit("timeZoneName",ts==="long"?"UTC":"Coordinated Universal Time")}
+        const zone=ts==="long"?"short":ts==="full"?"long":s.timeZoneName;
+        if(zone){emit("literal",hasTime?" ":", ");emit("timeZoneName",zoneText(s.timeZone,offset,abbreviation,zone))}
         return parts?out:r;
     }
     def(DateTimeFormat.prototype,"formatToParts",{__proto__:null,configurable:true,writable:true,

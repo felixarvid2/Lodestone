@@ -251,11 +251,9 @@ const PROBES: &[&str] = &[
         const text=document.createTextNode(String(n));
         f.append(text);
         p.append(String(m));
-        let code="";
-        try{p.replaceChildren(f,{toString(){doc.adoptNode(p);return "x"}})}
-        catch(e){code=e.name}
-        return code==="WrongDocumentError"&&p.textContent===String(m)&&p.ownerDocument===doc
-            &&f.firstChild===text&&text.ownerDocument===document;
+        p.replaceChildren(f,{toString(){doc.adoptNode(p);return "x"}});
+        return p.textContent===n+"x"&&p.ownerDocument===doc&&f.firstChild===null
+            &&p.firstChild===text&&text.ownerDocument===doc&&f.ownerDocument===document;
     "#,
     r#"
         const doc=document.implementation.createHTMLDocument();

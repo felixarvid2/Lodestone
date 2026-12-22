@@ -638,7 +638,7 @@ fn user_timing_uses_the_loop_clock_and_bounded_snapshots() {
         try {p.measure('missing','a')} catch(e) {log.push(e.name)}
         log.push(p.getEntriesByType('measure').length);
         p.clearMeasures();
-        for(let i=0;i<257;++i) {
+        for(let i=0;i<4097;++i) {
             try {p.mark('m')} catch(e) {log.push(e.name)}
         }
         log.push(p.getEntries().length);
@@ -648,7 +648,7 @@ fn user_timing_uses_the_loop_clock_and_bounded_snapshots() {
     );
     assert_eq!(
         log(&mut l),
-        "14,5,5/13,SyntaxError,2,QuotaExceededError,256,0"
+        "14,5,5/13,SyntaxError,2,QuotaExceededError,4096,0"
     );
 }
 
@@ -926,13 +926,13 @@ fn user_timing_limits_apply_before_detail_cloning_and_after_reentrant_getters() 
       const large="x".repeat(1025);
       log.push(why(()=>p.mark(large,{detail})),reads);
       p.clearMarks();
-      for(let i=0;i<255;i++)p.mark("same");
+      for(let i=0;i<4095;i++)p.mark("same");
       log.push(why(()=>p.mark("outer",{get detail(){reads++;p.mark("inside");return 1}})),p.getEntries().length);
       log.push(why(()=>p.measure("full",{start:0,detail})),reads);
     "#,
     );
     assert_eq!(
         log(&mut l),
-        "QuotaExceededError,0,QuotaExceededError,256,QuotaExceededError,1"
+        "QuotaExceededError,0,QuotaExceededError,4096,QuotaExceededError,1"
     );
 }

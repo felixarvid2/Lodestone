@@ -52,6 +52,7 @@ impl Writer<'_> {
                 self.push(&e.name)?;
                 for a in &e.attrs {
                     if a.name == "xmlns"
+                        || a.namespace.is_some()
                         || !name(&a.name)
                         || (a.name == "style" && d.inline_styles_blocked())
                     {

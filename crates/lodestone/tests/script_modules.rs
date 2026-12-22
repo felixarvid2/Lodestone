@@ -1133,3 +1133,93 @@ fn external_classic_imports_resolve_relative_to_the_script() {
         assert_eq!(console(&events), ["ok"], "{events:?}");
     });
 }
+
+/// Holds every image until `open`, so that image loads fill the engine's worker pool.
+struct Gate {
+    mock: Arc<MockFetcher>,
+    open: AtomicBool,
+}
+
+impl Fetcher for Gate {
+    fn fetch(&self, req: &FetchRequest, cancel: &CancelToken) -> Result<FetchResponse, FetchError> {
+        while req.destination == Destination::Image && !self.open.load(Ordering::SeqCst) {
+            if cancel.is_cancelled() {
+                return Err(FetchError::Cancelled);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.mock.fetch(req, cancel)
+    }
+}
+
+#[test]
+fn modules_and_fetches_wait_for_a_busy_worker_pool() {
+    big_stack(|| {
+        let mock = page("<!doctype html>", "");
+        let images: String = (0..6).map(|i| format!("<img src=/i{i}.png>")).collect();
+        mock.respond(
+            "https://a.test/images",
+            200,
+            &[("Content-Type", "text/html")],
+            images.as_bytes(),
+        );
+        js(
+            &mock,
+            "/app/m.js",
+            "import './n.js'; export const m = 'module'",
+        );
+        js(&mock, "/app/n.js", "");
+        mock.respond("https://a.test/data", 200, &[], b"data");
+        let gate = Arc::new(Gate {
+            mock: mock.clone(),
+            open: AtomicBool::new(false),
+        });
+        let e = Engine::new(EngineConfig {
+            scripting: true,
+            ..Default::default()
+        });
+        let view = |url| {
+            let mut v = e.create_view_with(
+                ViewConfig::default(),
+                ViewServices {
+                    delegate: Box::new(AllowAll),
+                    fetcher: Some(gate.clone()),
+                    policy: None,
+                },
+            );
+            v.load_url(url);
+            v.pump(Instant::now());
+            v
+        };
+        let mut v = view(PAGE);
+        // Six images of each of five pages: four run, sixteen fill the queue.
+        let mut others: Vec<View> = (0..5).map(|_| view("https://a.test/images")).collect();
+        v.drain_events();
+        assert!(v.evaluate_script(
+            "import('./m.js').then(m=>console.log(m.m),e=>console.log('no module '+e));
+             fetch('/data').then(r=>r.text()).then(t=>console.log(t),e=>console.log('no data '+e));"
+        ));
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(250) {
+            v.pump(Instant::now());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let events = v.drain_events();
+        assert!(console(&events).is_empty(), "{:?}", console(&events));
+        // The page itself asks for the pump that tries again.
+        assert!(v.pump(Instant::now()).next_wakeup.is_some());
+        gate.open.store(true, Ordering::SeqCst);
+        let mut lines = Vec::new();
+        while lines.len() < 2 {
+            assert!(start.elapsed() < Duration::from_secs(20), "{lines:?}");
+            for view in others.iter_mut() {
+                view.pump(Instant::now());
+            }
+            v.pump(Instant::now());
+            lines.extend(console(&v.drain_events()).into_iter().map(str::to_owned));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        lines.sort();
+        assert_eq!(lines, ["data", "module"]);
+    });
+}

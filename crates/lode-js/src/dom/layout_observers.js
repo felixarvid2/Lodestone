@@ -22,7 +22,7 @@
     const trim = K.trim, data = K.rectData;
     const list=()=>P.setPrototypeOf([],null), publish=a=>P.setPrototypeOf(a,P.arrayPrototype);
     const document=P.page;
-    const match = K.exec, stringify = K.String;
+    const match = P.regexpExec, stringify = K.String;
     const now = K.now;
     const ratio = K.ratio;
     let targets = 0;
@@ -144,14 +144,67 @@
         observe(target) { observe(this, target); }
         takeRecords() { return take(state(this,true)); }
     }
-    const classes = [ResizeObserver, IntersectionObserver], names = ["ResizeObserver", "IntersectionObserver"];
+    // The entries' data is private: a page can only make an IntersectionObserverEntry.
+    const token = {__proto__:null};
+    class IntersectionObserverEntry {
+        #d;
+        constructor(init, key = undefined) {
+            if (key === token) { this.#d = init; return; }
+            if (init === null || typeof init !== "object") throw new Invalid("Expected IntersectionObserverEntryInit");
+            const root = init.rootBounds;
+            this.#d = {__proto__:null, target: init.target, time: +init.time,
+                rootBounds: root == null ? null : box(root), boundingClientRect: box(init.boundingClientRect),
+                intersectionRect: box(init.intersectionRect), isIntersecting: !!init.isIntersecting,
+                intersectionRatio: +init.intersectionRatio};
+            validate(this.#d.target);
+        }
+        get boundingClientRect() { return this.#d.boundingClientRect; }
+        get intersectionRatio() { return this.#d.intersectionRatio; }
+        get intersectionRect() { return this.#d.intersectionRect; }
+        get isIntersecting() { return this.#d.isIntersecting; }
+        get rootBounds() { return this.#d.rootBounds; }
+        get target() { return this.#d.target; }
+        get time() { return this.#d.time; }
+    }
+    function box(v) {
+        if (v === null || typeof v !== "object") throw new Invalid("Expected DOMRectInit");
+        return new Rect(v.x ?? 0, v.y ?? 0, v.width ?? 0, v.height ?? 0);
+    }
+    class ResizeObserverEntry {
+        #d;
+        constructor(key, d) {
+            if (key !== token) throw new Invalid("Illegal constructor");
+            this.#d = d;
+        }
+        get borderBoxSize() { return this.#d.borderBoxSize; }
+        get contentBoxSize() { return this.#d.contentBoxSize; }
+        get contentRect() { return this.#d.contentRect; }
+        get devicePixelContentBoxSize() { return this.#d.devicePixelContentBoxSize; }
+        get target() { return this.#d.target; }
+    }
+    class ResizeObserverSize {
+        #i; #b;
+        constructor(key, i, b) {
+            if (key !== token) throw new Invalid("Illegal constructor");
+            this.#i = i; this.#b = b;
+        }
+        get blockSize() { return this.#b; }
+        get inlineSize() { return this.#i; }
+    }
+    // They take one argument at most by the standard; `length` is what a page can see.
+    const zero = {__proto__:null,value:0,configurable:true};
+    define(ResizeObserverEntry, "length", zero);
+    define(ResizeObserverSize, "length", zero);
+    const classes = [ResizeObserver, IntersectionObserver, IntersectionObserverEntry, ResizeObserverEntry, ResizeObserverSize],
+        names = ["ResizeObserver", "IntersectionObserver", "IntersectionObserverEntry", "ResizeObserverEntry", "ResizeObserverSize"];
     for (let i = 0; i < classes.length; i++) {
         const C = classes[i];
+        if (i > 1) { share(K.global, names[i], {__proto__:null,value: C, configurable: true, writable: true}); continue; }
         define(C.prototype, "unobserve", {__proto__:null,value: unobserve, configurable: true, writable: true});
         define(C.prototype, "disconnect", {__proto__:null,value: disconnect, configurable: true, writable: true});
         share(K.global, names[i], {__proto__:null,value: C, configurable: true, writable: true});
     }
-    const boxSize = (inlineSize, blockSize) => freeze([freeze({inlineSize, blockSize})]);
+    const boxSize = (inlineSize, blockSize) => freeze([new ResizeObserverSize(token, inlineSize, blockSize)]);
     function resize(target, record) {
         const g = metrics(target), w = g[14], h = g[15];
         const pw = round(w * ratio()), ph = round(h * ratio());
@@ -159,9 +212,9 @@
             record.box === "content-box" ? w+","+h : pw+","+ph;
         if (key === record.last) return;
         record.last = key;
-        return {target, contentRect: new Rect(g[12],g[13],w,h),
+        return new ResizeObserverEntry(token, {__proto__:null,target, contentRect: new Rect(g[12],g[13],w,h),
             contentBoxSize: boxSize(w,h), borderBoxSize: boxSize(g[10],g[11]),
-            devicePixelContentBoxSize: boxSize(pw,ph)};
+            devicePixelContentBoxSize: boxSize(pw,ph)});
     }
     function port(node, g) {
         if (node == null || node === document) return data(new Rect(0,0,g[2],g[3]));
@@ -200,8 +253,8 @@
         const key = hit ? index : -1;
         if (key === record.last) return;
         record.last = key;
-        return {target, time, rootBounds, boundingClientRect, intersectionRect,
-                isIntersecting: !!hit, intersectionRatio: fraction};
+        return new IntersectionObserverEntry({__proto__:null,target, time, rootBounds, boundingClientRect, intersectionRect,
+                isIntersecting: !!hit, intersectionRatio: fraction}, token);
     }
     // Snapshot every target before the first callback. Callback-triggered
     // relayouts are sampled on a later pump, without recursive delivery.

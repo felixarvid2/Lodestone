@@ -113,7 +113,7 @@ fn attach(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
             .and_then(|e| e.qualified_attribute(&node.name))
             .map(|a| a.value.clone())
     })?;
-    super::node::set_named_attribute(&shared, id, &node.name, &value)?;
+    super::node::set_qualified_attribute(&shared, id, &node.name, &value)?;
     watch::attach(&shared, element, id, attr, old, old_value)?;
     Ok(JsValue::undefined())
 }

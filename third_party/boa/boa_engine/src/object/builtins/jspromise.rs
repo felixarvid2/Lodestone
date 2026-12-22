@@ -1216,7 +1216,7 @@ impl JsPromise {
         }
     }
 
-    #[cfg(feature = "experimental")]
+    // Lodestone patch: standard since ES2026, not experimental.
     pub(crate) fn await_native(
         &self,
         continuation: crate::native_function::NativeCoroutine,

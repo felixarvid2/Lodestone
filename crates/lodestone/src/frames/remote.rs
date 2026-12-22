@@ -32,7 +32,8 @@ impl Proxy {
             .window
             .zip(cx.env.windows.as_ref())
             .map(|(parent, tree)| {
-                let handle = WindowTree::register(tree, Some((parent, node)), origin);
+                let handle =
+                    WindowTree::register(tree, Some((parent, node)), (origin, url.clone()));
                 tree.borrow_mut().proxy(handle.id(), parent);
                 handle
             });

@@ -13,7 +13,8 @@ use boa_engine::property::Attribute;
 use boa_engine::{Context, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction};
 
 use super::{
-    Builder, Protos, collections, cssom, event_handlers, events, forms, lookup, markup, node, tree,
+    Builder, Protos, collections, cssom, event_handlers, events, forms, idl, lookup, markup, node,
+    tree,
 };
 
 /// A defined interface: its global constructor and its prototype.
@@ -27,6 +28,35 @@ fn illegal_constructor(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<
     Err(JsNativeError::typ()
         .with_message("Illegal constructor")
         .into())
+}
+
+/// The elements of an interface with attributes in [`idl`], separated by spaces: what its members
+/// accept as `this`. `""` is every HTML element.
+fn tags_of(name: &str) -> &'static str {
+    match name {
+        "HTMLAnchorElement" => "a",
+        "HTMLAreaElement" => "area",
+        "HTMLFormElement" => "form",
+        "HTMLIFrameElement" => "iframe",
+        "HTMLImageElement" => "img",
+        "HTMLInputElement" => "input",
+        "HTMLLinkElement" => "link",
+        "HTMLMetaElement" => "meta",
+        "HTMLObjectElement" => "object",
+        "HTMLScriptElement" => "script",
+        "HTMLSelectElement" => "select",
+        "HTMLStyleElement" => "style",
+        "HTMLTableCaptionElement" => "caption",
+        "HTMLTableCellElement" => "td th",
+        "HTMLTableElement" => "table",
+        "HTMLTableRowElement" => "tr",
+        "HTMLTableSectionElement" => "thead tbody tfoot",
+        "HTMLTextAreaElement" => "textarea",
+        _ => idl::HTML
+            .iter()
+            .find(|(_, interface)| *interface == name)
+            .map_or("", |(tags, _)| tags),
+    }
 }
 
 /// Defines the interface `name` below `parent` (`Object.prototype` and `Function.prototype`
@@ -51,6 +81,10 @@ pub(super) fn define(
             .custom_prototype(Some(p.ctor.clone()));
     }
     members(&mut b);
+    if name.starts_with("HTML") {
+        idl::members(&mut b, name, tags_of(name));
+        super::legacy::html_members(&mut b, name);
+    }
     let c = b.build();
     let ctor: JsObject = c.constructor();
     ctx.register_global_property(
@@ -121,8 +155,24 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         tree::child_node_members(b);
         cssom::element_members(b);
         super::shadow::element_members(b);
+        super::legacy::element_members(b);
     })?;
-    let svg_element = define(ctx, "SVGElement", Some(&element), |_| {})?;
+    let svg_element = define(
+        ctx,
+        "SVGElement",
+        Some(&element),
+        event_handlers::handler_members,
+    )?;
+    let mut svg = std::collections::HashMap::new();
+    let mut extra_svg = std::collections::HashMap::new();
+    for &(tag, name, parent) in idl::SVG {
+        let parent = svg.get(parent).unwrap_or(&svg_element);
+        let interface = define(ctx, name, Some(parent), |_| {})?;
+        if !tag.is_empty() {
+            extra_svg.insert(tag, interface.proto.clone());
+        }
+        svg.insert(name, interface);
+    }
     let html_element = define(ctx, "HTMLElement", Some(&element), |b| {
         event_handlers::handler_members(b);
         super::reflection::html_members(b);
@@ -175,6 +225,12 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         };
         let interface = define(ctx, name, Some(&html_element), members)?;
         for tag in tags.split_whitespace() {
+            extra_html.insert(tag, interface.proto.clone());
+        }
+    }
+    for &(tags, name) in idl::HTML {
+        let interface = define(ctx, name, Some(&html_element), |_| {})?;
+        for tag in tags.split(' ') {
             extra_html.insert(tag, interface.proto.clone());
         }
     }
@@ -262,6 +318,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
     let document = define(ctx, "Document", Some(&node), |b| {
         node::document_members(b);
         super::document::members(b);
+        super::legacy::document_members(b);
         node::parent_members(b);
         super::navigation::document_members(b);
         super::storage::document_members(b);
@@ -306,6 +363,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         svg_element: svg_element.proto,
         html_element: html_element.proto,
         extra_html,
+        extra_svg,
         input: input.proto,
         textarea: textarea.proto,
         select: select.proto,

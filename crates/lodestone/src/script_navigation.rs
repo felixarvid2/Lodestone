@@ -5,15 +5,18 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use lode_dom::NodeId;
+use lode_dom::{Document, NodeId};
 use lode_js::dom::{
     HostEvent, HostTarget,
-    navigation::{Edit, Navigation, Position, Request},
+    navigation::{Edit, Follow, Navigation, Position, Request},
 };
 
 use crate::{
     HistoryEntry, NavTarget, NavigationCause, NavigationId, Source, Url, View, ViewEvent,
-    base_url::document_base, referrer::NavReferrer, submit,
+    base_url::document_base,
+    pointer::{self, Link},
+    referrer::NavReferrer,
+    submit,
 };
 
 // HTML's URL rewrite rules. Comparing only the origin would also let a page
@@ -35,16 +38,86 @@ pub(crate) fn can_rewrite(old: &Url, new: &Url) -> bool {
 }
 
 enum Action {
-    Load { entry: HistoryEntry, replace: bool },
+    Load {
+        entry: HistoryEntry,
+        replace: bool,
+    },
     Traverse(i32),
-    Submit { form: NodeId, plan: submit::Plan },
+    Submit {
+        form: NodeId,
+        plan: submit::Plan,
+    },
+    Follow {
+        link: Link,
+        /// The page may open a new view (transient user activation).
+        activated: bool,
+        /// `window.open()`: a name no frame has is a new view, not this one.
+        open: bool,
+    },
 }
+
+/// Form submissions that wait for the next pump; the oldest are dropped.
+const MAX_SUBMISSIONS: usize = 16;
+
+/// Queues `action`. Every form has a planned navigation of its own, which a later submission of
+/// that form replaces (HTML §4.10.21.3): forms can have different targets. Of the others only
+/// the last counts, as they all navigate the page.
+fn enqueue(pending: &mut Vec<Action>, action: Action) {
+    pending.retain(|a| match (a, &action) {
+        (Action::Submit { form: a, .. }, Action::Submit { form: b, .. }) => a != b,
+        (Action::Submit { .. }, _) | (_, Action::Submit { .. }) => true,
+        _ => false,
+    });
+    let submissions = |a: &Action| matches!(a, Action::Submit { .. });
+    if submissions(&action)
+        && pending.iter().filter(|a| submissions(a)).count() >= MAX_SUBMISSIONS
+        && let Some(oldest) = pending.iter().position(submissions)
+    {
+        pending.remove(oldest);
+    }
+    pending.push(action);
+}
+
+/// Frames that scripts of the page navigated and no pump has started yet; more are dropped.
+const MAX_FRAME_REQUESTS: usize = 64;
+
+/// `iframe.contentWindow.location.replace(url)`: the iframe, the URL and the referrer.
+type FrameRequest = (NodeId, Url, NavReferrer);
 
 pub(crate) struct ScriptNavigation {
     pub(crate) model: Rc<RefCell<Navigation>>,
-    pending: Rc<RefCell<Option<Action>>>,
+    pending: Rc<RefCell<Vec<Action>>>,
+    frames: Rc<RefCell<Vec<FrameRequest>>>,
     // Parsing and the initial load event precede the host's history commit.
     active: bool,
+}
+
+/// The link a script follows, with its attributes as they are now: the page can remove it before
+/// the navigation runs.
+fn link(doc: &Document, source: &Url, follow: Follow, policy: lode_net::ReferrerPolicy) -> Link {
+    let Follow {
+        node, url, target, ..
+    } = follow;
+    match node {
+        Some(node) => Link {
+            target: pointer::link_target(doc, node),
+            // The page's origin is that of its URL, unless it is opaque: then nothing is.
+            download: pointer::download_hint(doc, node, &url, |url| {
+                lode_net::Origin::of(source).same_origin(&lode_net::Origin::of(url))
+            }),
+            referrer: crate::referrer::navigation_referrer(doc, node, source, policy),
+            url,
+        },
+        None => Link {
+            url,
+            target,
+            download: None,
+            referrer: Some(Box::new(NavReferrer {
+                source: source.clone(),
+                policy,
+            })),
+        },
+    }
 }
 
 impl ScriptNavigation {
@@ -70,8 +143,10 @@ impl ScriptNavigation {
             },
         );
         position.length = position.length.max(1);
-        let pending = Rc::new(RefCell::new(None));
+        let pending = Rc::new(RefCell::new(Vec::new()));
         let queue = Rc::clone(&pending);
+        let frames = Rc::new(RefCell::new(Vec::new()));
+        let frame_queue = Rc::clone(&frames);
         let model = Navigation::new(
             url,
             position,
@@ -79,7 +154,24 @@ impl ScriptNavigation {
             can_rewrite,
             move |doc, source, request| {
                 let policy = || crate::referrer::document_policy(doc, header_policy);
-                *queue.borrow_mut() = Some(match request {
+                let request = match request {
+                    Request::Frame { iframe, url } => {
+                        let mut frames = frame_queue.borrow_mut();
+                        // The last navigation of a frame counts.
+                        frames.retain(|(n, ..): &FrameRequest| *n != iframe);
+                        if frames.len() < MAX_FRAME_REQUESTS {
+                            let referrer = NavReferrer {
+                                source: source.clone(),
+                                policy: policy(),
+                            };
+                            frames.push((iframe, url, referrer));
+                        }
+                        return;
+                    }
+                    request => request,
+                };
+                let action = match request {
+                    Request::Frame { .. } => return,
                     Request::Load { url, replace } => {
                         let mut entry = HistoryEntry::new(url, Source::Url);
                         entry.referrer = Some(Box::new(NavReferrer {
@@ -89,6 +181,11 @@ impl ScriptNavigation {
                         Action::Load { entry, replace }
                     }
                     Request::Traverse(delta) => Action::Traverse(delta),
+                    Request::Follow(follow) => Action::Follow {
+                        activated: follow.activated,
+                        open: follow.node.is_none(),
+                        link: link(doc, source, follow, policy()),
+                    },
                     Request::Submit {
                         form,
                         submitter,
@@ -109,12 +206,14 @@ impl ScriptNavigation {
                             policy(),
                         ),
                     },
-                });
+                };
+                enqueue(&mut queue.borrow_mut(), action);
             },
         );
         Self {
             model: Rc::new(RefCell::new(model)),
             pending,
+            frames,
             active: false,
         }
     }
@@ -137,7 +236,7 @@ impl ScriptNavigation {
             state: None,
             manual: false,
         };
-        let pending = Rc::new(RefCell::new(None));
+        let pending = Rc::new(RefCell::new(Vec::new()));
         let queue = Rc::clone(&pending);
         let model = Navigation::new(
             url,
@@ -153,7 +252,8 @@ impl ScriptNavigation {
                 } = request
                 {
                     let policy = crate::referrer::document_policy(doc, header_policy);
-                    *queue.borrow_mut() = Some(Action::Submit {
+                    // A frame has one: the last.
+                    *queue.borrow_mut() = vec![Action::Submit {
                         form,
                         plan: submit::plan(
                             doc,
@@ -166,26 +266,23 @@ impl ScriptNavigation {
                             files,
                             policy,
                         ),
-                    });
+                    }];
                 }
             },
         );
         Self {
             model: Rc::new(RefCell::new(model)),
             pending,
+            frames: Rc::default(),
             active: false,
         }
     }
 
     /// The form submission a frame script queued, if any (see [`ScriptNavigation::frame`]).
     pub(crate) fn take_submit(&self) -> Option<submit::Plan> {
-        let mut pending = self.pending.borrow_mut();
-        match pending.take() {
+        match self.pending.borrow_mut().pop() {
             Some(Action::Submit { plan, .. }) => Some(plan),
-            other => {
-                *pending = other;
-                None
-            }
+            _ => None,
         }
     }
 }
@@ -244,7 +341,7 @@ impl View {
         let Some(nav) = self.script_navigation().filter(|n| n.active) else {
             return;
         };
-        if nav.pending.borrow().is_some() {
+        if !nav.pending.borrow().is_empty() {
             self.wake();
         }
         let edits = nav.model.borrow_mut().take_edits();
@@ -333,20 +430,47 @@ impl View {
 
     pub(crate) fn cancel_script_request(&self) {
         if let Some(nav) = self.script_navigation() {
-            nav.pending.borrow_mut().take();
+            nav.pending.borrow_mut().clear();
+            nav.frames.borrow_mut().clear();
         }
     }
 
     pub(crate) fn has_script_request(&self) -> bool {
         self.script_navigation()
-            .is_some_and(|nav| nav.pending.borrow().is_some())
+            .is_some_and(|nav| !nav.pending.borrow().is_empty() || !nav.frames.borrow().is_empty())
+    }
+
+    /// Whether `window.open(url, target)` is a new view: `_blank`, or a name no frame has.
+    fn opens_view(&self, target: &str) -> bool {
+        !["", "_self", "_parent", "_top"]
+            .iter()
+            .any(|k| target.eq_ignore_ascii_case(k))
+            && self.named_frame(target).is_none()
     }
 
     pub(crate) fn run_script_request(&mut self) {
-        let Some(action) = self
+        let frames = self
             .script_navigation()
-            .and_then(|nav| nav.pending.borrow_mut().take())
-        else {
+            .map(|nav| std::mem::take(&mut *nav.frames.borrow_mut()));
+        for (iframe, url, referrer) in frames.unwrap_or_default() {
+            self.navigate_frame((&[], &[iframe]), url, Some(referrer), false, None);
+        }
+        let pending = self
+            .script_navigation()
+            .map(|nav| std::mem::take(&mut *nav.pending.borrow_mut()));
+        // Submissions to frames all run. Only one action can navigate the page: the last.
+        let mut last = None;
+        for action in pending.unwrap_or_default() {
+            match action {
+                Action::Submit { form, plan }
+                    if plan.target().is_some_and(|t| self.named_frame(t).is_some()) =>
+                {
+                    self.apply_form_plan(form, plan);
+                }
+                action => last = Some(action),
+            }
+        }
+        let Some(action) = last else {
             return;
         };
         match action {
@@ -371,6 +495,24 @@ impl View {
                 }
             }
             Action::Submit { form, plan } => self.apply_form_plan(form, plan),
+            Action::Follow {
+                mut link,
+                activated,
+                open,
+            } => {
+                let target = link.target.as_deref().unwrap_or("");
+                if open && self.opens_view(target) {
+                    link.target = Some("_blank".into());
+                }
+                let blank = link
+                    .target
+                    .as_deref()
+                    .is_some_and(|t| t.eq_ignore_ascii_case("_blank"));
+                // A script opens a new view only for the user.
+                if !blank || activated {
+                    self.follow_link(link, false, NavigationCause::Script);
+                }
+            }
         }
     }
 }

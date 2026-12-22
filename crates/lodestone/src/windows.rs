@@ -26,6 +26,7 @@ use std::{
 use lode_dom::NodeId;
 use lode_js::dom::windows::{Message, MessageEventInit, TargetOrigin, WindowId, WindowsHost};
 use lode_net::Origin;
+use url::Url;
 
 /// Messages (and iframe `load` events) that can wait for delivery; more are dropped.
 pub(crate) const MAX_QUEUED: usize = 256;
@@ -62,6 +63,8 @@ struct Entry {
     /// The iframe element in the parent's document that shows this window.
     iframe: Option<NodeId>,
     origin: Origin,
+    /// The document's URL as script reads it (`about:blank`, `about:srcdoc`).
+    url: Url,
     /// The window's last activation timestamp (HTML "user activation"): `None` before the
     /// first activation (positive infinity) and after a consumption (negative infinity);
     /// `sticky` tells those two apart.
@@ -95,6 +98,15 @@ pub(crate) struct WindowHandle {
 impl WindowHandle {
     pub(crate) fn id(&self) -> WindowId {
         self.id
+    }
+
+    /// The document's URL changed (a fragment, `history.pushState()`).
+    pub(crate) fn set_url(&self, url: &Url) {
+        if let Some(entry) = self.tree.borrow_mut().windows.get_mut(&self.id)
+            && entry.url != *url
+        {
+            entry.url = url.clone();
+        }
     }
 
     /// The handle the window's script context gets.
@@ -144,7 +156,7 @@ impl WindowTree {
     pub(crate) fn register(
         tree: &Tree,
         parent: Option<(WindowId, NodeId)>,
-        origin: Origin,
+        (origin, url): (Origin, Url),
     ) -> WindowHandle {
         let mut t = tree.borrow_mut();
         t.next += 1;
@@ -155,6 +167,7 @@ impl WindowTree {
                 parent: parent.map(|p| p.0),
                 iframe: parent.map(|p| p.1),
                 origin,
+                url,
                 activated_at: None,
                 sticky: false,
             },
@@ -622,6 +635,20 @@ impl WindowsHost for ContextWindows {
             .map(|(id, _)| *id)
     }
 
+    fn url_of(&self, id: WindowId) -> Option<Url> {
+        let tree = self.tree.borrow();
+        let (own, other) = (tree.windows.get(&self.own)?, tree.windows.get(&id)?);
+        // As for activation: an opaque origin is same origin with nothing.
+        (!own.origin.is_opaque() && own.origin.same_origin(&other.origin))
+            .then(|| other.url.clone())
+    }
+
+    fn frame_of(&self, id: WindowId) -> Option<NodeId> {
+        let tree = self.tree.borrow();
+        let entry = tree.windows.get(&id)?;
+        entry.iframe.filter(|_| entry.parent == Some(self.own))
+    }
+
     fn post(&self, target: WindowId, target_origin: TargetOrigin, data: Message) {
         let mut tree = self.tree.borrow_mut();
         let Some(sender_origin) = tree.windows.get(&self.own).map(|e| e.origin.clone()) else {
@@ -699,19 +726,23 @@ mod tests {
         sandboxed: WindowHandle,
     }
 
+    fn at(origin: Origin) -> (Origin, Url) {
+        (origin, Url::parse("about:blank").unwrap())
+    }
+
     fn fixture() -> Fixture {
         let tree = WindowTree::new_tree();
         let a = origin("https://a.test/");
         let b = origin("https://b.test/");
-        let top = WindowTree::register(&tree, None, a.clone());
+        let top = WindowTree::register(&tree, None, at(a.clone()));
         let root = lode_dom::Document::new().root();
         let n = |_: u8| root;
-        let same = WindowTree::register(&tree, Some((top.id(), n(1))), a.clone());
-        let deep = WindowTree::register(&tree, Some((same.id(), n(1))), a.clone());
-        let cross = WindowTree::register(&tree, Some((top.id(), n(2))), b.clone());
-        let back = WindowTree::register(&tree, Some((cross.id(), n(1))), a);
-        let cross_child = WindowTree::register(&tree, Some((cross.id(), n(2))), b);
-        let sandboxed = WindowTree::register(&tree, Some((top.id(), n(3))), Origin::opaque());
+        let same = WindowTree::register(&tree, Some((top.id(), n(1))), at(a.clone()));
+        let deep = WindowTree::register(&tree, Some((same.id(), n(1))), at(a.clone()));
+        let cross = WindowTree::register(&tree, Some((top.id(), n(2))), at(b.clone()));
+        let back = WindowTree::register(&tree, Some((cross.id(), n(1))), at(a));
+        let cross_child = WindowTree::register(&tree, Some((cross.id(), n(2))), at(b));
+        let sandboxed = WindowTree::register(&tree, Some((top.id(), n(3))), at(Origin::opaque()));
         Fixture {
             tree,
             top,
@@ -779,9 +810,9 @@ mod tests {
     fn an_opaque_origin_is_same_origin_with_nothing_even_a_copy_of_itself() {
         let tree = WindowTree::new_tree();
         let o = Origin::opaque();
-        let top = WindowTree::register(&tree, None, o.clone());
+        let top = WindowTree::register(&tree, None, at(o.clone()));
         let iframe = lode_dom::Document::new().root();
-        let child = WindowTree::register(&tree, Some((top.id(), iframe)), o);
+        let child = WindowTree::register(&tree, Some((top.id(), iframe)), at(o));
         let now = Instant::now();
         tree.borrow_mut().notify_activation(top.id(), now);
         assert!(tree.borrow().transient_activation(top.id(), now));
@@ -842,7 +873,7 @@ mod tests {
         f.tree.borrow_mut().notify_activation(gone, now);
         assert!(!f.tree.borrow().transient_activation(f.top.id(), now));
         // A new page replaces the top: the old page's frames are no longer in its tree.
-        let new_top = WindowTree::register(&f.tree, None, origin("https://a.test/"));
+        let new_top = WindowTree::register(&f.tree, None, at(origin("https://a.test/")));
         f.tree.borrow_mut().notify_activation(f.same.id(), now);
         assert!(!f.tree.borrow().transient_activation(f.same.id(), now));
         f.tree.borrow_mut().notify_activation(new_top.id(), now);

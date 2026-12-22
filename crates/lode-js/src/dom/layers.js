@@ -1,6 +1,6 @@
 // Public access and trusted form, click, Escape and details delivery share
 // one per-document installer. Only the native document owns layer state.
-(function(P,share,C,layer,invoker){
+(function(P,share,C,layer,invoker,follow){
     "use strict";
     const H=C.H,D=C.D,F=C.F,def=P.defineProperty,str=P.String;
     const attr=P.attr,set=P.attribute,remove=C.remove,find=C.find;
@@ -245,6 +245,8 @@
             }
             return;
         }
+        const link=closest(target,"a[href],area[href]");
+        if(link&&name!=="button"&&name!=="input"&&name!=="select"&&name!=="textarea"){follow(link);return}
         if(name==="button"||name==="input"){
             const form=name==="button"?C.buttonForm(target):C.inputForm(target);
             if(!form)return;

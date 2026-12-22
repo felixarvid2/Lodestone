@@ -132,6 +132,11 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-22, night: gate 2, the script gaps the 50 sites use most: element interfaces and
+  their attributes, `document.write()`, `a.click()`, `window.open()`, `innerText`, every
+  `XMLHttpRequest` response type, `createEvent`, `Intl` time zones and the rest of the list in
+  [features.toml](features.toml) ("Element interfaces and legacy page scripts"). Not measured
+  against the gate's pass rule yet.
 - 2026-12-22, night: gate 2, Shadow DOM: `attachShadow`, declarative roots, slots, retargeted
   events, styles per tree (`:host`, `::slotted()`, `::part()`) and adopted sheets
   ([JS_GATE.md](design/JS_GATE.md)). Skatteverket and rustdoc, which needed it, are not measured

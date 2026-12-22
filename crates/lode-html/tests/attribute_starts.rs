@@ -54,7 +54,7 @@ fn documents_parsed_without_a_hook_record_nothing() {
     let out = lode_html::parse_document_with_script_and_preload_hook(
         "<a id=a onclick=x>",
         ParserOptions::default(),
-        &mut |_, _, _| {},
+        &mut |_, _, _| None,
     );
     let doc = out.document;
     assert_eq!(

@@ -305,7 +305,7 @@ fn data_names(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
         doc.element(id)
             .into_iter()
             .flat_map(|e| e.attrs.iter())
-            .filter(|a| a.prefix.is_none())
+            .filter(|a| a.is_plain())
             .filter_map(|a| a.name.strip_prefix("data-"))
             .filter(|name| !name.bytes().any(|b| b.is_ascii_uppercase()))
             .map(|name| JsValue::from(JsString::from(name)))

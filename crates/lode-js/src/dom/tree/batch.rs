@@ -18,6 +18,16 @@ enum Op {
     All,
 }
 
+impl Op {
+    fn at(child: Option<NodeId>, replace: bool) -> Self {
+        match child {
+            _ if replace => Self::Replace,
+            Some(_) => Self::Before,
+            None => Self::Append,
+        }
+    }
+}
+
 enum Part<N = NodeId> {
     Node(N),
     String(String),
@@ -60,16 +70,28 @@ fn apply(this: &JsValue, args: &[JsValue], ctx: &mut Context, op: Op) -> JsResul
     let (_, shared) = this_wrapper(this)?;
     let pending = convert(&shared, args, ctx)?;
     let (id, shared) = this_wrapper(this)?;
-    let parts = pending
-        .into_iter()
-        .map(|part| match part {
-            Part::String(text) => Ok(Part::String(text)),
-            Part::Node(v) if AttrNode::from_value(v).is_some() => {
-                Err(shared.exc("HierarchyRequestError", "an attribute cannot be inserted"))
-            }
-            Part::Node(v) => arg_node(&shared, v, "argument").map(Part::Node),
-        })
-        .collect::<JsResult<Vec<_>>>()?;
+    if pending
+        .iter()
+        .any(|part| matches!(part, Part::Node(v) if AttrNode::from_value(v).is_some()))
+    {
+        return Err(shared.exc("HierarchyRequestError", "an attribute cannot be inserted"));
+    }
+    let mut parts = Vec::with_capacity(pending.len());
+    let mut held = Vec::new();
+    for part in pending {
+        match part {
+            Part::String(text) => parts.push(Part::String(text)),
+            Part::Node(v) => match copy::adopt_argument(&shared, v, ctx)? {
+                None => parts.push(Part::Node(arg_node(&shared, v, "argument")?)),
+                Some(children) => {
+                    for child in children {
+                        parts.push(Part::Node(arg_node(&shared, &child, "argument")?));
+                        held.push(child);
+                    }
+                }
+            },
+        }
+    }
     let mut doc = shared.doc_mut()?;
     live(&shared, &doc, &[Some(id)])?;
     let (to, anchor) = match op {
@@ -83,6 +105,22 @@ fn apply(this: &JsValue, args: &[JsValue], ctx: &mut Context, op: Op) -> JsResul
     Ok(JsValue::undefined())
 }
 
+/// Inserts the children of another document's fragment, already adopted.
+pub(super) fn adopted(
+    shared: &Rc<Shared>,
+    to: NodeId,
+    children: &[JsValue],
+    child: Option<NodeId>,
+    replace: bool,
+) -> JsResult<()> {
+    let parts = children
+        .iter()
+        .map(|v| arg_node(shared, v, "child").map(Part::Node))
+        .collect::<JsResult<Vec<_>>>()?;
+    let op = Op::at(child, replace);
+    insert(shared, &mut *shared.doc_mut()?, to, child, op, parts)
+}
+
 pub(super) fn fragment(
     shared: &Shared,
     doc: &mut Document,
@@ -91,13 +129,7 @@ pub(super) fn fragment(
     child: Option<NodeId>,
     replace: bool,
 ) -> JsResult<()> {
-    let op = if replace {
-        Op::Replace
-    } else if child.is_some() {
-        Op::Before
-    } else {
-        Op::Append
-    };
+    let op = Op::at(child, replace);
     insert(shared, doc, to, child, op, vec![Part::Node(fragment)])
 }
 

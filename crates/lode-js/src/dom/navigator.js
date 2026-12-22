@@ -1,4 +1,4 @@
-(function (agent,touches,online,estimate) {
+(function (agent,touches,online,estimate,cookies) {
     "use strict";
     const define = Object.defineProperty;
     class Navigator { constructor() { throw new TypeError("Illegal constructor"); } }
@@ -6,9 +6,37 @@
     const ua = agent();
     const fields = {userAgent:ua, appName:"Netscape", appVersion:ua, platform:"", vendor:"",
         language:"en-US", languages:Object.freeze(["en-US","en"]),
-        cookieEnabled:false, hardwareConcurrency:2, webdriver:false};
+        hardwareConcurrency:2, webdriver:false, pdfViewerEnabled:false, doNotTrack:null,
+        // The values every browser gives.
+        product:"Gecko", productSub:"20030107", vendorSub:"", appCodeName:"Mozilla"};
     for (const [k,v] of Object.entries(fields))
         define(Navigator.prototype,k,{__proto__:null,get:()=>v,configurable:true,enumerable:true});
+    define(Navigator.prototype,"cookieEnabled",{__proto__:null,get:()=>cookies(),configurable:true,enumerable:true});
+    define(Navigator.prototype,"javaEnabled",{__proto__:null,value:{javaEnabled(){return false}}.javaEnabled,
+        writable:true,configurable:true,enumerable:true});
+    // There is no plugin and no PDF viewer: both lists are empty.
+    let making=false;
+    function list(name,element){
+        const C={[name]:class{
+            constructor(){if(!making)throw new TypeError("Illegal constructor")}
+            get length(){return 0}
+            item(){return null}
+            namedItem(){return null}
+        }}[name];
+        if(name==="PluginArray")define(C.prototype,"refresh",{__proto__:null,value:{refresh(){}}.refresh,
+            writable:true,configurable:true,enumerable:true});
+        const E={[element]:class{constructor(){throw new TypeError("Illegal constructor")}}}[element];
+        define(C.prototype,Symbol.iterator,{__proto__:null,value:Array.prototype.values,writable:true,configurable:true});
+        define(window,name,{__proto__:null,value:C,writable:true,configurable:true});
+        define(window,element,{__proto__:null,value:E,writable:true,configurable:true});
+        making=true;
+        const value=new C();
+        making=false;
+        return value;
+    }
+    const plugins=list("PluginArray","Plugin"),types=list("MimeTypeArray","MimeType");
+    define(Navigator.prototype,"plugins",{__proto__:null,get:()=>plugins,configurable:true,enumerable:true});
+    define(Navigator.prototype,"mimeTypes",{__proto__:null,get:()=>types,configurable:true,enumerable:true});
     class StorageManager {
         async estimate(){const r=estimate();return {usage:r[0],quota:r[1]}}
         async persist(){return false}

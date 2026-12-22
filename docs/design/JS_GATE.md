@@ -184,6 +184,13 @@ keeps all objects local to the realm. The first-use and eager comparison
 tests are in `crates/lode-js/tests/lazy_bindings.rs`. See
 [Lazy bindings](#lazy-bindings) for the surfaces and limitations.
 
+### Element interfaces (2026-12-22)
+
+One page context costs 226 million instructions with an interface for every element and a
+`Symbol.toStringTag` on every interface prototype, against 210 million before (`fa0ddffd`), measured
+as above. Naming the prototypes in JavaScript made it 249 million: the loop allocated a descriptor
+for every global name and forced one more garbage collection. It is in Rust now.
+
 ### Native tree operations and lazy form collections (2026-12-16)
 
 The follow-up profile attributed roughly 11.1 million instructions on a
@@ -981,14 +988,28 @@ state as editing, painting and submission. A reset restores the defaults. Assign
 does not dispatch events. A file input can only be cleared. Text fields and textareas keep
 at most 2,000 characters, just like edits through the input API.
 
+### Element interfaces
+
+Every HTML and SVG element has the interface its specification names. The plain reflecting
+attributes are one table (`crates/lode-js/src/dom/idl.rs`); members with behavior of their own stay
+in the module that owns it. Interface prototypes carry `Symbol.toStringTag`: without it
+`Object.prototype.toString.call(element)` is `[object Object]`, and libraries take elements for
+plain objects. The members of `window` and `document` that say the same for every page are in
+`legacy.rs`.
+
+`innerText` reads the text as rendered (`crates/lodestone/src/inner_text.rs`); an element that is
+not rendered, and every element in a frame, gives its `textContent`. `document.write()` works for the script the
+parser waits for, in the top-level document; elsewhere it does nothing.
+
 ### HTML from script
 
 `Element.innerHTML`, `outerHTML` and `insertAdjacentHTML` use the fragment parser with the
 element's context and no script hook. `insertAdjacentElement` moves an existing element and
 `insertAdjacentText` inserts literal text. `DOMParser.parseFromString(input, "text/html")`
 returns a separate inert document. Its nodes support the tree and query methods, including
-`ownerDocument`, `document.body` and `document.head`. Event dispatch, layout, adoption between
-documents and XML parsing through this API remain unsupported.
+`ownerDocument`, `document.body` and `document.head`. An insertion adopts a
+node of another document, and the children of its fragment, as `adoptNode` does; the scripts of a
+parsed document stay inert. Event dispatch and layout in such a document remain unsupported.
 
 ### Navigation and forms
 
@@ -1075,7 +1096,9 @@ construct a local `Response` from an unused `ReadableStream`. Fetch readers requ
 Uint8Array chunks and apply the same limits as half-duplex uploads. Cloning tees the
 stream and gives each branch independent bytes. Service workers remain unsupported.
 
-`XMLHttpRequest` supports asynchronous text and JSON requests through the same Fetch host.
+`XMLHttpRequest` supports asynchronous requests with every response type (text, JSON,
+`arraybuffer`, `blob`, `document`), `responseXML` and `overrideMimeType()` through the same Fetch
+host. The text uses the charset of the final MIME type.
 It dispatches `readystatechange` and `ProgressEvent` for `loadstart`, `progress`, `load`,
 `error`, `timeout`, `abort` and `loadend`. Once the final response passed its checks the
 host reports the filtered head (`HEADERS_RECEIVED`, status and headers readable) and then

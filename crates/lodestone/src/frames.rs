@@ -1670,6 +1670,11 @@ impl FrameSet {
                 || (in_document && matches!(frame.url.scheme(), "about" | "blob")))
         {
             frame.scroll_to_fragment(fragment);
+            if let Some(window) = &frame.window {
+                let mut shown = frame.url.clone();
+                shown.set_fragment(Some(fragment));
+                window.set_url(&shown);
+            }
             return FrameNavigation::Scrolled;
         }
         slot.nav = Some(Nav {
@@ -4027,7 +4032,10 @@ impl FrameDoc {
                         scripting: true,
                         ..Default::default()
                     },
-                    &mut |_, node, start| parsed_scripts.push((node, start)),
+                    &mut |_, node, start| {
+                        parsed_scripts.push((node, start));
+                        None
+                    },
                 )
                 .document
             }
@@ -4042,9 +4050,13 @@ impl FrameDoc {
         };
         // The frame's window, when the page runs scripts (see the `windows` module).
         let window = match (&env.windows, owner.window, path.last()) {
-            (Some(tree), Some(parent), Some(&iframe)) => Some(
-                crate::windows::WindowTree::register(tree, Some((parent, iframe)), origin.clone()),
-            ),
+            (Some(tree), Some(parent), Some(&iframe)) => {
+                Some(crate::windows::WindowTree::register(
+                    tree,
+                    Some((parent, iframe)),
+                    (origin.clone(), loaded.url.clone()),
+                ))
+            }
             _ => None,
         };
         // A frame's requests are third-party unless same-site with the top-level page.

@@ -258,6 +258,16 @@ pub(crate) enum Plan {
     Blocked(SubmissionBlocked),
 }
 
+impl Plan {
+    /// The name of the frame or view it navigates, if it has one.
+    pub(crate) fn target(&self) -> Option<&str> {
+        match self {
+            Plan::Navigate(_, target) => target.as_deref(),
+            Plan::Blocked(_) => None,
+        }
+    }
+}
+
 /// The files of a submission: read from the script realm for a `multipart/form-data` `POST`
 /// (see [`lode_js::dom::fetch::FormFiles`]); empty without scripting, where no control can hold
 /// a selection.

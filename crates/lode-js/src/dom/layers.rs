@@ -136,7 +136,7 @@ fn invoker(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
 
 pub(super) static BINDING: lazy::Binding = lazy::Binding {
     source: include_str!("layers.js"),
-    hooks: &[layer, invoker],
+    hooks: &[layer, invoker, super::navigation::follow],
 };
 
 pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy, p: &Protos) -> JsResult<()> {

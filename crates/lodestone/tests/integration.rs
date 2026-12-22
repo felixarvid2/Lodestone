@@ -211,6 +211,8 @@ mod justify;
 mod keyboard;
 #[path = "layout_cache.rs"]
 mod layout_cache;
+#[path = "legacy_scripts.rs"]
+mod legacy_scripts;
 #[path = "line_clamp.rs"]
 mod line_clamp;
 #[path = "list_inside.rs"]

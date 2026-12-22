@@ -58,7 +58,7 @@
 //! | Cap | Default |
 //! |---|---|
 //! | queued tasks | 1024 |
-//! | live timers | 512 |
+//! | live timers | 4096 |
 //! | extra arguments of one `setTimeout` | 64 |
 //! | queued promise jobs | 65 536 |
 //! | promise jobs per checkpoint | 100 000 |
@@ -111,7 +111,7 @@ impl Default for LoopLimits {
     fn default() -> Self {
         Self {
             max_tasks: 1024,
-            max_timers: 512,
+            max_timers: 4096,
             max_timer_args: 64,
             max_microtasks: 65_536,
             max_microtasks_per_checkpoint: 100_000,

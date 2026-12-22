@@ -96,6 +96,7 @@ static BINDINGS: &[&Binding] = &[
     &super::aria::BINDING,
     &super::markup::xml::BINDING,
     &super::layers::BINDING,
+    &super::legacy::BINDING,
     &super::navigation::BINDING,
     &super::reporting::BINDING,
     &super::touch::BINDING,
@@ -159,12 +160,11 @@ impl Lazy {
     /// Captures the primordials of the language and of the Web globals made before it
     /// (`primordials.js`). Must run before any page script: it runs when the context is made.
     pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
-        let record = Script::parse(
-            Source::from_bytes(include_str!("primordials.js")),
-            None,
+        let record = super::platform::factory(
             ctx,
-        )?
-        .evaluate(ctx)?;
+            include_str!("primordials.js"),
+            &[Context::unrecorded_regexp_exec],
+        )?;
         let maker =
             Script::parse(Source::from_bytes(include_str!("lazy.js")), None, ctx)?.evaluate(ctx)?;
         let run = NativeFunction::from_fn_ptr(run).to_js_function(ctx.realm());

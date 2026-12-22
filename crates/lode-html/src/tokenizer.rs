@@ -273,7 +273,12 @@ impl Tokenizer {
             self.line = 1;
             self.column = 1;
         }
-        for &c in &self.chars[self.counted..end] {
+        for (i, &c) in self.chars[self.counted..end].iter().enumerate() {
+            // Text a script wrote has no place in the source: see `insert`.
+            let at = self.counted + i;
+            if self.offsets[at] == self.offsets[at + 1] {
+                continue;
+            }
             if c == '\n' {
                 self.line = self.line.saturating_add(1);
                 self.column = 1;
@@ -283,6 +288,25 @@ impl Tokenizer {
         }
         self.counted = end;
         (self.line, self.column)
+    }
+
+    /// Puts `text` in the input before the next unread character, as `document.write()` does at
+    /// the insertion point. What was read already stays read. The text takes no place in the
+    /// source: positions and error offsets are those of the original input.
+    pub fn insert(&mut self, text: &str) {
+        if self.finished || !self.queue.is_empty() {
+            return;
+        }
+        let at = self.pos.min(self.chars.len());
+        let offset = self.offsets[at];
+        let text: Vec<char> = text
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .chars()
+            .collect();
+        self.offsets
+            .splice(at..at, std::iter::repeat_n(offset, text.len()));
+        self.chars.splice(at..at, text);
     }
 
     /// Records where the values of attributes whose name starts with `on` (event handler

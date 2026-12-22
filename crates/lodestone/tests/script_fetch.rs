@@ -529,16 +529,41 @@ fn inflight_cap_and_stop_cancel_pending_fetches_and_reject_exactly_once() {
     big_stack(|| {
         let fetcher = Arc::new(Blocked::default());
         let mut v = view(fetcher.clone(), None);
+        // Eight run and 128 wait; one more is refused.
         assert!(v.evaluate_script(
-            "for(let i=0;i<9;i++) fetch('/blocked').catch(e=>console.log(e.name))"
+            "for(let i=0;i<137;i++) fetch('/blocked').catch(e=>console.log(e.name))"
         ));
         assert_eq!(messages(&mut v), ["TypeError"]);
         wait_flag(&fetcher.entered);
         v.stop();
         wait_flag(&fetcher.cancelled);
-        assert_eq!(wait(&mut v, 8), ["AbortError"; 8]);
+        assert_eq!(wait(&mut v, 136), ["AbortError"; 136]);
         v.pump(Instant::now());
         assert!(messages(&mut v).is_empty());
+    });
+}
+
+#[test]
+fn more_fetches_than_slots_all_answer_and_a_waiting_one_can_be_aborted() {
+    big_stack(|| {
+        let (mut v, mock) = setup("<!doctype html>");
+        for i in 0..40 {
+            mock.respond(&format!("https://a.test/r{i}"), 200, &[], b"ok");
+        }
+        assert!(v.evaluate_script(
+            "const c=new AbortController();
+             for(let i=0;i<40;i++)
+               fetch('/r'+i,i===39?{signal:c.signal}:{}).then(r=>r.text())
+                 .then(t=>console.log(i+t),e=>console.log(e.name));
+             c.abort();"
+        ));
+        let mut lines = wait(&mut v, 40);
+        lines.sort();
+        let mut want: Vec<String> = (0..39).map(|i| format!("{i}ok")).collect();
+        want.push("AbortError".into());
+        want.sort();
+        assert_eq!(lines, want);
+        assert!(!mock.calls().iter().any(|r| r.url.path() == "/r39"));
     });
 }
 
@@ -820,6 +845,69 @@ fn xhr_uses_script_fetch_guards_and_reports_ordered_states() {
         assert_eq!(header(req, "cookie"), None);
         assert_eq!(header(req, "x-token"), Some("one, two"));
         assert_eq!(req.body.as_deref(), Some(&b"payload"[..]));
+    });
+}
+
+#[test]
+fn xhr_gives_every_response_type_and_an_overridden_mime_type() {
+    big_stack(|| {
+        let (mut v, mock) = setup("");
+        let xml: &[u8] = b"<r a='1'><c>t</c></r>";
+        for (path, mime, body) in [
+            ("bin", "image/x-raw", &[0u8, 255, 65][..]),
+            ("xml", "application/xml; charset=utf-8", xml),
+            ("bad", "text/xml", b"<r><c></r>"),
+            ("rss", "application/rss+xml", b"<rss/>"),
+            (
+                "html",
+                "text/html",
+                b"<title>T</title><p>x<script>window.ran=1</script>",
+            ),
+            ("latin", "text/plain; charset=iso-8859-1", b"\xe5"),
+        ] {
+            mock.respond(
+                &format!("https://a.test/{path}"),
+                200,
+                &[("Content-Type", mime)],
+                body,
+            );
+        }
+        let result = run(
+            &mut v,
+            r#"
+            const load = (path, type, mime) => new Promise(done => {
+                const x = new XMLHttpRequest(); x.open('GET', '/' + path); x.responseType = type;
+                if (mime) x.overrideMimeType(mime);
+                x.onload = () => done(x); x.send();
+            });
+            const thrown = f => { try { return f() } catch (e) { return e.name } };
+            (async () => {
+                const out = [];
+                let x = await load('bin', 'arraybuffer');
+                out.push(x.response instanceof ArrayBuffer, x.response === x.response, [...new Uint8Array(x.response)].join('.'),
+                    thrown(() => x.responseText), thrown(() => x.responseXML), thrown(() => x.overrideMimeType('a/b')));
+                x = await load('bin', 'blob');
+                out.push(x.response instanceof Blob, x.response.size, x.response.type);
+                x = await load('xml', '');
+                out.push(x.responseText.length, x.responseXML.documentElement.getAttribute('a'), x.responseXML === x.responseXML);
+                x = await load('bad', 'document');
+                out.push(x.response, (await load('rss', 'document')).response.documentElement.nodeName);
+                x = await load('html', 'document');
+                out.push(x.response.title, x.responseXML === x.response, typeof ran);
+                out.push((await load('html', '')).responseXML, (await load('bin', '')).responseXML);
+                out.push((await load('latin', 'text')).response, (await load('bin', '', 'text/plain; charset=x-user-defined')).response.charCodeAt(1));
+                out.push((await load('html', 'nonsense')).responseType === '');
+                console.log(out.join());
+            })();
+        "#,
+        );
+        assert_eq!(
+            result,
+            [
+                "true,true,0.255.65,InvalidStateError,InvalidStateError,InvalidStateError,true,3,image/x-raw,\
+              21,1,true,,rss,T,true,undefined,,,\u{e5},63487,true"
+            ]
+        );
     });
 }
 

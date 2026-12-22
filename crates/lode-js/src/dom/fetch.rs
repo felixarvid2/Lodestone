@@ -745,6 +745,7 @@ pub(super) static XHR: super::lazy::Binding = super::lazy::Binding {
     hooks: &[
         super::event_handlers::target_handler,
         super::event_handlers::target_listened,
+        super::markup::response_document,
     ],
 };
 

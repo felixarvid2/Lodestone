@@ -213,7 +213,7 @@
         get style(){return declaration(this,CSSStyleRule);}
     }
     class CSSImportRule extends CSSRule {
-        get href(){return state(this,CSSImportRule).head.match(/(?:url\(\s*)?["']?([^"'\s)]+)["']?\)?/g)?.[1]?.replace(/^url\(|\)$|["']/g,"")??"";}
+        get href(){return P.regexpExec(/^@import\s*(?:url\(\s*)?["']?([^"'\s)]+)/i,state(this,CSSImportRule).head)?.[1]??"";}
         get styleSheet(){return null;}
     }
     class CSSFontFaceRule extends CSSRule {

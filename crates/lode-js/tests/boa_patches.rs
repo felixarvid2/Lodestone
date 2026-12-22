@@ -1,7 +1,7 @@
 //! The patches in `third_party/boa` (see its README): each keeps the language's behaviour, and
 //! those against quadratic work finish on inputs that upstream needs minutes for.
 
-use lode_js::{JsContext, JsError, Limits, Value};
+use lode_js::{EventLoop, JsContext, JsError, Limits, LoopLimits, Value};
 use std::time::{Duration, Instant};
 
 fn limits() -> Limits {
@@ -259,4 +259,219 @@ fn literals_share_a_compiled_pattern_but_not_their_state() {
             "600,600"
         );
     });
+}
+
+#[test]
+fn buffers_are_transferred_within_the_size_limit() {
+    on_big_stack(|| {
+        assert_eq!(
+            text(
+                "const a = new Uint8Array([1, 2, 3]).buffer, b = a.transfer(), c = b.transfer(5); \
+                 [a.detached, a.byteLength, b.detached, c.detached, [...new Uint8Array(c)]].join()"
+            ),
+            "true,0,true,false,1,2,3,0,0"
+        );
+        assert_eq!(
+            text(
+                "const r = new ArrayBuffer(2, { maxByteLength: 8 }); \
+                 const s = r.transfer(4), t = s.transferToFixedLength(); \
+                 [s.resizable, s.byteLength, t.resizable, t.byteLength].join()"
+            ),
+            "true,0,false,4"
+        );
+        // Past the limit, and what a length that cannot be allocated would do: the buffer stays.
+        assert_eq!(
+            text(
+                "const d = new ArrayBuffer(8), out = []; \
+                 for (const n of [2 ** 40, 2 ** 53 - 1]) \
+                     try { d.transfer(n) } catch (e) { out.push(e.name) } \
+                 try { d.transfer(-1) } catch (e) { out.push(e.name) } \
+                 out.push(d.byteLength, d.detached); d.transfer(); \
+                 try { d.transfer() } catch (e) { out.push(e.name) } out.join()"
+            ),
+            "RangeError,RangeError,RangeError,8,false,TypeError"
+        );
+    });
+}
+
+#[test]
+fn from_async_and_is_error_are_there() {
+    on_big_stack(|| {
+        let mut l = EventLoop::new(limits(), LoopLimits::default());
+        l.queue_script(
+            "var got = []; Array.fromAsync((async function* () { yield 1; yield 2 })()) \
+             .then(a => got.push(...a)); \
+             Array.fromAsync([Promise.resolve(3), 4], x => x * 2).then(a => got.push(...a));",
+        )
+        .unwrap();
+        l.run_until_idle();
+        assert!(
+            matches!(l.js_mut().eval("got.sort().join()"), Ok(Value::String(s)) if s == "1,2,6,8")
+        );
+        assert_eq!(
+            text(
+                "[Error.isError(new TypeError), Error.isError({ __proto__: Error.prototype })].join()"
+            ),
+            "true,false"
+        );
+    });
+}
+
+#[test]
+fn the_legacy_regexp_properties_describe_the_last_match() {
+    on_big_stack(|| {
+        assert_eq!(
+            text("[RegExp.$1, RegExp.lastMatch, RegExp.input].join('|')"),
+            "||"
+        );
+        assert_eq!(
+            text(
+                "/(b+)(x)?(c)/.test('aabbcd'); \
+                 [RegExp.$1, RegExp.$2, RegExp.$3, RegExp.$9, RegExp.lastMatch, RegExp['$&'], RegExp.lastParen, \
+                  RegExp.leftContext, RegExp[\"$'\"], RegExp.input, RegExp.$_].join('|')"
+            ),
+            "bb||c||bbc|bbc|c|aa|d|aabbcd|aabbcd"
+        );
+        // The built-ins written in JavaScript leave them alone.
+        assert_eq!(
+            text(
+                "/(b)/.exec('abc'); new Intl.Collator('de-DE-u-co-phonebk'); new Blob(['x'], { type: 'a/b' }); \
+                 new URLPattern({ pathname: '/:x' }); \
+                 [RegExp.$1, RegExp.input, RegExp.rightContext].join()"
+            ),
+            "b,abc,c"
+        );
+        // A failed match changes nothing; String methods and other scripts count too.
+        assert_eq!(
+            text(
+                "/(b)/.exec('b'); /(z)/.test('y'); const one = RegExp.$1; \
+                 'x1y22'.replace(/(\\d+)/g, '-'); [one, RegExp.$1, RegExp.lastMatch].join()"
+            ),
+            "b,22,22"
+        );
+        assert_eq!(
+            text(
+                "/(\u{e5})/.test('\u{1f600}\u{e5}!'); RegExp.input = 7; \
+                 [RegExp.$1, RegExp.input, RegExp.rightContext, (/!/.test('!'), RegExp.input)].join()"
+            ),
+            "\u{e5},7,!,!"
+        );
+        assert_eq!(
+            text(
+                "class R extends RegExp {}; let e; try { R.$1 } catch (x) { e = x.name } \
+                 const d = Object.getOwnPropertyDescriptor(RegExp, '$1'); [e, d.enumerable, d.configurable, d.set].join()"
+            ),
+            "TypeError,false,true,"
+        );
+    });
+}
+
+#[test]
+fn capture_stack_trace_gives_an_own_stack() {
+    on_big_stack(|| {
+        assert_eq!(
+            text(
+                "function Mine(m) { this.message = m; Error.captureStackTrace(this, Mine) } \
+                 Mine.prototype = Object.create(Error.prototype, { name: { value: 'Mine' } }); \
+                 function deep() { return new Mine('no') } const e = deep(), lines = e.stack.split('\\n'); \
+                 const d = Object.getOwnPropertyDescriptor(e, 'stack'), o = {}; Error.captureStackTrace(o); \
+                 let bad; try { Error.captureStackTrace(1) } catch (x) { bad = x.name } \
+                 [lines[0], lines.length > 2 && lines.some(l => l.includes('deep')), d.enumerable, d.writable, \
+                  o.stack.startsWith('Error\\n'), bad, typeof Error.stackTraceLimit].join()"
+            ),
+            "Mine: no,true,false,true,true,TypeError,number"
+        );
+    });
+}
+
+#[test]
+fn call_and_apply_are_tail_calls_that_keep_their_meaning() {
+    on_big_stack(|| {
+        assert_eq!(
+            text(
+                r#""use strict";
+                const show = function (...a) { return [String(this), ...a].join() }, out = [];
+                out.push(show.call(), show.call(1), show.call(1, 2, 3), show.apply(), show.apply(1),
+                    show.apply(1, null), show.apply(1, [2, 3], 4), show.apply(1, { length: 2, 1: 'b' }));
+                out.push(show.call.call(show, 5, 6), show.apply.call(show, 5, [6, 7]), show.call.apply(show, [8, 9]));
+                out.push(Function.prototype.call.bind(show)(1, 2), [1, 2].map(show.call, show).length);
+                const p = new Proxy(show, { apply: (t, self, a) => 'trap' + self + a });
+                out.push(p.call(1, 2), Math.max.apply(null, [1, 7, 3]), Reflect.apply(show.call, show, [1, 2]));
+                const fail = f => { try { f(); return 'none' } catch (e) { return e.name } };
+                out.push(fail(() => show.call.call(1)), fail(() => show.apply(1, 2)), fail(() => show.apply.call({}, 1)),
+                    fail(() => show.apply(1, { get length() { throw new RangeError() } })),
+                    fail(() => (class {}).call({})), fail(() => (() => { throw new URIError() }).call()));
+                // What failed left nothing behind on the stack.
+                const f = function () { try { null.x } catch { return show.apply(this, arguments) } };
+                out.push(f.call(3, 4), [...function* () { yield* arguments }.call(0, 1, 2)].join('+'));
+                out.join(' ')"#
+            ),
+            "undefined 1 1,2,3 undefined 1 1 1,2,3 1,,b 5,6 5,6,7 8,9 1,2 2 trap12 7 1,2 \
+             TypeError TypeError TypeError RangeError TypeError URIError 3,4 1+2"
+        );
+    });
+}
+
+#[test]
+fn script_recursion_costs_no_native_stack() {
+    // A small stack: 8000 calls that each took some of it would not fit.
+    std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(|| {
+            for f in [
+                "function f(n) { return n ? 1 + f(n - 1) : 0 }",
+                "function f(n) { return n ? 1 + f.call(null, n - 1) : 0 }",
+                "function f(n) { return n ? 1 + f.apply(null, [n - 1]) : 0 }",
+                "function g(n) { return n ? 1 + f(n - 1) : 0 } const f = g.bind(null)",
+            ] {
+                assert_eq!(text(&format!("{f}; String(f(8000))")), "8000", "{f}");
+            }
+        })
+        .expect("a thread")
+        .join()
+        .expect("the test body");
+}
+
+#[test]
+fn recursion_through_native_code_stops_before_the_native_stack_ends() {
+    // The stack of a worker, the smallest that scripts run on.
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            for f in [
+                "const f = () => [1].forEach(f)",
+                "const f = () => [1, 2].sort(f)",
+                "const f = () => 'a'.replace(/a/, f)",
+                "const f = () => new Set([1]).forEach(f)",
+                "const f = () => `${{ toString: f }}`",
+                "const o = { get x() { return this.x } }, f = () => o.x",
+                "const f = () => { for (const x of { [Symbol.iterator]: f }); }",
+                "const g = function* () { g().next() }, f = () => g().next()",
+                "const g = function* () { yield* g() }, f = () => [...g()]",
+                "const g = async () => { await g() }, f = g",
+                "const g = async function* () { g().next() }, f = () => g().next()",
+                "const f = () => eval('f()')",
+                "const f = () => (0, eval)('f()'); globalThis.f = f",
+                "const f = () => new Function('f()')(); globalThis.f = f",
+                "const f = () => JSON.parse('[1]', f)",
+                "const f = () => JSON.stringify({ toJSON: f })",
+                "const f = () => Reflect.apply(f, null, [])",
+                "const f = () => Reflect.construct(function () { f() }, [])",
+                "const p = new Proxy({}, { get: (t, k, r) => r[k] }), f = () => p.x",
+                "const f = () => Array.from([1], f)",
+                "class A { static x = 1; y = new A() } const f = () => new A()",
+                "const f = () => ({}) instanceof { [Symbol.hasInstance]: f }",
+                "let a = [() => 1, null, []]; for (let i = 0; i < 1e5; i++) a = [Reflect.apply, null, a]; \
+                 const f = () => Reflect.apply(...a)",
+            ] {
+                let got = JsContext::new(limits()).eval(&format!("{f}; f(); 'done'"));
+                assert!(
+                    matches!(got, Err(JsError::LimitExceeded(lode_js::LimitKind::Recursion))),
+                    "{f}: {got:?}"
+                );
+            }
+        })
+        .expect("a thread")
+        .join()
+        .expect("the test body");
 }

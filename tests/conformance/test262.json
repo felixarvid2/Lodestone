@@ -31,12 +31,12 @@
   "files": 54110,
   "groups": {
     "annexB/built-ins": {
-      "FAIL": 380,
-      "PASS": 78
+      "FAIL": 36,
+      "PASS": 422
     },
     "annexB/language": {
-      "FAIL": 690,
-      "PASS": 205
+      "FAIL": 58,
+      "PASS": 837
     },
     "built-ins/AbstractModuleSource": {
       "FAIL": 8
@@ -46,12 +46,12 @@
       "PASS": 48
     },
     "built-ins/Array": {
-      "FAIL": 228,
-      "PASS": 5911
+      "FAIL": 34,
+      "PASS": 6105
     },
     "built-ins/ArrayBuffer": {
-      "FAIL": 178,
-      "PASS": 266
+      "FAIL": 76,
+      "PASS": 368
     },
     "built-ins/ArrayIteratorPrototype": {
       "CRASH": 2,
@@ -104,8 +104,8 @@
       "FAIL": 186
     },
     "built-ins/Error": {
-      "FAIL": 56,
-      "PASS": 130
+      "FAIL": 36,
+      "PASS": 150
     },
     "built-ins/FinalizationRegistry": {
       "FAIL": 6,
@@ -171,8 +171,8 @@
       "PASS": 306
     },
     "built-ins/RegExp": {
-      "FAIL": 932,
-      "PASS": 2860
+      "FAIL": 928,
+      "PASS": 2864
     },
     "built-ins/RegExpStringIteratorPrototype": {
       "PASS": 34
@@ -192,8 +192,8 @@
       "PASS": 206
     },
     "built-ins/String": {
-      "FAIL": 40,
-      "PASS": 2433
+      "FAIL": 10,
+      "PASS": 2463
     },
     "built-ins/StringIteratorPrototype": {
       "PASS": 14
@@ -237,12 +237,12 @@
       "PASS": 154
     },
     "built-ins/decodeURI": {
-      "FAIL": 3,
-      "PASS": 107
+      "FAIL": 2,
+      "PASS": 108
     },
     "built-ins/decodeURIComponent": {
-      "FAIL": 4,
-      "PASS": 108
+      "FAIL": 2,
+      "PASS": 110
     },
     "built-ins/encodeURI": {
       "PASS": 62
@@ -295,8 +295,8 @@
       "PASS": 22
     },
     "intl402/DateTimeFormat": {
-      "FAIL": 326,
-      "PASS": 168
+      "FAIL": 308,
+      "PASS": 186
     },
     "intl402/DisplayNames": {
       "FAIL": 106,
@@ -360,8 +360,7 @@
       "PASS": 287
     },
     "language/comments": {
-      "FAIL": 1,
-      "PASS": 80
+      "PASS": 81
     },
     "language/computed-property-names": {
       "PASS": 96
@@ -413,8 +412,8 @@
       "PASS": 68
     },
     "language/literals": {
-      "FAIL": 8,
-      "PASS": 1033
+      "FAIL": 7,
+      "PASS": 1034
     },
     "language/module-code": {
       "FAIL": 19,
@@ -472,8 +471,8 @@
     },
     "staging/sm": {
       "CRASH": 7,
-      "FAIL": 428,
-      "PASS": 2196
+      "FAIL": 394,
+      "PASS": 2230
     },
     "staging/source-phase-imports": {
       "FAIL": 2,
@@ -486,18 +485,29 @@
   "revision": "2d7b22ad527737bf5017469aacffb5fa7ba19c60",
   "totals": {
     "CRASH": 27,
-    "FAIL": 21451,
-    "PASS": 82490
+    "FAIL": 20068,
+    "PASS": 83873
   },
   "variable_deadlines": [
+    "test/annexB/built-ins/RegExp/RegExp-leading-escape-BMP.js strict",
+    "test/annexB/built-ins/RegExp/RegExp-trailing-escape-BMP.js sloppy",
+    "test/annexB/built-ins/RegExp/RegExp-trailing-escape-BMP.js strict",
+    "test/built-ins/RegExp/character-class-escape-non-whitespace.js sloppy",
+    "test/built-ins/RegExp/character-class-escape-non-whitespace.js strict",
     "test/built-ins/encodeURI/S15.1.3.3_A2.3_T1.js sloppy",
     "test/built-ins/encodeURI/S15.1.3.3_A2.3_T1.js strict",
     "test/built-ins/encodeURIComponent/S15.1.3.4_A2.3_T1.js sloppy",
     "test/built-ins/encodeURIComponent/S15.1.3.4_A2.3_T1.js strict",
     "test/language/comments/S7.4_A5.js sloppy",
+    "test/language/comments/S7.4_A5.js strict",
+    "test/language/literals/regexp/S7.8.5_A1.1_T2.js sloppy",
+    "test/language/literals/regexp/S7.8.5_A1.1_T2.js strict",
+    "test/staging/sm/Array/toSpliced-dense.js strict",
     "test/staging/sm/Date/two-digit-years.js sloppy",
     "test/staging/sm/Date/two-digit-years.js strict",
     "test/staging/sm/String/fromCodePoint.js sloppy",
+    "test/staging/sm/TypedArray/set-same-buffer-different-source-target-types.js sloppy",
+    "test/staging/sm/TypedArray/set-same-buffer-different-source-target-types.js strict",
     "test/staging/sm/expressions/object-literal-__proto__.js sloppy"
   ]
 }

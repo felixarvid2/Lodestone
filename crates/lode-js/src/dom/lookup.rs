@@ -144,6 +144,10 @@ fn closest(
     }
 }
 
+pub(super) fn matches(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    closest(this, args, ctx, false)
+}
+
 fn query_selector(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (shared, found) = query(this, args, ctx, true, "querySelector")?;
     wrap_opt(&shared, found.first().copied())
@@ -168,7 +172,7 @@ pub(super) fn element_members(b: &mut Builder<'_>) {
     method(b, "getElementsByTagNameNS", 2, |t, a, c| {
         get_elements_by_tag_name_ns(t, a, c, false)
     });
-    method(b, "matches", 1, |t, a, c| closest(t, a, c, false));
+    method(b, "matches", 1, matches);
     method(b, "closest", 1, |t, a, c| closest(t, a, c, true));
 }
 

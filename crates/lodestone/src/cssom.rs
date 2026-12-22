@@ -378,6 +378,10 @@ impl Snapshot<'_> {
         }
     }
 
+    fn rendered_text(&self, node: NodeId) -> Option<String> {
+        crate::inner_text::inner_text(self.doc, self.styles, node)
+    }
+
     fn text_rects(&self, node: NodeId, [start, end]: [usize; 2]) -> Vec<[f64; 4]> {
         let lode_dom::NodeData::Text(text) = self.doc.data(node) else {
             return Vec::new();
@@ -933,6 +937,17 @@ impl LayoutHost for PageLease {
             .ok_or_else(gone)?
             .with_fresh_page(doc, |h| h.snapshot().caret(request)))
     }
+    fn rendered_text(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+    ) -> Result<Option<String>, LayoutError> {
+        let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
+        Ok(slot
+            .as_mut()
+            .ok_or_else(gone)?
+            .with_fresh_page(doc, |h| h.snapshot().rendered_text(node)))
+    }
     fn text_rects(
         &mut self,
         doc: &mut Document,
@@ -1340,6 +1355,13 @@ impl LayoutHost for ParseHost {
         request: CaretQuery,
     ) -> Result<Option<(NodeId, usize)>, LayoutError> {
         self.with_snapshot(doc, |s| s.caret(request))
+    }
+    fn rendered_text(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+    ) -> Result<Option<String>, LayoutError> {
+        self.with_snapshot(doc, |s| s.rendered_text(node))
     }
     fn text_rects(
         &mut self,
