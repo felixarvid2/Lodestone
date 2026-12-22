@@ -17,8 +17,11 @@ Last updated: 2026-12-22
   renderer retains access to its network origin with that origin's cookies, except that it cannot
   read the HttpOnly ones ([requests and cookies](design/RENDERER_ISOLATION.md#requests-and-cookies)).
   It can also read what public servers of other origins give to a GET without cookies. Loopback and
-  private addresses are out of reach of a public page
+  private addresses are out of reach of a public page, of its frames and of its own host's name when
+  that changes address
   ([other origins](design/RENDERER_ISOLATION.md#subresources-and-redirects-of-other-origins)). Treat messages and geometry as untrusted.
+  The network services run no programs, open no local sockets and, with Landlock, read no files of
+  the user. The [review of the sandbox](M6_SECURITY_REVIEW.md) lists its findings and what is open.
 - No network access (opt-in), no JavaScript by default: **Implemented** (by design today). Scripting is an
   opt-in engine flag (`EngineConfig::scripting`, off) and is **not a security boundary**, see
   "Scripting in `lodestone`" below

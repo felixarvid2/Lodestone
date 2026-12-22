@@ -1748,8 +1748,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - `<img crossorigin>` (`anonymous`, empty or invalid, `use-credentials`) fetches in CORS mode; a failed CORS check
     is a failed load (see the CORS entry). The same URL with and without the attribute is two loads. There is
     no canvas, so there is no tainting to observe beyond the failure.
-  - Every `<img src>` loads, also under `display: none` and with `loading="lazy"` (loading is
-    synchronous, there is nothing to defer to).
+  - Every `<img src>` loads, also under `display: none`, except `http(s)` ones with `loading="lazy"`
+    in a document with scripting: they are requested when a box of theirs comes near the viewport,
+    and do not hold back `load`.
   - Not supported: `usemap` and the size keywords (`min-content`, ...) on an image.
   - `<iframe>` (`lodestone::frames`, parts 1 to 3i, **Implemented, partial**): a replaced box
     (`ControlMark::Frame`, `display: inline` is atomic inline) with the natural size 300 x 150
@@ -2855,7 +2856,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   apply. A new document or `View::stop` cancels the page's fetches; late results are ignored by a
   per-page generation. `LoadFinished` waits until the page's images arrived, failed or were
   blocked; `View::pending_subresources()` tells how many are pending. No fetcher: they stay
-  broken. Not done: no retry, no per-host connection limit, no lazy loading, no
+  broken. Not done: no retry, no per-host connection limit, no
   `Content-Type` check (the type is sniffed); `<link>` sheets are fetched asynchronously too (see the stylesheet entry).
   Part 2a, `background-image: url()`: **Implemented**. `url()` (unquoted, quoted, with escapes; at
   most 8192 bytes, no modifiers) is a `background-image` layer value next to gradients and `none`,
