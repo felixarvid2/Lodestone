@@ -103,7 +103,10 @@ pub(crate) enum Length {
     Rem(f32),
     Ch(f32),
     Ex(f32),
-    /// 1% of the viewport width / height / smaller side / larger side.
+    /// 1% of the viewport width / height / smaller side / larger side. The small, large and
+    /// dynamic viewports (`svh`, `lvh`, `dvh`, ...) are the same viewport here: no browser
+    /// interface grows or shrinks over the page. `vi`/`vb` parse as `vw`/`vh` (horizontal
+    /// writing mode only).
     Vw(f32),
     Vh(f32),
     Vmin(f32),
@@ -265,19 +268,19 @@ pub(crate) fn unit_lin(v: f64, unit: &str) -> Option<Lin> {
             rem: v,
             ..Lin::default()
         },
-        "vw" => Lin {
+        "vw" | "svw" | "lvw" | "dvw" | "vi" | "svi" | "lvi" | "dvi" => Lin {
             vw: v,
             ..Lin::default()
         },
-        "vh" => Lin {
+        "vh" | "svh" | "lvh" | "dvh" | "vb" | "svb" | "lvb" | "dvb" => Lin {
             vh: v,
             ..Lin::default()
         },
-        "vmin" => Lin {
+        "vmin" | "svmin" | "lvmin" | "dvmin" => Lin {
             vmin: v,
             ..Lin::default()
         },
-        "vmax" => Lin {
+        "vmax" | "svmax" | "lvmax" | "dvmax" => Lin {
             vmax: v,
             ..Lin::default()
         },
@@ -311,10 +314,10 @@ pub(crate) fn parse_length(tok: &Token) -> Option<Length> {
                 "px" => Length::Px(v),
                 "em" => Length::Em(v),
                 "rem" => Length::Rem(v),
-                "vw" => Length::Vw(v),
-                "vh" => Length::Vh(v),
-                "vmin" => Length::Vmin(v),
-                "vmax" => Length::Vmax(v),
+                "vw" | "svw" | "lvw" | "dvw" | "vi" | "svi" | "lvi" | "dvi" => Length::Vw(v),
+                "vh" | "svh" | "lvh" | "dvh" | "vb" | "svb" | "lvb" | "dvb" => Length::Vh(v),
+                "vmin" | "svmin" | "lvmin" | "dvmin" => Length::Vmin(v),
+                "vmax" | "svmax" | "lvmax" | "dvmax" => Length::Vmax(v),
                 "cqw" | "cqi" => Length::Cqw(v),
                 "cqh" | "cqb" => Length::Cqh(v),
                 "cqmin" => Length::Cqmin(v),

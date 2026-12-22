@@ -156,8 +156,19 @@ impl Drop for Gated {
 }
 
 fn deferred(fetcher: &Arc<Gated>, policy: Option<Arc<dyn ResourcePolicy>>) -> View {
+    deferred_with(fetcher, policy, false)
+}
+
+fn deferred_with(
+    fetcher: &Arc<Gated>,
+    policy: Option<Arc<dyn ResourcePolicy>>,
+    scripting: bool,
+) -> View {
     let f: Arc<dyn Fetcher> = fetcher.clone();
-    let engine = Engine::new(EngineConfig::default());
+    let engine = Engine::new(EngineConfig {
+        scripting,
+        ..Default::default()
+    });
     let mut v = engine.create_view_with(
         ViewConfig {
             width: 100,
@@ -606,6 +617,37 @@ fn the_page_cap_holds_for_async_sheets() {
     assert!(gate.max_running.load(Ordering::SeqCst) <= 6);
     assert_eq!(gate.started().len(), 256);
     assert_color(&v.render(), RED);
+}
+
+/// A sheet that is only preloaded does not hold up the first paint and applies nothing; `load`
+/// waits for it. Once a link applies it while it is still on its way, it is an ordinary sheet.
+#[test]
+fn a_preloaded_sheet_does_not_hold_up_the_first_paint() {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(|| {
+            let gate = Gated::new();
+            let mut v = deferred_with(&gate, None, true);
+            let head = format!(
+                "<style>.a{{background:blue}}</style>\
+                 <link id=l rel=preload as=style href=\"{}\">",
+                site("late")
+            );
+            load(&mut v, &page(&head));
+            assert_color(&v.render(), BLUE);
+            assert_eq!(v.pending_subresources(), 1);
+            assert_eq!(v.stylesheet_stats().links, 0);
+            assert!(v.evaluate_script("document.getElementById('l').rel='stylesheet'"));
+            v.pump(Instant::now());
+            assert_color(&v.render(), BLUE);
+            gate.release("late", ".a{background:red}");
+            pump_until(&mut v, |v| v.pending_subresources() == 0);
+            assert_color(&v.render(), RED);
+            assert_eq!(gate.started().len(), 1);
+        })
+        .expect("script thread")
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
 }
 
 /// The late sheet of the `@starting-style` tests: `.a` is blue, transitions its background, and

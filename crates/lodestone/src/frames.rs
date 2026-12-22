@@ -1969,7 +1969,9 @@ impl FrameSet {
             .values()
             .filter_map(|s| s.doc.as_deref())
             .any(|d| {
-                d.script.as_ref().is_some_and(|s| s.unstarted())
+                d.script
+                    .as_ref()
+                    .is_some_and(|s| s.unstarted() || s.sheet_events_ready())
                     || d.load_ready()
                     || d.frames.needs_script_turn()
             })
@@ -4089,6 +4091,9 @@ impl FrameDoc {
             .with_modals(!sandbox.active || sandbox.modals)
             .with_fullscreen(!sandbox.fullscreen_blocked)
         });
+        if script.is_some() {
+            sheet_state.borrow_mut().cache.events.enable();
+        }
         let blobs = script
             .as_ref()
             .and_then(crate::frame_script::FrameScript::blob_store);

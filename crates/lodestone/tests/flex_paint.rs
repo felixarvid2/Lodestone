@@ -121,6 +121,23 @@ fn inline_pseudo_elements_are_blockified_flex_items_with_their_background() {
 }
 
 #[test]
+fn absolutely_positioned_pseudo_elements_are_not_flex_items() {
+    // As wide as the container: as an item it would take the real one's place.
+    for which in ["before", "after"] {
+        let css = format!(
+            ".f{{display:flex;position:relative;width:100px;height:20px}} \
+             .f::{which}{{content:'';position:absolute;width:100%;height:5px;bottom:0;\
+             background:lime}} .f>div{{flex:1 1 60px;height:10px;background:blue}}"
+        );
+        let f = render(&page(&css, "<div class=f><div></div></div>"));
+        assert_eq!(px(&f, 2, 5), BLUE, "{which}: the item starts at the left");
+        assert_eq!(px(&f, 97, 5), BLUE, "{which}: and takes the whole line");
+        assert_eq!(px(&f, 50, 17), LIME, "{which}: placed by its insets");
+        assert_eq!(px(&f, 50, 12), WHITE, "{which}");
+    }
+}
+
+#[test]
 fn a_column_wrap_container_is_as_wide_as_its_lines_in_max_content() {
     // By `order` 90 + 10 fit the 100px height in line 1, the 100px item is line 2: two 50px
     // columns.

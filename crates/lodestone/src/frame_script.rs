@@ -362,6 +362,22 @@ impl FrameScript {
         std::mem::take(&mut self.log)
     }
 
+    /// Whether `load` or `error` events of `<link>` and `<style>` elements wait for a run.
+    pub(crate) fn sheet_events_ready(&self) -> bool {
+        self.started
+            && !self.host.disabled
+            && self
+                .sheets
+                .try_borrow()
+                .is_ok_and(|s| s.cache.events.is_ready())
+    }
+
+    fn take_sheet_events(&self) -> Vec<(NodeId, bool)> {
+        self.sheets
+            .try_borrow_mut()
+            .map_or_else(|_| Vec::new(), |mut s| s.cache.events.take())
+    }
+
     /// Whether a CSSOM mutation changed a link sheet since the frame last collected its sheets.
     fn sheets_dirty(&self) -> bool {
         self.sheets.try_borrow().is_ok_and(|s| s.dirty)
@@ -472,6 +488,7 @@ impl FrameScript {
         viewport: lode_css::Viewport,
     ) -> OneRun {
         self.host.set_viewport(viewport);
+        let sheet_events = self.take_sheet_events();
         let lease = Lease::new(self.host.layout_slot(), &self.sheets);
         if !self.started {
             self.started = true;
@@ -490,6 +507,7 @@ impl FrameScript {
             lease.fill(&self.sheets);
         }
         let tick = self.host.tick(doc, now);
+        self.host.dispatch_sheet_events(doc, sheet_events);
         if self
             .host
             .el
@@ -541,7 +559,9 @@ impl FrameScript {
         debug_assert!(self.load_due());
         let fired = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.host.set_viewport(viewport);
+            let sheet_events = self.take_sheet_events();
             let lease = Lease::new(self.host.layout_slot(), &self.sheets);
+            self.host.dispatch_sheet_events(doc, sheet_events);
             self.host.load_fired = true;
             self.host.set_ready(doc, lode_js::dom::ReadyState::Complete);
             self.host.dispatch(
