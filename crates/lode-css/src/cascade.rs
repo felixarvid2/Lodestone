@@ -6215,7 +6215,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                 debug_assert!(replayed);
                 (
                     None,
-                    crate::SharedStyle::new(ComputedStyle::clone(&e.style)),
+                    // One allocation for both: a write copies it first.
+                    e.style.clone(),
                     e.extra.clone(),
                     e.vars.clone(),
                     e.id,
