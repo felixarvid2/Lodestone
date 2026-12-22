@@ -2744,6 +2744,99 @@ pub fn frames_page(rng: &mut Rng, scripting: bool) -> String {
 }
 
 /// Valid wire messages and bare metadata for the IPC decoder.
+/// A byte that steers the target, then a server's frames or its answer to the handshake.
+pub fn websocket(rng: &mut Rng) -> Vec<u8> {
+    let mut out = vec![rng.next_u32() as u8];
+    if rng.below(4) == 0 {
+        let mut head = String::from("HTTP/1.1 101 Switching Protocols\r\n");
+        const LINES: [&str; 12] = [
+            "Upgrade: websocket",
+            "Connection: keep-alive, Upgrade",
+            "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=",
+            "Sec-WebSocket-Protocol: chat",
+            "Sec-WebSocket-Protocol: v2",
+            "Sec-WebSocket-Extensions: permessage-deflate",
+            "Sec-WebSocket-Extensions:",
+            "Set-Cookie: a=b; HttpOnly",
+            "Sec-WebSocket-Accept: x",
+            "X:\u{e9}",
+            "no colon",
+            "",
+        ];
+        for (i, line) in LINES.iter().enumerate() {
+            // Mostly what a server must say, now and then something else.
+            if rng.below(8) < if i < 3 { 7 } else { 1 } {
+                head.push_str(line);
+                head.push_str("\r\n");
+            }
+        }
+        head.push_str("\r\n");
+        out.extend(head.into_bytes());
+        return out;
+    }
+    for _ in 0..1 + rng.below(6) {
+        let opcode = [0, 1, 1, 2, 8, 9, 10, 3][rng.below(8) as usize];
+        let last = if rng.below(4) == 0 { 0 } else { 0x80 };
+        let odd = if rng.below(16) == 0 { 0x40 } else { 0 };
+        let mut payload = match rng.below(4) {
+            0 => Vec::new(),
+            1 => "text Å🌍".as_bytes().to_vec(),
+            2 => vec![b'a'; rng.below(300) as usize],
+            _ => (0..rng.below(20)).map(|_| rng.next_u32() as u8).collect(),
+        };
+        if opcode == 8 && rng.below(4) != 0 {
+            payload.truncate(120);
+            let code: u16 = [1000, 1001, 1005, 3000, 4999, 5000][rng.below(6) as usize];
+            payload.splice(0..0, code.to_be_bytes());
+        }
+        out.push(opcode | last | odd);
+        match payload.len() {
+            n if rng.below(32) == 0 => {
+                // A length that the bytes do not keep.
+                out.push(127);
+                out.extend((n as u64).wrapping_mul(u64::MAX / 3).to_be_bytes());
+            }
+            n @ 0..=125 => out.push(n as u8),
+            n => {
+                out.push(126);
+                out.extend((n as u16).to_be_bytes());
+            }
+        }
+        out.extend(payload);
+    }
+    if rng.below(4) == 0 {
+        out.truncate(1 + rng.below(out.len() as u32) as usize);
+    }
+    out
+}
+
+/// One of the socket steps of the pipe, with its payload.
+fn socket(rng: &mut Rng) -> (lode_ipc::Socket, Vec<u8>) {
+    use lode_ipc::Socket;
+    let act = match rng.below(9) {
+        0 => Socket::Open {
+            url: "wss://site.test/live".into(),
+            protocols: vec!["chat".into(); rng.below(33) as usize],
+            cookie: (rng.below(2) == 0).then(|| "a=b".into()),
+        },
+        1 => return (Socket::Text, "text Å🌍".as_bytes().to_vec()),
+        2 => return (Socket::Binary, vec![0xff; rng.below(40) as usize]),
+        3 => Socket::Close {
+            code: (rng.below(2) == 0).then_some(1000),
+            reason: "r".repeat(rng.below(124) as usize),
+        },
+        4 => Socket::Read(rng.next_u32()),
+        5 => Socket::Drop,
+        6 => Socket::Opened {
+            protocol: "chat".into(),
+            cookies: vec!["a=b; HttpOnly".into(); rng.below(3) as usize],
+        },
+        7 => Socket::Sent(rng.next_u32()),
+        _ => Socket::failed(),
+    };
+    (act, vec![])
+}
+
 pub fn ipc(rng: &mut Rng) -> Vec<u8> {
     use lode_ipc::{Kind, Message, Size, send};
     let size = Size {
@@ -2769,7 +2862,11 @@ pub fn ipc(rng: &mut Rng) -> Vec<u8> {
         sandbox: Some("allow-scripts".into()),
     };
     let page = "https://site.test/a?b".to_string();
-    let (message, body) = match rng.below(28) {
+    let (message, body) = match rng.below(30) {
+        28 | 29 => {
+            let (act, body) = socket(rng);
+            (Message::Socket { id: 1, act }, body)
+        }
         22 => {
             let content = lode_ipc::Content {
                 text: "line Å\n".repeat(rng.below(40) as usize),

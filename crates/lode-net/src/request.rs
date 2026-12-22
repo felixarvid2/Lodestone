@@ -50,6 +50,9 @@ pub enum RequestMode {
     SameOrigin,
     /// A navigation (the default of [`Destination::Document`]).
     Navigate,
+    /// The opening handshake of a WebSocket connection ([`Fetcher::open_socket`]). There is no
+    /// CORS check; the server decides by the `Origin` header.
+    WebSocket,
 }
 
 /// The Fetch credentials mode: whether cookies are sent and stored.
@@ -444,6 +447,19 @@ pub trait Fetcher: Send + Sync {
     fn document_cookies(&self) -> Option<Arc<dyn crate::cookies::DocumentCookies>> {
         self.cookie_jar()
             .map(|jar| Arc::new(jar.clone()) as Arc<dyn crate::cookies::DocumentCookies>)
+    }
+
+    /// Opens the WebSocket connection that `req` asks for: a `GET` with the `http(s)` form of
+    /// its URL ([`crate::websocket::request_url`]), which has passed URL policy. Everything it
+    /// does and how it ends goes to `sink`. `None` when the transport has no WebSockets (the
+    /// default) or cannot start one.
+    fn open_socket(
+        &self,
+        _req: &FetchRequest,
+        _protocols: &[String],
+        _sink: crate::websocket::SocketSink,
+    ) -> Option<Box<dyn crate::websocket::Socket>> {
+        None
     }
 
     /// Performs one request. Must not follow redirects: 3xx responses go back to the engine.

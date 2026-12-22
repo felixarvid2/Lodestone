@@ -322,6 +322,8 @@ fn worker_loop(rx: &Mutex<Receiver<Job>>) {
 /// next `pump()` clears the flag (coalescing).
 pub(crate) struct WakeHub {
     pub(crate) workers: lode_js::dom::workers::Budget,
+    /// Open WebSocket connections of the page and its frames.
+    pub(crate) sockets: std::sync::atomic::AtomicUsize,
     waker: Mutex<Option<Waker>>,
     sent: AtomicBool,
 }
@@ -330,6 +332,7 @@ impl WakeHub {
     pub(crate) fn new() -> WakeHub {
         WakeHub {
             workers: Default::default(),
+            sockets: Default::default(),
             waker: Mutex::new(None),
             sent: AtomicBool::new(false),
         }
@@ -421,6 +424,15 @@ impl Fetcher for NoReferrer {
 
     fn document_cookies(&self) -> Option<Arc<dyn lode_net::cookies::DocumentCookies>> {
         self.0.document_cookies()
+    }
+
+    fn open_socket(
+        &self,
+        req: &FetchRequest,
+        protocols: &[String],
+        sink: lode_net::websocket::SocketSink,
+    ) -> Option<Box<dyn lode_net::websocket::Socket>> {
+        self.0.open_socket(req, protocols, sink)
     }
 
     fn fetch(

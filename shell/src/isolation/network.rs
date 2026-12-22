@@ -1,5 +1,6 @@
 //! Shared policy, applied independently by the broker and network service.
 use lode_ipc::{Kind, MAX_URL, Message, Method};
+use lode_net::websocket::request_url;
 use lode_net::{Destination, Initiator, Url, Verdict, policy::check_request};
 use std::time::Duration;
 
@@ -100,6 +101,19 @@ pub(super) fn can_borrow(root: &Url, target: &Url, destination: Destination) -> 
             check_request(target, destination, Initiator::Document(root)),
             Verdict::Allow
         )
+}
+
+/// Where the handshake of a WebSocket of a page of `root`'s origin goes: the `http(s)` form of
+/// its URL, which has the policy of any other request that a script makes.
+pub(super) fn socket(root: &Url, url: &Url) -> Option<Url> {
+    let target = request_url(url)?;
+    (allowed(root)
+        && allowed(&target)
+        && matches!(
+            check_request(&target, Destination::Connect, Initiator::Document(root)),
+            Verdict::Allow
+        ))
+    .then_some(target)
 }
 
 /// Where a redirect of the page itself leads, when that is another origin the page may
@@ -243,6 +257,26 @@ mod tests {
             Method::Post,
             None
         ));
+    }
+    #[test]
+    fn sockets_have_the_policy_of_requests() {
+        let to = |root: &str, url: &str| {
+            let (root, url) = (Url::parse(root).unwrap(), Url::parse(url).unwrap());
+            socket(&root, &url).map(String::from)
+        };
+        let page = "https://a.example/";
+        for (url, target) in [
+            ("wss://a.example/live", Some("https://a.example/live")),
+            ("wss://b.example/", Some("https://b.example/")),
+            ("ws://a.example/", None), // Mixed content.
+            ("https://a.example/", None),
+            ("wss://u:p@a.example/", None),
+            ("wss://a.example:25/", None),
+        ] {
+            assert_eq!(to(page, url).as_deref(), target, "{url}");
+        }
+        assert!(to("http://a.example/", "ws://b.example/").is_some());
+        assert!(to("data:,x", "wss://b.example/").is_none());
     }
     #[test]
     fn other_origins_give_subresources_but_no_page_frame_or_mixed_content() {

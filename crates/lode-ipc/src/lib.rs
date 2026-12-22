@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, ErrorKind::InvalidData, Read, Write};
 
-pub const MAGIC: [u8; 4] = *b"LD\0\x0b";
+pub const MAGIC: [u8; 4] = *b"LD\0\x0c";
 pub const MAX_META: usize = 64 * 1024;
 /// Raw UTF-8 bytes for a single physical copy or paste gesture.
 pub const MAX_CLIPBOARD: usize = 512 * 1024;
@@ -147,6 +147,82 @@ pub enum Sender {
     Own,
     /// `null`: an opaque origin or a redirect chain that lost it.
     Null,
+}
+/// Bytes of the reason of a closed WebSocket.
+pub const MAX_REASON: usize = 123;
+/// Subprotocols that a WebSocket may offer, and their bytes together.
+pub const MAX_PROTOCOLS: (usize, usize) = (32, 4096);
+/// Bytes of `Set-Cookie` in the answer to one handshake.
+pub const MAX_SET_COOKIE: usize = 24 << 10;
+/// One step of a WebSocket connection.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub enum Socket {
+    /// To the service. Its answers are `Opened` or `Closed`.
+    Open {
+        /// A `ws` or `wss` URL.
+        url: String,
+        protocols: Vec<String>,
+        /// The `Cookie` header, from the broker to the service only.
+        cookie: Option<String>,
+    },
+    /// A message, in both directions. The text or the bytes are the payload.
+    Text,
+    Binary,
+    /// To the service: start the closing handshake.
+    Close {
+        code: Option<u16>,
+        reason: String,
+    },
+    /// To the service: the page took messages that cost this much, so more may be read.
+    Read(u32),
+    /// To the service: nobody listens any more.
+    Drop,
+    Opened {
+        protocol: String,
+        /// `Set-Cookie`, from the service to the broker only.
+        cookies: Vec<String>,
+    },
+    /// The oldest unsent message, of this many bytes, is on its way.
+    Sent(u32),
+    /// The end. Nothing follows.
+    Closed {
+        code: u16,
+        reason: String,
+        clean: bool,
+    },
+}
+impl Socket {
+    /// The end of a connection that failed or was refused.
+    pub fn failed() -> Self {
+        Self::Closed {
+            code: 1006,
+            reason: String::new(),
+            clean: false,
+        }
+    }
+    fn fits(&self, len: usize) -> bool {
+        match self {
+            Self::Text | Self::Binary => len <= MAX_BODY,
+            _ if len != 0 => false,
+            Self::Open {
+                url,
+                protocols,
+                cookie,
+            } => {
+                url.len() <= MAX_URL
+                    && protocols.len() <= MAX_PROTOCOLS.0
+                    && protocols.iter().map(String::len).sum::<usize>() <= MAX_PROTOCOLS.1
+                    && cookie.as_ref().is_none_or(|c| c.len() <= 8 << 10)
+            }
+            Self::Opened { protocol, cookies } => {
+                protocol.len() <= MAX_PROTOCOLS.1
+                    && cookies.iter().map(String::len).sum::<usize>() <= MAX_SET_COOKIE
+            }
+            Self::Close { reason, .. } | Self::Closed { reason, .. } => reason.len() <= MAX_REASON,
+            Self::Read(_) | Self::Drop | Self::Sent(_) => true,
+        }
+    }
 }
 /// A cookie that scripts may see.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -304,6 +380,13 @@ pub enum Message {
         id: u32,
         response: Option<(u16, Vec<(String, String)>)>,
     },
+    /// A WebSocket connection, by the renderer's number for it (the broker's, to the service).
+    /// The broker answers what the renderer says with `Queued`, or with `Closed` when it refuses
+    /// the connection. What the service says is an answer to `Poll`.
+    Socket {
+        id: u32,
+        act: Socket,
+    },
     /// What `document.cookie` shows for a URL, answered by `CookieList`.
     Cookies {
         url: String,
@@ -392,6 +475,7 @@ impl Message {
                 None if len == 0 => {}
                 _ => return Err(bad()),
             },
+            Self::Socket { act, .. } if !act.fits(len) => return Err(bad()),
             Self::Content if len > MAX_CONTENT => return Err(bad()),
             Self::Fetch { .. } if len > MAX_REQUEST => return Err(bad()),
             Self::Paste if len > MAX_CLIPBOARD => return Err(bad()),
@@ -399,7 +483,11 @@ impl Message {
             _ if len != 0
                 && !matches!(
                     self,
-                    Self::Paste | Self::Update { .. } | Self::Content | Self::Fetch { .. }
+                    Self::Paste
+                        | Self::Update { .. }
+                        | Self::Content
+                        | Self::Fetch { .. }
+                        | Self::Socket { .. }
                 ) =>
             {
                 return Err(bad());
@@ -634,7 +722,62 @@ fn page_content_is_bounded_and_checked() {
     assert!(Message::Point(Some((f32::NAN, 0.))).check(0).is_err());
 }
 
+#[test]
+fn socket_messages_are_bounded_and_text_is_utf8() {
+    let socket = |act| Message::Socket { id: 1, act };
+    let mut pipe = vec![];
+    send(&mut pipe, &socket(Socket::Text), "a\0å".as_bytes()).unwrap();
+    assert_eq!(
+        receive(pipe.as_slice()).unwrap(),
+        (socket(Socket::Text), "a\0å".into())
+    );
+    *pipe.last_mut().unwrap() = 0xff;
+    assert!(receive(pipe.as_slice()).is_err());
+    assert!(send(vec![], &socket(Socket::Binary), &[0xff]).is_ok());
+    assert!(socket(Socket::Binary).check(MAX_BODY).is_ok());
+    assert!(socket(Socket::Binary).check(MAX_BODY + 1).is_err());
+    let open = |url: usize, protocols: usize, cookie: usize| {
+        socket(Socket::Open {
+            url: "u".repeat(url),
+            protocols: vec!["p".into(); protocols],
+            cookie: Some("c".repeat(cookie)),
+        })
+    };
+    assert!(open(MAX_URL, 32, 8 << 10).check(0).is_ok());
+    for (message, len) in [
+        (open(MAX_URL + 1, 0, 0), 0),
+        (open(1, 33, 0), 0),
+        (open(1, 0, (8 << 10) + 1), 0),
+        (open(1, 0, 0), 1),
+        (socket(Socket::Read(1)), 1),
+        (socket(Socket::Drop), 1),
+        (
+            socket(Socket::Close {
+                code: None,
+                reason: "r".repeat(MAX_REASON + 1),
+            }),
+            0,
+        ),
+        (
+            socket(Socket::Opened {
+                protocol: String::new(),
+                cookies: vec!["c".repeat(MAX_SET_COOKIE + 1)],
+            }),
+            0,
+        ),
+    ] {
+        assert!(message.check(len).is_err(), "{message:?}");
+    }
+}
+
 fn check_text(msg: &Message, body: &[u8]) -> io::Result<()> {
+    if let Message::Socket {
+        act: Socket::Text, ..
+    } = msg
+        && std::str::from_utf8(body).is_err()
+    {
+        return Err(bad());
+    }
     if matches!(msg, Message::Paste | Message::Update { .. })
         && (body.contains(&0) || std::str::from_utf8(body).is_err())
     {

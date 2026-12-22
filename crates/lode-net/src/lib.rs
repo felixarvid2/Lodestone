@@ -23,6 +23,7 @@
 //!   [`Fetcher`] ([`HttpCache`], [`CacheMode`]).
 //! - The redirect driver ([`redirect::fetch_with_redirects`], M3.3) and the MIME sniffing
 //!   subset ([`sniff`]).
+//! - WebSocket ([`websocket`]): the transport interface and the frame codec.
 //! - Resource Timing ([`timing`]): the `Timing-Allow-Origin` check over every redirect hop and
 //!   the phase times and byte counts the driver measures.
 //! - With the cargo feature `http-client` (not a default feature): `HttpFetcher` (M3.4), a
@@ -50,14 +51,19 @@ mod http;
 mod join;
 pub mod limits;
 mod mock;
+#[cfg(feature = "http-client")]
+mod names;
 mod origin;
 pub mod policy;
 pub mod redirect;
 pub mod referrer;
 mod request;
 pub mod sniff;
+#[cfg(feature = "http-client")]
+mod socket;
 mod space;
 pub mod timing;
+pub mod websocket;
 
 pub use cache::{CacheLimits, CacheStats, CachingFetcher, HttpCache};
 pub use cookies::{Cookie, CookieJar, SameSite, SiteContext};

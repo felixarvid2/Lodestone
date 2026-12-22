@@ -50,7 +50,7 @@ Status on 2026-12-17 (6280 tests pass, 13 ignored; details in [ENGINE_ROADMAP.md
   contexts per iframe, the core DOM and events, timers, `fetch` and `XMLHttpRequest`, storage,
   `MutationObserver`, `ResizeObserver` and `IntersectionObserver`, autonomous custom elements,
   shadow DOM, canvas 2D, an in-memory IndexedDB and many smaller APIs (backlog parts 17 to 27).
-- Missing: workers, WebSocket,
+- Missing: workers from network URLs,
   WebAssembly, CSS animations, GPU rendering, process isolation, Ferrite integration.
 
 ## Phases

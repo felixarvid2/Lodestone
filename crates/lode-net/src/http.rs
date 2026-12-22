@@ -31,16 +31,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ureq::config::Config;
-use ureq::http::Uri;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
-use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
+use ureq::unversioned::resolver::DefaultResolver;
+use ureq::unversioned::transport::DefaultConnector;
 use ureq::{Agent, Error as UreqError, RequestBuilder};
 
-use crate::AddressSpace;
 use crate::cookies::{CookieJar, SiteContext, site_context};
 use crate::limits::{CONNECT_TIMEOUT, MAX_REQUEST_BODY_BYTES, READ_TIMEOUT, TOTAL_TIMEOUT};
+use crate::names::{Lookup, Names};
 use crate::request::{CancelToken, FetchError, FetchRequest, FetchResponse, Fetcher, Method};
+use crate::socket::Opening;
+use crate::websocket::{Socket, SocketSink, valid_protocols};
+use crate::{AddressSpace, Origin, Url};
 
 /// Value of `Accept-Encoding`: what [`decode_body`] can decode.
 const ACCEPT_ENCODING: &str = "gzip, deflate, br";
@@ -74,7 +76,11 @@ const IGNORED_HEADERS: &[&str] = &[
 #[derive(Clone)]
 pub struct HttpFetcher {
     agent: Agent,
+    /// The names its agent has looked up.
+    names: Names,
     jar: Option<CookieJar>,
+    /// The addresses it connects to, all when `None`.
+    space: Option<AddressSpace>,
 }
 
 impl std::fmt::Debug for HttpFetcher {
@@ -89,48 +95,33 @@ impl Default for HttpFetcher {
     }
 }
 
-/// The default resolver without the addresses a page may not reach. The connection uses the
-/// addresses that passed, so a name that changes in between gains nothing.
-#[derive(Debug)]
-struct Within(AddressSpace, DefaultResolver);
-
-impl Resolver for Within {
-    fn resolve(
-        &self,
-        uri: &Uri,
-        config: &Config,
-        timeout: NextTimeout,
-    ) -> Result<ResolvedSocketAddrs, UreqError> {
-        let found = self.1.resolve(uri, config, timeout)?;
-        let mut kept = self.empty();
-        for addr in found.iter().filter(|a| self.0.reaches(a.ip())) {
-            kept.push(*addr);
-        }
-        if kept.is_empty() {
-            return Err(UreqError::HostNotFound);
-        }
-        Ok(kept)
-    }
-}
-
 impl HttpFetcher {
     pub fn new() -> HttpFetcher {
-        HttpFetcher {
-            agent: HttpFetcher::config(TOTAL_TIMEOUT).into(),
-            jar: None,
-        }
+        HttpFetcher::build(None, TOTAL_TIMEOUT)
     }
 
     /// A fetcher for a page's requests to other origins: it connects only to addresses that
     /// `space` reaches, and gives each request `timeout` with its body.
     pub fn within(space: AddressSpace, timeout: Duration) -> HttpFetcher {
+        HttpFetcher::build(Some(space), timeout)
+    }
+
+    fn build(space: Option<AddressSpace>, timeout: Duration) -> HttpFetcher {
+        let names = Names::default();
+        let lookup = Lookup {
+            names: names.clone(),
+            space,
+            inner: DefaultResolver::default(),
+        };
         HttpFetcher {
             agent: Agent::with_parts(
                 HttpFetcher::config(timeout),
                 DefaultConnector::default(),
-                Within(space, DefaultResolver::default()),
+                lookup,
             ),
+            names,
             jar: None,
+            space,
         }
     }
 
@@ -150,6 +141,10 @@ impl HttpFetcher {
             .max_redirects(0)
             .proxy(None)
             .user_agent(DEFAULT_USER_AGENT)
+            // As many as fetch from one host at a time: with fewer (the default is 3) a page of
+            // hundreds of small scripts makes a new TLS connection for every fourth of them.
+            .max_idle_connections(32)
+            .max_idle_connections_per_host(8)
             .timeout_connect(Some(CONNECT_TIMEOUT.min(total)))
             .timeout_per_read(Some(READ_TIMEOUT.min(total)))
             .timeout_global(Some(total))
@@ -193,6 +188,57 @@ fn map_error(e: UreqError) -> FetchError {
 impl Fetcher for HttpFetcher {
     fn cookie_jar(&self) -> Option<&CookieJar> {
         self.jar.as_ref()
+    }
+
+    /// The page's address space applies here even where it does not to [`HttpFetcher::new`]'s
+    /// other requests: CORS keeps a page from reading what a server on this machine or its
+    /// network answers, but nothing of the kind protects one that speaks WebSocket. Only the
+    /// page's own origin is left out.
+    fn open_socket(
+        &self,
+        req: &FetchRequest,
+        protocols: &[String],
+        sink: SocketSink,
+    ) -> Option<Box<dyn Socket>> {
+        if !matches!(req.url.scheme(), "http" | "https") || !valid_protocols(protocols) {
+            return None;
+        }
+        let initiator = req.initiator.as_ref()?;
+        let mut space = self.space;
+        if !initiator.same_origin(&Origin::of(&req.url)) {
+            let page = Url::parse(&initiator.ascii_serialization()).ok()?;
+            for page in [Some(&page), req.top_level_url.as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                let page = AddressSpace::of_page(page);
+                space = Some(space.map_or(page, |s| s.min(page)));
+            }
+        }
+        let context = site_context(req);
+        let jar = self.jar.clone().filter(|_| req.include_credentials());
+        let cookie = match &self.jar {
+            Some(_) => (jar.as_ref()).and_then(|jar| jar.cookie_header(&req.url, context)),
+            None => req.cookie.clone(),
+        };
+        let url = req.url.clone();
+        let has_jar = self.jar.is_some();
+        let opening = Opening {
+            url: req.url.clone(),
+            origin: initiator.ascii_serialization(),
+            protocols: protocols.to_vec(),
+            cookie,
+            space,
+            store: Box::new(move |cookies| {
+                if let Some(jar) = &jar
+                    && context != SiteContext::CrossSite
+                {
+                    jar.store_response(&url, &cookies);
+                }
+                if has_jar { vec![] } else { cookies }
+            }),
+        };
+        crate::socket::open(opening, None, sink)
     }
 
     fn fetch(&self, req: &FetchRequest, cancel: &CancelToken) -> Result<FetchResponse, FetchError> {
@@ -249,7 +295,7 @@ impl Fetcher for HttpFetcher {
                     // A request with a body carries Origin.
                     builder = builder.header("Origin", origin);
                 }
-                builder.send(body).map_err(map_error)?
+                builder.send(body)
             }
             _ => {
                 let uri = url.as_str();
@@ -269,9 +315,13 @@ impl Fetcher for HttpFetcher {
                     // A cross-origin `cors`-mode request (see `crate::cors`).
                     builder = builder.header("Origin", origin);
                 }
-                builder.call().map_err(map_error)?
+                builder.call()
             }
         };
+        let response = response.map_err(|e| {
+            self.names.forget(&url);
+            map_error(e)
+        })?;
         if cancel.is_cancelled() {
             return Err(FetchError::Cancelled);
         }

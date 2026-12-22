@@ -906,7 +906,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   embedder's `ResourcePolicy` (also per redirect hop) decide; a policy block queues `ViewEvent::ResourceBlocked`.
   Sheets apply in tree order with `<style>` elements, a sheet's imports in place before its own rules. `media` on a
   link or import gates the sheet like an `@media` block: the sheet is loaded either way and follows the viewport. At
-  most 8 import levels and 256 sheets per page, 4 MiB per sheet, cycles skipped; `View::stylesheet_stats`.
+  most 8 import levels and 1024 sheets per page, 4 MiB per sheet, cycles skipped; `View::stylesheet_stats`.
   **Asynchronous loading: Implemented** (`LoadMode::Deferred`): `http(s)` sheets (also `@import`s of a late sheet and
   `<link>`s inserted or changed later) are fetched on the worker pool with a cancel token and generation, applied by
   `pump`, which restyles and relays out and queues `FrameInvalidated`; sheets stay in document order whatever the

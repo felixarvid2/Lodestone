@@ -278,7 +278,7 @@ pub(crate) struct Loader {
     /// Asynchronous scripts started while `MAX_PENDING` others were waiting: their fetch is
     /// submitted when one of those is taken. They count toward `ScriptLimits::fetches`.
     queued: VecDeque<Box<Queued>>,
-    /// Why the last [`Loader::start`] refused its script, when a cap was the reason.
+    /// Why a script was not loaded, when a cap was the reason and nobody has asked yet.
     refusal: Option<String>,
     /// When to submit `queued` again after the pool was busy.
     retry_at: Option<Instant>,
@@ -320,7 +320,7 @@ impl Loader {
             ordered: VecDeque::new(),
             ready: VecDeque::new(),
             started: 0,
-            wait_left: TIMEOUT,
+            wait_left: net.limits.fetch_wait,
             blobs: None,
             encoding: Encoding::Utf8,
             limits: net.limits,
@@ -338,8 +338,8 @@ impl Loader {
     }
 
     /// Why the last [`start`](Self::start) refused its script, if a cap was the reason: a page
-    /// may start `ScriptLimits::fetches` script fetches in all, and a parser-inserted script that is not
-    /// `async` cannot wait for a slot while `MAX_PENDING` others are waiting.
+    /// may start `ScriptLimits::fetches` script fetches in all, and wait `ScriptLimits::fetch_wait`
+    /// for them, which can also end in [`deferred`](Self::deferred).
     pub(crate) fn take_refusal(&mut self) -> Option<String> {
         self.refusal.take()
     }
@@ -538,7 +538,14 @@ impl Loader {
             };
             self.received(done);
         }
-        self.wait_left = self.wait_left.saturating_sub(start.elapsed());
+        let had = std::mem::take(&mut self.wait_left);
+        self.wait_left = had.saturating_sub(start.elapsed());
+        if !had.is_zero() && self.wait_left.is_zero() {
+            self.refusal = Some(format!(
+                "scripts not loaded: a page may wait at most {:?} for its scripts",
+                self.limits.fetch_wait
+            ));
+        }
         self.take(id)
     }
 

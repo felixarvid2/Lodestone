@@ -171,7 +171,7 @@ fn corpus(target: &str) -> Vec<Vec<u8>> {
             .map(|i| generate::woff2(&mut Rng::new(i), 4096))
             .collect(),
         "sniff" | "redirects" | "url_policy" | "http_headers" | "csp" | "script" | "relayout"
-        | "ipc" | "frames" => (0..16)
+        | "ipc" | "websocket" | "frames" => (0..16)
             .map(|i| generated(target, &mut Rng::new(0x5eed + i), 4096))
             .collect(),
         "style_attr" => STYLE_SNIPPETS
@@ -225,6 +225,7 @@ fn generated(target: &str, rng: &mut Rng, max_len: usize) -> Vec<u8> {
         "http_headers" => generate::http_headers(rng),
         "csp" => generate::csp(rng),
         "ipc" => generate::ipc(rng),
+        "websocket" => generate::websocket(rng),
         // The input only seeds the document and the edits (see `fuzz_relayout`).
         "script" | "relayout" | "frames" => {
             let len = (1 + rng.below(24) as usize).min(max_len);

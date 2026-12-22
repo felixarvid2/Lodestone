@@ -124,6 +124,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "websocket"
+path = "fuzz_targets/websocket.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ipc"
 path = "fuzz_targets/ipc.rs"
 test = false

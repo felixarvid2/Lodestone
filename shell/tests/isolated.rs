@@ -2760,3 +2760,225 @@ fn a_page_fetches_its_own_files_in_parallel_and_can_leave_while_they_wait() {
     assert!(start.elapsed() < Duration::from_secs(3));
     assert_eq!(s.renderer_id(), renderer);
 }
+
+/// Serves pages, and WebSockets that send every message back except at `/page`.
+struct Live {
+    url: lodestone::Url,
+    /// The heads of all requests, and `END` for each WebSocket that ended.
+    seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+impl Live {
+    fn new(answer: impl Fn(&str) -> String + Send + Sync + 'static) -> Self {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", server.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let (log, answer) = (seen.clone(), std::sync::Arc::new(answer));
+        std::thread::spawn(move || {
+            for stream in server.incoming() {
+                let (log, answer) = (log.clone(), answer.clone());
+                std::thread::spawn(move || {
+                    let mut stream = stream.unwrap();
+                    let mut head = String::new();
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    while !head.ends_with("\r\n\r\n") {
+                        if reader.read_line(&mut head).unwrap_or(0) == 0 {
+                            return;
+                        }
+                    }
+                    log.lock().unwrap().push(head.clone());
+                    let key = head.split("Sec-WebSocket-Key: ").nth(1);
+                    let Some(key) = key.filter(|_| !head.starts_with("GET /page")) else {
+                        let first = head.split(" HTTP/").next().unwrap();
+                        let _ = stream.write_all(answer(first).as_bytes());
+                        return;
+                    };
+                    let key = key.split("\r\n").next().unwrap();
+                    let _ = Self::echo(key, &mut reader, &mut stream);
+                    log.lock().unwrap().push("END".into());
+                });
+            }
+        });
+        Self {
+            url: url.parse().unwrap(),
+            seen,
+        }
+    }
+    fn echo(
+        key: &str,
+        input: &mut impl std::io::Read,
+        out: &mut impl Write,
+    ) -> std::io::Result<()> {
+        use base64::Engine as _;
+        let digest = ring::digest::digest(
+            &ring::digest::SHA1_FOR_LEGACY_USE_ONLY,
+            format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
+        );
+        let accept = base64::prelude::BASE64_STANDARD.encode(digest);
+        write!(
+            out,
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+             Sec-WebSocket-Accept: {accept}\r\nSet-Cookie: live=1; HttpOnly\r\n\r\n"
+        )?;
+        loop {
+            let mut head = [0; 2];
+            input.read_exact(&mut head)?;
+            let len = match head[1] & 127 {
+                126 => {
+                    let mut n = [0; 2];
+                    input.read_exact(&mut n)?;
+                    usize::from(u16::from_be_bytes(n))
+                }
+                127 => {
+                    let mut n = [0; 8];
+                    input.read_exact(&mut n)?;
+                    u64::from_be_bytes(n) as usize
+                }
+                n => usize::from(n),
+            };
+            let mut mask = [0; 4];
+            input.read_exact(&mut mask)?;
+            let mut body = vec![0; len];
+            input.read_exact(&mut body)?;
+            for (i, b) in body.iter_mut().enumerate() {
+                *b ^= mask[i % 4];
+            }
+            match len {
+                0..126 => out.write_all(&[head[0], len as u8])?,
+                _ => {
+                    out.write_all(&[head[0], 127])?;
+                    out.write_all(&(len as u64).to_be_bytes())?;
+                }
+            }
+            out.write_all(&body)?;
+            if head[0] & 15 == 8 {
+                return Ok(());
+            }
+        }
+    }
+    fn heads(&self, start: &str) -> Vec<String> {
+        let seen = self.seen.lock().unwrap();
+        (seen.iter().filter(|h| h.starts_with(start)).cloned()).collect()
+    }
+    fn open(&self, jar: &lode_net::CookieJar) -> broker::Session {
+        let source = broker::Source::remote(self.url.clone(), true).unwrap();
+        broker::Session::new(source, cookie_settings(jar)).unwrap()
+    }
+    fn socket(&self, path: &str) -> String {
+        format!("{}{path}", self.url).replacen("http", "ws", 1)
+    }
+}
+
+#[test]
+fn web_sockets_reach_both_origins_and_only_the_pages_own_gets_and_sets_cookies() {
+    let other = Live::new(|_| page("", ""));
+    let far = other.socket("far");
+    let site = Live::new(move |_| {
+        let html = format!(
+            "<title>0</title><script>
+             const far = new WebSocket('{far}'), near = new WebSocket('/near');
+             near.binaryType = 'arraybuffer';
+             const big = 'å'.repeat(1024).repeat(1024), lines = [];
+             near.onopen = () => {{ near.send(big); near.send(new Uint8Array([1, 2])); }};
+             near.onmessage = e => {{
+                 if (typeof e.data === 'string') return lines.push(e.data === big);
+                 lines.push(new Uint8Array(e.data).join(), near.bufferedAmount, document.cookie);
+                 near.close(4000, 'bye');
+             }};
+             near.onclose = e => {{
+                 lines.push(e.code, e.reason, e.wasClean);
+                 far.readyState === 1 ? far.send('x') : far.onopen = () => far.send('x');
+             }};
+             far.onmessage = e => {{
+                 lines.push(e.data, new URL(e.origin).protocol);
+                 document.title = lines.join('|');
+             }};
+             </script>"
+        );
+        page("Set-Cookie: sid=1; HttpOnly\r\n", &html)
+    });
+    let jar = lode_net::CookieJar::new();
+    let mut s = site.open(&jar);
+    step_until(&mut s, "messages", |s| {
+        s.title != "0" && !s.title.is_empty()
+    });
+    assert_eq!(s.title, "true|1,2|0||4000|bye|true|x|ws:");
+    let origin = format!(
+        "\r\nOrigin: {}\r\n",
+        site.url.origin().ascii_serialization()
+    );
+    let (near, far) = (site.heads("GET /near"), other.heads("GET /far"));
+    assert!(near.len() == 1 && near[0].contains(&origin));
+    assert!(near[0].contains("\r\nCookie: sid=1\r\n"), "{near:?}");
+    assert!(far.len() == 1 && far[0].contains(&origin));
+    // Both servers are 127.0.0.1, whose cookies all ports share.
+    assert!(!far[0].contains("\r\nCookie:"), "{far:?}");
+    assert_eq!(jar.len(), 2);
+    let own = jar
+        .cookie_header(&site.url, lode_net::SiteContext::SameSite)
+        .unwrap();
+    assert!(own.contains("live=1") && own.contains("sid=1"), "{own}");
+}
+
+#[test]
+fn a_web_socket_ends_with_its_page() {
+    let site = Live::new(|request| match request {
+        "GET /" => page(
+            "",
+            &format!(
+                "<title>0</title>{LINK}/next>Next</a><script>
+                 const s = new WebSocket('/live');
+                 s.onopen = () => document.title = 'open'</script>"
+            ),
+        ),
+        _ => page("", "<title>next</title>"),
+    });
+    let mut s = site.open(&Default::default());
+    until(&mut s, "open");
+    assert!(site.heads("END").is_empty());
+    press(&mut s, 9., 9.);
+    until(&mut s, "next");
+    step_until(&mut s, "end", |_| site.heads("END").len() == 1);
+}
+
+#[test]
+fn a_frame_of_another_origin_opens_no_web_socket() {
+    let child = Live::new(|_| {
+        page(
+            "",
+            "<script>const s = new WebSocket('/live');
+             s.onopen = s.onclose = e =>
+                 parent.postMessage(e.type + ' ' + e.code + ' ' + e.wasClean, '*')</script>",
+        )
+    });
+    let mut s = remote(fixture(format!(
+        "{}<script>addEventListener('message', e => document.title = e.data)</script>",
+        embed(&child.url, "")
+    )));
+    until(&mut s, "close 1006 false");
+    assert!(child.heads("GET /live").is_empty());
+}
+
+#[test]
+fn a_web_socket_that_is_cut_or_refused_tells_the_page() {
+    let site = Live::new(|_| {
+        page(
+            "",
+            "<title>0</title><script>
+             const lines = [];
+             const open = url => new Promise(done => {
+                 const s = new WebSocket(url);
+                 for (const t of ['open', 'error', 'close'])
+                     s.addEventListener(t, e => lines.push(t));
+                 s.onclose = e => { lines.push(e.code); done() };
+             });
+             (async () => {
+                 // A blocked port, and a server that answers with a page.
+                 await open('ws://127.0.0.1:1/');
+                 await open('/page');
+                 document.title = lines.join();
+             })()</script>",
+        )
+    });
+    let mut s = site.open(&Default::default());
+    until(&mut s, "error,close,1006,error,close,1006");
+}
