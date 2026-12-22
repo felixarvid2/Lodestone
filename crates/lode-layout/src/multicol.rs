@@ -267,6 +267,7 @@ fn monolithic(b: &LayoutBox) -> bool {
         || !s.filter.is_empty()
         || !s.backdrop_filter.is_empty()
         || s.perspective.is_some()
+        || s.has_layout_containment()
         || s.will_change_containing_block()
         || s.float != Float::None
         || out_of_flow(b)

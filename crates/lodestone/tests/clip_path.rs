@@ -198,3 +198,14 @@ fn shape_triangle_and_arc_clip_the_box_and_its_child() {
     assert_eq!(px(&f, 55, 55), RED);
     assert_eq!(px(&f, 115, 115), RED);
 }
+
+#[test]
+fn shape_edge_offsets_follow_the_reference_box() {
+    let a = frame(
+        "clip-path:shape(from left 10px top 5px, line to top 5px right 10px, line to bottom 5px center, close)",
+    );
+    let b = frame("clip-path:shape(from 10px 5px, line to 120px 5px, line to 65px 125px, close)");
+    assert!(a.rgba == b.rgba);
+    assert_eq!(px(&a, 60, 150), WHITE);
+    assert_eq!(px(&a, 115, 100), RED);
+}

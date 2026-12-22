@@ -2174,13 +2174,18 @@ fn resolve_border_width(v: &Lp, ctx: &Ctx) -> f32 {
     }
 }
 
-/// `-webkit-text-stroke-width`: a non-negative length in px, clamped to the painted cap.
-fn resolve_text_stroke_width(v: &Lp, ctx: &Ctx) -> f32 {
-    let px = match v {
+/// For properties whose grammar excludes percentages, even in math.
+fn resolve_pure_length(v: &Lp, ctx: &Ctx) -> f32 {
+    match v {
         Lp::Len(l) => l.resolve(ctx),
         Lp::Percent(_) => 0.0,
         Lp::Calc(c) => calc_px(c, ctx, 0.0),
-    };
+    }
+}
+
+/// `-webkit-text-stroke-width`: a non-negative length in px, clamped to the painted cap.
+fn resolve_text_stroke_width(v: &Lp, ctx: &Ctx) -> f32 {
+    let px = resolve_pure_length(v, ctx);
     clamp_to(px, 0.0, crate::MAX_TEXT_STROKE_WIDTH)
 }
 
@@ -3236,6 +3241,11 @@ fn compute_element_into(
         Act::Value(Value::CaptionSide(v)) => *v,
         Act::Value(_) => parent.caption_side,
     };
+    s.contain_layout = match act(cascaded, Prop::Contain) {
+        Act::Inherit => parent.contain_layout,
+        Act::Value(Value::ContainLayout(v)) => *v,
+        _ => false,
+    };
     s.content_visibility = match act(cascaded, Prop::ContentVisibility) {
         Act::Inherit => parent.content_visibility,
         Act::Value(Value::ContentVisibility(v)) => *v,
@@ -3763,7 +3773,9 @@ fn compute_element_into(
     );
     (s.overflow_clip_box, s.overflow_clip_margin) = match act(cascaded, Prop::OverflowClipMargin) {
         Act::Inherit => (parent.overflow_clip_box, parent.overflow_clip_margin),
-        Act::Value(Value::OverflowClipMargin(b, l)) => (*b, clamp_non_negative(l.resolve(&ctx))),
+        Act::Value(Value::OverflowClipMargin(b, l)) => {
+            (*b, clamp_non_negative(resolve_pure_length(l, &ctx)))
+        }
         _ => (OverflowClipBox::PaddingBox, 0.0),
     };
     for (side, prop) in [

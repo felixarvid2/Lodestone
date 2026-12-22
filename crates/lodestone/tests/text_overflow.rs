@@ -156,3 +156,12 @@ fn hit_testing_sees_the_shortened_line_and_its_marker() {
     assert_eq!(hit.tag, "div");
     assert!(hit.text);
 }
+
+#[test]
+fn string_marker_paints_the_blocks_underline() {
+    let f = render(&page(
+        "'XX';text-decoration:underline red 2px;text-decoration-skip-ink:none",
+        "abcdefghijklmnop",
+    ));
+    assert!((0..30).any(|y| (76..94).all(|x| is_red(px(&f, x, y)))));
+}

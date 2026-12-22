@@ -668,3 +668,21 @@ fn selectors_style_controls_from_their_attributes() {
     assert_eq!(px(&f, 1, 29), [0, 255, 0, 255]);
     assert_eq!(px(&f, 1, 57), [0, 0, 255, 255]);
 }
+
+#[test]
+fn empty_field_reserves_a_caret_and_keeps_line_height() {
+    let (mut v, f) = render(
+        "<input id=i style='field-sizing:content;border:0;padding:0;background:blue;color:transparent;max-width:60px'>",
+        200,
+        60,
+    );
+    let initial = some_size(&f);
+    assert_eq!(initial.0, 1.0);
+    let i = v.mutate(|d| d.element_by_id("i")).flatten().unwrap();
+    assert!(v.set_form_value(i, "W"));
+    let typed = some_size(&v.render());
+    assert!(typed.0 > initial.0);
+    assert_eq!(typed.1, initial.1);
+    assert!(v.set_form_value(i, ""));
+    assert_eq!(some_size(&v.render()), initial);
+}

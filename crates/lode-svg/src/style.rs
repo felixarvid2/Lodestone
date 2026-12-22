@@ -77,7 +77,44 @@ fn matches(n: N<'_>, s: &str) -> bool {
         _ => true,
     }
 }
+/// Missing components follow the specified ones in normal order. Markers
+/// do not paint here, but still participate in grammar and duplicate checks.
+fn stroke_first(value: &str) -> Option<bool> {
+    if value.eq_ignore_ascii_case("normal") {
+        return Some(false);
+    }
+    let mut seen = 0u8;
+    let mut first = None;
+    for key in value.split_ascii_whitespace() {
+        let bit = if key.eq_ignore_ascii_case("fill") {
+            1
+        } else if key.eq_ignore_ascii_case("stroke") {
+            2
+        } else if key.eq_ignore_ascii_case("markers") {
+            4
+        } else {
+            return None;
+        };
+        if seen & bit != 0 {
+            return None;
+        }
+        seen |= bit;
+        if bit != 4 {
+            first.get_or_insert(bit);
+        }
+    }
+    (seen != 0).then_some(first == Some(2))
+}
+
 impl<'a> Style<'a> {
+    pub fn paint_order(&self) -> [&'static str; 2] {
+        if stroke_first(self.get("paint-order")) == Some(true) {
+            ["stroke", "fill"]
+        } else {
+            ["fill", "stroke"]
+        }
+    }
+
     pub fn get(&self, key: &str) -> &'a str {
         self.0.get(key).copied().unwrap_or("")
     }
@@ -85,39 +122,41 @@ impl<'a> Style<'a> {
         if v.len() > 4096 || v == "inherit" {
             return;
         }
-        if matches!(
-            k,
-            "fill"
-                | "stroke"
-                | "fill-opacity"
-                | "stroke-opacity"
-                | "opacity"
-                | "color"
-                | "fill-rule"
-                | "clip-path"
-                | "clip-rule"
-                | "stroke-width"
-                | "stroke-linecap"
-                | "stroke-linejoin"
-                | "stroke-miterlimit"
-                | "stroke-dasharray"
-                | "stroke-dashoffset"
-                | "stop-color"
-                | "stop-opacity"
-                | "font-size"
-                | "font-family"
-                | "font-style"
-                | "font-weight"
-                | "text-anchor"
-                | "display"
-                | "visibility"
-                | "transform"
-                | "transform-box"
-                | "transform-origin"
-                | "vector-effect"
-                | "width"
-                | "height"
-        ) {
+        if (k == "paint-order" && stroke_first(v).is_some())
+            || matches!(
+                k,
+                "fill"
+                    | "stroke"
+                    | "fill-opacity"
+                    | "stroke-opacity"
+                    | "opacity"
+                    | "color"
+                    | "fill-rule"
+                    | "clip-path"
+                    | "clip-rule"
+                    | "stroke-width"
+                    | "stroke-linecap"
+                    | "stroke-linejoin"
+                    | "stroke-miterlimit"
+                    | "stroke-dasharray"
+                    | "stroke-dashoffset"
+                    | "stop-color"
+                    | "stop-opacity"
+                    | "font-size"
+                    | "font-family"
+                    | "font-style"
+                    | "font-weight"
+                    | "text-anchor"
+                    | "display"
+                    | "visibility"
+                    | "transform"
+                    | "transform-box"
+                    | "transform-origin"
+                    | "vector-effect"
+                    | "width"
+                    | "height"
+            )
+        {
             self.0.insert(k, v);
         }
     }

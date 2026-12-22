@@ -7158,11 +7158,15 @@ mod justify {
 
     #[test]
     fn text_justify_inter_character_works_between_ideographs() {
-        // Break opportunities between ideographs, no word separator at all: only
-        // `inter-character` stretches "一二" (16px) in the 20px first line of "一二三".
+        // Break opportunities between ideographs, no word separator at all: both
+        // `auto` and `inter-character` stretch "一二" (16px) in the 20px first line of "一二三".
         assert_eq!(
             justified_first(TextJustify::InterWord, 20.0, "一二三"),
             (vec![8.0, 8.0], 16.0)
+        );
+        assert_eq!(
+            justified_first(TextJustify::Auto, 20.0, "一二三"),
+            justified_first(TextJustify::InterCharacter, 20.0, "一二三")
         );
         assert_eq!(
             justified_first(TextJustify::InterCharacter, 20.0, "一二三"),
@@ -12569,4 +12573,22 @@ fn white_space_trim_applies_to_inline_block_atomics_only() {
         "space before a replaced inline-block is kept"
     );
     assert!(find_any(get(&t, p), img).is_some());
+}
+
+#[test]
+fn hanging_final_bracket_does_not_wrap_the_last_word() {
+    for (last, count) in [(false, 2), (true, 1)] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            text_block(40.0, |s| {
+                s.hanging_punctuation = hp(false, last, lode_css::HangingEnd::None)
+            }),
+        );
+        d.text(p, "aa bb)");
+        let t = d.layout();
+        assert_eq!(get(&t, p).lines.len(), count);
+    }
 }

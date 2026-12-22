@@ -124,3 +124,20 @@ fn zero_viewbox_does_not_paint_into_a_nonempty_viewport() {
         assert!(i.rgba().iter().all(|b| *b == 0));
     }
 }
+
+#[test]
+fn inherited_paint_order_applies_before_fill() {
+    for (order, expected) in [
+        ("stroke", RED),
+        ("markers stroke fill", RED),
+        ("stroke stroke", RED),
+        ("normal", BLUE),
+        ("fill stroke", BLUE),
+    ] {
+        let i = image(&format!(
+            r#"<svg width="30" height="30"><g paint-order="stroke"><rect style="paint-order:{order}" x="5" y="5" width="20" height="20" fill="red" stroke="blue" stroke-width="8"/></g></svg>"#
+        ));
+        assert_eq!(px(&i, 6, 12), expected, "{order}");
+        assert_eq!(px(&i, 3, 12), BLUE);
+    }
+}

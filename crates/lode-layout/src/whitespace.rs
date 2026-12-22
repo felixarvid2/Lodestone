@@ -416,7 +416,11 @@ impl Builder {
     /// Pushes `c`, synthesizing small capitals when `font-variant-caps` asks for them.
     fn push_char(&mut self, c: char, item: usize, wrap: bool, collapsible: bool) {
         let small = match self.caps {
-            FontVariantCaps::Normal => false,
+            FontVariantCaps::Normal
+            | FontVariantCaps::PetiteCaps
+            | FontVariantCaps::AllPetiteCaps
+            | FontVariantCaps::Unicase
+            | FontVariantCaps::TitlingCaps => false,
             FontVariantCaps::SmallCaps => c.is_lowercase(),
             FontVariantCaps::AllSmallCaps => c.is_lowercase() || c.is_uppercase(),
         };

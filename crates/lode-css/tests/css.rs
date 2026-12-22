@@ -7483,9 +7483,9 @@ fn invalid_underline_offset_and_position_drop_the_declaration() {
     for v in [
         "",
         "from-font",
-        "under left",
-        "left under",
-        "under right",
+        "under under",
+        "left auto",
+        "right right",
         "left right",
         "below",
         "1px",
@@ -7696,10 +7696,8 @@ fn font_variant_caps_values_and_inheritance() {
 fn font_variant_caps_invalid_values_are_rejected() {
     for prop in ["font-variant-caps", "font-variant"] {
         for bad in [
-            "petite-caps",
-            "all-petite-caps",
-            "unicase",
-            "titling-caps",
+            "small-caps petite-caps",
+            "titling-caps unicase",
             "small-caps small-caps",
             "small-caps normal",
             "10px",
@@ -10176,4 +10174,52 @@ fn math_style_is_reported_by_supports() {
     assert!(!red("(math-style: normal compact)"));
     assert!(!red("(math-style: 1)"));
     assert!(!red("(math-style: compact())"));
+}
+
+#[test]
+fn under_combines_with_one_vertical_side() {
+    for (side, want) in [
+        ("left", TextUnderlinePosition::UnderLeft),
+        ("right", TextUnderlinePosition::UnderRight),
+    ] {
+        for v in [format!("under {side}"), format!("{side} under")] {
+            assert_eq!(
+                one(&format!("text-underline-position:{v}")).text_underline_position,
+                want
+            );
+        }
+    }
+}
+
+#[test]
+fn match_parent_preserves_alignment_when_direction_changes() {
+    for (a, b) in [("rtl", "ltr"), ("ltr", "rtl")] {
+        for (align, want) in [("start", TextAlign::End), ("end", TextAlign::Start)] {
+            let child = nested_align(
+                "",
+                &format!("direction:{a};text-align:{align};text-align-last:center"),
+                &format!("direction:{b};text-align:match-parent"),
+            );
+            assert_eq!(child.text_align, want);
+            assert_eq!(child.text_align_last, TextAlignLast::Center);
+        }
+    }
+}
+
+#[test]
+fn shape_edges_require_distinct_axes_and_absolute_endpoints() {
+    for point in [
+        "right 10px left 20px",
+        "center 5px left",
+        "top 2px bottom",
+        "top 2px 3px",
+    ] {
+        assert_eq!(
+            one(&format!(
+                "clip-path:shape(from {point}, line to 0 0, close)"
+            ))
+            .clip_path,
+            None
+        );
+    }
 }

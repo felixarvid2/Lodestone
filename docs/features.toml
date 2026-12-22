@@ -76,7 +76,7 @@ demo = "selectors"
 
 [[category.feature]]
 name = "`:not()`, `:is()`, `:where()`"
-status = "partial"
+status = "supported"
 note = "Complex-selector arguments (descendant, >, +, ~, nested up to 8); forgiving lists for :is()/:where(), unforgiving :not(); Selectors 4 specificity; ancestor steps in arguments are budgeted (8192 per match plus the global ancestor budget)"
 demo = "selectors"
 
@@ -139,7 +139,7 @@ demo = "variables"
 [[category.feature]]
 name = "`env()` (CSS environment variables)"
 status = "partial"
-note = "`env(<custom-ident> <integer>*, <fallback>?)` in any property and in custom properties, substituted at computed-value time like `var()`, inside `calc()` and inside `var()` fallbacks (nesting capped at 32, shared with `var()`). `safe-area-inset-top/right/bottom/left` and `safe-area-max-inset-top/right/bottom/left` are 0 by default and are set by the embedder (`View::set_safe_area_insets`, `View::set_safe_area_max_insets`), for the page and its frame documents; a change restyles them. `titlebar-area-x/y/width/height` and `keyboard-inset-top/right/bottom/left/width/height` are undefined, so their fallback applies. Names are ASCII case-insensitive; an integer index after the name never matches a user-agent variable (the fallback applies). `env()` works in `@media` query values and in the media conditions of gated stylesheets, as a size feature value with `env()` fallbacks (lengths, `calc()` or nested `env()`) and in range syntax. Not supported: `env()` inside `calc()` in a media query, in `@container` conditions, in `<source media>` of `<picture>` and the `media` attribute of scripts, and `@media` around `@font-face`, `@page` and `@font-palette-values` rules evaluates it with the default insets"
+note = "`env(<custom-ident> <integer>*, <fallback>?)` in any property and in custom properties, substituted at computed-value time like `var()`, inside `calc()` and inside `var()` fallbacks (nesting capped at 32, shared with `var()`). `safe-area-inset-top/right/bottom/left` and `safe-area-max-inset-top/right/bottom/left` are 0 by default and are set by the embedder (`View::set_safe_area_insets`, `View::set_safe_area_max_insets`), for the page and its frame documents; a change restyles them. `titlebar-area-x/y/width/height` and `keyboard-inset-top/right/bottom/left/width/height` are undefined, so their fallback applies. Names are ASCII case-insensitive; an integer index after the name never matches a user-agent variable (the fallback applies). `env()` works in `@media` query values and in the media conditions of gated stylesheets, as a size feature value with `env()` fallbacks (lengths, `calc()` or nested `env()`) and in range syntax. Length calculations in size queries substitute the current insets before evaluation. Not supported: viewport insets in `@container` conditions, in `<source media>` of `<picture>` and the `media` attribute of scripts, and `@media` around `@font-face`, `@page` and `@font-palette-values` rules evaluates it with the default insets"
 
 [[category.feature]]
 name = "`attr()` (typed attribute references)"
@@ -149,7 +149,7 @@ note = "CSS Values 5 `attr(<attr-name> <attr-type>?, <fallback>?)` in any proper
 [[category.feature]]
 name = "`sibling-index()` and `sibling-count()`"
 status = "partial"
-note = "CSS Values 5 zero-argument tree-counting functions, recognized in any property value and replaced at computed-value time by the element's 1-based index among its element siblings and the number of those siblings (including itself), as an integer token. They work in `calc()` and anywhere a number or integer is valid (width/height, margins, `z-index`, `order`, custom properties and shorthands) and in `@supports`; malformed arguments or unclosed calls make the declaration invalid at parse time. The per-pass `SiblingIndex` supplies the positions in one O(n) pass; elements whose cascade uses either function are never style-shared, and a child insertion/removal restyles the parent subtree so siblings update. Not supported: use in `@media`/`@container` conditions, in `@property` `initial-value`, and in `content`; no extra count for pseudo-elements beyond inheriting the element's computed value."
+note = "CSS Values 5 zero-argument tree-counting functions, recognized in any property value and replaced at computed-value time by the element's 1-based index among its element siblings and the number of those siblings (including itself), as an integer token. They work in `calc()` and anywhere a number or integer is valid (width/height, margins, `z-index`, `order`, custom properties and shorthands) and in `@supports`; malformed arguments or unclosed calls make the declaration invalid at parse time. Text nodes and generated boxes do not count. The per-pass `SiblingIndex` supplies the positions in one O(n) pass; elements whose cascade uses either function are never style-shared, and a child insertion/removal restyles the parent subtree so siblings update. Not supported: use in `@media`/`@container` conditions, in `@property` `initial-value`, and in `content`; no extra count for pseudo-elements beyond inheriting the element's computed value."
 demo = "variables"
 
 [[category.feature]]
@@ -190,7 +190,7 @@ note = "Math functions (`calc()` and the rest) of numbers and percentages are co
 [[category.feature]]
 name = "Colors: `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color-mix()`"
 status = "partial"
-note = "Modern syntax only (none, percentages, hue units, / alpha); color-mix in srgb, srgb-linear, lab, lch, oklab, oklch, hsl, hwb with hue methods. `color()` with srgb, srgb-linear, display-p3(-linear), a98-rgb, prophoto-rgb, rec2020, xyz, xyz-d50, xyz-d65; out-of-gamut colours use the CSS gamut mapping algorithm; system colours (fixed light scheme); `currentcolor` in color-mix and legacy commas are invalid. Relative colour syntax (`rgb|hsl|hwb|lab|lch|oklab|oklch(from <color> ...)` and `color(from <color> <space> ...)`) with channel keywords, also inside calc(); `currentcolor` as origin resolves against the element's own color (inherited unresolved by background and border colours); no angle units inside calc() there. `light-dark()` and `color-scheme` have their own row"
+note = "Modern syntax only (none, percentages, hue units, / alpha); color-mix in srgb, srgb-linear, lab, lch, oklab, oklch, hsl, hwb with hue methods. `color()` with srgb, srgb-linear, display-p3(-linear), a98-rgb, prophoto-rgb, rec2020, xyz, xyz-d50, xyz-d65; out-of-gamut colours use the CSS gamut mapping algorithm; system colours (fixed light scheme); `currentcolor` in color-mix and legacy commas are invalid. Relative colour syntax (`rgb|hsl|hwb|lab|lch|oklab|oklch(from <color> ...)` and `color(from <color> <space> ...)`) with channel keywords, also inside calc(); `currentcolor` as origin resolves against the element's own color (inherited unresolved by background and border colours); relative hue math takes deg, grad, rad and turn, with the hue channel itself a number. `light-dark()` and `color-scheme` have their own row"
 demo = "color"
 
 [[category.feature]]
@@ -281,7 +281,7 @@ demo = "boxmodel"
 [[category.feature]]
 name = "`display: flow-root` and block formatting contexts"
 status = "partial"
-note = "`display: contents` (no box; children and pseudo-element text join the parent, also in flex containers; on SVG per CSS Display 3 Appendix B.2, with `<use>` shadow content and inline text content children), `display: run-in` (runs into the following block; CSS Display 3 §5), multi-keyword `display` (no `ruby` or `inline list-item`), `flow-root list-item`; `flow-root`, `overflow` other than `visible`/`clip`, `inline-block`, flex items and containers, table cells, and out-of-flow boxes establish a BFC: their margins do not collapse with their children's and they are not collapsed through, an auto height includes the floats they contain, and in flow they are narrowed beside the floats of the surrounding context (or moved below them); no `contain` trigger (`transform` and `filter` correctly do not establish one)"
+note = "`display: contents` (no box; children and pseudo-element text join the parent, also in flex containers; on SVG per CSS Display 3 Appendix B.2, with `<use>` shadow content and inline text content children), `display: run-in` (runs into the following block; CSS Display 3 §5), multi-keyword `display` (no `ruby` or `inline list-item`), `flow-root list-item`; `flow-root`, `overflow` other than `visible`/`clip`, `inline-block`, flex items and containers, table cells, and out-of-flow boxes establish a BFC: their margins do not collapse with their children's and they are not collapsed through, an auto height includes the floats they contain, and in flow they are narrowed beside the floats of the surrounding context (or moved below them); `contain: layout` establishes a formatting context, a stacking context and a containing block for fixed and absolute descendants. Only `none` and `layout` are parsed for `contain` (`transform` and `filter` correctly do not establish one)"
 
 [[category.feature]]
 name = "Margin, padding, border widths"
@@ -296,8 +296,8 @@ demo = "boxmodel"
 
 [[category.feature]]
 name = "`field-sizing`"
-status = "partial"
-note = "`fixed | content` (not inherited) on `input`, `textarea` and `select`: with `content` the `size` / `cols` / `rows` presentational size hints give way (an author `width` / `height` still applies), so a text field shrinks to fit its value or placeholder and a `textarea` fits its lines, clamped by `min-width` / `max-width` and `min-height` / `max-height`. A drop-down `select` is always sized to its selected option; a list box sizes to its widest option (its rows). Not done: an empty text field without a placeholder is one character wide (the no-break space that holds its line)"
+status = "supported"
+note = "`fixed | content` (not inherited) on `input`, `textarea` and `select`: with `content` the `size` / `cols` / `rows` presentational size hints give way (an author `width` / `height` still applies), so a text field shrinks to fit its value or placeholder and a `textarea` fits its lines, clamped by `min-width` / `max-width` and `min-height` / `max-height`. A drop-down `select` is always sized to its selected option; a list box sizes to its widest option (its rows). An empty editor without a placeholder reserves 1 CSS px for its caret and keeps its line height"
 
 [[category.feature]]
 name = "Inline layout and line breaking (UAX #14)"
@@ -375,18 +375,18 @@ demo = "effects"
 [[category.feature]]
 name = "`scrollbar-gutter`"
 status = "partial"
-note = "`auto | stable && both-edges?` (not inherited, `stable` required, both keywords in either order) parses, cascades, computes and serializes. On scroll containers (`overflow` of `hidden`, `scroll` or `auto`) and the root element's viewport, `stable` reserves the gutter whether or not the content overflows: 8 px with `scrollbar-width: auto`, 4 px with `thin`, none with `none`, on the physical right edge or both edges with `both-edges`. The border and padding boxes keep their size; the content width shrinks by the gutter, the scrollport excludes it and an overlay scrollbar paints in it. `auto` reserves none (overlay scrollbars take no layout space) and `overflow: hidden` reserves only for `stable`; a body's value does not propagate to the viewport. Not supported: vertical writing modes (the gutter stays on the physical right), RTL gutter placement, horizontal scrollbar gutters, classic gutter scrollbars"
+note = "`auto | stable && both-edges?` (not inherited, `stable` required, both keywords in either order) parses, cascades, computes and serializes. On scroll containers (`overflow` of `hidden`, `scroll` or `auto`) and the root element's viewport, `stable` reserves the gutter whether or not the content overflows: 8 px with `scrollbar-width: auto`, 4 px with `thin`, none with `none`, on the inline end edge in horizontal writing (left in RTL) or both edges with `both-edges`. The border and padding boxes keep their size; the content width shrinks by the gutter, the scrollport excludes it and an overlay scrollbar paints in it. `auto` reserves none (overlay scrollbars take no layout space) and `overflow: hidden` reserves only for `stable`; a body's value does not propagate to the viewport. Not supported: vertical writing modes (the gutter stays on the physical right), horizontal scrollbar gutters, classic gutter scrollbars"
 demo = "effects"
 
 [[category.feature]]
 name = "`overflow-clip-margin`"
-status = "partial"
-note = "`<visual-box> || <length>` (content/padding/border-box, default padding-box; negative lengths, percentages and `calc()` are invalid), not inherited; applies only to `overflow: clip` (grows the clip outward on each clip axis and grows rounded-corner radii by the same amount), ignored for `hidden`/`scroll`/`auto`; computed length clamped to 1e7 px"
+status = "supported"
+note = "`<visual-box> || <length>` (content/padding/border-box, default padding-box; length math is clamped at zero, negative literals and percentages are invalid), not inherited; applies only to `overflow: clip` (grows the clip outward on each clip axis and grows rounded-corner radii by the same amount), ignored for `hidden`/`scroll`/`auto`; computed length clamped to 1e7 px"
 
 [[category.feature]]
 name = "`text-overflow`: `clip`, `ellipsis`, `<string>`"
 status = "partial"
-note = "`[ clip | ellipsis | <string> ]{1,2}` (not inherited): one value applies to the inline-end edge (line-right in ltr, line-left in rtl), two values are the line-left then line-right edges. Lines overflowing a block with `overflow` other than `visible` hide whole clusters and atomic inlines that do not fit at each applicable edge until its U+2026 or string (at most 256 bytes; longer makes the declaration invalid) fits and place the marker next to the remaining content; inline backgrounds end with the text, markers are hit-testable, forced line breaks in strings collapse (joined between East Asian wide characters); if the marker does not fit it starts at the line start and is clipped; no marker text decoration, no bidi isolation of markers, vertical writing modes support only `clip`"
+note = "`[ clip | ellipsis | <string> ]{1,2}` (not inherited): one value applies to the inline-end edge (line-right in ltr, line-left in rtl), two values are the line-left then line-right edges. Lines overflowing a block with `overflow` other than `visible` hide whole clusters and atomic inlines that do not fit at each applicable edge until its U+2026 or string (at most 256 bytes; longer makes the declaration invalid) fits and place the marker next to the remaining content; inline backgrounds end with the text, markers are hit-testable, forced line breaks in strings collapse (joined between East Asian wide characters); if the marker does not fit it starts at the line start and is clipped; markers use the block’s decorations and skip-ink settings, no bidi isolation of markers, vertical writing modes support only `clip`"
 demo = "layout"
 
 [[category.feature]]
@@ -498,20 +498,20 @@ demo = "typography"
 
 [[category.feature]]
 name = "Italic and system fonts"
-status = "partial"
+status = "supported"
 note = "`font-style: italic | oblique [<angle>]` selects real italic or bold italic outlines and advances for bundled Open Sans. Other bundled faces use a synthetic oblique (14deg by default, at most 30deg, advances unchanged). System fonts are opt-in (`EngineConfig::system_fonts`, fontique)"
 demo = "tables"
 
 [[category.feature]]
 name = "`text-align`"
 status = "partial"
-note = "left, right, center, start, end, justify, justify-all, match-parent (ltr only) and text-align-last; justification opportunities by `text-justify`; no <string> alignment"
+note = "left, right, center, start, end, justify, justify-all, match-parent (start and end flip when the parent direction differs) and text-align-last; justification opportunities by `text-justify`; no <string> alignment"
 demo = "paint"
 
 [[category.feature]]
 name = "`text-justify`"
-status = "partial"
-note = "`auto | none | inter-word | inter-character` (inherited; `distribute` maps to `inter-character`); `inter-word` stretches U+0020 and U+00A0 separators, `inter-character` adds space between grapheme clusters (shaper clusters: not inside a cluster or ligature, also across inline elements), `none` leaves justified lines at the start; `auto` acts as `inter-word`"
+status = "supported"
+note = "`auto | none | inter-word | inter-character` (inherited; `distribute` maps to `inter-character`); `inter-word` stretches U+0020 and U+00A0 separators, `inter-character` adds space between grapheme clusters (shaper clusters: not inside a cluster or ligature, also across inline elements), `none` leaves justified lines at the start; `auto` uses inter-character spacing on lines containing CJK ideographs, kana or Hangul without a space, inter-word elsewhere"
 demo = "text"
 
 [[category.feature]]
@@ -528,7 +528,7 @@ note = "`text-box-trim: none | trim-start | trim-end | trim-both` (not inherited
 [[category.feature]]
 name = "`text-wrap`, `text-wrap-mode`, `text-wrap-style`"
 status = "partial"
-note = "`text-wrap-mode: wrap | nowrap` (inherited; `white-space` sets it), `text-wrap-style: auto | balance | pretty | stable` (inherited) and the `text-wrap` shorthand. `balance` evens out the lines of a block of 2 to 6 lines (the cap, as in Chrome) by bisection on the line width (12 steps; lines break at the narrowest width that keeps the line count and are aligned within the full width, also beside floats), and an out-of-flow box's static position follows the balanced lines; longer blocks, justified text and blocks with atomic inlines wrap normally. `pretty` keeps the last line of a block of 2 to 16 lines from being shorter than a quarter of the line width: it breaks the line before it up to 4 break opportunities earlier and keeps the first trial that holds the line count, so words of the line before move down (never across a forced break; longer blocks, `nowrap` and blocks with atomic inlines wrap normally). `stable` lays out as `auto` (there is no reflow on edit)"
+note = "`text-wrap-mode: wrap | nowrap` (inherited; `white-space` sets it), `text-wrap-style: auto | balance | pretty | stable` (inherited) and the `text-wrap` shorthand. `balance` evens out the lines of a block of 2 to 6 lines (the cap, as in Chrome) by bisection on the line width (12 steps; lines break at the narrowest width that keeps the line count and are aligned within the full width, also beside floats), and an out-of-flow box's static position follows the balanced lines; longer blocks, justified text and blocks with atomic inlines wrap normally. `pretty` keeps the last line of a block of 2 to 16 lines from being shorter than a quarter of the line width: it breaks the line before it up to 4 break opportunities earlier and keeps the first trial that holds the line count, so words of the line before move down (never across a forced break; longer blocks, `nowrap` and blocks with atomic inlines wrap normally). `stable` lays out as `auto` (greedy line breaks, no stored line history on edit)"
 demo = "wrapping"
 
 [[category.feature]]
@@ -564,13 +564,13 @@ demo = "typography"
 [[category.feature]]
 name = "`font-variant-caps`, `font-variant`, `small-caps` in `font`"
 status = "partial"
-note = "`normal`, `small-caps` and `all-small-caps`, inherited; always synthesized (no OpenType `smcp`): after `text-transform`, lowercase letters are uppercased and drawn at 0.7x the size on one baseline, `all-small-caps` also shrinks capitals, no break inside a word; the `font-variant` shorthand accepts the keywords of all seven sub-properties (ligatures, caps, alternates, numeric, east-asian, position and emoji) in any order, each group at most once, with `normal` and `none` alone (`none` turns the ligatures off), resets omitted groups, and serializes in canonical order with `none` expanded when combined; the other cap keywords (`petite-caps`, `unicase`, `titling-caps`) are invalid"
+note = "`normal`, `small-caps` and `all-small-caps`, inherited; always synthesized (no OpenType `smcp`): after `text-transform`, lowercase letters are uppercased and drawn at 0.7x the size on one baseline, `all-small-caps` also shrinks capitals, no break inside a word; the `font-variant` shorthand accepts the keywords of all seven sub-properties (ligatures, caps, alternates, numeric, east-asian, position and emoji) in any order, each group at most once, with `normal` and `none` alone (`none` turns the ligatures off), resets omitted groups, and serializes in canonical order with `none` expanded when combined; `petite-caps`, `all-petite-caps`, `unicase` and `titling-caps` request pcap, pcap+c2pc, unic and titl from the font without synthesis"
 demo = "color"
 
 [[category.feature]]
 name = "`font-feature-settings`, `font-variant-ligatures`, `font-variant-numeric`"
-status = "partial"
-note = "Inherited; become OpenType features of the run (liga/clig, dlig, hlig, calt, lnum/onum, pnum/tnum, frac/afrc, ordn, zero), `font-feature-settings` applied last so it wins, at most 32 settings (more is invalid), part of the shaping cache key; features a face lacks have no effect (the bundled DejaVu faces ligate fi/fl/ffi, and st with dlig, but have no tnum/onum/frac/zero); both longhands are also set and reset by the `font-variant` shorthand"
+status = "supported"
+note = "Inherited; become OpenType features of the run (liga/clig, dlig, hlig, calt, lnum/onum, pnum/tnum, frac/afrc, ordn, zero), `font-feature-settings` applied last so it wins, at most 32 settings (more is invalid), part of the shaping cache key; features a face lacks have no effect (the bundled DejaVu faces ligate fi/fl/ffi, and st with dlig, but have no tnum/onum/frac/zero); The bundled system-ui face (Noto Sans) supplies oldstyle numerals. Both longhands are also set and reset by the `font-variant` shorthand"
 demo = "typography"
 
 [[category.feature]]
@@ -582,7 +582,7 @@ demo = "typography"
 [[category.feature]]
 name = "`font-kerning`, `font-size-adjust`"
 status = "partial"
-note = "Inherited. `font-kerning: auto | normal | none` adds `kern` 1 or 0 to the front of the feature list (`auto` adds nothing, the face's own kerning), `font-feature-settings` still winning for that tag. `font-size-adjust: none | <number> | ex-height <number>` (clamped to 1000; no other aspect ratios, no `from-font`, no `calc()`) scales the used font size so the face's real x-height ratio matches, capped at 10 000 px; shaping, metrics, decorations, the ellipsis, list markers and emphasis marks use the used size, `em` lengths keep the computed size; a text system without x-height measurements keeps the size"
+note = "Inherited. `font-kerning: auto | normal | none` adds `kern` 1 or 0 to the front of the feature list (`auto` adds nothing, the face's own kerning), `font-feature-settings` still winning for that tag. `font-size-adjust: none | <number> | ex-height <number>` (clamped to 1000; no other aspect ratios, number math accepted, no `from-font`) scales the used font size so the face's real x-height ratio matches, capped at 10 000 px; shaping, metrics, decorations, the ellipsis, list markers and emphasis marks use the used size, `em` lengths keep the computed size; a text system without x-height measurements keeps the size"
 demo = "typography"
 
 [[category.feature]]
@@ -594,7 +594,7 @@ demo = "typography"
 [[category.feature]]
 name = "`font-variant-east-asian`, `font-variant-position`"
 status = "partial"
-note = "Inherited. `font-variant-east-asian: normal | [jis78 | jis83 | jis90 | jis04 | simplified | traditional] || [full-width | proportional-width] || ruby` adds the features `jp78`/`jp83`/`jp90`/`jp04`/`smpl`/`trad`, `fwid`/`pwid` and `ruby`; `font-variant-position: normal | sub | super` adds `subs`/`sups`. They come after ligatures and numerics and before `font-feature-settings` (which wins for the same tag). The `font-variant` shorthand accepts their keywords in any order and resets the sub-properties it does not set. A face without a feature is unchanged: `font-variant-position` never synthesizes superscript or subscript, and the bundled DejaVu faces have none of these features. Not supported: any synthesis"
+note = "Inherited. `font-variant-east-asian: normal | [jis78 | jis83 | jis90 | jis04 | simplified | traditional] || [full-width | proportional-width] || ruby` adds the features `jp78`/`jp83`/`jp90`/`jp04`/`smpl`/`trad`, `fwid`/`pwid` and `ruby`; `font-variant-position: normal | sub | super` adds `subs`/`sups`. They come after ligatures and numerics and before `font-feature-settings` (which wins for the same tag). The `font-variant` shorthand accepts their keywords in any order and resets the sub-properties it does not set. The bundled system-ui face (Noto Sans) supplies sups and subs. A face without a feature is unchanged: `font-variant-position` never synthesizes superscript or subscript, and the bundled DejaVu faces have none of these features. Not supported: any synthesis"
 demo = "typography"
 
 [[category.feature]]
@@ -611,8 +611,8 @@ demo = "text"
 
 [[category.feature]]
 name = "`paint-order` for text"
-status = "partial"
-note = "Inherited `paint-order: normal | [fill || stroke || markers]`: up to three distinct keywords in any order, missing keywords appended in the default order (fill, stroke, markers); the computed order is kept and serialized in the shortest form (`normal` for the default order, otherwise the shortest prefix, e.g. `stroke` for stroke, fill, markers). For text it decides whether a `-webkit-text-stroke` outline is painted under the fill (`stroke` before `fill`) or over it (the initial `normal`); paint-only. Not supported: `markers` is parsed and stored but has no effect on HTML text, and SVG shapes still paint fill then stroke regardless of `paint-order`."
+status = "supported"
+note = "Inherited `paint-order: normal | [fill || stroke || markers]`: up to three distinct keywords in any order, missing keywords appended in the default order (fill, stroke, markers); the computed order is kept and serialized in the shortest form (`normal` for the default order, otherwise the shortest prefix, e.g. `stroke` for stroke, fill, markers). For text it decides whether a `-webkit-text-stroke` outline is painted under the fill (`stroke` before `fill`) or over it (the initial `normal`); paint-only. SVG image shapes also honor inherited fill and stroke order. The markers keyword has no visible effect on HTML text and SVG markers are not rendered."
 demo = "text"
 
 [[category.feature]]
@@ -630,13 +630,13 @@ demo = "typography"
 [[category.feature]]
 name = "`text-underline-offset`, `text-underline-position`"
 status = "partial"
-note = "offset auto, lengths, percentages of 1em, calc(), negative allowed, from the baseline (from the descent with position under); position auto, under, left or right (one keyword only: no from-font, no combinations such as under left); left and right act as auto in horizontal text and pick the physical side of the underline in vertical text (right also moves the overline to the under side); only underlines move"
+note = "offset auto, lengths, percentages of 1em, calc(), negative allowed, from the baseline (from the descent with position under); position auto, under, left or right, including under left and under right in either order (no from-font); left and right act as auto in horizontal text and pick the physical side of the underline in vertical text (right also moves the overline to the under side); only underlines move"
 demo = "typography"
 
 [[category.feature]]
 name = "`text-emphasis` (style, color, position)"
 status = "partial"
-note = "inherited marks beside each non-space, non-punctuation character (dot, circle, double-circle, triangle, sesame, or a string); the line box makes room; in horizontal text over/under picks the side (left/right ignored), in vertical text the marks stay upright and left/right picks the side (right by default, over/under ignored); no text-shadow on marks, sesame has no glyph in the bundled faces"
+note = "inherited marks beside each non-space, non-punctuation character (dot, circle, double-circle, triangle, sesame, or a string); the line box makes room; in horizontal text over/under picks the side (left/right ignored), in vertical text the marks stay upright and left/right picks the side (right by default, over/under ignored); horizontal marks cast text shadows, vertical marks do not, sesame has no glyph in the bundled faces"
 demo = "typography"
 
 [[category.feature]]
@@ -677,7 +677,7 @@ demo = "typography"
 [[category.feature]]
 name = "`hanging-punctuation`"
 status = "partial"
-note = "`first`, `last`, `force-end`, `allow-end` hang an opening bracket or quote, a closing one, and a stop or comma outside the line box (not counted in alignment or justification); line breaking still counts the hanging character; first and last line of the block only; none in right-to-left or bidi lines"
+note = "`first`, `last`, `force-end`, `allow-end` hang an opening bracket or quote, a closing one, and a stop or comma outside the line box (not counted in alignment or justification); line fitting discounts a hanging closing character at the end of an LTR paragraph, other breaks still count it; first and last line of the block only; none in right-to-left or bidi lines"
 
 [[category.feature]]
 name = "`initial-letter` drop caps (`::first-letter`)"
@@ -819,8 +819,8 @@ demo = "tables"
 
 [[category.feature]]
 name = "`linear-gradient()` backgrounds"
-status = "partial"
-note = "Angles and to-side/corner, stops with positions, hints, premultiplied interpolation, several layers, background-size/position/repeat (space, round)/origin/clip per layer (the clip also applies to background-color, with border-radius inner radii; `background-clip: text` cuts the layer and colour to the glyphs of the box and its descendants) and the background shorthand with position / size and box keywords; max 256 stops and 16 layers, 64 tiles per layer. url() images: see the Images entry. background-attachment scroll/fixed/local per layer (fixed: positioned in the viewport and kept there while the page scrolls, like scroll inside a transformed or filtered ancestor; local: scrolls with the content of a scroll container and is painted inside its border, scroll elsewhere); no calc() in sizes; not painted on inline elements"
+status = "supported"
+note = "Angles and to-side/corner, stops with positions, hints, premultiplied interpolation, several layers, background-size/position/repeat (space, round)/origin/clip per layer (the clip also applies to background-color, with border-radius inner radii; `background-clip: text` cuts the layer and colour to the glyphs of the box and its descendants) and the background shorthand with position / size and box keywords; max 256 stops and 16 layers, 64 tiles per layer. url() images: see the Images entry. background-attachment scroll/fixed/local per layer (fixed: positioned in the viewport and kept there while the page scrolls, like scroll inside a transformed or filtered ancestor; local: scrolls with the content of a scroll container and is painted inside its border, scroll elsewhere); inline fragments paint gradients. Sizes accept linear calc() with percentages and up to two length units"
 demo = "paint"
 
 [[category.feature]]
@@ -1045,4 +1045,4 @@ note = "CSS Values 5 `progress(<value>, <start>, <end>)` as a number in `calc()`
 [[category.feature]]
 name = "CSS `shape()` in `clip-path`"
 status = "partial"
-note = "CSS Shapes 2 `shape([nonzero|evenodd,]? from <position>, <command>#)` in `clip-path`, with an optional reference box. Commands: `move` and `line` (`by` or `to`), `hline` and `vline` (`by` or `to`, with axis keywords for `to`), `curve` (`by` or `to` with one or two control points separated by `/`, each with an optional `from start|origin|end`), `smooth` (optional one control point), `arc` (`by` or `to`, `of <rx> [<ry>]`, `cw`/`ccw`, `large`/`small`, `rotate <angle>`) and `close`. Coordinates, percentages, reference boxes, computing and serializing, `@supports`, anti-aliased painting and hit testing all work through the existing clip-path pipeline. `clip-path` transitions interpolate two `shape()` values at an equal reference box when their fill rule, command kinds, directions, control counts and reference kinds, and arc flags match; otherwise the change is discrete. Caps: 1024 commands per shape (`MAX_SHAPE_COMMANDS`) and 65 536 flattened points per shape (`MAX_SHAPE_FLATTEN_POINTS`); resolved coordinates are clamped to ±1e7 px. Not supported: `shape()` in `shape-outside` (the declaration is invalid there); the same 1-or-2-value `<position>` limit as other shapes (no 3/4-value edge offsets); `large`/`small` and `cw`/`ccw` flags must match to interpolate."
+note = "CSS Shapes 2 `shape([nonzero|evenodd,]? from <position>, <command>#)` in `clip-path`, with an optional reference box. Commands: `move` and `line` (`by` or `to`), `hline` and `vline` (`by` or `to`, with axis keywords for `to`), `curve` (`by` or `to` with one or two control points separated by `/`, each with an optional `from start|origin|end`), `smooth` (optional one control point), `arc` (`by` or `to`, `of <rx> [<ry>]`, `cw`/`ccw`, `large`/`small`, `rotate <angle>`) and `close`. Absolute endpoints and the starting point accept three- and four-value edge offsets. Coordinates, percentages, reference boxes, computing and serializing, `@supports`, anti-aliased painting and hit testing all work through the existing clip-path pipeline. `clip-path` transitions interpolate two `shape()` values at an equal reference box when their fill rule, command kinds, directions, control counts and reference kinds, and arc flags match; otherwise the change is discrete. Caps: 1024 commands per shape (`MAX_SHAPE_COMMANDS`) and 65 536 flattened points per shape (`MAX_SHAPE_FLATTEN_POINTS`); resolved coordinates are clamped to ±1e7 px. Not supported: `shape()` in `shape-outside` (the declaration is invalid there); `large`/`small` and `cw`/`ccw` flags must match to interpolate."

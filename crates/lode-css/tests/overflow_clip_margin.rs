@@ -47,6 +47,9 @@ fn valid_orders() {
     assert_eq!(get("content-box 4px"), (ContentBox, 4.0));
     assert_eq!(get("4px content-box"), (ContentBox, 4.0));
     assert_eq!(get("BORDER-BOX 0"), (BorderBox, 0.0));
+    assert_eq!(get("border-box calc(1em - 4px)"), (BorderBox, 12.0));
+    assert_eq!(get("calc(1px + 2px) content-box"), (ContentBox, 3.0));
+    assert_eq!(get("content-box calc(1px - 2px)"), (ContentBox, 0.0));
     assert_eq!(get("2em"), (PaddingBox, 32.0));
 }
 
@@ -65,7 +68,9 @@ fn invalid_values_are_dropped() {
         "1px 2px",
         "content-box 1px 2px",
         "",
-        "calc(1px + 2px)",
+        "calc(1px + 2%)",
+        "calc(1px) auto",
+        "-2ch",
     ] {
         let s = pair(&format!("{keep}overflow-clip-margin:{bad}"), "").0;
         assert_eq!(
