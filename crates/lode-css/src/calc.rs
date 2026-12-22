@@ -57,12 +57,13 @@ pub(crate) struct Lin {
     pub pct: f64,
     pub ch: f64,
     pub ex: f64,
-    /// 1% of the query container's width / height / smaller side / larger side (`cqw` and `cqi`,
-    /// `cqh` and `cqb`, `cqmin`, `cqmax`).
+    /// 1% of the query container's physical and logical axes and their extrema.
     pub cqw: f64,
     pub cqh: f64,
     pub cqmin: f64,
     pub cqmax: f64,
+    pub cqi: f64,
+    pub cqb: f64,
     /// Coefficient of the `size` keyword inside `calc-size()` (CSS Values 5 §10.5): the
     /// coefficient of the basis value. Zero outside `calc-size()`.
     pub sz: f64,
@@ -72,7 +73,7 @@ pub(crate) struct Lin {
 }
 
 impl Lin {
-    fn coefs(&self) -> [f64; 16] {
+    fn coefs(&self) -> [f64; 18] {
         [
             self.px,
             self.em,
@@ -88,11 +89,13 @@ impl Lin {
             self.cqh,
             self.cqmin,
             self.cqmax,
+            self.cqi,
+            self.cqb,
             self.sz,
             self.pct_seen,
         ]
     }
-    fn from_coefs(c: [f64; 16]) -> Lin {
+    fn from_coefs(c: [f64; 18]) -> Lin {
         Lin {
             px: sane(c[0]),
             em: sane(c[1]),
@@ -108,8 +111,10 @@ impl Lin {
             cqh: sane(c[11]),
             cqmin: sane(c[12]),
             cqmax: sane(c[13]),
-            sz: sane(c[14]),
-            pct_seen: sane(c[15]),
+            cqi: sane(c[14]),
+            cqb: sane(c[15]),
+            sz: sane(c[16]),
+            pct_seen: sane(c[17]),
         }
     }
     fn zip(self, o: Lin, f: impl Fn(f64, f64) -> f64) -> Lin {
@@ -132,7 +137,7 @@ impl Lin {
         self.coefs()
             .iter()
             .zip(o.coefs())
-            .take(15)
+            .take(17)
             .all(|(a, b)| *a <= b)
     }
 }
@@ -220,7 +225,7 @@ impl SCalc {
         if self.value.pct == 0.0 && self.value.pct_seen != 0.0 {
             return None;
         }
-        let mut nz = c.iter().take(14).enumerate().filter(|(_, v)| **v != 0.0);
+        let mut nz = c.iter().take(16).enumerate().filter(|(_, v)| **v != 0.0);
         match (nz.next(), nz.next()) {
             (Some((i, v)), None) => Some((i, *v)),
             (None, _) => Some((0, 0.0)),
@@ -277,7 +282,7 @@ impl SCalc {
                 .coefs()
                 .iter()
                 .enumerate()
-                .all(|(i, v)| i == 14 || *v == 0.0)
+                .all(|(i, v)| i == 16 || *v == 0.0)
     }
 
     /// The value of a computed `calc-size()` calculation (all units already in px, percent and
@@ -415,18 +420,18 @@ fn ratio_progress(v: &Lin, s: &Lin, e: &Lin) -> Option<f64> {
         if l.sz != 0.0 || (l.pct_seen - l.pct.abs()).abs() > 1e-9 * (1.0 + l.pct_seen.abs()) {
             return None;
         }
-        for c in l.coefs().into_iter().take(15) {
+        for c in l.coefs().into_iter().take(17) {
             scale = scale.max(c.abs());
         }
     }
     let eps = 1e-9 * scale;
     let (vc, sc, ec) = (v.coefs(), s.coefs(), e.coefs());
-    let range: [f64; 15] = std::array::from_fn(|i| ec[i] - sc[i]);
+    let range: [f64; 17] = std::array::from_fn(|i| ec[i] - sc[i]);
     if range.iter().all(|r| r.abs() <= eps) {
         return Some(0.0);
     }
     let mut k: Option<f64> = None;
-    for i in 0..15 {
+    for i in 0..17 {
         let r = range[i];
         let d = vc[i] - sc[i];
         if r.abs() <= eps {

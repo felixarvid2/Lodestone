@@ -29,6 +29,20 @@ struct State {
     watching_orientation: Cell<bool>,
 }
 
+impl State {
+    fn matches(&self, condition: &MediaCondition) -> bool {
+        // This API is installed only in a live script context. Evaluate the getter
+        // and the change listener's before/after snapshots with the same flag.
+        condition.matches_with_environment(
+            self.current.get(),
+            &lode_css::Environment {
+                scripting: true,
+                ..Default::default()
+            },
+        )
+    }
+}
+
 fn state<'c>(ctx: &'c Context<'_>) -> JsResult<&'c State> {
     ctx.get_data::<State>().ok_or_else(illegal)
 }
@@ -52,7 +66,7 @@ fn init(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         .ok_or_else(illegal)?;
     let state = state(ctx)?;
     let condition = MediaCondition::parse(&text);
-    let last = Cell::new(condition.matches(state.current.get()));
+    let last = Cell::new(state.matches(&condition));
     let order = state.order.get();
     state.order.set(order.saturating_add(1));
     data.media
@@ -80,7 +94,7 @@ fn matches(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
     } else {
         &query.condition
     };
-    Ok(q.matches(state(ctx)?.current.get()).into())
+    Ok(state(ctx)?.matches(q).into())
 }
 
 fn listening(shared: &super::Shared, object: &JsObject) -> bool {
@@ -110,7 +124,7 @@ pub(super) fn listen(ctx: &Context, shared: &super::Shared, recv: &Recv) -> JsRe
     if active.len() >= MAX_LISTS {
         return Err(shared.exc("QuotaExceededError", "Too many active media queries"));
     }
-    query.last.set(query.condition.matches(state.current.get()));
+    query.last.set(state.matches(&query.condition));
     // CSSOM reports changes in creation order, even if listeners were added later.
     let index = active.partition_point(|o| {
         o.downcast_ref::<EventTargetData>()
@@ -135,7 +149,7 @@ fn changes(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             .filter_map(|obj| {
                 let data = obj.downcast_ref::<EventTargetData>()?;
                 let query = data.media.get()?;
-                let current = query.condition.matches(state.current.get());
+                let current = state.matches(&query.condition);
                 (query.last.replace(current) != current).then(|| (obj.clone(), current))
             })
             .collect::<Vec<_>>()

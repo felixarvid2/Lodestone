@@ -2068,9 +2068,9 @@ fn interpolate_scalc(
     let (av, bv) = (&a.value, &b.value);
     // Computed calculations have only px, percentage and `size` terms.
     if [
-        av.em, av.rem, av.vw, av.vh, av.vmin, av.vmax, av.ch, av.ex, av.cqw, av.cqh, av.cqmin,
-        av.cqmax, bv.em, bv.rem, bv.vw, bv.vh, bv.vmin, bv.vmax, bv.ch, bv.ex, bv.cqw, bv.cqh,
-        bv.cqmin, bv.cqmax,
+        av.em, av.rem, av.vw, av.vh, av.vmin, av.vmax, av.ch, av.ex, av.cqw, av.cqh, av.cqi,
+        av.cqb, av.cqmin, av.cqmax, bv.em, bv.rem, bv.vw, bv.vh, bv.vmin, bv.vmax, bv.ch, bv.ex,
+        bv.cqw, bv.cqh, bv.cqi, bv.cqb, bv.cqmin, bv.cqmax,
     ]
     .iter()
     .any(|&v| v != 0.0)

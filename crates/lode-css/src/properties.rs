@@ -4881,6 +4881,8 @@ fn parse_zoom(toks: &[Token]) -> Option<crate::Zoom> {
                     && l.ex == 0.0
                     && l.cqw == 0.0
                     && l.cqh == 0.0
+                    && l.cqi == 0.0
+                    && l.cqb == 0.0
                     && l.cqmin == 0.0
                     && l.cqmax == 0.0
                     && l.sz == 0.0;
