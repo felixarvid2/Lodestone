@@ -3,7 +3,7 @@
 //!
 //! Shared with `shape-outside` (CSS Shapes 1 §3): `none` and `<basic-shape> || <shape-box>`
 //! with `inset()` (with an optional `round <border-radius>`), `circle()`, `ellipse()` and
-//! `polygon()`, and a box (`border-box`, `padding-box`, `content-box`, `margin-box`) before
+//! `polygon()`, `shape()`, and a box (`border-box`, `padding-box`, `content-box`, `margin-box`) before
 //! or after the shape. `clip-path` defaults to `border-box`, `shape-outside` to `margin-box`.
 //! A `<position>` after `at` takes one or two values (keywords or length-percentages); the
 //! three- and four-value edge-offset forms are invalid. Deliberate limits: `url()`, `path()`,
@@ -539,7 +539,7 @@ fn parse_shape_function(inner: &[Token]) -> Option<SpecShape> {
     })
 }
 
-fn parse_shape(name: &str, inner: &[Token], allow_shape: bool) -> Option<SpecShape> {
+fn parse_shape(name: &str, inner: &[Token]) -> Option<SpecShape> {
     match name {
         "inset" => parse_inset(inner),
         "polygon" => parse_polygon(inner),
@@ -559,7 +559,7 @@ fn parse_shape(name: &str, inner: &[Token], allow_shape: bool) -> Option<SpecSha
             };
             Some(SpecShape::Ellipse { radii, at })
         }
-        "shape" if allow_shape => parse_shape_function(inner),
+        "shape" => parse_shape_function(inner),
         _ => None,
     }
 }
@@ -582,7 +582,7 @@ pub(crate) fn parse_clip_path(toks: &[Token]) -> Option<Option<SpecClipPath>> {
             if shape.is_some() {
                 return None;
             }
-            shape = Some(parse_shape(&name.to_ascii_lowercase(), inner, true)?);
+            shape = Some(parse_shape(&name.to_ascii_lowercase(), inner)?);
         } else {
             if gbox.is_some() {
                 return None;
@@ -615,7 +615,7 @@ pub(crate) fn parse_shape_outside(toks: &[Token]) -> Option<Option<SpecShapeOuts
             if shape.is_some() {
                 return None;
             }
-            shape = Some(parse_shape(&name.to_ascii_lowercase(), inner, false)?);
+            shape = Some(parse_shape(&name.to_ascii_lowercase(), inner)?);
         } else {
             if gbox.is_some() {
                 return None;
@@ -986,9 +986,8 @@ mod tests {
         ] {
             assert_eq!(parse(v), None, "{v}");
         }
-        // `shape()` is not part of `shape-outside` in this engine.
         let toks = toks("shape(from 0 0, line by 1px 1px, close)");
-        assert_eq!(parse_shape_outside(&toks), None);
+        assert!(matches!(parse_shape_outside(&toks), Some(Some(_))));
     }
 
     #[test]

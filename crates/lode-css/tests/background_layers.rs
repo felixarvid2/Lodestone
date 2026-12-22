@@ -120,6 +120,10 @@ fn background_position_values() {
 
 #[test]
 fn background_position_longhands() {
+    let s = one(
+        "background-position-x:right calc(10% + 2px);background-position-y:bottom calc(1em - 4px)",
+    );
+    assert_eq!(layer(&s, 0).position, pos(90., -2., 100., -12.));
     let s = one("background-position-x: right 10px; background-position-y: 30%");
     assert_eq!(layer(&s, 0).position, pos(100.0, -10.0, 30.0, 0.0));
     let s = one("background-position-x: center; background-position-y: bottom 4px");

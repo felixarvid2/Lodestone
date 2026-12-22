@@ -275,13 +275,17 @@ pub(crate) struct Registry {
 impl Registry {
     /// The registry of `sheets` (UA first, then author, in order): a later rule for a name
     /// replaces an earlier one. Rules in an `@media` block that does not match do not count.
-    pub(crate) fn from_sheets(sheets: &[&Stylesheet], viewport: Viewport) -> Registry {
+    pub(crate) fn from_sheets(
+        sheets: &[&Stylesheet],
+        viewport: Viewport,
+        env: &crate::Environment,
+    ) -> Registry {
         let mut map: HashMap<Arc<str>, Registration> = HashMap::new();
         for sheet in sheets {
             if sheet.properties.is_empty() {
                 continue;
             }
-            let active = sheet.active_media(viewport);
+            let active = sheet.active_media_with_env(viewport, env);
             for p in &sheet.properties {
                 if p.media
                     .is_some_and(|m| !active.get(m).copied().unwrap_or(false))

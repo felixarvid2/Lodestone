@@ -92,3 +92,14 @@ fn text_wraps_around_a_polygon_shape_and_stays_out_of_it() {
     // Below the float the lines return to the left edge.
     assert!(has_ink(&f, (0, 100), (100, 140)), "text below the float");
 }
+
+#[test]
+fn shape_excludes_two_contours_without_a_bridge() {
+    let html = format!(
+        "<style>body,p{{margin:0;background:white;line-height:20px}} .f{{float:left;width:200px;height:120px;shape-outside:shape(from 0 0, hline to 100%, vline to 30px, hline to 0, close, move to 0 90px, hline by 100%, vline to 100%, hline to 0, close)}}</style><div class=f></div><p>{TEXT}</p>"
+    );
+    let f = render(&html);
+    assert!(solid_white(&f, (0, 150), (0, 20)));
+    assert!(has_ink(&f, (0, 80), (40, 80)));
+    assert!(solid_white(&f, (0, 150), (100, 120)));
+}

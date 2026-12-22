@@ -372,11 +372,12 @@ impl PageFonts {
         &mut self,
         sheets: &[&Stylesheet],
         viewport: Viewport,
+        environment: &lode_css::Environment,
         used: &HashSet<String>,
     ) -> bool {
         let rules: Vec<_> = sheets
             .iter()
-            .flat_map(|s| s.font_faces(viewport))
+            .flat_map(|s| s.font_faces_with_environment(viewport, environment))
             .take(MAX_DECLARED_FACES)
             .collect();
         for rule in &rules {
@@ -1023,7 +1024,12 @@ mod tests {
         );
         let sheet = lode_css::parse_stylesheet(css, lode_css::Origin::Author);
         let used: HashSet<String> = used.iter().map(|s| s.to_string()).collect();
-        assert!(!fonts.update(&[&sheet], Viewport::default(), &used));
+        assert!(!fonts.update(
+            &[&sheet],
+            Viewport::default(),
+            &lode_css::Environment::default(),
+            &used
+        ));
         (fonts, rx)
     }
 

@@ -213,6 +213,11 @@ fn line_clamp_parses_integers_and_none() {
     assert_eq!(auto.line_clamp, None);
     assert!(!auto.line_clamp_legacy);
     assert!(one("LINE-CLAMP: AUTO").line_clamp_auto);
+    for v in ["3 auto", "auto 3"] {
+        let s = one(&format!("line-clamp:{v}"));
+        assert_eq!(s.line_clamp, Some(3));
+        assert!(s.line_clamp_auto);
+    }
     assert!(!one("").line_clamp_auto);
     // A later declaration replaces an earlier one in both directions.
     let s = one("line-clamp: 3; line-clamp: auto");
@@ -225,8 +230,8 @@ fn line_clamp_parses_integers_and_none() {
         "line-clamp: 0",
         "line-clamp: -1",
         "line-clamp: 1.5",
-        "line-clamp: 3 auto",
-        "line-clamp: auto 3",
+        "-webkit-line-clamp: 3 auto",
+        "line-clamp: auto none",
         "line-clamp: auto auto",
         "line-clamp: auto \"...\"",
         "line-clamp: 50%",

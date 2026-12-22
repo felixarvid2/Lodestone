@@ -264,3 +264,15 @@ fn setters_sanitize_values_and_work_without_a_page() {
         }
     );
 }
+
+#[test]
+fn container_insets_follow_the_view() {
+    let html = "<style>body{margin:0;container-type:inline-size}div{height:20px;background:blue}@container (min-width:calc(env(safe-area-inset-left) + 10px)){div{background:lime}}</style><div></div>";
+    let (_, mut v) = make(200, 100, html);
+    assert_eq!(px(&v.render(), 5, 5), GREEN);
+    v.set_safe_area_insets(SafeAreaInsets {
+        left: 195.,
+        ..Default::default()
+    });
+    assert_eq!(px(&v.render(), 5, 5), BLUE);
+}
