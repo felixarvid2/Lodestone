@@ -2332,61 +2332,63 @@ const FOCUS: u8 = 4;
 const FOCUS_WITHIN: u8 = 8;
 const TARGET: u8 = 16;
 const ROOT: u8 = 32;
+/// Shown in a top layer (fullscreen, modal or popover).
+const LAYER: u8 = 64;
+/// No element has it (`:visited`).
+const NEVER: u8 = 128;
 
 /// What an element must have for a selector to match it: necessary conditions only, small enough
 /// to sit next to the rule index entry, so that most candidates are turned down without reading
 /// the selector. It only repeats tests that spend no match budget, so budgets are used as before.
 #[derive(Copy, Clone, Debug, Default)]
 pub(crate) struct Need {
-    /// Bits of the tag, id, classes and attribute names of the rightmost compound.
+    /// Bits of the tags, ids, classes and attribute names the element must have.
     own: u128,
+    /// When not 0, the element has one of these too (from `:is()` and `:where()`).
+    any: u128,
     /// The first ancestor hashes of the selector.
     ancestors: [Option<u32>; 2],
     /// Interaction states and `:root`.
     flags: u8,
 }
 
+/// The names a compound asks its element for itself.
+fn name_bits(c: &Compound) -> u128 {
+    c.tag
+        .iter()
+        .map(|t| (Feature::Tag, t))
+        .chain(c.ids.iter().map(|i| (Feature::Id, i)))
+        .chain(c.classes.iter().map(|cl| (Feature::Class, cl)))
+        // A qualified name matches a prefixed attribute, whose hash is of the local name.
+        .chain(
+            c.attrs
+                .iter()
+                .filter(|a| !a.name.contains(':'))
+                .map(|a| (Feature::Attr, &a.name)),
+        )
+        .fold(0, |set, (kind, name)| {
+            set | feature_bit(feature_hash(kind, name))
+        })
+}
+
+/// Whether testing `p` spends no budget, whatever the element.
+fn spends_nothing(p: &Pseudo) -> bool {
+    match p {
+        Pseudo::State(_) | Pseudo::Nth(_) | Pseudo::Only { .. } => true,
+        Pseudo::Logical(_, args) => args
+            .iter()
+            .all(|a| a.len() == 1 && a[0].compound.pseudos.iter().all(spends_nothing)),
+        _ => false,
+    }
+}
+
 impl Need {
     pub(crate) fn of(sel: &Selector) -> Need {
         let c = sel.rightmost();
         let mut need = Need::default();
-        let names = c
-            .tag
-            .iter()
-            .map(|t| (Feature::Tag, t))
-            .chain(c.ids.iter().map(|i| (Feature::Id, i)))
-            .chain(c.classes.iter().map(|cl| (Feature::Class, cl)))
-            // A qualified name matches a prefixed attribute, whose hash is of the local name.
-            .chain(
-                c.attrs
-                    .iter()
-                    .filter(|a| !a.name.contains(':'))
-                    .map(|a| (Feature::Attr, &a.name)),
-            );
-        for (kind, name) in names {
-            need.own |= feature_bit(feature_hash(kind, name));
-        }
-        if c.root {
-            need.flags |= ROOT;
-        }
-        // Only the pseudo-classes before the first one that may spend budget.
-        let free = c
-            .pseudos
-            .iter()
-            .take_while(|p| matches!(p, Pseudo::State(_) | Pseudo::Nth(_) | Pseudo::Only { .. }));
-        let mut all_free = 0;
-        for p in free {
-            all_free += 1;
-            need.flags |= match p {
-                Pseudo::State(State::Hover) => HOVER,
-                Pseudo::State(State::Active) => ACTIVE,
-                Pseudo::State(State::Focus | State::FocusVisible) => FOCUS,
-                Pseudo::State(State::FocusWithin) => FOCUS_WITHIN,
-                Pseudo::State(State::Target) => TARGET,
-                _ => 0,
-            };
-        }
-        if all_free == c.pseudos.len() {
+        // Matching a compound stops at its first failing test, so nothing after a test that
+        // may spend budget can turn the element down early.
+        if need.add(c) {
             for (slot, &h) in need.ancestors.iter_mut().zip(&sel.ancestor_hashes) {
                 *slot = Some(h);
             }
@@ -2394,11 +2396,58 @@ impl Need {
         need
     }
 
+    /// Adds what `c` asks of its element; `false` when testing it may spend budget.
+    fn add(&mut self, c: &Compound) -> bool {
+        self.own |= name_bits(c);
+        if c.root {
+            self.flags |= ROOT;
+        }
+        for p in &c.pseudos {
+            match p {
+                Pseudo::State(state) => {
+                    self.flags |= match state {
+                        State::Hover => HOVER,
+                        State::Active => ACTIVE,
+                        State::Focus | State::FocusVisible => FOCUS,
+                        State::FocusWithin => FOCUS_WITHIN,
+                        State::Target => TARGET,
+                        State::Fullscreen | State::Modal | State::PopoverOpen => LAYER,
+                        State::Visited => NEVER,
+                        _ => 0,
+                    };
+                }
+                // The rightmost compound of an argument is tested before its combinators.
+                Pseudo::Logical(Logical::Is | Logical::Where, args) => {
+                    if let [only] = &args[..]
+                        && let Some(last) = only.last()
+                    {
+                        self.add(&last.compound);
+                    } else if self.any == 0 {
+                        // One name of each argument, if every argument has one.
+                        self.any = args
+                            .iter()
+                            .try_fold(0, |set, a| {
+                                let bits = name_bits(&a.last()?.compound);
+                                (bits != 0).then(|| set | (bits & bits.wrapping_neg()))
+                            })
+                            .unwrap_or(0);
+                    }
+                }
+                _ => {}
+            }
+            if !spends_nothing(p) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// `false`: a selector with this need cannot match `el`, whose ancestors `filter` holds.
     /// `el` must be the subject as [`ElementInfo::new`] made it.
     #[inline]
     pub(crate) fn may_match(&self, el: &ElementInfo<'_>, filter: &AncestorFilter) -> bool {
         self.own & !el.own == 0
+            && (self.any == 0 || self.any & el.own != 0)
             && self.flags & !el.flags == 0
             && self
                 .ancestors
@@ -2560,6 +2609,7 @@ impl<'a> ElementInfo<'a> {
             (FOCUS_WITHIN, doc.in_chain_of(node, focus)),
             (TARGET, doc.target() == Some(node)),
             (ROOT, is_root),
+            (LAYER, doc.layer(node).is_some()),
         ]
         .into_iter()
         .fold(0, |set, (flag, on)| if on { set | flag } else { set });
