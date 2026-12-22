@@ -195,7 +195,9 @@ mod tests {
         assert_eq!(gb.item("dM.f.w", 0), "January");
         // A list in English from outside the United States has no comma before "and".
         assert_eq!(gb.item("l.c.l", 2), "{0} and {1}");
-        assert_eq!(Locale::load("zh-TW").text("dt.short"), "ah:mm");
+        // Taiwan names the parts of the day; Hong Kong, below the same parent, has a.m. and p.m.
+        assert_eq!(Locale::load("zh-TW").text("dt.short"), "Bh:mm");
+        assert_eq!(Locale::load("zh-HK").text("dt.short"), "ah:mm");
         assert_eq!(Locale::load("und").text("f.JPY"), "0");
     }
 }
