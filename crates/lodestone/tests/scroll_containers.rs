@@ -790,3 +790,17 @@ fn some_boxes_stay_scrolled_by_the_tree() {
     assert_eq!(v.focused_id().as_deref(), Some("i"));
     assert!(scroll_groups(&mut v).iter().all(|&(n, _)| n != b));
 }
+
+#[test]
+fn table_caption_and_last_column_stay_reachable_inside_overflow() {
+    let mut v=view("<!doctype html><style>
+        body{margin:0}main{width:160px;overflow:auto}table{width:360px;table-layout:fixed;border-spacing:0}
+        caption{height:24px}td{padding:0;height:24px}#end{background:blue}
+        </style><main id=p><table><caption>Prices</caption><tr><td colspan=2>Item<td id=end>Cost</table></main>");
+    assert_ne!(hit(&v, 130., 40.), "end");
+    wheel(&mut v, 110., 30., 500., 0.);
+    assert!(offset(&mut v, "p").unwrap().0 >= 200.);
+    assert_eq!(hit(&v, 130., 40.), "end");
+    assert_eq!(px(&v.render(), 130, 40), BLUE);
+    assert_ne!(hit(&v, 175., 40.), "end");
+}

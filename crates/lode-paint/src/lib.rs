@@ -960,6 +960,25 @@ impl ListBuilder {
         self.hit_owners.push(Some(node));
     }
 
+    // Keep transparent targets in the pointer walk, but not the page reader's
+    // painted targets. These markers live only in the hit list.
+    fn begin_transparent_hits(&mut self) {
+        self.hit_clip(DisplayItem::PushLayer {
+            bounds: Rect::default(),
+            opacity: 0.0,
+        });
+    }
+
+    fn inline_hit(&mut self, rect: Rect, node: lode_dom::NodeId, opacity: f32) {
+        if opacity <= 0.0 {
+            self.begin_transparent_hits();
+        }
+        self.hit_region(rect, CornerRadii::ZERO, node);
+        if opacity <= 0.0 {
+            self.hit_clip(DisplayItem::PopLayer);
+        }
+    }
+
     fn hit_clip(&mut self, item: DisplayItem) {
         if self.record_hits {
             self.hits.push(item);
@@ -1503,9 +1522,21 @@ impl ListBuilder {
         if transform && self.record_hits {
             hit_group = self.hit_open.pop();
         }
+        // The target may be larger than its ink or have no ink at all.
+        // Determine hit bounds independently of the visible paint extent.
+        if hit_group.is_some() {
+            match self.items[idx] {
+                DisplayItem::PushTransform { matrix, .. } => {
+                    self.close_hit_group(hit_group, HitTransform::Affine(matrix))
+                }
+                DisplayItem::PushTransform3d { matrix, .. } => {
+                    self.close_hit_group(hit_group, HitTransform::Projective(matrix))
+                }
+                _ => unreachable!(),
+            }
+        }
         let Some(e) = extent else {
             self.items.truncate(idx);
-            self.drop_hit_group(hit_group);
             return;
         };
         if filter {
@@ -1602,10 +1633,8 @@ impl ListBuilder {
                 };
                 if visible.is_some() {
                     self.items.push(DisplayItem::PopTransform);
-                    self.close_hit_group(hit_group, kind);
                 } else {
                     self.items.truncate(idx);
-                    self.drop_hit_group(hit_group);
                 }
                 visible
             }
@@ -1701,6 +1730,8 @@ fn flattens_3d(style: &lode_css::ComputedStyle) -> bool {
 
 /// Painting work still to do, in reverse order on a stack.
 enum Work<'a> {
+    // Roll back only paint (and layer candidates), preserving hit geometry.
+    DiscardTransparent(usize),
     EndMotion(lode_dom::NodeId, usize, usize, Rect),
     /// A box that paints atomically without being a stacking context (a float, an atomic inline,
     /// a positioned box): its own items, then its block backgrounds, floats
@@ -2391,7 +2422,14 @@ fn build_lists(
                 let border = d.border_box();
                 let opacity = sane_opacity(b.style.opacity);
                 if opacity <= 0.0 && !b.style.animated_layer() {
-                    continue;
+                    if !record_hits {
+                        continue;
+                    }
+                    // CSS Color 4: opacity does not affect hit testing. Isolate
+                    // extents too, so no transparent child expands a parent layer.
+                    out.push_layer(0.0);
+                    out.begin_transparent_hits();
+                    stack.push(Work::DiscardTransparent(motion.len()));
                 }
                 // A transform or parent perspective that is not invertible (or not finite)
                 // paints the box and everything inside it as nothing; the identity needs no
@@ -2720,7 +2758,7 @@ fn build_lists(
                         width: f.width,
                         height: line.height,
                     };
-                    out.hit_region(rect, CornerRadii::ZERO, f.node);
+                    out.inline_hit(rect, f.node, f.opacity);
                 }
                 if f.visible && f.option_selected {
                     push_option_highlight(&mut out, f, line);
@@ -2750,6 +2788,13 @@ fn build_lists(
             Work::PopFixed => {
                 out.pop_group();
                 out.fixed_blocked -= 1;
+            }
+            Work::DiscardTransparent(keep) => {
+                if let Some((start, _)) = out.open.pop() {
+                    out.items.truncate(start);
+                }
+                motion.truncate(keep);
+                out.hit_clip(DisplayItem::PopLayer);
             }
             Work::EndMotion(node, start, skip, rect) => {
                 let end = out.items.len();
@@ -4255,11 +4300,14 @@ fn inline_gradients(
 fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment, at: Point) {
     let opacity = sane_opacity(f.opacity);
     let rect = moved(f.rect, at);
-    if !f.visible || opacity <= 0.0 || !(rect.width > 0.0 && rect.height > 0.0) {
+    if !f.visible || !(rect.width > 0.0 && rect.height > 0.0) {
         return;
     }
     if f.hittable {
-        out.hit_region(rect, CornerRadii::ZERO, f.node);
+        out.inline_hit(rect, f.node, f.opacity);
+    }
+    if opacity <= 0.0 {
+        return;
     }
     let background = fade(f.background_color, opacity);
     if !background.is_transparent() {
@@ -8101,14 +8149,14 @@ pub struct HitRegion {
 /// contributes its border box (rounded by `border-radius`), every inline element fragment and
 /// every visible text fragment (the fragment's width by its line box's height) contributes its
 /// area, in the order the display list paints them, between the same `PushClip`/`PopClip` pairs.
-/// Box shadows, outlines, list markers and `visibility: hidden` content are not targets; neither
-/// is anything inside an `opacity: 0` subtree (the display list drops it). A query uses a
+/// Box shadows, outlines, list markers and `visibility: hidden` content are not targets.
+/// An `opacity: 0` subtree remains hittable even without painted pixels. A query uses a
 /// [`DisplayIndex`] over the targets, so it costs `O(log n + k + c)` for `k` targets on the
 /// point's horizontal line and `c` clips. The map holds one target per box or fragment, so it
 /// is bounded by the layout tree.
 ///
 /// Transforms: a `transform` group is recorded as `PushTransform`/`PopTransform` (bounds: the
-/// extent of its targets in local space) and dropped whenever the display list drops it. A query
+/// extent of its targets in local space) even if there is no visible ink. A query
 /// maps the point through the inverse matrix on entering a group, so its targets and the clips
 /// inside it are tested in local coordinates, while clips opened outside it are tested against the
 /// outer point. A group whose matrix is not invertible is not hittable.

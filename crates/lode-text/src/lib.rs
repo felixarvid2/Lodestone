@@ -2727,6 +2727,20 @@ mod tests {
     }
 
     #[test]
+    fn alternating_clusters_stop_at_a_grapheme_boundary_on_the_requested_face() {
+        let ctx = FontContext::with_bundled_fonts();
+        let mark = only_in(&ctx, 0, 3, 0x0300..0x0370);
+        let text = format!("a{mark}x").repeat(MAX_FALLBACK_RUNS);
+        let runs = ctx.face_runs(MONO_ID, &text);
+        assert_eq!(runs.len(), MAX_FALLBACK_RUNS);
+        for ((start, face), (offset, cluster)) in runs.iter().zip(text.grapheme_indices(true)) {
+            assert_eq!(*start, offset);
+            assert_eq!(*face, if cluster == "x" { MONO_ID } else { FontId(0) });
+        }
+        assert_eq!(runs.last().unwrap().1, MONO_ID);
+    }
+
+    #[test]
     fn combining_marks_and_variation_selectors_stay_with_their_base() {
         let ctx = FontContext::with_bundled_fonts();
         // A mark Sans has and Mono lacks, on a base both have: the whole cluster moves.

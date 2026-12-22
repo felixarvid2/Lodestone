@@ -61,7 +61,8 @@ fn text_follows_blocks_and_leaves_out_what_is_not_painted() {
         "<h1>Big <b>title</b></h1>
          <p>One   two<br>three</p>
          <p style='display:none'>none</p><p style='visibility:hidden'>hidden</p>
-         <p style='opacity:0'>clear</p>
+         <p style='opacity:0'>clear <span style='opacity:0'>nested</span></p>
+         <span style='opacity:0'>inline</span>
          <span style='position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)'>reader</span>
          <div style='height:0;overflow:hidden'>folded</div>
          <table><tr><td>left</td><td>right</td></tr></table>",

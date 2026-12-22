@@ -536,3 +536,17 @@ fn line_clamp_auto_is_not_the_prefixed_form_and_not_for_flex() {
     assert_eq!(a.dimensions.border_box().height, 40.0);
     assert_eq!(texts("", &body, "a").len(), 10);
 }
+
+#[test]
+fn product_title_in_a_grid_or_flex_card_stops_at_two_lines() {
+    for display in ["grid", "flex"] {
+        let css = format!(
+            "section{{display:{display};width:120px}} .c{{min-width:0;line-clamp:2;overflow:hidden}}"
+        );
+        let body = format!("<section>{}</section>", page(""));
+        assert_eq!(height(&css, &body, "a"), 40.0, "{display}");
+        let lines = texts(&css, &body, "a");
+        assert_eq!(lines.len(), 2, "{display}");
+        assert_ellipsized(&lines[1], "word1");
+    }
+}

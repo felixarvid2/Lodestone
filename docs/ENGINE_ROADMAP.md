@@ -215,9 +215,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   horizontal and vertical radius, which is physical either way. `writing-mode` and `direction`
   are each found first in the same declaration set (the winning declaration, or the parent's
   computed one if none; `initial` is `horizontal-tb` / `ltr`; `inherit`/`unset` are the
-  parent's). Limits: on `dir=auto` elements (and `<bdi>`) without a declared `direction` the
-  inherited direction is used, because their direction is resolved from the text after the
-  cascade; a `direction` or `writing-mode` set with `var()` counts as inherited; a two-value
+  parent's). The bounded first-strong scan supplies a presentational hint for `dir=auto`
+  and `<bdi>`. The cascade resolves both axes, including pending values, before it
+  compares logical declarations with physical ones. A two-value
   logical shorthand with `var()` is split before substitution, so a `var()` holding two values is
   invalid at computed-value time. Not supported: logical `scroll-*`, `float`/`clear`/`text-align`
   values.
@@ -567,8 +567,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   false in `@container` conditions. Range syntax; `and`, `or` and `not` with three-valued evaluation;
   unknown features evaluate false. Nested `@media` is supported, and queries are re-evaluated on
   resize. `<link media>` and `@import` media lists gate the whole sheet the same way. Not
-  supported: `scripting`, `update`, `display-mode`, `prefers-reduced-transparency` and other
-  newer features (false), and `@media` inside style rules.
+  supported: `scripting` and `@media` inside style rules. Desktop values are fixed for
+  `update` (fast), `display-mode` (browser) and `prefers-reduced-transparency` (no-preference).
 - `@supports`: **Implemented**. Declarations (`(prop: value)`, true only when the cascade's own
   parser accepts the property and value; custom properties and `var()` values count), `not`, `and`,
   `or`, parentheses and `selector()` (one complex selector accepted by the selector parser).
@@ -983,7 +983,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   are sheared about the baseline at paint time (14deg for `italic` and bare `oblique`, the given angle
   for `oblique <angle>` outside +-90deg is invalid, and clamped to +-30deg for synthesis); advances,
   shaping and layout are those of the upright text, decorations stay unskewed.
-- Font fallback (CSS Fonts 4 §5, bundled faces; with system fonts on, see the order above): when the requested face has no glyph for a
+- Font fallback (CSS Fonts 4 §5, bundled faces; with system fonts on, see the order above): **Implemented**. When the requested face has no glyph for a
   character, `FontContext::shape` takes it from the first face with one in a fixed order:
   requested face, then sans, sans bold, serif, monospace. The unit is the grapheme cluster, so a
   base with its combining marks, a variation selector or a ZWJ sequence stays on one face (all of
@@ -1036,8 +1036,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   reordered runs is per run as on LTR lines, the
   `::first-line` / `::first-letter` boxes are not bidi-aware beyond what falls out of the text,
   a forced line break inside an element with `unicode-bidi` restarts the embedding after it, a
-  list marker's number is shaped left to right, and `match-parent` on a `dir=auto` element sees
-  the direction it had before the first-strong resolution.
+  list marker's number is shaped left to right.
 - Synthesized bold for the serif and mono families: **Implemented**. `FontContext::select_with`
   returns `SYNTHETIC_BOLD_SERIF` / `SYNTHETIC_BOLD_MONO` (face ids 4 and 5 that share the regular
   face's metrics, coverage and fallback) for `font-weight >= 600` when `font-synthesis-weight` is
@@ -1924,6 +1923,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `light` and for `only dark` (the first scheme is what `only` uses). A colour that contains
   `light-dark()` is kept as tokens (at most 256) and resolved at computed-value time, also inside
   `color-mix()` and when a gradient stop or a shadow holds it; `currentcolor` may be an arm.
+  Form controls use `light-dark()` defaults for field, select and button backgrounds,
+  text, placeholders and disabled colours. Authors can override them.
   **Deviations:** colours are stored as 8-bit sRGB after parsing; in `color-mix()` a
   `none` component carries over only when the operand is already in the mixing space (otherwise it
   reads as 0). A colour with `light-dark()` is resolved when its property is computed, so a
@@ -2512,7 +2513,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   nothing changes. `-webkit-line-clamp` applies only with `display: -webkit-box` and
   `-webkit-box-orient: vertical` (the one use browsers support; a `-webkit-box` is laid out as a
   block, there is no legacy flex-like box layout, `-webkit-box-orient: horizontal` is accepted but
-  makes the clamp inert). Not supported: `line-clamp: auto`, percentages and the block-ellipsis
+  makes the clamp inert). `line-clamp: auto` uses the last line fitting a definite height or
+  max-height. A flex or grid item can clamp its own block text. Not supported: percentages and the block-ellipsis
   forms (invalid), lines in tables, flex or grid items and inline-blocks (they count as no lines),
   and floats that follow line N in the clamped block's own inline content stay.
 - `text-overflow` (CSS Overflow 3 §5.1, CSS Overflow 4 §4.1): **Implemented** (partial) for the
@@ -2550,6 +2552,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - GPU rendering with wgpu: **Partial** (steps 1 to 3 of the compositor, `lode-gpu`): CPU-rastered
   tiles composited on the GPU, scrolling without painting, fixed layers, a main-thread fallback
   for scroll-dependent pages; see [design/GPU_COMPOSITOR.md](design/GPU_COMPOSITOR.md).
+  Eligible transform and opacity layers animate over cached tiles.
   `lode-shell --window --gpu` presents through it (a wgpu surface, no readback) on a compositor
   thread that scrolls pages without non-passive `wheel` listeners by itself (a wheel over a
   scrollable box or a frame goes to the view), for wheels and for scroll keys without focus.
@@ -2649,7 +2652,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   point (the field's own, or the document selection when the point is on it; 100 000 chars), whether the point
   is on an editable (not `readonly`, not disabled) text field, and the page URL. Not done: `<area>` (no image
   maps) and the menu itself.
-- Hit testing (`View::hit_test`): **Implemented** (partial): topmost element by display-list paint
+- Hit testing (`View::hit_test`): **Implemented**: topmost element by display-list paint
   order, overflow clips, `visibility`, scroll offset and `border-radius`; text resolves to its element,
   misses return `<html>`. Follows 2D transforms (nested, with clips inside and outside groups; the
   returned point is in the element's local coordinates). Inline elements are targets through the
@@ -2657,7 +2660,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   or nested spans hit per line fragment (M3.8; the design's `InlineFragment` table was not needed:
   the paint-order hit map already has per-line fragments). `pointer-events: auto | none` (inherited;
   the other SVG keywords are invalid); `HitTestResult` also carries `text` and the nearest `<a href>`
-  as a resolved URL (`link`). No `opacity: 0` subtrees.
+  as a resolved URL (`link`). Transparent subtrees and transformed boxes without ink keep their
+  hit regions. A zero-opacity layer contributes no pixels.
 - Pointer input (M3.9): **Implemented** (partial). `InputEvent::PointerMove | PointerLeave |
   PointerDown | PointerUp` (CSS px in the viewport, scroll added by the view; `Modifiers`,
   `PointerButton`). Events: `CursorChanged` (computed `cursor` keyword, `auto` resolved to text over

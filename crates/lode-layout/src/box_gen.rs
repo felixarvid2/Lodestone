@@ -3411,6 +3411,8 @@ pub(crate) fn has_inline_box(s: &ComputedStyle) -> bool {
         || b.left > 0.0
         || !zero_lp(&s.padding.left)
         || !zero_lp(&s.padding.right)
+        || !zero_lp(&s.padding.top)
+        || !zero_lp(&s.padding.bottom)
         || !zero_m(&s.margin.left)
         || !zero_m(&s.margin.right)
 }

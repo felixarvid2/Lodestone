@@ -470,3 +470,22 @@ fn a_background_shorthand_edit_preserves_nested_block_rounding() {
         assert_eq!(since(&v, before).3, paint_only, "{style}");
     }
 }
+
+#[test]
+fn product_badge_mutation_matches_a_fresh_grid_without_relayout() {
+    let e = engine();
+    let page = |class: &str| {
+        format!(
+        "<style>main{{display:grid;grid-template-columns:repeat(4,1fr)}}article{{height:20px}}
+         .selected{{background-color:blue}}</style><main><article id=item class='{class}'>1</article>{}</main>",
+        "<article>Text</article>".repeat(255))
+    };
+    let mut v = loaded(&e, &page(""));
+    v.render();
+    let before = v.debug_counters();
+    apply(&mut v, "item", "class", "selected");
+    let actual = v.render();
+    let (full, incremental, layout, paint, _) = since(&v, before);
+    assert_eq!((full, incremental, layout, paint), (0, 1, 0, 1));
+    assert_eq!(actual.rgba, fresh(&e, &page("selected")).rgba);
+}

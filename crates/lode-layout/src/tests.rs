@@ -5609,7 +5609,7 @@ fn inline_box_opacity_and_unpainted_elements() {
     };
     let s = d.el(p, "span", faded);
     d.text(s, "x");
-    // Padding without a background or border takes space but gets no fragment.
+    // Unpainted padding needs a hit fragment, without changing text placement.
     let plain = ComputedStyle {
         padding: Edges {
             top: LP::Px(0.0),
@@ -5623,7 +5623,12 @@ fn inline_box_opacity_and_unpainted_elements() {
     d.text(q, "y");
     let t = d.layout();
     let line = &get(&t, p).lines[0];
-    assert_eq!(line.inline_boxes.len(), 1);
+    assert_eq!(line.inline_boxes.len(), 2);
+    let target = &line.inline_boxes[1];
+    assert_eq!(target.node, q);
+    assert!(target.hittable);
+    assert!(target.background_color.is_transparent());
+    assert!(approx(target.rect.width, 4.0 + 8.0 + 4.0));
     assert_eq!(line.inline_boxes[0].opacity, 0.5);
     assert_eq!(line.fragments[0].opacity, 0.5);
     assert!(approx(line.fragments[1].origin.x, 1.0 + 8.0 + 1.0 + 4.0));

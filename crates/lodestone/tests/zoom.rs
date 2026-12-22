@@ -292,3 +292,39 @@ fn reading_reflow_preserves_the_label_and_exposes_the_heading() {
     assert_eq!(view.hit_test(50., 20.).unwrap().tag, "img");
     assert_eq!(view.hit_test(50., 120.).unwrap().tag, "h1");
 }
+
+#[test]
+fn responsive_menu_tracks_zoom_and_container_breakpoints() {
+    let (_, mut v) = make(480, 200, 1., "<!doctype html><style>
+        body{margin:0}main{display:grid;grid-template-columns:1fr}
+        section{container-type:inline-size;display:flex}
+        nav{height:20px;background:red;width:clamp(80px,calc(50% - 10px),180px)}
+        @media (display-mode:browser) and (update:fast) and (prefers-reduced-transparency:no-preference) {
+            @container (width < 300px) { nav{background:blue} }
+        }</style><main><section><nav></nav></section></main>");
+    assert_eq!(red_width(&v.render(), 4), 180);
+    v.set_zoom(2.);
+    let small = v.render();
+    assert_eq!(px(&small, 219, 4), BLUE);
+    assert_eq!(px(&small, 220, 4), [255; 4]);
+    v.set_zoom(1.);
+    assert_eq!(red_width(&v.render(), 4), 180);
+}
+
+#[test]
+fn product_image_keeps_space_and_clamped_title_leaves_action_reachable() {
+    let (_, mut v) = make(480,300,1., "<!doctype html><style>
+        body{margin:0}article{display:flex}aside{align-self:start;width:80px;aspect-ratio:2/1;background:red;flex:none}
+        main{display:grid;grid-template-columns:minmax(0,1fr);flex:1;min-width:0}
+        header{font:16px/20px monospace;line-clamp:2;overflow:hidden}
+        a{display:block;width:fit-content;background:blue;height:20px}
+        </style><article><aside></aside><main><header>one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen</header><a id=buy>Buy</a></main></article>");
+    for zoom in [1., 2.] {
+        v.set_zoom(zoom);
+        let frame = v.render();
+        assert_eq!(px(&frame, 10, (39. * zoom) as u32), RED);
+        assert_ne!(px(&frame, 10, (41. * zoom) as u32), RED);
+        assert_eq!(v.hit_test(84., 50.).unwrap().id.as_deref(), Some("buy"));
+        assert_ne!(v.hit_test(155., 50.).unwrap().id.as_deref(), Some("buy"));
+    }
+}
