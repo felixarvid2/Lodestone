@@ -55,6 +55,8 @@ mod mock;
 mod names;
 mod origin;
 pub mod policy;
+#[cfg(feature = "http-client")]
+mod reach;
 pub mod redirect;
 pub mod referrer;
 mod request;
