@@ -221,6 +221,26 @@ per page (`--dwell`). With at least one second of dwell, a key also checks
 that the page's periodic timer has changed the DOM. These observations
 cannot establish responsiveness between actions or replace the live tests.
 
+### Native Wayland verification
+
+Run the following as a non-root Linux user with Sway (including swaymsg),
+wtype and wl-clipboard on PATH. The test creates a private headless seat
+with Xwayland disabled, its own runtime directory and clipboard. No desktop
+session needs to be running.
+
+```sh
+python3 shell/tests/isolated_wayland.py target/release/lode-shell
+python3 shell/tests/isolated_wayland.py target/release/lode-shell --cpu
+```
+
+The test drives the location dialog, two loopback origins, back and
+forward, reload, zoom, both find directions and a second tab. A separate
+local document checks a native paste event and Unicode copy. Sway moves
+focus between the page and the open find window. The first run allows
+normal CPU fallback. Check both `isolated GPU` lines and any fallback
+messages in the log before recording GPU coverage. The second run forces
+CPU presentation. These checks cover behavior, not display timing.
+
 ## Clipboard in isolated windows
 
 In a focused Linux page, Ctrl+C and Ctrl+V copy and paste plain UTF-8
