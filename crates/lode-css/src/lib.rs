@@ -3721,6 +3721,8 @@ pub struct ComputedStyle {
     pub font_kerning: FontKerning,
     /// Inherited. `font-optical-sizing`: with `auto`, an `opsz` axis follows the used size.
     pub font_optical_sizing: FontOpticalSizing,
+    /// Preferred face width as a percentage of normal.
+    pub font_stretch: f32,
     /// Inherited. `font-variation-settings`: explicit variation axis values, at most
     /// [`MAX_FONT_VARIATIONS`] entries.
     pub font_variation_settings: Vec<FontVariationSetting>,
@@ -4383,6 +4385,7 @@ impl Default for ComputedStyle {
             font_variant_emoji: FontVariantEmoji::Normal,
             font_feature_settings: Vec::new(),
             font_kerning: FontKerning::Auto,
+            font_stretch: 100.,
             font_optical_sizing: FontOpticalSizing::Auto,
             font_variation_settings: Vec::new(),
             font_size_adjust: FontSizeAdjust::None,
@@ -4878,6 +4881,7 @@ impl ComputedStyle {
             font_variant_emoji: parent.font_variant_emoji,
             font_feature_settings: parent.font_feature_settings.clone(),
             font_kerning: parent.font_kerning,
+            font_stretch: parent.font_stretch,
             font_optical_sizing: parent.font_optical_sizing,
             font_variation_settings: parent.font_variation_settings.clone(),
             font_size_adjust: parent.font_size_adjust,
@@ -5628,6 +5632,7 @@ impl StyledDocument {
                     s.font_feature_settings = fl.font_feature_settings.clone()
                 }
                 Prop::FontKerning => s.font_kerning = fl.font_kerning,
+                Prop::FontStretch => s.font_stretch = fl.font_stretch,
                 Prop::FontOpticalSizing => s.font_optical_sizing = fl.font_optical_sizing,
                 Prop::FontVariationSettings => {
                     s.font_variation_settings = fl.font_variation_settings.clone()

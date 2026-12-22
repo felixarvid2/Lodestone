@@ -2981,6 +2981,11 @@ fn compute_element_into(
         Act::Value(Value::FontKerning(v)) => *v,
         Act::Value(_) => parent.font_kerning,
     };
+    s.font_stretch = match act(cascaded, Prop::FontStretch) {
+        Act::Initial => 100.,
+        Act::Value(Value::Number(v)) => *v,
+        _ => parent.font_stretch,
+    };
     s.font_optical_sizing = match act(cascaded, Prop::FontOpticalSizing) {
         Act::Inherit => parent.font_optical_sizing,
         Act::Initial => FontOpticalSizing::Auto,
@@ -4714,7 +4719,7 @@ fn content_cost(i: &crate::ContentItem) -> usize {
 /// The properties that apply to `::marker` (CSS Pseudo-Elements 4 §4.4, CSS Lists 3 §3.1) among
 /// the supported ones. `direction` and `unicode-bidi` are not supported properties. Custom
 /// properties always apply.
-const MARKER_PROPS: [Prop; 42] = [
+const MARKER_PROPS: [Prop; 43] = [
     Prop::Display,
     Prop::Color,
     Prop::FontSize,
@@ -4730,6 +4735,7 @@ const MARKER_PROPS: [Prop; 42] = [
     Prop::FontVariantEmoji,
     Prop::FontFeatureSettings,
     Prop::FontKerning,
+    Prop::FontStretch,
     Prop::FontOpticalSizing,
     Prop::FontVariationSettings,
     Prop::FontSizeAdjust,
@@ -4776,7 +4782,7 @@ fn restrict_marker_display(pc: &mut Cascaded) {
 /// `text-decoration`, `text-decoration-skip-ink`, `text-shadow`, `vertical-align`,
 /// `text-transform`, `line-height`, `letter-spacing`, `word-spacing`, `initial-letter` and
 /// `float` (CSS Pseudo-Elements 4 §2.2; a floated letter becomes a block-level float).
-pub(crate) const FIRST_LETTER_PROPS: [Prop; 69] = [
+pub(crate) const FIRST_LETTER_PROPS: [Prop; 70] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -4789,6 +4795,7 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 69] = [
     Prop::FontVariantEmoji,
     Prop::FontFeatureSettings,
     Prop::FontKerning,
+    Prop::FontStretch,
     Prop::FontOpticalSizing,
     Prop::FontVariationSettings,
     Prop::FontSizeAdjust,
@@ -4851,7 +4858,7 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 69] = [
 /// The properties that apply to `::placeholder` (CSS Pseudo-Elements 4 §3.4) among the supported
 /// ones: `color`, the font properties and `opacity`. Browsers also accept some other text and
 /// background properties; those are ignored here. Custom properties always apply.
-const PLACEHOLDER_PROPS: [Prop; 21] = [
+const PLACEHOLDER_PROPS: [Prop; 22] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -4864,6 +4871,7 @@ const PLACEHOLDER_PROPS: [Prop; 21] = [
     Prop::FontVariantEmoji,
     Prop::FontFeatureSettings,
     Prop::FontKerning,
+    Prop::FontStretch,
     Prop::FontOpticalSizing,
     Prop::FontVariationSettings,
     Prop::FontSizeAdjust,
@@ -4881,7 +4889,7 @@ const PLACEHOLDER_PROPS: [Prop; 21] = [
 /// `line-height` and `text-shadow`. The
 /// other background properties and `vertical-align` are not supported on the first line
 /// (the first-line wrapper paints a background colour only), so they are ignored there.
-pub(crate) const FIRST_LINE_PROPS: [Prop; 32] = [
+pub(crate) const FIRST_LINE_PROPS: [Prop; 33] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -4894,6 +4902,7 @@ pub(crate) const FIRST_LINE_PROPS: [Prop; 32] = [
     Prop::FontVariantEmoji,
     Prop::FontFeatureSettings,
     Prop::FontKerning,
+    Prop::FontStretch,
     Prop::FontOpticalSizing,
     Prop::FontVariationSettings,
     Prop::FontSizeAdjust,

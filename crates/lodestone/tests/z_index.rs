@@ -283,3 +283,21 @@ fn grid_order_with_z_index() {
     let f = grid_pair("order:2;z-index:1", "order:1;z-index:2");
     assert_eq!(px(&f, 30, 30), BLUE);
 }
+
+#[test]
+fn flow_outline_paints_last_in_its_own_stacking_context() {
+    let scene = |outer: &str| {
+        render(
+            &format!(
+                "<style>body{{margin:0}}section{{{outer}}}div{{width:30px;height:30px;outline:5px solid red}}aside{{position:absolute;left:25px;top:0;width:20px;height:30px;background:blue;z-index:1}}</style><section><div></div></section><aside></aside>"
+            ),
+            60,
+            60,
+        )
+    };
+    let f = scene("");
+    assert_eq!(px(&f, 32, 12), RED);
+    assert_eq!(px(&f, 28, 12), BLUE);
+    assert_eq!(px(&scene("position:relative;z-index:0"), 32, 12), BLUE);
+    assert_eq!(px(&scene("overflow:hidden;width:30px"), 32, 12), BLUE);
+}
