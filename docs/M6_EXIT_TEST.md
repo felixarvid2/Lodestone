@@ -187,6 +187,12 @@ checked on the tested commit.
   again yet. Of the missing features the corpus reported, non-`blob:` workers and `WebAssembly`
   are left.
 
+- 2026-12-22, evening: gate 2, load time. The scripts and style sheets of a page are requested
+  together before it is parsed, where every blocking script waited for the one before it, and the
+  sandbox no longer fetches style sheets and frames one at a time. Skatteverket (048) waited 1.6 s
+  for its scripts, before about 9 s, and was done after 7.9 and 11.2 s, before 15.5 and 16.6 s.
+  Most of eleven other sites changed by less than the noise between runs. Scripts now see the
+  `<link>` sheets before them.
 - 2026-12-22, noon: gate 2, the sandbox makes the page's own requests in parallel too, where it
   made one at a time ([the design](design/RENDERER_ISOLATION.md)). 30 images of 100 ms load in
   1.2 s, before in 4.4 s, against 1.0 s in one process. In sandboxed development runs of the 50

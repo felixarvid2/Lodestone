@@ -56,10 +56,9 @@
 //! # While the page parses
 //!
 //! A script that runs during parsing has no page yet. [`ParseHost`] answers from a styled and
-//! laid-out copy of the **partial document**: the user-agent sheet plus the inline `<style>`
-//! elements seen so far (not external stylesheets, not images: an `<img>` has no size, and a
-//! `<link>`ed sheet does not apply) at the view's viewport, with the page's fonts but no web
-//! fonts. The result is cached until the tree changes. Each recomputation lays out the whole
+//! laid-out copy of the **partial document**: the user-agent sheet plus the `<style>` and `<link>`
+//! sheets seen so far (see the `preload` module; not images: an `<img>` has no size) at the view's
+//! viewport, with the page's fonts but no web fonts. The result is cached until the tree changes. Each recomputation lays out the whole
 //! partial document, so they are capped: [`MAX_PARSE_LAYOUTS`] per page and
 //! [`MAX_PARSE_LAYOUT_NODES`] nodes laid out in all; one more throws `QuotaExceededError`.
 
@@ -1224,6 +1223,10 @@ pub(crate) struct ParseHost {
     layouts: usize,
     nodes: usize,
     cache: Option<(StyledDocument, LayoutTree)>,
+    /// With the `<link>` sheets; `None` in tests.
+    sheets: Option<Rc<RefCell<crate::preload::ParseSheets>>>,
+    /// Text blocks that a later layout can use again.
+    blocks: lode_layout::LayoutCache,
 }
 
 impl ParseHost {
@@ -1233,8 +1236,11 @@ impl ParseHost {
         environment: lode_css::Environment,
         header_csp: Csp,
         scroll: Rc<RefCell<ScrollState>>,
+        sheets: Option<Rc<RefCell<crate::preload::ParseSheets>>>,
     ) -> Self {
         ParseHost {
+            sheets,
+            blocks: lode_layout::LayoutCache::with_block_reuse(),
             faces: vec![],
             scroll,
             fonts,
@@ -1253,7 +1259,8 @@ impl ParseHost {
         // query know whether anything changed since (a changed tree is logged, the log is
         // capped). The log is emptied again when the page is built.
         doc.enable_mutation_log();
-        if self.cache.is_some() && !doc.has_pending_mutations() {
+        let arrived = (self.sheets.as_ref()).is_some_and(|s| s.borrow_mut().arrived());
+        if self.cache.is_some() && !doc.has_pending_mutations() && !arrived {
             return Ok(());
         }
         let _ = doc.take_mutations();
@@ -1268,17 +1275,26 @@ impl ParseHost {
         }
         self.layouts += 1;
         self.nodes += live;
-        // The inline `<style>` elements so far, as the page's CSP so far allows them.
+        // The sheets so far, as the page's CSP so far allows them.
         let csp = crate::csp::csp_so_far(doc, &self.header_csp);
         crate::csp::apply_to_document(&csp, doc);
-        let mut author = lode_css::author_stylesheets_gated(
-            doc,
-            None,
-            |_| Vec::new(),
-            |_| Vec::new(),
-            |n| crate::csp::style_element_allowed(&csp, doc, n),
-        );
-        crate::stylesheets::append_constructed(&mut author, doc, &csp, None);
+        let shared = self.sheets.clone();
+        let mut shared = shared.as_ref().map(|s| s.borrow_mut());
+        let mut inline;
+        let author = match shared.as_mut().and_then(|s| s.collect(doc, &csp)) {
+            Some(author) => author,
+            None => {
+                inline = lode_css::author_stylesheets_gated(
+                    doc,
+                    None,
+                    |_| Vec::new(),
+                    |_| Vec::new(),
+                    |n| crate::csp::style_element_allowed(&csp, doc, n),
+                );
+                crate::stylesheets::append_constructed(&mut inline, doc, &csp, None);
+                &inline[..]
+            }
+        };
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
         let (styles, layout, _, _) = crate::style_and_layout(
@@ -1289,10 +1305,7 @@ impl ParseHost {
             self.environment,
             self.viewport.css_size(),
             None,
-            (
-                &lode_layout::LayoutCache::new(),
-                &lode_layout::ImageMap::new(),
-            ),
+            (&self.blocks, &lode_layout::ImageMap::new()),
         );
         self.faces = author
             .iter()

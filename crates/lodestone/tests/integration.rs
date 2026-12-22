@@ -267,6 +267,8 @@ mod paint_order;
 mod pixel_snapping;
 #[path = "pointer.rs"]
 mod pointer;
+#[path = "preload_scan.rs"]
+mod preload_scan;
 #[path = "property_rule.rs"]
 mod property_rule;
 #[path = "pump_mutation.rs"]

@@ -3561,3 +3561,11 @@ reporting / security advisories). There is no bug bounty.
   `MAX_PARSE_LAYOUTS` (64) times per parse (cached while the document is unchanged), each at most
   `MAX_PARSE_LAYOUT_NODES` (4 000 000) nodes; then `QuotaExceededError`. The layout host is
   filled only during a run and removed when the parse ends; outside a run the queries throw.
+- Reading ahead (`crates/lodestone/src/preload.rs`): the source of a page with scripts, up to
+  8 MiB, is parsed once more without running anything, and at most 64 classic scripts and its style
+  sheets are requested before the parser gets to them. The requests pass the same checks (schemes,
+  mixed content, the embedder's policy, every redirect hop), under the Content Security Policy of
+  the header and every `<meta>` in the source, so never a laxer one. The answers are used only by
+  an element whose URL, mode, credentials, nonce, integrity and referrer policy are the same; a
+  refusal is not reported before the element asks. A page can cause requests that its scripts
+  would have prevented, as in other browsers.

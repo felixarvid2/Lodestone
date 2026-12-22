@@ -84,6 +84,7 @@ mod inner_text;
 mod interaction;
 mod keyboard;
 mod pointer;
+mod preload;
 mod smooth;
 mod touch;
 pub use script::ScriptLimits;
@@ -113,6 +114,7 @@ pub use lode_js::dom::permissions::{
     Decision as WebDecision, GamepadSnapshot, PickedFile, Request as WebRequest, SpeechVoice,
 };
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fmt;
 use std::marker::PhantomData;
@@ -313,6 +315,7 @@ impl Engine {
             scroll_y: 0.0,
             events: VecDeque::new(),
             load_mode: LoadMode::default(),
+            subresource_mode: LoadMode::default(),
             pending: Vec::new(),
             next_navigation: 1,
             net: NetState::new(Arc::clone(&self.pool), fetcher, policy),
@@ -1924,6 +1927,7 @@ pub struct View {
     scroll_y: f32,
     events: VecDeque<ViewEvent>,
     load_mode: LoadMode,
+    subresource_mode: LoadMode,
     /// Navigations requested and not run yet, oldest first.
     pending: Vec<PendingNavigation>,
     next_navigation: u64,
@@ -2093,9 +2097,19 @@ impl View {
         }
     }
 
-    /// Sets when queued navigations run (default [`LoadMode::Immediate`]).
+    /// Sets when queued navigations run (default [`LoadMode::Immediate`]), and the mode of
+    /// [`View::set_subresource_mode`] with it.
     pub fn set_load_mode(&mut self, mode: LoadMode) {
         self.load_mode = mode;
+        self.subresource_mode = mode;
+    }
+
+    /// Sets how the style sheets and frames of a document are fetched, apart from when the
+    /// document itself is: one after the other before the load returns
+    /// ([`LoadMode::Immediate`]), or together on the worker pool, for [`View::pump`] to apply
+    /// ([`LoadMode::Deferred`]).
+    pub fn set_subresource_mode(&mut self, mode: LoadMode) {
+        self.subresource_mode = mode;
     }
 
     pub fn load_mode(&self) -> LoadMode {
@@ -3579,6 +3593,9 @@ impl View {
             while self.net.try_recv_sheet().is_some() {}
             return;
         };
+        if page.sheet_cache.receive_early() {
+            page.dirty.sheets_changed();
+        }
         let mut results = std::mem::take(&mut page.held_sheets);
         while let Some(result) = self.net.try_recv_sheet() {
             results.push(result);
@@ -4370,7 +4387,7 @@ impl View {
     /// The favicon of `page` (see the `favicon` module), under the embedder's resource policy.
     /// How `http(s)` sheets are fetched: inline in `LoadMode::Immediate`, on the pool otherwise.
     fn sheet_fetch_mode(&self) -> stylesheets::FetchMode {
-        match self.load_mode {
+        match self.subresource_mode {
             LoadMode::Immediate => stylesheets::FetchMode::Inline(stylesheets::BLOCKING_TIMEOUT),
             LoadMode::Deferred => stylesheets::FetchMode::Async,
         }
@@ -4385,6 +4402,59 @@ impl View {
                 destination: Destination::Style,
             });
         }
+    }
+
+    /// The sheets of the page at `url` while it parses. Starts the requests for
+    /// the page's classic scripts, and for its sheets when the view fetches them on the pool.
+    fn parse_sheets(
+        &self,
+        host: &mut script::ScriptHost,
+        url: &Url,
+        origin: &Origin,
+        encoding: Encoding,
+        scan: &preload::Scan,
+    ) -> Rc<RefCell<preload::ParseSheets>> {
+        let (policy, live_csp) = csp::wrap_reporting(
+            &scan.csp,
+            self.net.policy.clone(),
+            host.reports.clone(),
+            true,
+        );
+        let mut net = self.net.sheet_net();
+        net.policy = policy.clone();
+        let mode = self.sheet_fetch_mode();
+        let pooled = matches!(mode, stylesheets::FetchMode::Async);
+        let mut cache = stylesheets::SheetCache::new(url, None);
+        cache.encoding = encoding;
+        cache.blobs = (host.fetch.as_ref()).map(|f| (f.blob_store(), origin.clone()));
+        cache.events.enable();
+        if pooled {
+            cache.set_early_net(net);
+        } else {
+            cache.set_net(net);
+        }
+        let mut sheets = preload::ParseSheets {
+            cache,
+            url: url.clone(),
+            allow_file: self.engine_config.allow_file_urls,
+            fetcher: self.net.fetcher.clone(),
+            policy,
+            live_csp,
+            csp: Arc::clone(&scan.csp),
+            header_referrer: self.header_referrer_policy,
+            encoding,
+            mode,
+            left: stylesheets::BLOCKING_TIMEOUT,
+            last: None,
+        };
+        if pooled {
+            sheets.preload(scan);
+        }
+        // Scripts are fetched on the pool in every mode.
+        if let Some(loader) = &mut host.loader {
+            loader.preload(&scan.document, url, &scan.scripts, &scan.csp);
+        }
+        Rc::new(RefCell::new(sheets))
     }
 
     /// Builds the page; also returns the (HTML, CSS) diagnostic counts.
@@ -4406,6 +4476,7 @@ impl View {
         let window = script.is_some().then(|| {
             windows::WindowTree::register(&self.windows, None, (origin.clone(), url.clone()))
         });
+        let mut parse_sheets = None;
         let parsed = match script.as_mut() {
             Some(host) => {
                 host.document_status = status;
@@ -4461,6 +4532,13 @@ impl View {
                     self.next_script_position.take(),
                     self.header_referrer_policy,
                 ));
+                // The scripts and sheets that the source names are requested before the parser
+                // gets to them.
+                if let Some(scan) = preload::Scan::new(&html, &header_csp) {
+                    let sheets = self.parse_sheets(host, &url, &origin, encoding, &scan);
+                    host.parse_sheets = Some(sheets.clone());
+                    parse_sheets = Some(sheets);
+                }
                 // Scripts that read geometry while parsing get the partial document's layout.
                 host.set_parse_layout(Box::new(cssom::ParseHost::new(
                     self.fonts.clone(),
@@ -4468,6 +4546,7 @@ impl View {
                     self.environment,
                     header_csp.clone(),
                     host.initial_scroll.clone(),
+                    parse_sheets.clone(),
                 )));
                 let mut parsed = lode_html::parse_document_with_script_and_preload_hook(
                     &html,
@@ -4481,6 +4560,7 @@ impl View {
                     },
                 );
                 host.guarded(&mut parsed.document, |host, doc| host.finish(doc));
+                host.parse_sheets = None;
                 parsed
             }
             None => net::parse_source(&html, xml, &url),
@@ -4509,8 +4589,19 @@ impl View {
                 || !csp.allows_inline(lode_net::InlineStyle::Element { nonce: None })))
         .then(|| reports.clone());
         // With scripts a `<meta>` can come later: the CSP the policy checks is then swapped.
-        let (policy, live_csp) =
-            csp::wrap_reporting(&csp, self.net.policy.clone(), reports, script.is_some());
+        // The sheets requested while parsing serve the page when it is under the policy that
+        // they were requested under.
+        let early = parse_sheets
+            .and_then(|s| Rc::try_unwrap(s).ok())
+            .map(RefCell::into_inner)
+            .filter(|s| *s.csp == *csp);
+        let (early, (policy, live_csp)) = match early {
+            Some(s) => (Some(s.cache), (s.policy, s.live_csp)),
+            None => (
+                None,
+                csp::wrap_reporting(&csp, self.net.policy.clone(), reports, script.is_some()),
+            ),
+        };
         // The parser built the tree without a log; from here on every change is recorded.
         document.enable_mutation_log();
         // A script that read layout while parsing turned the log on early: what it recorded is
@@ -4522,7 +4613,14 @@ impl View {
         let started = Instant::now();
         let mut sheet_net = self.net.sheet_net();
         sheet_net.policy = policy.clone();
-        let mut sheet_cache = stylesheets::SheetCache::new(&url, Some(sheet_net));
+        let mut sheet_cache = match early {
+            Some(mut cache) => {
+                cache.set_net(sheet_net);
+                cache.receive_early();
+                cache
+            }
+            None => stylesheets::SheetCache::new(&url, Some(sheet_net)),
+        };
         sheet_cache.encoding = encoding;
         // `blob:` sheets resolve in the store of the document's script context, like images.
         sheet_cache.blobs = script
@@ -4652,7 +4750,7 @@ impl View {
             dpr: self.viewport.scale_factor,
             environment: self.environment,
             // `http(s)` frames are fetched on the pool when the embedder pumps; see `frames`.
-            net: (self.load_mode == LoadMode::Deferred && self.net.fetcher.is_some())
+            net: (self.subresource_mode == LoadMode::Deferred && self.net.fetcher.is_some())
                 .then(|| self.net.frame_net()),
             show_scrollbars: self.engine_config.show_scrollbars,
             script: (self.engine_config.scripting && !xml).then(|| crate::net::ScriptNet {
@@ -4870,7 +4968,7 @@ impl View {
             viewport: self.viewport,
             environment: self.environment,
             scroll_y: self.scroll_y,
-            load_mode: self.load_mode,
+            subresource_mode: self.subresource_mode,
             allow_file: self.engine_config.allow_file_urls,
             fetcher: self.net.fetcher.clone(),
             hover: self.pointer.hover,
@@ -4904,7 +5002,7 @@ pub(crate) struct FlushEnv {
     /// The CSS environment variables (`env()`) of the view.
     pub(crate) environment: lode_css::Environment,
     pub(crate) scroll_y: f32,
-    load_mode: LoadMode,
+    subresource_mode: LoadMode,
     allow_file: bool,
     fetcher: Option<Arc<dyn Fetcher>>,
     hover: Option<lode_dom::NodeId>,
@@ -5053,7 +5151,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     let mut blocked = Vec::new();
     let sheets_dirty = page.dirty.sheets_dirty();
     if sheets_dirty {
-        let sheet_mode = match env.load_mode {
+        let sheet_mode = match env.subresource_mode {
             LoadMode::Immediate => stylesheets::FetchMode::Inline(stylesheets::BLOCKING_TIMEOUT),
             LoadMode::Deferred => stylesheets::FetchMode::Async,
         };

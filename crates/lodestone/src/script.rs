@@ -300,6 +300,8 @@ pub(crate) struct ScriptHost {
     /// The page lease for geometry and computed style (see the `cssom` module): empty between
     /// runs; during the parse it holds the partial document's layout host.
     layout: LayoutSlot,
+    /// The style sheets while the page parses: a script waits for those before it.
+    pub(crate) parse_sheets: Option<Rc<RefCell<crate::preload::ParseSheets>>>,
     pub(crate) initial_scroll: Rc<RefCell<crate::cssom::ScrollState>>,
     pub(crate) reported_scroll: crate::cssom::ScrollState,
     /// The `Content-Security-Policy` header policies; `<meta>` ones are added per script.
@@ -442,6 +444,11 @@ pub(crate) fn classify(doc: &Document, script: NodeId) -> Kind {
     Kind::Inline(text())
 }
 
+/// Whether `id` is a classic script with a `src`, which runs when it has arrived.
+pub(crate) fn is_external_classic(doc: &Document, id: NodeId) -> bool {
+    classify(doc, id) == Kind::External
+}
+
 /// Whether any element of `doc` has an event handler content attribute (`onclick`, ...).
 fn has_handler_attribute(doc: &Document) -> bool {
     doc.descendants(doc.root()).any(|n| {
@@ -489,6 +496,7 @@ impl ScriptHost {
             fullscreen: true,
             painted: [false; 2],
             timing: crate::script_loop::Timing::default(),
+            parse_sheets: None,
             initial_scroll: Default::default(),
             reported_scroll: Default::default(),
             layout: Rc::new(RefCell::new(None)),
@@ -1398,6 +1406,7 @@ impl ScriptHost {
         filename: &str,
         task: impl FnOnce(&mut EventLoop) -> Result<TaskReport, QueueError>,
     ) {
+        self.wait_for_sheets(doc);
         let base = self.document_urls(doc).map(|(_, base)| base);
         let cell = self.cell.clone();
         let eval = self.observed_csp.allows_eval();
@@ -1437,6 +1446,13 @@ impl ScriptHost {
             });
         }
         self.check_budget();
+    }
+
+    /// While the page parses: the sheets before the parser's place come first.
+    fn wait_for_sheets(&self, doc: &Document) {
+        if let Some(sheets) = &self.parse_sheets {
+            sheets.borrow_mut().wait(doc);
+        }
     }
 
     /// Reports the error of a task. A loop-limit or deadline runaway, a microtask cap and a
@@ -1602,6 +1618,7 @@ impl ScriptHost {
         }
         if self.el.as_ref().is_some_and(|el| !el.is_poisoned()) {
             // Listeners can still read the partial document's layout (the parse host).
+            self.wait_for_sheets(doc);
             let event = HostEvent::new("DOMContentLoaded", true, false);
             let root = doc.root();
             self.dispatch(doc, HostTarget::Node(root), &event);
@@ -1609,6 +1626,9 @@ impl ScriptHost {
         self.schedule_inserted(doc);
         // The parse is over: its layout host (the partial document's) goes.
         *self.layout.borrow_mut() = None;
+        if let Some(loader) = &mut self.loader {
+            loader.end_preload();
+        }
         let cell = self.cell.clone();
         let Some(el) = self.el.as_mut() else { return };
         if el.is_poisoned() {

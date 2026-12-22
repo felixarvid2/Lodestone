@@ -45,6 +45,9 @@
 //!   that has not been started when the budget is gone is fetched asynchronously instead (it
 //!   restyles the page when it arrives); one that times out mid-fetch fails.
 //!
+//! The sheets that the source of a page with scripts names are requested before it is parsed, see
+//! the `preload` module.
+//!
 //! A `<link>` inserted, or whose `href` changed, after the load follows the same mode.
 //! Sheets are collected again on every restyle that follows a `<link>` or `<style>` change or
 //! an arrival (each collection parses every sheet again: bounded by [`MAX_SHEETS_PER_PAGE`] and
@@ -79,7 +82,7 @@ use std::hash::{Hash, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use crate::referrer::NavReferrer;
@@ -281,6 +284,11 @@ pub(crate) struct SheetCache {
     pub(crate) events: SheetEvents,
     /// The part of `pending` that only a `<link rel=preload>` asked for so far.
     preload_only: HashSet<Key>,
+    /// Where the results of the fetches arrive that began before the page was built (see the
+    /// `preload` module); `None` once they all have.
+    early: Option<Receiver<SheetResult>>,
+    /// How many sheets have arrived or failed.
+    pub(crate) arrivals: usize,
 }
 
 impl std::fmt::Debug for SheetCache {
@@ -322,7 +330,71 @@ impl SheetCache {
             blob_uses: HashMap::new(),
             events: SheetEvents::default(),
             preload_only: HashSet::new(),
+            early: None,
+            arrivals: 0,
         }
+    }
+
+    /// Lets the cache of a document that is not parsed yet fetch on the pool, with a way of its
+    /// own for the results: [`SheetCache::receive_early`] takes them.
+    pub(crate) fn set_early_net(&mut self, mut net: SheetNet) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        net.tx = tx;
+        self.net = Some(net);
+        self.early = Some(rx);
+    }
+
+    /// Applies what arrived for fetches begun before the page was built. Returns whether the
+    /// sheets must be collected again.
+    pub(crate) fn receive_early(&mut self) -> bool {
+        let mut changed = false;
+        while let Some(rx) = &self.early {
+            match rx.try_recv() {
+                Ok(result) => changed |= self.apply(result),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => self.early = None,
+            }
+        }
+        changed
+    }
+
+    /// Gives back what a collection said was blocked, for the next one to report.
+    pub(crate) fn keep_blocked(&mut self, urls: Vec<Url>) {
+        self.blocked.extend(urls);
+    }
+
+    /// Waits until the `<link>` sheets of `document` have arrived or failed, at most for `most`.
+    /// Returns the time it took.
+    pub(crate) fn wait_for_links(
+        &mut self,
+        document: &Document,
+        base: &Url,
+        most: Duration,
+    ) -> Duration {
+        self.receive_early();
+        if self.pending_applied() == 0 || self.early.is_none() {
+            return Duration::ZERO;
+        }
+        let links: Vec<Key> = document
+            .descendants(document.root())
+            .filter_map(|n| document.element(n))
+            .filter(|el| el.name == "link" && el.attr("disabled").is_none())
+            .filter_map(|el| link_key(el, base))
+            .collect();
+        let start = Instant::now();
+        while links.iter().any(|key| self.pending.contains(key)) {
+            let left = most.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                break;
+            }
+            // A full pool is asked again now and then.
+            self.retry_refused(Instant::now());
+            let Some(rx) = &self.early else { break };
+            if let Ok(result) = rx.recv_timeout(left.min(Duration::from_millis(20))) {
+                self.apply(result);
+            }
+        }
+        start.elapsed()
     }
 
     /// The live entry of a `blob:` URL in the document's own store, for the document's origin.
@@ -393,6 +465,7 @@ impl SheetCache {
             return false;
         }
         self.in_flight = self.in_flight.saturating_sub(1);
+        self.arrivals += 1;
         let fetched = match result.outcome {
             // The workers ran in parallel, so the page budget is checked here.
             SheetOutcome::Bytes(bytes, final_url, clean, transport, timing)
@@ -580,19 +653,7 @@ pub(crate) fn author_sheets(
         FetchMode::Inline(timeout) => Some(Instant::now() + timeout),
         FetchMode::Async => None,
     };
-    let loader = Loader {
-        services,
-        cache,
-        deadline,
-        stats: StylesheetStats::default(),
-        pending_uses: 0,
-        link_text: None,
-        visited: HashSet::new(),
-        holder: None,
-        blob_seen: HashMap::new(),
-        seen: Vec::new(),
-        preloads: Vec::new(),
-    };
+    let loader = Loader::new(services, cache, deadline);
     let base = services.base_url;
     // The loader is used by both callbacks, one after the other, never at the same time.
     let loader = std::cell::RefCell::new(loader);
@@ -633,6 +694,29 @@ pub(crate) fn author_sheets(
         stats: loader.stats,
         newly_blocked: std::mem::take(&mut loader.cache.blocked),
     }
+}
+
+/// Starts the fetches of the `<link>` sheets (and sheet preloads) in `document`, a scan of the
+/// source of the document that `cache` is for.
+pub(crate) fn preload_links(
+    document: &Document,
+    links: &[NodeId],
+    services: &SheetServices<'_>,
+    cache: &mut SheetCache,
+) {
+    let mut loader = Loader::new(services, cache, None);
+    for &node in links {
+        let Some(el) = document.element(node) else {
+            continue;
+        };
+        let key = link_key(el, services.base_url).or_else(|| preload_key(el, services.base_url));
+        if key.is_some_and(|(url, _)| matches!(url.scheme(), "http" | "https")) {
+            loader.link(document, node);
+        }
+    }
+    loader.preload();
+    // The elements of the document itself are other ones.
+    cache.overrides.clear();
 }
 
 /// The place of a shadow root's first adopted sheet, after every `<style>` and `<link>`.
@@ -1028,6 +1112,28 @@ impl SheetCache {
         match self.results.get(&(url.clone(), cors))? {
             Fetched::Text(sheet) => Some(sheet.clone()),
             _ => None,
+        }
+    }
+}
+
+impl<'a, 'b> Loader<'a, 'b> {
+    fn new(
+        services: &'a SheetServices<'a>,
+        cache: &'b mut SheetCache,
+        deadline: Option<Instant>,
+    ) -> Self {
+        Loader {
+            services,
+            cache,
+            deadline,
+            stats: StylesheetStats::default(),
+            pending_uses: 0,
+            link_text: None,
+            visited: HashSet::new(),
+            holder: None,
+            blob_seen: HashMap::new(),
+            seen: Vec::new(),
+            preloads: Vec::new(),
         }
     }
 }
