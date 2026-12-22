@@ -256,7 +256,7 @@
     function move(node,focus,preventScroll) {
         const result = changeFocus(node,focus);
         if (!result) return;
-        const old = result[0], next = focus ? node : null;
+        const old = result[0], next = result[2];
         if (old) {
             if (result[1]) dispatch(old,new E("change",{__proto__:null,bubbles:true}));
             dispatch(old,new F("blur",{__proto__:null,relatedTarget:next}));

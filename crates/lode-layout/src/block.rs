@@ -1425,7 +1425,7 @@ impl AnchorIndex {
             {
                 return Ok(Some(n));
             }
-            cur = doc.node(n).parent();
+            cur = doc.flat_parent(n);
         }
         Ok(None)
     }
@@ -1439,7 +1439,7 @@ impl AnchorIndex {
         budget: &Cell<usize>,
     ) -> bool {
         let mut cur = if strict {
-            doc.node(node).parent()
+            doc.flat_parent(node)
         } else {
             Some(node)
         };
@@ -1453,7 +1453,7 @@ impl AnchorIndex {
             }
             steps += 1;
             budget.set(budget.get().saturating_sub(1));
-            cur = doc.node(n).parent();
+            cur = doc.flat_parent(n);
         }
         false
     }
@@ -1485,7 +1485,7 @@ impl AnchorIndex {
             Ok(None) => {}
         }
         // The positioned element's nearest scope must contain the anchor.
-        let parent = pos_node.and_then(|pn| doc.node(pn).parent());
+        let parent = pos_node.and_then(|pn| doc.flat_parent(pn));
         match Self::scoping_ancestor(parent, name, doc, styles, budget) {
             Err(()) => false,
             Ok(Some(s)) => Self::within(e.node, s, false, doc, budget),
@@ -1524,7 +1524,7 @@ impl AnchorIndex {
                 }
                 steps += 1;
                 budget.set(budget.get().saturating_sub(1));
-                cur = doc.node(n).parent();
+                cur = doc.flat_parent(n);
             }
         }
         let mut cur = Some(e.anc);
@@ -1565,7 +1565,7 @@ impl AnchorIndex {
         budget: &Cell<usize>,
     ) -> Option<Rect> {
         if let Some(pn) = pos_node {
-            let mut cur = doc.node(pn).parent();
+            let mut cur = doc.flat_parent(pn);
             let mut steps = 0;
             while let Some(n) = cur {
                 if steps >= MAX_ANCHOR_DOM || budget.get() == 0 {
@@ -1581,7 +1581,7 @@ impl AnchorIndex {
                         return Some(e.rect);
                     }
                 }
-                cur = doc.node(n).parent();
+                cur = doc.flat_parent(n);
             }
         }
         let mut best: Option<(u32, Rect)> = None;

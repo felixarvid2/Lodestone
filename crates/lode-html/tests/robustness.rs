@@ -503,7 +503,10 @@ fn templates_at_the_stack_cap_stay_bounded() {
 
 #[test]
 fn noscript_is_raw_text_when_scripting_is_enabled() {
-    let on = ParserOptions { scripting: true };
+    let on = ParserOptions {
+        scripting: true,
+        ..Default::default()
+    };
     // In head and in body: the markup inside `noscript` is text, not elements.
     assert_eq!(
         serialize_html5lib(&parse_with_options("<noscript><b>x</b></noscript>", on)),
@@ -532,7 +535,10 @@ fn noscript_is_raw_text_when_scripting_is_enabled() {
 
 #[test]
 fn noscript_raw_text_is_bounded() {
-    let on = ParserOptions { scripting: true };
+    let on = ParserOptions {
+        scripting: true,
+        ..Default::default()
+    };
     // A long unterminated run is one text node: its markup creates no elements.
     let d = parse_with_options(&format!("<noscript>{}", "<b>".repeat(100_000)), on);
     assert_eq!(d.elements_by_tag_name(d.root(), "b").count(), 0);
@@ -577,7 +583,10 @@ fn live_fragment_context_keeps_foreign_integration_points() {
     let doc = parse(
         "<math><annotation-xml encoding='TEXT/HTML'></annotation-xml></math><svg><title/></svg>",
     );
-    let options = ParserOptions { scripting: true };
+    let options = ParserOptions {
+        scripting: true,
+        ..Default::default()
+    };
     let mut count = 0;
     for id in doc
         .descendants(doc.root())
@@ -805,7 +814,10 @@ fn fragment_null_characters() {
 #[test]
 fn fragment_scripting_option() {
     // `noscript` is raw text only when scripting is enabled.
-    let on = ParserOptions { scripting: true };
+    let on = ParserOptions {
+        scripting: true,
+        ..Default::default()
+    };
     let raw = serialize_html5lib_fragment(
         &parse_fragment_with_options("noscript", "<b>x</b>", on).document,
     );

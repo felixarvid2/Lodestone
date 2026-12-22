@@ -68,7 +68,7 @@ impl View {
                     pan = false;
                     break;
                 }
-                cursor = page.document.node(n).parent();
+                cursor = page.document.flat_parent(n);
             }
             let Some(pointer) = (2..=17).find(|p| self.touches.0.iter().all(|c| c.pointer != *p))
             else {

@@ -2263,9 +2263,9 @@ impl FrameSet {
         let doc = &self.frame_at(path)?.document;
         doc.get(a)?;
         doc.get(b)?;
-        let chain: Vec<NodeId> = std::iter::once(a).chain(doc.ancestors(a)).collect();
+        let chain: Vec<NodeId> = std::iter::once(a).chain(doc.flat_ancestors(a)).collect();
         std::iter::once(b)
-            .chain(doc.ancestors(b))
+            .chain(doc.flat_ancestors(b))
             .find(|n| chain.contains(n))
     }
 
@@ -3938,7 +3938,7 @@ impl FrameDoc {
     /// Records this frame's Tab stops, at the position of the `<iframe>` that holds it.
     fn tab_candidates(&self, out: &mut Vec<(Vec<NodeId>, NodeId, i32)>, path: &mut Vec<NodeId>) {
         let doc = &self.document;
-        for n in doc.descendants(doc.root()) {
+        for n in doc.flat_descendants(doc.root()) {
             crate::keyboard::tab_candidate(
                 doc,
                 &self.styles,
@@ -4023,7 +4023,10 @@ impl FrameDoc {
                 cx.scripted += 1;
                 lode_html::parse_document_with_script_and_preload_hook(
                     &loaded.html,
-                    lode_html::ParserOptions { scripting: true },
+                    lode_html::ParserOptions {
+                        scripting: true,
+                        ..Default::default()
+                    },
                     &mut |_, node, start| parsed_scripts.push((node, start)),
                 )
                 .document
@@ -4348,7 +4351,7 @@ impl FrameDoc {
         let doc = &self.document;
         let mut out = Vec::new();
         let mut cur = if strict {
-            doc.node(node).parent()
+            doc.flat_parent(node)
         } else {
             Some(node)
         };
@@ -4356,7 +4359,7 @@ impl FrameDoc {
             if self.scrollers.contains_key(&n) {
                 out.push(n);
             }
-            cur = doc.node(n).parent();
+            cur = doc.flat_parent(n);
         }
         out
     }
@@ -4865,7 +4868,7 @@ impl FrameDoc {
                         || self
                             .scrollers
                             .keys()
-                            .any(|&c| self.document.ancestors(c).any(|a| a == st.node))
+                            .any(|&c| self.document.flat_ancestors(c).any(|a| a == st.node))
                 })
                 .map(|st| st.node)
                 .collect()
@@ -4910,8 +4913,9 @@ impl FrameDoc {
                     .iter()
                     .any(|l| l.attachment == lode_css::BackgroundAttachment::Local)
             });
-            let focused = focus
-                .is_some_and(|f| f == c.node || self.document.ancestors(f).any(|a| a == c.node));
+            let focused = focus.is_some_and(|f| {
+                f == c.node || self.document.flat_ancestors(f).any(|a| a == c.node)
+            });
             if local || focused || !c.max_x().is_finite() || !c.max_y().is_finite() {
                 return None;
             }
@@ -4920,7 +4924,7 @@ impl FrameDoc {
                 .frames
                 .nodes()
                 .chain(sticky.iter().copied())
-                .any(|f| self.document.ancestors(f).any(|a| a == c.node))
+                .any(|f| self.document.flat_ancestors(f).any(|a| a == c.node))
             {
                 return None;
             }
@@ -5126,7 +5130,7 @@ impl FrameDoc {
                 if self.document.element(n).is_some() {
                     return self.container_chain(n, false);
                 }
-                node = self.document.node(n).parent();
+                node = self.document.flat_parent(n);
             }
             Vec::new()
         });
@@ -5163,7 +5167,7 @@ impl FrameDoc {
                 break;
             }
             text = true;
-            node = doc.node(n).parent();
+            node = doc.flat_parent(n);
         }
         let node = match node {
             Some(n) => n,
@@ -5204,7 +5208,7 @@ impl FrameDoc {
                     .filter(|u| matches!(u.scheme(), "http" | "https" | "file" | "blob"))
                     .map(|u| (n, u));
             }
-            cur = doc.node(n).parent();
+            cur = doc.flat_parent(n);
         }
         None
     }
@@ -5388,7 +5392,7 @@ impl FrameDoc {
             if doc.element(n).is_some() {
                 return Some((n, (r.point.x - r.rect.x, r.point.y - r.rect.y)));
             }
-            node = doc.node(n).parent();
+            node = doc.flat_parent(n);
         }
         None
     }
@@ -5434,7 +5438,7 @@ impl Page {
     fn tab_candidates(&self, out: &mut Vec<(Vec<NodeId>, NodeId, i32)>) {
         let doc = &self.document;
         let mut path = Vec::new();
-        for n in doc.descendants(doc.root()) {
+        for n in doc.flat_descendants(doc.root()) {
             crate::keyboard::tab_candidate(
                 doc,
                 &self.styles,

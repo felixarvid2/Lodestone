@@ -1097,7 +1097,7 @@ const MAX_CLICK_ANCESTORS: usize = 64;
 /// that handles clicks by focus alone (text fields, `select`), so those do not trigger a label
 /// around them.
 pub(crate) fn click_target(doc: &Document, t: NodeId) -> Option<NodeId> {
-    for n in std::iter::once(t).chain(doc.ancestors(t).take(MAX_CLICK_ANCESTORS)) {
+    for n in std::iter::once(t).chain(doc.flat_ancestors(t).take(MAX_CLICK_ANCESTORS)) {
         let Some(d) = doc.element(n) else { continue };
         if d.namespace != lode_dom::Namespace::Html {
             continue;

@@ -60,12 +60,12 @@
         return n;
     }
     const names=["elementFromPoint","elementsFromPoint"];
-    for(let i=0;i<names.length;i++){
-        const name=names[i];
-        expose(P.DocumentPrototype,name,{__proto__:null,configurable:true,writable:true,value:function(x,y){
+    for(let i=0;i<4;i++){
+        const name=names[i%2],shadow=i>1;
+        expose(shadow?P.ShadowRootPrototype:P.DocumentPrototype,name,{__proto__:null,configurable:true,writable:true,value:function(x,y){
             if(arguments.length<2)throw new P.TypeError("Expected two coordinates");
             x=coordinate(x);y=coordinate(y);
-            const result=this===P.page?hits(x,y):[];
+            const result=(shadow?P.ownerDocument(this):this)===P.page?hits(x,y,this):[];
             return name==="elementFromPoint"?(result.length?result[0]:null):result;
         }});
     }

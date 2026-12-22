@@ -1689,7 +1689,7 @@ fn timeline_for_scroller(
         if scroller == ScrollScroller::SelfScroller && n == target {
             return None;
         }
-        cur = doc.node(n).parent();
+        cur = doc.flat_parent(n);
     }
     if matches!(scroller, ScrollScroller::Nearest | ScrollScroller::Closest) {
         root
@@ -1724,7 +1724,7 @@ fn named_timeline(
         {
             return Some(s);
         }
-        cur = doc.node(n).parent();
+        cur = doc.flat_parent(n);
     }
     // The viewport root may name a scroll timeline on the root element.
     let root_el = doc.document_element()?;
@@ -1885,7 +1885,7 @@ fn named_view_timeline(
             let inset = t.insets.get(idx).copied().unwrap_or_default();
             return Some((vs, axis, inset));
         }
-        cur = doc.node(n).parent();
+        cur = doc.flat_parent(n);
     }
     None
 }

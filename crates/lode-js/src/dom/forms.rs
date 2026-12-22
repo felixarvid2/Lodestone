@@ -219,12 +219,7 @@ pub(super) fn labels(doc: &lode_dom::Document, node: NodeId) -> Vec<NodeId> {
     let id = e
         .id()
         .filter(|id| !id.is_empty() && forms::find_by_id(doc, node, id) == Some(node));
-    let root = doc
-        .ancestors(node)
-        .take(forms::MAX_ANCESTOR_STEPS)
-        .last()
-        .unwrap_or(node);
-    doc.descendants(root)
+    doc.tree_descendants(doc.tree_root(node))
         .take(forms::MAX_FORM_ID_SCAN)
         .filter(|&n| {
             let Some(label) = doc
@@ -412,44 +407,66 @@ fn reset(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::undefined())
 }
 
+/// Whether script can focus `id`.
+fn focusable(d: &lode_dom::Document, id: NodeId) -> bool {
+    let Some(e) = d.element(id) else {
+        return false;
+    };
+    let eligible = matches!(
+        e.name.as_str(),
+        "input" | "select" | "button" | "textarea" | "summary" | "dialog"
+    ) || d.edit_host(id) == Some(id)
+        || d.is_associated(id)
+        || (e.name == "a" && e.attr("href").is_some())
+        || e.attr("tabindex").is_some();
+    eligible
+        && !d.delegates_focus(id)
+        && !d.inert(id)
+        && !forms::is_disabled(d, id)
+        && d.is_inclusive_ancestor(d.root(), id)
+        && !matches!(
+            forms::input_type(e),
+            Some(InputType::Hidden | InputType::File)
+        )
+        && !d
+            .ancestors(id)
+            .chain([id])
+            .any(|n| d.element(n).is_some_and(|e| e.attr("hidden").is_some()))
+}
+
+/// Focuses the element (or the one it delegates the focus to) or blurs it: `null` when nothing
+/// changes, else what had the focus, whether that one has an edit to report as a change, and
+/// what has it now.
 fn focus(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
     let focus = args.get(1).is_some_and(JsValue::to_boolean);
     let mut d = s.doc_mut()?;
     let old = d.focus();
-    let next = focus.then_some(id);
-    if old == next || (!focus && old != Some(id)) {
+    let next = if !focus {
+        None
+    } else if d.delegates_focus(id) {
+        d.focus_delegate(id, &|n| focusable(&d, n))
+    } else {
+        Some(id).filter(|&n| old == Some(n) || focusable(&d, n))
+    };
+    if old == next
+        || (if focus {
+            next.is_none()
+        } else {
+            old != Some(id)
+        })
+    {
         return Ok(JsValue::null());
-    }
-    if focus {
-        let e = d.element(id).ok_or_else(illegal)?;
-        let eligible = matches!(
-            e.name.as_str(),
-            "input" | "select" | "button" | "textarea" | "summary" | "dialog"
-        ) || d.edit_host(id) == Some(id)
-            || d.is_associated(id)
-            || (e.name == "a" && e.attr("href").is_some())
-            || e.attr("tabindex").is_some();
-        if d.inert(id)
-            || !eligible
-            || forms::is_disabled(&d, id)
-            || !d.is_inclusive_ancestor(d.root(), id)
-            || matches!(
-                forms::input_type(e),
-                Some(InputType::Hidden | InputType::File)
-            )
-            || d.ancestors(id)
-                .chain([id])
-                .any(|n| d.element(n).is_some_and(|e| e.attr("hidden").is_some()))
-        {
-            return Ok(JsValue::null());
-        }
     }
     let change = old.is_some_and(|n| d.commit_text_edit(n));
     d.set_focus(next, false);
     drop(d);
     Ok(boa_engine::object::builtins::JsArray::from_iter(
-        [super::wrap_opt(&s, old)?, change.into()],
+        [
+            super::wrap_opt(&s, old)?,
+            change.into(),
+            super::wrap_opt(&s, next)?,
+        ],
         ctx,
     )
     .into())

@@ -31,7 +31,7 @@ use boa_engine::{
     Context, JsData, JsObject, JsResult, JsSymbol, JsValue, NativeFunction, js_string,
 };
 use boa_gc::{Finalize, Trace};
-use lode_dom::{Document, Namespace, NodeData, NodeId};
+use lode_dom::{Document, Namespace, NodeId};
 
 use super::{Builder, Shared, getter, illegal, method, type_error, wrap};
 
@@ -236,8 +236,7 @@ impl Source {
                 Box::new(
                     std::iter::successors(first, move |&n| doc.node(n).next_sibling()).filter(
                         move |&n| {
-                            !matches!(doc.data(n), NodeData::TemplateContents)
-                                && (!elements || doc.element(n).is_some())
+                            !doc.data(n).is_tree_root() && (!elements || doc.element(n).is_some())
                         },
                     ),
                 )
@@ -379,7 +378,7 @@ impl<'a> ElementsBelow<'a> {
 
     fn after(&self, cur: NodeId) -> Option<NodeId> {
         let n = self.doc.node(cur);
-        if (cur == self.root || !matches!(n.data(), NodeData::TemplateContents))
+        if (cur == self.root || !n.data().is_tree_root())
             && let Some(c) = n.first_child()
         {
             return Some(c);

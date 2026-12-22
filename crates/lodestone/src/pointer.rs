@@ -201,7 +201,7 @@ impl Page {
                 })?;
                 return Some((n, url));
             }
-            cur = doc.node(n).parent();
+            cur = doc.flat_parent(n);
         }
         None
     }

@@ -1519,7 +1519,7 @@ impl DomEditor<'_> {
     pub fn element_by_id(&self, id: &str) -> Option<NodeHandle> {
         let root = self.doc.root();
         self.doc
-            .descendants(root)
+            .tree_descendants(root)
             .find(|&n| self.doc.element(n).and_then(|e| e.id()) == Some(id))
             .map(NodeHandle::of)
     }
@@ -1533,10 +1533,15 @@ impl DomEditor<'_> {
             .collect()
     }
 
-    /// The children of `node` in order (empty for a bad handle).
+    /// The children of `node` in order (empty for a bad handle), without its shadow root.
     pub fn children(&self, node: NodeHandle) -> Vec<NodeHandle> {
         match self.id(node) {
-            Some(n) => self.doc.children(n).map(NodeHandle::of).collect(),
+            Some(n) => self
+                .doc
+                .children(n)
+                .filter(|&c| self.doc.shadow_init(c).is_none())
+                .map(NodeHandle::of)
+                .collect(),
             None => Vec::new(),
         }
     }
@@ -3157,7 +3162,7 @@ impl View {
                 break;
             }
             text = true;
-            node = doc.node(n).parent();
+            node = doc.flat_parent(n);
         }
         let node = match node {
             Some(n) => n,
@@ -4430,7 +4435,10 @@ impl View {
                 )));
                 let mut parsed = lode_html::parse_document_with_script_and_preload_hook(
                     &html,
-                    lode_html::ParserOptions { scripting: true },
+                    lode_html::ParserOptions {
+                        scripting: true,
+                        ..Default::default()
+                    },
                     &mut |doc, node, start| {
                         host.guarded(doc, |host, doc| host.script_ended(doc, node, start));
                     },

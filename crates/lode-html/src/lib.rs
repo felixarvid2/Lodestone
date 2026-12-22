@@ -120,6 +120,9 @@ pub struct ParserOptions {
     /// the contents of a `noscript` element are raw text; when not set, they
     /// are parsed as markup.
     pub scripting: bool,
+    /// `<template shadowrootmode>` stays an ordinary template instead of giving its parent a
+    /// shadow root: for markup that scripts parse with `innerHTML`, `DOMParser` and the like.
+    pub keep_shadow_templates: bool,
 }
 
 /// The result of [`parse_document`].

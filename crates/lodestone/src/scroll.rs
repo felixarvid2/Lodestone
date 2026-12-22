@@ -299,7 +299,7 @@ pub(crate) fn build_snaps(
                 });
             }
         }
-        let kids: Vec<NodeId> = document.children(n).collect();
+        let kids: Vec<NodeId> = document.flat_children(n).collect();
         stack.extend(kids.into_iter().rev().map(|c| (c, next)));
     }
     if targets.is_empty() {
@@ -724,7 +724,7 @@ impl Page {
             .map(|(node, _)| {
                 let outer = self
                     .document
-                    .ancestors(*node)
+                    .flat_ancestors(*node)
                     .filter(|a| self.scroll_layers.contains_key(a))
                     .last();
                 let node = outer
@@ -806,7 +806,7 @@ impl Page {
             .filter(|&&n| {
                 !self
                     .document
-                    .ancestors(n)
+                    .flat_ancestors(n)
                     .any(|a| self.scrollers.get(&a).is_some_and(takes_wheels))
             })
             .filter_map(|&n| Some((n, self.subframes.scroll_layer(n)?)))
@@ -858,7 +858,7 @@ impl Page {
                     && !self
                         .scrollers
                         .keys()
-                        .any(|&c| self.document.ancestors(c).any(|a| a == st.node));
+                        .any(|&c| self.document.flat_ancestors(c).any(|a| a == st.node));
                 if !movable {
                     blockers.push(st.node);
                 }
@@ -878,7 +878,7 @@ impl Page {
         }
         let mut blocked = HashSet::new();
         for n in blockers {
-            for a in self.document.ancestors(n) {
+            for a in self.document.flat_ancestors(n) {
                 if self.scrollers.contains_key(&a) && !blocked.insert(a) {
                     break;
                 }
@@ -905,7 +905,7 @@ impl Page {
             .map(|(&n, _)| n)
             .collect();
         for n in kept {
-            for a in self.document.ancestors(n) {
+            for a in self.document.flat_ancestors(n) {
                 if self.scrollers.contains_key(&a) && !blocked.insert(a) {
                     break;
                 }
@@ -959,7 +959,7 @@ impl Page {
     /// off-canvas menu reaches what is under it. Past [`MAX_HIT_WALK`] nodes, assumed so.
     fn may_be_hit(&self, node: NodeId) -> bool {
         let mut seen = 0;
-        self.document.descendants(node).any(|n| {
+        self.document.flat_descendants(node).any(|n| {
             seen += 1;
             seen > MAX_HIT_WALK
                 || self.styles.get(n).is_some_and(|s| {
@@ -972,7 +972,7 @@ impl Page {
     /// Whether `node` or an ancestor is `position: fixed`.
     pub(crate) fn in_fixed(&self, node: NodeId) -> bool {
         std::iter::once(node)
-            .chain(self.document.ancestors(node))
+            .chain(self.document.flat_ancestors(node))
             .any(|n| {
                 self.styles
                     .get(n)
@@ -988,7 +988,7 @@ impl Page {
             return None;
         }
         std::iter::once(node)
-            .chain(self.document.ancestors(node))
+            .chain(self.document.flat_ancestors(node))
             .find_map(|n| self.sticky_shifts.get(&n).copied())
     }
 
@@ -1127,7 +1127,7 @@ impl Page {
                 continue;
             };
             let mut scroller: Option<NodeId> = None;
-            let mut cur = self.document.node(subject).parent();
+            let mut cur = self.document.flat_parent(subject);
             let mut guard = 0;
             while let Some(p) = cur {
                 guard += 1;
@@ -1138,7 +1138,7 @@ impl Page {
                     scroller = Some(p);
                     break;
                 }
-                cur = self.document.node(p).parent();
+                cur = self.document.flat_parent(p);
             }
             let (px, py, pw, ph, ox, oy, rx, ry) = match scroller {
                 Some(s) => {
@@ -1235,7 +1235,7 @@ impl Page {
         let doc = &self.document;
         let mut out = Vec::new();
         let mut cur = if strict {
-            doc.node(node).parent()
+            doc.flat_parent(node)
         } else {
             Some(node)
         };
@@ -1243,7 +1243,7 @@ impl Page {
             if self.scrollers.contains_key(&n) {
                 out.push(n);
             }
-            cur = doc.node(n).parent();
+            cur = doc.flat_parent(n);
         }
         out
     }
@@ -1739,7 +1739,7 @@ impl BarTree<'_> {
     /// outer one's scroll in a way the bar's clips cannot say).
     pub(crate) fn bars_follow(&self, node: NodeId) -> bool {
         let (mut around, mut clipped) = (0, false);
-        for a in self.document.ancestors(node) {
+        for a in self.document.flat_ancestors(node) {
             let Some(style) = self.styles.get(a) else {
                 continue;
             };
@@ -1788,7 +1788,7 @@ impl BarTree<'_> {
         let mut levels: Vec<(Option<lode_layout::Rect>, lode_paint::ScrollLayer)> = Vec::new();
         let (mut acc, mut inner) = (None, None);
         let mut outermost = None;
-        for a in self.document.ancestors(node) {
+        for a in self.document.flat_ancestors(node) {
             if self
                 .styles
                 .get(a)

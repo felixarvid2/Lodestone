@@ -54,13 +54,13 @@ impl Document {
     /// Resolve IDs in the source tree, not necessarily the page document.
     pub fn invoker_target(&self, node: NodeId, kind: InvokerTarget, scan: usize) -> Option<NodeId> {
         let value = self.element(node)?.attr(kind.attribute())?;
-        let scope = self.ancestors(node).last().unwrap_or(node);
+        let scope = self.tree_root(node);
         if value.is_empty() {
             let target = *self.invoker_targets.get(&(node, kind))?;
             self.element(target)?;
-            return (self.ancestors(target).last().unwrap_or(target) == scope).then_some(target);
+            return (self.tree_root(target) == scope).then_some(target);
         }
-        self.descendants(scope)
+        self.tree_descendants(scope)
             .take(scan)
             .find(|&id| self.element(id).is_some_and(|e| e.id() == Some(value)))
     }
@@ -79,13 +79,13 @@ impl Document {
     }
     pub fn inert(&self, id: NodeId) -> bool {
         if std::iter::once(id)
-            .chain(self.ancestors(id))
+            .chain(self.flat_ancestors(id))
             .any(|n| self.element(n).is_some_and(|e| e.attr("inert").is_some()))
         {
             return true;
         }
         for &(root, kind) in self.layers.iter().rev() {
-            if self.is_inclusive_ancestor(root, id) {
+            if self.is_flat_inclusive_ancestor(root, id) {
                 return false;
             }
             if kind == Layer::Modal {

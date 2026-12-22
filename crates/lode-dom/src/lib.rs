@@ -24,7 +24,11 @@ pub mod forms;
 pub mod numeric;
 mod observations;
 pub mod positions;
+mod shadow;
 pub use observations::Observation;
+pub use shadow::{
+    FlatChildren, FlatDescendants, MAX_SHADOW_SHEET_BYTES, MAX_SHADOW_SHEETS, ShadowInit,
+};
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -279,6 +283,8 @@ pub enum NodeData {
     /// the template's children (WHATWG HTML "template contents"). It is the
     /// only child of its `template` element.
     TemplateContents,
+    /// The root of a shadow tree: the first child of its host (see the `shadow` module).
+    ShadowRoot(ShadowInit),
 }
 
 /// A node and its tree links.
@@ -520,6 +526,7 @@ pub struct Document {
     attribute_handles: attribute_handles::Handles,
     details_toggles: Vec<(NodeId, bool)>,
     custom: Option<Box<custom::Registry>>,
+    shadows: shadow::Trees,
     positions: positions::Positions,
     log: MutationLog,
     /// The innermost element under the pointer; it and its ancestors match `:hover`.
@@ -591,6 +598,7 @@ impl Document {
             attribute_handles: attribute_handles::Handles::default(),
             details_toggles: vec![],
             custom: None,
+            shadows: Default::default(),
             positions: Default::default(),
             log: MutationLog::default(),
             hover: None,
@@ -1046,6 +1054,7 @@ impl Document {
             self.aria.forget(id);
             self.attribute_handles.forget(id);
             self.forget_upgrade(id);
+            self.forget_shadow(id);
             if let Some(entries) = self.attribute_starts.remove(&id) {
                 self.attribute_start_count -= entries.len();
             }
@@ -1148,8 +1157,14 @@ impl Document {
         ) {
             self.tree_revision = self.tree_revision.wrapping_add(1);
         }
+        self.shadow_change(&m);
         self.react(&m, old);
         self.observe_change(&m, old, previous, next);
+        self.log_only(m);
+    }
+
+    /// Records `m` for style and layout only: no observer or custom element sees it.
+    fn log_only(&mut self, m: Mutation) {
         if !self.log.enabled || self.log.overflowed {
             return;
         }
@@ -1656,6 +1671,16 @@ impl Document {
         if self.get(child).is_none() || self.get(parent).is_none() {
             return Err(DomError::NotFound);
         }
+        // A shadow root stays the first child of its host.
+        let reference = match reference {
+            Some(r) if self.shadow_init(r).is_some() && self.shadow_init(child).is_none() => {
+                if self.node(r).parent != Some(parent) {
+                    return Err(DomError::NotFound);
+                }
+                self.node(r).next_sibling
+            }
+            other => other,
+        };
         // A node without children can only be an ancestor of `parent` by being it;
         // this keeps parser-style appends of fresh nodes O(1) in deep trees.
         let cycle = if self.node(child).first_child.is_none() {
@@ -1768,13 +1793,18 @@ impl Document {
         None
     }
 
-    /// The concatenated text of all text-node descendants.
+    /// The concatenated text of all text-node descendants; shadow trees below `id` are left out.
     pub fn text_content(&self, id: NodeId) -> String {
         let mut s = String::new();
-        for d in self.descendants(id) {
+        let mut push = |d| {
             if let NodeData::Text(t) = self.data(d) {
                 s.push_str(t);
             }
+        };
+        if self.has_shadow_roots() {
+            self.tree_descendants(id).for_each(&mut push);
+        } else {
+            self.descendants(id).for_each(&mut push);
         }
         s
     }
@@ -1800,12 +1830,12 @@ impl Document {
     }
 
     /// The document title: text of the first HTML `<title>` element that is not
-    /// inside template contents, with whitespace collapsed and trimmed, as the
+    /// inside template contents or a shadow tree, with whitespace collapsed and trimmed, as the
     /// HTML standard specifies.
     pub fn title(&self) -> Option<String> {
-        let t = self.descendants(self.root()).find(|&n| {
-            self.is_html_element(n) && self.is_element(n, "title") && !self.in_template_contents(n)
-        })?;
+        let t = self
+            .tree_descendants(self.root())
+            .find(|&n| self.is_html_element(n) && self.is_element(n, "title"))?;
         Some(
             self.text_content(t)
                 .split_ascii_whitespace()
@@ -1920,6 +1950,7 @@ mod tests {
             NodeData::Document => "#document".into(),
             NodeData::Doctype { name, .. } => format!("<!DOCTYPE {name}>"),
             NodeData::TemplateContents => "#content".into(),
+            NodeData::ShadowRoot(_) => "#shadow".into(),
         })
         .collect()
     }

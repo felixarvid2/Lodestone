@@ -378,7 +378,7 @@ pub(crate) fn plan(
 /// "get an element's target"): the target of links and forms that have none of their own.
 pub(crate) fn base_target(doc: &Document) -> Option<String> {
     let root = doc.document_element()?;
-    doc.descendants(root)
+    doc.tree_descendants(root)
         .take(f::MAX_SCAN_NODES)
         .find_map(|n| {
             let e = doc.element(n)?;

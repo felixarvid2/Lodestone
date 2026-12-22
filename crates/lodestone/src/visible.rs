@@ -214,11 +214,9 @@ impl Doc<'_> {
                     if block || e.name == "br" {
                         out.push(' ');
                     }
-                    let mut child = self.doc.node(n).last_child();
-                    while let Some(c) = child {
-                        stack.push(c);
-                        child = self.doc.node(c).prev_sibling();
-                    }
+                    let first = stack.len();
+                    stack.extend(self.doc.flat_children(n));
+                    stack[first..].reverse();
                 }
                 _ => {}
             }
@@ -517,7 +515,7 @@ impl Reader<'_> {
             let mut owned = false;
             let mut outer_hand = None;
             for n in std::iter::once(t.node)
-                .chain(d.doc.ancestors(t.node))
+                .chain(d.doc.flat_ancestors(t.node))
                 .take(256)
             {
                 if roles.contains_key(&n) || label_targets.contains_key(&n) {
@@ -677,13 +675,13 @@ impl View {
             return false;
         };
         match (&t.frame, path.is_empty()) {
-            (None, true) => page.document.is_inclusive_ancestor(node, t.element),
+            (None, true) => page.document.is_flat_inclusive_ancestor(node, t.element),
             (Some(p), false) => {
                 p.path == path
                     && page
                         .subframes
                         .frame_at(path)
-                        .is_some_and(|f| f.document().is_inclusive_ancestor(node, p.node))
+                        .is_some_and(|f| f.document().is_flat_inclusive_ancestor(node, p.node))
             }
             _ => false,
         }
@@ -788,7 +786,7 @@ impl View {
         let rects: Vec<Rect> = hits
             .painted_targets(scroll, sticky)
             .into_iter()
-            .filter(|t| doc.is_inclusive_ancestor(*node, t.node))
+            .filter(|t| doc.is_flat_inclusive_ancestor(*node, t.node))
             .filter_map(|t| t.visible)
             .map(|r| Rect {
                 x: r.x + origin.0,

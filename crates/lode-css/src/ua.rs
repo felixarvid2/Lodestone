@@ -44,6 +44,7 @@ tr { display: table-row }
 thead, tbody, tfoot, tr { vertical-align: middle }
 td, th { display: table-cell; padding: 1px; vertical-align: inherit }
 th { font-weight: bold; text-align: center }
+slot { display: contents }
 ruby { display: ruby }
 rb { display: ruby-base; white-space: nowrap }
 rt { display: ruby-text; font-size: 50%; line-height: normal }

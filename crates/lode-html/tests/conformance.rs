@@ -135,6 +135,7 @@ fn tree_construction_conformance() {
                 }
                 let options = ParserOptions {
                     scripting: case.scripting,
+                    ..Default::default()
                 };
                 let got = match &case.context {
                     Some(context) => serialize_html5lib_fragment(

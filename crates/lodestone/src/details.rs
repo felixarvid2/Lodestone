@@ -75,7 +75,7 @@ fn summary_click(doc: &Document, t: NodeId) -> Option<NodeId> {
         if is_summary_widget(doc, n) {
             return doc.node(n).parent();
         }
-        cur = doc.node(n).parent();
+        cur = doc.flat_parent(n);
     }
     None
 }

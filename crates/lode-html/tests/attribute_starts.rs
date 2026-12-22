@@ -106,7 +106,10 @@ fn copies_merges_and_fragments_have_no_position() {
 
     let frag = parse_fragment("body", "<button id=f onclick=x>").document;
     assert_eq!(frag.attribute_start(by_id(&frag, "f"), "onclick"), None);
-    let options = ParserOptions { scripting: true };
+    let options = ParserOptions {
+        scripting: true,
+        ..Default::default()
+    };
     let out = lode_html::parse_fragment_in(&doc, body, "<button id=g onclick=x>", options);
     let frag = out.unwrap().document;
     assert_eq!(frag.attribute_start(by_id(&frag, "g"), "onclick"), None);

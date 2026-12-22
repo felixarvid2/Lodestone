@@ -40,7 +40,7 @@ impl Order {
             }
             return (utf16 == offset).then_some((index + 1, 0));
         }
-        let mut child = d.node(n).first_child();
+        let mut child = d.first_dom_child(n);
         for _ in 0..offset {
             *work = work.checked_sub(1)?;
             child = d.node(child?).next_sibling();
@@ -72,7 +72,7 @@ fn inherited(
         shadows: None,
     };
     let mut found = false;
-    for ancestor in d.ancestors(node) {
+    for ancestor in d.flat_ancestors(node) {
         *work = work.checked_sub(1)?;
         if let Some(s) = styles.highlight_style(ancestor, name) {
             found = true;

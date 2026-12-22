@@ -164,6 +164,8 @@ pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
         property,
         owner_kind,
         key_text,
+        super::shadow::adopt_sheets,
+        super::shadow::sheet_text,
     ],
 };
 
@@ -178,6 +180,7 @@ pub(super) fn install(
         .as_object()
         .ok_or_else(illegal)?;
     let (style, link, doc) = (&protos.style_element, &protos.link, &protos.document);
+    let shadow = &protos.shadow_root;
     let ensure = lazy.defer(
         ctx,
         &BINDING,
@@ -188,6 +191,8 @@ pub(super) fn install(
             (link, "disabled", super::lazy::ENUMERABLE),
             (doc, "styleSheets", super::lazy::ENUMERABLE),
             (doc, "adoptedStyleSheets", super::lazy::ENUMERABLE),
+            (shadow, "styleSheets", super::lazy::ENUMERABLE),
+            (shadow, "adoptedStyleSheets", super::lazy::ENUMERABLE),
             (&global, "CSSGroupingRule", super::lazy::HIDDEN),
             (&global, "CSSSupportsRule", super::lazy::HIDDEN),
             (&global, "CSSLayerBlockRule", super::lazy::HIDDEN),

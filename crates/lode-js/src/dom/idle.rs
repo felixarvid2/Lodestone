@@ -13,7 +13,18 @@ struct Idle {
 fn hits(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let s = shared_of(ctx)?;
     let xy = |i: usize| args.get(i).and_then(JsValue::as_number).unwrap_or(f64::NAN) as f32;
-    let ids = query(&s, |host, doc| host.hits(doc, xy(0), xy(1)))?;
+    // The tree the caller asks about: it sees the hosts of the shadow trees inside it.
+    let (scope, _) = super::this_wrapper(args.get(2).ok_or_else(illegal)?)?;
+    let mut ids = query(&s, |host, doc| host.hits(doc, xy(0), xy(1)))?;
+    {
+        let doc = s.doc()?;
+        if doc.has_shadow_roots() {
+            for id in &mut ids {
+                *id = doc.retarget(*id, Some(scope));
+            }
+            ids.dedup();
+        }
+    }
     let elements = ids
         .into_iter()
         .map(|id| wrap(&s, id))
@@ -64,7 +75,12 @@ pub(super) static BINDING: lazy::Binding = lazy::Binding {
     hooks: &[gate, remaining, hits],
 };
 
-pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy, document: &JsObject) -> JsResult<()> {
+pub(super) fn install(
+    ctx: &mut Context,
+    lazy: &lazy::Lazy,
+    document: &JsObject,
+    shadow: &JsObject,
+) -> JsResult<()> {
     ctx.insert_data(Idle::default());
     let global = ctx.global_object();
     let captured = lazy::capture(
@@ -83,6 +99,8 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy, document: &JsObject)
             (&global, "IdleDeadline", lazy::HIDDEN),
             (document, "elementFromPoint", lazy::METHOD),
             (document, "elementsFromPoint", lazy::METHOD),
+            (shadow, "elementFromPoint", lazy::METHOD),
+            (shadow, "elementsFromPoint", lazy::METHOD),
         ],
         Some(captured),
     )?;

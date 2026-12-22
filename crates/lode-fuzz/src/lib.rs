@@ -55,8 +55,13 @@ pub fn fuzz_html(data: &[u8]) {
     let text = String::from_utf8_lossy(data);
     let _ = lode_html::parse_document(&text);
     // The scripting flag changes how `noscript` is parsed: fuzz that path too.
-    let _ =
-        lode_html::parse_document_with_options(&text, lode_html::ParserOptions { scripting: true });
+    let _ = lode_html::parse_document_with_options(
+        &text,
+        lode_html::ParserOptions {
+            scripting: true,
+            ..Default::default()
+        },
+    );
     fuzz_html_script_hook(data);
 }
 
@@ -154,7 +159,10 @@ fn fuzz_html_script_hook(data: &[u8]) {
     };
     let _ = lode_html::parse_document_with_script_hook(
         &text,
-        lode_html::ParserOptions { scripting: true },
+        lode_html::ParserOptions {
+            scripting: true,
+            ..Default::default()
+        },
         &mut hook,
     );
 }
@@ -447,7 +455,19 @@ pub fn restyle_run(data: &[u8]) -> u64 {
         _ => "",
     };
     let transition_sheet = lode_css::parse_stylesheet(transition_css, Origin::Author);
-    let sheets = [lode_css::user_agent_stylesheet(), &sheet, &transition_sheet];
+    // The sheets of the shadow trees the document starts with.
+    let tree_sheets: Vec<_> = doc
+        .descendants(doc.root())
+        .filter(|&n| doc.is_element(n, "style"))
+        .filter_map(|n| {
+            let root = doc.containing_shadow_root(n)?;
+            let mut sheet = lode_css::parse_stylesheet(&doc.text_content(n), Origin::Author);
+            sheet.add_to_tree(root, 0);
+            Some(sheet)
+        })
+        .collect();
+    let mut sheets = vec![lode_css::user_agent_stylesheet(), &sheet, &transition_sheet];
+    sheets.extend(&tree_sheets);
     let vp = lode_css::Viewport {
         width: 200.0,
         height: 100.0,
@@ -522,7 +542,38 @@ pub fn restyle_run(data: &[u8]) -> u64 {
                 return animated_frames;
             }
             let n = *rng.pick(&els);
-            match rng.below(7) {
+            match rng.below(if doc.has_shadow_roots() { 12 } else { 7 }) {
+                7 => {
+                    doc.set_attribute(n, "slot", *rng.pick(&["a", ""]));
+                }
+                8 => {
+                    let (name, value) = *rng.pick(&[
+                        ("name", "a"),
+                        ("name", ""),
+                        ("part", "p"),
+                        ("part", "q"),
+                        ("exportparts", "p"),
+                        ("exportparts", "p: q"),
+                    ]);
+                    doc.set_attribute(n, name, value);
+                }
+                9 => {
+                    let slot = doc.create_element("slot", Vec::new());
+                    let _ = doc.append_child(n, slot);
+                }
+                10 => {
+                    // A move, between trees at times; refused into its own subtree.
+                    let to = *rng.pick(&els);
+                    if !doc.is_inclusive_ancestor(n, to) {
+                        let _ = doc.append_child(to, n);
+                    }
+                }
+                11 => {
+                    if let Some(root) = doc.attach_shadow(n, lode_dom::ShadowInit::default()) {
+                        let e = doc.create_element(rng.pick(&["p", "slot"]), Vec::new());
+                        let _ = doc.append_child(root, e);
+                    }
+                }
                 0 => {
                     doc.set_attribute(n, "class", *rng.pick(&CLASSES));
                 }
@@ -900,7 +951,7 @@ pub fn relayout_run(data: &[u8]) -> (u64, u64, u64) {
                         // Attributes that sibling, child and attribute selectors match on
                         // (`#a + *`, `[data-k] p`), and `dir`, which `dir=auto` resolves from
                         // the text.
-                        let attr = *rng.pick(&["id", "data-k", "dir", "title"]);
+                        let attr = *rng.pick(&["id", "data-k", "dir", "title", "slot", "part"]);
                         let values: &[&str] = match attr {
                             "dir" => &["auto", "rtl", "ltr"],
                             // Read by `attr()` in generated content.

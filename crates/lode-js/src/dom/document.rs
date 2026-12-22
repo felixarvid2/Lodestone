@@ -187,6 +187,7 @@ pub(super) fn members(b: &mut Builder<'_>) {
         let active = read(&s, id, |d| {
             d.focus()
                 .filter(|&n| d.is_inclusive_ancestor(id, n))
+                .map(|n| d.retarget(n, Some(id)))
                 .or_else(|| node::document_body(d))
                 .or_else(|| d.document_element())
         })?;

@@ -156,7 +156,7 @@ fn percent_decode(s: &str) -> String {
 /// The element a fragment names: `id` (as written, then decoded), else the first `a[name]`.
 pub(crate) fn indicated_element(doc: &lode_dom::Document, fragment: &str) -> Option<NodeId> {
     let decoded = percent_decode(fragment);
-    let all: Vec<NodeId> = doc.descendants(doc.root()).collect();
+    let all: Vec<NodeId> = doc.tree_descendants(doc.root()).collect();
     let by_id = |want: &str| {
         all.iter()
             .copied()
@@ -392,7 +392,7 @@ impl View {
         };
         let doc = &page.document;
         let path: Vec<_> = std::iter::once(node)
-            .chain(doc.ancestors(node))
+            .chain(doc.flat_ancestors(node))
             .take(256)
             .collect();
         let mut changed = false;
@@ -403,7 +403,7 @@ impl View {
             let doc = &page.document;
             if doc.get(node).is_none()
                 || doc.get(id).is_none()
-                || !doc.is_inclusive_ancestor(id, node)
+                || !doc.is_flat_inclusive_ancestor(id, node)
             {
                 break;
             }
@@ -416,7 +416,7 @@ impl View {
                 && doc.element(id).is_some_and(|e| e.attr("open").is_none())
                 && !doc
                     .first_summary(id)
-                    .is_some_and(|s| doc.is_inclusive_ancestor(s, node));
+                    .is_some_and(|s| doc.is_flat_inclusive_ancestor(s, node));
             if !hidden && !details {
                 continue;
             }
@@ -434,7 +434,7 @@ impl View {
             if doc.get(node).is_none()
                 || doc.get(id).is_none()
                 || !doc.is_inclusive_ancestor(doc.root(), node)
-                || !doc.is_inclusive_ancestor(id, node)
+                || !doc.is_flat_inclusive_ancestor(id, node)
             {
                 break;
             }
