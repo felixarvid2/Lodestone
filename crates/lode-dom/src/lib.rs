@@ -152,7 +152,12 @@ impl Attribute {
                     && n[..p.len()].eq_ignore_ascii_case(p.as_bytes())
                     && n[p.len() + 1..].eq_ignore_ascii_case(self.name.as_bytes())
             }
-            None => self.is_plain() && self.name.eq_ignore_ascii_case(name),
+            // Most lookups ask for a name that is not there: its length tells first.
+            None => {
+                self.name.len() == name.len()
+                    && self.is_plain()
+                    && self.name.eq_ignore_ascii_case(name)
+            }
         }
     }
 

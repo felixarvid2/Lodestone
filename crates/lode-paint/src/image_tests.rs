@@ -183,7 +183,7 @@ fn replaced_box(rect: Rect, image: Option<Arc<DecodedImage>>) -> LayoutBox {
             content: rect,
             ..Default::default()
         },
-        children: vec![],
+        children: Default::default(),
         lines: Default::default(),
         marker: None,
         replaced: Some(ReplacedContent {

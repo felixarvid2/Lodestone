@@ -155,7 +155,16 @@ impl LayoutHost for FrameLayout {
         &mut self,
         _: &mut Document,
         _: Option<NodeId>,
+        _: bool,
     ) -> Result<lode_js::Geometry, LayoutError> {
+        Err(no_layout())
+    }
+    fn visible_part(
+        &mut self,
+        _: &mut Document,
+        _: NodeId,
+        _: Option<NodeId>,
+    ) -> Result<lode_js::VisiblePart, LayoutError> {
         Err(no_layout())
     }
     fn hits(&mut self, _: &mut Document, _: f32, _: f32) -> Result<Vec<NodeId>, LayoutError> {

@@ -67,10 +67,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use lode_css::{ComputedStyle, Position, StyledDocument, UsedValues};
+use lode_css::{ComputedStyle, Display, Position, StyledDocument, UsedValues};
 use lode_dom::{Document, NodeId};
 use lode_js::dom::cssom::{CaretQuery, CaretUnit};
-use lode_js::{Geometry, LayoutError, LayoutHost, LayoutSlot, Pseudo};
+use lode_js::{Geometry, LayoutError, LayoutHost, LayoutSlot, Pseudo, VisiblePart};
 use lode_layout::{LayoutBox, LayoutTree, Point, Rect};
 use lode_net::Csp;
 use lode_paint::Matrix;
@@ -245,6 +245,48 @@ impl Snapshot<'_> {
             });
         });
         union.map(|[x0, y0, x1, y1]| [x0, y0, x1 - x0, y1 - y0])
+    }
+
+    /// The box of `node` in the viewport and what the padding boxes of the scrolling and
+    /// clipping elements around it, up to `root`, leave of it.
+    fn visible_part(&self, node: NodeId, root: Option<NodeId>) -> VisiblePart {
+        let mut part = VisiblePart::default();
+        let Some(rect) = self.bounds(node, true) else {
+            return part;
+        };
+        (part.rect, part.rendered) = (rect, true);
+        let page = self.doc.document_element();
+        let mut around = self.doc.dom_parent(node);
+        while let Some(id) = around.filter(|&id| Some(id) != root && Some(id) != page) {
+            around = self.doc.dom_parent(id);
+            // Most elements clip nothing, which their style tells without the way to their box.
+            // Layout makes a table cell clip that is in a collapsed row or column.
+            if self.styles.get(id).is_none_or(|s| {
+                !(s.overflow_x.clips() || s.overflow_y.clips() || s.display == Display::TableCell)
+            }) {
+                continue;
+            }
+            let Some(f) = self.find_box(id) else {
+                continue;
+            };
+            let clips = [f.b.style.overflow_x.clips(), f.b.style.overflow_y.clips()];
+            if clips == [false; 2] {
+                continue;
+            }
+            let d = lode_layout::placed(f.b, f.frame);
+            let (port, (gl, gr)) = (d.padding_box(), lode_layout::container_gutter(&f.b.style));
+            let [x, y, ..] = self.bounding_rect(id);
+            let (left, top) = (x + f64::from(d.border.left), y + f64::from(d.border.top));
+            if clips[0] {
+                part.clip[0] = part.clip[0].max(left);
+                part.clip[2] = part.clip[2].min(left + f64::from((port.width - gl - gr).max(0.0)));
+            }
+            if clips[1] {
+                part.clip[1] = part.clip[1].max(top);
+                part.clip[3] = part.clip[3].min(top + f64::from(port.height));
+            }
+        }
+        part
     }
 
     // Layout omits spaces at soft wraps. Restore those gaps before
@@ -566,6 +608,7 @@ impl Snapshot<'_> {
         node: Option<NodeId>,
         container: Option<&lode_layout::ScrollContainer>,
         offset: (f32, f32),
+        scrollable: bool,
     ) -> Geometry {
         let mut g = Geometry::default();
         let is_view = node.is_none() || node == self.doc.document_element();
@@ -630,9 +673,12 @@ impl Snapshot<'_> {
                 port.height / z,
             ];
             g.clips = [style.overflow_x.clips(), style.overflow_y.clips()];
-            let area =
-                container.map_or_else(|| lode_layout::overflow_area(f.b, f.frame), |c| c.area);
-            g.scroll = [offset.0 / z, offset.1 / z, area.width / z, area.height / z];
+            g.scroll = [offset.0 / z, offset.1 / z, 0.0, 0.0];
+            if scrollable {
+                let area =
+                    container.map_or_else(|| lode_layout::overflow_area(f.b, f.frame), |c| c.area);
+                g.scroll[2..].copy_from_slice(&[area.width / z, area.height / z]);
+            }
         }
         if is_view || Some(id) == self.doc.body() {
             g.offset = [0., 0., bb.width / z, bb.height / z];
@@ -988,6 +1034,7 @@ impl LayoutHost for PageLease {
         &mut self,
         doc: &mut Document,
         node: Option<NodeId>,
+        scrollable: bool,
     ) -> Result<Geometry, LayoutError> {
         let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
         Ok(slot.as_mut().ok_or_else(gone)?.with_fresh_page(doc, |h| {
@@ -1000,6 +1047,7 @@ impl LayoutHost for PageLease {
                 node,
                 node.and_then(|id| p.scrollers.get(&id)),
                 node.map(|id| p.offset(id)).unwrap_or_default(),
+                scrollable,
             );
             if let Some(id) = node
                 && h.tree.is_some()
@@ -1012,6 +1060,18 @@ impl LayoutHost for PageLease {
             }
             geometry
         }))
+    }
+    fn visible_part(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+        root: Option<NodeId>,
+    ) -> Result<VisiblePart, LayoutError> {
+        let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
+        Ok(slot
+            .as_mut()
+            .ok_or_else(gone)?
+            .with_fresh_page(doc, |h| h.snapshot().visible_part(node, root)))
     }
     fn scroll_to(
         &mut self,
@@ -1403,6 +1463,7 @@ impl LayoutHost for ParseHost {
         &mut self,
         doc: &mut Document,
         node: Option<NodeId>,
+        scrollable: bool,
     ) -> Result<Geometry, LayoutError> {
         self.refresh(doc)?;
         let (styles, layout, boxes) = self.cache.as_ref().ok_or_else(gone)?;
@@ -1414,7 +1475,7 @@ impl LayoutHost for ParseHost {
             boxes,
             scroll_y: scroll.y,
         };
-        let c = node.and_then(|id| {
+        let c = node.filter(|_| scrollable).and_then(|id| {
             lode_layout::scroll_containers(layout)
                 .into_iter()
                 .find(|c| c.node == id)
@@ -1424,7 +1485,16 @@ impl LayoutHost for ParseHost {
             c.as_ref(),
             node.and_then(|n| scroll.offsets.get(&n).copied())
                 .unwrap_or_default(),
+            scrollable,
         ))
+    }
+    fn visible_part(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+        root: Option<NodeId>,
+    ) -> Result<VisiblePart, LayoutError> {
+        self.with_snapshot(doc, |s| s.visible_part(node, root))
     }
     fn scroll_to(
         &mut self,

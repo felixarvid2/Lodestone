@@ -19,6 +19,7 @@ use lode_css::{LengthPercentageAuto, Position};
 use lode_dom::NodeId;
 
 use crate::block::resolve_inset;
+use crate::edits::{Edits, Slot, inside};
 use crate::text_system::finite;
 use crate::{BoxKind, Dimensions, LayoutBox, LayoutTree, Point, Rect, content_origin, placed};
 
@@ -542,6 +543,13 @@ fn scroller_block(b: &LayoutBox, frame: Point, tree: &LayoutTree) -> Rect {
     }
 }
 
+/// What [`project`] does to a box.
+enum Edit {
+    Move(f32, f32),
+    /// Leaves out what is in it (`content-visibility: auto`).
+    Skip,
+}
+
 fn project(
     tree: &LayoutTree,
     scroll: Point,
@@ -559,19 +567,20 @@ fn project(
     // (box, containing block content box, scrollport, document position of the parent's
     // content-box origin, after the moves above it, whether the scrollport is the viewport or
     // a layered container's, and the shift of the innermost deferred sticky box around it in
-    // that scrollport); all in document px.
+    // that scrollport); all in document px. The number of the box is with it.
     type Entry<'a> = (
-        &'a mut LayoutBox,
+        (&'a LayoutBox, u32),
         Rect,
         Rect,
         Point,
         (bool, bool),
         Option<StickyShift>,
     );
+    let mut edits = Edits::new();
     let mut stack: Vec<Entry<'_>> = Vec::new();
-    if let Some(root) = out.root.as_mut() {
+    if let Some(root) = tree.root.as_ref() {
         stack.push((
-            root,
+            (root, edits.enter(0, Slot::Root)),
             viewport,
             viewport,
             Point::default(),
@@ -579,7 +588,8 @@ fn project(
             None,
         ));
     }
-    while let Some((b, cb, port, frame, (on_viewport, in_layer), mut around)) = stack.pop() {
+    while let Some(((b, at), cb, port, mut frame, flags, mut around)) = stack.pop() {
+        let (on_viewport, in_layer) = flags;
         if is_sticky(b) {
             let d = placed(b, frame);
             let insets = insets_of(b, port);
@@ -612,16 +622,14 @@ fn project(
                 dy = 0.0;
             }
             if dx != 0.0 || dy != 0.0 {
-                // Only the box's own offset changes: its content moves with it.
-                b.dimensions.content.x = finite(b.dimensions.content.x + dx);
-                b.dimensions.content.y = finite(b.dimensions.content.y + dy);
+                // The box moves, and what is in it with it: from here on it is placed as if
+                // its parent had moved.
+                edits.to(at, Edit::Move(dx, dy));
+                (frame.x, frame.y) = (finite(frame.x + dx), finite(frame.y + dy));
             }
         }
         if paint && skips_auto_contents(b, frame, viewport) {
-            b.children.clear();
-            b.lines = Default::default();
-            b.replaced = None;
-            b.marker = None;
+            edits.to(at, Edit::Skip);
             continue;
         }
         let scroller = is_scroll_container(b);
@@ -643,15 +651,25 @@ fn project(
             false => (in_layer, around),
         };
         let flags = (on_viewport, in_layer);
-        let LayoutBox {
-            children, lines, ..
-        } = b;
-        for c in children.iter_mut() {
+        for (slot, c) in inside(b) {
+            let c = (c, edits.enter(at, slot));
             stack.push((c, content, port, own, flags, around));
         }
-        for a in lines.atomics_mut() {
-            stack.push((&mut a.layout, content, port, own, flags, around));
-        }
+    }
+    if let Some(root) = &mut out.root {
+        edits.apply(root, |b, edit| match edit {
+            // Only the box's own offset changes: its content moves with it.
+            Edit::Move(dx, dy) => {
+                b.dimensions.content.x = finite(b.dimensions.content.x + dx);
+                b.dimensions.content.y = finite(b.dimensions.content.y + dy);
+            }
+            Edit::Skip => {
+                b.children = Default::default();
+                b.lines = Default::default();
+                b.replaced = None;
+                b.marker = None;
+            }
+        });
     }
     out
 }

@@ -4,7 +4,7 @@
 // (captured by geometry.rs where this used to be installed, before any page script), define on
 // shared objects only through `share`, use descriptors without prototype and index own elements
 // instead of iterating. Returns the delivery function `__lodeLayoutObservers` calls.
-(function (P, share, K, metrics, validate, gate) {
+(function (P, share, K, metrics, validate, gate, visible) {
     "use strict";
     const M = K.Map, active = new M(), observers = new K.WeakMap();
     const get = K.weakMapGet, set = K.weakMapSet;
@@ -13,7 +13,6 @@
     const has = K.mapHas, size = K.mapSize;
     const call = K.call, define = K.defineProperty;
     const rect = K.rect;
-    const parent = K.parent;
     const contains = K.contains;
     const Rect = K.DOMRectReadOnly, Exception = K.DOMException, Invalid = K.TypeError, Range = K.RangeError;
     const freeze = K.freeze, array = K.isArray, number = K.Number, finite = K.isFinite;
@@ -230,29 +229,22 @@
                         max(0,p.height+margin(0)+margin(2)));
     }
     function intersect(s, target, record, rootBounds, b, time) {
-        const boundingClientRect = rect(target), r = data(boundingClientRect);
-        let x = max(b.left,r.left), y = max(b.top,r.top);
-        let right = min(b.right,r.right), bottom = min(b.bottom,r.bottom);
-        const inRoot = contains(document,target) && s.root !== target &&
-            (!s.root || contains(s.root,target));
-        if (inRoot) {
-            for (let p = parent(target); p && p !== s.root; p = parent(p)) {
-                const g = metrics(p);
-                if (!g[17] && !g[18]) continue;
-                const c = port(p,g);
-                if (g[17]) { x = max(x,c.left); right = min(right,c.right); }
-                if (g[18]) { y = max(y,c.top); bottom = min(bottom,c.bottom); }
-            }
-        }
-        const hit = inRoot && right >= x && bottom >= y && (r.width || r.height || metrics(target)[16] !== null);
-        const intersectionRect = hit ? new Rect(x,y,right-x,bottom-y) : new Rect();
-        const area = r.width*r.height;
+        // Left, top, width and height of the target, the edges its scrolling and clipping
+        // ancestors below the root leave, and whether it has a box.
+        const r = visible(target, s.root === document ? null : s.root ?? null);
+        const x = max(b.left,r[0],r[4]), y = max(b.top,r[1],r[5]);
+        const right = min(b.right,r[0]+r[2],r[6]), bottom = min(b.bottom,r[1]+r[3],r[7]);
+        const hit = r[8] && right >= x && bottom >= y && contains(document,target) &&
+            s.root !== target && (!s.root || contains(s.root,target));
+        const area = r[2]*r[3];
         const fraction = area ? (hit?(right-x)*(bottom-y)/area:0) : hit ? 1 : 0;
         let index = 0;
         while (index < s.thresholds.length && fraction >= s.thresholds[index]) ++index;
         const key = hit ? index : -1;
         if (key === record.last) return;
         record.last = key;
+        const boundingClientRect = new Rect(r[0],r[1],r[2],r[3]);
+        const intersectionRect = hit ? new Rect(x,y,right-x,bottom-y) : new Rect();
         return new IntersectionObserverEntry({__proto__:null,target, time, rootBounds, boundingClientRect, intersectionRect,
                 isIntersecting: !!hit, intersectionRatio: fraction}, token);
     }

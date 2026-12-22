@@ -10504,7 +10504,7 @@ mod tests {
                 content: rect,
                 ..Default::default()
             },
-            children: vec![],
+            children: Default::default(),
             lines: Default::default(),
             marker: None,
             replaced: None,
@@ -10590,9 +10590,9 @@ mod tests {
             vertical: false,
         }];
         let mut child = lbox(rect(10.0, 10.0, 20.0, 20.0), Color::rgb(2, 2, 2));
-        child.children = vec![lbox(rect(12.0, 12.0, 5.0, 5.0), Color::rgb(3, 3, 3))];
+        child.children = vec![lbox(rect(12.0, 12.0, 5.0, 5.0), Color::rgb(3, 3, 3))].into();
         let sibling = lbox(rect(50.0, 50.0, 5.0, 5.0), Color::rgb(4, 4, 4));
-        root.children = vec![child, sibling];
+        root.children = vec![child, sibling].into();
         let list = build_display_list(&tree(root));
         let kinds: Vec<String> = list
             .items
@@ -10668,7 +10668,7 @@ mod tests {
             inline_boxes: vec![],
             vertical: false,
         }];
-        ib.children = vec![lbox(rect(10.0, 10.0, 5.0, 5.0), Color::rgb(6, 6, 6))];
+        ib.children = vec![lbox(rect(10.0, 10.0, 5.0, 5.0), Color::rgb(6, 6, 6))].into();
         let mut last = lbox(rect(40.0, 0.0, 5.0, 5.0), Color::rgb(7, 7, 7));
         last.style.opacity = 0.5;
         *root.lines = vec![LineBox {
@@ -10688,7 +10688,7 @@ mod tests {
             inline_boxes: vec![],
             vertical: false,
         }];
-        root.children = vec![lbox(rect(0.0, 50.0, 5.0, 5.0), Color::rgb(8, 8, 8))];
+        root.children = vec![lbox(rect(0.0, 50.0, 5.0, 5.0), Color::rgb(8, 8, 8))].into();
         let list = build_display_list(&tree(root));
         let kinds: Vec<String> = list
             .items
@@ -10722,7 +10722,7 @@ mod tests {
         let mut root = lbox(rect(0.0, 0.0, 200.0, 200.0), Color::TRANSPARENT);
         let mut outer = lbox(rect(10.0, 20.0, 150.0, 150.0), Color::TRANSPARENT);
         let mut mid = lbox(rect(5.0, 5.0, 100.0, 100.0), Color::TRANSPARENT);
-        mid.children = vec![lbox(rect(2.0, 3.0, 10.0, 10.0), RED)];
+        mid.children = vec![lbox(rect(2.0, 3.0, 10.0, 10.0), RED)].into();
         let mut f = fragment("a");
         f.origin = Point { x: 4.0, y: 12.0 };
         f.find = vec![lode_layout::TextSelection {
@@ -10751,8 +10751,8 @@ mod tests {
             rect: rect(-8.0, 4.0, 4.0, 4.0),
             color: BLUE,
         });
-        outer.children = vec![mid];
-        root.children = vec![outer];
+        outer.children = vec![mid].into();
+        root.children = vec![outer].into();
         let list = build_display_list(&tree(root));
         let rects: Vec<Rect> = list
             .items
@@ -10806,8 +10806,9 @@ mod tests {
                 let mut c = lbox(rect(5.0, 5.0, 10.0, 10.0), Color::TRANSPARENT);
                 c.node = Some(lode_dom::Document::new().root());
                 c
-            }];
-            r.children = vec![o];
+            }]
+            .into();
+            r.children = vec![o].into();
             r
         }));
         assert!(
@@ -10823,7 +10824,7 @@ mod tests {
     #[test]
     fn transparent_and_empty_skipped() {
         let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
-        root.children = vec![lbox(rect(0.0, 0.0, 0.0, 10.0), RED)];
+        root.children = vec![lbox(rect(0.0, 0.0, 0.0, 10.0), RED)].into();
         let list = build_display_list(&tree(root));
         assert!(list.items.is_empty());
         let none = LayoutTree {
@@ -10838,7 +10839,7 @@ mod tests {
         let mut b = lbox(rect(0.0, 0.0, 10.0, 10.0), RED);
         for _ in 0..50_000 {
             let mut p = lbox(rect(0.0, 0.0, 10.0, 10.0), RED);
-            p.children = vec![b];
+            p.children = vec![b].into();
             b = p;
         }
         let t = tree(b);
@@ -11355,7 +11356,7 @@ mod tests {
         let mut round = plain.clone();
         round.style.border_radius = uniform_radius(8.0);
         let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
-        root.children = vec![plain, round];
+        root.children = vec![plain, round].into();
         let list = build_display_list(&tree(root));
         assert_eq!(list.items.len(), 4);
         assert!(matches!(list.items[0], DisplayItem::SolidRect { .. }));
@@ -12490,9 +12491,9 @@ mod tests {
         let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
         let mut group = with_opacity(lbox(rect(10.0, 10.0, 30.0, 20.0), RED), 0.5);
         // Children are relative to the parent's content-box origin (10, 10).
-        group.children = vec![lbox(rect(10.0, 5.0, 40.0, 40.0), BLUE)];
+        group.children = vec![lbox(rect(10.0, 5.0, 40.0, 40.0), BLUE)].into();
         let after = lbox(rect(70.0, 70.0, 5.0, 5.0), GREEN);
-        root.children = vec![group, after];
+        root.children = vec![group, after].into();
         let list = build_display_list(&tree(root));
         assert_eq!(list.items.len(), 5, "{:?}", list.items);
         // The group is a stacking context, painted after the in-flow `after`. Its bounds are the
@@ -12514,9 +12515,9 @@ mod tests {
     fn opacity_zero_paints_nothing_and_full_opacity_makes_no_layer() {
         let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
         let mut hidden = with_opacity(lbox(rect(0.0, 0.0, 10.0, 10.0), RED), 0.0);
-        hidden.children = vec![lbox(rect(0.0, 0.0, 5.0, 5.0), BLUE)];
+        hidden.children = vec![lbox(rect(0.0, 0.0, 5.0, 5.0), BLUE)].into();
         let opaque = with_opacity(lbox(rect(20.0, 0.0, 10.0, 10.0), GREEN), 1.0);
-        root.children = vec![hidden, opaque];
+        root.children = vec![hidden, opaque].into();
         let list = build_display_list(&tree(root));
         assert_eq!(list.items.len(), 1);
         assert!(matches!(list.items[0], DisplayItem::SolidRect { color, .. } if color == GREEN));
@@ -12531,8 +12532,8 @@ mod tests {
         let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
         let empty = with_opacity(lbox(rect(0.0, 0.0, 10.0, 10.0), Color::TRANSPARENT), 0.5);
         let mut outer = with_opacity(lbox(rect(0.0, 0.0, 10.0, 10.0), Color::TRANSPARENT), 0.5);
-        outer.children = vec![with_opacity(lbox(rect(30.0, 40.0, 10.0, 10.0), RED), 0.5)];
-        root.children = vec![empty, outer];
+        outer.children = vec![with_opacity(lbox(rect(30.0, 40.0, 10.0, 10.0), RED), 0.5)].into();
+        root.children = vec![empty, outer].into();
         let list = build_display_list(&tree(root));
         let pushes: Vec<Rect> = list
             .items
@@ -12787,7 +12788,7 @@ mod tests {
         let mut b = lbox(rect(0.0, 0.0, 10.0, 10.0), RED);
         for _ in 0..30_000 {
             let mut p = with_opacity(lbox(rect(0.0, 0.0, 10.0, 10.0), RED), 0.999);
-            p.children = vec![b];
+            p.children = vec![b].into();
             b = p;
         }
         let t = tree(b);
@@ -12805,7 +12806,7 @@ mod tests {
         group.children = (0..20_000)
             .map(|i| lbox(rect(0.0, i as f32 * 250.0, 1000.0, 100.0), BLUE))
             .collect();
-        root.children = vec![group];
+        root.children = vec![group].into();
         let l = build_display_list(&tree(root));
         // The layer is 5e6 px tall, but the rasterizer only allocates the visible part.
         let img = rasterize_viewport(
@@ -12869,7 +12870,7 @@ mod tests {
             left: 4.0,
         };
         let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
-        root.children = vec![group];
+        root.children = vec![group].into();
         let l = build_display_list(&tree(root));
         let kinds: Vec<&str> = l
             .items
@@ -13212,8 +13213,8 @@ mod tests {
             inline_boxes: vec![],
             vertical: false,
         }];
-        b.children = vec![lbox(rect(30.0, 30.0, 200.0, 5.0), Color::rgb(2, 2, 2))];
-        root.children = vec![b];
+        b.children = vec![lbox(rect(30.0, 30.0, 200.0, 5.0), Color::rgb(2, 2, 2))].into();
+        root.children = vec![b].into();
         let l = build_display_list(&tree(root));
         let padding_box = rect(17.0, 17.0, 46.0, 46.0);
         assert_eq!(l.items.len(), 8, "{:?}", l.items);
@@ -13245,9 +13246,9 @@ mod tests {
         b.style.border_radius = uniform_radius(radius);
         b.style.overflow_x = axes.0;
         b.style.overflow_y = axes.1;
-        b.children = vec![lbox(rect(0.0, 0.0, 100.0, 100.0), RED)];
+        b.children = vec![lbox(rect(0.0, 0.0, 100.0, 100.0), RED)].into();
         let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
-        root.children = vec![b];
+        root.children = vec![b].into();
         tree(root)
     }
 
@@ -13396,8 +13397,8 @@ mod tests {
         inner.style.border_radius = uniform_radius(20.0);
         inner.style.overflow_x = Overflow::Hidden;
         inner.style.overflow_y = Overflow::Hidden;
-        inner.children = vec![lbox(rect(0.0, 0.0, 100.0, 100.0), RED)];
-        o.children = vec![inner];
+        inner.children = vec![lbox(rect(0.0, 0.0, 100.0, 100.0), RED)].into();
+        o.children = vec![inner].into();
         let img = rasterize(&build_display_list(&outer), &fonts(), 100, 100, 1.0);
         assert_eq!(img.pixel(30, 30), RED_PX, "inside both");
         assert_eq!(img.pixel(11, 11), WHITE_PX, "outside the outer");
@@ -13420,8 +13421,8 @@ mod tests {
             let mut b = lbox(rect(0.0, 0.0, 50.0, 50.0), RED);
             b.style.overflow_x = o;
             b.style.overflow_y = o;
-            b.children = vec![lbox(rect(10.0, 10.0, 5.0, 5.0), BLUE)];
-            root.children = vec![b];
+            b.children = vec![lbox(rect(10.0, 10.0, 5.0, 5.0), BLUE)].into();
+            root.children = vec![b].into();
             build_display_list(&tree(root)).items
         };
         assert_eq!(build(Overflow::Visible).len(), 2);
@@ -13436,8 +13437,8 @@ mod tests {
             let mut b = lbox(rect(10.0, 20.0, 30.0, 40.0), RED);
             b.style.overflow_x = x;
             b.style.overflow_y = y;
-            b.children = vec![lbox(rect(0.0, 0.0, 90.0, 90.0), BLUE)];
-            root.children = vec![b];
+            b.children = vec![lbox(rect(0.0, 0.0, 90.0, 90.0), BLUE)].into();
+            root.children = vec![b].into();
             let l = build_display_list(&tree(root));
             l.items.iter().find_map(|i| match i {
                 DisplayItem::PushClip { rect } => Some(*rect),
@@ -13464,15 +13465,16 @@ mod tests {
         b.children = vec![
             lbox(rect(100.0, 100.0, 10.0, 10.0), RED), // wholly outside
             lbox(rect(40.0, 40.0, 30.0, 30.0), GREEN), // straddles
-        ];
+        ]
+        .into();
         // A clip with only invisible content disappears entirely.
         let mut empty = clipping(lbox(rect(100.0, 0.0, 50.0, 50.0), Color::TRANSPARENT));
         // (Child offsets are relative to the parent's content-box origin.)
-        empty.children = vec![lbox(rect(-100.0, 0.0, 10.0, 10.0), BLUE)];
+        empty.children = vec![lbox(rect(-100.0, 0.0, 10.0, 10.0), BLUE)].into();
         // A zero-height clip hides its content.
         let mut zero = clipping(lbox(rect(0.0, 100.0, 50.0, 0.0), Color::TRANSPARENT));
-        zero.children = vec![lbox(rect(0.0, 0.0, 50.0, 50.0), BLUE)];
-        root.children = vec![b, empty, zero];
+        zero.children = vec![lbox(rect(0.0, 0.0, 50.0, 50.0), BLUE)].into();
+        root.children = vec![b, empty, zero].into();
         let l = build_display_list(&tree(root));
         assert_eq!(
             l.items,
@@ -13494,9 +13496,10 @@ mod tests {
             lbox(rect(-40.0, -40.0, 10.0, 10.0), RED), // inside inner only
             lbox(rect(70.0, 70.0, 10.0, 10.0), BLUE),  // inside inner only, outside outer
             lbox(rect(10.0, 10.0, 10.0, 10.0), GREEN), // inside both
-        ];
-        outer.children = vec![inner];
-        root.children = vec![outer];
+        ]
+        .into();
+        outer.children = vec![inner].into();
+        root.children = vec![outer].into();
         let l = build_display_list(&tree(root));
         assert_eq!(
             l.items,
@@ -13514,8 +13517,8 @@ mod tests {
     fn layer_bounds_are_limited_to_the_clip() {
         let mut root = lbox(rect(0.0, 0.0, 400.0, 400.0), Color::TRANSPARENT);
         let mut b = clipping(lbox(rect(0.0, 0.0, 50.0, 50.0), Color::TRANSPARENT));
-        b.children = vec![with_opacity(lbox(rect(10.0, 10.0, 300.0, 300.0), RED), 0.5)];
-        root.children = vec![b];
+        b.children = vec![with_opacity(lbox(rect(10.0, 10.0, 300.0, 300.0), RED), 0.5)].into();
+        root.children = vec![b].into();
         let l = build_display_list(&tree(root));
         match &l.items[1] {
             DisplayItem::PushLayer { bounds, .. } => {
@@ -13546,8 +13549,8 @@ mod tests {
         b.style.border_color = Edges::all(Color::BLACK);
         // Border box: 4..=46 (x and y); padding box: 8..=42.
         // At document (20, 20): relative to the content origin (10, 10).
-        b.children = vec![lbox(rect(10.0, 10.0, 100.0, 10.0), GREEN)];
-        root.children = vec![b];
+        b.children = vec![lbox(rect(10.0, 10.0, 100.0, 10.0), GREEN)].into();
+        root.children = vec![b].into();
         let img = rasterize(&build_display_list(&tree(root)), &fonts(), 100, 100, 1.0);
         assert_eq!(img.pixel(41, 25), [0, 255, 0, 255]);
         // The border (outside the padding box) is not painted over by the child.
@@ -13858,7 +13861,7 @@ mod tests {
             let mut p = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
             p.style.overflow_x = Overflow::Hidden;
             p.style.overflow_y = Overflow::Hidden;
-            p.children = vec![b];
+            p.children = vec![b].into();
             b = p;
         }
         let t = tree(b);
@@ -13877,7 +13880,7 @@ mod tests {
             .collect();
         b.children
             .push(lbox(rect(-1e9, -1e9, 2e9, 2e9), Color::rgb(0, 128, 0)));
-        root.children = vec![b];
+        root.children = vec![b].into();
         let l = build_display_list(&tree(root));
         // Only the items that intersect the clip were kept.
         assert!(l.items.len() < 10, "{}", l.items.len());
@@ -13941,7 +13944,7 @@ mod tests {
             rect: rect(-10.0, 10.0, 6.0, 6.0),
             color: BLUE,
         });
-        root.children = vec![li];
+        root.children = vec![li].into();
         // The marker sits outside the item's padding box, so the clip hides it.
         let l = build_display_list(&tree(root));
         assert!(l.items.is_empty(), "{:?}", l.items);
@@ -14160,8 +14163,8 @@ mod tests {
         child.style.visibility = lode_css::Visibility::Visible;
         let mut hidden_child = lbox(rect(70.0, 0.0, 10.0, 10.0), GREEN);
         hide(&mut hidden_child);
-        parent.children = vec![child, hidden_child];
-        root.children = vec![parent];
+        parent.children = vec![child, hidden_child].into();
+        root.children = vec![parent].into();
         let list = build_display_list(&tree(root));
         assert_eq!(list.items.len(), 1, "{:?}", list.items);
         assert!(matches!(list.items[0], DisplayItem::SolidRect { color, .. } if color == BLUE));
@@ -14195,8 +14198,8 @@ mod tests {
         hide(&mut parent);
         let mut child = lbox(rect(10.0, 10.0, 100.0, 10.0), BLUE);
         child.style.visibility = lode_css::Visibility::Visible;
-        parent.children = vec![child];
-        root.children = vec![parent];
+        parent.children = vec![child].into();
+        root.children = vec![parent].into();
         let list = build_display_list(&tree(root));
         assert!(
             matches!(list.items[0], DisplayItem::PushLayer { opacity, .. } if opacity == 0.5),

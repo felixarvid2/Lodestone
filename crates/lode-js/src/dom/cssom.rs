@@ -70,6 +70,32 @@ pub struct Geometry {
     pub zoom: f32,
 }
 
+/// The answer of [`LayoutHost::visible_part`], in CSS pixels relative to the viewport.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct VisiblePart {
+    /// The border box as `[x, y, width, height]`.
+    pub rect: [f64; 4],
+    /// The left, top, right and bottom edge that clipping leaves, infinite where nothing clips.
+    pub clip: [f64; 4],
+    /// Whether the element has a box or text at all.
+    pub rendered: bool,
+}
+
+impl Default for VisiblePart {
+    fn default() -> Self {
+        VisiblePart {
+            rect: [0.0; 4],
+            clip: [
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::INFINITY,
+            ],
+            rendered: false,
+        }
+    }
+}
+
 impl Default for Geometry {
     fn default() -> Self {
         Geometry {
@@ -189,9 +215,31 @@ pub trait LayoutHost {
     /// all zeros for an element without a box.
     fn bounding_rect(&mut self, doc: &mut Document, node: NodeId) -> Result<[f64; 4], LayoutError>;
 
-    /// Untransformed layout metrics. A missing node denotes the viewport.
-    fn geometry(&mut self, _: &mut Document, _: Option<NodeId>) -> Result<Geometry, LayoutError> {
+    /// Untransformed layout metrics. A missing node denotes the viewport. The scrollable size
+    /// takes a walk of all that is in the element, so it is only there when `scrollable` asks
+    /// for it.
+    fn geometry(
+        &mut self,
+        _: &mut Document,
+        _: Option<NodeId>,
+        _scrollable: bool,
+    ) -> Result<Geometry, LayoutError> {
         Ok(Geometry::default())
+    }
+
+    /// What `IntersectionObserver` asks of a target: where it is, and what the boxes between it
+    /// and `root` (all of them without one) leave of it.
+    fn visible_part(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+        _root: Option<NodeId>,
+    ) -> Result<VisiblePart, LayoutError> {
+        Ok(VisiblePart {
+            rect: self.bounding_rect(doc, node)?,
+            rendered: !self.client_rects(doc, node)?.is_empty(),
+            ..VisiblePart::default()
+        })
     }
 
     /// Element owners in front-to-back paint order, for a viewport point.

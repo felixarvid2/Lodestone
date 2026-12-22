@@ -45,7 +45,7 @@ pub mod test_panic;
 static IMAGES: &[boa_engine::images::Image] = include!(concat!(env!("OUT_DIR"), "/images.rs"));
 
 pub use console::ConsoleLevel;
-pub use dom::cssom::{Geometry, LayoutError, LayoutHost, LayoutSlot, Pseudo};
+pub use dom::cssom::{Geometry, LayoutError, LayoutHost, LayoutSlot, Pseudo, VisiblePart};
 pub use event_loop::{EventLoop, LoopLimits, QueueError, TaskReport, TaskSource};
 
 use std::rc::Rc;

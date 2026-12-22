@@ -16,12 +16,12 @@
         "offsetLeft", "offsetTop", "offsetWidth", "offsetHeight"];
     for (let i = 0; i < names.length; ++i) {
         if (i === 4 || i === 5) {
-            property(proto, names[i], function () { return metrics(this)[i]; }, function (value) {
+            property(proto, names[i], function () { return metrics(this, i); }, function (value) {
                 const n = number(value), g = metrics(this);
                 scroll(this, i === 4 ? n : g[4], i === 5 ? n : g[5]);
             });
         } else {
-            property(proto, names[i], function () { return round(metrics(this)[i]); });
+            property(proto, names[i], function () { return round(metrics(this, i)); });
         }
     }
     property(proto, "offsetParent", function () { return metrics(this)[16]; });
@@ -43,7 +43,7 @@
     });
     const offsets = ["scrollX","scrollY","pageXOffset","pageYOffset"];
     for(let i=0;i<offsets.length;i++)
-        property(window,offsets[i],()=>metrics(null)[4+(i%2)]);
+        property(window,offsets[i],()=>metrics(null,4+(i%2)));
 
     const token={__proto__:null};
     function check(v){
@@ -55,8 +55,8 @@
         get height(){check(this);return size(1)}
         get offsetLeft(){check(this);return 0}
         get offsetTop(){check(this);return 0}
-        get pageLeft(){check(this);return metrics(null)[4]}
-        get pageTop(){check(this);return metrics(null)[5]}
+        get pageLeft(){check(this);return metrics(null,4)}
+        get pageTop(){check(this);return metrics(null,5)}
         get scale(){check(this);return 1}
     }
     const visual=new VisualViewport(token);
