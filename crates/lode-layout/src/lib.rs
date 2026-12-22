@@ -350,8 +350,10 @@ pub const LIST_BOX_HIGHLIGHT: Color = Color {
 /// The selected span of a [`TextFragment`]: a horizontal interval of the fragment and the
 /// colours it is drawn with. A fragment holds glyphs of a single bidi level, so a selected range
 /// of its characters is always one contiguous interval.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TextSelection {
+    /// The selected text's shadow override, shared across fragments.
+    pub shadows: Option<std::sync::Arc<[lode_css::TextShadow]>>,
     /// Start of the highlight, px from the fragment's `origin.x` (before `end`).
     pub start: f32,
     /// End of the highlight, px from `origin.x`.

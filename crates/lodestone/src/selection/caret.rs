@@ -162,6 +162,7 @@ impl Page {
         let start = (at.x(&runs) - r.origin_x).clamp(0., (r.frag.width - 2.).max(0.));
         let mut marks = vec![None; runs.len()];
         marks[at.run] = Some(TextSelection {
+            shadows: None,
             start,
             end: start + 2.,
             background: r.frag.color,

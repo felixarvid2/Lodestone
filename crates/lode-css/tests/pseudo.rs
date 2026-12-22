@@ -346,15 +346,15 @@ fn placeholder_inherits_from_the_control_and_ignores_other_properties() {
            background: red; text-transform: lowercase }",
     );
     let p = st.placeholder_style(input).unwrap();
-    // Inherited from the control: colour, relative font size and text transform.
+    // Colour and font size inherit from the control.
     assert_eq!(p.color, Color::rgb(0x10, 0x20, 0x30));
     assert_eq!(p.font_size, 20.0);
-    assert_eq!(p.text_transform, TextTransform::Uppercase);
-    // Declared on the placeholder: the font properties apply, the rest do not.
+    assert_eq!(p.text_transform, TextTransform::Lowercase);
+    // Font and background properties apply, sizing and margins do not.
     assert_eq!(p.font_weight, 700);
     assert_eq!(p.width, LengthPercentageAuto::Auto);
     assert_eq!(p.margin.top, px(0.0));
-    assert_eq!(p.background_color, Color::TRANSPARENT);
+    assert_eq!(p.background_color, Color::rgb(255, 0, 0));
 }
 
 #[test]

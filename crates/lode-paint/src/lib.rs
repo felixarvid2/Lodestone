@@ -2836,9 +2836,9 @@ fn build_lists(
                     highlight::paint(&mut out, f, marks, line, at);
                     continue;
                 }
-                match f.selection {
+                match &f.selection {
                     Some(sel) if f.visible && !f.glyphs.is_empty() => {
-                        push_selected_fragment(&mut out, f, &sel, line, at);
+                        push_selected_fragment(&mut out, f, sel, line, at);
                     }
                     _ => push_fragment(&mut out, f, at),
                 }
@@ -4679,12 +4679,15 @@ fn push_selected_fragment(
             Extent::of_rect(highlight),
         );
     }
-    let Some(color) = sel.color else {
+    if sel.color.is_none() && sel.shadows.is_none() {
         push_fragment(out, f, at);
         return;
-    };
+    }
     let mut selected = f.clone();
-    selected.color = color;
+    selected.color = sel.color.unwrap_or(f.color);
+    if let Some(shadows) = &sel.shadows {
+        selected.shadows = shadows.to_vec();
+    }
     if start <= 0.0 && end >= width {
         push_fragment(out, &selected, at);
         return;
@@ -10727,6 +10730,7 @@ mod tests {
         let mut f = fragment("a");
         f.origin = Point { x: 4.0, y: 12.0 };
         f.find = vec![lode_layout::TextSelection {
+            shadows: None,
             start: 1.0,
             end: 5.0,
             background: GREEN,

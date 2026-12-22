@@ -90,7 +90,7 @@ fn only_the_allowed_properties_apply() {
     assert_eq!(fl.text_align, plain.text_align);
     assert_eq!(fl.border_width, plain.border_width);
     assert_eq!(fl.vertical_align, plain.vertical_align);
-    assert_eq!(fl.background_image, plain.background_image);
+    assert_eq!(fl.background_image.len(), 1);
 }
 
 #[test]

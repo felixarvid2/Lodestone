@@ -386,7 +386,7 @@ fn an_auto_inline_size_leaves_room_for_the_margins_of_an_orthogonal_box() {
 }
 
 #[test]
-fn unsupported_content_lays_out_horizontally() {
+fn an_absolute_child_does_not_change_the_vertical_parents_flow() {
     let mode = WritingMode::VerticalLr;
     let mut d = Doc::new();
     let (_, body) = d.html_body();
@@ -401,10 +401,9 @@ fn unsupported_content_lays_out_horizontally() {
         }),
     );
     let t = d.layout();
-    // An out-of-flow child makes the subtree unsupported: the container fills the width as a
-    // horizontal box.
-    assert!(approx(rect(&t, c).width, 800.0));
-    assert!(approx(rect(&t, f).width, 10.0));
+    // No in-flow column contributes to the parent's automatic block size.
+    assert_rect(&t, c, 0., 0., 0., 600.);
+    assert_rect(&t, f, 0., 0., 10., 10.);
 }
 
 #[test]
@@ -1584,4 +1583,60 @@ fn root_vertical_gutter_reduces_the_viewport_height_only() {
     d.text(body, "abc");
     let t = d.layout();
     assert_rect(&t, html, 0., 8., 800., 584.);
+}
+
+#[test]
+fn absolute_children_of_vertical_blocks_use_physical_padding_edges_and_fixed_escape() {
+    for mode in [WritingMode::VerticalLr, WritingMode::VerticalRl] {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let parent = d.el(
+            body,
+            "div",
+            vertical(mode, |s| {
+                s.position = lode_css::Position::Relative;
+                s.width = LPA::Px(150.);
+                s.height = LPA::Px(210.);
+                s.margin.top = LPA::Px(30.);
+            }),
+        );
+        let line = d.el(
+            parent,
+            "div",
+            vertical(mode, |s| {
+                s.width = LPA::Px(30.);
+            }),
+        );
+        let absolute = d.el(
+            parent,
+            "div",
+            vertical(mode, |s| {
+                s.position = lode_css::Position::Absolute;
+                s.width = LPA::Px(20.);
+                s.height = LPA::Px(10.);
+                s.inset.right = LPA::Px(4.);
+                s.inset.bottom = LPA::Px(5.);
+            }),
+        );
+        let fixed = d.el(
+            parent,
+            "div",
+            vertical(mode, |s| {
+                s.position = lode_css::Position::Fixed;
+                s.width = LPA::Px(20.);
+                s.height = LPA::Px(10.);
+                s.inset.right = LPA::Px(4.);
+                s.inset.bottom = LPA::Px(5.);
+            }),
+        );
+        let t = d.layout();
+        let px = if mode == WritingMode::VerticalRl {
+            120.
+        } else {
+            0.
+        };
+        assert_rect(&t, line, px, 30., 30., 210.);
+        assert_rect(&t, absolute, 126., 225., 20., 10.);
+        assert_rect(&t, fixed, 776., 585., 20., 10.);
+    }
 }
