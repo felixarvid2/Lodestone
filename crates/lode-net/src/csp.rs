@@ -1204,6 +1204,23 @@ impl Csp {
         })
     }
 
+    /// The first source list that refuses a worker script at `url`: `worker-src`, else
+    /// `child-src`, `script-src` and `default-src` (CSP 3 §6.1.15).
+    pub fn refused_worker_url(
+        &self,
+        url: &Url,
+        document: &Url,
+        redirected: bool,
+    ) -> Option<&Refusal> {
+        self.policies.iter().find_map(|p| {
+            p.list(&[Directive::Worker, Directive::Child])
+                .or(p.script_src.as_ref())
+                .or_else(|| p.list(&[Directive::Default]))
+                .filter(|list| !list.matches(url, document, redirected))
+                .map(|list| &list.observation.0)
+        })
+    }
+
     /// eval and Function use script-src or default-src, independent of script-src-elem.
     pub fn allows_eval(&self) -> bool {
         !self.eval_blocked

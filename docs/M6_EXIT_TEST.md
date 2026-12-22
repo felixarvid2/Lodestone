@@ -132,6 +132,13 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-22, late night: gate 2, workers. A classic worker runs same-origin network scripts as well
+  as `blob:` ones, and has `fetch`, `XMLHttpRequest`, timers, streams, `importScripts` and transferred
+  ports, all through its page ([the design](design/DEDICATED_WORKERS.md)). About 12 of the 50 sites
+  start one. In sandboxed loads of the ones the proxy here lets through, Merriam-Webster's (031)
+  `DataCloneError` is gone, and its worker now asks for a message over 64 KiB, which a message may
+  not be; Dictionary.com, Discord and Dropbox draw the same first view as before. Left: module
+  workers, `WebAssembly` and RSA/EC keys. Not a counted run.
 - 2026-12-22, late night: gate 2, `Intl` in every language of CLDR, where it wrote English in all of
   them. On Elgiganten (028) React threw away the server's page because `Intl.NumberFormat("sv")`
   wrote "1,499.00". In 100 languages every number, date, list, plural and relative time of a

@@ -787,6 +787,9 @@ impl JsContext {
                 self.mark_checkpoint_error(&delivered);
                 delivered?;
             }
+            if let Some(micro) = &self.micro {
+                micro.begin(deadline)
+            }
             let run = self.on_base(move |ctx| run_script(&script, ctx, deadline));
             match run {
                 Ok(Some(r)) => r,
@@ -802,6 +805,8 @@ impl JsContext {
         // script threw. Under an event loop they are bounded in number and checked against the
         // deadline between jobs; otherwise only the loop and recursion limits apply (see the
         // crate docs).
+        // A binding that waited for the host moved the deadline.
+        let deadline = self.micro.as_ref().map_or(deadline, |m| m.deadline());
         let drained = self.drain_jobs(deadline);
         let value = value.map_err(|e| {
             if e.as_engine().is_none() {

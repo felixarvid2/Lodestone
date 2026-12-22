@@ -694,7 +694,11 @@ fn install(ctx: &mut Context) -> JsResult<()> {
             cache: GcRefCell::new(None),
         },
     );
-    ctx.register_global_property(js_string!("history"), history, Attribute::ENUMERABLE)?;
+    ctx.register_global_property(
+        js_string!("history"),
+        history,
+        Attribute::ENUMERABLE | super::fixed(ctx),
+    )?;
     let get = NativeFunction::from_copy_closure_with_captures(
         |_, _, o: &JsObject, _| Ok(o.clone().into()),
         location,
@@ -705,13 +709,14 @@ fn install(ctx: &mut Context) -> JsResult<()> {
         navigate(&shared, args, false, ctx)
     })
     .to_js_function(ctx.realm());
+    let deletable = super::fixed(ctx).contains(Attribute::CONFIGURABLE);
     ctx.global_object().define_property_or_throw(
         js_string!("location"),
         PropertyDescriptor::builder()
             .get(get)
             .set(set)
             .enumerable(true)
-            .configurable(false),
+            .configurable(deletable),
         ctx,
     )?;
     Ok(())

@@ -162,6 +162,16 @@ pub struct TaskReport {
     pub result: Result<Value, JsError>,
 }
 
+impl TaskReport {
+    /// Of a task that ran no script here.
+    pub(crate) fn idle() -> Self {
+        Self {
+            source: TaskSource::Script,
+            result: Ok(Value::Undefined),
+        }
+    }
+}
+
 // ---- microtasks ----
 
 /// Why a checkpoint stopped early.
@@ -230,6 +240,10 @@ impl Microtasks {
         self.deadline.set(deadline);
     }
 
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        self.deadline.get()
+    }
+
     /// The reason the last checkpoint (or an enqueue since) gave up, if any; clears it.
     pub(crate) fn take_stop(&self) -> Option<Stop> {
         self.stop.take()
@@ -238,6 +252,19 @@ impl Microtasks {
     fn len(&self) -> usize {
         self.queue.borrow().len()
     }
+}
+
+/// The deadline of the running task, for a binding that waits.
+struct Clock(Rc<Microtasks>);
+
+/// Moves the deadline of the running task, after `ctx` waited `time` for the host.
+pub(crate) fn extend_deadline(ctx: &mut Context, time: std::time::Duration) {
+    let Some(micro) = ctx.get_data::<Clock>().map(|c| c.0.clone()) else {
+        return;
+    };
+    let deadline = micro.deadline().map(|d| d + time);
+    micro.begin(deadline);
+    ctx.set_deadline(deadline);
 }
 
 impl JobExecutor for Microtasks {
@@ -981,6 +1008,7 @@ impl EventLoop {
         });
         install(&mut js.ctx, state.clone()).expect("defining the timer globals on a fresh realm");
         js.ctx.insert_data(CurrentLocation(state.location.clone()));
+        js.ctx.insert_data(Clock(micro.clone()));
         Self {
             js,
             state,

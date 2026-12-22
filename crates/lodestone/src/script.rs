@@ -1183,10 +1183,10 @@ impl ScriptHost {
                 use lode_js::dom::workers::Step;
                 let policy = self.refresh_policy(doc);
                 let Some(el) = self.el.as_ref() else { break };
-                let step = el.js().poll_workers(|url| {
+                let step = el.js().poll_workers(|script| {
                     self.fetch
                         .as_ref()?
-                        .worker_source(&self.url()?, url, &policy)
+                        .worker_source(&self.url()?, script, &policy)
                 });
                 match step {
                     Step::Idle => break,

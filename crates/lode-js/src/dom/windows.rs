@@ -27,7 +27,10 @@ use boa_engine::{
 use lode_dom::NodeId;
 use url::{Position, Url};
 
-use super::{Builder, Shared, events, getter, navigation::state::HistoryState};
+use super::{
+    Builder, Shared, events, getter,
+    navigation::{MAX_STATE_BYTES, state::HistoryState},
+};
 
 /// The host's name for a window (a browsing context's current document).
 pub type WindowId = u64;
@@ -68,6 +71,18 @@ impl Message {
     }
     pub(super) fn with_ports(data: HistoryState, ports: Vec<u64>) -> Self {
         Self(data, ports, None)
+    }
+    /// The same message with these numbers for its ports.
+    pub(super) fn with(mut self, ports: Vec<u64>) -> Self {
+        self.1 = ports;
+        self
+    }
+    /// The value, with `ports` for the ports it transfers.
+    pub(super) fn read(&self, ports: &[JsObject], ctx: &mut Context) -> JsResult<JsValue> {
+        self.0.read_with_ports(ctx, ports)
+    }
+    pub(super) fn charge(&self) -> usize {
+        self.0.charge()
     }
     fn same(&self, other: &Message) -> bool {
         self.0.same(&other.0)
@@ -375,7 +390,7 @@ fn post_message(target: WindowId, args: &[JsValue], ctx: &mut Context) -> JsResu
     } else {
         args.get(2).cloned().unwrap_or_default()
     };
-    let data = super::channels::copy(&s, &message, &list, None, ctx)?;
+    let data = super::channels::copy(&s, &message, &list, None, MAX_STATE_BYTES, ctx)?;
     if let Some(host) = host_of(&s) {
         host.post(target, target_origin, data);
     }

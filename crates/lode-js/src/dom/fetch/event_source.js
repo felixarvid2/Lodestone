@@ -73,11 +73,11 @@
 
     // Shared privately with the worker binding. Use the same branded
     // MessageEvent even if a page replaces the public constructor.
-    function deliver(data, origin = "") {
+    function deliver(data, origin = "", ports = P.freeze([])) {
         if (arguments.length) {
             const event = P.setPrototypeOf(new P.Event("message"), messageProto);
             set(messages, event, {__proto__:null, data, origin,
-                lastEventId:"", source:null, ports:P.freeze([])});
+                lastEventId:"", source:null, ports});
             return event;
         }
         const task = take();
