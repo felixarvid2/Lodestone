@@ -1,9 +1,12 @@
 //! What scripts of older pages do with the parser, links and windows: `document.write()`,
 //! `link.click()`, `window.open()`, and `innerText`.
 
+use std::sync::Arc;
+
+use lode_net::MockFetcher;
 use lodestone::{
-    AllowAll, Engine, EngineConfig, InputEvent, Modifiers, OpenDisposition, PointerButton, Url,
-    View, ViewConfig, ViewEvent,
+    AllowAll, Engine, EngineConfig, InputEvent, LoadMode, Modifiers, OpenDisposition,
+    PointerButton, View, ViewConfig, ViewEvent, ViewServices,
 };
 
 fn big_stack(body: impl FnOnce() + Send + 'static) {
@@ -16,25 +19,44 @@ fn big_stack(body: impl FnOnce() + Send + 'static) {
 }
 
 fn load(html: &str) -> (View, Vec<ViewEvent>) {
+    let mock = Arc::new(MockFetcher::new());
+    let headers = [("Content-Type", "text/html")];
+    mock.respond("https://a.test/dir/page", 200, &headers, html.as_bytes());
+    for url in [
+        "https://a.test/dir/next",
+        "https://a.test/n",
+        "https://a.test/dir/n",
+    ] {
+        mock.respond(url, 200, &headers, b"<!DOCTYPE html>");
+    }
     let engine = Engine::new(EngineConfig {
         scripting: true,
         ..Default::default()
     });
-    let mut v = engine.create_view(
+    let mut v = engine.create_view_with(
         ViewConfig {
             width: 400,
             height: 300,
             scale_factor: 1.0,
         },
-        Box::new(AllowAll),
+        ViewServices {
+            delegate: Box::new(AllowAll),
+            fetcher: Some(mock),
+            policy: None,
+        },
     );
-    v.load_html(html, Url::parse("https://a.test/dir/page").unwrap());
+    v.set_load_mode(LoadMode::Immediate);
+    v.load_url("https://a.test/dir/page");
     let events = settle(&mut v);
     (v, events)
 }
 
 fn settle(v: &mut View) -> Vec<ViewEvent> {
-    v.pump(std::time::Instant::now());
+    // A script's navigation is asked for on one pump and starts on the next.
+    for _ in 0..40 {
+        v.pump(std::time::Instant::now());
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
     v.drain_events()
 }
 
@@ -103,14 +125,9 @@ fn written_markup_is_parsed_where_the_script_is() {
         logs(
             "<!DOCTYPE html><body><p>a</p><script>document.write('<b id=w>x</', 'b>'); document.write('<i>');\
              console.log(document.getElementById('w'))</script>in</i><u>z</u>\
-             <script>console.log(document.body.innerHTML.replace(/<script[^]*?<.script>/g, '|'))</script>",
+             <script>console.log(document.body.innerHTML.split('<script>').slice(0, 2).map(p => p.split('</scr' + 'ipt>').pop()).join('|'))</script>",
             // The parser reads it only when the script is done.
-            &[
-                "null",
-                "<p>a</p>|<b id=\"w\">x</b><i>in</i><u>z</u>\n             |"
-                    .replace("\n             ", "")
-                    .as_str(),
-            ],
+            &["null", "<p>a</p>|<b id=\"w\">x</b><i>in</i><u>z</u>"],
         );
     });
 }
@@ -142,7 +159,7 @@ fn error_positions_stay_those_of_the_source() {
     big_stack(|| {
         let (_, events) = load(
             "<!DOCTYPE html><body>\n<script>document.write('<p>\\n\\n\\n</p>');\nwindow.onerror = (m, u, line) => console.log(line)</script>\n\
-             <script>nosuch()</script>",
+             <script>console.log('at'); let n = null; n.f(); 5</script>",
         );
         assert!(log(&events).contains(&"4".to_owned()), "{:?}", log(&events));
     });
@@ -156,9 +173,9 @@ fn nothing_is_written_outside_the_parser() {
              console.log(document.querySelectorAll('p').length, document.body.textContent.includes('gone\\n')) })</script>",
             &["1 false"],
         );
-        // An endless writer is stopped by the limit, and the page goes on.
+        // A script that writes too much is stopped by the limit, and the page goes on.
         let (_, events) = load(
-            "<!DOCTYPE html><body><script>const s = 'x'.repeat(1 << 20); try { for (;;) document.write(s) } \
+            "<!DOCTYPE html><body><script>let s = 'x'; for (let i = 0; i < 20; i++) s += s; try { for (let i = 0; i < 9; i++) document.write(s) } \
              catch (e) { console.log(e.name) }</script><script>console.log('on')</script>",
         );
         assert_eq!(log(&events), ["QuotaExceededError", "on"]);
@@ -230,7 +247,10 @@ fn window_open_needs_a_user_click() {
         assert_eq!(log(&events), ["true false null"]);
         assert_eq!(
             opened(&events),
-            [("https://a.test/n".to_owned(), OpenDisposition::Foreground)]
+            [(
+                "https://a.test/n".to_owned(),
+                OpenDisposition::NewForegroundView
+            )]
         );
         assert_eq!(started(&events), [""; 0]);
     });

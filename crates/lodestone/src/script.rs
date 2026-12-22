@@ -302,6 +302,8 @@ pub(crate) struct ScriptHost {
     parsed_sources: std::collections::HashMap<NodeId, (ScriptSource, Option<ScriptStart>)>,
     /// See [`ScriptHost::take_written`].
     written: Option<String>,
+    /// The parser waits for the script it finished.
+    parser_waits: bool,
     pub(crate) observed_csp: Csp,
     /// Changes whenever `observed_csp` does (see `csp::InForce`).
     pub(crate) observed_version: u64,
@@ -485,6 +487,7 @@ impl ScriptHost {
             header_csp,
             parsed_sources: Default::default(),
             written: None,
+            parser_waits: false,
             scripts: 0,
             bytes: 0,
             spent: Duration::ZERO,
@@ -563,10 +566,12 @@ impl ScriptHost {
         self.note_parsed(doc, script, start);
         self.run_async(doc, Duration::from_millis(4));
         // Only the parser's own script has an insertion point to write at.
+        self.parser_waits = true;
         if let Some(el) = self.el.as_mut() {
             el.js_mut().open_insertion_point();
         }
         self.prepare(doc, script, None);
+        self.parser_waits = false;
         self.written = self
             .el
             .as_mut()
@@ -1323,6 +1328,10 @@ impl ScriptHost {
                 el.js_mut()
                     .set_module_resolver(document.as_str(), modules.resolver());
                 el.enable_imports(modules.import_host());
+            }
+            // The document's first script makes the context.
+            if self.parser_waits {
+                el.js_mut().open_insertion_point();
             }
             self.el = Some(el);
         }

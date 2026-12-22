@@ -31,6 +31,8 @@ has it.
 | `boa_parser/src/lexer/identifier.rs` | ASCII identifiers without a Unicode table | Speed |
 | `boa_engine/src/builtins/regexp/mod.rs` | Compiled patterns are shared and remembered, a Latin-1 subject is widened once, `y` is anchored | `exec` cloned the compiled pattern and copied the whole subject each time, and a sticky search ran to the end of the string: `split` with a regular expression was quadratic (32 s on svt.se) |
 | `boa_engine/src/builtins/{array_buffer,array,error}`, `object/builtins/jspromise.rs` | `ArrayBuffer.prototype.transfer`, `transferToFixedLength` and `detached`, `Array.fromAsync` and `Error.isError` are always there; `transfer` keeps the size limit of buffers | Behind Boa's `experimental` feature, which also has proposals. Pages use them (Merriam-Webster's Vue bundle) |
+| `boa_engine/src/builtins/regexp/mod.rs`, `context/mod.rs` | `RegExp.$1` to `$9`, `input`, `lastMatch`, `lastParen`, `leftContext` and `rightContext` | Missing upstream; 8 of the 50 live pages read `RegExp.$1`. The last match belongs to the context, so it does not leak between origins on one thread |
+| `boa_engine/src/builtins/error/mod.rs` | `Error.captureStackTrace` and a `stackTraceLimit` that is only kept | Missing upstream; 19 of the 50 live pages use it, some without a check |
 
 ## Changing it
 

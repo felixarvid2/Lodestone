@@ -464,3 +464,39 @@ fn platform_objects_name_their_interface() {
         );
     });
 }
+
+#[test]
+fn navigator_says_what_every_browser_says() {
+    run("<!DOCTYPE html><body>", |c| {
+        for (src, want) in [
+            (
+                "[navigator.product, navigator.productSub, navigator.appCodeName, navigator.vendorSub]",
+                "Gecko,20030107,Mozilla,",
+            ),
+            (
+                "[navigator.plugins.length, navigator.mimeTypes.length, navigator.plugins.namedItem('x'), navigator.plugins[0]]",
+                "0,0,,",
+            ),
+            (
+                "[navigator.plugins, navigator.mimeTypes].map(x => Object.prototype.toString.call(x))",
+                "[object PluginArray],[object MimeTypeArray]",
+            ),
+            (
+                "[...navigator.plugins].length + Array.from(navigator.mimeTypes).length",
+                "0",
+            ),
+            (
+                "[navigator.javaEnabled(), navigator.pdfViewerEnabled, navigator.doNotTrack]",
+                "false,false,",
+            ),
+            (
+                "(() => { try { new PluginArray } catch (e) { return e.name } })()",
+                "TypeError",
+            ),
+            // Without a host there is no cookie jar.
+            ("navigator.cookieEnabled", "false"),
+        ] {
+            is(c, src, want);
+        }
+    });
+}

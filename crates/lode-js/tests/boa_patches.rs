@@ -316,3 +316,61 @@ fn from_async_and_is_error_are_there() {
         );
     });
 }
+
+#[test]
+fn the_legacy_regexp_properties_describe_the_last_match() {
+    on_big_stack(|| {
+        assert_eq!(
+            text("[RegExp.$1, RegExp.lastMatch, RegExp.input].join('|')"),
+            "||"
+        );
+        assert_eq!(
+            text(
+                "/(b+)(x)?(c)/.test('aabbcd'); \
+                 [RegExp.$1, RegExp.$2, RegExp.$3, RegExp.$9, RegExp.lastMatch, RegExp['$&'], RegExp.lastParen, \
+                  RegExp.leftContext, RegExp[\"$'\"], RegExp.input, RegExp.$_].join('|')"
+            ),
+            "bb||c||bbc|bbc|c|aa|d|aabbcd|aabbcd"
+        );
+        // A failed match changes nothing; String methods and other scripts count too.
+        assert_eq!(
+            text(
+                "/(b)/.exec('b'); /(z)/.test('y'); const one = RegExp.$1; \
+                 'x1y22'.replace(/(\\d+)/g, '-'); [one, RegExp.$1, RegExp.lastMatch].join()"
+            ),
+            "b,22,22"
+        );
+        assert_eq!(
+            text(
+                "/(\u{e5})/.test('\u{1f600}\u{e5}!'); RegExp.input = 7; \
+                 [RegExp.$1, RegExp.input, RegExp.rightContext, (/!/.test('!'), RegExp.input)].join()"
+            ),
+            "\u{e5},7,!,!"
+        );
+        assert_eq!(
+            text(
+                "class R extends RegExp {}; let e; try { R.$1 } catch (x) { e = x.name } \
+                 const d = Object.getOwnPropertyDescriptor(RegExp, '$1'); [e, d.enumerable, d.configurable, d.set].join()"
+            ),
+            "TypeError,false,true,"
+        );
+    });
+}
+
+#[test]
+fn capture_stack_trace_gives_an_own_stack() {
+    on_big_stack(|| {
+        assert_eq!(
+            text(
+                "function Mine(m) { this.message = m; Error.captureStackTrace(this, Mine) } \
+                 Mine.prototype = Object.create(Error.prototype, { name: { value: 'Mine' } }); \
+                 function deep() { return new Mine('no') } const e = deep(), lines = e.stack.split('\\n'); \
+                 const d = Object.getOwnPropertyDescriptor(e, 'stack'), o = {}; Error.captureStackTrace(o); \
+                 let bad; try { Error.captureStackTrace(1) } catch (x) { bad = x.name } \
+                 [lines[0], lines.length > 2 && lines.some(l => l.includes('deep')), d.enumerable, d.writable, \
+                  o.stack.startsWith('Error\\n'), bad, typeof Error.stackTraceLimit].join()"
+            ),
+            "Mine: no,true,false,true,true,TypeError,number"
+        );
+    });
+}

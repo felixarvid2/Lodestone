@@ -149,6 +149,7 @@ pub(super) fn install(
             |_, _, ctx| Ok(u32::from(ctx.get_data::<ViewInfo>().map_or(0, |v| v.touches)).into()),
             |_, _, ctx| Ok(ctx.get_data::<Connection>().is_none_or(|v| v.0).into()),
             super::storage::estimate,
+            super::storage::cookies_work,
         ],
     )?;
     let nodes = lazy::capture(ctx, RANGE_CAPTURE)?;

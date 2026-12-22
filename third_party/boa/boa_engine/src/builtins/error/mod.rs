@@ -19,7 +19,7 @@ use crate::{
     error::{IgnoreEq, JsNativeError},
     js_string,
     object::{JsObject, internal_methods::get_prototype_from_constructor},
-    property::Attribute,
+    property::{Attribute, PropertyDescriptor},
     realm::Realm,
     string::StaticJsStrings,
     vm::{
@@ -205,6 +205,14 @@ impl IntrinsicObject for Error {
 
         // Lodestone patch: standard since ES2026, not experimental.
         let builder = builder.static_method(Error::is_error, js_string!("isError"), 1);
+        // Lodestone patch: V8's stack API, which is in every browser now.
+        let builder = builder
+            .static_method(
+                Self::capture_stack_trace,
+                js_string!("captureStackTrace"),
+                2,
+            )
+            .static_property(js_string!("stackTraceLimit"), 10, Attribute::all());
 
         builder.build();
     }
@@ -221,7 +229,7 @@ impl BuiltInObject for Error {
 impl BuiltInConstructor for Error {
     const CONSTRUCTOR_ARGUMENTS: usize = 1;
     const PROTOTYPE_STORAGE_SLOTS: usize = 5;
-    const CONSTRUCTOR_STORAGE_SLOTS: usize = 1;
+    const CONSTRUCTOR_STORAGE_SLOTS: usize = 3;
 
     const STANDARD_CONSTRUCTOR: fn(&StandardConstructors) -> &StandardConstructor =
         StandardConstructors::error;
@@ -316,18 +324,58 @@ impl Error {
 
         // 5. Let stackString be an implementation-defined String value representing the call stack.
         // 6. Return stackString.
-        if let Some(backtrace) = error_data.stack.0.backtrace() {
-            let stack_string = backtrace
+        if let Some(stack_string) = error_data.stack_string() {
+            return Ok(js_string!(stack_string).into());
+        }
+
+        // 7. If no stack trace is available, return undefined.
+        Ok(JsValue::undefined())
+    }
+
+    fn stack_string(&self) -> Option<String> {
+        let backtrace = self.stack.0.backtrace()?;
+        Some(
+            backtrace
                 .iter()
                 .rev()
                 .fold(String::new(), |mut output, entry| {
                     let _ = writeln!(&mut output, "    at {}", entry.display(true));
                     output
-                });
-            return Ok(js_string!(stack_string).into());
-        }
+                }),
+        )
+    }
 
-        // 7. If no stack trace is available, return undefined.
+    /// `Error.captureStackTrace ( object [ , constructor ] )`
+    ///
+    /// Lodestone patch: gives `object` an own `stack` with the stack of the call, headed by the
+    /// object as an error string. The frames above `constructor` are not left out.
+    ///
+    /// [proposal]: https://github.com/tc39/proposal-error-capturestacktrace
+    fn capture_stack_trace(
+        _: &JsValue,
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        let target = args.get_or_undefined(0);
+        let Some(object) = target.as_object() else {
+            return Err(JsNativeError::typ()
+                .with_message("Error.captureStackTrace needs an object")
+                .into());
+        };
+        let trace = Self::with_caller_position(ErrorKind::Error, context)
+            .stack_string()
+            .unwrap_or_default();
+        let header = Self::to_string(target, &[], context)?.to_string(context)?;
+        let stack = js_string!(&header, &js_string!("\n"), &js_string!(trace));
+        object.define_property_or_throw(
+            js_string!("stack"),
+            PropertyDescriptor::builder()
+                .value(stack)
+                .writable(true)
+                .enumerable(false)
+                .configurable(true),
+            context,
+        )?;
         Ok(JsValue::undefined())
     }
 

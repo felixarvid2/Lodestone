@@ -15,6 +15,7 @@ use crate::{
     context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
     error::JsNativeError,
     js_string,
+    native_function::NativeFunctionPointer,
     object::{CONSTRUCTOR, JsObject, internal_methods::get_prototype_from_constructor},
     property::Attribute,
     realm::Realm,
@@ -93,6 +94,64 @@ fn widen(input: &JsString, latin1: &[u8]) -> Rc<[u16]> {
         *last = Some((input.clone(), wide.clone()));
         wide
     })
+}
+
+/// Lodestone patch: the last match of a context, for the legacy static properties of `RegExp`
+/// (<https://github.com/tc39/proposal-regexp-legacy-features>). It belongs to the context and
+/// not to the thread: contexts of different origins share a thread.
+#[derive(Debug, Default)]
+pub(crate) struct LastMatch {
+    subject: Option<JsString>,
+    /// A value given to `RegExp.input` since the match.
+    set_input: Option<JsString>,
+    range: Range,
+    captures: Vec<Option<Range>>,
+}
+
+const LEGACY_INPUT: usize = 10;
+const LEGACY_LAST_PAREN: usize = 11;
+const LEGACY_LEFT: usize = 12;
+const LEGACY_RIGHT: usize = 13;
+
+fn check_legacy_receiver(this: &JsValue, context: &Context) -> JsResult<()> {
+    let regexp = context.intrinsics().constructors().regexp().constructor();
+    if this.as_object().is_some_and(|o| JsObject::equals(&o, &regexp)) {
+        return Ok(());
+    }
+    Err(JsNativeError::typ()
+        .with_message("the receiver is not the RegExp constructor")
+        .into())
+}
+
+/// Reads one legacy static property: a group (0 is the whole match) or one of the constants.
+fn legacy_static<const WHAT: usize>(
+    this: &JsValue,
+    _: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    check_legacy_receiver(this, context)?;
+    let last = context.last_match_mut();
+    let subject = last.subject.clone().unwrap_or_default();
+    let range = match WHAT {
+        0 => Some(last.range.clone()),
+        LEGACY_INPUT => {
+            return Ok(last.set_input.clone().unwrap_or(subject).into());
+        }
+        LEGACY_LAST_PAREN => last.captures.last().cloned().flatten(),
+        LEGACY_LEFT => Some(0..last.range.start),
+        LEGACY_RIGHT => Some(last.range.end..subject.len()),
+        n => last.captures.get(n - 1).cloned().flatten(),
+    };
+    Ok(range
+        .map_or_else(JsString::default, |r| subject.get_expect(r).into())
+        .into())
+}
+
+fn set_legacy_input(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    check_legacy_receiver(this, context)?;
+    let value = args.get_or_undefined(0).to_string(context)?;
+    context.last_match_mut().set_input = Some(value);
+    Ok(JsValue::undefined())
 }
 
 /// Whether a pattern has `\\` and a digit from 1: another group could turn a legacy octal
@@ -238,6 +297,47 @@ impl IntrinsicObject for RegExp {
         #[cfg(feature = "annex-b")]
         let regexp = regexp.method(Self::compile, js_string!("compile"), 2);
 
+        // Lodestone patch: the legacy static properties.
+        #[cfg(feature = "annex-b")]
+        let regexp = {
+            const LEGACY: [(&str, &str, NativeFunctionPointer); 14] = [
+                ("$1", "", legacy_static::<1>),
+                ("$2", "", legacy_static::<2>),
+                ("$3", "", legacy_static::<3>),
+                ("$4", "", legacy_static::<4>),
+                ("$5", "", legacy_static::<5>),
+                ("$6", "", legacy_static::<6>),
+                ("$7", "", legacy_static::<7>),
+                ("$8", "", legacy_static::<8>),
+                ("$9", "", legacy_static::<9>),
+                ("input", "$_", legacy_static::<LEGACY_INPUT>),
+                ("lastMatch", "$&", legacy_static::<0>),
+                ("lastParen", "$+", legacy_static::<LEGACY_LAST_PAREN>),
+                ("leftContext", "$`", legacy_static::<LEGACY_LEFT>),
+                ("rightContext", "$'", legacy_static::<LEGACY_RIGHT>),
+            ];
+            let set_input = BuiltInBuilder::callable(realm, set_legacy_input)
+                .name(js_string!("set input"))
+                .length(1)
+                .build();
+            let mut regexp = regexp;
+            for (name, alias, get) in LEGACY {
+                let getter = BuiltInBuilder::callable(realm, get)
+                    .name(js_string!(format!("get {name}")))
+                    .build();
+                let set = (name == "input").then(|| set_input.clone());
+                for name in [name, alias].into_iter().filter(|n| !n.is_empty()) {
+                    regexp = regexp.static_accessor(
+                        js_string!(name),
+                        Some(getter.clone()),
+                        set.clone(),
+                        Attribute::CONFIGURABLE,
+                    );
+                }
+            }
+            regexp
+        };
+
         regexp.build();
     }
 
@@ -253,7 +353,7 @@ impl BuiltInObject for RegExp {
 impl BuiltInConstructor for RegExp {
     const CONSTRUCTOR_ARGUMENTS: usize = 2;
     const PROTOTYPE_STORAGE_SLOTS: usize = 30;
-    const CONSTRUCTOR_STORAGE_SLOTS: usize = 3;
+    const CONSTRUCTOR_STORAGE_SLOTS: usize = 41;
 
     const STANDARD_CONSTRUCTOR: fn(&StandardConstructors) -> &StandardConstructor =
         StandardConstructors::regexp;
@@ -1459,6 +1559,14 @@ impl RegExp {
         if has_indices {
             a.create_data_property_or_throw(js_string!("indices"), indices, context)?;
         }
+
+        // Lodestone patch: what `RegExp.$1` and the other legacy properties read.
+        let (range, captures) = (match_value.range(), match_value.captures);
+        let last = context.last_match_mut();
+        last.set_input = None;
+        last.subject = Some(input.clone());
+        last.range = range;
+        last.captures = captures;
 
         // 35. Return A.
         Ok(Some(a))

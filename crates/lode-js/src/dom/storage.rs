@@ -238,6 +238,12 @@ impl crate::JsContext {
     }
 }
 
+/// `navigator.cookieEnabled`: whether `document.cookie` can be used here.
+pub(super) fn cookies_work(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let s = super::events::shared_of(ctx)?;
+    Ok(access(&s).is_ok().into())
+}
+
 fn install(ctx: &mut Context) -> JsResult<()> {
     ctx.insert_data(CookieWatch::default());
     super::platform::factory(ctx, include_str!("cookies.js"), &[snapshot])?;
