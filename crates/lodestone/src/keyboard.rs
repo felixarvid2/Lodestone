@@ -127,12 +127,13 @@ pub(crate) fn focusable(doc: &Document, node: NodeId) -> bool {
 pub(crate) fn focusable_in(doc: &Document, node: NodeId, remote: bool) -> bool {
     if doc.inert(node)
         || doc.in_template_contents(node)
+        || doc.delegates_focus(node)
         || lode_dom::forms::is_disabled(doc, node)
         || doc.element(node).is_some_and(|e| {
             lode_dom::forms::input_type(e) == Some(lode_dom::forms::InputType::Hidden)
         })
         || std::iter::once(node)
-            .chain(doc.ancestors(node))
+            .chain(doc.flat_ancestors(node))
             .any(|n| doc.element(n).is_some_and(|e| e.attr("hidden").is_some()))
     {
         return false;
@@ -147,14 +148,20 @@ pub(crate) fn focusable_in(doc: &Document, node: NodeId, remote: bool) -> bool {
         || crate::details::is_summary_widget(doc, node)
 }
 
-/// The nearest focusable element from `node` up.
+/// The nearest focusable element from `node` up, or the one that a shadow host on the way
+/// delegates its focus to.
 pub(crate) fn focus_target(doc: &Document, node: NodeId) -> Option<NodeId> {
     let mut cur = Some(node);
     while let Some(n) = cur {
         if focusable(doc, n) {
             return Some(n);
         }
-        cur = doc.node(n).parent();
+        if doc.delegates_focus(n)
+            && let Some(inner) = doc.focus_delegate(n, &|n| focusable(doc, n))
+        {
+            return Some(inner);
+        }
+        cur = doc.flat_parent(n);
     }
     None
 }
@@ -191,7 +198,7 @@ fn add_rect(
                 .and_modify(|r| *r = union(*r, rect))
                 .or_insert(rect);
         }
-        cur = doc.node(n).parent();
+        cur = doc.flat_parent(n);
     }
 }
 

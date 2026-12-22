@@ -147,8 +147,8 @@ impl Document {
         if bytes > MAX_BYTES {
             return;
         }
-        // The link owning template contents is internal, not part of the DOM tree.
-        let fragment = |n| matches!(self.data(n), super::NodeData::TemplateContents);
+        // The link owning template contents or a shadow root is internal, not part of the DOM tree.
+        let fragment = |n| self.data(n).is_tree_root();
         if let Mutation::Children { added, removed, .. } = change
             && added.iter().chain(removed).copied().any(fragment)
         {

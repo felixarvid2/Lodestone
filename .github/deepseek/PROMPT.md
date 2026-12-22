@@ -25,8 +25,10 @@ and `docs/ENGINE_TESTING.md` before you change anything.
    tasks in `BACKLOG.md`, tick the original, explain the split below it, and do the first new
    task. Earlier runs whose change grew to 1500 lines or more ran out of time, so split early
    rather than late. Always preserve the original first line apart from ticking its checkbox, even on a split.
-3. If no unchecked task is left, add 5 to 10 new concrete tasks taken from the **Planned** items in
-   `docs/ENGINE_ROADMAP.md`. Leave out anything listed under "Never" below. Then do the first one.
+3. If the rules in step 1 leave no task you may take (the only unchecked ones are reserved,
+   claimed or waiting), leave those unchanged and add 5 to 10 new concrete tasks taken from the
+   **Planned** items in `docs/ENGINE_ROADMAP.md`. Leave out anything listed under "Never" below.
+   Then do the first one.
 4. Implement the task completely, with tests.
 5. Tick the task off in `BACKLOG.md` (`- [x]`) and add one line about what was done.
 6. Update the status in `README.md`, `docs/ENGINE_ROADMAP.md` and `docs/ENGINE_TESTING.md` where

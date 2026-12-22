@@ -35,8 +35,7 @@
 //!
 //! # Deviations from the DOM Standard
 //!
-//! - No shadow trees, no `composed` retargeting (`composedPath()` is the whole path), no
-//!   activation behaviour hooks (the host implements default actions).
+//! - No activation behaviour hooks (the host implements default actions).
 //!
 //! # Listener exceptions
 //!
@@ -197,7 +196,7 @@ pub struct EventReports {
 /// The state of one running dispatch.
 struct Frame {
     event: JsObject,
-    path: Vec<Recv>,
+    path: Vec<Stop>,
     /// The next invocation (`0..2 * path.len()`: capture from the root down, then bubble up).
     next_inv: usize,
     /// The listeners of the running invocation, and the next to call.
@@ -214,6 +213,18 @@ struct Frame {
     registered: Origin,
     /// The script location in effect when the dispatch began, restored at its end.
     outer: Option<ScriptLocation>,
+}
+
+impl Frame {
+    /// The stop on the path whose listeners run now.
+    fn index(&self) -> usize {
+        let n = self.path.len();
+        match self.next_inv {
+            0 => 0,
+            s if s <= n => n - s,
+            s => s - 1 - n,
+        }
+    }
 }
 
 /// Event state of a context ([`Shared::events`]).
@@ -1037,33 +1048,111 @@ pub(super) fn finish_install(ctx: &mut Context, shared: &Rc<Shared>) -> JsResult
 
 // ---- dispatch ----
 
+/// One target on an event path.
+#[derive(Clone)]
+pub(super) struct Stop {
+    at: Recv,
+    /// Its listeners run in the target phase: it is what the event is aimed at, seen from its own
+    /// tree (the target, and the host of every shadow tree the event leaves).
+    aimed: bool,
+    /// `target` and `relatedTarget` for its listeners, when shadow trees change them.
+    target: Option<NodeId>,
+    related: Option<NodeId>,
+    /// It is the root of a closed shadow tree.
+    closed_root: bool,
+    /// It is a slot in a closed shadow tree, reached from the node assigned to it.
+    closed_slot: bool,
+}
+
+impl Stop {
+    fn new(at: Recv, aimed: bool) -> Self {
+        Self {
+            at,
+            aimed,
+            target: None,
+            related: None,
+            closed_root: false,
+            closed_slot: false,
+        }
+    }
+}
+
 /// The event path of `recv` for an event of type `ty` (target first, root last): ancestors, then
-/// `window` below a document node (not for `load`).
-pub(super) fn build_path(shared: &Rc<Shared>, recv: &Recv, ty: &str) -> JsResult<Vec<Recv>> {
-    let mut path = vec![recv.clone()];
-    match recv {
-        Recv::Key(Tk::Node(id)) => {
-            let doc = shared.doc()?;
-            if doc.get(*id).is_none() {
-                return Err(shared.stale());
-            }
-            let mut cur = *id;
-            while let Some(p) = doc.node(cur).parent() {
-                if path.len() >= MAX_PATH {
-                    break;
-                }
-                // The contents of a `template` are a fragment with no parent in the event path.
-                if matches!(doc.data(cur), NodeData::TemplateContents) {
+/// `window` below a document node (not for `load`). A node assigned to a slot goes through the
+/// slot; the event leaves the shadow tree it was sent in only when it is `composed`. Empty when
+/// `related` is, seen from outside its shadow tree, the target itself.
+pub(super) fn build_path(
+    shared: &Rc<Shared>,
+    recv: &Recv,
+    ty: &str,
+    composed: bool,
+    related: Option<NodeId>,
+) -> JsResult<Vec<Stop>> {
+    let mut path = vec![Stop::new(recv.clone(), true)];
+    let Recv::Key(Tk::Node(id)) = recv else {
+        return Ok(path);
+    };
+    let doc = shared.doc()?;
+    if doc.get(*id).is_none() {
+        return Err(shared.stale());
+    }
+    let shadows = doc.has_shadow_roots();
+    let related = related.filter(|&r| shadows && doc.get(r).is_some());
+    let closed = |n| doc.shadow_init(n).is_some_and(|i| !i.open);
+    let mut target = *id;
+    if shadows {
+        let seen = related.map(|r| doc.retarget(r, Some(target)));
+        if seen == Some(target) && related != seen {
+            return Ok(Vec::new());
+        }
+        path[0].target = Some(target);
+        path[0].related = seen;
+        path[0].closed_root = closed(target);
+    }
+    let mut root = doc.tree_root(target);
+    let first_root = root;
+    let mut cur = *id;
+    while path.len() < MAX_PATH {
+        let slot = if shadows {
+            doc.assigned_slot(cur)
+        } else {
+            None
+        };
+        let Some(p) = slot.or_else(|| doc.node(cur).parent()) else {
+            break;
+        };
+        // The contents of a `template` are a fragment with no parent in the event path.
+        if matches!(doc.data(cur), NodeData::TemplateContents) {
+            return Ok(path);
+        }
+        if matches!(doc.data(cur), NodeData::ShadowRoot(_)) && !composed && cur == first_root {
+            return Ok(path);
+        }
+        let mut stop = Stop::new(Recv::Key(Tk::Node(p)), false);
+        if shadows {
+            stop.related = related.map(|r| doc.retarget(r, Some(p)));
+            if !doc.is_inclusive_ancestor(root, p) {
+                if stop.related == Some(p) {
                     return Ok(path);
                 }
-                path.push(Recv::Key(Tk::Node(p)));
-                cur = p;
+                target = p;
+                root = doc.tree_root(p);
+                stop.aimed = true;
             }
-            if matches!(doc.data(cur), NodeData::Document) && ty != "load" {
-                path.push(Recv::Key(Tk::Window));
-            }
+            stop.target = Some(target);
+            stop.closed_root = closed(p);
+            stop.closed_slot = slot.is_some() && doc.containing_shadow_root(p).is_some_and(closed);
         }
-        Recv::Key(Tk::Window) | Recv::Obj(_) => {}
+        path.push(stop);
+        cur = p;
+    }
+    if matches!(doc.data(cur), NodeData::Document) && ty != "load" {
+        let mut stop = Stop::new(Recv::Key(Tk::Window), false);
+        if shadows {
+            stop.target = Some(target);
+            stop.related = related.map(|r| doc.retarget(r, None));
+        }
+        path.push(stop);
     }
     Ok(path)
 }
@@ -1117,7 +1206,18 @@ fn native_begin(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
             "events are dispatched from listeners too deeply",
         ));
     }
-    let path = build_path(&shared, &recv, &ty)?;
+    let path = {
+        let ev = event.downcast_ref::<EventData>().ok_or_else(illegal)?;
+        let related = ev
+            .related
+            .borrow()
+            .as_ref()
+            .and_then(|o| match recv_of_object(&shared, o) {
+                Some(Recv::Key(Tk::Node(n))) => Some(n),
+                _ => None,
+            });
+        build_path(&shared, &recv, &ty, ev.st.borrow().composed, related)?
+    };
     {
         let ev = event.downcast_ref::<EventData>().ok_or_else(illegal)?;
         ev.st.borrow_mut().dispatching = true;
@@ -1153,6 +1253,17 @@ fn native_end(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
         .downcast_ref::<EventData>()
         .ok_or_else(illegal)?;
     let canceled = ev.st.borrow().canceled;
+    // The page outside must not find a node of a shadow tree in the event it kept.
+    if let Some(last) = frame.path.iter().rev().find(|s| s.aimed)
+        && let Ok(doc) = shared.doc()
+        && [last.target, last.related]
+            .into_iter()
+            .flatten()
+            .any(|n| doc.containing_shadow_root(n).is_some())
+    {
+        *ev.target.borrow_mut() = None;
+        *ev.related.borrow_mut() = None;
+    }
     ev.finish_dispatch();
     Ok(JsValue::from(!canceled))
 }
@@ -1437,7 +1548,7 @@ fn step_frame(
         } else {
             (s - n, false)
         };
-        let phase = if idx == 0 {
+        let phase = if f.path[idx].aimed {
             2
         } else if capturing {
             1
@@ -1451,7 +1562,7 @@ fn step_frame(
             st.phase = phase;
             st.ty.clone()
         };
-        let recv = f.path[idx].clone();
+        let recv = f.path[idx].at.clone();
         f.snap = snapshot(shared, &recv, &ty, capturing);
         f.pos = 0;
         if f.snap.is_empty() {
@@ -1460,6 +1571,12 @@ fn step_frame(
         }
         let current = recv_object(shared, &recv)?;
         *ev.current.borrow_mut() = current.as_object();
+        if let Some(target) = f.path[idx].target {
+            *ev.target.borrow_mut() = wrap(shared, target)?.as_object();
+            if let Some(related) = f.path[idx].related {
+                *ev.related.borrow_mut() = wrap(shared, related)?.as_object();
+            }
+        }
         f.current_target = current;
         f.cur = Some(recv);
     }
@@ -1471,19 +1588,58 @@ pub(super) fn composed_path(
     event: &JsObject,
     ctx: &mut Context,
 ) -> JsResult<JsValue> {
-    let path: Option<Vec<Recv>> = shared
+    let found = shared
         .events
         .frames
         .borrow()
         .iter()
         .rev()
         .find(|f| JsObject::equals(&f.event, event))
-        .map(|f| f.path.clone());
-    let mut items = Vec::new();
-    for r in path.unwrap_or_default() {
-        items.push(recv_object(shared, &r)?);
-    }
+        .map(|f| (f.path.clone(), f.index()));
+    let Some((path, at)) = found else {
+        return Ok(JsArray::new(ctx)?.into());
+    };
+    let items = visible_path(&path, at)
+        .into_iter()
+        .map(|i| recv_object(shared, &path[i].at))
+        .collect::<JsResult<Vec<_>>>()?;
     Ok(JsArray::from_iter(items, ctx).into())
+}
+
+/// The stops a listener at `at` may see (DOM "composedPath"): not the inside of a closed shadow
+/// tree it is outside of.
+fn visible_path(path: &[Stop], at: usize) -> Vec<usize> {
+    let mut level = 0i32;
+    for stop in path[at + 1..].iter().rev() {
+        level += i32::from(stop.closed_root) - i32::from(stop.closed_slot);
+    }
+    level += i32::from(path[at].closed_root);
+    let mut out = Vec::with_capacity(path.len());
+    let (mut hidden, mut most) = (level, level);
+    for i in (0..at).rev() {
+        hidden += i32::from(path[i].closed_root);
+        if hidden <= most {
+            out.push(i);
+        }
+        if path[i].closed_slot {
+            hidden -= 1;
+            most = most.min(hidden);
+        }
+    }
+    out.reverse();
+    out.push(at);
+    (hidden, most) = (level, level);
+    for (i, stop) in path.iter().enumerate().skip(at + 1) {
+        hidden += i32::from(stop.closed_slot);
+        if hidden <= most {
+            out.push(i);
+        }
+        if stop.closed_root {
+            hidden -= 1;
+            most = most.min(hidden);
+        }
+    }
+    out
 }
 
 // ---- the host entry ----
@@ -1499,8 +1655,9 @@ pub enum HostTarget {
 }
 
 /// Whether any item of `path` has a listener (or an `on*` content attribute) for `ty`.
-pub(super) fn any_listener(shared: &Rc<Shared>, path: &[Recv], ty: &str) -> bool {
-    path.iter().any(|r| {
+pub(super) fn any_listener(shared: &Rc<Shared>, path: &[Stop], ty: &str) -> bool {
+    path.iter().any(|stop| {
+        let r = &stop.at;
         event_handlers::ensure_for_dispatch(shared, r, ty);
         read_list(shared, r, |list| list.iter().any(|l| &*l.ty == ty))
     })
@@ -1558,7 +1715,8 @@ pub(super) fn listened_host(
             }
         }
     };
-    let path = build_path(shared, &recv, &event.type_)?;
+    // As if composed: at worst an event is made that no listener gets.
+    let path = build_path(shared, &recv, &event.type_, true, None)?;
     if !any_listener(shared, &path, &event.type_)
         && !(event.type_ == "submit" && any_listener(shared, &path, "formdata"))
         && !super::layers::needs_default(shared, &recv, &event.type_)?

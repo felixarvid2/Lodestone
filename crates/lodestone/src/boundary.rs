@@ -49,7 +49,7 @@ impl View {
                     (frame.parts().0, frame.boundary_generation())
                 };
                 let nodes = std::iter::once(node)
-                    .chain(doc.ancestors(node))
+                    .chain(doc.flat_ancestors(node))
                     .filter(|&n| doc.element(n).is_some())
                     .take(128)
                     .collect();

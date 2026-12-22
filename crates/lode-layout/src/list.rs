@@ -80,7 +80,7 @@ pub(crate) fn marker_spec(
 
 /// The number of `display: list-item` children of `el` (the start of an `ol reversed`).
 pub(crate) fn count_list_items(doc: &Document, styles: &StyledDocument, el: NodeId) -> usize {
-    doc.children(el)
+    doc.flat_children(el)
         .filter(|&c| styles.get(c).is_some_and(|s| s.display.is_list_item()))
         .count()
 }

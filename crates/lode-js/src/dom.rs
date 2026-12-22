@@ -131,6 +131,7 @@ pub(crate) mod reporting;
 pub use reporting::PolicyViolation;
 mod motion;
 mod scripts;
+mod shadow;
 mod sheets;
 pub(crate) use sheets::module_sheet;
 pub mod storage;
@@ -296,6 +297,7 @@ struct Protos {
     window: JsObject,
     doctype: JsObject,
     fragment: JsObject,
+    shadow_root: JsObject,
     template: JsObject,
     dom_exception: JsObject,
     html_collection: JsObject,
@@ -532,7 +534,10 @@ fn this_parent_node(this: &JsValue) -> JsResult<(NodeId, Rc<Shared>)> {
     if read(&shared, id, |d| {
         matches!(
             d.data(id),
-            NodeData::Document | NodeData::Element(_) | NodeData::TemplateContents
+            NodeData::Document
+                | NodeData::Element(_)
+                | NodeData::TemplateContents
+                | NodeData::ShadowRoot(_)
         )
     })? {
         Ok((id, shared))
@@ -616,7 +621,6 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
                                 | "base"
                                 | "meta"
                                 | "noscript"
-                                | "slot"
                                 | "main"
                                 | "article"
                                 | "aside"
@@ -721,6 +725,7 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
             Some(NodeData::Doctype { .. }) => &p.doctype,
             Some(NodeData::ProcessingInstruction { .. }) => &p.node,
             Some(NodeData::TemplateContents) => &p.fragment,
+            Some(NodeData::ShadowRoot(_)) => &p.shadow_root,
         }
         .clone();
         doc.pin(id);

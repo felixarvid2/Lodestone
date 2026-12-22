@@ -117,6 +117,8 @@ mod scope;
 mod scroll_margin;
 #[path = "scroll_snap.rs"]
 mod scroll_snap;
+#[path = "shadow.rs"]
+mod shadow;
 #[path = "sheet_base_url.rs"]
 mod sheet_base_url;
 #[path = "sibling_functions.rs"]

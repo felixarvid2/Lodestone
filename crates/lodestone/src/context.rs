@@ -80,7 +80,7 @@ impl Page {
             if n == ancestor {
                 return true;
             }
-            cur = self.document.node(n).parent();
+            cur = self.document.flat_parent(n);
         }
         false
     }

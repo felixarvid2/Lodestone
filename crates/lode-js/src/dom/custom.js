@@ -1,6 +1,6 @@
 // The per-document registry and reactions. The eager DOM entry points
 // only use this record once a definition has been accepted.
-(function(P,expose,C,watch,local,take){
+(function(P,expose,C,watch,local,take,inside){
     "use strict";
     const apply=P.reflectApply, construct=C.construct, setProto=P.setPrototypeOf;
     const type=C.type, owner=C.owner, connected=C.connected, first=C.first, next=C.next;
@@ -79,6 +79,9 @@
             if(type(n)===1&&filter(n))push(list,n);
             if(n!==root&&next(n))push(stack,next(n));
             if(first(n))push(stack,first(n));
+            // The shadow tree of a host comes before its children.
+            const shadow=type(n)===1?inside(n):null;
+            if(shadow)push(stack,shadow);
         }
         return list;
     }

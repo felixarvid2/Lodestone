@@ -3466,7 +3466,7 @@ fn placement(
         if n == root {
             return (true, fresh, rendered);
         }
-        cur = doc.get(n).and_then(|x| x.parent());
+        cur = doc.flat_parent(n);
     }
     (false, fresh, rendered)
 }

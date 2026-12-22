@@ -2022,7 +2022,7 @@ fn collect_entries<'a>(
                     direct: std::ptr::eq(parent, root)
                         && match (doc, root.node, b.node) {
                             (Some(doc), Some(pn), Some(bn)) => {
-                                bn == pn || doc.node(bn).parent() == Some(pn)
+                                bn == pn || doc.flat_parent(bn) == Some(pn)
                             }
                             _ => true,
                         },

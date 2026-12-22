@@ -314,7 +314,7 @@ pub(crate) fn lang_is_greek(doc: &Document, node: lode_dom::NodeId) -> bool {
                 && lang[..2].eq_ignore_ascii_case("el")
                 && matches!(lang.as_bytes().get(2), None | Some(b'-' | b'_'));
         }
-        at = doc.node(id).parent();
+        at = doc.flat_parent(id);
     }
     false
 }

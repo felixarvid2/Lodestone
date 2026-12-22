@@ -111,6 +111,7 @@ pub const HANDLER_EVENTS: &[&str] = &[
     "animationcancel",
     "beforetoggle",
     "toggle",
+    "slotchange",
     "cancel",
     "close",
     "gotpointercapture",
@@ -794,8 +795,13 @@ fn write_handler(
 
 /// The `on*` accessors of `HTMLElement.prototype` and `Document.prototype`.
 pub(super) fn handler_members(b: &mut Builder<'_>) {
+    members(b, HANDLER_EVENTS);
+}
+
+/// The `on*` accessors for `events` on an interface prototype.
+pub(super) fn members(b: &mut Builder<'_>, events: &'static [&'static str]) {
     let realm = b.context().realm().clone();
-    for ty in HANDLER_EVENTS.iter().copied() {
+    for ty in events.iter().copied() {
         let get = NativeFunction::from_copy_closure(move |this, _, ctx| handler_get(ty, this, ctx))
             .to_js_function(&realm);
         let set = NativeFunction::from_copy_closure(move |this, args, ctx| {

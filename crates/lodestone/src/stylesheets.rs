@@ -599,6 +599,9 @@ pub(crate) fn author_sheets(
     }
 }
 
+/// The place of a shadow root's first adopted sheet, after every `<style>` and `<link>`.
+const ADOPTED_PLACE: u32 = 1 << 31;
+
 /// Constructed sheets have no nonce and no import loader. Use the same
 /// policy as a nonce-less inline style, including in the partial document.
 pub(crate) fn append_constructed(
@@ -614,6 +617,14 @@ pub(crate) fn append_constructed(
                 .chain(doc.registered_properties().iter().map(|(_, rule)| rule))
                 .map(|text| lode_css::parse_stylesheet_with_base(text, Origin::Author, &[], base)),
         );
+        // One parsed sheet for all the shadow roots that adopt it, after their own elements.
+        for (text, uses) in doc.shadow_sheets_in_use() {
+            let mut sheet = lode_css::parse_stylesheet_with_base(text, Origin::Author, &[], base);
+            for (root, place) in uses {
+                sheet.add_to_tree(root, ADOPTED_PLACE + place as u32);
+            }
+            sheets.push(sheet);
+        }
     }
 }
 

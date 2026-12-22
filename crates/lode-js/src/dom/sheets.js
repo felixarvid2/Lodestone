@@ -10,7 +10,7 @@
 // arrays, the adoptedStyleSheets target, a rule's inner style declaration)
 // reach only built-ins from `P`: state records and internal arrays have no
 // prototype, and no method is called on them (see JS_BINDINGS.md).
-(function (P, share, split, adopt, linkText, setLinkText, pageParts,property,ownerKind,keyText) {
+(function (P, share, split, adopt, linkText, setLinkText, pageParts,property,ownerKind,keyText,adoptShadow,sheetText) {
     "use strict";
     const sheetsByObject=new P.WeakMap(),rulesByObject=new P.WeakMap();
     const mediaByObject=new P.WeakMap(),ruleLists=new P.WeakMap(),sheetLists=new P.WeakMap();
@@ -83,17 +83,41 @@
         for(let i=0;i<sheets.length;i++){
             const s=sheetState(sheets[i]);
             if(!s.constructed || s.doc!==doc)fail("NotAllowedError");
-            if(s.disabled)continue;
-            const css=text(s.rules);
-            push(values,cap(s.mediaText?"@media "+s.mediaText+" { "+css+" }":css));
+            if(!s.disabled)push(values,sheetCSS(s));
         }
         return values;
     }
+    // The text of a constructed sheet as the engine applies it.
+    function sheetCSS(s){
+        if(s.disabled)return "";
+        const css=text(s.rules);
+        return cap(s.mediaText?"@media "+s.mediaText+" { "+css+" }":css);
+    }
+    // Every component of a kind usually adopts one sheet: the engine keeps its text once, under
+    // the number the sheet gets when a shadow root first adopts it.
+    let sheetNumber=0;
+    function attach(root,sheets){
+        if(sheets.length>64)fail("QuotaExceededError");
+        const doc=P.ownerDocument(root),numbers=array();
+        for(let i=0;i<sheets.length;i++){
+            const s=sheetState(sheets[i]);
+            if(!s.constructed || s.doc!==doc)fail("NotAllowedError");
+            if(!s.number){
+                sheetText(sheetNumber+1,sheetCSS(s));
+                s.number=++sheetNumber;
+            }
+            push(numbers,s.number);
+        }
+        adoptShadow(root,numbers);
+    }
+    // Applies `sheets` to a document or a shadow root, once all of them are checked.
+    const install=(root,shadow,sheets)=>shadow?attach(root,sheets):adopt(root,styles(root,sheets));
     function change(s){
         if(s.constructed){
             cap(text(s.rules));
             const a=get(adopted,s.doc);
             if(a && includes(a.list,s.sheet))adopt(s.doc,styles(s.doc,a.list));
+            if(s.number)sheetText(s.number,sheetCSS(s));
         }else{
             if(s.external){
                 // The core rechecks: the link may have changed to a sheet that is not clean.
@@ -449,7 +473,8 @@
         prop(p,"disabled",function(){return this.hasAttribute("disabled");},
             function(v){this.toggleAttribute("disabled",!!v);});
     }
-    prop(P.DocumentPrototype,"styleSheets",function(){
+    const scopes=[P.DocumentPrototype,P.ShadowRootPrototype];
+    for(let i=0;i<2;i++)prop(scopes[i],"styleSheets",function(){
         const doc=this;
         if(!get(lists,doc))set(lists,doc,list(StyleSheetList,()=>{
             const nodes=doc.querySelectorAll("style,link"),out=array();
@@ -463,12 +488,12 @@
     // after the checks and the sync to the document have passed. A list replaced by a later
     // assignment keeps its checks but no longer syncs.
     const slot=value=>({__proto__:null,value,writable:true,enumerable:true,configurable:true});
-    function observe(doc,list){
+    function observe(doc,list,shadow){
         const a={__proto__:null,list,proxy:null};
         // `sheets` (an internal array) becomes the content of the list.
         function commit(sheets){
-            const values=styles(doc,sheets);
-            if(get(adopted,doc)===a)adopt(doc,values);
+            if(get(adopted,doc)===a)install(doc,shadow,sheets);
+            else for(let i=0;i<sheets.length;i++)if(!sheetState(sheets[i]).constructed)fail("NotAllowedError");
         }
         function put(i,v){
             if(i>list.length)return false;
@@ -518,18 +543,21 @@
         set(adopted,doc,a);
         return a;
     }
-    function assign(doc,values){
+    function assign(doc,values,shadow){
         const list=[];
         for(const v of values){if(list.length>=64)fail("QuotaExceededError");rdef(list,list.length,slot(v));}
-        adopt(doc,styles(doc,list));
-        observe(doc,list);
+        install(doc,shadow,list);
+        observe(doc,list,shadow);
     }
-    prop(P.DocumentPrototype,"adoptedStyleSheets",function(){
-        const a=get(adopted,this);
-        if(a)return a.proxy;
-        adopt(this,array()); // Checks the receiver.
-        return observe(this,[]).proxy;
-    },function(v){assign(this,v);});
+    for(let i=0;i<2;i++){
+        const shadow=i===1;
+        prop(scopes[i],"adoptedStyleSheets",function(){
+            const a=get(adopted,this);
+            if(a)return a.proxy;
+            install(this,shadow,array()); // Checks the receiver.
+            return observe(this,[],shadow).proxy;
+        },function(v){assign(this,v,shadow);});
+    }
     // Keep the original constructor and parser private even when the page
     // replaces the global constructor or its public replaceSync method.
     return (css,url)=>{

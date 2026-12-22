@@ -323,6 +323,8 @@ mod scrollbar_gutter;
 mod scrollbars;
 #[path = "selection.rs"]
 mod selection;
+#[path = "shadow_dom.rs"]
+mod shadow_dom;
 #[path = "shape_outside.rs"]
 mod shape_outside;
 #[path = "size_keywords.rs"]

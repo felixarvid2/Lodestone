@@ -121,7 +121,7 @@ pub(super) fn form_controls(ctx: &Context) -> JsResult<JsObject> {
 
 pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
     source: include_str!("custom.js"),
-    hooks: &[watch, name, take],
+    hooks: &[watch, name, take, super::shadow::inside],
 };
 
 pub(super) static VALIDATION: super::lazy::Binding = super::lazy::Binding {
@@ -290,6 +290,10 @@ fn validity(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue>
             .and_then(|n| i32::try_from(n).ok())
             .unwrap_or(-1);
         return Ok(value.into());
+    }
+    if op == 12 {
+        let root = s.doc()?.shadow_root(id);
+        return super::wrap_opt(&s, root);
     }
     let mut doc = s.doc_mut()?;
     let ok = match op {

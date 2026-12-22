@@ -32,7 +32,7 @@ pub(crate) struct NavReferrer {
 /// by every valid `<meta name=referrer>`.
 pub(crate) fn document_policy(document: &Document, header: ReferrerPolicy) -> ReferrerPolicy {
     let mut policy = header;
-    for id in document.descendants(document.root()) {
+    for id in document.tree_descendants(document.root()) {
         let Some(el) = document.element(id) else {
             continue;
         };

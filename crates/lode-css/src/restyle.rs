@@ -17,27 +17,41 @@
 //! - inserted or removed children (`subtree`) recompute the whole subtree of the parent, so
 //!   `:first-child`, `:nth-*` and `+`/`~` see the new structure;
 //! - elements that compute their direction from their content (`dir=auto`, `<bdi>`) above a
-//!   change, elements that are the anchor of a `:has()` above a change, and the ancestors of a
+//!   change, and the ancestors of a
 //!   `:hover` / `:active` / `:focus` target whose subtree moved (a structural mutation logs
 //!   their [`Mutation::State`] chains, so a `:hover` that newly reaches or no longer reaches a
-//!   descendant restyles the subtrees under the chains), are recomputed
-//!   (`:has()` with any other anchor, `:checked`, `:default` and `:indeterminate` make the whole
-//!   document fall back to a full restyle).
+//!   descendant restyles the subtrees under the chains), are recomputed;
+//! - the anchors of `:has()` that a change can reach are recomputed, with what is below or beside
+//!   them if the answer changed (see the `has` module).
 //!
 //! Below a recomputed element that is not recomputed with its subtree, a child is recomputed only
 //! if the parent's computed style, inherited-from-parent extra data or custom properties changed
 //! (a child can read any property of its parent through `inherit`, so the check is on all of
-//! them, not only the inherited ones); the walk stops at the first element whose influence is
-//! unchanged. Ancestors of a recomputed element are recomputed too, to rebuild the matching
-//! state (Bloom filter, custom properties, `rem`); they come out unchanged. When the sheets have
+//! them, not only the inherited ones, except for a few that are animated often, see
+//! `cascade::LONERS`); the walk stops at the first element whose influence is
+//! unchanged. The walk passes by the ancestors of a recomputed element with the styles they
+//! have, to rebuild the matching
+//! state (Bloom filter, custom properties, containers). When the sheets have
 //! `@starting-style` rules, an element shown from `display: none` is recomputed with its subtree
 //! (stopping at `display: none` elements inside it), so that its descendants get the starting
 //! styles their transitions start from (see `transition.rs`).
 //!
+//! The walk follows the flat tree, as inheritance does. A change in one tree only reaches other
+//! trees below it there: the host's shadow tree (`:host(..)`), what its slots show
+//! (`::slotted()`) and the parts of the hosts in it (`::part()`). A change of the slot
+//! assignment is logged as a change of the host's children, which recomputes everything below
+//! the host; what is in no slot any more loses its style.
+//!
+//! `@container` conditions and container query units use the container sizes the styles were
+//! computed with ([`StyledDocument::container_sizes`]). The caller lays out and restyles
+//! everything if a container came out with another size. A changed `container-type`,
+//! `container-name` or `font-size` of a container recomputes everything below it.
+//!
 //! # What falls back to a full restyle (`None`)
 //!
-//! `@scope`, `@container` and container query units (also in a `style` attribute), `::first-line` rules, `:has()` that is not
-//! on a tagged anchor with descendant arguments, `:checked`/`:default`/`:indeterminate`, a change
+//! `@scope`, `::first-line` rules, a `style` attribute that is the first to use container query
+//! units, a change to a form control when there is a `:checked`, `:default`, `:indeterminate` or
+//! validity pseudo-class, a change
 //! of the root element's `font-size` (every `rem`), a viewport that differs from the one the
 //! styles were computed for, more than [`MAX_RESTYLE_ROOTS`] roots, and any walk that spends a
 //! match, custom property, generated content or `dir=auto` budget (their results depend on the
@@ -47,8 +61,10 @@ use std::collections::{HashMap, HashSet};
 
 use lode_dom::{Document, Mutation, MutationBatch, NodeId};
 
-use crate::cascade::{Pass, RuleIndex};
+use crate::cascade::Pass;
+use crate::has::Reach;
 use crate::selector::{Features, SiblingIndex};
+use crate::trees::{RuleSets, SheetList};
 use crate::{ChangeKind, Environment, StyledDocument, Stylesheet, Viewport, classify};
 
 /// Most dirty roots one [`restyle`] call plans for; more makes it return `None`.
@@ -74,6 +90,9 @@ pub struct DirtyRoot {
     /// values changed (see `transition.rs`). A root that records only a text edit is otherwise
     /// skipped when no selector reads text.
     pub own: bool,
+    /// The change can change which form controls are checked or valid (see
+    /// [`changes_form_state`]).
+    pub form: bool,
 }
 
 /// What kind of change a [`DirtyRoot`] describes, for [`DirtyRoot::new`] and the builders.
@@ -99,6 +118,7 @@ impl DirtyRoot {
             subtree: false,
             text: false,
             own: false,
+            form: false,
         }
     }
 
@@ -145,6 +165,7 @@ impl DirtyRoot {
         self.subtree |= other.subtree;
         self.text |= other.text;
         self.own |= other.own;
+        self.form |= other.form;
     }
 }
 
@@ -157,7 +178,7 @@ pub struct RestyleOutcome {
     pub changes: Vec<(NodeId, ChangeKind)>,
     /// The largest kind in `changes` ([`ChangeKind::None`] when nothing changed).
     pub kind: ChangeKind,
-    /// How many elements were recomputed (ancestors rebuilt for matching included).
+    /// How many elements were recomputed.
     pub recomputed: usize,
 }
 
@@ -171,29 +192,31 @@ pub fn roots_from_mutations(doc: &Document, batch: &MutationBatch) -> Option<Vec
     }
     let mut roots: HashMap<NodeId, DirtyRoot> = HashMap::new();
     for m in &batch.records {
+        let form = changes_form_state(doc, m);
         match m {
             Mutation::Attribute { node, name } if connected(doc, *node) => {
-                roots
-                    .entry(*node)
-                    .or_insert_with(|| DirtyRoot::new(*node))
-                    .add_attr(name);
+                let root = roots.entry(*node).or_insert_with(|| DirtyRoot::new(*node));
+                root.add_attr(name);
+                root.form |= form;
             }
             Mutation::State { node } if connected(doc, *node) => {
-                roots
-                    .entry(*node)
-                    .or_insert_with(|| DirtyRoot::new(*node))
-                    .state = true;
+                let root = roots.entry(*node).or_insert_with(|| DirtyRoot::new(*node));
+                root.state = true;
+                root.form |= form;
             }
             Mutation::Text { node } if connected(doc, *node) => {
                 if let Some(p) = doc.get(*node).and_then(|n| n.parent()) {
-                    roots.entry(p).or_insert_with(|| DirtyRoot::new(p)).text = true;
+                    let root = roots.entry(p).or_insert_with(|| DirtyRoot::new(p));
+                    root.text = true;
+                    root.form |= form;
                 }
             }
             Mutation::Children { parent, .. } if connected(doc, *parent) => {
-                roots
+                let root = roots
                     .entry(*parent)
-                    .or_insert_with(|| DirtyRoot::new(*parent))
-                    .subtree = true;
+                    .or_insert_with(|| DirtyRoot::new(*parent));
+                root.subtree = true;
+                root.form |= form;
             }
             Mutation::Attribute { .. }
             | Mutation::State { .. }
@@ -204,6 +227,67 @@ pub fn roots_from_mutations(doc: &Document, batch: &MutationBatch) -> Option<Vec
         }
     }
     Some(roots.into_values().collect())
+}
+
+/// Whether the mutation can change what `:checked`, `:default`, `:indeterminate` or the validity
+/// pseudo-classes match, for its own element or for others: it concerns a form control, or what
+/// form controls belong to. For [`DirtyRoot::form`].
+pub fn changes_form_state(doc: &Document, m: &Mutation) -> bool {
+    let of_form = |n: NodeId| {
+        doc.is_associated(n)
+            || doc.element(n).is_some_and(|e| {
+                matches!(
+                    e.name.as_str(),
+                    "input"
+                        | "select"
+                        | "option"
+                        | "optgroup"
+                        | "textarea"
+                        | "button"
+                        | "form"
+                        | "fieldset"
+                        | "legend"
+                        | "output"
+                        | "object"
+                        | "datalist"
+                )
+            })
+    };
+    // An `<option>` and a `<textarea>` have their value from the text in them.
+    let holds_value = |n: Option<NodeId>| {
+        std::iter::successors(n, |&n| doc.get(n)?.parent()).any(|n| {
+            doc.element(n).is_some_and(|e| {
+                matches!(
+                    e.name.as_str(),
+                    "option" | "select" | "textarea" | "datalist"
+                )
+            })
+        })
+    };
+    match m {
+        Mutation::Attribute { node, .. } => of_form(*node),
+        // Not what the pointer and the focus do to a `<button>` or a `<form>`; see
+        // `Features::user_validity`.
+        Mutation::State { node } => {
+            doc.is_associated(*node)
+                || doc
+                    .element(*node)
+                    .is_some_and(|e| matches!(e.name.as_str(), "input" | "select" | "textarea"))
+        }
+        Mutation::Text { node } => holds_value(doc.get(*node).and_then(|n| n.parent())),
+        Mutation::Children {
+            parent,
+            added,
+            removed,
+        } => {
+            holds_value(Some(*parent))
+                || added
+                    .iter()
+                    .chain(removed)
+                    .any(|&n| !doc.contains(n) || doc.descendants(n).any(of_form) || of_form(n))
+        }
+        _ => true,
+    }
 }
 
 /// The `Features` of every selector of `sheets` (and of their `@scope` preludes).
@@ -244,8 +328,12 @@ struct Plan<'d> {
 
 impl Plan<'_> {
     fn add(&mut self, node: NodeId, scope: Scope) {
-        // The document node itself is not styled: its element children stand in for it.
+        // The document node itself is not styled: its element children stand in for it. So does
+        // the host for a shadow root.
         if self.doc.element(node).is_none() {
+            if let Some(host) = self.doc.shadow_init(node).and(self.doc.node(node).parent()) {
+                self.add(host, Scope::Subtree);
+            }
             if node == self.doc.root() {
                 let kids: Vec<NodeId> = self.doc.children(node).collect();
                 for c in kids {
@@ -398,7 +486,22 @@ pub fn restyle_animated_with_environment(
     if !inc.ok {
         return None;
     }
-    let features = &inc.features;
+    // An element that only shows other animated values matches the same selectors as before, and
+    // so does every other: what `:has()` and the form states depend on does not matter then.
+    let matching = |r: &DirtyRoot| !r.attrs.is_empty() || r.state || r.subtree || r.text || !r.own;
+    let features = &*inc.features;
+    let form = |r: &DirtyRoot| {
+        r.form
+            || (r.state
+                && features.user_validity
+                && doc.element(r.node).is_some_and(|e| {
+                    matches!(e.name.as_str(), "button" | "object" | "output" | "fieldset")
+                }))
+    };
+    if (features.global && roots.iter().any(matching)) || (features.form && roots.iter().any(form))
+    {
+        return None;
+    }
 
     // ---- plan ----
     let mut plan = Plan {
@@ -442,29 +545,52 @@ pub fn restyle_animated_with_environment(
         if r.subtree {
             plan.add(node, Scope::Subtree);
         }
-        // Ancestors whose style reads what is below or beside the change.
+        // Ancestors that take their direction from the text below them.
         let mut cur = Some(node);
         while let Some(a) = cur {
-            if let Some(d) = doc.element(a) {
-                if features.has_tags.contains(&d.name.to_ascii_lowercase()) {
-                    plan.add(a, Scope::Subtree);
-                }
-                if crate::bidi::is_auto(d) {
-                    plan.add(a, Scope::SelfOnly);
-                }
+            if doc.element(a).is_some_and(crate::bidi::is_auto) {
+                plan.add(a, Scope::SelfOnly);
             }
             cur = doc.get(a).and_then(|n| n.parent());
         }
     }
+    let sibling_index = SiblingIndex::build(doc);
+    let matched: Vec<&DirtyRoot> = roots
+        .iter()
+        .filter(|r| matching(r) && doc.get(r.node).is_some() && connected(doc, r.node))
+        .collect();
+    let answers = &mut styled.inc_mut()?.has;
+    crate::has::invalidate(
+        doc,
+        &features.has,
+        &matched,
+        &sibling_index,
+        answers,
+        |node, reach| match reach {
+            Reach::Element => plan.add(node, Scope::SelfOnly),
+            Reach::Subtree => plan.add(node, Scope::Subtree),
+            Reach::Siblings => plan.add_parent_subtree(node),
+        },
+    )?;
     let scopes = plan.scopes;
     let mut on_path: HashSet<NodeId> = HashSet::new();
     for &n in scopes.keys() {
-        let mut cur = doc.get(n).and_then(|x| x.parent());
+        // The walk follows the flat tree, and never comes to a node that is not in it.
+        let mut cur = doc.flat_parent(n);
         while let Some(a) = cur {
             if !on_path.insert(a) {
                 break;
             }
-            cur = doc.get(a).and_then(|x| x.parent());
+            cur = doc.flat_parent(a);
+        }
+    }
+
+    if doc.has_shadow_roots() {
+        // What moved to where no slot shows it is not rendered any more.
+        for (&n, &scope) in &scopes {
+            if scope == Scope::Subtree && !doc.is_flat_inclusive_ancestor(doc.root(), n) {
+                styled.forget_tree(doc, n);
+            }
         }
     }
 
@@ -474,12 +600,12 @@ pub fn restyle_animated_with_environment(
     }
 
     // ---- walk ----
-    let sibling_index = SiblingIndex::build(doc);
-    let index = RuleIndex::build(sheets, vp, env);
-    if index.has_first_line {
+    let list = SheetList::new(doc, sheets);
+    let sets = RuleSets::build(doc, &list, vp, env);
+    if sets.has_first_line {
         return None;
     }
-    let containers = crate::ContainerSizes::default();
+    let containers = inc.sizes.clone().unwrap_or_default();
     let mut out_changes: Vec<(NodeId, ChangeKind)> = Vec::new();
     let mut kind = ChangeKind::None;
     let mut recomputed = 0usize;
@@ -487,26 +613,26 @@ pub fn restyle_animated_with_environment(
     let (final_rem, final_generated, ok) = {
         let mut pass = Pass::new(
             doc,
-            sheets,
+            &list,
             vp,
             fonts,
             &containers,
             styled,
             &sibling_index,
             (rem, hasher, generated),
-            index,
+            sets,
             env,
         )
         .with_animations(anim);
-        struct Frame {
-            next: Option<NodeId>,
+        struct Frame<'d> {
+            kids: lode_dom::FlatChildren<'d>,
             all: bool,
             influence: bool,
             /// Below an element shown from `display: none` (and no `display: none` since).
             shown: bool,
         }
         let mut stack = vec![Frame {
-            next: doc.node(doc.root()).first_child(),
+            kids: doc.flat_children(doc.root()),
             all: false,
             influence: false,
             shown: false,
@@ -531,18 +657,17 @@ pub fn restyle_animated_with_environment(
                     None => break,
                 }
             };
-            let Some(c) = top.next else {
+            let Some(c) = top.kids.next() else {
                 stack.pop();
                 continue;
             };
-            top.next = doc.node(c).next_sibling();
             let (all, influence, shown) = (top.all, top.influence, top.shown);
             if doc.element(c).is_none() {
                 // Elements below a node that is not an element (template contents) are styled
                 // as roots, without a parent style: only what is dirty or on the way to it.
                 if all || on_path.contains(&c) {
                     deferred.push(Frame {
-                        next: doc.node(c).first_child(),
+                        kids: doc.flat_children(c),
                         all,
                         influence: false,
                         shown: false,
@@ -556,19 +681,34 @@ pub fn restyle_animated_with_environment(
             }
             // A `style` attribute that starts using container query units needs the layout of
             // the containers first: full restyle.
-            if doc
-                .element(c)
-                .and_then(|e| e.attr("style"))
-                .is_some_and(crate::mentions_cq_units)
+            if inc.sizes.is_none()
+                && doc
+                    .element(c)
+                    .and_then(|e| e.attr("style"))
+                    .is_some_and(crate::mentions_cq_units)
             {
                 return None;
+            }
+            // Only on the way to what changed.
+            if !(all || influence || shown || scope.is_some()) && pass.walk_by(c) {
+                stack.push(Frame {
+                    kids: doc.flat_children(c),
+                    all: false,
+                    influence: false,
+                    shown: false,
+                });
+                continue;
             }
             let v = pass.visit(c)?;
             recomputed += 1;
             changed.push((c, v.old_pseudos, v.old));
+            let below = all || scope == Some(Scope::Subtree) || v.container;
+            if below && doc.has_shadow_roots() {
+                pass.forget_unslotted(c);
+            }
             stack.push(Frame {
-                next: doc.node(c).first_child(),
-                all: all || scope == Some(Scope::Subtree),
+                kids: doc.flat_children(c),
+                all: below,
                 influence: v.influence,
                 shown: (shown || (v.shown && starting)) && !v.hidden,
             });
@@ -645,15 +785,20 @@ mod tests {
     }
 
     #[test]
-    fn has_with_a_tagged_anchor_is_bounded_and_the_rest_is_global() {
+    fn form_states_are_told_apart_and_has_is_not_global() {
         let f =
-            features("details:not(:has(> summary)) { color: red } section:has(.a) { color: red }");
-        assert!(!f.global);
-        assert!(f.has_tags.contains("details") && f.has_tags.contains("section"));
-        assert!(features(".x:has(.a) { color: red }").global);
-        assert!(features("div:has(+ p) { color: red }").global);
-        assert!(features("input:checked { color: red }").global);
-        assert!(!features("input:required { color: red }").global);
+            features("details:not(:has(> summary)) { color: red } .x:has(+ .a) p { color: red }");
+        assert!(!f.global && !f.form && !f.text);
+        assert_eq!(f.has.all().len(), 2);
+        assert_eq!(f.has.all()[0].reach(), None);
+        assert_eq!(f.has.all()[1].reach(), Some(Reach::Subtree));
+        assert!(features(".x:has(.a:empty) { color: red }").text);
+        assert!(features("form:has(input:checked) { color: red }").form);
+        assert!(features("input:checked { color: red }").form);
+        assert!(!features("input:invalid { color: red }").user_validity);
+        assert!(features("input:user-invalid { color: red }").user_validity);
+        let f = features("input:required { color: red }");
+        assert!(!f.form && !f.global);
     }
 
     #[test]

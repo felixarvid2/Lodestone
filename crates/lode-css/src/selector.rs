@@ -201,6 +201,17 @@ pub(crate) enum Combinator {
     NextSibling,
     /// `~`
     SubsequentSibling,
+    /// `slot::slotted(x)`: from the slot to what is assigned to it. Only before the last part.
+    Slotted,
+    /// `host::part(x)`: from a host to an element inside its shadow tree. Only before the last
+    /// part.
+    Part,
+}
+
+impl Combinator {
+    pub(crate) fn crosses_trees(self) -> bool {
+        matches!(self, Combinator::Slotted | Combinator::Part)
+    }
 }
 
 /// `an+b` of an `:nth-*()` pseudo-class. `a` and `b` are saturated `i64` values.
@@ -297,6 +308,11 @@ pub(crate) enum FormState {
 pub(crate) enum Pseudo {
     CustomState(String),
     Nth(Nth),
+    /// `:host` (an empty list) and `:host(<compound>)` (one selector): the host of the shadow
+    /// tree the sheet belongs to, seen from inside it (CSS Scoping 1 §3.2).
+    Host(Vec<Complex>),
+    /// `:host-context(<compound>)`: the host, when it or a shadow-including ancestor matches.
+    HostContext(Vec<Complex>),
     /// `:nth-child(An+B of S)` / `:nth-last-child(An+B of S)`: `nth.of_type` is false. `of` is
     /// the non-empty list of complex selectors S (not forgiving: one invalid selector makes the
     /// whole pseudo-class invalid).
@@ -399,6 +415,9 @@ pub(crate) struct Selector {
     /// elements.
     pub pseudo_element: Option<PseudoElement>,
     pub highlight_name: Option<std::sync::Arc<str>>,
+    /// The names of `::part(a b)`: the last part of `parts` then matches an element of the
+    /// shadow tree below what the part before it matches, one that has all of them.
+    pub part: Vec<String>,
     /// Feature hashes (see [`feature_hash`]) that some ancestor of a matching element must
     /// carry: tags, ids, classes and attribute names of the compounds left of the rightmost.
     /// Empty for selectors without combinators. At most [`MAX_ANCESTOR_HASHES`].
@@ -408,6 +427,14 @@ pub(crate) struct Selector {
 impl Selector {
     pub(crate) fn rightmost(&self) -> &Compound {
         &self.parts[self.parts.len() - 1].compound
+    }
+
+    /// `Slotted` or `Part` for a selector whose subject is in another tree than its sheet.
+    pub(crate) fn crosses(&self) -> Option<Combinator> {
+        self.parts
+            .last()
+            .map(|p| p.combinator)
+            .filter(|c| c.crosses_trees())
     }
 }
 
@@ -461,7 +488,10 @@ fn parse_compound(
                 *pos += 1;
                 c.attrs.push(parse_attribute(toks, pos)?);
             }
-            Some(Token::Colon) if pseudo_element_at(toks, *pos).is_some() => {
+            Some(Token::Colon)
+                if tree_pseudo_at(toks, *pos).is_some()
+                    || pseudo_element_at(toks, *pos).is_some() =>
+            {
                 if depth > 0 {
                     return Err(
                         "pseudo-elements are not allowed inside `:not()`, `:is()` or `:where()`"
@@ -483,6 +513,7 @@ fn parse_compound(
                             c.scope = 1;
                             None
                         }
+                        "host" => Some(Pseudo::Host(Vec::new())),
                         "empty" => Some(Pseudo::State(State::Empty)),
                         "first-child" => Some(Pseudo::Nth(Nth::single(false, false))),
                         "last-child" => Some(Pseudo::Nth(Nth::single(true, false))),
@@ -559,6 +590,19 @@ fn parse_compound(
                                 parse_logical_list(toks, pos, depth + 1, nodes, forgiving)?,
                             )
                         }
+                        "host" | "host-context" => {
+                            if depth >= MAX_NESTING {
+                                return Err(format!(
+                                    "`:{name}()` nested deeper than {MAX_NESTING} levels"
+                                ));
+                            }
+                            let arg = parse_compound_arg(toks, pos, depth + 1, nodes)?;
+                            if name == "host" {
+                                Pseudo::Host(vec![arg])
+                            } else {
+                                Pseudo::HostContext(vec![arg])
+                            }
+                        }
                         "has" => {
                             if depth >= MAX_NESTING {
                                 return Err(format!(
@@ -596,6 +640,61 @@ fn parse_compound(
         Ok(c)
     } else {
         Err("expected a selector".into())
+    }
+}
+
+/// The single compound selector that is the argument of `:host()`, `:host-context()` and
+/// `::slotted()`; `pos` is just after the `(`. Consumes the closing `)`.
+fn parse_compound_arg(
+    toks: &[Token],
+    pos: &mut usize,
+    depth: usize,
+    nodes: &mut usize,
+) -> Result<Complex, String> {
+    skip_ws(toks, pos);
+    let compound = parse_compound(toks, pos, depth, nodes)?;
+    skip_ws(toks, pos);
+    if toks.get(*pos) != Some(&Token::RParen) {
+        return Err("expected one compound selector".into());
+    }
+    *pos += 1;
+    Ok(vec![Part {
+        combinator: Combinator::Descendant,
+        compound,
+    }])
+}
+
+/// The combinator that `::slotted(` or `::part(` at `toks[pos]` (a colon) stands for: both lead
+/// to an element of another tree (CSS Scoping 1 §3.3, CSS Shadow Parts 1 §3).
+fn tree_pseudo_at(toks: &[Token], pos: usize) -> Option<Combinator> {
+    match (toks.get(pos), toks.get(pos + 1), toks.get(pos + 2)) {
+        (Some(Token::Colon), Some(Token::Colon), Some(Token::Function(name))) => {
+            if name.eq_ignore_ascii_case("slotted") {
+                Some(Combinator::Slotted)
+            } else if name.eq_ignore_ascii_case("part") {
+                Some(Combinator::Part)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The names of `::part(`, at least one; `pos` is just after the `(`. Consumes the `)`.
+fn parse_part_names(toks: &[Token], pos: &mut usize) -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
+    loop {
+        skip_ws(toks, pos);
+        match toks.get(*pos) {
+            Some(Token::Ident(n)) if names.len() < MAX_COMPOUNDS => names.push(n.clone()),
+            Some(Token::RParen) if !names.is_empty() => {
+                *pos += 1;
+                return Ok(names);
+            }
+            _ => return Err("expected part names".into()),
+        }
+        *pos += 1;
     }
 }
 
@@ -716,7 +815,9 @@ fn parse_logical_list(
 fn compound_contains_has(c: &Compound) -> bool {
     c.pseudos.iter().any(|p| match p {
         Pseudo::Has(_) => true,
-        Pseudo::Logical(_, args) => args.iter().any(|a| complex_contains_has(a)),
+        Pseudo::Logical(_, args) | Pseudo::Host(args) | Pseudo::HostContext(args) => {
+            args.iter().any(|a| complex_contains_has(a))
+        }
         Pseudo::NthOf { of, .. } => of.iter().any(|a| complex_contains_has(a)),
         Pseudo::Nth(_)
         | Pseudo::Only { .. }
@@ -737,7 +838,9 @@ fn compound_uses_pointer_state(c: &Compound) -> bool {
         Pseudo::State(State::Hover | State::Active) => true,
         Pseudo::State(_) => false,
         Pseudo::Has(rels) => rels.iter().any(|r| complex_uses_pointer_state(&r.parts)),
-        Pseudo::Logical(_, args) => args.iter().any(|a| complex_uses_pointer_state(a)),
+        Pseudo::Logical(_, args) | Pseudo::Host(args) | Pseudo::HostContext(args) => {
+            args.iter().any(|a| complex_uses_pointer_state(a))
+        }
         Pseudo::NthOf { of, .. } => of.iter().any(|a| complex_uses_pointer_state(a)),
         Pseudo::Nth(_)
         | Pseudo::Only { .. }
@@ -771,7 +874,9 @@ fn compound_uses_target_state(c: &Compound) -> bool {
         Pseudo::State(State::Target | State::TargetWithin) => true,
         Pseudo::State(_) => false,
         Pseudo::Has(rels) => rels.iter().any(|r| complex_uses_target_state(&r.parts)),
-        Pseudo::Logical(_, args) => args.iter().any(|a| complex_uses_target_state(a)),
+        Pseudo::Logical(_, args) | Pseudo::Host(args) | Pseudo::HostContext(args) => {
+            args.iter().any(|a| complex_uses_target_state(a))
+        }
         Pseudo::NthOf { of, .. } => of.iter().any(|a| complex_uses_target_state(a)),
         Pseudo::Nth(_)
         | Pseudo::Only { .. }
@@ -800,6 +905,13 @@ pub(crate) struct Names {
 }
 
 impl Names {
+    fn add(&mut self, other: Names) {
+        self.classes |= other.classes;
+        self.ids |= other.ids;
+        self.all |= other.all;
+        self.attrs.extend(other.attrs);
+    }
+
     /// Whether a change of the attribute `name` of an element can change what its descendants
     /// (or siblings) match.
     pub(crate) fn attr_matters(&self, name: &str) -> bool {
@@ -814,7 +926,7 @@ impl Names {
 
 /// What a set of selectors can depend on beyond the element itself, for incremental restyle
 /// ([`crate::restyle`]): a change to one element may change the style of which others?
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Features {
     /// Names of compounds that are matched against ancestors (left of a descendant or child
     /// combinator), plus the attributes that make a descendant's state change (`:disabled`).
@@ -822,11 +934,14 @@ pub(crate) struct Features {
     /// Names of compounds that are matched against previous siblings (left of `+` or `~`, and
     /// the argument of `:nth-child(.. of S)`).
     pub sib: Names,
-    /// Something that can depend on any element: `:has()` with an untagged anchor or a sibling
-    /// combinator, `:checked`, `:default`, `:indeterminate`.
+    /// Something that can depend on any element: too many different `:has()`.
     pub global: bool,
-    /// Tag names of the anchors of `:has()` (all tagged, with descendant/child arguments).
-    pub has_tags: std::collections::HashSet<String>,
+    /// `:checked`, `:default`, `:indeterminate` or validity, also in `:has()`: a change to a form
+    /// control can change them for others (its group, form or fieldset).
+    pub form: bool,
+    /// `:user-valid` or `:user-invalid`, which a state of a control changes.
+    pub user_validity: bool,
+    pub has: HasRules,
     /// `:empty` or `:placeholder-shown` can change on a text-only edit.
     pub text: bool,
     /// `:empty` to the left of a sibling combinator or in the filter of an nth selector.
@@ -836,8 +951,131 @@ pub(crate) struct Features {
     pub attr: bool,
 }
 
+/// Most different `:has()` that are told apart.
+const MAX_HAS_RULES: usize = 512;
+
+/// One `:has()` of the sheets (see the `has` module).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct HasRule {
+    key: AnchorKey,
+    pos: Pos,
+    /// The anchor is the host of a shadow tree as the tree sees it.
+    pub host: bool,
+    pub args: Vec<Relative>,
+    /// What the arguments name.
+    pub names: Names,
+    /// The part of `names` that can also be matched outside what is below the anchor
+    /// (`:has(:is(.outer .inner))`, `:has(:disabled)`).
+    pub outer: Names,
+    /// The arguments can depend on text (`:empty`).
+    pub text: bool,
+    /// An argument starts with `+` or `~`.
+    pub sibling: bool,
+}
+
+impl HasRule {
+    /// What the answer for an anchor changes besides the anchor's own style, if anything.
+    pub(crate) fn reach(&self) -> Option<crate::has::Reach> {
+        match self.pos {
+            Pos::Own => None,
+            Pos::Anc => Some(crate::has::Reach::Subtree),
+            Pos::Sib | Pos::Both => Some(crate::has::Reach::Siblings),
+        }
+    }
+}
+
+/// Something every anchor of a `:has()` has.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum AnchorKey {
+    #[default]
+    Any,
+    Tag(String),
+    Class(String),
+    Id(String),
+}
+
+/// The `:has()` rules, by what their anchors have.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct HasRules {
+    rules: Vec<HasRule>,
+    any: Vec<u32>,
+    tags: std::collections::HashMap<String, Vec<u32>>,
+    classes: std::collections::HashMap<String, Vec<u32>>,
+    ids: std::collections::HashMap<String, Vec<u32>>,
+}
+
+impl HasRules {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+
+    pub(crate) fn all(&self) -> &[HasRule] {
+        &self.rules
+    }
+
+    /// Whether there was room for `rule`.
+    fn add(&mut self, rule: HasRule) -> bool {
+        if self.rules.contains(&rule) {
+            return true;
+        }
+        let i = self.rules.len();
+        if i >= MAX_HAS_RULES {
+            return false;
+        }
+        match &rule.key {
+            AnchorKey::Any => &mut self.any,
+            AnchorKey::Tag(t) => self.tags.entry(t.clone()).or_default(),
+            AnchorKey::Class(c) => self.classes.entry(c.clone()).or_default(),
+            AnchorKey::Id(id) => self.ids.entry(id.clone()).or_default(),
+        }
+        .push(i as u32);
+        self.rules.push(rule);
+        true
+    }
+
+    /// Calls `f` with the index of every rule that an element like `data` can be the anchor of.
+    pub(crate) fn for_anchor(&self, data: &ElementData, mut f: impl FnMut(u32)) {
+        self.any.iter().for_each(|&i| f(i));
+        if !self.tags.is_empty() {
+            let rules = self.tags.get(&data.name.to_ascii_lowercase());
+            rules.into_iter().flatten().for_each(|&i| f(i));
+        }
+        if !self.classes.is_empty() {
+            for c in data.classes() {
+                let rules = self.classes.get(c);
+                rules.into_iter().flatten().for_each(|&i| f(i));
+            }
+        }
+        if let Some(id) = data.id() {
+            let rules = self.ids.get(id);
+            rules.into_iter().flatten().for_each(|&i| f(i));
+        }
+    }
+}
+
+/// Whether `node` matches `:has(args)`. `None` when `budget` ran out.
+pub(crate) fn has_matches(
+    args: &[Relative],
+    doc: &Document,
+    node: NodeId,
+    siblings: &SiblingIndex,
+    budget: &mut MatchBudget,
+) -> Option<bool> {
+    let data = doc.element(node)?;
+    let el = ElementInfo::new(doc, node, data, siblings, None).light(node, data);
+    let mut ran_out = false;
+    let found = metered(budget, None, |m| {
+        let found = args
+            .iter()
+            .any(|r| !m.exhausted.get() && has_step(&r.parts, 0, r.lead, &el, m));
+        ran_out = m.exhausted.get();
+        found
+    });
+    (!ran_out).then_some(found)
+}
+
 /// What a compound is matched against, relative to the element whose style is computed.
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Pos {
     Own,
     Anc,
@@ -860,23 +1098,55 @@ fn mark(f: &mut Features, pos: Pos, g: impl Fn(&mut Names)) {
 
 /// Scans a complex selector whose rightmost compound is matched at `last`; the others are
 /// matched against the relatives their combinator names.
-fn scan_complex(parts: &[Part], last: Pos, tag: Option<&str>, f: &mut Features) {
+fn scan_complex(parts: &[Part], last: Pos, anchor: Option<&Anchor>, f: &mut Features) {
     let n = parts.len();
     for (i, p) in parts.iter().enumerate() {
         let pos = if i + 1 == n {
             last
         } else {
             match parts[i + 1].combinator {
-                Combinator::Descendant | Combinator::Child => Pos::Anc,
+                Combinator::Descendant
+                | Combinator::Child
+                | Combinator::Slotted
+                | Combinator::Part => Pos::Anc,
                 Combinator::NextSibling | Combinator::SubsequentSibling => Pos::Sib,
             }
         };
-        scan_compound(&p.compound, pos, if i + 1 == n { tag } else { None }, f);
+        if p.combinator == Combinator::Part {
+            // A host says which parts of its tree the trees around it see.
+            f.anc.attrs.insert(String::from("exportparts"));
+        }
+        scan_compound(&p.compound, pos, if i + 1 == n { anchor } else { None }, f);
     }
 }
 
-/// `tag` is the type selector of the compound this one is an argument of (`details:not(:has(..))`).
-fn scan_compound(c: &Compound, pos: Pos, tag: Option<&str>, f: &mut Features) {
+/// What is known of the elements a compound is matched against.
+#[derive(Default)]
+struct Anchor {
+    key: AnchorKey,
+    host: bool,
+}
+
+/// `outer` describes the compound this one is an argument of (`details:not(:has(..))`).
+fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, f: &mut Features) {
+    let anchor = {
+        let host = |p: &Pseudo| matches!(p, Pseudo::Host(_) | Pseudo::HostContext(_));
+        let host = outer.is_some_and(|o| o.host) || c.pseudos.iter().any(host);
+        let key = if host {
+            AnchorKey::Any
+        } else if let Some(id) = c.ids.first() {
+            AnchorKey::Id(id.clone())
+        } else if let Some(class) = c.classes.first() {
+            AnchorKey::Class(class.clone())
+        } else if let Some(o) = outer.filter(|o| o.key != AnchorKey::Any) {
+            o.key.clone()
+        } else {
+            c.tag
+                .as_ref()
+                .map_or(AnchorKey::Any, |t| AnchorKey::Tag(t.to_ascii_lowercase()))
+        };
+        Anchor { key, host }
+    };
     mark(f, pos, |n| {
         n.ids |= !c.ids.is_empty();
         n.classes |= !c.classes.is_empty();
@@ -901,8 +1171,13 @@ fn scan_compound(c: &Compound, pos: Pos, tag: Option<&str>, f: &mut Features) {
                 of.iter().for_each(|a| scan_complex(a, inner, None, f));
             }
             Pseudo::Logical(_, args) => {
-                let t = c.tag.as_deref().or(tag);
-                args.iter().for_each(|a| scan_complex(a, pos, t, f));
+                args.iter()
+                    .for_each(|a| scan_complex(a, pos, Some(&anchor), f));
+            }
+            // What the host is can change its whole tree; `:host-context()` reads above it.
+            Pseudo::Host(args) | Pseudo::HostContext(args) => {
+                args.iter()
+                    .for_each(|a| scan_complex(a, Pos::Anc, Some(&anchor), f));
             }
             Pseudo::State(State::Visited) => {}
             Pseudo::State(State::Empty) => {
@@ -910,31 +1185,39 @@ fn scan_compound(c: &Compound, pos: Pos, tag: Option<&str>, f: &mut Features) {
                 f.empty_sibling |= matches!(pos, Pos::Sib | Pos::Both);
             }
             Pseudo::Has(rels) => {
-                // A text-only edit can affect the anchor through a relative
-                // selector too. Its other dependencies are covered below.
-                if !f.text {
-                    let mut inner = Features::default();
-                    for rel in rels {
-                        scan_complex(&rel.parts, Pos::Own, None, &mut inner);
-                    }
-                    f.text = inner.text;
+                // Everything the arguments name, wherever it is; and what they match
+                // beyond the relatives that their combinators name.
+                let (mut all, mut beyond) = (Features::default(), Features::default());
+                for part in rels.iter().flat_map(|r| &r.parts) {
+                    scan_compound(&part.compound, Pos::Both, None, &mut all);
+                    scan_compound(&part.compound, Pos::Own, None, &mut beyond);
                 }
-                let simple = rels.iter().all(|r| {
-                    matches!(r.lead, Combinator::Descendant | Combinator::Child)
-                        && r.parts.iter().skip(1).all(|p| {
-                            matches!(p.combinator, Combinator::Descendant | Combinator::Child)
-                        })
+                let mut outer = beyond.anc;
+                outer.add(beyond.sib);
+                let mut names = all.anc;
+                names.add(all.sib);
+                f.text |= all.text;
+                f.form |= all.form;
+                f.user_validity |= all.user_validity;
+                f.global |= !f.has.add(HasRule {
+                    key: anchor.key.clone(),
+                    pos,
+                    host: anchor.host,
+                    args: rels.clone(),
+                    names,
+                    outer,
+                    text: all.text,
+                    sibling: rels.iter().any(|r| {
+                        matches!(
+                            r.lead,
+                            Combinator::NextSibling | Combinator::SubsequentSibling
+                        )
+                    }),
                 });
-                match c.tag.as_deref().or(tag) {
-                    Some(tag) if simple && pos == Pos::Own => {
-                        f.has_tags.insert(tag.to_string());
-                    }
-                    _ => f.global = true,
-                }
             }
             Pseudo::State(State::Form(s)) => match s {
                 FormState::Checked | FormState::Default | FormState::Indeterminate => {
-                    f.global = true;
+                    f.form = true;
                 }
                 FormState::Disabled
                 | FormState::Enabled
@@ -947,7 +1230,10 @@ fn scan_compound(c: &Compound, pos: Pos, tag: Option<&str>, f: &mut Features) {
                     );
                     mark(f, pos, |n| n.all = true);
                 }
-                FormState::Validity(..) => f.global = true,
+                FormState::Validity(_, user) => {
+                    f.form = true;
+                    f.user_validity |= user;
+                }
                 FormState::Required | FormState::Optional => {}
                 FormState::PlaceholderShown => f.text = true,
             },
@@ -1340,6 +1626,14 @@ fn compound_specificity(c: &Compound) -> Specificity {
                 of.iter().map(|c| specificity(c)).max().unwrap_or((0, 0, 0)),
             ),
             Pseudo::Logical(Logical::Where, _) => (0, 0, 0),
+            // The pseudo-class itself plus its argument (CSS Scoping 1 §3.2.1).
+            Pseudo::Host(args) | Pseudo::HostContext(args) => add_spec(
+                (0, 1, 0),
+                args.iter()
+                    .map(|c| specificity(c))
+                    .max()
+                    .unwrap_or((0, 0, 0)),
+            ),
             Pseudo::Logical(_, args) => args
                 .iter()
                 .map(|c| specificity(c))
@@ -1445,6 +1739,51 @@ fn parse_complex_counted(
     let (mut parts, mut pos) = parse_complex_parts(toks, 0, &mut nodes)?;
     let mut pseudo_element = None;
     let mut highlight_name = None;
+    let mut part = Vec::new();
+    if let Some(combinator) = tree_pseudo_at(toks, pos) {
+        pos += 3;
+        let compound = if combinator == Combinator::Slotted {
+            let mut arg = parse_compound_arg(toks, &mut pos, 1, &mut nodes)?;
+            arg.remove(0).compound
+        } else {
+            part = parse_part_names(toks, &mut pos)?;
+            // Pseudo-classes of the part itself: `::part(label):hover`.
+            if pos < toks.len() && pseudo_element_at(toks, pos).is_none() {
+                let start = pos;
+                let c = parse_compound(toks, &mut pos, 0, &mut nodes)?;
+                let simple = matches!(toks[start], Token::Colon)
+                    && c.ids.is_empty()
+                    && c.classes.is_empty()
+                    && c.attrs.is_empty()
+                    && !c.root
+                    && c.scope == 0
+                    && c.pseudos.iter().all(|p| {
+                        matches!(p, Pseudo::State(s) if *s != State::Empty)
+                            || matches!(p, Pseudo::CustomState(_))
+                    });
+                if !simple {
+                    return Err("unsupported selector after `::part()`".into());
+                }
+                c
+            } else {
+                Compound::default()
+            }
+        };
+        if parts.len() >= MAX_COMPOUNDS {
+            return Err("selector too complex".into());
+        }
+        parts.push(Part {
+            combinator,
+            compound,
+        });
+        let after = pseudo_element_at(toks, pos).map(|(p, _)| p);
+        if pos < toks.len()
+            && !matches!(after, Some(PseudoElement::Before | PseudoElement::After))
+            && !(combinator == Combinator::Part && after.is_some())
+        {
+            return Err("unsupported selector after `::slotted()` or `::part()`".into());
+        }
+    }
     if toks.get(pos) == Some(&Token::Colon) {
         let Some((pe, len)) = pseudo_element_at(toks, pos) else {
             return Err("unsupported pseudo-element".into());
@@ -1519,9 +1858,9 @@ fn parse_complex_counted(
         ));
     }
     let mut specificity = specificity(&parts);
-    if pseudo_element.is_some() {
-        specificity = add_spec(specificity, (0, 0, 1));
-    }
+    let elements = u32::from(pseudo_element.is_some())
+        + u32::from(parts.last().is_some_and(|p| p.combinator.crosses_trees()));
+    specificity = add_spec(specificity, (0, 0, elements));
     let ancestor_hashes = ancestor_hashes(&parts);
     Ok((
         Selector {
@@ -1529,6 +1868,7 @@ fn parse_complex_counted(
             specificity,
             pseudo_element,
             highlight_name,
+            part,
             ancestor_hashes,
         },
         added,
@@ -1550,7 +1890,9 @@ fn count_nesting(c: &Compound) -> usize {
         .iter()
         .map(|p| match p {
             Pseudo::Nesting => 1,
-            Pseudo::Logical(_, args) => args.iter().map(complex).sum(),
+            Pseudo::Logical(_, args) | Pseudo::Host(args) | Pseudo::HostContext(args) => {
+                args.iter().map(complex).sum()
+            }
             Pseudo::NthOf { of, .. } => of.iter().map(complex).sum(),
             Pseudo::Has(rels) => rels.iter().map(|r| complex(&r.parts)).sum(),
             Pseudo::Nth(_)
@@ -1584,7 +1926,9 @@ fn resolve_compound(c: &mut Compound, repl: &Repl<'_>) {
                 }
                 continue;
             }
-            Pseudo::Logical(_, args) => args.iter_mut().for_each(|a| resolve_complex(a, repl)),
+            Pseudo::Logical(_, args) | Pseudo::Host(args) | Pseudo::HostContext(args) => {
+                args.iter_mut().for_each(|a| resolve_complex(a, repl));
+            }
             Pseudo::NthOf { of, .. } => of.iter_mut().for_each(|a| resolve_complex(a, repl)),
             Pseudo::Has(rels) => rels
                 .iter_mut()
@@ -1605,7 +1949,7 @@ fn complex_depth(parts: &[Part]) -> usize {
         .iter()
         .flat_map(|p| p.compound.pseudos.iter())
         .map(|p| match p {
-            Pseudo::Logical(_, args) => {
+            Pseudo::Logical(_, args) | Pseudo::Host(args) | Pseudo::HostContext(args) => {
                 1 + args.iter().map(|x| complex_depth(x)).max().unwrap_or(0)
             }
             Pseudo::NthOf { of, .. } => 1 + of.iter().map(|x| complex_depth(x)).max().unwrap_or(0),
@@ -1637,7 +1981,9 @@ fn complex_nodes(parts: &[Part]) -> usize {
                 .pseudos
                 .iter()
                 .map(|q| match q {
-                    Pseudo::Logical(_, args) => args.iter().map(|x| complex_nodes(x)).sum(),
+                    Pseudo::Logical(_, args) | Pseudo::Host(args) | Pseudo::HostContext(args) => {
+                        args.iter().map(|x| complex_nodes(x)).sum()
+                    }
                     Pseudo::NthOf { of, .. } => of.iter().map(|x| complex_nodes(x)).sum(),
                     Pseudo::Has(rels) => rels.iter().map(|r| complex_nodes(&r.parts)).sum(),
                     Pseudo::Lang(ranges) => ranges.len(),
@@ -1666,7 +2012,7 @@ impl NestParent {
     pub(crate) fn new(own: &[Selector]) -> Self {
         let amp: Vec<Complex> = own
             .iter()
-            .filter(|s| s.pseudo_element.is_none())
+            .filter(|s| s.pseudo_element.is_none() && s.crosses().is_none())
             .map(|s| s.parts.clone())
             .collect();
         let nodes = amp.iter().map(|c| complex_nodes(c)).sum();
@@ -1696,7 +2042,12 @@ impl NestParent {
     /// selector. A parent with a pseudo-element selector cannot be matched by `&`, so its own
     /// selectors are used as they are.
     pub(crate) fn declaration_selectors(&self) -> Vec<Selector> {
-        if self.own.len() == 1 || self.own.iter().any(|s| s.pseudo_element.is_some()) {
+        if self.own.len() == 1
+            || self
+                .own
+                .iter()
+                .any(|s| s.pseudo_element.is_some() || s.crosses().is_some())
+        {
             return self.own.clone();
         }
         let parts = vec![Part {
@@ -1712,6 +2063,7 @@ impl NestParent {
             specificity,
             pseudo_element: None,
             highlight_name: None,
+            part: Vec::new(),
             ancestor_hashes: Vec::new(),
         }]
     }
@@ -1775,9 +2127,10 @@ fn ancestor_hashes(parts: &[Part]) -> Vec<u32> {
 fn compound_contains_scope(c: &Compound) -> bool {
     c.scope != 0
         || c.pseudos.iter().any(|p| match p {
-            Pseudo::Logical(_, args) | Pseudo::NthOf { of: args, .. } => {
-                args.iter().any(|a| complex_contains_scope(a))
-            }
+            Pseudo::Logical(_, args)
+            | Pseudo::NthOf { of: args, .. }
+            | Pseudo::Host(args)
+            | Pseudo::HostContext(args) => args.iter().any(|a| complex_contains_scope(a)),
             Pseudo::Has(rels) => rels.iter().any(|r| complex_contains_scope(&r.parts)),
             Pseudo::Nth(_)
             | Pseudo::Only { .. }
@@ -2038,6 +2391,9 @@ pub(crate) struct ElementInfo<'a> {
     lang: Option<&'a str>,
     light: bool,
     is_root: bool,
+    /// The host of a shadow tree as the selectors of that tree see it: featureless, matched
+    /// only by `:host` and its kind (CSS Scoping 1 §3.2.4).
+    host: bool,
     /// Tag, id, classes and attribute names, as inserted into the [`AncestorFilter`].
     /// Empty for light elements.
     pub hashes: Vec<u32>,
@@ -2080,7 +2436,20 @@ impl<'a> ElementInfo<'a> {
             lang,
             light: false,
             is_root: doc.node(node).parent() == Some(doc.root()),
+            host: false,
             hashes,
+        }
+    }
+
+    /// The element as the host of its shadow tree, seen from inside the tree. It has no hashes:
+    /// no selector can require a feature of it.
+    pub(crate) fn as_host(&self) -> Self {
+        ElementInfo {
+            host: true,
+            is_root: false,
+            lang: self.lang,
+            light: self.light,
+            ..self.light(self.node, self.data)
         }
     }
 
@@ -2096,6 +2465,7 @@ impl<'a> ElementInfo<'a> {
             lang: None,
             light: true,
             is_root: self.doc.node(node).parent() == Some(self.doc.root()),
+            host: false,
             hashes: Vec::new(),
         }
     }
@@ -2144,6 +2514,9 @@ impl<'a> ElementInfo<'a> {
     }
     /// The nearest next sibling that is an element.
     fn next_sibling(&self) -> Option<(NodeId, &'a ElementData)> {
+        if self.host {
+            return None;
+        }
         let mut cur = self.doc.node(self.node).next_sibling();
         while let Some(c) = cur {
             if let Some(d) = self.doc.element(c) {
@@ -2153,13 +2526,34 @@ impl<'a> ElementInfo<'a> {
         }
         None
     }
-    /// The parent, if it is an element.
-    fn parent_element(&self) -> Option<(NodeId, &'a ElementData)> {
+    /// The parent, if it is an element; the host above the top of a shadow tree.
+    fn parent_element(&self) -> Option<Self> {
+        if self.host {
+            return None;
+        }
         let p = self.doc.node(self.node).parent()?;
-        Some((p, self.doc.element(p)?))
+        if let Some(data) = self.doc.element(p) {
+            return Some(self.light(p, data));
+        }
+        if matches!(self.doc.data(p), lode_dom::NodeData::ShadowRoot(_)) {
+            let host = self.doc.node(p).parent()?;
+            return Some(self.light(host, self.doc.element(host)?).as_host());
+        }
+        None
+    }
+    /// The first child node for `:has()`: of the shadow tree for a host seen from inside.
+    fn first_child(&self) -> Option<NodeId> {
+        if self.host {
+            let root = self.doc.shadow_root(self.node)?;
+            return self.doc.node(root).first_child();
+        }
+        self.doc.first_dom_child(self.node)
     }
     /// The nearest previous sibling that is an element.
     fn prev_sibling(&self) -> Option<(NodeId, &'a ElementData)> {
+        if self.host {
+            return None;
+        }
         let n = self.doc.prev_element_sibling(self.node)?;
         Some((n, self.doc.element(n)?))
     }
@@ -2377,6 +2771,8 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
         Pseudo::Has(rels) => rels
             .iter()
             .any(|r| !m.exhausted.get() && has_step(&r.parts, 0, r.lead, el, m)),
+        // Only the host of the sheet's own tree (see `matches_host`).
+        Pseudo::Host(_) | Pseudo::HostContext(_) => false,
         // Always resolved at parse time; matches nothing if one ever slipped through.
         Pseudo::Nesting => false,
     }
@@ -2412,7 +2808,9 @@ fn has_step(
         }
         Combinator::Child | Combinator::SubsequentSibling => {
             let mut at = if comb == Combinator::Child {
-                doc.node(from.node).first_child()
+                from.first_child()
+            } else if from.host {
+                None
             } else {
                 doc.node(from.node).next_sibling()
             };
@@ -2432,7 +2830,9 @@ fn has_step(
         }
         Combinator::Descendant => {
             // Iterative pre-order walk of the subtree: the depth of the DOM costs no stack.
-            let mut at = doc.node(from.node).first_child();
+            let first = from.first_child();
+            let top = first.and_then(|n| doc.node(n).parent());
+            let mut at = first;
             while let Some(n) = at {
                 if !m.spend_has() {
                     return false;
@@ -2443,7 +2843,7 @@ fn has_step(
                 if m.exhausted.get() {
                     return false;
                 }
-                at = match doc.node(n).first_child() {
+                at = match doc.first_dom_child(n) {
                     Some(c) => Some(c),
                     None => {
                         let mut up = n;
@@ -2452,7 +2852,7 @@ fn has_step(
                                 break Some(s);
                             }
                             match doc.node(up).parent() {
-                                Some(p) if p != from.node => up = p,
+                                Some(p) if Some(p) != top => up = p,
                                 _ => break None,
                             }
                         }
@@ -2461,6 +2861,7 @@ fn has_step(
             }
             false
         }
+        Combinator::Slotted | Combinator::Part => false,
     }
 }
 
@@ -2541,13 +2942,12 @@ fn dom_left(parts: &[Part], idx: usize, cur: &ElementInfo<'_>, m: &Meter) -> Out
     let left = &parts[idx - 1].compound;
     match parts[idx].combinator {
         Combinator::Child => {
-            let Some((n, data)) = cur.parent_element() else {
+            let Some(parent) = cur.parent_element() else {
                 return Outcome::FailAll;
             };
             if !spend_ancestor(m) {
                 return Outcome::FailAll;
             }
-            let parent = cur.light(n, data);
             if !matches_compound(left, &parent, m) {
                 return Outcome::NoMatch;
             }
@@ -2555,11 +2955,10 @@ fn dom_left(parts: &[Part], idx: usize, cur: &ElementInfo<'_>, m: &Meter) -> Out
         }
         Combinator::Descendant => {
             let mut at = cur.parent_element();
-            while let Some((n, data)) = at {
+            while let Some(anc) = at {
                 if !spend_ancestor(m) {
                     return Outcome::FailAll;
                 }
-                let anc = cur.light(n, data);
                 if matches_compound(left, &anc, m) {
                     match dom_left(parts, idx - 1, &anc, m) {
                         Outcome::Match => return Outcome::Match,
@@ -2602,10 +3001,66 @@ fn dom_left(parts: &[Part], idx: usize, cur: &ElementInfo<'_>, m: &Meter) -> Out
             }
             Outcome::NoMatch
         }
+        // Only the last combinator of a whole selector leads to another tree.
+        Combinator::Slotted | Combinator::Part => Outcome::FailAll,
     }
 }
 
+/// Whether the host `el`, seen from inside its tree, matches `c`: only what is made of `:host`,
+/// `:host()`, `:host-context()` and `:scope`, also inside `:is()`, `:where()` and `:not()`, and
+/// narrowed by `:has()`.
+fn matches_host(c: &Compound, el: &ElementInfo<'_>, m: &Meter) -> bool {
+    if c.tag.is_some()
+        || c.root
+        || !(c.ids.is_empty() && c.classes.is_empty() && c.attrs.is_empty())
+    {
+        return false;
+    }
+    let mut named = false;
+    if c.scope != 0 {
+        if m.scope.is_some_and(|n| el.node != n) {
+            return false;
+        }
+        named = true;
+    }
+    let outside = |args: &[Complex], node: NodeId| {
+        el.doc.element(node).is_some_and(|data| {
+            let el = el.light(node, data);
+            args.iter().any(|a| matches_complex(a, &el, m))
+        })
+    };
+    for p in &c.pseudos {
+        let ok = match p {
+            Pseudo::Host(args) => {
+                named = true;
+                args.is_empty() || outside(args, el.node)
+            }
+            Pseudo::HostContext(args) => {
+                named = true;
+                std::iter::once(el.node)
+                    .chain(el.doc.ancestors(el.node))
+                    .take_while(|_| spend_ancestor(m))
+                    .any(|a| outside(args, a))
+            }
+            Pseudo::Logical(Logical::Not, args) => !args.iter().any(|a| matches_complex(a, el, m)),
+            Pseudo::Logical(_, args) => {
+                named = true;
+                args.iter().any(|a| matches_complex(a, el, m))
+            }
+            Pseudo::Has(_) => matches_pseudo(p, el, m),
+            _ => false,
+        };
+        if !ok {
+            return false;
+        }
+    }
+    named
+}
+
 fn matches_compound(c: &Compound, el: &ElementInfo<'_>, m: &Meter) -> bool {
+    if el.host {
+        return matches_host(c, el, m);
+    }
     let data = el.data;
     if let Some(tag) = &c.tag
         && !data.name.eq_ignore_ascii_case(tag)
@@ -2843,12 +3298,15 @@ fn match_left(
             }
             Outcome::NoMatch
         }
+        // Only the last combinator of a whole selector leads to another tree.
+        Combinator::Slotted | Combinator::Part => Outcome::FailAll,
     }
 }
 
 /// Whether the last element of `path` matches `sel`. `path` holds the element and its element
 /// ancestors, root first; `filter` must hold exactly the features of `path[..path.len() - 1]`.
 /// Right-to-left, with backtracking over descendant combinators.
+#[cfg(test)]
 pub(crate) fn matches(
     sel: &Selector,
     path: &[ElementInfo<'_>],
@@ -2869,7 +3327,41 @@ pub(crate) fn matches_scoped(
     let Some(pos) = path.len().checked_sub(1) else {
         return false;
     };
+    // The subject is in another tree (see `matches_across`).
+    if sel.crosses().is_some() {
+        return false;
+    }
     let last = sel.parts.len() - 1;
+    metered(budget, scope, |m| {
+        matches_with(sel, path, filter, m, pos, last)
+    })
+}
+
+/// Whether `el`, an element of another tree, matches `sel`, which ends in `::slotted()` or
+/// `::part()`: `path` leads to the slot it is assigned to, or to the host of its tree.
+pub(crate) fn matches_across(
+    sel: &Selector,
+    el: &ElementInfo<'_>,
+    path: &[ElementInfo<'_>],
+    filter: &AncestorFilter,
+    budget: &mut MatchBudget,
+    scope: Option<NodeId>,
+) -> bool {
+    let (Some(pos), Some(last)) = (path.len().checked_sub(1), sel.parts.len().checked_sub(2))
+    else {
+        return false;
+    };
+    metered(budget, scope, |m| {
+        matches_compound(sel.rightmost(), el, m) && matches_with(sel, path, filter, m, pos, last)
+    })
+}
+
+/// Runs one match with the budgets it may spend; one that runs out fails it.
+fn metered(
+    budget: &mut MatchBudget,
+    scope: Option<NodeId>,
+    f: impl FnOnce(&Meter) -> bool,
+) -> bool {
     let meter = Meter {
         global: Cell::new(budget.remaining),
         sibling_steps: Cell::new(MAX_SIBLING_STEPS),
@@ -2879,7 +3371,7 @@ pub(crate) fn matches_scoped(
         has_call: Cell::new(MAX_HAS_VISITS),
         scope,
     };
-    let result = matches_with(sel, path, filter, &meter, pos, last);
+    let result = f(&meter);
     budget.remaining = meter.global.get();
     budget.has_remaining = meter.has_global.get();
     result && !meter.exhausted.get()

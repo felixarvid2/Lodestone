@@ -467,7 +467,9 @@ impl Snapshot<'_> {
             };
             let own = lode_layout::content_origin(b, frame);
             let mine = b.node == Some(node);
-            let inside = !own_only && b.node.is_some_and(|n| doc.is_inclusive_ancestor(node, n));
+            let inside = !own_only
+                && b.node
+                    .is_some_and(|n| doc.is_flat_inclusive_ancestor(node, n));
             if mine || inside {
                 add(m.bounds_rect(bb));
             }
@@ -488,7 +490,7 @@ impl Snapshot<'_> {
                         continue;
                     }
                     for f in &line.fragments {
-                        if doc.is_inclusive_ancestor(node, f.node) {
+                        if doc.is_flat_inclusive_ancestor(node, f.node) {
                             add(m.bounds_rect(Rect {
                                 x: own.x + f.origin.x,
                                 y: own.y + line.rect.y,
@@ -498,7 +500,7 @@ impl Snapshot<'_> {
                         }
                     }
                     for ib in &line.inline_boxes {
-                        if doc.is_inclusive_ancestor(node, ib.node) {
+                        if doc.is_flat_inclusive_ancestor(node, ib.node) {
                             add(m.bounds_rect(Rect {
                                 x: own.x + ib.rect.x,
                                 y: own.y + ib.rect.y,
@@ -627,7 +629,7 @@ impl Snapshot<'_> {
         g: &mut Geometry,
     ) {
         if position != Position::Fixed {
-            let mut cur = self.doc.node(id).parent();
+            let mut cur = self.doc.flat_parent(id);
             while let Some(p) = cur {
                 let table = position == Position::Static
                     && self
@@ -635,14 +637,19 @@ impl Snapshot<'_> {
                         .element(p)
                         .is_some_and(|e| matches!(e.name.as_str(), "td" | "th" | "table"));
                 let style = self.styles.get(p);
-                if (table
-                    || Some(p) == self.doc.body()
-                    || style.is_some_and(|s| {
-                        s.position != Position::Static
-                            || !s.transform.is_empty()
-                            || s.perspective.is_some()
-                            || zoom_factor(s.effective_zoom) != zoom
-                    }))
+                // A box in a shadow tree that the element is outside of (one it is slotted in)
+                // stays that tree's secret: the search goes on around it.
+                let hidden = self.doc.has_shadow_roots()
+                    && !self.doc.is_inclusive_ancestor(self.doc.tree_root(p), id);
+                if !hidden
+                    && (table
+                        || Some(p) == self.doc.body()
+                        || style.is_some_and(|s| {
+                            s.position != Position::Static
+                                || !s.transform.is_empty()
+                                || s.perspective.is_some()
+                                || zoom_factor(s.effective_zoom) != zoom
+                        }))
                     && let Some(parent) = self.find_box(p)
                 {
                     let origin = lode_layout::placed(parent.b, parent.frame).padding_box();
@@ -651,7 +658,7 @@ impl Snapshot<'_> {
                     offset[1] -= origin.y;
                     break;
                 }
-                cur = self.doc.node(p).parent();
+                cur = self.doc.flat_parent(p);
             }
         }
     }
@@ -716,20 +723,41 @@ pub(crate) struct PageHost {
 /// out when the run ends (a `Box<dyn LayoutHost>` cannot be downcast).
 struct PageLease(Rc<RefCell<Option<PageHost>>>);
 
+/// The real document in the page, for the time of a query.
+struct Swap<'a>(&'a mut PageHost, &'a mut Document);
+
+impl<'a> Swap<'a> {
+    fn new(host: &'a mut PageHost, doc: &'a mut Document) -> Swap<'a> {
+        std::mem::swap(&mut host.page.document, doc);
+        Swap(host, doc)
+    }
+}
+
+impl Drop for Swap<'_> {
+    fn drop(&mut self) {
+        std::mem::swap(&mut self.0.page.document, self.1);
+    }
+}
+
 impl PageHost {
     /// Swaps the real document into the page, brings the page up to date (the rendering update
     /// of `pump`), runs `f` on it, and swaps the document out again, also when `f` panics.
     fn with_fresh_page<R>(&mut self, doc: &mut Document, f: impl FnOnce(&mut PageHost) -> R) -> R {
-        struct Swap<'a>(&'a mut PageHost, &'a mut Document);
-        impl Drop for Swap<'_> {
-            fn drop(&mut self) {
-                std::mem::swap(&mut self.0.page.document, self.1);
-            }
-        }
-        std::mem::swap(&mut self.page.document, doc);
-        let guard = Swap(self, doc);
+        let guard = Swap::new(self, doc);
         crate::flush_page(&mut guard.0.page, &mut guard.0.env, true);
         guard.0.refresh_tree();
+        f(guard.0)
+    }
+
+    /// [`PageHost::with_fresh_page`] for what does not depend on styles or layout: only the
+    /// document's changes are taken in, and the next rendering update still sees them.
+    fn with_current_document<R>(
+        &mut self,
+        doc: &mut Document,
+        f: impl FnOnce(&mut PageHost) -> R,
+    ) -> R {
+        let guard = Swap::new(self, doc);
+        crate::take_in_changes(&mut guard.0.page, &mut guard.0.env);
         f(guard.0)
     }
 
@@ -803,7 +831,7 @@ impl Snapshot<'_> {
                     }
                     break;
                 }
-                node = self.doc.node(n).parent();
+                node = self.doc.flat_parent(n);
             }
         }
         if result.is_empty()
@@ -843,7 +871,7 @@ impl LayoutHost for PageLease {
         Ok(slot
             .as_mut()
             .ok_or_else(gone)?
-            .with_fresh_page(doc, |h| h.page.images.script_status(id)))
+            .with_current_document(doc, |h| h.page.images.script_status(id)))
     }
     fn canvas_image(
         &mut self,
@@ -854,7 +882,7 @@ impl LayoutHost for PageLease {
         Ok(slot
             .as_mut()
             .ok_or_else(gone)?
-            .with_fresh_page(doc, |h| h.page.images.canvas_source(id, &h.page.origin)))
+            .with_current_document(doc, |h| h.page.images.canvas_source(id, &h.page.origin)))
     }
     fn link_sheet_text(
         &mut self,

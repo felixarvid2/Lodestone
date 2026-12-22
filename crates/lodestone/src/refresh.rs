@@ -159,7 +159,7 @@ pub(crate) fn discover(
     {
         return Some(s);
     }
-    for n in document.descendants(document.root()) {
+    for n in document.tree_descendants(document.root()) {
         if document.in_template_contents(n) || !document.is_element(n, "meta") {
             continue;
         }

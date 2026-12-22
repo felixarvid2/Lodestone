@@ -295,6 +295,7 @@ pub(super) fn native(f: Native) -> NativeFunction {
 /// before returning to script, in the same order as `native`.
 pub(super) fn after_mutation(ctx: &mut Context) -> JsResult<()> {
     harvest(ctx)?;
+    super::shadow::signal(ctx)?;
     super::custom::flush(ctx)
 }
 
@@ -428,6 +429,7 @@ pub(crate) fn checkpoint(ctx: &mut Context) -> JsResult<()> {
     if let Some(state) = ctx.get_data::<Rc<State>>() {
         state.remaining.set(MAX_RECORDS);
     }
+    super::shadow::signal(ctx)?;
     harvest(ctx)
 }
 

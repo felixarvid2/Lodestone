@@ -1519,7 +1519,7 @@ impl DomEditor<'_> {
     pub fn element_by_id(&self, id: &str) -> Option<NodeHandle> {
         let root = self.doc.root();
         self.doc
-            .descendants(root)
+            .tree_descendants(root)
             .find(|&n| self.doc.element(n).and_then(|e| e.id()) == Some(id))
             .map(NodeHandle::of)
     }
@@ -1533,10 +1533,15 @@ impl DomEditor<'_> {
             .collect()
     }
 
-    /// The children of `node` in order (empty for a bad handle).
+    /// The children of `node` in order (empty for a bad handle), without its shadow root.
     pub fn children(&self, node: NodeHandle) -> Vec<NodeHandle> {
         match self.id(node) {
-            Some(n) => self.doc.children(n).map(NodeHandle::of).collect(),
+            Some(n) => self
+                .doc
+                .children(n)
+                .filter(|&c| self.doc.shadow_init(c).is_none())
+                .map(NodeHandle::of)
+                .collect(),
             None => Vec::new(),
         }
     }
@@ -2508,8 +2513,8 @@ impl View {
     }
 
     /// The differential check of the frame documents' incremental updates, for tests: the
-    /// kept styles of every frame document (at any depth) must equal a full cascade (skipped
-    /// for a document with container queries) and its kept layout a layout from scratch. Call
+    /// kept styles of every frame document (at any depth) must equal a full cascade (with the
+    /// same sizes of the query containers) and its kept layout a layout from scratch. Call
     /// it after a `pump()` or `render()`.
     #[doc(hidden)]
     pub fn debug_check_frames(&self) -> Result<(), String> {
@@ -2519,8 +2524,7 @@ impl View {
     }
 
     /// The differential check of incremental updates, for tests and fuzzing: the kept styles
-    /// must equal a full cascade (skipped for a document with container queries, whose styles
-    /// depend on the layout before them), and the kept layout and display list must equal those
+    /// must equal a full cascade (with the same sizes of the query containers), and the kept layout and display list must equal those
     /// of a layout from scratch of the same document and styles, bit for bit. Call it after a
     /// `pump()`, `render()` or `resize()`; edits that were not flushed yet are an error.
     ///
@@ -2538,12 +2542,13 @@ impl View {
         }
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(page.author.iter());
-        if !lode_css::needs_container_pass(&page.document, &sheets) {
+        {
+            let none = lode_css::ContainerSizes::new();
             let full = lode_css::compute_styles_animated(
                 &page.document,
                 &sheets,
                 self.viewport.style_viewport(),
-                &lode_css::ContainerSizes::new(),
+                page.styles.container_sizes().unwrap_or(&none),
                 &fonts::FontUnits::new(&page.fonts.ctx),
                 page.transitions.overrides(),
             );
@@ -3157,7 +3162,7 @@ impl View {
                 break;
             }
             text = true;
-            node = doc.node(n).parent();
+            node = doc.flat_parent(n);
         }
         let node = match node {
             Some(n) => n,
@@ -3615,7 +3620,7 @@ impl View {
         let (changed, page_at) = page.fonts.retry_refused(now);
         if changed {
             page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
-            page.dirty.restyle_all();
+            page.dirty.font_arrived(&page.document, &page.styles);
         }
         let (changed, frames_at) = page.subframes.retry_refused_fonts(now);
         page.frames_stale |= changed;
@@ -3659,8 +3664,7 @@ impl View {
         }
         if arrived && let Some(page) = &mut self.page {
             page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
-            // `ch` and `ex` come from the font, so the styles change with it too.
-            page.dirty.restyle_all();
+            page.dirty.font_arrived(&page.document, &page.styles);
         }
         self.queue_blocked_images();
     }
@@ -4430,7 +4434,10 @@ impl View {
                 )));
                 let mut parsed = lode_html::parse_document_with_script_and_preload_hook(
                     &html,
-                    lode_html::ParserOptions { scripting: true },
+                    lode_html::ParserOptions {
+                        scripting: true,
+                        ..Default::default()
+                    },
                     &mut |doc, node, start| {
                         host.guarded(doc, |host, doc| host.script_ended(doc, node, start));
                     },
@@ -4914,20 +4921,13 @@ fn flush_page(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     }
 }
 
-fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
+/// Takes the document's mutations into the page without restyling or laying out: the dirty bits
+/// of the next rendering update, the base URL, the images the page shows, its title and icon.
+/// All that a script reads about an image's loading, whatever the styles are.
+fn take_in_changes(page: &mut Page, env: &mut FlushEnv) {
     // A `<meta>` policy a script inserted applies to the loads this update starts (cached: a
     // compare when the tree did not change).
     page.csp_in_force();
-    // A frame's `:hover`, `:active` or focus changed: restyle and lay out that frame and
-    // rebuild the page's display list around it, even when the page's own tree is clean.
-    if page.frames_stale {
-        page.frames_stale = false;
-        page.rebuild_paint(env.scroll_y);
-        env.counters.display_list_builds += 1;
-        if notify {
-            env.invalidate_frame(page);
-        }
-    }
     if !page.document.has_pending_mutations() && page.images.lost_detached_image(&page.document) {
         page.images.sync(&page.document);
     }
@@ -4990,6 +4990,20 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             }
         }
     }
+}
+
+fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
+    // A frame's `:hover`, `:active` or focus changed: restyle and lay out that frame and
+    // rebuild the page's display list around it, even when the page's own tree is clean.
+    if page.frames_stale {
+        page.frames_stale = false;
+        page.rebuild_paint(env.scroll_y);
+        env.counters.display_list_builds += 1;
+        if notify {
+            env.invalidate_frame(page);
+        }
+    }
+    take_in_changes(page, env);
     if page.dirty.is_clean() {
         return;
     }
@@ -5069,8 +5083,13 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     sheets.extend(page.author.iter());
     // Restyle only what the mutations can have changed, when the styles allow it (see
     // `lode_css::restyle`); `None` means the whole document is restyled below.
-    let outcome = if everything || roots.is_empty() {
+    let mut outcome = if everything {
         None
+    } else if roots.is_empty() {
+        // Only a layout, for example for an image that arrived: with container queries it must
+        // leave the containers their sizes, which is checked below.
+        (!restyle && page.styles.container_sizes().is_some())
+            .then(lode_css::RestyleOutcome::default)
     } else {
         lode_css::restyle_animated_with_environment(
             &page.document,
@@ -5083,9 +5102,26 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             &env.environment,
         )
     };
+    // With container queries the styles are only final when their layout gives the containers
+    // the sizes they were computed with. If not, everything is restyled below, as often as it
+    // takes. The transitions are decided on the final styles.
+    let mut laid_out = false;
+    if let Some(o) = &outcome
+        && page.styles.container_sizes().is_some()
+        && (layout_needed || o.kind >= lode_css::ChangeKind::Layout)
+    {
+        page.layout = layout_kept_styles(
+            (&page.document, &page.styles, &page.fonts.ctx),
+            (&page.layout_cache, &page.images.by_node),
+            env,
+        );
+        laid_out = true;
+        if !container_sizes_hold(&page.styles, &page.layout) {
+            outcome = None;
+        }
+    }
     // The transitions of the style changes are decided before the layout, and the elements
     // whose animated values changed are restyled now: the update lays out once.
-    let mut outcome = outcome;
     if let Some(o) = &mut outcome {
         let inputs = transitions::RestyleInputs {
             doc: &page.document,
@@ -5102,6 +5138,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
         ) {
             transitions::Settled::Unchanged => {}
             transitions::Settled::Restyled(t) => {
+                laid_out &= t.kind == lode_css::ChangeKind::None;
                 o.kind = o.kind.max(t.kind);
                 o.changes.extend(t.changes);
                 o.recomputed += t.recomputed;
@@ -5113,9 +5150,8 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     // Whether the whole document is restyled (and laid out) or only laid out again.
     let mut full = match &outcome {
         // An incremental restyle that gave up asks for a full one, also for text edits alone
-        // (the text below `dir=auto` sets its direction). Container queries restyle against
-        // the sizes of the layout before them, so a layout alone is only enough for a document
-        // without any.
+        // (the text below `dir=auto` sets its direction). A document that starts using container
+        // queries is never only laid out.
         None => {
             restyle || !roots.is_empty() || lode_css::needs_container_pass(&page.document, &sheets)
         }
@@ -5159,6 +5195,14 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     // a before-change style, so the transition records of the build are dropped and its
     // styles are not kept as the before-change styles of the new ones.
     let first_style = sheets_dirty && page.render_block.is_some();
+    if !full && !laid_out {
+        page.layout = layout_kept_styles(
+            (&page.document, &page.styles, &page.fonts.ctx),
+            (&page.layout_cache, &page.images.by_node),
+            env,
+        );
+        full = !container_sizes_hold(&page.styles, &page.layout);
+    }
     if full {
         if first_style {
             page.transitions.clear_for_first_style();
@@ -5213,21 +5257,6 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
             );
         }
         env.counters.restyles += 1;
-    } else {
-        let before = page.layout_cache.reused_blocks();
-        let containers = page.layout_cache.reused_containers();
-        page.layout = lode_layout::layout_with_images(
-            &page.document,
-            &page.styles,
-            &page.fonts.ctx,
-            env.viewport.css_size(),
-            Some(&page.layout_cache),
-            &page.images.by_node,
-        )
-        .0;
-        env.counters.reused_text_blocks += page.layout_cache.reused_blocks() - before;
-        env.counters.reused_containers += page.layout_cache.reused_containers() - containers;
-        env.counters.last_laid_out_blocks = page.layout_cache.laid_out_blocks() as u64;
     }
     env.counters.relayouts += 1;
     images::load_backgrounds(&mut page.images, &page.layout);
@@ -5245,10 +5274,47 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
     }
 }
 
+/// Lays a page out with the styles it has.
+fn layout_kept_styles(
+    (document, styles, fonts): (&lode_dom::Document, &lode_css::StyledDocument, &FontContext),
+    (cache, images): (&lode_layout::LayoutCache, &lode_layout::ImageMap),
+    env: &mut FlushEnv,
+) -> lode_layout::LayoutTree {
+    let blocks = cache.reused_blocks();
+    let containers = cache.reused_containers();
+    let size = env.viewport.css_size();
+    let (layout, _) =
+        lode_layout::layout_with_images(document, styles, fonts, size, Some(cache), images);
+    env.counters.reused_text_blocks += cache.reused_blocks() - blocks;
+    env.counters.reused_containers += cache.reused_containers() - containers;
+    env.counters.last_laid_out_blocks = cache.laid_out_blocks() as u64;
+    layout
+}
+
+/// The content-box sizes of the query containers in `layout`.
+fn container_sizes(layout: &lode_layout::LayoutTree) -> lode_css::ContainerSizes {
+    let mut sizes = lode_css::ContainerSizes::new();
+    for (node, w, h) in lode_layout::container_sizes(layout) {
+        sizes.insert(node, w, h);
+    }
+    sizes
+}
+
+/// Whether the containers have the sizes in `layout`, a layout of `styles`, that the styles were
+/// computed with (true for styles that do not depend on them).
+fn container_sizes_hold(
+    styles: &lode_css::StyledDocument,
+    layout: &lode_layout::LayoutTree,
+) -> bool {
+    styles
+        .container_sizes()
+        .is_none_or(|sizes| *sizes == container_sizes(layout))
+}
+
 /// Most style + layout passes for one document with `@container` rules or container query
 /// length units (`cqw` ...). Both need
-/// the container sizes, which only exist after layout, so the first pass runs with no sizes
-/// (every `@container` rule is false, the units fall back to the viewport), and each further pass restyles with the container
+/// the container sizes, which only exist after layout, so the first pass runs with the sizes of
+/// the styles it replaces, or with none (every `@container` rule is false, the units fall back to the viewport), and each further pass restyles with the container
 /// sizes of the pass before and lays out again. The loop stops as soon as the sizes stop
 /// changing; when they still change after the last pass (queries that resize their own
 /// containers' ancestors can oscillate) the final pass wins: its styles and layout are used as
@@ -5327,7 +5393,11 @@ fn style_and_layout_animated(
     let (mut style_time, mut layout_time) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
     let queries = lode_css::needs_container_pass(document, sheets);
     let units = crate::fonts::FontUnits::new(fonts);
-    let mut sizes = lode_css::ContainerSizes::new();
+    // The sizes from before are a good first guess: often one pass is enough then.
+    let mut sizes = match &anim {
+        Anim::Live { old, .. } => old.container_sizes().cloned().unwrap_or_default(),
+        Anim::Fixed(_) => lode_css::ContainerSizes::new(),
+    };
     let mut pass = 0;
     // Decides the transitions of `styles` (see `transitions::settle`); whether any animated
     // value changed.
@@ -5399,13 +5469,6 @@ fn style_and_layout_animated(
         if last {
             return (styles, layout, style_time, layout_time);
         }
-        let container_sizes = |layout: &lode_layout::LayoutTree| {
-            let mut next = lode_css::ContainerSizes::new();
-            for (node, w, h) in lode_layout::container_sizes(layout) {
-                next.insert(node, w, h);
-            }
-            next
-        };
         let mut next = container_sizes(&layout);
         if next == sizes {
             if !settle(&mut anim, &mut styles, &sizes) {

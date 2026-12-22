@@ -132,6 +132,18 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-22, night: gate 2, Shadow DOM: `attachShadow`, declarative roots, slots, retargeted
+  events, styles per tree (`:host`, `::slotted()`, `::part()`) and adopted sheets
+  ([JS_GATE.md](design/JS_GATE.md)). Skatteverket and rustdoc, which needed it, are not measured
+  again yet. Of the missing features the corpus reported, non-`blob:` workers and `WebAssembly`
+  are left.
+
+- 2026-12-22, night: style speed on the gate 2 sites. An incremental restyle now covers animated
+  frames, container queries, `:has()` and most form changes, and pages with custom properties on
+  `:root` no longer recompute every element. On the 50 sites,
+  one run each: before, 55 incremental and 636 full restyles, about 70 ms per update with its
+  layout. Now 1402 incremental ones at 11 ms, and 244 full ones. See
+  [the design](design/INVALIDATION_AND_NODE_IDS.md).
 - 2026-12-21, late night: the MCP server for gate 7 exists: `lode-shell --mcp`
   ([MCP.md](MCP.md)), with tests in CI that drive the real isolated window on Xvfb against local
   pages. The agent runs themselves are not started; they need gate 1's release, and the login and

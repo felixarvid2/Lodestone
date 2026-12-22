@@ -57,6 +57,9 @@ fn serialize_children(doc: &Document, parent: NodeId) -> String {
             NodeData::TemplateContents => {
                 let _ = write!(out, "| {indent}content");
             }
+            NodeData::ShadowRoot(_) => {
+                let _ = write!(out, "| {indent}#shadow-root");
+            }
             NodeData::Text(t) => {
                 let _ = write!(out, "| {indent}\"{t}\"");
             }

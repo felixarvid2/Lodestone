@@ -1011,7 +1011,10 @@ fn a_syntax_error_in_a_parsed_inline_module_has_the_document_position() {
 /// so its `on*` attributes have positions),
 /// at the URL [`PAGE`].
 fn parsed_page(html: &str) -> (Rc<RefCell<Document>>, EventLoop) {
-    let options = lode_html::ParserOptions { scripting: true };
+    let options = lode_html::ParserOptions {
+        scripting: true,
+        ..Default::default()
+    };
     let parsed = lode_html::parse_document_with_script_hook(html, options, &mut |_, _| {});
     let doc = Rc::new(RefCell::new(parsed.document));
     let mut l = EventLoop::new(Limits::default(), LoopLimits::default());

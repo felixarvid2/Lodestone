@@ -25,13 +25,12 @@ use crate::properties::{
     SpecCalcSizeBasis, SpecSize, SpecTemplate, SpecTrack, ThicknessValue, Value,
 };
 use crate::registered::Registry;
-use crate::scope::ScopeTracker;
 use crate::selector::{
-    AncestorFilter, ElementInfo, MatchBudget, Selector, SiblingIndex, Specificity, matches,
-    matches_scoped,
+    Combinator, ElementInfo, MatchBudget, Selector, SiblingIndex, Specificity, matches_scoped,
 };
 use crate::tokenizer::{Token, tokenize};
 use crate::transform::SpecFn;
+use crate::trees::{OWN_RANK, RuleSets, Seen, SheetList, TreeStack, View, Views};
 use crate::values::{ColorValue, Ctx, Length, Lp, Lpa};
 use crate::varmap::VarMap;
 use crate::{
@@ -96,7 +95,7 @@ fn clamp_non_negative(v: f32) -> f32 {
 /// later ones are ignored. Each sheet is already capped at
 /// [`MAX_SELECTORS_PER_SHEET`](crate::parser::MAX_SELECTORS_PER_SHEET) with a diagnostic;
 /// this bounds the total when a document has many `<style>` elements.
-const MAX_INDEXED_SELECTORS: usize = 1 << 17;
+pub(crate) const MAX_INDEXED_SELECTORS: usize = 1 << 17;
 
 /// Ancestor compound tests allowed per style computation: a fixed base plus a per-node
 /// allowance, so the bound stays linear in the document size. Ordinary pages need a small
@@ -110,7 +109,7 @@ const HAS_BUDGET_PER_NODE: u64 = 32;
 
 /// Location of one selector of one rule.
 #[derive(Copy, Clone)]
-struct Entry {
+pub(crate) struct Entry {
     sheet: usize,
     rule: usize,
     sel: usize,
@@ -118,6 +117,8 @@ struct Entry {
 
 /// Rules bucketed by the id / class / type of their rightmost compound.
 /// Every selector is in exactly one bucket.
+/// The rules of one tree: the document's, or those of the shadow trees with one list of sheets.
+/// [`RuleSets`] has them all.
 pub(crate) struct RuleIndex<'a> {
     sheets: &'a [&'a Stylesheet],
     /// Selectors without a pseudo-element, and those ending in `::before` / `::after` / `::marker`.
@@ -129,8 +130,12 @@ pub(crate) struct RuleIndex<'a> {
     first_line: Buckets<'a>,
     selection: Buckets<'a>,
     placeholder: Buckets<'a>,
-    highlights: Vec<(std::sync::Arc<str>, Buckets<'a>)>,
+    /// By the numbers of [`RuleSets::highlights`].
+    highlights: Vec<Buckets<'a>>,
     backdrop: Buckets<'a>,
+    /// Selectors that end in `::slotted()` and `::part()` (then `::before` and so on).
+    slotted: Buckets<'a>,
+    parts: Buckets<'a>,
     /// The selectors of `@starting-style` rules (CSS Transitions 2 §3.3), without a
     /// pseudo-element and ending in `::before` / `::after` / `::marker`: they only take part in
     /// starting styles (see [`RuleIndex::matching_starting_rules`]); the others are not indexed.
@@ -143,17 +148,12 @@ pub(crate) struct RuleIndex<'a> {
     pub(crate) has_starting: bool,
     /// Whether any `::first-line` rule is indexed (most documents have none).
     pub(crate) has_first_line: bool,
-    /// Per sheet, per layer of the sheet: the cascade keys of the layer, or `None` when it was
-    /// dropped (layer cap) or never established.
-    layer_keys: LayerKeys,
-    /// The candidate list of [`RuleIndex::matching_rules`], kept to reuse its allocation.
-    cands: Vec<Entry>,
 }
 
-/// A style rule that matches an element: `(sheet, rule, specificity, scope proximity)`.
-/// The proximity is the number of generations to the scoping root, [`NO_SCOPE`] for a rule
+/// A style rule that matches an element: `(sheet, rule, specificity, scope proximity, rank)`.
+/// The rank orders the trees the rules come from (see [`crate::trees::OWN_RANK`]). The proximity is the number of generations to the scoping root, [`NO_SCOPE`] for a rule
 /// outside `@scope` (infinite proximity).
-pub(crate) type Hit = (usize, usize, Specificity, u32);
+pub(crate) type Hit = (usize, usize, Specificity, u32, u8);
 pub(crate) const NO_SCOPE: u32 = u32::MAX;
 
 type KeyframeIndex<'a> = HashMap<Arc<str>, ((u8, u32), &'a crate::animation::Keyframes)>;
@@ -162,21 +162,27 @@ type KeyframeIndex<'a> = HashMap<Arc<str>, ((u8, u32), &'a crate::animation::Key
 /// unlayered styles are above every layer. Important ones: the order reverses (a larger key
 /// still wins), so unlayered is the lowest.
 type LayerKey = (u32, u32);
-type LayerKeys = Vec<Vec<Option<LayerKey>>>;
+pub(crate) type LayerKeys = Vec<Vec<Option<LayerKey>>>;
 /// Key of unlayered declarations.
 const UNLAYERED: LayerKey = (u32::MAX, 0);
 
-/// Merges the layer trees of all sheets of each origin (Cascade 5 §6.4): layers are ordered by
+/// Merges the layer trees of all sheets in `list` (one tree's) of each origin (Cascade 5 §6.4): layers are ordered by
 /// first appearance, and a layer sorts after its own sublayers. Occurrences inside `@media`
 /// blocks that do not apply establish nothing. Keys are only comparable within one origin.
-fn layer_keys(sheets: &[&Stylesheet], viewport: Viewport, env: &Environment) -> LayerKeys {
-    let mut out: LayerKeys = sheets.iter().map(|s| vec![None; s.layers.len()]).collect();
+pub(crate) fn layer_keys(
+    sheets: &[&Stylesheet],
+    list: &[usize],
+    viewport: Viewport,
+    env: &Environment,
+    out: &mut LayerKeys,
+) {
     for origin in [Origin::UserAgent, Origin::Author] {
         // Global layers: parent and children in order of creation.
         let mut parents: Vec<Option<usize>> = Vec::new();
         let mut named: HashMap<(Option<usize>, Arc<str>), usize> = HashMap::new();
         let mut maps: Vec<(usize, Vec<Option<usize>>)> = Vec::new();
-        for (si, sheet) in sheets.iter().enumerate() {
+        for &si in list {
+            let sheet = sheets[si];
             if sheet.origin != origin || sheet.layer_events.is_empty() {
                 continue;
             }
@@ -263,7 +269,6 @@ fn layer_keys(sheets: &[&Stylesheet], viewport: Viewport, env: &Environment) -> 
             }
         }
     }
-    out
 }
 
 #[derive(Default)]
@@ -275,6 +280,7 @@ struct Buckets<'a> {
 }
 
 impl<'a> Buckets<'a> {
+    #[inline]
     fn is_empty(&self) -> bool {
         self.by_id.is_empty()
             && self.by_class.is_empty()
@@ -295,11 +301,17 @@ impl<'a> Buckets<'a> {
 }
 
 impl<'a> RuleIndex<'a> {
-    /// Indexes the rules whose enclosing `@media` queries all match `viewport`.
+    /// Indexes the rules of the sheets in `list` whose enclosing `@media` queries all match
+    /// `viewport`. `highlights` names the custom highlights and `indexed` counts the selectors
+    /// of all indexes.
     pub(crate) fn build(
         sheets: &'a [&'a Stylesheet],
+        list: &[usize],
         viewport: Viewport,
-        env: Environment,
+        env: &Environment,
+        layer_keys: &LayerKeys,
+        highlights: &mut Vec<Arc<str>>,
+        indexed: &mut usize,
     ) -> Self {
         let mut ix = RuleIndex {
             sheets,
@@ -313,17 +325,17 @@ impl<'a> RuleIndex<'a> {
             placeholder: Buckets::default(),
             highlights: vec![],
             backdrop: Buckets::default(),
+            slotted: Buckets::default(),
+            parts: Buckets::default(),
             starting: Default::default(),
             keyframes: HashMap::new(),
             position_tries: HashMap::new(),
             has_starting: false,
             has_first_line: false,
-            layer_keys: layer_keys(sheets, viewport, &env),
-            cands: Vec::new(),
         };
-        let mut indexed = 0usize;
-        for (si, sheet) in sheets.iter().enumerate() {
-            let active = sheet.active_media_with_env(viewport, &env);
+        for &si in list {
+            let sheet = sheets[si];
+            let active = sheet.active_media_with_env(viewport, env);
             for (ri, rule) in sheet.rules.iter().enumerate() {
                 if rule
                     .media
@@ -333,20 +345,31 @@ impl<'a> RuleIndex<'a> {
                 }
                 if rule
                     .layer
-                    .is_some_and(|l| ix.layer_keys[si].get(l).copied().flatten().is_none())
+                    .is_some_and(|l| layer_keys[si].get(l).copied().flatten().is_none())
                 {
                     continue;
                 }
                 for (k, sel) in rule.selectors.iter().enumerate() {
-                    if indexed >= MAX_INDEXED_SELECTORS {
+                    if *indexed >= MAX_INDEXED_SELECTORS {
                         return ix;
                     }
-                    indexed += 1;
+                    *indexed += 1;
                     let e = Entry {
                         sheet: si,
                         rule: ri,
                         sel: k,
                     };
+                    if let Some(c) = sel.crosses() {
+                        // Starting styles of slotted elements and parts are not supported.
+                        if !rule.starting {
+                            let across = match c {
+                                Combinator::Part => &mut ix.parts,
+                                _ => &mut ix.slotted,
+                            };
+                            across.insert(sel.rightmost(), e);
+                        }
+                        continue;
+                    }
                     if rule.starting {
                         let Some(slot) = starting_slot(sel.pseudo_element) else {
                             continue;
@@ -367,18 +390,18 @@ impl<'a> RuleIndex<'a> {
                             let Some(name) = &sel.highlight_name else {
                                 continue;
                             };
-                            let i = if let Some(i) =
-                                ix.highlights.iter().position(|(key, _)| key == name)
-                            {
-                                i
-                            } else {
-                                if ix.highlights.len() >= 32 {
-                                    continue;
+                            let i = match highlights.iter().position(|key| key == name) {
+                                Some(i) => i,
+                                None if highlights.len() >= 32 => continue,
+                                None => {
+                                    highlights.push(name.clone());
+                                    highlights.len() - 1
                                 }
-                                ix.highlights.push((name.clone(), Buckets::default()));
-                                ix.highlights.len() - 1
                             };
-                            &mut ix.highlights[i].1
+                            if ix.highlights.len() <= i {
+                                ix.highlights.resize_with(i + 1, Buckets::default);
+                            }
+                            &mut ix.highlights[i]
                         }
                         Some(PseudoElement::Backdrop) => &mut ix.backdrop,
                         Some(PseudoElement::FirstLine) => {
@@ -399,7 +422,7 @@ impl<'a> RuleIndex<'a> {
                 let rank = (
                     importance_level(sheet.origin, false),
                     rule.layer
-                        .and_then(|l| ix.layer_keys[si].get(l).copied().flatten())
+                        .and_then(|l| layer_keys[si].get(l).copied().flatten())
                         .unwrap_or(UNLAYERED)
                         .0,
                 );
@@ -424,58 +447,46 @@ impl<'a> RuleIndex<'a> {
         ix
     }
 
-    fn position_try(&self, name: &str) -> Option<&'a [Declaration]> {
+    pub(crate) fn position_try(&self, name: &str) -> Option<&'a [Declaration]> {
         let &(si, ri) = self.position_tries.get(name)?;
         Some(&self.sheets[si].position_tries[ri].declarations)
+    }
+
+    pub(crate) fn keyframes(&self, name: &str) -> Option<&'a crate::animation::Keyframes> {
+        self.keyframes.get(name).map(|(_, rule)| *rule)
+    }
+
+    pub(crate) fn has_selection(&self) -> bool {
+        !self.selection.is_empty()
     }
 
     fn selector(&self, e: Entry) -> &'a Selector {
         &self.sheets[e.sheet].rules[e.rule].selectors[e.sel]
     }
 
-    /// Matching rules for the last element of `path` (or for its `pseudo` generated box) as
-    /// `(sheet, rule, specificity)`, one per rule, in source order. `filter` holds the
-    /// features of the element's ancestors.
-    fn matching_rules(
-        &mut self,
-        path: &[ElementInfo<'_>],
-        filter: &AncestorFilter,
+    /// Adds the rules of this tree that match `el` (or its `pseudo` generated box) to `hits`,
+    /// one entry per matching selector, in no particular order. `starting`: the
+    /// `@starting-style` rules only (an element, or its `::before` / `::after` / `::marker` box).
+    /// `cands` is only a buffer.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn matching(
+        &self,
+        el: &ElementInfo<'_>,
+        view: &View<'_, '_>,
         budget: &mut MatchBudget,
-        scopes: &ScopeTracker,
-        pseudo: Option<PseudoElement>,
-    ) -> Vec<Hit> {
-        self.matching_in(path, filter, budget, scopes, pseudo, false)
-    }
-
-    /// [`RuleIndex::matching_rules`] for the `@starting-style` rules only (an element, or its
-    /// `::before` / `::after` / `::marker` box); empty for other pseudo-elements.
-    pub(crate) fn matching_starting_rules(
-        &mut self,
-        path: &[ElementInfo<'_>],
-        filter: &AncestorFilter,
-        budget: &mut MatchBudget,
-        scopes: &ScopeTracker,
-        pseudo: Option<PseudoElement>,
-    ) -> Vec<Hit> {
-        if !self.has_starting || starting_slot(pseudo).is_none() {
-            return Vec::new();
-        }
-        self.matching_in(path, filter, budget, scopes, pseudo, true)
-    }
-
-    fn matching_in(
-        &mut self,
-        path: &[ElementInfo<'_>],
-        filter: &AncestorFilter,
-        budget: &mut MatchBudget,
-        scopes: &ScopeTracker,
         pseudo: Option<PseudoElement>,
         starting: bool,
-    ) -> Vec<Hit> {
+        cands: &mut Vec<Entry>,
+        hits: &mut Vec<Hit>,
+    ) {
+        let across = matches!(view.seen, Seen::Slotted | Seen::Part(_));
         let b = match pseudo {
+            _ if across && starting => return,
+            _ if matches!(view.seen, Seen::Slotted) => &self.slotted,
+            _ if across => &self.parts,
             _ if starting => match starting_slot(pseudo) {
                 Some(slot) => &self.starting[slot],
-                None => return Vec::new(),
+                None => return,
             },
             None => &self.normal,
             Some(PseudoElement::Before) => &self.before,
@@ -485,76 +496,103 @@ impl<'a> RuleIndex<'a> {
             Some(PseudoElement::FirstLine) => &self.first_line,
             Some(PseudoElement::Selection) => &self.selection,
             Some(PseudoElement::Placeholder) => &self.placeholder,
-            Some(PseudoElement::Highlight(i)) => &self.highlights[i as usize].1,
+            Some(PseudoElement::Highlight(i)) => match self.highlights.get(i as usize) {
+                Some(b) => b,
+                None => return,
+            },
             Some(PseudoElement::Backdrop) => &self.backdrop,
         };
-        let Some(el) = path.last() else {
-            return Vec::new();
-        };
-        let data = el.data();
+        if b.is_empty() {
+            return;
+        }
         // Candidates are unique: each selector sits in one bucket, and each bucket is
         // visited at most once (the class set has no duplicates).
-        let mut cands = std::mem::take(&mut self.cands);
         cands.clear();
         cands.extend_from_slice(&b.universal);
-        if let Some(v) = el.id().and_then(|id| b.by_id.get(id)) {
-            cands.extend_from_slice(v);
-        }
-        for c in el.classes() {
-            if let Some(v) = b.by_class.get(c) {
+        // A host seen from inside its tree has no name, id or class.
+        if !matches!(view.seen, Seen::Host) {
+            let data = el.data();
+            if let Some(v) = el.id().and_then(|id| b.by_id.get(id)) {
+                cands.extend_from_slice(v);
+            }
+            for c in el.classes() {
+                if let Some(v) = b.by_class.get(c) {
+                    cands.extend_from_slice(v);
+                }
+            }
+            // Tags are bucketed in lower case; most names already are.
+            let lower;
+            let tag = if data.name.bytes().any(|c| c.is_ascii_uppercase()) {
+                lower = data.name.to_ascii_lowercase();
+                lower.as_str()
+            } else {
+                data.name.as_str()
+            };
+            if let Some(v) = b.by_tag.get(tag) {
                 cands.extend_from_slice(v);
             }
         }
-        // Tags are bucketed in lower case; most names already are.
-        let lower;
-        let tag = if data.name.bytes().any(|c| c.is_ascii_uppercase()) {
-            lower = data.name.to_ascii_lowercase();
-            lower.as_str()
-        } else {
-            data.name.as_str()
-        };
-        if let Some(v) = b.by_tag.get(tag) {
-            cands.extend_from_slice(v);
-        }
-        let depth = path.len() - 1;
-        let mut hits: Vec<Hit> = Vec::with_capacity(cands.len());
-        for &e in &cands {
+        let View { path, filter, .. } = *view;
+        let depth = path.len().saturating_sub(1);
+        hits.reserve(cands.len());
+        for &e in &*cands {
             let sel = self.selector(e);
+            if across {
+                let named = match &view.seen {
+                    Seen::Part(names) => sel.part.iter().all(|n| names.contains(&n.as_str())),
+                    _ => true,
+                };
+                if !named || sel.pseudo_element != pseudo {
+                    continue;
+                }
+            }
+            let mut holds = |scope: Option<lode_dom::NodeId>| {
+                if across {
+                    crate::selector::matches_across(sel, el, path, filter, budget, scope)
+                } else {
+                    matches_scoped(sel, path, filter, budget, scope)
+                }
+            };
             match self.sheets[e.sheet].rules[e.rule].scope {
                 None => {
-                    if matches(sel, path, filter, budget) {
-                        hits.push((e.sheet, e.rule, sel.specificity, NO_SCOPE));
+                    if holds(None) {
+                        hits.push((e.sheet, e.rule, sel.specificity, NO_SCOPE, view.rank));
                     }
                 }
                 // A scoped rule: tried against each scoping root the element is in scope of,
                 // nearest first; the first that matches gives the proximity.
                 Some(local) => {
-                    let Some(g) = scopes.global(e.sheet, local) else {
+                    let Some(g) = view.scopes.global(e.sheet, local) else {
                         continue;
                     };
-                    for &r in scopes.roots(g).iter().rev() {
-                        let root = Some(path[r as usize].node);
-                        if matches_scoped(sel, path, filter, budget, root) {
-                            hits.push((e.sheet, e.rule, sel.specificity, depth as u32 - r));
+                    for &r in view.scopes.roots(g, depth).iter().rev() {
+                        if holds(Some(path[r as usize].node)) {
+                            let near = depth as u32 - r;
+                            hits.push((e.sheet, e.rule, sel.specificity, near, view.rank));
                             break;
                         }
                     }
                 }
             }
         }
-        self.cands = cands;
-        hits.sort_unstable();
-        // One entry per rule: its most specific matching selector (the nearest root among
-        // equally specific ones, which sort first).
-        hits.dedup_by(|h, kept| {
-            let same_rule = kept.0 == h.0 && kept.1 == h.1;
-            if same_rule && h.2 > kept.2 {
-                *kept = *h;
-            }
-            same_rule
-        });
-        hits
     }
+}
+
+/// Puts what [`RuleIndex::matching`] found in source order, one entry per rule and tree: its
+/// most specific matching selector (the nearest root among equally specific ones, which sort
+/// first).
+pub(crate) fn order_hits(hits: &mut Vec<Hit>) {
+    if hits.len() < 2 {
+        return;
+    }
+    hits.sort_unstable_by_key(|h| (h.0, h.1, h.4, h.2, h.3));
+    hits.dedup_by(|h, kept| {
+        let same_rule = kept.0 == h.0 && kept.1 == h.1 && kept.4 == h.4;
+        if same_rule && h.2 > kept.2 {
+            *kept = *h;
+        }
+        same_rule
+    });
 }
 
 /// The `@starting-style` buckets of [`RuleIndex`] that hold selectors for `pseudo`: the
@@ -812,6 +850,28 @@ impl CascadedPool {
     }
 }
 
+/// Properties that are often animated and that nothing below the element takes from it unless it
+/// says `inherit`: while nothing does (see [`StyledDocument::inherits`]), a change of these alone
+/// recomputes no child.
+const LONERS: [Prop; 3] = [Prop::Opacity, Prop::Transform, Prop::BackgroundColor];
+
+/// The bit of `p` among the [`LONERS`], 0 for any other property.
+fn loner(p: Prop) -> u8 {
+    LONERS.iter().position(|&l| l == p).map_or(0, |i| 1 << i)
+}
+
+/// Whether `old` and `new` differ in nothing but [`LONERS`] that are not in `inherits`.
+fn only_loners_differ(old: &ComputedStyle, new: &ComputedStyle, inherits: u8) -> bool {
+    use crate::transition::{read, write};
+    let mut old = old.clone();
+    for p in LONERS.into_iter().filter(|&p| loner(p) & inherits == 0) {
+        if let Some(v) = read(new, p) {
+            write(&mut old, p, &v);
+        }
+    }
+    old == *new
+}
+
 enum Act<'a> {
     Inherit,
     Initial,
@@ -843,7 +903,7 @@ fn resolve_animations(
     style: &mut ComputedStyle,
     base: &Cascaded,
     important: &Priority,
-    index: &RuleIndex<'_>,
+    views: &Views<'_, '_>,
     v: &VarEnv<'_>,
     pextra: &Extra,
     palette_rules: FontRules<'_>,
@@ -852,7 +912,8 @@ fn resolve_animations(
     left: &mut usize,
     marker: bool,
     web: &[lode_dom::WebAnimation],
-) {
+) -> u8 {
+    let mut inherits = 0;
     use crate::animation::{Part, Track, variables};
     let vars = important.base.as_ref().unwrap_or(v.vars);
     use crate::transition::{is_animatable, read};
@@ -881,7 +942,7 @@ fn resolve_animations(
         .map(|w| (w.id, crate::animation::web_effect(w).1))
         .collect();
     let css = a.specs().filter_map(|mut e| {
-        let rule = index.keyframes.get(&e.name)?.1;
+        let rule = views.keyframes(&e.name)?;
         if let Some(w) = web.iter().find(|w| {
             !w.transition
                 && w.css
@@ -960,6 +1021,9 @@ fn resolve_animations(
                 }
                 if !props.contains(&p) {
                     props.push(p);
+                }
+                if matches!(val, DeclValue::Inherit) {
+                    inherits |= loner(p);
                 }
                 c2[p as usize] = Some(val);
             }
@@ -1059,6 +1123,7 @@ fn resolve_animations(
     if !effects.is_empty() {
         Arc::make_mut(style.animation.get_or_insert_with(Default::default)).effects = effects;
     }
+    inherits
 }
 
 fn compute_animation(
@@ -1240,6 +1305,9 @@ pub(crate) fn lin_px(l: &Lin, ctx: &Ctx) -> f32 {
 }
 
 fn linear(l: &Lin, ctx: &Ctx) -> Linear {
+    if l.ch != 0.0 || l.ex != 0.0 {
+        crate::values::note_font_unit();
+    }
     let (fs, rem) = (f64::from(ctx.font_size), f64::from(ctx.rem));
     let (vw, vh) = (f64::from(ctx.vw), f64::from(ctx.vh));
     let (cqw, cqh) = (f64::from(ctx.cqw), f64::from(ctx.cqh));
@@ -4423,7 +4491,8 @@ fn compute_element_into(
 
 /// (importance level, element-attached, layer key, specificity, inverted scope proximity, sheet, rule, declaration
 /// index): Cascade 5 §6.1 order. Element-attached styles (the `style` attribute) beat layers.
-type CascadeKey = (u8, bool, u32, Specificity, u32, usize, usize, usize);
+/// The first field is [`importance_level`] times 256 plus the order of the trees within it.
+type CascadeKey = (u16, bool, u32, Specificity, u32, usize, usize, usize);
 
 fn importance_level(origin: Origin, important: bool) -> u8 {
     match (origin, important) {
@@ -4910,9 +4979,23 @@ fn has_rollback(kind: &DeclKind) -> bool {
     }
 }
 
+/// The first part of a [`CascadeKey`]: the origin and importance, then the tree the declaration
+/// comes from. Outer trees (a larger rank) win among normal declarations, inner ones among
+/// important ones (CSS Scoping 1 §3.3.1).
+fn tree_level(origin: Origin, important: bool, rank: u8) -> u16 {
+    let rank = if important { u8::MAX - rank } else { rank };
+    u16::from(importance_level(origin, important)) << 8 | u16::from(rank)
+}
+
+/// The place of a normal declaration of the tree of `rank` for `revert-layer`: the layers of
+/// inner trees are below those of outer ones. The `style` attribute comes after every layer.
+fn layer_place(rank: u8, layer: Option<u32>) -> i64 {
+    (i64::from(rank) << 33) + layer.map_or(1 << 32, i64::from)
+}
+
 fn history_pos(key: &CascadeKey, layer: i64) -> HistoryPos {
     HistoryPos {
-        ua: !key.1 && (key.0 == 0 || key.0 == 3),
+        ua: !key.1 && matches!(key.0 >> 8, 0 | 3),
         layer,
     }
 }
@@ -4970,15 +5053,15 @@ fn cascade_declarations(
     // (level, specificity, sheet, rule, declaration index) -> declaration
     let count = matched
         .iter()
-        .map(|&(si, ri, _, _)| sheets[si].rules[ri].declarations.len())
+        .map(|h| sheets[h.0].rules[h.1].declarations.len())
         .sum::<usize>()
         + hints.len()
         + attr_decls.len();
     let mut applicable: Vec<(CascadeKey, &Declaration, i64)> = Vec::with_capacity(count);
-    for &(si, ri, spec, prox) in matched {
+    for &(si, ri, spec, prox, rank) in matched {
         let sheet = sheets[si];
         for (di, d) in sheet.rules[ri].declarations.iter().enumerate() {
-            let level = importance_level(sheet.origin, d.important);
+            let level = tree_level(sheet.origin, d.important, rank);
             let key = match sheet.rules[ri].layer {
                 Some(l) => layer_keys[si]
                     .get(l)
@@ -4991,7 +5074,7 @@ fn cascade_declarations(
             applicable.push((
                 (level, false, layer, spec, u32::MAX - prox, si, ri, di),
                 d,
-                i64::from(key.0),
+                layer_place(rank, Some(key.0)),
             ));
         }
     }
@@ -5001,18 +5084,27 @@ fn cascade_declarations(
     // before the author rules.
     for (di, d) in hints.iter().enumerate() {
         applicable.push((
-            (0, true, 0, (0, 0, 0), u32::MAX, usize::MAX, usize::MAX, di),
+            (
+                tree_level(Origin::UserAgent, false, OWN_RANK),
+                true,
+                0,
+                (0, 0, 0),
+                u32::MAX,
+                usize::MAX,
+                usize::MAX,
+                di,
+            ),
             d,
             -1,
         ));
     }
     for (di, d) in attr_decls.iter().enumerate() {
-        let level = importance_level(Origin::Author, d.important);
+        let level = tree_level(Origin::Author, d.important, OWN_RANK);
         let max = (u32::MAX, u32::MAX, u32::MAX);
         applicable.push((
             (level, true, 0, max, u32::MAX, usize::MAX, usize::MAX, di),
             d,
-            i64::MAX,
+            layer_place(OWN_RANK, None),
         ));
     }
     applicable.sort_by_key(|a| a.0);
@@ -5343,13 +5435,7 @@ fn inherit_after_change(
 /// (`::marker`); the others are not cascaded.
 #[allow(clippy::type_complexity)]
 fn starting_pseudo(
-    (index, path, filter, budget, scopes): (
-        &mut RuleIndex<'_>,
-        &[ElementInfo<'_>],
-        &AncestorFilter,
-        &mut MatchBudget,
-        &ScopeTracker,
-    ),
+    (views, budget): (&Views<'_, '_>, &mut MatchBudget),
     (which, matched, ps, parent, extra): (
         PseudoElement,
         &[Hit],
@@ -5379,10 +5465,10 @@ fn starting_pseudo(
     left: &mut usize,
     only: Option<&[Prop]>,
 ) -> Option<crate::SharedStyle> {
-    if !index.has_starting || ps.transition.is_none() || *left == 0 {
+    if !views.sets.has_starting || ps.transition.is_none() || *left == 0 {
         return None;
     }
-    let mut hits = index.matching_starting_rules(path, filter, budget, scopes, Some(which));
+    let mut hits = views.matching_starting(budget, Some(which));
     cq.filter(sheets, &mut hits, vp, rem);
     if hits.is_empty() {
         return None;
@@ -5393,7 +5479,7 @@ fn starting_pseudo(
     let (mut sc, _, _) = cascade_declarations(
         sheets,
         &hits,
-        &index.layer_keys,
+        &views.sets.layer_keys,
         (&[], &[]),
         false,
         &VarEnv {
@@ -5503,6 +5589,8 @@ pub(crate) struct Visit {
     pub shown: bool,
     /// Its style now is `display: none`.
     pub hidden: bool,
+    /// What `@container` conditions and units anywhere below it read from its style changed.
+    pub container: bool,
 }
 
 /// What a later incremental restyle needs to know about the walk that built a
@@ -5520,9 +5608,14 @@ pub(crate) struct IncState {
     pub env: Environment,
     /// Upper bound of the bytes of generated content charged so far.
     pub generated_bytes: usize,
-    pub features: crate::selector::Features,
+    pub features: std::sync::Arc<crate::selector::Features>,
+    /// What is known of the `:has()` anchors.
+    pub has: crate::has::Answers,
+    /// The container sizes the styles were computed with, when they can depend on them (see
+    /// [`crate::needs_container_pass`]).
+    pub sizes: Option<std::sync::Arc<crate::ContainerSizes>>,
     /// An incremental restyle is possible: no budget or cap was hit, no `::first-line` rules, no
-    /// `@scope`, no container queries, nothing global in the selectors.
+    /// `@scope`.
     pub ok: bool,
 }
 
@@ -5569,31 +5662,29 @@ struct ShareEntry {
 /// subtrees may be skipped (an incremental restyle visits only what changed).
 pub(crate) struct Pass<'a, 'o> {
     doc: &'a Document,
-    sheets: &'a [&'a Stylesheet],
+    list: &'a SheetList<'a>,
     vp: Viewport,
     /// The environment variables of `env()` (fixed for the pass, like `vp`).
     env: Environment,
     fonts: &'a dyn crate::FontMetricsSource,
     registry: Registry,
-    index: RuleIndex<'a>,
+    sets: RuleSets<'a>,
     sibling_index: &'a SiblingIndex,
     out: &'o mut StyledDocument,
     rem: f32,
     cq: crate::container::CqState<'a>,
-    scopes: ScopeTracker,
     budget: MatchBudget,
     hasher: RandomState,
     var_budget: Budget,
-    /// The element ancestors of the current element (root first), then the element itself.
-    /// Between visits `filter` holds the features of every entry of `path`, and `var_path[i]`
-    /// and `extra_path[i]` hold the custom properties and extra data of `path[i]`.
-    path: Vec<ElementInfo<'a>>,
+    /// The flat tree ancestors of the current element (root first), and what its selectors are
+    /// matched against. `var_path[i]` and `extra_path[i]` hold the custom properties and extra
+    /// data of the ancestor `i`.
+    stack: TreeStack<'a>,
     var_path: Vec<VarMap>,
     extra_path: Vec<Extra>,
-    filter: AncestorFilter,
     generated_bytes: usize,
     auto_dir_budget: usize,
-    /// `::first-line` contexts, parallel to `path` (see `FirstLineFrame`; boxed, as most
+    /// `::first-line` contexts, parallel to `var_path` (see `FirstLineFrame`; boxed, as most
     /// elements have none and a frame holds a style), and the number of first-line styles made
     /// per root and in all.
     fl_frames: Vec<Option<Box<FirstLineFrame>>>,
@@ -5609,8 +5700,8 @@ pub(crate) struct Pass<'a, 'o> {
     /// The root element's `font-size` changed (`rem` units everywhere).
     pub(crate) rem_changed: bool,
     /// Style sharing (see [`ShareEntry`]): whether it is on, the most recently used results
-    /// first (at most [`SHARE_CACHE_SIZE`]), the result id of each entry of `path` (parallel to
-    /// `var_path`), the next fresh id, and the elements that could share and those that did.
+    /// first (at most [`SHARE_CACHE_SIZE`]), the result id of each entry of
+    /// `var_path`, the next fresh id, and the elements that could share and those that did.
     share: bool,
     share_cache: Vec<ShareEntry>,
     id_path: Vec<u64>,
@@ -5652,16 +5743,17 @@ impl<'a, 'o> Pass<'a, 'o> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         doc: &'a Document,
-        sheets: &'a [&'a Stylesheet],
+        list: &'a SheetList<'a>,
         vp: Viewport,
         fonts: &'a dyn crate::FontMetricsSource,
         containers: &'a crate::ContainerSizes,
         out: &'o mut StyledDocument,
         sibling_index: &'a SiblingIndex,
         (rem, hasher, generated_bytes): (f32, RandomState, usize),
-        index: RuleIndex<'a>,
+        sets: RuleSets<'a>,
         env: Environment,
     ) -> Self {
+        let sheets = list.document();
         let palettes: Vec<crate::FontPaletteValues> = sheets
             .iter()
             .flat_map(|s| s.font_palette_values_with_environment(vp, &env))
@@ -5683,9 +5775,10 @@ impl<'a, 'o> Pass<'a, 'o> {
                 }
             }
         }
+        crate::values::take_font_units();
         Pass {
             doc,
-            sheets,
+            list,
             palettes,
             feature_values,
             feature_family_index,
@@ -5693,12 +5786,11 @@ impl<'a, 'o> Pass<'a, 'o> {
             env,
             fonts,
             registry: Registry::from_sheets(sheets, vp),
-            index,
+            sets,
             sibling_index,
             out,
             rem,
-            cq: crate::container::CqState::new(containers, sheets, doc),
-            scopes: crate::scope::ScopeTracker::new(sheets, doc.len()),
+            cq: crate::container::CqState::new(containers, &list.sheets, doc),
             budget: MatchBudget::new(
                 MATCH_BUDGET_BASE
                     .saturating_add(MATCH_BUDGET_PER_NODE.saturating_mul(doc.len() as u64)),
@@ -5709,10 +5801,9 @@ impl<'a, 'o> Pass<'a, 'o> {
             ),
             hasher,
             var_budget: Budget::for_document(doc.len()),
-            path: Vec::new(),
+            stack: TreeStack::new(doc, sheets),
             var_path: Vec::new(),
             extra_path: Vec::new(),
-            filter: AncestorFilter::default(),
             generated_bytes,
             auto_dir_budget: crate::MAX_AUTO_DIR_VISITS,
             fl_frames: Vec::new(),
@@ -5751,12 +5842,12 @@ impl<'a, 'o> Pass<'a, 'o> {
 
     /// Whether the rules have `::first-line`.
     pub(crate) fn has_first_line(&self) -> bool {
-        self.index.has_first_line
+        self.sets.has_first_line
     }
 
     /// Whether any `@starting-style` rule applies to this pass.
     pub(crate) fn has_starting(&self) -> bool {
-        self.index.has_starting
+        self.sets.has_starting
     }
 
     /// Whether a budget or cap that makes results depend on the walk order was hit.
@@ -5765,11 +5856,13 @@ impl<'a, 'o> Pass<'a, 'o> {
             || self.budget.exhausted()
             || self.var_budget.document_exhausted()
             || self.auto_dir_budget == 0
+            || self.cq.exhausted()
     }
 
     /// Finishes the walk: the data an incremental restyle needs, and the custom property budget.
     pub(crate) fn finish(self) -> (Budget, bool, f32, usize, RandomState) {
         let capped = self.capped();
+        self.out.font_units |= crate::values::take_font_units();
         (
             self.var_budget,
             capped,
@@ -5777,6 +5870,72 @@ impl<'a, 'o> Pass<'a, 'o> {
             self.generated_bytes,
             self.hasher,
         )
+    }
+
+    /// Drops the styles of the children of `el` (and of everything below them) that are not in
+    /// the flat tree: those of a host that no slot takes, or only a slot that is not rendered
+    /// itself, and the fallback of a slot in use.
+    pub(crate) fn forget_unslotted(&mut self, el: lode_dom::NodeId) {
+        let doc = self.doc;
+        if doc.shadow_root(el).is_none() && doc.assigned_nodes(el).is_empty() {
+            return;
+        }
+        // Children in a row are mostly in the same slot: it is looked at once.
+        let mut last = None;
+        for c in doc.children(el) {
+            // Below an unstyled one is nothing styled: what was put there is a root of its own.
+            if self.out.get(c).is_none() {
+                continue;
+            }
+            let slot = doc.flat_parent(c);
+            let rendered = match last {
+                Some((of, rendered)) if of == slot => rendered,
+                _ => slot.is_some_and(|s| doc.is_flat_inclusive_ancestor(doc.root(), s)),
+            };
+            last = Some((slot, rendered));
+            if !rendered {
+                self.out.forget_tree(doc, c);
+            }
+        }
+    }
+
+    /// Walks by `el`, whose style is known not to change, on the way to an element below it.
+    /// `false` when it has no style yet.
+    pub(crate) fn walk_by(&mut self, el: lode_dom::NodeId) -> bool {
+        let doc = self.doc;
+        let (Some(data), Some(style), Some(extra), Some(vars)) = (
+            doc.element(el),
+            self.out.shared(el).cloned(),
+            self.out.extra_of(el).cloned(),
+            self.out.vars_of(el).cloned(),
+        ) else {
+            return false;
+        };
+        self.leave_to(doc.flat_parent(el));
+        self.cq.enter(self.stack.depth());
+        let index = self.sibling_index;
+        let info = |parent_lang| ElementInfo::new(doc, el, data, index, parent_lang);
+        self.stack.enter(el, info, self.list, &mut self.budget);
+        self.cq.push(self.stack.depth(), el, &style);
+        self.next_id += 1;
+        self.id_path.push(self.next_id);
+        self.var_path.push(vars);
+        self.extra_path.push(extra);
+        self.fl_frames.push(None);
+        self.stack.descend();
+        true
+    }
+
+    /// Leaves the elements whose subtrees are finished. Afterwards the stack holds exactly the
+    /// flat tree ancestors of a child of `parent` (pre-order keeps them on it).
+    fn leave_to(&mut self, parent: Option<lode_dom::NodeId>) {
+        while self.stack.depth() > 0 && self.stack.parent() != parent {
+            self.stack.leave();
+            self.var_path.pop();
+            self.extra_path.pop();
+            self.id_path.pop();
+            self.fl_frames.pop();
+        }
     }
 
     /// Computes the style of `el` and everything generated for it, and stores them in the
@@ -5797,25 +5956,25 @@ impl<'a, 'o> Pass<'a, 'o> {
         let mut generated_bytes = self.generated_bytes;
         let mut auto_dir_budget = self.auto_dir_budget;
         let mut fl_total = self.fl_total;
+        let parent_id = self.doc.flat_parent(el);
+        self.leave_to(parent_id);
         let Pass {
             doc,
-            sheets,
+            list,
             palettes,
             feature_values,
             feature_family_index,
             registry,
-            index,
+            sets,
             sibling_index,
             out,
             cq,
-            scopes,
             budget,
             hasher,
             var_budget,
-            path,
+            stack,
             var_path,
             extra_path,
-            filter,
             fl_frames,
             fl_used,
             root_el,
@@ -5837,6 +5996,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             ..
         } = self;
         let data = doc.element(el)?;
+        let sheets = &list.sheets[..];
         let palette_rules = FontRules {
             palettes: &palettes[..],
             feature_values: &feature_values[..],
@@ -5850,39 +6010,23 @@ impl<'a, 'o> Pass<'a, 'o> {
         } else {
             doc.web_animations(el)
         };
-        let parent_id = doc.node(el).parent();
-        // Leave the elements whose subtrees are finished. Afterwards `path` holds exactly the
-        // element ancestors of `el` (pre-order keeps them on the stack).
-        while path.last().is_some_and(|top| Some(top.node) != parent_id) {
-            if let Some(done) = path.pop() {
-                filter.remove_all(&done.hashes);
-            }
-            var_path.pop();
-            extra_path.pop();
-            id_path.pop();
-            fl_frames.pop();
-        }
-        // The result id of the parent, when it was visited in this pass (it then is the last
-        // entry of `path`).
-        let parent_result = match (path.last(), parent_id) {
-            (Some(top), Some(p)) if top.node == p => id_path.last().copied(),
-            _ => None,
-        };
+        // The result id of the parent, when it was visited in this pass (it then is on top).
+        let parent_result = id_path.last().copied();
         let shareable = *share
             && web.is_empty()
             && animated.is_none()
             && !anim.is_some_and(|a| a.variables.contains_key(&(el, None)))
             && parent_result.is_some()
             && Some(el) != *root_el
-            && !index.has_first_line
+            && !sets.has_first_line
             && !crate::bidi::is_auto(data);
-        cq.enter(path.len());
+        cq.enter(stack.depth());
         let no_vars = VarMap::default();
         let pseudos_before = out.take_pseudos(el);
         let parent_vars = var_path.last().unwrap_or(&no_vars);
-        let parent_lang = path.last().and_then(|p| p.lang());
-        path.push(ElementInfo::new(doc, el, data, sibling_index, parent_lang));
-        scopes.enter(sheets, path, filter, &mut *budget);
+        let info = |parent_lang| ElementInfo::new(doc, el, data, sibling_index, parent_lang);
+        stack.enter(el, info, list, &mut *budget);
+        let views = stack.views(sets);
         let inline_css = match data.attr("style") {
             _ if doc.inline_styles_blocked() => None,
             attr => attr,
@@ -5893,12 +6037,12 @@ impl<'a, 'o> Pass<'a, 'o> {
         let field_sizing = data.namespace == lode_dom::Namespace::Html
             && matches!(data.name.as_str(), "input" | "textarea" | "select");
         // (level, specificity, sheet, rule, declaration index) -> declaration
-        let mut matched = index.matching_rules(path, filter, &mut *budget, scopes, None);
+        let mut matched = views.matching(&mut *budget, None);
         cq.filter(sheets, &mut matched, vp, rem);
         // `attr()` reads the element's own attributes and the sibling functions read its
         // position among its siblings: neither is a sharing input, so an element whose cascade
         // uses either is computed on its own (see `ShareEntry`).
-        let uses_element_data = matched.iter().any(|&(si, ri, _, _)| {
+        let uses_element_data = matched.iter().any(|&(si, ri, ..)| {
             let decls = &sheets[si].rules[ri].declarations;
             decls.iter().any(|d| {
                 crate::custom::declaration_uses_attr(d)
@@ -5944,6 +6088,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             _ => None,
         };
         let parent_anim = pextra.anim_inherit.clone();
+        let mut out_inherits = 0;
         let (cascaded, mut style, mut extra, vars, result_id, mut share_source) = match shared {
             Some(i) => {
                 *share_hits += 1;
@@ -5975,7 +6120,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 let (cascaded, vars, important) = cascade_declarations(
                     sheets,
                     &matched,
-                    &index.layer_keys,
+                    &sets.layer_keys,
                     (&hints, &attr_decls),
                     field_sizing,
                     &VarEnv {
@@ -5998,6 +6143,11 @@ impl<'a, 'o> Pass<'a, 'o> {
                 );
                 // A result whose substitution had a charge refused depends on the budget left,
                 // so it is never shared.
+                for p in LONERS {
+                    if matches!(cascaded[p as usize], Some(DeclValue::Inherit)) {
+                        out_inherits |= loner(p);
+                    }
+                }
                 let clean =
                     var_budget.refusals == refusals && var_budget.document_exhausted() == spent;
                 let var_used = var_budget.used - used;
@@ -6022,11 +6172,11 @@ impl<'a, 'o> Pass<'a, 'o> {
                     hasher,
                 );
                 if style.animation.is_some() || !web.is_empty() {
-                    resolve_animations(
+                    out_inherits |= resolve_animations(
                         &mut style,
                         &cascaded,
                         &important,
-                        index,
+                        &views,
                         &VarEnv {
                             samples: None,
                             vars: &vars,
@@ -6102,7 +6252,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 let mut c2 = base.clone();
                 let mut try_vars = vars.clone();
                 let decls = match &f.name {
-                    Some(name) => match index.position_try(name) {
+                    Some(name) => match views.position_try(name) {
                         Some(decls) => Some(decls),
                         // A name with no matching `@position-try` rule adds no option.
                         None => continue,
@@ -6216,8 +6366,8 @@ impl<'a, 'o> Pass<'a, 'o> {
         // after-change style just like after-change style does"), for `Transitions::after_style`
         // to use when the element has no before-change style. Only for an element with a
         // transition style that an `@starting-style` rule matches: one more cascade at most.
-        let starting = if index.has_starting && style.transition.is_some() && *starting_left > 0 {
-            let mut hits = index.matching_starting_rules(path, filter, &mut *budget, scopes, None);
+        let starting = if sets.has_starting && style.transition.is_some() && *starting_left > 0 {
+            let mut hits = views.matching_starting(&mut *budget, None);
             cq.filter(sheets, &mut hits, vp, rem);
             if hits.is_empty() {
                 None
@@ -6233,7 +6383,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 let (sc, _, _) = cascade_declarations(
                     sheets,
                     &hits,
-                    &index.layer_keys,
+                    &sets.layer_keys,
                     (&hints, &attr_decls),
                     field_sizing,
                     &VarEnv {
@@ -6281,6 +6431,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             None
         };
         out.set_starting(el, starting);
+        out.inherits |= out_inherits;
         // The animations origin: running transitions replace their properties' values, and the
         // after-change values they replace are kept for `Transitions::after_style`.
         let noted = style.has_motion() || out.get(el).is_some_and(|p| p.has_motion());
@@ -6337,26 +6488,20 @@ impl<'a, 'o> Pass<'a, 'o> {
             }
         }
         // The element is a query container for its pseudo-elements and descendants.
-        cq.push(path.len() - 1, el, &style);
+        cq.push(stack.depth(), el, &style);
         // `::first-line` (CSS Pseudo-Elements 4 §2.1): only the properties that apply to it are
         // cascaded. A block container with rules starts a context; inline elements and the plain
         // blocks that continue the first line derive their first-line style from their parent's
         // (their own declarations win over what the first line gives them).
         let mut own_first_line = None;
-        if index.has_first_line && is_block_container(style.display) {
-            let mut matched = index.matching_rules(
-                path,
-                filter,
-                &mut *budget,
-                scopes,
-                Some(PseudoElement::FirstLine),
-            );
+        if sets.has_first_line && is_block_container(style.display) {
+            let mut matched = views.matching(&mut *budget, Some(PseudoElement::FirstLine));
             cq.filter(sheets, &mut matched, vp, rem);
             if !matched.is_empty() {
                 let (mut pc, _, _) = cascade_declarations(
                     sheets,
                     &matched,
-                    &index.layer_keys,
+                    &sets.layer_keys,
                     (&[], &[]),
                     false,
                     &VarEnv {
@@ -6474,7 +6619,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             if which == PseudoElement::Backdrop && doc.layer(el).is_none() {
                 continue;
             }
-            let mut matched = index.matching_rules(path, filter, &mut *budget, scopes, Some(which));
+            let mut matched = views.matching(&mut *budget, Some(which));
             cq.filter(sheets, &mut matched, vp, rem);
             if matched.is_empty() {
                 continue;
@@ -6482,7 +6627,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             let (pc, pvars, important) = cascade_declarations(
                 sheets,
                 &matched,
-                &index.layer_keys,
+                &sets.layer_keys,
                 (&[], &[]),
                 false,
                 &VarEnv {
@@ -6519,7 +6664,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     &mut ps,
                     &pc,
                     &important,
-                    index,
+                    &views,
                     &VarEnv {
                         samples: None,
                         vars: &pvars,
@@ -6614,7 +6759,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 out.set_first_line_pseudo(el, which, fps);
             }
             let starting = starting_pseudo(
-                (&mut *index, path, filter, &mut *budget, scopes),
+                (&views, &mut *budget),
                 (which, &matched, &ps, &style, &extra),
                 (
                     sheets,
@@ -6646,19 +6791,13 @@ impl<'a, 'o> Pass<'a, 'o> {
         // The marker of a list item (CSS Lists 3 §3.1): only the properties that apply to
         // `::marker` are cascaded; it inherits from the list item.
         if style.display.is_list_item() {
-            let mut matched = index.matching_rules(
-                path,
-                filter,
-                &mut *budget,
-                scopes,
-                Some(PseudoElement::Marker),
-            );
+            let mut matched = views.matching(&mut *budget, Some(PseudoElement::Marker));
             cq.filter(sheets, &mut matched, vp, rem);
             if !matched.is_empty() {
                 let (mut pc, pvars, important) = cascade_declarations(
                     sheets,
                     &matched,
-                    &index.layer_keys,
+                    &sets.layer_keys,
                     (&[], &[]),
                     false,
                     &VarEnv {
@@ -6706,7 +6845,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                         &mut ps,
                         &allowed,
                         &important,
-                        index,
+                        &views,
                         &VarEnv {
                             samples: None,
                             vars: &pvars,
@@ -6732,7 +6871,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 }
 
                 let starting = starting_pseudo(
-                    (&mut *index, path, filter, &mut *budget, scopes),
+                    (&views, &mut *budget),
                     (PseudoElement::Marker, &matched, &ps, &style, &extra),
                     (
                         sheets,
@@ -6783,19 +6922,13 @@ impl<'a, 'o> Pass<'a, 'o> {
         // `::placeholder` of a text field or `textarea` (CSS Pseudo-Elements 4 §3.4): only
         // `color`, the font properties and `opacity` are cascaded; it inherits from the control.
         if lode_dom::forms::text_control(doc, el).is_some() {
-            let mut matched = index.matching_rules(
-                path,
-                filter,
-                &mut *budget,
-                scopes,
-                Some(PseudoElement::Placeholder),
-            );
+            let mut matched = views.matching(&mut *budget, Some(PseudoElement::Placeholder));
             cq.filter(sheets, &mut matched, vp, rem);
             if !matched.is_empty() {
                 let (mut pc, _, _) = cascade_declarations(
                     sheets,
                     &matched,
-                    &index.layer_keys,
+                    &sets.layer_keys,
                     (&[], &[]),
                     false,
                     &VarEnv {
@@ -6853,19 +6986,13 @@ impl<'a, 'o> Pass<'a, 'o> {
                 | Display::TableCell
                 | Display::TableCaption
         ) {
-            let mut matched = index.matching_rules(
-                path,
-                filter,
-                &mut *budget,
-                scopes,
-                Some(PseudoElement::FirstLetter),
-            );
+            let mut matched = views.matching(&mut *budget, Some(PseudoElement::FirstLetter));
             cq.filter(sheets, &mut matched, vp, rem);
             if !matched.is_empty() {
                 let (mut pc, _, _) = cascade_declarations(
                     sheets,
                     &matched,
-                    &index.layer_keys,
+                    &sets.layer_keys,
                     (&[], &[]),
                     false,
                     &VarEnv {
@@ -6924,23 +7051,17 @@ impl<'a, 'o> Pass<'a, 'o> {
             }
         }
         // A named highlight shares the normal cascade but cannot change layout.
-        for i in 0..index.highlights.len() {
+        for i in 0..sets.highlights.len() {
             if out.highlights.len() >= 4096 && !out.highlights.contains_key(&el) {
                 break;
             }
-            let mut matched = index.matching_rules(
-                path,
-                filter,
-                &mut *budget,
-                scopes,
-                Some(PseudoElement::Highlight(i as u8)),
-            );
+            let mut matched = views.matching(&mut *budget, Some(PseudoElement::Highlight(i as u8)));
             cq.filter(sheets, &mut matched, vp, rem);
             if !matched.is_empty() {
                 let (mut pc, _, _) = cascade_declarations(
                     sheets,
                     &matched,
-                    &index.layer_keys,
+                    &sets.layer_keys,
                     (&[], &[]),
                     false,
                     &VarEnv {
@@ -7001,25 +7122,19 @@ impl<'a, 'o> Pass<'a, 'o> {
                 out.highlights
                     .entry(el)
                     .or_default()
-                    .push((index.highlights[i].0.clone(), std::sync::Arc::new(mark)));
+                    .push((sets.highlights[i].clone(), std::sync::Arc::new(mark)));
             }
         }
         // `::selection` (CSS Pseudo-Elements 4 §3.2): only `color` and `background-color` apply.
         // Its colours are stored as declared; the engine inherits them down the tree.
-        if !index.selection.is_empty() {
-            let mut matched = index.matching_rules(
-                path,
-                filter,
-                &mut *budget,
-                scopes,
-                Some(PseudoElement::Selection),
-            );
+        if sets.has_selection {
+            let mut matched = views.matching(&mut *budget, Some(PseudoElement::Selection));
             cq.filter(sheets, &mut matched, vp, rem);
             if !matched.is_empty() {
                 let (mut pc, _, _) = cascade_declarations(
                     sheets,
                     &matched,
-                    &index.layer_keys,
+                    &sets.layer_keys,
                     (&[], &[]),
                     false,
                     &VarEnv {
@@ -7075,6 +7190,11 @@ impl<'a, 'o> Pass<'a, 'o> {
         }
         out.set_try_styles(el, (!try_styles.is_empty()).then_some(try_styles));
         let old_pseudos = pseudos_before;
+        // Equal custom properties keep their map too: the elements below compare it by pointer.
+        let vars = match out.vars_of(el) {
+            Some(old) if old.same(&vars) => old.clone(),
+            _ => vars,
+        };
         let (old_extra, old_vars) = out.set_state(el, extra.clone(), vars.clone());
         let computed = style.clone();
         // An equal style keeps the stored allocation, so the layout of a restyled page finds
@@ -7083,6 +7203,12 @@ impl<'a, 'o> Pass<'a, 'o> {
             Some(prev) if **prev == *style => (true, Some(prev.clone())),
             _ => (false, out.replace(el, style)),
         };
+        let container = cq.enabled && !same && crate::container::changed(old.as_deref(), &computed);
+        // For what is below it.
+        let alike = same
+            || old
+                .as_ref()
+                .is_some_and(|old| only_loners_differ(old, &computed, out.inherits));
         // Shown from `display: none` (an incremental restyle; the stored style is the one
         // rendered, with the animated values): noted for `Transitions::after_style`, which then
         // knows that neither it nor its descendants had a before-change style (CSS Transitions
@@ -7132,16 +7258,14 @@ impl<'a, 'o> Pass<'a, 'o> {
             );
         }
         id_path.push(result_id);
-        let influence = !same
+        let influence = !alike
             || old_extra.as_ref() != Some(&extra)
             || old_vars.as_ref().is_none_or(|v| !v.ptr_eq(&vars));
         let influence = influence || old.is_none();
         var_path.push(vars);
         extra_path.push(extra);
         fl_frames.push(frame);
-        if let Some(me) = path.last() {
-            filter.insert_all(&me.hashes);
-        }
+        stack.descend();
         self.rem = rem;
         self.generated_bytes = generated_bytes;
         self.auto_dir_budget = auto_dir_budget;
@@ -7152,6 +7276,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             influence,
             shown,
             hidden,
+            container,
         })
     }
 }
@@ -7179,23 +7304,26 @@ fn run_with_budget(
     let vp = sane_viewport(vp);
     let env = env.sane();
     let mut out = StyledDocument::new(doc.len());
+    let list = SheetList::new(doc, sheets);
     out.set_counter_styles(crate::CounterStyles::from_sheets_with_environment(
-        sheets, vp, &env,
+        list.document(),
+        vp,
+        &env,
     ));
     let sibling_index = SiblingIndex::build(doc);
-    let index = RuleIndex::build(sheets, vp, env);
+    let sets = RuleSets::build(doc, &list, vp, env);
     // Custom properties: one random hash key per computation (see `varmap.rs`), and the
     // substitution budgets (see `custom.rs`).
     let mut pass = Pass::new(
         doc,
-        sheets,
+        &list,
         vp,
         fonts,
         containers,
         &mut out,
         &sibling_index,
         (MEDIUM_FONT_SIZE, RandomState::new(), 0),
-        index,
+        sets,
         env,
     );
     if !share {
@@ -7205,7 +7333,7 @@ fn run_with_budget(
         pass = pass.with_animations(anim);
     }
     let has_first_line = pass.has_first_line();
-    // Iterative pre-order walk: parents are always computed before their children, and
+    // Iterative pre-order walk of the flat tree: parents are always computed before their children, and
     // arbitrarily deep trees cannot overflow the call stack. Template contents are walked after
     // the tree that holds them, each as its own root: their elements are styled without element
     // ancestors, and visiting them in place would empty the ancestor path that the elements
@@ -7223,7 +7351,7 @@ fn run_with_budget(
             }
             pass.visit(n);
             let first = stack.len();
-            stack.extend(doc.children(n));
+            stack.extend(doc.flat_children(n));
             stack[first..].reverse();
         }
     }
@@ -7231,11 +7359,7 @@ fn run_with_budget(
     let registry = std::mem::take(&mut pass.registry);
     let (var_budget, capped, rem, generated_bytes, hasher) = pass.finish();
     let features = crate::restyle::scan_features(sheets);
-    let ok = !capped
-        && !has_first_line
-        && !features.global
-        && !crate::needs_container_pass(doc, sheets)
-        && sheets.iter().all(|s| s.scopes.is_empty());
+    let ok = !capped && !has_first_line && sheets.iter().all(|s| s.scopes.is_empty());
     out.set_inc(IncState {
         registry,
         hasher,
@@ -7243,7 +7367,10 @@ fn run_with_budget(
         vp,
         env,
         generated_bytes,
-        features,
+        features: std::sync::Arc::new(features),
+        has: crate::has::Answers::default(),
+        sizes: crate::needs_container_pass(doc, sheets)
+            .then(|| std::sync::Arc::new(containers.clone())),
         ok,
     });
     (out, var_budget, tried, hits)

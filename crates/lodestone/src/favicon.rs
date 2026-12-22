@@ -35,7 +35,7 @@ pub(crate) fn pick(
     allow: &dyn Fn(&Url) -> bool,
 ) -> Option<Url> {
     let mut first: Option<Url> = None;
-    for n in doc.descendants(doc.root()) {
+    for n in doc.tree_descendants(doc.root()) {
         if doc.in_template_contents(n) || !doc.is_element(n, "link") {
             continue;
         }

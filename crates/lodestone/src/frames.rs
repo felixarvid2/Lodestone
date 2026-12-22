@@ -2130,7 +2130,7 @@ impl FrameSet {
             let (registered, at) = doc.fonts.retry_refused(now);
             if registered {
                 doc.layout_cache = lode_layout::LayoutCache::new();
-                doc.restyle = true;
+                doc.dirty.font_arrived(&doc.document, &doc.styles);
             }
             let (nested, nested_at) = doc.frames.retry_refused_fonts(now);
             changed |= registered | nested;
@@ -2151,7 +2151,7 @@ impl FrameSet {
         let changed = doc.fonts.apply(result);
         if changed {
             doc.layout_cache = lode_layout::LayoutCache::new();
-            doc.restyle = true;
+            doc.dirty.font_arrived(&doc.document, &doc.styles);
         }
         changed
     }
@@ -2263,9 +2263,9 @@ impl FrameSet {
         let doc = &self.frame_at(path)?.document;
         doc.get(a)?;
         doc.get(b)?;
-        let chain: Vec<NodeId> = std::iter::once(a).chain(doc.ancestors(a)).collect();
+        let chain: Vec<NodeId> = std::iter::once(a).chain(doc.flat_ancestors(a)).collect();
         std::iter::once(b)
-            .chain(doc.ancestors(b))
+            .chain(doc.flat_ancestors(b))
             .find(|n| chain.contains(n))
     }
 
@@ -3938,7 +3938,7 @@ impl FrameDoc {
     /// Records this frame's Tab stops, at the position of the `<iframe>` that holds it.
     fn tab_candidates(&self, out: &mut Vec<(Vec<NodeId>, NodeId, i32)>, path: &mut Vec<NodeId>) {
         let doc = &self.document;
-        for n in doc.descendants(doc.root()) {
+        for n in doc.flat_descendants(doc.root()) {
             crate::keyboard::tab_candidate(
                 doc,
                 &self.styles,
@@ -4023,7 +4023,10 @@ impl FrameDoc {
                 cx.scripted += 1;
                 lode_html::parse_document_with_script_and_preload_hook(
                     &loaded.html,
-                    lode_html::ParserOptions { scripting: true },
+                    lode_html::ParserOptions {
+                        scripting: true,
+                        ..Default::default()
+                    },
                     &mut |_, node, start| parsed_scripts.push((node, start)),
                 )
                 .document
@@ -4348,7 +4351,7 @@ impl FrameDoc {
         let doc = &self.document;
         let mut out = Vec::new();
         let mut cur = if strict {
-            doc.node(node).parent()
+            doc.flat_parent(node)
         } else {
             Some(node)
         };
@@ -4356,7 +4359,7 @@ impl FrameDoc {
             if self.scrollers.contains_key(&n) {
                 out.push(n);
             }
-            cur = doc.node(n).parent();
+            cur = doc.flat_parent(n);
         }
         out
     }
@@ -4533,9 +4536,11 @@ impl FrameDoc {
         let viewport = viewport_of(self.size, self.dpr);
         let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(self.author.iter());
-        let units = fonts::FontUnits::new(&self.fonts.ctx);
-        let mut outcome = if everything || roots.is_empty() {
+        let mut outcome = if everything {
             None
+        } else if roots.is_empty() {
+            (!restyle && self.styles.container_sizes().is_some())
+                .then(lode_css::RestyleOutcome::default)
         } else {
             lode_css::restyle_animated_with_environment(
                 &self.document,
@@ -4543,17 +4548,32 @@ impl FrameDoc {
                 viewport,
                 &mut self.styles,
                 &roots,
-                &units,
+                &fonts::FontUnits::new(&self.fonts.ctx),
                 self.transitions.overrides(),
                 &self.environment,
             )
         };
+        // As on the page: the styles are final when the containers keep their sizes.
+        let mut laid_out = false;
+        if let Some(o) = &outcome
+            && self.styles.container_sizes().is_some()
+            && (layout_needed || o.kind >= lode_css::ChangeKind::Layout)
+        {
+            drop(sheets);
+            self.relayout();
+            laid_out = true;
+            if !crate::container_sizes_hold(&self.styles, &self.layout) {
+                outcome = None;
+            }
+            sheets = vec![lode_css::user_agent_stylesheet()];
+            sheets.extend(self.author.iter());
+        }
         if let Some(o) = &mut outcome {
             let inputs = crate::transitions::RestyleInputs {
                 doc: &self.document,
                 sheets: &sheets,
                 viewport,
-                fonts: &units,
+                fonts: &fonts::FontUnits::new(&self.fonts.ctx),
                 environment: self.environment,
             };
             match crate::transitions::settle(
@@ -4564,6 +4584,7 @@ impl FrameDoc {
             ) {
                 crate::transitions::Settled::Unchanged => {}
                 crate::transitions::Settled::Restyled(t) => {
+                    laid_out &= t.kind == lode_css::ChangeKind::None;
                     o.kind = o.kind.max(t.kind);
                     o.changes.extend(t.changes);
                     o.recomputed += t.recomputed;
@@ -4612,7 +4633,12 @@ impl FrameDoc {
             return;
         }
         drop(sheets);
-        self.relayout();
+        if !laid_out {
+            self.relayout();
+            if !crate::container_sizes_hold(&self.styles, &self.layout) {
+                self.restyle_all(cx);
+            }
+        }
     }
 
     /// See [`FrameSet::debug_check`].
@@ -4622,12 +4648,13 @@ impl FrameDoc {
         }
         let mut sheets: Vec<&Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(self.author.iter());
-        if !lode_css::needs_container_pass(&self.document, &sheets) {
+        {
+            let none = lode_css::ContainerSizes::new();
             let full = lode_css::compute_styles_with_environment(
                 &self.document,
                 &sheets,
                 viewport_of(self.size, self.dpr),
-                &lode_css::ContainerSizes::new(),
+                self.styles.container_sizes().unwrap_or(&none),
                 &fonts::FontUnits::new(&self.fonts.ctx),
                 self.transitions.overrides(),
                 &self.environment,
@@ -4865,7 +4892,7 @@ impl FrameDoc {
                         || self
                             .scrollers
                             .keys()
-                            .any(|&c| self.document.ancestors(c).any(|a| a == st.node))
+                            .any(|&c| self.document.flat_ancestors(c).any(|a| a == st.node))
                 })
                 .map(|st| st.node)
                 .collect()
@@ -4910,8 +4937,9 @@ impl FrameDoc {
                     .iter()
                     .any(|l| l.attachment == lode_css::BackgroundAttachment::Local)
             });
-            let focused = focus
-                .is_some_and(|f| f == c.node || self.document.ancestors(f).any(|a| a == c.node));
+            let focused = focus.is_some_and(|f| {
+                f == c.node || self.document.flat_ancestors(f).any(|a| a == c.node)
+            });
             if local || focused || !c.max_x().is_finite() || !c.max_y().is_finite() {
                 return None;
             }
@@ -4920,7 +4948,7 @@ impl FrameDoc {
                 .frames
                 .nodes()
                 .chain(sticky.iter().copied())
-                .any(|f| self.document.ancestors(f).any(|a| a == c.node))
+                .any(|f| self.document.flat_ancestors(f).any(|a| a == c.node))
             {
                 return None;
             }
@@ -5126,7 +5154,7 @@ impl FrameDoc {
                 if self.document.element(n).is_some() {
                     return self.container_chain(n, false);
                 }
-                node = self.document.node(n).parent();
+                node = self.document.flat_parent(n);
             }
             Vec::new()
         });
@@ -5163,7 +5191,7 @@ impl FrameDoc {
                 break;
             }
             text = true;
-            node = doc.node(n).parent();
+            node = doc.flat_parent(n);
         }
         let node = match node {
             Some(n) => n,
@@ -5204,7 +5232,7 @@ impl FrameDoc {
                     .filter(|u| matches!(u.scheme(), "http" | "https" | "file" | "blob"))
                     .map(|u| (n, u));
             }
-            cur = doc.node(n).parent();
+            cur = doc.flat_parent(n);
         }
         None
     }
@@ -5388,7 +5416,7 @@ impl FrameDoc {
             if doc.element(n).is_some() {
                 return Some((n, (r.point.x - r.rect.x, r.point.y - r.rect.y)));
             }
-            node = doc.node(n).parent();
+            node = doc.flat_parent(n);
         }
         None
     }
@@ -5434,7 +5462,7 @@ impl Page {
     fn tab_candidates(&self, out: &mut Vec<(Vec<NodeId>, NodeId, i32)>) {
         let doc = &self.document;
         let mut path = Vec::new();
-        for n in doc.descendants(doc.root()) {
+        for n in doc.flat_descendants(doc.root()) {
             crate::keyboard::tab_candidate(
                 doc,
                 &self.styles,

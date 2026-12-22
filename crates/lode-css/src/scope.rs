@@ -29,6 +29,8 @@
 //! budget of [`EVAL_BUDGET_BASE`] plus [`EVAL_BUDGET_PER_NODE`] per node; once it is spent no
 //! further element becomes a root or a limit.
 
+use std::collections::HashMap;
+
 use lode_dom::NodeId;
 
 use crate::Stylesheet;
@@ -44,12 +46,16 @@ const EVAL_BUDGET_PER_NODE: u64 = 64;
 pub(crate) struct ScopeTracker {
     /// Global scope index -> (sheet, index in the sheet).
     scopes: Vec<(usize, usize)>,
-    /// Per sheet: the global index of its first scope.
-    base: Vec<usize>,
+    /// Sheet -> the global index of its first scope, for the sheets that have any.
+    base: HashMap<usize, usize>,
     /// Per element depth of the current path: per scope, the depths of the path entries that are
     /// scoping roots the element is in scope of, farthest first.
     levels: Vec<Vec<Vec<u32>>>,
-    budget: u64,
+}
+
+/// The scoping root and limit tests one style computation of `nodes` nodes may do.
+pub(crate) fn eval_budget(nodes: usize) -> u64 {
+    EVAL_BUDGET_BASE.saturating_add(EVAL_BUDGET_PER_NODE.saturating_mul(nodes as u64))
 }
 
 /// Whether any selector matches the last element of `path` with `:scope` being `scope`.
@@ -74,11 +80,15 @@ fn any_matches(
 }
 
 impl ScopeTracker {
-    pub(crate) fn new(sheets: &[&Stylesheet], nodes: usize) -> Self {
+    /// The tracker of one tree: `sheets` are those of the tree, with their numbers.
+    pub(crate) fn new<'s>(sheets: impl Iterator<Item = (usize, &'s Stylesheet)>) -> Self {
         let mut scopes = Vec::new();
-        let mut base = Vec::with_capacity(sheets.len());
-        for (si, sheet) in sheets.iter().enumerate() {
-            base.push(scopes.len());
+        let mut base = HashMap::new();
+        for (si, sheet) in sheets {
+            if sheet.scopes.is_empty() {
+                continue;
+            }
+            base.insert(si, scopes.len());
             for li in 0..sheet.scopes.len() {
                 if scopes.len() < MAX_TRACKED_SCOPES {
                     scopes.push((si, li));
@@ -89,21 +99,20 @@ impl ScopeTracker {
             scopes,
             base,
             levels: Vec::new(),
-            budget: EVAL_BUDGET_BASE.saturating_add(EVAL_BUDGET_PER_NODE * nodes as u64),
         }
     }
 
     /// The global index of scope `local` of sheet `sheet`, or `None` when it is not tracked.
     pub(crate) fn global(&self, sheet: usize, local: usize) -> Option<usize> {
-        let g = self.base.get(sheet)?.checked_add(local)?;
+        let g = self.base.get(&sheet)?.checked_add(local)?;
         (g < self.scopes.len()).then_some(g)
     }
 
-    /// The scoping roots (depths in the cascade path, nearest last) the current element is in
-    /// scope of for the scope `g`.
-    pub(crate) fn roots(&self, g: usize) -> &[u32] {
+    /// The scoping roots (depths in the path, nearest last) that the element at `depth` of the
+    /// path is in scope of for the scope `g`.
+    pub(crate) fn roots(&self, g: usize, depth: usize) -> &[u32] {
         self.levels
-            .last()
+            .get(depth)
             .and_then(|l| l.get(g))
             .map_or(&[], |v| v.as_slice())
     }
@@ -116,6 +125,7 @@ impl ScopeTracker {
         path: &[ElementInfo<'_>],
         filter: &AncestorFilter,
         budget: &mut MatchBudget,
+        evals: &mut u64,
     ) {
         if self.scopes.is_empty() {
             return;
@@ -135,13 +145,12 @@ impl ScopeTracker {
                 .unwrap_or_default();
             // The element is a scoping limit of the roots whose `<scope-end>` it matches.
             if !sb.end.is_empty() {
-                let evals = &mut self.budget;
                 roots.retain(|&r| {
                     let root = path[r as usize].node;
                     !any_matches(&sb.end, path, filter, budget, Some(root), evals)
                 });
             }
-            let parent_roots: Option<&Vec<u32>> = sb.parent.map(|pl| &level[self.base[si] + pl]);
+            let parent_roots: Option<&Vec<u32>> = sb.parent.map(|pl| &level[self.base[&si] + pl]);
             let is_root = match (&sb.start, parent_roots) {
                 (None, outer) => {
                     outer.is_none_or(|o| !o.is_empty())
@@ -150,19 +159,10 @@ impl ScopeTracker {
                             None => d == 0,
                         }
                 }
-                (Some(sels), None) => {
-                    any_matches(sels, path, filter, budget, None, &mut self.budget)
-                }
+                (Some(sels), None) => any_matches(sels, path, filter, budget, None, evals),
                 (Some(sels), Some(outer)) => outer.iter().rev().any(|&p| {
                     let outer_root = path[p as usize].node;
-                    any_matches(
-                        sels,
-                        path,
-                        filter,
-                        budget,
-                        Some(outer_root),
-                        &mut self.budget,
-                    )
+                    any_matches(sels, path, filter, budget, Some(outer_root), evals)
                 }),
             };
             if is_root {

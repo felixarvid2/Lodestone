@@ -459,9 +459,11 @@ impl View {
                 return true;
             };
             let doc = &page.document;
-            let chain: Vec<NodeId> = std::iter::once(down).chain(doc.ancestors(down)).collect();
+            let chain: Vec<NodeId> = std::iter::once(down)
+                .chain(doc.flat_ancestors(down))
+                .collect();
             std::iter::once(up)
-                .chain(doc.ancestors(up))
+                .chain(doc.flat_ancestors(up))
                 .find(|n| chain.contains(n))
         };
         match target {

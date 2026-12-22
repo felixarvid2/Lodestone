@@ -24,6 +24,17 @@ fn root_and_depth(d: &Document, mut n: NodeId) -> (NodeId, usize) {
     (n, depth)
 }
 
+/// The shadow-including root: up through hosts, but not out of template contents.
+fn composed_root(d: &Document, mut n: NodeId) -> NodeId {
+    while !matches!(d.data(n), NodeData::TemplateContents) {
+        match d.node(n).parent() {
+            Some(p) => n = p,
+            None => break,
+        }
+    }
+    n
+}
+
 fn order(first: bool) -> i32 {
     if first { FOLLOWING } else { PRECEDING }
 }
@@ -324,17 +335,26 @@ pub(super) fn members(b: &mut Builder<'_>) {
     method(b, "compareDocumentPosition", 1, compare);
     method(b, "getRootNode", 0, |this, args, ctx| {
         // A composed getter may even adopt the node into a different document.
+        let mut composed = false;
         if let Some(v) = args.first().filter(|v| !v.is_null_or_undefined()) {
             Position::of(this)?;
-            v.as_object()
+            composed = v
+                .as_object()
                 .ok_or_else(illegal)?
-                .get(js_string!("composed"), ctx)?;
+                .get(js_string!("composed"), ctx)?
+                .to_boolean();
         }
         if AttrNode::from_value(this).is_some() {
             return Ok(this.clone());
         }
         let (id, s) = this_wrapper(this)?;
-        let root = read(&s, id, |d| root_and_depth(d, id).0)?;
+        let root = read(&s, id, |d| {
+            if composed {
+                composed_root(d, id)
+            } else {
+                root_and_depth(d, id).0
+            }
+        })?;
         wrap(&s, root)
     });
     getter(b, "isConnected", |this, _, _| {
@@ -342,7 +362,7 @@ pub(super) fn members(b: &mut Builder<'_>) {
             return Ok(false.into());
         }
         let (id, s) = this_wrapper(this)?;
-        read(&s, id, |d| (root_and_depth(d, id).0 == d.root()).into())
+        read(&s, id, |d| (composed_root(d, id) == d.root()).into())
     });
     method(b, "isEqualNode", 1, equal);
 }

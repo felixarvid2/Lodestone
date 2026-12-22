@@ -53,7 +53,7 @@
 
 use crate::tokenizer::{MAX_ATTRS, TextState, Token, Tokenizer};
 use crate::{ParseError, ParseOutput, ParserOptions};
-use lode_dom::{Attribute, Document, Namespace, NodeId};
+use lode_dom::{Attribute, Document, Namespace, NodeId, ShadowInit};
 
 /// Cap on the stack of open elements.
 pub const MAX_OPEN_ELEMENTS: usize = 512;
@@ -507,12 +507,15 @@ struct Context {
     name: String,
     namespace: Namespace,
     html_integration: bool,
+    /// The live context element can get a shadow root from the fragment.
+    can_host: bool,
 }
 
 impl Context {
     fn new(namespace: Namespace, name: String, encoding: Option<&str>) -> Self {
         Self {
             html_integration: is_html_integration(namespace, &name, encoding),
+            can_host: false,
             namespace,
             name,
         }
@@ -719,6 +722,10 @@ pub(crate) struct TreeBuilder {
     context: Option<Context>,
     /// The scripting flag: when set, `noscript` contents are raw text.
     scripting: bool,
+    keep_shadow_templates: bool,
+    /// The open `<template shadowrootmode>` elements that made a shadow root, with it. They are
+    /// only on the stack, not in the tree.
+    shadow_templates: Vec<(NodeId, NodeId)>,
     /// The HTML `script` element whose contents the Text insertion mode is reading.
     script_node: Option<NodeId>,
     /// Where the text of `script_node` starts in the input.
@@ -758,6 +765,8 @@ impl TreeBuilder {
             saw_selectedcontent: false,
             context: None,
             scripting: options.scripting,
+            keep_shadow_templates: options.keep_shadow_templates,
+            shadow_templates: Vec::new(),
             script_node: None,
             script_start: None,
             hook_ready: None,
@@ -791,6 +800,9 @@ impl TreeBuilder {
             element.name.clone(),
             element.attr("encoding"),
         ));
+        if let Some(context) = &mut builder.context {
+            context.can_host = doc.can_host_shadow(id) && doc.shadow_root(id).is_none();
+        }
         if doc
             .ancestors(id)
             .take_while(|&n| !matches!(doc.data(n), lode_dom::NodeData::TemplateContents))
@@ -882,6 +894,7 @@ impl TreeBuilder {
                 Entry::Element(id) => Some(*id),
                 Entry::Marker => None,
             }))
+            .chain(self.shadow_templates.iter().map(|t| t.1))
             .chain(self.head)
             .chain(self.form)
             .chain([script])
@@ -1269,7 +1282,12 @@ impl TreeBuilder {
     /// The template contents node of `template`, or `template` itself if it has
     /// none. The contents always exists for a template the parser created.
     fn contents_of(&self, template: NodeId) -> NodeId {
-        self.doc.template_contents(template).unwrap_or(template)
+        let shadow =
+            |&&(t, root): &&(NodeId, NodeId)| t == template && self.doc.get(root).is_some();
+        match self.shadow_templates.iter().rfind(shadow) {
+            Some(&(_, root)) => root,
+            None => self.doc.template_contents(template).unwrap_or(template),
+        }
     }
 
     /// The appropriate place for inserting a node, with foster parenting.
@@ -2160,7 +2178,15 @@ impl TreeBuilder {
                     None
                 }
                 "template" => {
-                    let (_, pushed) = self.insert_element(&name, attrs);
+                    let (_, pushed) = match self.shadow_from_template(&attrs) {
+                        Some(root) => {
+                            let id = self.doc.create_element(&name, Self::make_attrs(attrs));
+                            let pushed = self.push_open(id, MAX_OPEN_ELEMENTS);
+                            self.shadow_templates.push((id, root));
+                            (id, pushed)
+                        }
+                        None => self.insert_element(&name, attrs),
+                    };
                     self.frameset_ok = false;
                     if pushed {
                         self.push_marker();
@@ -2210,6 +2236,44 @@ impl TreeBuilder {
                 Some(Token::Eof)
             }
         }
+    }
+
+    /// The shadow root that a `<template shadowrootmode>` with `attrs` gives the adjusted current
+    /// node (section 13.2.6.4.4, the start tag "template"); `None` when it is an ordinary
+    /// template: in a document that does not allow it, on an element that cannot have a shadow
+    /// root or has one.
+    fn shadow_from_template(&mut self, attrs: &Attrs) -> Option<NodeId> {
+        let attr = |name: &str| attrs.iter().find(|a| a.0 == name).map(|a| a.1.as_str());
+        let mode = attr("shadowrootmode")?;
+        let open = mode.eq_ignore_ascii_case("open");
+        if self.keep_shadow_templates
+            || !(open || mode.eq_ignore_ascii_case("closed"))
+            || self.stack.len() >= MAX_OPEN_ELEMENTS
+        {
+            return None;
+        }
+        let init = ShadowInit {
+            open,
+            delegates_focus: attr("shadowrootdelegatesfocus").is_some(),
+            manual_slots: false,
+            clonable: attr("shadowrootclonable").is_some(),
+            serializable: attr("shadowrootserializable").is_some(),
+            declarative: true,
+        };
+        let top = self.current();
+        if self.stack.len() > 1 {
+            return self.doc.attach_shadow(top, init);
+        }
+        // At the top of a fragment the context element is the host: the stand-in for it holds
+        // the root, for the caller to move.
+        if !self.context.as_ref().is_some_and(|c| c.can_host) || self.doc.shadow_root(top).is_some()
+        {
+            return None;
+        }
+        let root = self.doc.create_shadow_root(init);
+        let first = self.doc.node(top).first_child();
+        self.doc.insert_before(top, root, first).ok()?;
+        Some(root)
     }
 
     fn end_template(&mut self) {

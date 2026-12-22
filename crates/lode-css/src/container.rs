@@ -37,6 +37,20 @@ struct Container {
     font_size: f32,
 }
 
+/// Whether the queries below an element see another container in it than before.
+pub(crate) fn changed(old: Option<&ComputedStyle>, new: &ComputedStyle) -> bool {
+    let is = |s: &ComputedStyle| s.container_type != ContainerType::Normal;
+    match old {
+        Some(old) if is(old) && is(new) => {
+            old.container_type != new.container_type
+                || old.container_name != new.container_name
+                || old.font_size != new.font_size
+        }
+        Some(old) => is(old) || is(new),
+        None => is(new),
+    }
+}
+
 /// What the container query length units of one element resolve against: the full width and
 /// height in px of its nearest eligible query containers, or of the viewport.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -69,6 +83,11 @@ impl<'a> CqState<'a> {
             cache: HashMap::new(),
             budget: EVAL_BUDGET_BASE.saturating_add(EVAL_BUDGET_PER_NODE * nodes as u64),
         }
+    }
+
+    /// Whether conditions were not evaluated for want of budget.
+    pub(crate) fn exhausted(&self) -> bool {
+        self.budget == 0
     }
 
     /// Called when the walk reaches an element whose ancestors number `ancestors`: drops the
@@ -140,7 +159,7 @@ impl<'a> CqState<'a> {
         if !self.enabled {
             return;
         }
-        matched.retain(|&(si, ri, _, _)| {
+        matched.retain(|&(si, ri, ..)| {
             let sheet = sheets[si];
             let mut block = sheet.rules[ri].media;
             while let Some(b) = block {

@@ -51,6 +51,7 @@ pub use page::{
     PageSize,
 };
 mod gradient;
+mod has;
 mod image_set;
 mod logical;
 mod mask;
@@ -77,6 +78,7 @@ pub fn sample_easing(name: &str, t: f32) -> Option<f32> {
         .map(|e| e.apply(t))
 }
 mod transition;
+mod trees;
 pub use transition::{
     AnimValue, LayerMotion, MAX_QUEUED_EVENTS, MAX_RUNNING_PER_DOCUMENT, MAX_RUNNING_PER_ELEMENT,
     MAX_TRANSITION_LIST, Overrides, PropId, StepPosition, TimingFunction, TransitionEvent,
@@ -143,8 +145,8 @@ pub use properties::{
 pub use query::{QUERY_BUDGET_BASE, QUERY_BUDGET_PER_NODE, QueryError, SelectorList};
 pub use registered::{MAX_INITIAL_TOKENS, MAX_PROPERTY_RULES, MAX_REGISTRATIONS, MAX_SYNTAX_BYTES};
 pub use restyle::{
-    DirtyKind, DirtyRoot, MAX_RESTYLE_ROOTS, RestyleOutcome, restyle, restyle_animated,
-    restyle_animated_with_environment, restyle_with_fonts, roots_from_mutations,
+    DirtyKind, DirtyRoot, MAX_RESTYLE_ROOTS, RestyleOutcome, changes_form_state, restyle,
+    restyle_animated, restyle_animated_with_environment, restyle_with_fonts, roots_from_mutations,
 };
 pub use sizes::{MAX_SIZES_ENTRIES, source_size};
 pub use supports::css_supports;
@@ -4752,6 +4754,10 @@ pub struct StyledDocument {
     /// Per element (by arena index): what its children inherit besides the computed style, and
     /// its custom properties. Kept for [`restyle`], which compares them with the new ones.
     extras: Vec<Option<(u32, cascade::Extra)>>,
+    /// The properties of `cascade::LONERS` that some element takes from its parent by `inherit`.
+    pub(crate) inherits: u8,
+    /// Some style was computed from a `ch` or `ex`, so from the metrics of a font.
+    pub(crate) font_units: bool,
     vars: Vec<Option<(u32, varmap::VarMap)>>,
     /// The computed styles of the position try fallback options of each element (in the order
     /// of its `position-try-fallbacks`), tagged with the node generation.
@@ -4950,6 +4956,8 @@ impl StyledDocument {
             first_line_pseudo: HashMap::new(),
             counter_styles: Arc::new(CounterStyles::default()),
             extras: vec![None; node_count],
+            inherits: 0,
+            font_units: false,
             vars: vec![None; node_count],
             try_styles: Vec::new(),
             inc: None,
@@ -5543,6 +5551,24 @@ impl StyledDocument {
         }
     }
 
+    /// Whether a style was computed from a `ch` or `ex`: a font that arrives can change the
+    /// styles then, and only the layout otherwise.
+    pub fn uses_font_units(&self) -> bool {
+        self.font_units
+    }
+
+    /// The extra data stored for `id`.
+    pub(crate) fn extra_of(&self, id: NodeId) -> Option<&cascade::Extra> {
+        let (g, extra) = self.extras.get(id.index())?.as_ref()?;
+        (*g == id.generation()).then_some(extra)
+    }
+
+    /// The custom properties stored for `id`.
+    pub(crate) fn vars_of(&self, id: NodeId) -> Option<&varmap::VarMap> {
+        let (g, vars) = self.vars.get(id.index())?.as_ref()?;
+        (*g == id.generation()).then_some(vars)
+    }
+
     /// Stores the extra data and custom properties of `id`; returns the old ones.
     pub(crate) fn set_state(
         &mut self,
@@ -5588,6 +5614,33 @@ impl StyledDocument {
         (*g == id.generation()).then_some(s.as_slice())
     }
 
+    /// Drops the styles of `id`, which is not rendered any more.
+    pub(crate) fn forget(&mut self, id: NodeId) {
+        let i = id.index();
+        fn clear<T>(list: &mut [Option<T>], i: usize) {
+            if let Some(e) = list.get_mut(i) {
+                *e = None;
+            }
+        }
+        clear(&mut self.styles, i);
+        clear(&mut self.extras, i);
+        clear(&mut self.vars, i);
+        clear(&mut self.try_styles, i);
+        self.take_pseudos(id);
+    }
+
+    /// Drops the styles of everything at and below `top`, which is not in the flat tree of `doc`
+    /// any more: its descendants, and what the slots among them show.
+    pub(crate) fn forget_tree(&mut self, doc: &Document, top: NodeId) {
+        let mut seen = std::collections::HashSet::from([top]);
+        let mut stack = vec![top];
+        while let Some(n) = stack.pop() {
+            self.forget(n);
+            let below = doc.children(n).chain(doc.assigned_nodes(n).iter().copied());
+            stack.extend(below.filter(|&c| seen.insert(c)));
+        }
+    }
+
     /// Drops everything stored for nodes that no longer exist in `doc` (freed by
     /// `Document::collect`). Lookups never return such entries anyway (they are keyed by or
     /// tagged with the generation); this releases their memory.
@@ -5629,6 +5682,12 @@ impl StyledDocument {
                 *e = None;
             }
         }
+    }
+
+    /// The query container sizes these styles were computed with; `None` when no style can
+    /// depend on them. They are final when a layout of these styles gives the same sizes.
+    pub fn container_sizes(&self) -> Option<&ContainerSizes> {
+        self.inc.as_ref()?.sizes.as_deref()
     }
 
     pub(crate) fn set_inc(&mut self, inc: cascade::IncState) {
@@ -5728,6 +5787,9 @@ pub struct Stylesheet {
     /// The scoping root of a prelude-less `@scope`: the parent element of the `<style>` element
     /// the sheet came from. `None` (a sheet without an owner node) means the document element.
     pub(crate) scope_owner: Option<lode_dom::NodeId>,
+    /// The shadow roots the sheet belongs to, with its place among the sheets of each (see
+    /// [`Stylesheet::add_to_tree`]); empty for a sheet of the document.
+    pub(crate) trees: Vec<(lode_dom::NodeId, u32)>,
     /// The `@counter-style` rules in source order.
     pub(crate) counter_styles: Vec<counter_style::SheetCounterStyle>,
     /// The valid `@font-face` rules in source order.
@@ -5775,6 +5837,18 @@ impl Stylesheet {
 }
 
 impl Stylesheet {
+    /// Makes the sheet one of the shadow root `root`: it then applies in that shadow tree (and
+    /// others it is added to), not in the document. The sheets of a root apply in the order of
+    /// `place`, those of one place in the order they are given to the cascade.
+    pub fn add_to_tree(&mut self, root: lode_dom::NodeId, place: u32) {
+        self.trees.push((root, place));
+    }
+
+    /// Whether the sheet belongs to the document, not to shadow trees.
+    pub fn is_of_document(&self) -> bool {
+        self.trees.is_empty()
+    }
+
     /// Flat presentation rules made available only to the SVG rasterizer.
     pub fn svg_presentation(&self, viewport: Viewport) -> Option<&str> {
         let (source, gates) = self.svg_presentation.as_ref()?;
@@ -5796,6 +5870,7 @@ impl Default for Stylesheet {
             layer_events: Vec::new(),
             scopes: Vec::new(),
             scope_owner: None,
+            trees: Vec::new(),
             counter_styles: Vec::new(),
             font_faces: Vec::new(),
             position_tries: Vec::new(),
@@ -6104,6 +6179,7 @@ pub fn parse_stylesheet_with_base_and_layer(
         layer_events: parsed.layer_events,
         scopes: parsed.scopes,
         scope_owner: None,
+        trees: Vec::new(),
         counter_styles: parsed.counter_styles,
         font_faces: parsed.font_faces,
         position_tries: parsed.position_tries,
@@ -6153,7 +6229,8 @@ pub fn user_agent_stylesheet() -> &'static Stylesheet {
 }
 
 /// Author stylesheets from the document's `<style>` elements, in tree order.
-/// `<style>` elements inside template contents are inert and are skipped.
+/// `<style>` elements inside template contents are inert and are skipped; those inside a shadow
+/// tree belong to it (see [`Stylesheet::add_to_tree`]).
 ///
 /// `<link>` elements contribute nothing here; see [`author_stylesheets_with`].
 pub fn author_stylesheets(doc: &Document) -> Vec<Stylesheet> {
@@ -6194,11 +6271,17 @@ pub fn author_stylesheets_gated(
     mut style_imports: impl FnMut(&Stylesheet) -> Vec<Stylesheet>,
     mut style_allowed: impl FnMut(NodeId) -> bool,
 ) -> Vec<Stylesheet> {
-    let mut out = Vec::new();
+    let mut out: Vec<Stylesheet> = Vec::new();
+    // The components of a page repeat the same `<style>` in every shadow tree: it is parsed and
+    // indexed once. `place` keeps the order within each tree.
+    let mut repeated: HashMap<(String, Option<String>), usize> = HashMap::new();
+    let mut place = 0;
     for n in doc.descendants(doc.root()) {
         if doc.in_template_contents(n) {
             continue;
         }
+        let from = out.len();
+        let tree = doc.containing_shadow_root(n);
         if doc.is_element(n, "style") {
             let element = doc.element(n);
             if !style_allowed(n) || element.is_some_and(|e| e.attr("disabled").is_some()) {
@@ -6206,20 +6289,40 @@ pub fn author_stylesheets_gated(
             }
             let media = element
                 .and_then(|e| e.attr("media"))
-                .filter(|m| !m.trim().is_empty())
-                .map(MediaCondition::parse);
+                .filter(|m| !m.trim().is_empty());
+            let text = doc.text_content(n);
+            let key = tree.map(|root| (root, (text.clone(), media.map(String::from))));
+            if let Some((root, key)) = &key
+                && let Some(&same) = repeated.get(key)
+            {
+                place += 1;
+                out[same].add_to_tree(*root, place);
+                continue;
+            }
             let mut sheet = parse_stylesheet_with_base(
-                &doc.text_content(n),
+                &text,
                 Origin::Author,
-                media.as_slice(),
+                media.map(MediaCondition::parse).as_slice(),
                 base,
             );
             out.extend(style_imports(&sheet));
             // A prelude-less `@scope` is rooted at the parent element of its `<style>`.
             sheet.scope_owner = doc.node(n).parent().filter(|&p| doc.element(p).is_some());
+            if let Some((_, key)) = key
+                && sheet.imports.is_empty()
+                && sheet.scopes.is_empty()
+            {
+                repeated.insert(key, out.len());
+            }
             out.push(sheet);
         } else if doc.is_element(n, "link") {
             out.extend(link(n));
+        }
+        if let Some(root) = tree {
+            place += 1;
+            for sheet in &mut out[from..] {
+                sheet.add_to_tree(root, place);
+            }
         }
     }
     out

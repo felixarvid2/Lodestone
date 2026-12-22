@@ -115,11 +115,21 @@ const PSEUDO_SHEET: &str = "
     section { background-color: #ccc }
     ";
 
-/// `:has()` that cannot be bounded, `:checked`: always a full restyle.
-const GLOBAL_SHEET: &str = "
+/// `:has()` in every position of a selector, with every relation to what it looks for.
+const HAS_SHEET: &str = "
     .a { color: #f00 }
     div:has(.b) { margin: 3px }
     :has(+ .c) { padding: 2px }
+    body:has(.a > .b) li { color: #00f }
+    .c:has(~ .a) span { height: 4px }
+    .b:has(#i1) + * { width: 5px }
+    p:not(:has(*)) ~ .d { float: left }
+    .d:has(> [data-x=on]:first-child) > * { border-width: 3px; border-style: solid }
+    :is(ul, .e):has(.a:hover) :last-child { opacity: 0.5 }
+    :nth-child(2 of :has(.c)) { outline: 1px solid red }
+    #i2:has(:is(.b .e)) { height: 9px }
+    section:has(:empty) { clear: both }
+    :has(> .c:lang(fr)) { text-indent: 3px }
     ";
 
 fn build(rng: &mut Rng, doc: &mut Document, size: usize) {
@@ -505,10 +515,74 @@ fn incremental_equals_full_with_pointer_state_in_every_position() {
 }
 
 #[test]
-fn global_selectors_fall_back_to_a_full_restyle() {
-    let stats = run(7, GLOBAL_SHEET, 20, 10);
-    assert_eq!(stats.incremental, 0);
-    assert_eq!(stats.fallback, 10);
+fn incremental_equals_full_with_has_in_every_position() {
+    let mut stats = Stats::default();
+    for seed in 500..=560 {
+        stats.add(&run(seed, HAS_SHEET, 30, 40));
+    }
+    assert!(stats.incremental > stats.fallback, "{stats:?}");
+    assert_all_kept(&stats, &[]);
+}
+
+/// Custom properties that come out the same reach nothing below, and neither does an opacity
+/// that nothing inherits.
+#[test]
+fn what_nothing_below_takes_recomputes_nothing_below() {
+    let recomputed = |css: &str, style: &str| {
+        let mut doc = Document::new();
+        let mut rng = Rng(77);
+        build(&mut rng, &mut doc, 60);
+        doc.enable_mutation_log();
+        let sheet = parse_stylesheet(css, Origin::Author);
+        let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
+        let mut styled = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+        let body = elements(&doc)[1];
+        doc.set_attribute(body, "style", style);
+        let batch = doc.take_mutations();
+        let roots = roots_from_mutations(&doc, &batch).unwrap();
+        let done = restyle(&doc, &sheets, VP, &mut styled, &roots).unwrap();
+        let full = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+        assert_eq!(styled.first_difference(&full, &doc), None);
+        done.recomputed
+    };
+    let vars = "body { --a: 1px; --b: red } * { width: var(--a) }";
+    assert_eq!(recomputed(vars, "opacity:0.5;transform:scale(2)"), 1);
+    assert_eq!(recomputed(vars, "background-color:red"), 1);
+    assert!(recomputed(vars, "--a:2px") > 60);
+    assert!(recomputed(vars, "color:red") > 20);
+    assert!(recomputed("li { opacity: inherit }", "opacity:0.5") > 1);
+}
+
+/// The answer to a `:has()` far up is kept, so that a change that does not change it does not
+/// restyle everything below.
+#[test]
+fn a_has_that_stays_true_restyles_nothing_else() {
+    let mut doc = Document::new();
+    let mut rng = Rng(77);
+    build(&mut rng, &mut doc, 60);
+    let els = elements(&doc);
+    let (body, last) = (els[1], *els.last().unwrap());
+    let marked = doc.create_element("p", vec![Attribute::new("class", "open")]);
+    doc.append_child(body, marked).unwrap();
+    doc.enable_mutation_log();
+    let sheet = parse_stylesheet("body:has(.open) li { color: red }", Origin::Author);
+    let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
+    let mut styled = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+    let mut recomputed = |doc: &mut Document, node: NodeId, class: &str| {
+        doc.set_attribute(node, "class", class);
+        let batch = doc.take_mutations();
+        let roots = roots_from_mutations(doc, &batch).unwrap();
+        let done = restyle(doc, &sheets, VP, &mut styled, &roots).unwrap();
+        let full = compute_styles_with_containers(doc, &sheets, VP, &ContainerSizes::new());
+        assert_eq!(styled.first_difference(&full, doc), None);
+        done.recomputed
+    };
+    // The first change asks; after that the answer is known.
+    assert!(recomputed(&mut doc, last, "x") > 60);
+    assert!(recomputed(&mut doc, last, "y") < 30);
+    assert!(recomputed(&mut doc, last, "open") < 30);
+    assert!(recomputed(&mut doc, marked, "") < 30);
+    assert!(recomputed(&mut doc, last, "") > 60);
 }
 
 #[test]
@@ -1069,4 +1143,77 @@ fn revisiting_the_root_keeps_rem_lengths_stable() {
         let sheets = [user_agent_stylesheet(), &t.sheet];
         assert!(restyle(&t.doc, &sheets, VP, &mut t.styled, &roots).is_none());
     }
+}
+
+/// Runs `steps` one restyle at a time on the elements of `html` and compares each with a full
+/// one.
+fn stepwise(html: &str, css: &str, steps: &[(&str, &str, Option<&str>)]) {
+    let mut doc = lode_html::parse_document(html).document;
+    doc.enable_mutation_log();
+    let sheet = parse_stylesheet(css, Origin::Author);
+    let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
+    let mut styled = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+    // Taken now: a step can take an element out of the document.
+    let ids: std::collections::HashMap<String, NodeId> = elements(&doc)
+        .into_iter()
+        .filter_map(|n| Some((doc.element(n)?.id()?.to_string(), n)))
+        .collect();
+    for (i, (id, name, value)) in steps.iter().enumerate() {
+        let node = ids[*id];
+        match (*name, value) {
+            ("move to", Some(to)) => doc.append_child(ids[*to], node).unwrap(),
+            ("move to", None) => doc.detach(node),
+            (_, Some(v)) => drop(doc.set_attribute(node, name, *v)),
+            (_, None) => drop(doc.remove_attribute(node, name)),
+        }
+        let batch = doc.take_mutations();
+        let roots = roots_from_mutations(&doc, &batch).unwrap();
+        let full = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+        match restyle(&doc, &sheets, VP, &mut styled, &roots) {
+            Some(_) => assert_eq!(styled.first_difference(&full, &doc), None, "step {i}"),
+            None => styled = full,
+        }
+    }
+}
+
+#[test]
+fn a_has_whose_arguments_look_above_the_anchor_follows_changes_there() {
+    stepwise(
+        "<div id=top><p id=a><b class=c></b></p></div>",
+        "#a:has(:is(.b .c)) { color: red }",
+        &[("top", "class", Some("b")), ("top", "class", None)],
+    );
+    stepwise(
+        "<fieldset id=top><p id=a><input></p></fieldset>",
+        "#a:has(:disabled) { color: red }",
+        &[("top", "disabled", Some("")), ("top", "disabled", None)],
+    );
+}
+
+#[test]
+fn the_answer_of_a_has_is_not_kept_while_nobody_asks() {
+    // While `a` is no anchor, its answer changes unseen.
+    stepwise(
+        "<div id=a class=x><i id=q></i><p></p></div>",
+        ".x:has([q]) p { color: red }",
+        &[
+            ("q", "q", Some("")),
+            ("a", "class", None),
+            ("q", "q", None),
+            ("a", "class", Some("x")),
+            ("q", "q", Some("")),
+        ],
+    );
+    // And while it is not in the document.
+    stepwise(
+        "<div id=b><div id=a class=x><i id=q></i><p></p></div></div>",
+        ".x:has([q]) p { color: red }",
+        &[
+            ("q", "q", Some("")),
+            ("a", "move to", None),
+            ("q", "q", None),
+            ("a", "move to", Some("b")),
+            ("q", "q", Some("")),
+        ],
+    );
 }
