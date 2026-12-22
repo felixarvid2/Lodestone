@@ -2,7 +2,7 @@
 
 use lodestone::{AllowAll, Engine, EngineConfig, Frame, Url, View, ViewConfig};
 
-fn render(html: &str) -> Frame {
+fn view(html: &str) -> View {
     let engine = Engine::new(EngineConfig::default());
     let mut view: View = engine.create_view(
         ViewConfig {
@@ -13,7 +13,11 @@ fn render(html: &str) -> Frame {
         Box::new(AllowAll),
     );
     view.load_html(html, Url::parse("https://example.test/").unwrap());
-    view.render()
+    view
+}
+
+fn render(html: &str) -> Frame {
+    view(html).render()
 }
 
 /// A 100 px wide clipping block of 20px monospace text (12 px per character: 8 characters, or 7
@@ -87,4 +91,68 @@ fn inline_backgrounds_end_where_the_text_ends() {
     assert_eq!(red_right(&render(&page("clip", &inner))), Some(99));
     // Text ends at 7 x 12 = 84 px, the ellipsis follows it outside the span's background.
     assert_eq!(red_right(&render(&page("ellipsis", &inner))), Some(83));
+}
+
+#[test]
+fn string_and_two_value_markers_paint_the_chosen_edges() {
+    let text = "x".repeat(24);
+    // `"IIII"` is 48 px wide, so 4 x's (48 px) and the string fill the 100 px block.
+    let string = render(&page("\"IIII\"", &text));
+    let ell = render(&page("ellipsis", &text));
+    assert_ne!(string.rgba, ell.rgba);
+    // The x's before the marker are identical, and the marker area differs.
+    for y in 0..60 {
+        for x in 0..48 {
+            assert_eq!(px(&string, x, y), px(&ell, x, y), "({x}, {y})");
+        }
+    }
+    assert!((48..100).any(|x| (0..60).any(|y| px(&string, x, y) != px(&ell, x, y))));
+    // Both edges overflow when the opening bracket hangs left of the line; the two values
+    // are painted at the line-left and line-right edges.
+    let both = |to: &str| {
+        render(&format!(
+            "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+             div{{width:100px;overflow:hidden;white-space:nowrap;font:20px monospace;\
+             hanging-punctuation:first;text-overflow:{to}}}</style>\
+             <div>({text}</div>"
+        ))
+    };
+    let ab = both("\"<\" \">\"");
+    let ba = both("\">\" \"<\"");
+    assert_ne!(ab.rgba, ba.rgba);
+    assert!((0..24).any(|x| (0..60).any(|y| px(&ab, x, y) != px(&ba, x, y))));
+    assert!((76..100).any(|x| (0..60).any(|y| px(&ab, x, y) != px(&ba, x, y))));
+}
+
+#[test]
+fn hit_testing_sees_the_shortened_line_and_its_marker() {
+    let text = "x".repeat(24);
+    let v = view(&page("ellipsis", &text));
+    let hit = v.hit_test(90.0, 10.0).expect("on the ellipsis");
+    assert_eq!(hit.tag, "div");
+    assert!(hit.text);
+    // A point past the clipped block is not its text.
+    assert!(
+        !v.hit_test(150.0, 10.0)
+            .is_some_and(|h| h.tag == "div" && h.text)
+    );
+    // A right-to-left block puts its marker at the left edge.
+    let rtl = format!(
+        "<!DOCTYPE html><style>body{{margin:0}}div{{direction:rtl;width:96px;overflow:hidden;\
+         white-space:nowrap;font:20px monospace;text-overflow:\"<\" \">\"}}</style>\
+         <div>{text}</div>"
+    );
+    let mut v = view(&rtl);
+    let f = v.render();
+    // The leftmost ink is the marker at the line-left edge.
+    let (mx, my) = (0..200)
+        .flat_map(|x| (0..60).map(move |y| (x, y)))
+        .find(|&(x, y)| is_ink(px(&f, x, y)))
+        .expect("ink");
+    assert!(mx < 24, "the left marker is painted first, ink at {mx}");
+    let hit = v
+        .hit_test(mx as f32 + 0.5, my as f32 + 0.5)
+        .expect("on the left marker");
+    assert_eq!(hit.tag, "div");
+    assert!(hit.text);
 }

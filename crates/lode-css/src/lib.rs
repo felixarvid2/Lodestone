@@ -1671,16 +1671,56 @@ pub enum Position {
     Fixed,
 }
 
-/// `text-overflow` (CSS Overflow 3 §5.1, CSS UI 3): what a block with `overflow` other than
-/// `visible` shows where a line overflows its content box at the end. Not inherited. The
-/// two-value syntax and `<string>` values are not supported (the declaration is invalid).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
-pub enum TextOverflow {
+/// Longest `<string>` of a `text-overflow` value, in bytes; a longer string makes the
+/// declaration invalid (documented in `docs/SECURITY_MODEL.md`).
+pub const MAX_TEXT_OVERFLOW_BYTES: usize = 256;
+
+/// One edge of a line for `text-overflow` (CSS Overflow 4 §4.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextOverflowSide {
     /// The line is clipped at the content box edge.
+    Clip,
+    /// The edge of the line is replaced by "\u{2026}" so that it fits.
+    Ellipsis,
+    /// The edge of the line is replaced by this string (at most
+    /// [`MAX_TEXT_OVERFLOW_BYTES`] bytes) so that it fits.
+    String(Arc<str>),
+}
+
+/// `text-overflow` (CSS Overflow 3 §5.1, CSS Overflow 4 §4.1): what a block with `overflow`
+/// other than `visible` shows where a line overflows its content box. Not inherited. A single
+/// value applies only to the inline-end edge (the line-right edge in left-to-right text and the
+/// line-left edge in right-to-left text); the other edge clips. Two values give the line-left
+/// edge first and the line-right edge second (left and right in horizontal writing modes,
+/// whatever the direction). The marker is placed next to the remaining inline content, is
+/// styled with the block's font, and does not change layout or hit testing.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextOverflow {
+    /// One value `clip`: the line is clipped at the content box edge (the initial value).
     #[default]
     Clip,
-    /// The end of the line is replaced by "\u{2026}" so that it fits.
+    /// One value `ellipsis`: the inline-end edge is replaced by "\u{2026}" so that it fits.
     Ellipsis,
+    /// One value `<string>`: the inline-end edge is replaced by the string so that it fits.
+    String(Arc<str>),
+    /// Two values: the first at the line-left edge, the second at the line-right edge.
+    Pair {
+        left: TextOverflowSide,
+        right: TextOverflowSide,
+    },
+}
+
+impl TextOverflow {
+    /// Whether both edges clip (no ellipsis or string is painted at any edge).
+    pub fn is_clip(&self) -> bool {
+        match self {
+            TextOverflow::Clip => true,
+            TextOverflow::Ellipsis | TextOverflow::String(_) => false,
+            TextOverflow::Pair { left, right } => {
+                matches!(left, TextOverflowSide::Clip) && matches!(right, TextOverflowSide::Clip)
+            }
+        }
+    }
 }
 
 /// `scrollbar-width` (CSS Scrollbars 1 §2.3). Not inherited. Overlay scrollbars take no layout

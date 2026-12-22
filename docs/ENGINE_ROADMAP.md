@@ -2,7 +2,7 @@
 
 ## Status
 
-Last updated: 2026-12-20
+Last updated: 2026-12-22
 
 - **M1 (minimal pipeline)** is functionally complete. Most of the scope of **M2 (static web)**
   and **M3 (interactive static web)** in [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md) is implemented.
@@ -2492,20 +2492,27 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   makes the clamp inert). Not supported: `line-clamp: auto`, percentages and the block-ellipsis
   forms (invalid), lines in tables, flex or grid items and inline-blocks (they count as no lines),
   and floats that follow line N in the clamped block's own inline content stay.
-- `text-overflow: clip | ellipsis` (CSS Overflow 3 §5.1): **Implemented** for the end of a line in a
-  block with `overflow-x` other than `visible` (also in the anonymous blocks of such a block). Not
-  inherited. A line whose content is wider than the content box loses whole shaping clusters from the
-  end (an atomic inline that does not fit entirely is removed) until the U+2026 of the block's own
-  font fits; it is appended as a text fragment, so painting and hit boxes see only the shortened line.
-  Inline element backgrounds and borders end where the remaining content ends (their end edge goes
-  with the removed content); an element that starts after the cut loses its box. With `white-space`
-  other than `nowrap` it only affects lines that overflow (unbreakable words). If not even the
-  ellipsis fits, it is placed at the line start and clipped. `clip` (initial) is the previous
-  behaviour. Deviations: the two-value syntax and `<string>` values are invalid; the ellipsis has no
-  text decoration; clusters are the shaper's, so ligature parts may separate. In a right-to-left block the end
-  edge is the left one: an overflowing line (aligned to its right edge) loses whole clusters from its
-  visual left end until the ellipsis fits to the left of what is left; mixed-direction lines are cut by
-  position, not by logical order.
+- `text-overflow` (CSS Overflow 3 §5.1, CSS Overflow 4 §4.1): **Implemented** (partial) for the
+  edges of a line in a block with `overflow-x` other than `visible` (also in the anonymous blocks
+  of such a block). Not inherited. `[ clip | ellipsis | <string> ]{1,2}`: one value applies only
+  to the inline-end edge (line-right in a left-to-right block, line-left in a right-to-left one);
+  two values give the line-left edge first and the line-right edge second (left and right in
+  horizontal writing mode, whatever the direction). A line whose content overflows an applicable
+  edge loses whole shaping clusters and atomic inlines that do not fit entirely from that visual
+  edge until the U+2026 or the string of the block's own font fits; the marker is placed next to
+  the remaining content as a text fragment, so painting and hit boxes see only the shortened
+  line, also when both edges are marked (the inline element boxes end where the cut ends). With
+  `white-space` other than `nowrap` it only affects lines that overflow (unbreakable words).
+  If not even the marker fits, it is placed at the line start and clipped. `clip` (initial) is
+  the previous behaviour. A `<string>` is at most `MAX_TEXT_OVERFLOW_BYTES` (256) bytes (a
+  longer string makes the declaration invalid); its forced line breaks collapse (CR/LF/FF,
+  U+2028 and U+2029: consecutive breaks and surrounding spaces/tabs become one, replaced by a
+  space or removed between two East Asian wide or full-width characters). Deviations: markers
+  have no text decoration; clusters are the shaper's, so ligature parts may separate; markers
+  are shaped as one left-to-right run without bidi isolation; in vertical writing modes only
+  `clip` is supported; in a right-to-left block an overflowing line (aligned to its right edge)
+  loses whole clusters from its visual left end; mixed-direction lines are cut by position, not
+  logical order.
 - Render culls and translates the display list per frame. `lodestone` builds a `DisplayIndex` (an
   interval tree over item vertical extents) once per display list, so a frame visits `O(log n + k)`
   leaf items for `k` visible ones, in paint order. Layer and clip push/pop items are always

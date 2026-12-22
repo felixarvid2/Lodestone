@@ -3889,11 +3889,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let start = st
             .content_y
             .unwrap_or_else(|| finite(y + top_set.resolve()));
-        // `text-overflow: ellipsis` needs a clipping block; the anonymous blocks of a
-        // clipping block carry its value (see `box_gen`).
+        // `text-overflow` with an ellipsis or string needs a clipping block; the anonymous
+        // blocks of a clipping block carry its value (see `box_gen`).
         let __s = self.style_of(b);
         let style = &*__s;
-        let ellipsis = style.text_overflow == lode_css::TextOverflow::Ellipsis
+        let ellipsis = !style.text_overflow.is_clip()
             && (style.overflow_x != lode_css::Overflow::Visible
                 || b.kind == crate::BoxKind::AnonymousBlock);
         let (mut lines, mut statics) = layout_inline(

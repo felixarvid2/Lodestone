@@ -31,12 +31,13 @@ use crate::{
     FontVariantLigatures, FontVariantNumeric, FontVariantPosition, FontVariationSetting,
     GenericFamily, GridAutoFlow, GridLine, GridTemplateAreas, Hyphens, JustifyContent, LineBreak,
     ListStylePosition, ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE,
-    MAX_GRID_LINE_NAMES, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow,
-    OverflowClipBox, OverflowWrap, PointerEvents, Position, ScrollbarGutter, ScrollbarWidth,
-    TableLayout, TextAlign, TextAlignLast, TextAutospace, TextCombineUpright, TextDecorationLine,
-    TextDecorationStyle, TextJustify, TextOrientation, TextOverflow, TextSpacingTrim,
-    TextTransform, TextTransformExtra, TextWrapMode, TextWrapStyle, UnicodeBidi, UserSelect,
-    VerticalAlign, Visibility, WhiteSpace, WhiteSpaceCollapse, WordBreak, WritingMode,
+    MAX_GRID_LINE_NAMES, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, MAX_TEXT_OVERFLOW_BYTES,
+    NamedArea, Overflow, OverflowClipBox, OverflowWrap, PointerEvents, Position, ScrollbarGutter,
+    ScrollbarWidth, TableLayout, TextAlign, TextAlignLast, TextAutospace, TextCombineUpright,
+    TextDecorationLine, TextDecorationStyle, TextJustify, TextOrientation, TextOverflow,
+    TextOverflowSide, TextSpacingTrim, TextTransform, TextTransformExtra, TextWrapMode,
+    TextWrapStyle, UnicodeBidi, UserSelect, VerticalAlign, Visibility, WhiteSpace,
+    WhiteSpaceCollapse, WordBreak, WritingMode,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -7336,10 +7337,35 @@ fn parse_specified(
             );
         }
         "text-overflow" => {
-            // Two values and `<string>` are unsupported, so they are invalid.
-            let v = match kw(one()?)?.as_str() {
-                "clip" => TextOverflow::Clip,
-                "ellipsis" => TextOverflow::Ellipsis,
+            // CSS Overflow 4 §4.1: `[ clip | ellipsis | <string> ]{1,2}`. A single
+            // value applies to the inline-end edge; two values are line-left then
+            // line-right. Strings are bounded for security (docs/SECURITY_MODEL.md).
+            let side = |t: &Token| -> Option<TextOverflowSide> {
+                match t {
+                    Token::String(s) => {
+                        if s.len() > MAX_TEXT_OVERFLOW_BYTES {
+                            return None;
+                        }
+                        Some(TextOverflowSide::String(Arc::from(s.as_str())))
+                    }
+                    Token::Ident(_) => match kw(t)?.as_str() {
+                        "clip" => Some(TextOverflowSide::Clip),
+                        "ellipsis" => Some(TextOverflowSide::Ellipsis),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            };
+            let v = match toks {
+                [a] => match side(a)? {
+                    TextOverflowSide::Clip => TextOverflow::Clip,
+                    TextOverflowSide::Ellipsis => TextOverflow::Ellipsis,
+                    TextOverflowSide::String(s) => TextOverflow::String(s),
+                },
+                [a, b] => TextOverflow::Pair {
+                    left: side(a)?,
+                    right: side(b)?,
+                },
                 _ => return None,
             };
             spec(out, Prop::TextOverflow, Value::TextOverflow(v));

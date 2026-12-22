@@ -774,6 +774,7 @@ const PROPS: &[&str] = &[
     "anchor-name",
     "position-anchor",
     "anchor-scope",
+    "text-overflow",
 ];
 const VALUES: &[&str] = &[
     "balance",
@@ -975,6 +976,12 @@ const VALUES: &[&str] = &[
     "scroll",
     "clip",
     "visible",
+    "ellipsis",
+    "\"...\"",
+    "\"\"",
+    "\"a\\A b\" \"c\\D d\"",
+    "clip ellipsis",
+    "\"x\" clip",
     "decimal",
     "lower-roman",
     "upper-alpha",

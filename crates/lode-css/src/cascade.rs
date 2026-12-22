@@ -4428,8 +4428,8 @@ fn compute_element_into(
         };
     }
     s.text_overflow = match act(cascaded, Prop::TextOverflow) {
-        Act::Inherit => parent.text_overflow,
-        Act::Value(Value::TextOverflow(v)) => *v,
+        Act::Inherit => parent.text_overflow.clone(),
+        Act::Value(Value::TextOverflow(v)) => v.clone(),
         Act::Initial | Act::Value(_) => TextOverflow::Clip,
     };
     s.scrollbar_width = match act(cascaded, Prop::ScrollbarWidth) {
