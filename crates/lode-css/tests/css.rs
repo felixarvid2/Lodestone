@@ -7828,11 +7828,12 @@ fn modern_colour_functions_work_wherever_colours_do() {
         g[0].items.as_slice(),
         &[stop(lime, None), stop(Color::rgb(128, 0, 128), None)]
     );
-    // An invalid colour drops the declaration.
+    // On color itself, currentcolor is inherited.
     assert_eq!(
         one("color: lime; color: color-mix(in srgb, currentcolor, blue)").color,
-        lime
+        Color::rgb(0, 0, 128)
     );
+    // An invalid colour drops the declaration.
     assert_eq!(one("color: lime; color: lab(50%, 0, 0)").color, lime);
     assert_eq!(
         one("color: lime; color: color(from red srgb r g)").color,

@@ -566,8 +566,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (the view's scale factor; `dpi`, `dpcm`, `dppx`, `x` and `infinite`). These display features are
   false in `@container` conditions. Range syntax; `and`, `or` and `not` with three-valued evaluation;
   unknown features evaluate false. Nested `@media` is supported, and queries are re-evaluated on
-  resize. `<link media>` and `@import` media lists gate the whole sheet the same way. Not
-  supported: `scripting` and `@media` inside style rules. Desktop values are fixed for
+  resize. `<link media>` and `@import` media lists gate the whole sheet the same way.
+  Nested media rules also work inside style rules. The `scripting` feature reports `enabled`
+  or `none` from the document's scripting flag, including each frame's sandbox restrictions.
+  A live `matchMedia` context reports enabled. `initial-only` never matches.
+  Desktop values are fixed for
   `update` (fast), `display-mode` (browser) and `prefers-reduced-transparency` (no-preference).
 - `@supports`: **Implemented**. Declarations (`(prop: value)`, true only when the cascade's own
   parser accepts the property and value; custom properties and `var()` values count), `not`, `and`,
@@ -647,9 +650,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   container's font. A rule applies when its condition holds for the nearest ancestor container
   (the originating element for a pseudo-element; with a name, the nearest one with that name)
   against its content-box size; without such a container the rule does not match, even under
-  `not`. An `inline-size` container answers only the inline axis (width = inline-size, the engine
-  has only horizontal writing mode): block-axis, `aspect-ratio` and `orientation` features on it
-  are unknown (false, also under `not`). `style()`, `scroll-state()`, viewport features and
+  `not`. All axes in the condition participate in selecting that ancestor, including both
+  branches of `or`. An `inline-size` container answers width in horizontal writing and height
+  in vertical writing. Block-axis, aspect ratio and orientation queries need a size container.
+  `style()`, `scroll-state()`, viewport features and
   unknown features are unknown (false). Containment: `inline-size` and `size` make the box's
   intrinsic inline size (shrink-to-fit, `fit-content`, flex basis) that of an empty box; `size`
   also gives an `auto` height of 0 for block boxes (the contents overflow). Style and layout are
@@ -659,13 +663,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `MAX_STYLE_LAYOUT_PASSES` (4) passes have run; the last pass wins as it is. A document without
   `@container` rules takes one pass. **Deviations:** layer order declared inside `@container`
   counts whether or not the query holds; `@counter-style` inside `@container` is dropped; size
-  containment is not applied to table cells' own sizing algorithms or to margin
-  collapsing through the container; `container-type: scroll-state` is not supported (invalid).
+  containment is not applied to table cells' own sizing algorithms; `container-type: scroll-state` is not supported (invalid).
   **Container query length units** (CSS Containment 3 §6): `cqw`, `cqh`, `cqi`, `cqb`, `cqmin`
   and `cqmax` are valid wherever lengths are (also in `calc()`, `min()`, `max()`, `clamp()`,
-  `font-size`, custom properties and `style` attributes). 1cqw / 1cqi is 1% of the content-box
-  width of the nearest ancestor container with `container-type: inline-size | size`; 1cqh / 1cqb
-  needs the nearest `size` container; `cqmin` / `cqmax` take the smaller / larger of the two.
+  `font-size`, custom properties and `style` attributes). Physical units (`cqw`, `cqh`) and logical units
+  (`cqi`, `cqb`) each use the nearest container supporting their axis. `cqmin` and `cqmax`
+  use the smaller and larger logical values. Both size container types establish independent
+  formatting contexts. Vertical block containers and flow roots stack content in columns.
   Each axis falls back to the viewport (`svw` / `svh`, which the engine does not distinguish from
   `vw` / `vh`) when no container is eligible for it or its size is not recorded (the first pass).
   An element never resolves the units against itself, a pseudo-element's nearest container may be
@@ -1920,8 +1924,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   prophoto-rgb, rec2020 (pure 2.4 gamma, as CSS Color 4 now says), xyz (= xyz-d65) and xyz-d50.
   Out-of-gamut colours are mapped into sRGB with the CSS gamut mapping algorithm (Color 4 §13.2,
   OKLCH chroma reduction with clipping, lightness >= 1 white and <= 0 black). The system colours
-  (`Canvas`, `ButtonBorder`, ... and the deprecated aliases such as `ThreeDShadow`) are fixed
-  light-scheme values; `color-scheme` does not change them (there is no platform theme).
+  (`Canvas`, `ButtonBorder`, ... and the deprecated aliases such as `ThreeDShadow`) use fixed
+  light and dark palettes selected by the used scheme, independent of OS settings.
   `color-scheme: normal | [light | dark]+ && only?` (inherited; `normal` is the initial value) is
   parsed and computed, and `light-dark(<color>, <color>)` (CSS Color Adjust 1 §2.2) picks its
   first colour when the element's used scheme is light and its second when it is dark. The
@@ -1951,11 +1955,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (WPT `relative-currentcolor-*`); in `box-shadow`, `text-shadow`, gradient stops, `filter:
   drop-shadow()`, `scrollbar-color`, `column-rule-color`, `text-decoration-color` and
   `text-emphasis-color` it resolves against the element's `color` once, and inheriting those
-  copies the resolved value. **Not supported (invalid):** `currentcolor` inside `color-mix()` (the
-  colour value cannot defer it, except as a `light-dark()` arm) or as the origin of a nested
-  relative colour, mixing the numeric hue channel with angles in addition (angle-only
-  calculations accept deg, grad, rad and turn), the legacy comma syntax for the new functions, `color-mix()` in other spaces (xyz,
-  display-p3, ...), `calc()` outside relative colours inside them, ICC profiles of images.
+  copies the resolved value. `color-mix()` accepts every predefined `color()` space as well as
+  the polar and Lab families. System colours and `currentcolor` also work in nested mixes
+  and nested relative origins, with the same 256-token limit. The modern functions reject
+  legacy comma syntax. Adding a numeric hue channel to an angle is invalid.
+  ICC profiles in images are outside CSS colour parsing.
 - `paint-order` controls the fill and stroke order on HTML text and SVG image shapes.
   SVG shapes inherit the order. The markers keyword is accepted, with no marker drawing.
 - `box-shadow` (`none | <shadow>#`: offsets, optional blur and spread, `inset`, colour defaulting to

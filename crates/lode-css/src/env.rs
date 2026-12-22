@@ -33,6 +33,8 @@ use crate::tokenizer::Token;
 /// (see the module documentation). Negative or non-finite values count as 0.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct Environment {
+    /// Whether this document was parsed with scripting enabled. Read by media queries only.
+    pub scripting: bool,
     pub safe_area_inset_top: f32,
     pub safe_area_inset_right: f32,
     pub safe_area_inset_bottom: f32,
@@ -52,6 +54,7 @@ impl Environment {
     /// This environment with every inset finite and not negative.
     pub(crate) fn sane(self) -> Environment {
         Environment {
+            scripting: self.scripting,
             safe_area_inset_top: sane_px(self.safe_area_inset_top),
             safe_area_inset_right: sane_px(self.safe_area_inset_right),
             safe_area_inset_bottom: sane_px(self.safe_area_inset_bottom),

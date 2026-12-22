@@ -308,7 +308,7 @@ fn eligible(
     .all(|k| **k == SizeKeyword::None);
     // An anonymous block keeps the inherited default style, whose `display` is `inline`.
     let plain = matches!(b.kind, BoxKind::Block | BoxKind::AnonymousBlock)
-        && (s.display == Display::Block
+        && (matches!(s.display, Display::Block | Display::FlowRoot)
             || b.kind == BoxKind::AnonymousBlock && s.display == Display::Inline)
         && (s.writing_mode == mode || s.writing_mode == WritingMode::HorizontalTb)
         && s.direction == Direction::Ltr
@@ -321,8 +321,6 @@ fn eligible(
         && s.perspective.is_none()
         && s.will_change.is_empty()
         && s.content_visibility == ContentVisibility::Visible
-        && s.container_type == ContainerType::Normal
-        && crate::block::size_containment(s) == (false, false)
         && !s.is_multicol()
         && s.aspect_ratio.is_none()
         && no_keywords

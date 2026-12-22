@@ -33,6 +33,7 @@ struct Container {
     depth: usize,
     node: NodeId,
     ty: ContainerType,
+    vertical: bool,
     names: Vec<Arc<str>>,
     font_size: f32,
 }
@@ -43,6 +44,7 @@ pub(crate) fn changed(old: Option<&ComputedStyle>, new: &ComputedStyle) -> bool 
     match old {
         Some(old) if is(old) && is(new) => {
             old.container_type != new.container_type
+                || old.writing_mode != new.writing_mode
                 || old.container_name != new.container_name
                 || old.font_size != new.font_size
         }
@@ -57,6 +59,8 @@ pub(crate) fn changed(old: Option<&ComputedStyle>, new: &ComputedStyle) -> bool 
 pub(crate) struct CqUnits {
     pub(crate) w: f32,
     pub(crate) h: f32,
+    pub(crate) i: f32,
+    pub(crate) b: f32,
 }
 
 pub(crate) struct CqState<'a> {
@@ -115,39 +119,39 @@ impl<'a> CqState<'a> {
             depth,
             node,
             ty: style.container_type,
+            vertical: style.writing_mode.is_vertical(),
             names: style.container_name.clone(),
             font_size: style.font_size,
         });
         self.cache.clear();
     }
 
-    /// What `cqw`, `cqh`, `cqi`, `cqb`, `cqmin` and `cqmax` resolve against for the current
-    /// element (CSS Containment 3 §6): per axis the nearest ancestor container that is
-    /// eligible for it (`inline-size` or `size` for the width, `size` for the height) and has a
-    /// recorded size from the previous pass, else the viewport (the small viewport unit; the
-    /// engine has no dynamic toolbars, so `svw`/`svh` are `vw`/`vh`). At most
-    /// [`MAX_CONTAINER_SCAN`] containers are searched.
+    /// The nearest eligible container per physical and logical axis. An eligible
+    /// but unmeasured box falls back to the viewport until the next layout pass.
     pub(crate) fn units(&self, vp: Viewport) -> CqUnits {
-        let mut u = CqUnits {
-            w: vp.width,
-            h: vp.height,
-        };
-        if !self.enabled || self.stack.is_empty() {
-            return u;
-        }
-        // Every container on the stack is `inline-size` or `size`, so the nearest one is
-        // eligible for the width; the height needs the nearest `size` container.
         let scan = || self.stack.iter().rev().take(MAX_CONTAINER_SCAN);
-        if let Some((w, _)) = scan().next().and_then(|c| self.sizes.get(c.node)) {
-            u.w = w;
+        let dim = |c: &Container, height: bool| {
+            self.sizes
+                .get(c.node)
+                .map(|(w, h)| if height { h } else { w })
+        };
+        let physical = |height| {
+            scan()
+                .find(|c| c.ty == ContainerType::Size || c.vertical == height)
+                .and_then(|c| dim(c, height))
+        };
+        CqUnits {
+            w: physical(false).unwrap_or(vp.width),
+            h: physical(true).unwrap_or(vp.height),
+            i: scan()
+                .next()
+                .and_then(|c| dim(c, c.vertical))
+                .unwrap_or(vp.width),
+            b: scan()
+                .find(|c| c.ty == ContainerType::Size)
+                .and_then(|c| dim(c, !c.vertical))
+                .unwrap_or(vp.height),
         }
-        if let Some((_, h)) = scan()
-            .find(|c| c.ty == ContainerType::Size)
-            .and_then(|c| self.sizes.get(c.node))
-        {
-            u.h = h;
-        }
-        u
     }
 
     /// Removes the rules from `matched` whose enclosing `@container` conditions are false for
@@ -211,23 +215,21 @@ impl<'a> CqState<'a> {
             return false;
         }
         self.budget -= 1;
-        let found = self
-            .stack
-            .iter()
-            .rev()
-            .take(MAX_CONTAINER_SCAN)
-            .find(|c| q.name.as_ref().is_none_or(|n| c.names.contains(n)));
+        let found = self.stack.iter().rev().take(MAX_CONTAINER_SCAN).find(|c| {
+            (c.ty == ContainerType::Size || q.inline_only[usize::from(c.vertical)])
+                && q.name.as_ref().is_none_or(|n| c.names.contains(n))
+        });
         let Some(c) = found else {
             return false;
         };
         let Some((w, h)) = self.sizes.get(c.node) else {
             return false;
         };
-        // `inline-size` contains the inline axis only (horizontal writing mode: the width).
         q.matches(ContainerEnv {
             environment: self.environment,
-            width: Some(w),
-            height: (c.ty == ContainerType::Size).then_some(h),
+            vertical: c.vertical,
+            width: (c.ty == ContainerType::Size || !c.vertical).then_some(w),
+            height: (c.ty == ContainerType::Size || c.vertical).then_some(h),
             font_size: c.font_size,
             root_font_size,
             viewport: vp,

@@ -405,3 +405,44 @@ fn supports_reports_both() {
         );
     }
 }
+
+#[test]
+fn scheme_and_currentcolor_are_local_to_each_mixing_element() {
+    let (parent, child, errors) = compute(
+        "p {color: red; background-color:color-mix(in srgb, currentcolor, canvas)} span {color:blue; color-scheme: dark; background-color:inherit}",
+    );
+    assert_eq!(errors, 0);
+    assert_eq!(parent.background_color, Color::rgb(255, 128, 128));
+    assert_eq!(child.background_color, Color::rgb(9, 9, 137));
+    let dark = p_style("color-scheme:dark; color:WindowText; background: Window");
+    assert_eq!(dark.color, Color::rgb(255, 255, 255));
+    assert_eq!(dark.background_color, Color::rgb(18, 18, 18));
+    let nested = p_style("color:red; background:rgb(from rgb(from currentcolor b g r) r g b)");
+    assert_eq!(nested.background_color, Color::rgb(0, 0, 255));
+    assert_eq!(
+        p_style("background:red; background:color-mix(in srgb,currentcolor,light-dark(red,bogus))")
+            .background_color,
+        Color::rgb(255, 0, 0)
+    );
+}
+
+#[test]
+fn mix_in_predefined_spaces_converts_both_operands() {
+    for space in [
+        "xyz",
+        "xyz-d65",
+        "xyz-d50",
+        "display-p3",
+        "display-p3-linear",
+        "prophoto-rgb",
+        "rec2020",
+        "a98-rgb",
+    ] {
+        let c = p_style(&format!(
+            "color: #246; background-color: color-mix(in {space}, CurrentColor 30%, #246)"
+        ));
+        assert_eq!(c.background_color, Color::rgb(34, 68, 102), "{space}");
+    }
+    let c = p_style("color:color-mix(in xyz, black, white)").color;
+    assert_eq!(c, Color::rgb(188, 188, 188));
+}

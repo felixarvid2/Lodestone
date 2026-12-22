@@ -841,12 +841,13 @@ pub(crate) fn size_containment(style: &ComputedStyle) -> (bool, bool) {
 /// part in layout (see [`Flow`]: the root, `inline-block`, flex items, out-of-flow boxes, floats,
 /// table cells) or its `display` (flex and table containers). `transform` and `filter` make a
 /// stacking context and a containing block but not a BFC, so margins still collapse through
-/// them. `contain` does not exist yet.
+/// them. Size query containers and layout containment establish independent contexts.
 fn establishes_bfc(style: &ComputedStyle) -> bool {
     let scrolls = |o| !matches!(o, Overflow::Visible | Overflow::Clip);
     matches!(style.display, Display::FlowRoot | Display::FlowRootListItem)
         || style.float != Float::None
         || style.has_layout_containment()
+        || style.container_type != lode_css::ContainerType::Normal
         || style.content_visibility != lode_css::ContentVisibility::Visible
         || scrolls(style.overflow_x)
         || scrolls(style.overflow_y)

@@ -365,6 +365,8 @@ fn lin_lengths(l: &Lin) -> Vec<Length> {
         (l.ex, Length::Ex(f(l.ex))),
         (l.cqw, Length::Cqw(f(l.cqw))),
         (l.cqh, Length::Cqh(f(l.cqh))),
+        (l.cqi, Length::Cqi(f(l.cqi))),
+        (l.cqb, Length::Cqb(f(l.cqb))),
         (l.cqmin, Length::Cqmin(f(l.cqmin))),
         (l.cqmax, Length::Cqmax(f(l.cqmax))),
     ]

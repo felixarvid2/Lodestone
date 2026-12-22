@@ -4024,6 +4024,11 @@ impl FrameDoc {
                 && sandbox.allows_scripts()
                 && cx.scripted < crate::frame_script::MAX_SCRIPTED_FRAMES
         });
+        // Reflect the existing frame policy in CSS without granting any permissions.
+        let environment = lode_css::Environment {
+            scripting: script_net.is_some(),
+            ..env.environment
+        };
         let mut parsed_scripts = Vec::new();
         let mut document = match script_net {
             Some(_) => {
@@ -4092,7 +4097,7 @@ impl FrameDoc {
             .with_fullscreen(!sandbox.fullscreen_blocked)
         });
         if let Some(script) = script.as_mut() {
-            script.set_environment(env.environment);
+            script.set_environment(environment);
             sheet_state.borrow_mut().cache.events.enable();
         }
         let blobs = script
@@ -4157,7 +4162,7 @@ impl FrameDoc {
             &origin_url,
             &base,
             env.allow_file,
-            (viewport, env.environment),
+            (viewport, environment),
             (Some(image_net), referrer_policy),
             None,
         );
@@ -4198,7 +4203,7 @@ impl FrameDoc {
             &document,
             &sheets,
             &mut fonts,
-            (viewport, env.environment, size),
+            (viewport, environment, size),
             (&mut layout_cache, &images.by_node),
             (&mut transitions, cx.now, lode_css::StyledDocument::new(0)),
         );
@@ -4246,7 +4251,7 @@ impl FrameDoc {
             layout_cache,
             size,
             dpr: env.dpr,
-            environment: env.environment,
+            environment,
             scroll_x: 0.0,
             scroll_y: 0.0,
             has_viewport_effects: false,
@@ -4406,12 +4411,16 @@ impl FrameDoc {
             .as_ref()
             .map(crate::frame_script::FrameScript::observed_csp);
         let csp = Arc::clone(self.in_force.update(observed, &self.document));
+        let environment = lode_css::Environment {
+            scripting: self.environment.scripting,
+            ..cx.env.environment
+        };
         let resized =
-            size != self.size || self.dpr != cx.env.dpr || self.environment != cx.env.environment;
+            size != self.size || self.dpr != cx.env.dpr || self.environment != environment;
         if resized {
             self.size = size;
             self.dpr = cx.env.dpr;
-            self.environment = cx.env.environment;
+            self.environment = environment;
             self.images.reselect(
                 &self.document,
                 viewport_of(size, self.dpr),

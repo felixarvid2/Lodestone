@@ -1477,3 +1477,32 @@ fn markers_follow_vertical_inline_axis_and_clamps_count_columns() {
         assert_eq!(&*lines[1].fragments.last().unwrap().text, "…");
     }
 }
+
+#[test]
+fn vertical_flow_roots_and_query_containers_stack_in_columns() {
+    use lode_css::{ContainerType, Display};
+    for (display, ty) in [
+        (Display::FlowRoot, ContainerType::Normal),
+        (Display::Block, ContainerType::InlineSize),
+        (Display::Block, ContainerType::Size),
+    ] {
+        let mode = WritingMode::VerticalRl;
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            vertical(mode, |s| {
+                s.display = display;
+                s.container_type = ty;
+                s.width = LPA::Px(300.);
+                s.height = LPA::Px(200.);
+            }),
+        );
+        let a = d.el(c, "div", child(mode, |s| s.width = LPA::Px(50.)));
+        let b = d.el(c, "div", child(mode, |s| s.width = LPA::Px(30.)));
+        let t = d.layout();
+        assert_rect(&t, a, 250., 0., 50., 200.);
+        assert_rect(&t, b, 220., 0., 30., 200.);
+    }
+}

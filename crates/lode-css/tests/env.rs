@@ -41,6 +41,7 @@ fn env_all() -> Environment {
         safe_area_max_inset_right: 22.0,
         safe_area_max_inset_bottom: 23.0,
         safe_area_max_inset_left: 24.0,
+        scripting: false,
     }
 }
 
