@@ -6057,15 +6057,15 @@ fn justify_items_and_self() {
     assert_eq!((s.justify_items, s.justify_self), (Center, Some(End)));
     let s = one("justify-items: normal; justify-self: auto");
     assert_eq!((s.justify_items, s.justify_self), (Stretch, None));
-    for bad in [
-        "baseline",
-        "first baseline",
-        "last baseline",
-        "legacy",
-        "left",
-        "self-start",
-        "foo",
+    for (keyword, expected) in [
+        ("baseline", Baseline),
+        ("first baseline", Baseline),
+        ("last baseline", LastBaseline),
     ] {
+        let s = one(&format!("justify-items: {keyword}; justify-self: {keyword}"));
+        assert_eq!((s.justify_items, s.justify_self), (expected, Some(expected)));
+    }
+    for bad in ["legacy", "left", "self-start", "foo"] {
         let s = one(&format!("justify-items: {bad}; justify-self: {bad}"));
         assert_eq!((s.justify_items, s.justify_self), (Stretch, None), "{bad}");
     }
