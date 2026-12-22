@@ -259,9 +259,9 @@ fn the_engine_sets_the_script_limits_of_its_pages() {
             task_deadline: Duration::from_secs(5),
             load_time: Duration::from_secs(30),
             scripts: 1000,
-            script_bytes: 8 << 20,
-            source_bytes: 4 << 20,
-            fetches: 512,
+            script_bytes: 24 << 20,
+            source_bytes: 16 << 20,
+            fetches: 1024,
         }
     );
 }

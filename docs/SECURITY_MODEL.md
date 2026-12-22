@@ -1240,6 +1240,11 @@ only from a `file:` document with file access enabled, an `http:` sheet on an `h
 request, and the embedder's `ResourcePolicy` sees every sheet and every redirect hop of one before it is requested.
 Media lists are bound by the `@media` caps (64 queries, 4096 tokens), over which the gate never matches.
 
+`<link rel=preload as=style>` fetches (with scripting on, at most 64 per document,
+`sheet_events::MAX_STYLE_PRELOADS`) go through the same loader: the same CSP, mixed content, resource policy, CORS,
+MIME type, size and page caps as a `<link rel=stylesheet>`. A preloaded sheet applies nothing. The `load` and `error`
+events of links and styles tell a page only whether a sheet loaded, as in other browsers.
+
 The redirect limit (M3.3) and the time limits (M3.4, in `HttpFetcher` and the driver) are
 enforced in `lode-net`. The image limits are enforced since M3.7 part 1 (next section), and the
 subresource totals (1024 URLs, 128 MiB) apply to images and, separately, to stylesheets (256 sheets, 128 MiB). The concurrency limits wait
@@ -3312,12 +3317,13 @@ these facts:
     "Script bounds") are the defaults of `EngineConfig::script_limits` (`ScriptLimits`), which
     an embedder can raise or lower; frames share the page's values. The single-process shell
     uses the defaults. The sandboxed renderer (D12), a process the browser can stop, uses
-    `ScriptLimits::renderer()`: 5 s per task, 30 s of script time per load, 4 MiB per script,
-    8 MiB of script per page and 512 classic script fetches, with the same 1000 scripts. Sites
-    written for faster engines can need several seconds in one task under Boa and ship bundles
-    over 1 MiB (7 of the 9 live-corpus sites stopped by the defaults finish within these). A
-    4 MiB script peaks at about 650 MB and 3.3 s in a release build, so a page can hold the
-    renderer's memory at a few GB at worst; that process has no memory cap of its own yet.
+    `ScriptLimits::renderer()`: 5 s per task, 30 s of script time per load, 16 MiB per script,
+    24 MiB of script per page and 1024 classic script fetches, with the same 1000 scripts. Sites
+    written for faster engines can need several seconds in one task under Boa and ship large
+    bundles: 6.9 MB on Dropbox's sign-in page (2.8 s and 450 MB to parse and start in a release
+    build) and 13.6 MB on Discord's (5.8 s and 900 MB). Parsing is not interruptible, so the 5 s
+    count from its end. Denser code takes more memory (about 650 MB for 4 MiB), so a hostile page
+    can reach the renderer's 2 GiB of address space: that ends the renderer, not the browser.
     Worker sources keep the 1 MiB cap in both.
   - Per script: the `lode-js` limits (1 MiB source unless `ScriptLimits::source_bytes` says
     otherwise, nesting 128, 1 000 000 loop iterations, recursion
