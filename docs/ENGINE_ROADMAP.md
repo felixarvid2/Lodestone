@@ -2469,16 +2469,29 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   lays out as `auto`.
 - `white-space-collapse: collapse | preserve | preserve-breaks | preserve-spaces | break-spaces`
   (CSS Text 4 §4.1, inherited) and the `white-space` shorthand's Text 4 syntax `normal | pre |
-  pre-wrap | pre-line | <'white-space-collapse'> || <'text-wrap-mode'>`: **Implemented**. The
-  longhands are what the cascade stores and layout reads (`ComputedStyle::white_space_collapse`,
-  `text_wrap_mode`); the shorthand sets both (`normal` = collapse + wrap, `pre` = preserve +
-  nowrap, `pre-wrap` = preserve + wrap, `pre-line` = preserve-breaks + wrap, `nowrap` = collapse +
-  nowrap, `break-spaces` = break-spaces + wrap) in declaration order, and the parts may come in
-  either order (`nowrap preserve`). `preserve-spaces` keeps spaces and tabs and turns each line
-  feed into a preserved space (preserved spaces hang at the end of a wrapped line, as with
-  `preserve`). `pre`, `pre-wrap`, `pre-line` and `normal` cannot be combined with another keyword;
-  a repeated or unknown keyword makes the declaration invalid. `white-space-trim` is not
-  supported.
+  pre-wrap | pre-line | <'white-space-collapse'> || <'text-wrap-mode'> || <'white-space-trim'>`:
+  **Implemented**. The longhands are what the cascade stores and layout reads
+  (`ComputedStyle::white_space_collapse`, `text_wrap_mode`, `white_space_trim`); the shorthand
+  sets them (`normal` = collapse + wrap, `pre` = preserve + nowrap, `pre-wrap` = preserve + wrap,
+  `pre-line` = preserve-breaks + wrap, `nowrap` = collapse + nowrap, `break-spaces` =
+  break-spaces + wrap, `none` = trim none) in declaration order, and the parts may come in any
+  order (`nowrap preserve discard-before`). `preserve-spaces` keeps spaces and tabs and turns each
+  line feed into a preserved space (preserved spaces hang at the end of a wrapped line, as with
+  `preserve`). `pre`, `pre-wrap`, `pre-line` and `normal` cannot be combined with another
+  keyword; a repeated or unknown keyword makes the declaration invalid.
+- `white-space-trim: none | discard-before || discard-after || discard-inner` (CSS Text 4
+  §4.2): **Implemented**. Not inherited; parses, computes, serializes in canonical keyword order
+  and is set and reset by the `white-space` shorthand. `discard-before` and `discard-after`
+  discard collapsible white space immediately before the start and after the end of an inline
+  element or an inline-block block container (across empty inline boxes and enclosing inline
+  edges; not preserved white space, not inline-flex, replaced boxes or across atomics).
+  `discard-inner` discards all white space at the start and end of an inline element (also
+  preserved white space and segment breaks) and, for a block container, white space up to and
+  including the last segment break before the first content and from the first segment break
+  after the last content. Trimming happens before Phase I collapsing, in line layout and in
+  intrinsic widths (which removes the wrap opportunity at a discarded space); trimming whitespace
+  around block-level boxes (done by Phase I at line ends) and across block containers inside a
+  block-in-inline are not implemented.
 - `line-clamp: none | <integer>` and `-webkit-line-clamp` (CSS Overflow 4 §3, legacy): **Implemented**
   (partial). A block container (`block`, `flow-root`, `list-item`, `inline-block`) shows at most N
   lines, counted over its own lines and those of its in-flow block-level descendants in document

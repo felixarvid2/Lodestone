@@ -37,7 +37,7 @@ use crate::{
     TextDecorationLine, TextDecorationStyle, TextJustify, TextOrientation, TextOverflow,
     TextOverflowSide, TextSpacingTrim, TextTransform, TextTransformExtra, TextWrapMode,
     TextWrapStyle, UnicodeBidi, UserSelect, VerticalAlign, Visibility, WhiteSpace,
-    WhiteSpaceCollapse, WordBreak, WritingMode,
+    WhiteSpaceCollapse, WhiteSpaceTrim, WordBreak, WritingMode,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -111,6 +111,7 @@ pub(crate) enum Prop {
     TextAutospace,
     TextSpacingTrim,
     WhiteSpaceCollapse,
+    WhiteSpaceTrim,
     TextWrapMode,
     TextWrapStyle,
     TextBoxTrim,
@@ -408,6 +409,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::TextAutospace,
     Prop::TextSpacingTrim,
     Prop::WhiteSpaceCollapse,
+    Prop::WhiteSpaceTrim,
     Prop::TextWrapMode,
     Prop::TextWrapStyle,
     Prop::TextBoxTrim,
@@ -1072,6 +1074,7 @@ pub(crate) enum Value {
     WritingMode(WritingMode),
     TextOrientation(TextOrientation),
     WhiteSpaceCollapse(WhiteSpaceCollapse),
+    WhiteSpaceTrim(WhiteSpaceTrim),
     TextWrapMode(TextWrapMode),
     TextWrapStyle(TextWrapStyle),
     TextBoxTrim(crate::TextBoxTrim),
@@ -2129,6 +2132,43 @@ fn white_space_collapse(tok: &Token) -> Option<WhiteSpaceCollapse> {
     }
 }
 
+/// One keyword of `white-space-trim`: `discard-before`, `discard-after` or `discard-inner`.
+fn white_space_trim_keyword(tok: &Token) -> Option<WhiteSpaceTrim> {
+    let mut t = WhiteSpaceTrim::NONE;
+    match kw(tok)?.as_str() {
+        "discard-before" => t.discard_before = true,
+        "discard-after" => t.discard_after = true,
+        "discard-inner" => t.discard_inner = true,
+        _ => return None,
+    }
+    Some(t)
+}
+
+/// `white-space-trim`: `none | discard-before || discard-after || discard-inner`: `none`
+/// alone, otherwise 1 to 3 distinct discard keywords in any order (CSS Text 4 §4.2).
+fn parse_white_space_trim(toks: &[Token]) -> Option<WhiteSpaceTrim> {
+    if toks.is_empty() || toks.len() > 3 {
+        return None;
+    }
+    if toks.len() == 1 && kw(&toks[0]).as_deref() == Some("none") {
+        return Some(WhiteSpaceTrim::NONE);
+    }
+    let mut out = WhiteSpaceTrim::NONE;
+    for t in toks {
+        let k = white_space_trim_keyword(t)?;
+        if (k.discard_before && out.discard_before)
+            || (k.discard_after && out.discard_after)
+            || (k.discard_inner && out.discard_inner)
+        {
+            return None;
+        }
+        out.discard_before |= k.discard_before;
+        out.discard_after |= k.discard_after;
+        out.discard_inner |= k.discard_inner;
+    }
+    Some(out)
+}
+
 fn wrap_mode(tok: &Token) -> Option<TextWrapMode> {
     match kw(tok)?.as_str() {
         "wrap" => Some(TextWrapMode::Wrap),
@@ -2434,8 +2474,13 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "unicode-bidi" => vec![Prop::UnicodeBidi],
         "writing-mode" => vec![Prop::WritingMode],
         "text-orientation" => vec![Prop::TextOrientation],
-        "white-space" => vec![Prop::WhiteSpaceCollapse, Prop::TextWrapMode],
+        "white-space" => vec![
+            Prop::WhiteSpaceCollapse,
+            Prop::TextWrapMode,
+            Prop::WhiteSpaceTrim,
+        ],
         "white-space-collapse" => vec![Prop::WhiteSpaceCollapse],
+        "white-space-trim" => vec![Prop::WhiteSpaceTrim],
         "text-wrap" => vec![Prop::TextWrapMode, Prop::TextWrapStyle],
         "text-wrap-mode" => vec![Prop::TextWrapMode],
         "text-wrap-style" => vec![Prop::TextWrapStyle],
@@ -6145,8 +6190,8 @@ fn parse_specified(
             spec(out, Prop::RubyAlign, Value::RubyAlign(a));
         }
         "white-space" => {
-            // `normal | pre | pre-wrap | pre-line | <'white-space-collapse'> || <'text-wrap-mode'>`;
-            // an omitted part is its initial value.
+            // `normal | pre | pre-wrap | pre-line | <'white-space-collapse'> ||
+            // <'text-wrap-mode'> || <'white-space-trim'>`; an omitted part is its initial value.
             let legacy = |t: &Token| match kw(t)?.as_str() {
                 "normal" => Some(WhiteSpace::Normal),
                 "pre" => Some(WhiteSpace::Pre),
@@ -6154,13 +6199,14 @@ fn parse_specified(
                 "pre-line" => Some(WhiteSpace::PreLine),
                 _ => None,
             };
-            let (collapse, mode) = if let [t] = toks
+            let (collapse, mode, trim) = if let [t] = toks
                 && let Some(w) = legacy(t)
             {
-                (w.collapse(), w.wrap_mode())
+                (w.collapse(), w.wrap_mode(), WhiteSpaceTrim::NONE)
             } else {
-                let (mut collapse, mut mode) = (None, None);
-                if toks.is_empty() || toks.len() > 2 {
+                let (mut collapse, mut mode, mut trim) = (None, None, WhiteSpaceTrim::NONE);
+                let mut none = false;
+                if toks.is_empty() || toks.len() > 5 {
                     return None;
                 }
                 for t in toks {
@@ -6168,13 +6214,35 @@ fn parse_specified(
                         if mode.replace(m).is_some() {
                             return None;
                         }
-                    } else if collapse.replace(white_space_collapse(t)?).is_some() {
-                        return None;
+                    } else if let Some(c) = white_space_collapse(t) {
+                        if collapse.replace(c).is_some() {
+                            return None;
+                        }
+                    } else if kw(t).as_deref() == Some("none") {
+                        if none {
+                            return None;
+                        }
+                        none = true;
+                    } else {
+                        let k = white_space_trim_keyword(t)?;
+                        if (k.discard_before && trim.discard_before)
+                            || (k.discard_after && trim.discard_after)
+                            || (k.discard_inner && trim.discard_inner)
+                        {
+                            return None;
+                        }
+                        trim.discard_before |= k.discard_before;
+                        trim.discard_after |= k.discard_after;
+                        trim.discard_inner |= k.discard_inner;
                     }
+                }
+                if none && (trim.discard_before || trim.discard_after || trim.discard_inner) {
+                    return None;
                 }
                 (
                     collapse.unwrap_or(WhiteSpaceCollapse::Collapse),
                     mode.unwrap_or(TextWrapMode::Wrap),
+                    trim,
                 )
             };
             spec(
@@ -6183,11 +6251,17 @@ fn parse_specified(
                 Value::WhiteSpaceCollapse(collapse),
             );
             spec(out, Prop::TextWrapMode, Value::TextWrapMode(mode));
+            spec(out, Prop::WhiteSpaceTrim, Value::WhiteSpaceTrim(trim));
         }
         "white-space-collapse" => spec(
             out,
             Prop::WhiteSpaceCollapse,
             Value::WhiteSpaceCollapse(white_space_collapse(one()?)?),
+        ),
+        "white-space-trim" => spec(
+            out,
+            Prop::WhiteSpaceTrim,
+            Value::WhiteSpaceTrim(parse_white_space_trim(toks)?),
         ),
         "text-wrap-mode" => spec(
             out,

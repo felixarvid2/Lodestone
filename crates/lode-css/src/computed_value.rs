@@ -110,7 +110,7 @@ use crate::{
     TabSize, TextAlign, TextAutospace, TextCombineUpright, TextDecorationSkipInk,
     TextDecorationStyle, TextJustify, TextOrientation, TextOverflow, TextOverflowSide,
     TextSpacingTrim, TextTransform, TransformFunction, TransformOrigin, UnicodeBidi, UserSelect,
-    VerticalAlign, Visibility, WhiteSpaceCollapse, WordBreak, WritingMode,
+    VerticalAlign, Visibility, WhiteSpaceCollapse, WhiteSpaceTrim, WordBreak, WritingMode,
 };
 
 /// The used values of a box (CSSOM §6.5: `width`, `height`, the margins, the paddings and the
@@ -175,6 +175,26 @@ pub fn color(c: Color) -> String {
         .find(|v| (v * 255.0).round() as i64 == i64::from(c.a))
         .unwrap_or(a);
     format!("rgba({}, {}, {}, {})", c.r, c.g, c.b, number(alpha))
+}
+
+/// `white-space-trim`: the keywords in canonical order (`discard-before`, `discard-after`,
+/// `discard-inner`) or `none`.
+pub(crate) fn white_space_trim_text(t: WhiteSpaceTrim) -> String {
+    let mut parts = Vec::new();
+    if t.discard_before {
+        parts.push("discard-before");
+    }
+    if t.discard_after {
+        parts.push("discard-after");
+    }
+    if t.discard_inner {
+        parts.push("discard-inner");
+    }
+    if parts.is_empty() {
+        "none".into()
+    } else {
+        parts.join(" ")
+    }
 }
 
 fn calc_text(c: &crate::Calc) -> String {
@@ -2080,6 +2100,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("white-space-trim", |s, _| {
+        white_space_trim_text(s.white_space_trim)
+    }),
     ("widows", |s, _| s.widows.to_string()),
     ("width", |s, u| match u {
         Some(u) => px(u.width),
@@ -2457,6 +2480,7 @@ mod tests {
             ("text-box-edge", "auto"),
             ("text-box-trim", "none"),
             ("text-wrap-style", "auto"),
+            ("white-space-trim", "none"),
             ("display", "inline"),
             ("position", "static"),
             ("visibility", "visible"),

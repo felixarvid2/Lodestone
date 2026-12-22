@@ -54,7 +54,7 @@ use std::ops::Range;
 
 use lode_css::{
     ComputedStyle, FontVariantCaps, Hyphens, LineBreak, OverflowWrap, TextTransform,
-    TextTransformExtra, WhiteSpaceCollapse, WordBreak,
+    TextTransformExtra, WhiteSpaceCollapse, WhiteSpaceTrim, WordBreak,
 };
 use lode_dom::{Document, NodeData};
 
@@ -348,6 +348,8 @@ struct Builder {
     /// The first line ends before the next thing that is pushed (unless that is a forced break,
     /// which ends the paragraph anyway).
     split_pending: bool,
+    /// Source byte ranges discarded by `white-space-trim`, by item (empty when none).
+    skip: Vec<Vec<(usize, usize)>>,
 }
 
 impl Builder {
@@ -644,6 +646,8 @@ impl Builder {
                     && !t.extra.full_size_kana
                     && self.caps == FontVariantCaps::Normal
                     && !self.track;
+                let ranges = self.skip.get(real).cloned().unwrap_or_default();
+                let mut si = ranges.partition_point(|r| r.1 <= base);
                 let mut bi = 0;
                 while let Some(c) = text.get(bi..).and_then(|r| r.chars().next()) {
                     if plain && c.is_ascii_graphic() {
@@ -658,6 +662,13 @@ impl Builder {
                     }
                     let (from, to) = (base + bi, base + bi + c.len_utf8());
                     bi += c.len_utf8();
+                    while si < ranges.len() && ranges[si].1 <= from {
+                        si += 1;
+                    }
+                    if ranges.get(si).is_some_and(|&(s, e)| from >= s && to <= e) {
+                        self.note(real, from, to);
+                        continue;
+                    }
                     if c == '\n' && ws == WhiteSpaceCollapse::PreserveBreaks {
                         self.trim_collapsible_space();
                         self.forced_break();
@@ -680,8 +691,17 @@ impl Builder {
             | WhiteSpaceCollapse::PreserveSpaces
             | WhiteSpaceCollapse::BreakSpaces => {
                 let wrap = style.wraps();
+                let ranges = self.skip.get(real).cloned().unwrap_or_default();
+                let mut si = ranges.partition_point(|r| r.1 <= base);
                 for (bi, c) in text.char_indices() {
                     let (from, to) = (base + bi, base + bi + c.len_utf8());
+                    while si < ranges.len() && ranges[si].1 <= from {
+                        si += 1;
+                    }
+                    if ranges.get(si).is_some_and(|&(s, e)| from >= s && to <= e) {
+                        self.note(real, from, to);
+                        continue;
+                    }
                     match c {
                         // `preserve-spaces`: a segment break is a preserved space.
                         '\n' if ws == WhiteSpaceCollapse::PreserveSpaces => {
@@ -706,18 +726,349 @@ impl Builder {
     }
 }
 
+/// An open inline element whose `white-space-trim` is not `none`.
+struct TrimFrame {
+    inner: bool,
+    discard_after: bool,
+    open_pos: usize,
+    /// No non-white-space character has been seen inside the element yet.
+    leading: bool,
+}
+
+fn flush_skip(start: &mut Option<usize>, end: usize, out: &mut Vec<(usize, usize)>) {
+    if let Some(a) = start.take()
+        && a < end
+    {
+        out.push((a, end));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn trim_block_content(
+    seen: &mut bool,
+    leading_break: &mut Option<usize>,
+    trailing_break: &mut Option<usize>,
+    out: &mut Vec<(usize, usize)>,
+) {
+    if !*seen {
+        *seen = true;
+        if let Some(end) = leading_break.take()
+            && end > 0
+        {
+            out.push((0, end));
+        }
+    }
+    *trailing_break = None;
+}
+
+/// The source byte ranges discarded by `white-space-trim` (CSS Text 4 §4.2), by item.
+/// `white-space-trim` is applied before Phase I collapsing (the spec): the ranges are found
+/// on the source text and characters in them are skipped as if they were not there.
+fn trim_plan(
+    items: &[InlineItem],
+    doc: &Document,
+    block_trim: WhiteSpaceTrim,
+) -> Vec<Vec<(usize, usize)>> {
+    if block_trim.is_none()
+        && !items.iter().any(|i| match i {
+            InlineItem::Open(o) => o.abs.is_none() && !o.style.white_space_trim.is_none(),
+            InlineItem::Atomic(a) => {
+                a.node.style.display == lode_css::Display::InlineBlock
+                    && a.node.replaced().is_none()
+                    && !a.node.style.white_space_trim.is_none()
+            }
+            _ => false,
+        })
+    {
+        return Vec::new();
+    }
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    // Open elements, in order (markers in the source have no trim).
+    let mut frames: Vec<Option<TrimFrame>> = Vec::new();
+    // Indices into `frames` of elements with `discard-inner` still discarding their start.
+    let mut leading: Vec<usize> = Vec::new();
+    let mut pending_after = false;
+    let mut last_non_ws_end = 0usize;
+    let mut in_tail = false;
+    let mut tail_start = 0usize;
+    let mut skip_start: Option<usize> = None;
+    let mut pos = 0usize;
+    // Block container `discard-inner`.
+    let mut block_seen = false;
+    let mut block_leading_break: Option<usize> = None;
+    let mut block_any_break = false;
+    let mut block_trailing_break: Option<usize> = None;
+    let mut segments: Vec<(usize, usize, usize)> = Vec::new();
+    let clear_leading = |frames: &mut [Option<TrimFrame>], leading: &mut Vec<usize>| {
+        for i in leading.drain(..) {
+            if let Some(Some(f)) = frames.get_mut(i) {
+                f.leading = false;
+            }
+        }
+    };
+    for (index, item) in items.iter().enumerate() {
+        match item {
+            InlineItem::Text {
+                node,
+                style,
+                generated,
+                ..
+            } => {
+                let text: &str = match (generated, doc.data(*node)) {
+                    (Some(g), _) => g,
+                    (None, NodeData::Text(t)) => t,
+                    _ => continue,
+                };
+                let base = pos;
+                let ws = style.white_space_collapse;
+                for (bi, c) in text.char_indices() {
+                    let a = base + bi;
+                    let b = a + c.len_utf8();
+                    let is_ws = is_collapsible_ws(c);
+                    let is_break = c == '\n';
+                    let collapsible = is_ws
+                        && match ws {
+                            WhiteSpaceCollapse::Collapse => true,
+                            WhiteSpaceCollapse::PreserveBreaks => !is_break,
+                            _ => false,
+                        };
+                    if is_ws {
+                        let skip = !leading.is_empty() || (pending_after && collapsible);
+                        if skip {
+                            if skip_start.is_none() {
+                                skip_start = Some(a);
+                            }
+                        } else {
+                            flush_skip(&mut skip_start, a, &mut out);
+                        }
+                        if !collapsible {
+                            pending_after = false;
+                        }
+                        if collapsible {
+                            if !in_tail {
+                                tail_start = a;
+                                in_tail = true;
+                            }
+                        } else {
+                            in_tail = false;
+                        }
+                        if block_trim.discard_inner {
+                            if !block_seen {
+                                if is_break {
+                                    block_leading_break = Some(b);
+                                }
+                            } else if is_break && block_trailing_break.is_none() {
+                                block_trailing_break = Some(a);
+                            }
+                            if is_break {
+                                block_any_break = true;
+                            }
+                        }
+                    } else {
+                        flush_skip(&mut skip_start, a, &mut out);
+                        for i in leading.drain(..) {
+                            if let Some(Some(f)) = frames.get_mut(i) {
+                                f.leading = false;
+                            }
+                        }
+                        pending_after = false;
+                        last_non_ws_end = b;
+                        in_tail = false;
+                        if block_trim.discard_inner {
+                            trim_block_content(
+                                &mut block_seen,
+                                &mut block_leading_break,
+                                &mut block_trailing_break,
+                                &mut out,
+                            );
+                        }
+                    }
+                }
+                pos = base + text.len();
+                if !text.is_empty() {
+                    segments.push((base, pos, index));
+                }
+            }
+            InlineItem::Atomic(a) => {
+                // An inline-block that is a block container (not replaced, not a flex,
+                // grid or table wrapper) takes `discard-before` and `discard-after` at
+                // its outer edges (CSS Text 4 §4.2).
+                let trim = if a.node.style.display == lode_css::Display::InlineBlock
+                    && a.node.replaced().is_none()
+                {
+                    a.node.style.white_space_trim
+                } else {
+                    WhiteSpaceTrim::NONE
+                };
+                if trim.discard_before && in_tail && tail_start < pos {
+                    out.push((tail_start, pos));
+                }
+                flush_skip(&mut skip_start, pos, &mut out);
+                clear_leading(&mut frames, &mut leading);
+                pending_after = trim.discard_after;
+                last_non_ws_end = pos;
+                in_tail = false;
+                if block_trim.discard_inner {
+                    trim_block_content(
+                        &mut block_seen,
+                        &mut block_leading_break,
+                        &mut block_trailing_break,
+                        &mut out,
+                    );
+                }
+            }
+            InlineItem::LineBreak => {
+                flush_skip(&mut skip_start, pos, &mut out);
+                clear_leading(&mut frames, &mut leading);
+                pending_after = false;
+                last_non_ws_end = pos;
+                in_tail = false;
+                if block_trim.discard_inner {
+                    trim_block_content(
+                        &mut block_seen,
+                        &mut block_leading_break,
+                        &mut block_trailing_break,
+                        &mut out,
+                    );
+                }
+            }
+            InlineItem::Open(o) => {
+                if o.abs.is_some() {
+                    // A marker for an out-of-flow box is content at this position.
+                    flush_skip(&mut skip_start, pos, &mut out);
+                    clear_leading(&mut frames, &mut leading);
+                    pending_after = false;
+                    last_non_ws_end = pos;
+                    in_tail = false;
+                    if block_trim.discard_inner {
+                        trim_block_content(
+                            &mut block_seen,
+                            &mut block_leading_break,
+                            &mut block_trailing_break,
+                            &mut out,
+                        );
+                    }
+                    frames.push(None);
+                    continue;
+                }
+                let trim = o.style.white_space_trim;
+                if trim.discard_before && in_tail && tail_start < pos {
+                    out.push((tail_start, pos));
+                }
+                if trim.discard_inner {
+                    frames.push(Some(TrimFrame {
+                        inner: true,
+                        discard_after: trim.discard_after,
+                        open_pos: pos,
+                        leading: true,
+                    }));
+                    leading.push(frames.len() - 1);
+                } else if trim.discard_after {
+                    frames.push(Some(TrimFrame {
+                        inner: false,
+                        discard_after: true,
+                        open_pos: pos,
+                        leading: false,
+                    }));
+                } else {
+                    frames.push(None);
+                }
+            }
+            InlineItem::Close => {
+                let index = frames.len().saturating_sub(1);
+                let Some(Some(f)) = frames.pop() else {
+                    continue;
+                };
+                if f.inner {
+                    if f.leading {
+                        if leading.last() == Some(&index) {
+                            leading.pop();
+                        } else if let Some(i) = leading.iter().position(|&i| i == index) {
+                            leading.remove(i);
+                        }
+                        if f.open_pos < pos {
+                            out.push((f.open_pos, pos));
+                        }
+                    } else if last_non_ws_end < pos {
+                        out.push((last_non_ws_end, pos));
+                    }
+                }
+                if f.discard_after {
+                    pending_after = true;
+                }
+            }
+        }
+    }
+    flush_skip(&mut skip_start, pos, &mut out);
+    if block_trim.discard_inner {
+        if !block_seen {
+            if block_any_break && pos > 0 {
+                out.push((0, pos));
+            }
+        } else if let Some(start) = block_trailing_break
+            && start < pos
+        {
+            out.push((start, pos));
+        }
+    }
+    out.retain(|&(a, b)| a < b);
+    out.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (a, b) in out {
+        match merged.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => merged.push((a, b)),
+        }
+    }
+    let mut skip: Vec<Vec<(usize, usize)>> = vec![Vec::new(); items.len()];
+    let mut k = 0;
+    for (base, end, item) in segments {
+        while k < merged.len() && merged[k].1 <= base {
+            k += 1;
+        }
+        let mut j = k;
+        while j < merged.len() && merged[j].0 < end {
+            let a = merged[j].0.max(base);
+            let b = merged[j].1.min(end);
+            if a < b {
+                skip[item].push((a - base, b - base));
+            }
+            if merged[j].1 <= end {
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        k = j;
+    }
+    skip
+}
+
 /// Applies white-space processing to the items of one inline formatting context.
+#[cfg(test)]
 pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
-    process_with(items, doc, Styling::default())
+    process_with_trim(items, doc, Styling::default(), WhiteSpaceTrim::NONE)
 }
 
 /// [`process`] with first-line styles (see [`Styling`]).
+#[cfg(test)]
 pub(crate) fn process_with(
     items: &[InlineItem],
     doc: &Document,
     styling: Styling,
 ) -> Vec<Paragraph> {
+    process_with_trim(items, doc, styling, WhiteSpaceTrim::NONE)
+}
+
+/// [`process_with`] for the content of a block container with `white-space-trim` `block_trim`.
+pub(crate) fn process_with_trim(
+    items: &[InlineItem],
+    doc: &Document,
+    styling: Styling,
+    block_trim: WhiteSpaceTrim,
+) -> Vec<Paragraph> {
     let _t = crate::timing::scope(crate::timing::Stage::Whitespace);
+    let skip = trim_plan(items, doc, block_trim);
     let mut b = Builder {
         paragraphs: Vec::new(),
         current: Paragraph::default(),
@@ -736,6 +1087,7 @@ pub(crate) fn process_with(
         until: styling.until,
         track: styling.track,
         split_pending: false,
+        skip,
     };
     for (index, item) in items.iter().enumerate() {
         b.reach(index, 0);

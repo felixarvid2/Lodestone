@@ -54,7 +54,8 @@ use crate::{
     TextEmphasisStyle, TextOrientation, TextOverflow, TextShadow, TextSpacingTrim, TextTransform,
     TextTransformExtra, TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle,
     TrackBreadth, TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, UserSelect,
-    VerticalAlign, Viewport, Visibility, WhiteSpaceCollapse, WordBreak, accumulate_decorations,
+    VerticalAlign, Viewport, Visibility, WhiteSpaceCollapse, WhiteSpaceTrim, WordBreak,
+    accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -3107,6 +3108,12 @@ fn compute_element_into(
         Act::Initial => WhiteSpaceCollapse::Collapse,
         Act::Value(Value::WhiteSpaceCollapse(v)) => *v,
         Act::Value(_) => parent.white_space_collapse,
+    };
+    s.white_space_trim = match act(cascaded, Prop::WhiteSpaceTrim) {
+        Act::Inherit => parent.white_space_trim,
+        Act::Initial => WhiteSpaceTrim::NONE,
+        Act::Value(Value::WhiteSpaceTrim(v)) => *v,
+        Act::Value(_) => WhiteSpaceTrim::NONE,
     };
     s.text_wrap_mode = match act(cascaded, Prop::TextWrapMode) {
         Act::Inherit => parent.text_wrap_mode,
