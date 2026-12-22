@@ -1,11 +1,12 @@
 //! Child process. Only this process runs page code. A single pipe owner
 //! multiplexes synchronous and asynchronous fetches with View commands.
 use super::network;
-use lode_ipc::{Input, Kind, Message, Sender, Size, receive, send};
+use lode_ipc::{Input, Kind, Message, Sender, Size, Socket, receive, send};
 use lode_net::cookies::DocumentCookies;
+use lode_net::websocket::{self, SocketEvent, SocketMessage, SocketSink};
 use lode_net::{
     CancelToken, Cookie, Destination, FetchError, FetchRequest, FetchResponse, Fetcher, Method,
-    SameSite, Url,
+    RequestMode, SameSite, Url,
 };
 use lodestone::{
     EmbedderDelegate, Engine, EngineConfig, InputEvent, Key, Modifiers, NavigationCause,
@@ -16,6 +17,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Cursor, Read, Write};
 use std::sync::{
     Arc, Mutex,
+    atomic::{AtomicU32, Ordering},
     mpsc::{self, RecvTimeoutError, SyncSender},
 };
 use std::time::{Duration, Instant};
@@ -29,7 +31,42 @@ enum Out {
     /// A [`Message::Fetch`] or [`Message::Foreign`], numbered by the pipe's owner. Its answer
     /// comes when it comes.
     Request(Message, Vec<u8>, SyncSender<Packet>, CancelToken),
+    /// A WebSocket to open, by its number, and where its events go.
+    Open(u32, Socket, SocketSink),
+    /// What the page says about an open one.
+    Say(u32, Socket, Vec<u8>),
     Reply(Packet),
+}
+/// The page's end of a WebSocket.
+struct Line {
+    id: u32,
+    out: SyncSender<Out>,
+}
+impl Line {
+    fn say(&self, act: Socket, body: Vec<u8>) {
+        // Fails only when this process ends.
+        let _ = self.out.send(Out::Say(self.id, act, body));
+    }
+}
+impl websocket::Socket for Line {
+    fn send(&self, message: SocketMessage) {
+        match message {
+            SocketMessage::Text(text) => self.say(Socket::Text, text.into_bytes()),
+            SocketMessage::Binary(bytes) => self.say(Socket::Binary, bytes),
+        }
+    }
+    fn close(&self, code: Option<(u16, String)>) {
+        let (code, reason) = code.map_or((None, String::new()), |(c, r)| (Some(c), r));
+        self.say(Socket::Close { code, reason }, vec![]);
+    }
+    fn taken(&self, cost: usize) {
+        self.say(Socket::Read(cost as u32), vec![]);
+    }
+}
+impl Drop for Line {
+    fn drop(&mut self) {
+        self.say(Socket::Drop, vec![]);
+    }
 }
 /// How soon a cancelled request lets its thread go.
 const CANCEL: Duration = Duration::from_millis(50);
@@ -39,6 +76,8 @@ struct Transport {
     cookies: Arc<Cookies>,
     /// The page's own origin: the URL of the frame in a renderer for one.
     own: Url,
+    /// The number of the last WebSocket.
+    sockets: AtomicU32,
 }
 impl Transport {
     fn request(
@@ -197,6 +236,39 @@ fn container_html(surface: &lode_ipc::Surface) -> String {
     )
 }
 impl Fetcher for Transport {
+    fn open_socket(
+        &self,
+        req: &FetchRequest,
+        protocols: &[String],
+        sink: SocketSink,
+    ) -> Option<Box<dyn websocket::Socket>> {
+        // The services speak for the page's origin only, not for an opaque one inside it.
+        if !(req.initiator.as_ref())
+            .is_some_and(|i| i.same_origin(&lode_net::Origin::of(&self.own)))
+        {
+            return None;
+        }
+        let mut url = req.url.clone();
+        let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
+        url.set_scheme(scheme).ok()?;
+        network::socket(&self.own, &url)?;
+        let act = Socket::Open {
+            url: url.into(),
+            protocols: protocols.to_vec(),
+            cookie: None,
+        };
+        let id = self.sockets.fetch_add(1, Ordering::Relaxed);
+        // A packet over the limits would end this process.
+        let message = Message::Socket { id, act };
+        message.check(0).ok()?;
+        let Message::Socket { act, .. } = message else {
+            return None;
+        };
+        self.out.send(Out::Open(id, act, sink)).ok()?;
+        let out = self.out.clone();
+        Some(Box::new(Line { id, out }))
+    }
+
     fn document_cookies(&self) -> Option<Arc<dyn DocumentCookies>> {
         Some(self.cookies.clone())
     }
@@ -313,6 +385,13 @@ impl ResourcePolicy for Lock {
             && network::can_frame(owner, target)
     }
     fn resource_request(&self, r: &ResourceRequest) -> ResourceDecision {
+        if r.mode == RequestMode::WebSocket {
+            return if self.child.is_none() && network::socket(&self.initial, &r.url).is_some() {
+                ResourceDecision::Allow
+            } else {
+                ResourceDecision::Block
+            };
+        }
         if r.destination == Destination::Frame
             && let Some(child) = &self.child
         {
@@ -540,6 +619,7 @@ impl Page {
                 ),
                 cookies: cookies.clone(),
                 own: lock.child.as_ref().unwrap_or(&initial).clone(),
+                sockets: AtomicU32::new(0),
             }));
         }
         let engine = Engine::with_font_data(
@@ -857,6 +937,26 @@ impl Page {
     }
 }
 
+/// What the broker says about a WebSocket.
+fn heard(act: Socket, body: Vec<u8>) -> Option<SocketEvent> {
+    Some(match act {
+        Socket::Opened { protocol, cookies } => SocketEvent::Opened { protocol, cookies },
+        Socket::Text => SocketEvent::Message(SocketMessage::Text(String::from_utf8(body).ok()?)),
+        Socket::Binary => SocketEvent::Message(SocketMessage::Binary(body)),
+        Socket::Sent(n) => SocketEvent::Sent(n as usize),
+        Socket::Closed {
+            code,
+            reason,
+            clean,
+        } => SocketEvent::Closed {
+            code,
+            reason,
+            clean,
+        },
+        _ => return None,
+    })
+}
+
 /// How long the page runs before the pipe's owner looks for answers to its requests.
 const PATIENCE: Duration = Duration::from_millis(2);
 /// How long the last requests of a page that leaves for another origin may take to come here.
@@ -866,6 +966,8 @@ const LEAVING: Duration = Duration::from_millis(20);
 struct Pending {
     last: u32,
     waiting: BTreeMap<u32, (SyncSender<Packet>, CancelToken)>,
+    /// Open WebSockets, which may have news at any time.
+    sockets: BTreeMap<u32, SocketSink>,
 }
 impl Pending {
     fn ask(
@@ -884,7 +986,25 @@ impl Pending {
         send(&mut *output, &message, body)?;
         self.settle(receive(input)?).map(drop)
     }
-    /// Whether an answer came.
+    /// Tells the broker something about a WebSocket that has not ended.
+    fn say(
+        &mut self,
+        id: u32,
+        act: Socket,
+        body: &[u8],
+        input: &mut impl Read,
+        output: &mut impl Write,
+    ) -> io::Result<()> {
+        if !self.sockets.contains_key(&id) {
+            return Ok(());
+        }
+        if act == Socket::Drop {
+            self.sockets.remove(&id);
+        }
+        send(&mut *output, &Message::Socket { id, act }, body)?;
+        self.settle(receive(input)?).map(drop)
+    }
+    /// Whether an answer or an event of a WebSocket came.
     fn poll(
         &mut self,
         wait: bool,
@@ -898,7 +1018,7 @@ impl Pending {
                 return Err(io::Error::other("unexpected answer to a cancelled request"));
             }
         }
-        if self.waiting.is_empty() {
+        if self.waiting.is_empty() && self.sockets.is_empty() {
             return Ok(false);
         }
         send(&mut *output, &Message::Poll { wait }, &[])?;
@@ -910,6 +1030,19 @@ impl Pending {
             Message::Fetched { id, .. } => {
                 if let Some((tx, _)) = self.waiting.remove(&id) {
                     let _ = tx.send(packet);
+                }
+                Ok(true)
+            }
+            Message::Socket { id, act } => {
+                let end = matches!(act, Socket::Closed { .. });
+                let event = heard(act, packet.1)
+                    .ok_or_else(|| io::Error::other("unexpected WebSocket event"))?;
+                // One that the page has given up may still have had something to say.
+                if let Some(sink) = self.sockets.get(&id) {
+                    sink(event);
+                }
+                if end {
+                    self.sockets.remove(&id);
                 }
                 Ok(true)
             }
@@ -1014,6 +1147,13 @@ pub(super) fn serve() -> io::Result<()> {
                 Out::Request(message, body, tx, cancel) => {
                     requests.ask(message, &body, (tx, cancel), &mut input, &mut output)?;
                 }
+                Out::Open(id, act, sink) => {
+                    requests.sockets.insert(id, sink);
+                    requests.say(id, act, &[], &mut input, &mut output)?;
+                }
+                Out::Say(id, act, body) => {
+                    requests.say(id, act, &body, &mut input, &mut output)?;
+                }
                 Out::Ask(m, tx) => {
                     send(&mut output, &m, &[])?;
                     let _ = tx.send(receive(&mut input)?);
@@ -1023,11 +1163,13 @@ pub(super) fn serve() -> io::Result<()> {
                         // This process ends now. The click may have sent something, such as a
                         // logout, that a network thread is still about to hand over.
                         let end = Instant::now() + LEAVING;
-                        while let Ok(Out::Request(message, body, tx, cancel)) =
+                        while let Ok(next) =
                             replies.recv_timeout(end.saturating_duration_since(Instant::now()))
                         {
-                            let waiting = (tx, cancel);
-                            requests.ask(message, &body, waiting, &mut input, &mut output)?;
+                            if let Out::Request(message, body, tx, cancel) = next {
+                                let waiting = (tx, cancel);
+                                requests.ask(message, &body, waiting, &mut input, &mut output)?;
+                            }
                         }
                     }
                     send(&mut output, &m, &data)?;

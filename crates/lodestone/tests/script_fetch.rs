@@ -2370,6 +2370,8 @@ fn font_set_waits_for_the_host_even_when_public_load_hooks_change() {
 
 #[path = "script_fetch/event_source.rs"]
 mod event_source;
+#[path = "script_fetch/web_socket.rs"]
+mod web_socket;
 #[path = "script_fetch/xhr_progress.rs"]
 mod xhr_progress;
 

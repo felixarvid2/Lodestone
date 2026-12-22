@@ -231,7 +231,13 @@ impl ScriptHost {
                             self.timing.after_stream = true;
                             el.deliver_event_source(task).ok()
                         }
-                        None => el.run_next_task(),
+                        None => match self.fetch.as_ref().and_then(|f| f.next_socket()) {
+                            Some(task) => {
+                                self.timing.after_stream = true;
+                                el.deliver_socket(task).ok()
+                            }
+                            None => el.run_next_task(),
+                        },
                     },
                 };
                 let Some(report) = task else { break };

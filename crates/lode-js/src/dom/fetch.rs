@@ -4,7 +4,10 @@
 
 mod abort;
 mod event_source;
+mod web_socket;
 pub(super) use event_source::BINDING as EVENT_SOURCE;
+pub(super) use web_socket::BINDING as WEB_SOCKET;
+pub use web_socket::{MAX_SOCKET_MESSAGE_BYTES, SocketData, SocketEvent, SocketTask};
 mod controls;
 mod form_body;
 pub(crate) mod form_files;
@@ -158,6 +161,23 @@ pub trait FetchHost {
         Err(SourceError::Unavailable)
     }
     fn abort(&self, id: u64);
+    /// Open a WebSocket connection from the document at `source` to a `ws` or `wss` URL. A
+    /// refusal, like any other failure, comes later as [`SocketEvent::Closed`]. The numbers are
+    /// not those of requests. Hosts without WebSockets refuse the operation.
+    fn open_socket(
+        &self,
+        _source: &Url,
+        _url: Url,
+        _protocols: Vec<String>,
+    ) -> Result<u64, SourceError> {
+        Err(SourceError::Unavailable)
+    }
+    /// Send a message on an open socket. One that the host cannot take ends the connection.
+    fn send_socket(&self, _id: u64, _data: SocketData) {}
+    /// Start the closing handshake, or give up a connection that is not open yet.
+    fn close_socket(&self, _id: u64, _code: Option<(u16, String)>) {}
+    /// End the connection as failed.
+    fn fail_socket(&self, _id: u64) {}
     /// The network host owns the CORS safelist. Unknown hosts use CORS.
     fn safelisted(&self, _request: &Request) -> bool {
         false
@@ -190,6 +210,7 @@ struct Bridge {
     progress: RefCell<HashMap<u64, JsObject>>,
     progress_ready: RefCell<Option<FetchProgress>>,
     source_task: RefCell<Option<SourceTask>>,
+    socket_task: RefCell<Option<SocketTask>>,
     headers: JsObject,
     request: JsObject,
     response: JsObject,
@@ -771,6 +792,7 @@ fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
         progress: RefCell::default(),
         progress_ready: RefCell::default(),
         source_task: RefCell::default(),
+        socket_task: RefCell::default(),
         headers,
         request: request.prototype(),
         response,
@@ -840,6 +862,7 @@ fn install(ctx: &mut Context, host: Rc<dyn FetchHost>) -> JsResult<()> {
         Some(ensure.into()),
     )?;
     event_source::install(ctx)?;
+    web_socket::install(ctx)?;
     let entry = NativeFunction::from_fn_ptr(deliver).to_js_function(ctx.realm());
     ctx.register_global_property(js_string!(DELIVER), entry, Attribute::NON_ENUMERABLE)?;
     let entry = NativeFunction::from_fn_ptr(deliver_progress).to_js_function(ctx.realm());

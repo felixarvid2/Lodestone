@@ -251,6 +251,7 @@ fn the_engine_sets_the_script_limits_of_its_pages() {
             script_bytes: 4 << 20,
             source_bytes: 1 << 20,
             fetches: 64,
+            fetch_wait: Duration::from_secs(10),
         }
     );
     assert_eq!(
@@ -262,8 +263,83 @@ fn the_engine_sets_the_script_limits_of_its_pages() {
             script_bytes: 24 << 20,
             source_bytes: 16 << 20,
             fetches: 1024,
+            fetch_wait: Duration::from_secs(20),
         }
     );
+}
+
+/// Answers `slow.js` after a second and the rest at once.
+#[derive(Debug)]
+struct SlowScript(MockFetcher);
+
+impl lode_net::Fetcher for SlowScript {
+    fn fetch(
+        &self,
+        req: &lode_net::FetchRequest,
+        cancel: &lode_net::CancelToken,
+    ) -> Result<lode_net::FetchResponse, lode_net::FetchError> {
+        if req.url.path() == "/slow.js" {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        self.0.fetch(req, cancel)
+    }
+}
+
+#[test]
+fn a_page_waits_for_its_deferred_scripts_as_long_as_the_engine_says() {
+    big_stack(|| {
+        let mock = MockFetcher::new();
+        mock.respond(
+            "https://a.test/page",
+            200,
+            &[("Content-Type", "text/html")],
+            b"<script defer src=slow.js onerror=\"console.log('no slow')\"></script>\
+              <script defer src=next.js></script>",
+        );
+        for name in ["slow", "next"] {
+            mock.respond(
+                &format!("https://a.test/{name}.js"),
+                200,
+                &[("Content-Type", "text/javascript")],
+                format!("console.log('{name}')").as_bytes(),
+            );
+        }
+        let fetcher = Arc::new(SlowScript(mock));
+        let run = |fetch_wait: Duration| {
+            let engine = Engine::new(EngineConfig {
+                scripting: true,
+                script_limits: ScriptLimits {
+                    fetch_wait,
+                    ..ScriptLimits::default()
+                },
+                ..Default::default()
+            });
+            let services = ViewServices {
+                delegate: Box::new(AllowAll),
+                fetcher: Some(fetcher.clone()),
+                policy: None,
+            };
+            let mut v = engine.create_view_with(config(), services);
+            v.load_url("https://a.test/page");
+            let mut found = Vec::new();
+            let end = Instant::now() + Duration::from_secs(20);
+            while found.len() < 2 && Instant::now() < end {
+                v.pump(Instant::now());
+                found.extend(messages(&v.drain_events()));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            found
+        };
+        assert_eq!(run(Duration::from_secs(10)), ["slow", "next"]);
+        // The scripts that have arrived by then still run.
+        let found = run(Duration::from_millis(200));
+        assert_eq!(
+            found[0],
+            "scripts not loaded: a page may wait at most 200ms for its scripts"
+        );
+        assert!(found.contains(&"no slow".to_string()), "{found:?}");
+        assert!(!found.contains(&"slow".to_string()), "{found:?}");
+    });
 }
 
 #[test]

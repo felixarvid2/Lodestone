@@ -3,8 +3,9 @@
 Part 18 implements classic dedicated workers for document-owned blob URLs.
 Scripting must be enabled. The page binding installs lazily. It supports
 `new Worker(url)`, the default options, message and error handlers, listeners,
-`postMessage(value)` and `terminate()`. Unsupported options and non-blob
-schemes throw synchronously.
+`postMessage(value)` and `terminate()`. Unsupported options throw
+synchronously. A worker for a URL that is not `blob:` gets an `error` event, like one whose script
+cannot be loaded, and nothing is fetched.
 
 ## Owner and lifetime
 

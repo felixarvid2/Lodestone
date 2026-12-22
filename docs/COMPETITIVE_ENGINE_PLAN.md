@@ -143,7 +143,7 @@ The inventory of what is missing, grouped the way section 7 handles it:
 - **Graphics**: property trees, layers, a compositor, GPU rasterisation, SVG, canvas, WebGL and
   WebGPU, image formats (animated images, AVIF), colour management.
 - **Media**: audio and video elements, codecs, media source extensions, Web Audio, capture, WebRTC.
-- **Network**: HTTP/2 and HTTP/3, a disk cache, the full Fetch model, WebSocket, service workers,
+- **Network**: HTTP/2 and HTTP/3, a disk cache, the full Fetch model, service workers,
   proxies, authentication, a network process.
 - **Security**: sandbox, site isolation, hardened IPC, cross-origin policies, permissions.
 - **Platform and product**: Windows, macOS, Android, accessibility, WebDriver, developer tools,

@@ -4,6 +4,7 @@
 
 mod headers;
 mod network;
+mod sockets;
 mod sources;
 mod sse;
 pub(crate) use network::valid_url;
@@ -87,6 +88,7 @@ pub(crate) struct ScriptFetch {
     retry_at: Cell<Option<Instant>>,
     ready: RefCell<VecDeque<Task>>,
     sources: RefCell<sources::Sources>,
+    sockets: RefCell<sockets::Sockets>,
     /// The document's origin, its `blob:` URL store (see `lode_net::blob`) and the embedder
     /// policy asked for `blob:` fetches.
     origin: Origin,
@@ -128,6 +130,7 @@ impl ScriptFetch {
             retry_at: Cell::new(None),
             ready: RefCell::default(),
             sources: RefCell::default(),
+            sockets: RefCell::default(),
         }
     }
 
@@ -434,7 +437,11 @@ impl ScriptFetch {
             }));
         }
         self.sources.borrow_mut().stop();
-        if !ready.is_empty() || self.sources.borrow().has_ready() {
+        self.sockets.borrow_mut().stop();
+        if !ready.is_empty()
+            || self.sources.borrow().has_ready()
+            || self.sockets.borrow().has_ready()
+        {
             self.hub.wake()
         }
     }
@@ -472,7 +479,7 @@ impl ScriptFetch {
             self.ready.borrow_mut().push_back(item);
             return true;
         }
-        self.sources.borrow().has_ready()
+        self.sources.borrow().has_ready() || self.sockets.borrow().has_ready()
     }
 }
 
@@ -487,6 +494,7 @@ impl ScriptFetch {
             }
         }
         self.sources.borrow_mut().stop();
+        self.sockets.borrow_mut().stop();
     }
 }
 
@@ -530,6 +538,30 @@ impl FetchHost for ScriptFetch {
         with_credentials: bool,
     ) -> Result<u64, lode_js::dom::fetch::SourceError> {
         self.start_source(doc, source, url, with_credentials)
+    }
+
+    fn open_socket(
+        &self,
+        source: &Url,
+        url: Url,
+        protocols: Vec<String>,
+    ) -> Result<u64, lode_js::dom::fetch::SourceError> {
+        self.start_socket(source, url, &protocols)
+    }
+
+    fn send_socket(&self, id: u64, data: lode_js::dom::fetch::SocketData) {
+        self.sockets.borrow_mut().send(id, data);
+        self.wake_sockets();
+    }
+
+    fn close_socket(&self, id: u64, code: Option<(u16, String)>) {
+        self.sockets.borrow_mut().close(id, code);
+        self.wake_sockets();
+    }
+
+    fn fail_socket(&self, id: u64) {
+        self.sockets.borrow_mut().fail(id);
+        self.wake_sockets();
     }
 
     fn abort(&self, id: u64) {

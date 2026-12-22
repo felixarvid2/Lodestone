@@ -330,7 +330,7 @@ syscall filter applies even when the kernel lacks Landlock.
 
 - Address space up to 2 GiB including the 256 MiB View stack, 32 file
   descriptors, zero-sized core and regular-file writes. Lower host limits stay.
-- IPC v8 begins with `LD 00 08` and two little-endian u32 lengths. Typed
+- IPC v12 begins with `LD 00 0C` and two little-endian u32 lengths. Typed
   JSON metadata is at most 64 KiB. URLs are at most 8192 bytes. A local
   document or response is at most 16 MiB, with up to 256 response headers.
   Frames must exactly match their declared RGBA size, at most 16,777,216
@@ -586,6 +586,20 @@ therefore leave for another origin without a gesture by going through a redirect
 server. A direct `location` change to another origin is still refused.
 
 A frame that is redirected to another origin is refused, as before.
+
+## WebSockets
+
+Only the page itself may open a `WebSocket`: in a frame of another origin every one fails. The renderer sends `Open` with a URL and subprotocols, and the parent checks the URL
+as it does for a fetch. A socket to the page's own origin runs in the service that is locked to it,
+with the jar's cookies for that request. Every other one runs in the service for strangers, without
+cookies and under the page's address space. `Set-Cookie` in the answer goes to the jar, for the own
+origin only, and is removed before the renderer hears that the socket is open. The renderer cannot
+name an `Origin`, and one that names cookies is ended.
+
+The service makes the handshake, checks the frames and passes on whole messages, so the renderer
+never holds a network socket. A renderer has at most 32 sockets, and 16 MiB waiting to be sent.
+The service stops reading a socket when 1 MiB waits for the page, and goes on as the page reads. A
+renderer that breaks one of these rules is ended. When it ends, so do its sockets.
 
 ## Remaining work
 

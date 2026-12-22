@@ -336,8 +336,14 @@ fn origin_of_url(url: &Url) -> Url {
 }
 
 /// Scheme-part matching: equal, or an `http` source with an `https` URL (the upgrade).
+/// CSP 3 `scheme-part` matching. A WebSocket connection is checked with the `http(s)` URL of its
+/// handshake ([`crate::websocket::request_url`]), so `ws:` and `wss:` name those as well.
 fn scheme_matches(source: &str, url_scheme: &str) -> bool {
-    source == url_scheme || (source == "http" && url_scheme == "https")
+    source == url_scheme
+        || matches!(
+            (source, url_scheme),
+            ("http" | "ws" | "wss", "https") | ("ws", "http" | "wss")
+        )
 }
 
 fn source_matches(source: &Source, url: &Url, document: &Url, redirected: bool) -> bool {
@@ -1401,6 +1407,35 @@ mod tests {
         ));
         // Scheme sources are case-insensitive.
         assert!(img(&csp("img-src HTTPS:"), "https://z.test/x"));
+    }
+
+    #[test]
+    fn a_websocket_url_is_checked_as_the_url_of_its_handshake() {
+        let check = |policy: &str, page: &str, url: &str| {
+            let url = crate::websocket::request_url(&u(url)).unwrap();
+            csp(policy).allows_url(Destination::Connect, &url, &u(page), false)
+        };
+        let page = "https://a.test/";
+        for (policy, url, allowed) in [
+            ("connect-src wss://b.test", "wss://b.test/x", true),
+            ("connect-src wss://b.test", "ws://b.test/x", false),
+            ("connect-src wss://b.test", "wss://c.test/x", false),
+            ("connect-src ws://b.test", "wss://b.test/x", true),
+            ("connect-src wss:", "wss://b.test/x", true),
+            ("connect-src https://b.test", "wss://b.test/x", true),
+            ("connect-src 'self'", "wss://a.test/x", true),
+            ("connect-src 'self'", "wss://b.test/x", false),
+            ("connect-src *", "wss://b.test/x", true),
+            ("connect-src 'none'", "wss://a.test/x", false),
+            ("default-src 'self'", "wss://b.test/x", false),
+        ] {
+            assert_eq!(check(policy, page, url), allowed, "{policy} {url}");
+        }
+        assert!(check(
+            "connect-src 'self'",
+            "http://a.test/",
+            "ws://a.test/x"
+        ));
     }
 
     #[test]

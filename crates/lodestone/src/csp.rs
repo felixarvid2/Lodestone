@@ -429,7 +429,7 @@ impl Reports {
             Font => "font-src",
             _ => return,
         };
-        let uri = if !matches!(url.scheme(), "http" | "https") {
+        let uri = if !matches!(url.scheme(), "http" | "https" | "ws" | "wss") {
             url.scheme().to_owned()
         } else if redirected && url.origin() != source.origin() {
             url.origin().ascii_serialization()

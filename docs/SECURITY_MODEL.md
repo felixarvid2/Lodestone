@@ -1231,14 +1231,14 @@ follow the image policy except mixed content: an `http:` font on an `https:` pag
 fonts need a `file:` document and `EngineConfig::allow_file_urls`; the resource policy sees destination `Font`. A page's
 faces live in its own `FontContext` fork and never reach another page or view.
 
-External stylesheets (`lodestone::stylesheets`, M3.6) add these caps per page: at most 256 external sheets (links and
+External stylesheets (`lodestone::stylesheets`, M3.6) add these caps per page: at most 1024 external sheets (links and
 imports, every use counted; `MAX_SHEETS_PER_PAGE`), `@import` nesting of at most 8 levels below the `<link>` sheet
 (`MAX_IMPORT_DEPTH`), at most 256 `@import` rules kept per sheet (`lode_css::MAX_IMPORTS_PER_SHEET`), 4 MiB per sheet and
 128 MiB of sheet text per page, and 2 s (`BLOCKING_TIMEOUT`) both as the total budget of the inline network fetches of
 one build in `LoadMode::Immediate` (a sheet past it loads asynchronously) and as the longest the first paint waits for
 pending sheets in `Deferred` mode. Asynchronous sheet fetches share the 6-fetch per-view concurrency limit, wait in a
-queue bounded by the 256-sheet cap, run on the fixed worker pool and are cancelled by `stop()`, a new navigation or
-dropping the view; each arrival collects the sheets again, so the work per arrival is bounded by the 256-sheet and
+queue bounded by the 1024-sheet cap, run on the fixed worker pool and are cancelled by `stop()`, a new navigation or
+dropping the view; each arrival collects the sheets again, so the work per arrival is bounded by the 1024-sheet and
 4 MiB caps and arrivals of one pump are coalesced. An import that repeats a URL of its own import chain is skipped, so cycles end. `file:` sheets load
 only from a `file:` document with file access enabled, an `http:` sheet on an `https:` page is blocked before any
 request, and the embedder's `ResourcePolicy` sees every sheet and every redirect hop of one before it is requested.
@@ -1251,7 +1251,7 @@ events of links and styles tell a page only whether a sheet loaded, as in other 
 
 The redirect limit (M3.3) and the time limits (M3.4, in `HttpFetcher` and the driver) are
 enforced in `lode-net`. The image limits are enforced since M3.7 part 1 (next section), and the
-subresource totals (1024 URLs, 128 MiB) apply to images and, separately, to stylesheets (256 sheets, 128 MiB). The concurrency limits wait
+subresource totals (1024 URLs, 128 MiB) apply to images and, separately, to stylesheets (1024 sheets, 128 MiB). The concurrency limits wait
 for M3.2.
 
 ### Images (`lode-image`, phase 6 M3.7 part 1)
@@ -1795,6 +1795,9 @@ Hit tests and wheel scrolling descend at most 8 levels (the nesting cap).
   the first, so one view cannot hold more than one worker (a cancelled fetch that ignores its
   token still occupies a worker until it returns; `Fetcher`s must honour the token and apply
   their read timeouts, `limits::READ_TIMEOUT`).
+- The built-in fetcher keeps the addresses of a name for 60 s (256 names at most), or until a
+  request to it fails. Which of them a page may reach is decided for every request, so an answer
+  kept for one page opens nothing for another, and a name cannot change address within that time.
 - Workers never see the view, the delegate or the DOM: they hold `Arc`s to the fetcher, the cancel
   token, the result channel and the waker. A panicking fetcher is caught and becomes
   `LoadError::Network`; the worker survives. Results of cancelled navigations are dropped by id.
@@ -2114,7 +2117,7 @@ and caps; until it is loaded it has no text (`SecurityError`). The base these sh
 against follows the frame's `<base>`. Before each query the host drops the
 replacement text of links that left the document or name another sheet now, as the page's
 collection does. A mutation the host takes makes the frame collect its author sheets again. The caps below
-(per-sheet text, 256 links, 4 MiB) apply to each frame document separately. A mutation of a clean link sheet hands the sheet's new text to
+(per-sheet text, 1024 links, 4 MiB) apply to each frame document separately. A mutation of a clean link sheet hands the sheet's new text to
 the core (`LayoutHost::set_link_sheet_text`), which checks again that the sheet
 is readable as above and caps the text at 256 KiB
 (`stylesheets::MAX_LINK_OVERRIDE_BYTES`); the text replaces the fetched text in
@@ -2401,6 +2404,8 @@ document. Rules:
   own store, never the embedding document's (a child's link cannot reach its parent's URLs).
   Navigation of the view to `blob:` is refused (`check_request` refuses the scheme for
   `Document`).
+- Only `blob:` URLs start a worker. For any other valid URL `new Worker()` returns a worker that
+  gets an `error` event, and nothing is fetched.
 - Classic dedicated workers require a JS MIME type, a non-opaque owner, a
   URL from its own store, the embedder's script resource permission and an
   explicit `blob:` in every applicable enforced list (worker-src, child-src,
@@ -3181,8 +3186,8 @@ these facts:
   sheet parser with its 262144-byte cap and no @import fetches. Only HTTP(S) URLs resolve, and `blob:` URLs of the document's own
   store (see "`blob:` URLs"; no `data:` or `file:`). Caps: 256 modules per page, 16 fetches in flight, 256 requests per module, the
   page's script byte budget (a module or `fetch()` the full worker queue refuses is tried again
-  when a worker is free, inside the same caps and timeouts), a 10 s timeout per fetch and a shared 10 s wait for deferred
-  graphs. A document can submit up to 256 uncached dynamic import requests, including
+  when a worker is free, inside the same caps and timeouts), a 10 s timeout per fetch and a shared wait for deferred
+  graphs (`ScriptLimits::fetch_wait`: 10 s, 20 s in the sandboxed renderer). A document can submit up to 256 uncached dynamic import requests, including
   concurrent waiters. Suspended jobs resume on the script thread and count against the
   microtask limits. Inline import maps share 256 KiB of input and 4096 entries. After
   4096 recorded resolutions or 1 MiB of normalized specifiers and referrer URLs, further
@@ -3204,11 +3209,14 @@ these facts:
   A cross-origin no-CORS response cannot satisfy SRI. Its evaluation errors and immediate
   unhandled rejections report only `Script error.` to the embedder.
 - **Script bounds.** Each page can start 64 external loads with 16 pending at once and
-  1 MiB per body (512 and 4 MiB in the sandboxed renderer, `ScriptLimits`). A script started
+  1 MiB per body (1024 and 16 MiB in the sandboxed renderer, `ScriptLimits`). A script started
   while 16 are pending is queued (it counts toward the 64)
   and fetched when one of them is taken, or at once when the parser waits on it, so at most
   17 bodies are held. A `blob:` script resolves at once. A script refused by the count or
-  over the body cap fires `error` and logs a console warning. Parser-blocking and deferred waits share 10 seconds. Each async
+  over the body cap fires `error` and logs a console warning. Parser-blocking and deferred waits share
+  10 seconds (20 in the sandboxed renderer, where the browser process answers no request of a
+  command after that); when they are used up, the scripts that have not arrived fire `error` and
+  one console warning says so. Each async
   request has a 10 second deadline. `View::stop` and page destruction cancel pending
   work. The host tracks at most 1000 script elements created by script. Integrity
   metadata is capped at 16 KiB and 64 tokens.
@@ -3283,6 +3291,18 @@ these facts:
   `Last-Event-ID` uses the ordinary header guard and CORS preflight rules.
   Unsupported header bytes fail closed. Close, stop and page replacement discard
   queued data, cancel reads and suppress retries.
+- **WebSocket.** Pages only: a worker has none. The URL passes the embedder hook, CSP
+  `connect-src` (as the `http(s)` URL of its handshake), mixed content and the blocked ports as a
+  fetch does, and a public page cannot connect to a loopback or private address: the check is on
+  the address that the connection uses. Redirects are not followed and a failed handshake says
+  nothing more than an `error` and a `close` with 1006. The handshake carries the page's `Origin`,
+  and cookies only to the page's own origin. A page has 32 sockets open at a time with its frames,
+  a document opens at most 256 and keeps at most 16 MiB unsent; past a bound the socket fails the same
+  way. Frames are checked for masking, reserved bits, lengths, fragment order and UTF-8, a message
+  is at most `MAX_SOCKET_MESSAGE_BYTES`, and the transport stops reading while 1 MiB waits for the
+  page. In the sandbox the renderer has no socket: it asks the browser process
+  ([the design](design/RENDERER_ISOLATION.md#websockets)). A connection is made directly, never through a
+  proxy from the environment.
 - **Web storage.** Only a tuple origin can use `localStorage`, `sessionStorage` and the script
   cookie accessor. An opaque document, including HTML from the embedder or an error page,
   cannot access the base URL's data even in its first script. A DOMParser document has no

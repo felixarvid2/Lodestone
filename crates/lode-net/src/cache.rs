@@ -917,6 +917,15 @@ impl<F: Fetcher> Fetcher for CachingFetcher<F> {
         self.inner.document_cookies()
     }
 
+    fn open_socket(
+        &self,
+        req: &FetchRequest,
+        protocols: &[String],
+        sink: crate::websocket::SocketSink,
+    ) -> Option<Box<dyn crate::websocket::Socket>> {
+        self.inner.open_socket(req, protocols, sink)
+    }
+
     fn fetch(&self, req: &FetchRequest, cancel: &CancelToken) -> Result<FetchResponse, FetchError> {
         if cancel.is_cancelled() {
             return Err(FetchError::Cancelled);
