@@ -163,13 +163,23 @@ the notice and retained state in the other tab.
 
 ## Input latency
 
-Without remote frames, foreground tabs may process up to eight already
-queued mouse moves, text events and non-Enter key events in order before
-asking for another bitmap. After eight milliseconds the broker stops
-taking extra events. An exchange in progress still has its ordinary
-deadline. No click, wheel, leave, navigation or other command is folded
-into a batch. Remote frame hit testing still gets an intermediate
+In foreground tabs without remote frames, the broker may process up to
+eight already queued inputs before asking for another bitmap. It batches
+mouse moves, text and non-Enter keys separately from runs of wheel inputs.
+Each line or pixel wheel is sent individually in order, including its
+coordinates and both deltas. The renderer pumps after each message, so
+a script can still cancel any one of them. A click, leave, Enter, host
+command or change of renderer ends the run. After eight milliseconds the
+broker stops taking extra events. An exchange in progress still has its
+ordinary deadline. Remote frame hit testing still gets an intermediate
 composition for every delivered event.
+
+Run `python3 shell/tests/isolated_wheel.py target/release/lode-shell`
+on Linux with procfs and the X11 tools above. A local page cancels every
+fourth wheel. The next key reports how many events arrived and how far the
+page moved. The test checks both directions. It reports all host reads and
+elapsed time for each burst through the title change. These numbers include
+X11 overhead and are diagnostic, not the live-site input percentile.
 
 The renderer reports a quiet pump when the View needs no frame and
 emitted no events. Only a timer poll on an unchanged, non-remote tab

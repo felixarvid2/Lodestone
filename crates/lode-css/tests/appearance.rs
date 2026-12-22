@@ -1,7 +1,8 @@
 //! `accent-color`, `caret-color` (CSS Basic User Interface 4 §7.1 and §5.2.1) and `appearance`
-//! (§7.2): parsing, the computed values (both colours inherited, `appearance` not) and
-//! `@supports`. Nothing reads them yet: the form controls keep their fixed accent blue and
-//! text-colour caret, and `appearance` changes no drawing.
+//! (§7.2): parsing, the computed values (both colours inherited, `appearance` not), the UA
+//! sheet's `appearance: auto` on form controls and `@supports`. `appearance: none` removes the
+//! marks of the form controls in paint (see the `lodestone` pixel tests); `accent-color` and
+//! `caret-color` are still not read: the accent stays blue and the caret uses the text colour.
 
 use lode_css::*;
 use lode_dom::{Attribute, Document, NodeId};
@@ -297,4 +298,51 @@ fn var_substitutes_the_properties() {
     // An invalid substitution falls back to the initial value.
     let (p, _, _) = compute("p { --c: nope; caret-color: var(--c, auto) }");
     assert_eq!(p.caret_color, None);
+}
+
+#[test]
+fn ua_sheet_sets_appearance_auto_on_controls() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let controls: &[(&str, &[(&str, &str)])] = &[
+        ("input", &[]),
+        ("input", &[("type", "checkbox")]),
+        ("input", &[("type", "range")]),
+        ("textarea", &[]),
+        ("select", &[]),
+        ("button", &[]),
+        ("progress", &[]),
+        ("meter", &[]),
+    ];
+    let nodes: Vec<_> = controls
+        .iter()
+        .map(|(name, attrs)| el(&mut d, body, name, attrs))
+        .collect();
+    let ua = user_agent_stylesheet();
+    let st = compute_styles(&d, &[ua]);
+    for (&n, (name, _)) in nodes.iter().zip(controls) {
+        assert_eq!(
+            st.get(n).unwrap().appearance,
+            Appearance::Auto,
+            "the UA sheet gives {name} its own appearance"
+        );
+    }
+    let author = parse_stylesheet(
+        "input, select, progress { appearance: none } \
+         textarea { appearance: auto } button { appearance: button }",
+        Origin::Author,
+    );
+    let st = compute_styles(&d, &[ua, &author]);
+    for (&n, (name, _)) in nodes.iter().zip(controls) {
+        let want = match *name {
+            "input" | "select" | "progress" => Appearance::None,
+            "textarea" => Appearance::Auto,
+            "button" => Appearance::Compat(CompatAppearance::Button),
+            // An author rule that does not touch `meter` leaves the UA's `auto`.
+            _ => Appearance::Auto,
+        };
+        assert_eq!(st.get(n).unwrap().appearance, want, "{name}");
+    }
 }

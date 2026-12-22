@@ -2887,10 +2887,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   placeholder is one character wide (the no-break space that holds its line). `accent-color` and `caret-color`
   (inherited; `auto` or a colour, `currentcolor` against the element's own `color`) and
   `appearance: none | auto | <compat-auto>` (the 14 legacy keywords kept as written, all like
-  `auto`; `base` and `base-select` invalid) are parsed and computed, but no control reads them
-  yet: the accent parts keep the fixed blue, the caret the text colour, and an author background
-  or border on a checkbox is still drawn around the mark (`appearance: none` changes nothing).
-  The UA sheet does not set `appearance: auto` on controls yet.
+  `auto`; `base` and `base-select` invalid) are parsed and computed: the accent parts still keep
+  the fixed blue and the caret the text colour (no control reads those two); the UA sheet sets
+  `appearance: auto` on `input`, `textarea`, `select`, `button`, `progress` and `meter`, and an
+  author `appearance: none` removes the marks of checkboxes, radio buttons, `range`, `progress`
+  and `meter` and the `select` arrow so only the author's background, border and content show
+  (the colour input's swatch is its value and stays).
 - Form controls, phase C part 5 (`progress`, `meter`, `range`, `color`, `file`, `<dialog open>`;
   `lode-dom::forms`, UA sheet, `box_gen`, `lode-paint::controls`, `crates/lodestone/src/forms.rs`):
   **Done** (partial). `<progress>` and `<meter>` are inline-block replaced boxes, 10em x 1em, a pill

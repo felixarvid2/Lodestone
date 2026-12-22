@@ -87,7 +87,7 @@ impl Tab {
         wake: EventLoopProxy<()>,
     ) -> std::io::Result<Self> {
         let (tx, rx) = queue::channel();
-        let batch = !settings.remote;
+        let allow_batch = !settings.remote;
         let mailbox = Arc::new(Mailbox::default());
         let shared = mailbox.clone();
         let worker = std::thread::Builder::new()
@@ -134,21 +134,30 @@ impl Tab {
                         // bitmap between keydown, text and keyup. Remote frame routing
                         // needs each intermediate composition for its exposure masks.
                         let timer = matches!(cmd, Command::Send(Message::Tick));
-                        let batch = batch && !background && queue::may_batch(&cmd);
+                        let batch = if allow_batch && !background {
+                            queue::batch(&cmd)
+                        } else {
+                            None
+                        };
+                        let renderer = session.renderer_id();
                         let start = std::time::Instant::now();
                         apply(session, cmd)?;
                         // Only skip a frame after an idle timer. User input,
                         // refresh on selection and initial paint always publish.
                         paint = !timer || background || !session.quiet;
-                        if batch {
+                        // Each wheel still makes a separate round trip and pumps
+                        // the page, including cancelable DOM events. Only the
+                        // bitmap transfer can wait for another queued wheel.
+                        if let Some(kind) = batch {
                             for _ in 1..8 {
                                 if start.elapsed() >= Duration::from_millis(8)
                                     || rx.closed()
+                                    || session.renderer_id() != renderer
                                     || shared.background.load(Ordering::Acquire)
                                 {
                                     break;
                                 }
-                                let Some(next) = rx.next_input() else {
+                                let Some(next) = rx.next_input(kind) else {
                                     break;
                                 };
                                 apply(session, next)?;

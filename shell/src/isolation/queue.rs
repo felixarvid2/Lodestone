@@ -53,11 +53,24 @@ fn supersedes(new: &Command, last: &Command) -> bool {
     )
 }
 
-pub(super) fn may_batch(c: &Command) -> bool {
+/// Commands that can share a bitmap. A wheel is never dropped, merged
+/// with another delta or batched across a change in input kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Batch {
+    Input,
+    Wheel,
+}
+
+pub(super) fn batch(c: &Command) -> Option<Batch> {
     match c {
-        Command::Pointer(Input::Move(..)) | Command::Send(Message::Input(Input::Text(_))) => true,
-        Command::Send(Message::Input(Input::Key { key, .. })) => key != "Enter",
-        _ => false,
+        Command::ScrollLines(..) | Command::Pointer(Input::Wheel(..)) => Some(Batch::Wheel),
+        Command::Pointer(Input::Move(..)) | Command::Send(Message::Input(Input::Text(_))) => {
+            Some(Batch::Input)
+        }
+        Command::Send(Message::Input(Input::Key { key, .. })) if key != "Enter" => {
+            Some(Batch::Input)
+        }
+        _ => None,
     }
 }
 
@@ -74,9 +87,9 @@ impl<T> Default for Queue<T> {
 impl Queue<Command> {
     /// Never wait for new work. Only defer a bitmap if the next input
     /// already exists and does not depend on freshly painted surfaces.
-    pub(super) fn next_input(&self) -> Option<Command> {
+    pub(super) fn next_input(&self, kind: Batch) -> Option<Command> {
         let mut pending = self.pending.lock().unwrap();
-        if pending.front().is_some_and(may_batch) {
+        if pending.front().and_then(batch) == Some(kind) {
             pending.pop_front()
         } else {
             None
@@ -224,10 +237,35 @@ mod tests {
         ] {
             assert!(q.push(motion(10.)));
             assert!(q.push(barrier));
-            assert!(q.next_input().is_some());
-            assert!(q.next_input().is_none());
+            assert!(q.next_input(Batch::Input).is_some());
+            assert!(q.next_input(Batch::Input).is_none());
             assert!(q.next(Some(Duration::ZERO)).is_some());
         }
+    }
+    #[test]
+    fn line_and_pixel_wheels_are_fifo_and_stop_at_other_inputs() {
+        let q = Queue::default();
+        for event in [
+            Command::ScrollLines(1., 2., 0., -1.),
+            Command::Pointer(Input::Wheel(1., 2., 0., 3.)),
+            Command::ScrollLines(1., 2., 0., 1.),
+            motion(7.),
+            Command::Reload,
+        ] {
+            assert!(q.push(event));
+        }
+        assert!(q.next_input(Batch::Input).is_none());
+        let wheel = || q.next_input(Batch::Wheel);
+        assert!(matches!(wheel(), Some(Command::ScrollLines(_, _, _, -1.))));
+        assert!(matches!(
+            wheel(),
+            Some(Command::Pointer(Input::Wheel(_, _, _, 3.)))
+        ));
+        assert!(matches!(wheel(), Some(Command::ScrollLines(_, _, _, 1.))));
+        assert!(wheel().is_none());
+        assert!(q.next_input(Batch::Input).is_some());
+        assert!(wheel().is_none());
+        assert!(matches!(q.next(None), Some(Command::Reload)));
     }
     #[test]
     fn dropping_the_only_sender_disconnects_the_worker() {
