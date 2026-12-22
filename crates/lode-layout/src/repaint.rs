@@ -89,7 +89,6 @@ fn copy_background(to: &mut lode_css::ComputedStyle, from: &lode_css::ComputedSt
     to.background_color = from.background_color;
     to.background_image = from.background_image.clone();
     to.background_urls = from.background_urls.clone();
-    to.cursor_images = from.cursor_images.clone();
     to.background_sets = from.background_sets.clone();
     to.background_layers = from.background_layers.clone();
 }
