@@ -214,7 +214,7 @@ impl View {
                     break;
                 }
             }
-            target = d.node(node).parent();
+            target = d.flat_parent(node);
         }
     }
     fn fire_drag(

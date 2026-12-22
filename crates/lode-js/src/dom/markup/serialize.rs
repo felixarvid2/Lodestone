@@ -118,12 +118,10 @@ fn raw_text(doc: &Document, id: NodeId, scripting: bool) -> bool {
 }
 
 fn first(doc: &Document, id: NodeId) -> Option<NodeId> {
-    let parent = if doc.is_html_element(id) && doc.is_element(id, "template") {
-        doc.template_contents(id)?
-    } else {
-        id
-    };
-    doc.node(parent).first_child()
+    if doc.is_html_element(id) && doc.is_element(id, "template") {
+        return doc.node(doc.template_contents(id)?).first_child();
+    }
+    doc.first_dom_child(id)
 }
 
 /// Keep only the next sibling and pending end tags on the stack, even for
@@ -134,7 +132,7 @@ pub(super) fn serialize(
     outer: bool,
     scripting: bool,
 ) -> Result<String, fmt::Error> {
-    write_tree(doc, id, outer, scripting, false)
+    write_tree(doc, id, outer, scripting, false, &|_| false)
 }
 
 pub(super) fn write_tree(
@@ -143,25 +141,50 @@ pub(super) fn write_tree(
     outer: bool,
     scripting: bool,
     xml: bool,
+    shadow: &dyn Fn(NodeId) -> bool,
 ) -> Result<String, fmt::Error> {
     enum Step<'a> {
         Node(NodeId),
         Siblings(NodeId),
+        Shadow(NodeId),
         Close(&'a str),
     }
     let mut out = Output(String::new(), xml);
     let mut stack = Vec::new();
     if outer {
         stack.push(Step::Node(id));
-    } else if !doc.element(id).is_some_and(void)
-        && let Some(child) = first(doc, id)
-    {
-        stack.push(Step::Siblings(child));
+    } else if !doc.element(id).is_some_and(void) {
+        if let Some(child) = first(doc, id) {
+            stack.push(Step::Siblings(child));
+        }
+        if let Some(root) = doc.shadow_root(id).filter(|&r| shadow(r)) {
+            stack.push(Step::Shadow(root));
+        }
     }
     while let Some(step) = stack.pop() {
         let n = match step {
             Step::Close(name) => {
                 write!(out, "</{name}>")?;
+                continue;
+            }
+            Step::Shadow(root) => {
+                let init = doc.shadow_init(root).unwrap_or_default();
+                let mode = if init.open { "open" } else { "closed" };
+                write!(out, "<template shadowrootmode=\"{mode}\"")?;
+                for (on, name) in [
+                    (init.delegates_focus, "delegatesfocus"),
+                    (init.serializable, "serializable"),
+                    (init.clonable, "clonable"),
+                ] {
+                    if on {
+                        write!(out, " shadowroot{name}=\"\"")?;
+                    }
+                }
+                out.write_str(">")?;
+                stack.push(Step::Close("template"));
+                if let Some(child) = doc.node(root).first_child() {
+                    stack.push(Step::Siblings(child));
+                }
                 continue;
             }
             Step::Siblings(n) => {
@@ -187,6 +210,9 @@ pub(super) fn write_tree(
                 if let Some(child) = first(doc, n) {
                     stack.push(Step::Siblings(child));
                 }
+                if let Some(root) = doc.shadow_root(n).filter(|&r| shadow(r)) {
+                    stack.push(Step::Shadow(root));
+                }
             }
             NodeData::Text(s) if !xml && raw_text(doc, n, scripting) => out.write_str(s)?,
             NodeData::Text(s) => out.escape(s, false)?,
@@ -199,7 +225,7 @@ pub(super) fn write_tree(
                 out.write_str("?>")?;
             }
             NodeData::Doctype { name, .. } => write!(out, "<!DOCTYPE {name}>")?,
-            NodeData::TemplateContents | NodeData::Document => {}
+            NodeData::TemplateContents | NodeData::ShadowRoot(_) | NodeData::Document => {}
         }
     }
     Ok(out.0)

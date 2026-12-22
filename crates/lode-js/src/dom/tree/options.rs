@@ -306,7 +306,7 @@ fn option_text(d: &Document, id: NodeId, s: &Shared) -> JsResult<JsValue> {
                 }
             }
         }
-        if !matches!(d.data(n), NodeData::TemplateContents)
+        if !d.data(n).is_tree_root()
             && !d.is_element(n, "script")
             && let Some(child) = d.node(n).first_child()
         {

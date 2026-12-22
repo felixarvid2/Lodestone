@@ -6,7 +6,10 @@ use lode_html::{
     ParserOptions, parse_document_with_script_hook, parse_fragment, serialize_html5lib,
 };
 
-const ON: ParserOptions = ParserOptions { scripting: true };
+const ON: ParserOptions = ParserOptions {
+    scripting: true,
+    keep_shadow_templates: false,
+};
 
 /// The text of every script the hook saw, and the serialized tree at that moment.
 fn run(html: &str) -> (Vec<(String, String)>, Document) {
@@ -126,10 +129,14 @@ fn not_called_for_fragments() {
 fn scripting_flag_only_changes_noscript() {
     let html = "<script>1</script><noscript><script>2</script></noscript>";
     let mut n = 0;
-    let _ =
-        parse_document_with_script_hook(html, ParserOptions { scripting: false }, &mut |_, _| {
-            n += 1
-        });
+    let _ = parse_document_with_script_hook(
+        html,
+        ParserOptions {
+            scripting: false,
+            ..Default::default()
+        },
+        &mut |_, _| n += 1,
+    );
     // Scripting off: the noscript content is markup and its script is called as well.
     assert_eq!(n, 2);
     let mut n = 0;

@@ -34,7 +34,7 @@ use crate::selector::{
     parse_selector_list,
 };
 use crate::tokenizer::tokenize;
-use lode_dom::{Document, NodeData, NodeId};
+use lode_dom::{Document, NodeId};
 
 /// Matcher work a query may spend regardless of the document size (ancestor and sibling steps).
 pub const QUERY_BUDGET_BASE: u64 = 1 << 24;
@@ -152,10 +152,7 @@ impl SelectorList {
         if live.is_empty() || doc.get(scope).is_none() {
             return Ok(out);
         }
-        let mut top = scope;
-        while let Some(p) = doc.node(top).parent() {
-            top = p;
-        }
+        let top = doc.tree_root(scope);
         let sibling_index = SiblingIndex::build_under(doc, top);
         let mut budget = MatchBudget::new(steps).with_has_budget(has_steps);
         let scope_el = doc.element(scope).map(|_| scope);
@@ -163,7 +160,7 @@ impl SelectorList {
         let mut path: Vec<ElementInfo<'_>> = Vec::new();
         let mut filter = AncestorFilter::default();
         // The scope and its element ancestors (an element's chain ends at the first node that is
-        // not an element: the document, or the template contents fragment).
+        // not an element: the document, template contents or a shadow root).
         let mut chain = Vec::new();
         let mut at = Some(scope);
         while let Some(a) = at {
@@ -244,10 +241,11 @@ impl SelectorList {
     }
 }
 
-/// The node after `cur` in pre-order below `scope`, not descending into template contents.
+/// The node after `cur` in pre-order below `scope`, not descending into template contents and
+/// shadow trees.
 fn advance(doc: &Document, cur: NodeId, scope: NodeId) -> Option<NodeId> {
     let n = doc.node(cur);
-    if (cur == scope || !matches!(n.data(), NodeData::TemplateContents))
+    if (cur == scope || !n.data().is_tree_root())
         && let Some(c) = n.first_child()
     {
         return Some(c);

@@ -34,6 +34,12 @@
 //! (stopping at `display: none` elements inside it), so that its descendants get the starting
 //! styles their transitions start from (see `transition.rs`).
 //!
+//! The walk follows the flat tree, as inheritance does. A change in one tree only reaches other
+//! trees below it there: the host's shadow tree (`:host(..)`), what its slots show
+//! (`::slotted()`) and the parts of the hosts in it (`::part()`). A change of the slot
+//! assignment is logged as a change of the host's children, which recomputes everything below
+//! the host; what is in no slot any more loses its style.
+//!
 //! # What falls back to a full restyle (`None`)
 //!
 //! `@scope`, `@container` and container query units (also in a `style` attribute), `::first-line` rules, `:has()` that is not
@@ -47,8 +53,9 @@ use std::collections::{HashMap, HashSet};
 
 use lode_dom::{Document, Mutation, MutationBatch, NodeId};
 
-use crate::cascade::{Pass, RuleIndex};
+use crate::cascade::Pass;
 use crate::selector::{Features, SiblingIndex};
+use crate::trees::{RuleSets, SheetList};
 use crate::{ChangeKind, Environment, StyledDocument, Stylesheet, Viewport, classify};
 
 /// Most dirty roots one [`restyle`] call plans for; more makes it return `None`.
@@ -244,8 +251,12 @@ struct Plan<'d> {
 
 impl Plan<'_> {
     fn add(&mut self, node: NodeId, scope: Scope) {
-        // The document node itself is not styled: its element children stand in for it.
+        // The document node itself is not styled: its element children stand in for it. So does
+        // the host for a shadow root.
         if self.doc.element(node).is_none() {
+            if let Some(host) = self.doc.shadow_init(node).and(self.doc.node(node).parent()) {
+                self.add(host, Scope::Subtree);
+            }
             if node == self.doc.root() {
                 let kids: Vec<NodeId> = self.doc.children(node).collect();
                 for c in kids {
@@ -459,12 +470,22 @@ pub fn restyle_animated_with_environment(
     let scopes = plan.scopes;
     let mut on_path: HashSet<NodeId> = HashSet::new();
     for &n in scopes.keys() {
-        let mut cur = doc.get(n).and_then(|x| x.parent());
+        // The walk follows the flat tree, and never comes to a node that is not in it.
+        let mut cur = doc.flat_parent(n);
         while let Some(a) = cur {
             if !on_path.insert(a) {
                 break;
             }
-            cur = doc.get(a).and_then(|x| x.parent());
+            cur = doc.flat_parent(a);
+        }
+    }
+
+    if doc.has_shadow_roots() {
+        // What moved to where no slot shows it is not rendered any more.
+        for (&n, &scope) in &scopes {
+            if scope == Scope::Subtree && !doc.is_flat_inclusive_ancestor(doc.root(), n) {
+                styled.forget_tree(doc, n);
+            }
         }
     }
 
@@ -475,8 +496,9 @@ pub fn restyle_animated_with_environment(
 
     // ---- walk ----
     let sibling_index = SiblingIndex::build(doc);
-    let index = RuleIndex::build(sheets, vp, env);
-    if index.has_first_line {
+    let list = SheetList::new(doc, sheets);
+    let sets = RuleSets::build(doc, &list, vp, env);
+    if sets.has_first_line {
         return None;
     }
     let containers = crate::ContainerSizes::default();
@@ -487,26 +509,26 @@ pub fn restyle_animated_with_environment(
     let (final_rem, final_generated, ok) = {
         let mut pass = Pass::new(
             doc,
-            sheets,
+            &list,
             vp,
             fonts,
             &containers,
             styled,
             &sibling_index,
             (rem, hasher, generated),
-            index,
+            sets,
             env,
         )
         .with_animations(anim);
-        struct Frame {
-            next: Option<NodeId>,
+        struct Frame<'d> {
+            kids: lode_dom::FlatChildren<'d>,
             all: bool,
             influence: bool,
             /// Below an element shown from `display: none` (and no `display: none` since).
             shown: bool,
         }
         let mut stack = vec![Frame {
-            next: doc.node(doc.root()).first_child(),
+            kids: doc.flat_children(doc.root()),
             all: false,
             influence: false,
             shown: false,
@@ -531,18 +553,17 @@ pub fn restyle_animated_with_environment(
                     None => break,
                 }
             };
-            let Some(c) = top.next else {
+            let Some(c) = top.kids.next() else {
                 stack.pop();
                 continue;
             };
-            top.next = doc.node(c).next_sibling();
             let (all, influence, shown) = (top.all, top.influence, top.shown);
             if doc.element(c).is_none() {
                 // Elements below a node that is not an element (template contents) are styled
                 // as roots, without a parent style: only what is dirty or on the way to it.
                 if all || on_path.contains(&c) {
                     deferred.push(Frame {
-                        next: doc.node(c).first_child(),
+                        kids: doc.flat_children(c),
                         all,
                         influence: false,
                         shown: false,
@@ -566,9 +587,13 @@ pub fn restyle_animated_with_environment(
             let v = pass.visit(c)?;
             recomputed += 1;
             changed.push((c, v.old_pseudos, v.old));
+            let below = all || scope == Some(Scope::Subtree);
+            if below && doc.has_shadow_roots() {
+                pass.forget_unslotted(c);
+            }
             stack.push(Frame {
-                next: doc.node(c).first_child(),
-                all: all || scope == Some(Scope::Subtree),
+                kids: doc.flat_children(c),
+                all: below,
                 influence: v.influence,
                 shown: (shown || (v.shown && starting)) && !v.hidden,
             });

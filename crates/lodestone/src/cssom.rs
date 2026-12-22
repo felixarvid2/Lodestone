@@ -467,7 +467,9 @@ impl Snapshot<'_> {
             };
             let own = lode_layout::content_origin(b, frame);
             let mine = b.node == Some(node);
-            let inside = !own_only && b.node.is_some_and(|n| doc.is_inclusive_ancestor(node, n));
+            let inside = !own_only
+                && b.node
+                    .is_some_and(|n| doc.is_flat_inclusive_ancestor(node, n));
             if mine || inside {
                 add(m.bounds_rect(bb));
             }
@@ -488,7 +490,7 @@ impl Snapshot<'_> {
                         continue;
                     }
                     for f in &line.fragments {
-                        if doc.is_inclusive_ancestor(node, f.node) {
+                        if doc.is_flat_inclusive_ancestor(node, f.node) {
                             add(m.bounds_rect(Rect {
                                 x: own.x + f.origin.x,
                                 y: own.y + line.rect.y,
@@ -498,7 +500,7 @@ impl Snapshot<'_> {
                         }
                     }
                     for ib in &line.inline_boxes {
-                        if doc.is_inclusive_ancestor(node, ib.node) {
+                        if doc.is_flat_inclusive_ancestor(node, ib.node) {
                             add(m.bounds_rect(Rect {
                                 x: own.x + ib.rect.x,
                                 y: own.y + ib.rect.y,
@@ -627,7 +629,7 @@ impl Snapshot<'_> {
         g: &mut Geometry,
     ) {
         if position != Position::Fixed {
-            let mut cur = self.doc.node(id).parent();
+            let mut cur = self.doc.flat_parent(id);
             while let Some(p) = cur {
                 let table = position == Position::Static
                     && self
@@ -635,14 +637,19 @@ impl Snapshot<'_> {
                         .element(p)
                         .is_some_and(|e| matches!(e.name.as_str(), "td" | "th" | "table"));
                 let style = self.styles.get(p);
-                if (table
-                    || Some(p) == self.doc.body()
-                    || style.is_some_and(|s| {
-                        s.position != Position::Static
-                            || !s.transform.is_empty()
-                            || s.perspective.is_some()
-                            || zoom_factor(s.effective_zoom) != zoom
-                    }))
+                // A box in a shadow tree that the element is outside of (one it is slotted in)
+                // stays that tree's secret: the search goes on around it.
+                let hidden = self.doc.has_shadow_roots()
+                    && !self.doc.is_inclusive_ancestor(self.doc.tree_root(p), id);
+                if !hidden
+                    && (table
+                        || Some(p) == self.doc.body()
+                        || style.is_some_and(|s| {
+                            s.position != Position::Static
+                                || !s.transform.is_empty()
+                                || s.perspective.is_some()
+                                || zoom_factor(s.effective_zoom) != zoom
+                        }))
                     && let Some(parent) = self.find_box(p)
                 {
                     let origin = lode_layout::placed(parent.b, parent.frame).padding_box();
@@ -651,7 +658,7 @@ impl Snapshot<'_> {
                     offset[1] -= origin.y;
                     break;
                 }
-                cur = self.doc.node(p).parent();
+                cur = self.doc.flat_parent(p);
             }
         }
     }
@@ -803,7 +810,7 @@ impl Snapshot<'_> {
                     }
                     break;
                 }
-                node = self.doc.node(n).parent();
+                node = self.doc.flat_parent(n);
             }
         }
         if result.is_empty()

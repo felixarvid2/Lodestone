@@ -678,13 +678,7 @@ pub fn radio_group(doc: &Document, node: NodeId) -> Vec<NodeId> {
         return vec![node];
     }
     let form = form_owner(doc, node);
-    let owner = form.unwrap_or_else(|| {
-        doc.ancestors(node)
-            .take(MAX_ANCESTOR_STEPS)
-            .last()
-            .unwrap_or(node)
-    });
-    doc.descendants(owner)
+    doc.tree_descendants(form.unwrap_or_else(|| doc.tree_root(node)))
         .take(MAX_SCAN_NODES)
         .filter(|&n| {
             doc.element(n).is_some_and(|e| {
@@ -806,12 +800,7 @@ pub const MAX_FORM_ID_SCAN: usize = 200_000;
 /// The first element in tree order with `id`, in the tree of `near` (at most
 /// [`MAX_FORM_ID_SCAN`] nodes are searched).
 pub fn find_by_id(doc: &Document, near: NodeId, id: &str) -> Option<NodeId> {
-    let root = doc
-        .ancestors(near)
-        .take(MAX_ANCESTOR_STEPS)
-        .last()
-        .unwrap_or(near);
-    doc.descendants(root)
+    doc.tree_descendants(doc.tree_root(near))
         .take(MAX_FORM_ID_SCAN)
         .find(|&n| doc.element(n).is_some_and(|e| e.id() == Some(id)))
 }
@@ -833,7 +822,7 @@ pub fn form_owner(doc: &Document, node: NodeId) -> Option<NodeId> {
         return find_by_id(doc, node, id)
             .filter(|&n| doc.is_html_element(n) && doc.is_element(n, "form"));
     }
-    doc.ancestors(node)
+    std::iter::successors(doc.dom_parent(node), |&a| doc.dom_parent(a))
         .take(MAX_ANCESTOR_STEPS)
         .find(|&a| doc.element(a).is_some_and(|e| html(e) && e.name == "form"))
 }
@@ -873,7 +862,8 @@ pub fn is_disabled(doc: &Document, node: NodeId) -> bool {
 
 fn in_disabled_fieldset(doc: &Document, node: NodeId) -> bool {
     let mut child = node;
-    for a in doc.ancestors(node).take(MAX_ANCESTOR_STEPS) {
+    let up = std::iter::successors(doc.dom_parent(node), |&a| doc.dom_parent(a));
+    for a in up.take(MAX_ANCESTOR_STEPS) {
         if let Some(e) = doc.element(a)
             && html(e)
             && e.name == "fieldset"
@@ -1756,13 +1746,11 @@ pub fn option_value(doc: &Document, option: NodeId) -> String {
 /// tree order, template contents excluded, at most [`MAX_FORM_CONTROLS`] plus one (the extra one
 /// tells the caller that there are more).
 pub fn form_controls(doc: &Document, form: NodeId) -> Vec<NodeId> {
-    let root = doc
-        .ancestors(form)
-        .take(MAX_ANCESTOR_STEPS)
-        .last()
-        .unwrap_or(form);
     let mut out = Vec::new();
-    for n in doc.descendants(root).take(MAX_FORM_ID_SCAN) {
+    for n in doc
+        .tree_descendants(doc.tree_root(form))
+        .take(MAX_FORM_ID_SCAN)
+    {
         let Some(d) = doc.element(n) else { continue };
         if !html(d)
             || !(matches!(

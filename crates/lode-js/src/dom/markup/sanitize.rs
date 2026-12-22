@@ -125,7 +125,7 @@ pub(super) fn clean(shared: &Shared, d: &mut Document, root: NodeId, c: &Value) 
                 }
                 if !structural && element_rule(c, "replaceWithChildrenElements", k).is_some() {
                     if let Some(parent) = d.node(n).parent() {
-                        while let Some(child) = d.node(n).first_child() {
+                        while let Some(child) = d.first_dom_child(n) {
                             d.insert_before(parent, child, Some(n))
                                 .map_err(|e| super::tree::dom_error(shared, e))?;
                         }
@@ -196,6 +196,6 @@ pub(in crate::dom) fn apply(_: &JsValue, args: &[JsValue], ctx: &mut Context) ->
             return Err(s.exc("NotSupportedError", "Unsafe markup context"));
         }
     }
-    super::replace(&s, id, super::Change::Inner, &input, Some(&c))?;
+    super::replace(&s, id, super::Change::Inner, &input, Some(&c), true)?;
     Ok(JsValue::undefined())
 }

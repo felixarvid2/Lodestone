@@ -136,7 +136,7 @@ fn resolve<'a>(doc: &'a Document, id: NodeId, prefix: &str) -> Option<&'a str> {
 fn context_element(doc: &Document, id: NodeId) -> Option<NodeId> {
     match doc.data(id) {
         NodeData::Document => doc.children(id).find(|&c| doc.element(c).is_some()),
-        NodeData::Doctype { .. } | NodeData::TemplateContents => None,
+        NodeData::Doctype { .. } | NodeData::TemplateContents | NodeData::ShadowRoot(_) => None,
         NodeData::Element(_) => Some(id),
         _ => doc.node(id).parent().filter(|&p| doc.element(p).is_some()),
     }
@@ -373,9 +373,9 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     if action == "serialize" {
         let outer = !matches!(
             doc.data(id),
-            NodeData::Document | NodeData::TemplateContents
+            NodeData::Document | NodeData::TemplateContents | NodeData::ShadowRoot(_)
         );
-        let v = super::serialize::write_tree(&doc, id, outer, shared.scripting(), true)
+        let v = super::serialize::write_tree(&doc, id, outer, shared.scripting(), true, &|_| false)
             .map_err(|_| shared.exc("QuotaExceededError", "Serialization too large"))?;
         return Ok(JsString::from(v).into());
     }

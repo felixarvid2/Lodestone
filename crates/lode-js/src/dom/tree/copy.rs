@@ -7,6 +7,7 @@ fn allocate(d: &mut Document, data: NodeData) -> NodeId {
         NodeData::Document => d.root(),
         NodeData::Element(e) => d.create_element_in(&e.name, e.namespace, e.attrs),
         NodeData::TemplateContents => d.create_template_contents(),
+        NodeData::ShadowRoot(init) => d.create_shadow_root(init),
         NodeData::Text(t) => d.create_text(t),
         NodeData::Comment(c) => d.create_comment(c),
         NodeData::Doctype {
@@ -40,11 +41,28 @@ fn bytes(data: &NodeData) -> usize {
     }
 }
 
+/// The children a copy of `n` gets: a shadow root when it is clonable (an adopted host keeps its
+/// root in any case), the others when `all`.
+fn copied_children(
+    d: &Document,
+    n: NodeId,
+    all: bool,
+    adopt: bool,
+) -> impl Iterator<Item = NodeId> + '_ {
+    d.children(n).filter(move |&c| match d.shadow_init(c) {
+        Some(init) => adopt || init.clonable,
+        None => all,
+    })
+}
+
 pub(super) fn clone_node(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (id, shared) = this_wrapper(this)?;
     let deep = args.first().is_some_and(JsValue::to_boolean);
     let mut doc = shared.doc_mut()?;
     live(&shared, &doc, &[Some(id)])?;
+    if doc.shadow_init(id).is_some() {
+        return Err(shared.exc("NotSupportedError", "a shadow root cannot be cloned"));
+    }
     let document = is_kind(&doc, id, Kind::Document);
     let capacity = if document {
         MAX_DOC_NODES
@@ -63,9 +81,10 @@ pub(super) fn clone_node(this: &JsValue, args: &[JsValue], ctx: &mut Context) ->
         if depth > MAX_TREE_DEPTH {
             return Err(shared.exc("HierarchyRequestError", "the copy is too deep"));
         }
-        if deep {
-            nodes.extend(doc.children(n).map(|child| (child, Some(i), depth + 1)));
-        }
+        // A shallow copy reaches other nodes only through a shadow root, which is copied whole.
+        nodes.extend(
+            copied_children(&doc, n, deep || i > 0, false).map(|child| (child, Some(i), depth + 1)),
+        );
         i += 1;
     }
     let mut other = document.then(Document::new);
@@ -186,6 +205,16 @@ pub(super) fn transfer(
     if source.doc()?.root() == id {
         return Err(dest.exc("NotSupportedError", "A document cannot be transferred"));
     }
+    if source.doc()?.shadow_init(id).is_some() {
+        return Err(if adopt {
+            dest.exc(
+                "HierarchyRequestError",
+                "A shadow root cannot leave its host",
+            )
+        } else {
+            dest.exc("NotSupportedError", "A shadow root cannot be copied")
+        });
+    }
     if std::rc::Rc::ptr_eq(&dest, &source) {
         if adopt {
             source.doc_mut()?.detach(id);
@@ -209,9 +238,10 @@ pub(super) fn transfer(
         if depth > MAX_TREE_DEPTH {
             return Err(dest.exc("HierarchyRequestError", "The subtree is too deep"));
         }
-        if deep {
-            nodes.extend(from.children(n).map(|child| (child, Some(i), depth + 1)))
-        }
+        nodes.extend(
+            copied_children(&from, n, deep || i > 0, adopt)
+                .map(|child| (child, Some(i), depth + 1)),
+        );
         i += 1;
     }
     if adopt && !to.can_adopt_validation(&from, nodes.iter().map(|n| n.0)) {

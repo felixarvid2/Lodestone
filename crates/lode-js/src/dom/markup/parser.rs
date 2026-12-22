@@ -42,7 +42,7 @@ fn parse(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     if mime != "text/html" {
         return super::xml::parse(ctx, &input, &mime);
     }
-    html_document(ctx, &input)
+    html_document(ctx, &input, false)
 }
 
 /// `parseDoc(input, unsafe)`: the private HTML document parser of `markup/xml.js`. With
@@ -60,12 +60,16 @@ pub(in crate::dom) fn parse_document(
         .then_some("Document parseHTMLUnsafe");
     let page = events::shared_of(ctx)?;
     let input = super::markup(&page, &input, false, sink, ctx)?;
-    html_document(ctx, &input)
+    html_document(ctx, &input, sink.is_some())
 }
 
-fn html_document(ctx: &mut Context, input: &str) -> JsResult<JsValue> {
+fn html_document(ctx: &mut Context, input: &str, shadow_roots: bool) -> JsResult<JsValue> {
     let page = events::shared_of(ctx)?;
-    let doc = lode_html::parse(input);
+    let options = lode_html::ParserOptions {
+        scripting: false,
+        keep_shadow_templates: !shadow_roots,
+    };
+    let doc = lode_html::parse_with_options(input, options);
     let root = doc.root();
     super::validate(&page, &doc, root, MAX_TREE_DEPTH, MAX_DOC_NODES - 1)?;
     inert(ctx, doc)

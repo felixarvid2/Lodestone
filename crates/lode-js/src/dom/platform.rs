@@ -191,7 +191,7 @@ pub(super) fn install(
     )?;
     super::elements::install(ctx, lazy, p)?;
     super::image::install(ctx, lazy, p)?;
-    super::idle::install(ctx, lazy, &p.document)?;
+    super::idle::install(ctx, lazy, &p.document, &p.shadow_root)?;
     install_reader(ctx, lazy)?;
     Ok((nodes, ranges))
 }

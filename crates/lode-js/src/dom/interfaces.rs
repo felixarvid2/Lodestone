@@ -120,6 +120,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         markup::element_members(b);
         tree::child_node_members(b);
         cssom::element_members(b);
+        super::shadow::element_members(b);
     })?;
     let svg_element = define(ctx, "SVGElement", Some(&element), |_| {})?;
     let html_element = define(ctx, "HTMLElement", Some(&element), |b| {
@@ -162,10 +163,13 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         ("data", "HTMLDataElement"),
         ("progress", "HTMLProgressElement"),
         ("meter", "HTMLMeterElement"),
+        ("slot", "HTMLSlotElement"),
         ("?", "HTMLUnknownElement"),
     ] {
         let members: fn(&mut Builder<'_>) = if tags == "track" {
             track_constants
+        } else if tags == "slot" {
+            super::shadow::slot_members
         } else {
             |_| {}
         };
@@ -250,12 +254,10 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         super::navigation::form_members,
     )?;
     super::navigation::install_request_submit(ctx, &form.proto)?;
-    let text = define(
-        ctx,
-        "Text",
-        Some(&character_data),
-        tree::character::text_members,
-    )?;
+    let text = define(ctx, "Text", Some(&character_data), |b| {
+        tree::character::text_members(b);
+        super::shadow::text_members(b);
+    })?;
     let comment = define(ctx, "Comment", Some(&character_data), |_| {})?;
     let document = define(ctx, "Document", Some(&node), |b| {
         node::document_members(b);
@@ -277,6 +279,12 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         node::parent_members(b);
         lookup::fragment_members(b);
     })?;
+    let shadow_root = define(ctx, "ShadowRoot", Some(&fragment), |b| {
+        super::shadow::root_members(b);
+        markup::shadow_members(b);
+        event_handlers::members(b, &["slotchange"]);
+    })?;
+    super::shadow::install(ctx);
     let template = define(ctx, "HTMLTemplateElement", Some(&html_element), |b| {
         super::getter(b, "content", tree::template_content)
     })?;
@@ -322,6 +330,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<Protos> {
         window: window.proto,
         doctype: doctype.proto,
         fragment: fragment.proto,
+        shadow_root: shadow_root.proto,
         template: template.proto,
         dom_exception,
         html_collection: html_collection.proto,

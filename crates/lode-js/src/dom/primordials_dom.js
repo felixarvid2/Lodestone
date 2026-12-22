@@ -27,6 +27,8 @@
     record.HTMLLinkElementPrototype = HTMLLinkElement.prototype;
     record.DocumentPrototype = Document.prototype;
     record.ElementPrototype = Element.prototype;
+    record.ShadowRootPrototype = ShadowRoot.prototype;
+    record.ownerDocument = base.uncurry(base.getOwnPropertyDescriptor(Node.prototype, "ownerDocument").get);
     record.Document = Document;
     record.page = document;
     record.create = Object.create;

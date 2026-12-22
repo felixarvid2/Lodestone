@@ -107,6 +107,7 @@
         constructor(t,el){if(t!==key)throw new Invalid();set(slots,this,el);def(this,"states",{__proto__:null,value:new CustomStateSet(key,el)})}
         get form(){return owner(host(this))}
         get labels(){return collection(host(this),2)}
+        get shadowRoot(){const el=get(slots,this);if(!el)throw new Invalid();return op(el,12)}
         get validity(){return ensureConstraints().validity(host(this))}
         get willValidate(){return op(host(this),1)}
         get validationMessage(){return op(host(this),2)}

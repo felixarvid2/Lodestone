@@ -230,7 +230,7 @@ fn insert(
     // Detach each source fragment as one observable operation.
     for source in sources {
         let start = d.observation_start();
-        while let Some(n) = d.node(source).first_child() {
+        while let Some(n) = d.first_dom_child(source) {
             d.detach(n)
         }
         d.finish_replacement(start, source, None, None);

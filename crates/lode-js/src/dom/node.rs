@@ -45,7 +45,7 @@ fn node_type(data: &NodeData) -> u8 {
         NodeData::Comment(_) => 8,
         NodeData::Document => 9,
         NodeData::Doctype { .. } => 10,
-        NodeData::TemplateContents => 11,
+        NodeData::TemplateContents | NodeData::ShadowRoot(_) => 11,
     }
 }
 
@@ -59,14 +59,14 @@ fn node_name(data: &NodeData) -> String {
         NodeData::Comment(_) => "#comment".into(),
         NodeData::Document => "#document".into(),
         NodeData::Doctype { name, .. } => name.clone(),
-        NodeData::TemplateContents => "#document-fragment".into(),
+        NodeData::TemplateContents | NodeData::ShadowRoot(_) => "#document-fragment".into(),
     }
 }
 
 pub(super) fn text_content(doc: &Document, id: NodeId) -> Option<String> {
     match doc.data(id) {
         NodeData::Document | NodeData::Doctype { .. } => None,
-        NodeData::Element(_) | NodeData::TemplateContents => {
+        NodeData::Element(_) | NodeData::TemplateContents | NodeData::ShadowRoot(_) => {
             let mut s = String::new();
             let mut at = visible_children(doc, id).next();
             while let Some(n) = at {
@@ -146,14 +146,14 @@ pub(super) fn node_members(b: &mut Builder<'_>) {
             parent(d, id)?;
             d.node(id)
                 .prev_sibling()
-                .filter(|&s| !matches!(d.data(s), NodeData::TemplateContents))
+                .filter(|&s| !d.data(s).is_tree_root())
         })
     });
     getter(b, "lastChild", |this, _, _| {
         node_link(this, |d, id| {
             d.node(id)
                 .last_child()
-                .filter(|&c| !matches!(d.data(c), NodeData::TemplateContents))
+                .filter(|&c| !d.data(c).is_tree_root())
         })
     });
     getter(b, "childNodes", |this, _, ctx| children(this, ctx, false));
@@ -480,9 +480,9 @@ pub(super) fn document_members(b: &mut Builder<'_>) {
     );
 }
 
-/// Template contents use an arena link for ownership but are separate DOM trees.
+/// Template contents and shadow roots use an arena link for ownership but are separate DOM trees.
 pub(super) fn parent(d: &Document, id: NodeId) -> Option<NodeId> {
-    if matches!(d.data(id), NodeData::TemplateContents) {
+    if d.data(id).is_tree_root() {
         None
     } else {
         d.node(id).parent()
@@ -490,8 +490,7 @@ pub(super) fn parent(d: &Document, id: NodeId) -> Option<NodeId> {
 }
 
 pub(super) fn visible_children(d: &Document, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
-    d.children(id)
-        .filter(|&n| !matches!(d.data(n), NodeData::TemplateContents))
+    d.children(id).filter(|&n| !d.data(n).is_tree_root())
 }
 
 fn children(this: &JsValue, ctx: &mut Context, elements: bool) -> JsResult<JsValue> {

@@ -47,6 +47,8 @@ mod platform26;
 mod platform27;
 #[path = "reflection.rs"]
 mod reflection;
+#[path = "shadow.rs"]
+mod shadow;
 #[path = "stream_lifecycle.rs"]
 mod stream_lifecycle;
 #[path = "traversal.rs"]

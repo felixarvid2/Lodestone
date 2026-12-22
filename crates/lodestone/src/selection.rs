@@ -245,8 +245,7 @@ impl<'a> Collector<'a> {
                 };
                 let allowed = self
                     .doc
-                    .node(f.node)
-                    .parent()
+                    .flat_parent(f.node)
                     .and_then(|p| self.styles.get(p))
                     .is_none_or(|s| s.user_select != UserSelect::None);
                 self.runs.push(Run {
@@ -305,7 +304,7 @@ impl DomOrder {
         let mut order = HashMap::new();
         let mut br_before = HashMap::new();
         let mut pending = 0usize;
-        for n in doc.descendants(doc.root()) {
+        for n in doc.flat_descendants(doc.root()) {
             match doc.data(n) {
                 NodeData::Text(_) => {
                     if pending > 0 {
@@ -525,7 +524,7 @@ pub(crate) fn highlight_colors(
         if background.is_some() && color.is_some() {
             break;
         }
-        cur = doc.node(el).parent();
+        cur = doc.flat_parent(el);
     }
     (background.unwrap_or(DEFAULT_BACKGROUND), color)
 }
@@ -558,7 +557,7 @@ pub(crate) fn compute_marks(
         };
         let (background, color) = *colors
             .entry(r.node)
-            .or_insert_with(|| highlight_colors(doc, styles, doc.node(r.node).parent()));
+            .or_insert_with(|| highlight_colors(doc, styles, doc.flat_parent(r.node)));
         marks[s.run] = Some(TextSelection {
             start,
             end,
@@ -642,8 +641,7 @@ pub(crate) fn selection_text(
                 out.push('\n');
             } else if pr.line_no != r.line_no {
                 let keeps_breaks = doc
-                    .node(r.node)
-                    .parent()
+                    .flat_parent(r.node)
                     .and_then(|p| styles.get(p))
                     .is_some_and(|s| {
                         matches!(
@@ -920,7 +918,7 @@ fn atomic_range(
     node: NodeId,
 ) -> Option<Selection> {
     let root = doc
-        .ancestors(node)
+        .flat_ancestors(node)
         .take_while(|&n| {
             styles
                 .get(n)
@@ -932,7 +930,7 @@ fn atomic_range(
     }
     let dom = DomOrder::build(doc);
     let mut ordinals = doc
-        .descendants(root)
+        .flat_descendants(root)
         .filter_map(|n| dom.order.get(&n).copied());
     let first = ordinals.next()?;
     let last = ordinals.last().unwrap_or(first);

@@ -275,7 +275,7 @@ pub(crate) fn build_root(
     }
     let mut with_canvases = None;
     for (id, canvas) in doc.canvases() {
-        if doc.is_inclusive_ancestor(root, id)
+        if doc.is_flat_inclusive_ancestor(root, id)
             && let Some(image) = lode_image::DecodedImage::from_premultiplied(
                 canvas.width,
                 canvas.height,
@@ -354,7 +354,7 @@ fn tree_order_keys(doc: &Document, root: NodeId) -> Vec<[u32; 3]> {
     let mut keys = vec![[0u32; 3]; doc.len()];
     let mut next = 1u32;
     // (element, its children not yet visited)
-    let mut stack = vec![(root, doc.children(root))];
+    let mut stack = vec![(root, doc.flat_children(root))];
     if let Some(k) = keys.get_mut(root.index()) {
         *k = [next, next + 1, 0];
         next += 2;
@@ -368,7 +368,7 @@ fn tree_order_keys(doc: &Document, root: NodeId) -> Vec<[u32; 3]> {
                         *k = [next, next + 1, 0];
                         next = next.saturating_add(2);
                     }
-                    stack.push((c, doc.children(c)));
+                    stack.push((c, doc.flat_children(c)));
                 }
             }
             None => {
@@ -493,7 +493,7 @@ struct Builder<'a> {
     /// [`Builder::element_by_id`]). Built on the first lookup, so a document without `<use>`
     /// never pays for it. The ids are page-controlled, so the map keeps std's randomly keyed
     /// hasher.
-    ids: OnceCell<HashMap<&'a str, NodeId>>,
+    ids: OnceCell<HashMap<(NodeId, &'a str), NodeId>>,
 }
 
 /// Most SVG `<use>` shadow trees a box generation follows: the references are bounded so that
@@ -512,7 +512,7 @@ type InlineFrame<'s> = (
     &'s SharedStyle,
     f32,
     usize,
-    lode_dom::Children<'s>,
+    lode_dom::FlatChildren<'s>,
     bool,
     bool,
 );
@@ -628,7 +628,7 @@ impl Builder<'_> {
         // reserve nothing large.
         let spare = self.spare.borrow_mut().pop();
         let mut children = spare.unwrap_or_else(|| {
-            Vec::with_capacity(self.doc.children(el).take(RESERVED_CHILDREN).count())
+            Vec::with_capacity(self.doc.flat_children(el).take(RESERVED_CHILDREN).count())
         });
         if !self.control_children(el, style, &mut children) {
             self.collect(el, style, 1.0, depth, &mut children);
@@ -915,7 +915,7 @@ impl Builder<'_> {
         {
             return false;
         }
-        let group = self.doc.node(option).parent().filter(|&p| {
+        let group = self.doc.flat_parent(option).filter(|&p| {
             self.doc
                 .element(p)
                 .is_some_and(|e| e.namespace == lode_dom::Namespace::Html && e.name == "optgroup")
@@ -967,7 +967,7 @@ impl Builder<'_> {
     fn column_box(&self, el: NodeId, style: &SharedStyle) -> BoxNode {
         let mut cols = Vec::new();
         if style.display == Display::TableColumnGroup {
-            for c in self.doc.children(el) {
+            for c in self.doc.flat_children(el) {
                 if cols.len() >= MAX_TABLE_COLUMNS {
                     break;
                 }
@@ -1037,7 +1037,7 @@ impl Builder<'_> {
         let closed = self.closed_details(el);
         for c in self
             .doc
-            .children(el)
+            .flat_children(el)
             .filter(|&c| closed.is_none_or(|s| s == Some(c)))
         {
             match self.doc.data(c) {
@@ -1417,7 +1417,7 @@ impl Builder<'_> {
         let mut text = None;
         for c in self
             .doc
-            .children(parent)
+            .flat_children(parent)
             .filter(|&c| closed.is_none_or(|s| s == Some(c)))
         {
             match self.doc.data(c) {
@@ -1539,7 +1539,7 @@ impl Builder<'_> {
                 // An empty element with its own line height or font size still
                 // influences the line it is in (CSS 2.1 §10.8.1).
                 let boxed = has_inline_box(cs)
-                    || (self.doc.children(c).next().is_none()
+                    || (self.doc.flat_children(c).next().is_none()
                         && (cs.line_height != parent_style.line_height
                             || cs.font_size != parent_style.font_size));
                 if boxed {
@@ -1604,7 +1604,7 @@ impl Builder<'_> {
     /// Number of ruby containers around `el`, for `ruby-position: alternate`.
     fn ruby_level(&self, el: NodeId) -> usize {
         self.doc
-            .ancestors(el)
+            .flat_ancestors(el)
             .take(MAX_DEPTH)
             .filter(|&a| {
                 self.styles
@@ -1638,7 +1638,7 @@ impl Builder<'_> {
         let mut text_styles: Option<TextStyles> = None;
         let collapse_ws =
             style.white_space_collapse == WhiteSpaceCollapse::Collapse && style.wraps();
-        for c in self.doc.children(el) {
+        for c in self.doc.flat_children(el) {
             match self.doc.data(c) {
                 NodeData::Text(t) => {
                     if collapse_ws && t.chars().all(is_collapsible_ws) {
@@ -1674,7 +1674,7 @@ impl Builder<'_> {
                             self.enter(c, &cs);
                             let mut base_style = boxed_clone(&cs);
                             let mut base_text: Option<TextStyles> = None;
-                            for ch in self.doc.children(c) {
+                            for ch in self.doc.flat_children(c) {
                                 match self.doc.data(ch) {
                                     NodeData::Text(t) => {
                                         if collapse_ws && t.chars().all(is_collapsible_ws) {
@@ -1754,7 +1754,7 @@ impl Builder<'_> {
                             self.enter(c, &cs);
                             let mut pending: Vec<Child> = Vec::new();
                             let mut pending_text: Option<TextStyles> = None;
-                            for ch in self.doc.children(c) {
+                            for ch in self.doc.flat_children(c) {
                                 match self.doc.data(ch) {
                                     NodeData::Text(t) => {
                                         if collapse_ws && t.chars().all(is_collapsible_ws) {
@@ -2001,7 +2001,7 @@ impl Builder<'_> {
         if e.namespace != lode_dom::Namespace::Svg || e.name != "svg" {
             return false;
         }
-        let html_use = self.doc.children(root).any(|n| {
+        let html_use = self.doc.flat_children(root).any(|n| {
             let Some(child) = self.doc.element(n) else {
                 return false;
             };
@@ -2012,7 +2012,7 @@ impl Builder<'_> {
                     .or_else(|| child.attr("xlink:href"))
                     .and_then(|href| href.strip_prefix('#'))
                     .filter(|id| !id.is_empty())
-                    .and_then(|id| self.element_by_id(id))
+                    .and_then(|id| self.element_by_id(n, id))
                     .is_some_and(|id| self.doc.namespace(id) == lode_dom::Namespace::Html)
         });
         !html_use
@@ -2070,12 +2070,12 @@ impl Builder<'_> {
         if id.is_empty() {
             return;
         }
-        let Some(target) = self.element_by_id(id) else {
+        let Some(target) = self.element_by_id(c, id) else {
             return;
         };
         // An element cannot be its own shadow tree, and a reference to an ancestor would
         // expand the tree into itself.
-        if target == c || self.doc.ancestors(c).any(|a| a == target) {
+        if target == c || self.doc.flat_ancestors(c).any(|a| a == target) {
             return;
         }
         let Some(tcs) = crate::zoom::shared(self.styles, target) else {
@@ -2091,22 +2091,29 @@ impl Builder<'_> {
         self.collect_element(target, &tcs, _cs, c, alpha, depth + 1, out);
     }
 
-    /// The first element in tree order whose `id` is `id`, as a walk over the whole document
-    /// would find it. The walk is done once per box generation (see [`Builder::ids`]): every
+    /// The first element in tree order whose `id` is `id` in the tree of `from` (the document or
+    /// a shadow tree), as a walk over that tree would find it. The walk is done once per box generation (see [`Builder::ids`]): every
     /// `<use>` costs a lookup, also one whose reference is dangling or not followed, which
     /// does not spend the [`MAX_USE_EXPANSIONS`] budget.
-    fn element_by_id(&self, id: &str) -> Option<NodeId> {
+    fn element_by_id(&self, from: NodeId, id: &str) -> Option<NodeId> {
+        let tree = |n| {
+            if self.doc.has_shadow_roots() {
+                self.doc.tree_root(n)
+            } else {
+                self.doc.root()
+            }
+        };
         self.ids
             .get_or_init(|| {
                 let mut ids = HashMap::new();
                 for n in self.doc.descendants(self.doc.root()) {
                     if let Some(id) = self.doc.element(n).and_then(|e| e.id()) {
-                        ids.entry(id).or_insert(n);
+                        ids.entry((tree(n), id)).or_insert(n);
                     }
                 }
                 ids
             })
-            .get(id)
+            .get(&(tree(from), id))
             .copied()
     }
 
@@ -2252,7 +2259,7 @@ impl Builder<'_> {
                 // The elements from a child of `c` down to the one that failed: their boxes
                 // matched the document, so they are the boxes' path too.
                 let mut path: Vec<NodeId> = std::iter::once(failed)
-                    .chain(self.doc.ancestors(failed))
+                    .chain(self.doc.flat_ancestors(failed))
                     .take_while(|&a| a != c)
                     .collect();
                 path.reverse();
@@ -2327,7 +2334,7 @@ impl Builder<'_> {
             Ok(1)
         };
         n += edge(PseudoElement::Before, &mut boxes)?;
-        for el in self.doc.children(c) {
+        for el in self.doc.flat_children(c) {
             match self.doc.data(el) {
                 NodeData::Text(t) => {
                     if !(cs.white_space_collapse == WhiteSpaceCollapse::Collapse
@@ -2418,7 +2425,7 @@ impl Builder<'_> {
             // elements) that is not blank. A run without an anonymous block must be only
             // collapsible white space (which generates nothing between blocks).
             let mut boxes = children.iter_mut().peekable();
-            let mut kids = self.doc.children(el);
+            let mut kids = self.doc.flat_children(el);
             let mut any = false;
             // The style of an anonymous block in `el`, made for the first one.
             let mut anonymous: Option<ComputedStyle> = None;
@@ -2503,7 +2510,7 @@ impl Builder<'_> {
     fn blank_run<'s>(
         &'s self,
         cs: &SharedStyle,
-        kids: &mut lode_dom::Children<'s>,
+        kids: &mut lode_dom::FlatChildren<'s>,
     ) -> Result<Option<(NodeId, &'s SharedStyle)>, ()> {
         for ch in kids.by_ref() {
             match self.doc.data(ch) {
@@ -2563,7 +2570,7 @@ impl Builder<'_> {
                 cs,
                 depth,
                 items,
-                self.doc.children(el),
+                self.doc.flat_children(el),
                 true,
                 open,
                 atomics
@@ -2590,13 +2597,13 @@ impl Builder<'_> {
         cs: &'s SharedStyle,
         depth: usize,
         items: &'b mut [InlineItem],
-        kids: lode_dom::Children<'s>,
+        kids: lode_dom::FlatChildren<'s>,
         first: bool,
         open: &mut Vec<InlineFrame<'s>>,
         atomics: &mut Vec<KeptCheck<'s, 'b>>,
     ) -> Option<(
         Option<(NodeId, &'s SharedStyle)>,
-        lode_dom::Children<'s>,
+        lode_dom::FlatChildren<'s>,
         bool,
     )> {
         open.clear();
@@ -2764,7 +2771,7 @@ impl Builder<'_> {
                     let boxed = has_inline_box(ccs)
                         || ((ccs.line_height != cur.1.line_height
                             || ccs.font_size != cur.1.font_size)
-                            && self.doc.children(ch).next().is_none());
+                            && self.doc.flat_children(ch).next().is_none());
                     if boxed {
                         match items.next() {
                             Some(InlineItem::Open(o))
@@ -2785,7 +2792,7 @@ impl Builder<'_> {
                         ccs,
                         alpha,
                         cur.3 + 1,
-                        self.doc.children(ch),
+                        self.doc.flat_children(ch),
                         boxed,
                         frame,
                     );
@@ -3008,7 +3015,7 @@ impl Builder<'_> {
             return false;
         };
         std::iter::once(el)
-            .chain(self.doc.ancestors(el))
+            .chain(self.doc.flat_ancestors(el))
             .take(MAX_DEPTH)
             .find(|&a| {
                 a == root

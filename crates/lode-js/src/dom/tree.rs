@@ -39,7 +39,7 @@ fn kind(d: &NodeData) -> Kind {
         NodeData::Text(_) => Kind::Text,
         NodeData::Comment(_) => Kind::Comment,
         NodeData::ProcessingInstruction { .. } => Kind::ProcessingInstruction,
-        NodeData::TemplateContents => Kind::Fragment,
+        NodeData::TemplateContents | NodeData::ShadowRoot(_) => Kind::Fragment,
     }
 }
 
@@ -424,7 +424,10 @@ fn replace(shared: &Shared, parent: NodeId, node: NodeId, child: NodeId) -> JsRe
     if node != child && doc.node(node).parent().is_some() {
         doc.detach(node);
     }
-    let previous = doc.node(child).prev_sibling();
+    let previous = doc
+        .node(child)
+        .prev_sibling()
+        .filter(|&n| !doc.data(n).is_tree_root());
     let start = doc.observation_start();
     doc.detach(child);
     doc.insert_before(parent, node, reference)
@@ -526,7 +529,7 @@ pub(super) fn set_text_content(
                     );
                 }
             }
-            // The template contents fragment is not a child in the DOM sense: it stays.
+            // A template contents fragment or shadow root is not a child in the DOM sense: it stays.
             let kids: Vec<NodeId> = doc
                 .children(id)
                 .filter(|&c| !is_kind(&doc, c, Kind::Fragment))

@@ -8,19 +8,60 @@ mod serialize;
 pub(super) mod xml;
 pub(super) use parser::{inert, install_parser};
 
-use boa_engine::{Context, JsResult, JsString, JsValue};
+use boa_engine::{Context, JsResult, JsString, JsValue, js_string};
 use lode_dom::{Document, NodeData, NodeId};
 use lode_html::ParserOptions;
+use std::rc::Rc;
 
 use super::{
     Builder, MAX_ATTR_NAME_BYTES, MAX_DOC_NODES, MAX_FRAGMENT_BYTES, MAX_MARKUP_BYTES,
-    MAX_TREE_DEPTH, Shared, accessor, arg_node, method, read, this_element, tree, type_error,
+    MAX_TREE_DEPTH, Shared, accessor, arg_node, illegal, method, read, this_element, this_wrapper,
+    tree, type_error,
 };
 
+/// An element or a shadow root: the receivers of `innerHTML`.
+fn this_target(this: &JsValue) -> JsResult<(NodeId, Rc<Shared>)> {
+    let (id, shared) = this_wrapper(this)?;
+    if read(&shared, id, |d| {
+        d.element(id).is_some() || d.shadow_init(id).is_some()
+    })? {
+        Ok((id, shared))
+    } else {
+        Err(illegal())
+    }
+}
+
 fn html(this: &JsValue, outer: bool) -> JsResult<JsValue> {
-    let (id, shared) = this_element(this)?;
+    let (id, shared) = this_target(this)?;
     let result = read(&shared, id, |d| {
         serialize::serialize(d, id, outer, shared.scripting())
+    })?
+    .map_err(|_| shared.exc("QuotaExceededError", "the serialized HTML is too large"))?;
+    Ok(JsString::from(result.as_str()).into())
+}
+
+/// `getHTML(options)`: the inner markup, with the shadow roots that the options ask for.
+fn get_html(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    this_target(this)?;
+    let mut all = false;
+    let mut roots = Vec::new();
+    if let Some(o) = args.first().and_then(JsValue::as_object) {
+        all = o
+            .get(js_string!("serializableShadowRoots"), ctx)?
+            .to_boolean();
+        let list = o.get(js_string!("shadowRoots"), ctx)?;
+        if let Some(list) = list.as_object() {
+            let n = list.get(js_string!("length"), ctx)?.to_length(ctx)?;
+            for i in 0..n.min(4096) {
+                roots.push(super::shadow::this_shadow(&list.get(i, ctx)?)?.0);
+            }
+        }
+    }
+    let (id, shared) = this_target(this)?;
+    let result = read(&shared, id, |d| {
+        serialize::write_tree(d, id, false, shared.scripting(), false, &|r| {
+            roots.contains(&r) || all && d.shadow_init(r).is_some_and(|i| i.serializable)
+        })
     })?
     .map_err(|_| shared.exc("QuotaExceededError", "the serialized HTML is too large"))?;
     Ok(JsString::from(result.as_str()).into())
@@ -94,7 +135,7 @@ fn validate(
             }
             NodeData::Text(s) | NodeData::Comment(s) => s.len(),
             NodeData::ProcessingInstruction { target, data } => target.len() + data.len(),
-            NodeData::TemplateContents => 0,
+            NodeData::TemplateContents | NodeData::ShadowRoot(_) => 0,
             NodeData::Doctype {
                 name,
                 public_id,
@@ -132,6 +173,7 @@ fn import(
                     doc.create_processing_instruction(target, data)
                 }
                 NodeData::TemplateContents => doc.create_template_contents(),
+                NodeData::ShadowRoot(init) => doc.create_shadow_root(*init),
                 NodeData::Doctype { .. } | NodeData::Document => {
                     return Err(shared.exc("HierarchyRequestError", "invalid fragment child"));
                 }
@@ -159,6 +201,7 @@ fn replace(
     change: Change,
     input: &str,
     config: Option<&serde_json::Value>,
+    shadow_roots: bool,
 ) -> JsResult<()> {
     let mut doc = shared.doc_mut()?;
     let node = doc.get(id).ok_or_else(|| shared.stale())?;
@@ -183,8 +226,15 @@ fn replace(
     }
     let options = ParserOptions {
         scripting: shared.scripting(),
+        keep_shadow_templates: !shadow_roots,
     };
-    let fragment = if matches!(doc.data(context), NodeData::TemplateContents)
+    // Inside a shadow root, markup is parsed as in its host.
+    let shadow_host = matches!(change, Change::Inner)
+        .then(|| doc.shadow_init(context).and(doc.node(context).parent()))
+        .flatten();
+    let fragment = if let Some(host) = shadow_host {
+        lode_html::parse_fragment_in(&doc, host, input, options).ok_or_else(|| shared.stale())?
+    } else if doc.data(context).is_tree_root()
         || (matches!(change, Change::Adjacent(_))
             && doc.is_html_element(context)
             && doc.is_element(context, "html"))
@@ -233,20 +283,24 @@ fn replace(
     } else {
         context
     };
+    let shown = |n: Option<NodeId>| n.filter(|&n| !doc.data(n).is_tree_root());
     let start = doc.observation_start();
     let (previous, next) = match change {
         Change::Inner => (None, None),
-        Change::Outer => (doc.node(id).prev_sibling(), doc.node(id).next_sibling()),
+        Change::Outer => (
+            shown(doc.node(id).prev_sibling()),
+            doc.node(id).next_sibling(),
+        ),
         Change::Adjacent(_) => (
-            match reference {
+            shown(match reference {
                 Some(r) => doc.node(r).prev_sibling(),
                 None => doc.node(parent).last_child(),
-            },
+            }),
             reference,
         ),
     };
     if matches!(change, Change::Inner) {
-        while let Some(child) = doc.node(parent).first_child() {
+        while let Some(child) = doc.first_dom_child(parent) {
             doc.detach(child);
         }
     }
@@ -265,7 +319,7 @@ fn set_html(
     change: Change,
     sink: &str,
 ) -> JsResult<JsValue> {
-    let (_, shared) = this_element(this)?;
+    let (_, shared) = this_target(this)?;
     let input = markup(
         &shared,
         args.first().ok_or_else(|| type_error("missing HTML"))?,
@@ -274,8 +328,9 @@ fn set_html(
         ctx,
     )?;
     // A string conversion can adopt the receiver into another document.
-    let (id, shared) = this_element(this)?;
-    replace(&shared, id, change, &input, None)?;
+    let (id, shared) = this_target(this)?;
+    let shadow_roots = sink.ends_with(" setHTMLUnsafe");
+    replace(&shared, id, change, &input, None, shadow_roots)?;
     Ok(JsValue::undefined())
 }
 
@@ -302,12 +357,7 @@ impl Position {
         let n = doc.node(id);
         match self {
             Self::BeforeBegin => Some((n.parent()?, Some(id))),
-            Self::AfterBegin => {
-                let first = doc
-                    .template_contents(id)
-                    .map_or_else(|| n.first_child(), |f| doc.node(f).next_sibling());
-                Some((id, first))
-            }
+            Self::AfterBegin => Some((id, doc.first_dom_child(id))),
             Self::BeforeEnd => Some((id, None)),
             Self::AfterEnd => Some((n.parent()?, n.next_sibling())),
         }
@@ -333,7 +383,7 @@ fn adjacent_html(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
     )?;
     let (id, shared) = this_element(this)?;
     let pos = Position::parse(&shared, &position)?;
-    replace(&shared, id, Change::Adjacent(pos), &input, None)?;
+    replace(&shared, id, Change::Adjacent(pos), &input, None, false)?;
     Ok(JsValue::undefined())
 }
 
@@ -375,6 +425,29 @@ fn adjacent_text(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
     Ok(JsValue::undefined())
 }
 
+pub(super) fn shadow_members(b: &mut Builder<'_>) {
+    accessor(
+        b,
+        "innerHTML",
+        |this, _, _| html(super::shadow::this_shadow(this).map(|_| this)?, false),
+        |this, args, ctx| {
+            super::shadow::this_shadow(this)?;
+            set_html(this, args, ctx, Change::Inner, "ShadowRoot innerHTML")
+        },
+    );
+    method(b, "getHTML", 0, |this, args, ctx| {
+        super::shadow::this_shadow(this)?;
+        get_html(this, args, ctx)
+    });
+    method(b, "setHTMLUnsafe", 1, |this, args, ctx| {
+        super::shadow::this_shadow(this)?;
+        if args.is_empty() {
+            return Err(type_error("Expected markup"));
+        }
+        set_html(this, args, ctx, Change::Inner, "ShadowRoot setHTMLUnsafe")
+    });
+}
+
 pub(super) fn element_members(b: &mut Builder<'_>) {
     accessor(
         b,
@@ -388,7 +461,7 @@ pub(super) fn element_members(b: &mut Builder<'_>) {
         |this, _, _| html(this, true),
         |this, args, ctx| set_html(this, args, ctx, Change::Outer, "Element outerHTML"),
     );
-    method(b, "getHTML", 0, |this, _, _| html(this, false));
+    method(b, "getHTML", 0, get_html);
     method(b, "setHTMLUnsafe", 1, |this, args, ctx| {
         if args.is_empty() {
             return Err(type_error("Expected markup"));

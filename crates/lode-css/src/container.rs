@@ -140,7 +140,7 @@ impl<'a> CqState<'a> {
         if !self.enabled {
             return;
         }
-        matched.retain(|&(si, ri, _, _)| {
+        matched.retain(|&(si, ri, ..)| {
             let sheet = sheets[si];
             let mut block = sheet.rules[ri].media;
             while let Some(b) = block {
