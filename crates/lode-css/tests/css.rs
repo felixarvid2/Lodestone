@@ -8132,11 +8132,18 @@ fn text_align_justify_all_sets_both_text_align_and_last() {
 fn text_align_start_end_and_invalid_values() {
     assert_eq!(one("text-align: start").text_align, TextAlign::Start);
     assert_eq!(one("text-align: end").text_align, TextAlign::End);
-    // Invalid values (including <string> alignment, which is not supported) drop the
+    assert_eq!(one("text-align: '.'").text_align_char, Some('.'));
+    assert_eq!(one("text-align: right ','").text_align, TextAlign::Right);
+    assert_eq!(
+        nested_align("text-align: '.'", "text-align:inherit", "").text_align_char,
+        Some('.')
+    );
+    assert_eq!(one("text-align: '.';text-align:left").text_align_char, None);
+    // Invalid values drop the
     // declaration: the value stays the inherited one.
     for bad in [
-        "text-align: 'x'",
-        "text-align: \"-\"",
+        "text-align: 'xy'",
+        "text-align: ''",
         "text-align: justify-all match-parent",
         "text-align: left right",
         "text-align: justify-last",
@@ -8214,7 +8221,7 @@ fn font_synthesis_invalid_values_are_rejected() {
         "weight weight",
         "none weight",
         "weight none",
-        "position",
+        "position position",
         "small-caps, style",
         "bold",
         "10px",
@@ -10239,4 +10246,14 @@ fn shape_edges_require_distinct_axes_and_absolute_endpoints() {
             None
         );
     }
+}
+
+#[test]
+fn font_synthesis_position_is_independent_and_reset_by_the_shorthand() {
+    let s = one("font-synthesis: none; font-synthesis-position: auto");
+    assert!(s.font_synthesis_position);
+    assert!(!s.font_synthesis_small_caps);
+    assert!(!one("font-synthesis: weight small-caps").font_synthesis_position);
+    assert!(one("font-synthesis:none; font-synthesis:position style").font_synthesis_position);
+    assert!(!one("font-synthesis:none; font-synthesis:position position").font_synthesis_position);
 }

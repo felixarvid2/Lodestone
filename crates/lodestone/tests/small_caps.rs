@@ -106,8 +106,12 @@ fn shorthands_and_inheritance() {
         "{BASE}p{{font-variant:small-caps;font:40px serif}}"
     ));
     assert!(s.iter().all(|&x| (x - 40.0).abs() < 1e-3), "{s:?}");
-    // Invalid values leave the text alone.
+    // Petite capitals fall back to small capitals unless synthesis is disabled.
     let s = sizes(&format!("{BASE}p{{font-variant-caps:petite-caps}}"));
+    assert_eq!(s, [28.0, 28.0]);
+    let s = sizes(&format!(
+        "{BASE}p{{font-variant-caps:petite-caps;font-synthesis:none}}"
+    ));
     assert!(s.iter().all(|&x| (x - 40.0).abs() < 1e-3), "{s:?}");
 }
 

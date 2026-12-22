@@ -217,10 +217,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   computed one if none; `initial` is `horizontal-tb` / `ltr`; `inherit`/`unset` are the
   parent's). The bounded first-strong scan supplies a presentational hint for `dir=auto`
   and `<bdi>`. The cascade resolves both axes, including pending values, before it
-  compares logical declarations with physical ones. A two-value
-  logical shorthand with `var()` is split before substitution, so a `var()` holding two values is
-  invalid at computed-value time. Not supported: logical `scroll-*`, `float`/`clear`/`text-align`
-  values.
+  compares logical declarations with physical ones. Two-side logical shorthands split the substituted
+  value, validate both sides and reject the pair when either side fails. This also applies
+  to logical scroll margins and scroll padding.
 - CSS Box Alignment 3 `place-items`, `place-content`, `place-self`: **Implemented** as shorthands for
   the `align-*` and `justify-*` longhands (one value sets both and must be valid for both, so
   `place-items: auto` is invalid; `place-self` takes `auto`).
@@ -409,8 +408,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     lines at the start. `start` and `end` follow the writing direction. `match-parent`
     swaps these keywords when parent and child directions differ. `justify-all` is `justify` plus
     `text-align-last: justify` (the two longhands are set together, so a later
-    `text-align-last` declaration wins). Not supported: `<string>` alignment (invalid),
-    other word-separator characters.
+    `text-align-last` declaration wins). In table cells a quoted alignment character lines
+    up the first matching shaped cluster per column. A missing character aligns the run end.
+    The shift is clamped to available space. This pass does not widen columns, descend into
+    nested blocks or reposition vertical lines.
   - Border styles: see "Border styles" below (`groove`, `ridge`, `inset`, `outset` are drawn solid).
   - Font families map to three generics: serif, sans-serif, monospace. The named families before the
     first generic keyword are also kept (`ComputedStyle::font_family_names`, at most 16 of at most 128
@@ -537,15 +538,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `initial-value`, and in `@media`/`@container` conditions; `style()` range queries and regular
   properties; general-enclosed tests (invalid instead of false); media/print media other than
   the screen view.
-- `sibling-index()` and `sibling-count()`: **Implemented** (partial, CSS Values 5). The zero-argument
+- `sibling-index()` and `sibling-count()`: **Implemented** (CSS Values 5). The zero-argument
   functions are substituted at computed-value time with the element's 1-based index among its
   element siblings and their count, as integer tokens, so they work in `calc()` and anywhere a
   number or integer is valid (sizing, margins, `z-index`, `order`, custom properties and
   shorthands) and in `@supports`. Positions come from the per-pass `SiblingIndex` (one O(n)
   pass); elements whose cascade uses either function are never style-shared, and inserting or
   removing a child restyles the parent subtree so siblings update. Malformed argument lists or
-  unclosed calls make the declaration invalid at parse time. Not supported: use in
-  `@media`/`@container` conditions, in `@property` `initial-value`, and in `content`.
+  unclosed calls make the declaration invalid at parse time. The originating element's
+  index and count can supply counters displayed in generated content. Bare numbers are
+  invalid as content items. Tree-dependent expressions require an element and cannot
+  supply a computationally independent registered initial value.
 - `@property`: **Implemented** (Properties and Values API 1 §2 and §3, no script). `syntax` is `*` or
   `|`-separated `<length>`, `<number>`, `<percentage>`, `<length-percentage>`, `<color>`, `<integer>`,
   `<angle>` and `<custom-ident>` with `+` and `#`; any other syntax string, a missing `syntax` or
@@ -817,23 +820,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   caches it in the page-wide variation registry (`MAX_VARIATION_INSTANCES` 4096, shared with
   frames) and returns its id for shaping, metrics and outlines. Not supported: the
   `font-variation-settings` `@font-face` descriptor and automatic `wght`/`wdth`/`slnt` mapping.
-- `font-variant-caps` and `font-variant`: **Partial** (inherited). `font-variant-caps: normal |
+- `font-variant-caps` and `font-variant`: **Implemented** (inherited). `font-variant-caps: normal |
   small-caps | all-small-caps | petite-caps | all-petite-caps | unicase | titling-caps`. The `font-variant` shorthand accepts the keywords of all seven
   sub-properties (ligatures, caps, alternates, numeric, east-asian, position and emoji) in any
   order, each group at most once: `normal` and `none` must stand alone (`none` turns the
   ligatures off and resets the other groups), and omitted sub-properties reset to their initial
   values. `inherit` and `initial` cover every longhand, and `getComputedStyle` serializes the
   shorthand in canonical order, expanding `none` when another group is set.
-  Lodestone's text system has no OpenType `smcp` / `c2sc` support, so small capitals are always
-  synthesized: after `text-transform` (so `lowercase` + `small-caps` makes everything small
-  capitals), lowercase letters are uppercased and drawn at 0.7x the font size on the same
-  baseline; `all-small-caps` also shrinks uppercase letters. Digits, punctuation, spaces and
-  caseless letters keep the full size. The small and full size parts of a word are one text, so
-  there is no break opportunity between them; widths (also min/max-content) use the small size.
-  The four additional keywords select OpenType pcap, pcap and c2pc, unic or titl.
-  A face missing these features retains its normal glyphs. Real smcp glyphs and an
-  outside `::marker` are unsupported (inside markers
-  and `::first-letter` take it).
+  The selected face's GSUB records determine whether the shaper receives `smcp`, `c2sc`,
+  `pcap` and `c2pc`. Petite variants fall back to small capitals. A missing pair uses
+  synthesis if allowed. After text transforms, lowercase becomes uppercase at 70% of
+  normal size, with uppercase also scaled for the all-caps variants. Unicase and titling
+  request `unic` and `titl`. Outside markers retain their own styling.
+- `font-variant-position` uses native `sups` or `subs` on faces that advertise them. When
+  missing, synthetic runs use 70% of the size and rise 0.35em or drop 0.2em. The decision
+  is per primary face, so individual missing substitutions do not trigger synthesis.
 - `text-transform`: **Implemented** (inherited). `none | [capitalize | uppercase | lowercase] ||
   full-width || full-size-kana` (each part once, `none` alone), applied after white-space
   processing and before shaping with Rust's full Unicode case mappings (the text may change length:
@@ -1056,12 +1057,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   Glyphs taken from another face by fallback are not emboldened. `ex` / `ch` and the font metrics
   are those of the regular face. Not done: emboldening glyphs from fallback faces, an optical
   correction for very small sizes.
-- `font-synthesis` (CSS Fonts 4 §6.9): **Implemented** (partial; inherited). `none | [ weight || style
-  || small-caps ]` and the longhands `font-synthesis-weight`, `-style` and `-small-caps` (`auto |
-  none`) switch the synthetic bold, the synthetic oblique (`font-style: italic | oblique` then
-  draws upright) and the synthesized small capitals (the text then stays as it is). Invalid values
-  (`auto` in the shorthand, repeats, `none` with other keywords) are dropped. Not supported:
-  `font-synthesis-position` (invalid).
+- `font-synthesis` (CSS Fonts 4 §6.9) is inherited. `none` disables all synthesis. The
+  shorthand accepts `weight`, `style`, `small-caps` and `position` in any order, each at most
+  once. The corresponding longhands accept `auto` and `none`.
 
 ### Layout
 
@@ -2001,16 +1999,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   position. A side keyword selects the vertical side and combines with `under` or `from-font` in either
   order. `from-font` uses the face metric for an automatic offset. These properties move only the underline in horizontal text and also apply in `::first-letter` rules.
 - `hanging-punctuation: none | [first || [force-end | allow-end] || last]` (CSS Text 3 §8.2.1):
-  **Partial** (see the limits below), inherited. `first` hangs an opening bracket or quote (a listed set of Ps / Pi
-  characters and the ASCII quotes) at the start of the block's first line; `last` hangs a closing
-  one at the end of the last line (also a line before a forced break); `force-end` hangs a stop
-  or comma (`,` `.` and the Arabic, CJK and fullwidth forms) at a line end, `allow-end` only on a
-  line that overflows. A hanging glyph sits outside the line box and does not count in
-  alignment, centering or justification. When fitting the final segment of a left-to-right
-  paragraph, `last` can keep the final word with the preceding text. Other breaks still
-  count the hanging character's width. As before, `first` / `last` apply to the first / last
-  line of the block, not of each inline element; right-to-left and bidi lines and a character
-  next to an inline element's padding or border hang nothing.
+  **Implemented**, inherited. The first opening bracket or quote and the last closing one
+  can hang outside a block. Stops and commas hang with `force-end` or on overflow with
+  `allow-end`. Fitting and alignment discount the measured glyph advances. For mixed
+  and right-to-left lines the paragraph level identifies the visual edge. Borders, padding
+  or a separate embedding level can prevent a character from hanging.
 - `text-box-trim: none | trim-start | trim-end | trim-both`, `text-box-edge: auto | [text |
   cap | ex] [text | alphabetic]?` (a single keyword implies `text` for the under edge) and the
   `text-box` shorthand (CSS Inline Layout 3 §6): **Partial**. `text-box-trim` is not inherited
@@ -2472,7 +2465,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `overflow-anchor`, horizontal scrolling of the page. `position: sticky` inside a
   container uses its scrolled padding box as scrollport; the viewport-level sticky offset is unchanged.
 - `text-wrap-mode: wrap | nowrap`, `text-wrap-style: auto | balance | pretty | stable` and the
-  `text-wrap` shorthand (CSS Text 4 §5): **Implemented** (partial). `text-wrap-mode` and
+  `text-wrap` shorthand (CSS Text 4 §5): **Implemented**. `text-wrap-mode` and
   `text-wrap-style` are inherited. Soft
   wrapping follows `text-wrap-mode` alone; the `white-space` shorthand sets it as in Text 4 (`pre`
   and `nowrap` give `nowrap`, the others `wrap`) in declaration order, so `white-space: nowrap;
@@ -2483,8 +2476,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   lines), and the lines are aligned within the full width (`text-align` and `direction` as usual),
   also inside the range left beside floats. The static positions of the block's out-of-flow
   children are those of the balanced lines (a marker that moves to another line moves its box).
-  Over 6 lines, `text-align: justify`, a block with
-  atomic inlines and `nowrap` blocks wrap as with `auto`. `pretty` keeps the last line of a block
+  Justified lines use the full alignment width. Measurement passes reuse the dimensions
+  of inline blocks. Only the final layout places them and consumes the inline box budget.
+  Over 6 lines and with `nowrap`, balance uses ordinary wrapping. `pretty` keeps the last line of a block
   of 2 to 16 lines (`MAX_PRETTY_LINES`) from being shorter than a quarter of the line width: the
   block is laid out again with the line before the last one broken up to `PRETTY_STEPS` (4) break
   opportunities earlier, and the first trial that keeps the line count and ends in a last line of
@@ -2492,11 +2486,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   down. The static positions of the out-of-flow children follow the re-broken lines, the line
   before the last stays a middle line for `text-align` / `text-align-last` and justification, and
   no word moves across a forced break (a last line after a `<br>` stays short). Over 16 lines,
-  `nowrap` and blocks with atomic inlines wrap as with `auto`; only the last line of a block is
-  looked at (not the last line of each paragraph). The last line is measured with the widths of
-  its text fragments, and a quarter of the block's content width (not of the range left beside
-  floats). `stable` is a hint against re-flowing a rendered block; the engine never re-flows, so it
-  lays out as `auto`.
+  and with `nowrap`, pretty uses ordinary wrapping. The last line of the block is measured
+  with its atomic advances. `stable` keeps forward greedy wrapping, preserving earlier
+  breaks on edits to the final word.
 - `white-space-collapse: collapse | preserve | preserve-breaks | preserve-spaces | break-spaces`
   (CSS Text 4 §4.1, inherited) and the `white-space` shorthand's Text 4 syntax `normal | pre |
   pre-wrap | pre-line | <'white-space-collapse'> || <'text-wrap-mode'> || <'white-space-trim'>`:

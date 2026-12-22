@@ -162,6 +162,7 @@ pub(crate) enum Prop {
     FontSynthesisWeight,
     FontSynthesisStyle,
     FontSynthesisSmallCaps,
+    FontSynthesisPosition,
     LetterSpacing,
     WordSpacing,
     TabSize,
@@ -461,6 +462,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::FontSynthesisWeight,
     Prop::FontSynthesisStyle,
     Prop::FontSynthesisSmallCaps,
+    Prop::FontSynthesisPosition,
     Prop::LetterSpacing,
     Prop::WordSpacing,
     Prop::TabSize,
@@ -770,6 +772,7 @@ impl Prop {
                 | Prop::FontSynthesisWeight
                 | Prop::FontSynthesisStyle
                 | Prop::FontSynthesisSmallCaps
+                | Prop::FontSynthesisPosition
                 | Prop::LetterSpacing
                 | Prop::WordSpacing
                 | Prop::TabSize
@@ -1064,6 +1067,7 @@ pub(crate) enum Value {
     FontFamily(GenericFamily, Arc<[String]>),
     LineHeight(LineHeightValue),
     TextAlign(TextAlign),
+    TextAlignChar(char, TextAlign),
     /// `text-align: match-parent` (CSS Text 3 §6.1): computes to the parent's computed value.
     TextAlignMatchParent,
     TextAlignLast(TextAlignLast),
@@ -2461,9 +2465,11 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
             Prop::FontSynthesisWeight,
             Prop::FontSynthesisStyle,
             Prop::FontSynthesisSmallCaps,
+            Prop::FontSynthesisPosition,
         ],
         "font-synthesis-weight" => vec![Prop::FontSynthesisWeight],
         "font-synthesis-style" => vec![Prop::FontSynthesisStyle],
+        "font-synthesis-position" => vec![Prop::FontSynthesisPosition],
         "font-synthesis-small-caps" => vec![Prop::FontSynthesisSmallCaps],
         "font-family" => vec![Prop::FontFamily],
         "line-height" => vec![Prop::LineHeight],
@@ -5044,7 +5050,7 @@ pub(crate) fn is_unimplemented_value(name: &str, value: &[Token]) -> bool {
 }
 
 /// A CSS-wide keyword (`inherit`, `initial`, `unset`, `revert`, `revert-layer`).
-fn wide_keyword(t: &Token) -> Option<DeclValue> {
+pub(crate) fn wide_keyword(t: &Token) -> Option<DeclValue> {
     match kw(t).as_deref() {
         Some("inherit") => Some(DeclValue::Inherit),
         Some("initial") => Some(DeclValue::Initial),
@@ -5968,16 +5974,18 @@ fn parse_specified(
             Prop::FontSizeAdjust,
             Value::FontSizeAdjust(crate::font_features::parse_size_adjust(toks)?),
         ),
-        // `none | [ weight || style || small-caps ]` (no `auto`; `font-synthesis-position` is not
-        // supported). Each keyword allows that synthesis, the others are turned off.
+        // `none | [ weight || style || small-caps || position ]`
+        // Each keyword allows that synthesis, the others are turned off.
         "font-synthesis" => {
             let (mut weight, mut style, mut caps) = (false, false, false);
+            let mut position = false;
             let mut none = false;
             for t in toks {
                 let seen = match kw(t)?.as_str() {
                     "none" => std::mem::replace(&mut none, true),
                     "weight" => std::mem::replace(&mut weight, true),
                     "style" => std::mem::replace(&mut style, true),
+                    "position" => std::mem::replace(&mut position, true),
                     "small-caps" => std::mem::replace(&mut caps, true),
                     _ => return None,
                 };
@@ -5988,6 +5996,11 @@ fn parse_specified(
             if toks.is_empty() || (none && toks.len() > 1) {
                 return None;
             }
+            spec(
+                out,
+                Prop::FontSynthesisPosition,
+                Value::FontSynthesis(position),
+            );
             spec(out, Prop::FontSynthesisWeight, Value::FontSynthesis(weight));
             spec(out, Prop::FontSynthesisStyle, Value::FontSynthesis(style));
             spec(
@@ -5996,7 +6009,10 @@ fn parse_specified(
                 Value::FontSynthesis(caps),
             );
         }
-        "font-synthesis-weight" | "font-synthesis-style" | "font-synthesis-small-caps" => {
+        "font-synthesis-weight"
+        | "font-synthesis-style"
+        | "font-synthesis-small-caps"
+        | "font-synthesis-position" => {
             let on = match kw(one()?)?.as_str() {
                 "auto" => true,
                 "none" => false,
@@ -6005,6 +6021,7 @@ fn parse_specified(
             let p = match name {
                 "font-synthesis-weight" => Prop::FontSynthesisWeight,
                 "font-synthesis-style" => Prop::FontSynthesisStyle,
+                "font-synthesis-position" => Prop::FontSynthesisPosition,
                 _ => Prop::FontSynthesisSmallCaps,
             };
             spec(out, p, Value::FontSynthesis(on));
@@ -6048,8 +6065,31 @@ fn parse_specified(
         ),
         "text-align" => {
             // `start` / `end` stay symbolic and resolve against `direction` in layout;
-            // `match-parent` resolves in the cascade. `<string>` alignment is not supported
-            // and stays invalid.
+            // Character alignment takes a single string and an optional fallback alignment.
+            let pair = match toks {
+                [Token::String(s)] => Some((s, TextAlign::Start)),
+                [Token::String(s), t] | [t, Token::String(s)] => Some((
+                    s,
+                    match kw(t)?.as_str() {
+                        "start" => TextAlign::Start,
+                        "end" => TextAlign::End,
+                        "left" => TextAlign::Left,
+                        "right" => TextAlign::Right,
+                        "center" => TextAlign::Center,
+                        _ => return None,
+                    },
+                )),
+                _ => None,
+            };
+            if let Some((s, align)) = pair {
+                let mut chars = s.chars();
+                let c = chars.next()?;
+                if chars.next().is_some() {
+                    return None;
+                }
+                spec(out, Prop::TextAlign, Value::TextAlignChar(c, align));
+                return Some(());
+            }
             let a = match kw(one()?)?.as_str() {
                 "left" => TextAlign::Left,
                 "right" => TextAlign::Right,

@@ -1379,6 +1379,13 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         FontStyle::Oblique(d) => format!("oblique {}deg", number(f64::from(d))),
     }),
+    ("font-synthesis-position", |s, _| {
+        if s.font_synthesis_position {
+            "auto".into()
+        } else {
+            "none".into()
+        }
+    }),
     ("font-synthesis-small-caps", |s, _| {
         if s.font_synthesis_small_caps {
             "auto".into()
@@ -1831,15 +1838,19 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         .into()
     }),
     ("text-align", |s, _| {
-        match s.text_align {
+        let keyword = match s.text_align {
             TextAlign::Left => "left",
             TextAlign::Right => "right",
             TextAlign::Start => "start",
             TextAlign::End => "end",
             TextAlign::Center => "center",
             TextAlign::Justify => "justify",
+        };
+        match s.text_align_char {
+            None => keyword.into(),
+            Some(c) if s.text_align == TextAlign::Start => string(&c.to_string()),
+            Some(c) => format!("{} {keyword}", string(&c.to_string())),
         }
-        .into()
     }),
     ("text-align-last", |s, _| {
         match s.text_align_last {
@@ -2413,6 +2424,7 @@ mod tests {
             ("font-feature-settings", "normal"),
             ("font-kerning", "auto"),
             ("font-size-adjust", "none"),
+            ("font-synthesis-position", "auto"),
             ("font-synthesis-small-caps", "auto"),
             ("font-synthesis-style", "auto"),
             ("font-synthesis-weight", "auto"),

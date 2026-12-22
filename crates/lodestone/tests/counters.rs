@@ -377,3 +377,12 @@ fn pixels_match_the_literal_text() {
     ));
     assert_eq!(diff(&dynamic, &literal), 0, "attr");
 }
+
+#[test]
+fn sibling_positions_feed_generated_counter_content() {
+    let labels = texts(
+        "li{display:block;--n:sibling-count()} li::before{counter-reset:idx sibling-index() total var(--n);content:counter(idx) '/' counter(total) ' '}",
+        "<ol><li>A</li><!-- skip --> <li>B</li><li>C</li></ol>",
+    );
+    assert_eq!(labels, ["1/3 A", "2/3 B", "3/3 C"]);
+}

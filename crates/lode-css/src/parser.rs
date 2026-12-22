@@ -304,6 +304,7 @@ fn physical_declarations(
             Ok(Some(template)) => {
                 let pending = Arc::new(PendingValue {
                     property: name.into(),
+                    pair_end: None,
                     size_axis,
                     template,
                 });
@@ -346,7 +347,14 @@ fn logical_declarations(
                 parsed[i] = parsed[j].clone();
                 continue;
             }
-            let decls = physical_declarations(name, &sub.toks, important, sub.size_axis)?;
+            let mut decls = physical_declarations(name, &sub.toks, important, sub.size_axis)?;
+            if let Some(end) = sub.pair_end {
+                for decl in &mut decls {
+                    if let DeclKind::Pending(_, value) = &mut decl.kind {
+                        Arc::make_mut(value).pair_end = Some(end);
+                    }
+                }
+            }
             parsed[i] = Some(decls.into_iter().map(|d| d.kind).collect());
         }
         let len = |p: &Option<Vec<DeclKind>>| p.as_ref().map_or(0, Vec::len);
