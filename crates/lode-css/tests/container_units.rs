@@ -244,3 +244,40 @@ fn the_first_pass_matters_only_when_the_document_uses_the_units() {
     d.set_attribute(t, "style", "width:5CQI");
     assert!(needs_container_pass(&d, &[&plain]));
 }
+
+#[test]
+fn vertical_units_and_size_conditions_follow_the_containers_own_axes() {
+    for mode in ["vertical-rl", "vertical-lr"] {
+        let s = style_of(
+            &format!(
+                "#c{{container-type:size;writing-mode:{mode}}} #t{{writing-mode:horizontal-tb}}
+            @container (inline-size:100px) and (block-size:200px) {{
+                #t{{width:calc(10cqi + 20cqb);height:10cqh;margin-left:10cqw;padding-top:10cqb}}
+            }}"
+            ),
+            Some((200., 100.)),
+        );
+        assert_eq!(width_px(&s), 50.);
+        assert_eq!(s.height, LengthPercentageAuto::Px(10.));
+        assert_eq!(s.margin.left, LengthPercentageAuto::Px(20.));
+        assert_eq!(s.padding.top, LengthPercentage::Px(20.));
+    }
+}
+
+#[test]
+fn incompatible_inner_container_is_skipped_for_the_whole_condition() {
+    let (mut d, c, m) = tree();
+    let t = el(&mut d, m, "span", &[]);
+    let s=author("#c{container: pair / size} #t{container: pair / inline-size;writing-mode:vertical-rl}
+        @container pair (width:800px) and (height:300px){span{width:calc(10cqw + 10cqh)}}
+        @container pair (inline-size:50px){span{height:calc(10cqi + 10cqb);margin-left:10cqmin;padding-top:10cqmax}}");
+    let mut sizes = ContainerSizes::new();
+    sizes.insert(c, 800., 300.);
+    sizes.insert(m, 200., 50.);
+    let st = compute_styles_with_containers(&d, &[&s], Viewport::default(), &sizes);
+    let s = st.get(t).unwrap();
+    assert_eq!(width_px(s), 85.);
+    assert_eq!(s.height, LengthPercentageAuto::Px(35.));
+    assert_eq!(s.margin.left, LengthPercentageAuto::Px(5.));
+    assert_eq!(s.padding.top, LengthPercentage::Px(30.));
+}

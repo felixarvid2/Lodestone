@@ -226,3 +226,16 @@ fn nested_bfc_roots_and_collapsing_inside_them() {
     assert_eq!(get(&t, outer).dimensions.content.height, 60.0);
     assert_eq!(get(&t, leaf).dimensions.border_box().y, 30.0);
 }
+
+#[test]
+fn size_containers_keep_child_margins_inside_their_formatting_context() {
+    use lode_css::ContainerType;
+    assert_eq!(
+        parent_with(|s| s.container_type = ContainerType::InlineSize),
+        (0., 60., 30.)
+    );
+    assert_eq!(
+        parent_with(|s| s.container_type = ContainerType::Size),
+        (0., 0., 30.)
+    );
+}

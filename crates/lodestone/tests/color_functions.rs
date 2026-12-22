@@ -56,7 +56,7 @@ fn new_colour_functions_paint() {
 fn invalid_colour_functions_leave_the_page_background() {
     // Each declaration is invalid, so the blocks stay transparent over the white canvas.
     let f = blocks(
-        "color-mix(in srgb, currentcolor, blue)",
+        "color-mix(in srgb, currentcolor 125%, blue)",
         "lab(50%, 0, 0)",
         "color(srgb 1 0)",
     );
@@ -154,4 +154,16 @@ fn relative_colours_paint() {
         "{:?}",
         px(&f, 100, 20)
     );
+}
+
+#[test]
+fn nested_currentcolor_mixes_paint_the_computed_channels() {
+    let f = blocks(
+        "color-mix(in srgb, currentcolor, blue)",
+        "color-mix(in srgb, red, rgb(from currentColor r g b))",
+        "color-mix(in xyz, white, currentcolor)",
+    );
+    assert_eq!(px(&f, 20, 20), [0, 0, 128, 255]);
+    assert_eq!(px(&f, 60, 20), [128, 0, 0, 255]);
+    assert_eq!(px(&f, 100, 20), [188, 188, 188, 255]);
 }

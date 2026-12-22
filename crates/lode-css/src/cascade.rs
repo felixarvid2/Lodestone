@@ -1311,6 +1311,7 @@ fn linear(l: &Lin, ctx: &Ctx) -> Linear {
     }
     let (fs, rem) = (f64::from(ctx.font_size), f64::from(ctx.rem));
     let (vw, vh) = (f64::from(ctx.vw), f64::from(ctx.vh));
+    let (cqi, cqb) = (f64::from(ctx.cqi), f64::from(ctx.cqb));
     let (cqw, cqh) = (f64::from(ctx.cqw), f64::from(ctx.cqh));
     let px = l.px
         + l.em * fs
@@ -1320,8 +1321,10 @@ fn linear(l: &Lin, ctx: &Ctx) -> Linear {
         + (l.vw * vw + l.vh * vh + l.vmin * vw.min(vh) + l.vmax * vw.max(vh)) / 100.0
         + l.cqw * cqw
         + l.cqh * cqh
-        + l.cqmin * cqw.min(cqh)
-        + l.cqmax * cqw.max(cqh);
+        + l.cqi * cqi
+        + l.cqb * cqb
+        + l.cqmin * cqi.min(cqb)
+        + l.cqmax * cqi.max(cqb);
     Linear {
         px: clamp_length(px as f32),
         percent: clamp_length(l.pct as f32),
@@ -1893,6 +1896,14 @@ fn length_lin(l: Length) -> Lin {
         },
         Length::Cqh(v) => Lin {
             cqh: f(v),
+            ..Lin::default()
+        },
+        Length::Cqi(v) => Lin {
+            cqi: f(v),
+            ..Lin::default()
+        },
+        Length::Cqb(v) => Lin {
+            cqb: f(v),
             ..Lin::default()
         },
         Length::Cqmin(v) => Lin {

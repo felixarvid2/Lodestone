@@ -189,20 +189,20 @@ note = "Math functions (`calc()` and the rest) of numbers and percentages are co
 
 [[category.feature]]
 name = "Colors: `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color-mix()`"
-status = "partial"
-note = "Modern syntax only (none, percentages, hue units, / alpha); color-mix in srgb, srgb-linear, lab, lch, oklab, oklch, hsl, hwb with hue methods. `color()` with srgb, srgb-linear, display-p3(-linear), a98-rgb, prophoto-rgb, rec2020, xyz, xyz-d50, xyz-d65; out-of-gamut colours use the CSS gamut mapping algorithm; system colours (fixed light scheme); `currentcolor` in color-mix and legacy commas are invalid. Relative colour syntax (`rgb|hsl|hwb|lab|lch|oklab|oklch(from <color> ...)` and `color(from <color> <space> ...)`) with channel keywords, also inside calc(); `currentcolor` as origin resolves against the element's own color (inherited unresolved by background and border colours); relative hue math takes deg, grad, rad and turn, with the hue channel itself a number. `light-dark()` and `color-scheme` have their own row"
+status = "supported"
+note = "Modern syntax only (none, percentages, hue units, / alpha); color-mix in srgb, srgb-linear, lab, lch, oklab, oklch, hsl, hwb and all predefined color() spaces, with hue methods for polar spaces. `color()` with srgb, srgb-linear, display-p3(-linear), a98-rgb, prophoto-rgb, rec2020, xyz, xyz-d50, xyz-d65; out-of-gamut colours use the CSS gamut mapping algorithm; system colours follow the used scheme. Nested mixes and relative colours resolve currentcolor on the element (against the parent for color itself). Legacy commas are invalid in the modern functions. Missing components crossing spaces are converted as zero. Relative colour syntax (`rgb|hsl|hwb|lab|lch|oklab|oklch(from <color> ...)` and `color(from <color> <space> ...)`) with channel keywords, also inside calc(); `currentcolor` as origin resolves against the element's own color (inherited unresolved by background and border colours); relative hue math takes deg, grad, rad and turn, with the hue channel itself a number. `light-dark()` and `color-scheme` have their own row"
 demo = "color"
 
 [[category.feature]]
 name = "`color-scheme` and `light-dark()`"
-status = "partial"
-note = "`color-scheme: normal | [light | dark]+ && only?` (inherited, `normal` initial; `only` alone is invalid). The environment is light, so the used scheme is light for `normal`, a list with `light` and `only light`, and dark for `dark`, a list without `light` and `only dark`. `light-dark(<color>, <color>)` picks its first colour for a light used scheme and the second for a dark one, in every colour property, gradient stop and shadow; the colour is kept as tokens (at most 256, also inside `color-mix()`, and `currentcolor` may be an arm) and resolved at computed-value time. Text fields, placeholders, buttons and selects follow the used scheme through UA light-dark() defaults. System colours, scrollbar colours and some control marks remain fixed; a descendant that changes `color-scheme` keeps an inherited value resolved for the ancestor's scheme (`color`, `text-emphasis-color`, `scrollbar-color`, `accent-color`, `caret-color`, shadows and gradients copied by `inherit`); `background-color` and the border colours with `inherit` resolve it again"
+status = "supported"
+note = "`color-scheme: normal | [light | dark]+ && only?` (inherited, `normal` initial; `only` alone is invalid). The environment is light, so the used scheme is light for `normal`, a list with `light` and `only light`, and dark for `dark`, a list without `light` and `only dark`. `light-dark(<color>, <color>)` picks its first colour for a light used scheme and the second for a dark one, in every colour property, gradient stop and shadow; the colour is kept as tokens (at most 256, also inside `color-mix()`, and `currentcolor` may be an arm) and resolved at computed-value time. Text fields, placeholders, buttons and selects follow the used scheme through UA light-dark() defaults. System colours and their aliases use fixed light and dark palettes. Default scrollbar colours and some control marks remain fixed. A descendant that changes `color-scheme` keeps an inherited value resolved for the ancestor's scheme (`color`, `text-emphasis-color`, `scrollbar-color`, `accent-color`, `caret-color`, shadows and gradients copied by `inherit`); `background-color` and the border colours with `inherit` resolve it again"
 demo = "color"
 
 [[category.feature]]
 name = "`@media` queries"
-status = "partial"
-note = "Types, width/height/aspect-ratio, orientation, hover, pointer, range syntax, `and`/`or`/`not`; `color`, `color-index`, `monochrome`, `color-gamut`, `resolution` (device pixel ratio; dpi/dpcm/dppx/x/infinite), `prefers-contrast`, `forced-colors`, `inverted-colors` and `dynamic-range` with fixed values (8-bit colour display, srgb, no preference); `env()` in width/height values (see its row); `update: fast`, `display-mode: browser` and `prefers-reduced-transparency: no-preference` on the desktop. No `scripting` query"
+status = "supported"
+note = "Types, width/height/aspect-ratio, orientation, hover, pointer, range syntax, `and`/`or`/`not`; `color`, `color-index`, `monochrome`, `color-gamut`, `resolution` (device pixel ratio; dpi/dpcm/dppx/x/infinite), `prefers-contrast`, `forced-colors`, `inverted-colors` and `dynamic-range` with fixed values (8-bit colour display, srgb, no preference); `env()` in width/height values (see its row); `update: fast`, `display-mode: browser` and `prefers-reduced-transparency: no-preference` on the desktop. The scripting query follows the document parser flag, including the frame sandbox. Boolean scripting is true for enabled. initial-only never matches. Screen and print matchMedia use the live script context."
 demo = "variables"
 
 [[category.feature]]
@@ -261,8 +261,8 @@ demo = "nesting"
 
 [[category.feature]]
 name = "`@container` size queries"
-status = "partial"
-note = "`container-type: inline-size | size`, `container-name`, `container`, `@container [name] (width/height/inline-size/block-size/aspect-ratio/orientation, range syntax, and/or/not)`, nearest-container lookup, inline-size and size containment (also for flex and grid items and containers); `cqw`/`cqh`/`cqi`/`cqb`/`cqmin`/`cqmax` units (viewport fallback without an eligible container); re-cascades after layout (at most 4 passes); no `style()` or `scroll-state()`"
+status = "supported"
+note = "`container-type: inline-size | size`, `container-name`, `container`, `@container [name] (width/height/inline-size/block-size/aspect-ratio/orientation, range syntax, and/or/not)`, nearest-container lookup, inline-size and size containment (also for flex and grid items and containers); `cqw`/`cqh`/`cqi`/`cqb`/`cqmin`/`cqmax` units (viewport fallback without an eligible container); re-cascades after layout (at most 4 passes); the nearest named ancestor must contain every queried axis. Physical and logical units select their own eligible ancestors, including vertical writing modes. Separate style() and scroll-state() queries are unavailable."
 demo = "queries"
 
 [[category.feature]]
@@ -280,8 +280,8 @@ demo = "boxmodel"
 
 [[category.feature]]
 name = "`display: flow-root` and block formatting contexts"
-status = "partial"
-note = "`display: contents` (no box; children and pseudo-element text join the parent, also in flex containers; on SVG per CSS Display 3 Appendix B.2, with `<use>` shadow content and inline text content children), `display: run-in` (runs into the following block; CSS Display 3 §5), multi-keyword `display` (no `ruby` or `inline list-item`), `flow-root list-item`; `flow-root`, `overflow` other than `visible`/`clip`, `inline-block`, flex items and containers, table cells, and out-of-flow boxes establish a BFC: their margins do not collapse with their children's and they are not collapsed through, an auto height includes the floats they contain, and in flow they are narrowed beside the floats of the surrounding context (or moved below them); `contain: layout` establishes a formatting context, a stacking context and a containing block for fixed and absolute descendants. Only `none` and `layout` are parsed for `contain` (`transform` and `filter` correctly do not establish one)"
+status = "supported"
+note = "`display: contents` (no box; children and pseudo-element text join the parent, also in flex containers; on SVG per CSS Display 3 Appendix B.2, with `<use>` shadow content and inline text content children), `display: run-in` (runs into the following block; CSS Display 3 §5), multi-keyword `display` (no `ruby` or `inline list-item`), `flow-root list-item`; `flow-root`, `overflow` other than `visible`/`clip`, `inline-block`, flex items and containers, table cells, and out-of-flow boxes establish a BFC: their margins do not collapse with their children's and they are not collapsed through, an auto height includes the floats they contain, and in flow they are narrowed beside the floats of the surrounding context (or moved below them); `contain: layout` establishes a formatting context, a stacking context and a containing block for fixed and absolute descendants. Only `none` and `layout` are parsed for `contain` (`transform` and `filter` correctly do not establish one) Size query containers establish independent contexts. Vertical block flow roots use the column layout."
 
 [[category.feature]]
 name = "Margin, padding, border widths"
