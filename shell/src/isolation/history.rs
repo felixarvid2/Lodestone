@@ -79,6 +79,7 @@ impl History {
                         url,
                         local: None,
                         foreign: false,
+                        within: None,
                     },
                 );
             }
@@ -89,6 +90,7 @@ impl History {
                         url,
                         local: None,
                         foreign: false,
+                        within: None,
                     },
                 );
             }

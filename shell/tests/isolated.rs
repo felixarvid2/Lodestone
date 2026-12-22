@@ -70,6 +70,7 @@ fn a_window_stops_at_the_first_crash_and_reloads_only_when_asked() {
         url: lodestone::Url::parse("file:///document.html").unwrap(),
         local: Some(b"<title>original</title>".to_vec()),
         foreign: false,
+        within: None,
     };
     let settings = history_settings(false);
     let mut size = settings.size;
@@ -106,6 +107,7 @@ fn the_agent_host_reads_what_is_visible_and_where_to_click() {
                 .to_vec(),
         ),
         foreign: false,
+        within: None,
     };
     let mut settings = history_settings(false);
     settings.size.scale = 2.;
@@ -366,6 +368,7 @@ fn isolated_named_fonts_use_only_the_supplied_snapshot() {
         url: lodestone::Url::parse("file:///document.html").unwrap(),
         local: Some(br#"<body style="margin:0;font:24px 'OpszTest',sans-serif">HH H"#.to_vec()),
         foreign: false,
+        within: None,
     };
     let mut settings = history_settings(false);
     let render = |s: broker::Settings| {
@@ -1444,6 +1447,7 @@ fn isolated_zoom_reflows_and_restores_across_restart() {
         url: lodestone::Url::parse("file:///document.html").unwrap(),
         local: Some(br"<!doctype html><style>body{background:blue}@media(max-width:100px){body{background:lime}}</style><body>".to_vec()),
         foreign: false,
+        within: None,
     };
     let mut s = broker::Session::new(source, settings).unwrap();
     let blue = [0, 0, 255, 255];
@@ -1744,6 +1748,7 @@ fn isolated_history_preserves_only_the_original_local_bytes_and_requires_network
         url: lodestone::Url::parse("file:///document.html").unwrap(),
         local: Some(b"<title>local buffer</title>".to_vec()),
         foreign: false,
+        within: None,
     };
     let web = fixture("<title>web</title>".into());
     let mut offline = broker::Session::new(source(), history_settings(false)).unwrap();
@@ -2209,6 +2214,7 @@ fn a_recovered_snapshot_cannot_supply_a_paint_sample() {
         url: lodestone::Url::parse("file:///document.html").unwrap(),
         local: Some(b"<p>text</p>".to_vec()),
         foreign: false,
+        within: None,
     };
     let mut settings = history_settings(false);
     settings.window = false;
@@ -2438,4 +2444,72 @@ fn redirect_to(url: &str) -> String {
     format!(
         "HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: {url}\r\nContent-Length: 0\r\n\r\n"
     )
+}
+
+#[test]
+fn a_public_redirect_cannot_open_a_page_on_this_machine() {
+    let sink = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", sink.local_addr().unwrap());
+    let mut source = broker::Source::remote(url.parse().unwrap(), true).unwrap();
+    source.within = Some(lode_net::AddressSpace::Public);
+    let s = broker::Session::new(source, history_settings(true)).unwrap();
+    assert_eq!(s.title, "Page failed to load");
+    sink.set_nonblocking(true).unwrap();
+    assert_eq!(
+        sink.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn a_frame_of_another_origin_asks_third_origins_with_get_only() {
+    let third = Accounts::new("localhost", |_, _| {
+        page("Access-Control-Allow-Origin: *\r\n", "ok")
+    });
+    let frame = fixture(format!(
+        "<script>(async()=>{{const ask=m=>fetch('{}'+m,{{method:m}}).then(r=>r.status,e=>e.name);
+         parent.postMessage(await ask('HEAD')+'|'+await ask('GET'),'*')}})()</script>",
+        third.url
+    ));
+    let mut s = remote(fixture(format!(
+        "{}<script>onmessage=e=>document.title=e.data</script>",
+        embed(&frame, "")
+    )));
+    until(&mut s, "TypeError|200");
+    assert_eq!(third.seen("").len(), 1);
+    assert_eq!(third.seen("GET /GET").len(), 1);
+}
+
+#[test]
+fn a_download_behind_a_redirect_to_another_origin_is_offered_on_the_page_of_the_click() {
+    let store = routes(vec![(
+        "/file",
+        "200 OK\r\nConnection: close\r\nContent-Type: application/octet-stream\r\n\
+         Content-Disposition: attachment; filename=proof.txt\r\nContent-Length: 5\r\n\r\nhello"
+            .into(),
+    )]);
+    let html = response(
+        "<title>shop</title><body style='margin:0'>
+         <a style='display:block;width:100px;height:40px' href=/data>File</a>",
+    );
+    let shop = routes(vec![
+        ("/", html.clone()),
+        ("/data", redirect(store.join("/file").unwrap().as_str())),
+        ("/", html),
+    ]);
+    let mut settings = history_settings(true);
+    settings.downloads = true;
+    let mut s = broker::Session::new(
+        broker::Source::remote(shop.clone(), true).unwrap(),
+        settings,
+    )
+    .unwrap();
+    press(&mut s, 9., 9.);
+    let item = s.download.take().expect("an offer");
+    assert_eq!(
+        (item.name.as_str(), item.body.as_slice()),
+        ("proof.txt", &b"hello"[..])
+    );
+    assert_eq!(item.origin, store.origin().ascii_serialization());
+    assert_eq!((s.address(), s.title.as_str()), (shop.as_str(), "shop"));
 }

@@ -524,7 +524,8 @@ cookies.
 
 - The `Foreign` message has no room for a body, a cookie or another method. The parent and the
   service each check that the target is a web URL of another origin, that the destination is a
-  subresource and that the URL policy allows it, mixed content included. Only `Accept` and
+  subresource and that the URL policy allows it, mixed content included. The parent refuses HEAD
+  from a frame of another origin. Only `Accept` and
   `Accept-Language` pass, with values that need no CORS preflight.
 - No cookie is sent and none is stored, also when the other origin belongs to the same site. The
   service removes `Set-Cookie`. Requests carry no `Referer`. The renderer can ask for no `Origin`,
@@ -539,17 +540,22 @@ cookies.
   public answer. Without cookies and private addresses this is what anyone can fetch, except for
   servers that trust the user's IP address.
 - Requests run in parallel, eight at a time, and never hold up the page's own. The renderer has
-  at most 32 outstanding and 1024 in total. Each gets 10 s with its body, and a host that let one
-  time out is not asked again by that renderer. When a command has 10 s left of its 30, whatever
+  at most 32 outstanding and 1024 in total. Each gets 10 s with its body. An origin that let one time
+  out is left alone for 30 s, except by `fetch()`. When a command has 10 s left of its 30, whatever
   still waits is refused, so silent hosts cannot end the page. One finished answer (at most
   16 MiB) waits in the parent, the rest in the service.
 
 When the server of the top-level page answers with a redirect to another origin, the parent reads
-the target itself, refuses the answer to the renderer (the target can hold a secret for the other
-origin) and opens the address as a fresh GET in new processes. The URL must pass the same policy
-as a link. 307 and 308 after a POST are refused, as they would send the form on. The new address
+the target itself, refuses the answer to the renderer and opens the address as a fresh GET in new
+processes. That keeps the target from the page's scripts, not from a compromised renderer, which
+can ask for the same URL with `fetch()` and read `Location`. The URL must pass the same policy as
+a link. As a redirect needs no click, the new page's service also connects only to addresses that
+every page before it in the chain reaches: a public site cannot send the tab to a router or to
+this machine. Intranet sites with names count as public, so their redirects to each other fail
+when they lead to private addresses. 307 and 308 after a POST are refused, as they would send the form on. The new address
 replaces the redirecting one in the history. `SameSite=Strict` cookies are withheld when the hop
-crosses sites. A tab follows at most 20 such hops without a click or a new address. A page can
+crosses sites. A tab follows at most 20 such hops without a click or a new address. A
+click whose redirects end in a file offers the download and returns to the page. A page can
 therefore leave for another origin without a gesture by going through a redirect on its own
 server. A direct `location` change to another origin is still refused.
 

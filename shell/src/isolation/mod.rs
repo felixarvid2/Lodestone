@@ -10,6 +10,7 @@ mod window;
 use crate::cli::{self, Options};
 use broker::{Session, Settings, Source};
 use lode_ipc::{MAX_BODY, Message, Size};
+use lode_net::AddressSpace;
 use lodestone::Url;
 use std::io::{self, Read};
 use std::time::{Duration, Instant};
@@ -18,7 +19,15 @@ pub(super) fn child(args: &[String]) -> Option<io::Result<()>> {
     match args {
         [op] if op == "--renderer-process" => Some(renderer::serve()),
         [op, allow, origin] if op == "--network-service" && allow == "--allow-network" => {
-            Some(service::serve(origin))
+            Some(service::serve(origin, None))
+        }
+        [op, allow, origin, space] if op == "--network-service" && allow == "--allow-network" => {
+            let space = match space.as_str() {
+                "--public" => AddressSpace::Public,
+                "--private" => AddressSpace::Private,
+                _ => return None,
+            };
+            Some(service::serve(origin, Some(space)))
         }
         [op, allow, origin] if op == "--foreign-service" && allow == "--allow-network" => {
             Some(service::serve_foreign(origin))
@@ -50,6 +59,7 @@ impl Source {
                 url: Url::parse("file:///document.html").unwrap(),
                 local: Some(data),
                 foreign: false,
+                within: None,
             });
         }
         Self::remote(url, options.allow_network)

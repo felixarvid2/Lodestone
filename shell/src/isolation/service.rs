@@ -4,15 +4,15 @@
 //! the page's address space reaches. Page headers pass the shared policy again here, and
 //! `Origin`, `User-Agent` and the framing are the service's own.
 use super::network::{allowed, destination, foreign, request};
-use lode_ipc::{MAX_BODY, MAX_FOREIGN, Message, Method, Sender, receive, send};
+use lode_ipc::{Kind, MAX_BODY, MAX_FOREIGN, Message, Method, Sender, receive, send};
 use lode_net::{
     AddressSpace, CancelToken, FetchError, FetchRequest, Fetcher, HttpFetcher, Origin, RequestMode,
     Url,
 };
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::io::{self, ErrorKind, Read};
 use std::sync::{Mutex, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Bytes of `Set-Cookie` in one answer. The jar takes at most 4 KiB per cookie.
 const MAX_SET_COOKIE: usize = 24 << 10;
@@ -20,6 +20,9 @@ const MAX_SET_COOKIE: usize = 24 << 10;
 /// answers must not use up the time of the broker's command.
 const FOREIGN_TIMEOUT: Duration = Duration::from_secs(10);
 const FOREIGN_THREADS: usize = 8;
+/// How long a host that did not answer in time is left alone. A page often has several scripts
+/// from the same one, and each would hold it up.
+const DEAD: Duration = Duration::from_secs(30);
 
 fn get(
     fetcher: &HttpFetcher,
@@ -89,12 +92,15 @@ fn get(
     ))
 }
 
-pub(super) fn serve(origin: &str) -> io::Result<()> {
+/// `within`: another origin's redirect led to this page, so its addresses are checked too.
+pub(super) fn serve(origin: &str, within: Option<AddressSpace>) -> io::Result<()> {
     let root = Url::parse(origin).map_err(io::Error::other)?;
     if !allowed(&root) {
         return Err(io::Error::other("invalid service origin"));
     }
-    let client = HttpFetcher::new();
+    let client = within.map_or_else(HttpFetcher::new, |space| {
+        HttpFetcher::within(space, lode_net::limits::TOTAL_TIMEOUT)
+    });
     let (mut input, mut out) = (io::stdin().lock(), io::stdout().lock());
     send(&mut out, &Message::Ready { landlock: false }, &[])?;
     while let (message @ Message::Fetch { .. }, body) = receive(&mut input)? {
@@ -118,7 +124,7 @@ fn get_foreign(
     fetcher: &HttpFetcher,
     root: &Url,
     message: &Message,
-    dead: &Mutex<BTreeSet<String>>,
+    dead: &Mutex<BTreeMap<String, Instant>>,
 ) -> Option<Answer> {
     let target = foreign(root, message)?;
     let Message::Foreign {
@@ -131,8 +137,12 @@ fn get_foreign(
     else {
         return None;
     };
-    let host = target.host_str()?.to_owned();
-    if dead.lock().unwrap().contains(&host) {
+    // `fetch()` holds nothing up, and a long poll is slow on purpose.
+    let server = (*kind != Kind::Connect).then(|| target.origin().ascii_serialization());
+    let start = Instant::now();
+    if let Some(server) = &server
+        && (dead.lock().unwrap().get(server)).is_some_and(|at| start - *at < DEAD)
+    {
         return None;
     }
     let mut req = FetchRequest::new(target, destination(*kind));
@@ -154,16 +164,15 @@ fn get_foreign(
             !n.eq_ignore_ascii_case("set-cookie") && !n.eq_ignore_ascii_case("set-cookie2")
         });
         read.map(|_| (res.status, headers))
-            .map_err(|e| match e.kind() {
-                ErrorKind::TimedOut => FetchError::TimedOut,
-                _ => FetchError::Network(e.to_string()),
-            })
+            .map_err(|e| FetchError::Network(e.to_string()))
     });
     match answer {
         Ok((status, headers)) if bytes.len() <= MAX_BODY => Some((status, headers, bytes)),
-        // A page asks a host that never answers again and again.
-        Err(FetchError::TimedOut) => {
-            dead.lock().unwrap().insert(host);
+        // The time is up, before the headers or in the body.
+        Err(_) if start.elapsed() >= FOREIGN_TIMEOUT => {
+            if let Some(server) = server {
+                dead.lock().unwrap().insert(server, Instant::now());
+            }
             None
         }
         _ => None,
