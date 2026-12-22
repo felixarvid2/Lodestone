@@ -647,7 +647,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   items, table cells and out-of-flow boxes take only the width; vertical writing modes do not
   exist (inline size is the width). Skipped `content-visibility: auto` boxes keep their normal
   layout (they are only left out of painting), so the property does not apply to them.
-- `@container` size queries and `container-type`, `container-name`, `container`: **Partial**
+- `@container` size queries and `container-type`, `container-name`, `container`: **Implemented for size queries**
   (CSS Containment 3 §2, §3, §5). `container-type: normal | inline-size | size`,
   `container-name: none | <custom-ident>+` (at most 16 names) and the `container` shorthand
   (`<name>+ [/ <type>]`). `@container [<name>] <condition> { rules }` with the `@media` condition
@@ -1565,7 +1565,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `position: static` (Flexbox §4.3, Grid §9.5); `z-index: auto` items paint in flow like inline-blocks, and
   `position: absolute | fixed` children are not items. Hit testing follows the same display list. Layout containment, transforms,
   filters and qualifying `will-change` hints also start stacking contexts.
-- Tables (CSS 2.1 §17): **Partial**. `display: table | inline-table | table-row-group |
+- Tables (CSS 2.1 §17): **Implemented with the limits below**. `display: table | inline-table | table-row-group |
   table-header-group | table-footer-group | table-row | table-column-group | table-column |
   table-cell | table-caption`; the UA style sheet styles `table`, `caption`, `thead`, `tbody`,
   `tfoot`, `tr`, `td`, `th` (bold, centred), `col` and `colgroup`, and gives rows and row groups
@@ -2934,7 +2934,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   13 x 13, a button or `input type=submit | reset | button` its label (`value`, else "Submit" /
   "Reset"), a select the selected option's label plus the arrow room. Content: the value (a password as
   U+2022 bullets, `number` only when it parses, line breaks removed), else the `placeholder` styled by
-  `::placeholder` (default grey #757575; color, font properties and opacity apply), one line clipped
+  `::placeholder` (default grey #757575, first-line properties and opacity apply), one line clipped
   to the content box; a textarea shows its text, wrapped; an empty
   control keeps one line (a no-break space). Checkbox and radio are replaced boxes
   (`ReplacedContent::control`) painted with a check or dot from rounded rects and discs, accent blue
