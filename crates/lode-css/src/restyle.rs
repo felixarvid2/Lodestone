@@ -40,10 +40,17 @@
 //! assignment is logged as a change of the host's children, which recomputes everything below
 //! the host; what is in no slot any more loses its style.
 //!
+//! `@container` conditions and container query units use the container sizes the styles were
+//! computed with ([`StyledDocument::container_sizes`]). The caller lays out and restyles
+//! everything if a container came out with another size. A changed `container-type`,
+//! `container-name` or `font-size` of a container recomputes everything below it.
+//!
 //! # What falls back to a full restyle (`None`)
 //!
-//! `@scope`, `@container` and container query units (also in a `style` attribute), `::first-line` rules, `:has()` that is not
-//! on a tagged anchor with descendant arguments, `:checked`/`:default`/`:indeterminate`, a change
+//! `@scope`, `::first-line` rules, a `style` attribute that is the first to use container query
+//! units, a change of
+//! an attribute, a state or the tree when there is a `:has()` that is not
+//! on a tagged anchor with descendant arguments, or `:checked`/`:default`/`:indeterminate`; a change
 //! of the root element's `font-size` (every `rem`), a viewport that differs from the one the
 //! styles were computed for, more than [`MAX_RESTYLE_ROOTS`] roots, and any walk that spends a
 //! match, custom property, generated content or `dir=auto` budget (their results depend on the
@@ -409,6 +416,12 @@ pub fn restyle_animated_with_environment(
     if !inc.ok {
         return None;
     }
+    // An element that only shows other animated values matches the same selectors as before, and
+    // so does every other: what `:has()` and the form states depend on does not matter then.
+    let matching = |r: &DirtyRoot| !r.attrs.is_empty() || r.state || r.subtree || r.text || !r.own;
+    if inc.features.global && roots.iter().any(matching) {
+        return None;
+    }
     let features = &inc.features;
 
     // ---- plan ----
@@ -501,7 +514,7 @@ pub fn restyle_animated_with_environment(
     if sets.has_first_line {
         return None;
     }
-    let containers = crate::ContainerSizes::default();
+    let containers = inc.sizes.clone().unwrap_or_default();
     let mut out_changes: Vec<(NodeId, ChangeKind)> = Vec::new();
     let mut kind = ChangeKind::None;
     let mut recomputed = 0usize;
@@ -577,17 +590,18 @@ pub fn restyle_animated_with_environment(
             }
             // A `style` attribute that starts using container query units needs the layout of
             // the containers first: full restyle.
-            if doc
-                .element(c)
-                .and_then(|e| e.attr("style"))
-                .is_some_and(crate::mentions_cq_units)
+            if inc.sizes.is_none()
+                && doc
+                    .element(c)
+                    .and_then(|e| e.attr("style"))
+                    .is_some_and(crate::mentions_cq_units)
             {
                 return None;
             }
             let v = pass.visit(c)?;
             recomputed += 1;
             changed.push((c, v.old_pseudos, v.old));
-            let below = all || scope == Some(Scope::Subtree);
+            let below = all || scope == Some(Scope::Subtree) || v.container;
             if below && doc.has_shadow_roots() {
                 pass.forget_unslotted(c);
             }

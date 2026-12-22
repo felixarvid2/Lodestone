@@ -5657,6 +5657,12 @@ impl StyledDocument {
         }
     }
 
+    /// The query container sizes these styles were computed with; `None` when no style can
+    /// depend on them. They are final when a layout of these styles gives the same sizes.
+    pub fn container_sizes(&self) -> Option<&ContainerSizes> {
+        self.inc.as_ref()?.sizes.as_deref()
+    }
+
     pub(crate) fn set_inc(&mut self, inc: cascade::IncState) {
         self.inc = Some(inc);
     }

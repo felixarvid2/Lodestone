@@ -1976,8 +1976,36 @@ pub fn relayout_doc(rng: &mut Rng, langs: &[&str], greek: bool) -> String {
     if rng.chance(20) {
         s = with_shadow_roots(rng, &s, 40);
     }
+    if rng.chance(25) {
+        s.push_str("<style>");
+        for _ in 0..1 + rng.below(4) {
+            s.push_str(rng.pick(&RELAYOUT_DEPENDENT_RULES));
+        }
+        s.push_str("</style>");
+    }
     s
 }
+
+/// Rules whose effect on one element depends on others far from it or on the layout: query
+/// containers and their units, `:has()` in every position and form states.
+const RELAYOUT_DEPENDENT_RULES: [&str; 16] = [
+    "section, .pad { container-type: inline-size } @container (width > 60px) { p { margin-left: 2px } }",
+    "div { container-type: inline-size; container-name: a } @container a (width < 40px) { li { height: 6px } }",
+    ".w { container: b / size; height: 30px } @container b (height > 20px) { em { font-size: 20px } }",
+    ".bfc { container-type: inline-size } p { padding-left: 3cqw } @container (width > 2em) { b { display: block } }",
+    "article { container-type: inline-size; font-size: 9px } @container (width > 8em) { span { letter-spacing: 1px } }",
+    ":has(> .big) { padding-top: 1px }",
+    "div:has(.up) p { text-indent: 3px }",
+    ".pad:has(li) + * { margin-top: 5px }",
+    "p:has(+ p) { font-size: 12px }",
+    "body:has(.none) em { font-size: 15px }",
+    ":not(:has(span)) > b { padding: 1px }",
+    "li:has(~ .low) { height: 8px }",
+    "section:has(p:first-child) > :nth-child(2) { width: 44px }",
+    ":is(div, ul):has([data-k] > :empty) { border: 1px solid }",
+    ":has([title=tt]) ~ p em { font-size: 9px }",
+    "td:has(b, em) { padding: 3px }",
+];
 
 /// `html` with a declarative shadow root in some (`percent`) of its `div` and `section` elements,
 /// each with slots, a sheet of its own and at times another one inside.

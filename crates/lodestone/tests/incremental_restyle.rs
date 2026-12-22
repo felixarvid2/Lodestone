@@ -225,15 +225,48 @@ fn a_font_size_change_on_the_root_is_a_full_restyle_because_of_rem() {
 }
 
 #[test]
-fn container_query_documents_keep_restyling_fully() {
+fn container_query_documents_restyle_fully_only_when_a_container_is_resized() {
     let e = engine();
-    let html = "<style>.c{container-type:inline-size}@container (min-width:100px){.x{background:#0f0}}</style>\
-        <body style='margin:0'><div class=c><div id=i class=x style='height:20px'></div></div>";
+    let html = "<style>p{margin:0}.c{container-type:inline-size}\
+        @container (min-width:100px){.x{height:900px;width:50cqw}}</style>\
+        <body style='margin:0'><div id=c class=c><div id=i class=x></div><p id=p></div>";
     let mut v = loaded(&e, html);
+    // How often everything was restyled, and how many of the two `.x` are 900px high.
+    let mut step = |id: &str, name: &str, value: &str| {
+        let before = v.debug_counters();
+        apply(&mut v, id, name, value);
+        v.debug_check_incremental_layout().unwrap();
+        let (full, ..) = since(&v, before);
+        (full, (v.document_height() / 900.0) as u32)
+    };
+    assert_eq!(step("i", "data-a", "1"), (0, 1));
+    assert_eq!(step("p", "class", "x"), (0, 2));
+    // The container is not wide enough any more, in the same rendering update.
+    assert_eq!(step("c", "style", "width:90px"), (1, 0));
+    assert_eq!(step("c", "data-a", "1"), (0, 0));
+    assert_eq!(step("c", "style", ""), (1, 2));
+    // It stops being one, and is one again.
+    assert_eq!(step("c", "style", "container-type:normal").1, 0);
+    assert_eq!(step("c", "style", "").1, 2);
+}
+
+#[test]
+fn animated_frames_restyle_the_animated_elements_only_whatever_the_selectors_are() {
+    let e = engine();
+    let html = "<style>@keyframes k{to{opacity:0}} #a{animation:k 1s linear}\
+        body:has(.z) p{height:3px} input:checked + p{color:red} div:has(+ p){margin:1px}</style>\
+        <body><div id=a></div><p id=p>x</p><input type=checkbox>";
+    let mut v = loaded(&e, html);
+    let t0 = Instant::now();
+    v.pump(t0);
+    v.pump(t0 + std::time::Duration::from_millis(100));
     let before = v.debug_counters();
-    apply(&mut v, "i", "data-a", "1");
+    for i in 2..7 {
+        v.pump(t0 + std::time::Duration::from_millis(100 * i));
+        v.debug_check_incremental_layout().unwrap();
+    }
     let (full, inc, ..) = since(&v, before);
-    assert_eq!((full, inc), (1, 0));
+    assert_eq!((full, inc), (0, 5));
 }
 
 // ---- differential: incremental view against a view that restyles everything ----

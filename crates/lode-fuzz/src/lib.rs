@@ -473,7 +473,13 @@ pub fn restyle_run(data: &[u8]) -> u64 {
         height: 100.0,
         device_pixel_ratio: 1.0,
     };
-    let sizes = lode_css::ContainerSizes::new();
+    // Some elements have a size, should they be query containers.
+    let mut sizes = lode_css::ContainerSizes::new();
+    for (i, n) in doc.descendants(doc.root()).enumerate() {
+        if i % 3 != 0 {
+            sizes.insert(n, (i * 7 % 60) as f32, (i * 5 % 40) as f32);
+        }
+    }
     let fonts = lode_css::NoFontMetrics;
     let mut transitions = lode_css::Transitions::new();
     let full = |doc: &lode_dom::Document, transitions: &lode_css::Transitions| {

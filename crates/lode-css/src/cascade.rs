@@ -5559,6 +5559,8 @@ pub(crate) struct Visit {
     pub shown: bool,
     /// Its style now is `display: none`.
     pub hidden: bool,
+    /// What `@container` conditions and units anywhere below it read from its style changed.
+    pub container: bool,
 }
 
 /// What a later incremental restyle needs to know about the walk that built a
@@ -5577,8 +5579,11 @@ pub(crate) struct IncState {
     /// Upper bound of the bytes of generated content charged so far.
     pub generated_bytes: usize,
     pub features: crate::selector::Features,
+    /// The container sizes the styles were computed with, when they can depend on them (see
+    /// [`crate::needs_container_pass`]).
+    pub sizes: Option<std::sync::Arc<crate::ContainerSizes>>,
     /// An incremental restyle is possible: no budget or cap was hit, no `::first-line` rules, no
-    /// `@scope`, no container queries, nothing global in the selectors.
+    /// `@scope`.
     pub ok: bool,
 }
 
@@ -5818,6 +5823,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             || self.budget.exhausted()
             || self.var_budget.document_exhausted()
             || self.auto_dir_budget == 0
+            || self.cq.exhausted()
     }
 
     /// Finishes the walk: the data an incremental restyle needs, and the custom property budget.
@@ -7120,6 +7126,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             Some(prev) if **prev == *style => (true, Some(prev.clone())),
             _ => (false, out.replace(el, style)),
         };
+        let container = cq.enabled && !same && crate::container::changed(old.as_deref(), &computed);
         // Shown from `display: none` (an incremental restyle; the stored style is the one
         // rendered, with the animated values): noted for `Transitions::after_style`, which then
         // knows that neither it nor its descendants had a before-change style (CSS Transitions
@@ -7187,6 +7194,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             influence,
             shown,
             hidden,
+            container,
         })
     }
 }
@@ -7269,11 +7277,7 @@ fn run_with_budget(
     let registry = std::mem::take(&mut pass.registry);
     let (var_budget, capped, rem, generated_bytes, hasher) = pass.finish();
     let features = crate::restyle::scan_features(sheets);
-    let ok = !capped
-        && !has_first_line
-        && !features.global
-        && !crate::needs_container_pass(doc, sheets)
-        && sheets.iter().all(|s| s.scopes.is_empty());
+    let ok = !capped && !has_first_line && sheets.iter().all(|s| s.scopes.is_empty());
     out.set_inc(IncState {
         registry,
         hasher,
@@ -7282,6 +7286,8 @@ fn run_with_budget(
         env,
         generated_bytes,
         features,
+        sizes: crate::needs_container_pass(doc, sheets)
+            .then(|| std::sync::Arc::new(containers.clone())),
         ok,
     });
     (out, var_budget, tried, hits)

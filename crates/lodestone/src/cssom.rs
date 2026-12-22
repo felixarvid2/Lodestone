@@ -723,20 +723,41 @@ pub(crate) struct PageHost {
 /// out when the run ends (a `Box<dyn LayoutHost>` cannot be downcast).
 struct PageLease(Rc<RefCell<Option<PageHost>>>);
 
+/// The real document in the page, for the time of a query.
+struct Swap<'a>(&'a mut PageHost, &'a mut Document);
+
+impl<'a> Swap<'a> {
+    fn new(host: &'a mut PageHost, doc: &'a mut Document) -> Swap<'a> {
+        std::mem::swap(&mut host.page.document, doc);
+        Swap(host, doc)
+    }
+}
+
+impl Drop for Swap<'_> {
+    fn drop(&mut self) {
+        std::mem::swap(&mut self.0.page.document, self.1);
+    }
+}
+
 impl PageHost {
     /// Swaps the real document into the page, brings the page up to date (the rendering update
     /// of `pump`), runs `f` on it, and swaps the document out again, also when `f` panics.
     fn with_fresh_page<R>(&mut self, doc: &mut Document, f: impl FnOnce(&mut PageHost) -> R) -> R {
-        struct Swap<'a>(&'a mut PageHost, &'a mut Document);
-        impl Drop for Swap<'_> {
-            fn drop(&mut self) {
-                std::mem::swap(&mut self.0.page.document, self.1);
-            }
-        }
-        std::mem::swap(&mut self.page.document, doc);
-        let guard = Swap(self, doc);
+        let guard = Swap::new(self, doc);
         crate::flush_page(&mut guard.0.page, &mut guard.0.env, true);
         guard.0.refresh_tree();
+        f(guard.0)
+    }
+
+    /// [`PageHost::with_fresh_page`] for what does not depend on styles or layout: only the
+    /// document's changes are taken in, and the next rendering update still sees them.
+    fn with_current_document<R>(
+        &mut self,
+        doc: &mut Document,
+        f: impl FnOnce(&mut PageHost) -> R,
+    ) -> R {
+        let guard = Swap::new(self, doc);
+        crate::take_in_changes(&mut guard.0.page, &mut guard.0.env);
         f(guard.0)
     }
 
@@ -850,7 +871,7 @@ impl LayoutHost for PageLease {
         Ok(slot
             .as_mut()
             .ok_or_else(gone)?
-            .with_fresh_page(doc, |h| h.page.images.script_status(id)))
+            .with_current_document(doc, |h| h.page.images.script_status(id)))
     }
     fn canvas_image(
         &mut self,
@@ -861,7 +882,7 @@ impl LayoutHost for PageLease {
         Ok(slot
             .as_mut()
             .ok_or_else(gone)?
-            .with_fresh_page(doc, |h| h.page.images.canvas_source(id, &h.page.origin)))
+            .with_current_document(doc, |h| h.page.images.canvas_source(id, &h.page.origin)))
     }
     fn link_sheet_text(
         &mut self,
