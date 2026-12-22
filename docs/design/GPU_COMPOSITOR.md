@@ -6,9 +6,8 @@ compositing with off-thread scrolling").
 
 ## What step 1 does
 
-Painting stays on the CPU. `lode-paint` (tiny-skia) remains the only rasterizer, as D13 keeps
-it as the reference. The page is cut into 256 × 256 device-pixel tiles, each painted once and
-uploaded as a texture. The GPU only places the tiles. Scrolling moves the tiles already uploaded
+Step 1 uses the CPU reference renderer in `lode-paint` (tiny-skia). The page is cut into 256 × 256 device-pixel tiles, each painted once and
+uploaded as a texture. The GPU places the tiles. Scrolling moves the tiles already uploaded
 instead of painting the page again, so a compositor thread can show a new scroll offset while
 the main thread is busy.
 
@@ -624,7 +623,7 @@ comes out of system memory.
    "Backdrops across layers"). Still on the main thread: a backdrop group in a document layer
    that a fixed, sticky or scroll layer can pass under, and one inside a scroll layer or a
    transform. Blending on the GPU would cover both and drop the per-offset paints.
-4. **GPU rasterization** of the display list (the Vello question in COMPETITIVE_ENGINE_PLAN.md),
+4. **General GPU rasterization** beyond solid rectangles in the display list (the Vello question in COMPETITIVE_ENGINE_PLAN.md),
    checked against tiny-skia with the same reference frames.
 
 ## Transform, opacity and filter animation
@@ -653,3 +652,21 @@ Spatial filters (blur and drop-shadow), longer lists, masks and clip paths
 use the document renderer. Shorter lists interpolate against identity functions.
 Mismatched functions require a discrete change. The instance buffer uses
 160 bytes per tile, including six four-component filter rows.
+
+## Solid rectangle rasterization
+
+Both the threaded compositor and `Compositor::render` prepare eligible
+document tiles as instance data. The GPU clears the target and draws the
+rectangles in paint order with premultiplied source-over blending. The workers
+intersect rectangular clips and emit tile-local bounds. The device writes the
+same cached RGBA8 texture that a CPU tile would occupy. The scene generation,
+damage, eviction and reuse rules apply to both. `tiles_rasterized_on_gpu`
+counts direct writes within `tiles_uploaded`.
+
+The direct path considers at most 1,024 display items per layer and accepts
+32 nested clips and 128 visible fills per tile including the canvas. Each
+instance uses 32 bytes. Device coordinates must be integral and within
+±4,194,304 pixels, including the tile origin. Non-document layers, open
+ancestor clips, live backdrops, fractional edges, unsupported primitives and
+excess work fall back as a whole tile. `Scene::raster` and `reference_frame`
+retain the independent tiny-skia path for comparison.

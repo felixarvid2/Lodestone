@@ -1,5 +1,6 @@
 //! Uploading tiles and compositing them.
 
+use crate::rects::{PreparedTile, Raster, Source};
 use crate::scene::{BoxScroll, DeviceRect};
 use crate::scene::{RasteredTile, Scene, TILE_SIZE, TileKey, Viewport};
 use crate::{GpuContext, GpuError, LayerKind};
@@ -23,6 +24,8 @@ pub struct CompositorStats {
     pub frames: u64,
     /// Tiles uploaded.
     pub tiles_uploaded: u64,
+    /// Of the resident tile writes, how many were drawn directly on the device.
+    pub tiles_rasterized_on_gpu: u64,
     /// Tiles dropped to stay within the budget.
     pub tiles_evicted: u64,
     /// Tiles a new scene took over from the one before, its display list not having changed
@@ -64,7 +67,9 @@ impl TileTexture {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
@@ -232,6 +237,7 @@ struct Target {
 /// thread while the main thread rasterizes tiles.
 pub struct Compositor {
     gpu: Arc<GpuContext>,
+    raster: Raster,
     module: wgpu::ShaderModule,
     pipeline_layout: wgpu::PipelineLayout,
     /// A pipeline per target format, made when first drawn into.
@@ -333,6 +339,7 @@ impl Compositor {
         gpu.check_lost()?;
         let device = &gpu.device;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let raster = Raster::new(device);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("lode-gpu composite"),
             source: wgpu::ShaderSource::Wgsl(include_str!("composite.wgsl").into()),
@@ -369,6 +376,7 @@ impl Compositor {
             "lode-gpu mask",
         );
         let mut compositor = Compositor {
+            raster,
             gpu,
             module,
             pipeline_layout,
@@ -697,7 +705,7 @@ impl Compositor {
 
     /// Whether `tile` shows what scene `generation` (the one shown) paints there: it was
     /// rasterized for it, or for a recent scene whose successors have not changed it.
-    fn current(&mut self, tile: &RasteredTile, generation: u64) -> bool {
+    fn current(&mut self, tile: &PreparedTile, generation: u64) -> bool {
         if tile.generation == generation {
             return true;
         }
@@ -715,27 +723,38 @@ impl Compositor {
     /// Uploads rasterized tiles. Tiles of a scene shown before are kept when the scenes since
     /// have not changed them ([`Scene::damage_from`]); other tiles of another scene are dropped.
     pub fn upload(&mut self, tiles: Vec<RasteredTile>) -> Result<(), GpuError> {
+        self.upload_prepared(tiles.into_iter().map(PreparedTile::from).collect())
+    }
+
+    pub(crate) fn upload_prepared(&mut self, tiles: Vec<PreparedTile>) -> Result<(), GpuError> {
         self.gpu.check_lost()?;
         let Some(generation) = self.scene.as_ref().map(|s| s.generation()) else {
             return Ok(());
         };
-        let tiles: Vec<RasteredTile> = tiles
+        let tiles: Vec<PreparedTile> = tiles
             .into_iter()
             .filter(|t| self.current(t, generation))
             .collect();
         let gpu = Arc::clone(&self.gpu);
         let device = &gpu.device;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut encoder = None;
         for tile in tiles {
-            let (w, h) = (tile.image.width, tile.image.height);
-            if w == 0
-                || h == 0
-                || w > TILE_SIZE
-                || h > TILE_SIZE
-                || tile.image.rgba.len() != (w * h * 4) as usize
-            {
-                continue;
-            }
+            let (w, h) = match &tile.source {
+                Source::Rects(_) => (TILE_SIZE, TILE_SIZE),
+                Source::Pixels(image) => {
+                    let (w, h) = (image.width, image.height);
+                    if w == 0
+                        || h == 0
+                        || w > TILE_SIZE
+                        || h > TILE_SIZE
+                        || image.rgba.len() != (w * h * 4) as usize
+                    {
+                        continue;
+                    }
+                    (w, h)
+                }
+            };
             // A live layer keeps one tile per place: the newest offset's.
             if self
                 .scene
@@ -751,7 +770,15 @@ impl Compositor {
                 self.stale.retain(|o, _| !other(o));
             }
             let allocation = TileTexture::new(&gpu, &self.layout, w, h, "lode-gpu tile");
-            allocation.write(&gpu, &tile.image.rgba, w * 4);
+            match tile.source {
+                Source::Pixels(image) => allocation.write(&gpu, &image.rgba, w * 4),
+                Source::Rects(batch) => {
+                    let commands = encoder
+                        .get_or_insert_with(|| device.create_command_encoder(&Default::default()));
+                    self.raster.draw(&gpu, &allocation.texture, batch, commands);
+                    self.stats.tiles_rasterized_on_gpu += 1;
+                }
+            }
             self.tiles.insert(
                 tile.key,
                 GpuTile {
@@ -764,6 +791,9 @@ impl Compositor {
             );
             self.stale.remove(&tile.key);
             self.stats.tiles_uploaded += 1;
+        }
+        if let Some(encoder) = encoder {
+            gpu.queue.submit([encoder.finish()]);
         }
         if let Some(e) = pollster::block_on(scope.pop()) {
             return Err(GpuError::Validation(e.to_string()));
@@ -1317,8 +1347,8 @@ impl Compositor {
         if let Some(scene) = self.scene.clone() {
             let keys = self.needed_tiles(vp, margin);
             if !keys.is_empty() {
-                let tiles = scene.raster(fonts, &keys, vp);
-                self.upload(tiles)?;
+                let tiles = scene.prepare_tiles(fonts, &keys, vp);
+                self.upload_prepared(tiles)?;
             }
         }
         self.composite(vp)
