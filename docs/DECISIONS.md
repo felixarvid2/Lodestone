@@ -548,6 +548,9 @@ allocation loops; `s += s` throws a `RangeError` instead of aborting the process
 
 **Known losses.** A regular expression with more than 254 capture groups is a syntax error, and
 with it the script that has it: Discord's sign-in page stays blank until the engine allows more.
+The engine frees rings between host objects while a page lives, but not those still reachable when
+the context is dropped. `Shared::close` in lode-js undoes the ones that hold a document (node and
+`Attr` wrappers, listeners); a page's own host object that listens to itself is still left behind.
 
 **Alternatives.** Stay with Boa: slower everywhere, and its patches are ours to carry. An engine
 from scratch: months for the same result. LibJS: code from another browser engine, which the README

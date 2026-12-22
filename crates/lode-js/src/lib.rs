@@ -233,6 +233,14 @@ impl std::fmt::Debug for JsContext {
     }
 }
 
+impl Drop for JsContext {
+    fn drop(&mut self) {
+        if let Some(dom) = &self.dom {
+            dom.close();
+        }
+    }
+}
+
 impl JsContext {
     /// A fresh context with the given limits.
     pub fn new(limits: Limits) -> Self {

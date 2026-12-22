@@ -267,6 +267,18 @@ struct WrapCell {
     obj: GcRefCell<Option<JsObject>>,
 }
 
+impl WrapCell {
+    /// Lets go of the wrapper, when its context goes. The collector sees through the ring of a
+    /// cell and its wrapper, but no collection follows the last one, and a wrapper that was
+    /// still reachable would keep its document for good.
+    fn close(weak: &WeakGc<Self>) {
+        if let Some(cell) = weak.upgrade() {
+            let obj = cell.obj.borrow_mut().take();
+            drop(obj);
+        }
+    }
+}
+
 /// The prototype objects the wrappers and the host-created objects need.
 struct Protos {
     attributes: traversal::Attributes,
@@ -420,6 +432,21 @@ impl Shared {
         }
         self.map.borrow_mut().retain(|_, w| w.is_upgradable());
         self.snapshots.sweep();
+    }
+
+    /// Undoes what holds the document in a ring with its own wrappers and listeners, before the
+    /// context is dropped: see [`WrapCell::close`].
+    pub(crate) fn close(&self) {
+        if let Some(parsed) = &self.parsed {
+            let parsed = std::mem::take(&mut *parsed.borrow_mut());
+            for child in parsed.iter().filter_map(Weak::upgrade) {
+                child.close();
+            }
+            self.protos.attributes.close();
+        }
+        let map = std::mem::take(&mut *self.map.borrow_mut());
+        map.values().for_each(WrapCell::close);
+        self.events.close();
     }
 
     /// Attaches the page lease slot; false if one is attached already.

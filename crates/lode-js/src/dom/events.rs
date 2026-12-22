@@ -274,6 +274,14 @@ impl EventsShared {
         }
     }
 
+    /// Lets go of the listeners and of the dispatches that a stopped script left.
+    pub(super) fn close(&self) {
+        let listeners = std::mem::take(&mut *self.store.map.borrow_mut());
+        let frames = std::mem::take(&mut *self.frames.borrow_mut());
+        let pending = self.pending_host.take();
+        drop((listeners, frames, pending));
+    }
+
     /// The script location in effect now (`None` without an event loop or outside a task).
     pub(super) fn current_location(&self) -> Option<ScriptLocation> {
         self.location

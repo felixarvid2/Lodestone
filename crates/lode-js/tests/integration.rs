@@ -53,6 +53,8 @@ mod reflection;
 mod shadow;
 #[path = "stream_lifecycle.rs"]
 mod stream_lifecycle;
+#[path = "teardown.rs"]
+mod teardown;
 #[path = "traversal.rs"]
 mod traversal;
 #[path = "trusted_types.rs"]

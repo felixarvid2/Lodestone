@@ -136,6 +136,13 @@ pub(super) struct Attributes {
     pub captured: JsValue,
     namespaces: watch::Namespaces,
     next_serial: std::cell::Cell<u64>,
+    cells: watch::Cells,
+}
+
+impl Attributes {
+    pub fn close(&self) {
+        self.cells.close();
+    }
 }
 
 pub(super) fn install(
@@ -178,5 +185,6 @@ pub(super) fn install(
         captured,
         namespaces: Default::default(),
         next_serial: Default::default(),
+        cells: Default::default(),
     })
 }

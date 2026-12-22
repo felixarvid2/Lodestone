@@ -144,6 +144,28 @@ struct Attr {
     cell: Gc<WrapCell>,
 }
 
+/// The cells of every `Attr` of the context, for [`Cells::close`].
+#[derive(Default)]
+pub(super) struct Cells(std::cell::RefCell<Vec<WeakGc<WrapCell>>>);
+
+impl Cells {
+    fn add(&self, cell: &Gc<WrapCell>) {
+        let mut cells = self.0.borrow_mut();
+        // Dead ones go whenever the list would grow.
+        if cells.len() == cells.capacity() {
+            cells.retain(WeakGc::is_upgradable);
+            let live = cells.len();
+            cells.reserve(live.max(16));
+        }
+        cells.push(WeakGc::new(cell));
+    }
+
+    pub fn close(&self) {
+        let cells = std::mem::take(&mut *self.0.borrow_mut());
+        cells.iter().for_each(WrapCell::close);
+    }
+}
+
 #[derive(Default, Trace, Finalize)]
 pub(in crate::dom) struct Watched(HashMap<String, WeakGc<WrapCell>>);
 
@@ -224,6 +246,7 @@ pub(super) fn watch(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<
     let cell = Gc::new(WrapCell {
         obj: GcRefCell::new(None),
     });
+    owner.protos.attributes.cells.add(&cell);
     let attr = JsObject::from_proto_and_data(
         proto,
         Attr {
@@ -256,6 +279,7 @@ pub(super) fn detached(owner: Rc<Shared>, root: NodeId, name: &str, proto: &JsOb
     let cell = Gc::new(WrapCell {
         obj: GcRefCell::new(None),
     });
+    owner.protos.attributes.cells.add(&cell);
     let attr = JsObject::from_proto_and_data(
         proto.clone(),
         Attr {

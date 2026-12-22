@@ -210,6 +210,13 @@ jobs:
         working-directory: fuzz
         run: |
           for t in $TARGETS; do
+            # AddressSanitizer moves locals to a stack of its own on the heap to find uses after
+            # return. The script engine measures how deep it is by the address of a local, so
+            # there every script would be "too deep". Leaks and all other checks stay on.
+            case "$t" in
+              script|pipeline) export ASAN_OPTIONS=detect_stack_use_after_return=0 ;;
+              *) unset ASAN_OPTIONS ;;
+            esac
             cargo +nightly fuzz run "$t" -- -max_total_time=60
           done
       - name: Upload artifacts
