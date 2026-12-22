@@ -28,6 +28,8 @@ So about two thirds of the time is the engine's, and more of it is parsing than 
 
 ## The three engines
 
+(After this measurement the owner chose a fork of quickjs-oxide: D21.)
+
 Boa 0.22.0, [quickjs-oxide](https://github.com/pocket-nexus/quickjs-oxide) 0.5.0 (safe Rust,
 MIT) and QuickJS through `rquickjs` 0.15.0 (C, MIT).
 

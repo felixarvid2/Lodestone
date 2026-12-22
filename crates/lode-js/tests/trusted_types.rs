@@ -373,10 +373,7 @@ fn a_failed_install_leaves_the_live_record_to_the_next_one() {
         )
         .unwrap();
         // The deepest call that fits without the binding fails when it has to install it...
-        let deepest = (0..400)
-            .rev()
-            .find(|k| c.eval(&format!("plain({k})")) == Ok(Value::Number(1.0)))
-            .unwrap();
+        let deepest = crate::deepest_call(|source| c.eval(source));
         assert!(c.eval(&format!("deep({deepest})")).is_err());
         // ... and the install runs again from a shallower call.
         let ok = (0..deepest)

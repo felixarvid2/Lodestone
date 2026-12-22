@@ -30,7 +30,7 @@
 //!   (native)`), as in browsers; `Function.prototype.toString` of any muted function the page
 //!   holds gives its whole source anyway.
 //!
-//! The `stack` getter ([`crate::base_frame::filter_stack`]) and all host-facing error text
+//! The `stack` getter ([`shown_path`]) and all host-facing error text
 //! apply [`clean`]. Its patterns only ever drop a muted position or an index: a name that
 //! contains them loses that part of its own text, and nothing maps to a URL.
 //!
@@ -55,7 +55,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use boa_engine::builtins::function::{BoundFunction, OrdinaryFunction};
 use boa_engine::native_function::NativeFunctionObject;
 use boa_engine::vm::SourcePath;
 use boa_engine::{Context, JsObject};
@@ -234,26 +233,17 @@ pub(crate) fn module_path(ctx: &Context, url: &str) -> Option<PathBuf> {
 }
 
 /// What code `f` runs (see the module docs). Reads internal slots only: no script runs.
-pub(crate) fn code_of(ctx: &Context, f: &JsObject) -> Code {
-    let Some(table) = origins(ctx) else {
-        return Code::Opaque;
-    };
+pub(crate) fn code_of(ctx: &mut Context, f: &JsObject) -> Code {
     let mut f = f.clone();
     let mut bound = false;
     for _ in 0..=MAX_UNWRAP {
-        let target = f
-            .downcast_ref::<BoundFunction>()
-            .map(|b| b.target_function().clone());
-        if let Some(target) = target {
+        if let Some(target) = f.bound_target(ctx) {
             f = target;
             bound = true;
             continue;
         }
-        if let Some(code) = f
-            .downcast_ref::<OrdinaryFunction>()
-            .map(|o| table.lookup(o.codeblock().path()))
-        {
-            return code;
+        if let Some(path) = f.code_path(ctx) {
+            return origins(ctx).map_or(Code::Opaque, |table| table.lookup(&path));
         }
         if f.is::<NativeFunctionObject>() {
             // A bound native calls what it was bound to (`Function.prototype.call.bind(f)`),
@@ -267,14 +257,10 @@ pub(crate) fn code_of(ctx: &Context, f: &JsObject) -> Code {
 
 /// The code of the innermost running frame, `None` when no script frame runs (the base frame
 /// alone, or nothing).
-pub(crate) fn caller(ctx: &Context) -> Option<Code> {
-    let table = origins(ctx)?;
+pub(crate) fn caller(ctx: &mut Context) -> Option<Code> {
     let frame = ctx.stack_trace().next()?;
     let path = &frame.position().path;
-    if crate::base_frame::is_base(path) {
-        return None;
-    }
-    Some(table.lookup(path))
+    Some(origins(ctx)?.lookup(path))
 }
 
 /// Whether every script frame on the stack is the page's: each frame's code resolves (see
@@ -282,25 +268,25 @@ pub(crate) fn caller(ctx: &Context) -> Option<Code> {
 /// may be a muted script's (muted script code, `eval` or `Function` code once a muted script may
 /// have made it, opaque code once a muted script ran) or of unknown origin anywhere on the stack
 /// makes this false.
-pub(crate) fn stack_is_page(ctx: &Context) -> bool {
-    let Some(table) = origins(ctx) else {
-        return false;
-    };
+pub(crate) fn stack_is_page(ctx: &mut Context) -> bool {
     let current = current(ctx);
     if !current.as_ref().is_some_and(|l| !l.muted) {
         return false;
     }
-    ctx.stack_trace().all(|frame| {
+    let frames: Vec<_> = ctx.stack_trace().collect();
+    let Some(table) = origins(ctx) else {
+        return false;
+    };
+    frames.iter().all(|frame| {
         let path = &frame.position().path;
-        crate::base_frame::is_base(path)
-            || resolve_code(ctx, table.lookup(path), current.clone()).is_some_and(|l| !l.muted)
+        resolve_code(ctx, table.lookup(path), current.clone()).is_some_and(|l| !l.muted)
     })
 }
 
 /// The location in effect when every frame on the stack is the page's ([`stack_is_page`]);
 /// otherwise muted, or unknown when no location is in effect. For callbacks the host's own JS
 /// registers on behalf of whatever script called it.
-pub(crate) fn stack_location(ctx: &Context) -> Option<ScriptLocation> {
+pub(crate) fn stack_location(ctx: &mut Context) -> Option<ScriptLocation> {
     let current = current(ctx)?;
     if stack_is_page(ctx) {
         Some(current)
@@ -339,7 +325,7 @@ pub(crate) fn resolve_code(
 
 /// The location errors of calling `f` are reported under (see [`resolve_code`]).
 pub(crate) fn resolve(
-    ctx: &Context,
+    ctx: &mut Context,
     f: &JsObject,
     registered: Option<ScriptLocation>,
 ) -> Option<ScriptLocation> {
@@ -353,7 +339,7 @@ pub(crate) fn resolve(
 /// the origin is unknown. With no script frame, the location in effect. Used for promise
 /// reactions and `queueMicrotask`, whose native callbacks (the continuation of an `await`) have
 /// no code of their own.
-pub(crate) fn registration(ctx: &Context) -> Option<ScriptLocation> {
+pub(crate) fn registration(ctx: &mut Context) -> Option<ScriptLocation> {
     match caller(ctx) {
         Some(Code::Script(l)) => Some(l),
         Some(_) => current(ctx).filter(|l| l.muted),
@@ -366,11 +352,12 @@ pub(crate) fn registration(ctx: &Context) -> Option<ScriptLocation> {
 /// location is in effect, code made from strings can no longer be told apart from a muted
 /// script's. A muted location in effect always counts (a native the muted script registered,
 /// such as `Function` itself, has no frame of its own).
-pub(crate) fn note_compile(ctx: &Context) {
-    let Some(table) = origins(ctx) else { return };
+pub(crate) fn note_compile(ctx: &mut Context) {
     let current = current(ctx);
+    let caller = caller(ctx);
+    let Some(table) = origins(ctx) else { return };
     let page = !current.as_ref().is_some_and(|l| l.muted)
-        && match caller(ctx) {
+        && match caller {
             Some(Code::Script(l)) => !l.muted,
             Some(Code::Dynamic) => current.is_some() && !table.dynamic_tainted.get(),
             Some(Code::Native | Code::Opaque) | None => false,
@@ -378,6 +365,15 @@ pub(crate) fn note_compile(ctx: &Context) {
     if !page {
         table.dynamic_tainted.set(true);
     }
+}
+
+/// How `stack` shows the source path `path` ([`clean`] does the same to a whole text).
+pub(crate) fn shown_path(path: &str) -> Option<(String, bool)> {
+    if path == MUTED_PATH {
+        return Some((MUTED_SHOWN.to_owned(), false));
+    }
+    path.starts_with(PREFIX)
+        .then(|| ("unknown at ".to_owned(), true))
 }
 
 /// Error text as page script (`stack`) and the host see it: Boa's `unknown at ` in place of the
@@ -468,23 +464,21 @@ mod tests {
     }
 
     #[test]
-    fn the_base_frame_is_never_a_page_or_muted_origin() {
+    fn code_takes_the_origin_of_its_script() {
         let mut c = JsContext::new(Limits::default());
         let cell = Rc::new(RefCell::new(Some(location("https://a.test/", false))));
         c.ctx.insert_data(CurrentLocation(cell.clone()));
         let page_path = script_path(&c.ctx).unwrap();
         let page = function(&mut c, Some(&page_path));
         assert_eq!(
-            code_of(&c.ctx, &page),
+            code_of(&mut c.ctx, &page),
             Code::Script(location("https://a.test/", false))
         );
-        let base = function(&mut c, Some(Path::new(crate::base_frame::PATH)));
-        assert_eq!(code_of(&c.ctx, &base), Code::Opaque);
         // A path that looks like ours but names no entry is opaque too.
         let forged = function(&mut c, Some(Path::new("lodestone:script:999")));
-        assert_eq!(code_of(&c.ctx, &forged), Code::Opaque);
+        assert_eq!(code_of(&mut c.ctx, &forged), Code::Opaque);
         let dynamic = function(&mut c, None);
-        assert_eq!(code_of(&c.ctx, &dynamic), Code::Dynamic);
+        assert_eq!(code_of(&mut c.ctx, &dynamic), Code::Dynamic);
         // Opaque code takes the registration until a muted script ran, then it is muted.
         let page_loc = Some(location("https://a.test/", false));
         assert_eq!(
@@ -529,7 +523,7 @@ mod tests {
             *cell.borrow_mut() = Some(location(filename, muted));
             let path = script_path(&c.ctx).unwrap();
             let f = function(&mut c, Some(&path));
-            let code = code_of(&c.ctx, &f);
+            let code = code_of(&mut c.ctx, &f);
             (path.to_str().unwrap().to_owned(), code)
         };
         let (page, code) = path_of("https://a.test/x.js", false);
@@ -548,7 +542,6 @@ mod tests {
         let long = format!("https://a.test/{}", "x".repeat(MAX_SHOWN_URL));
         for odd in [
             "",
-            crate::base_frame::PATH,
             MUTED_PATH,
             "lodestone:script:0",
             "https://a.test/lodestone:muted:1:2",

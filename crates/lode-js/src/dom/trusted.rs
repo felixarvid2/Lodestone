@@ -229,7 +229,7 @@ fn default_policy(
 /// Reports a violation for each of `reports` (in the page only) and tells whether one of them is
 /// enforced.
 fn report(
-    ctx: &Context,
+    ctx: &mut Context,
     directive: &'static str,
     blocked: &str,
     reports: &[TrustedTypesReport],
@@ -471,7 +471,7 @@ impl crate::JsContext {
         };
         trusted
             || !report(
-                &self.ctx,
+                &mut self.ctx,
                 "require-trusted-types-for",
                 "trusted-types-sink",
                 &violations,

@@ -83,6 +83,8 @@ fn keys(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     // was examined. Include real properties exactly once in their own order.
     let ordinary = obj.own_property_keys(ctx)?;
     if !ordinary.is_empty() && !visible.is_empty() {
+        // The cells in a key hold its heap handle; it hashes and compares by its text or symbol.
+        #[expect(clippy::mutable_key_type)]
         let own: std::collections::HashSet<_> = ordinary.iter().collect();
         visible.retain(|k| !own.contains(k));
     }
@@ -92,7 +94,7 @@ fn keys(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         .chain(ordinary)
         .map(JsValue::from);
     let result = JsArray::from_iter(keys, ctx);
-    result.set_prototype(None);
+    result.set_prototype_of(None, ctx)?;
     Ok(result.into())
 }
 
@@ -126,7 +128,7 @@ fn describe(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     // Reflect returns a fresh descriptor. The proxy machinery will read
     // even missing fields on it, so remove the page-controlled prototype.
     if let Some(descriptor) = result.as_object() {
-        descriptor.set_prototype(None);
+        descriptor.set_prototype_of(None, ctx)?;
     }
     Ok(result)
 }
@@ -141,7 +143,7 @@ fn define(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
         .get(2)
         .and_then(JsValue::as_object)
         .ok_or_else(illegal)?;
-    descriptor.set_prototype(None);
+    descriptor.set_prototype_of(None, ctx)?;
     let f = ctx
         .get_data::<Reflect>()
         .ok_or_else(illegal)?

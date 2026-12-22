@@ -567,7 +567,7 @@ pub(super) fn control_snapshot(
         .map(|id| super::wrap(&s, id))
         .collect::<JsResult<Vec<_>>>()?;
     let list = boa_engine::object::builtins::JsArray::from_iter(items, ctx);
-    list.set_prototype(None);
+    list.set_prototype_of(None, ctx)?;
     Ok(list.into())
 }
 

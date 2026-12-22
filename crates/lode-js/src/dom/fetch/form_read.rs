@@ -17,7 +17,7 @@ pub(super) fn decode(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
     let invalid = || type_error("Invalid or oversized form body");
     let ty = text(&args[1], MAX_HEADER_BYTES, ctx)?;
     let buffer = JsArrayBuffer::from_object(args[0].as_object().ok_or_else(illegal)?)?;
-    let parts = parse(&buffer.data().ok_or_else(invalid)?, &ty).ok_or_else(invalid)?;
+    let parts = parse(&buffer.to_vec(ctx).ok_or_else(invalid)?, &ty).ok_or_else(invalid)?;
     let mut flat = Vec::with_capacity(parts.len() * 4);
     for part in parts {
         match part {
@@ -33,8 +33,7 @@ pub(super) fn decode(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
                 filename,
                 content_type,
             } => {
-                let data = JsArrayBuffer::new(bytes.len(), ctx)?;
-                data.data_mut().ok_or_else(illegal)?.copy_from_slice(&bytes);
+                let data = JsArrayBuffer::from_bytes(&bytes, ctx)?;
                 flat.extend([
                     JsString::from(name).into(),
                     data.into(),

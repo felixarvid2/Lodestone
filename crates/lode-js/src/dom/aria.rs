@@ -86,7 +86,7 @@ pub(super) fn install(
         PROPERTIES.iter().map(|&name| JsString::from(name).into()),
         ctx,
     );
-    names.set_prototype(None);
+    names.set_prototype_of(None, ctx)?;
     let ops=lazy::capture(ctx, r#"(function(names,host){
         const bind=fn=>Function.call.bind(fn), N=Node.prototype;
         const field=key=>bind(Object.getOwnPropertyDescriptor(N,key).get);

@@ -1021,15 +1021,12 @@ fn an_install_that_fails_runs_again_and_leaves_no_partial_surface() {
                        function touch(n) { return n ? touch(n - 1) : typeof ImageData } 1";
         lazy.eval(declare).unwrap();
         eager.eval(declare).unwrap();
-        let deepest = (0..400)
-            .rev()
-            .find(|k| lazy.eval(&format!("plain({k})")) == Ok(Value::Number(1.0)))
-            .unwrap();
+        let deepest = crate::deepest_call(|source| lazy.eval(source));
         // ... fails there when it has to install it (the install needs frames of its own), and
         // the install runs again, completely, from a shallower call.
         assert!(matches!(
             lazy.eval(&format!("touch({deepest})")),
-            Err(JsError::LimitExceeded(_))
+            Err(JsError::Thrown(m)) if m.starts_with("RangeError")
         ));
         let mut ok = None;
         for k in (0..deepest).rev() {

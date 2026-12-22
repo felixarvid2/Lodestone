@@ -362,7 +362,7 @@ pub(super) fn install(
         .as_object()
         .ok_or_else(illegal)?;
     let ops = JsArray::from_iter([editing, ranges.into()], ctx);
-    ops.set_prototype(None);
+    ops.set_prototype_of(None, ctx)?;
     ops.set_integrity_level(IntegrityLevel::Frozen, ctx)?;
     lazy.defer_with(
         ctx,

@@ -173,10 +173,7 @@ fn take(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             vec![id, string("message"), string(&text)]
         }
         SocketEvent::Message(SocketData::Binary(bytes)) => {
-            let buffer = JsArrayBuffer::new(bytes.len(), ctx)?;
-            if let Some(mut data) = buffer.data_mut() {
-                data.copy_from_slice(&bytes);
-            }
+            let buffer = JsArrayBuffer::from_bytes(&bytes, ctx)?;
             vec![id, string("message"), buffer.into()]
         }
         SocketEvent::Sent(n) => vec![id, string("sent"), n.into()],

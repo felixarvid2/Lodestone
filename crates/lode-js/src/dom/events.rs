@@ -274,6 +274,14 @@ impl EventsShared {
         }
     }
 
+    /// Lets go of the listeners and of the dispatches that a stopped script left.
+    pub(super) fn close(&self) {
+        let listeners = std::mem::take(&mut *self.store.map.borrow_mut());
+        let frames = std::mem::take(&mut *self.frames.borrow_mut());
+        let pending = self.pending_host.take();
+        drop((listeners, frames, pending));
+    }
+
     /// The script location in effect now (`None` without an event loop or outside a task).
     pub(super) fn current_location(&self) -> Option<ScriptLocation> {
         self.location
@@ -883,7 +891,7 @@ impl EventTargetData {
 // same listener budget when the document attaches, preserving object identity.
 struct ListenerTotal(Rc<Cell<usize>>);
 
-pub(crate) fn performance_object(ctx: &mut Context) -> ObjectInitializer<'_> {
+pub(crate) fn performance_object<'c>(ctx: &'c mut Context<'_>) -> ObjectInitializer<'c> {
     let total = Rc::new(Cell::new(0));
     ctx.insert_data(ListenerTotal(total.clone()));
     ObjectInitializer::with_native_data(EventTargetData::new(total), ctx)
@@ -1042,7 +1050,7 @@ pub(super) fn install_interfaces(ctx: &mut Context) -> JsResult<(Interface, Even
 pub(super) fn finish_install(ctx: &mut Context, shared: &Rc<Shared>) -> JsResult<()> {
     ctx.insert_data(SharedHandle(shared.clone()));
     let global = ctx.global_object();
-    global.set_prototype(Some(shared.protos.window.clone()));
+    global.set_prototype_of(Some(shared.protos.window.clone()), ctx)?;
     event_handlers::install_window(ctx, &global)
 }
 
@@ -1357,7 +1365,7 @@ pub(super) fn report_listener_exception(
     thrown: JsValue,
     origin: &Origin,
 ) -> JsResult<JsValue> {
-    let error = crate::convert_error(BoaError::from_opaque(thrown.clone()));
+    let error = crate::convert_error(ctx.error_of(thrown.clone()));
     let message = match &error {
         crate::JsError::Thrown(m) => m.clone(),
         other => other.to_string(),

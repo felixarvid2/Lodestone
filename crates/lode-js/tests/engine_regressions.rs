@@ -1,5 +1,5 @@
-//! The patches in `third_party/boa` (see its README): each keeps the language's behaviour, and
-//! those against quadratic work finish on inputs that upstream needs minutes for.
+//! What pages needed that Boa 0.22 got wrong or did in quadratic time (D20). The tests were written
+//! for its patches and hold for the engine that replaced it (D21).
 
 use lode_js::{EventLoop, JsContext, JsError, Limits, LoopLimits, Value};
 use std::time::{Duration, Instant};
@@ -464,9 +464,15 @@ fn recursion_through_native_code_stops_before_the_native_stack_ends() {
                 "let a = [() => 1, null, []]; for (let i = 0; i < 1e5; i++) a = [Reflect.apply, null, a]; \
                  const f = () => Reflect.apply(...a)",
             ] {
-                let got = JsContext::new(limits()).eval(&format!("{f}; f(); 'done'"));
+                // A `RangeError` that the page can catch, as in browsers (a `SyntaxError` when the
+                // parser of `eval` or `JSON.parse` meets the end first). `async` functions and
+                // `Reflect.apply` of itself keep it in a promise or run on the heap.
+                let got = JsContext::new(limits()).eval(&format!(
+                    "{f}; let r = 'done'; try {{ f() }} catch (e) {{ r = e.name }} r"
+                ));
                 assert!(
-                    matches!(got, Err(JsError::LimitExceeded(lode_js::LimitKind::Recursion))),
+                    matches!(&got, Ok(Value::String(s))
+                        if ["RangeError", "SyntaxError", "done"].contains(&s.as_str())),
                     "{f}: {got:?}"
                 );
             }
@@ -541,4 +547,16 @@ fn nested_arrow_functions_share_the_this_of_their_method() {
             assert!(matches!(value, Ok(Value::Bool(true))), "{source}: {value:?}");
         }
     });
+}
+
+/// Discord's main script has such a pattern; QuickJS stops at 254 groups.
+#[test]
+fn a_regular_expression_may_have_hundreds_of_groups() {
+    assert_eq!(
+        text(
+            "const m = new RegExp('(a)'.repeat(400) + '(b)\\\\401').exec('a'.repeat(400) + 'bb'); \
+             [m.length, m[400], m[401]].join()"
+        ),
+        "402,a,b"
+    );
 }

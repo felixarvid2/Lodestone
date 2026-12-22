@@ -278,7 +278,7 @@ fn record(
         .property(js_string!("addedNodes"), added, attr)
         .property(js_string!("removedNodes"), removed, attr)
         .build();
-    item.set_prototype(Some(proto.clone()));
+    item.set_prototype_of(Some(proto.clone()), ctx)?;
     Ok(item.into())
 }
 

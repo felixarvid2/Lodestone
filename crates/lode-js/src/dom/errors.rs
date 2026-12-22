@@ -137,7 +137,7 @@ fn construct(new_target: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRes
 
 /// Builds the `DOMException` interface, registers the global and returns its prototype.
 pub(super) fn install(ctx: &mut Context) -> JsResult<JsObject> {
-    let error = ctx.intrinsics().constructors().error().clone();
+    let error = ctx.intrinsics().constructors().error();
     let mut b = ConstructorBuilder::new(ctx, NativeFunction::from_fn_ptr(construct));
     b.name("DOMException")
         .length(0)

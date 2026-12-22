@@ -132,6 +132,12 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-22, night: gate 2, the corpus on our own JavaScript engine (D21) in the sandbox. 42 of 50
+  sites load with a nonblank first view, against 40 with Boa the same hour, and the run takes 123 s
+  of CPU time instead of 190. Al Jazeera, Apple, Dropbox and React.dev load in about half
+  the time. Discord (042) was blank in that run: its main script has a regular expression with more
+  than 254 groups, which the engine refused. The engine now allows 65,534, and the sign-in page
+  is drawn again. Not a counted run.
 - 2026-12-22, evening: gate 2, Discord's sign-in page (042) shows its whole form in the sandbox,
   styles and fonts included. It needed `WebSocket`, 1024 stylesheets per page instead of 256, and
   longer waiting for its 311 deferred scripts: the page's 10 s for them ran out at number 260, and

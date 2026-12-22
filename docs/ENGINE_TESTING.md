@@ -335,6 +335,9 @@ viewport, fully opaque, `document_height()` finite and >= 0, `scroll_y()` within
 - libFuzzer (coverage-guided, needs nightly and `cargo install cargo-fuzz --locked`). The root
   `rust-toolchain.toml` pins stable, so name nightly explicitly:
   `cd fuzz && cargo +nightly fuzz run script -- -max_total_time=60`.
+  Targets that run scripts (`script`, `pipeline`) need
+  `ASAN_OPTIONS=detect_stack_use_after_return=0`: AddressSanitizer otherwise moves locals off the
+  stack, and the script engine measures its depth by the address of one.
   The `fuzz-libfuzzer` job in `.github/workflows/ci.yml` lists the targets it runs.
 - The generators cover the newer features too: `calc()`/`min()`/`max()`/`clamp()` (including
   division by zero and overflow), `var()` chains and cycles, `@media` queries and nesting,

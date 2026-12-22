@@ -1,5 +1,9 @@
 # JavaScript evaluation gate (D11)
 
+> `lode-js` left Boa on 2026-12-22 (D21 in [../DECISIONS.md](../DECISIONS.md)). What this page says
+> about Boa is history; the bounds that hold today are in the module documentation of
+> `crates/lode-js/src/lib.rs` and in [../SECURITY_MODEL.md](../SECURITY_MODEL.md).
+
 Status: **evaluation finished, 2026-12-06. Verdict: pass with caveats.** This is the gate that D11 in
 [../DECISIONS.md](../DECISIONS.md) puts in front of phase 7 (step 8 of
 [INVALIDATION_AND_NODE_IDS.md](INVALIDATION_AND_NODE_IDS.md); phase D of

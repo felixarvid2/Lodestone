@@ -48,8 +48,9 @@ fn values(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
     }
     let start = array.byte_offset(ctx)?;
     let buf = JsArrayBuffer::from_object(array.buffer(ctx)?.as_object().ok_or_else(illegal)?)?;
-    let mut buffer = buf.data_mut().ok_or_else(illegal)?;
-    random(buffer.get_mut(start..start + len).ok_or_else(illegal)?, ctx)?;
+    let mut bytes = vec![0; len];
+    random(&mut bytes, ctx)?;
+    buf.write(start, &bytes, ctx)?;
     Ok(input.clone())
 }
 
@@ -111,7 +112,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
     )?;
     ctx.register_global_property(js_string!("Crypto"), interface, hidden)?;
     let crypto = JsObject::with_object_proto(ctx.intrinsics());
-    crypto.set_prototype(Some(prototype));
+    crypto.set_prototype_of(Some(prototype), ctx)?;
     ctx.register_global_property(
         js_string!("crypto"),
         crypto,

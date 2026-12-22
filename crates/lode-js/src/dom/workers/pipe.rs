@@ -129,8 +129,8 @@ impl Pipe {
         let proto = web::exception_proto(ctx)?;
         let transfer = Transferables::read_buffers(list, &proto, ctx)?;
         let packet = Packet::copy(&self.budget, data, ctx)?;
-        transfer.check(&proto)?;
-        transfer.detach()?;
+        transfer.check(&proto, ctx)?;
+        transfer.detach(ctx)?;
         let mut q = lock(&self.queue);
         if q.cancelled || q.closing || q.finished {
             return Ok(());

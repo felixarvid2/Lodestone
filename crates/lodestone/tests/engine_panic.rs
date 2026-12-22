@@ -1,6 +1,8 @@
-//! A panic inside the JavaScript engine (a Boa 0.22 bug a page can reach) never escapes to the
-//! embedder: the context that panicked is dropped, scripting ends for its document only, and the
-//! view keeps pumping and rendering (`ScriptHost::guarded`).
+//! A panic under a document's JavaScript context (an engine or binding bug a page can reach)
+//! never escapes to the embedder: the context that panicked is dropped, scripting ends for its
+//! document only, and the view keeps pumping and rendering (`ScriptHost::guarded`). The tests
+//! ask for the panic with `__lodePanic()`, which exists in test builds only
+//! (`lode_js::test_panic`), so they do not depend on any particular engine bug.
 
 use std::{
     sync::Arc,
@@ -16,29 +18,23 @@ use lodestone::{
 const PAGE: &str = "https://a.test/page";
 const HTML: (&str, &str) = ("Content-Type", "text/html");
 
-/// A stale prototype slot after a lazy global was installed: the reviewer's trigger. The global
-/// is `o`'s prototype; the flush at the checkpoint after `ImageData` (canvas, a lazy binding)
-/// redefines its placeholders.
-const LAZY_GLOBAL: &str = "const o = Object.create(window); window.zzz = 1; \
-    const f = () => o.zzz; f(); f(); ImageData; setTimeout(f);";
+/// Panics in a timer task.
+const IN_TIMER: &str = "setTimeout(__lodePanic);";
 
-/// The same Boa bug with no lazy binding: the page turns its own prototype accessor into a data
-/// property after a site cached a property found after it.
-const OWN_ACCESSOR: &str = "const p = { get a() { return 1 } }; \
-    for (let i = 0; i < 20; i++) p['k' + i] = i; \
-    const o = Object.create(p); const f = () => o.k19; f(); \
-    Object.defineProperty(p, 'a', { value: 2 }); f();";
+/// Panics while the script runs.
+const AT_ONCE: &str = "__lodePanic();";
 
-/// `boom()` panics in Boa when called (the [`OWN_ACCESSOR`] bug inside one function).
-const BOOM: &str = "function boom() { const p = { get a() { return 1 } }; \
-    for (let i = 0; i < 20; i++) p['k' + i] = i; \
-    const o = Object.create(p); const f = () => o.k19; f(); \
-    Object.defineProperty(p, 'a', { value: 2 }); return f(); }";
+/// `boom()` panics when called.
+const BOOM: &str = "function boom() { __lodePanic() }";
 
 fn big_stack(body: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
         .stack_size(256 << 20)
-        .spawn(body)
+        .spawn(|| {
+            // The page's and the frames' contexts are made on this thread.
+            lode_js::test_panic::arm();
+            body()
+        })
         .expect("script thread")
         .join()
         .unwrap_or_else(|e| std::panic::resume_unwind(e));
@@ -148,12 +144,12 @@ fn check_page_panic(script: &str) {
 
 #[test]
 fn a_panic_in_a_page_timer_ends_the_pages_scripting_only() {
-    big_stack(|| check_page_panic(LAZY_GLOBAL));
+    big_stack(|| check_page_panic(IN_TIMER));
 }
 
 #[test]
 fn a_panic_while_the_page_is_parsed_ends_the_pages_scripting_only() {
-    big_stack(|| check_page_panic(OWN_ACCESSOR));
+    big_stack(|| check_page_panic(AT_ONCE));
 }
 
 #[test]
@@ -162,7 +158,7 @@ fn a_panic_in_a_frame_ends_that_frames_scripting_only() {
         let html = format!(
             r#"<iframe srcdoc="{}"></iframe>{}
             <script>let n = 0; setInterval(() => console.log('page ' + n++), 5)</script>"#,
-            srcdoc(&format!("<script>{LAZY_GLOBAL}</script>")),
+            srcdoc(&format!("<script>{IN_TIMER}</script>")),
             ticking_frame()
         );
         let mut v = view(&html);

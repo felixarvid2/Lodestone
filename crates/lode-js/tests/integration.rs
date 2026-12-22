@@ -3,8 +3,6 @@
 //! stay put). Run one file's tests with `cargo test -p lode-js --test integration <file>::`.
 //! `every_test_file_is_a_module` fails when a new `tests/*.rs` file is not listed below.
 
-#[path = "boa_patches.rs"]
-mod boa_patches;
 #[path = "call_time_builtins.rs"]
 mod call_time_builtins;
 #[path = "dom_core.rs"]
@@ -15,6 +13,8 @@ mod dom_cssom;
 mod dom_events;
 #[path = "dom_wrappers.rs"]
 mod dom_wrappers;
+#[path = "engine_regressions.rs"]
+mod engine_regressions;
 #[path = "event_loop.rs"]
 mod event_loop;
 #[path = "file_inputs.rs"]
@@ -53,6 +53,8 @@ mod reflection;
 mod shadow;
 #[path = "stream_lifecycle.rs"]
 mod stream_lifecycle;
+#[path = "teardown.rs"]
+mod teardown;
 #[path = "traversal.rs"]
 mod traversal;
 #[path = "trusted_types.rs"]
@@ -61,6 +63,23 @@ mod trusted_types;
 mod web_globals;
 #[path = "web_platform24.rs"]
 mod web_platform24;
+
+/// The largest `n` for which `plain(n)`, a function that calls itself `n` times, does not run
+/// out of stack.
+fn deepest_call(mut eval: impl FnMut(&str) -> Result<lode_js::Value, lode_js::JsError>) -> u32 {
+    let mut fits = |n: u32| eval(&format!("plain({n})")) == Ok(lode_js::Value::Number(1.0));
+    let (mut low, mut high) = (0, 1 << 20);
+    assert!(!fits(high));
+    while low + 1 < high {
+        let middle = u32::midpoint(low, high);
+        if fits(middle) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    low
+}
 
 /// Files in `tests/` that are helpers of other test files, not test modules of their own.
 const NOT_TEST_MODULES: &[&str] = &[];

@@ -1144,22 +1144,23 @@ fn stacks_show_the_urls_of_page_scripts_and_nothing_of_cross_origin_ones() {
         // Inline scripts show the document's URL, with lines and columns in the document.
         assert_eq!(
             got[0],
-            format!("    at <main> ({PAGE}:1:46)\n    at <main> ({PAGE}:8:33)\n")
+            format!("Error\n    at <anonymous> ({PAGE}:1:55)\n    at <eval> ({PAGE}:8:33)\n")
         );
         assert_eq!(
             got[1],
-            format!("    at <main> ({SOURCE}:1:35)\n    at <main> ({PAGE}:9:30)\n")
+            format!("Error\n    at <anonymous> ({SOURCE}:1:44)\n    at <eval> ({PAGE}:9:30)\n")
         );
         assert_eq!(
             got[2],
-            format!("    at <main> ({CDN}?cors:1:38)\n    at <main> ({PAGE}:10:33)\n")
+            format!("Error\n    at <anonymous> ({CDN}?cors:1:47)\n    at <eval> ({PAGE}:10:33)\n")
         );
         // The muted frame shows no URL and no position, and is the same for all three.
         assert_eq!(
             got[3],
             format!(
-                "    at <main> (cross-origin script)\n    at <main> ({PAGE}:11:74)\n    \
-                 at map (native)\n    at <main> ({PAGE}:11:50)\n"
+                "Error\n    at <anonymous> (cross-origin script)\n    \
+                 at <anonymous> ({PAGE}:11:74)\n    at map (native)\n    \
+                 at <eval> ({PAGE}:11:50)\n"
             )
         );
         assert_eq!(got[4], "true");
@@ -1224,11 +1225,11 @@ fn inline_script_positions_count_from_the_document_source() {
         assert_eq!(
             lines(&events),
             [
-                format!("    at <main> ({PAGE}:6:30)\n"),
+                format!("Error\n    at <eval> ({PAGE}:6:39)\n"),
                 "EvalError".to_owned(),
-                format!("error true {PAGE} 9 9"),
-                format!("    at <main> ({PAGE}:1:13)\n"),
-                "    at <main> (cross-origin script)\n".to_owned(),
+                format!("error true {PAGE} 9 18"),
+                format!("Error\n    at <eval> ({PAGE}:1:22)\n"),
+                "Error\n    at <eval> (cross-origin script)\n".to_owned(),
                 "error false  0 0".to_owned(),
                 "csp 8 13".to_owned(),
             ],
@@ -1236,16 +1237,12 @@ fn inline_script_positions_count_from_the_document_source() {
     });
 }
 
-/// The frame a module body's `stack` ends with.
-const NATIVE: &str = "    at  (native)\n";
-
 #[test]
 fn inline_module_positions_count_from_the_document_source() {
     big_stack(|| {
         // An inline module the parser inserts counts lines and columns from the document's
         // source like a classic script, in `stack`, `ErrorEvent` and a policy report; the
         // modules it imports and a module another script inserts count from their own start.
-        // A module's body is called from a native frame.
         let mock = setup(
             concat!(
                 "<!doctype html>\r\n",
@@ -1269,7 +1266,7 @@ fn inline_module_positions_count_from_the_document_source() {
             "https://a.test/dir/dep.js",
             200,
             &[JS],
-            b"\n  export function top() { return new Error().stack.split('\\n')[0]; }",
+            b"\n  export function top() { return new Error().stack.split('\\n')[1]; }",
         );
         let mut v = view(mock, None);
         let mut events = settle(&mut v);
@@ -1288,11 +1285,11 @@ fn inline_module_positions_count_from_the_document_source() {
         assert_eq!(
             rest,
             [
-                format!("    at <main> ({PAGE}:6:42)\n{NATIVE}"),
-                "    at top (https://a.test/dir/dep.js:2:34)".to_owned(),
+                format!("Error\n    at <anonymous> ({PAGE}:6:51)\n"),
+                "    at top (https://a.test/dir/dep.js:2:43)".to_owned(),
                 "EvalError".to_owned(),
-                format!("error true {PAGE} 10 9"),
-                format!("    at <main> ({PAGE}:1:13)\n{NATIVE}"),
+                format!("error true {PAGE} 10 18"),
+                format!("Error\n    at <anonymous> ({PAGE}:1:22)\n"),
             ],
         );
     });
@@ -1315,9 +1312,7 @@ fn inline_modules_under_another_base_url_count_from_their_own_start() {
         let events = settle(&mut v);
         assert_eq!(
             lines(&events),
-            [format!(
-                "    at <main> (https://a.test/other/:1:13)\n{NATIVE}"
-            )]
+            ["Error\n    at <anonymous> (https://a.test/other/:1:22)\n"]
         );
     });
 }
@@ -1336,14 +1331,14 @@ fn handler_attributes_count_positions_from_the_document_source() {
                 "  console.log('error', m.includes('late'), f, l, c); return true; };\n",
                 "document.addEventListener('securitypolicyviolation',\n",
                 "  e => console.log('csp', e.lineNumber, e.columnNumber));</script>\n",
-                "<b>\u{e9}</b> <button id=a onclick=\"console.log(new Error().stack.split('\\n')[0])\"></button>\n",
+                "<b>\u{e9}</b> <button id=a onclick=\"console.log(new Error().stack.split('\\n')[1])\"></button>\n",
                 "<button id=b onclick=\"\n",
                 "  try { eval('1') } catch (e) { console.log(e.name) }\n",
                 "  throw new Error('late')\"></button>\n",
-                "<button id=c onclick=\"console.log(new Error().stack.split('\\n')[0])\"></button>\n",
+                "<button id=c onclick=\"console.log(new Error().stack.split('\\n')[1])\"></button>\n",
                 "<script>document.getElementById('a').click(); document.getElementById('b').click();\n",
                 "  document.body.insertAdjacentHTML('beforeend',\n",
-                "    '<button id=d onclick=\"console.log(new Error().stack.split(&quot;\\\\n&quot;)[0])\"></button>');\n",
+                "    '<button id=d onclick=\"console.log(new Error().stack.split(&quot;\\\\n&quot;)[1])\"></button>');\n",
                 "  document.getElementById('d').click()</script>\n",
                 "<script src=\"https://b.test/cdn\"></script>\n",
             ),
@@ -1363,12 +1358,12 @@ fn handler_attributes_count_positions_from_the_document_source() {
         assert_eq!(
             lines(&events),
             [
-                format!("    at anonymous ({PAGE}:6:44)"),
+                format!("    at anonymous ({PAGE}:6:53)"),
                 "EvalError".to_owned(),
-                format!("error true {PAGE} 9 9"),
-                // `Function` code: positions inside its own text (after a line feed).
-                "    at anonymous (unknown at :2:13)".to_owned(),
-                "    at anonymous (unknown at :2:13)".to_owned(),
+                format!("error true {PAGE} 9 18"),
+                // `Function` code: positions inside its own text, the body on its third line.
+                "    at anonymous (unknown at :3:22)".to_owned(),
+                "    at anonymous (unknown at :3:22)".to_owned(),
                 // As for the same text in an inline script.
                 "csp 8 13".to_owned(),
             ],

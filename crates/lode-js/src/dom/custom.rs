@@ -218,14 +218,10 @@ pub(super) fn install(
 ) -> JsResult<()> {
     use super::lazy::{HIDDEN, READ_ONLY};
     ctx.insert_data(Documents::default());
-    let source = format!(
-        "(function(n,...hooks){{const validation=({})(...hooks);return ({})(n,validation)}})",
-        include_str!("validation.js"),
-        include_str!("custom_core.js")
-    );
     let core = factory(
         ctx,
-        &source,
+        // validation.js and custom_core.js as one script (build.rs).
+        include_str!(concat!(env!("OUT_DIR"), "/custom.js")),
         &[
             name,
             validity,

@@ -877,13 +877,13 @@ fn a_frame_s_inline_scripts_count_positions_from_its_own_source() {
         ));
         let (_v, events) = run(mock);
         assert!(errors(&events).is_empty(), "{events:?}");
-        // Line 3, where the code starts at column 17 (`new` at 29).
+        // Line 3, where the code starts at column 17 (`new` at 29, its `(` at 38).
         assert_eq!(
             console(&events)
                 .iter()
                 .map(|l| l.trim_end())
                 .collect::<Vec<_>>(),
-            ["3:29)"],
+            ["3:38)"],
             "{events:?}"
         );
     });
@@ -893,19 +893,19 @@ fn a_frame_s_inline_scripts_count_positions_from_its_own_source() {
 fn a_frame_s_inline_modules_count_positions_from_its_own_source() {
     big_stack(|| {
         // Like its classic scripts: lines and columns of the frame document's source.
-        let frame = "<p>frame</p>\n\n<b>x</b><script type=module>console.log(new Error().stack.split('\\n')[0].split(':').slice(-2).join(':'))</script>";
+        let frame = "<p>frame</p>\n\n<b>x</b><script type=module>console.log(new Error().stack.split('\\n')[1].split(':').slice(-2).join(':'))</script>";
         // A frame loaded from its own URL.
         let mock = page("<p>page</p>\n<iframe src=\"https://a.test/frame.html\"></iframe>");
         mock.respond("https://a.test/frame.html", 200, &[HTML], frame.as_bytes());
         let (_v, events) = run(mock);
         assert!(errors(&events).is_empty(), "{events:?}");
-        // Line 3, where the code starts at column 29 (`new` at 41).
+        // Line 3, where the code starts at column 29 (`new` at 41, its `(` at 50).
         assert_eq!(
             console(&events)
                 .iter()
                 .map(|l| l.trim_end())
                 .collect::<Vec<_>>(),
-            ["3:41)"],
+            ["3:50)"],
             "{events:?}"
         );
     });
@@ -914,7 +914,7 @@ fn a_frame_s_inline_modules_count_positions_from_its_own_source() {
 #[test]
 fn a_srcdoc_frame_s_inline_modules_count_positions_from_its_own_source() {
     big_stack(|| {
-        let frame = "<p>frame</p>\n\n<b>x</b><script type=module>console.log(new Error().stack.split('\\n')[0].split(':').slice(-2).join(':'))</script>";
+        let frame = "<p>frame</p>\n\n<b>x</b><script type=module>console.log(new Error().stack.split('\\n')[1].split(':').slice(-2).join(':'))</script>";
         let mock = page(&format!(
             "<p>page</p>\n<iframe srcdoc=\"{}\"></iframe>",
             srcdoc(frame)
@@ -926,7 +926,7 @@ fn a_srcdoc_frame_s_inline_modules_count_positions_from_its_own_source() {
                 .iter()
                 .map(|l| l.trim_end())
                 .collect::<Vec<_>>(),
-            ["3:41)"],
+            ["3:50)"],
             "{events:?}"
         );
     });
@@ -1009,9 +1009,9 @@ fn a_sandboxed_frames_fetch_and_xhr_reach_nothing_even_with_cors_allowed() {
 fn a_handler_attribute_in_a_srcdoc_frame_counts_positions_from_the_frame_source() {
     big_stack(|| {
         let frame = "<!doctype html>\n\
-            <button id=b onclick=\"console.log(new Error().stack.split('\\n')[0])\">b</button>\n\
+            <button id=b onclick=\"console.log(new Error().stack.split('\\n')[1])\">b</button>\n\
             <script>document.getElementById('b').click();\n\
-            console.log(new Error().stack.split('\\n')[0])</script>";
+            console.log(new Error().stack.split('\\n')[1])</script>";
         let mock = page(&format!(
             "<!doctype html>\n<iframe srcdoc=\"{}\"></iframe>",
             srcdoc(frame)
@@ -1029,8 +1029,8 @@ fn a_handler_attribute_in_a_srcdoc_frame_counts_positions_from_the_frame_source(
         assert_eq!(
             console(&events),
             [
-                "    at anonymous (https://a.test/page:2:35)",
-                "    at <main> (https://a.test/page:4:13)"
+                "    at anonymous (https://a.test/page:2:44)",
+                "    at <eval> (https://a.test/page:4:22)"
             ]
         );
     });

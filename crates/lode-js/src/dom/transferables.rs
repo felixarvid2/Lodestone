@@ -50,7 +50,7 @@ impl Transferables {
                 .buffers
                 .iter()
                 .any(|b| JsObject::equals(&b.clone().into(), &object));
-            if twice || buffer.data().is_none() {
+            if twice || buffer.is_detached(ctx) {
                 return Err(bad());
             }
             found.buffers.push(buffer);
@@ -72,8 +72,8 @@ impl Transferables {
     }
 
     /// Fails when copying the message (which can run getters) detached one of the buffers.
-    pub fn check(&self, proto: &JsObject) -> JsResult<()> {
-        if self.buffers.iter().any(|b| b.data().is_none()) {
+    pub fn check(&self, proto: &JsObject, ctx: &mut Context) -> JsResult<()> {
+        if self.buffers.iter().any(|b| b.is_detached(ctx)) {
             return Err(exception(
                 proto,
                 "DataCloneError",
@@ -84,9 +84,9 @@ impl Transferables {
     }
 
     /// Takes the bytes from the sender's buffers, after [`Self::check`].
-    pub fn detach(self) -> JsResult<()> {
+    pub fn detach(self, ctx: &mut Context) -> JsResult<()> {
         for buffer in self.buffers {
-            buffer.detach(&JsValue::undefined())?;
+            buffer.detach(ctx)?;
         }
         Ok(())
     }

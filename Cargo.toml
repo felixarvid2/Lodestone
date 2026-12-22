@@ -66,25 +66,20 @@ dbg_macro = "warn"
 todo = "warn"
 unimplemented = "warn"
 
-# Debug and test builds optimize the JavaScript parser. Each script context parses the DOM
-# bindings' JavaScript (about 180 KB) when it starts: unoptimized, that took about half a second,
-# so a page with 16 scripted frames needed ten seconds to load. Boa's parser is generic and is
-# instantiated from `lode-js`, so optimizing Boa alone cut that only to a third; `lode-js` gets
-# opt-level 1 (debug assertions and overflow checks stay on), Boa and the Unicode tables its
-# lexer reads opt-level 3. Together they load those 16 frames in about a second.
+# Debug and test builds optimize the JavaScript engine and, less, its bindings (debug assertions and
+# overflow checks stay on): every script context runs the bindings' own scripts when it starts, and
+# a page with 16 scripted frames needed ten seconds to load without this.
 [profile.dev.package.lode-js]
 opt-level = 1
 [profile.dev.package.boa_engine]
 opt-level = 3
-[profile.dev.package.boa_parser]
-opt-level = 3
-[profile.dev.package.boa_ast]
-opt-level = 3
 [profile.dev.package.boa_gc]
 opt-level = 3
-[profile.dev.package.boa_interner]
+[profile.dev.package.quickjs-oxide]
 opt-level = 3
-[profile.dev.package.boa_string]
+[profile.dev.package.quickjs-oxide-core]
+opt-level = 3
+[profile.dev.package.quickjs-oxide-regexp]
 opt-level = 3
 [profile.dev.package.icu_collections]
 opt-level = 3
@@ -103,9 +98,8 @@ opt-level = 3
 [profile.dev.package.tiny-skia-path]
 opt-level = 3
 
-# Boa with Lodestone's patches (D20): see third_party/boa/README.md. fuzz/Cargo.toml has the
-# same section, for its own workspace.
+# Our own engine behind Boa's API (D21): see third_party/javascript-lodestone/lodestone/boa.
+# fuzz/Cargo.toml has the same section, for its own workspace.
 [patch.crates-io]
-boa_ast = { path = "third_party/boa/boa_ast" }
-boa_engine = { path = "third_party/boa/boa_engine" }
-boa_parser = { path = "third_party/boa/boa_parser" }
+boa_engine = { path = "third_party/javascript-lodestone/lodestone/boa/engine" }
+boa_gc = { path = "third_party/javascript-lodestone/lodestone/boa/gc" }

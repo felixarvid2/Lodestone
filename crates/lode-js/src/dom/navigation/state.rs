@@ -146,11 +146,11 @@ impl Writer<'_> {
     fn node(&mut self, o: &JsObject, ctx: &mut Context) -> JsResult<Node> {
         if let Ok(buf) = JsArrayBuffer::from_object(o.clone()) {
             let data = buf
-                .data()
+                .to_vec(ctx)
                 .ok_or_else(|| exception(self.proto, "DataCloneError", "Detached buffer"))?;
             self.charge(data.len())?;
             return Ok(Node {
-                bytes: Some(data.to_vec()),
+                bytes: Some(data),
                 ..Default::default()
             });
         }
@@ -202,12 +202,8 @@ impl Writer<'_> {
         };
         // Avoid allocating an entire property list for dense indexed objects
         // just to reject it. The length check alone misses ordinary objects.
-        if o.borrow()
-            .properties()
-            .index_property_keys()
-            .nth(MAX_ITEMS - self.items)
-            .is_some()
-        {
+        let left = MAX_ITEMS - self.items;
+        if o.element_indices(left + 1, ctx)?.len() > left {
             return Err(exception(
                 self.proto,
                 "QuotaExceededError",
@@ -228,7 +224,7 @@ impl Writer<'_> {
             if matches!(key, PropertyKey::Symbol(_)) {
                 continue;
             }
-            let Some(descriptor) = o.borrow().properties().get(&key) else {
+            let Some(descriptor) = o.get_own_property(key.clone(), ctx)? else {
                 continue;
             };
             if descriptor.enumerable() != Some(true) {
@@ -317,8 +313,7 @@ impl HistoryState {
         let mut objects = Vec::with_capacity(self.0.nodes.len());
         for node in &self.0.nodes {
             let o = if let Some(bytes) = &node.bytes {
-                let b = JsArrayBuffer::new(bytes.len(), ctx)?;
-                b.data_mut().ok_or_else(illegal)?.copy_from_slice(bytes);
+                let b = JsArrayBuffer::from_bytes(bytes, ctx)?;
                 JsObject::from(b)
             } else if let Some(len) = node.length {
                 let array = JsArray::new(ctx)?;
