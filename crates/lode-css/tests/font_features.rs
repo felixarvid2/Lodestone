@@ -566,6 +566,187 @@ fn font_variant_shorthand_sets_east_asian_and_position() {
 }
 
 #[test]
+fn font_variant_shorthand_sets_ligatures_and_numeric() {
+    assert_eq!(
+        features("font-variant: no-common-ligatures"),
+        f(&[("liga", 0), ("clig", 0)])
+    );
+    assert_eq!(
+        features("font-variant: common-ligatures tabular-nums"),
+        f(&[("liga", 1), ("clig", 1), ("tnum", 1)])
+    );
+    // Any order, any combination of groups; the feature list keeps its canonical order.
+    assert_eq!(
+        features("font-variant: ordinal contextual historical-ligatures"),
+        f(&[("hlig", 1), ("calt", 1), ("ordn", 1)])
+    );
+    assert_eq!(
+        features("font-variant: NO-CONTEXTUAL oldstyle-nums diagonal-fractions slashed-zero"),
+        f(&[("calt", 0), ("onum", 1), ("frac", 1), ("zero", 1)])
+    );
+    // `none` turns every ligature off and must stand alone (CSS Fonts 4 §6.1).
+    assert_eq!(
+        features("font-variant: none"),
+        f(&[
+            ("liga", 0),
+            ("clig", 0),
+            ("dlig", 0),
+            ("hlig", 0),
+            ("calt", 0)
+        ])
+    );
+    let s = one("font-variant: NONE");
+    assert_eq!(s.font_variant_caps, FontVariantCaps::Normal);
+    assert_eq!(s.font_variant_numeric, FontVariantNumeric::default());
+    // Computed values and serialization.
+    let s = one("font-variant: common-ligatures ordinal");
+    assert_eq!(
+        computed_property_value(&s, "font-variant", None).unwrap(),
+        "common-ligatures ordinal"
+    );
+    let s = one("font-variant: no-common-ligatures no-discretionary-ligatures small-caps");
+    assert_eq!(
+        computed_property_value(&s, "font-variant", None).unwrap(),
+        "no-common-ligatures no-discretionary-ligatures small-caps"
+    );
+    let s = one("font-variant: none");
+    assert_eq!(
+        computed_property_value(&s, "font-variant", None).unwrap(),
+        "none"
+    );
+    let s = one("font-variant: lining-nums tabular-nums");
+    assert_eq!(
+        computed_property_value(&s, "font-variant", None).unwrap(),
+        "lining-nums tabular-nums"
+    );
+    // A serialized value parses back to the same longhands.
+    for v in [
+        "none",
+        "common-ligatures ordinal",
+        "contextual historical-ligatures",
+        "lining-nums tabular-nums diagonal-fractions slashed-zero",
+    ] {
+        let a = one(&format!("font-variant: {v}"));
+        let text = computed_property_value(&a, "font-variant", None).unwrap();
+        let b = one(&format!("font-variant: {text}"));
+        assert_eq!(a.font_variant_ligatures, b.font_variant_ligatures, "{v}");
+        assert_eq!(a.font_variant_numeric, b.font_variant_numeric, "{v}");
+        assert_eq!(a.font_variant_caps, b.font_variant_caps, "{v}");
+    }
+    // Omitted groups reset; `normal` resets everything.
+    let s = one(
+        "font-variant-ligatures: none; font-variant-numeric: ordinal; \
+         font-variant-east-asian: jis78; font-variant: small-caps",
+    );
+    assert_eq!(s.font_variant_ligatures, FontVariantLigatures::default());
+    assert_eq!(s.font_variant_numeric, FontVariantNumeric::default());
+    assert!(s.font_feature_settings.is_empty());
+    let s =
+        one("font-variant-ligatures: none; font-variant-numeric: ordinal; font-variant: normal");
+    assert_eq!(s.font_variant_ligatures, FontVariantLigatures::default());
+    assert_eq!(s.font_variant_numeric, FontVariantNumeric::default());
+}
+
+#[test]
+fn font_variant_shorthand_ligature_and_numeric_invalid_values_are_dropped() {
+    for bad in [
+        "common-ligatures no-common-ligatures",
+        "common-ligatures common-ligatures",
+        "none common-ligatures",
+        "common-ligatures none",
+        "none none",
+        "none small-caps",
+        "none proportional-nums",
+        "NONE small-caps",
+        "no-contextual contextual",
+        "ordinal ordinal",
+        "slashed-zero slashed-zero",
+        "lining-nums oldstyle-nums",
+        "proportional-nums tabular-nums",
+        "diagonal-fractions stacked-fractions",
+        "normal small-caps",
+        "small-caps normal",
+        "none normal",
+        "common-ligatures, ordinal",
+        "'liga'",
+        "10px",
+        "ligatures",
+        "numerics",
+    ] {
+        let s = one(&format!(
+            "font-variant: contextual ordinal; font-variant: {bad}"
+        ));
+        assert_eq!(
+            s.font_features(),
+            vec![(*b"calt", 1), (*b"ordn", 1)],
+            "{bad}"
+        );
+    }
+    // A huge keyword list is rejected in linear time and leaves the earlier value alone.
+    let long = "common-ligatures ".repeat(5000);
+    let start = std::time::Instant::now();
+    let s = one(&format!("font-variant: ordinal; font-variant: {long}"));
+    assert_eq!(s.font_features(), vec![(*b"ordn", 1)]);
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
+fn font_variant_shorthand_ligatures_and_numeric_are_inherited_and_reset() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[(
+            "style",
+            "font-variant: no-discretionary-ligatures oldstyle-nums",
+        )],
+    );
+    let inner = el(&mut d, outer, "p", &[]);
+    let shorten = el(&mut d, outer, "p", &[("style", "font: 16px serif")]);
+    let reset = el(&mut d, outer, "p", &[("style", "font-variant: initial")]);
+    let inherits = el(&mut d, outer, "p", &[("style", "font-variant: inherit")]);
+    let st = compute_styles(&d, &[]);
+    let outer = st.get(outer).unwrap();
+    assert_eq!(
+        outer.font_variant_ligatures,
+        FontVariantLigatures {
+            common: None,
+            discretionary: Some(false),
+            historical: None,
+            contextual: None,
+        }
+    );
+    assert_eq!(
+        outer.font_variant_numeric,
+        FontVariantNumeric {
+            figure: Some(NumericFigure::Oldstyle),
+            spacing: None,
+            fraction: None,
+            ordinal: false,
+            slashed_zero: false,
+        }
+    );
+    let inner = st.get(inner).unwrap();
+    assert_eq!(inner.font_variant_ligatures, outer.font_variant_ligatures);
+    assert_eq!(inner.font_variant_numeric, outer.font_variant_numeric);
+    let inherits = st.get(inherits).unwrap();
+    assert_eq!(
+        inherits.font_variant_ligatures,
+        outer.font_variant_ligatures
+    );
+    assert_eq!(inherits.font_variant_numeric, outer.font_variant_numeric);
+    for id in [shorten, reset] {
+        let s = st.get(id).unwrap();
+        assert_eq!(s.font_variant_ligatures, FontVariantLigatures::default());
+        assert_eq!(s.font_variant_numeric, FontVariantNumeric::default());
+    }
+}
+
+#[test]
 fn east_asian_and_position_are_inherited_and_reset_by_initial_and_the_font_shorthand() {
     let mut d = Document::new();
     let root = d.root();
@@ -674,7 +855,14 @@ fn supports_reports_east_asian_and_position() {
         "(font-variant-east-asian: traditional full-width ruby)",
         "(font-variant-position: sub)",
         "(font-variant-position: super)",
+        "(font-variant-ligatures: none)",
+        "(font-variant-ligatures: normal)",
+        "(font-variant-ligatures: common-ligatures no-contextual)",
+        "(font-variant-numeric: ordinal slashed-zero)",
+        "(font-variant-numeric: oldstyle-nums proportional-nums diagonal-fractions)",
+        "(font-variant: none)",
         "(font-variant: small-caps jis78 super)",
+        "(font-variant: common-ligatures ordinal ruby sub)",
     ] {
         assert_eq!(width(q), LengthPercentageAuto::Px(2.0), "{q}");
     }
@@ -682,6 +870,14 @@ fn supports_reports_east_asian_and_position() {
         "(font-variant-east-asian: jis78 jis83)",
         "(font-variant-east-asian: jis80)",
         "(font-variant-position: baseline)",
+        "(font-variant-ligatures: common-ligatures no-common-ligatures)",
+        "(font-variant-ligatures: none common-ligatures)",
+        "(font-variant-numeric: ordinal ordinal)",
+        "(font-variant-numeric: lining-nums lining-nums)",
+        "(font-variant-numeric: none)",
+        "(font-variant: none common-ligatures)",
+        "(font-variant: none small-caps)",
+        "(font-variant: ordinal ordinal)",
         "(font-variant: petite-caps)",
     ] {
         assert_eq!(width(q), LengthPercentageAuto::Px(1.0), "{q}");
@@ -801,7 +997,7 @@ fn font_variant_emoji_invalid_values_are_dropped() {
         "normal text",
         "small-caps small-caps",
         "small-caps normal",
-        "none",
+        "petite-caps",
         "ligatures",
         "",
     ] {

@@ -35,6 +35,7 @@ use std::sync::Arc;
 
 use crate::custom::trim_whitespace;
 use crate::font_face::family_name;
+use crate::font_features::{push_ligature, push_numeric};
 use crate::parser::{find_semicolon, opens_block, skip_block};
 use crate::tokenizer::Token;
 use crate::values::components;
@@ -371,48 +372,74 @@ pub(crate) fn parse_variant_alternates(toks: &[Token]) -> Option<FontVariantAlte
     Some(v)
 }
 
-/// The part of the `font-variant` shorthand this crate implements: `normal` (which resets the
-/// longhands), or cap keywords (`small-caps`, `all-small-caps`), `font-variant-east-asian`
-/// keywords, `sub` / `super`, `font-variant-emoji` keywords (`text`, `emoji`, `unicode`) and
-/// `font-variant-alternates` components in any order, each group at most once. Every other
-/// `font-variant` sub-property is rejected, so the shorthand does not yet accept their
-/// keywords.
-pub(crate) fn parse_font_variant_shorthand(
-    toks: &[Token],
-) -> Option<(
-    crate::FontVariantCaps,
-    FontVariantAlternates,
-    crate::FontVariantEastAsian,
-    crate::FontVariantPosition,
-    crate::FontVariantEmoji,
-)> {
+/// The longhands of one `font-variant` shorthand value (CSS Fonts 4 §6.1). The all-default
+/// value is `normal`.
+#[derive(Debug, PartialEq)]
+pub(crate) struct FontVariantShorthand {
+    pub caps: crate::FontVariantCaps,
+    pub alternates: FontVariantAlternates,
+    pub ligatures: crate::FontVariantLigatures,
+    pub numeric: crate::FontVariantNumeric,
+    pub east_asian: crate::FontVariantEastAsian,
+    pub position: crate::FontVariantPosition,
+    pub emoji: crate::FontVariantEmoji,
+}
+
+/// `normal | none | [ <font-variant-ligatures> || <font-variant-caps>
+/// || <font-variant-alternates> || <font-variant-numeric> || <font-variant-east-asian>
+/// || <font-variant-position> || <font-variant-emoji> ]`: the keywords of every
+/// sub-property in any order, each group at most once. `normal` and `none` must stand alone:
+/// `none` turns the ligatures off (and resets every other sub-property). The ligatures and
+/// numeric keywords share this parser with their longhands
+/// (`font_features::{push_ligature, push_numeric}`).
+pub(crate) fn parse_font_variant_shorthand(toks: &[Token]) -> Option<FontVariantShorthand> {
     use crate::FontVariantCaps::{self, AllSmallCaps, Normal, SmallCaps};
     use crate::FontVariantEmoji;
     use crate::FontVariantPosition;
-    let defaults = || {
-        (
-            Normal,
-            FontVariantAlternates::default(),
-            crate::FontVariantEastAsian::default(),
-            FontVariantPosition::Normal,
-            FontVariantEmoji::Normal,
-        )
+    let defaults = || FontVariantShorthand {
+        caps: Normal,
+        alternates: FontVariantAlternates::default(),
+        ligatures: crate::FontVariantLigatures::default(),
+        numeric: crate::FontVariantNumeric::default(),
+        east_asian: crate::FontVariantEastAsian::default(),
+        position: FontVariantPosition::Normal,
+        emoji: FontVariantEmoji::Normal,
     };
     if let [Token::Ident(k)] = toks {
         let d = defaults();
         match k.to_ascii_lowercase().as_str() {
             "normal" => return Some(d),
-            "small-caps" => return Some((SmallCaps, d.1, d.2, d.3, d.4)),
-            "all-small-caps" => return Some((AllSmallCaps, d.1, d.2, d.3, d.4)),
+            "small-caps" => {
+                return Some(FontVariantShorthand {
+                    caps: SmallCaps,
+                    ..d
+                });
+            }
+            "all-small-caps" => {
+                return Some(FontVariantShorthand {
+                    caps: AllSmallCaps,
+                    ..d
+                });
+            }
+            "none" => {
+                return Some(FontVariantShorthand {
+                    ligatures: crate::FontVariantLigatures {
+                        common: Some(false),
+                        discretionary: Some(false),
+                        historical: Some(false),
+                        contextual: Some(false),
+                    },
+                    ..d
+                });
+            }
             _ => {}
         }
     }
     if toks.is_empty() {
         return None;
     }
+    let mut out = defaults();
     let mut caps: Option<FontVariantCaps> = None;
-    let mut alts = FontVariantAlternates::default();
-    let mut east = crate::FontVariantEastAsian::default();
     let mut position: Option<FontVariantPosition> = None;
     let mut emoji: Option<FontVariantEmoji> = None;
     for part in components(toks)? {
@@ -421,7 +448,7 @@ pub(crate) fn parse_font_variant_shorthand(
                 let lower = k.to_ascii_lowercase();
                 match lower.as_str() {
                     "small-caps" | "all-small-caps" => {
-                        let c = if k.eq_ignore_ascii_case("small-caps") {
+                        let c = if lower == "small-caps" {
                             SmallCaps
                         } else {
                             AllSmallCaps
@@ -452,23 +479,28 @@ pub(crate) fn parse_font_variant_shorthand(
                     }
                     "jis78" | "jis83" | "jis90" | "jis04" | "simplified" | "traditional"
                     | "full-width" | "proportional-width" | "ruby" => {
-                        crate::font_features::push_east_asian(&mut east, &lower)?;
+                        crate::font_features::push_east_asian(&mut out.east_asian, &lower)?;
                     }
-                    "historical-forms" => parse_alternates_part(part, &mut alts)?,
-                    _ => return None,
+                    "historical-forms" => parse_alternates_part(part, &mut out.alternates)?,
+                    "none" => return None,
+                    _ => {
+                        // A `font-variant-ligatures` or `font-variant-numeric` keyword.
+                        if push_ligature(&mut out.ligatures, &lower).is_none()
+                            && push_numeric(&mut out.numeric, &lower).is_none()
+                        {
+                            return None;
+                        }
+                    }
                 }
             }
-            _ => parse_alternates_part(part, &mut alts)?,
+            _ => parse_alternates_part(part, &mut out.alternates)?,
         }
     }
-    check_refs(&alts)?;
-    Some((
-        caps.unwrap_or(Normal),
-        alts,
-        east,
-        position.unwrap_or(FontVariantPosition::Normal),
-        emoji.unwrap_or(FontVariantEmoji::Normal),
-    ))
+    check_refs(&out.alternates)?;
+    out.caps = caps.unwrap_or(Normal);
+    out.position = position.unwrap_or(FontVariantPosition::Normal);
+    out.emoji = emoji.unwrap_or(FontVariantEmoji::Normal);
+    Some(out)
 }
 
 // ---------- parsing `@font-feature-values` ----------

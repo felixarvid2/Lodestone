@@ -2389,8 +2389,10 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "font-style" => vec![Prop::FontStyle],
         "font-palette" => vec![Prop::FontPalette],
         "font-variant" => vec![
+            Prop::FontVariantLigatures,
             Prop::FontVariantCaps,
             Prop::FontVariantAlternates,
+            Prop::FontVariantNumeric,
             Prop::FontVariantEastAsian,
             Prop::FontVariantPosition,
             Prop::FontVariantEmoji,
@@ -5818,29 +5820,42 @@ fn parse_specified(
             Prop::FontPalette,
             Value::FontPalette(crate::FontPalette::parse(one()?)?),
         ),
-        // `font-variant` combines the caps, east-asian, position, alternates and emoji keywords
-        // the engine implements; its other sub-properties (ligatures, numerics) are not in its
-        // syntax here, so every other value (`none`, `petite-caps`, `unicase`, ...) is invalid.
+        // `font-variant` combines the ligatures, caps, alternates, numeric, east-asian,
+        // position and emoji keywords the engine implements; `petite-caps`, `unicase`,
+        // `titling-caps` and the other cap keywords are invalid.
         "font-variant" => {
-            let (caps, alternates, east_asian, position, emoji) =
-                crate::font_feature_values::parse_font_variant_shorthand(toks)?;
-            spec(out, Prop::FontVariantCaps, Value::FontVariantCaps(caps));
+            let v = crate::font_feature_values::parse_font_variant_shorthand(toks)?;
+            spec(
+                out,
+                Prop::FontVariantLigatures,
+                Value::FontVariantLigatures(v.ligatures),
+            );
+            spec(out, Prop::FontVariantCaps, Value::FontVariantCaps(v.caps));
             spec(
                 out,
                 Prop::FontVariantAlternates,
-                Value::FontVariantAlternates(alternates),
+                Value::FontVariantAlternates(v.alternates),
+            );
+            spec(
+                out,
+                Prop::FontVariantNumeric,
+                Value::FontVariantNumeric(v.numeric),
             );
             spec(
                 out,
                 Prop::FontVariantEastAsian,
-                Value::FontVariantEastAsian(east_asian),
+                Value::FontVariantEastAsian(v.east_asian),
             );
             spec(
                 out,
                 Prop::FontVariantPosition,
-                Value::FontVariantPosition(position),
+                Value::FontVariantPosition(v.position),
             );
-            spec(out, Prop::FontVariantEmoji, Value::FontVariantEmoji(emoji));
+            spec(
+                out,
+                Prop::FontVariantEmoji,
+                Value::FontVariantEmoji(v.emoji),
+            );
         }
         "font-variant-caps" => {
             let c = match kw(one()?)?.as_str() {
