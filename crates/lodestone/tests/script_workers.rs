@@ -131,8 +131,9 @@ fn reservations_overflow_and_termination_before_startup() {
         all[1].postMessage(1);
         for(const x of all)x.terminate();
         const w=watch(new Worker(url("postMessage('recovered')")));
-        const b=new ArrayBuffer(65528);
-        for(let i=0;i<16;i++)w.postMessage(b);
+        attempt(()=>w.postMessage(new ArrayBuffer(1<<20)));
+        const b=new ArrayBuffer((1<<20)-8);
+        for(let i=0;i<8;i++)w.postMessage(b);
         attempt(()=>w.postMessage(1));
         w.terminate();
         watch(new Worker(url("postMessage('done');close()")));
@@ -144,6 +145,7 @@ fn reservations_overflow_and_termination_before_startup() {
                 "QuotaExceededError",
                 "DataCloneError",
                 "DataCloneError",
+                "QuotaExceededError",
                 "QuotaExceededError",
                 "QuotaExceededError",
                 "done",
@@ -672,6 +674,35 @@ fn timers_run_in_a_worker_and_an_error_does_not_end_it() {
             ],
             "{shown:?}"
         );
+    });
+}
+
+#[test]
+fn a_large_message_reaches_a_worker_and_comes_back() {
+    big_stack(|| {
+        let shown = served(
+            r#"const w = watch(new Worker(url(`onmessage = e => {
+                if (e.data !== 0) { postMessage(e.data + "!"); return; }
+                const p = e.ports[0];
+                p.onmessage = m => p.postMessage(m.data + "?");
+            }`)));
+            const text = "a".repeat(400000), c = new MessageChannel(), d = new MessageChannel();
+            w.onmessage = e => {
+                console.log(e.data.length);
+                c.port1.postMessage(text);
+            };
+            c.port1.onmessage = e => {
+                console.log(e.data.length + e.data.slice(-1));
+                // Between two ports of windows the old limit holds.
+                try { d.port1.postMessage(text) } catch (e) { console.log(e.name) }
+            };
+            w.postMessage(0, [c.port2]);
+            w.postMessage(text);"#,
+            "",
+            &[],
+            3,
+        );
+        assert_eq!(shown, ["400001", "400001?", "QuotaExceededError"]);
     });
 }
 

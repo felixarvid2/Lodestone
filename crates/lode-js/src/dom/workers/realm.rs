@@ -164,6 +164,9 @@ impl WindowsHost for Host {
             self.0.pipe.send(Out::ClosePort(id));
         }
     }
+    fn peer(&self, id: u64) -> Option<u64> {
+        self.0.ends.borrow().get(&id)?.peer
+    }
     fn send_port(&self, id: u64, message: Message) {
         let peer = match self.0.ends.borrow().get(&id) {
             Some(end) => end.peer,

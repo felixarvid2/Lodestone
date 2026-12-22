@@ -9,7 +9,7 @@ use std::{
 };
 
 const MESSAGES: usize = 64;
-const BYTES: usize = 1 << 20;
+const BYTES: usize = 8 << 20;
 /// What a worker may have waiting for its page, messages included.
 const REPLIES: usize = 1024;
 
@@ -69,7 +69,7 @@ impl Packet {
         if used.messages >= MESSAGES || used.bytes >= BYTES {
             return None;
         }
-        let bytes = (BYTES - used.bytes).min(super::super::navigation::MAX_STATE_BYTES);
+        let bytes = (BYTES - used.bytes).min(super::super::navigation::state::MAX_DATA_BYTES);
         used.bytes += bytes;
         used.messages += 1;
         drop(used);
