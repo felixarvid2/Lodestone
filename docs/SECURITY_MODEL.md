@@ -2408,6 +2408,17 @@ upgrades. A mutation batch carries up to 4096 reactions and 2 MiB of
 attribute data. Excess records and reactions beyond 12 nested calls are
 dropped. Constructors and callbacks run after releasing the DOM borrow.
 
+### Shadow trees
+
+A closed shadow root is an encapsulation aid, not a security boundary: every
+script of the document runs in one realm. The list of constructed sheets that
+shadow roots adopt is bounded by 4096 sheets and 16 MiB of text per document,
+the sheet lists of all trees together by 65,536 entries, and one `exportparts`
+attribute by 256 names. Delegated focus follows at most 16 nested hosts.
+Slot assignment is computed when it is read and is linear in the host's
+children and the tree's slots. The CSP and the sheet budgets of the document
+apply to sheets in shadow trees.
+
 ### Simple dialogs
 
 Up to eight requests per top-level page across all its windows. Dialog strings

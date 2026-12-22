@@ -9,7 +9,7 @@
 #   unsupported - not implemented and not planned for the current milestone
 # `demo` names a page in .github/pages/demo/ that shows the feature, rendered by Lodestone in CI.
 
-updated = "2026-12-21"
+updated = "2026-12-22"
 
 [[category]]
 name = "HTML parsing"
@@ -27,7 +27,7 @@ note = "Quirks modes, adoption agency, tables and foster parenting, select, fram
 [[category.feature]]
 name = "`<template>`"
 status = "partial"
-note = "Parsed with the \"in template\" insertion mode; contents are a separate arena node, not a fragment with its own owner document"
+note = "Parsed with the \"in template\" insertion mode; contents are a separate arena node, not a fragment with its own owner document. `shadowrootmode` makes a shadow root of the parent"
 
 [[category.feature]]
 name = "Fragment parsing (`innerHTML`-style)"
@@ -948,7 +948,12 @@ note = "With scripting enabled, both task-list pages pass DOM and pixel tests th
 [[category.feature]]
 name = "Autonomous custom elements"
 status = "partial"
-note = "CustomElementRegistry, upgrades, connected, disconnected, adopted and observed attribute callbacks, and :defined. ElementInternals supplies form values, validation, association, reset and disabled callbacks and :state(). No shadow DOM or customized built-ins."
+note = "CustomElementRegistry, upgrades, connected, disconnected, adopted and observed attribute callbacks, and :defined. ElementInternals supplies form values, validation, association, reset and disabled callbacks and :state(). No customized built-ins."
+
+[[category.feature]]
+name = "Shadow DOM"
+status = "partial"
+note = "`attachShadow` (open and closed, `delegatesFocus`, manual slot assignment, `clonable`, `serializable`), declarative roots (`<template shadowrootmode>`, `setHTMLUnsafe`, `parseHTMLUnsafe`, `getHTML`), named and default slots with fallback, `slotchange`, `assignedNodes` / `assignedElements` / `assign`, event retargeting and `composedPath`, and `adoptedStyleSheets`. Each tree has its own sheets, with `:host`, `:host()`, `:host-context()`, `::slotted()`, `::part()` and `exportparts`. Layout, painting, input, focus order, selection and find read the flat tree. No scoped custom element registries."
 
 [[category.feature]]
 name = "Files and idle work in JavaScript"

@@ -1344,7 +1344,34 @@ operations deliver reactions synchronously after releasing document borrows.
 Parser-created elements are upgraded at the next script or event checkpoint.
 Successful construction updates `:defined`. The registry retains the wrapper
 of each attempted upgrade for this realm's lifetime, including failed attempts.
-Shadow DOM and customized built-ins (`is=`) are unsupported.
+Customized built-ins (`is=`) are unsupported.
+
+### Shadow DOM
+
+`lode-dom` keeps a shadow root as the hidden first child of its host
+(`shadow.rs`), so walks over the arena tree reach shadow trees. The bindings
+hide that link: a root is not in `childNodes`, its `parentNode` is null and
+selectors, `getElementById` and ranges stay in one tree. Style inheritance,
+layout, painting, input and focus order read the flat tree instead, where a
+host has the children of its root and a slot has the nodes assigned to it. A
+child that no slot takes has no computed style.
+
+- The parser makes a root of `<template shadowrootmode>`. `innerHTML`,
+  `insertAdjacentHTML` and `DOMParser` keep the template as an element, and
+  `setHTMLUnsafe` and `parseHTMLUnsafe` make roots. `getHTML` writes the roots
+  that its options name.
+- Events are retargeted per tree. `composedPath()` leaves out closed trees that
+  the listener is outside of. `slotchange` runs as a microtask.
+- `offsetParent` never returns a box in a shadow tree the element is outside of.
+- `lode-css` has one rule index per distinct list of sheets (`trees.rs`), so
+  the many roots of one component share it. Constructed sheets are kept once
+  per document: at most 4096 sheets and 16 MiB of text. All lists together hold
+  at most 65,536 sheets, and one `exportparts` at most 256 names.
+- An incremental restyle follows the flat tree. A changed slot assignment
+  restyles everything below the host. The `restyle` and `relayout` fuzz targets
+  compare it with a full cascade and a layout from scratch.
+
+Missing: scoped custom element registries.
 
 ### Simple dialogs
 
@@ -1783,7 +1810,7 @@ base when min is absent. Number and range keyboard steps fire input and change.
 ### Part 26 – documents and CSSOM View
 
 Document.parseHTMLUnsafe uses the inert DOMParser path. getHTML and
-setHTMLUnsafe use the element context without shadow roots. HTML and XML
+setHTMLUnsafe use the element context (shadow roots: see Shadow DOM above). HTML and XML
 serialization use separate escaping for raw text and empty HTML elements.
 Link components, relList and ping reflect attributes. Ping never sends a request.
 checkVisibility reads current layout boxes and can check visibility and ancestor
