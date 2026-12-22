@@ -105,7 +105,10 @@ fn number(arg: &[Token]) -> Option<f32> {
 fn angle(arg: &[Token]) -> Option<f32> {
     match arg {
         [t] => parse_angle(t),
-        _ => None,
+        _ => match crate::calc::parse_math(arg)? {
+            crate::calc::CalcValue::Angle(d) => Some(finite(d as f32)),
+            _ => None,
+        },
     }
 }
 

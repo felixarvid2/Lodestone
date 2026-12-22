@@ -11597,6 +11597,7 @@ mod tests {
         items: Vec<GradientItem>,
     ) -> Gradient {
         Gradient {
+            interpolation: None,
             kind: GradientKind::Radial { size, center },
             repeating,
             items,
@@ -11610,6 +11611,7 @@ mod tests {
         items: Vec<GradientItem>,
     ) -> Gradient {
         Gradient {
+            interpolation: None,
             kind: GradientKind::Conic { from, center },
             repeating,
             items,
@@ -11618,6 +11620,7 @@ mod tests {
 
     fn linear_g(deg: f32, repeating: bool, items: Vec<GradientItem>) -> Gradient {
         Gradient {
+            interpolation: None,
             kind: GradientKind::Linear(lode_css::GradientDirection::Angle(deg)),
             repeating,
             items,
