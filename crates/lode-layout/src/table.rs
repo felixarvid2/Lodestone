@@ -74,8 +74,9 @@
 //! and paint nothing. In the collapsing model the borders of rows, row groups, columns and column
 //! groups take part in the conflict resolution ([`crate::table_grid`]).
 //!
-//! Deviations, all documented in `docs/ENGINE_ROADMAP.md`: a single box carries the table's
-//! border and padding and also contains the captions (the table wrapper box is not modelled);
+//! The wrapper and its grid share a layout node. The wrapper participates in flow and
+//! contains the captions. Only the inner table receives the background, padding and borders.
+//! Deviations documented in `docs/ENGINE_ROADMAP.md`:
 //! a row group without rows generates no box; a baseline-aligned cell that spans several rows
 //! is aligned to the top.
 //!
@@ -126,9 +127,43 @@ pub(crate) use crate::table_grid::{MAX_TABLE_COLUMNS, MAX_TABLE_ROWS};
 /// of cells are not painted (each box carries a copy of the background style).
 pub(crate) const MAX_COLUMN_BACKGROUND_BOXES: usize = 10_000;
 
+impl LayoutBox {
+    /// The table grid's box within its wrapper, in document coordinates.
+    /// The wrapper holds the caption margins and is used by normal flow and
+    /// hit testing. Derive the grid without introducing a second node ID.
+    pub fn table_grid_dimensions(&self, wrapper: Dimensions) -> Dimensions {
+        if !self.style.display.is_table() {
+            return wrapper;
+        }
+        let mut d = wrapper;
+        let outer = wrapper.border_box();
+        let mut start = outer.y;
+        let mut end = outer.y + outer.height;
+        for caption in &self.children {
+            if caption.style.display != Display::TableCaption {
+                continue;
+            }
+            let cap = caption.dimensions.margin_box();
+            let y = wrapper.content.y + cap.y;
+            match caption.style.caption_side {
+                CaptionSide::Top => start = start.max(y + cap.height),
+                CaptionSide::Bottom => end = end.min(y),
+            }
+        }
+        let offset = finite(start - outer.y);
+        d.content.y = finite(d.content.y + offset);
+        d.content.height = non_negative(finite(
+            d.content.height - offset - (outer.y + outer.height - end),
+        ));
+        d
+    }
+}
+
 /// Where a table's content box is.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct TableArea {
+    /// Distances from the grid's content edges to the wrapper edges, excluding captions.
+    pub outer: Edges<f32>,
     pub x: f32,
     pub y: f32,
     pub width: f32,
@@ -1041,11 +1076,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             rowc,
             narrow,
             grid_x,
-            outer: if style.border_collapse == BorderCollapse::Collapse {
-                style.border_width
-            } else {
-                Edges::all(0.0)
-            },
+            outer: area.outer,
             rtl,
         }
     }
@@ -1086,6 +1117,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // table box), so they start above it and span its border box.
         let o = ctx.outer;
         let caption_area = TableArea {
+            outer: Edges::all(0.),
             x: finite(area.x - o.left),
             y: finite(area.y - o.top),
             width: non_negative(area.width - ctx.narrow + o.left + o.right),
@@ -1408,7 +1440,8 @@ fn table_assemble<'b, T: TextSystem>(
     } else {
         finite(rows_h + sy * (nv as f32 + 1.0))
     };
-    let used = finite(grid_top - area.y + grid_h + bottom.height);
+    // A definite table height is a minimum on the grid, excluding captions.
+    let used = grid_h;
     let extra = if nv == 0 {
         0.0
     } else {
@@ -1436,7 +1469,11 @@ fn table_assemble<'b, T: TextSystem>(
         }
     }
     tops.push(y);
-    let grid_bottom = if nv == 0 { grid_top } else { tops[n] };
+    let grid_bottom = if nv == 0 {
+        finite(grid_top + area.height.unwrap_or(0.))
+    } else {
+        tops[n]
+    };
 
     let last_row = cells.iter().map(|c| c.row).max();
     for cell in &mut cells {
@@ -1599,7 +1636,7 @@ fn table_assemble<'b, T: TextSystem>(
         out.children.push(group_box);
     }
 
-    // The bottom captions lie below the border of a collapsed table.
+    // Bottom captions sit below the grid border in both border models.
     let delta = finite(grid_bottom + ctx.outer.bottom - bottom.start);
     for c in &mut bottom.boxes {
         translate(c, 0.0, delta);

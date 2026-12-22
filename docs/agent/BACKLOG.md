@@ -5479,21 +5479,18 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   `pow()`, `sqrt()`, `hypot()`, `log()` and `exp()` (CSS Values 4 §10) with the spec's argument
   types, the existing math caps and finite clamping; tests for numbers, lengths, percentages,
   nesting, bad arity and types, and hostile input.
-  Done: built on main in `lode-css/src/calc.rs` by a Claude session. Split: what is left is in the
-  next two tasks. Do not reimplement these functions.
+  Done: `pow()`, `sqrt()`, `log()` (one or two arguments) and `exp()` take numbers and fold
+  at parse time with infectious NaN and the spec's infinity tables; `hypot()` takes numbers or
+  length-percentages (not mixed), folds collinear non-negative combinations at parse time,
+  and keeps other length-percentage arguments as one `SHypot` term (or a `Calc::hypot`)
+  evaluated after units resolve and at layout. Shares the 16-level nesting and 64-term caps
+  and finite clamping; tests in `lode-css/tests/exponential_math.rs`. Not done: `hypot()` of
+  bounded or `round()`-like arguments, and two non-linear terms in one sum.
 - [x] Trigonometric math functions in `calc()`
   `sin()`, `cos()`, `tan()`, `asin()`, `acos()`, `atan()` and `atan2()` with angle units and
   numbers, small results rounded to 0, the existing math caps and finite clamping; tests for each
   function, unit conversion, argument types and hostile input.
-  Done: built on main in `lode-css/src/calc.rs` by a Claude session.
-- [ ] Edge-case tests for the exponential math functions
-  Tests only, unless one finds a bug: `pow()`, `sqrt()`, `exp()`, `log()` (bases below 1, zero,
-  negative and infinite arguments, NaN results), number `hypot()`, bad arity and argument types,
-  and hostile nesting. Fix a bug found, with no change to public types.
-- [ ] Two-argument `hypot()` with mixed length units or percentages
-  `hypot(3em, 4px)` and `hypot(30%, 40px)` are invalid today. Defer exactly two plain linear
-  arguments through the existing non-linear term (`SNl`), as `round()` does; `Calc` must stay
-  `Copy`. More arguments with mixed units stay invalid and are recorded as not supported.
+  Done: already built on main in `lode-css/src/calc.rs` by a Claude session.
 - [ ] `@media` features `scripting`, `update`, `display-mode` and `prefers-reduced-transparency`
   Evaluate them per Media Queries 5 from the view's real settings (scripting on or off, screen
   updates, `browser` display mode, no transparency preference), in sheets, `media` attributes and

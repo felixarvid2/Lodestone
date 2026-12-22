@@ -17,9 +17,10 @@
 //! ellipsis. Without a definite `height` or `max-height` (an indefinite percentage included)
 //! nothing clamps.
 //!
-//! Not done: lines inside tables, flex or
-//! grid containers, inline-blocks and floats (they count as no lines and are kept whole when they
-//! come before line N), the legacy flex-like layout of `display: -webkit-box`.
+//! Independent formatting contexts (tables, flex and grid containers,
+//! inline-blocks and floats) are atomic to the ancestor's line count.
+//! Floats starting below the cut disappear with their line. Legacy
+//! `-webkit-box` is supported for clamping, without legacy flex layout.
 
 use lode_css::{ComputedStyle, Direction, Display, Float, Position};
 use lode_dom::NodeId;
@@ -215,8 +216,16 @@ fn trim<T: TextSystem>(
             &mut last.atomics,
             &mut last.inline_boxes,
         );
+        let bottom = finite(last.rect.y + last.rect.height);
+        // Inline floats live in the block's children, outside the line
+        // vector. Truncating lines alone would leave later floats hittable.
+        children.retain(|c| {
+            c.style.float == Float::None
+                || out_of_flow(c)
+                || c.dimensions.margin_box().y < bottom - FIT_EPSILON
+        });
         return Some(Cut {
-            bottom: finite(last.rect.y + last.rect.height),
+            bottom,
             baseline: Some(last.baseline),
         });
     }
@@ -245,4 +254,24 @@ fn trim<T: TextSystem>(
         return Some(cut);
     }
     None
+}
+
+/// The last float still in this formatting context. Stop at independent
+/// formatting contexts and out-of-flow descendants.
+pub(crate) fn float_bottom(children: &[LayoutBox]) -> Option<f32> {
+    let mut bottom: Option<f32> = None;
+    let mut stack: Vec<_> = children.iter().collect();
+    while let Some(c) = stack.pop() {
+        if out_of_flow(c) {
+            continue;
+        }
+        if c.style.float != Float::None {
+            let r = c.dimensions.margin_box();
+            let y = finite(r.y + r.height);
+            bottom = Some(bottom.map_or(y, |b| b.max(y)));
+        } else if counts(c) && !crate::block::establishes_bfc(&c.style) {
+            stack.extend(&c.children);
+        }
+    }
+    bottom
 }

@@ -181,6 +181,9 @@ pub(super) fn template(tracks: &[TrackSize], extra: Option<&TemplateExtra>) -> S
     if !names_fit(e) {
         return String::new();
     }
+    if e.masonry {
+        return "masonry".into();
+    }
     if e.subgrid {
         return subgrid(e);
     }

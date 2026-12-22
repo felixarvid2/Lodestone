@@ -83,6 +83,11 @@ fn scale_scalc(c: &mut crate::calc::SCalc, z: f32) {
     if let Some(n) = &mut c.nl {
         scale_snl(n, z);
     }
+    if let Some(h) = &mut c.hypot {
+        for l in &mut h.args {
+            scale_lin(l, z);
+        }
+    }
 }
 
 fn scale_calc(c: &mut Calc, z: f32) {
@@ -95,6 +100,11 @@ fn scale_calc(c: &mut Calc, z: f32) {
     }
     if let Some(n) = &mut c.nl {
         scale_nl(n, z);
+    }
+    if let Some(h) = &mut c.hypot {
+        for l in &mut h.args {
+            scale_linear(l, z);
+        }
     }
 }
 

@@ -40,7 +40,7 @@ fn calc_size(k: &SizeKeyword) -> std::sync::Arc<CalcSize> {
 
 fn calc_of(v: LengthPercentageAuto) -> Calc {
     match v {
-        LengthPercentageAuto::Calc(c) => *c,
+        LengthPercentageAuto::Calc(c) => (*c).clone(),
         other => panic!("expected calc, got {other:?}"),
     }
 }

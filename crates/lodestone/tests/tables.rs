@@ -461,3 +461,23 @@ fn a_positioned_spanning_cell_with_z_index_and_hostile_spans_render() {
     let mut v = view(&html, 200, 100);
     let _ = v.render();
 }
+
+#[test]
+fn table_wrapper_keeps_captions_outside_grid_background_padding_and_border() {
+    for side in ["top", "bottom"] {
+        let mut v = view(
+            &format!(
+                "<!doctype html><style>body{{margin:0}}table{{width:100px;border:4px solid red;padding:6px;border-spacing:0;background:blue}}caption{{height:20px;caption-side:{side}}}td{{height:20px;padding:0}}</style><table><caption></caption><tr><td></td></tr></table>"
+            ),
+            140,
+            100,
+        );
+        let frame = v.render();
+        let (cap, grid) = if side == "top" { (10, 20) } else { (50, 0) };
+        assert_eq!(px(&frame, 2, cap), WHITE, "{side}");
+        assert_eq!(px(&frame, 30, cap), WHITE, "{side}");
+        assert_eq!(px(&frame, 30, grid + 1), RED, "{side}");
+        assert_eq!(px(&frame, 30, grid + 6), BLUE, "{side}");
+        assert_eq!(px(&frame, 30, grid + 38), RED, "{side}");
+    }
+}

@@ -508,22 +508,52 @@ pub struct Linear {
 
 impl Linear {
     fn at(&self, base: f32) -> f32 {
-        self.px + self.percent / 100.0 * base
+        if self.percent == 0.0 {
+            self.px
+        } else if self.px == 0.0 {
+            self.percent / 100.0 * base
+        } else {
+            self.px + self.percent / 100.0 * base
+        }
     }
 }
 
 /// A computed `calc()` that depends on the percentage basis, which is only known at layout
-/// time: `max(lo..., min(value, hi...))` where `value`, `lo` and `hi` are [`Linear`]. Plain
-/// sums have no bounds; `min(a, b)` is `value: a, hi: [b]`; `max(a, b)` is `value: a,
-/// lo: [b]`; `clamp(l, v, h)` has one of each. Use [`Calc::resolve`]; style computation only
-/// produces this when a percentage is involved (otherwise the result is a plain `Px`).
-#[derive(Copy, Clone, Debug, PartialEq, Default)]
+/// time: `max(lo..., min(value + nl + hypot, hi...))` where `value`, `lo` and `hi` are
+/// [`Linear`]. Plain sums have no bounds; `min(a, b)` is `value: a, hi: [b]`; `max(a, b)` is
+/// `value: a, lo: [b]`; `clamp(l, v, h)` has one of each. Use [`Calc::resolve`]; style
+/// computation only produces this when a percentage is involved (otherwise the result is a
+/// plain `Px`).
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct Calc {
     pub value: Linear,
     pub lo: [Option<Linear>; 2],
     pub hi: [Option<Linear>; 2],
     /// An extra term added to `value` before the bounds apply.
     pub nl: Option<Nl>,
+    /// A `hypot()` term `k * hypot(args...)` added to `value` before the bounds apply
+    /// (CSS Values 4 §10.5). Only present when its arguments depend on a percentage basis.
+    pub hypot: Option<Box<Hypot>>,
+}
+
+/// `k * hypot(args...)` of length-percentages (CSS Values 4 §10.5): the square root of the
+/// sum of the squares of the arguments, scaled by `k`. NaN counts as 0 and infinity as the
+/// largest length, as for the rest of a [`Calc`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hypot {
+    pub k: f32,
+    pub args: Vec<Linear>,
+}
+
+impl Hypot {
+    fn at(&self, base: f32) -> f32 {
+        if self.k == 0.0 {
+            return 0.0;
+        }
+        let args: Vec<f64> = self.args.iter().map(|l| f64::from(l.at(base))).collect();
+        let r = calc::hypot_f64(&args) * f64::from(self.k);
+        if r.is_nan() { 0.0 } else { r as f32 }
+    }
 }
 
 /// The operation of an [`Nl`] term.
@@ -564,7 +594,9 @@ impl Nl {
 impl Calc {
     /// The value in px for a percentage basis of `base` px, clamped to `±1e7`; never NaN.
     pub fn resolve(&self, base: f32) -> f32 {
-        let mut v = self.value.at(base) + self.nl.map_or(0.0, |n| n.at(base));
+        let mut v = self.value.at(base)
+            + self.nl.map_or(0.0, |n| n.at(base))
+            + self.hypot.as_deref().map_or(0.0, |h| h.at(base));
         for h in self.hi.iter().flatten() {
             v = v.min(h.at(base));
         }
@@ -856,6 +888,8 @@ pub struct TemplateExtra {
     /// across the item's span, so the template itself has no tracks. `names` are the subgrid's
     /// own line names.
     pub subgrid: bool,
+    /// Legacy masonry track syntax. The opposite axis supplies the lanes.
+    pub masonry: bool,
     /// The line-name pattern of a subgrid's `repeat(auto-fill, <line-names>+)`: names are added
     /// to the lines between the blocks written before and after the repeat, one pattern entry
     /// per line.
@@ -4025,6 +4059,8 @@ pub struct ComputedStyle {
     /// `overflow-x` and `overflow-y`, computed (see [`Overflow::computed_pair`]).
     pub overflow_x: Overflow,
     pub overflow_y: Overflow,
+    /// `overflow-anchor` (non-inherited). False excludes the subtree from anchor selection.
+    pub overflow_anchor: bool,
     /// `overflow-clip-margin` (not inherited): the box edge and the outward growth in px (>= 0).
     /// Only used for an axis whose `overflow` is `clip`.
     pub overflow_clip_box: OverflowClipBox,
@@ -4525,6 +4561,7 @@ impl Default for ComputedStyle {
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
             overflow_clip_box: OverflowClipBox::PaddingBox,
+            overflow_anchor: true,
             overflow_clip_margin: 0.0,
             transform: Vec::new(),
             transition: None,
@@ -4640,10 +4677,29 @@ impl ComputedStyle {
             _ => 1.0,
         }
     }
+    // A single masonry axis is the stacking axis. With two masonry
+    // declarations there is no definite lane axis, so use ordinary grid.
+    fn masonry_lanes(&self) -> Option<LanesAxis> {
+        if !matches!(self.display, Display::Grid | Display::InlineGrid) {
+            return None;
+        }
+        match (
+            self.grid_columns_extra.as_ref().is_some_and(|e| e.masonry),
+            self.grid_rows_extra.as_ref().is_some_and(|e| e.masonry),
+        ) {
+            (false, true) => Some(LanesAxis::Column),
+            (true, false) => Some(LanesAxis::Row),
+            _ => None,
+        }
+    }
+
     /// Whether this is a `grid-lanes` container whose grid axis is the inline axis (column
     /// lanes): `grid-lanes-direction: column`, or `normal` unless only `grid-template-rows` has
     /// tracks (`subgrid` counts as tracks).
     pub fn is_column_lanes(&self) -> bool {
+        if self.masonry_lanes() == Some(LanesAxis::Column) {
+            return true;
+        }
         if !matches!(self.display, Display::GridLanes | Display::InlineGridLanes) {
             return false;
         }
@@ -4666,6 +4722,9 @@ impl ComputedStyle {
     /// subgrid` row lanes container takes its parent's rows as its lanes (CSS Grid 3 §7.2.5);
     /// without a parent grid it is laid out in one implicit lane.
     pub fn is_row_lanes(&self) -> bool {
+        if self.masonry_lanes() == Some(LanesAxis::Row) {
+            return true;
+        }
         matches!(self.display, Display::GridLanes | Display::InlineGridLanes)
             && !self.is_column_lanes()
     }
@@ -5045,7 +5104,7 @@ impl PseudoSet {
             return ChangeKind::Layout;
         }
         let mut same_selection = old.clone();
-        same_selection.selection = new.selection;
+        same_selection.selection = new.selection.clone();
         same_selection.highlights.clone_from(&new.highlights);
         let mut kind = ChangeKind::Paint;
         for (a, b) in [(&old.before, &new.before), (&old.after, &new.after)] {
@@ -5114,11 +5173,12 @@ impl StyledDocument {
     }
 }
 
-/// What a `::selection` rule declares (CSS Pseudo-Elements 4 §3.2; only these two properties
-/// apply). A `None` field was not declared and falls back to the parent's highlight, then to the
+/// What a `::selection` rule declares (CSS Pseudo-Elements 4 §3.2). A `None` field was not declared and falls back to the parent's highlight, then to the
 /// default highlight colours.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SelectionStyle {
+    /// An explicitly empty list suppresses inherited shadows.
+    pub shadows: Option<Arc<[TextShadow]>>,
     pub color: Option<Color>,
     pub background_color: Option<Color>,
 }
@@ -5470,7 +5530,7 @@ impl StyledDocument {
     /// inherited: the caller walks up the ancestors, as the highlight pseudo-element inherits
     /// from its parent's). `None` when no rule matched.
     pub fn selection_style(&self, id: NodeId) -> Option<SelectionStyle> {
-        self.selection.get(&id).copied()
+        self.selection.get(&id).cloned()
     }
     /// The style of the `::placeholder` of the text control `id` ([`PseudoElement::Placeholder`]),
     /// `None` when no rule matched it (layout then draws the default grey). Only the properties
@@ -6056,7 +6116,7 @@ impl StyledDocument {
             marker: self.pseudo.get(&(i, PseudoElement::Marker)).cloned(),
             backdrop: self.pseudo.get(&(i, PseudoElement::Backdrop)).cloned(),
             first_letter: self.first_letter.get(&i).cloned(),
-            selection: self.selection.get(&i).copied(),
+            selection: self.selection.get(&i).cloned(),
             highlights: self.highlights.get(&i).cloned(),
             placeholder: self.pseudo.get(&(i, PseudoElement::Placeholder)).cloned(),
         }

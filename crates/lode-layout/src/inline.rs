@@ -3379,7 +3379,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
         if self.lines.is_empty()
             && !self.probe
             && let Some(fl) = self.first_line
-            && !fl.style.background_color.is_transparent()
+            && (!fl.style.background_color.is_transparent()
+                || !fl.style.background_image.is_empty())
             && pen > first_pen
         {
             let f = vertical_metrics(self.text, &fl.style);
@@ -3396,7 +3397,12 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     },
                     border: EdgeSizes::default(),
                     background_color: fl.style.background_color,
-                    gradients: None,
+                    gradients: (!fl.style.background_image.is_empty()).then(|| {
+                        (
+                            lode_css::SharedStyle::new(fl.style.clone()),
+                            EdgeSizes::default(),
+                        )
+                    }),
                     border_color: fl.style.border_color,
                     border_style: fl.style.border_style,
                     opacity: 1.0,

@@ -781,3 +781,17 @@ fn user_select_all_keyboard_can_extend_and_shrink_by_unit() {
     caret(&mut v, Key::ArrowRight, true, false);
     assert!(!v.has_selection());
 }
+
+#[test]
+fn selection_inherits_and_can_cancel_text_shadows() {
+    for (override_rule, visible) in [("", true), ("p::selection{text-shadow:none}", false)] {
+        let html = format!(
+            "{BASE}<style>div::selection{{text-shadow:2px 6px 0 red;background:white}}{override_rule}</style><div><p>hello</p></div>"
+        );
+        let mut v = view(&html);
+        let red = |r, g, b| r > 200 && g < 70 && b < 70;
+        assert_eq!(count(&mut v, red), 0);
+        v.select_all();
+        assert_eq!(count(&mut v, red) > 8, visible);
+    }
+}

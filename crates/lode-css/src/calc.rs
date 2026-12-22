@@ -26,6 +26,15 @@
 //! `sign()` of a length is only accepted when the argument is a single unit (its sign is then
 //! known); NaN and infinite numbers survive until a value is used.
 //!
+//! The exponential functions (CSS Values 4 §10.5): `pow()`, `sqrt()`, `log()` (one or two
+//! arguments) and `exp()` take numbers only and fold while parsing, with infectious NaN and
+//! the spec's infinity rules. `hypot()` takes numbers or length-percentages (mixed types are
+//! invalid). Collinear non-negative length combinations fold while parsing; otherwise the
+//! value is kept as one extra term `value + k * hypot(args...)` ([`SHypot`]), evaluated after
+//! relative units resolve at computed-value time and against the percentage basis at layout.
+//! Bounded or `round()`-like terms cannot be `hypot()` arguments, and at most one extra term
+//! fits in a sum.
+//!
 //! Limits: nesting deeper than [`MAX_DEPTH`] or more than [`MAX_TERMS`] operands is invalid.
 //! Division by zero is invalid. All arithmetic is finite: coefficients saturate at ±[`BIG`].
 
@@ -150,6 +159,9 @@ pub(crate) struct SCalc {
     pub hi: Vec<Lin>,
     /// An extra term `k * op(a, b)` added to `value` (before the bounds apply).
     pub nl: Option<Box<SNl>>,
+    /// An extra term `k * hypot(args...)` added to `value` (before the bounds apply).
+    /// Only one of `nl` and `hypot` is present.
+    pub hypot: Option<Box<SHypot>>,
 }
 
 /// `k * op(a, b)`: a `round()`, `mod()`, `rem()` or `abs()` (then `b` is unused).
@@ -161,6 +173,13 @@ pub(crate) struct SNl {
     pub b: Lin,
 }
 
+/// `k * hypot(args...)`: the Euclidean norm of length-percentages (CSS Values 4 §10.5).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SHypot {
+    pub k: f64,
+    pub args: Vec<Lin>,
+}
+
 impl SCalc {
     pub(crate) fn plain(value: Lin) -> SCalc {
         SCalc {
@@ -168,10 +187,11 @@ impl SCalc {
             lo: Vec::new(),
             hi: Vec::new(),
             nl: None,
+            hypot: None,
         }
     }
     pub(crate) fn is_plain(&self) -> bool {
-        self.lo.is_empty() && self.hi.is_empty() && self.nl.is_none()
+        self.lo.is_empty() && self.hi.is_empty() && self.nl.is_none() && self.hypot.is_none()
     }
     fn map(&self, f: impl Fn(Lin) -> Lin) -> SCalc {
         SCalc {
@@ -179,6 +199,7 @@ impl SCalc {
             lo: self.lo.iter().map(|l| f(*l)).collect(),
             hi: self.hi.iter().map(|l| f(*l)).collect(),
             nl: self.nl.clone(),
+            hypot: self.hypot.clone(),
         }
     }
     fn neg(&self) -> SCalc {
@@ -192,6 +213,12 @@ impl SCalc {
                     ..*n
                 })
             }),
+            hypot: self.hypot.as_ref().map(|h| {
+                Box::new(SHypot {
+                    k: sane(-h.k),
+                    args: h.args.clone(),
+                })
+            }),
         }
     }
     fn scale(&self, k: f64) -> SCalc {
@@ -203,6 +230,9 @@ impl SCalc {
             let mut s = self.map(|l| l.scale(k));
             if let Some(n) = &mut s.nl {
                 n.k = sane(n.k * k);
+            }
+            if let Some(h) = &mut s.hypot {
+                h.k = sane(h.k * k);
             }
             s
         }
@@ -254,6 +284,10 @@ impl SCalc {
         self.nl
             .as_ref()
             .is_some_and(|n| n.a.has_pct() || n.b.has_pct())
+            || self
+                .hypot
+                .as_ref()
+                .is_some_and(|h| h.args.iter().any(Lin::has_pct))
             || self.value.has_pct()
             || self.lo.iter().any(Lin::has_pct)
             || self.hi.iter().any(Lin::has_pct)
@@ -268,6 +302,10 @@ impl SCalc {
                 .nl
                 .as_ref()
                 .is_some_and(|n| n.a.sz != 0.0 || n.b.sz != 0.0)
+            || self
+                .hypot
+                .as_ref()
+                .is_some_and(|h| h.args.iter().any(|l| l.sz != 0.0))
     }
 
     /// Whether this expression is exactly the `size` keyword (coefficient 1, no other term).
@@ -275,6 +313,7 @@ impl SCalc {
         self.lo.is_empty()
             && self.hi.is_empty()
             && self.nl.is_none()
+            && self.hypot.is_none()
             && self.value.sz == 1.0
             && self.value.pct_seen == 0.0
             && self
@@ -301,6 +340,13 @@ impl SCalc {
             let a = at(&n.a)?;
             let b = at(&n.b)?;
             let r = eval_nl(n.op, a, b) * n.k;
+            v += if r.is_nan() { 0.0 } else { r };
+        }
+        if let Some(h) = &self.hypot
+            && h.k != 0.0
+        {
+            let args: Vec<f64> = h.args.iter().map(at).collect::<Option<_>>()?;
+            let r = hypot_f64(&args) * h.k;
             v += if r.is_nan() { 0.0 } else { r };
         }
         for h in &self.hi {
@@ -486,6 +532,7 @@ fn clamp_fn(args: Vec<CalcValue>) -> Option<CalcValue> {
                 lo: vec![lo.value],
                 hi: vec![hi.value],
                 nl: None,
+                hypot: None,
             }))
         }
         _ => None,
@@ -566,6 +613,261 @@ pub(crate) fn eval_nl(op: NlOp, a: f64, b: f64) -> f64 {
     }
 }
 
+/// `sqrt(sum(a_i^2))` for css-values-4 section 10.5: NaN is infectious, any infinity gives
+/// +infinity, and the sum is scaled to avoid overflow.
+pub(crate) fn hypot_f64(args: &[f64]) -> f64 {
+    if args.iter().any(|a| a.is_nan()) {
+        return f64::NAN;
+    }
+    if args.iter().any(|a| a.is_infinite()) {
+        return f64::INFINITY;
+    }
+    let max = args.iter().fold(0.0f64, |m, a| m.max(a.abs()));
+    if max == 0.0 {
+        return 0.0;
+    }
+    let sum: f64 = args
+        .iter()
+        .map(|a| {
+            let q = a / max;
+            q * q
+        })
+        .sum();
+    max * sum.sqrt()
+}
+
+/// `pow(A, B)` for css-values-4 section 10.5: NaN is infectious, and `±1` to an infinite
+/// power is NaN.
+fn css_pow(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        return f64::NAN;
+    }
+    if b == 0.0 {
+        return 1.0;
+    }
+    if b.is_infinite() {
+        if a.abs() == 1.0 {
+            return f64::NAN;
+        }
+        if a == 0.0 || a.is_infinite() {
+            return if b > 0.0 {
+                if a == 0.0 { 0.0 } else { f64::INFINITY }
+            } else if a == 0.0 {
+                f64::INFINITY
+            } else {
+                0.0
+            };
+        }
+        return if a.abs() < 1.0 {
+            if b > 0.0 { 0.0 } else { f64::INFINITY }
+        } else if b > 0.0 {
+            f64::INFINITY
+        } else {
+            0.0
+        };
+    }
+    a.powf(b)
+}
+
+/// `sqrt(A)` for css-values-4 section 10.5.
+fn css_sqrt(a: f64) -> f64 {
+    if a.is_nan() { f64::NAN } else { a.sqrt() }
+}
+
+/// `log(A, B)` (natural log when `b` is `None`) for css-values-4 section 10.5.
+fn css_log(a: f64, b: Option<f64>) -> f64 {
+    if a.is_nan() || b.is_some_and(f64::is_nan) {
+        return f64::NAN;
+    }
+    if let Some(base) = b {
+        if base <= 0.0 || base == 1.0 {
+            return f64::NAN;
+        }
+        if a < 0.0 {
+            return f64::NAN;
+        }
+        // log(A, B) = log(A) / log(B): the sign of the infinity flips for 0 < B < 1.
+        if a == 0.0 {
+            return if base > 1.0 {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            };
+        }
+        if a == 1.0 {
+            return 0.0;
+        }
+        if a.is_infinite() {
+            return if base > 1.0 {
+                f64::INFINITY
+            } else {
+                f64::NEG_INFINITY
+            };
+        }
+        return a.ln() / base.ln();
+    }
+    if a < 0.0 {
+        return f64::NAN;
+    }
+    if a == 0.0 {
+        return f64::NEG_INFINITY;
+    }
+    if a == 1.0 {
+        return 0.0;
+    }
+    if a.is_infinite() {
+        return f64::INFINITY;
+    }
+    a.ln()
+}
+
+/// `exp(A)` for css-values-4 section 10.5.
+fn css_exp(a: f64) -> f64 {
+    if a.is_nan() { f64::NAN } else { a.exp() }
+}
+
+fn number_arg(v: CalcValue) -> Option<f64> {
+    match v {
+        CalcValue::Number(n) => Some(n),
+        CalcValue::Dim(_) | CalcValue::Angle(_) => None,
+    }
+}
+
+/// `pow()`, `sqrt()`, `log()` and `exp()`: numbers only, folded at parse time.
+fn exp_function(name: &str, args: Vec<CalcValue>) -> Option<CalcValue> {
+    match name {
+        "pow" if args.len() == 2 => {
+            let [a, b] = <[CalcValue; 2]>::try_from(args).ok()?;
+            Some(CalcValue::Number(css_pow(number_arg(a)?, number_arg(b)?)))
+        }
+        "sqrt" if args.len() == 1 => Some(CalcValue::Number(css_sqrt(number_arg(
+            args.into_iter().next()?,
+        )?))),
+        "exp" if args.len() == 1 => Some(CalcValue::Number(css_exp(number_arg(
+            args.into_iter().next()?,
+        )?))),
+        "log" if args.len() == 1 => Some(CalcValue::Number(css_log(
+            number_arg(args.into_iter().next()?)?,
+            None,
+        ))),
+        "log" if args.len() == 2 => {
+            let [a, b] = <[CalcValue; 2]>::try_from(args).ok()?;
+            Some(CalcValue::Number(css_log(
+                number_arg(a)?,
+                Some(number_arg(b)?),
+            )))
+        }
+        _ => None,
+    }
+}
+
+/// Folds `hypot()` of linear combinations when they are all scalar multiples of one
+/// non-negative unit-space vector (including all zero). Returns `None` when the arguments are
+/// not collinear; the caller then keeps the term for unit resolution at computed-value time.
+///
+/// Deliberate deviation: collinearity uses a relative tolerance of 1e-9 times the largest
+/// coefficient, so nearly (but not exactly) collinear arguments fold into one scaled vector.
+fn fold_hypot(lins: &[Lin]) -> Option<Lin> {
+    let vector = |l: &Lin| -> [f64; 17] {
+        let c = l.coefs();
+        std::array::from_fn(|i| c[i])
+    };
+    let saw_pct = lins.iter().any(Lin::has_pct);
+    let mut dir: Option<[f64; 17]> = None;
+    for l in lins {
+        let v = vector(l);
+        if v.iter().all(|&x| x == 0.0) {
+            continue;
+        }
+        if v.iter().all(|&x| x >= 0.0) {
+            dir = Some(v);
+            break;
+        }
+        if v.iter().all(|&x| x <= 0.0) {
+            dir = Some(std::array::from_fn(|i| -v[i]));
+            break;
+        }
+        return None;
+    }
+    let Some(u) = dir else {
+        let mut out = Lin::default();
+        if saw_pct {
+            out.pct_seen = f64::MIN_POSITIVE;
+        }
+        return Some(out);
+    };
+    let pivot = (0..17).max_by(|&i, &j| u[i].abs().total_cmp(&u[j].abs()))?;
+    let mut scale = 0.0f64;
+    for l in lins {
+        for c in vector(l) {
+            scale = scale.max(c.abs());
+        }
+    }
+    let eps = 1e-9 * scale;
+    let mut ks = Vec::with_capacity(lins.len());
+    for l in lins {
+        let v = vector(l);
+        let k = v[pivot] / u[pivot];
+        if !k.is_finite() {
+            return None;
+        }
+        for i in 0..17 {
+            let rhs = k * u[i];
+            if (v[i] - rhs).abs() > eps * (1.0 + rhs.abs()) {
+                return None;
+            }
+        }
+        ks.push(k);
+    }
+    let mag = hypot_f64(&ks);
+    if !mag.is_finite() {
+        return None;
+    }
+    let mut coefs = [0.0f64; 18];
+    coefs[..17].copy_from_slice(&u);
+    let mut out = Lin::from_coefs(coefs).scale(mag);
+    if saw_pct {
+        out.pct_seen = out.pct_seen.max(out.pct.abs()).max(f64::MIN_POSITIVE);
+    }
+    Some(out)
+}
+
+/// `hypot(A, ...)` for css-values-4 section 10.5: multiplying numbers folds, and
+/// length-percentages fold at parse time when collinear, otherwise they become one
+/// [`SHypot`] term.
+fn hypot_function(args: Vec<CalcValue>) -> Option<CalcValue> {
+    if args.is_empty() {
+        return None;
+    }
+    if args.iter().all(|a| matches!(a, CalcValue::Number(_))) {
+        let mut nums = Vec::with_capacity(args.len());
+        for a in args {
+            match a {
+                CalcValue::Number(n) => nums.push(n),
+                CalcValue::Dim(_) | CalcValue::Angle(_) => return None,
+            }
+        }
+        return Some(CalcValue::Number(hypot_f64(&nums)));
+    }
+    let mut lins = Vec::with_capacity(args.len());
+    for a in args {
+        match a {
+            CalcValue::Dim(c) if c.is_plain() => lins.push(c.value),
+            _ => return None,
+        }
+    }
+    if let Some(lin) = fold_hypot(&lins) {
+        return Some(CalcValue::Dim(SCalc::plain(lin)));
+    }
+    Some(CalcValue::Dim(SCalc {
+        value: Lin::default(),
+        lo: Vec::new(),
+        hi: Vec::new(),
+        nl: None,
+        hypot: Some(Box::new(SHypot { k: 1.0, args: lins })),
+    }))
+}
+
 fn only_px(l: &Lin) -> bool {
     let mut c = l.coefs();
     c[0] = 0.0;
@@ -604,11 +906,6 @@ fn two_args(op: NlOp, a: CalcValue, b: CalcValue) -> Option<CalcValue> {
 fn scientific(name: &str, args: &[CalcValue]) -> Option<CalcValue> {
     use CalcValue::{Angle, Dim, Number};
     Some(match (name, args) {
-        ("sqrt", [Number(x)]) => Number(x.sqrt()),
-        ("exp", [Number(x)]) => Number(x.exp()),
-        ("pow", [Number(x), Number(y)]) => Number(x.powf(*y)),
-        ("log", [Number(x)]) => Number(x.ln()),
-        ("log", [Number(x), Number(b)]) => Number(x.log(*b)),
         ("sin" | "cos" | "tan", [Number(x) | Angle(x)]) => {
             let rad = if matches!(args[0], Angle(_)) {
                 x.to_radians()
@@ -875,9 +1172,15 @@ impl Parser<'_> {
                     "max" => min_max(false, args),
                     "clamp" => clamp_fn(args),
                     "round" | "mod" | "rem" | "abs" | "sign" => nl_function(&name, strategy, args),
+                    "pow" | "sqrt" | "log" | "exp" => exp_function(&name, args),
+                    "hypot" if args.iter().any(|a| matches!(a, CalcValue::Angle(_))) => {
+                        scientific(&name, &args)
+                    }
+                    "hypot" => hypot_function(args),
                     "progress" => progress_fn(args),
-                    "sqrt" | "pow" | "exp" | "log" | "hypot" | "sin" | "cos" | "tan" | "asin"
-                    | "acos" | "atan" | "atan2" => scientific(&name, &args),
+                    "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2" => {
+                        scientific(&name, &args)
+                    }
                     _ => None,
                 }
             }
@@ -953,10 +1256,17 @@ pub(crate) fn substitute_size(c: &SCalc, basis: &Lin) -> Option<SCalc> {
             b: sub(&n.b),
         })
     });
+    let hypot = c.hypot.as_ref().map(|h| {
+        Box::new(SHypot {
+            k: h.k,
+            args: map_list(&h.args),
+        })
+    });
     Some(SCalc {
         value: sub(&c.value),
         lo: map_list(&c.lo),
         hi: map_list(&c.hi),
         nl,
+        hypot,
     })
 }
