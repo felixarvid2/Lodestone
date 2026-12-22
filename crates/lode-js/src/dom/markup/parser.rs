@@ -115,7 +115,7 @@ pub(super) fn create_document(
     registry.borrow_mut().retain(|d| d.strong_count() != 0);
     if registry.borrow().len() >= MAX_PARSED_DOCUMENTS {
         // Documents the page dropped live until a collection.
-        boa_gc::force_collect();
+        ctx.collect_garbage();
         registry.borrow_mut().retain(|d| d.strong_count() != 0);
     }
     if registry.borrow().len() >= MAX_PARSED_DOCUMENTS {

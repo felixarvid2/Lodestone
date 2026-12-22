@@ -19,7 +19,7 @@ revised by adding a new entry that supersedes it; old entries are kept.
 | D8 | cargo-deny bans on browser engine and WebView crates | Accepted |
 | D9 | Dependency policy | Accepted |
 | D10 | Networking in `lode-net`: ureq 3, rustls with ring, platform verifier | Accepted (supersedes the net part of D6) |
-| D11 | JavaScript engine: Boa, behind engine-neutral bindings | Accepted (supersedes the js part of D6) |
+| D11 | JavaScript engine: Boa, behind engine-neutral bindings | Superseded by D21 |
 | D12 | Process model: single process first, built for a sandboxed renderer | Accepted |
 | D13 | GPU rendering with wgpu, tiny-skia kept as reference | Accepted (extends D4) |
 | D14 | Ferrite integration as an opt-in engine, timed by the lead | Accepted |
@@ -28,6 +28,8 @@ revised by adding a new entry that supersedes it; old entries are kept.
 | D17 | JavaScript bindings: hand-written over Boa's builders, with a small helper layer | Accepted |
 | D18 | One script context per frame document | Accepted |
 | D19 | Ferrite gets Lodestone first as a separate alpha download | Accepted (narrows D14 for now) |
+| D20 | A patched copy of Boa | Superseded by D21 |
+| D21 | Our own JavaScript engine, JavaScript-lodestone | Accepted (supersedes D11 and D20) |
 
 ## D1: Separate repository, no Ferrite dependency
 
@@ -515,3 +517,45 @@ at the JS-2 gate.
 packages again and reapplying what is left. Security fixes in Boa have to be taken in by hand,
 and `cargo deny` does not match advisories against path crates: whoever updates dependencies
 checks these three.
+
+## D21: Our own JavaScript engine
+
+Date: 2026-12-22
+
+**Context.** Boa costs more than half of the CPU time on the live sites (D20), and its patches only
+remove the worst cases. [JavaScript-lodestone](https://github.com/felixarvid2/JavaScript-lodestone)
+is a fork of quickjs-oxide, MIT-licensed and written in safe Rust without code from any browser
+engine, so D8 holds. The owner decided to switch.
+
+**Decision.** `lode-js` runs on that engine through its `lodestone/boa`, crates with the names and
+the API of `boa_engine` and `boa_gc`, used through `[patch.crates-io]`. The bindings keep their
+code. The engine is a Git submodule in `third_party/javascript-lodestone`, pinned to a commit:
+`deny.toml` forbids Git sources, and the engine is developed and reviewed in its own repository. An
+update is a new pin, checked by this repository's CI.
+
+**Measured** here on the day of the switch, both engines against the same sites:
+
+| | Boa with patches | JavaScript-lodestone |
+|---|---:|---:|
+| Test262, passes of 103,968 | 83,911 | 86,868 |
+| Test262, crashes of the host | 27 | 0 |
+| 50 live sites, CPU time of a run | 190 s | 123 s |
+| 50 live sites, loads that finish with a nonblank view | 40 | 42 |
+
+The archived 100 pages, their interactions and the test suites pass as before. Scripts that Boa
+could not stop now end at the deadline: long native calls, catastrophic regular expressions and
+allocation loops; `s += s` throws a `RangeError` instead of aborting the process.
+
+**Known losses.** A regular expression with more than 254 capture groups is a syntax error, and
+with it the script that has it: Discord's sign-in page stays blank until the engine allows more.
+
+**Alternatives.** Stay with Boa: slower everywhere, and its patches are ours to carry. An engine
+from scratch: months for the same result. LibJS: code from another browser engine, which the README
+rules out.
+
+**Consequences.** We own an engine of about 130,000 lines, and take upstream's fixes one by one. A
+clone needs `git submodule update --init`, and so does Ferrite's build when its pin moves past this
+change. The engine's own gate for the switch has parts left (two
+Octane figures under four times Boa's, the engine's own share of the time on live sites). The unused
+copy in `third_party/boa` goes two weeks after the switch, on 2027-01-05, so that a return is one
+change of `Cargo.toml` and a revert of the port.

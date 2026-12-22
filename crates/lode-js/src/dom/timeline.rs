@@ -318,7 +318,7 @@ pub(super) fn install(
         return Ok(());
     };
     let detached = mark.0.clone();
-    p.set_prototype(Some(event_target.clone()));
+    p.set_prototype_of(Some(event_target.clone()), ctx)?;
     ctx.insert_data(Timeline::default());
     let original = lazy::capture(
         ctx,

@@ -46,7 +46,9 @@ pub(super) static PERIPHERALS: Binding = Binding {
 pub(super) fn install(ctx: &mut Context, lazy: &Lazy, p: &Protos) -> JsResult<()> {
     let g = ctx.global_object();
     let t = &p.extra_html["track"];
-    let m = p.extra_html["video"].prototype().ok_or_else(illegal)?;
+    let m = p.extra_html["video"]
+        .get_prototype_of(ctx)?
+        .ok_or_else(illegal)?;
     let captured = super::lazy::capture(
         ctx,
         r#"(function(){

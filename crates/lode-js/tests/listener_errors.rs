@@ -120,13 +120,12 @@ fn a_same_origin_listener_reports_the_details_and_the_thrown_value() {
         l.js_mut()
             .dispatch_event(HostTarget::Window, &HostEvent::new("later", false, false))
             .unwrap();
-        // Boa appends where the error was created to the message; the position is the throw's.
         let got = log(&mut l);
         let (event, onerror) = got.split_once('|').expect("two entries");
         let fields: Vec<&str> = event.split(',').collect();
         assert!(fields[0].starts_with("event:Error: detail"), "{got}");
         assert_eq!(fields[1], "https://a.test/code.js", "{got}");
-        assert_eq!(fields[2..], ["1", "50", "same"], "{got}");
+        assert_eq!(fields[2..], ["1", "59", "same"], "{got}");
         assert!(onerror.starts_with("onerror:Error: detail"), "{got}");
         assert!(onerror.ends_with(",https://a.test/code.js,same"), "{got}");
         // A muted dispatcher does not mute a same-origin listener either: the listener's own
@@ -187,7 +186,7 @@ fn a_throwing_error_handler_does_not_recurse_and_later_listeners_run() {
             .dispatch_event(HostTarget::Node(btn), &HostEvent::new("click", true, true))
             .unwrap();
         assert!(ok);
-        let got = log(&mut l).replace(" (unknown at :1:19)", "");
+        let got = log(&mut l);
         assert_eq!(got, "1|err:Error: first|2|3|err:Error: third|4");
         assert_eq!(l.js_mut().eval("calls").unwrap(), Value::Number(4.0));
         // Each listener error is reported once; the handlers' own errors only to the host.
@@ -364,7 +363,7 @@ fn reactions_of_a_muted_task_stay_muted_and_page_reactions_report_in_full() {
         assert_eq!(
             log(&mut l),
             "event:Script error.,,0,0,null|\
-             event:Error: own (https://a.test/page:1:61),https://a.test/page,1,79,other"
+             event:Error: own,https://a.test/page,1,88,other"
         );
         let r = l.js_mut().take_event_reports();
         assert_eq!(r.errors.len(), 2, "{r:?}");

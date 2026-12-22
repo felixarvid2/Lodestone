@@ -67,7 +67,7 @@ pub(super) fn install(
     let global = ctx.global_object();
     let image = &p.extra_html["img"];
     let video = &p.extra_html["video"];
-    let media = &video.prototype().ok_or_else(illegal)?;
+    let media = &video.get_prototype_of(ctx)?.ok_or_else(illegal)?;
     let source = &p.extra_html["source"];
     let track = &p.extra_html["track"];
     let ops = lazy::capture(ctx, include_str!("resource_capture.js"))?;

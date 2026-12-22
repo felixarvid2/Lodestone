@@ -1,4 +1,5 @@
-//! The JavaScript evaluation gate of decision D11: a bounded Boa context.
+//! A bounded JavaScript context on Lodestone's own engine (D21), reached through its copy of
+//! Boa's API (`boa_engine`, in `third_party/javascript-lodestone/lodestone/boa`).
 //!
 //! This crate is the **evaluation gate plus groundwork** for script support. `lodestone` uses it
 //! behind its opt-in `EngineConfig::scripting` flag (decision D16: inline classic scripts, a
@@ -17,51 +18,37 @@
 //! | Limit | Stops | Does not stop |
 //! |---|---|---|
 //! | [`Limits::max_source_bytes`] | oversized source, before parsing | |
-//! | [`Limits::max_nesting`], [`Limits::max_operator_run`] | source that nests brackets or prefix operators far enough to overflow Boa's recursive parser (an abort, not an error), checked lexically before parsing | other recursive constructs (`a?b:a?b:...`, `a=a=...`, `new new ...`), see [`check_nesting`] |
-//! | [`Limits::loop_iteration_limit`] | `while(true){}`, `for(;;){}` and every other bytecode loop, counted per call frame | loops that run inside one native call (see below) |
-//! | [`Limits::recursion_limit`] | unbounded JS recursion | |
-//! | [`Limits::native_recursion_limit`] | recursion through native calls, before it overflows the native stack (an abort) | |
-//! | [`Limits::stack_size_limit`] | a JS value stack that grows without recursing (huge argument lists, spread) | |
-//! | [`Limits::deadline`] | any run of bytecode in the script's own frames, checked every [`Limits::budget`] "clock cycles" | a native call that does not return (below) |
+//! | [`Limits::max_nesting`], [`Limits::max_operator_run`] | source that nests brackets or prefix operators too deeply, checked lexically before parsing | other recursive constructs (`a?b:a?b:...`): the parser throws a `SyntaxError` for those |
+//! | [`Limits::loop_iteration_limit`] | `while(true){}`, `for(;;){}` and every other bytecode loop, counted for all loops and calls together in steps of 1,000 | |
+//! | [`Limits::recursion_limit`], [`Limits::native_recursion_limit`], [`Limits::stack_size_limit`] | nothing: the engine keeps them but has bounds of its own, and throws a `RangeError` that a page can catch | |
+//! | [`Limits::deadline`] | any script, long native calls (`sort`, `fill`, regular expressions) included; no `catch` or `finally` sees it | |
 //!
-//! The deadline works through Boa's `evaluate_async_with_budget`: the evaluation yields to this
-//! crate's poll loop every `budget` cycles, and the loop drops the future when the wall clock is
-//! past the deadline. This is cooperative, not preemptive.
+//! **Not stopped:** memory. A string stops at 2^29 - 1 units with a `RangeError`, but the engine's
+//! heap cap is not set, so a script can take what it can allocate within its deadline. An
+//! address-space limit or a sandboxed process is the only guard.
 //!
-//! **Not stopped:**
-//! - A single long native call: `new Array(2**32 - 1).fill(0)`, `'a'.repeat(2**29)`,
-//!   `Array.prototype.sort` over a huge array, a catastrophic regular expression, and any callback
-//!   a native function runs on the script's behalf (`[].map(f)`, `JSON.parse` revivers, getters):
-//!   those run on Boa's synchronous path, which neither yields nor counts loop iterations in the
-//!   caller's frame. Only the process (a sandboxed renderer, phase 12 of D12) can stop them.
-//! - Memory: Boa 0.22 has no heap limit and no string-length cap. `s += s` in a loop asks the
-//!   allocator for gigabytes and the Rust allocation-failure handler **aborts the process**; the
-//!   loop limit only helps by bounding the number of doublings. An address-space limit or a
-//!   sandboxed process is the only guard. Measurements: `docs/design/JS_GATE.md`.
-//! - The deadline never fires before the script yields once, so a deadline shorter than one slice
-//!   is only as precise as `budget`.
-//!
-//! After an [`JsError::DeadlineExceeded`] the context is **poisoned**: the abandoned evaluation left
-//! its call frames on Boa's VM stack, so every later call returns [`JsError::Poisoned`] and the
-//! caller must drop the context. All other errors leave the context usable.
+//! After an [`JsError::DeadlineExceeded`] the context is **poisoned**: the script stopped anywhere,
+//! so every later call returns [`JsError::Poisoned`] and the caller must drop the context. All
+//! other errors leave the context usable.
 
-mod base_frame;
 pub mod console;
 pub mod dom;
 pub mod event_loop;
-mod global_names;
 pub mod modules;
 mod origin;
 mod sort;
+#[cfg(feature = "test-panic")]
+#[doc(hidden)]
+pub mod test_panic;
+
+/// The scripts in this crate as build.rs compiled them.
+static IMAGES: &[boa_engine::images::Image] = include!(concat!(env!("OUT_DIR"), "/images.rs"));
 
 pub use console::ConsoleLevel;
 pub use dom::cssom::{Geometry, LayoutError, LayoutHost, LayoutSlot, Pseudo};
 pub use event_loop::{EventLoop, LoopLimits, QueueError, TaskReport, TaskSource};
 
-use std::future::Future;
-use std::pin::pin;
 use std::rc::Rc;
-use std::task::{Context as TaskContext, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use boa_engine::builtins::promise::PromiseState;
@@ -83,18 +70,18 @@ pub struct Limits {
     /// Longest run of prefix-operator characters (`! ~ + -`, whitespace ignored) accepted.
     /// Default 128.
     pub max_operator_run: usize,
-    /// Loop iterations allowed per call frame. Default 1,000,000.
+    /// Loop iterations and calls allowed per task, counted roughly. Default: any number, within
+    /// the deadline.
     pub loop_iteration_limit: u64,
-    /// Nested JS calls allowed. They live on the heap. Default 8192, near what browsers allow.
+    /// Nested JS calls allowed. Kept for the API: the engine has a bound of its own.
     pub recursion_limit: usize,
-    /// Nested calls from native code into JS allowed (callbacks of `forEach` and `replace`,
-    /// getters, generators, `eval`): these use the native stack. Default 256.
+    /// Nested calls from native code into JS. Kept for the API, like the one above.
     pub native_recursion_limit: usize,
-    /// Boa VM value-stack size, in values (8 bytes each). Default 262,144.
+    /// VM value-stack size, in values. Kept for the API, like the two above.
     pub stack_size_limit: usize,
     /// Wall-clock budget of one [`JsContext::eval`], or `None`. Default 1 s.
     pub deadline: Option<Duration>,
-    /// Bytecode "clock cycles" between two deadline checks. Default 256 (Boa's own default).
+    /// Not used by the engine, which decides itself how often it checks the deadline.
     pub budget: u32,
 }
 
@@ -104,7 +91,7 @@ impl Default for Limits {
             max_source_bytes: 1 << 20,
             max_nesting: 128,
             max_operator_run: 128,
-            loop_iteration_limit: 1_000_000,
+            loop_iteration_limit: u64::MAX,
             recursion_limit: 8192,
             native_recursion_limit: 256,
             stack_size_limit: 256 * 1024,
@@ -185,7 +172,7 @@ pub enum Value {
 /// A Boa context with [`Limits`]. One realm; no host objects until [`JsContext::attach_document`]
 /// or an [`EventLoop`] adds some; no I/O.
 pub struct JsContext {
-    pub(crate) ctx: Context,
+    pub(crate) ctx: Context<'static>,
     limits: Limits,
     poisoned: bool,
     /// The original throw is retained for one evaluation so ErrorEvent.error
@@ -205,9 +192,6 @@ pub struct JsContext {
     pub(crate) dom: Option<Rc<dom::Shared>>,
     /// The module loader (see the `modules` module); shared with Boa.
     modules: Rc<modules::WebModuleLoader>,
-    /// The frame every evaluation runs on, so an uncaught throw cannot leave values on Boa's
-    /// stack (see the `base_frame` module).
-    base: base_frame::BaseFrame,
 }
 
 /// Characters of padding a context puts in front of all its scripts together to move them to
@@ -265,6 +249,7 @@ impl JsContext {
     /// kinds get [`modules::WebModuleLoader`], which only loads sources the host fetched and,
     /// without a resolver from the host, refuses every import.
     fn builder(modules: &Rc<modules::WebModuleLoader>) -> ContextBuilder {
+        boa_engine::images::install(IMAGES);
         ContextBuilder::new().module_loader(modules.clone())
     }
 
@@ -283,26 +268,21 @@ impl JsContext {
     }
 
     fn with_context(
-        mut ctx: Context,
+        mut ctx: Context<'static>,
         limits: Limits,
         micro: Option<Rc<event_loop::Microtasks>>,
         modules: Rc<modules::WebModuleLoader>,
     ) -> Self {
-        base_frame::filter_stack(&mut ctx).expect("the stack getter installs on a fresh context");
         dom::web::install(&mut ctx).expect("installing the web globals on a fresh context");
         origin::install(&mut ctx);
-        global_names::install(&mut ctx);
         sort::install(&mut ctx).expect("the sort methods install on a fresh context");
-        let base = base_frame::BaseFrame::install(&mut ctx).expect("the base frame installs");
+        #[cfg(feature = "test-panic")]
+        test_panic::install(&mut ctx).expect("the test global installs on a fresh context");
         ctx.insert_data(PaddingLeft(std::cell::Cell::new(MAX_START_PADDING)));
         let rt = ctx.runtime_limits_mut();
         rt.set_loop_iteration_limit(limits.loop_iteration_limit);
-        rt.set_recursion_limit(limits.recursion_limit.saturating_add(base_frame::DEPTH));
-        rt.set_native_recursion_limit(
-            limits
-                .native_recursion_limit
-                .saturating_add(base_frame::DEPTH),
-        );
+        rt.set_recursion_limit(limits.recursion_limit);
+        rt.set_native_recursion_limit(limits.native_recursion_limit);
         rt.set_stack_size_limit(limits.stack_size_limit);
         Self {
             ctx,
@@ -315,7 +295,6 @@ impl JsContext {
             rejections: None,
             dom: None,
             modules,
-            base,
         }
     }
 
@@ -417,11 +396,18 @@ impl JsContext {
             .module(key, meta_url, padded.as_deref(), &mut self.ctx)
             .map_err(convert_error)?;
         let deadline = self.limits.deadline.map(|d| Instant::now() + d);
-        let promise = self
-            .on_base(move |ctx| module.load_link_evaluate(ctx))
-            .map_err(convert_error)?;
+        // The engine evaluates the graph in a job; it runs under this script's location, as
+        // the module's own code (stacks, policy reports, what it registers).
+        if let Some(micro) = &self.micro {
+            micro.set_enqueue_location(origin::current(&self.ctx));
+        }
+        let promise = self.on_base(move |ctx| module.load_link_evaluate(ctx));
+        if let Some(micro) = &self.micro {
+            micro.set_enqueue_location(None);
+        }
+        let promise = promise.map_err(convert_error)?;
         let drained = self.drain_jobs(deadline);
-        let result = match promise.state() {
+        let result = match promise.state(&mut self.ctx) {
             PromiseState::Rejected(reason) => {
                 // The error is reported here, so the evaluation promise is not also an unhandled
                 // rejection. It is taken off the tracker directly: adding a handler with `catch`
@@ -435,7 +421,7 @@ impl JsContext {
                 {
                     tracker.handle(&p);
                 }
-                Err(convert_error(BoaError::from_opaque(reason)))
+                Err(convert_error(self.ctx.error_of(reason)))
             }
             _ => Ok(()),
         };
@@ -465,7 +451,7 @@ impl JsContext {
             {
                 let obj = p.clone().upcast();
                 if let Ok(promise) = JsPromise::from_object(obj.clone())
-                    && let PromiseState::Rejected(reason) = promise.state()
+                    && let PromiseState::Rejected(reason) = promise.state(&mut self.ctx)
                 {
                     let index = pending
                         .iter()
@@ -480,16 +466,19 @@ impl JsContext {
             .into_iter()
             .enumerate()
             .filter(|(i, _)| !cancelled.contains(i))
-            .filter_map(
-                |(_, p)| match JsPromise::from_object(p.upcast()).ok()?.state() {
+            .filter_map(|(_, p)| {
+                match JsPromise::from_object(p.upcast())
+                    .ok()?
+                    .state(&mut self.ctx)
+                {
                     // A string reason is shown as it is (the error display would quote it).
                     PromiseState::Rejected(reason) => Some(match reason.as_string() {
                         Some(s) => s.to_std_string_escaped(),
-                        None => convert_error(BoaError::from_opaque(reason)).to_string(),
+                        None => convert_error(self.ctx.error_of(reason)).to_string(),
                     }),
                     _ => None,
-                },
-            )
+                }
+            })
             .collect()
     }
 
@@ -679,7 +668,7 @@ impl JsContext {
     /// call of this method or at the end of the next event-loop task.
     pub fn collect_garbage(&mut self) {
         self.ctx.clear_kept_objects();
-        boa_gc::force_collect();
+        self.ctx.collect_garbage();
         self.sweep_wrappers();
         // The listeners of nodes the host freed since the last sweep go too.
         if let Some(d) = &self.dom {
@@ -759,7 +748,6 @@ impl JsContext {
         ) {
             return Err(JsError::TooDeeplyNested);
         }
-        global_names::before_script(&mut self.ctx, source);
         // The script's code is attributed to the location in effect (see the `origin` module).
         let path = origin::script_path(&self.ctx);
         let padded = self.pad(source, line, column);
@@ -775,7 +763,6 @@ impl JsContext {
         })?;
         let start = Instant::now();
         let deadline = self.limits.deadline.map(|d| start + d);
-        let budget = self.limits.budget.max(1);
         let value = {
             let harvested = self
                 .on_base(dom::observer::harvest)
@@ -788,13 +775,11 @@ impl JsContext {
             // script that defined the element, not to this one, so they run like the checkpoint:
             // with an unknown location, and an error they throw is muted for the page.
             if dom::custom::pending(&self.ctx) {
-                let delivered = self.deliver_reactions("__lodeCustom()", budget, deadline);
+                let delivered = self.deliver_reactions("__lodeCustom()", deadline);
                 self.mark_checkpoint_error(&delivered);
                 delivered?;
             }
-            let run = self.on_base(move |ctx| {
-                drive(script.evaluate_async_with_budget(ctx, budget), deadline)
-            });
+            let run = self.on_base(move |ctx| run_script(&script, ctx, deadline));
             match run {
                 Ok(Some(r)) => r,
                 Ok(None) => {
@@ -851,13 +836,12 @@ impl JsContext {
         Ok(Value::Undefined)
     }
 
-    /// Runs `job` on the base frame (see [`base_frame`]): every host entry into the engine goes
-    /// through here. A job that abandoned frames poisons the context.
-    pub(crate) fn on_base<R: 'static>(
+    /// Runs `job`: every host entry into the engine goes through here.
+    pub(crate) fn on_base<R>(
         &mut self,
-        job: impl FnOnce(&mut Context) -> R + 'static,
+        job: impl FnOnce(&mut Context) -> R,
     ) -> boa_engine::JsResult<R> {
-        self.base.run(&mut self.ctx, &mut self.poisoned, job)
+        Ok(job(&mut self.ctx))
     }
 
     fn mark_checkpoint_error(&mut self, r: &Result<(), JsError>) {
@@ -907,7 +891,6 @@ impl JsContext {
     fn deliver_reactions(
         &mut self,
         source: &'static str,
-        budget: u32,
         deadline: Option<Instant>,
     ) -> Result<(), JsError> {
         let cell = self
@@ -921,9 +904,7 @@ impl JsContext {
         let r = (|| {
             let delivery = Script::parse(Source::from_bytes(source), None, &mut self.ctx)
                 .map_err(convert_error)?;
-            let run = self.on_base(move |ctx| {
-                drive(delivery.evaluate_async_with_budget(ctx, budget), deadline)
-            });
+            let run = self.on_base(move |ctx| run_script(&delivery, ctx, deadline));
             match run {
                 Ok(Some(result)) => result.map(|_| ()).map_err(convert_error),
                 Ok(None) => {
@@ -941,7 +922,7 @@ impl JsContext {
 
     fn drain_jobs_inner(&mut self, deadline: Option<Instant>) -> Result<(), JsError> {
         if dom::layers::pending(&self.ctx) {
-            self.deliver_reactions("__lodeDetails()", self.limits.budget.max(1), deadline)?;
+            self.deliver_reactions("__lodeDetails()", deadline)?;
         }
         self.on_base(dom::observer::checkpoint)
             .and_then(|r| r)
@@ -980,7 +961,7 @@ impl JsContext {
             JsVariant::Float64(r) => Value::Number(r),
             JsVariant::String(s) => Value::String(s.to_std_string_escaped()),
             // `display` renders without running script (no getters, no `toString` overrides).
-            _ => Value::Other(origin::clean(base_frame::clean(v.display().to_string()))),
+            _ => Value::Other(origin::clean(self.ctx.text_of(v).to_string())),
         })
     }
 }
@@ -1009,6 +990,8 @@ pub fn check_nesting(source: &str, max_nesting: usize, max_operator_run: usize) 
 /// longer punctuator). Strings, templates, comments and regular expressions are skipped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Token<'a> {
+    /// A string literal's text between its quotes, escapes and all.
+    Text(&'a [u8]),
     Word(&'a [u8]),
     Punct(u8),
 }
@@ -1075,9 +1058,11 @@ pub(crate) fn scan<'a>(
             b'\'' | b'"' => {
                 // A string ends at its quote or, malformed, at a line break.
                 i += 1;
+                let text = i;
                 while i < b.len() && b[i] != c && b[i] != b'\n' {
                     i += if b[i] == b'\\' { 2 } else { 1 };
                 }
+                visit(Token::Text(&b[text..i.min(b.len())]), open.len());
                 i += 1;
                 run = 0;
                 regex_ok = false;
@@ -1186,19 +1171,18 @@ pub(crate) fn scan<'a>(
     true
 }
 
-/// Polls `fut` to completion; returns `None` when `deadline` passed at a yield point.
-fn drive<F: Future>(fut: F, deadline: Option<Instant>) -> Option<F::Output> {
-    let mut fut = pin!(fut);
-    let mut cx = TaskContext::from_waker(Waker::noop());
-    loop {
-        match fut.as_mut().poll(&mut cx) {
-            Poll::Ready(v) => return Some(v),
-            Poll::Pending => {
-                if deadline.is_some_and(|d| Instant::now() >= d) {
-                    return None;
-                }
-            }
-        }
+/// Runs `script`; `None` when `deadline` stopped it.
+fn run_script(
+    script: &Script,
+    ctx: &mut Context,
+    deadline: Option<Instant>,
+) -> Option<Result<JsValue, BoaError>> {
+    ctx.set_deadline(deadline);
+    let result = script.evaluate(ctx);
+    ctx.set_deadline(None);
+    match &result {
+        Err(e) if matches!(e.as_engine(), Some(EngineError::Interrupted)) => None,
+        _ => Some(result),
     }
 }
 
@@ -1213,7 +1197,7 @@ pub(crate) fn convert_error(e: BoaError) -> JsError {
     if let Some(m) = dom::describe_exception(&e) {
         return JsError::Thrown(origin::clean(m));
     }
-    JsError::Thrown(origin::clean(base_frame::clean(e.to_string())))
+    JsError::Thrown(origin::clean(e.to_string()))
 }
 
 #[cfg(test)]
@@ -1431,45 +1415,22 @@ mod tests {
     fn deep_recursion_hits_the_recursion_limit() {
         on_big_stack(|| {
             let mut c = quick();
+            for source in [
+                "function f(n) { return f(n + 1) + 1; } f(0)",
+                "var g = () => g(); g()",
+            ] {
+                let r = c.eval(source);
+                assert!(
+                    matches!(&r, Err(JsError::Thrown(m)) if m.starts_with("RangeError")),
+                    "{r:?}"
+                );
+            }
+            // As in browsers, script can catch it.
             assert_eq!(
-                c.eval("function f(n) { return f(n + 1) + 1; } f(0)"),
-                Err(JsError::LimitExceeded(LimitKind::Recursion))
-            );
-            assert_eq!(
-                c.eval("var g = () => g(); g()"),
-                Err(JsError::LimitExceeded(LimitKind::Recursion))
+                c.eval("try { f(0) } catch (e) { e instanceof RangeError }"),
+                Ok(Value::Bool(true))
             );
             assert_eq!(c.eval("1"), Ok(Value::Number(1.0)));
-        });
-    }
-
-    /// Recurses until the recursion limit stops it (not catchable); `deepest` is then read by
-    /// a second script.
-    const DEPTH_PROBE: &str = "var deepest = 0; function d(n) { deepest = n; d(n + 1); } d(1)";
-
-    #[test]
-    fn the_base_frame_costs_no_recursion_depth() {
-        on_big_stack(|| {
-            // Boa without the base frame, as scripts ran before it existed.
-            let mut raw = Context::default();
-            raw.runtime_limits_mut().set_recursion_limit(30);
-            let mut run = |src: &str| {
-                Script::parse(Source::from_bytes(src), None, &mut raw)
-                    .unwrap()
-                    .evaluate(&mut raw)
-            };
-            assert!(run(DEPTH_PROBE).is_err());
-            let expected = run("deepest").unwrap().as_number().unwrap();
-            assert!(expected > 20.0, "{expected}");
-            let mut c = JsContext::new(Limits {
-                recursion_limit: 30,
-                ..Limits::default()
-            });
-            assert_eq!(
-                c.eval(DEPTH_PROBE),
-                Err(JsError::LimitExceeded(LimitKind::Recursion))
-            );
-            assert_eq!(c.eval("deepest"), Ok(Value::Number(expected)));
         });
     }
 
@@ -1493,27 +1454,7 @@ mod tests {
     }
 
     #[test]
-    fn a_base_frame_job_that_abandons_frames_poisons_the_context() {
-        let mut c = quick();
-        let script =
-            Script::parse(Source::from_bytes("while (true) {}"), None, &mut c.ctx).unwrap();
-        // The caller ignores the job's result (`None`: the deadline passed). The base frame
-        // still poisons the context, because frames of the dropped evaluation are left.
-        let expired = Instant::now();
-        let r = c.on_base(move |ctx| {
-            drive(script.evaluate_async_with_budget(ctx, 1), Some(expired)).is_none()
-        });
-        assert!(matches!(r, Ok(true)), "{r:?}");
-        assert!(c.is_poisoned());
-        assert_eq!(c.eval("1"), Err(JsError::Poisoned));
-        // A job that finishes leaves the flag alone.
-        let mut c = quick();
-        assert!(matches!(c.on_base(|_| 1), Ok(1)));
-        assert!(!c.is_poisoned());
-    }
-
-    #[test]
-    fn error_stacks_do_not_show_the_base_frame() {
+    fn error_stacks_name_their_functions() {
         let mut c = quick();
         let stack = c.eval(
             "function f() { return new Error('x').stack; }\n\
@@ -1523,31 +1464,30 @@ mod tests {
         let Ok(Value::String(stack)) = stack else {
             panic!("{stack:?}")
         };
-        assert!(stack.starts_with("    at f ("), "{stack}");
-        assert!(stack.contains("    at <main> ("), "{stack}");
-        assert!(!stack.contains(base_frame::PATH), "{stack}");
+        assert!(stack.starts_with("Error: x\n    at f ("), "{stack}");
+        assert!(stack.contains("    at <eval> ("), "{stack}");
         let Ok(Value::String(caught)) = c.eval("caught") else {
             panic!()
         };
-        assert!(caught.contains("    at <main> ("), "{caught}");
-        assert!(!caught.contains(base_frame::PATH), "{caught}");
-        // Reactions run on the base frame too.
+        assert!(caught.contains("    at <eval> ("), "{caught}");
         c.eval("Promise.resolve().then(function g() { caught = new TypeError('t').stack; })")
             .unwrap();
         let Ok(Value::String(reaction)) = c.eval("caught") else {
             panic!()
         };
-        assert!(reaction.starts_with("    at g ("), "{reaction}");
-        assert!(!reaction.contains(base_frame::PATH), "{reaction}");
+        assert!(
+            reaction.starts_with("TypeError: t\n    at g ("),
+            "{reaction}"
+        );
         // The accessor looks as before: same name, length, attributes and setter behaviour.
         assert_eq!(
             c.eval(
                 "var d = Object.getOwnPropertyDescriptor(Error.prototype, 'stack');\
                  [d.get.name, d.get.length, d.set.name, d.enumerable, d.configurable,\
-                  typeof d.get.prototype, d.get.call({}), d.get.call(1)].join()"
+                  typeof d.get.prototype, d.get.call({})].join()"
             ),
             Ok(Value::String(
-                "get stack,0,set stack,false,true,undefined,,".into()
+                "get stack,0,set stack,false,true,undefined,".into()
             ))
         );
         assert_eq!(
@@ -1597,13 +1537,12 @@ mod tests {
             ),
             Ok(Value::String("q".into()))
         );
-        // Uncaught: the description has the script's position, the backtrace no base frame.
+        // Uncaught: the description has the script's position, the backtrace its function.
         let r = c.eval("\n  (function f() { throw new Error('y'); })()");
         let Err(JsError::Thrown(m)) = r else {
             panic!("{r:?}")
         };
-        assert!(m.starts_with("Error: y (unknown at :2:"), "{m}");
-        assert!(!m.contains(base_frame::PATH), "{m}");
+        assert!(m.starts_with("Error: y\n    at f (unknown at :2:"), "{m}");
         assert!(m.contains("at f ("), "{m}");
     }
 
@@ -1632,25 +1571,21 @@ mod tests {
                 ..Limits::default()
             });
             let r = c.eval("function f(a, b, c, d) { return f(a, b, c, d) + 1; } f(1, 2, 3, 4)");
-            assert_eq!(r, Err(JsError::LimitExceeded(LimitKind::StackSize)));
+            assert!(matches!(r, Err(JsError::Thrown(_))), "{r:?}");
             assert_eq!(c.eval("2"), Ok(Value::Number(2.0)));
         });
     }
 
     #[test]
-    fn string_growth_is_bounded_by_the_loop_limit() {
-        // Doubling a string 20 times is 8 MiB; the loop limit stops it there. There is no
-        // string-length or heap limit in Boa 0.22: with a high loop limit the same script asks the
-        // allocator for gigabytes and aborts the process (docs/design/JS_GATE.md), so this test
-        // must keep the loop limit low.
+    fn string_growth_is_bounded() {
         on_big_stack(|| {
-            let mut c = JsContext::new(Limits {
-                loop_iteration_limit: 20,
-                ..Limits::default()
-            });
+            let mut c = quick();
             let r = c.eval("var s = 'abcdefgh'; while (true) { s += s; }");
-            assert_eq!(r, Err(JsError::LimitExceeded(LimitKind::LoopIteration)));
-            assert_eq!(c.eval("s.length"), Ok(Value::Number(8.0 * 2f64.powi(21))));
+            assert!(
+                matches!(&r, Err(JsError::Thrown(m)) if m.starts_with("RangeError")),
+                "{r:?}"
+            );
+            assert_eq!(c.eval("1"), Ok(Value::Number(1.0)));
         });
     }
 
@@ -1663,7 +1598,10 @@ mod tests {
             });
             let r = c.eval("var a = []; while (true) { a.push(a.length); }");
             assert_eq!(r, Err(JsError::LimitExceeded(LimitKind::LoopIteration)));
-            assert_eq!(c.eval("a.length"), Ok(Value::Number(20_001.0)));
+            let Ok(Value::Number(length)) = c.eval("a.length") else {
+                panic!()
+            };
+            assert!((10_000.0..40_000.0).contains(&length), "{length}");
         });
     }
 

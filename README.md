@@ -48,7 +48,7 @@ Last updated: 2026-12-22
 | `lode-svg` | Bounded SVG image rasterization for `<img>`, CSS images and canvas | **Partial** (8 tests; inline SVG roots are snapshotted as images) |
 | `lode-image` | Bounded image decoding (BMP, PNG, JPEG, GIF, WebP) to premultiplied RGBA8 | **Implemented** (16 tests) |
 | `lode-net` | URL policy, origins, fetch types, limits, `data:` and `file:` loading, opt-in cookie jar (no transport of its own) | **Implemented** (minimal scope; 250 tests) |
-| `lode-js` | Boa evaluation gate (D11): bounded context, limits, benchmarks; phase 7 groundwork (event loop, DOM wrappers, core DOM bindings: interfaces, lookup, selectors, tree mutation, `DOMException`, D17). Wired into `lodestone` behind the opt-in `EngineConfig::scripting` (off by default, D16): classic scripts | **Partial** (648 tests; inline and external scripts, core DOM, timers, events, navigation, storage, Fetch and CSSOM basics) (see [docs/design/JS_GATE.md](docs/design/JS_GATE.md)) |
+| `lode-js` | Bounded script context on our own engine, [JavaScript-lodestone](https://github.com/felixarvid2/JavaScript-lodestone) (D21): limits, benchmarks; phase 7 groundwork (event loop, DOM wrappers, core DOM bindings: interfaces, lookup, selectors, tree mutation, `DOMException`, D17). Wired into `lodestone` behind the opt-in `EngineConfig::scripting` (off by default, D16): classic scripts | **Partial** (648 tests; inline and external scripts, core DOM, timers, events, navigation, storage, Fetch and CSSOM basics) (see [docs/design/JS_GATE.md](docs/design/JS_GATE.md)) |
 | `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 427 tests) |
 | `lode-gpu` | wgpu compositor: CPU-rastered tiles composited on the GPU on a thread of its own, scrolling without painting, tiles kept across display lists (D13, steps 1–3) | **Partial** (91 tests; used by `lode-shell --window --gpu`) |
 | `lodestone` | Public embedding API | **Implemented** (minimal scope; 2393 tests) |
@@ -65,6 +65,9 @@ HTML text -> lode-html -> Document -> lode-css (UA + <style> sheets) -> StyledDo
 See [docs/ENGINE_ARCHITECTURE.md](docs/ENGINE_ARCHITECTURE.md) for crate boundaries.
 
 ## Build and test
+
+The JavaScript engine is a submodule: clone with `--recurse-submodules`, or run
+`git submodule update --init` once in a clone you have.
 
 Toolchain: Rust 1.97 (pinned in `rust-toolchain.toml`), edition 2024.
 
@@ -149,7 +152,7 @@ and highlighting does not change it.
   proxy; HTTP/1.1 only. Without a fetcher `http(s)` fails with `UnsupportedScheme`; `data` and
   other schemes fail the same way.
 - JavaScript is **off by default** (`EngineConfig::scripting`, `lode-shell --enable-javascript`). When on, inline
-  classic `<script>` elements run while the page is parsed (Boa, `lode-js`; the view needs a thread with a
+  classic `<script>` elements run while the page is parsed (`lode-js`; the view needs a thread with a
   64 MiB or larger stack) and `noscript` contents are raw text (`ParserOptions::scripting`).
   With scripting enabled, the window wakes for timers and animation frames without input.
   For PNGs, `--wait 500` waits up to 500 ms for scheduled work. With `--allow-network`

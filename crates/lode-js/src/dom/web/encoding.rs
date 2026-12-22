@@ -69,20 +69,17 @@ fn encode_into(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
     let start = output.byte_offset(ctx)?;
     let len = output.byte_length(ctx)?;
     let mut read = 0;
-    let mut written = 0;
-    {
-        let mut data = buffer.data_mut().ok_or_else(illegal)?;
-        let dest = data.get_mut(start..start + len).ok_or_else(illegal)?;
-        for c in char::decode_utf16(text.iter()) {
-            let c = c.unwrap_or(char::REPLACEMENT_CHARACTER);
-            if written + c.len_utf8() > dest.len() {
-                break;
-            }
-            c.encode_utf8(&mut dest[written..]);
-            written += c.len_utf8();
-            read += c.len_utf16();
+    let mut bytes = Vec::new();
+    for c in char::decode_utf16(text.iter()) {
+        let c = c.unwrap_or(char::REPLACEMENT_CHARACTER);
+        if bytes.len() + c.len_utf8() > len {
+            break;
         }
+        bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+        read += c.len_utf16();
     }
+    buffer.write(start, &bytes, ctx)?;
+    let written = bytes.len();
     Ok(ObjectInitializer::new(ctx)
         .property(js_string!("read"), read, Attribute::all())
         .property(js_string!("written"), written, Attribute::all())
@@ -130,11 +127,12 @@ pub(super) fn transfer(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
         .and_then(JsValue::as_object)
         .ok_or_else(illegal)?;
     let buffer = JsArrayBuffer::from_object(obj)?;
-    if buffer.byte_length() > 2 * MAX_BYTES {
+    if buffer.byte_length(ctx) > 2 * MAX_BYTES {
         return Err(limit());
     }
-    let bytes = buffer.detach(&JsValue::undefined())?;
-    Ok(JsArrayBuffer::from_byte_block(bytes, ctx)?.into())
+    let bytes = buffer.to_vec(ctx).ok_or_else(illegal)?;
+    buffer.detach(ctx)?;
+    Ok(JsArrayBuffer::from_bytes(&bytes, ctx)?.into())
 }
 
 pub(super) fn bytes(value: &JsValue, ctx: &mut Context) -> JsResult<Vec<u8>> {
@@ -165,15 +163,13 @@ pub(super) fn bytes_up_to(
         )
     } else {
         let b = JsArrayBuffer::from_object(o)?;
-        let len = b.byte_length();
+        let len = b.byte_length(ctx);
         (b, 0, len)
     };
     if len > max {
         return Ok(None);
     }
-    let data = buf.data().ok_or_else(illegal)?;
-    let bytes = data.get(offset..offset + len).ok_or_else(illegal)?;
-    Ok(Some(bytes.to_vec()))
+    buf.read(offset, len, ctx).map(Some).ok_or_else(illegal)
 }
 
 fn decoder<T>(this: &JsValue, f: impl FnOnce(&TextDecoder) -> JsResult<T>) -> JsResult<T> {

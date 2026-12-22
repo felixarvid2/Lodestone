@@ -402,7 +402,7 @@ add("errors",js("try{null.x}catch(e){console.log('caught')}throw new Error('own'
 const dep=js("export const v='dep'");
 add("importer",js(`import {v} from "${dep}";console.log("static "+v);
     import("${dep}").then(m=>console.log("dynamic "+m.v))`),{type:"module"});
-onerror=(m,f)=>{console.log("window "+m.replace(f,"FILE")+" "+f.startsWith("blob:https://a.test/"));return true};
+onerror=(m,f,l,c)=>{console.log("window "+m+" "+l+":"+c+" "+f.startsWith("blob:https://a.test/"));return true};
 </script>"#;
 
 fn blob_scripts(csp: &str, lines: usize) -> Vec<String> {
@@ -433,7 +433,7 @@ fn blob_scripts_run_from_the_own_store_under_csp_types_and_sri() {
                 "untyped",
                 // Same-origin with the document: the error is not muted, and its position
                 // names the script's `blob:` URL (its `filename`).
-                "window Error: own (FILE:1:49) true",
+                "window Error: own 1:58 true",
             ]
         );
         // `'self'`, `*` and `default-src` without `blob:` refuse every one of them.

@@ -216,7 +216,7 @@ struct Bridge {
     response: JsObject,
 }
 
-fn bridge(ctx: &Context) -> JsResult<&Bridge> {
+fn bridge<'c>(ctx: &'c Context<'_>) -> JsResult<&'c Bridge> {
     ctx.get_data::<Bridge>().ok_or_else(illegal)
 }
 
@@ -284,11 +284,7 @@ fn fields(v: &JsValue, ctx: &mut Context) -> JsResult<Fields> {
         }
     } else {
         if !o.is_ordinary()
-            || o.borrow()
-                .properties()
-                .index_property_keys()
-                .nth(MAX_HEADER_PAIRS)
-                .is_some()
+            || o.element_indices(MAX_HEADER_PAIRS + 1, ctx)?.len() > MAX_HEADER_PAIRS
         {
             return Err(type_error("expected a bounded header record"));
         }
@@ -299,9 +295,7 @@ fn fields(v: &JsValue, ctx: &mut Context) -> JsResult<Fields> {
         for key in keys {
             if matches!(key, PropertyKey::Symbol(_))
                 || !o
-                    .borrow()
-                    .properties()
-                    .get(&key)
+                    .get_own_property(key.clone(), ctx)?
                     .is_some_and(|p| p.enumerable() == Some(true))
             {
                 continue;
@@ -479,11 +473,7 @@ fn response_members(b: &mut Builder<'_>) {
         let o = this.as_object().ok_or_else(illegal)?;
         let r = o.downcast_ref::<ResponseObject>().ok_or_else(illegal)?;
         let bytes = r.body.borrow_mut().take().ok_or_else(illegal)?;
-        let buffer = boa_engine::object::builtins::JsArrayBuffer::new(bytes.len(), ctx)?;
-        buffer
-            .data_mut()
-            .ok_or_else(illegal)?
-            .copy_from_slice(&bytes);
+        let buffer = boa_engine::object::builtins::JsArrayBuffer::from_bytes(&bytes, ctx)?;
         Ok(buffer.into())
     });
 }

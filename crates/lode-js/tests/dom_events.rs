@@ -1263,25 +1263,21 @@ fn a_listener_runs_under_the_deadline() {
 }
 
 #[test]
-fn recursion_through_listeners_is_stopped_by_the_recursion_limit() {
+fn recursion_through_listeners_is_stopped_by_the_dispatch_depth() {
     big_stack(|| {
         let f = fixture();
-        let mut c = JsContext::new(Limits {
-            recursion_limit: 20,
-            ..Limits::default()
-        });
+        let mut c = JsContext::new(Limits::default());
         c.attach_document(f.doc.clone()).unwrap();
-        // Every listener dispatches another event; the dispatch depth cap is 16 but each level
-        // takes a few call frames, so the recursion limit of 20 trips first.
+        // Every listener dispatches another event; the dispatch depth cap is 16.
         c.eval(
-            "var t = document.getElementById('btn'); t.addEventListener('d', function () { t.dispatchEvent(new Event('d')); });",
+            "var n = 0, t = document.getElementById('btn'); t.addEventListener('d', function () { n++; t.dispatchEvent(new Event('d')); });",
         )
         .unwrap();
         assert_eq!(
             c.eval("t.dispatchEvent(new Event('d'))"),
-            Err(JsError::LimitExceeded(LimitKind::Recursion))
+            Ok(Value::Bool(true))
         );
-        assert_eq!(c.eval("1"), Ok(Value::Number(1.0)));
+        assert_eq!(c.eval("n"), Ok(Value::Number(16.0)));
     });
 }
 
@@ -1948,7 +1944,7 @@ fn legacy_events_are_created_uninitialized_and_dispatched_after_their_init() {
              btn.addEventListener('late', e => e.initCustomEvent('other', true, true, 2)); \
              btn.dispatchEvent(late); late.type === 'late' && late.detail === 1",
         );
-        assert!(thrown(&mut c, "k.initMouseEvent('x')").contains("not a callable"));
+        assert!(thrown(&mut c, "k.initMouseEvent('x')").contains("not a function"));
         assert!(
             thrown(&mut c, "MouseEvent.prototype.initMouseEvent.call(k, 'x')")
                 .contains("Illegal invocation")

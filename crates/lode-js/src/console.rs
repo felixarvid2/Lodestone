@@ -97,28 +97,16 @@ fn preview(arg: &JsValue, ctx: &mut Context) -> JsResult<String> {
     let array = o.is_array();
     let mut result = String::from(if array { "[" } else { "{" });
     // Limit indexed objects before enumerating all their keys.
-    let keys = if o
-        .borrow()
-        .properties()
-        .index_property_keys()
-        .nth(MAX_PREVIEW)
-        .is_some()
-    {
-        o.borrow()
-            .properties()
-            .index_property_keys()
-            .take(MAX_PREVIEW + 1)
-            .map(PropertyKey::from)
-            .collect()
-    } else {
-        o.own_property_keys(ctx)?
-    };
+    let mut keys = o.element_indices(MAX_PREVIEW + 1, ctx)?;
+    if keys.len() <= MAX_PREVIEW {
+        keys = o.own_property_keys(ctx)?;
+    }
     let mut count = 0;
     for key in keys {
         if matches!(key, PropertyKey::Symbol(_)) {
             continue;
         }
-        let Some(desc) = o.borrow().properties().get(&key) else {
+        let Some(desc) = o.get_own_property(key.clone(), ctx)? else {
             continue;
         };
         if desc.enumerable() != Some(true) {

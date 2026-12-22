@@ -576,12 +576,11 @@ fn make(ctx: &mut Context, proto: &JsObject, data: Collection) -> JsResult<JsVal
             .map_err(|_| illegal())?;
         handler
     };
-    let proxy = ctx
-        .intrinsics()
-        .constructors()
-        .proxy()
-        .constructor()
-        .construct(&[target.clone().into(), handler.into()], None, ctx)?;
+    let proxy = ctx.intrinsics().objects().proxy().construct(
+        &[target.clone().into(), handler.into()],
+        None,
+        ctx,
+    )?;
     registry.targets.set(&proxy, target.into(), ctx)?;
     Ok(proxy.into())
 }

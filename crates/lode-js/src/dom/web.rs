@@ -158,8 +158,8 @@ fn structured_clone(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
     };
     let transfer = Transferables::read_buffers(&list, &proto, ctx)?;
     let copy = HistoryState::copy(value, &proto, ctx)?;
-    transfer.check(&proto)?;
-    transfer.detach()?;
+    transfer.check(&proto, ctx)?;
+    transfer.detach(ctx)?;
     copy.read(ctx)
 }
 

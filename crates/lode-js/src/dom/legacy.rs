@@ -486,18 +486,19 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
 /// In Rust: the same loop in JavaScript makes a descriptor object for each of a thousand names,
 /// and was 7 percent of what a page costs to start.
 pub(super) fn name_prototypes(ctx: &mut Context) -> JsResult<()> {
-    let value = |o: &JsObject, key: &PropertyKey| {
-        let descriptor = o.borrow().properties().get(key)?;
-        descriptor.value().cloned()
-    };
+    fn value(o: &JsObject, key: &PropertyKey, ctx: &mut Context) -> JsResult<Option<JsValue>> {
+        let descriptor = o.get_own_property(key.clone(), ctx)?;
+        Ok(descriptor.and_then(|d| d.value().cloned()))
+    }
     let (name, prototype) = (js_string!("name").into(), js_string!("prototype").into());
     let tag: PropertyKey = JsSymbol::to_string_tag().into();
     let global = ctx.global_object();
-    let typed = value(&global, &js_string!("Uint8Array").into())
-        .and_then(|c| c.as_object())
-        .and_then(|c| c.prototype());
-    let keys: Vec<PropertyKey> = global.borrow().shape().keys();
-    for key in keys {
+    let typed =
+        match value(&global, &js_string!("Uint8Array").into(), ctx)?.and_then(|c| c.as_object()) {
+            Some(class) => class.get_prototype_of(ctx)?,
+            None => None,
+        };
+    for key in global.own_property_keys(ctx)? {
         let PropertyKey::String(global_name) = &key else {
             continue;
         };
@@ -508,22 +509,22 @@ pub(super) fn name_prototypes(ctx: &mut Context) -> JsResult<()> {
         {
             continue;
         }
-        let Some(class) = value(&global, &key).and_then(|c| c.as_object()) else {
+        let Some(class) = value(&global, &key, ctx)?.and_then(|c| c.as_object()) else {
             continue;
         };
         // An alias (`webkitURL`, `Image`) is not the interface's name.
         if !class.is_callable()
-            || (typed.is_some() && class.prototype() == typed)
-            || value(&class, &name)
+            || (typed.is_some() && class.get_prototype_of(ctx)? == typed)
+            || value(&class, &name, ctx)?
                 .and_then(|n| n.as_string())
                 .is_none_or(|n| n != *global_name)
         {
             continue;
         }
-        let Some(proto) = value(&class, &prototype).and_then(|p| p.as_object()) else {
+        let Some(proto) = value(&class, &prototype, ctx)?.and_then(|p| p.as_object()) else {
             continue;
         };
-        if proto.borrow().properties().contains_key(&tag) {
+        if proto.has_own_property(tag.clone(), ctx)? {
             continue;
         }
         let descriptor = PropertyDescriptor::builder()

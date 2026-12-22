@@ -18,24 +18,16 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::ops::ControlFlow;
 use std::rc::Rc;
 
-use boa_engine::ast::declaration::{ExportDeclaration, ImportAttribute, ImportDeclaration};
-use boa_engine::ast::expression::literal::LiteralKind;
-use boa_engine::ast::expression::{Expression, ImportCall};
-use boa_engine::ast::scope::Scope;
-use boa_engine::ast::visitor::{VisitWith, Visitor};
-use boa_engine::interner::Interner;
-use boa_engine::module::{ModuleLoader, Referrer};
+use boa_engine::module::{ModuleLoaded, ModuleLoader, Referrer};
 use boa_engine::object::JsObject;
-use boa_engine::parser::Parser;
 use boa_engine::{
     Context, JsNativeError, JsResult, JsString, JsValue, Module, NativeFunction, Source, js_string,
 };
 use url::Url;
 
-use crate::{Limits, check_nesting};
+use crate::{Limits, Token, check_nesting};
 mod maps;
 pub use maps::PageMap;
 
@@ -124,24 +116,35 @@ fn scan(source: &str, limits: &Limits, defer_syntax: bool) -> Result<Requests, S
     if !check_nesting(source, limits.max_nesting, limits.max_operator_run) {
         return Err("module source nests too deeply".into());
     }
-    let mut interner = Interner::default();
-    let module = match Parser::new(Source::from_bytes(source.as_bytes()))
-        .parse_module(&Scope::new_global(), &mut interner)
-    {
-        Ok(module) => module,
+    let requests = match boa_engine::module::requests(source) {
+        Ok(requests) => requests,
         Err(_) if defer_syntax => return Ok(Requests::default()),
         Err(e) => return Err(e.to_string()),
     };
     let mut out = Requests::default();
-    let mut dynamic = Imports {
-        interner: &interner,
-        found: Vec::new(),
-        out: &mut out,
-    };
-    if module.visit_with(&mut dynamic).is_break() {
-        return Err("unsupported module attributes or too many requests".into());
+    for request in &requests {
+        let name = request.specifier().to_std_string_lossy();
+        match request.attributes() {
+            [] => {
+                if !out.statics.contains(&name) {
+                    out.statics.push(name)
+                }
+            }
+            [a] => {
+                let kind = ModuleType::attribute(
+                    &a.key().to_std_string_lossy(),
+                    &a.value().to_std_string_lossy(),
+                )
+                .ok_or("unsupported module attributes")?;
+                let item = (name, kind);
+                if !out.typed.contains(&item) {
+                    out.typed.push(item)
+                }
+            }
+            _ => return Err("unsupported module attributes".into()),
+        }
     }
-    for s in dynamic.found {
+    for s in dynamic_imports(source) {
         if !out.statics.contains(&s) && !out.dynamics.contains(&s) {
             out.dynamics.push(s);
         }
@@ -154,72 +157,28 @@ fn scan(source: &str, limits: &Limits, defer_syntax: bool) -> Result<Requests, S
     Ok(out)
 }
 
-struct Imports<'a> {
-    out: &'a mut Requests,
-    interner: &'a Interner,
-    found: Vec<String>,
-}
-
-impl Imports<'_> {
-    fn edge(
-        &mut self,
-        sym: boa_engine::interner::Sym,
-        attrs: &[ImportAttribute],
-    ) -> ControlFlow<()> {
-        let text = |sym| self.interner.resolve_expect(sym).to_string();
-        let name = text(sym);
-        match attrs {
-            [] => {
-                if !self.out.statics.contains(&name) {
-                    self.out.statics.push(name)
+/// The arguments of the `import()` calls whose argument is a plain string literal.
+fn dynamic_imports(source: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    // The last tokens: `import`, then `(`, then a string.
+    let mut state = 0;
+    crate::scan(source, usize::MAX, usize::MAX, |token, _| {
+        state = match (state, token) {
+            (_, Token::Word(b"import")) => 1,
+            (1, Token::Punct(b'(')) => 2,
+            (2, Token::Text(text)) => {
+                if found.len() < MAX_REQUESTS_PER_MODULE
+                    && !text.contains(&b'\\')
+                    && let Ok(text) = std::str::from_utf8(text)
+                {
+                    found.push(text.to_owned());
                 }
+                0
             }
-            [a] => {
-                let Some(kind) = ModuleType::attribute(&text(a.key()), &text(a.value())) else {
-                    return ControlFlow::Break(());
-                };
-                let item = (name, kind);
-                if !self.out.typed.contains(&item) {
-                    self.out.typed.push(item)
-                }
-            }
-            _ => return ControlFlow::Break(()),
-        }
-        if self.out.statics.len() + self.out.typed.len() > MAX_REQUESTS_PER_MODULE {
-            return ControlFlow::Break(());
-        }
-        ControlFlow::Continue(())
-    }
-}
-
-impl<'ast> Visitor<'ast> for Imports<'_> {
-    type BreakTy = ();
-
-    fn visit_import_declaration(&mut self, node: &'ast ImportDeclaration) -> ControlFlow<()> {
-        self.edge(node.specifier().sym(), node.attributes())
-    }
-    fn visit_export_declaration(&mut self, node: &'ast ExportDeclaration) -> ControlFlow<()> {
-        if let ExportDeclaration::ReExport {
-            specifier,
-            attributes,
-            ..
-        } = node
-        {
-            self.edge(specifier.sym(), attributes)
-        } else {
-            node.visit_with(self)
-        }
-    }
-    fn visit_import_call(&mut self, node: &'ast ImportCall) -> ControlFlow<()> {
-        if let Expression::Literal(lit) = node.specifier()
-            && let LiteralKind::String(sym) = lit.kind()
-            && self.found.len() < MAX_REQUESTS_PER_MODULE
-        {
-            self.found
-                .push(self.interner.resolve_expect(*sym).to_string());
-        }
-        node.visit_with(self)
-    }
+            _ => 0,
+        };
+    });
+    found
 }
 
 /// A parsed import map (HTML, "import maps"): the top-level `imports` and the `scopes`, each a
@@ -407,20 +366,43 @@ fn imports_match(
     None
 }
 
+/// The imports whose modules the host answered for, until the event loop resumes them.
+pub(crate) type Settled = Rc<RefCell<Vec<(PendingImport, bool)>>>;
+
+/// What an import waits with.
+#[derive(Debug)]
+pub(crate) struct PendingImport {
+    key: String,
+    url: String,
+    loaded: ModuleLoaded,
+}
+
 /// One suspended import. The document loader installs the entire graph
 /// before signaling completion. Only the script thread owns this token.
 #[derive(Debug)]
 pub struct Import {
     pub key: String,
     pub referrer: Option<String>,
-    result: Rc<std::cell::Cell<Option<bool>>>,
-    wake: std::task::Waker,
+    pending: Option<PendingImport>,
+    settled: Settled,
 }
 impl Import {
-    /// Wake the original Boa job once, including on failure.
-    pub fn finish(self, success: bool) {
-        self.result.set(Some(success));
-        self.wake.wake();
+    /// Resume the import once, including on failure.
+    pub fn finish(mut self, success: bool) {
+        self.settle(success);
+    }
+
+    fn settle(&mut self, success: bool) {
+        if let Some(pending) = self.pending.take() {
+            self.settled.borrow_mut().push((pending, success));
+        }
+    }
+}
+
+/// An import the host lets go of has failed.
+impl Drop for Import {
+    fn drop(&mut self) {
+        self.settle(false);
     }
 }
 /// Reject immediately if the page has stopped or the pending cap is full.
@@ -451,6 +433,7 @@ struct LoaderState {
 #[derive(Default)]
 pub struct WebModuleLoader {
     state: RefCell<LoaderState>,
+    settled: Settled,
 }
 
 impl std::fmt::Debug for WebModuleLoader {
@@ -471,15 +454,12 @@ impl WebModuleLoader {
                 limits,
                 ..LoaderState::default()
             }),
+            settled: Settled::default(),
         }
     }
 
     pub(crate) fn set_host(&self, host: ImportHost) {
         self.state.borrow_mut().host = Some(host);
-    }
-
-    pub(crate) fn has_host(&self) -> bool {
-        self.state.borrow().host.is_some()
     }
 
     pub(crate) fn set_resolver(&self, base: String, resolver: Resolver) {
@@ -580,7 +560,7 @@ impl WebModuleLoader {
             ModuleType::Json => Module::parse_json(JsString::from(source.as_ref()), context)?,
             ModuleType::Css => {
                 let sheet = crate::dom::module_sheet(&source, meta_url, context)?;
-                Module::from_value_as_default(sheet, context)
+                Module::from_value_as_default(sheet, context)?
             }
             ModuleType::JavaScript => {
                 // Attributed to the module's own URL, or muted while a muted script's location is in
@@ -606,13 +586,34 @@ impl WebModuleLoader {
     }
 }
 
-impl ModuleLoader for WebModuleLoader {
-    async fn load_imported_module(
-        self: Rc<Self>,
-        referrer: Referrer,
-        request: boa_engine::module::ModuleRequest,
-        context: &RefCell<&mut Context>,
-    ) -> JsResult<Module> {
+impl WebModuleLoader {
+    /// Hands the modules of answered imports to the engine.
+    pub(crate) fn resume(&self, context: &mut Context) {
+        let settled = std::mem::take(&mut *self.settled.borrow_mut());
+        for (import, success) in settled {
+            self.finish_import(import, success, context);
+        }
+    }
+
+    fn finish_import(&self, import: PendingImport, fetched: bool, context: &mut Context) {
+        let PendingImport { key, url, loaded } = import;
+        let module = if fetched {
+            let meta = self.state.borrow().response_urls.get(&key).cloned();
+            self.module(&key, meta.as_deref().unwrap_or(&url), None, context)
+        } else {
+            Err(JsNativeError::typ()
+                .with_message("module fetch failed")
+                .into())
+        };
+        loaded.finish(module, context);
+    }
+
+    /// The module map key and URL of a request, and the key of the module that makes it.
+    fn request(
+        &self,
+        referrer: &Referrer,
+        request: &boa_engine::module::ModuleRequest,
+    ) -> JsResult<(String, String, Option<String>)> {
         let kind = match request.attributes() {
             [] => Some(ModuleType::JavaScript),
             [a] => ModuleType::attribute(
@@ -643,43 +644,38 @@ impl ModuleLoader for WebModuleLoader {
         let url = self
             .resolve(&base, &specifier)
             .map_err(|e| JsNativeError::typ().with_message(e))?;
-        let key = kind.key(&url);
+        Ok((kind.key(&url), url, parent))
+    }
+}
+
+impl ModuleLoader for WebModuleLoader {
+    fn load_imported_module(
+        self: Rc<Self>,
+        referrer: Referrer,
+        request: boa_engine::module::ModuleRequest,
+        loaded: ModuleLoaded,
+        context: &mut Context,
+    ) {
+        let (key, url, parent) = match self.request(&referrer, &request) {
+            Ok(found) => found,
+            Err(e) => return loaded.finish(Err(e), context),
+        };
         let host = self.state.borrow().host.clone();
         if !self.has_source(&key)
             && let Some(host) = host
         {
-            let result = Rc::new(std::cell::Cell::new(None));
-            let mut first = true;
-            let ok = std::future::poll_fn(|cx| {
-                if first {
-                    first = false;
-                    if !host(Import {
-                        key: key.clone(),
-                        referrer: parent.clone(),
-                        result: result.clone(),
-                        wake: cx.waker().clone(),
-                    }) {
-                        return std::task::Poll::Ready(false);
-                    }
-                }
-                result
-                    .get()
-                    .map_or(std::task::Poll::Pending, std::task::Poll::Ready)
-            })
-            .await;
-            if !ok {
-                return Err(JsNativeError::typ()
-                    .with_message("module fetch failed")
-                    .into());
+            let import = Import {
+                key: key.clone(),
+                referrer: parent,
+                pending: Some(PendingImport { key, url, loaded }),
+                settled: self.settled.clone(),
+            };
+            if !host(import) {
+                self.resume(context);
             }
+            return;
         }
-        let meta = self.state.borrow().response_urls.get(&key).cloned();
-        self.module(
-            &key,
-            meta.as_deref().unwrap_or(&url),
-            None,
-            &mut context.borrow_mut(),
-        )
+        self.finish_import(PendingImport { key, url, loaded }, true, context);
     }
 
     fn init_import_meta(

@@ -172,8 +172,8 @@ fn pixels(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
         }
         let buf = JsArrayBuffer::from_object(a.buffer(ctx)?.as_object().ok_or_else(illegal)?)?;
         let offset = a.byte_offset(ctx)?;
-        let bytes = buf.data().ok_or_else(illegal)?;
-        let b = bytes.get(offset..offset + len).ok_or_else(illegal)?;
+        let bytes = buf.read(offset, len, ctx).ok_or_else(illegal)?;
+        let b = bytes.as_slice();
         if w == 0 || h == 0 {
             return Ok(JsValue::undefined());
         }
@@ -236,8 +236,7 @@ fn pixels(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
         ))
         .into());
     }
-    let buf = JsArrayBuffer::new(len, ctx)?;
-    buf.data_mut().ok_or_else(illegal)?.copy_from_slice(&bytes);
+    let buf = JsArrayBuffer::from_bytes(&bytes, ctx)?;
     Ok(JsUint8ClampedArray::from_array_buffer(buf, ctx)?.into())
 }
 fn index(i: usize, stride: u32, x: i32, y: i32, w: u32, h: u32) -> Option<usize> {

@@ -294,7 +294,7 @@ pub(super) fn origin(cell: &Gc<GcRefCell<HandlerValue>>) -> Origin {
 /// for a compiled content attribute, else the origin of the function's code (see
 /// `crate::origin`), with the assignment's location for code that cannot be told.
 pub(super) fn call_origin(
-    ctx: &Context,
+    ctx: &mut Context,
     cell: &Gc<GcRefCell<HandlerValue>>,
     f: &JsObject,
 ) -> Origin {
@@ -476,7 +476,7 @@ fn resolve(
         Ok(f) => Ok(f),
         Err((error, origin)) => {
             let message = if origin.0.as_ref().is_some_and(|l| !l.muted) {
-                match crate::convert_error(boa_engine::JsError::from_opaque(error)) {
+                match crate::convert_error(ctx.error_of(error)) {
                     crate::JsError::Thrown(m) => m,
                     other => other.to_string(),
                 }
@@ -627,73 +627,21 @@ fn compile_located(
     text.extend(std::iter::repeat_n(' ', spaces));
     text.push_str(src);
     text.push_str(LOCATED_TAIL);
-    if !wraps_whole_body(&text) || !crate::take_padding(ctx, padding) {
-        return None;
-    }
     let source = boa_engine::Source::from_bytes(text.as_bytes()).with_path(&path);
     let script = boa_engine::Script::parse(source, None, ctx).ok()?;
+    // The body must not end the function early: it is all of the text from the head's `function`
+    // to the tail's first `}`.
+    let whole = &text[LOCATED_FUNCTION.len()..text.len() - LOCATED_TAIL.len() + 2];
+    if script
+        .first_function_source(ctx)
+        .is_none_or(|source| source != *whole)
+        || !crate::take_padding(ctx, padding)
+    {
+        return None;
+    }
     let f = script.evaluate(ctx).ok()?.as_object()?;
     f.is::<boa_engine::builtins::function::OrdinaryFunction>()
         .then_some(f)
-}
-
-/// Whether `text` (see [`compile_located`]) is exactly `({ anonymous: F }).anonymous` with `F`
-/// an anonymous function expression from the head's `function` to the tail's first `}`.
-fn wraps_whole_body(text: &str) -> bool {
-    use boa_engine::ast::expression::access::{PropertyAccess, PropertyAccessField};
-    use boa_engine::ast::expression::literal::PropertyDefinition;
-    use boa_engine::ast::property::PropertyName;
-    use boa_engine::ast::{Expression, Statement, StatementListItem};
-
-    let mut interner = boa_engine::interner::Interner::default();
-    let Ok(script) =
-        boa_engine::parser::Parser::new(boa_engine::Source::from_bytes(text.as_bytes()))
-            .parse_script(&boa_engine::ast::scope::Scope::new_global(), &mut interner)
-    else {
-        return false;
-    };
-    let is_anonymous = |sym: boa_engine::interner::Sym| {
-        interner
-            .resolve(sym)
-            .is_some_and(|s| s.to_string() == "anonymous")
-    };
-    let [StatementListItem::Statement(statement)] = script.statements().statements() else {
-        return false;
-    };
-    let Statement::Expression(Expression::PropertyAccess(PropertyAccess::Simple(access))) =
-        &**statement
-    else {
-        return false;
-    };
-    if !matches!(access.field(), PropertyAccessField::Const(id) if is_anonymous(id.sym())) {
-        return false;
-    }
-    let Expression::Parenthesized(inner) = access.target() else {
-        return false;
-    };
-    let Expression::ObjectLiteral(object) = inner.expression() else {
-        return false;
-    };
-    let [
-        PropertyDefinition::Property(
-            PropertyName::Literal(name),
-            Expression::FunctionExpression(f),
-        ),
-    ] = object.properties()
-    else {
-        return false;
-    };
-    // Boa counts linear positions in UTF-16 code units.
-    let len = |s: &str| s.encode_utf16().count();
-    let (begin, end) = (len(LOCATED_FUNCTION), len(text) - len(LOCATED_TAIL) + 2);
-    is_anonymous(name.sym())
-        // The parser names it after the property; no binding of that name is in scope.
-        && f.name().is_none_or(|n| is_anonymous(n.sym()))
-        && !f.has_binding_identifier()
-        && f.parameters().length() == 1
-        && f
-            .linear_span()
-            .is_some_and(|s| s.start().pos() == begin && s.end().pos() == end)
 }
 
 /// The `Recv` of the receiver of an IDL handler accessor for `ty` (an element, the document, or

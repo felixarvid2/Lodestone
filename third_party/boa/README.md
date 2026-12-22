@@ -1,8 +1,11 @@
 # Boa 0.22.0 with Lodestone's patches
 
+**Not used since 2026-12-22** (D21 in `docs/DECISIONS.md`): `lode-js` runs on
+`third_party/javascript-lodestone`. This copy goes on 2027-01-05.
+
 Three crates of [Boa](https://github.com/boa-dev/boa) (`boa_ast`, `boa_engine`, `boa_parser`;
 Unlicense OR MIT, see the licence files here), copied from their crates.io 0.22.0 packages. The
-root `Cargo.toml` and `fuzz/Cargo.toml` use them through `[patch.crates-io]`. The other `boa_*`
+root `Cargo.toml` and `fuzz/Cargo.toml` used them through `[patch.crates-io]`. The other `boa_*`
 crates come from crates.io. Why they are here: `docs/DECISIONS.md`, D20.
 
 Left out of the packages: benchmarks, integration tests, dev-dependencies and lock files. The
@@ -19,7 +22,7 @@ done
 ## Patches
 
 Each one is marked `Lodestone patch` in the source and has a test in
-`crates/lode-js/tests/boa_patches.rs`. They are meant for upstream; drop one when a Boa release
+`crates/lode-js/tests/engine_regressions.rs`. They are meant for upstream; drop one when a Boa release
 has it.
 
 | Where | What | Why |

@@ -158,7 +158,6 @@ fn create(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
     let bytes = if let Some(buf) = buffer {
         // A view refers to a subrange of its backing buffer. Validate that
         // range and the byte budget before making the one owned copy.
-        let data = buf.data().ok_or_else(illegal)?;
         let offset = args
             .get(7)
             .and_then(JsValue::as_number)
@@ -167,15 +166,18 @@ fn create(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
             .get(8)
             .and_then(JsValue::as_number)
             .ok_or_else(illegal)? as usize;
-        let b = data
-            .get(offset..)
-            .and_then(|tail| tail.get(..length))
-            .ok_or_else(illegal)?;
-        if b.len() as u64 > set.max_bytes.min(set.left) {
+        if offset
+            .checked_add(length)
+            .is_none_or(|end| end > buf.byte_length(ctx))
+        {
+            return Err(illegal());
+        }
+        if length as u64 > set.max_bytes.min(set.left) {
             return Err(quota());
         }
-        set.left -= b.len() as u64;
-        Some(b.to_vec())
+        let b = buf.read(offset, length, ctx).ok_or_else(illegal)?;
+        set.left -= length as u64;
+        Some(b)
     } else {
         None
     };

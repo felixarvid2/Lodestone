@@ -364,7 +364,10 @@ fn dynamic_import_jobs_share_the_microtask_queue_cap() {
             ..LoopLimits::default()
         },
     );
-    let r = run(&mut l, "for(let i=0;i<8;i++) import('./module.js')");
+    let r = run(
+        &mut l,
+        "for(let i=0;i<8;i++) import('./module.js').catch(() => {})",
+    );
     assert_eq!(
         r.result,
         Err(JsError::LimitExceeded(LimitKind::MicrotaskQueue))
@@ -539,7 +542,8 @@ fn the_trampoline_does_nothing_for_page_script() {
 /// limit. Boa recurses on the native stack here, so this runs on an explicit big stack like the
 /// recursion tests of the gate.
 #[test]
-fn runaway_recursion_in_timers_and_microtasks_is_a_limit_error() {
+fn runaway_recursion_in_timers_and_microtasks_is_a_range_error() {
+    const TOO_DEEP: &str = "RangeError: Maximum call stack size exceeded";
     std::thread::Builder::new()
         .stack_size(64 << 20)
         .spawn(|| {
@@ -553,16 +557,15 @@ fn runaway_recursion_in_timers_and_microtasks_is_a_limit_error() {
             );
             let reports = l.run_until(3);
             assert_eq!(reports.len(), 3);
-            assert_eq!(
-                reports[0].result,
-                Err(JsError::LimitExceeded(LimitKind::Recursion))
+            // The engine's `RangeError`, as in browsers: an exception the task reports, or the
+            // reason the reaction's promise is rejected with.
+            assert!(
+                matches!(&reports[0].result, Err(JsError::Thrown(m)) if m.starts_with(TOO_DEEP))
             );
-            // A limit error is not an exception: it escapes the promise reaction and fails the
-            // task whose checkpoint ran it (the other queued jobs still ran).
-            assert_eq!(
-                reports[1].result,
-                Err(JsError::LimitExceeded(LimitKind::Recursion))
-            );
+            assert_eq!(reports[1].result, Ok(Value::Undefined));
+            let rejections = l.take_unhandled_rejections();
+            assert_eq!(rejections.len(), 1);
+            assert!(rejections[0].starts_with(TOO_DEEP));
             assert_eq!(reports[2].result, Ok(Value::Undefined));
             assert!(!l.is_poisoned());
         })

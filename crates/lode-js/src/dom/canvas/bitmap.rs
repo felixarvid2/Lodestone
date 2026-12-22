@@ -97,12 +97,7 @@ pub(super) fn create(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<
             if len as u64 != area(w, h) * 4 {
                 return Err(bad());
             }
-            let mut bytes = buf
-                .data()
-                .ok_or_else(bad)?
-                .get(offset..offset + len)
-                .ok_or_else(bad)?
-                .to_vec();
+            let mut bytes = buf.read(offset, len, ctx).ok_or_else(bad)?;
             for p in bytes.chunks_exact_mut(4) {
                 for i in 0..3 {
                     p[i] = ((u16::from(p[i]) * u16::from(p[3]) + 127) / 255) as u8

@@ -4293,9 +4293,10 @@ fn picked_files_restyle_controls_and_owners_without_attribute_records() {
 fn errors_of_a_clicked_handler_attribute_have_its_place_in_the_document() {
     big_stack(|| {
         // The handler's error carries the document's URL and the line and column of the
-        // attribute value in `ErrorEvent` and `stack`; a value script set counts as before.
+        // attribute value in `ErrorEvent` and `stack`; a value script set counts as before: it
+        // is compiled by `Function`, whose text has the body on its third line.
         let page = "<script>onerror = function (m, f, l, c, e) {\
-                    console.log(m.split(' (')[0], f, l, c, e.stack.split('\\n')[0]); return true; };\
+                    console.log(m.split(' (')[0], f, l, c, e.stack.split('\\n')[1]); return true; };\
                     </script>\n\
                     <div onclick=\"null.x\"></div>\n\
                     <div id=s onclick=\"null.y\"></div>\
@@ -4307,8 +4308,8 @@ fn errors_of_a_clicked_handler_attribute_have_its_place_in_the_document() {
         assert_eq!(
             messages(&events),
             [
-                "TypeError: cannot convert 'null' or 'undefined' to object https://a.test/ 2 20     \
-              at anonymous (https://a.test/:2:20)"
+                "TypeError: cannot read property 'x' of null https://a.test/ 2 19     \
+              at anonymous (https://a.test/:2:19)"
             ]
         );
         click_row(&mut v, 1);
@@ -4316,7 +4317,7 @@ fn errors_of_a_clicked_handler_attribute_have_its_place_in_the_document() {
         let got = messages(&events);
         assert_eq!(got.len(), 1, "{events:?}");
         assert!(
-            got[0].ends_with("at anonymous (unknown at :2:6)"),
+            got[0].ends_with("at anonymous (unknown at :3:5)"),
             "{got:?}"
         );
     });

@@ -244,7 +244,7 @@ fn unlimited(ctx: &mut Context) {
     rt.set_recursion_limit(1000);
 }
 
-fn setup_native(n: u32) -> Context {
+fn setup_native(n: u32) -> Context<'static> {
     let mut ctx = Context::default();
     unlimited(&mut ctx);
     ctx.register_global_class::<El>().unwrap();
@@ -267,7 +267,7 @@ fn setup_native(n: u32) -> Context {
     ctx
 }
 
-fn setup_plain(n: u32, populate: bool) -> Context {
+fn setup_plain(n: u32, populate: bool) -> Context<'static> {
     let mut ctx = Context::default();
     unlimited(&mut ctx);
     ctx.eval(Source::from_bytes(
@@ -439,7 +439,7 @@ fn mem(kind: &str, n: u32) {
         "var K = []; for (var i = 0; i < N; i++) K.push(new PEl(i)); K.length"
     };
     ctx.eval(Source::from_bytes(script)).unwrap();
-    boa_gc::force_collect();
+    ctx.collect_garbage();
     let after = rss_kib();
     let per = (after - setup) as f64 * 1024.0 / f64::from(n);
     println!(
@@ -454,7 +454,7 @@ fn mem(kind: &str, n: u32) {
     }
     // Drop the references and collect: how much comes back?
     ctx.eval(Source::from_bytes("K = null;")).unwrap();
-    boa_gc::force_collect();
+    ctx.collect_garbage();
     println!(
         "    after K = null and a forced collection: RSS {} KiB (allocator may keep freed pages)",
         rss_kib()

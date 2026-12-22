@@ -35,6 +35,8 @@ unicode-segmentation.workspace = true
 icu_normalizer.workspace = true
 
 [dev-dependencies]
+# `tests/engine_panic.rs`: a panic on request, in test builds only.
+lode-js = { workspace = true, features = ["test-panic"] }
 image.workspace = true
 png.workspace = true
 gif = "0.14"

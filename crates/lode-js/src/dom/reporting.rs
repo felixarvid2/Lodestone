@@ -115,7 +115,7 @@ pub(super) fn handler_denied(ctx: &Context, src: &str) {
 /// report carry a sample of what was passed, or a position (the rule of [`eval_denied`]). The
 /// location in effect alone is not enough: page script can call a muted script's function
 /// directly, and the frame that makes the call is then the muted script's.
-pub(super) fn attributed(ctx: &Context) -> bool {
+pub(super) fn attributed(ctx: &mut Context) -> bool {
     crate::origin::stack_is_page(ctx)
 }
 
@@ -129,7 +129,7 @@ pub(super) fn push_violation(ctx: &Context, row: PolicyViolation) {
     }
 }
 
-pub(crate) fn eval_denied(ctx: &Context, body: &boa_engine::JsString) {
+pub(crate) fn eval_denied(ctx: &mut Context, body: &boa_engine::JsString) {
     let Some(q) = ctx.get_data::<Violations>() else {
         return;
     };
@@ -162,11 +162,7 @@ pub(crate) fn eval_denied(ctx: &Context, body: &boa_engine::JsString) {
             let _ = url.set_password(None);
             row.source = url.to_string();
         }
-        // Skip the host's base frame (line 1 of its own source), so a report never names it.
-        if let Some(pos) = ctx.stack_trace().find_map(|f| {
-            let loc = f.position();
-            (!crate::base_frame::is_base(&loc.path)).then_some(loc.position)?
-        }) {
+        if let Some(pos) = ctx.stack_trace().find_map(|f| f.position().position) {
             row.line = pos.line_number();
             row.column = pos.column_number();
         }
@@ -177,7 +173,9 @@ pub(crate) fn eval_denied(ctx: &Context, body: &boa_engine::JsString) {
                 .collect();
         }
     }
-    q.rows.borrow_mut().push(row);
+    if let Some(q) = ctx.get_data::<Violations>() {
+        q.rows.borrow_mut().push(row);
+    }
 }
 
 impl crate::JsContext {

@@ -13,7 +13,7 @@ struct Ports {
     proto: JsObject,
     active: RefCell<HashMap<u64, (JsObject, bool)>>,
 }
-fn store(ctx: &Context) -> JsResult<&Ports> {
+fn store<'c>(ctx: &'c Context<'_>) -> JsResult<&'c Ports> {
     ctx.get_data::<Ports>().ok_or_else(illegal)
 }
 pub(super) fn target(ctx: &Context, id: u64) -> Option<JsObject> {
@@ -47,7 +47,7 @@ pub(super) fn copy(
         ids.push(id);
     }
     let graph = HistoryState::copy_with_ports(v, &s.protos.dom_exception, ctx, objects)?;
-    transfer.check(&s.protos.dom_exception)?;
+    transfer.check(&s.protos.dom_exception, ctx)?;
     let mut active = store(ctx)?.active.borrow_mut();
     if ids.iter().any(|id| !active.contains_key(id)) {
         return Err(bad());
@@ -56,7 +56,7 @@ pub(super) fn copy(
         active.remove(id);
     }
     drop(active);
-    transfer.detach()?;
+    transfer.detach(ctx)?;
     Ok(Message::with_ports(graph, ids))
 }
 pub(super) fn receive(s: &Shared, ids: &[u64], ctx: &mut Context) -> JsResult<Vec<JsObject>> {

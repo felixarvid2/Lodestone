@@ -143,6 +143,6 @@ pub(super) fn snapshot(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
         }
     }
     let items = JsArray::from_iter(out.items, ctx);
-    items.set_prototype(None);
+    items.set_prototype_of(None, ctx)?;
     Ok(items.into())
 }

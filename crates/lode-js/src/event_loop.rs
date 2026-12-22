@@ -162,8 +162,6 @@ pub struct TaskReport {
     pub result: Result<Value, JsError>,
 }
 
-mod import_jobs;
-use import_jobs::{Driver, Step};
 // ---- microtasks ----
 
 /// Why a checkpoint stopped early.
@@ -180,8 +178,10 @@ pub(crate) enum Stop {
 /// Boa timers and cleanup jobs stay disabled.
 #[derive(Debug)]
 pub(crate) struct Microtasks {
-    queue: RefCell<VecDeque<PromiseJob>>,
-    imports: std::cell::OnceCell<RefCell<Driver>>,
+    /// Each job with the location it starts under, when it has one of its own (see
+    /// [`Microtasks::set_enqueue_location`]).
+    queue: RefCell<VecDeque<(PromiseJob, Option<ScriptLocation>)>>,
+    enqueue_location: RefCell<Option<ScriptLocation>>,
     max_queued: usize,
     max_per_checkpoint: usize,
     deadline: Cell<Option<Instant>>,
@@ -203,7 +203,7 @@ impl Microtasks {
     fn new(limits: &LoopLimits) -> Self {
         Self {
             queue: RefCell::new(VecDeque::new()),
-            imports: std::cell::OnceCell::new(),
+            enqueue_location: RefCell::new(None),
             max_queued: limits.max_microtasks,
             max_per_checkpoint: limits.max_microtasks_per_checkpoint,
             deadline: Cell::new(None),
@@ -216,6 +216,13 @@ impl Microtasks {
     /// The origin of the error the last checkpoint returned, if it returned one; clears it.
     pub(crate) fn take_error(&self) -> Option<JobError> {
         self.error.take()
+    }
+
+    /// Jobs enqueued from now on start under `location` instead of the checkpoint's, until
+    /// this is called with `None`. For the evaluation of a module graph, which the engine
+    /// makes a job: it is the script element's own run, not a reaction.
+    pub(crate) fn set_enqueue_location(&self, location: Option<ScriptLocation>) {
+        *self.enqueue_location.borrow_mut() = location;
     }
 
     /// Starts a checkpoint under the task's `deadline`.
@@ -233,46 +240,10 @@ impl Microtasks {
     }
 }
 
-fn import_step(step: Step) -> PromiseJob {
-    PromiseJob::new(move |ctx| {
-        let executor = ctx
-            .downcast_job_executor::<Microtasks>()
-            .expect("event loop");
-        let driver = executor.imports.get().expect("import job driver");
-        let mut driver = driver
-            .try_borrow_mut()
-            .map_err(|_| JsNativeError::typ().with_message("recursive module load"))?;
-        driver.run(step, ctx)
-    })
-}
-
 impl JobExecutor for Microtasks {
-    fn enqueue_job(self: Rc<Self>, job: Job, ctx: &mut Context) {
+    fn enqueue_job(self: Rc<Self>, job: Job, _: &mut Context) {
         let job = match job {
             Job::PromiseJob(p) => p,
-            Job::AsyncJob(native)
-                if ctx
-                    .downcast_module_loader::<crate::modules::WebModuleLoader>()
-                    .is_some_and(|l| l.has_host()) =>
-            {
-                self.imports.get_or_init(|| RefCell::new(Driver::new()));
-                import_step(Step::Start(native))
-            }
-            Job::AsyncJob(native) => PromiseJob::new(move |ctx| {
-                use std::task::{Context as TaskContext, Poll, Waker};
-                // A disabled import resolves in one poll. Never spin on an
-                // unrelated pending future, or wait inside a JS checkpoint.
-                let cell = RefCell::new(ctx);
-                let mut future = native.call(&cell);
-                match std::pin::Pin::new(&mut future)
-                    .poll(&mut TaskContext::from_waker(Waker::noop()))
-                {
-                    Poll::Ready(result) => result,
-                    Poll::Pending => Err(JsNativeError::typ()
-                        .with_message("unsupported pending native job")
-                        .into()),
-                }
-            }),
             _ => {
                 self.dropped_other.set(self.dropped_other.get() + 1);
                 return;
@@ -282,7 +253,7 @@ impl JobExecutor for Microtasks {
         if q.len() >= self.max_queued {
             self.stop.set(Some(Stop::QueueFull));
         } else {
-            q.push_back(job);
+            q.push_back((job, self.enqueue_location.borrow().clone()));
         }
     }
 
@@ -296,7 +267,7 @@ impl JobExecutor for Microtasks {
         let base = crate::origin::current(context);
         loop {
             // The borrow ends here: a job may enqueue more jobs.
-            let Some(job) = self.queue.borrow_mut().pop_front() else {
+            let Some((job, own_location)) = self.queue.borrow_mut().pop_front() else {
                 break;
             };
             ran += 1;
@@ -310,8 +281,20 @@ impl JobExecutor for Microtasks {
                 self.queue.borrow_mut().clear();
                 break;
             }
-            crate::origin::set_current(context, base.clone());
+            crate::origin::set_current(context, own_location.or_else(|| base.clone()));
+            context.set_deadline(self.deadline.get());
             let result = job.call(context);
+            context.set_deadline(None);
+            if let Err(e) = &result
+                && matches!(
+                    e.as_engine(),
+                    Some(boa_engine::error::EngineError::Interrupted)
+                )
+            {
+                self.stop.set(Some(Stop::Deadline));
+                self.queue.borrow_mut().clear();
+                break;
+            }
             if let Err(e) = result
                 && first_error.is_none()
             {
@@ -372,84 +355,6 @@ pub(crate) fn compiling_handler(ctx: &Context, value: bool) {
     }
 }
 
-/// Boa 0.22's full-input parsers can stop at an unmatched closing delimiter as if
-/// parsing inside a function declaration. Check the same UTF-16 input and cursor
-/// before it can compile a prefix. A successful parse must leave an empty script.
-/// Let Boa report other syntax errors itself. The hook does not identify which
-/// constructor called it, so try the generator and async grammar goals as needed.
-fn truncated_function_input(source: &[u16], parameters: bool) -> bool {
-    use boa_engine::{ast::scope::Scope, interner::Interner, parser::Parser};
-    let mut interner = Interner::default();
-    for (generator, asynchronous) in [(false, false), (true, false), (false, true), (true, true)] {
-        let mut parser = Parser::new(Source::from_utf16(source));
-        let parsed = if parameters {
-            parser
-                .parse_formal_parameters(&mut interner, generator, asynchronous)
-                .is_ok()
-        } else {
-            parser
-                .parse_function_body(&mut interner, generator, asynchronous)
-                .is_ok()
-        };
-        if parsed {
-            return !parser
-                .parse_script(&Scope::new_global(), &mut interner)
-                .is_ok_and(|script| script.statements().statements().is_empty());
-        }
-    }
-    false
-}
-
-/// Remembers the words of code about to be compiled from strings (see the `global_names`
-/// module).
-fn note_compiled(ctx: &Context, parameters: &[boa_engine::JsString], body: &boa_engine::JsString) {
-    for text in parameters.iter().chain(std::iter::once(body)) {
-        crate::global_names::note_code(ctx, &text.to_std_string_lossy());
-    }
-}
-
-/// String conversions and policy checks have already run. A direct eval always
-/// uses the script parser. An indirect eval looks like a parameterless Function
-/// to the hook, but cannot legally leave a closing brace at top level either.
-fn check_function_input(
-    parameters: &[boa_engine::JsString],
-    body: &boa_engine::JsString,
-    direct: bool,
-) -> JsResult<()> {
-    if direct {
-        return Ok(());
-    }
-    if parameters
-        .iter()
-        .any(|p| p.iter().any(|u| u == u16::from(b')')))
-    {
-        let mut joined = Vec::new();
-        for (index, parameter) in parameters.iter().enumerate() {
-            if index != 0 {
-                joined.push(u16::from(b','));
-            }
-            joined.extend(parameter.iter());
-        }
-        if truncated_function_input(&joined, true) {
-            return Err(JsNativeError::syntax()
-                .with_message("unexpected ')' in function parameters")
-                .into());
-        }
-    }
-    if body.iter().any(|u| u == u16::from(b'}')) {
-        // CreateDynamicFunction adds a line feed on each side.
-        let mut text = vec![u16::from(b'\n')];
-        text.extend(body.iter());
-        text.push(u16::from(b'\n'));
-        if truncated_function_input(&text, false) {
-            return Err(JsNativeError::syntax()
-                .with_message("unexpected '}' in function body")
-                .into());
-        }
-    }
-    Ok(())
-}
-
 /// The registration location of a promise reaction (HTML's incumbent settings, as far as errors
 /// go): see [`crate::origin::registration`].
 #[derive(Trace, Finalize, JsData)]
@@ -457,6 +362,10 @@ fn check_function_input(
 struct Registered(Option<ScriptLocation>);
 
 impl HostHooks for Rejections {
+    fn shown_path(&self, path: &str) -> Option<(String, bool)> {
+        crate::origin::shown_path(path)
+    }
+
     fn make_job_callback(
         &self,
         callback: boa_engine::object::builtins::JsFunction,
@@ -490,12 +399,9 @@ impl HostHooks for Rejections {
         _: boa_engine::realm::Realm,
         parameters: &[boa_engine::JsString],
         body: &boa_engine::JsString,
-        direct: bool,
+        _: bool,
         ctx: &mut Context,
     ) -> JsResult<()> {
-        if crate::global_names::switching(ctx) {
-            return Ok(());
-        }
         // Content attribute handlers are compiled by the host and keep their own origin.
         if !ctx
             .get_data::<Compilation>()
@@ -505,13 +411,10 @@ impl HostHooks for Rejections {
         }
         let Some(policy) = ctx.get_data::<Compilation>() else {
             crate::dom::trusted::compilation(ctx, parameters, body)?;
-            check_function_input(parameters, body, direct)?;
-            note_compiled(ctx, parameters, body);
+
             return Ok(());
         };
         if policy.handler.replace(false) {
-            check_function_input(parameters, body, direct)?;
-            note_compiled(ctx, parameters, body);
             return Ok(());
         }
         if !policy.enabled {
@@ -541,8 +444,7 @@ impl HostHooks for Rejections {
         // Trusted Types only after 'unsafe-eval' and the size limits: a TrustedScript never
         // lifts those refusals, and the default policy never sees an oversized source.
         crate::dom::trusted::compilation(ctx, parameters, body)?;
-        check_function_input(parameters, body, direct)?;
-        note_compiled(ctx, parameters, body);
+
         Ok(())
     }
 
@@ -1296,13 +1198,8 @@ impl EventLoop {
         if self.js.is_poisoned() {
             return Err(QueueError::Poisoned);
         }
-        if let Some(driver) = self.micro.imports.get() {
-            for id in driver.borrow().ready() {
-                self.js
-                    .ctx
-                    .enqueue_job(Job::PromiseJob(import_step(Step::Resume(id))));
-            }
-        }
+        let modules = self.js.modules.clone();
+        modules.resume(&mut self.js.ctx);
         self.state.nesting.set(0);
         let deadline = self.js.limits.deadline.map(|d| Instant::now() + d);
         let result = self.js.drain_jobs(deadline).map(|()| Value::Undefined);
@@ -1511,7 +1408,7 @@ impl EventLoop {
                 break;
             };
             self.state.nesting.set(0);
-            let location = crate::origin::resolve(&self.js.ctx, &callback, location);
+            let location = crate::origin::resolve(&mut self.js.ctx, &callback, location);
             let result =
                 self.call_via_trampoline(callback, vec![JsValue::from(timestamp)], location);
             self.end_of_task();
@@ -1568,7 +1465,7 @@ impl EventLoop {
         let location = if internal {
             location
         } else {
-            crate::origin::resolve(&self.js.ctx, &callback, location)
+            crate::origin::resolve(&mut self.js.ctx, &callback, location)
         };
         let result = self.call_via_trampoline(callback, args, location);
         if let Some(interval) = repeating {

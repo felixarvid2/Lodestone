@@ -280,7 +280,7 @@ fn location_stub(id: WindowId, ctx: &mut Context) -> JsResult<JsObject> {
         );
     }
     let object = init.build();
-    object.set_prototype(None);
+    object.set_prototype_of(None, ctx)?;
     object.set_integrity_level(IntegrityLevel::Frozen, ctx)?;
     Ok(object)
 }
@@ -337,7 +337,7 @@ fn stub(id: WindowId, ctx: &mut Context) -> JsResult<JsObject> {
         .accessor(js_string!("length"), Some(length), None, flags)
         .accessor(js_string!("closed"), Some(closed), None, flags);
     let object = init.build();
-    object.set_prototype(None);
+    object.set_prototype_of(None, ctx)?;
     object.set_integrity_level(IntegrityLevel::Frozen, ctx)?;
     Ok(object)
 }

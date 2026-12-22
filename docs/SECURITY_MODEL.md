@@ -1507,7 +1507,7 @@ resize) loads the images of inserted or changed `<img>` elements under the same 
 frame's CSP, the embedder's policy, the frame's caps and its own `blob:` store); before, a
 frame loaded only the images present at its build.
 Frame scripts (`lodestone::frame_script`, decision D18). A frame document with scripting gets its
-own Boa context, event loop, module map and script loaders; no JavaScript object or value is
+own script context, event loop, module map and script loaders; no JavaScript object or value is
 shared between two contexts, and no context has a handle on another's document. Another window
 (`parent`, `top`, `iframe.contentWindow`, `event.source`) is a frozen stub with a `null`
 prototype, made in the caller's own realm, that holds only the host's window id and has
@@ -2951,35 +2951,22 @@ receives bytes only after the read completes and the abort state is checked agai
 (measurements in `docs/design/JS_GATE.md`):
 
 - Source size: 1 MiB (`Limits::max_source_bytes`), checked in bytes before parsing.
-- Parser stack: Boa's parser is recursive and aborts the process on native stack overflow, so
-  source is refused before parsing when bracket nesting exceeds 64 (`max_nesting`) or a run of
-  prefix-operator characters exceeds 128 (`max_operator_run`). The scan is lexical and
-  over-approximating; it does not cover every recursive construct (a 100 000-long `a?b:` chain still
-  aborts), so scripts must also run on a thread with a large explicit stack (64 MiB or more).
-- Runtime: 1 000 000 loop iterations per call frame, 8192 nested JS calls, 256 nested calls from
-  native code into JS, 262 144 VM stack values of 8 bytes (Boa `RuntimeLimits`; the first three are
-  not catchable by script). Plain calls, `call` and `apply` live on the heap, so their depth costs
-  no native stack. Everything else that runs script inside a native call (callbacks, getters,
-  generators, `eval`, event listeners) uses it, and overflowing it aborts the process: the
-  limit of 256 is tested on a worker's 64 MiB stack in a debug build, for each kind.
-- VM stack hygiene: Boa 0.22 left a callee's frame on its value stack whenever an uncaught
-  exception (or a limit error) unwound from a function into the frame the host entered through,
-  so about 120 uncaught errors at the default limit made every later call fail with a stack-size
-  error, and the arguments (node wrappers among them) stayed reachable for the life of the
-  context. Every entry (scripts, custom element and details reactions, the microtask checkpoint,
-  modules, making a trusted event's object, reading a multipart submission's files) now runs on a
-  private base frame that truncates the stack when it returns
-  (`crates/lode-js/src/base_frame.rs`); the recursion limit is raised by the two frames it adds, so
-  scripts keep the configured depth. A job that leaves abandoned frames (a deadline) poisons the
-  context inside `BaseFrame::run` itself, and `Error.prototype.stack` does not list the base frame
-  (see JS_GATE.md). A rejected module's promise is marked handled on the rejection tracker, not
-  with `catch`, so no page species getter runs outside a script or after poisoning.
-- Wall clock: 1 s deadline, cooperative (Boa's budgeted async evaluation, checked every 256 cycles);
-  the context is poisoned afterwards and must be dropped.
-- **Not bounded** (open risks for phase 7): a single long native call (huge `sort`, `fill`,
-  catastrophic regular expression) is never interrupted; Boa 0.22 has no heap limit and no string
-  length cap, so `s += s` makes the allocator fail and the process abort. Both need a sandboxed
-  renderer process or an address-space limit (D12), or upstream changes.
+- Parser stack: source is refused before parsing when bracket nesting exceeds 128 (`max_nesting`) or
+  a run of prefix-operator characters exceeds 128 (`max_operator_run`). The scan is lexical and does
+  not cover every recursive construct; for the rest (a 100 000-long `a?b:` chain) the parser itself
+  throws a `SyntaxError`. Scripts still run on a thread with a large explicit stack (64 MiB or more).
+- Runtime: the engine (D21) bounds recursion itself, in plain calls and through native code, and
+  throws a `RangeError` that the page can catch. This is tested on a worker's 64 MiB stack in a
+  debug build, for each kind of native call. `Limits::recursion_limit`, `native_recursion_limit` and
+  `stack_size_limit` are kept in the API and not enforced. `loop_iteration_limit` counts all loops
+  and calls of an entry together and is off by default: the deadline stops loops.
+- Wall clock: 1 s deadline. The engine checks it in bytecode and inside long native calls (`sort`,
+  `fill`, regular expressions), and no `catch` or `finally` of the page sees it. The context is
+  poisoned afterwards and must be dropped.
+- Strings end at 2^29 - 1 units with a `RangeError`.
+- **Not bounded**: memory. The engine has a heap cap (`HeapLimits`) that `lode-js` does not set yet,
+  so a script can take what it can allocate before its deadline, and an allocation failure aborts
+  the process. That needs the sandboxed renderer or an address-space limit (D12).
 
 #### Event loop and DOM wrapper caps (`lode-js`, phase 7 groundwork)
 
@@ -3008,7 +2995,7 @@ receives bytes only after the read completes and the abort state is checked agai
 - `performance.now()` and `performance.timeOrigin` are **coarsened to 100 microseconds**
   (`PERFORMANCE_RESOLUTION_US`) and the clock they read is the embedder's `pump` clock, not a
   high-resolution timer, so script cannot time other origins' loads or CPU side channels to the
-  microsecond. `Date.now()` is Boa's own (millisecond, wall clock). A finer clock must not be added
+  microsecond. `Date.now()` is the engine's own (millisecond, wall clock). A finer clock must not be added
   without revisiting this.
 - Every task (script or timer callback) runs under the gate's `Limits`, including the deadline;
   a task that exceeds it, or a microtask overflow, poisons the context and the loop stops.
@@ -3018,8 +3005,8 @@ receives bytes only after the read completes and the abort state is checked agai
   whitespace, control characters or any of `/ > < = " '`. A wrapper holds one pin on its node, so a
   script can keep at most as many nodes alive as the document has. A wrapper of a freed node throws
   (`InvalidStateError`); a document borrowed by the host makes wrapper calls throw instead of
-  panicking. Not bounded: the number of live wrappers (bounded by the document size) and the Boa
-  heap (see above).
+  panicking. Not bounded: the number of live wrappers (bounded by the document size) and the
+  script heap (see above).
 
 #### Core DOM binding caps (`lode-js`, `lode_js::dom`, `lode_css::query`)
 
@@ -3081,7 +3068,7 @@ on the documents that scripts can create and modify.
   document; each call is `O(document)` and the deadline and loop limits of the gate apply between
   calls. Iterators and `NodeList.forEach` walk a snapshot of at most one wrapper per node.
 - Not bounded: the total number of wrappers script can create over time (bounded per moment by the
-  document size and reclaimed by the collector), and the Boa heap.
+  document size and reclaimed by the collector), and the script heap.
 - JavaScript shims: `Proxy` handlers, property descriptors and check-gating lookup tables that the
   shims hand to the engine have no prototype, so properties a page puts on `Object.prototype` are
   never called as traps with an internal target (the `adoptedStyleSheets` array, a rule's style
@@ -3120,21 +3107,12 @@ on the documents that scripts can create and modify.
 passed to the parser and `<noscript>` is parsed as markup. An embedder that turns it on takes on
 these facts:
 
-- **Not a security boundary.** By default Boa runs in the embedder's process (see the gate section above): a
-  script can abort the process by allocation failure (`s += s`), hang in one long native call
-  (`new Array(2**32-1).fill(0)`, a catastrophic regular expression, a huge `sort`) and overflow
-  the native stack. Use trusted pages only, including during testing of the D12 prototype.
+- **Not a security boundary.** By default the script engine runs in the embedder's process (see the
+  gate section above): a script can abort the process by allocation failure. Use trusted pages only, including during testing of the D12 prototype.
   The view must run on a thread with a **64 MiB or larger stack** (`lode-shell
   --enable-javascript` reserves 256 MiB for the view thread in both window and PNG modes).
-- **Engine panics stay inside the page.** Boa 0.22 has bugs a page can reach that panic in
-  Rust. The known one is in the property inline cache: an entry for a property found on a
-  prototype is keyed on the receiver's shape only, so after the prototype's layout changes
-  (an accessor redefined as a data property) the cached slot is stale and can be out of bounds
-  (`vm/opcode/get/property.rs`). A page reaches it with its own accessor (`Object.create(p)`, a
-  cached read, then `Object.defineProperty(p, ...)` on a prototype with enough properties), or
-  through the global object when it is a prototype (`Object.create(window)`) and a lazy binding
-  redefines its placeholders at the checkpoint (see "Lazy bindings" in
-  [design/JS_GATE.md](design/JS_GATE.md)). The workspace does not abort on panic, so the view
+- **Engine panics stay inside the page.** None is known in the engine since D21 (Boa 0.22 had one
+  that a page could reach through its inline caches), but it is a large body of code. The workspace does not abort on panic, so the view
   catches them: every entry into a document's context (`View::run_in_page`, which covers
   scripts, tasks, timers, microtask checkpoints, animation frames, events, fetch and
   observer delivery and idle callbacks after the parse; the parser's script hook and the end of
@@ -3150,7 +3128,7 @@ these facts:
   with a script load in flight lets the page's load finish; each fails when its guard (or the
   load cancellation) is removed. This is defence in depth, not a boundary: the panic hook still
   prints; a panic that leaves shared state (the GC heap of the thread) broken may still
-  misbehave later; a second panic while the first unwinds (in a destructor inside Boa, or while
+  misbehave later; a second panic while the first unwinds (in a destructor inside the engine, or while
   the dropped context's parts are dropped) aborts the process, as any double panic does; and an
   abort (allocation failure, stack overflow) is not caught.
 - **Classic scripts.** The top-level HTML parser can run inline scripts. HTTP(S) pages with
@@ -3551,7 +3529,7 @@ these facts:
     (above) is made only after that succeeded and changes none of these checks. A listener that captures the detached node
     it is registered on forms a cycle the collector cannot see through the host-owned store: the
     node and its listeners stay until the context is dropped (bounded by the caps above).
-- Not bounded: the Boa heap, wrappers (bounded by the document size), and everything under
+- Not bounded: the script heap, wrappers (bounded by the document size), and everything under
   "Not bounded" in the gate section.
 
 ## Review checklist (planned)

@@ -203,12 +203,12 @@ fn page_functions_stay_the_pages_when_a_muted_script_registers_them() {
                 false,
                 &format!("dispatchEvent(new Event('{ty}'));"),
             );
-            let got = log(&mut l);
+            let got = frames(log(&mut l));
             let (event, onerror) = got.split_once('|').expect("two entries");
             let fields: Vec<&str> = event.split(',').collect();
             assert!(fields[0].starts_with("event:Error: own"), "{ty}: {got}");
             assert_eq!(fields[1], LIB, "{ty}: {got}");
-            assert_eq!(fields[2..], ["1", "37", "same"], "{ty}: {got}");
+            assert_eq!(fields[2..], ["1", "46", "same"], "{ty}: {got}");
             assert!(onerror.ends_with(&format!(",{LIB},same")), "{ty}: {got}");
             let r = l.js_mut().take_event_reports();
             assert!(r.errors.iter().all(|m| m.contains("own")), "{ty}: {r:?}");
@@ -309,7 +309,7 @@ fn the_pages_own_microtask_errors_are_reported_in_full_and_muted_ones_stay_muted
             matches!(&r, Err(lode_js::JsError::Thrown(m)) if m.contains("mt")),
             "{r:?}"
         );
-        let got = log(&mut l);
+        let got = frames(log(&mut l));
         assert!(got.starts_with("event:Error: mt"), "{got}");
         assert!(got.contains(&format!(",{PAGE},1,")), "{got}");
         assert!(got.ends_with(",same"), "{got}");
@@ -332,7 +332,7 @@ fn the_pages_own_microtask_errors_are_reported_in_full_and_muted_ones_stay_muted
             matches!(&r, Err(lode_js::JsError::Thrown(m)) if m.contains("mo")),
             "{r:?}"
         );
-        let got = log(&mut l);
+        let got = frames(log(&mut l));
         assert!(got.starts_with("event:Error: mo"), "{got}");
         assert!(got.contains(&format!(",{LIB},1,")), "{got}");
         assert!(got.ends_with(",same"), "{got}");
@@ -433,7 +433,7 @@ fn content_attribute_compile_errors_are_reported_at_window_under_the_attributes_
         l.js_mut()
             .dispatch_event(HostTarget::Node(btn), &HostEvent::new("click", true, true))
             .unwrap();
-        let got = log(&mut l);
+        let got = frames(log(&mut l));
         assert!(got.starts_with("event:SyntaxError"), "{got}");
         assert!(got.contains("|onerror:SyntaxError"), "{got}");
         assert!(got.ends_with(",other"), "{got}");
@@ -478,10 +478,19 @@ fn content_attribute_compile_errors_are_reported_at_window_under_the_attributes_
     });
 }
 
-/// The `stack` the page sees from `expr`, evaluated by the host (no location in effect).
+/// A `stack`'s frames: what follows its first line, which is the error as a string.
+fn frames(stack: String) -> String {
+    match stack.split_once('\n') {
+        Some((first, frames)) if first.starts_with("Error") => frames.into(),
+        _ => stack,
+    }
+}
+
+/// The frames of the `stack` the page sees from `expr`, evaluated by the host (no location in
+/// effect).
 fn stack_of(l: &mut EventLoop, expr: &str) -> String {
     match l.js_mut().eval(expr) {
-        Ok(Value::String(s)) => s,
+        Ok(Value::String(s)) => frames(s),
         other => panic!("{expr}: {other:?}"),
     }
 }
@@ -517,12 +526,12 @@ fn stacks_show_page_urls_and_tell_muted_scripts_nothing() {
         assert_eq!(a, b);
         assert_eq!(
             a,
-            "    at <main> (cross-origin script)\n    at <main> (unknown at :1:2)\n"
+            "    at <anonymous> (cross-origin script)\n    at <eval> (unknown at :1:2)\n"
         );
         // The page's own load of the URL shows it, with line and column.
         assert_eq!(
             c,
-            format!("    at <main> ({CDN}:1:33)\n    at <main> (unknown at :1:2)\n")
+            format!("    at <anonymous> ({CDN}:1:42)\n    at <eval> (unknown at :1:2)\n")
         );
         // A page function called back by a muted one: the page's frame keeps its URL and
         // position, the muted frames show only their names.
@@ -530,9 +539,9 @@ fn stacks_show_page_urls_and_tell_muted_scripts_nothing() {
         assert_eq!(
             through,
             format!(
-                "    at own ({LIB}:1:38)\n    at <main> (cross-origin script)\n    \
+                "    at own ({LIB}:1:47)\n    at <anonymous> (cross-origin script)\n    \
                  at map (native)\n    at call (cross-origin script)\n    \
-                 at <main> (unknown at :1:6)\n"
+                 at <eval> (unknown at :1:6)\n"
             )
         );
         assert_eq!(through, stack_of(&mut l, "bCall(own)"));
@@ -574,31 +583,34 @@ fn names_and_source_url_comments_cannot_make_a_frame_show_another_url() {
              window.viaFunction = new Function('return new Error().stack\\n//# sourceURL=lodestone:script:0');",
         );
         let a = stack_of(&mut l, "forged['a (lodestone:script:0:1:1)']()");
-        // The page's own name loses the part that looks like an opaque path: nothing maps it to
-        // a URL.
+        // The page's own name stays its own text: nothing maps it to a URL.
         assert_eq!(
             a,
-            format!("    at a (unknown at :1:1) ({PAGE}:2:52)\n    at <main> (unknown at :1:37)\n")
+            format!(
+                "    at a (lodestone:script:0:1:1) ({PAGE}:2:61)\n    at <eval> (unknown at :1:37)\n"
+            )
         );
         let b = stack_of(
             &mut l,
             "forged['b (lodestone:muted:1:1)\\n    at m (https://b.test/cdn.js:9:9)']()",
         );
-        // The forged line stays the page's own text (with the muted pattern hidden); the real
-        // muted frame still shows nothing.
+        // The forged line stays the page's own text; the real muted frame still shows nothing.
         assert_eq!(
             b,
             format!(
-                "    at inner ({PAGE}:3:115)\n    at m (cross-origin script)\n    \
-                 at b (cross-origin script)\n    at m (https://b.test/cdn.js:9:9) ({PAGE}:3:88)\n    \
-                 at <main> (unknown at :1:72)\n"
+                "    at inner ({PAGE}:3:124)\n    at m (cross-origin script)\n    \
+                 at b (lodestone:muted:1:1)\n    at m (https://b.test/cdn.js:9:9) ({PAGE}:3:88)\n    \
+                 at <eval> (unknown at :1:72)\n"
             )
         );
         let e = stack_of(&mut l, "viaEval()");
-        assert!(e.starts_with("    at <eval> (eval at :1:1)\n"), "{e}");
+        assert!(e.starts_with("    at <eval> (unknown at :1:10)\n"), "{e}");
         assert!(!e.contains(LIB), "{e}");
         let f = stack_of(&mut l, "viaFunction()");
-        assert!(f.starts_with("    at anonymous (unknown at :2:8)\n"), "{f}");
+        assert!(
+            f.starts_with("    at anonymous (unknown at :3:17)\n"),
+            "{f}"
+        );
         assert!(!f.contains(LIB) && !f.contains("lodestone:"), "{f}");
     });
 }
@@ -621,29 +633,25 @@ fn error_events_show_the_page_url_and_no_muted_position() {
         };
         assert_eq!(
             host,
-            "TypeError: cannot convert 'null' or 'undefined' to object (https://a.test/lib.js:2:5)\n    \
-             at <main> (cross-origin script)\n    at <main> (https://a.test/lib.js:2:5)"
+            "TypeError: cannot read property 'x' of null\n    \
+             at <anonymous> (cross-origin script)\n    at <eval> (https://a.test/lib.js:2:5)"
         );
         assert_eq!(
             log(&mut l),
-            "event:TypeError: cannot convert 'null' or 'undefined' to object \
-             (https://a.test/lib.js:2:5),https://a.test/lib.js,2,5,other|\
-             onerror:TypeError: cannot convert 'null' or 'undefined' to object \
-             (https://a.test/lib.js:2:5),https://a.test/lib.js,other"
+            "event:TypeError: cannot read property 'x' of null,https://a.test/lib.js,2,5,other|\
+             onerror:TypeError: cannot read property 'x' of null,https://a.test/lib.js,other"
         );
         clear(&mut l);
         // The page's own error: its URL and position everywhere.
         let r = task(&mut l, LIB, false, "\n  null.y;");
         assert!(
-            matches!(&r, Err(lode_js::JsError::Thrown(m)) if m.ends_with("at <main> (https://a.test/lib.js:2:8)")),
+            matches!(&r, Err(lode_js::JsError::Thrown(m)) if m.ends_with("at <eval> (https://a.test/lib.js:2:7)")),
             "{r:?}"
         );
         assert_eq!(
             log(&mut l),
-            "event:TypeError: cannot convert 'null' or 'undefined' to object \
-             (https://a.test/lib.js:2:8),https://a.test/lib.js,2,8,other|\
-             onerror:TypeError: cannot convert 'null' or 'undefined' to object \
-             (https://a.test/lib.js:2:8),https://a.test/lib.js,other"
+            "event:TypeError: cannot read property 'y' of null,https://a.test/lib.js,2,7,other|\
+             onerror:TypeError: cannot read property 'y' of null,https://a.test/lib.js,other"
         );
     });
 }
@@ -678,8 +686,8 @@ fn a_module_s_frames_show_its_own_url() {
         assert!(r.as_ref().is_ok_and(|r| r.result.is_ok()), "{r:?}");
         assert_eq!(
             stack_of(&mut l, "s"),
-            "    at f (https://c.test/final/dep.js:1:30)\n    \
-             at <main> (https://a.test/main.js:2:13)\n    at  (native)\n"
+            "    at f (https://c.test/final/dep.js:1:39)\n    \
+             at <anonymous> (https://a.test/main.js:2:13)\n"
         );
         // Under a muted location (a muted script's dynamic `import()`), a module stays muted.
         l.js_mut()
@@ -690,7 +698,7 @@ fn a_module_s_frames_show_its_own_url() {
         assert!(r.is_ok(), "{r:?}");
         assert_eq!(
             stack_of(&mut l, "t"),
-            "    at <main> (cross-origin script)\n    at  (native)\n"
+            "    at <anonymous> (cross-origin script)\n"
         );
     });
 }
@@ -840,11 +848,11 @@ fn a_parsed_inline_script_counts_positions_from_its_place_in_the_document() {
         );
         assert_eq!(
             stack_of(&mut l, "first()"),
-            format!("    at <main> ({PAGE}:7:48)\n    at <main> (unknown at :1:6)\n")
+            format!("    at <anonymous> ({PAGE}:7:57)\n    at <eval> (unknown at :1:6)\n")
         );
         assert_eq!(
             stack_of(&mut l, "second()"),
-            format!("    at <main> ({PAGE}:8:38)\n    at <main> (unknown at :1:7)\n")
+            format!("    at <anonymous> ({PAGE}:8:47)\n    at <eval> (unknown at :1:7)\n")
         );
         // Nothing else sees the padding.
         assert_eq!(
@@ -861,7 +869,7 @@ fn a_parsed_inline_script_counts_positions_from_its_place_in_the_document() {
         );
         assert_eq!(
             stack_of(&mut l, "bang()"),
-            format!("    at <main> ({PAGE}:2:36)\n    at <main> (unknown at :1:5)\n")
+            format!("    at <anonymous> ({PAGE}:2:45)\n    at <eval> (unknown at :1:5)\n")
         );
         // A muted script shows no position whatever its place.
         at(
@@ -873,7 +881,7 @@ fn a_parsed_inline_script_counts_positions_from_its_place_in_the_document() {
         );
         assert_eq!(
             stack_of(&mut l, "hidden()"),
-            "    at <main> (cross-origin script)\n    at <main> (unknown at :1:7)\n"
+            "    at <anonymous> (cross-origin script)\n    at <eval> (unknown at :1:7)\n"
         );
         // Past the context's padding budget, positions count from the script's start.
         at(
@@ -885,7 +893,7 @@ fn a_parsed_inline_script_counts_positions_from_its_place_in_the_document() {
         );
         assert_eq!(
             stack_of(&mut l, "far()"),
-            format!("    at <main> ({PAGE}:1:35)\n    at <main> (unknown at :1:4)\n")
+            format!("    at <anonymous> ({PAGE}:1:44)\n    at <eval> (unknown at :1:4)\n")
         );
     });
 }
@@ -914,11 +922,11 @@ fn a_parsed_inline_module_counts_positions_from_its_place_in_the_document() {
         );
         assert_eq!(
             stack_of(&mut l, "first()"),
-            format!("    at <main> ({PAGE}:7:48)\n    at <main> (unknown at :1:6)\n")
+            format!("    at <anonymous> ({PAGE}:7:57)\n    at <eval> (unknown at :1:6)\n")
         );
         assert_eq!(
             stack_of(&mut l, "second()"),
-            format!("    at <main> ({PAGE}:8:38)\n    at <main> (unknown at :1:7)\n")
+            format!("    at <anonymous> ({PAGE}:8:47)\n    at <eval> (unknown at :1:7)\n")
         );
         // Nothing else sees the padding.
         assert_eq!(
@@ -935,7 +943,7 @@ fn a_parsed_inline_module_counts_positions_from_its_place_in_the_document() {
         );
         assert_eq!(
             stack_of(&mut l, "bang()"),
-            format!("    at <main> ({PAGE}:2:36)\n    at <main> (unknown at :1:5)\n")
+            format!("    at <anonymous> ({PAGE}:2:45)\n    at <eval> (unknown at :1:5)\n")
         );
         // A muted module shows no position whatever its place.
         at(
@@ -947,7 +955,7 @@ fn a_parsed_inline_module_counts_positions_from_its_place_in_the_document() {
         );
         assert_eq!(
             stack_of(&mut l, "hidden()"),
-            "    at <main> (cross-origin script)\n    at <main> (unknown at :1:7)\n"
+            "    at <anonymous> (cross-origin script)\n    at <eval> (unknown at :1:7)\n"
         );
         // Past the context's padding budget, positions count from the module's start.
         at(
@@ -959,7 +967,7 @@ fn a_parsed_inline_module_counts_positions_from_its_place_in_the_document() {
         );
         assert_eq!(
             stack_of(&mut l, "far()"),
-            format!("    at <main> ({PAGE}:1:35)\n    at <main> (unknown at :1:4)\n")
+            format!("    at <anonymous> ({PAGE}:1:44)\n    at <eval> (unknown at :1:4)\n")
         );
         // The budget is shared with classic scripts. 17 characters went to the first module;
         // this one takes all but 5 of what is left, so a later script 9 lines down counts
@@ -974,7 +982,7 @@ fn a_parsed_inline_module_counts_positions_from_its_place_in_the_document() {
         );
         assert_eq!(
             stack_of(&mut l, "deep()"),
-            format!("    at <main> ({PAGE}:{line}:36)\n    at <main> (unknown at :1:5)\n")
+            format!("    at <anonymous> ({PAGE}:{line}:45)\n    at <eval> (unknown at :1:5)\n")
         );
         let r = l.with_script_location(PAGE, false, |l| {
             l.run_script_element_at(
@@ -987,7 +995,7 @@ fn a_parsed_inline_module_counts_positions_from_its_place_in_the_document() {
         assert!(r.as_ref().is_ok_and(|r| r.result.is_ok()), "{r:?}");
         assert_eq!(
             stack_of(&mut l, "after()"),
-            format!("    at <main> ({PAGE}:1:37)\n    at <main> (unknown at :1:6)\n")
+            format!("    at <anonymous> ({PAGE}:1:46)\n    at <eval> (unknown at :1:6)\n")
         );
     });
 }
@@ -1003,7 +1011,7 @@ fn a_syntax_error_in_a_parsed_inline_module_has_the_document_position() {
             .unwrap();
         let message = r.result.unwrap_err().to_string();
         // `*` is on the second line, column 7 of the document (the first line is moved right).
-        assert!(message.contains("line 6, col 7"), "{message}");
+        assert!(message.contains(":6:7)"), "{message}");
     });
 }
 
@@ -1128,19 +1136,15 @@ fn a_parsed_event_handler_counts_positions_from_its_attribute_value() {
         ));
         script(&mut l, PAGE, false, LOGGER);
         click(&mut l, node(&doc, "a"));
-        // (The message ends with the position of the host's dispatching frame, as for listeners.)
         assert_eq!(
             log(&mut l),
-            format!(
-                "event:Error: x (unknown at :1:19),{PAGE},4,12,same|\
-                 onerror:Error: x (unknown at :1:19),{PAGE},same"
-            )
+            format!("event:Error: x,{PAGE},4,21,same|onerror:Error: x,{PAGE},same")
         );
         clear(&mut l);
         click(&mut l, node(&doc, "b"));
-        let got = log(&mut l);
+        let got = frames(log(&mut l));
         assert!(
-            got.starts_with(&format!("    at anonymous ({PAGE}:5:41)\n")),
+            got.starts_with(&format!("    at anonymous ({PAGE}:5:50)\n")),
             "{got}"
         );
         clear(&mut l);
@@ -1150,7 +1154,7 @@ fn a_parsed_event_handler_counts_positions_from_its_attribute_value() {
         let r = l.js_mut().take_event_reports();
         assert_eq!(r.errors.len(), 1, "{r:?}");
         assert!(
-            r.errors[0].contains(&format!("at anonymous ({PAGE}:4:12)")),
+            r.errors[0].contains(&format!("at anonymous ({PAGE}:4:21)")),
             "{r:?}"
         );
     });
@@ -1191,7 +1195,7 @@ fn a_located_handler_behaves_like_the_function_constructor_one() {
                    typeof p.onclick.prototype, typeof s.onclick.prototype);"
             );
             script(&mut l, PAGE, false, &check);
-            let got = log(&mut l);
+            let got = frames(log(&mut l));
             let parts: Vec<&str> = got.split('|').collect();
             assert_eq!(parts.len(), 13, "{got}");
             assert_eq!(parts[0], parts[1], "{i}: {got}");
@@ -1278,7 +1282,7 @@ fn a_handler_body_cannot_end_the_located_wrapper_early() {
                    evils.join());"
             );
             script(&mut l, PAGE, false, &check);
-            let got = log(&mut l);
+            let got = frames(log(&mut l));
             let parts: Vec<&str> = got.split('|').collect();
             // Script errors (SyntaxError at window) may come first.
             let parts = &parts[parts.len() - 5..];
@@ -1325,9 +1329,9 @@ fn only_unchanged_values_from_the_document_parser_with_a_page_origin_are_located
         // On the first line the body must start right of where the wrapper ends.
         assert!(!located(&mut l, "document.getElementById('l1').onclick"));
         click(&mut l, node(&doc, "l2"));
-        let got = log(&mut l);
+        let got = frames(log(&mut l));
         assert!(
-            got.starts_with(&format!("    at anonymous ({PAGE}:1:93)\n")),
+            got.starts_with(&format!("    at anonymous ({PAGE}:1:102)\n")),
             "{got}"
         );
         clear(&mut l);
@@ -1366,9 +1370,9 @@ fn only_unchanged_values_from_the_document_parser_with_a_page_origin_are_located
         );
         clear(&mut l);
         let _ = task(&mut l, CDN, true, "document.getElementById('k').click();");
-        let got = log(&mut l);
-        assert!(got.starts_with("event:Error: k ("), "{got}");
-        assert!(got.contains(&format!(",{PAGE},6,44,same|")), "{got}");
+        let got = frames(log(&mut l));
+        assert!(got.starts_with("event:Error: k,"), "{got}");
+        assert!(got.contains(&format!(",{PAGE},6,53,same|")), "{got}");
         clear(&mut l);
         // Its code is the page's own markup: like any page function, it stays the page's when a
         // muted script registers it (a `new Function` handler took the registration's origin).
@@ -1379,8 +1383,8 @@ fn only_unchanged_values_from_the_document_parser_with_a_page_origin_are_located
             "addEventListener('x', document.getElementById('k').onclick);",
         );
         script(&mut l, PAGE, false, "dispatchEvent(new Event('x'));");
-        let got = log(&mut l);
-        assert!(got.contains(&format!(",{PAGE},6,44,same|")), "{got}");
+        let got = frames(log(&mut l));
+        assert!(got.contains(&format!(",{PAGE},6,53,same|")), "{got}");
         clear(&mut l);
     });
 }
@@ -1417,7 +1421,7 @@ fn located_handlers_and_scripts_share_the_padding_budget() {
         assert!(r.as_ref().is_ok_and(|r| r.result.is_ok()), "{r:?}");
         let deep = stack_of(&mut l, "deep()");
         assert!(
-            deep.starts_with(&format!("    at <main> ({PAGE}:{line}:36)")),
+            deep.starts_with(&format!("    at <anonymous> ({PAGE}:{line}:45)")),
             "{deep}"
         );
         let second = stack_of(&mut l, "document.getElementById('h2').onclick()");

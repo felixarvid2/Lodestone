@@ -29,7 +29,7 @@ struct State {
     watching_orientation: Cell<bool>,
 }
 
-fn state(ctx: &Context) -> JsResult<&State> {
+fn state<'c>(ctx: &'c Context<'_>) -> JsResult<&'c State> {
     ctx.get_data::<State>().ok_or_else(illegal)
 }
 
