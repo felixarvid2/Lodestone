@@ -253,7 +253,7 @@ fn east_asian_and_position_features_reach_the_shaper() {
         s.font_variant_position = FontVariantPosition::Super;
     });
     let rec = Recorder::new();
-    assert_eq!(first_width(&d, p, &rec), 8.0 * 8.0);
+    assert!((first_width(&d, p, &rec) - 8.0 * 8.0 * 0.7).abs() < 0.001);
     assert!(
         rec.calls
             .borrow()
@@ -307,11 +307,11 @@ fn each_position_keyword_maps_to_its_feature_before_settings() {
 }
 
 #[test]
-fn position_without_the_feature_keeps_the_plain_advances() {
-    // The fake text system has no `sups`/`subs`: width stays the plain one.
+fn position_without_the_feature_scales_the_advances() {
+    // The fake text system has no `sups`/`subs`: synthesis uses a reduced size.
     let (d, p) = page(|s| s.font_variant_position = FontVariantPosition::Super);
     let rec = Recorder::new();
-    assert_eq!(first_width(&d, p, &rec), 8.0 * 8.0);
+    assert!((first_width(&d, p, &rec) - 8.0 * 8.0 * 0.7).abs() < 0.001);
     assert!(rec.calls.borrow().iter().all(|c| c == &[(*b"sups", 1)]));
 }
 

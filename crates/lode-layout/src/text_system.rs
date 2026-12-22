@@ -20,6 +20,11 @@ pub(crate) struct InkBox {
 }
 
 pub(crate) trait TextSystem {
+    /// Whether the primary face advertises this GSUB feature.
+    fn has_substitution(&self, _font: FontId, _tag: [u8; 4]) -> bool {
+        false
+    }
+
     fn select(&self, query: &FontQuery) -> FontId;
     /// As `select`, synthesizing a bold for families without one when `synthesize_bold`. The
     /// default (test text systems) never synthesizes.
@@ -118,6 +123,10 @@ pub(crate) trait TextSystem {
 }
 
 impl TextSystem for FontContext {
+    fn has_substitution(&self, font: FontId, tag: [u8; 4]) -> bool {
+        FontContext::has_substitution(self, font, tag)
+    }
+
     fn select(&self, query: &FontQuery) -> FontId {
         FontContext::select(self, query)
     }
@@ -266,6 +275,35 @@ pub(crate) fn font_size(style: &ComputedStyle) -> f32 {
     non_negative(style.font_size)
 }
 
+/// A font with a native position feature keeps its original size. The last explicit
+/// setting wins, including an explicit request to disable the variant.
+pub(crate) fn position_shift<T: TextSystem + ?Sized>(
+    text: &T,
+    font: FontId,
+    style: &ComputedStyle,
+) -> Option<f32> {
+    if !style.font_synthesis_position {
+        return None;
+    }
+    use lode_css::FontVariantPosition::*;
+    let (tag, shift) = match style.font_variant_position {
+        Normal => return None,
+        Super => (*b"sups", -0.35),
+        Sub => (*b"subs", 0.2),
+    };
+    if style
+        .font_feature_settings
+        .iter()
+        .rev()
+        .find(|f| f.tag == tag)
+        .is_some_and(|f| f.value == 0)
+        || text.has_substitution(font, tag)
+    {
+        return None;
+    }
+    Some(finite(shift * style.font_size))
+}
+
 /// The used `font-size` of `style` for `font`, i.e. its specified size scaled by
 /// `font-size-adjust` (CSS Fonts 5 §7): the size whose x-height is `ratio` times it, so a
 /// face with a small x-height is enlarged. The specified size when `font-size-adjust` is `none`,
@@ -276,7 +314,12 @@ pub(crate) fn used_font_size<T: TextSystem + ?Sized>(
     font: FontId,
     style: &ComputedStyle,
 ) -> f32 {
-    let size = font_size(style);
+    let size = font_size(style)
+        * if position_shift(text, font, style).is_some() {
+            0.7
+        } else {
+            1.0
+        };
     use lode_css::FontAspect::*;
     if size <= 0. {
         return size;

@@ -256,3 +256,24 @@ fn small_caps_in_pre_and_with_letter_spacing() {
         2.0 * (5.6 + 2.0)
     ));
 }
+
+#[test]
+fn petite_caps_falls_back_to_small_caps_only_without_a_native_face() {
+    use FontVariantCaps::*;
+    assert_eq!(
+        fragments_of("x", PetiteCaps, |_| {}),
+        vec![frag("X", SMALL)]
+    );
+    assert_eq!(
+        fragments_of("Xx", AllPetiteCaps, |_| {}),
+        vec![frag("XX", SMALL)]
+    );
+    assert_eq!(
+        fragments_of("x", PetiteCaps, |s| s.native_caps = Some(SmallCaps)),
+        vec![frag("x", FULL)]
+    );
+    assert_eq!(
+        fragments_of("x", PetiteCaps, |s| s.font_synthesis_small_caps = false),
+        vec![frag("x", FULL)]
+    );
+}

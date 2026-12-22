@@ -148,8 +148,8 @@ note = "CSS Values 5 `attr(<attr-name> <attr-type>?, <fallback>?)` in any proper
 
 [[category.feature]]
 name = "`sibling-index()` and `sibling-count()`"
-status = "partial"
-note = "CSS Values 5 zero-argument tree-counting functions, recognized in any property value and replaced at computed-value time by the element's 1-based index among its element siblings and the number of those siblings (including itself), as an integer token. They work in `calc()` and anywhere a number or integer is valid (width/height, margins, `z-index`, `order`, custom properties and shorthands) and in `@supports`; malformed arguments or unclosed calls make the declaration invalid at parse time. Text nodes and generated boxes do not count. The per-pass `SiblingIndex` supplies the positions in one O(n) pass; elements whose cascade uses either function are never style-shared, and a child insertion/removal restyles the parent subtree so siblings update. Not supported: use in `@media`/`@container` conditions, in `@property` `initial-value`, and in `content`; no extra count for pseudo-elements beyond inheriting the element's computed value."
+status = "supported"
+note = "CSS Values 5 zero-argument tree-counting functions, recognized in any property value and replaced at computed-value time by the element's 1-based index among its element siblings and the number of those siblings (including itself), as an integer token. They work in `calc()` and anywhere a number or integer is valid (width/height, margins, `z-index`, `order`, custom properties and shorthands) and in `@supports`; malformed arguments or unclosed calls make the declaration invalid at parse time. Text nodes and generated boxes do not count. The per-pass `SiblingIndex` supplies the positions in one O(n) pass; elements whose cascade uses either function are never style-shared, and a child insertion/removal restyles the parent subtree so siblings update. A pseudo-element can use its originating element's position in a counter reset and display it with content: counter(). A bare number is not a content item. Media conditions have no element, and registered initial values must be independent of the tree."
 demo = "variables"
 
 [[category.feature]]
@@ -425,8 +425,8 @@ demo = "grid"
 
 [[category.feature]]
 name = "Logical properties and place-* shorthands"
-status = "partial"
-note = "`margin-`, `padding-`, `inset-` and `border-` `inline` / `block` (`-start` / `-end`, `-width` / `-style` / `-color`), `border-{start,end}-{start,end}-radius` (the block side first and the inline side second; the value is the corner's horizontal and vertical radius either way), `overflow-inline` / `overflow-block`, `inline-size` / `block-size` with `min-` / `max-`, `contain-intrinsic-inline-size` / `-block-size` and the `inset` shorthand; both axes map through the computed `writing-mode` and `direction` (`horizontal-tb`: block-start/-end top/bottom, inline-start/-end left/right under `ltr`; `vertical-rl`: block-start/-end right/left, inline-start/-end top/bottom under `ltr`; `vertical-lr`: block-start/-end left/right; in vertical modes `rtl` swaps inline top and bottom; `inline-size` / `block-size` and `overflow-inline` / `overflow-block` map to the matching physical axes; a `stretch` value is accepted on a logical block size and rejected on an inline size), mapped in cascade order against physical declarations. `place-items`, `place-content`, `place-self`, `scroll-margin-` and `scroll-padding-` `inline` / `block` (`-start` / `-end`). The axis mapping uses the first strong character for `dir=auto` and resolves `direction` and `writing-mode` through `var()` before comparing logical and physical declarations; no other `overflow-*` or `border-*-radius` forms, no other `*-inline`/`-block` forms"
+status = "supported"
+note = "`margin-`, `padding-`, `inset-` and `border-` `inline` / `block` (`-start` / `-end`, `-width` / `-style` / `-color`), `border-{start,end}-{start,end}-radius` (the block side first and the inline side second; the value is the corner's horizontal and vertical radius either way), `overflow-inline` / `overflow-block`, `inline-size` / `block-size` with `min-` / `max-`, `contain-intrinsic-inline-size` / `-block-size` and the `inset` shorthand; both axes map through the computed `writing-mode` and `direction` (`horizontal-tb`: block-start/-end top/bottom, inline-start/-end left/right under `ltr`; `vertical-rl`: block-start/-end right/left, inline-start/-end top/bottom under `ltr`; `vertical-lr`: block-start/-end left/right; in vertical modes `rtl` swaps inline top and bottom; `inline-size` / `block-size` and `overflow-inline` / `overflow-block` map to the matching physical axes; a `stretch` value is accepted on a logical block size and rejected on an inline size), mapped in cascade order against physical declarations. `place-items`, `place-content`, `place-self`, `scroll-margin-` and `scroll-padding-` `inline` / `block` (`-start` / `-end`). The axis mapping uses the first strong character for `dir=auto` and resolves `direction` and `writing-mode` through `var()` before comparing logical and physical declarations. Logical overscroll properties also map through the writing mode. Substituted two-side shorthands validate the whole pair before assigning either side."
 demo = "layout"
 
 [[category.feature]]
@@ -493,7 +493,7 @@ note = "`math-style: normal | compact` (inherited, initial `normal`) parses, cas
 [[category.feature]]
 name = "Synthesized bold (serif and monospace) and `font-synthesis`"
 status = "supported"
-note = "Serif and monospace have no bold face: `font-weight >= 600` outlines grow by about size/24 (size/32 from 36px) and advances widen by the same amount; `font-synthesis: none | weight || style || small-caps` and the three longhands switch the synthetic bold, oblique and small capitals; `font-synthesis-position` is invalid"
+note = "Serif and monospace have no bold face: `font-weight >= 600` outlines grow by about size/24 (size/32 from 36px) and advances widen by the same amount; `font-synthesis: none | weight || style || small-caps || position` and the four longhands control synthetic bold, oblique, small capitals and super/subscript"
 demo = "typography"
 
 [[category.feature]]
@@ -504,8 +504,8 @@ demo = "tables"
 
 [[category.feature]]
 name = "`text-align`"
-status = "partial"
-note = "left, right, center, start, end, justify, justify-all, match-parent (start and end flip when the parent direction differs) and text-align-last; justification opportunities by `text-justify`; no <string> alignment"
+status = "supported"
+note = "left, right, center, start, end, justify, justify-all, match-parent (start and end flip when the parent direction differs) and text-align-last; justification opportunities by `text-justify`. A quoted alignment character with optional start, end, left, right or center aligns table cell lines by the first matching glyph cluster. Missing separators align at the end of the run. Alignment uses the existing column width, clamping shifts when the column is too narrow. Vertical lines and nested block content keep the keyword alignment."
 demo = "paint"
 
 [[category.feature]]
@@ -527,8 +527,8 @@ note = "`text-box-trim: none | trim-start | trim-end | trim-both` (not inherited
 
 [[category.feature]]
 name = "`text-wrap`, `text-wrap-mode`, `text-wrap-style`"
-status = "partial"
-note = "`text-wrap-mode: wrap | nowrap` (inherited; `white-space` sets it), `text-wrap-style: auto | balance | pretty | stable` (inherited) and the `text-wrap` shorthand. `balance` evens out the lines of a block of 2 to 6 lines (the cap, as in Chrome) by bisection on the line width (12 steps; lines break at the narrowest width that keeps the line count and are aligned within the full width, also beside floats), and an out-of-flow box's static position follows the balanced lines; longer blocks, justified text and blocks with atomic inlines wrap normally. `pretty` keeps the last line of a block of 2 to 16 lines from being shorter than a quarter of the line width: it breaks the line before it up to 4 break opportunities earlier and keeps the first trial that holds the line count, so words of the line before move down (never across a forced break; longer blocks, `nowrap` and blocks with atomic inlines wrap normally). `stable` lays out as `auto` (greedy line breaks, no stored line history on edit)"
+status = "supported"
+note = "`text-wrap-mode: wrap | nowrap` (inherited; `white-space` sets it), `text-wrap-style: auto | balance | pretty | stable` (inherited) and the `text-wrap` shorthand. `balance` evens out the lines of a block of 2 to 6 lines (the cap, as in Chrome) by bisection on the line width (12 steps; lines break at the narrowest width that keeps the line count and are aligned within the full width, also beside floats), and an out-of-flow box's static position follows the balanced lines; longer blocks wrap normally. Justification uses the full width and trials count inline blocks without copying their subtrees. `pretty` keeps the last line of a block of 2 to 16 lines from being shorter than a quarter of the line width: it breaks the line before it up to 4 break opportunities earlier and keeps the first trial that holds the line count, so words of the line before move down (never across a forced break; longer blocks and `nowrap` wrap normally). `stable` keeps the forward greedy algorithm so editing later words preserves earlier breaks."
 demo = "wrapping"
 
 [[category.feature]]
@@ -563,8 +563,8 @@ demo = "typography"
 
 [[category.feature]]
 name = "`font-variant-caps`, `font-variant`, `small-caps` in `font`"
-status = "partial"
-note = "`normal`, `small-caps` and `all-small-caps`, inherited; always synthesized (no OpenType `smcp`): after `text-transform`, lowercase letters are uppercased and drawn at 0.7x the size on one baseline, `all-small-caps` also shrinks capitals, no break inside a word; the `font-variant` shorthand accepts the keywords of all seven sub-properties (ligatures, caps, alternates, numeric, east-asian, position and emoji) in any order, each group at most once, with `normal` and `none` alone (`none` turns the ligatures off), resets omitted groups, and serializes in canonical order with `none` expanded when combined; `petite-caps`, `all-petite-caps`, `unicase` and `titling-caps` request pcap, pcap+c2pc, unic and titl from the font without synthesis"
+status = "supported"
+note = "`normal`, `small-caps` and `all-small-caps`, inherited; native smcp and c2sc substitutions when advertised by the selected face, otherwise synthesized if enabled: after `text-transform`, lowercase letters are uppercased and drawn at 0.7x the size on one baseline, `all-small-caps` also shrinks capitals, no break inside a word; the `font-variant` shorthand accepts the keywords of all seven sub-properties (ligatures, caps, alternates, numeric, east-asian, position and emoji) in any order, each group at most once, with `normal` and `none` alone (`none` turns the ligatures off), resets omitted groups, and serializes in canonical order with `none` expanded when combined. Petite variants prefer pcap and c2pc, then small capitals. Unicase and titling use unic and titl without synthesis. Feature availability is checked for the primary face, independently of fallback glyph coverage."
 demo = "color"
 
 [[category.feature]]
@@ -593,8 +593,8 @@ demo = "typography"
 
 [[category.feature]]
 name = "`font-variant-east-asian`, `font-variant-position`"
-status = "partial"
-note = "Inherited. `font-variant-east-asian: normal | [jis78 | jis83 | jis90 | jis04 | simplified | traditional] || [full-width | proportional-width] || ruby` adds the features `jp78`/`jp83`/`jp90`/`jp04`/`smpl`/`trad`, `fwid`/`pwid` and `ruby`; `font-variant-position: normal | sub | super` adds `subs`/`sups`. They come after ligatures and numerics and before `font-feature-settings` (which wins for the same tag). The `font-variant` shorthand accepts their keywords in any order and resets the sub-properties it does not set. The bundled system-ui face (Noto Sans) supplies sups and subs. A face without a feature is unchanged: `font-variant-position` never synthesizes superscript or subscript, and the bundled DejaVu faces have none of these features. Not supported: any synthesis"
+status = "supported"
+note = "Inherited. `font-variant-east-asian: normal | [jis78 | jis83 | jis90 | jis04 | simplified | traditional] || [full-width | proportional-width] || ruby` adds the features `jp78`/`jp83`/`jp90`/`jp04`/`smpl`/`trad`, `fwid`/`pwid` and `ruby`; `font-variant-position: normal | sub | super` adds `subs`/`sups`. They come after ligatures and numerics and before `font-feature-settings` (which wins for the same tag). The `font-variant` shorthand accepts their keywords in any order and resets the sub-properties it does not set. The bundled system-ui face (Noto Sans) supplies sups and subs. A primary face missing the position feature uses 70% size with a 0.35em rise or a 0.2em drop unless disabled by font-synthesis-position or explicit feature settings. A font advertising the feature keeps its native size even if individual glyphs have no substitution."
 demo = "typography"
 
 [[category.feature]]
@@ -676,8 +676,8 @@ demo = "typography"
 
 [[category.feature]]
 name = "`hanging-punctuation`"
-status = "partial"
-note = "`first`, `last`, `force-end`, `allow-end` hang an opening bracket or quote, a closing one, and a stop or comma outside the line box (not counted in alignment or justification); line fitting discounts a hanging closing character at the end of an LTR paragraph, other breaks still count it; first and last line of the block only; none in right-to-left or bidi lines"
+status = "supported"
+note = "`first`, `last`, `force-end`, `allow-end` hang an opening bracket or quote, a closing one, and a stop or comma outside the line box (not counted in alignment or justification). Fitting discounts opening and closing glyph advances and eligible stops. In mixed and RTL text, punctuation at the paragraph level hangs on the corresponding visual edge. Inline borders, padding or embedded bidi levels can block hanging."
 
 [[category.feature]]
 name = "`initial-letter` drop caps (`::first-letter`)"

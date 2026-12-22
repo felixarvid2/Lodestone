@@ -1083,3 +1083,25 @@ fn logical_with_var_in_vertical_modes() {
     assert_eq!(s.margin.left, px(0.0));
     assert_eq!(s.margin.right, px(1.0));
 }
+
+#[test]
+fn logical_shorthands_split_after_substitution_and_validate_both_sides() {
+    use LengthPercentageAuto::Px;
+    let s = one("--gap:3px calc(5px + 2px);direction:rtl;margin-inline:var(--gap)");
+    assert_eq!((s.margin.left, s.margin.right), (Px(7.), Px(3.)));
+    let s = one(
+        "--wm:vertical-rl;writing-mode:var(--wm);margin-block:var(--missing, 4px 12px);margin-left:8px",
+    );
+    assert_eq!((s.margin.left, s.margin.right), (Px(8.), Px(4.)));
+    let s = one("--colors:red blue;border-inline:solid;border-inline-color:var(--colors)");
+    assert_eq!(
+        (s.border_color.left, s.border_color.right),
+        (Color::rgb(255, 0, 0), Color::rgb(0, 0, 255))
+    );
+    for bad in ["2px bad", "auto 2px 3px", "initial 3px", "1px inherit"] {
+        let s = one(&format!(
+            "margin:9px;--pair:{bad};margin-inline:var(--pair)"
+        ));
+        assert_eq!((s.margin.left, s.margin.right), (Px(0.), Px(0.)), "{bad}");
+    }
+}
