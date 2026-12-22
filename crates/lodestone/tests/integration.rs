@@ -123,6 +123,8 @@ mod font_features;
 mod font_synthesis;
 #[path = "font_units.rs"]
 mod font_units;
+#[path = "form_appearance.rs"]
+mod form_appearance;
 #[path = "form_controls.rs"]
 mod form_controls;
 #[path = "form_controls_part5.rs"]

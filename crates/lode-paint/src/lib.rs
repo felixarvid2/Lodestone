@@ -2989,10 +2989,12 @@ fn paint_head<'a>(
         let layer = b.node.and_then(|n| out.scrollers.get(&n)).copied();
         out.push_frame(dims.content, content, layer);
     }
-    // The mark of a checkbox, radio button or select arrow paints over the box.
+    // The mark of a checkbox, radio button, bar, slider or select arrow paints over the box;
+    // `appearance: none` removes it (the colour swatch stays: it shows the value).
     if visible
         && paints
         && let Some(mark) = b.replaced.as_ref().and_then(|r| r.control)
+        && (b.style.appearance.draws_native() || !controls::removed_by_appearance(mark))
     {
         for (item, area) in controls::items(mark, rect, dims.content) {
             out.push(item, Extent::of_rect(area));

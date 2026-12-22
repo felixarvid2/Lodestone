@@ -1731,9 +1731,10 @@ pub enum ScrollbarColor {
 }
 
 /// `appearance` (CSS Basic User Interface 4 §7.2): whether a form control is drawn with the
-/// user agent's own appearance. Not inherited; the initial value is `none`, so a control keeps
-/// none of it unless the UA sheet asks for `auto` (it does not yet: nothing reads the property,
-/// see [`Appearance::draws_native`]). `base` and `base-select` are not supported (invalid).
+/// user agent's own appearance. Not inherited; the initial value is `none`, and the UA sheet
+/// asks for `auto` on the form controls, so an author `none` removes the marks of checkboxes,
+/// radio buttons, `range`, `progress`, `meter` and the `select` arrow (see
+/// [`Appearance::draws_native`]). `base` and `base-select` are not supported (invalid).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum Appearance {
     /// The control has no user-agent appearance: an author background or border replaces it.
@@ -1747,8 +1748,9 @@ pub enum Appearance {
 
 impl Appearance {
     /// Whether the user agent draws the control with its own appearance (`auto` and the legacy
-    /// keywords, not `none`). Nothing consults it yet: form controls keep their fixed styling
-    /// (`lode-paint::controls`), `appearance: none` included.
+    /// keywords, not `none`). Form controls consult it in `lode-paint::controls`: `none`
+    /// removes the marks of checkboxes, radio buttons, `range`, `progress`, `meter` and the
+    /// `select` arrow; the swatch of an `input type=color` is its content and stays.
     pub fn draws_native(self) -> bool {
         !matches!(self, Appearance::None)
     }
@@ -3957,7 +3959,7 @@ pub struct ComputedStyle {
     /// caret in the text colour.
     pub caret_color: Option<Color>,
     /// `appearance` (not inherited): whether a form control keeps the user agent's own
-    /// appearance. Nothing reads it yet (see [`Appearance::draws_native`]).
+    /// appearance (see [`Appearance::draws_native`]).
     pub appearance: Appearance,
     /// `anchor-name` (CSS Anchor Positioning 1 §3.1, not inherited): the names this box
     /// offers as an anchor position; empty for `none`. Layout looks up named anchors for

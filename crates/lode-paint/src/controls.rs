@@ -4,7 +4,9 @@
 //! faded and hit-tested like the rest of the box. Colours follow the common browser form
 //! controls: a grey border, a white face, a blue accent when checked, grey when disabled. Also
 //! the bars of `progress` and `meter`, the track and thumb of a `range` input and the swatch of a
-//! `color` input (HTML §15.5.11 to 15.5.14).
+//! `color` input (HTML §15.5.11 to 15.5.14). `appearance: none` removes the marks of
+//! checkboxes, radio buttons, `range`, `progress` and `meter` and the `select` arrow (CSS
+//! Basic User Interface 4 §7.2); the swatch of a `color` input is its content and stays.
 
 use lode_css::Color;
 use lode_layout::{BulletShape, ControlMark, Rect};
@@ -257,4 +259,19 @@ pub(crate) fn items(mark: ControlMark, border: Rect, content: Rect) -> Vec<(Disp
         }
     }
     out
+}
+
+/// Whether `appearance: none` removes `mark`: the marks of a checkbox, radio button, `range`,
+/// `progress` and `meter` and the `select` arrow. The nested document of an `<iframe>` and the
+/// swatch of a `color` input (the value it shows) stay.
+pub(crate) fn removed_by_appearance(mark: ControlMark) -> bool {
+    matches!(
+        mark,
+        ControlMark::Checkbox { .. }
+            | ControlMark::Radio { .. }
+            | ControlMark::Progress { .. }
+            | ControlMark::Meter { .. }
+            | ControlMark::Range { .. }
+            | ControlMark::SelectArrow { .. }
+    )
 }
