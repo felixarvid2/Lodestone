@@ -317,42 +317,83 @@ pub(crate) fn parse_size_adjust(toks: &[Token]) -> Option<FontSizeAdjust> {
     }
 }
 
+/// Adds one `font-variant-ligatures` keyword `k` (lower-case) to `v`: `none` (turning all
+/// four off; it is only valid alone, so it fails if any group is already set or set
+/// later) or one of the eight longhand keywords. `None` for an unknown keyword or a group
+/// that is already set. The `font-variant` shorthand handles `none` separately, since it
+/// must be the only token there.
+pub(crate) fn push_ligature(v: &mut FontVariantLigatures, k: &str) -> Option<()> {
+    match k {
+        "none" => {
+            if v.common.is_some()
+                || v.discretionary.is_some()
+                || v.historical.is_some()
+                || v.contextual.is_some()
+            {
+                return None;
+            }
+            *v = FontVariantLigatures {
+                common: Some(false),
+                discretionary: Some(false),
+                historical: Some(false),
+                contextual: Some(false),
+            };
+        }
+        "common-ligatures" => set_once(&mut v.common, true)?,
+        "no-common-ligatures" => set_once(&mut v.common, false)?,
+        "discretionary-ligatures" => set_once(&mut v.discretionary, true)?,
+        "no-discretionary-ligatures" => set_once(&mut v.discretionary, false)?,
+        "historical-ligatures" => set_once(&mut v.historical, true)?,
+        "no-historical-ligatures" => set_once(&mut v.historical, false)?,
+        "contextual" => set_once(&mut v.contextual, true)?,
+        "no-contextual" => set_once(&mut v.contextual, false)?,
+        _ => return None,
+    }
+    Some(())
+}
+
 /// `normal | none | [ <common-lig-values> || <discretionary-lig-values> || <historical-lig-values>
 /// || <contextual-alt-values> ]`.
 pub(crate) fn parse_variant_ligatures(toks: &[Token]) -> Option<FontVariantLigatures> {
     let mut v = FontVariantLigatures::default();
-    if let [Token::Ident(k)] = toks {
-        match k.to_ascii_lowercase().as_str() {
-            "normal" => return Some(v),
-            "none" => {
-                return Some(FontVariantLigatures {
-                    common: Some(false),
-                    discretionary: Some(false),
-                    historical: Some(false),
-                    contextual: Some(false),
-                });
-            }
-            _ => {}
-        }
+    if let [Token::Ident(k)] = toks
+        && k.eq_ignore_ascii_case("normal")
+    {
+        return Some(v);
     }
     if toks.is_empty() {
         return None;
     }
     for t in toks {
         let Token::Ident(k) = t else { return None };
-        match k.to_ascii_lowercase().as_str() {
-            "common-ligatures" => set_once(&mut v.common, true)?,
-            "no-common-ligatures" => set_once(&mut v.common, false)?,
-            "discretionary-ligatures" => set_once(&mut v.discretionary, true)?,
-            "no-discretionary-ligatures" => set_once(&mut v.discretionary, false)?,
-            "historical-ligatures" => set_once(&mut v.historical, true)?,
-            "no-historical-ligatures" => set_once(&mut v.historical, false)?,
-            "contextual" => set_once(&mut v.contextual, true)?,
-            "no-contextual" => set_once(&mut v.contextual, false)?,
-            _ => return None,
-        }
+        push_ligature(&mut v, &k.to_ascii_lowercase())?;
     }
     Some(v)
+}
+
+/// Adds one `font-variant-numeric` keyword `k` (lower-case) to `v`. `None` for an unknown
+/// keyword or a group that is already set.
+pub(crate) fn push_numeric(v: &mut FontVariantNumeric, k: &str) -> Option<()> {
+    match k {
+        "lining-nums" => set_once(&mut v.figure, NumericFigure::Lining)?,
+        "oldstyle-nums" => set_once(&mut v.figure, NumericFigure::Oldstyle)?,
+        "proportional-nums" => set_once(&mut v.spacing, NumericSpacing::Proportional)?,
+        "tabular-nums" => set_once(&mut v.spacing, NumericSpacing::Tabular)?,
+        "diagonal-fractions" => set_once(&mut v.fraction, NumericFraction::Diagonal)?,
+        "stacked-fractions" => set_once(&mut v.fraction, NumericFraction::Stacked)?,
+        "ordinal" => {
+            if std::mem::replace(&mut v.ordinal, true) {
+                return None;
+            }
+        }
+        "slashed-zero" => {
+            if std::mem::replace(&mut v.slashed_zero, true) {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    Some(())
 }
 
 /// `normal | [ <numeric-figure-values> || <numeric-spacing-values> || <numeric-fraction-values>
@@ -369,25 +410,7 @@ pub(crate) fn parse_variant_numeric(toks: &[Token]) -> Option<FontVariantNumeric
     }
     for t in toks {
         let Token::Ident(k) = t else { return None };
-        match k.to_ascii_lowercase().as_str() {
-            "lining-nums" => set_once(&mut v.figure, NumericFigure::Lining)?,
-            "oldstyle-nums" => set_once(&mut v.figure, NumericFigure::Oldstyle)?,
-            "proportional-nums" => set_once(&mut v.spacing, NumericSpacing::Proportional)?,
-            "tabular-nums" => set_once(&mut v.spacing, NumericSpacing::Tabular)?,
-            "diagonal-fractions" => set_once(&mut v.fraction, NumericFraction::Diagonal)?,
-            "stacked-fractions" => set_once(&mut v.fraction, NumericFraction::Stacked)?,
-            "ordinal" => {
-                if std::mem::replace(&mut v.ordinal, true) {
-                    return None;
-                }
-            }
-            "slashed-zero" => {
-                if std::mem::replace(&mut v.slashed_zero, true) {
-                    return None;
-                }
-            }
-            _ => return None,
-        }
+        push_numeric(&mut v, &k.to_ascii_lowercase())?;
     }
     Some(v)
 }

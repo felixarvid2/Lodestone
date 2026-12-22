@@ -475,12 +475,14 @@ fn font_variant_shorthand_and_inheritance() {
         "small-caps small-caps",
         "swash(a) swash(b)",
         "small-caps normal",
-        "none",
         "swash(a) historical-forms historical-forms",
     ] {
         let s = one(&format!("font-variant: swash(keep); font-variant: {bad}"));
         assert_eq!(value(&s, "font-variant-alternates"), "swash(keep)", "{bad}");
     }
+    // `none` is valid alone and resets the alternates.
+    let s = one("font-variant-alternates: swash(keep); font-variant: none");
+    assert_eq!(value(&s, "font-variant-alternates"), "normal");
 
     // Inherited, reset by `initial` and by the `font` shorthand; the font shorthand's computed
     // value is empty while an alternate is set.
