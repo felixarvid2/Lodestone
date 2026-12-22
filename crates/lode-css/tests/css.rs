@@ -7584,7 +7584,6 @@ fn font_variant_caps_invalid_values_are_rejected() {
             "all-petite-caps",
             "unicase",
             "titling-caps",
-            "none",
             "small-caps small-caps",
             "small-caps normal",
             "10px",
@@ -7598,6 +7597,16 @@ fn font_variant_caps_invalid_values_are_rejected() {
             );
         }
     }
+    // `none` is a `font-variant-ligatures` value in the shorthand (it resets the caps), but
+    // invalid for the caps longhand.
+    assert_eq!(
+        one("font-variant: small-caps; font-variant: none").font_variant_caps,
+        FontVariantCaps::Normal
+    );
+    assert_eq!(
+        one("font-variant-caps: small-caps; font-variant-caps: none").font_variant_caps,
+        FontVariantCaps::SmallCaps
+    );
 }
 
 #[test]

@@ -475,7 +475,6 @@ fn font_variant_shorthand_and_inheritance() {
         "small-caps small-caps",
         "swash(a) swash(b)",
         "small-caps normal",
-        "none",
         "swash(a) historical-forms historical-forms",
     ] {
         let s = one(&format!("font-variant: swash(keep); font-variant: {bad}"));

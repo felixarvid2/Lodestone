@@ -765,8 +765,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   faces, `liga`/`clig` (e.g. "fi", "fl", "ffi") and `dlig` ("st") change the glyphs, but they have
   no `tnum`, `onum`, `lnum`, `pnum`, `frac`, `afrc`, `ordn` or `zero` (their numerals are tabular
   already), so the numeric keywords only change text in a system or other face that has them.
-  Not supported: the `font-variant` shorthand's ligature and numeric values,
-  `font-feature-settings` ranges and `@font-face` feature descriptors.
+  The `font-variant` shorthand also takes both properties' keywords (see the caps entry below).
+  Not supported: `font-feature-settings` ranges and `@font-face` feature descriptors.
   Ligatures are not disabled for non-zero `letter-spacing` (see below).
 - `font-kerning`: **Implemented** (inherited). `auto | normal | none`: `normal` adds `kern` 1 and
   `none` `kern` 0 to the front of the feature list (`auto`, the initial value, adds nothing, so the
@@ -816,17 +816,20 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   frames) and returns its id for shaping, metrics and outlines. Not supported: the
   `font-variation-settings` `@font-face` descriptor and automatic `wght`/`wdth`/`slnt` mapping.
 - `font-variant-caps` and `font-variant`: **Partial** (inherited). `font-variant-caps: normal |
-  small-caps | all-small-caps`, and the `font-variant` shorthand with exactly those values (it
-  resets `font-variant-caps`; `none`, ligature, numeric and other sub-properties are invalid; use the
-  longhands below for ligatures and numerals).
+  small-caps | all-small-caps`. The `font-variant` shorthand accepts the keywords of all seven
+  sub-properties (ligatures, caps, alternates, numeric, east-asian, position and emoji) in any
+  order, each group at most once: `normal` must stand alone, `none` is the ligatures value and
+  cannot combine with another ligature keyword, and omitted sub-properties reset to their initial
+  values. `inherit` and `initial` cover every longhand, and `getComputedStyle` serializes the
+  shorthand in canonical order, expanding `none` when another group is set.
   Lodestone's text system has no OpenType `smcp` / `c2sc` support, so small capitals are always
   synthesized: after `text-transform` (so `lowercase` + `small-caps` makes everything small
   capitals), lowercase letters are uppercased and drawn at 0.7x the font size on the same
   baseline; `all-small-caps` also shrinks uppercase letters. Digits, punctuation, spaces and
   caseless letters keep the full size. The small and full size parts of a word are one text, so
   there is no break opportunity between them; widths (also min/max-content) use the small size.
-  Not supported: `petite-caps`, `all-petite-caps`, `unicase`, `titling-caps` (invalid), real
-  small-cap glyphs, and an outside `::marker` (inside markers
+  Not supported: the other cap keywords (`petite-caps`, `all-petite-caps`, `unicase`,
+  `titling-caps`; invalid), real small-cap glyphs, and an outside `::marker` (inside markers
   and `::first-letter` take it).
 - `text-transform`: **Implemented** (inherited). `none | [capitalize | uppercase | lowercase] ||
   full-width || full-size-kana` (each part once, `none` alone), applied after white-space
