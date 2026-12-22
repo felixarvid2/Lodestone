@@ -5399,64 +5399,83 @@ the test-count lines in `README.md` and `docs/ENGINE_TESTING.md`.
   `from` and `to` (same one-or-two-value limit as the other shapes); `path()`-style commands
   beyond the listed set; and shape interpolation when the reference boxes differ.
 
-## CSS selectors and properties, part 32
+## CSS, selectors and fonts, part 32
 
-Eight more tasks for the DeepSeek agent, all static CSS, layout and paint with no networking,
-JavaScript or public API break. The rules of part 28 apply: parsing and computed-value tests in
-`lode-css`, layout or pixel tests where the feature draws, a robustness test for every new parser
-path, bounded work on adversarial input (caps in `docs/SECURITY_MODEL.md`), an entry in
-`docs/features.toml`, and a plain note of what is not supported instead of a stub. Split a task
-that grows past about 800 changed lines.
+Nineteen tasks for the DeepSeek agent, all static CSS, selector, font, layout and paint work with no
+networking, JavaScript engine or public API break. The rules of part 28 apply: parsing and
+computed-value tests in `lode-css`, layout or pixel tests where the feature draws, a robustness
+test for every new parser path, bounded work on adversarial input (caps in
+`docs/SECURITY_MODEL.md`), an entry in `docs/features.toml`, and a plain note of what is not
+supported instead of a stub. Split a task that grows past about 800 changed lines.
 
+- [ ] `font-variant` shorthand ligature and numeric values
+  `none` and the `font-variant-ligatures` and `font-variant-numeric` keywords alongside the other
+  groups, each group at most once in any order; omitted longhands (both of these included) reset,
+  and `font` resets them. Canonical serialization, `@supports`, tests for every group and for
+  invalid repeats.
 - [ ] `accent-color` and `caret-color` on form controls and the text caret
-  `accent-color` colours the checked part of a checkbox and radio button, the filled track and
-  thumb of a `range` input and the fill of a `progress` bar, while disabled controls stay grey;
-  `caret-color` colours the 1 px caret of a focused editable text field or `textarea`, with
-  `auto` using the text colour. Both inherit and `currentcolor` resolves against the element's own
-  `color`. Pixel tests for each control, `auto`, inheritance, disabled controls and `meter`
-  ignoring `accent-color`.
-- [ ] `appearance: none` on form controls: remove the marks the engine draws for checkboxes,
-  radio buttons, `range`, `progress`, `meter` and the `select` arrow so only the author's
-  background, border and content show, while `auto` and the legacy compat keywords keep them.
-  Pixel tests for each control with `none` and `auto`, and that an author background and border
-  are not covered by a checkbox mark.
+  Both are parsed and computed but unused. `accent-color` colours checkbox and radio marks, the
+  `range` track and thumb and the `progress` fill (disabled controls stay grey, `meter` keeps its
+  own colours); `caret-color` colours the caret, `auto` using the text colour. Pixel tests.
+- [ ] `appearance: none` on form controls
+  Parsed and computed but unused. `none` removes the marks the engine draws for checkboxes, radio
+  buttons, `range`, `progress`, `meter` and the `select` arrow so only the author's background,
+  border and content show; `auto` and the compat keywords keep them. Pixel tests for each control.
+- [ ] `text-overflow` two-value syntax and `<string>` values
+  `[ clip | ellipsis | <string> ]{1,2}` (CSS Overflow 3 §5.1), painted at both inline ends with a
+  bounded string length; computed values, layout, hit testing and pixel tests.
+- [ ] `white-space-trim`
+  `none | discard-before || discard-after || discard-inner` (CSS Text 4 §4.1.3): parse, cascade,
+  serialize and trim collapsible spaces in line layout and intrinsic widths; tests for each flag.
+- [ ] Float drop caps on `::first-letter`
+  `float: left | right` in a `::first-letter` rule floats the first letter of its block container,
+  shortening the following lines and growing the block; computed style, layout and Ahem pixel
+  tests for both sides.
+- [ ] Exponential math functions in `calc()`
+  `pow()`, `sqrt()`, `hypot()`, `log()` and `exp()` (CSS Values 4 §10) with the spec's argument
+  types, the existing math caps and finite clamping; tests for numbers, lengths, percentages,
+  nesting, bad arity and types, and hostile input.
+- [ ] Trigonometric math functions in `calc()`
+  `sin()`, `cos()`, `tan()`, `asin()`, `acos()`, `atan()` and `atan2()` with angle units and
+  numbers, small results rounded to 0, the existing math caps and finite clamping; tests for each
+  function, unit conversion, argument types and hostile input.
+- [ ] `@media` features `scripting`, `update`, `display-mode` and `prefers-reduced-transparency`
+  Evaluate them per Media Queries 5 from the view's real settings (scripting on or off, screen
+  updates, `browser` display mode, no transparency preference), in sheets, `media` attributes and
+  `if()`; tests for each value, the boolean form, `not` and unknown values.
 - [ ] (tag: namespace) `@namespace` and namespace prefixes in type and universal selectors
-  Parse `@namespace [<prefix>]? [<url> | <string>]` at the top of a stylesheet (after `@charset`
-  and `@import`; else dropped with a diagnostic), keep the prefix map on the stylesheet, and
-  resolve `ns|E`, `*|E`, `|E`, `ns|*`, `*|*` and `|*` in type and universal selectors,
-  applying the default namespace to unprefixed type selectors and no namespace to unprefixed
-  universal selectors. Serialize, answer `@supports selector()` and match HTML, SVG, MathML and
-  XML elements. Tests for parsing, matching, default and no namespace, unknown prefixes, the
-  rule-order limit and robustness.
-- [ ] (after: namespace) Namespace prefixes in attribute selectors: `[ns|attr]`, `[*|attr]` and
-  `[|attr]`, matching XML attribute prefixes (and no namespace for unprefixed attributes, as in
-  Selectors 4); default namespaces never apply to attributes. Tests for each form, HTML and XML
-  attributes, serialization and malformed names.
-- [ ] `font-variant` shorthand with ligature and numeric values: extend the shorthand to every
-  longhand: `none`, the ligature keywords (`common-ligatures`, `no-common-ligatures`,
-  `discretionary-ligatures`, `no-discretionary-ligatures`, `historical-ligatures`,
-  `no-historical-ligatures`, `contextual`, `no-contextual`), the numeric keywords
-  (`lining-nums`, `oldstyle-nums`, `proportional-nums`, `tabular-nums`, `diagonal-fractions`,
-  `stacked-fractions`, `ordinal`, `slashed-zero`) and their conflicts (`normal`, `none` alone;
-  repeats invalid), resetting omitted longhands including `font-variant-ligatures` and
-  `font-variant-numeric`, computing, serializing in the canonical shortest order and resetting
-  them in the `font` shorthand. Tests for every group, invalid combinations, computed values,
-  shaping features and serialization.
-- [ ] `@container style()` queries: evaluate `style(--custom: value)` and `style(--custom)` on
-  the nearest eligible container's computed custom properties (inherited values, `initial` and
-  `inherit` as set), with `and`/`or`/`not`, an optional `style()` combined with a size condition,
-  whitespace-insensitive value comparison and the container selection rules. Invalid names,
-  values and query syntax are dropped with a diagnostic. Tests for true and false, existence,
-  `not`, `and`/`or`, custom property inheritance, size plus style, and no ancestor container.
-- [ ] `@media` features `scripting`, `update`, `display-mode` and `prefers-reduced-transparency`:
-  evaluate `(scripting: none | initial-only | enabled)` from the engine's scripting config,
-  `(update: none | slow | fast)` as `fast`, `(display-mode: browser)` as browser and
-  `prefers-reduced-transparency: no-preference`, with `not`/`and`/`or`, range prefixes, the
-  boolean forms and unknown keywords per Media Queries 5 (unknown value makes the query false for
-  `not`). Tests for each feature, prefix/range forms, `@media` and sheet media gating.
-- [ ] `@font-face` `size-adjust`, `font-feature-settings` and `font-variation-settings`
-  descriptors: parse `size-adjust: <percentage>` (default 100%, non-negative, clamped), the two
-  feature descriptors (same grammar and caps as the properties, default `normal`), carry them to
-  the loaded web face, scale the face's advances, metrics and outlines by `size-adjust`, and use
-  the descriptors as default features and axis coordinates that element properties override.
-  Tests with bundled fonts, malformed descriptors and descriptor defaults.
+  Parse `@namespace` at the top of a sheet, resolve `ns|E`, `*|E`, `|E` and the universal forms
+  with the default namespace, for HTML, SVG, MathML and XML elements; serialization,
+  `@supports selector()`, unknown prefixes, caps and robustness tests.
+- [ ] (after: namespace) Namespace prefixes in attribute selectors
+  `[ns|attr]`, `[*|attr]` and `[|attr]` (Selectors 4 §6.4); the default namespace never applies to
+  attributes. Tests for each form on HTML and XML attributes, serialization and malformed names.
+- [ ] `@container style()` queries for custom properties
+  `style(--name)` and `style(--name: value)` against the nearest container's computed custom
+  properties, with `and`, `or`, `not` and combination with size conditions, reusing the `if()`
+  `style()` matching; tests for matching, inheritance, no container and malformed queries.
+- [ ] `@font-face` `size-adjust` descriptor
+  A non-negative percentage (default 100%, clamped) scaling the web face's outlines, advances and
+  metrics; parsing, layout and pixel tests with a bundled font.
+- [ ] `@font-face` `font-feature-settings` and `font-variation-settings` descriptors
+  Default feature tags and axis values for the face, with the properties' grammar and caps, used
+  unless the element's properties set the same tag or axis; parsing and shaping tests.
+- [ ] `math-depth` transitions
+  `add(n)`, `auto-add` and integer values interpolate as integers through `AnimValue`; tests for
+  the midpoint, mismatched values and very large values.
+- [ ] `CSSScopeRule` in CSSOM
+  Expose kept `@scope` blocks with `start`, `end`, `cssRules` and `cssText`; tests for parsing,
+  script readback, rule insertion limits and malformed preludes.
+- [ ] `contain` property
+  `none | strict | content | [ size || inline-size || layout || style || paint ]` (CSS
+  Containment 2): parse, cascade and serialize; `layout` and `paint` make a formatting context and
+  a containing block, `paint` clips and stacks, `size` and `inline-size` reuse the containment of
+  `container-type`, `style` scopes counters and quotes. Split per value if it grows.
+- [ ] `<map>` and `<area>` image maps: hit testing and activation
+  `usemap` on `<img>` with a same-document `<map>`, `<area>` `shape` and `coords`, hit testing
+  that drives `:hover`, the pointer cursor and link activation (Enter included) under the
+  existing navigation rules; caps on area and coordinate counts, tests for each shape.
+- [ ] `shape-outside` image shapes and `shape-image-threshold`
+  `shape-outside: <image>` for `url()` and gradients on floats, loaded through the resource map
+  like `background-image`, with the alpha threshold deciding the wrap shape; bounded image sizes,
+  layout and pixel tests.
