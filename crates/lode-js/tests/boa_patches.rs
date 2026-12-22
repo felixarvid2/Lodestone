@@ -503,6 +503,11 @@ fn using_is_a_name_unless_a_declaration_follows() {
                 "try { eval('using a;') } catch (e) { e.name }",
                 "SyntaxError",
             ),
+            (
+                "try { eval('switch (0) { case 0: using a = null }') } catch (e) { e.name }",
+                "SyntaxError",
+            ),
+            ("switch (0) { default: { using a = null; } } 'k'", "k"),
         ] {
             assert_eq!(text(source), expected, "{source}");
         }
