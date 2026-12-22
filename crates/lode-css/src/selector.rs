@@ -2448,7 +2448,7 @@ impl Need {
     pub(crate) fn may_match(&self, el: &ElementInfo<'_>, filter: &AncestorFilter) -> bool {
         self.own & !el.own == 0
             && (self.any == 0 || self.any & el.own != 0)
-            && self.flags & !el.flags == 0
+            && (self.flags == 0 || self.flags & !el.states() == 0)
             && self
                 .ancestors
                 .iter()
@@ -2567,9 +2567,10 @@ pub(crate) struct ElementInfo<'a> {
     /// Tag, id, classes and attribute names, as inserted into the [`AncestorFilter`].
     /// Empty for light elements.
     pub(crate) hashes: Vec<u32>,
-    /// Bits of the hashes, and the states and `:root` (see [`Need`]).
+    /// Bits of the hashes, and the states and `:root` (see [`Need`]; found when first asked
+    /// for, as the states walk up the tree).
     own: u128,
-    flags: u8,
+    flags: std::cell::OnceCell<u8>,
 }
 
 impl<'a> ElementInfo<'a> {
@@ -2600,22 +2601,9 @@ impl<'a> ElementInfo<'a> {
                 .map(|a| feature_hash(Feature::Attr, &a.name)),
         );
         let own = hashes.iter().fold(0, |set, &h| set | feature_bit(h));
-        let is_root = doc.node(node).parent() == Some(doc.root());
-        let focus = doc.focus();
-        let flags = [
-            (HOVER, doc.in_chain_of(node, doc.hover())),
-            (ACTIVE, doc.in_chain_of(node, doc.active())),
-            (FOCUS, focus == Some(node)),
-            (FOCUS_WITHIN, doc.in_chain_of(node, focus)),
-            (TARGET, doc.target() == Some(node)),
-            (ROOT, is_root),
-            (LAYER, doc.layer(node).is_some()),
-        ]
-        .into_iter()
-        .fold(0, |set, (flag, on)| if on { set | flag } else { set });
         ElementInfo {
             own,
-            flags,
+            flags: std::cell::OnceCell::new(),
             node,
             doc,
             sibling_index,
@@ -2624,7 +2612,7 @@ impl<'a> ElementInfo<'a> {
             classes,
             lang,
             light: false,
-            is_root,
+            is_root: doc.node(node).parent() == Some(doc.root()),
             host: false,
             hashes,
         }
@@ -2658,8 +2646,27 @@ impl<'a> ElementInfo<'a> {
             hashes: Vec::new(),
             // Not a subject of `Need::may_match`: it turns nothing down.
             own: u128::MAX,
-            flags: u8::MAX,
+            flags: std::cell::OnceCell::from(u8::MAX),
         }
+    }
+
+    /// The interaction states and `:root`, as [`Need`] has them.
+    fn states(&self) -> u8 {
+        *self.flags.get_or_init(|| {
+            let (doc, node) = (self.doc, self.node);
+            let focus = doc.focus();
+            [
+                (HOVER, doc.in_chain_of(node, doc.hover())),
+                (ACTIVE, doc.in_chain_of(node, doc.active())),
+                (FOCUS, focus == Some(node)),
+                (FOCUS_WITHIN, doc.in_chain_of(node, focus)),
+                (TARGET, doc.target() == Some(node)),
+                (ROOT, self.is_root),
+                (LAYER, doc.layer(node).is_some()),
+            ]
+            .into_iter()
+            .fold(0, |set, (flag, on)| if on { set | flag } else { set })
+        })
     }
 
     pub(crate) fn data(&self) -> &'a ElementData {
