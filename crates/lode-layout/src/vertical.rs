@@ -170,7 +170,7 @@ fn inline_style_ok(s: &ComputedStyle, mode: WritingMode) -> bool {
         && s.backdrop_filter.is_empty()
         && s.perspective.is_none()
         && s.will_change.is_empty()
-        && s.text_overflow == TextOverflow::Clip
+        && s.text_overflow.is_clip()
 }
 
 /// Whether one inline item can be laid out in the transposed subtree.
@@ -259,7 +259,7 @@ fn eligible_atomic(
         && s.aspect_ratio.is_none()
         && s.line_clamp.is_none()
         && !s.line_clamp_auto
-        && s.text_overflow == TextOverflow::Clip
+        && s.text_overflow.is_clip()
         && no_keywords
         && matches!(b.extra.as_deref(), None | Some(BoxExtra::Ruby { .. }))
         && b.first_line.is_none()
@@ -332,7 +332,7 @@ fn eligible(
         && s.aspect_ratio.is_none()
         && s.line_clamp.is_none()
         && !s.line_clamp_auto
-        && s.text_overflow == TextOverflow::Clip
+        && s.text_overflow.is_clip()
         && no_keywords
         && b.extra.is_none()
         && b.first_line.is_none()

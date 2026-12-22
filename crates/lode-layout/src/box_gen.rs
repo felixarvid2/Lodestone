@@ -3459,7 +3459,7 @@ fn boxed_anonymous(style: &ComputedStyle) -> SharedStyle {
 fn anonymous_style(style: &ComputedStyle) -> ComputedStyle {
     let mut s = ComputedStyle::inherit_from(style);
     if style.overflow_x != lode_css::Overflow::Visible {
-        s.text_overflow = style.text_overflow;
+        s.text_overflow = style.text_overflow.clone();
     }
     // A block's override and `plaintext` act on its inline content, which an anonymous block
     // holds (`embed` and `isolate` have no effect on a block's own content).

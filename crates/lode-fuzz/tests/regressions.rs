@@ -773,3 +773,36 @@ fn hostile_placeholder_rules() {
     );
     fuzz_css(long.as_bytes());
 }
+
+/// `text-overflow` with two values and `<string>` values: huge strings, escaped line breaks,
+/// malformed tokens and three-value forms stay bounded and panic-free.
+#[test]
+fn hostile_text_overflow_values() {
+    let long = "a".repeat(100_000);
+    let values = [
+        "clip".to_string(),
+        "ellipsis".to_string(),
+        "\"...\"".to_string(),
+        "\"\"".to_string(),
+        "\"a\\A b\" \"c\\D d\"".to_string(),
+        "clip ellipsis".to_string(),
+        "ellipsis clip".to_string(),
+        format!("\"{long}\""),
+        format!("\"{long}\" \"{long}\""),
+        "\"a\" \"b\" \"c\"".to_string(),
+        "\"unterminated".to_string(),
+        "fade".to_string(),
+    ];
+    for v in values {
+        let css = format!(
+            "div{{width:40px;overflow:hidden;white-space:nowrap;text-overflow:{v}}}\
+             p{{text-overflow:{v}}}"
+        );
+        run_all(
+            "hostile text overflow",
+            &page(&css, "<div>text long enough to overflow</div><p>x</p>"),
+        );
+        fuzz_css(css.as_bytes());
+        fuzz_style_attr(css.as_bytes());
+    }
+}

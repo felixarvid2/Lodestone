@@ -10695,7 +10695,7 @@ mod flex_tests {
 
 mod text_overflow {
     use super::*;
-    use lode_css::TextOverflow;
+    use lode_css::{Direction, TextOverflow};
 
     /// A clipping block `width` px wide (the fake font is 8 px per character at 16 px, so the
     /// ellipsis is 8 px wide).
@@ -10945,6 +10945,108 @@ mod text_overflow {
         d.text(inner, "short");
         let t = d.layout();
         assert_eq!(line_texts(&get(&t, outer).children[0]), [LONG]);
+    }
+
+    #[test]
+    fn two_values_apply_to_the_line_left_and_line_right_edges() {
+        use lode_css::TextOverflowSide::{Clip, Ellipsis};
+        let pair = |left, right| TextOverflow::Pair { left, right };
+        let ltr = |to| clip_block(80.0, to, |_| {});
+        // In an ltr block the line overflows its right edge (line-right is the second value).
+        assert_eq!(
+            lines(ltr(pair(Clip, Ellipsis)), LONG),
+            ["abcdefghi\u{2026}"]
+        );
+        assert_eq!(lines(ltr(pair(Ellipsis, Clip)), LONG), [LONG]);
+        assert_eq!(
+            lines(ltr(pair(Ellipsis, Ellipsis)), LONG),
+            ["abcdefghi\u{2026}"]
+        );
+        // In an rtl block it overflows its left edge (line-left is the first value).
+        let rtl = |to| clip_block(80.0, to, |s| s.direction = Direction::Rtl);
+        assert_eq!(
+            lines(rtl(pair(Ellipsis, Clip)), LONG),
+            ["rstuvwxyz\u{2026}"]
+        );
+        assert_eq!(lines(rtl(pair(Clip, Ellipsis)), LONG), [LONG]);
+        assert_eq!(
+            lines(rtl(pair(Ellipsis, Ellipsis)), LONG),
+            ["rstuvwxyz\u{2026}"]
+        );
+    }
+
+    #[test]
+    fn string_values_replace_the_end_with_the_given_string() {
+        let string = |v: &str| TextOverflow::String(std::sync::Arc::from(v));
+        // "..." is 24 px: 7 characters (56 px) and the string (24 px) fit in 80 px.
+        assert_eq!(
+            lines(clip_block(80.0, string("..."), |_| {}), LONG),
+            ["abcdefg..."]
+        );
+        // "-" is 8 px: 9 characters and "-" fill 80 px.
+        assert_eq!(
+            lines(clip_block(80.0, string("-"), |_| {}), LONG),
+            ["abcdefghi-"]
+        );
+        // An rtl block puts the string at the left end.
+        assert_eq!(
+            lines(
+                clip_block(80.0, string("<-"), |s| s.direction = Direction::Rtl),
+                LONG
+            ),
+            ["stuvwxyz<-"]
+        );
+        // An empty string takes no room: 10 characters fit.
+        assert_eq!(
+            lines(clip_block(80.0, string(""), |_| {}), LONG),
+            ["abcdefghij"]
+        );
+        // Forced breaks collapse to a space, and spaces around them go.
+        assert_eq!(
+            lines(clip_block(80.0, string("a\n  b"), |_| {}), LONG),
+            ["abcdefga b"]
+        );
+        // Between two East Asian wide characters the break vanishes.
+        assert_eq!(
+            lines(clip_block(80.0, string("\u{3042}\n\u{3044}"), |_| {}), LONG),
+            ["abcdefgh\u{3042}\u{3044}"]
+        );
+    }
+
+    #[test]
+    fn both_line_edges_can_be_marked() {
+        use lode_css::TextOverflowSide::Ellipsis;
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let style = clip_block(
+            80.0,
+            TextOverflow::Pair {
+                left: Ellipsis,
+                right: Ellipsis,
+            },
+            |s| {
+                s.hanging_punctuation = lode_css::HangingPunctuation {
+                    first: true,
+                    ..Default::default()
+                };
+            },
+        );
+        let p = d.el(body, "p", style);
+        // The opening bracket hangs 8 px left of the line, so both edges overflow.
+        d.text(p, "(abcdefghijklmnopqrstuvwxyz");
+        let t = d.layout();
+        let line = &get(&t, p).lines[0];
+        assert_eq!(line_texts(get(&t, p)), ["\u{2026}bcdefghi\u{2026}"]);
+        let first = &line.fragments[0];
+        let last = line.fragments.last().unwrap();
+        assert!(
+            approx(first.origin.x, 0.0) && approx(first.width, 8.0),
+            "{first:?}"
+        );
+        assert!(
+            approx(last.origin.x, 72.0) && approx(last.width, 8.0),
+            "{last:?}"
+        );
     }
 }
 
