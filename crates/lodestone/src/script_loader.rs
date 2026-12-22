@@ -1,6 +1,10 @@
 //! Classic script requests. Workers see only a policy and a request, never
 //! the DOM or the realm. The parser waits for blocking scripts and joins
 //! deferred requests in tree order. Async completions use the view's pump.
+//!
+//! Before a page is parsed, [`Loader::preload`] requests the classic scripts that a scan of its
+//! source found (see the `preload` module). The script that then asks for just the same takes
+//! that request over, instead of making its own only once the scripts before it have run.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -33,6 +37,8 @@ use crate::{
 };
 
 const MAX_PENDING: usize = 16;
+/// The most scripts one page has requested ahead of the parser.
+const MAX_EARLY: usize = 64;
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) enum Outcome {
@@ -51,6 +57,31 @@ pub(crate) enum Outcome {
 }
 
 pub(crate) type Completion = (NodeId, Outcome);
+
+/// Which fetch an outcome belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ticket {
+    Element(NodeId),
+    /// The index in [`Loader::early`].
+    Early(usize),
+}
+
+/// A script requested ahead of the parser.
+struct Early {
+    /// What an element has to ask for to get it.
+    request: Request,
+    req: FetchRequest,
+    token: CancelToken,
+    state: EarlyState,
+}
+
+enum EarlyState {
+    Queued,
+    Running,
+    Done(Outcome),
+    /// This element has it now, or nobody will (`None`).
+    Taken(Option<NodeId>),
+}
 
 /// One script fetch, classic or module, as a worker runs it.
 #[derive(Clone)]
@@ -74,6 +105,15 @@ pub(crate) struct Request {
 }
 
 impl Request {
+    /// Whether the answer to `self` is the answer to `other` too.
+    fn same(&self, other: &Request) -> bool {
+        self.document == other.document
+            && self.csp == other.csp
+            && self.nonce == other.nonce
+            && self.hashes == other.hashes
+            && self.encoding == other.encoding
+    }
+
     fn accepts(&self, ty: &str) -> bool {
         use lode_js::modules::ModuleType;
         match self.module {
@@ -272,8 +312,10 @@ pub(crate) struct Loader {
     /// The page's URL for a frame's requests (see `ScriptNet::top_level`).
     top_level: Option<Url>,
     referrer: ReferrerPolicy,
-    tx: Sender<Completion>,
-    rx: Receiver<Completion>,
+    tx: Sender<(Ticket, Outcome)>,
+    rx: Receiver<(Ticket, Outcome)>,
+    /// See [`Loader::preload`].
+    early: Vec<Early>,
     waiting: HashMap<NodeId, Pending>,
     /// Asynchronous scripts started while `MAX_PENDING` others were waiting: their fetch is
     /// submitted when one of those is taken. They count toward `ScriptLimits::fetches`.
@@ -312,6 +354,7 @@ impl Loader {
             referrer,
             tx,
             rx,
+            early: Vec::new(),
             waiting: HashMap::new(),
             queued: VecDeque::new(),
             refusal: None,
@@ -359,44 +402,8 @@ impl Loader {
             ));
             return Err(());
         }
-        if !self.origin.same_origin(&Origin::of(document)) || !valid_url(document) {
-            return Err(());
-        }
+        let (request, req) = self.request(doc, document, id, csp).ok_or(())?;
         let el = doc.element(id).ok_or(())?;
-        let src = el.attr("src").ok_or(())?.trim();
-        if src.is_empty() || src.len() > lode_js::dom::navigation::MAX_URL_BYTES {
-            return Err(());
-        }
-        let mut url = document_base(doc, document).join(src).map_err(|_| ())?;
-        url.set_fragment(None);
-        let mut req = FetchRequest::new(url, Destination::Script);
-        req.initiator = Some(self.origin.clone());
-        req.top_level_url = Some(self.top_level.as_ref().unwrap_or(document).clone());
-        req.referrer_policy =
-            referrer::element_policy(el, referrer::document_policy(doc, self.referrer));
-        if let Some(value) = el.attr("crossorigin") {
-            req.mode = RequestMode::Cors;
-            if !value.eq_ignore_ascii_case("use-credentials") {
-                req.credentials = CredentialsMode::SameOrigin;
-            }
-        }
-        let request = Request {
-            document: document.clone(),
-            origin: self.origin.clone(),
-            fetcher: self.fetcher.clone(),
-            policy: self.policy.clone(),
-            reports: self.reports.clone(),
-            csp: csp.clone(),
-            nonce: el.attr("nonce").map(str::to_owned),
-            hashes: script_integrity::parse(el.attr("integrity").unwrap_or("")).ok_or(())?,
-            mode: req.mode,
-            module: None,
-            encoding: el
-                .attr("charset")
-                .and_then(Encoding::from_label)
-                .unwrap_or(self.encoding),
-            max_bytes: self.limits.source_bytes,
-        };
         let asynchronous = inserted.is_some() || el.attr("async").is_some();
         let ordered = inserted == Some(false) && el.attr("async").is_none();
         let defer = el.attr("defer").is_some();
@@ -419,11 +426,11 @@ impl Loader {
                     outcome: None,
                 },
             );
-            self.received((id, outcome));
+            self.received((Ticket::Element(id), outcome));
             if asynchronous {
                 self.hub.wake();
             }
-        } else {
+        } else if !self.take_early(id, &request, &req, asynchronous) {
             self.queued.push_back(Box::new(Queued {
                 id,
                 request,
@@ -441,20 +448,218 @@ impl Loader {
         Ok(None)
     }
 
+    /// What the script element `id` asks for.
+    fn request(
+        &self,
+        doc: &Document,
+        document: &Url,
+        id: NodeId,
+        csp: &Csp,
+    ) -> Option<(Request, FetchRequest)> {
+        if !self.origin.same_origin(&Origin::of(document)) || !valid_url(document) {
+            return None;
+        }
+        let el = doc.element(id)?;
+        let src = el.attr("src")?.trim();
+        if src.is_empty() || src.len() > lode_js::dom::navigation::MAX_URL_BYTES {
+            return None;
+        }
+        let mut url = document_base(doc, document).join(src).ok()?;
+        url.set_fragment(None);
+        let mut req = FetchRequest::new(url, Destination::Script);
+        req.initiator = Some(self.origin.clone());
+        req.top_level_url = Some(self.top_level.as_ref().unwrap_or(document).clone());
+        req.referrer_policy =
+            referrer::element_policy(el, referrer::document_policy(doc, self.referrer));
+        if let Some(value) = el.attr("crossorigin") {
+            req.mode = RequestMode::Cors;
+            if !value.eq_ignore_ascii_case("use-credentials") {
+                req.credentials = CredentialsMode::SameOrigin;
+            }
+        }
+        let request = Request {
+            document: document.clone(),
+            origin: self.origin.clone(),
+            fetcher: self.fetcher.clone(),
+            policy: self.policy.clone(),
+            reports: self.reports.clone(),
+            csp: csp.clone(),
+            nonce: el.attr("nonce").map(str::to_owned),
+            hashes: script_integrity::parse(el.attr("integrity").unwrap_or(""))?,
+            mode: req.mode,
+            module: None,
+            encoding: el
+                .attr("charset")
+                .and_then(Encoding::from_label)
+                .unwrap_or(self.encoding),
+            max_bytes: self.limits.source_bytes,
+        };
+        Some((request, req))
+    }
+
+    /// Requests `scripts` (elements of `doc`, a scan of the page's source) before the parser
+    /// meets them, under the policy `csp` that the whole source declares. An element takes such
+    /// a request over when its own is the same in every part, the policy included.
+    pub(crate) fn preload(
+        &mut self,
+        doc: &Document,
+        document: &Url,
+        scripts: &[NodeId],
+        csp: &Csp,
+    ) {
+        for &id in scripts {
+            if self.early.len() >= MAX_EARLY {
+                break;
+            }
+            let Some((mut request, req)) = self.request(doc, document, id, csp) else {
+                continue;
+            };
+            if !matches!(req.url.scheme(), "http" | "https")
+                || (self.early.iter()).any(|e| e.req == req && e.request.same(&request))
+            {
+                continue;
+            }
+            // What the policy refuses is reported when an element asks for it.
+            request.reports = Default::default();
+            self.early.push(Early {
+                request,
+                req,
+                token: CancelToken::new(),
+                state: EarlyState::Queued,
+            });
+        }
+        self.fill();
+    }
+
+    /// Submits the early requests that have a place. Returns at the first the pool refuses.
+    fn fill_early(&mut self) {
+        let mut running = self.waiting.len()
+            + (self.early.iter())
+                .filter(|e| matches!(e.state, EarlyState::Running))
+                .count();
+        // The sources that wait for their element, at most what a page may run in all.
+        let held: usize = (self.early.iter())
+            .map(|e| match &e.state {
+                EarlyState::Done(Outcome::Loaded { source, .. }) => source.len(),
+                _ => 0,
+            })
+            .sum();
+        if held >= self.limits.script_bytes {
+            return;
+        }
+        for i in 0..self.early.len() {
+            let early = &self.early[i];
+            if !matches!(early.state, EarlyState::Queued) {
+                continue;
+            }
+            if running >= MAX_PENDING {
+                return;
+            }
+            let job = self.job(
+                Ticket::Early(i),
+                early.request.clone(),
+                early.req.clone(),
+                early.token.clone(),
+                true,
+            );
+            match self.pool.try_submit(job) {
+                Ok(()) => {
+                    self.early[i].state = EarlyState::Running;
+                    running += 1;
+                }
+                Err(SubmitError::Busy) => {
+                    self.retry_at = Some(Instant::now() + POOL_RETRY_DELAY);
+                    return;
+                }
+                Err(_) => return self.early.clear(),
+            }
+        }
+    }
+
+    /// Gives the element `id` the early request that is the same as its own, if there is one
+    /// that was started.
+    fn take_early(
+        &mut self,
+        id: NodeId,
+        request: &Request,
+        req: &FetchRequest,
+        asynchronous: bool,
+    ) -> bool {
+        while let Ok(done) = self.rx.try_recv() {
+            self.received(done);
+        }
+        let Some(index) = self.early.iter().position(|e| {
+            !matches!(e.state, EarlyState::Taken(_)) && e.req == *req && e.request.same(request)
+        }) else {
+            return false;
+        };
+        let early = &mut self.early[index];
+        let old = std::mem::replace(&mut early.state, EarlyState::Taken(None));
+        let outcome = match old {
+            EarlyState::Running => None,
+            EarlyState::Queued | EarlyState::Taken(_) => return false,
+            EarlyState::Done(outcome) => Some(outcome),
+        };
+        early.state = EarlyState::Taken(Some(id));
+        self.waiting.insert(
+            id,
+            Pending {
+                token: early.token.clone(),
+                deadline: Instant::now() + TIMEOUT,
+                asynchronous,
+                outcome: None,
+            },
+        );
+        if let Some(outcome) = outcome {
+            self.received((Ticket::Early(index), outcome));
+            if asynchronous {
+                self.hub.wake();
+            }
+        }
+        self.fill_early();
+        true
+    }
+
+    /// Gives up the early requests that no element has taken.
+    pub(crate) fn end_preload(&mut self) {
+        for e in &mut self.early {
+            if !matches!(e.state, EarlyState::Taken(_)) {
+                e.token.cancel();
+                e.state = EarlyState::Taken(None);
+            }
+        }
+    }
+
+    fn job(
+        &self,
+        ticket: Ticket,
+        request: Request,
+        req: FetchRequest,
+        cancel: CancelToken,
+        wake: bool,
+    ) -> Box<dyn FnOnce() + Send> {
+        let (tx, hub) = (self.tx.clone(), self.hub.clone());
+        Box::new(move || {
+            let outcome = catch_unwind(AssertUnwindSafe(|| request.fetch(req, &cancel)))
+                .unwrap_or(Outcome::Failed);
+            if !cancel.is_cancelled() && tx.send((ticket, outcome)).is_ok() && wake {
+                hub.wake();
+            }
+        })
+    }
+
     /// Fetches `queued` on the pool and waits on it. A busy pool gives it back; a pool that
     /// cannot run anything fails it like a fetch that failed.
     fn submit(&mut self, queued: Box<Queued>) -> Result<(), Box<Queued>> {
         let token = CancelToken::new();
-        let (tx, hub, cancel) = (self.tx.clone(), self.hub.clone(), token.clone());
         let (id, asynchronous) = (queued.id, queued.asynchronous);
-        let (request, req) = (queued.request.clone(), queued.req.clone());
-        let submitted = self.pool.try_submit(Box::new(move || {
-            let outcome = catch_unwind(AssertUnwindSafe(|| request.fetch(req, &cancel)))
-                .unwrap_or(Outcome::Failed);
-            if !cancel.is_cancelled() && tx.send((id, outcome)).is_ok() && asynchronous {
-                hub.wake();
-            }
-        }));
+        let submitted = self.pool.try_submit(self.job(
+            Ticket::Element(id),
+            queued.request.clone(),
+            queued.req.clone(),
+            token.clone(),
+            asynchronous,
+        ));
         let outcome = match submitted {
             Ok(()) => None,
             Err(SubmitError::Busy) => return Err(queued),
@@ -485,12 +690,37 @@ impl Loader {
             if let Err(queued) = self.submit(queued) {
                 self.queued.push_front(queued);
                 self.retry_at = Some(Instant::now() + POOL_RETRY_DELAY);
-                break;
+                return;
             }
         }
+        self.fill_early();
     }
 
-    fn received(&mut self, (id, outcome): Completion) {
+    fn received(&mut self, (ticket, outcome): (Ticket, Outcome)) {
+        let id = match ticket {
+            Ticket::Element(id) => id,
+            Ticket::Early(i) => {
+                let Some(early) = self.early.get_mut(i) else {
+                    return;
+                };
+                match early.state {
+                    EarlyState::Taken(Some(id)) => {
+                        if let Outcome::Blocked(url) = &outcome {
+                            // The report that the early request did not make.
+                            early.request.reports = self.reports.clone();
+                            early.request.allowed(url, *url != early.req.url);
+                        }
+                        id
+                    }
+                    EarlyState::Taken(None) => return,
+                    _ => {
+                        early.state = EarlyState::Done(outcome);
+                        self.fill_early();
+                        return;
+                    }
+                }
+            }
+        };
         if let Some(p) = self.waiting.get_mut(&id) {
             p.outcome = Some(outcome);
             if p.asynchronous && !self.ordered.contains(&id) {
@@ -609,6 +839,7 @@ impl Loader {
             doc.unpin(id);
         }
         self.retry_at = None;
+        self.end_preload();
         for queued in self.queued.drain(..) {
             doc.unpin(queued.id);
         }
@@ -624,5 +855,6 @@ impl Drop for Loader {
         for p in self.waiting.values() {
             p.token.cancel();
         }
+        self.end_preload();
     }
 }

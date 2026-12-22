@@ -62,6 +62,7 @@ impl Source {
             .into(),
             use_cors_preflight: false,
             progress: false,
+            script: None,
         }
     }
 

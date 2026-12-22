@@ -61,18 +61,17 @@ fn page_in(html: &str, mock: &Arc<MockFetcher>, deferred: bool) -> View {
     v
 }
 
-/// Pumps until `lines` console lines arrived (or a few seconds passed), then a little longer.
+/// Pumps until `lines` console lines arrived (or a few seconds passed), then until nothing has
+/// been loading for a little while: the page itself is not counted before it is there.
 fn wait(v: &mut View, lines: usize) -> Vec<String> {
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut out = messages(v);
-    while out.len() < lines && Instant::now() < deadline {
+    let mut quiet = 0;
+    while quiet < 20 && Instant::now() < deadline {
         v.pump(Instant::now());
         out.extend(messages(v));
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    for _ in 0..20 {
-        v.pump(Instant::now());
-        out.extend(messages(v));
+        let busy = out.len() < lines || v.pending_subresources() > 0;
+        quiet = if busy { 0 } else { quiet + 1 };
         std::thread::sleep(Duration::from_millis(1));
     }
     out

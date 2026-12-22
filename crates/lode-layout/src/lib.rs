@@ -124,8 +124,8 @@ pub use replaced::{
 };
 pub use scroll::{
     MIN_OVERFLOW, SCROLLBAR_GUTTER, ScrollContainer, ScrollFrame, THIN_SCROLLBAR_GUTTER,
-    apply_scroll, box_frames, container_gutter, overflow_area, scroll_containers, scroll_frames,
-    scrollable_area, scrollbar_gutter,
+    apply_scroll, box_frames, container_gutter, container_gutters, overflow_area,
+    scroll_containers, scroll_frames, scrollable_area, scrollbar_gutter, scrollbar_gutters,
 };
 pub use sticky::{
     MAX_STICKY_DEPTH, ScrollerSticky, StickyShift, StickyStep, apply_sticky, compositor_sticky,
@@ -352,8 +352,10 @@ pub const LIST_BOX_HIGHLIGHT: Color = Color {
 /// The selected span of a [`TextFragment`]: a horizontal interval of the fragment and the
 /// colours it is drawn with. A fragment holds glyphs of a single bidi level, so a selected range
 /// of its characters is always one contiguous interval.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TextSelection {
+    /// The selected text's shadow override, shared across fragments.
+    pub shadows: Option<std::sync::Arc<[lode_css::TextShadow]>>,
     /// Start of the highlight, px from the fragment's `origin.x` (before `end`).
     pub start: f32,
     /// End of the highlight, px from `origin.x`.
@@ -801,10 +803,12 @@ pub(crate) fn layout_images<T: TextSystem>(
     // `scrollbar-gutter: stable` on the root element reserves its gutter in the viewport
     // (the initial containing block and the root's containing block): the viewport's content
     // and positioned boxes start after the left gutter and end before the right one.
-    let (gl, gr) = doc
+    let [gl, gr, gt, gb] = doc
         .document_element()
         .and_then(|r| styles.get(r))
-        .map_or((0.0, 0.0), scroll::scrollbar_gutter);
+        .map_or([0.; 4], scroll::scrollbar_gutters);
+    let gutter_top = gt.min(viewport.height);
+    let inner_height = non_negative(viewport.height - gutter_top - gb);
     let gutter_left = gl.min(viewport.width);
     let gutter_right = gr.min(non_negative(viewport.width - gutter_left));
     let inner_width = non_negative(viewport.width - gutter_left - gutter_right);
@@ -823,7 +827,7 @@ pub(crate) fn layout_images<T: TextSystem>(
         let cb = ContainingBlock {
             x: gutter_left,
             width: inner_width,
-            height: Some(viewport.height),
+            height: Some(inner_height),
             rtl: false,
             trim_start: false,
             trim_end: false,
@@ -856,7 +860,7 @@ pub(crate) fn layout_images<T: TextSystem>(
             grid_relayout_work: std::cell::Cell::new(grid::MAX_GRID_RELAYOUT_WORK),
             grid_track_budget: std::cell::Cell::new(grid::MAX_GRID_TRACK_BUDGET),
             subgrid: Default::default(),
-            icb_height: viewport.height,
+            icb_height: inner_height,
             icb_width: inner_width,
             vertical_depth: std::cell::Cell::new(0),
             vertical_mode: std::cell::Cell::new(None),
@@ -866,9 +870,9 @@ pub(crate) fn layout_images<T: TextSystem>(
         // initial containing block (the viewport at the canvas origin).
         let icb = Rect {
             x: gutter_left,
-            y: 0.0,
+            y: gutter_top,
             width: inner_width,
-            height: viewport.height,
+            height: inner_height,
         };
         let (mut laid_out, pending) = if box_gen::is_out_of_flow(&root_box.style) {
             // A positioned root element is laid out against the initial containing block like
@@ -878,7 +882,13 @@ pub(crate) fn layout_images<T: TextSystem>(
                 None => return None,
             }
         } else {
-            let r = engine.layout_block(&root_box, cb, 0.0, CollapsedMargin::default(), Flow::Root);
+            let r = engine.layout_block(
+                &root_box,
+                cb,
+                gutter_top,
+                CollapsedMargin::default(),
+                Flow::Root,
+            );
             let mut b = r.layout;
             block::apply_relative(&mut b, cb);
             (b, r.abs)

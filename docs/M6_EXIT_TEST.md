@@ -132,6 +132,20 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-22, late night: gate 2, workers. A classic worker runs same-origin network scripts as well
+  as `blob:` ones, and has `fetch`, `XMLHttpRequest`, timers, streams, `importScripts` and transferred
+  ports, all through its page ([the design](design/DEDICATED_WORKERS.md)). About 12 of the 50 sites
+  start one. In sandboxed loads of the ones the proxy here lets through, Merriam-Webster's (031)
+  `DataCloneError` is gone, and its worker now asks for a message over 64 KiB, which a message may
+  not be; Dictionary.com, Discord and Dropbox draw the same first view as before. Left: module
+  workers, `WebAssembly` and RSA/EC keys. Not a counted run.
+- 2026-12-22, late night: gate 2, `Intl` in every language of CLDR, where it wrote English in all of
+  them. On Elgiganten (028) React threw away the server's page because `Intl.NumberFormat("sv")`
+  wrote "1,499.00". In 100 languages every number, date, list, plural and relative time of a
+  comparison with V8 is the same, but for a few interval formats and calendars other than the
+  Gregorian. The error is gone, but one event of the page still runs into the 5 s of a task, which
+  ends its scripts; the first view is drawn in full. Web Crypto has HKDF, which Microsoft Learn (020)
+  imports a key for. Not a counted run.
 - 2026-12-22, night: gate 2, the corpus on our own JavaScript engine (D21) in the sandbox. 42 of 50
   sites load with a nonblank first view, against 40 with Boa the same hour, and the run takes 123 s
   of CPU time instead of 190. Al Jazeera, Apple, Dropbox and React.dev load in about half
@@ -173,6 +187,12 @@ checked on the tested commit.
   again yet. Of the missing features the corpus reported, non-`blob:` workers and `WebAssembly`
   are left.
 
+- 2026-12-22, evening: gate 2, load time. The scripts and style sheets of a page are requested
+  together before it is parsed, where every blocking script waited for the one before it, and the
+  sandbox no longer fetches style sheets and frames one at a time. Skatteverket (048) waited 1.6 s
+  for its scripts, before about 9 s, and was done after 7.9 and 11.2 s, before 15.5 and 16.6 s.
+  Most of eleven other sites changed by less than the noise between runs. Scripts now see the
+  `<link>` sheets before them.
 - 2026-12-22, noon: gate 2, the sandbox makes the page's own requests in parallel too, where it
   made one at a time ([the design](design/RENDERER_ISOLATION.md)). 30 images of 100 ms load in
   1.2 s, before in 4.4 s, against 1.0 s in one process. In sandboxed development runs of the 50

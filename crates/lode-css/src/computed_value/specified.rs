@@ -655,10 +655,13 @@ fn baseline_alignments_serialize() {
         ],
     );
     check("align-items:baseline", &[("align-items", "baseline")]);
-    // `justify-items` / `justify-self` reject the baseline values.
+    // `justify-items` / `justify-self` serialize baseline values like the block axis.
     check(
         "justify-items:last baseline;justify-self:first baseline",
-        &[("justify-items", "normal"), ("justify-self", "auto")],
+        &[
+            ("justify-items", "last baseline"),
+            ("justify-self", "baseline"),
+        ],
     );
 }
 

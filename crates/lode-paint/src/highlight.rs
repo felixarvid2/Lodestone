@@ -95,8 +95,8 @@ pub(super) fn paint(
             width: x1 - x0,
             height: line.height + 200_000.,
         });
-        if let Some(sel) = f.selection {
-            push_selected_fragment(out, &part, &sel, line, at);
+        if let Some(sel) = &f.selection {
+            push_selected_fragment(out, &part, sel, line, at);
         } else {
             push_fragment(out, &part, at);
         }

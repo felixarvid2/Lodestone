@@ -42,6 +42,24 @@ const DELIVER: &str = "__lodeDeliverFetch";
 const DELIVER_PROGRESS: &str = "__lodeDeliverFetchProgress";
 type Fields = Vec<(String, String)>;
 
+/// A script that a worker runs, fetched for it by its page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkerScript {
+    /// The script of `new Worker(url)`: CSP `worker-src`.
+    Main,
+    /// A script of `importScripts(url)`: CSP `script-src`.
+    Import,
+}
+
+/// The host's checks of a request, as functions that a worker's own thread can call.
+#[derive(Clone, Copy, Debug)]
+pub struct Guards {
+    /// See [`FetchHost::normalize`].
+    pub normalize: fn(&mut Request) -> Result<(), Failure>,
+    /// See [`FetchHost::safelisted`].
+    pub safelisted: fn(&Request) -> bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct Request {
     pub url: Url,
@@ -57,6 +75,10 @@ pub struct Request {
     pub use_cors_preflight: bool,
     /// Whether the host may report [`FetchProgress`] for this request (XMLHttpRequest only).
     pub progress: bool,
+    /// The worker script this request loads. The host answers only with a successful response of
+    /// a JavaScript type, whose bytes never reach page script: they are there even when the
+    /// response is opaque. No page's request carries it.
+    pub script: Option<WorkerScript>,
 }
 
 #[derive(Debug)]
@@ -338,6 +360,7 @@ fn parse(args: &[JsValue], ctx: &mut Context) -> JsResult<(Request, Option<JsObj
                 credentials: "same-origin".into(),
                 use_cors_preflight: false,
                 progress: false,
+                script: None,
             }
         }
     };
@@ -880,8 +903,11 @@ impl crate::EventLoop {
     /// microtask accounting as a timer. No response bytes enter source code.
     pub fn deliver_fetch(
         &mut self,
-        mut completion: Completion,
+        completion: Completion,
     ) -> Result<crate::TaskReport, crate::QueueError> {
+        let Some(mut completion) = super::workers::fetched(&self.js_mut().ctx, completion) else {
+            return Ok(crate::TaskReport::idle());
+        };
         super::timeline::fetched(&self.js_mut().ctx, &mut completion);
         if let Some(bridge) = self.js_mut().ctx.get_data::<Bridge>() {
             bridge.keepalive.borrow_mut().remove(&completion.id);
@@ -897,6 +923,9 @@ impl crate::EventLoop {
         &mut self,
         progress: FetchProgress,
     ) -> Result<crate::TaskReport, crate::QueueError> {
+        let Some(progress) = super::workers::progress(&self.js_mut().ctx, progress) else {
+            return Ok(crate::TaskReport::idle());
+        };
         if let Some(bridge) = self.js_mut().ctx.get_data::<Bridge>() {
             *bridge.progress_ready.borrow_mut() = Some(progress);
         }

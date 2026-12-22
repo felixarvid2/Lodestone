@@ -827,6 +827,10 @@ See `crates/lodestone/src/script.rs` and D16 in [../DECISIONS.md](../DECISIONS.m
 On HTTP(S) pages with a fetcher, `script_loader.rs` loads classic external scripts. The
 parser waits for blocking scripts and joins deferred scripts in document order before
 `DOMContentLoaded`. Async completions run at script boundaries and from `View::pump`.
+Before the parse, `preload.rs` scans the source without running anything, and the scripts
+(at most 64) and style sheets that it names are requested together. A script that then asks for
+just the same takes that answer over; another makes its own request. A script also waits for the
+`<link>` sheets before it, for two seconds in all per page.
 Pending requests count towards `load` and `View::pending_subresources`. The host prepares
 scripts created with `document.createElement` at the end of the current script turn,
 including turns started by timers and listeners. External insertions default to async.
@@ -896,8 +900,9 @@ document into the page, runs the view's own rendering update (`flush_page`, the 
 runs: restyle, relayout, no frame event) and answers from the fresh layout, so a script that writes
 and reads sees its own writes. Reads of a clean page cost no relayout. Reads after writes are
 bounded only by the script limits (one flush per read-after-write). While the page parses, scripts
-get the partial document's layout (`ParseHost`): inline `<style>` applies, `<link>` sheets do not
-(not loaded yet), the result is cached until the document changes, and at most 64 distinct
+get the partial document's layout (`ParseHost`) with the `<style>` and `<link>` sheets before the
+parser's place (only the inline ones while a `<meta>` policy later in the source is still to
+come); the result is cached until the document changes, and at most 64 distinct
 layouts (`MAX_PARSE_LAYOUTS`) of at most 4 000 000 nodes (`MAX_PARSE_LAYOUT_NODES`) are made per
 parse, then `QuotaExceededError`. Rects are viewport-relative (scroll applied, fixed boxes
 unscrolled), include transforms (bounding box, non-invertible ones ignored), and are zeros for
@@ -1350,7 +1355,8 @@ already queued), in `<img>` and in CSS images, in classic and module scripts
 `<iframe src>` of the document that created them, each under its CSP directive with an
 explicit `blob:` source (see "`blob:` URLs" in `docs/SECURITY_MODEL.md`). Downloads and
 navigation of the view refuse them. Classic dedicated workers resolve them
-through the same store under the worker CSP fallback chain. See
+through the same store under the worker CSP fallback chain, and also run same-origin
+network scripts, with `fetch`, timers, ports and `importScripts`. See
 [Dedicated workers](DEDICATED_WORKERS.md) for admission, scheduling and quotas. Other documents, including same-origin frames, do not see a
 document's URLs; a frame's loads use the frame's own store. An image decoded from the document's own store is origin-clean for a canvas of that
 document, also after the URL is revoked.
@@ -1592,7 +1598,7 @@ uses the existing window task pump.
 
 gzip, deflate and deflate-raw transform streams use flate2. The secure context gate considers
 each window ancestor. SubtleCrypto uses ring for SHA-1/256/384/512, HMAC (raw and symmetric
-JWK keys), PBKDF2 and AES-GCM. AES accepts 128- and 256-bit raw keys, 96-bit IVs, additional
+JWK keys), PBKDF2, HKDF and AES-GCM. AES accepts 128- and 256-bit raw keys, 96-bit IVs, additional
 authenticated data and a 128-bit tag. Other tag lengths are rejected. Numeric key lengths
 and derived outputs use whole bytes. PBKDF2 runs synchronously under its work cap.
 The binding reads each JWK member once and checks a bounded copy of `key_ops`.
@@ -1871,11 +1877,15 @@ through captured bindings.
 
 ### Documents, language, media and controls
 
-The lazy Intl subset uses embedded English formatting, deterministic comparisons and Unicode
-segmentation. It canonicalizes a subset of language tags and supports English with en-US as
-the fallback and UTC as the only time zone. Date and number formatting, numeric collation
-and English plural rules run on captured intrinsics. Formatters retain their own bound
-functions. Full ICU tailoring, other calendars and time zones are outside this subset.
+`Intl` (`web/intl/`) knows the 573 locales of CLDR 48.2. `intl.js` reads the options, and
+`number.rs`, `date.rs` and `collate.rs` format and compare. `tools/intl_locales.py` packs what
+they need of CLDR into `locales.bin` (1.4 MiB, one deflate stream per language); a page unpacks
+only the languages it names, and a context keeps six. The defaults stay `en-US` and UTC whatever
+the machine's are, so a page does not learn them. The choice of a date pattern, compact and
+currency patterns, plural rules and ranges follow ICU's algorithms as documented, and
+`tests/intl/expected.txt` is V8's output with the same data for 39 locales. Not supported:
+calendars other than the Gregorian (Thai and Persian dates have its years), the order of Chinese
+characters by reading, collation types such as `phonebk`, and `DurationFormat`.
 
 XPath supports HTML case folding, predicates, axes, scalar
 expressions, namespace resolvers and all ten result kinds. There are no variables or namespace

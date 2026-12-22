@@ -1637,7 +1637,7 @@ fn fin_clip_path(c: &crate::ClipPath) -> crate::ClipPath {
 }
 
 fn fin_scalc(c: &crate::calc::SCalc) -> crate::calc::SCalc {
-    use crate::calc::{Lin, SCalc, SNl};
+    use crate::calc::{Lin, SCalc, SHypot, SNl};
     let lin = |l: &Lin| -> Lin {
         Lin {
             px: f64::from(fin(l.px as f32)),
@@ -1657,6 +1657,12 @@ fn fin_scalc(c: &crate::calc::SCalc) -> crate::calc::SCalc {
                 k: f64::from(fin(n.k as f32)),
                 a: lin(&n.a),
                 b: lin(&n.b),
+            })
+        }),
+        hypot: c.hypot.as_ref().map(|h| {
+            Box::new(SHypot {
+                k: f64::from(fin(h.k as f32)),
+                args: h.args.iter().map(lin).collect(),
             })
         }),
     }
@@ -1755,7 +1761,8 @@ fn linear_of_lpa(l: &LengthPercentageAuto) -> Option<(Linear, bool)> {
 }
 
 fn plain_calc(c: &Calc) -> Option<(Linear, bool)> {
-    (c.lo == [None, None] && c.hi == [None, None] && c.nl.is_none()).then_some((c.value, true))
+    (c.lo == [None, None] && c.hi == [None, None] && c.nl.is_none() && c.hypot.is_none())
+        .then_some((c.value, true))
 }
 
 fn calc_of(l: Linear) -> Calc {
@@ -1764,6 +1771,7 @@ fn calc_of(l: Linear) -> Calc {
         lo: [None, None],
         hi: [None, None],
         nl: None,
+        hypot: None,
     }
 }
 
@@ -1913,6 +1921,12 @@ fn public_calc_scalc(c: &Calc) -> crate::calc::SCalc {
                 k: f64::from(n.k),
                 a: linear_to_lin(&n.a),
                 b: linear_to_lin(&n.b),
+            })
+        }),
+        hypot: c.hypot.as_ref().map(|h| {
+            Box::new(crate::calc::SHypot {
+                k: f64::from(h.k),
+                args: h.args.iter().map(linear_to_lin).collect(),
             })
         }),
     }
@@ -2095,6 +2109,7 @@ fn interpolate_scalc(
         lo: Vec::new(),
         hi: Vec::new(),
         nl: None,
+        hypot: None,
     })
 }
 
@@ -3776,6 +3791,7 @@ mod tests {
                 ..crate::calc::Lin::default()
             }],
             nl: None,
+            hypot: None,
         };
         let b = size_calc_size(CalcSizeBasis::Auto, bounded);
         assert!(interpolate_with(&a, &b, 0.5, false).is_none());

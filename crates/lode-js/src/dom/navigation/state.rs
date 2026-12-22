@@ -33,6 +33,8 @@ fn codec(ctx: &mut Context, args: &[JsValue]) -> JsResult<JsValue> {
 }
 
 pub const MAX_STATE_BYTES: usize = 64 * 1024;
+/// The most a copy may charge that a worker or an IndexedDB record gets.
+pub(in crate::dom) const MAX_DATA_BYTES: usize = 1 << 20;
 const MAX_ITEMS: usize = 2048;
 
 #[derive(Clone, Debug)]
@@ -272,7 +274,7 @@ impl HistoryState {
         ports: &[JsObject],
         available: usize,
     ) -> JsResult<Self> {
-        let limit = available.min(MAX_STATE_BYTES);
+        let limit = available.min(MAX_DATA_BYTES);
         let mut writer = Writer {
             ports,
             proto,

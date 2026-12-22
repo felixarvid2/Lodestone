@@ -983,6 +983,7 @@ pub(crate) fn compute_marks(
                 let last = bx.len() - 1;
                 let (p, q) = (bx[a.min(last)], bx[b.min(last)]);
                 out.push(TextSelection {
+                    shadows: None,
                     start: p.min(q),
                     end: p.max(q),
                     background: if active {

@@ -469,10 +469,18 @@ fn cors_filters_errors_and_opaque_sri_never_executes() {
                 .iter()
                 .any(|e| matches!(e,ViewEvent::Console{message,..} if message=="credential check"))
         );
+        // The scripts are requested together, so in no particular order.
         let calls = mock.calls();
-        assert_eq!(calls[2].mode, RequestMode::Cors);
-        assert_eq!(calls[2].credentials, CredentialsMode::SameOrigin);
-        assert_eq!(calls[3].credentials, CredentialsMode::Include);
+        let count = |mode, credentials| {
+            let same = |c: &&FetchRequest| {
+                c.url.as_str() == CDN && c.mode == mode && c.credentials == credentials
+            };
+            calls.iter().filter(same).count()
+        };
+        assert_eq!(calls.len(), 5);
+        assert_eq!(count(RequestMode::NoCors, CredentialsMode::Include), 2);
+        assert_eq!(count(RequestMode::Cors, CredentialsMode::SameOrigin), 1);
+        assert_eq!(count(RequestMode::Cors, CredentialsMode::Include), 1);
         mock.respond(CDN, 200, &[JS, CORS], b"console.log('ok')");
         mock.respond(
             PAGE,

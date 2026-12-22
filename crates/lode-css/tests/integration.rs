@@ -47,6 +47,8 @@ mod details;
 mod emphasis;
 #[path = "env.rs"]
 mod env;
+#[path = "exponential_math.rs"]
+mod exponential_math;
 #[path = "first_line.rs"]
 mod first_line;
 #[path = "float.rs"]

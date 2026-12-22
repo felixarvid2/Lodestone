@@ -804,3 +804,41 @@ fn table_caption_and_last_column_stay_reachable_inside_overflow() {
     assert_eq!(px(&v.render(), 130, 40), BLUE);
     assert_ne!(hit(&v, 175., 40.), "end");
 }
+
+#[test]
+fn overflow_anchor_keeps_visible_content_stable_unless_excluded() {
+    for nested in [false, true] {
+        for excluded in [false, true] {
+            let rule = if excluded {
+                "overflow-anchor:none"
+            } else {
+                "overflow-anchor:auto"
+            };
+            let port = if nested {
+                "height:100px;overflow:auto"
+            } else {
+                ""
+            };
+            let mut v = view(&format!(
+                "<!doctype html><style>body{{margin:0}} #box{{{port};{rule}}}</style><div id=box><div id=a style='height:150px'></div><div style='height:30px'>anchor</div><div style='height:500px'></div></div>"
+            ));
+            wheel(&mut v, 10., 10., 0., 130.);
+            let get = |v: &mut View| {
+                if nested {
+                    offset(v, "box").unwrap().1
+                } else {
+                    v.scroll_y()
+                }
+            };
+            assert_eq!(get(&mut v), 130.);
+            let a = handle(&mut v, "a");
+            v.mutate(|e| e.set_attribute(a, "style", "height:190px"));
+            v.render();
+            assert_eq!(
+                get(&mut v),
+                if excluded { 130. } else { 170. },
+                "nested={nested} excluded={excluded}"
+            );
+        }
+    }
+}

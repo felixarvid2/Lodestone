@@ -181,13 +181,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   box inside a vertical one (the reverse orthogonal flow) is laid out in a horizontal copy of
   its subtree in its own axes, with the vertical parent's block content size (or the viewport
   width when indefinite) as the available inline size for `auto` and percentage `width`, and
-  placed in the transposed flow by its physical size and margins; nested orthogonal boxes
+  placed in the transposed flow by its physical size and margins. Bidi runs and isolates
+  resolve in the logical inline direction before the column is mapped to physical coordinates; nested orthogonal boxes
   alternate up to 8 deep. Not supported (laid out horizontally as before): floats, tables,
-  flex, grid, multicol, list items, replaced, out-of-flow, positioned or transformed boxes,
-  size keywords, `direction: rtl`, a vertical `<html>`, a vertical box as a flex/grid item,
+  flex, grid, multicol, list items, replaced, nested positioned or transformed boxes,
+  size keywords, a vertical `<html>`, a vertical box as a flex/grid item,
   float or `inline-block` or beside floats, inline-block in vertical content, text-decoration,
   `::first-line`,
-  `initial-letter`, bidi in vertical content, relative inline positioning, a horizontal child
+  `initial-letter`, relative inline positioning, a horizontal child
   with replaced boxes, list markers, collapsed table borders or out-of-flow boxes in its
   subtree, and more than 10 000 boxes, 20 000 inline items or 100 000 text bytes in one
   subtree. Selection and find highlights stay horizontal. A vertical box in a horizontal
@@ -294,9 +295,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `table-cell`, `table-caption`; not inline) and of its first in-flow plain block child,
     recursively (floats, empty and white-space-only children skipped; tables, flex/grid, list items
     and `flow-root` children end the search); not the text inside inline-blocks, tables, floats
-    or out-of-flow boxes. **Partial:** the allowed properties are the font properties, `color`,
+    or out-of-flow boxes. The allowed properties are the font properties, `color`,
     `background-color`, `line-height`, `text-transform`, letter/word-spacing, `text-decoration*`
-    and `text-shadow` (other background properties, `vertical-align` and everything else are
+    and `text-shadow`, plus inline gradient layers (separate `vertical-align` and unrelated properties are
     ignored; custom properties are used by the rule's own `var()`s but not inherited by the
     line's elements). Elements on the line inherit from the first-line style, their own
     declarations win (a second cascade for the subtrees of blocks with rules); the nearest
@@ -313,10 +314,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     Caps: at most 1024 first-line styles per block with rules and 16 384 per document (later
     elements keep their normal style on the line; later blocks with rules get none); the search
     for the block of the first line visits at most 100 000 boxes and items.
-    `::selection` supports `color` and `background-color` only (inherited down the tree).
+    `::selection` supports `color`, `background-color` and `text-shadow` (inherited down the tree).
     `::placeholder` (CSS Pseudo-Elements 4 §3.4) styles the placeholder text of text fields
-    (`input` of a text type) and `textarea`; only `color`, the font properties and `opacity`
-    apply (other properties are ignored), it inherits from the control, and the UA default is
+    (`input` of a text type) and `textarea`; first-line properties and `opacity` apply.
+    Layout geometry is ignored, it inherits from the control, and the UA default is
     the grey `#757575` (`input::placeholder, textarea::placeholder` in the UA sheet); its rule
     takes part in the cascade and `getComputedStyle(el, '::placeholder')`; selectors for other
     elements match nothing.
@@ -1448,7 +1449,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   container whose inline content holds it, so an out-of-flow box inside a block child of a
   positioned inline does not see that inline as its containing block; fragmentation by multicol
   does not split an inline containing block; with `text-wrap: balance` the positions follow the
-  balanced lines; vertical writing modes are not supported; `fixed` is laid out against the initial containing block
+  balanced lines. A vertical block root positions its direct absolute descendants against
+  physical padding edges after mapping the columns. Fixed boxes continue to the initial containing
+  block. This path shares the vertical budget of 10,000 boxes, with at most 10,000 direct
+  out-of-flow children and eight levels of orthogonal flow. Nested positioned vertical
+  containers keep the horizontal fallback. An inline static position uses the column edge.
+  `fixed` is laid out against the initial containing block
   (the viewport at the canvas origin) and stays in the viewport when the page scrolls (see below); an `inline-block` is treated as
   a containing block for its out-of-flow descendants (so are block-level boxes and `position:
   relative` inline elements, see above); the box is appended to its containing block's
@@ -1527,8 +1533,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   tracks). A `fit-content()` track caps its max-content growth at the resolved length or
   percentage, respecting its automatic minimum. Physical left and right alignment follows
   the screen edge in either direction. Percentage tracks of an indefinite size behave as `auto`. Simplifications are listed in the
-  module doc (`align-items: baseline` / `last baseline` share first / last baselines per start row, `justify-*: baseline` is invalid, overflow alignment is unsafe, and no masonry
-  (row `grid-lanes` lays out as a block container for now); an item's intrinsic `height` keyword keeps its content
+  module doc (`align-items: baseline` / `last baseline` share first / last baselines per start row, inline-axis baseline groups use the border end of horizontal items, overflow alignment is unsafe, and no masonry
+  (a single legacy `masonry` axis uses the opposite axis as lanes, two masonry axes fall back to ordinary grid); an item's intrinsic `height` keyword keeps its content
   block size instead of a stretched one; a row subgrid's items take no part in its start row's first-baseline group, and a subgrid
   outside a grid parent is a plain grid; a row subgrid of a row lanes container takes the parent's rows as its lanes; auto repeats need fixed sizes and count once without a definite size;
   `span <name>` without a definite other side counts plain tracks). Caps: 1000 template tracks and line names,
@@ -1620,8 +1626,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     horizontal line's colour; the captions of a collapsed table start above the table's
     border and span its border box; the table's own `border` (as opposed to the collapsed lines)
     adds no space of its own.
-  - `caption-side: top | bottom` (inherited): bottom captions are laid out below the grid, inside
-    the table box (the table wrapper box is not modelled), after the extra table `height`.
+  - `caption-side: top | bottom` (inherited): captions span the wrapper outside the grid
+    border, padding and background. A specified table height applies to the grid alone. The
+    wrapper shares a layout node with its grid, whose paint bounds are derived from caption
+    margin boxes. A relatively shifted caption may affect these bounds.
   - `vertical-align` in cells: `top`, `middle`, `bottom` and `baseline`; every other value acts as
     `baseline`. Baseline cells of a row share a baseline (§17.5.3: the row is as tall as the
     largest height above plus the largest below the shared baseline; a cell without a line box
@@ -1678,9 +1686,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
       still stretch an auto column past its `max-width`; the `min-width` of an `auto`-width
       first-row cell is ignored in the fixed algorithm.
     - Not supported: the percentage-of-table-border-box nuances above, a row group without rows
-      generates no box, and the table wrapper box (one box carries the table's border and
-      padding and also contains the captions; anonymous tables inherit `border-spacing` and
-      `border-collapse` from their parent).
+      generates no box. Anonymous tables inherit `border-spacing` and `border-collapse` from their parent.
 - Replaced elements: `<img>` is **Implemented** (phase 6, M3.7, `http(s)` images asynchronous);
   `<iframe>` is **Implemented, partial** (parts 1 to 3i, see below); other replaced elements (`video`,
   `canvas`, `svg`) are **Planned**.
@@ -2443,8 +2449,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `scrollbar-width: auto`, 4 px with `thin`, none with `none`) on the inline end edge in horizontal writing
   (left in RTL, `both-edges` both edges), keeping the border and padding boxes: the content width shrinks by the
   gutter, the scrollport excludes it and an overlay scrollbar paints in it; `auto` reserves none and
-  `overflow: hidden` reserves only for `stable`. Vertical writing retains the physical right
-  gutter or both edges. Scroll snapping (CSS Scroll Snap 1 §2, §6):
+  `overflow: hidden` reserves only for `stable`. Vertical writing reserves the bottom edge (top for RTL),
+  or both edges, reducing the available height and the CSSOM client height. Scroll snapping (CSS Scroll Snap 1 §2, §6):
   **Partial**. `scroll-snap-type` (`none | [ x | y | block | inline | both ] [ mandatory |
   proximity ]?`, not inherited; `block`/`inline` map to `y`/`x`, the strictness defaults to
   `proximity`), `scroll-snap-align` (`[ none | start | end | center ]{1,2}`, block then inline,
@@ -2474,9 +2480,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   display list last (above everything, clipped by the ancestors' padding boxes; a later overlapping sibling,
   ancestor opacity, filters and clip paths do not affect them), 1024 boxes at most; none for containers inside
   transforms. Not supported: classic gutter scrollbars (a reserved gutter is blank without a bar), arrow buttons, hover feedback, auto-hide
-  timers, a light variant for dark backgrounds, RTL placement (the bars stay at the right), the root's `overflow`
-  (`hidden` on `<html>` still shows a viewport bar). Not supported: `scroll-behavior`,
-  `overflow-anchor`, horizontal scrolling of the page. `position: sticky` inside a
+  timers, a light variant for dark backgrounds, the root's `overflow`
+  (`hidden` on `<html>` still shows a viewport bar). The main viewport and its nested scrollers preserve a
+  visible in-flow block on vertical relayout (`overflow-anchor: auto`), excluding subtrees with
+  `none`, transforms, sticky, absolute or fixed positioning, and ports with scroll snapping.
+  Each pass examines up to 16,384 block boxes and keeps at most 128 anchors. The adjustment
+  requires a surviving box in the same port with unchanged size. Horizontal page scrolling
+  remains unsupported. `position: sticky` inside a
   container uses its scrolled padding box as scrollport; the viewport-level sticky offset is unchanged.
 - `text-wrap-mode: wrap | nowrap`, `text-wrap-style: auto | balance | pretty | stable` and the
   `text-wrap` shorthand (CSS Text 4 §5): **Implemented**. `text-wrap-mode` and
@@ -2529,7 +2539,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   around block-level boxes (done by Phase I at line ends) and across block containers inside a
   block-in-inline are not implemented.
 - `line-clamp: none | <integer>` and `-webkit-line-clamp` (CSS Overflow 4 §3, legacy): **Implemented**
-  (partial). A block container (`block`, `flow-root`, `list-item`, `inline-block`) shows at most N
+  for block containers. A block container (`block`, `flow-root`, `list-item`, `inline-block`) shows at most N
   lines, counted over its own lines and those of its in-flow block-level descendants in document
   order; lines and boxes after line N are dropped (they take no space or paint), the content (with
   `height: auto`) ends at the bottom of line N, boxes cut through lose their bottom padding, border
@@ -2541,8 +2551,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   makes the clamp inert). `line-clamp: auto` uses the last line fitting a definite height or
   max-height. An integer with `auto` takes the earlier of the two limits. A flex or grid item can clamp its own block text. A trailing custom string
   (up to 256 UTF-8 bytes) or `no-ellipsis` controls the marker on an unprefixed clamp,
-  including when the cut falls in a descendant. Not supported: percentages, lines in tables, flex or grid items and inline-blocks (they count as no lines),
-  and floats that follow line N in the clamped block's own inline content stay.
+  including when the cut falls in a descendant. Floats beginning on discarded lines are dropped before
+  computing the enclosing formatting context's height. Tables, flex, grid and inline-blocks
+  participate atomically in an ancestor's line count. Percentage counts are invalid.
 - `text-overflow` (CSS Overflow 3 §5.1, CSS Overflow 4 §4.1): **Implemented** for the
   edges of a line in a block with `overflow-x` other than `visible` (also in the anonymous blocks
   of such a block). Not inherited. `[ clip | ellipsis | <string> ]{1,2}`: one value applies only
@@ -2733,7 +2744,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   drag select text, a double click a word, a triple click a block; Ctrl or Meta + A selects all and + C queues
   `ViewEvent::CopyRequested` (no clipboard access); `View::selected_text()` (blocks and `<br>` are `\n`, soft
   wraps a space, collapsed white space stays collapsed). Painted as a translucent `#3390FF` highlight behind
-  the glyphs (text colour unchanged); `::selection { color; background-color }`; `user-select: auto | none |
+  the glyphs (text colour unchanged); `::selection { color; background-color; text-shadow }`; `user-select: auto | none |
   text | all` and `-webkit-user-select`. A press in selectable text under
   `all` selects the outermost contiguous element with that used value.
   Dragging into it or extending a keyboard selection includes the whole

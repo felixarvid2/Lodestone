@@ -27,6 +27,7 @@ pub(super) fn data_url(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     Ok(JsString::from(BASE64_STANDARD.encode(b)).into())
 }
 mod crypto;
+pub(super) mod intl;
 mod subtle;
 mod time_zones;
 pub(super) use subtle::SUBTLE;
@@ -186,17 +187,19 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     let lazy = Lazy::of(ctx)?;
     let global = ctx.global_object();
     let ctors = ctx.intrinsics().constructors();
-    let (n, d, s) = (
+    let (n, b, d, s) = (
         ctors.number().prototype(),
+        ctors.bigint().prototype(),
         ctors.date().prototype(),
         ctors.string().prototype(),
     );
     lazy.defer(
         ctx,
-        &INTL,
+        &intl::BINDING,
         &[
             (&global, "Intl", lazy::HIDDEN),
             (&n, "toLocaleString", lazy::METHOD),
+            (&b, "toLocaleString", lazy::METHOD),
             (&s, "localeCompare", lazy::METHOD),
             (&d, "toLocaleString", lazy::METHOD),
             (&d, "toLocaleDateString", lazy::METHOD),
@@ -303,31 +306,6 @@ const STREAMS_CAPTURE: &str = r#"(function () {
 /// The streams binding's `ensure` function, for fetch.
 pub(super) struct Streams(pub JsObject);
 
-pub(super) static INTL: lazy::Binding = lazy::Binding {
-    source: include_str!("web/intl.js"),
-    hooks: &[segments, time_zone],
-};
-
-/// `(name)`: the name's usual spelling, or undefined for an unknown zone. `(name, ms)`: the
-/// zone's offset in seconds and abbreviation then.
-fn time_zone(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let name = args
-        .first()
-        .and_then(JsValue::as_string)
-        .filter(|s| s.len() <= 64)
-        .map(|s| s.to_std_string_lossy());
-    let Some(name) = name else {
-        return Ok(JsValue::undefined());
-    };
-    let Some(ms) = args.get(1).and_then(JsValue::as_number) else {
-        return Ok(time_zones::find(&name)
-            .map_or(JsValue::undefined(), |s| JsString::from(s.as_str()).into()));
-    };
-    let (offset, short) =
-        time_zones::offset(&name, (ms / 1000.).floor() as i64).ok_or_else(illegal)?;
-    let pair = [JsValue::from(offset as f64), JsString::from(short).into()];
-    Ok(boa_engine::object::builtins::JsArray::from_iter(pair, ctx).into())
-}
 // Return UTF-16 boundaries rather than exposing the Rust byte offsets.
 fn segments(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     use unicode_segmentation::UnicodeSegmentation;

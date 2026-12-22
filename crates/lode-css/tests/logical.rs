@@ -74,10 +74,19 @@ fn place_items_one_and_two_values() {
     let s = one("place-items: last baseline center");
     assert_eq!(s.align_items, AlignItems::LastBaseline);
     assert_eq!(s.justify_items, AlignItems::Center);
-    // `last baseline` is still not a `justify-items` value.
-    let s = one("place-items: center; place-items: center last baseline");
+    let s = one("place-items: center last baseline");
     assert_eq!(s.align_items, AlignItems::Center);
-    assert_eq!(s.justify_items, AlignItems::Center);
+    assert_eq!(s.justify_items, AlignItems::LastBaseline);
+    let s = one("place-items: first baseline last baseline");
+    assert_eq!(
+        (s.align_items, s.justify_items),
+        (AlignItems::Baseline, AlignItems::LastBaseline)
+    );
+    let s = one("place-items: last baseline");
+    assert_eq!(
+        (s.align_items, s.justify_items),
+        (AlignItems::LastBaseline, AlignItems::LastBaseline)
+    );
 }
 
 #[test]
@@ -90,9 +99,8 @@ fn place_items_invalid() {
         "place-items: center center center",
         "place-items: 10px",
         "place-items:",
-        // `baseline` is not valid for `justify-items` here.
-        "place-items: baseline",
-        "place-items: center baseline",
+        "place-items: baseline last",
+        "place-items: center baseline baseline",
     ] {
         let s = one(&format!("place-items: end; {bad}"));
         assert_eq!(s.align_items, AlignItems::End, "{bad}");

@@ -638,6 +638,11 @@ impl Page {
             fonts,
         );
         let mut view = engine.create_view_with(viewport(size), services);
+        // The document is there when the load returns, its sheets and frames arrive together. In
+        // the renderer of a frame that document is the frame itself, which is bound below.
+        if lock.child.is_none() {
+            view.set_subresource_mode(lodestone::LoadMode::Deferred);
+        }
         view.set_zoom(zoom);
         if lock.child.is_some() {
             let origins = ancestors

@@ -1735,6 +1735,10 @@ pub(super) fn listened_host(
         HostTarget::Window => {
             if let Some((id, _)) = event.message.as_ref().and_then(|m| m.data.route()) {
                 let Some(o) = super::channels::target(ctx, id) else {
+                    // The port of a worker: the message goes on to its thread.
+                    if let Some(message) = &event.message {
+                        super::workers::forward(shared, ctx, id, &message.data);
+                    }
                     return Ok(None);
                 };
                 Recv::Obj(o)

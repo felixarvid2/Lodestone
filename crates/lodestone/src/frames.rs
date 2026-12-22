@@ -5134,6 +5134,7 @@ impl FrameDoc {
                 clip,
                 thickness,
                 left: crate::scrollbar::left_gutter(style),
+                top: crate::scrollbar::top_gutter(style),
                 colors: colors(style.scrollbar_color),
             };
             let with = |b: Bar| Bar { scrolls, ..b };
@@ -5171,6 +5172,7 @@ impl FrameDoc {
             clip: None,
             thickness,
             left: crate::scrollbar::left_gutter(style),
+            top: crate::scrollbar::top_gutter(style),
             colors: colors(style.scrollbar_color),
         };
         let show_y = doc_h > height && height > 0.0 && width > 0.0;

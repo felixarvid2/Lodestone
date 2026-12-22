@@ -686,3 +686,21 @@ fn empty_field_reserves_a_caret_and_keeps_line_height() {
     assert!(v.set_form_value(i, ""));
     assert_eq!(some_size(&v.render()), initial);
 }
+
+#[test]
+fn placeholder_background_and_spacing_only_affect_the_hint() {
+    let red = |p: [u8; 4]| p[0] > 200 && p[1] < 40 && p[2] < 40;
+    let hint = |value: &str, spacing: u32| {
+        let (_, f) = render(
+            &format!(
+                "<style>input{{width:200px}}input::placeholder{{background:red;letter-spacing:{spacing}px}}</style><input placeholder='Name' value='{value}'>"
+            ),
+            240,
+            40,
+        );
+        count_pixels(&f, red)
+    };
+    assert!(hint("", 0) > 30);
+    assert!(hint("", 8) > hint("", 0));
+    assert_eq!(hint("Name", 8), 0);
+}

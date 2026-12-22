@@ -2404,17 +2404,22 @@ document. Rules:
   own store, never the embedding document's (a child's link cannot reach its parent's URLs).
   Navigation of the view to `blob:` is refused (`check_request` refuses the scheme for
   `Document`).
-- Only `blob:` URLs start a worker. For any other valid URL `new Worker()` returns a worker that
-  gets an `error` event, and nothing is fetched.
-- Classic dedicated workers require a JS MIME type, a non-opaque owner, a
-  URL from its own store, the embedder's script resource permission and an
-  explicit `blob:` in every applicable enforced list (worker-src, child-src,
-  script-src, default-src in fallback order). Startup rechecks the policy and
-  revocation after the creating turn. Eval is disabled if the creator disallows
-  it or requires Trusted Types. No worker has a network or page host.
-  Four workers per view share 64 queued messages and 1 MiB across both
-  directions. Each has a 64 MiB thread stack, 1 MiB source cap, a one-second
-  maximum per turn, 1024 listeners and the normal 64 KiB clone limit.
+- Classic dedicated workers run the document's own `blob:` URLs and same-origin network scripts.
+  Both need a JS MIME type, the embedder's script resource permission and a match in every
+  applicable enforced list (worker-src, child-src, script-src, default-src in fallback order);
+  a `blob:` URL also a non-opaque owner, its own store and an explicit `blob:` source. Startup
+  rechecks the policy and revocation after the creating turn. A redirect to another origin
+  fails. Eval is disabled if the creator disallows it or requires Trusted Types, and in the
+  latter case `importScripts` as well.
+- A worker has no network, window or page host. Its thread sends owned data to its page, and the
+  page makes the worker's requests as its own: the same CSP, policy, origin and cap of 256 per
+  document. The page forces the flags that a worker may not choose, so a worker cannot ask for a
+  script load, whose bytes skip the CORS check, through `fetch()`. The bytes of a script load go
+  to the worker's parser, never to script; errors of another origin's script are generic. The
+  policy in a worker script's own response is not applied (the creator's is).
+  Four workers per view share 64 queued messages and 8 MiB across both
+  directions. Each has a 64 MiB thread stack, a 2 MiB source cap, the page's deadline
+  per turn. A message to or from a worker copies at most 1 MiB (`MAX_DATA_BYTES`).
   See [Dedicated workers](design/DEDICATED_WORKERS.md).
 - A view without a transport has no `blob:` URLs: no document there has a tuple origin
   (`load_html` commits an opaque origin, `file:` origins are opaque, `http(s)` needs the
@@ -2584,8 +2589,8 @@ frame without `allow-same-origin`), so the TAO check would see it.
 
 A view has 128 channel endpoints, up to 16 objects in a transfer (ports and `ArrayBuffer`s; the
 buffers are detached only once the whole message is copied) and 1024 bytes per broadcast name.
-Workers and `structuredClone` take buffers only. The 256-message queue includes paused ports. Each graph retains the 64 KiB structured
-clone budget, for at most 16 MiB of charged payload in that queue. A pump delivers up to 64
+`structuredClone` takes buffers only. The 256-message queue includes paused ports. Each graph retains the 64 KiB structured
+clone budget, or 1 MiB on a port to a worker, and the queue holds at most 16 MiB of charged payload. A pump delivers up to 64
 messages. The window tree checks owner identity and target origins. A closed or replaced window
 cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers.
 
@@ -2602,7 +2607,8 @@ cannot accept a transfer. Opaque contexts cannot reach any broadcast subscribers
   bytes each (base64url JWK input up to 5462 characters). A JWK `key_ops` array
   is limited to eight entries. Each BufferSource is at most
   1 MiB. PBKDF2 permits salts up to 4096 bytes, 1 to 100000 iterations, at most 512
-  output bytes and at most 200000 iterations summed across output blocks.
+  output bytes and at most 200000 iterations summed across output blocks. HKDF has the same
+  limits on salt and output, and `info` up to 4096 bytes.
 - URLPattern allows 4096 UTF-16 units across pattern components after canonicalization.
   Individual URL inputs, generated expressions and match components have a limit of
   8192 units. Each expression allows 32 captures, nesting 24 and a 64 KiB compiled
@@ -2633,8 +2639,8 @@ Dropping the host cancels pending requests as before.
 
 IndexedDB uses the same origin and engine lifetime as in-memory local storage. Up to 64 origins
 have separate areas. Each is capped at the configured storage byte quota or 2 MiB, whichever
-is lower, with up to 8 databases and 512 records in total. The 64 KiB structured clone limit
-applies separately to the schema and each record (including keys). Transactions commit a
+is lower, with up to 8 databases and 512 records in total. A schema copies at most 64 KiB
+and each record (including keys) at most 1 MiB (`MAX_DATA_BYTES`). Transactions commit a
 revision-checked replacement only after validation. Each database allows 16 object stores
 with 16 indexes per store. Names and key paths allow 256 UTF-16 units. Key-path lists allow
 16 paths, keys allow 8192 string or binary bytes, 256 components, arrays of length 32 and
@@ -3326,7 +3332,7 @@ these facts:
     build) and 13.6 MB on Discord's (5.8 s and 900 MB). Parsing is not interruptible, so the 5 s
     count from its end. Denser code takes more memory (about 650 MB for 4 MiB), so a hostile page
     can reach the renderer's 2 GiB of address space: that ends the renderer, not the browser.
-    Worker sources keep the 1 MiB cap in both.
+    Worker sources have the 2 MiB cap of scripted responses in both.
   - Per script: the `lode-js` limits (1 MiB source unless `ScriptLimits::source_bytes` says
     otherwise, nesting 128, 1 000 000 loop iterations, recursion
     256, 1 s deadline). A script that reaches the loop limit, the deadline or a microtask cap
@@ -3555,3 +3561,11 @@ reporting / security advisories). There is no bug bounty.
   `MAX_PARSE_LAYOUTS` (64) times per parse (cached while the document is unchanged), each at most
   `MAX_PARSE_LAYOUT_NODES` (4 000 000) nodes; then `QuotaExceededError`. The layout host is
   filled only during a run and removed when the parse ends; outside a run the queries throw.
+- Reading ahead (`crates/lodestone/src/preload.rs`): the source of a page with scripts, up to
+  8 MiB, is parsed once more without running anything, and at most 64 classic scripts and its style
+  sheets are requested before the parser gets to them. The requests pass the same checks (schemes,
+  mixed content, the embedder's policy, every redirect hop), under the Content Security Policy of
+  the header and every `<meta>` in the source, so never a laxer one. The answers are used only by
+  an element whose URL, mode, credentials, nonce, integrity and referrer policy are the same; a
+  refusal is not reported before the element asks. A page can cause requests that its scripts
+  would have prevented, as in other browsers.
