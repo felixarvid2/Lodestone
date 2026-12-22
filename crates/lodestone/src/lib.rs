@@ -2319,14 +2319,15 @@ impl View {
     /// script budget per pump (at least one). Returns whether work is left.
     fn deliver_windows(&mut self) -> bool {
         use lode_js::dom::{HostEvent, HostTarget};
-        let Some(own) = self
+        let Some((page, window)) = self
             .page
             .as_ref()
-            .and_then(|p| p.window.as_ref())
-            .map(windows::WindowHandle::id)
+            .and_then(|p| Some((p, p.window.as_ref()?)))
         else {
             return false;
         };
+        window.set_url(&page.url);
+        let own = window.id();
         let work = self.windows.borrow_mut().take_work();
         // Counted from here: the page's and the frames' scripts ran before in this pump.
         let deadline = Instant::now() + frame_script::FRAME_PUMP_BUDGET;
@@ -4368,9 +4369,9 @@ impl View {
         // Scripts run while the page is parsed (HTML only; an XHTML document runs none).
         let mut script = (self.engine_config.scripting && !xml)
             .then(|| script::ScriptHost::new(header_csp.clone()));
-        let window = script
-            .is_some()
-            .then(|| windows::WindowTree::register(&self.windows, None, origin.clone()));
+        let window = script.is_some().then(|| {
+            windows::WindowTree::register(&self.windows, None, (origin.clone(), url.clone()))
+        });
         let parsed = match script.as_mut() {
             Some(host) => {
                 host.document_status = status;

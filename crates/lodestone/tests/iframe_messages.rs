@@ -155,7 +155,7 @@ fn window_references_are_stubs_with_a_stable_identity() {
             <script>
             const p = parent;
             console.log('frame', p === parent, p === top, p !== window, Object.isFrozen(p),
-                Object.getPrototypeOf(p), p.document, Object.keys(p.location) + "", p.self === p,
+                Object.getPrototypeOf(p), p.document, p.location + "", p.self === p,
                 p.frames === p, p.closed, typeof p.postMessage);
             </script>"#
         ));
@@ -173,7 +173,7 @@ fn window_references_are_stubs_with_a_stable_identity() {
         assert_eq!(
             sorted(console(&events)),
             [
-                "frame true true true true null undefined href true true false function",
+                "frame true true true true null undefined https://a.test/page true true false function",
                 "inner true 2 1 true true 0",
                 // The page's script ran before its frames existed.
                 "page true true true 0 null",
@@ -668,6 +668,57 @@ fn a_page_navigates_its_frames_through_their_location() {
                 .iter()
                 .any(|u| u.contains("lost") || u.contains("taken")),
             "{urls:?}"
+        );
+    });
+}
+
+#[test]
+fn the_location_of_a_window_can_be_read_by_its_own_origin_only() {
+    big_stack(|| {
+        let mock = page(
+            "<iframe src='/f?q=1#h'></iframe><iframe src='https://b.test/f'></iframe>\
+             <iframe sandbox=allow-scripts src='/f?s'></iframe><iframe></iframe>\
+             <iframe sandbox srcdoc=x></iframe>\
+             <script>const l = i => document.querySelectorAll('iframe')[i].contentWindow.location;\
+             const thrown = f => { try { return f() } catch (e) { return e.name } };\
+             onload = () => {\
+               const o = l(0);\
+               console.log([o.protocol, o.host, o.hostname, o.port, o.pathname, o.search, o.hash, o.origin,\
+                 new URL(o).href, o + ''].join());\
+               console.log([1, 2, 4].map(i => ['href', 'origin', 'search', 'hash'].map(k => thrown(() => l(i)[k]))\
+                 .concat(thrown(() => l(i) + ''), thrown(() => l(i).toString()))).join());\
+               console.log(l(3) == 'about:blank', l(3).origin, l(3).search === '');\
+               l(0).replace('/f?q=1#other');\
+               setTimeout(() => console.log(l(0).hash), 100);\
+             }</script>",
+        );
+        let body: &[u8] =
+            b"<script>let r; try { r = parent.location.href } catch (e) { r = e.name }\
+            console.log('frame ' + location.href + ' ' + r)</script>";
+        for url in [
+            "https://a.test/f?q=1",
+            "https://a.test/f?s",
+            "https://b.test/f",
+        ] {
+            mock.respond(url, 200, &[HTML], body);
+        }
+        let mut v = view(mock);
+        let events = run_until(&mut v, 7);
+        assert_eq!(errors(&events), [""; 0]);
+        let mut log = console(&events);
+        log.sort();
+        assert_eq!(
+            log,
+            [
+                "#other".to_owned(),
+                ["SecurityError"; 18].join(","),
+                "frame https://a.test/f?q=1 https://a.test/page".to_owned(),
+                "frame https://a.test/f?s SecurityError".to_owned(),
+                "frame https://b.test/f SecurityError".to_owned(),
+                "https:,a.test,a.test,,/f,?q=1,,https://a.test,https://a.test/f?q=1,https://a.test/f?q=1"
+                    .to_owned(),
+                "true null true".to_owned(),
+            ]
         );
     });
 }
