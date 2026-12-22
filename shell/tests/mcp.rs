@@ -358,6 +358,28 @@ fn an_agent_scrolls_finds_zooms_and_copies() {
 }
 
 #[test]
+fn an_agent_clicks_a_control_that_moves_when_it_scrolls_to_it() {
+    let origin = serve(|path| {
+        (path == "/" || path == "/there").then(|| {
+            let page = "<!doctype html><style>body{margin:0}*{overflow-anchor:none}#top{position:sticky;top:0;height:120px;\
+                background:#eee}.small{height:20px!important}a{display:block;height:24px}</style>\
+                <div id=top>Top</div><div style='height:1200px'>Text</div><a href='/wrong'>Before</a>\
+                <a href='/there'>Target</a><a href='/wrong'>After</a><div style='height:900px'></div>\
+                <script>addEventListener('scroll',()=>\
+                document.getElementById('top').className='small')</script>";
+            ("text/html", if path == "/" { page.into() } else { "<title>There</title>".into() })
+        })
+    });
+    let mut agent = Agent::start(&["--allow-network", "--enable-javascript", &origin]);
+    let parts = agent.call("read_page", json!({"whole": true}));
+    let line = parts[2].lines().find(|l| l.contains("Target")).unwrap();
+    let n: u64 = line[1..line.find(']').unwrap()].parse().unwrap();
+    let facts = agent.call("click", json!({"control": n}));
+    assert!(facts[0].contains("/there"), "{facts:?}");
+    agent.finish();
+}
+
+#[test]
 fn an_agent_uses_tabs_and_answers_a_download() {
     let origin = serve(site);
     let dir = folder("save");
