@@ -28,10 +28,16 @@
 
 use std::io::{self, Cursor, Read};
 use std::sync::Arc;
+use std::time::Duration;
 
+use ureq::config::Config;
+use ureq::http::Uri;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 use ureq::{Agent, Error as UreqError, RequestBuilder};
 
+use crate::AddressSpace;
 use crate::cookies::{CookieJar, SiteContext, site_context};
 use crate::limits::{CONNECT_TIMEOUT, MAX_REQUEST_BODY_BYTES, READ_TIMEOUT, TOTAL_TIMEOUT};
 use crate::request::{CancelToken, FetchError, FetchRequest, FetchResponse, Fetcher, Method};
@@ -83,8 +89,52 @@ impl Default for HttpFetcher {
     }
 }
 
+/// The default resolver without the addresses a page may not reach. The connection uses the
+/// addresses that passed, so a name that changes in between gains nothing.
+#[derive(Debug)]
+struct Within(AddressSpace, DefaultResolver);
+
+impl Resolver for Within {
+    fn resolve(
+        &self,
+        uri: &Uri,
+        config: &Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, UreqError> {
+        let found = self.1.resolve(uri, config, timeout)?;
+        let mut kept = self.empty();
+        for addr in found.iter().filter(|a| self.0.reaches(a.ip())) {
+            kept.push(*addr);
+        }
+        if kept.is_empty() {
+            return Err(UreqError::HostNotFound);
+        }
+        Ok(kept)
+    }
+}
+
 impl HttpFetcher {
     pub fn new() -> HttpFetcher {
+        HttpFetcher {
+            agent: HttpFetcher::config(TOTAL_TIMEOUT).into(),
+            jar: None,
+        }
+    }
+
+    /// A fetcher for a page's requests to other origins: it connects only to addresses that
+    /// `space` reaches, and gives each request `timeout` with its body.
+    pub fn within(space: AddressSpace, timeout: Duration) -> HttpFetcher {
+        HttpFetcher {
+            agent: Agent::with_parts(
+                HttpFetcher::config(timeout),
+                DefaultConnector::default(),
+                Within(space, DefaultResolver::default()),
+            ),
+            jar: None,
+        }
+    }
+
+    fn config(total: Duration) -> Config {
         // Deprecated only because ring has no post-quantum key exchange; we chose ring over
         // aws-lc-rs (D10), and classical key exchange is what servers still negotiate.
         #[allow(deprecated)]
@@ -94,18 +144,16 @@ impl HttpFetcher {
             .root_certs(RootCerts::PlatformVerifier)
             .unversioned_rustls_crypto_provider(provider)
             .build();
-        let agent: Agent = Agent::config_builder()
+        Agent::config_builder()
             .tls_config(tls)
             .http_status_as_error(false)
             .max_redirects(0)
             .proxy(None)
             .user_agent(DEFAULT_USER_AGENT)
-            .timeout_connect(Some(CONNECT_TIMEOUT))
-            .timeout_per_read(Some(READ_TIMEOUT))
-            .timeout_global(Some(TOTAL_TIMEOUT))
+            .timeout_connect(Some(CONNECT_TIMEOUT.min(total)))
+            .timeout_per_read(Some(READ_TIMEOUT.min(total)))
+            .timeout_global(Some(total))
             .build()
-            .into();
-        HttpFetcher { agent, jar: None }
     }
 
     /// Enables cookies with `jar` (opt-in; the default is no cookies). The jar is shared with

@@ -13,19 +13,24 @@ pub(super) struct Process {
     replies: Receiver<io::Result<Packet>>,
     pub landlock: bool,
 }
+/// A child with an empty environment and private pipes.
+pub(super) fn command(executable: &std::path::Path, args: &[&str]) -> Command {
+    let mut command = Command::new(executable);
+    command
+        .args(args)
+        .env_clear()
+        .current_dir("/")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    command
+}
 impl Process {
     pub fn id(&self) -> u32 {
         self.child.id()
     }
     pub fn spawn(executable: &std::path::Path, args: &[&str]) -> io::Result<Self> {
-        let mut child = Command::new(executable)
-            .args(args)
-            .env_clear()
-            .current_dir("/")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
+        let mut child = command(executable, args).spawn()?;
         let mut input = child.stdout.take().unwrap();
         let mut output = child.stdin.take().unwrap();
         let (commands, rx) = mpsc::sync_channel::<Packet>(1);

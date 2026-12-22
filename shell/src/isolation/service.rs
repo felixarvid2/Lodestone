@@ -1,13 +1,25 @@
-//! Dedicated HTTP service. Its only authority is requests to one origin. It keeps no state: the
-//! broker owns the cookies. Page headers pass the shared policy again here, and `Origin`,
-//! `User-Agent` and the framing are the service's own.
-use super::network::{allowed, destination, request};
-use lode_ipc::{MAX_BODY, Message, Method, receive, send};
-use lode_net::{CancelToken, FetchRequest, Fetcher, HttpFetcher, Origin, Url};
+//! Dedicated HTTP services, each locked to the origin of one page. [`serve`] makes requests to
+//! that origin only. It keeps no state: the broker owns the cookies. [`serve_foreign`] is another
+//! process and does the opposite: GET and HEAD to other origins, without cookies, to addresses
+//! the page's address space reaches. Page headers pass the shared policy again here, and
+//! `Origin`, `User-Agent` and the framing are the service's own.
+use super::network::{allowed, destination, foreign, request};
+use lode_ipc::{MAX_BODY, MAX_FOREIGN, Message, Method, Sender, receive, send};
+use lode_net::{
+    AddressSpace, CancelToken, FetchError, FetchRequest, Fetcher, HttpFetcher, Origin, RequestMode,
+    Url,
+};
+use std::collections::BTreeSet;
 use std::io::{self, ErrorKind, Read};
+use std::sync::{Mutex, mpsc};
+use std::time::Duration;
 
 /// Bytes of `Set-Cookie` in one answer. The jar takes at most 4 KiB per cookie.
 const MAX_SET_COOKIE: usize = 24 << 10;
+/// For one request to another origin, with its body. A blocking script of a host that never
+/// answers must not use up the time of the broker's command.
+const FOREIGN_TIMEOUT: Duration = Duration::from_secs(10);
+const FOREIGN_THREADS: usize = 8;
 
 fn get(
     fetcher: &HttpFetcher,
@@ -97,4 +109,112 @@ pub(super) fn serve(origin: &str) -> io::Result<()> {
         }
     }
     Err(io::Error::other("unexpected network service message"))
+}
+
+/// One answer from another origin: status, headers without cookies and body.
+type Answer = (u16, Vec<(String, String)>, Vec<u8>);
+
+fn get_foreign(
+    fetcher: &HttpFetcher,
+    root: &Url,
+    message: &Message,
+    dead: &Mutex<BTreeSet<String>>,
+) -> Option<Answer> {
+    let target = foreign(root, message)?;
+    let Message::Foreign {
+        kind,
+        head,
+        headers,
+        sender,
+        ..
+    } = message
+    else {
+        return None;
+    };
+    let host = target.host_str()?.to_owned();
+    if dead.lock().unwrap().contains(&host) {
+        return None;
+    }
+    let mut req = FetchRequest::new(target, destination(*kind));
+    if *head {
+        req.method = lode_net::Method::Head;
+    }
+    req.headers = headers.clone();
+    if *sender != Sender::Unnamed {
+        req.mode = RequestMode::Cors;
+        req.cors_tainting = true;
+        req.tainted_origin = *sender == Sender::Null;
+        req.initiator = Some(Origin::of(root));
+    }
+    let mut bytes = Vec::new();
+    let answer = fetcher.fetch(&req, &CancelToken::new()).and_then(|res| {
+        let read = res.body.take(MAX_BODY as u64 + 1).read_to_end(&mut bytes);
+        let mut headers = res.headers;
+        headers.retain(|(n, _)| {
+            !n.eq_ignore_ascii_case("set-cookie") && !n.eq_ignore_ascii_case("set-cookie2")
+        });
+        read.map(|_| (res.status, headers))
+            .map_err(|e| match e.kind() {
+                ErrorKind::TimedOut => FetchError::TimedOut,
+                _ => FetchError::Network(e.to_string()),
+            })
+    });
+    match answer {
+        Ok((status, headers)) if bytes.len() <= MAX_BODY => Some((status, headers, bytes)),
+        // A page asks a host that never answers again and again.
+        Err(FetchError::TimedOut) => {
+            dead.lock().unwrap().insert(host);
+            None
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn serve_foreign(origin: &str) -> io::Result<()> {
+    let root = Url::parse(origin).map_err(io::Error::other)?;
+    if !allowed(&root) {
+        return Err(io::Error::other("invalid service origin"));
+    }
+    let client = HttpFetcher::within(AddressSpace::of_page(&root), FOREIGN_TIMEOUT);
+    let dead = Mutex::default();
+    let (jobs, queue) = mpsc::sync_channel::<Message>(MAX_FOREIGN);
+    let queue = Mutex::new(queue);
+    let output = Mutex::new(io::stdout());
+    std::thread::scope(|scope| {
+        for _ in 0..FOREIGN_THREADS {
+            scope.spawn(|| {
+                while let Ok(job) = { queue.lock().unwrap().recv() } {
+                    let Message::Foreign { id, .. } = job else {
+                        break;
+                    };
+                    let answer = get_foreign(&client, &root, &job, &dead);
+                    let (response, body) = match answer {
+                        Some((status, headers, body)) => (Some((status, headers)), body),
+                        None => (None, vec![]),
+                    };
+                    let mut output = output.lock().unwrap();
+                    let sent = match send(&mut *output, &Message::Fetched { id, response }, &body) {
+                        // Nothing is written of an answer whose headers do not fit.
+                        Err(e) if e.kind() == ErrorKind::InvalidData => {
+                            send(&mut *output, &Message::Fetched { id, response: None }, &[])
+                        }
+                        sent => sent,
+                    };
+                    if sent.is_err() {
+                        // The broker is gone.
+                        std::process::exit(1);
+                    }
+                }
+            });
+        }
+        // Moved in, so the threads end with the loop.
+        let jobs = jobs;
+        let mut input = io::stdin().lock();
+        while let (message @ Message::Foreign { .. }, _) = receive(&mut input)? {
+            if jobs.send(message).is_err() {
+                break;
+            }
+        }
+        Err(io::Error::other("unexpected network service message"))
+    })
 }
