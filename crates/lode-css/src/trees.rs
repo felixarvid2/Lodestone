@@ -24,7 +24,7 @@ use std::sync::Arc;
 use lode_dom::{Document, NodeId};
 
 use crate::cascade::{
-    Entry, Hit, LayerKeys, MAX_INDEXED_SELECTORS, RuleIndex, layer_keys, order_hits,
+    Entry, Hit, IndexCore, LayerKeys, MAX_INDEXED_SELECTORS, RuleIndex, layer_keys, order_hits,
 };
 use crate::env::Environment;
 use crate::properties::Declaration;
@@ -115,6 +115,28 @@ pub(crate) struct RuleSets<'a> {
     user_agent: Option<RuleIndex<'a>>,
     shadow: Vec<RuleIndex<'a>>,
     of: &'a HashMap<NodeId, usize>,
+    kept: Arc<KeptSets>,
+    /// The candidate list of a match, kept to reuse its allocation.
+    cands: RefCell<Vec<Entry>>,
+}
+
+impl std::ops::Deref for RuleSets<'_> {
+    type Target = KeptSets;
+    fn deref(&self) -> &KeptSets {
+        &self.kept
+    }
+}
+
+/// The indexes of [`RuleSets`], apart from the sheets. A restyle has the sheets, the viewport and
+/// the environment of the computation before it, and most of them are of a few elements: indexing
+/// every rule again would cost more than the restyle.
+pub(crate) struct KeptSets {
+    document_rules: Arc<IndexCore>,
+    user_agent_rules: Option<Arc<IndexCore>>,
+    shadow_rules: Vec<Arc<IndexCore>>,
+    /// The sheets the indexes are of, by address, and how they are divided into lists.
+    sheets: Vec<usize>,
+    lists: (usize, Vec<std::ops::Range<usize>>),
     /// Per sheet, per layer of the sheet: the cascade keys of the layer, or `None` when it was
     /// dropped (layer cap) or never established.
     pub(crate) layer_keys: LayerKeys,
@@ -124,17 +146,27 @@ pub(crate) struct RuleSets<'a> {
     pub(crate) has_starting: bool,
     pub(crate) has_first_line: bool,
     pub(crate) has_selection: bool,
-    /// The candidate list of a match, kept to reuse its allocation.
-    cands: RefCell<Vec<Entry>>,
 }
 
-impl<'a> RuleSets<'a> {
+impl std::fmt::Debug for KeptSets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeptSets")
+            .field("sheets", &self.sheets.len())
+            .finish_non_exhaustive()
+    }
+}
+
+fn addresses(list: &SheetList<'_>) -> impl Iterator<Item = usize> {
+    list.sheets.iter().map(|&s| std::ptr::from_ref(s).addr())
+}
+
+impl KeptSets {
     pub(crate) fn build(
         doc: &Document,
-        list: &'a SheetList<'a>,
+        list: &SheetList<'_>,
         viewport: Viewport,
         env: Environment,
-    ) -> Self {
+    ) -> Arc<Self> {
         let sheets = &list.sheets[..];
         let mut keys: LayerKeys = sheets.iter().map(|s| vec![None; s.layers.len()]).collect();
         let mut highlights = Vec::new();
@@ -164,17 +196,40 @@ impl<'a> RuleSets<'a> {
             .map(|r| index(r.clone().collect(), true))
             .collect();
         debug_assert!(indexed <= MAX_INDEXED_SELECTORS);
-        let any = |has: fn(&RuleIndex<'_>) -> bool| has(&document) || shadow.iter().any(has);
-        RuleSets {
+        let any = |has: fn(&IndexCore) -> bool| has(&document) || shadow.iter().any(|i| has(i));
+        Arc::new(KeptSets {
             has_starting: any(|i| i.has_starting),
             has_first_line: any(|i| i.has_first_line),
             has_selection: any(|i| i.has_selection()),
-            document,
-            user_agent,
-            shadow,
-            of: &list.of,
+            sheets: addresses(list).collect(),
+            lists: (list.document, list.lists.clone()),
+            document_rules: document,
+            user_agent_rules: user_agent,
+            shadow_rules: shadow,
             layer_keys: keys,
             highlights,
+        })
+    }
+
+    /// Whether these are the indexes of `list` for `doc`, given the viewport and the environment
+    /// they were made with, and that no sheet was replaced in place.
+    pub(crate) fn fits(&self, doc: &Document, list: &SheetList<'_>) -> bool {
+        self.user_agent_rules.is_some() == doc.has_shadow_roots()
+            && self.lists.0 == list.document
+            && self.lists.1 == list.lists
+            && self.sheets.iter().copied().eq(addresses(list))
+    }
+}
+
+impl<'a> RuleSets<'a> {
+    pub(crate) fn of(list: &'a SheetList<'a>, kept: Arc<KeptSets>) -> Self {
+        let index = |core: &Arc<IndexCore>| RuleIndex::of(&list.sheets, core.clone());
+        RuleSets {
+            document: index(&kept.document_rules),
+            user_agent: kept.user_agent_rules.as_ref().map(index),
+            shadow: kept.shadow_rules.iter().map(index).collect(),
+            of: &list.of,
+            kept,
             cands: RefCell::default(),
         }
     }

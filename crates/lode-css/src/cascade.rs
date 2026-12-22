@@ -122,27 +122,40 @@ pub(crate) struct Entry {
 /// [`RuleSets`] has them all.
 pub(crate) struct RuleIndex<'a> {
     sheets: &'a [&'a Stylesheet],
+    core: Arc<IndexCore>,
+}
+
+impl std::ops::Deref for RuleIndex<'_> {
+    type Target = IndexCore;
+    fn deref(&self) -> &IndexCore {
+        &self.core
+    }
+}
+
+/// What a [`RuleIndex`] finds rules by. It names them by their place in the sheets, so it can be
+/// kept for the next computation with the same sheets (see [`crate::trees::KeptSets`]).
+pub(crate) struct IndexCore {
     /// Selectors without a pseudo-element, and those ending in `::before` / `::after` / `::marker`.
-    normal: Buckets<'a>,
-    before: Buckets<'a>,
-    after: Buckets<'a>,
-    marker: Buckets<'a>,
-    first_letter: Buckets<'a>,
-    first_line: Buckets<'a>,
-    selection: Buckets<'a>,
-    placeholder: Buckets<'a>,
+    normal: Buckets,
+    before: Buckets,
+    after: Buckets,
+    marker: Buckets,
+    first_letter: Buckets,
+    first_line: Buckets,
+    selection: Buckets,
+    placeholder: Buckets,
     /// By the numbers of [`RuleSets::highlights`].
-    highlights: Vec<Buckets<'a>>,
-    backdrop: Buckets<'a>,
+    highlights: Vec<Buckets>,
+    backdrop: Buckets,
     /// Selectors that end in `::slotted()` and `::part()` (then `::before` and so on).
-    slotted: Buckets<'a>,
-    parts: Buckets<'a>,
+    slotted: Buckets,
+    parts: Buckets,
     /// The selectors of `@starting-style` rules (CSS Transitions 2 §3.3), without a
     /// pseudo-element and ending in `::before` / `::after` / `::marker`: they only take part in
     /// starting styles (see [`RuleIndex::matching_starting_rules`]); the others are not indexed.
-    starting: [Buckets<'a>; 4],
+    starting: [Buckets; 4],
     /// Active keyframes by name, resolved by origin, layer and source order.
-    keyframes: KeyframeIndex<'a>,
+    keyframes: KeyframeIndex,
     /// The active `@position-try` rules by name (the last one wins).
     position_tries: HashMap<Arc<str>, (usize, usize)>,
     /// Whether any `@starting-style` selector is indexed (most documents have none).
@@ -157,7 +170,8 @@ pub(crate) struct RuleIndex<'a> {
 pub(crate) type Hit = (usize, usize, Specificity, u32, u8);
 pub(crate) const NO_SCOPE: u32 = u32::MAX;
 
-type KeyframeIndex<'a> = HashMap<Arc<str>, ((u8, u32), &'a crate::animation::Keyframes)>;
+/// The rank of a name's keyframes, and their `(sheet, rule)`.
+type KeyframeIndex = HashMap<Arc<str>, ((u8, u32), (usize, usize))>;
 
 /// Cascade-layer sort keys: `(normal, important)`. Normal declarations: a larger key wins and
 /// unlayered styles are above every layer. Important ones: the order reverses (a larger key
@@ -273,14 +287,17 @@ pub(crate) fn layer_keys(
 }
 
 #[derive(Default)]
-struct Buckets<'a> {
-    by_id: HashMap<&'a str, Vec<Entry>>,
-    by_class: HashMap<&'a str, Vec<Entry>>,
-    by_tag: HashMap<&'a str, Vec<Entry>>,
+struct Buckets {
+    by_id: ByName,
+    by_class: ByName,
+    by_tag: ByName,
     universal: Vec<Entry>,
 }
 
-impl<'a> Buckets<'a> {
+/// The selectors whose rightmost compound has a name.
+type ByName = HashMap<Box<str>, Vec<Entry>>;
+
+impl Buckets {
     #[inline]
     fn is_empty(&self) -> bool {
         self.by_id.is_empty()
@@ -288,16 +305,29 @@ impl<'a> Buckets<'a> {
             && self.by_tag.is_empty()
             && self.universal.is_empty()
     }
-    fn insert(&mut self, c: &'a crate::selector::Compound, e: Entry) {
-        if let Some(id) = c.ids.first() {
-            self.by_id.entry(id).or_default().push(e);
+    fn insert(&mut self, c: &crate::selector::Compound, e: Entry) {
+        let (map, name) = if let Some(id) = c.ids.first() {
+            (&mut self.by_id, id)
         } else if let Some(cl) = c.classes.first() {
-            self.by_class.entry(cl).or_default().push(e);
+            (&mut self.by_class, cl)
         } else if let Some(t) = &c.tag {
-            self.by_tag.entry(t).or_default().push(e);
+            (&mut self.by_tag, t)
         } else {
             self.universal.push(e);
+            return;
+        };
+        match map.get_mut(name.as_str()) {
+            Some(list) => list.push(e),
+            None => {
+                map.insert(name.as_str().into(), vec![e]);
+            }
         }
+    }
+}
+
+impl IndexCore {
+    pub(crate) fn has_selection(&self) -> bool {
+        !self.selection.is_empty()
     }
 }
 
@@ -313,9 +343,8 @@ impl<'a> RuleIndex<'a> {
         layer_keys: &LayerKeys,
         highlights: &mut Vec<Arc<str>>,
         indexed: &mut usize,
-    ) -> Self {
-        let mut ix = RuleIndex {
-            sheets,
+    ) -> Arc<IndexCore> {
+        let mut ix = IndexCore {
             normal: Buckets::default(),
             before: Buckets::default(),
             after: Buckets::default(),
@@ -352,7 +381,7 @@ impl<'a> RuleIndex<'a> {
                 }
                 for (k, sel) in rule.selectors.iter().enumerate() {
                     if *indexed >= MAX_INDEXED_SELECTORS {
-                        return ix;
+                        return Arc::new(ix);
                     }
                     *indexed += 1;
                     let e = Entry {
@@ -413,7 +442,7 @@ impl<'a> RuleIndex<'a> {
                     buckets.insert(sel.rightmost(), e);
                 }
             }
-            for rule in &sheet.keyframes {
+            for (ki, rule) in sheet.keyframes.iter().enumerate() {
                 if rule
                     .media
                     .is_some_and(|m| !active.get(m).copied().unwrap_or(false))
@@ -432,7 +461,7 @@ impl<'a> RuleIndex<'a> {
                     .get(&rule.name)
                     .is_none_or(|(old, _)| *old <= rank)
                 {
-                    ix.keyframes.insert(rule.name.clone(), (rank, rule));
+                    ix.keyframes.insert(rule.name.clone(), (rank, (si, ki)));
                 }
             }
             for (ri, rule) in sheet.position_tries.iter().enumerate() {
@@ -445,7 +474,12 @@ impl<'a> RuleIndex<'a> {
                 ix.position_tries.insert(rule.name.clone(), (si, ri));
             }
         }
-        ix
+        Arc::new(ix)
+    }
+
+    /// The index `core` made of `sheets`.
+    pub(crate) fn of(sheets: &'a [&'a Stylesheet], core: Arc<IndexCore>) -> Self {
+        RuleIndex { sheets, core }
     }
 
     pub(crate) fn position_try(&self, name: &str) -> Option<&'a [Declaration]> {
@@ -454,11 +488,8 @@ impl<'a> RuleIndex<'a> {
     }
 
     pub(crate) fn keyframes(&self, name: &str) -> Option<&'a crate::animation::Keyframes> {
-        self.keyframes.get(name).map(|(_, rule)| *rule)
-    }
-
-    pub(crate) fn has_selection(&self) -> bool {
-        !self.selection.is_empty()
+        let &(_, (si, ki)) = self.keyframes.get(name)?;
+        Some(&self.sheets[si].keyframes[ki])
     }
 
     fn selector(&self, e: Entry) -> &'a Selector {
@@ -517,7 +548,7 @@ impl<'a> RuleIndex<'a> {
                 cands.extend_from_slice(v);
             }
             for c in el.classes() {
-                if let Some(v) = b.by_class.get(c) {
+                if let Some(v) = b.by_class.get(&**c) {
                     cands.extend_from_slice(v);
                 }
             }
@@ -5645,6 +5676,8 @@ pub(crate) struct IncState {
     /// Upper bound of the bytes of generated content charged so far.
     pub generated_bytes: usize,
     pub features: std::sync::Arc<crate::selector::Features>,
+    /// The rule indexes of the sheets, for the next computation with them.
+    pub sets: Arc<crate::trees::KeptSets>,
     /// What is known of the `:has()` anchors.
     pub has: crate::has::Answers,
     /// The container sizes the styles were computed with, when they can depend on them (see
@@ -7348,7 +7381,8 @@ fn run_with_budget(
         &env,
     ));
     let sibling_index = SiblingIndex::build(doc);
-    let sets = RuleSets::build(doc, &list, vp, env);
+    let kept = crate::trees::KeptSets::build(doc, &list, vp, env);
+    let sets = RuleSets::of(&list, kept.clone());
     // Custom properties: one random hash key per computation (see `varmap.rs`), and the
     // substitution budgets (see `custom.rs`).
     let mut pass = Pass::new(
@@ -7405,6 +7439,7 @@ fn run_with_budget(
         env,
         generated_bytes,
         features: std::sync::Arc::new(features),
+        sets: kept,
         has: crate::has::Answers::default(),
         sizes: crate::needs_container_pass(doc, sheets)
             .then(|| std::sync::Arc::new(containers.clone())),

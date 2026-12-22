@@ -29,6 +29,7 @@ mod computed_value;
 mod inline_style;
 mod rule_text;
 pub use inline_style::InlineStyle;
+pub use known_sheets::KnownSheets;
 pub use rule_text::{RuleText, page_parts, split_rule_text};
 mod attr;
 mod container;
@@ -53,6 +54,7 @@ pub use page::{
 mod gradient;
 mod has;
 mod image_set;
+mod known_sheets;
 mod logical;
 mod mask;
 mod mask_border;
@@ -3384,6 +3386,15 @@ impl SharedStyle {
     pub fn ptr_eq(a: &Self, b: &Self) -> bool {
         Arc::ptr_eq(&a.0, &b.0)
     }
+    /// Where the style is: no other one is there while this one exists.
+    pub fn address(&self) -> usize {
+        Arc::as_ptr(&self.0).addr()
+    }
+    /// The style this one was derived from and the key of the derivation (see
+    /// [`SharedStyle::derived`]).
+    pub fn derivation(&self) -> Option<(&SharedStyle, u64)> {
+        self.0.origin.as_ref().map(|(p, k)| (p, *k))
+    }
     /// The style this one was derived from, which it keeps alive.
     pub fn origin(&self) -> Option<&SharedStyle> {
         self.0.origin.as_ref().map(|(p, _)| p)
@@ -5895,9 +5906,30 @@ impl StyledDocument {
     }
 }
 
-/// A parsed stylesheet: rules in source order plus diagnostics for everything dropped.
+/// A parsed stylesheet: rules in source order plus diagnostics for everything dropped. Cloning
+/// one does not copy the rules.
 #[derive(Clone, Debug)]
 pub struct Stylesheet {
+    content: std::sync::Arc<SheetContent>,
+    /// The scoping root of a prelude-less `@scope`: the parent element of the `<style>` element
+    /// the sheet came from. `None` (a sheet without an owner node) means the document element.
+    pub(crate) scope_owner: Option<lode_dom::NodeId>,
+    /// The shadow roots the sheet belongs to, with its place among the sheets of each (see
+    /// [`Stylesheet::add_to_tree`]); empty for a sheet of the document.
+    pub(crate) trees: Vec<(lode_dom::NodeId, u32)>,
+}
+
+impl std::ops::Deref for Stylesheet {
+    type Target = SheetContent;
+    fn deref(&self) -> &SheetContent {
+        &self.content
+    }
+}
+
+/// What the text of a stylesheet parses to. It never changes, so that sheets can share it.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct SheetContent {
     svg_presentation: Option<(std::sync::Arc<str>, Vec<MediaCondition>)>,
     pub(crate) origin: Origin,
     pub(crate) rules: Vec<parser::Rule>,
@@ -5909,12 +5941,6 @@ pub struct Stylesheet {
     pub(crate) layer_events: Vec<parser::LayerEvent>,
     /// The `@scope` blocks of the sheet; style rules refer to them by index.
     pub(crate) scopes: Vec<parser::ScopeBlock>,
-    /// The scoping root of a prelude-less `@scope`: the parent element of the `<style>` element
-    /// the sheet came from. `None` (a sheet without an owner node) means the document element.
-    pub(crate) scope_owner: Option<lode_dom::NodeId>,
-    /// The shadow roots the sheet belongs to, with its place among the sheets of each (see
-    /// [`Stylesheet::add_to_tree`]); empty for a sheet of the document.
-    pub(crate) trees: Vec<(lode_dom::NodeId, u32)>,
     /// The `@counter-style` rules in source order.
     pub(crate) counter_styles: Vec<counter_style::SheetCounterStyle>,
     /// The valid `@font-face` rules in source order.
@@ -5986,7 +6012,7 @@ impl Stylesheet {
 
 impl Default for Stylesheet {
     fn default() -> Self {
-        Stylesheet {
+        Stylesheet::of(SheetContent {
             origin: Origin::Author,
             svg_presentation: None,
             rules: Vec::new(),
@@ -5994,8 +6020,6 @@ impl Default for Stylesheet {
             layers: Vec::new(),
             layer_events: Vec::new(),
             scopes: Vec::new(),
-            scope_owner: None,
-            trees: Vec::new(),
             counter_styles: Vec::new(),
             font_faces: Vec::new(),
             position_tries: Vec::new(),
@@ -6007,11 +6031,23 @@ impl Default for Stylesheet {
             cq_units: false,
             imports: Vec::new(),
             diagnostics: Vec::new(),
-        }
+        })
     }
 }
 
 impl Stylesheet {
+    fn of(content: SheetContent) -> Self {
+        Stylesheet::shared(std::sync::Arc::new(content))
+    }
+
+    fn shared(content: std::sync::Arc<SheetContent>) -> Self {
+        Stylesheet {
+            content,
+            scope_owner: None,
+            trees: Vec::new(),
+        }
+    }
+
     /// Human-readable notes about dropped rules, declarations and skipped at-rules.
     pub fn diagnostics(&self) -> &[String] {
         &self.diagnostics
@@ -6199,7 +6235,7 @@ pub fn parse_declaration_list(source: &str) -> DeclarationBlock {
 
 /// A media query list that gates a whole stylesheet (`<link media>`, `@import ... <media>`),
 /// evaluated like an `@media` prelude against the viewport at every style computation.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MediaCondition(pub(crate) media::MediaQueryList);
 
 impl MediaCondition {
@@ -6289,7 +6325,7 @@ pub fn parse_stylesheet_with_base_and_layer(
 ) -> Stylesheet {
     let mut diagnostics = Vec::new();
     let parsed = parser::parse_rules(source, &mut diagnostics, gates, base, layer);
-    Stylesheet {
+    Stylesheet::of(SheetContent {
         origin,
         svg_presentation: (origin == Origin::Author
             && source.len() <= 65536
@@ -6303,8 +6339,6 @@ pub fn parse_stylesheet_with_base_and_layer(
         layers: parsed.layers,
         layer_events: parsed.layer_events,
         scopes: parsed.scopes,
-        scope_owner: None,
-        trees: Vec::new(),
         counter_styles: parsed.counter_styles,
         font_faces: parsed.font_faces,
         position_tries: parsed.position_tries,
@@ -6316,7 +6350,7 @@ pub fn parse_stylesheet_with_base_and_layer(
         cq_units: mentions_cq_units(source),
         imports: parsed.imports,
         diagnostics,
-    }
+    })
 }
 
 /// Whether `text` contains `cq` (ASCII case-insensitive): a cheap, conservative test for the
@@ -6383,18 +6417,20 @@ pub fn author_stylesheets_with_base(
     link: impl FnMut(NodeId) -> Vec<Stylesheet>,
     style_imports: impl FnMut(&Stylesheet) -> Vec<Stylesheet>,
 ) -> Vec<Stylesheet> {
-    author_stylesheets_gated(doc, base, link, style_imports, |_| true)
+    let known = KnownSheets::default();
+    author_stylesheets_gated(doc, base, link, style_imports, |_| true, &known)
 }
 
 /// [`author_stylesheets_with_base`] where `style_allowed` decides for each `<style>` element
 /// whether its sheet (and its `@import`s) is used at all (a Content Security Policy that forbids
-/// inline styles, see `lode_net::csp`).
+/// inline styles, see `lode_net::csp`). `known` are the sheets parsed before.
 pub fn author_stylesheets_gated(
     doc: &Document,
     base: Option<&url::Url>,
     mut link: impl FnMut(NodeId) -> Vec<Stylesheet>,
     mut style_imports: impl FnMut(&Stylesheet) -> Vec<Stylesheet>,
     mut style_allowed: impl FnMut(NodeId) -> bool,
+    known: &KnownSheets,
 ) -> Vec<Stylesheet> {
     let mut out: Vec<Stylesheet> = Vec::new();
     // The components of a page repeat the same `<style>` in every shadow tree: it is parsed and
@@ -6402,7 +6438,8 @@ pub fn author_stylesheets_gated(
     let mut repeated: HashMap<(String, Option<String>), usize> = HashMap::new();
     let mut place = 0;
     for n in doc.descendants(doc.root()) {
-        if doc.in_template_contents(n) {
+        if !(doc.is_element(n, "style") || doc.is_element(n, "link")) || doc.in_template_contents(n)
+        {
             continue;
         }
         let from = out.len();
@@ -6424,11 +6461,11 @@ pub fn author_stylesheets_gated(
                 out[same].add_to_tree(*root, place);
                 continue;
             }
-            let mut sheet = parse_stylesheet_with_base(
+            let mut sheet = known.parse(
                 &text,
-                Origin::Author,
                 media.map(MediaCondition::parse).as_slice(),
                 base,
+                None,
             );
             out.extend(style_imports(&sheet));
             // A prelude-less `@scope` is rooted at the parent element of its `<style>`.

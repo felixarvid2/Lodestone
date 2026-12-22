@@ -83,7 +83,7 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use crate::referrer::NavReferrer;
-use lode_css::{ImportLayer, MediaCondition, Origin, Stylesheet};
+use lode_css::{ImportLayer, KnownSheets, MediaCondition, Stylesheet};
 use lode_dom::{Document, NodeData, NodeId};
 use lode_net::limits;
 use lode_net::policy::{self, Initiator, Verdict};
@@ -281,6 +281,8 @@ pub(crate) struct SheetCache {
     pub(crate) events: SheetEvents,
     /// The part of `pending` that only a `<link rel=preload>` asked for so far.
     preload_only: HashSet<Key>,
+    /// The parsed sheets the page uses.
+    known: KnownSheets,
 }
 
 impl std::fmt::Debug for SheetCache {
@@ -322,6 +324,7 @@ impl SheetCache {
             blob_uses: HashMap::new(),
             events: SheetEvents::default(),
             preload_only: HashSet::new(),
+            known: KnownSheets::default(),
         }
     }
 
@@ -580,9 +583,11 @@ pub(crate) fn author_sheets(
         FetchMode::Inline(timeout) => Some(Instant::now() + timeout),
         FetchMode::Async => None,
     };
+    let known = std::mem::take(&mut cache.known);
     let loader = Loader {
         services,
         cache,
+        known: &known,
         deadline,
         stats: StylesheetStats::default(),
         pending_uses: 0,
@@ -613,8 +618,9 @@ pub(crate) fn author_sheets(
             }
             allowed
         },
+        &known,
     ));
-    append_constructed(&mut sheets, document, services.csp, Some(base));
+    append_constructed(&mut sheets, document, services.csp, Some(base), &known);
     let mut loader = loader.into_inner();
     // Replacement text survives only for the links this collection saw (connected ones).
     let visited = std::mem::take(&mut loader.visited);
@@ -628,10 +634,12 @@ pub(crate) fn author_sheets(
     loader.cache.events.collected(seen);
     loader.stats.bytes = loader.cache.bytes;
     loader.stats.pending = loader.cache.pending.len();
+    let Loader { cache, stats, .. } = loader;
+    cache.known = known;
     PageSheets {
         sheets,
-        stats: loader.stats,
-        newly_blocked: std::mem::take(&mut loader.cache.blocked),
+        stats,
+        newly_blocked: std::mem::take(&mut cache.blocked),
     }
 }
 
@@ -645,17 +653,18 @@ pub(crate) fn append_constructed(
     doc: &Document,
     csp: &lode_net::Csp,
     base: Option<&Url>,
+    known: &KnownSheets,
 ) {
     if csp.allows_inline(lode_net::InlineStyle::Element { nonce: None }) {
         sheets.extend(
             doc.adopted_styles()
                 .iter()
                 .chain(doc.registered_properties().iter().map(|(_, rule)| rule))
-                .map(|text| lode_css::parse_stylesheet_with_base(text, Origin::Author, &[], base)),
+                .map(|text| known.parse(text, &[], base, None)),
         );
         // One parsed sheet for all the shadow roots that adopt it, after their own elements.
         for (text, uses) in doc.shadow_sheets_in_use() {
-            let mut sheet = lode_css::parse_stylesheet_with_base(text, Origin::Author, &[], base);
+            let mut sheet = known.parse(text, &[], base, None);
             for (root, place) in uses {
                 sheet.add_to_tree(root, ADOPTED_PLACE + place as u32);
             }
@@ -667,6 +676,7 @@ pub(crate) fn append_constructed(
 struct Loader<'a, 'b> {
     services: &'a SheetServices<'a>,
     cache: &'b mut SheetCache,
+    known: &'a KnownSheets,
     /// The end of the inline budget; `None` in [`FetchMode::Async`].
     deadline: Option<Instant>,
     stats: StylesheetStats,
@@ -1281,13 +1291,7 @@ impl Loader<'_, '_> {
             Some(t) if depth == 0 && loaded.clean => t,
             _ => fetched,
         };
-        let sheet = lode_css::parse_stylesheet_with_base_and_layer(
-            &text,
-            Origin::Author,
-            gates,
-            Some(base),
-            layer,
-        );
+        let sheet = self.known.parse(&text, gates, Some(base), layer);
         stack.push(url.clone());
         for import in sheet.imports() {
             let Some(target) = resolve(base, &import.href) else {

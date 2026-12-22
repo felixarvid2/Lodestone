@@ -64,7 +64,7 @@ use lode_dom::{Document, Mutation, MutationBatch, NodeId};
 use crate::cascade::Pass;
 use crate::has::Reach;
 use crate::selector::{Features, SiblingIndex};
-use crate::trees::{RuleSets, SheetList};
+use crate::trees::{KeptSets, RuleSets, SheetList};
 use crate::{ChangeKind, Environment, StyledDocument, Stylesheet, Viewport, classify};
 
 /// Most dirty roots one [`restyle`] call plans for; more makes it return `None`.
@@ -601,7 +601,12 @@ pub fn restyle_animated_with_environment(
 
     // ---- walk ----
     let list = SheetList::new(doc, sheets);
-    let sets = RuleSets::build(doc, &list, vp, env);
+    let kept = if inc.sets.fits(doc, &list) {
+        inc.sets.clone()
+    } else {
+        KeptSets::build(doc, &list, vp, env)
+    };
+    let sets = RuleSets::of(&list, kept.clone());
     if sets.has_first_line {
         return None;
     }
@@ -733,6 +738,7 @@ pub fn restyle_animated_with_environment(
     }
     if let Some(inc) = styled.inc_mut() {
         inc.rem = final_rem;
+        inc.sets = kept;
         inc.generated_bytes = final_generated;
     }
     Some(RestyleOutcome {
