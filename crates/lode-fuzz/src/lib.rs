@@ -622,7 +622,7 @@ pub fn restyle_run(data: &[u8]) -> u64 {
                         match rng.below(5) {
                             0 => drop(doc.set_control_checked(n, rng.chance(60))),
                             1 => doc.mark_interaction(n, rng.chance(70)),
-                            2 => drop(doc.set_control_value(n, *rng.pick(&["", "x"]))),
+                            2 => drop(doc.set_control_value(n, rng.pick(&["", "x"]))),
                             _ => {
                                 let name = *rng.pick(&["name", "required", "disabled", "checked"]);
                                 if rng.chance(70) {

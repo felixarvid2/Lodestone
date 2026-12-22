@@ -2130,7 +2130,7 @@ impl FrameSet {
             let (registered, at) = doc.fonts.retry_refused(now);
             if registered {
                 doc.layout_cache = lode_layout::LayoutCache::new();
-                doc.restyle = true;
+                doc.dirty.font_arrived(&doc.document, &doc.styles);
             }
             let (nested, nested_at) = doc.frames.retry_refused_fonts(now);
             changed |= registered | nested;
@@ -2151,7 +2151,7 @@ impl FrameSet {
         let changed = doc.fonts.apply(result);
         if changed {
             doc.layout_cache = lode_layout::LayoutCache::new();
-            doc.restyle = true;
+            doc.dirty.font_arrived(&doc.document, &doc.styles);
         }
         changed
     }

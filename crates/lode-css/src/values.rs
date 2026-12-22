@@ -77,6 +77,21 @@ impl Ctx {
     }
 }
 
+thread_local! {
+    /// Whether a `ch` or `ex` was converted since [`take_font_units`].
+    static FONT_UNITS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Records that a `ch` or `ex` was converted: the result depends on the font's metrics.
+pub(crate) fn note_font_unit() {
+    FONT_UNITS.set(true);
+}
+
+/// Whether [`note_font_unit`] was called on this thread since the last call.
+pub(crate) fn take_font_units() -> bool {
+    FONT_UNITS.replace(false)
+}
+
 /// A length whose conversion to px may depend on font sizes and the viewport.
 ///
 /// `ch` and `ex` scale with the metrics of the element's first available face; the ratios are
@@ -107,8 +122,14 @@ impl Length {
             Length::Px(v) => v,
             Length::Em(v) => v * ctx.font_size,
             Length::Rem(v) => v * ctx.rem,
-            Length::Ch(v) => v * ctx.ch,
-            Length::Ex(v) => v * ctx.ex,
+            Length::Ch(v) => {
+                note_font_unit();
+                v * ctx.ch
+            }
+            Length::Ex(v) => {
+                note_font_unit();
+                v * ctx.ex
+            }
             Length::Vw(v) => v * ctx.vw / 100.0,
             Length::Vh(v) => v * ctx.vh / 100.0,
             Length::Vmin(v) => v * ctx.vw.min(ctx.vh) / 100.0,

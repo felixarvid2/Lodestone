@@ -477,6 +477,34 @@ fn an_http_font_arrives_after_the_first_layout() {
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 }
 
+/// Only `ch` and `ex` take something of the font into the styles: without them a face that
+/// arrives lays the page out and restyles nothing, on the page as in a frame.
+#[test]
+fn an_arriving_font_restyles_only_a_page_with_font_units() {
+    let sized = |width: &str, family: &str, face: &str| {
+        let html = page(face, family, TEXT);
+        html.replace("</style>", &format!("p{{width:{width}}}</style>"))
+    };
+    for (width, restyles) in [("90px", 0), ("9ch", 1), ("calc(1px + 9ex)", 1)] {
+        let release = Arc::new(AtomicBool::new(false));
+        let port = slow_server(SERIF.to_vec(), release.clone(), Arc::default());
+        let origin = format!("http://127.0.0.1:{port}");
+        let webby = face(&format!("{origin}/w.ttf"), "");
+        let engine = Engine::new(EngineConfig::default());
+        let mut v = view(&engine, Some(Arc::new(TcpFetcher)), None);
+        let html = sized(width, "Webby, sans-serif", &webby);
+        v.load_html(&html, u(&format!("{origin}/")));
+        v.render();
+        let before = v.debug_counters().restyles;
+        release.store(true, Ordering::SeqCst);
+        pump_until(&mut v, |v| v.pending_subresources() == 0);
+        let shown = v.render().rgba;
+        assert_eq!(v.debug_counters().restyles - before, restyles, "{width}");
+        let same = sized(width, "serif", "");
+        assert_eq!(shown, render_page(&same, "https://x.test/").rgba, "{width}");
+    }
+}
+
 #[test]
 fn http_failures_fall_through_to_the_next_src_entry() {
     let fetcher = Arc::new(MockFetcher::new());

@@ -297,22 +297,30 @@ Targets, to confirm after step 0: resize of the 540 KB page under 100 ms; of the
   can depend on (`selector::Features`, scanned once per full restyle): names that occur left of a
   descendant or child combinator recompute the subtree when the attribute changes; names left of
   `+` or `~`, or in `:nth-child(.. of S)`, recompute the parent's subtree; a state pseudo-class in
-  those positions makes every attribute and state change count; `:has()` on a tagged anchor
-  recomputes the anchors above a change; `dir=auto` / `<bdi>` elements above a change are
+  those positions makes every attribute and state change count; a `:has()` is asked again at the
+  anchors a change can reach, and only an anchor whose answer differs is a change
+  (`crates/lode-css/src/has.rs`); `dir=auto` / `<bdi>` elements above a change are
   recomputed; `:disabled` and friends make `disabled`, `contenteditable` and `readonly` subtree
   changes. Inserted or removed children recompute the parent's subtree (`:first-child`, `:nth-*`,
   `+`, `~`). `DirtySet` is unchanged for the bits and keeps one `DirtyRoot` per element beside
   them.
-- The walk visits a root's ancestors (they come out unchanged; this rebuilds the matching state in
-  O(depth)), the roots, and below a recomputed element only the children when the parent's
-  computed style, extra data or custom properties differ from before (`inherit` can read any
-  property, so all of the style is compared, not only the inherited ones), or everything below a
-  subtree root. Elements below a node that is not an element (template contents) are styled as
+- The walk passes by a root's ancestors with the styles they have (this rebuilds the matching
+  state in O(depth)), and recomputes the roots, and below a recomputed element only the children
+  when the parent's computed style, extra data or custom properties differ from before (`inherit`
+  can read any property, so all of the style is compared, not only the inherited ones), or
+  everything below a subtree root. `opacity`, `transform` and `background-color`, which are
+  animated often, count only while some element takes them by `inherit` (`cascade::LONERS`).
+  Custom properties are compared by value: an element that declares some gets a new map each time. Elements below a node that is not an element (template contents) are styled as
   roots, as the full pass does.
-- Fallback (`None`, then `lodestone` runs the full restyle): `@scope`, container queries (also
-  query units in a `style` attribute that a visit finds), `::first-line` rules, `:has()` that is
-  untagged or has a sibling argument, `:checked`, `:default`, `:indeterminate`, a different
-  viewport, a changed root `font-size` (`rem`), more than 4096 roots, and any spent budget (rule
+- Container queries: the styles keep the container sizes they were computed with. The layout after
+  an incremental restyle must give the same sizes, else the page is restyled in full with the new
+  ones. A container that changed its type or name recomputes what is below it.
+- Web fonts: a face that arrives restyles the document only when some style was computed from a
+  `ch` or `ex` (`StyledDocument::uses_font_units`). Otherwise it is laid out again.
+- Fallback (`None`, then `lodestone` runs the full restyle): `@scope`, the first query units in a
+  `style` attribute, `::first-line` rules, a changed form control when a selector asks
+  for `:checked`, `:default`, `:indeterminate` or validity, a change that the arguments of a `:has()` name and can match outside its anchor, a
+  different viewport, a changed root `font-size` (`rem`), more than 4096 roots, and any spent budget (rule
   matching, `:has()`, custom properties, generated content, `dir=auto`). Text-only edits keep the
   old behaviour (layout only) in documents where `restyle` declines.
 - Change kinds (`lode_css::classify`): the old style is cloned, the paint-only properties copied

@@ -1305,6 +1305,9 @@ pub(crate) fn lin_px(l: &Lin, ctx: &Ctx) -> f32 {
 }
 
 fn linear(l: &Lin, ctx: &Ctx) -> Linear {
+    if l.ch != 0.0 || l.ex != 0.0 {
+        crate::values::note_font_unit();
+    }
     let (fs, rem) = (f64::from(ctx.font_size), f64::from(ctx.rem));
     let (vw, vh) = (f64::from(ctx.vw), f64::from(ctx.vh));
     let (cqw, cqh) = (f64::from(ctx.cqw), f64::from(ctx.cqh));
@@ -5772,6 +5775,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 }
             }
         }
+        crate::values::take_font_units();
         Pass {
             doc,
             list,
@@ -5858,6 +5862,7 @@ impl<'a, 'o> Pass<'a, 'o> {
     /// Finishes the walk: the data an incremental restyle needs, and the custom property budget.
     pub(crate) fn finish(self) -> (Budget, bool, f32, usize, RandomState) {
         let capped = self.capped();
+        self.out.font_units |= crate::values::take_font_units();
         (
             self.var_budget,
             capped,

@@ -4754,6 +4754,8 @@ pub struct StyledDocument {
     extras: Vec<Option<(u32, cascade::Extra)>>,
     /// The properties of `cascade::LONERS` that some element takes from its parent by `inherit`.
     pub(crate) inherits: u8,
+    /// Some style was computed from a `ch` or `ex`, so from the metrics of a font.
+    pub(crate) font_units: bool,
     vars: Vec<Option<(u32, varmap::VarMap)>>,
     /// The computed styles of the position try fallback options of each element (in the order
     /// of its `position-try-fallbacks`), tagged with the node generation.
@@ -4953,6 +4955,7 @@ impl StyledDocument {
             counter_styles: Arc::new(CounterStyles::default()),
             extras: vec![None; node_count],
             inherits: 0,
+            font_units: false,
             vars: vec![None; node_count],
             try_styles: Vec::new(),
             inc: None,
@@ -5544,6 +5547,12 @@ impl StyledDocument {
             Some((g, old)) if g == id.generation() => Some(old),
             _ => None,
         }
+    }
+
+    /// Whether a style was computed from a `ch` or `ex`: a font that arrives can change the
+    /// styles then, and only the layout otherwise.
+    pub fn uses_font_units(&self) -> bool {
+        self.font_units
     }
 
     /// The extra data stored for `id`.

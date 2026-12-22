@@ -3620,7 +3620,7 @@ impl View {
         let (changed, page_at) = page.fonts.retry_refused(now);
         if changed {
             page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
-            page.dirty.restyle_all();
+            page.dirty.font_arrived(&page.document, &page.styles);
         }
         let (changed, frames_at) = page.subframes.retry_refused_fonts(now);
         page.frames_stale |= changed;
@@ -3664,8 +3664,7 @@ impl View {
         }
         if arrived && let Some(page) = &mut self.page {
             page.layout_cache = lode_layout::LayoutCache::with_block_reuse();
-            // `ch` and `ex` come from the font, so the styles change with it too.
-            page.dirty.restyle_all();
+            page.dirty.font_arrived(&page.document, &page.styles);
         }
         self.queue_blocked_images();
     }
