@@ -2320,6 +2320,93 @@ impl AncestorFilter {
     }
 }
 
+/// The bit of a [`feature_hash`] in a set of 128.
+fn feature_bit(h: u32) -> u128 {
+    1 << (h >> 25)
+}
+
+/// Interaction states that [`Need`] and [`ElementInfo`] record.
+const HOVER: u8 = 1;
+const ACTIVE: u8 = 2;
+const FOCUS: u8 = 4;
+const FOCUS_WITHIN: u8 = 8;
+const TARGET: u8 = 16;
+const ROOT: u8 = 32;
+
+/// What an element must have for a selector to match it: necessary conditions only, small enough
+/// to sit next to the rule index entry, so that most candidates are turned down without reading
+/// the selector. It only repeats tests that spend no match budget, so budgets are used as before.
+#[derive(Copy, Clone, Debug, Default)]
+pub(crate) struct Need {
+    /// Bits of the tag, id, classes and attribute names of the rightmost compound.
+    own: u128,
+    /// The first ancestor hashes of the selector.
+    ancestors: [Option<u32>; 2],
+    /// Interaction states and `:root`.
+    flags: u8,
+}
+
+impl Need {
+    pub(crate) fn of(sel: &Selector) -> Need {
+        let c = sel.rightmost();
+        let mut need = Need::default();
+        let names = c
+            .tag
+            .iter()
+            .map(|t| (Feature::Tag, t))
+            .chain(c.ids.iter().map(|i| (Feature::Id, i)))
+            .chain(c.classes.iter().map(|cl| (Feature::Class, cl)))
+            // A qualified name matches a prefixed attribute, whose hash is of the local name.
+            .chain(
+                c.attrs
+                    .iter()
+                    .filter(|a| !a.name.contains(':'))
+                    .map(|a| (Feature::Attr, &a.name)),
+            );
+        for (kind, name) in names {
+            need.own |= feature_bit(feature_hash(kind, name));
+        }
+        if c.root {
+            need.flags |= ROOT;
+        }
+        // Only the pseudo-classes before the first one that may spend budget.
+        let free = c
+            .pseudos
+            .iter()
+            .take_while(|p| matches!(p, Pseudo::State(_) | Pseudo::Nth(_) | Pseudo::Only { .. }));
+        let mut all_free = 0;
+        for p in free {
+            all_free += 1;
+            need.flags |= match p {
+                Pseudo::State(State::Hover) => HOVER,
+                Pseudo::State(State::Active) => ACTIVE,
+                Pseudo::State(State::Focus | State::FocusVisible) => FOCUS,
+                Pseudo::State(State::FocusWithin) => FOCUS_WITHIN,
+                Pseudo::State(State::Target) => TARGET,
+                _ => 0,
+            };
+        }
+        if all_free == c.pseudos.len() {
+            for (slot, &h) in need.ancestors.iter_mut().zip(&sel.ancestor_hashes) {
+                *slot = Some(h);
+            }
+        }
+        need
+    }
+
+    /// `false`: a selector with this need cannot match `el`, whose ancestors `filter` holds.
+    /// `el` must be the subject as [`ElementInfo::new`] made it.
+    #[inline]
+    pub(crate) fn may_match(&self, el: &ElementInfo<'_>, filter: &AncestorFilter) -> bool {
+        self.own & !el.own == 0
+            && self.flags & !el.flags == 0
+            && self
+                .ancestors
+                .iter()
+                .all(|h| h.is_none_or(|h| filter.might_contain(h)))
+    }
+}
+
 /// Positions of every element among its element siblings, computed once per style
 /// computation: 1-based `[from start, from end, of its type from start, of its type from end]`.
 /// Elements outside the indexed tree have all zeros, which matches no structural test.
@@ -2431,6 +2518,9 @@ pub(crate) struct ElementInfo<'a> {
     /// Tag, id, classes and attribute names, as inserted into the [`AncestorFilter`].
     /// Empty for light elements.
     pub hashes: Vec<u32>,
+    /// Bits of the hashes, and the states and `:root` (see [`Need`]).
+    own: u128,
+    flags: u8,
 }
 
 impl<'a> ElementInfo<'a> {
@@ -2460,7 +2550,22 @@ impl<'a> ElementInfo<'a> {
                 .iter()
                 .map(|a| feature_hash(Feature::Attr, &a.name)),
         );
+        let own = hashes.iter().fold(0, |set, &h| set | feature_bit(h));
+        let is_root = doc.node(node).parent() == Some(doc.root());
+        let focus = doc.focus();
+        let flags = [
+            (HOVER, doc.in_chain_of(node, doc.hover())),
+            (ACTIVE, doc.in_chain_of(node, doc.active())),
+            (FOCUS, focus == Some(node)),
+            (FOCUS_WITHIN, doc.in_chain_of(node, focus)),
+            (TARGET, doc.target() == Some(node)),
+            (ROOT, is_root),
+        ]
+        .into_iter()
+        .fold(0, |set, (flag, on)| if on { set | flag } else { set });
         ElementInfo {
+            own,
+            flags,
             node,
             doc,
             sibling_index,
@@ -2469,7 +2574,7 @@ impl<'a> ElementInfo<'a> {
             classes,
             lang,
             light: false,
-            is_root: doc.node(node).parent() == Some(doc.root()),
+            is_root,
             host: false,
             hashes,
         }
@@ -2501,6 +2606,9 @@ impl<'a> ElementInfo<'a> {
             is_root: self.doc.node(node).parent() == Some(self.doc.root()),
             host: false,
             hashes: Vec::new(),
+            // Not a subject of `Need::may_match`: it turns nothing down.
+            own: u128::MAX,
+            flags: u8::MAX,
         }
     }
 
@@ -3506,6 +3614,54 @@ mod tests {
             f.remove_all(&e.hashes);
         }
         assert!(!f.might_contain(feature_hash(Feature::Tag, "div")));
+    }
+
+    #[test]
+    fn need_turns_down_no_selector_that_matches() {
+        let (mut d, ids) = chain();
+        d.set_hover(Some(ids[3]));
+        d.set_active(Some(ids[2]));
+        d.set_focus(Some(ids[3]), true);
+        d.set_target(Some(ids[1]));
+        let ix = SiblingIndex::build(&d);
+        let selectors = [
+            "*",
+            "html",
+            "HTML",
+            ":root",
+            "div",
+            "#main",
+            "div.box",
+            ".t",
+            "p.t",
+            "[class]",
+            "[ID=main]",
+            "#main .t > span",
+            "div:hover",
+            "p:active",
+            "span:focus",
+            "span:focus-visible",
+            "p:focus-within",
+            "div:target",
+            ":first-child:hover",
+            "html:root span",
+            "body span",
+            ".none",
+            "p:focus",
+            "span:target",
+            "[data-x]",
+        ];
+        for n in 1..=ids.len() {
+            let p = path(&d, &ids[..n], &ix);
+            let filter = exact_filter(&p);
+            for s in selectors {
+                let sel = sel(s);
+                let mut budget = MatchBudget::new(1000);
+                if matches(&sel, &p, &filter, &mut budget) {
+                    assert!(Need::of(&sel).may_match(&p[n - 1], &filter), "{s} {n}");
+                }
+            }
+        }
     }
 
     #[test]

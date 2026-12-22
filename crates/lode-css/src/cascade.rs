@@ -26,7 +26,7 @@ use crate::properties::{
 };
 use crate::registered::Registry;
 use crate::selector::{
-    Combinator, ElementInfo, MatchBudget, Selector, SiblingIndex, Specificity, matches_scoped,
+    Combinator, ElementInfo, MatchBudget, Need, Selector, SiblingIndex, Specificity, matches_scoped,
 };
 use crate::tokenizer::{Token, tokenize};
 use crate::transform::SpecFn;
@@ -111,9 +111,16 @@ const HAS_BUDGET_PER_NODE: u64 = 32;
 /// Location of one selector of one rule.
 #[derive(Copy, Clone)]
 pub(crate) struct Entry {
-    sheet: usize,
-    rule: usize,
-    sel: usize,
+    sheet: u32,
+    rule: u32,
+    sel: u32,
+}
+
+/// A selector in a bucket, with what an element needs for it to match.
+#[derive(Copy, Clone)]
+pub(crate) struct Candidate {
+    need: Need,
+    entry: Entry,
 }
 
 /// Rules bucketed by the id / class / type of their rightmost compound.
@@ -291,11 +298,11 @@ struct Buckets {
     by_id: ByName,
     by_class: ByName,
     by_tag: ByName,
-    universal: Vec<Entry>,
+    universal: Vec<Candidate>,
 }
 
 /// The selectors whose rightmost compound has a name.
-type ByName = HashMap<Box<str>, Vec<Entry>>;
+type ByName = HashMap<Box<str>, Vec<Candidate>>;
 
 impl Buckets {
     #[inline]
@@ -305,7 +312,12 @@ impl Buckets {
             && self.by_tag.is_empty()
             && self.universal.is_empty()
     }
-    fn insert(&mut self, c: &crate::selector::Compound, e: Entry) {
+    fn insert(&mut self, sel: &Selector, entry: Entry) {
+        let c = sel.rightmost();
+        let e = Candidate {
+            need: Need::of(sel),
+            entry,
+        };
         let (map, name) = if let Some(id) = c.ids.first() {
             (&mut self.by_id, id)
         } else if let Some(cl) = c.classes.first() {
@@ -385,9 +397,9 @@ impl<'a> RuleIndex<'a> {
                     }
                     *indexed += 1;
                     let e = Entry {
-                        sheet: si,
-                        rule: ri,
-                        sel: k,
+                        sheet: si as u32,
+                        rule: ri as u32,
+                        sel: k as u32,
                     };
                     if let Some(c) = sel.crosses() {
                         // Starting styles of slotted elements and parts are not supported.
@@ -396,7 +408,7 @@ impl<'a> RuleIndex<'a> {
                                 Combinator::Part => &mut ix.parts,
                                 _ => &mut ix.slotted,
                             };
-                            across.insert(sel.rightmost(), e);
+                            across.insert(sel, e);
                         }
                         continue;
                     }
@@ -405,7 +417,7 @@ impl<'a> RuleIndex<'a> {
                             continue;
                         };
                         ix.has_starting = true;
-                        ix.starting[slot].insert(sel.rightmost(), e);
+                        ix.starting[slot].insert(sel, e);
                         continue;
                     }
                     let buckets = match sel.pseudo_element {
@@ -439,7 +451,7 @@ impl<'a> RuleIndex<'a> {
                             &mut ix.first_line
                         }
                     };
-                    buckets.insert(sel.rightmost(), e);
+                    buckets.insert(sel, e);
                 }
             }
             for (ki, rule) in sheet.keyframes.iter().enumerate() {
@@ -492,14 +504,9 @@ impl<'a> RuleIndex<'a> {
         Some(&self.sheets[si].keyframes[ki])
     }
 
-    fn selector(&self, e: Entry) -> &'a Selector {
-        &self.sheets[e.sheet].rules[e.rule].selectors[e.sel]
-    }
-
     /// Adds the rules of this tree that match `el` (or its `pseudo` generated box) to `hits`,
     /// one entry per matching selector, in no particular order. `starting`: the
     /// `@starting-style` rules only (an element, or its `::before` / `::after` / `::marker` box).
-    /// `cands` is only a buffer.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn matching(
         &self,
@@ -508,7 +515,6 @@ impl<'a> RuleIndex<'a> {
         budget: &mut MatchBudget,
         pseudo: Option<PseudoElement>,
         starting: bool,
-        cands: &mut Vec<Entry>,
         hits: &mut Vec<Hit>,
     ) {
         let across = matches!(view.seen, Seen::Slotted | Seen::Part(_));
@@ -537,19 +543,71 @@ impl<'a> RuleIndex<'a> {
         if b.is_empty() {
             return;
         }
+        let View { path, filter, .. } = *view;
+        let depth = path.len().saturating_sub(1);
+        // A host seen from inside its tree and an element of another tree are matched in their
+        // own ways (see `matches_host`, `matches_across`), which `Need` says nothing about.
+        let quick = !across && !matches!(view.seen, Seen::Host);
+        let mut test = |list: &[Candidate]| {
+            for c in list {
+                if quick && !c.need.may_match(el, filter) {
+                    continue;
+                }
+                let Entry { sheet, rule, sel } = c.entry;
+                let (si, ri) = (sheet as usize, rule as usize);
+                let rule = &self.sheets[si].rules[ri];
+                let sel = &rule.selectors[sel as usize];
+                if across {
+                    let named = match &view.seen {
+                        Seen::Part(names) => sel.part.iter().all(|n| names.contains(&n.as_str())),
+                        _ => true,
+                    };
+                    if !named || sel.pseudo_element != pseudo {
+                        continue;
+                    }
+                }
+                let mut holds = |scope: Option<lode_dom::NodeId>| {
+                    if across {
+                        crate::selector::matches_across(sel, el, path, filter, budget, scope)
+                    } else {
+                        matches_scoped(sel, path, filter, budget, scope)
+                    }
+                };
+                match rule.scope {
+                    None => {
+                        if holds(None) {
+                            hits.push((si, ri, sel.specificity, NO_SCOPE, view.rank));
+                        }
+                    }
+                    // A scoped rule: tried against each scoping root the element is in scope
+                    // of, nearest first; the first that matches gives the proximity.
+                    Some(local) => {
+                        let Some(g) = view.scopes.global(si, local) else {
+                            continue;
+                        };
+                        for &r in view.scopes.roots(g, depth).iter().rev() {
+                            if holds(Some(path[r as usize].node)) {
+                                let near = depth as u32 - r;
+                                hits.push((si, ri, sel.specificity, near, view.rank));
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        };
         // Candidates are unique: each selector sits in one bucket, and each bucket is
         // visited at most once (the class set has no duplicates).
-        cands.clear();
-        cands.extend_from_slice(&b.universal);
+        test(&b.universal);
         // A host seen from inside its tree has no name, id or class.
         if !matches!(view.seen, Seen::Host) {
             let data = el.data();
             if let Some(v) = el.id().and_then(|id| b.by_id.get(id)) {
-                cands.extend_from_slice(v);
+                test(v);
             }
             for c in el.classes() {
                 if let Some(v) = b.by_class.get(&**c) {
-                    cands.extend_from_slice(v);
+                    test(v);
                 }
             }
             // Tags are bucketed in lower case; most names already are.
@@ -561,50 +619,7 @@ impl<'a> RuleIndex<'a> {
                 data.name.as_str()
             };
             if let Some(v) = b.by_tag.get(tag) {
-                cands.extend_from_slice(v);
-            }
-        }
-        let View { path, filter, .. } = *view;
-        let depth = path.len().saturating_sub(1);
-        hits.reserve(cands.len());
-        for &e in &*cands {
-            let sel = self.selector(e);
-            if across {
-                let named = match &view.seen {
-                    Seen::Part(names) => sel.part.iter().all(|n| names.contains(&n.as_str())),
-                    _ => true,
-                };
-                if !named || sel.pseudo_element != pseudo {
-                    continue;
-                }
-            }
-            let mut holds = |scope: Option<lode_dom::NodeId>| {
-                if across {
-                    crate::selector::matches_across(sel, el, path, filter, budget, scope)
-                } else {
-                    matches_scoped(sel, path, filter, budget, scope)
-                }
-            };
-            match self.sheets[e.sheet].rules[e.rule].scope {
-                None => {
-                    if holds(None) {
-                        hits.push((e.sheet, e.rule, sel.specificity, NO_SCOPE, view.rank));
-                    }
-                }
-                // A scoped rule: tried against each scoping root the element is in scope of,
-                // nearest first; the first that matches gives the proximity.
-                Some(local) => {
-                    let Some(g) = view.scopes.global(e.sheet, local) else {
-                        continue;
-                    };
-                    for &r in view.scopes.roots(g, depth).iter().rev() {
-                        if holds(Some(path[r as usize].node)) {
-                            let near = depth as u32 - r;
-                            hits.push((e.sheet, e.rule, sel.specificity, near, view.rank));
-                            break;
-                        }
-                    }
-                }
+                test(v);
             }
         }
     }

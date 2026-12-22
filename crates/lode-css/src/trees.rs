@@ -17,14 +17,13 @@
 //! the *flat tree*, so [`TreeStack`] keeps one path of ancestors per tree next to the one chain
 //! of flat ancestors the walk is in.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use lode_dom::{Document, NodeId};
 
 use crate::cascade::{
-    Entry, Hit, IndexCore, LayerKeys, MAX_INDEXED_SELECTORS, RuleIndex, layer_keys, order_hits,
+    Hit, IndexCore, LayerKeys, MAX_INDEXED_SELECTORS, RuleIndex, layer_keys, order_hits,
 };
 use crate::env::Environment;
 use crate::properties::Declaration;
@@ -116,8 +115,6 @@ pub(crate) struct RuleSets<'a> {
     shadow: Vec<RuleIndex<'a>>,
     of: &'a HashMap<NodeId, usize>,
     kept: Arc<KeptSets>,
-    /// The candidate list of a match, kept to reuse its allocation.
-    cands: RefCell<Vec<Entry>>,
 }
 
 impl std::ops::Deref for RuleSets<'_> {
@@ -230,7 +227,6 @@ impl<'a> RuleSets<'a> {
             shadow: kept.shadow_rules.iter().map(index).collect(),
             of: &list.of,
             kept,
-            cands: RefCell::default(),
         }
     }
 }
@@ -537,9 +533,8 @@ impl<'a> Views<'_, 'a> {
         let Some(el) = self.own.path.last() else {
             return hits;
         };
-        let mut cands = self.sets.cands.borrow_mut();
         let mut add = |v: &View<'_, 'a>, r: &RuleIndex<'a>| {
-            r.matching(el, v, budget, pseudo, starting, &mut cands, &mut hits);
+            r.matching(el, v, budget, pseudo, starting, &mut hits);
         };
         if let ([Some(rules), None], []) = (self.own.rules, &self.others[..]) {
             // An element of the document that no other tree sees.
