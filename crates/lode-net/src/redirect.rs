@@ -208,6 +208,20 @@ impl FinalResponse {
     }
 }
 
+/// Reads the short body of a redirect to its end: its connection can then take the next request,
+/// often the very one that it leads to. A body without a length may go on for as long as the
+/// server works on something, so its connection is given up.
+fn finish(mut response: FetchResponse, deadline: Instant, cancel: &CancelToken) {
+    let short = response
+        .header("content-length")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .is_some_and(|n| n <= limits::MAX_REDIRECT_BODY_BYTES);
+    if short {
+        // How it ends does not matter.
+        let _ = response.read_limited(limits::MAX_REDIRECT_BODY_BYTES, deadline, cancel);
+    }
+}
+
 fn is_redirect_status(status: u16) -> bool {
     matches!(status, 301 | 302 | 303 | 307 | 308)
 }
@@ -320,7 +334,7 @@ pub fn fetch_with_redirects(
             .header("location")
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty());
-        drop(response);
+        finish(response, deadline, &limits.cancel);
         let Some(location) = location else {
             return Err(FetchError::BadRedirect(format!(
                 "status {status} without a Location header"

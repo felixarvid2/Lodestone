@@ -31,6 +31,8 @@ pub const MAX_DECODED_IMAGES_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_REQUEST_BODY_BYTES: usize = 1024 * 1024;
 /// Redirect hops before `TooManyRedirects` (used by the redirect driver, M3.3).
 pub const MAX_REDIRECTS: u32 = 20;
+/// The longest body of a redirect that is read, so that its connection can be used again, bytes.
+pub const MAX_REDIRECT_BODY_BYTES: u64 = 16 * 1024;
 /// Connect timeout for transports that can honour it.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Per-read timeout for transports that can honour it.

@@ -1128,6 +1128,8 @@ documents is not consulted, by design).
   is denied for every initiator), re-runs the full URL policy (bad ports, mixed content upgrade or
   block), asks the embedder hook (which can veto), and recomputes `Referer`. At most 20 hops
   (`TooManyRedirects`, which also ends loops). A missing, empty or unparsable `Location` is an error.
+  The body of a redirect is read, so that its connection can be used again, only when its
+  `Content-Length` is at most 16 KiB.
 - MIME sniffing (`sniff`, WHATWG subset): `X-Content-Type-Options: nosniff` disables sniffing and
   requires `text/css` for stylesheets and a matching `image/*` type for images (both enforced by the loaders since M3.12); `text/plain` is
   never sniffed as HTML; only the first 1445 bytes are examined; only a missing or unknown type
