@@ -5498,10 +5498,18 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   Done: all four features evaluate from the view and document scripting flag (and each frame's
   sandbox), in sheets, `<link media>` and `if()`; tests cover every keyword, the boolean form,
   `not`, unknown values and container conditions; README updated.
-- [ ] (tag: namespace) `@namespace` and namespace prefixes in type and universal selectors
+- [x] (tag: namespace) `@namespace` and namespace prefixes in type and universal selectors
   Parse `@namespace` at the top of a sheet, resolve `ns|E`, `*|E`, `|E` and the universal forms
   with the default namespace, for HTML, SVG, MathML and XML elements; serialization,
   `@supports selector()`, unknown prefixes, caps and robustness tests.
+  Done: `@namespace` (prefix/default, string/`url()`, last declaration wins, only before other
+  rules and after `@import`) resolves `ns|E`, `*|E`, `|E`, `ns|*`, `*|*`, `|*` and the default
+  namespace on unprefixed type/universal and implied universal selectors (not the subject of
+  `:not()`/`:is()`/`:where()`), across HTML, SVG, MathML and inert XML elements (local names,
+  case-sensitive in XML, resolved from `xmlns` under the matcher budget); `@supports selector()`,
+  queries, `@scope`, `:has()` and `:nth-child(of S)` use them; unknown prefixes drop the rule;
+  caps: 256 declarations per sheet, 256-byte prefixes, 4096-byte URIs; tests in
+  `lode-css/tests/namespace.rs`, fuzz cases extended.
 - [ ] (after: namespace) Namespace prefixes in attribute selectors
   `[ns|attr]`, `[*|attr]` and `[|attr]` (Selectors 4 §6.4); the default namespace never applies to
   attributes. Tests for each form on HTML and XML attributes, serialization and malformed names.

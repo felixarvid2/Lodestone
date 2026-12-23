@@ -20,7 +20,7 @@
 
 use crate::parser::{find_semicolon, parse_declarations, skip_block};
 use crate::properties::is_unimplemented_value;
-use crate::selector::parse_selector_list;
+use crate::selector::{Namespaces, parse_selector_list_with};
 use crate::tokenizer::Token;
 
 /// Tokens allowed in one `@supports` prelude; longer preludes drop the whole rule.
@@ -48,12 +48,18 @@ fn trim_ws(mut toks: &[Token]) -> &[Token] {
 /// Evaluates an `@supports` prelude. `Err` carries the diagnostic for a rule that is dropped
 /// (malformed condition or over the caps); `Ok(false)` means the block is skipped.
 pub(crate) fn evaluate_supports(prelude: &[Token]) -> Result<bool, String> {
+    evaluate_supports_with(prelude, &Namespaces::default())
+}
+
+/// [`evaluate_supports`] with the stylesheet's `@namespace` declarations, which
+/// `selector()` resolves prefixes against.
+pub(crate) fn evaluate_supports_with(prelude: &[Token], ns: &Namespaces) -> Result<bool, String> {
     if prelude.len() > MAX_SUPPORTS_PRELUDE_TOKENS {
         return Err(format!(
             "@supports rule dropped: prelude longer than {MAX_SUPPORTS_PRELUDE_TOKENS} tokens"
         ));
     }
-    parse_condition(trim_ws(prelude), 0)
+    parse_condition(trim_ws(prelude), 0, ns)
         .ok_or_else(|| "@supports rule dropped: invalid condition".into())
 }
 
@@ -109,11 +115,11 @@ pub(crate) fn evaluate_if_supports(toks: &[Token]) -> Option<bool> {
             return Some(supports_declaration(t));
         }
     }
-    parse_condition(t, 0)
+    parse_condition(t, 0, &Namespaces::default())
 }
 
 /// `<supports-condition>`; `None` when malformed (including too deep).
-fn parse_condition(toks: &[Token], depth: usize) -> Option<bool> {
+fn parse_condition(toks: &[Token], depth: usize, ns: &Namespaces) -> Option<bool> {
     if depth > MAX_SUPPORTS_DEPTH {
         return None;
     }
@@ -123,10 +129,10 @@ fn parse_condition(toks: &[Token], depth: usize) -> Option<bool> {
             return None;
         }
         let rest = trim_ws(&toks[1..]);
-        let (v, n) = parse_in_parens(rest, depth)?;
+        let (v, n) = parse_in_parens(rest, depth, ns)?;
         return (n == rest.len()).then_some(!v);
     }
-    let (first, mut i) = parse_in_parens(toks, depth)?;
+    let (first, mut i) = parse_in_parens(toks, depth, ns)?;
     let mut acc = first;
     let mut op: Option<String> = None;
     while i < toks.len() {
@@ -142,7 +148,7 @@ fn parse_condition(toks: &[Token], depth: usize) -> Option<bool> {
         if toks.get(i + 1) != Some(&Token::Whitespace) {
             return None;
         }
-        let (v, n) = parse_in_parens(&toks[i + 2..], depth)?;
+        let (v, n) = parse_in_parens(&toks[i + 2..], depth, ns)?;
         acc = if this == "and" { acc && v } else { acc || v };
         op = Some(this);
         i += 2 + n;
@@ -152,7 +158,7 @@ fn parse_condition(toks: &[Token], depth: usize) -> Option<bool> {
 
 /// `<supports-in-parens>` at the start of `toks`: its value and the tokens it consumed.
 /// `None` when `toks` does not start with a block at all.
-fn parse_in_parens(toks: &[Token], depth: usize) -> Option<(bool, usize)> {
+fn parse_in_parens(toks: &[Token], depth: usize, ns: &Namespaces) -> Option<(bool, usize)> {
     let first = toks.first()?;
     if !matches!(first, Token::LParen | Token::Function(_)) {
         return None;
@@ -161,18 +167,22 @@ fn parse_in_parens(toks: &[Token], depth: usize) -> Option<(bool, usize)> {
     // An unclosed block ends at EOF, which closes it implicitly.
     let inner = &toks[1..if closed { end - 1 } else { end }];
     let value = match first {
-        Token::Function(name) if name.eq_ignore_ascii_case("selector") => supports_selector(inner),
+        Token::Function(name) if name.eq_ignore_ascii_case("selector") => {
+            supports_selector(inner, ns)
+        }
         Token::Function(_) => false,
-        _ => paren_value(trim_ws(inner), depth),
+        _ => paren_value(trim_ws(inner), depth, ns),
     };
     Some((value, end))
 }
 
 /// The content of `( ... )`: a nested condition, a declaration, or `<general-enclosed>`.
-fn paren_value(inner: &[Token], depth: usize) -> bool {
+fn paren_value(inner: &[Token], depth: usize, ns: &Namespaces) -> bool {
     match inner.first() {
-        Some(Token::LParen | Token::Function(_)) => parse_condition(inner, depth + 1),
-        Some(Token::Ident(n)) if n.eq_ignore_ascii_case("not") => parse_condition(inner, depth + 1),
+        Some(Token::LParen | Token::Function(_)) => parse_condition(inner, depth + 1, ns),
+        Some(Token::Ident(n)) if n.eq_ignore_ascii_case("not") => {
+            parse_condition(inner, depth + 1, ns)
+        }
         Some(Token::Ident(_)) => Some(supports_declaration(inner)),
         _ => None,
     }
@@ -204,9 +214,9 @@ fn supports_declaration(toks: &[Token]) -> bool {
 }
 
 /// Whether `toks` is exactly one complex selector that the selector parser accepts.
-fn supports_selector(toks: &[Token]) -> bool {
+fn supports_selector(toks: &[Token], ns: &Namespaces) -> bool {
     let toks = trim_ws(toks);
-    !toks.is_empty() && parse_selector_list(toks).is_ok_and(|l| l.len() == 1)
+    !toks.is_empty() && parse_selector_list_with(toks, ns).is_ok_and(|l| l.len() == 1)
 }
 
 /// CSS.supports uses the cascade's condition and declaration parsers.
