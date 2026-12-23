@@ -173,6 +173,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// Whether `b` is a replaced element or a form control with a percentage `width` or
     /// `max-width`: it can be as narrow as its container, so it asks for no width of its own
     /// (CSS Box Sizing 3 §5.2.2).
+    #[inline(never)]
     fn compressible(&self, b: &BoxNode) -> bool {
         let percent = |v: &lode_css::LengthPercentageAuto| {
             matches!(
@@ -187,15 +188,25 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
     /// The outer contributions of `b` to the widths of its container ([`outer`]).
     pub(crate) fn outer_intrinsic(&self, b: &BoxNode) -> Intrinsic {
-        let mut o = outer(&b.style, || self.content_intrinsic(b));
-        // A `width` in pixels counts for nothing either beside a percentage `max-width`.
+        let o = outer(&b.style, || self.content_intrinsic(b));
         if self.compressible(b) {
-            let mut style = (*b.style).clone();
-            style.width = lode_css::LengthPercentageAuto::Auto;
-            style.size_keywords.width = lode_css::SizeKeyword::None;
-            o.min = outer(&style, || Intrinsic::new(0.0, 0.0)).min.min(o.max);
+            return Intrinsic {
+                min: Self::compressed_min(b).min(o.max),
+                ..o
+            };
         }
         o
+    }
+
+    /// The outer min-content contribution of a [`Self::compressible`] box. A `width` in pixels
+    /// counts for nothing either beside a percentage `max-width`. Out of line, as the style it
+    /// makes would be on the stack once per level of nested boxes.
+    #[inline(never)]
+    fn compressed_min(b: &BoxNode) -> f32 {
+        let mut style = (*b.style).clone();
+        style.width = lode_css::LengthPercentageAuto::Auto;
+        style.size_keywords.width = lode_css::SizeKeyword::None;
+        outer(&style, || Intrinsic::new(0.0, 0.0)).min
     }
 
     #[inline(never)]
