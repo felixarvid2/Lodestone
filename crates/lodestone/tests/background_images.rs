@@ -562,3 +562,46 @@ fn cursor_loader_obeys_csp() {
     v.send_input(lodestone::InputEvent::PointerMove { x: 20., y: 20. });
     assert!(v.cursor_image().is_none());
 }
+
+#[test]
+fn a_list_image_has_its_natural_size_above_the_baseline() {
+    let red = solid(6, 8, RED);
+    let blue = solid(12, 16, BLUE);
+    let boxes = |css: &str, want: [u8; 4], scale: f32| {
+        let html = format!(
+            "<!DOCTYPE html><style>body{{margin:0}}ul{{margin:0;padding:0 40px;font:30px sans-serif;\
+             color:#0f0;{css}}}</style><ul><li>&nbsp;</li></ul>"
+        );
+        let (_e, mut v) = scaled_view(120, 60, scale);
+        v.load_html(&html, Url::parse("https://example.test/").unwrap());
+        let f = v.render();
+        let hits: Vec<(u32, u32)> = (0..f.width * f.height)
+            .map(|i| (i % f.width, i / f.width))
+            .filter(|&(x, y)| close(px(&f, x, y), want))
+            .collect();
+        let xs = || hits.iter().map(|h| h.0);
+        let ys = || hits.iter().map(|h| h.1);
+        (
+            xs().min().expect("the image is drawn"),
+            xs().max().unwrap() + 1,
+            ys().max().unwrap() + 1 - ys().min().unwrap(),
+        )
+    };
+    // 7 px beside the content, whatever the size of the font.
+    let one = format!("list-style-image:{red}");
+    assert_eq!(boxes(&one, RED, 1.0), (27, 33, 8));
+    assert_eq!(
+        boxes(&format!("{one};direction:rtl"), RED, 1.0),
+        (87, 93, 8)
+    );
+    // The denser image of a set takes the same place.
+    let set = format!("list-style-image:image-set({red} 1x, {blue} 2x)");
+    assert_eq!(boxes(&set, BLUE, 2.0), (54, 66, 16));
+    assert_eq!(boxes(&format!("{one};zoom:2"), RED, 1.0).2, 16);
+    // An image that does not load leaves the bullet of the font.
+    let missing = "list-style-image:url(data:,)";
+    assert_eq!(
+        boxes(missing, [0, 255, 0, 255], 1.0),
+        boxes("list-style-image:none", [0, 255, 0, 255], 1.0)
+    );
+}

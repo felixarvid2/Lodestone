@@ -1183,7 +1183,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the marker left of the content box; `inside` makes it the first inline of the first line (in the
   first line of the first plain block descendant; before a table, flex container, scroll container
   or atomic box it gets an anonymous line of its own), with bullets as the glyphs U+2022 / U+25E6 /
-  U+25AA instead of shapes. URL image markers use a one-em box; `list-style-image` takes a `url()`
+  U+25AA instead of shapes. An outside image marker has its natural size, 7 px beside the content with its bottom
+  edge on the baseline (a tall one does not make its line taller), an inside one a one-em box; `list-style-image` takes a `url()`
   or an `image-set()` chosen by the device pixel ratio. The markers are the value of the
   implicit `list-item` counter (next item), so `counter-reset: list-item`, `counter-increment:
   list-item`, `counter()` / `counters()` on `list-item` and `ol start` / `reversed` / `li value`
@@ -1362,7 +1363,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   its hypothetical position (where it would be with `clear: none`, after its top margin collapsed
   with the preceding margins); the clearance is above the top margin edge, so the collapsed margins
   stay below it and the top border edge ends at the float's bottom, and the parent's height includes
-  the clearance.
+  the clearance. A float or an empty box before the first content of its parent is placed at the top
+  the parent has once the margins after it have collapsed into the parent's (`margins_after`, which
+  looks at up to 64 boxes); a box that clears such a float always clears it, with a negative clearance
+  when its own margin is larger than the float (CSS 2.1 §9.5.2). Margins that collapse with the top
+  margin of a box with clearance stay inside the parent (§8.3.1).
   Part 1b: the floats of a block formatting context are shared (absolute coordinates, `BlockLayout::floats`)
   by the in-flow blocks nested in it that do not establish one (a box that does, such as
   `overflow` other than `visible`, `flow-root`, an inline-block, flex item, table cell, absolutely

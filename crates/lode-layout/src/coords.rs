@@ -86,7 +86,12 @@ pub(crate) fn shift_own_content(b: &mut LayoutBox, dx: f32, dy: f32, with_marker
 
 fn shift_marker(b: &mut LayoutBox, dx: f32, dy: f32) {
     match &mut b.marker {
-        Some(ListMarker::Bullet { rect, .. }) => shift_rect(rect, dx, dy),
+        Some(ListMarker::Bullet { rect, image, .. }) => {
+            shift_rect(rect, dx, dy);
+            if let Some(image) = image {
+                shift_rect(&mut image.rect, dx, dy);
+            }
+        }
         Some(ListMarker::Text(f)) => shift_fragment(f, dx, dy),
         None => {}
     }

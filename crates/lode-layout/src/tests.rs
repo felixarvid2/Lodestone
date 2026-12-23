@@ -1821,7 +1821,10 @@ mod list_markers {
         let (_, lis) = list(&mut d, body, "ul", &[], ListStyleType::Disc, 1);
         let t = d.layout();
         let li = get(&t, lis[0]);
-        let Some(ListMarker::Bullet { shape, rect, color }) = &li.marker else {
+        let Some(ListMarker::Bullet {
+            shape, rect, color, ..
+        }) = &li.marker
+        else {
             panic!("bullet")
         };
         assert_eq!(*shape, BulletShape::Disc);

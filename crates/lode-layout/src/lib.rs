@@ -116,7 +116,7 @@ use std::collections::HashMap;
 pub use box_gen::MAX_DEPTH;
 pub use coords::{content_origin, placed, placed_border_box};
 pub use emphasis::{EmphasisMarks, MAX_EMPHASIS_MARKS};
-pub use list::{BulletShape, ListMarker};
+pub use list::{BulletShape, ListMarker, MarkerImage};
 pub use repaint::{place_images, repaint_styles};
 pub use replaced::{
     ControlMark, FRAME_HEIGHT, FRAME_WIDTH, ImageEntry, ImageMap, MAX_ALT_CHARS, MAX_DENSITY,
@@ -861,6 +861,8 @@ pub(crate) fn layout_images<T: TextSystem>(
             style_overrides: Default::default(),
             inline_box_budget: std::cell::Cell::new(inline::MAX_INLINE_BOX_FRAGMENTS),
             floats: Default::default(),
+            following: std::cell::Cell::new(None),
+            adjoining: std::cell::Cell::new(0),
             float_relayouts: std::cell::Cell::new(block::MAX_FLOAT_RELAYOUTS),
             flex_budget: std::cell::Cell::new(flex::MAX_FLEX_RELAYOUTS),
             block_layouts: std::cell::Cell::new(0),

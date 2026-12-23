@@ -165,6 +165,10 @@ const MAX_ANCHOR_DOM: usize = 1_024;
 /// docs/SECURITY_MODEL.md).
 pub(crate) const MAX_FLOATS: usize = 128;
 
+/// Most boxes [`BlockLayout::margins_after`] looks at. Past them a float before the first content of
+/// its parent is placed by the margins found so far.
+const MAX_MARGINS_AHEAD: usize = 64;
+
 /// Most times per layout pass a float that follows text is laid out ahead and the text before
 /// it laid out a second time so that the float sits beside the text's last line (see
 /// [`BlockLayout::flow_blocks`]); further floats go below that text. Bounds the repeated work
@@ -635,6 +639,8 @@ impl AbsFlow {
 struct ChildPlace {
     cb: ContainingBlock,
     clearance: f32,
+    /// The box has clearance, which can be negative (see [`clears_before`]).
+    cleared: bool,
     /// The clearance before the box avoided floats.
     clear0: f32,
     hypothetical: f32,
@@ -1154,6 +1160,9 @@ struct Flowed<'b> {
     cursor: f32,
     /// Margins pending after the last in-flow content.
     pending: CollapsedMargin,
+    /// The top margin of a box with clearance is in `pending`, which then stays inside this box
+    /// (CSS 2.1 §8.3.1).
+    pending_cleared: bool,
     has_content: bool,
     baseline: Option<f32>,
     first_baseline: Option<f32>,
@@ -1166,6 +1175,9 @@ struct Flowed<'b> {
     /// that follow may still collapse into the margin above this box, so their static position
     /// is the content top once it is final (see [`BlockLayout::close_block`]).
     early_abs: Vec<usize>,
+    /// The margins below this box that collapse with the ones above it when nothing in it keeps
+    /// them apart (see [`BlockLayout::margins_after`]).
+    following: Option<CollapsedMargin>,
 }
 
 impl<'b> Flowed<'b> {
@@ -1184,12 +1196,23 @@ impl<'b> Flowed<'b> {
             } else {
                 top_set
             },
+            pending_cleared: false,
             has_content: false,
             baseline: None,
             first_baseline: None,
             last_baseline: None,
             next_abs: 0,
             early_abs: Vec::new(),
+            following: None,
+        }
+    }
+
+    /// The margins that end up above the content of this box, before that is known: those met so
+    /// far and those `after` the current child ([`BlockLayout::margins_after`]).
+    fn margins_with(&self, (set, end): (CollapsedMargin, MarginEnd)) -> CollapsedMargin {
+        match self.following {
+            Some(following) if end == MarginEnd::Open => set.join_set(following),
+            _ => set,
         }
     }
 
@@ -1205,12 +1228,13 @@ impl<'b> Flowed<'b> {
         }
     }
 
-    /// Takes the layout of the next in-flow block child, moved down by `clearance`.
+    /// Takes the layout of the next in-flow block child; `cleared`: where its margins start when it
+    /// has clearance.
     fn absorb(
         &mut self,
         r: Box<BlockResult<'b>>,
         child_cb: ContainingBlock,
-        clearance: f32,
+        cleared: Option<f32>,
         inline_relative: Option<&[lode_css::Edges<LengthPercentageAuto>]>,
     ) {
         let r = *r;
@@ -1229,11 +1253,13 @@ impl<'b> Flowed<'b> {
             }
             self.cursor = finite(border_box.y + border_box.height);
             self.has_content = true;
-        } else if clearance > 0.0 {
+            self.pending_cleared = false;
+        } else if let Some(top) = cleared {
             // A collapsed-through box still moves down: the clearance above it is content
-            // of this flow and its bottom edge reaches the float it clears (CSS 2.1 §9.5.2).
-            let border_box = child_box.dimensions.border_box();
-            self.cursor = finite(border_box.y + border_box.height);
+            // of this flow and its bottom edge reaches the float it clears (CSS 2.1 §9.5.2). Its
+            // own margins, all in `margin_out`, collapse with those of the next box.
+            self.cursor = top;
+            self.pending_cleared = true;
             self.has_content = true;
         }
         self.pending = r.margin_out;
@@ -2151,6 +2177,13 @@ pub(crate) struct BlockLayout<'a, T> {
     /// is laid out ([`Self::layout_block`]); the others, in normal flow, share the set of their
     /// parent, so floats reach nested blocks (CSS 2.1 §9.5).
     pub floats: std::cell::RefCell<Floats>,
+    /// Handed from [`Self::place_child`] to [`Self::begin_block`] of an empty box: the margins
+    /// after it (see [`Flowed::following`]).
+    pub following: Cell<Option<CollapsedMargin>>,
+    /// The sides ([`side_bit`]) with a float laid out before the first content of its parent and
+    /// of the boxes it is in up to here, when the next box may clear it: such a float moves with
+    /// the margins that follow, so `clear` always clears it, whatever the margin of its box.
+    pub adjoining: Cell<u8>,
     /// Floats laid out ahead of the text before them that may still be (see
     /// [`MAX_FLOAT_RELAYOUTS`]).
     pub float_relayouts: Cell<usize>,
@@ -2613,6 +2646,35 @@ fn horizontal(
     }
 }
 
+/// The bit of a side in the sets of [`BlockLayout::adjoining`].
+fn side_bit(side: Float, rtl: bool) -> u8 {
+    match float_side(side, rtl) {
+        Float::Left => 1,
+        _ => 2,
+    }
+}
+
+/// The sides `clear` clears, as [`side_bit`]s.
+fn clear_bits(clear: Clear) -> u8 {
+    match clear {
+        Clear::None => 0,
+        Clear::Left => 1,
+        Clear::Right => 2,
+        Clear::Both => 3,
+    }
+}
+
+/// What [`BlockLayout::margins_after`] stopped at.
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum MarginEnd {
+    /// The end of the boxes: the margins after them collapse too.
+    Open,
+    /// Something that keeps the margins apart.
+    Content,
+    /// A box that clears a float that waits for the same margins.
+    Cleared,
+}
+
 /// Whether the in-flow block `child` must not overlap the floats beside it (CSS 2.1 §9.5): it
 /// is a block-level replaced element, or it establishes a block formatting context: by its style
 /// (see [`establishes_bfc`]), or as a flex container, grid container or table.
@@ -2939,6 +3001,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             if let Some(result) = self.layout_in_writing_mode(b, cb, y, incoming) {
                 return result;
             }
+            // The caches do not know the margins after the box, nor which floats wait for them.
+            if self.following.get().is_some() || self.adjoining.get() != 0 {
+                return self.block_pass(b, cb, y, incoming, flow, adjoin);
+            }
             if self.vertical_depth.get() == 0 && !self.overridden(b) {
                 if let Some(leaf) = crate::block_cache::own_frame(self, b) {
                     return self.layout_leaf(b, leaf, cb, y, incoming, adjoin);
@@ -3162,7 +3228,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             self.replaced_height(&self.style_of(b), nat, cb, flow, &mut g);
         }
         let top_set = incoming.join(g.mt);
-        let st = Flowed::new(&g, y, top_set);
+        let mut st = Flowed::new(&g, y, top_set);
+        if g.separated_top {
+            self.adjoining.set(0);
+        }
+        st.following = self
+            .following
+            .take()
+            .filter(|_| !g.separated_top && !g.separated_bottom)
+            .map(|set| set.join(g.mb));
         // A block formatting context has floats of its own (and contains those of its content).
         let outer = g.bfc.then(|| self.floats.take());
         Box::new(BlockState {
@@ -3641,7 +3715,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let child = &boxes[i];
             st.record_abs(b, g, i, finite(st.cursor + st.pending.resolve()));
             if is_float(child) && self.floats.borrow().len() < MAX_FLOATS {
-                self.flow_float_child(child, child_cb, i, &mut ready, st);
+                self.flow_float_child(boxes, i, child_cb, &mut ready, st);
                 continue;
             }
             let trim = (trim_start, g.trim_end && last_flow == Some(i));
@@ -3668,21 +3742,108 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     #[inline(never)]
     fn flow_float_child<'b>(
         &self,
-        child: &'b BoxNode,
-        child_cb: ContainingBlock,
+        boxes: &'b [BoxNode],
         i: usize,
+        child_cb: ContainingBlock,
         ready: &mut Option<(usize, Box<BlockResult<'b>>)>,
         st: &mut Flowed<'b>,
     ) {
+        let child = &boxes[i];
+        // Before the first content of its parent, the parent itself is still to be moved down by
+        // the margins that follow: the float goes to the top it then has.
+        let mut above = st.pending;
+        let mut adjoining = 0;
+        if st.content_y.is_none() {
+            adjoining = self.adjoining.get() | side_bit(child.style.float, child_cb.rtl);
+            let after = self.margins_after(boxes, i + 1, child_cb, &mut { adjoining });
+            above = above.join_set(st.margins_with(after));
+        }
+        let top = finite(st.cursor + above.resolve());
         // A float's margins do not collapse with the preceding ones in flow.
         let mt = resolve_margin(&child.style.margin.top, child_cb.width).unwrap_or(0.0);
-        let hypothetical = finite(st.cursor + st.pending.resolve() + mt);
-        let clearance = self.clearance_at(child, hypothetical);
+        let clearance = self.clearance_at(child, finite(top + mt));
         let early = match ready.take() {
             Some((j, r)) if j == i => Some(r),
             _ => None,
         };
-        self.flow_float(child, child_cb, clearance, early, st);
+        self.flow_float(child, child_cb, finite(top + clearance), early, st);
+        self.adjoining.set(adjoining);
+    }
+
+    /// The margins of `boxes[from..]` that collapse with one above them all, up to the first
+    /// content, border, padding or clearance (CSS 2.1 §8.3.1), and what that was. Looks into
+    /// nested boxes, at [`MAX_MARGINS_AHEAD`] boxes at most; percentages resolve against `cb`.
+    /// `adjoining`: see [`Self::adjoining`]; the sides of the floats met are added to it.
+    #[inline(never)]
+    fn margins_after(
+        &self,
+        boxes: &[BoxNode],
+        from: usize,
+        cb: ContainingBlock,
+        adjoining: &mut u8,
+    ) -> (CollapsedMargin, MarginEnd) {
+        let cbw = cb.width;
+        let mut set = CollapsedMargin::default();
+        let (mut left, mut floats) = (MAX_MARGINS_AHEAD, MAX_FLOATS);
+        // The boxes left to look at and the margin below them: `None` when the bottom of their
+        // parent keeps the margins apart.
+        let mut stack: Vec<(&[BoxNode], Option<f32>)> =
+            vec![(&boxes[from.min(boxes.len())..], None)];
+        while let Some((list, below)) = stack.pop() {
+            let Some((child, rest)) = list.split_first() else {
+                if stack.is_empty() {
+                    return (set, MarginEnd::Open);
+                }
+                let Some(below) = below else { break };
+                set = set.join(below);
+                continue;
+            };
+            stack.push((rest, below));
+            if is_float(child) && floats > 0 {
+                floats -= 1;
+                *adjoining |= side_bit(child.style.float, cb.rtl);
+                continue;
+            }
+            let s = &child.style;
+            if clear_bits(s.clear) & *adjoining != 0 {
+                return (set, MarginEnd::Cleared);
+            }
+            if left == 0 {
+                break;
+            }
+            left -= 1;
+            set = set.join(resolve_margin(&s.margin.top, cbw).unwrap_or(0.0));
+            let item = s.display == Display::ListItem;
+            let plain = (item || matches!(s.display, Display::Block | Display::RunIn))
+                && matches!(
+                    child.kind,
+                    crate::BoxKind::Block | crate::BoxKind::AnonymousBlock
+                )
+                && matches!(child.extra.as_deref(), None | Some(BoxExtra::Marker(..)))
+                && !s.writing_mode.is_vertical()
+                && !establishes_bfc(s);
+            if !plain || s.border_width.top > 0.0 || resolve_lp(&s.padding.top, cbw) > 0.0 {
+                break;
+            }
+            let zero = |v: &LengthPercentageAuto| {
+                matches!(v, LengthPercentageAuto::Auto) || *v == LengthPercentageAuto::Px(0.0)
+            };
+            // An empty list item is as tall as its marker.
+            let open = !item
+                && s.border_width.bottom <= 0.0
+                && resolve_lp(&s.padding.bottom, cbw) <= 0.0
+                && zero(&s.height)
+                && zero(&s.min_height)
+                && s.aspect_ratio.is_none()
+                && !s.size_keywords.any();
+            let below = open.then(|| resolve_margin(&s.margin.bottom, cbw).unwrap_or(0.0));
+            match &child.content {
+                BoxContent::Blocks(children) => stack.push((children, below)),
+                BoxContent::Inline(_) if may_have_line(child) => break,
+                BoxContent::Inline(_) => stack.push((&[], below)),
+            }
+        }
+        (set, MarginEnd::Content)
     }
 
     /// How far `clear` on `child` moves it down from the hypothetical top border edge `edge`.
@@ -3717,15 +3878,55 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // A block that establishes a block formatting context does not overlap the floats
         // beside it (CSS 2.1 §9.5): it is narrowed to the space beside them or moved below.
         let mut cb = child_cb;
-        let avoiding = avoids_floats(child) && !self.floats.borrow().is_empty();
+        let mut avoiding = avoids_floats(child) && !self.floats.borrow().is_empty();
         let clear0 = clearance;
-        if avoiding {
-            (cb, clearance) = self.avoid_floats_at(child, child_cb, hypothetical, clearance);
+        // A float before the first content of the parent would move down with the parent by the
+        // top margin of this box: the box always clears it, and its margin stays out of the
+        // parent's. Its clearance can then be negative.
+        if st.content_y.is_some() {
+            self.adjoining.set(0);
         }
-        if clearance > 0.0 && st.content_y.is_none() {
+        let adjoining = self.adjoining.get();
+        let top = finite(st.cursor + st.pending.resolve());
+        let below = match clear_bits(child.style.clear) & adjoining {
+            0 => 0.0,
+            _ => self.clearance_at(child, top),
+        };
+        let mut cleared = below > 0.0;
+        if cleared {
+            let mut edge = finite(top + below);
+            if avoiding {
+                let more;
+                (cb, more) = self.avoid_floats_at(child, child_cb, edge, 0.0);
+                edge = finite(edge + more);
+                avoiding = false;
+            }
+            clearance = finite(edge - hypothetical);
+        } else {
+            if avoiding {
+                (cb, clearance) = self.avoid_floats_at(child, child_cb, hypothetical, clearance);
+            }
+            cleared = clearance > 0.0;
+        }
+        if cleared && st.content_y.is_none() {
             // The clearance is inside this flow: the content starts above it (the parent's own
             // top margins resolve there), not at the moved child.
             st.content_y = Some(finite(st.cursor + st.pending.resolve()));
+        }
+        if st.content_y.is_none() && !is_float(child) && !cleared {
+            let own = std::slice::from_ref(child);
+            let mut sides = adjoining;
+            match self.margins_after(own, 0, child_cb, &mut sides).1 {
+                // An empty box above the first content moves down with its parent.
+                MarginEnd::Open => {
+                    let after = self.margins_after(boxes, i + 1, child_cb, &mut sides);
+                    self.following.set(Some(st.margins_with(after)));
+                }
+                MarginEnd::Content => self.adjoining.set(0),
+                MarginEnd::Cleared => {}
+            }
+        } else {
+            self.adjoining.set(0);
         }
         cb.trim_start = trim.0 && may_have_line(child);
         cb.trim_end = trim.1;
@@ -3734,16 +3935,16 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // Whether the box's start/end margin would collapse with its parent's if the parent's
         // sizing properties were initial (CSS Box Sizing 4 §4.2).
         let adjoin = Adjoin {
-            top: i == 0 && clearance == 0.0 && !g.bfc && g.pt == 0.0 && g.bt == 0.0,
+            top: i == 0 && !cleared && !g.bfc && g.pt == 0.0 && g.bt == 0.0,
             bottom: !g.bfc
                 && g.pb == 0.0
                 && g.bb == 0.0
                 && !boxes[i + 1..].iter().any(|c| !is_float(c)),
         };
-        // Positive clearance separates the preceding margins from this box (CSS 2.1 §8.3.1).
+        // Clearance separates the preceding margins from this box (CSS 2.1 §8.3.1).
         // Keep its hypothetical border edge, but consume the preceding set here. Otherwise a
         // zero-height clearing block passes those margins on a second time to the following box.
-        let incoming = if clearance > 0.0 && !avoiding {
+        let incoming = if cleared && !avoiding {
             y = finite(hypothetical + clearance - mt);
             CollapsedMargin::default()
         } else {
@@ -3752,6 +3953,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         ChildPlace {
             cb,
             clearance,
+            cleared,
             clear0,
             hypothetical,
             avoiding,
@@ -3811,13 +4013,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         st.absorb(
             r,
             child_cb,
-            place.clearance,
+            (place.cleared || place.clearance > 0.0).then_some(place.y),
             child.inline_relative.as_deref(),
         );
         has_line
     }
 
-    /// Places the float `child` of [`Self::flow_blocks_range`] (laid out now, or `early` when it
+    /// Places the float `child` of [`Self::flow_blocks_range`] at the flow position `y` (laid out now, or `early` when it
     /// was laid out ahead of its turn beside the preceding text). A separate function so that its
     /// `BlockResult` does not enlarge the frame of the recursive block flow: that frame is on the
     /// stack once per nesting level (up to [`crate::MAX_DEPTH`]).
@@ -3826,16 +4028,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         &self,
         child: &'b BoxNode,
         child_cb: ContainingBlock,
-        clearance: f32,
+        y: f32,
         early: Option<Box<BlockResult<'b>>>,
         st: &mut Flowed<'b>,
     ) {
         let r = match early {
             Some(r) => *r,
-            None => {
-                let y = finite(st.cursor + st.pending.resolve() + clearance);
-                self.layout_float(child, child_cb, y)
-            }
+            None => self.layout_float(child, child_cb, y),
         };
         st.abs.extend(r.abs);
         // Floats paint in tree order with the in-flow content (see `lode-paint`).
@@ -4219,7 +4418,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     );
                     st.abs.extend(rest);
                 }
-                None => st.abs.push(pending),
+                None => {
+                    if st.content_y.is_none() {
+                        st.early_abs.push(st.abs.len());
+                    }
+                    st.abs.push(pending);
+                }
             }
         }
     }
@@ -4294,7 +4498,18 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         if !st.has_content && !g.separated_top && !g.separated_bottom && zero_height {
             // Collapses through: top and bottom margins (and those of the empty
             // children) all adjoin.
-            let border_y = finite(y + top_set.resolve());
+            let border_y = match st.following {
+                Some(set) => {
+                    let top = finite(y + st.pending.join_set(set).resolve());
+                    for &i in &st.early_abs {
+                        if let Some(a) = st.abs.get_mut(i) {
+                            a.y = top;
+                        }
+                    }
+                    top
+                }
+                None => finite(y + top_set.resolve()),
+            };
             let dims = dimensions(g, border_y, 0.0);
             let margin_out = st.pending.join(g.mb);
             return self.finish(b, dims, st, (margin_out, true));
@@ -4329,7 +4544,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 ratio_grown_height(g, hgt, cursor + pending.resolve() - content_y),
                 CollapsedMargin::new(g.mb),
             ),
-            None if !g.separated_bottom && g.clamp_h(cursor - content_y) == cursor - content_y => {
+            None if !g.separated_bottom
+                && !st.pending_cleared
+                && g.clamp_h(cursor - content_y) == cursor - content_y =>
+            {
                 // The last child's bottom margin collapses with ours.
                 (
                     cursor - content_y,
