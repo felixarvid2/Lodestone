@@ -880,6 +880,11 @@ impl PageImages {
                     .is_some_and(|i| Arc::ptr_eq(i, loaded))
             })
             .map(|i| {
+                if i.is_drawing() {
+                    let n = i.natural_size().scaled(1.0 / c.density);
+                    let (w, h) = n.concrete(None, None, (300.0, 150.0));
+                    return (w.round() as u32, h.round() as u32);
+                }
                 let scale = |v: u32| (v as f32 / c.density) as u32;
                 (scale(i.width()), scale(i.height()))
             })

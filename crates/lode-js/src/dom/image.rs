@@ -47,7 +47,13 @@ impl crate::JsContext {
 }
 pub(super) static IMAGES: super::lazy::Binding = super::lazy::Binding {
     source: include_str!("image.js"),
-    hooks: &[status, gate, super::custom::name, super::geometry::metrics],
+    hooks: &[
+        status,
+        gate,
+        super::custom::name,
+        super::geometry::metrics,
+        super::geometry::fragments,
+    ],
 };
 
 pub(super) static PLAYBACK: super::lazy::Binding = super::lazy::Binding {

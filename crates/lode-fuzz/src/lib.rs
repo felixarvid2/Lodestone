@@ -1342,6 +1342,17 @@ pub fn fuzz_svg(data: &[u8]) {
         for p in img.rgba().chunks_exact(4) {
             assert!(p[..3].iter().all(|c| *c <= p[3]));
         }
+        let natural = img.natural_size();
+        for area in [(300.0, 150.0), (7.5, 90.0)] {
+            let size = natural.concrete(None, None, area);
+            assert!(size.0.is_finite() && size.1.is_finite(), "{natural:?}");
+            for size in [size, natural.cover(area), natural.contain(area)] {
+                if let Some(drawn) = img.drawn_at(size, (size.0.min(64.0), size.1.min(64.0))) {
+                    let n = u64::from(drawn.width()) * u64::from(drawn.height());
+                    assert_eq!(drawn.rgba().len() as u64, n * 4);
+                }
+            }
+        }
     }
 }
 

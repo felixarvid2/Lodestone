@@ -357,6 +357,8 @@ mod starting_style;
 mod sticky;
 #[path = "stylesheets.rs"]
 mod stylesheets;
+#[path = "svg_images.rs"]
+mod svg_images;
 #[path = "system_fonts.rs"]
 mod system_fonts;
 #[path = "tab_size.rs"]

@@ -3170,6 +3170,13 @@ Next, in order (the milestone each item serves in brackets):
 5. The remaining phase 6 gaps: clipboard and download handling in the shell.
 6. Ferrite integration (phase 8, D14) as an opt-in engine, once approved (M6).
 
+### Web platform part 25
+
+- SVG files used as images are sharp at every size: `<img>`, backgrounds, masks, border images and
+  generated content draw the file for the device pixels it covers. A file without a width and
+  height is sized by its box (CSS Images 3 §4.3), and one with a DOCTYPE is read.
+- `width` and `height` of an `<img>` are the size it is shown at.
+
 ### Web platform part 24
 
 - Inline `<svg>` is painted with the computed styles of its elements: 16 SVG properties (`fill`,
