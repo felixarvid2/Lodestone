@@ -279,7 +279,7 @@ fn invalid_options_and_blocked_urls_never_reach_the_fetcher() {
             })()
         "#,
         );
-        assert_eq!(result, ["14 true"]);
+        assert_eq!(result, ["15 true"]);
         assert_eq!(mock.calls().len(), 1);
     });
 }
