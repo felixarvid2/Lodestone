@@ -34,7 +34,8 @@ fn this_target(this: &JsValue) -> JsResult<(NodeId, Rc<Shared>)> {
 fn html(this: &JsValue, outer: bool) -> JsResult<JsValue> {
     let (id, shared) = this_target(this)?;
     let result = read(&shared, id, |d| {
-        serialize::serialize(d, id, outer, shared.scripting())
+        let xml = shared.xml.get().is_some();
+        serialize::write_tree(d, id, outer, shared.scripting(), xml, &|_| false)
     })?
     .map_err(|_| shared.exc("QuotaExceededError", "the serialized HTML is too large"))?;
     Ok(JsString::from(result.as_str()).into())
