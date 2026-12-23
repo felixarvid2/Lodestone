@@ -32,7 +32,7 @@ mod inline_style;
 mod rule_text;
 pub use inline_style::InlineStyle;
 pub use known_sheets::{KnownSheets, ParsedSheet, SheetContext};
-pub use rule_text::{RuleText, page_parts, split_rule_text};
+pub use rule_text::{RuleText, page_parts, scope_parts, split_rule_text};
 mod attr;
 mod container;
 mod content;

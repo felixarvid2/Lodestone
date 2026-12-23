@@ -10,7 +10,7 @@
 // arrays, the adoptedStyleSheets target, a rule's inner style declaration)
 // reach only built-ins from `P`: state records and internal arrays have no
 // prototype, and no method is called on them (see JS_BINDINGS.md).
-(function (P, share, split, adopt, linkText, setLinkText, pageParts,property,ownerKind,keyText,adoptShadow,sheetText,importFields) {
+(function (P, share, split, adopt, linkText, setLinkText, pageParts,property,ownerKind,keyText,adoptShadow,sheetText,importFields,scopeParts) {
     "use strict";
     const sheetsByObject=new P.WeakMap(),rulesByObject=new P.WeakMap();
     const mediaByObject=new P.WeakMap(),ruleLists=new P.WeakMap(),sheetLists=new P.WeakMap();
@@ -301,6 +301,10 @@
         get containerQuery(){return this.conditionText.slice(this.containerName.length).trim()}
     }
     class CSSStartingStyleRule extends CSSGroupingRule{}
+    class CSSScopeRule extends CSSGroupingRule{
+        get start(){return state(this,CSSScopeRule).scope[0]}
+        get end(){return state(this,CSSScopeRule).scope[1]}
+    }
     class CSSPageRule extends CSSGroupingRule{
         get selectorText(){return state(this,CSSPageRule).head.slice(5).trim()}
         set selectorText(v){
@@ -317,14 +321,14 @@
         get inherits(){return state(this,CSSPropertyRule).descriptors[2]}
         get initialValue(){return state(this,CSSPropertyRule).descriptors[3]}
     }
-    const groupings=[CSSGroupingRule,CSSMediaRule,CSSSupportsRule,CSSLayerBlockRule,CSSContainerRule,CSSPageRule,CSSStartingStyleRule];
+    const groupings=[CSSGroupingRule,CSSMediaRule,CSSSupportsRule,CSSLayerBlockRule,CSSContainerRule,CSSPageRule,CSSStartingStyleRule,CSSScopeRule];
     const grouping=Class=>{for(let i=0;i<groupings.length;i++)if(groupings[i]===Class)return true;return false;};
     const classes=new P.Map();
     P.mapSet(classes,"supports",[CSSSupportsRule,12]);P.mapSet(classes,"container",[CSSContainerRule,0]);
     P.mapSet(classes,"layer",[CSSLayerBlockRule,0]);P.mapSet(classes,"page",[CSSPageRule,6]);
     P.mapSet(classes,"",[CSSStyleRule,1]);P.mapSet(classes,"media",[CSSMediaRule,4]);
     P.mapSet(classes,"import",[CSSImportRule,3]);P.mapSet(classes,"font-face",[CSSFontFaceRule,5]);
-    P.mapSet(classes,"property",[CSSPropertyRule,0]);P.mapSet(classes,"starting-style",[CSSStartingStyleRule,0]);P.mapSet(classes,"keyframes",[CSSKeyframesRule,7]);
+    P.mapSet(classes,"property",[CSSPropertyRule,0]);P.mapSet(classes,"starting-style",[CSSStartingStyleRule,0]);P.mapSet(classes,"scope",[CSSScopeRule,0]);P.mapSet(classes,"keyframes",[CSSKeyframesRule,7]);
     function parse(css,s,parent,depth,strict){
         if(depth>16)fail("QuotaExceededError");
         const parts=split(cap(css)),out=array();
@@ -355,6 +359,12 @@
             if(Class===CSSPropertyRule){
                 info.descriptors=body===null?null:property(P.trim(P.cut(head,9)),body,false);
                 if(!info.descriptors){if(strict)fail("SyntaxError");continue}
+            }
+            if(Class===CSSScopeRule){
+                let nested=false;
+                for(let p=parent;p!==null;p=state(p).parent)if(state(p).kind===CSSScopeRule){nested=true;break;}
+                info.scope=body===null?null:scopeParts(P.trim(P.cut(head,6)),nested);
+                if(!info.scope){if(strict)fail("SyntaxError");continue}
             }
             const rule=make(Class,info);
             // Not `instanceof`: a page may give the exposed classes a `Symbol.hasInstance`.
@@ -434,7 +444,7 @@
             try{change(s);}catch(e){s.rules=old;throw e;}
         }
     }
-    const exposed=[CSSGroupingRule,CSSSupportsRule,CSSLayerBlockRule,CSSLayerStatementRule,CSSContainerRule,CSSPageRule,CSSPropertyRule,CSSStartingStyleRule,
+    const exposed=[CSSGroupingRule,CSSSupportsRule,CSSLayerBlockRule,CSSLayerStatementRule,CSSContainerRule,CSSPageRule,CSSPropertyRule,CSSStartingStyleRule,CSSScopeRule,
                     CSSRule,CSSRuleList,StyleSheetList,CSSStyleSheet,CSSStyleRule,CSSMediaRule,
                     CSSImportRule,CSSFontFaceRule,CSSKeyframesRule,CSSKeyframeRule,MediaList];
     for(let i=0;i<exposed.length;i++)expose(exposed[i].name,exposed[i]);

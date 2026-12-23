@@ -1989,7 +1989,7 @@ pub(crate) fn parse_rules(
 /// contain a pseudo-element. The scope-end is always relative to the scoping root; the
 /// scope-start is when `nested` (the `@scope` sits in another one).
 #[allow(clippy::type_complexity)]
-fn parse_scope_prelude(
+pub(crate) fn parse_scope_prelude(
     prelude: &[Token],
     nested: bool,
     ns: &Namespaces,

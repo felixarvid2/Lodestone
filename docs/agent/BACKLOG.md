@@ -5553,9 +5553,15 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   `i32` bounds, and an animated `math-depth` recomputes `font-size: math` in the cascade; tests
   cover the midpoint, mismatched values, large values, every specified form and rescaled font
   sizes.
-- [ ] `CSSScopeRule` in CSSOM
+- [x] `CSSScopeRule` in CSSOM
   Expose kept `@scope` blocks with `start`, `end`, `cssRules` and `cssText`; tests for parsing,
   script readback, rule insertion limits and malformed preludes.
+  Done: `sheets.js` exposes `CSSScopeRule` (a `CSSGroupingRule`) with `start`, `end`, `cssRules`
+  and `cssText`; `lode-css::scope_parts` splits and validates the prelude (nested starts are
+  relative), so malformed preludes are dropped when parsing and throw `SyntaxError` from
+  `insertRule`; tests cover parsing, nested and prelude-less forms, script readback, the
+  1024-rule and 16-level insertion limits and malformed preludes in `lode-css`, `lode-js` and
+  `lodestone`.
 - [ ] `contain` property
   `none | strict | content | [ size || inline-size || layout || style || paint ]` (CSS
   Containment 2): parse, cascade and serialize; `layout` and `paint` make a formatting context and

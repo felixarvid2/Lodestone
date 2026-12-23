@@ -227,6 +227,59 @@ ok(p.cssRules.length===1&&p.cssText.includes("margin:2px"));
     );
 }
 #[test]
+fn scope_rule_and_its_limits() {
+    check(
+        r#"
+const s=new CSSStyleSheet();
+s.replaceSync('@scope (.card) to (.slot) { p { color: red } @scope (> .inner) to (:scope > .stop) { b { color: blue } } } @scope { :scope { color: green } } @scope to (.end) { i {} }');
+const [a,b,c,d]=s.cssRules;
+ok(a instanceof CSSScopeRule&&a instanceof CSSGroupingRule&&a.start==='.card'&&a.end==='.slot','start and end');
+ok(a.cssRules.length===2&&a.cssRules[0].selectorText==='p'&&a.cssRules[1] instanceof CSSScopeRule,'children');
+ok(a.cssRules[1].start==='> .inner'&&a.cssRules[1].end===':scope > .stop'&&a.cssRules[1].cssRules[0].selectorText==='b','nested');
+ok(b.start===null&&b.end===null&&b.cssRules[0].selectorText===':scope','prelude-less');
+ok(c.start===null&&c.end==='.end'&&c.cssRules.length===1,'limit only');
+ok(a.cssText.startsWith('@scope (.card) to (.slot) {')&&a.cssText.includes('@scope (> .inner) to (:scope > .stop)'),a.cssText);
+ok(b.cssText.startsWith('@scope {')&&c.cssText.startsWith('@scope to (.end) {'),'serialize');
+const bad=new CSSStyleSheet();
+bad.replaceSync('@scope () { p {} } @scope (.a) to { b {} } @scope (.a) to (.b) extra { c {} } @scope (.a::before) { d {} } @scope (.a); p { color: green }');
+ok(bad.cssRules.length===1&&bad.cssRules[0] instanceof CSSStyleRule,'malformed dropped');
+for(const css of ['@scope () {}','@scope (.a) to {}','@scope (.a) (.b) {}','@scope (.a::before) {}','@scope (.a);','@scope (.a) to (.b) x {}'])
+    throws('SyntaxError',()=>bad.insertRule(css,0));
+ok(bad.cssRules.length===1,'refused insertions change nothing');
+const top=new CSSStyleSheet();
+throws('SyntaxError',()=>top.insertRule('@scope (> .a) {}',0));
+const nested=new CSSStyleSheet();
+nested.replaceSync('@scope { @scope (> .a) { p {} } }');
+ok(nested.cssRules[0].cssRules[0].start==='> .a','relative nested start');
+const via=new CSSStyleSheet();
+via.replaceSync('@scope (.a) { @media screen { @scope (> .b) { p {} } } }');
+ok(via.cssRules[0].cssRules[0] instanceof CSSMediaRule&&via.cssRules[0].cssRules[0].cssRules[0].start==='> .b','relative through media');
+throws('IndexSizeError',()=>a.insertRule('.y {}',3));
+throws('IndexSizeError',()=>a.deleteRule(2));
+ok(a.insertRule('.x { color: lime }',1)===1&&a.cssRules[1].selectorText==='.x'&&a.cssRules.length===3,'insert');
+a.deleteRule(1);
+ok(a.cssRules.length===2&&a.cssRules[0].selectorText==='p','delete');
+const lim=new CSSStyleSheet();
+lim.replaceSync('@scope { '+'a{width:1px}'.repeat(1023)+' }');
+const sc=lim.cssRules[0];
+ok(sc.cssRules.length===1023,'1023 rules');
+ok(sc.insertRule('b{width:2px}',1023)===1023&&sc.cssRules.length===1024,'1024 rules');
+throws('QuotaExceededError',()=>sc.insertRule('c{width:3px}',1024));
+sc.deleteRule(1023);
+ok(sc.cssRules.length===1023&&sc.insertRule('c{width:3px}',1023)===1023,'recover');
+let css='';
+for(let i=0;i<16;i++)css+='@scope {';
+for(let i=0;i<16;i++)css+='}';
+const deep=new CSSStyleSheet();
+deep.replaceSync(css);
+let at=deep.cssRules[0];
+for(let i=1;i<16;i++)at=at.cssRules[0];
+ok(at instanceof CSSScopeRule,'16 nested scopes');
+throws('QuotaExceededError',()=>at.insertRule('@scope {}',0));
+"#,
+    );
+}
+#[test]
 fn web37_supported_locales_options() {
     check(
         r###"
