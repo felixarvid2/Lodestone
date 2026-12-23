@@ -15,7 +15,8 @@ use std::hash::{BuildHasherDefault, Hasher};
 use lode_dom::{Document, ElementData, NodeId};
 
 use crate::selector::{
-    Combinator, Compound, Feature, Logical, Nth, Part, Pos, Pseudo, feature_hash,
+    Combinator, Compound, Feature, Logical, Nth, Part, Pos, Pseudo, element_local_name,
+    feature_hash,
 };
 
 /// For keys that are hashes already ([`feature_hash`]).
@@ -194,7 +195,7 @@ fn add_names(c: &Compound, names: &mut HashSet32) -> bool {
 
 fn names_of(data: &ElementData, names: &mut Vec<u32>) {
     names.clear();
-    names.push(feature_hash(Feature::Tag, &data.name));
+    names.push(feature_hash(Feature::Tag, element_local_name(data)));
     names.extend(data.id().map(|id| feature_hash(Feature::Id, id)));
     names.extend(data.classes().map(|c| feature_hash(Feature::Class, c)));
     names.extend(

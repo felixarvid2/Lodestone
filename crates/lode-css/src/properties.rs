@@ -253,6 +253,7 @@ pub(crate) enum Prop {
     TransformStyle,
     AspectRatio,
     ClipPath,
+    Clip,
     ShapeOutside,
     ShapeMargin,
     TextUnderlineOffset,
@@ -579,6 +580,7 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::TransformStyle,
     Prop::AspectRatio,
     Prop::ClipPath,
+    Prop::Clip,
     Prop::ShapeOutside,
     Prop::ShapeMargin,
     Prop::TextUnderlineOffset,
@@ -1341,6 +1343,8 @@ pub(crate) enum Value {
     MaskPos(Vec<SpecPoint>),
     /// `clip-path`: `None` for `none`.
     ClipPath(Option<SpecClipPath>),
+    /// `clip`: the sides of `rect()`.
+    Clip(Option<Box<[Option<Lp>; 4]>>),
     /// `shape-outside`: `None` for `none`.
     ShapeOutside(Option<Box<SpecShapeOutside>>),
     /// `mix-blend-mode`.
@@ -2705,6 +2709,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "filter" => vec![Prop::Filter],
         "backdrop-filter" => vec![Prop::BackdropFilter],
         "clip-path" => vec![Prop::ClipPath],
+        "clip" => vec![Prop::Clip],
         "shape-outside" => vec![Prop::ShapeOutside],
         "shape-margin" => vec![Prop::ShapeMargin],
         "mask-image" => vec![Prop::MaskImage],
@@ -3859,14 +3864,19 @@ fn parse_breadth(toks: &[Token], flexible: bool) -> Option<SpecBreadth> {
 /// One `<track-size>`: a breadth or `minmax(<inflexible-breadth>, <track-breadth>)`.
 /// A fit-content() track can stand alone or be repeated but cannot be a minmax() argument.
 fn parse_track_size(toks: &[Token]) -> Option<SpecTrack> {
-    if let Some(Token::Function(name)) = toks.first() {
-        if name.eq_ignore_ascii_case("fit-content") && toks.last() == Some(&Token::RParen) {
-            return Some(SpecTrack {
-                min: SpecBreadth::Auto,
-                max: SpecBreadth::FitContent(parse_lp(&toks[1..toks.len() - 1], false)?),
-            });
-        }
-        if !name.eq_ignore_ascii_case("minmax") || toks.last() != Some(&Token::RParen) {
+    if let Some(Token::Function(name)) = toks.first()
+        && name.eq_ignore_ascii_case("fit-content")
+        && toks.last() == Some(&Token::RParen)
+    {
+        return Some(SpecTrack {
+            min: SpecBreadth::Auto,
+            max: SpecBreadth::FitContent(parse_lp(&toks[1..toks.len() - 1], false)?),
+        });
+    }
+    if let Some(Token::Function(name)) = toks.first()
+        && name.eq_ignore_ascii_case("minmax")
+    {
+        if toks.last() != Some(&Token::RParen) {
             return None;
         }
         let args = split_commas(&toks[1..toks.len() - 1]);
@@ -4733,6 +4743,34 @@ fn parse_flex(toks: &[Token]) -> Option<(f32, f32, Value)> {
     ))
 }
 
+/// `clip: auto | rect(<top>, <right>, <bottom>, <left>)` (Masking 1 §8.1): each side is a length
+/// from the top or left border edge, or `auto` (`None`). The commas may be left out.
+fn parse_clip(toks: &[Token]) -> Option<Option<Box<[Option<Lp>; 4]>>> {
+    if let [t] = toks {
+        return (kw(t).as_deref() == Some("auto")).then_some(None);
+    }
+    let [Token::Function(name), inner @ .., Token::RParen] = toks else {
+        return None;
+    };
+    if !name.eq_ignore_ascii_case("rect") {
+        return None;
+    }
+    let sides = split_commas(inner);
+    let sides = match sides.len() {
+        4 => sides,
+        1 => components(inner)?,
+        _ => return None,
+    };
+    let sides: Vec<Option<Lp>> = sides
+        .into_iter()
+        .map(|side| match side {
+            [t] if kw(t).as_deref() == Some("auto") => Some(None),
+            side => crate::values::parse_length_only(side, true).map(Some),
+        })
+        .collect::<Option<_>>()?;
+    Some(Some(Box::new(sides.try_into().ok()?)))
+}
+
 fn parse_max(toks: &[Token]) -> Option<Lpa> {
     if let [Token::Ident(i)] = toks {
         return i.eq_ignore_ascii_case("none").then_some(Lpa::Auto);
@@ -5409,12 +5447,12 @@ fn parse_specified(
             spec(
                 out,
                 Prop::BackgroundPositionX,
-                Value::BgPosAxis(v.iter().map(|p| p.x).collect()),
+                Value::BgPosAxis(v.iter().map(|p| p.x.clone()).collect()),
             );
             spec(
                 out,
                 Prop::BackgroundPositionY,
-                Value::BgPosAxis(v.iter().map(|p| p.y).collect()),
+                Value::BgPosAxis(v.iter().map(|p| p.y.clone()).collect()),
             );
         }
         "background" => {
@@ -5429,7 +5467,7 @@ fn parse_specified(
             spec(
                 out,
                 Prop::BackgroundSize,
-                Value::BgSize(l.iter().map(|x| x.size).collect()),
+                Value::BgSize(l.iter().map(|x| x.size.clone()).collect()),
             );
             spec(
                 out,
@@ -5460,12 +5498,12 @@ fn parse_specified(
             spec(
                 out,
                 Prop::BackgroundPositionX,
-                Value::BgPosAxis(l.iter().map(|x| x.position.x).collect()),
+                Value::BgPosAxis(l.iter().map(|x| x.position.x.clone()).collect()),
             );
             spec(
                 out,
                 Prop::BackgroundPositionY,
-                Value::BgPosAxis(l.iter().map(|x| x.position.y).collect()),
+                Value::BgPosAxis(l.iter().map(|x| x.position.y.clone()).collect()),
             );
         }
         "margin" => {
@@ -6745,12 +6783,12 @@ fn parse_specified(
             spec(
                 out,
                 Prop::MaskPosition,
-                Value::MaskPos(l.iter().map(|x| x.position).collect()),
+                Value::MaskPos(l.iter().map(|x| x.position.clone()).collect()),
             );
             spec(
                 out,
                 Prop::MaskSize,
-                Value::BgSize(l.iter().map(|x| x.size).collect()),
+                Value::BgSize(l.iter().map(|x| x.size.clone()).collect()),
             );
             spec(
                 out,
@@ -6772,6 +6810,7 @@ fn parse_specified(
                 out.push((p, DeclValue::Initial));
             }
         }
+        "clip" => spec(out, Prop::Clip, Value::Clip(parse_clip(toks)?)),
         "clip-path" => spec(out, Prop::ClipPath, Value::ClipPath(parse_clip_path(toks)?)),
         "shape-outside" => spec(
             out,

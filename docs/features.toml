@@ -55,6 +55,7 @@ name = "CSS selectors"
 [[category.feature]]
 name = "Type, universal, `#id`, `.class`"
 status = "supported"
+note = "`@namespace` (`[<ident>]? <string> | url(...)`, last declaration wins, only after `@import` and before other rules); `ns|E`, `*|E`, `|E`, `ns|*`, `*|*`, `|*` and the default namespace on unprefixed type/universal and implied universal selectors (not the subject compound of `:not()`/`:is()`/`:where()`), for HTML, SVG, MathML and inert XML elements; XML names match case-sensitively and resolve `xmlns` under the matcher budget; `@supports selector()`, queries, `@scope`, `:has()` and `:nth-child(of S)`; unknown prefixes drop the rule; caps: 256 declarations per sheet, 256-byte prefixes, 4096-byte URIs; no namespace prefixes on attribute selectors"
 demo = "selectors"
 
 [[category.feature]]
@@ -167,7 +168,7 @@ demo = "queries"
 [[category.feature]]
 name = "`calc()`, `min()`, `max()`, `clamp()`"
 status = "supported"
-note = "Lengths, percentages and numbers in sizes, margins, padding, borders, font-size, line-height, radius; also round(), mod(), rem(), abs(), sign() and the constants e, pi, infinity, NaN (no nesting of non-linear terms in lengths); scalar pow(), sqrt(), exp(), log(), hypot(), trigonometry and inverse functions, with typed angles in transforms. Dimensional hypot() and atan2() need matching units. Property grammars still determine where calculations are accepted; a percentage that cancels (`10% - 10%`) still counts as a percentage (auto against an indefinite basis); calc() of lengths in media-query width/height features (negative clamps to 0) and in gradient/background `<position>` values (at most two units besides the percentage; including three- and four-component edge offsets and single-axis background positions)"
+note = "Lengths, percentages and numbers in sizes, margins, padding, borders, font-size, line-height, radius; also round(), mod(), rem(), abs(), sign() and the constants e, pi, infinity, NaN (they nest and add in lengths, at most 128 parts in one value; round(), mod(), rem(), abs() and hypot() take no such functions of percentages as arguments); scalar pow(), sqrt(), exp(), log(), hypot(), trigonometry and inverse functions, with typed angles in transforms. Dimensional hypot() and atan2() need matching units. Property grammars still determine where calculations are accepted; a percentage that cancels (`10% - 10%`) still counts as a percentage (auto against an indefinite basis); calc() of lengths in media-query width/height features (negative clamps to 0) and in gradient/background `<position>` values (at most two units besides the percentage; including three- and four-component edge offsets and single-axis background positions)"
 demo = "boxmodel"
 
 [[category.feature]]
@@ -500,7 +501,7 @@ note = "`math-depth: auto-add | add(<integer>) | <integer>` (inherited, initial 
 [[category.feature]]
 name = "`math-style` and the MathML script-depth UA rules"
 status = "partial"
-note = "`math-style: normal | compact` (inherited, initial `normal`) parses, cascades, serializes and answers `@supports` / `getComputedStyle`; `math-depth: auto-add` adds one when the inherited `math-style` is `compact`. The UA sheet sets `math-style: compact`, `math-depth: 0` and `font-size: inherit` on `math`, `font-size: math` on its descendants, `math-depth: add(1)` and `math-style: compact` on the non-first children of `msub`, `msup`, `msubsup`, `mmultiscripts`, `munder`, `mover` and `munderover`, `math-depth: auto-add` and `math-style: compact` on `mfrac` children and `math-depth: add(2)` and `math-style: compact` on the `mroot` index; the rules are scoped to `math` descendants because selectors have no namespaces (HTML descendants inside MathML integration points are matched too). Not supported: MathML layout (`display: block math` / `inline math` and raised superscripts), `math-shift`, `text-transform: math-auto`, `font-family: math`, transitions and the OpenType MATH table constants"
+note = "`math-style: normal | compact` (inherited, initial `normal`) parses, cascades, serializes and answers `@supports` / `getComputedStyle`; `math-depth: auto-add` adds one when the inherited `math-style` is `compact`. The UA sheet sets `math-style: compact`, `math-depth: 0` and `font-size: inherit` on `math`, `font-size: math` on its descendants, `math-depth: add(1)` and `math-style: compact` on the non-first children of `msub`, `msup`, `msubsup`, `mmultiscripts`, `munder`, `mover` and `munderover`, `math-depth: auto-add` and `math-style: compact` on `mfrac` children and `math-depth: add(2)` and `math-style: compact` on the `mroot` index; the rules are scoped to `math` descendants by element name (HTML descendants inside MathML integration points are matched too). Not supported: MathML layout (`display: block math` / `inline math` and raised superscripts), `math-shift`, `text-transform: math-auto`, `font-family: math`, transitions and the OpenType MATH table constants"
 
 [[category.feature]]
 name = "Synthesized bold (serif and monospace) and `font-synthesis`"
@@ -760,6 +761,11 @@ note = "blur, brightness, contrast, grayscale, hue-rotate, invert, opacity, satu
 name = "`backdrop-filter` (filter functions)"
 status = "supported"
 note = "blur, drop-shadow and the colour functions (grayscale, brightness, contrast, invert, sepia, saturate, hue-rotate, opacity; at most 32, blur capped at 100 px, first 8 blur/drop-shadow applied); spatial functions sample the backdrop with the mirror edge mode at the border box; filters the backdrop behind the border box (clipped by border-radius) before the box paints, through an offscreen group; creates a stacking context, a containing block for absolute/fixed boxes and a backdrop root; opacity fades the filtered backdrop too; no url() (SVG) filters, no element transform/mask/clip-path/filter on the backdrop; past the layer or filter-work caps the effect is skipped"
+
+[[category.feature]]
+name = "`clip`"
+status = "supported"
+note = "`auto | rect(<top>, <right>, <bottom>, <left>)`, with or without commas, each a length or `auto`; on absolutely positioned and fixed boxes only, clips descendants and hit testing, animates between rectangles; fixed boxes inside are not clipped"
 
 [[category.feature]]
 name = "`clip-path` (basic shapes)"

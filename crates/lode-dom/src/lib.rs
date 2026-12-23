@@ -1439,6 +1439,12 @@ impl Document {
                     None,
                     None,
                 );
+                if removed.prefix.is_some() {
+                    // Observers have the local name. Selectors ask for the whole name, by which
+                    // setting it is recorded too (`xml:lang`, `xmlns:svg`).
+                    let name = removed.qualified_name().to_ascii_lowercase();
+                    self.log_only(Mutation::Attribute { node: id, name });
+                }
                 self.attribute_handles.remove(id, i, removed.value);
                 true
             }

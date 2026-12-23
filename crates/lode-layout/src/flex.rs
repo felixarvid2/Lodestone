@@ -981,7 +981,9 @@ fn item_key(node: &BoxNode, width: f32, cbw: f32, cb_height: Option<f32>) -> Ite
             LengthPercentageAuto::Percent(_) | LengthPercentageAuto::Calc(_)
         )
     };
-    let uses_cb_height = pct(st.min_height.clone()) || pct(st.max_height.clone());
+    let uses_cb_height = [&st.height, &st.min_height, &st.max_height]
+        .into_iter()
+        .any(|v| pct(v.clone()));
     (
         std::ptr::from_ref(node) as usize,
         width.to_bits(),
@@ -1051,9 +1053,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         cb_height: Option<f32>,
     ) -> (ItemSize, Option<Box<Measured<'b>>>) {
         // With an auto height, the containing block's height reaches the layout only through a
-        // percentage `min-height` / `max-height` of the item itself (see `geometry`: its own
-        // percentage `height` is not used, and its children's percentages resolve against its
-        // indefinite height), so it is left out of the key otherwise. A container laid out
+        // percentage `height`, `min-height` or `max-height` of the item itself (its children's
+        // percentages resolve against its own height), so it is left out of the key otherwise. A container laid out
         // again at a definite height then still finds its items' measures.
         let key = item_key(node, width, cbw, cb_height);
         if let Some(s) = self.item_sizes.borrow().get(&key) {
@@ -1459,6 +1460,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     avail
                 }
                 None if fills_line(node) => avail,
+                None if let Some(w) = width_from_percent_height(node, area) => w,
                 None => {
                     let i = self.content_intrinsic(node);
                     intrinsic = Some(i);
@@ -1608,6 +1610,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     - it.margins.me.unwrap_or(0.0),
             ));
         }
+        if axis.row && it.natural.is_none() {
+            it.natural = width_from_percent_height(it.node, area);
+        }
         // The content size (max-content width in a row, height in a column) and its minimum.
         let content_max = it.natural.or(it.intrinsic.map(|i| i.max)).unwrap_or(0.0);
         let content_min = it.natural.or(it.intrinsic.map(|i| i.min)).unwrap_or(0.0);
@@ -1643,6 +1648,22 @@ fn fills_line(node: &BoxNode) -> bool {
             .replaced()
             .and_then(|r| r.natural(st))
             .is_some_and(|n| n.fills)
+}
+
+/// The width a replaced item without one gets from its percentage height and its ratio, when the
+/// container's height is definite: the content measure has no height to resolve it against.
+fn width_from_percent_height(node: &BoxNode, area: FlexArea) -> Option<f32> {
+    let r = node.replaced()?;
+    let st = &node.style;
+    let percent = !matches!(
+        st.height,
+        LengthPercentageAuto::Auto | LengthPercentageAuto::Px(_)
+    );
+    if !percent || st.size_keywords.any() || !matches!(st.width, LengthPercentageAuto::Auto) {
+        return None;
+    }
+    area.height?;
+    Some(crate::replaced::used_size(st, r.natural(st), Some(area.width), area.height).0)
 }
 
 /// The main-axis free space and its distribution (§9.5) for the items of one line.

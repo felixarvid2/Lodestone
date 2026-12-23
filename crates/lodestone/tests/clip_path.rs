@@ -214,3 +214,24 @@ fn shape_edge_offsets_follow_the_reference_box() {
     assert_eq!(px(&a, 60, 150), WHITE);
     assert_eq!(px(&a, 115, 100), RED);
 }
+
+/// `clip: rect()` (CSS Masking 1 §8.1): offsets from the border box's top left corner, for an
+/// absolutely positioned box and everything in it; other boxes ignore it.
+#[test]
+fn clip_cuts_an_absolutely_positioned_box() {
+    let f = frame("clip:rect(20px, 90px, auto, 10px)");
+    assert_eq!(px(&f, 100, 90), RED);
+    assert_eq!(px(&f, 100, 75), BLUE);
+    assert_eq!(px(&f, 100, 65), WHITE, "above the clip");
+    assert_eq!(px(&f, 55, 90), WHITE, "left of it");
+    assert_eq!(px(&f, 145, 75), WHITE, "right of it, the child as well");
+    assert_eq!(px(&f, 100, 175), RED, "auto is the border box's edge");
+    // `auto` ends at the border box, so an overflowing child is cut there.
+    let f = frame("clip:rect(auto, auto, auto, auto);width:50px");
+    assert_eq!(px(&f, 140, 75), WHITE);
+    // The idiom that hides text from sight.
+    let f = frame("clip:rect(0 0 0 0)");
+    assert_eq!(px(&f, 100, 100), WHITE);
+    let f = frame("clip:rect(0 0 0 0);position:relative;left:0;top:0");
+    assert_eq!(px(&f, 50, 50), RED);
+}

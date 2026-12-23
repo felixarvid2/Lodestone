@@ -1357,3 +1357,27 @@ fn a_small_page_can_measure_often_while_it_parses() {
         assert_eq!(m, ["19900"]);
     });
 }
+
+/// The computed `display` of a flex or grid item is blockified (CSS Display 3 §2.7), also for a
+/// generated box and through `display: contents`; other boxes keep theirs.
+#[test]
+fn items_have_a_blockified_display() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>.f{display:flex}.i{display:inline-grid}.c{display:contents}
+             [id]::after{content:''}</style>
+             <div class=f id=f><a id=a>x</a><div class=c id=c><a id=b style='display:inline-flex'>
+             x</a></div><b id=n style='display:none'>x</b></div>
+             <div class=i><i id=g style='display:inline-block'>x</i></div><p><a id=p>x</a></p>",
+        );
+        assert_eq!(
+            one(
+                &mut v,
+                "var d=function(i,p){return getComputedStyle(document.getElementById(i),p).display};
+                 console.log([d('a'),d('c'),d('b'),d('n'),d('g'),d('p'),d('f','::after'),
+                 d('c','::after'),d('a','::after')].join(','))"
+            ),
+            "block,contents,flex,none,block,inline,block,block,inline"
+        );
+    });
+}

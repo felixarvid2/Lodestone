@@ -3,7 +3,7 @@
 //! and bounded, so a failure reproduces.
 
 use lode_css::*;
-use lode_dom::{Attribute, Document, NodeId};
+use lode_dom::{Attribute, Document, Namespace, NodeId};
 
 struct Rng(u64);
 
@@ -178,6 +178,24 @@ const DIR_SHEET: &str = "
     :dir(rtl) + .c { padding: 2px }
     .d:dir(rtl) ~ * span { height: 4px }
     li:not(:dir(ltr)) li { width: 5px }
+    ";
+
+/// Namespaces in every position; only with this sheet `run` also adds XML elements and changes
+/// `xmlns` attributes.
+const NAMESPACE_SHEET: &str = "
+    @namespace x url(urn:x);
+    @namespace h url(http://www.w3.org/1999/xhtml);
+    x|* { color: #f00 }
+    x|node > .b { margin: 3px }
+    x|node + .c { padding: 2px }
+    |node ~ * span { height: 4px }
+    li:not(x|*) x|node { width: 5px }
+    h|div:has(x|node) { top: 6px }
+    .a:is(x|node, h|li) b { left: 7px }
+    *|node:first-of-type { right: 8px }
+    node.d { bottom: 9px }
+    :nth-child(2 of x|*) { opacity: 0.5 }
+    :lang(fr) { quotes: none }
     ";
 
 fn build(rng: &mut Rng, doc: &mut Document, size: usize) {
@@ -433,6 +451,34 @@ fn run(seed: u64, css: &str, size: usize, steps: usize) -> Stats {
                     i => _ = doc.set_attribute(n, "dir", ["auto", "rtl", "ltr"][i - 1]),
                 }
             }
+            if css == NAMESPACE_SHEET {
+                let n = *rng.pick(&elements(&doc)[1..]);
+                let uri = *rng.pick(&["urn:x", "urn:y", ""]);
+                match rng.below(8) {
+                    0 | 1 => {
+                        let name = *rng.pick(&["node", "x:node", "y:node", "x:li"]);
+                        let class = Attribute::new("class", class_list(&mut rng));
+                        let e = doc.create_element_in(name, Namespace::Xml, vec![class]);
+                        let _ = doc.append_child(n, e);
+                    }
+                    2 => _ = doc.set_attribute(n, "xmlns", uri),
+                    3 => {
+                        let name = *rng.pick(&["x", "y"]);
+                        let new = Attribute::adjusted(Some("xmlns"), name, uri);
+                        doc.set_namespaced_attribute(n, new);
+                    }
+                    4 => {
+                        let name = *rng.pick(&["xmlns", "xmlns:x", "xmlns:y"]);
+                        doc.remove_qualified_attribute(n, name);
+                    }
+                    5 => {
+                        let lang = Attribute::adjusted(Some("xml"), "lang", *rng.pick(LANGS));
+                        doc.set_namespaced_attribute(n, lang);
+                    }
+                    6 => _ = doc.remove_qualified_attribute(n, "xml:lang"),
+                    _ => {}
+                }
+            }
         }
         let batch = doc.take_mutations();
         let outcome = roots_from_mutations(&doc, &batch)
@@ -670,6 +716,16 @@ fn incremental_equals_full_with_directions() {
     let mut stats = Stats::default();
     for seed in 700..=760 {
         stats.add(&run(seed, DIR_SHEET, 30, 40));
+    }
+    assert!(stats.incremental > stats.fallback, "{stats:?}");
+}
+
+/// The namespace of an XML element, which its ancestors declare.
+#[test]
+fn incremental_equals_full_with_namespaces() {
+    let mut stats = Stats::default();
+    for seed in 800..=860 {
+        stats.add(&run(seed, NAMESPACE_SHEET, 30, 40));
     }
     assert!(stats.incremental > stats.fallback, "{stats:?}");
 }

@@ -4949,6 +4949,7 @@ fn text_indent_negative_and_percentage() {
                 nl: None,
                 hi: [None, None],
                 hypot: None,
+                term: None,
             });
         }),
     );
