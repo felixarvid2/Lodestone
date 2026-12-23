@@ -251,6 +251,7 @@ fn eligible_atomic(
         && s.will_change.is_empty()
         && s.content_visibility == ContentVisibility::Visible
         && s.container_type == ContainerType::Normal
+        && s.contain.is_none()
         && crate::block::size_containment(s) == (false, false)
         && !s.is_multicol()
         && s.aspect_ratio.is_none()

@@ -239,8 +239,10 @@ pub(crate) fn content_extent(root: &LayoutBox, own: Point) -> Option<Extent> {
         for child in b.children.iter().chain(atomics) {
             let in_flow = flow && !crate::box_gen::is_out_of_flow(&child.style);
             add(placed(child, own).border_box(), in_flow);
-            let clip_y = child.style.overflow_y.clips();
-            if !(child.style.overflow_x.clips() && clip_y) {
+            let paint = child.style.has_paint_containment();
+            let clip_x = child.style.overflow_x.clips() || paint;
+            let clip_y = child.style.overflow_y.clips() || paint;
+            if !(clip_x && clip_y) {
                 stack.push((child, content_origin(child, own), in_flow && !clip_y));
             }
         }
@@ -333,7 +335,11 @@ fn frames_where(
                 },
             );
         }
-        let (cx, cy) = (b.style.overflow_x.clips(), b.style.overflow_y.clips());
+        let paint = b.style.has_paint_containment();
+        let (cx, cy) = (
+            b.style.overflow_x.clips() || paint,
+            b.style.overflow_y.clips() || paint,
+        );
         let inner = if cx || cy {
             let p = placed(b, frame).padding_box();
             let r = Rect {

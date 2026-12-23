@@ -34,6 +34,11 @@ Last updated: 2026-12-22
   queries, `@scope`, `:has()` and `:nth-child(of S)`; default namespace does not apply to the
   subject compound of `:not()`/`:is()`/`:where()`, and attribute namespaces resolve from
   `xmlns` declarations under the matcher budget.
+- The CSS `contain` property (CSS Containment 2): `none | strict | content | [ size ||
+  inline-size || layout || style || paint ]`, with `layout` and `paint` establishing a
+  formatting context, stacking context and positioned containing block, `paint` clipping to
+  the overflow clip edge, `size` and `inline-size` reusing `container-type` containment, and
+  `style` scoping counters and quotes to the subtree.
 - CSS `zoom` (CSS Viewport 1 §4) scales layout used lengths and replaced, background and
   border-image natural sizes by the effective zoom; computed values stay unscaled, script CSSOM
   reports unscaled values (`getBoundingClientRect` uses the zoomed boxes and `currentCSSZoom`

@@ -277,6 +277,7 @@ fn other_lists(s: &ComputedStyle) -> bool {
         && s.will_change.is_empty()
         && s.mask.is_empty()
         && s.container_name.is_empty()
+        && s.contain.is_none()
         && s.counter_reset.is_empty()
         && s.counter_increment.is_empty()
         && s.counter_set.is_empty()
