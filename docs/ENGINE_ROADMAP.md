@@ -810,29 +810,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   The latter resolves against the selected face before inheritance. An absent ideograph
   falls back to one em in both axes. The existing caps of 1000 on ratios and 10 000 px on
   used font sizes apply. The computed font size still determines em lengths.
-- `math-depth` and `font-size: math` (MathML Core §4.5): **Partial**. `math-depth: auto-add |
-  add(<integer>) | <integer>` (inherited, initial `0`; integers clamped to the `i32` range,
-  `add()` saturating) computes to an integer: `add(n)` adds to the inherited depth, `<integer>`
-  is absolute and `auto-add` adds one when the inherited `math-style` is `compact`. `font-size:
-  math` computes the parent's font size times 0.71 per level of depth difference (inverted
-  when the depth decreases, clamped like any font size). Parsed, cascaded, serialized and
-  answered by `@supports` / `getComputedStyle`. Not supported: transitions of `math-depth`
-  (it changes discretely), the OpenType MATH table's `scriptPercentScaleDown` and
-  `scriptScriptPercentScaleDown` (the fallback constants 0.71 and 0.5041 apply) and the
-  exponent capped at 512 steps. Tests in `lode-css/tests/css.rs`.
-- `math-style` and the MathML script-depth UA rules (MathML Core §4.3, §4.5, Appendix A):
-  **Partial**. `math-style: normal | compact` (inherited, initial `normal`) parses,
-  cascades, serializes and answers `@supports` / `getComputedStyle`; `math-depth: auto-add`
-  adds one when the inherited `math-style` is `compact`. The UA sheet sets `math-style:
-  compact`, `math-depth: 0` and `font-size: inherit` on `math`, `font-size: math` on its
-  descendants, `math-depth: add(1)` and `math-style: compact` on the non-first children of
-  `msub`, `msup`, `msubsup`, `mmultiscripts`, `munder`, `mover` and `munderover`,
-  `math-depth: auto-add` and `math-style: compact` on `mfrac` children and `math-depth:
-  add(2)` and `math-style: compact` on the `mroot` index. The rules are scoped to `math`
-  descendants because selectors have no namespaces (HTML descendants inside MathML
-  integration points are matched too). Not supported: MathML layout (`display: block math` /
-  `inline math`, raising superscripts), `math-shift`, `text-transform: math-auto`,
-  `font-family: math` and the OpenType MATH table. Tests in `lode-css/tests/css.rs` and
+- `math-depth`, `font-size: math` and `math-style` (MathML Core §4.3, §4.5,
+  Appendix A) are implemented. The MathML namespace isolates script, fraction
+  and root-index rules from embedded HTML. Display math defaults to normal,
+  inline math to compact. Author declarations override the `scriptlevel` and
+  `displaystyle` presentation hints. The two OpenType MATH script percentages
+  give sizes relative to depth zero. Both must be in 1…100. Missing or invalid
+  metrics and steps beyond these levels use the 0.71 factor. The existing
+  512-step exponent cap and font size clamp apply. Depth changes discretely.
+  Full mathematical layout, raised scripts and `math-shift` remain open.
+  The tests cover computation in `lode-css/tests/css.rs` and painting in
   `lodestone/tests/mathml.rs`.
 - `font-optical-sizing` and `font-variation-settings`: **Implemented** (partial; inherited).
   `font-optical-sizing: auto | none` and `font-variation-settings: normal | [<string> <number>]#`
@@ -2046,7 +2033,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   or a separate embedding level can prevent a character from hanging.
 - `text-box-trim: none | trim-start | trim-end | trim-both`, `text-box-edge: auto | [text |
   cap | ex] [text | alphabetic]?` (a single keyword implies `text` for the under edge) and the
-  `text-box` shorthand (CSS Inline Layout 3 §6): **Partial**. `text-box-trim` is not inherited
+  `text-box` shorthand (CSS Inline Layout 3 §6): **Implemented**. `text-box-trim` is not inherited
   and `text-box-edge` is inherited; the shorthand sets an omitted trim to `trim-both`, an
   omitted edge to `auto`, and `normal` to both initial values. An ordinary block container trims
   the block-start edge of its first formatted line and the block-end edge of its last formatted
@@ -2057,8 +2044,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (on the start edge) and shrinking the box; out-of-flow static positions follow the trimmed
   lines. A trim propagates to the first / last in-flow descendant block that holds the line
   (the start trim skips an empty child); non-zero padding or a border on the way blocks an
-  ancestor's trim, while the block's own padding does not. Deviations: inline boxes, multi-column
-  columns, fragmentation, vertical writing modes, `ideographic`/`ideographic-ink` edges and
+  ancestor's trim, while the block's own padding does not. Vertical columns trim
+  the logical block dimension before physical placement. Deviations: inline boxes, multi-column
+  columns, fragmentation, `ideographic`/`ideographic-ink` edges and
   `line-fit-edge` are not supported (`auto` is `text`); trimming does not apply to or propagate
   through flex, grid or table formatting contexts, flex items or table cells; a propagated
   end trim goes to the last in-flow child that may contain a line (a nested empty block is
@@ -3031,7 +3019,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `margin: auto`, `width: fit-content`), white with a black border and 1em padding. Not done:
   `showModal`, the top layer and `::backdrop` (no script), `form method=dialog` (still refused),
   date / time pickers (`date`, `time`, `datetime-local`, `month`, `week` stay text fields), `datalist`,
-  vertical sliders, tick marks, animation of the indeterminate bar, right-to-left key direction.
+  tick marks and animation of the indeterminate bar. Range controls follow writing mode and
+  direction for painting, pointer input and keyboard steps in documents and frames.
 - Form controls, phase C part 2 (editing and toggling, `lode-dom::forms::FormState`,
   `crates/lodestone/src/forms.rs`): **Done** (partial). User state lives in a map inside the
   `Document` that the forms readers prefer over the attributes (value, checkedness, selected

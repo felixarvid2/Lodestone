@@ -139,6 +139,9 @@ impl FontUnits<'_> {
     }
 }
 impl lode_css::FontMetricsSource for FontUnits<'_> {
+    fn math_script_percentages(&self, parent: &lode_css::ComputedStyle) -> Option<(u8, u8)> {
+        self.ctx.math_script_percentages(self.primary_face(parent))
+    }
     fn has_substitution(&self, style: &lode_css::ComputedStyle, tag: [u8; 4]) -> bool {
         self.ctx.has_substitution(self.primary_face(style), tag)
     }

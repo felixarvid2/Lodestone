@@ -3221,7 +3221,7 @@ fn paint_head<'a>(
         && let Some(mark) = b.replaced.as_ref().and_then(|r| r.control)
         && (b.style.appearance.draws_native() || !controls::removed_by_appearance(mark))
     {
-        for (item, area) in controls::items(mark, dims.content, b.style.accent_color) {
+        for (item, area) in controls::items(mark, dims.content, &b.style) {
             out.push(item, Extent::of_rect(area));
         }
         if let Some((points, color)) = controls::shape(mark, (rect, dims.content), &b.style) {

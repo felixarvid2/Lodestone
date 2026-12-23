@@ -58,14 +58,12 @@
 //! - **Range** (`input type=range`): the value is the sanitized one of
 //!   [`lode_dom::forms::range_value`] (`min` 0, `max` 100, `step` 1 or `any`, default the midpoint,
 //!   snapped to the step). A primary press on the track or the thumb sets the value from the
-//!   pointer's x (the thumb centre runs from one radius in from the left edge of the content box to
-//!   one radius short of the right edge) and a drag with the button held follows it, also outside
-//!   the box. Keys on the focused slider: ArrowRight and ArrowUp add one step, ArrowLeft and
-//!   ArrowDown subtract one (left to right text direction only; for `step=any` a step is 1% of the
-//!   range), PageUp and PageDown move by 10% of the range rounded to whole steps (at least one),
+//!   inline pointer position, including vertical writing and RTL. A drag can leave the box.
+//!   Inline arrow keys follow the writing mode. For `step=any` a step is 1% of the range.
+//!   PageUp and PageDown move by 10% rounded to whole steps (at least one).
 //!   Home and End go to `min` and `max`; Enter submits the form. Every change emits
-//!   [`ViewEvent::FormControlChanged`]; a disabled slider ignores all of it. Vertical sliders
-//!   (`orient`, `writing-mode`) and tick marks (`list`) are not supported.
+//!   [`ViewEvent::FormControlChanged`]; a disabled slider ignores all of it. Legacy `orient`
+//!   and tick marks (`list`) are not supported.
 //! - **Color and file inputs**: `input type=color` shows a swatch of its sanitized value
 //!   (`#rrggbb`, default `#000000`) and is submitted, but clicking does nothing: there is no
 //!   native widget. Scripted inputs use the embedder picker and expose file data
@@ -420,7 +418,12 @@ fn toggle_control(doc: &mut Document, node: NodeId, control: Control) -> bool {
     want != now && doc.set_control_checked(node, want)
 }
 
-fn range_target(doc: &Document, node: NodeId, key: Key) -> Option<f64> {
+fn range_target(
+    doc: &Document,
+    node: NodeId,
+    key: Key,
+    style: Option<&lode_css::ComputedStyle>,
+) -> Option<f64> {
     let d = doc.element(node)?;
     let cur = f::range_value(doc, node)?;
     let p = f::range_params(d);
@@ -432,8 +435,17 @@ fn range_target(doc: &Document, node: NodeId, key: Key) -> Option<f64> {
         None => span / 10.0,
     };
     let target = match key {
-        Key::ArrowRight | Key::ArrowUp => cur + unit,
-        Key::ArrowLeft | Key::ArrowDown => cur - unit,
+        Key::ArrowRight | Key::ArrowLeft | Key::ArrowUp | Key::ArrowDown => {
+            let vertical = style.is_some_and(|s| s.writing_mode.is_vertical());
+            let rtl = style.is_some_and(|s| s.direction == lode_css::Direction::Rtl);
+            let add = match key {
+                Key::ArrowRight => vertical || !rtl,
+                Key::ArrowLeft => !vertical && rtl,
+                Key::ArrowDown => vertical && !rtl,
+                _ => !vertical || rtl,
+            };
+            if add { cur + unit } else { cur - unit }
+        }
         Key::PageUp => cur + page_step,
         Key::PageDown => cur - page_step,
         Key::Home => p.min,
@@ -904,7 +916,7 @@ impl View {
             return false;
         };
         let doc = &page.document;
-        let Some(target) = range_target(doc, node, key) else {
+        let Some(target) = range_target(doc, node, key, page.styles.get(node)) else {
             return false;
         };
         self.set_range(node, target);
@@ -922,15 +934,15 @@ impl View {
         }
     }
 
-    /// Sets the slider `node` from the viewport x `x`: the thumb centre follows the pointer.
-    fn set_range_from_x(&mut self, node: NodeId, x: f32) {
+    /// Sets the slider `node` from a viewport point: the thumb centre follows the pointer.
+    fn set_range_from_point(&mut self, node: NodeId, x: f32, y: f32) {
         let scroll_y = self.scroll_y;
         let Some(page) = self.page.as_ref() else {
             return;
         };
-        if let Some(value) =
-            page.with_paint_tree(scroll_y, |t| range_at(&page.document, t, node, x))
-        {
+        if let Some(value) = page.with_paint_tree(scroll_y, |t| {
+            range_at(&page.document, t, node, (x + page.scroll_x, y + scroll_y))
+        }) {
             self.set_range(node, value);
         }
     }
@@ -955,7 +967,7 @@ impl View {
         self.pointer.range_drag = None;
         if classify(&page.document, t) == Some(Control::Range) {
             self.pointer.range_drag = Some(t);
-            self.set_range_from_x(t, x);
+            self.set_range_from_point(t, x, y);
             return;
         }
         if classify(&page.document, t) == Some(Control::Select) {
@@ -1033,7 +1045,7 @@ impl View {
     /// caret follows, the anchor stays where the press was.
     pub(crate) fn forms_drag(&mut self, x: f32, y: f32) {
         if let Some(r) = self.pointer.range_drag {
-            self.set_range_from_x(r, x);
+            self.set_range_from_point(r, x, y);
             return;
         }
         let Some(t) = self.pointer.field_drag else {
@@ -1485,17 +1497,29 @@ fn choose_option(doc: &mut Document, select: NodeId, option: NodeId, modifiers: 
     }
 }
 
-pub(crate) fn range_at(doc: &Document, t: &LayoutTree, node: NodeId, x: f32) -> Option<f64> {
+pub(crate) fn range_at(
+    doc: &Document,
+    t: &LayoutTree,
+    node: NodeId,
+    (x, y): (f32, f32),
+) -> Option<f64> {
     let p = f::range_params(doc.element(node)?);
-    let content = find_node_box(t.root.as_ref()?, node, Point::default()).map(|(b, own)| Rect {
-        x: own.x,
-        y: own.y,
-        ..b.dimensions.content
-    })?;
+    let (b, own) = find_node_box(t.root.as_ref()?, node, Point::default())?;
+    let content = b.dimensions.content;
+    let (position, length) = if b.style.writing_mode.is_vertical() {
+        (y - own.y, content.height)
+    } else {
+        (x - own.x, content.width)
+    };
     let r = content.height.min(content.width) / 2.0;
-    let track = content.width - 2.0 * r;
-    let frac = if track > 0.0 && x.is_finite() {
-        f64::from(((x - content.x - r) / track).clamp(0.0, 1.0))
+    let track = length - 2.0 * r;
+    let frac = if track > 0.0 && position.is_finite() {
+        let t = f64::from(((position - r) / track).clamp(0.0, 1.0));
+        if b.style.direction == lode_css::Direction::Rtl {
+            1.0 - t
+        } else {
+            t
+        }
     } else {
         0.0
     };
