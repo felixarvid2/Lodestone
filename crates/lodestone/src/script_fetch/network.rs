@@ -9,8 +9,9 @@ use std::{
 
 use lode_js::dom::fetch::{Failure, FetchProgress, Progress, Request, Response, WorkerScript};
 use lode_net::{
-    BlockReason, CancelToken, CredentialsMode, Csp, Destination, FetchError, FetchRequest,
-    FetchResponse, Fetcher, Initiator, Method, Origin, ReferrerPolicy, RequestMode, Url, cors,
+    BlockReason, CancelToken, CredentialsMode, Csp, Destination, FetchError, FetchRequest, Fetcher,
+    Initiator, Method, Origin, ReferrerPolicy, RequestMode, Url,
+    preflight::Preflight,
     redirect::{FetchLimits, FinalResponse, HopDecision, PolicyContext, fetch_with_redirects},
     timing::ResourceTiming,
 };
@@ -319,58 +320,6 @@ impl Client {
         };
         let has_body = !head && !matches!(status, 204 | 205 | 304);
         Ok((response, has_body.then_some(result), timing))
-    }
-}
-
-/// Runs inside the redirect loop, after that hop passed URL, embedder and
-/// CSP checks. A preflight never follows redirects and never sends cookies.
-struct Preflight<'a> {
-    fetcher: &'a dyn Fetcher,
-    deadline: Instant,
-    /// The use-CORS-preflight flag: preflight even a safelisted method and headers.
-    force: bool,
-}
-
-impl Fetcher for Preflight<'_> {
-    fn fetch(&self, req: &FetchRequest, cancel: &CancelToken) -> Result<FetchResponse, FetchError> {
-        if req.cors_tainting {
-            let names = headers::unsafe_names(req);
-            if self.force || !headers::safe_method(req.method) || !names.is_empty() {
-                let mut options = FetchRequest::new(req.url.clone(), Destination::Connect);
-                options.method = Method::Options;
-                options.mode = RequestMode::Cors;
-                options.credentials = CredentialsMode::Omit;
-                options.cors_tainting = true;
-                options.tainted_origin = req.tainted_origin;
-                options.initiator = req.initiator.clone();
-                options.referrer = req.referrer.clone();
-                options.referrer_policy = req.referrer_policy;
-                options.top_level_url = req.top_level_url.clone();
-                options.headers.push((
-                    "Access-Control-Request-Method".into(),
-                    req.method.as_str().into(),
-                ));
-                if !names.is_empty() {
-                    options
-                        .headers
-                        .push(("Access-Control-Request-Headers".into(), names.join(",")))
-                }
-                let response = self.fetcher.fetch(&options, cancel)?;
-                cors::check_response(req, &response.headers).map_err(FetchError::Cors)?;
-                if !(200..300).contains(&response.status)
-                    || !headers::grant(req, &names, &response.headers)
-                {
-                    return Err(FetchError::Blocked(BlockReason::Embedder));
-                }
-                if cancel.is_cancelled() {
-                    return Err(FetchError::Cancelled);
-                }
-                if Instant::now() >= self.deadline {
-                    return Err(FetchError::TimedOut);
-                }
-            }
-        }
-        self.fetcher.fetch(req, cancel)
     }
 }
 

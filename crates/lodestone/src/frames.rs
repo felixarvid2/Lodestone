@@ -4626,11 +4626,9 @@ impl FrameDoc {
         let layout = scrolled.as_ref().unwrap_or(&self.layout);
         let boxes = crate::boxes::Boxes::default();
         let nodes = (&self.document, &self.styles);
-        let (scroll_x, scroll_y) = (f64::from(self.scroll_x), self.scroll_y);
         let size = (self.size.width, self.size.height);
         if self.images.load_near(size, |n| {
-            crate::cssom::viewport_box(nodes, (layout, &boxes), scroll_y, n)
-                .map(|[x, y, w, h]| [x - scroll_x, y, w, h])
+            crate::cssom::viewport_box(nodes, (layout, &boxes), (self.scroll_x, self.scroll_y), n)
         }) {
             self.dirty.relayout(&self.document);
         }

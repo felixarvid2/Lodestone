@@ -52,18 +52,18 @@
         ++targets;
         gate(true);
     }
-    function unobserve(node) {
+    function unobserve(observer, node, intersection) {
+        const s = state(observer, intersection);
         validate(node);
-        const s = state(this);
         if (remove(s.nodes, node)) --targets;
-        if (!size(s.nodes)) remove(active, this);
+        if (!size(s.nodes)) remove(active, observer);
         gate(targets !== 0);
     }
-    function disconnect() {
-        const s = state(this);
+    function disconnect(observer, intersection) {
+        const s = state(observer, intersection);
         targets -= size(s.nodes);
         clear(s.nodes);
-        remove(active, this);
+        remove(active, observer);
         gate(targets !== 0);
     }
     function take(s) {
@@ -73,8 +73,13 @@
     }
     class ResizeObserver {
         constructor(callback) { init(this, callback, false); }
-        observe(target, options) {
-            const box = options?.box ?? "content-box";
+        unobserve(target) { unobserve(this, target, false); }
+        disconnect() { disconnect(this, false); }
+        observe(target, options = undefined) {
+            state(this, false);
+            const value = options?.box;
+            if (typeof value === "symbol") throw new Invalid("Unknown resize box");
+            const box = value === undefined ? "content-box" : stringify(value);
             if (box !== "content-box" && box !== "border-box" && box !== "device-pixel-content-box")
                 throw new Invalid("Unknown resize box");
             observe(this, target, box);
@@ -126,7 +131,9 @@
         return freeze(publish(sort(result, (a,b) => a-b)));
     }
     class IntersectionObserver {
-        constructor(callback, options) {
+        unobserve(target) { unobserve(this, target, true); }
+        disconnect() { disconnect(this, true); }
+        constructor(callback, options = undefined) {
             const s = init(this, callback, true);
             s.root = options?.root ?? null;
             if (s.root !== null && s.root !== document) validate(s.root);
@@ -198,9 +205,7 @@
         names = ["ResizeObserver", "IntersectionObserver", "IntersectionObserverEntry", "ResizeObserverEntry", "ResizeObserverSize"];
     for (let i = 0; i < classes.length; i++) {
         const C = classes[i];
-        if (i > 1) { share(K.global, names[i], {__proto__:null,value: C, configurable: true, writable: true}); continue; }
-        define(C.prototype, "unobserve", {__proto__:null,value: unobserve, configurable: true, writable: true});
-        define(C.prototype, "disconnect", {__proto__:null,value: disconnect, configurable: true, writable: true});
+        define(C.prototype, P.toStringTag, {__proto__:null,value: names[i], configurable: true});
         share(K.global, names[i], {__proto__:null,value: C, configurable: true, writable: true});
     }
     const boxSize = (inlineSize, blockSize) => freeze([new ResizeObserverSize(token, inlineSize, blockSize)]);

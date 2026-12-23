@@ -1,7 +1,7 @@
 //! A page as the compositor sees it: a display list, its layers and the tiles they are cut into.
 //!
-//! Tiles are rasterized on the CPU with `lode-paint` (tiny-skia stays the one rasterizer, D13),
-//! premultiplied, and uploaded once; the GPU only places them. A [`Scene`] is immutable and
+//! The reference path rasterizes premultiplied tiles with tiny-skia (D13).
+//! The compositor can draw eligible solid tiles directly on the GPU. A [`Scene`] is immutable and
 //! `Send + Sync`, so the main thread can rasterize tiles for it while the compositor thread
 //! composites the tiles it already has.
 
@@ -228,10 +228,25 @@ impl Scene {
     }
     // Return matrix and opacity in viewport device pixels, including a
     // scale-adjusted translation around the border box's transform origin.
-    pub(crate) fn placement(&self, i: usize, at: std::time::Instant, vp: Viewport) -> [f32; 7] {
+    pub(crate) fn placement(
+        &self,
+        i: usize,
+        at: std::time::Instant,
+        vp: Viewport,
+    ) -> ([f32; 7], [[f32; 4]; 6]) {
+        let mut rows = [[0.; 4]; 6];
+        for (i, r) in rows.iter_mut().enumerate() {
+            r[i % 3] = 1.;
+        }
         let mut value = [1., 0., 0., 1., 0., 0., 1.];
         if let Some((_, layer)) = self.motion.iter().find(|(n, _)| *n == i) {
-            let (alpha, functions) = layer.motion.sample(at);
+            let (mut alpha, functions, filters) = layer.motion.sample_with_filters(at);
+            for (dst, f) in rows.chunks_exact_mut(3).zip(filters) {
+                if let Some((matrix, a)) = lode_paint::filter_matrix(f) {
+                    dst.copy_from_slice(&matrix);
+                    alpha *= a;
+                }
+            }
             if let Some(m) =
                 lode_paint::transform::layer_matrix(&functions, &layer.motion.origin, layer.rect)
             {
@@ -248,13 +263,13 @@ impl Scene {
                     alpha,
                 ];
                 if value.iter().any(|n| !n.is_finite()) {
-                    return [0.; 7];
+                    return ([0.; 7], rows);
                 }
             } else {
                 value[6] = 0.;
             }
         }
-        value
+        (value, rows)
     }
 }
 impl Scene {

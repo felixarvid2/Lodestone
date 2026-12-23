@@ -120,7 +120,7 @@ pub use border_image::MAX_BORDER_IMAGE_TILES;
 pub use clip_path::{ClipShape, TextRun};
 pub use filter::{
     MAX_FILTER_BLUR, MAX_FILTER_BLURS, MAX_FILTER_OFFSET, MAX_FILTER_PIXELS, MAX_FILTER_WORK,
-    filter_bounds, filter_growth,
+    filter_bounds, filter_growth, filter_matrix,
 };
 pub use gradient::{ColorStop, GradientShape};
 pub use mask::{
@@ -2734,6 +2734,8 @@ fn build_lists(
                 // Only complete isolated, unclipped top-level contexts may be
                 // peeled off. Ancestor effects and scroll spaces stay on the CPU.
                 if record_hits
+                    && mask.is_none()
+                    && clip_shape.is_none()
                     && motion.len() < 32
                     && out.open.is_empty()
                     && out.clips.is_empty()
@@ -2750,7 +2752,9 @@ fn build_lists(
                     stack.push(Work::EndMotion(
                         node,
                         out.items.len(),
-                        usize::from(opacity < 1.) + usize::from(projection.is_some()),
+                        usize::from(opacity < 1.)
+                            + usize::from(projection.is_some())
+                            + usize::from(!b.style.filter.is_empty()),
                         border,
                     ));
                 }

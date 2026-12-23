@@ -3571,3 +3571,248 @@ fn prefetched_tiles_cannot_replace_the_backdrop_at_the_current_scroll_offset() {
         }
     }
 }
+
+#[test]
+fn filter_keyframes_preserve_intermediate_clipping_and_reuse_tiles() {
+    use std::time::{Duration, Instant};
+    let mut v = view(
+        96,
+        64,
+        1.,
+        r#"<style>body{margin:0}div{width:60px;height:40px;background:rgb(200,40,0);animation:shade 1s linear both}
+    @keyframes shade{from{filter:none}to{filter:brightness(2) invert(100%)}}</style><div></div>"#,
+    );
+    let t = Instant::now();
+    v.pump(t);
+    let s = v.paint_snapshot().unwrap();
+    let vp = Viewport {
+        width: s.width,
+        height: s.height,
+        scroll_x: 0,
+        scroll_y: 0,
+    };
+    let scene =
+        Arc::new(Scene::new(s.list, s.scale, s.scroll_dependent, (0, 0)).with_motion(s.motion));
+    assert_eq!(scene.motion_layers(), 1);
+    let mut c = compositor();
+    c.set_scene(scene.clone());
+    c.upload(scene.raster(&s.fonts, &scene.tiles_for(vp, 0), vp))
+        .unwrap();
+    let uploads = c.stats().tiles_uploaded;
+    for ms in [0, 250, 500, 750, 1000] {
+        let at = t + Duration::from_millis(ms);
+        let f = c
+            .composite_at(vp, lode_gpu::wgpu::TextureFormat::Rgba8Unorm, at)
+            .unwrap();
+        assert!(f.missing.is_empty());
+        assert_eq!(c.stats().tiles_uploaded, uploads);
+        v.pump(at);
+        assert_same(&f.frame, &cpu(&mut v), 1, "filter samples");
+        if ms == 1000 {
+            assert_eq!(&f.frame.rgba[..4], &[0, 175, 255, 255]);
+        }
+    }
+}
+
+#[test]
+fn spatial_filters_and_longer_lists_never_leave_the_document_renderer() {
+    for filter in [
+        "blur(2px)",
+        "drop-shadow(1px 2px red)",
+        "invert(1) sepia(1) contrast(2)",
+    ] {
+        let html = format!(
+            "<style>@keyframes fx{{to{{filter:{filter};opacity:0.5}}}} div{{background:red;width:80px;height:20px;animation:fx 1s linear}}</style><div></div>"
+        );
+        let mut v = view(160, 80, 1., &html);
+        v.pump(std::time::Instant::now());
+        let s = v.paint_snapshot().unwrap();
+        let scene = Scene::new(s.list, s.scale, s.scroll_dependent, (0, 0)).with_motion(s.motion);
+        assert_eq!(scene.motion_layers(), 0, "{filter}");
+    }
+}
+
+#[test]
+fn filter_transition_keeps_static_transform_and_opacity() {
+    use std::time::{Duration, Instant};
+    let mut v = view(
+        96,
+        64,
+        1.,
+        "<style>body{margin:0}div{width:24px;height:24px;background:red;transform:translateX(10px);opacity:0.5;transition:filter 1s linear;filter:invert(0)}</style><div id=a></div>",
+    );
+    let t = Instant::now();
+    v.pump(t);
+    v.mutate(|d| {
+        let node = d.element_by_id("a").unwrap();
+        assert!(d.set_attribute(node, "style", "filter:invert(100%)"));
+    });
+    v.pump(t);
+    let s = v.paint_snapshot().unwrap();
+    let vp = Viewport {
+        width: s.width,
+        height: s.height,
+        scroll_x: 0,
+        scroll_y: 0,
+    };
+    let scene =
+        Arc::new(Scene::new(s.list, s.scale, s.scroll_dependent, (0, 0)).with_motion(s.motion));
+    assert_eq!(scene.motion_layers(), 1);
+    let mut c = compositor();
+    c.set_scene(scene.clone());
+    c.upload(scene.raster(&s.fonts, &scene.tiles_for(vp, 0), vp))
+        .unwrap();
+    for dt in [0, 500, 1000] {
+        let at = t + Duration::from_millis(dt);
+        let f = c
+            .composite_at(vp, lode_gpu::wgpu::TextureFormat::Rgba8Unorm, at)
+            .unwrap();
+        v.pump(at);
+        assert_same(
+            &f.frame,
+            &cpu(&mut v),
+            1,
+            "filtered transition with opacity and transform",
+        );
+    }
+}
+
+#[test]
+fn gpu_solid_tiles_preserve_clips_alpha_order_and_cross_tile_edges() {
+    use lode_css::Color;
+    use lode_layout::Rect;
+    let mut v = view(520, 300, 1., "<body>");
+    let (_, mut vp, fonts) = scene_of(&mut v);
+    let rect = |x, y, width, height| Rect {
+        x,
+        y,
+        width,
+        height,
+    };
+    let red = Color {
+        r: 255,
+        g: 0,
+        b: 0,
+        a: 255,
+    };
+    let blue = Color {
+        r: 0,
+        g: 0,
+        b: 255,
+        a: 128,
+    };
+    let list = Arc::new(DisplayList {
+        background: Color::WHITE,
+        items: vec![
+            DisplayItem::SolidRect {
+                rect: rect(-5., 12., 450., 400.),
+                color: red,
+            },
+            DisplayItem::PushClip {
+                rect: rect(50., 13., 320., 280.),
+            },
+            DisplayItem::PushClip {
+                rect: rect(100., 40., 500., 400.),
+            },
+            DisplayItem::SolidRect {
+                rect: rect(10., 0., 500., 400.),
+                color: blue,
+            },
+            DisplayItem::PopClip,
+            DisplayItem::PopClip,
+            DisplayItem::SolidRect {
+                rect: rect(255., 255., 2., 2.),
+                color: Color::BLACK,
+            },
+        ],
+    });
+    let scene = Arc::new(Scene::new(list, 1., false, (0, 0)));
+    let mut c = compositor();
+    c.set_scene(scene.clone());
+    for y in [0, 97, 240] {
+        vp.scroll_y = y;
+        let f = c.render(&fonts, vp, 0).unwrap();
+        assert!(f.missing.is_empty());
+        assert_same(
+            &f.frame,
+            &scene.reference_frame(&fonts, vp),
+            0,
+            "device tile edges",
+        );
+        assert!(c.stats().tiles_rasterized_on_gpu > 0);
+        assert_eq!(c.stats().tiles_rasterized_on_gpu, c.stats().tiles_uploaded);
+    }
+}
+
+#[test]
+fn gpu_raster_rejects_fractional_edges_deep_clips_and_excess_commands() {
+    use lode_css::Color;
+    use lode_layout::Rect;
+    let mut v = view(100, 100, 1., "<body>");
+    let (_, vp, fonts) = scene_of(&mut v);
+    let r = Rect {
+        x: 0.,
+        y: 0.,
+        width: 40.,
+        height: 40.,
+    };
+    let solid = DisplayItem::SolidRect {
+        rect: r,
+        color: Color::BLACK,
+    };
+    let mut deep = vec![DisplayItem::PushClip { rect: r }; 33];
+    deep.push(solid.clone());
+    deep.extend(vec![DisplayItem::PopClip; 33]);
+    for items in [
+        vec![DisplayItem::SolidRect {
+            rect: Rect { x: 0.25, ..r },
+            color: Color::BLACK,
+        }],
+        deep,
+        vec![solid.clone(); 129],
+        vec![solid; 1025],
+    ] {
+        let scene = Arc::new(Scene::new(
+            Arc::new(DisplayList {
+                background: Color::WHITE,
+                items,
+            }),
+            1.,
+            false,
+            (0, 0),
+        ));
+        let mut c = compositor();
+        c.set_scene(scene.clone());
+        let f = c.render(&fonts, vp, 0).unwrap();
+        assert_same(
+            &f.frame,
+            &scene.reference_frame(&fonts, vp),
+            0,
+            "whole-tile fallback",
+        );
+        assert_eq!(c.stats().tiles_rasterized_on_gpu, 0);
+    }
+}
+
+#[test]
+fn gpu_raster_paints_page_backgrounds_at_device_scale_and_reuses_them() {
+    let mut v = view(
+        320,
+        180,
+        2.,
+        "<!doctype html><style>body{margin:0;background:#456}div{width:148px;height:340px;background:#d40}</style><div></div>",
+    );
+    let (scene, vp, fonts) = scene_of(&mut v);
+    let mut c = compositor();
+    c.set_scene(scene);
+    let frame = c.render(&fonts, vp, TILE_SIZE).unwrap();
+    assert_same(&frame.frame, &cpu(&mut v), 0, "GPU rectangles at 2x");
+    let draws = c.stats().tiles_rasterized_on_gpu;
+    assert!(draws > 0);
+    v.send_input(InputEvent::Wheel { delta_y: 34. });
+    let next = c
+        .render(&fonts, Viewport { scroll_y: 68, ..vp }, 0)
+        .unwrap();
+    assert_same(&next.frame, &cpu(&mut v), 0, "reused after scroll");
+    assert_eq!(draws, c.stats().tiles_rasterized_on_gpu);
+}

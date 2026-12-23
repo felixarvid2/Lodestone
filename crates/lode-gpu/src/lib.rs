@@ -1,10 +1,9 @@
 //! The wgpu compositor (D13, phase E, milestone M5).
 //!
-//! Painting stays on the CPU: `lode-paint` (tiny-skia) rasterizes the page into
-//! [`TILE_SIZE`] tiles, and the GPU only places them. Scrolling moves the tiles that are already
-//! there instead of painting the page again, so a compositor thread can show a new scroll offset
-//! while the main thread is busy; tiles it does not have yet show the page background
-//! (checkerboarding) until the main thread has rasterized them.
+//! The GPU draws device-aligned solid rectangles with rectangular clips.
+//! `lode-paint` (tiny-skia) rasterizes the other tiles and provides reference
+//! frames. Both paths cache [`TILE_SIZE`] tiles. Scrolling moves the tiles
+//! already there. Missing tiles show the page background until ready.
 //!
 //! The pieces:
 //! - [`plan`] splits a display list into layers. Content that moves with the document is
@@ -28,6 +27,7 @@
 mod bitmap;
 mod compositor;
 pub mod plan;
+mod rects;
 mod scene;
 mod surface;
 mod thread;

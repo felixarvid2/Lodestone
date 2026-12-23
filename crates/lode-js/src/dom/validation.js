@@ -115,13 +115,18 @@
         reportValidity(){return ensureConstraints().check(host(this),true)}
         setValidity(errors={},message="",anchor){
             const el=host(this);let bits=0;
-            for(let i=0;i<flags.length;i++)if(errors[flags[i]])bits|=1<<i;
-            if(bits&&!message)throw new Invalid("Missing validation message");
+            if(errors!=null&&typeof errors!=="object"&&typeof errors!=="function")throw new Invalid("Expected validity flags");
+            for(let i=0;i<flags.length;i++)if(errors?.[flags[i]])bits|=1<<i;
+            if(typeof message==="symbol")throw new Invalid("Expected a validation message");
+            const text=str(message);
+            if(bits&&!text)throw new Invalid("Missing validation message");
             if(anchor&&!contains(el,anchor))fail("NotFoundError");
-            op(el,3,str(message),bits);
+            op(el,3,bits?text:"",bits);
         }
         setFormValue(v,state=v){
-            const el=host(this),s=get(hosts,el),submission=fields(v),saved=state===v?submission:fields(state);
+            const el=host(this);
+            if(!arguments.length)throw new Invalid("Missing form value");
+            const s=get(hosts,el),submission=fields(v),saved=state===v?submission:fields(state);
             const items=submission.list;
             const size=cost(items)+(submission===saved?0:cost(saved.list));
             if(used-s.size+size>4194304)fail("QuotaExceededError");

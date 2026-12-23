@@ -287,6 +287,21 @@ fn color_op(f: FilterFunction) -> Option<ColorOp> {
     })
 }
 
+/// Three rows on premultiplied RGBA plus the alpha multiplier for one
+/// pointwise filter. Offsets scale with source alpha, preserving transparent
+/// pixels. Spatial filters need neighbouring texels and stay on the CPU.
+pub fn filter_matrix(f: FilterFunction) -> Option<([[f32; 4]; 3], f32)> {
+    let identity = |k, b| [[k, 0., 0., b], [0., k, 0., b], [0., 0., k, b]];
+    Some(match color_op(f)? {
+        ColorOp::Linear { slope, intercept } => (identity(slope, intercept), 1.),
+        ColorOp::Matrix(m) => (
+            std::array::from_fn(|i| [m[i * 3], m[i * 3 + 1], m[i * 3 + 2], 0.]),
+            1.,
+        ),
+        ColorOp::Alpha(a) => (identity(1., 0.), a),
+    })
+}
+
 /// Applies one colour-matrix function (clamping the result, as each filter primitive does).
 fn color_function(pm: &mut Pixmap, f: FilterFunction) {
     let Some(op) = color_op(f) else {

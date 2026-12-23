@@ -16,6 +16,12 @@ struct Out {
     @location(0) uv: vec2<f32>,
     @location(1) @interpolate(flat) opacity: f32,
     @location(2) @interpolate(flat) mask_data: vec3<f32>,
+    @location(3) @interpolate(flat) row0: vec4<f32>,
+    @location(4) @interpolate(flat) row1: vec4<f32>,
+    @location(5) @interpolate(flat) row2: vec4<f32>,
+    @location(6) @interpolate(flat) row3: vec4<f32>,
+    @location(7) @interpolate(flat) row4: vec4<f32>,
+    @location(8) @interpolate(flat) row5: vec4<f32>,
 }
 
 @vertex
@@ -26,6 +32,12 @@ fn vs(
     @location(2) affine: vec4<f32>,
     @location(3) shift_alpha: vec3<f32>,
     @location(4) mask_data: vec3<f32>,
+    @location(5) row0: vec4<f32>,
+    @location(6) row1: vec4<f32>,
+    @location(7) row2: vec4<f32>,
+    @location(8) row3: vec4<f32>,
+    @location(9) row4: vec4<f32>,
+    @location(10) row5: vec4<f32>,
 ) -> Out {
     // Two triangles: (0,0) (1,0) (0,1) / (0,1) (1,0) (1,1).
     var corners = array<vec2<f32>, 6>(
@@ -40,6 +52,12 @@ fn vs(
     out.uv = c * rect.zw;
     out.opacity = shift_alpha.z;
     out.mask_data = mask_data;
+    out.row0 = row0;
+    out.row1 = row1;
+    out.row2 = row2;
+    out.row3 = row3;
+    out.row4 = row4;
+    out.row5 = row5;
     return out;
 }
 
@@ -47,7 +65,14 @@ fn vs(
 @group(1) @binding(0) var mask: texture_2d<f32>;
 
 fn texel(in: Out) -> vec4<f32> {
-    let p = textureLoad(tile, vec2<i32>(floor(in.uv)), 0) * in.opacity;
+    let raw = textureLoad(tile, vec2<i32>(floor(in.uv)), 0);
+    // Each primitive clamps independently to the premultiplied range.
+    let hi = vec3<f32>(raw.a);
+    let lo = vec3<f32>(0.0);
+    let rgb = vec3<f32>(dot(in.row0, raw), dot(in.row1, raw), dot(in.row2, raw));
+    let mid = vec4<f32>(round(clamp(rgb, lo, hi) * 255.0) / 255.0, raw.a);
+    let final_rgb = vec3<f32>(dot(in.row3, mid), dot(in.row4, mid), dot(in.row5, mid));
+    let p = vec4<f32>(clamp(final_rgb, lo, hi), raw.a) * in.opacity;
     // The flag is flat over the whole tile. Even a 1 x 1 clip may be translucent.
     if in.mask_data.z == 0.0 {
         return p;

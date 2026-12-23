@@ -207,6 +207,33 @@ pub(super) fn textarea_members(b: &mut Builder<'_>) {
     );
 }
 
+pub(super) fn labeled_control(d: &lode_dom::Document, label: NodeId) -> Option<NodeId> {
+    let labelable = |n: NodeId| {
+        d.is_html_element(n)
+            && (d.is_associated(n)
+                || d.element(n).is_some_and(|e| {
+                    matches!(
+                        e.name.as_str(),
+                        "button"
+                            | "input"
+                            | "meter"
+                            | "output"
+                            | "progress"
+                            | "select"
+                            | "textarea"
+                    ) && forms::input_type(e) != Some(forms::InputType::Hidden)
+                }))
+    };
+    match d.element(label)?.attr("for") {
+        Some("") => None,
+        Some(id) => forms::find_by_id(d, label, id).filter(|&n| labelable(n)),
+        None => d
+            .tree_descendants(label)
+            .take(forms::MAX_FORM_ID_SCAN)
+            .find(|&n| labelable(n)),
+    }
+}
+
 // A label with 'for' points at the first matching ID. A wrapping label
 // without 'for' labels only its first labelable descendant.
 pub(super) fn labels(doc: &lode_dom::Document, node: NodeId) -> Vec<NodeId> {
@@ -231,25 +258,7 @@ pub(super) fn labels(doc: &lode_dom::Document, node: NodeId) -> Vec<NodeId> {
             if let Some(target) = label.attr("for") {
                 return Some(target) == id;
             }
-            doc.is_inclusive_ancestor(n, node)
-                && doc
-                    .descendants(n)
-                    .take(forms::MAX_FORM_ID_SCAN)
-                    .find(|&child| {
-                        doc.element(child).is_some_and(|e| {
-                            matches!(
-                                e.name.as_str(),
-                                "input"
-                                    | "textarea"
-                                    | "select"
-                                    | "button"
-                                    | "meter"
-                                    | "output"
-                                    | "progress"
-                            ) && forms::input_type(e) != Some(InputType::Hidden)
-                        })
-                    })
-                    == Some(node)
+            doc.is_inclusive_ancestor(n, node) && labeled_control(doc, n) == Some(node)
         })
         .collect()
 }

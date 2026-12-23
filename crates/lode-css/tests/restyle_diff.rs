@@ -618,6 +618,17 @@ fn incremental_equals_full_with_every_kind_of_selector() {
 }
 
 #[test]
+fn scope_boundaries_match_full_styles_after_random_tree_edits() {
+    let css = "@scope (.a, .b) to (.c) { p, span { color: red } .a::before { content:'A' } @scope (.d) { * { width:20px } } }";
+    let mut stats = Stats::default();
+    for seed in 0..8 {
+        stats.add(&run(seed, css, 32, 36));
+    }
+    assert!(stats.incremental > stats.fallback, "{stats:?}");
+    assert!(stats.changed > 0);
+}
+
+#[test]
 fn incremental_equals_full_with_own_element_rules() {
     let mut stats = Stats::default();
     for seed in 100..=140 {
@@ -1464,6 +1475,17 @@ fn siblings_at_the_top_of_a_template_follow_each_other() {
             ("x", "move to", None),
             ("a", "move to", None),
         ],
+    );
+}
+
+// Reduced from restyle seed 13497, iteration 19797. Inserting a descendant in
+// the earlier sibling changes the rank of the later one in the template fragment.
+#[test]
+fn inserting_a_descendant_changes_filtered_indices_in_template_contents() {
+    stepwise(
+        "<template><section id=a></section><i><div></div></i><aside id=b><div id=x></div></aside></template>",
+        ":nth-child(odd of :has(div)) { top: 5px }",
+        &[("x", "move to", Some("a")), ("x", "move to", Some("b"))],
     );
 }
 

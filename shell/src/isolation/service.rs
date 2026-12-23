@@ -1,16 +1,18 @@
 //! Dedicated HTTP services, each locked to the origin of one page. [`serve`] makes requests to
 //! that origin only. It keeps no state: the broker owns the cookies. [`serve_foreign`] is another
-//! process and does the opposite: GET and HEAD to other origins, without cookies, to addresses
-//! the page's address space reaches. Page headers pass the shared policy again here, and
+//! process and does the opposite: requests to other origins, without cookies, to addresses the
+//! page's address space reaches. What does more than get a file has to be allowed by its server
+//! first ([`lode_net::preflight`]). Page headers pass the shared policy again here, and
 //! `Origin`, `User-Agent` and the framing are the service's own.
 use super::network::{
     FOREIGN_TIMEOUT, OWN_TIMEOUT, allowed, destination, foreign, request, socket,
 };
 use lode_ipc::{Kind, MAX_BODY, MAX_SET_COOKIE, Message, Method, Sender, Socket, receive, send};
+use lode_net::preflight::Preflight;
 use lode_net::websocket::{self, SocketEvent, SocketMessage, SocketSink};
 use lode_net::{
-    AddressSpace, CancelToken, FetchError, FetchRequest, Fetcher, HttpFetcher, Origin, RequestMode,
-    Url,
+    AddressSpace, CancelToken, CredentialsMode, FetchError, FetchRequest, Fetcher, HttpFetcher,
+    Origin, RequestMode, Url,
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, ErrorKind, Read};
@@ -92,6 +94,17 @@ fn packet(event: SocketEvent) -> (Socket, Vec<u8>) {
     }
 }
 
+fn verb(method: Method) -> lode_net::Method {
+    match method {
+        Method::Get => lode_net::Method::Get,
+        Method::Head => lode_net::Method::Head,
+        Method::Post => lode_net::Method::Post,
+        Method::Put => lode_net::Method::Put,
+        Method::Patch => lode_net::Method::Patch,
+        Method::Delete => lode_net::Method::Delete,
+    }
+}
+
 fn get(
     fetcher: &HttpFetcher,
     root: &Url,
@@ -114,14 +127,7 @@ fn get(
         return None;
     };
     let mut req = FetchRequest::new(target, destination(kind));
-    req.method = match method {
-        Method::Get => lode_net::Method::Get,
-        Method::Head => lode_net::Method::Head,
-        Method::Post => lode_net::Method::Post,
-        Method::Put => lode_net::Method::Put,
-        Method::Patch => lode_net::Method::Patch,
-        Method::Delete => lode_net::Method::Delete,
-    };
+    req.method = verb(method);
     if !matches!(method, Method::Get | Method::Head) {
         // Servers check `Origin` against forged forms. Only this origin's documents post here.
         req.initiator = Some(Origin::of(root));
@@ -195,7 +201,9 @@ struct Board {
 impl Board {
     fn run(&mut self, job: Job, counts: bool) -> Job {
         let safe = match &job.message {
-            Message::Fetch { method, .. } => matches!(method, Method::Get | Method::Head),
+            Message::Fetch { method, .. } | Message::Foreign { method, .. } => {
+                matches!(method, Method::Get | Method::Head)
+            }
             _ => true,
         };
         let cancel = job.cancel.clone();
@@ -372,19 +380,25 @@ fn work(
     })
 }
 
-/// An answer from another origin has no cookies.
+/// An answer from another origin has no cookies. Nothing with a body, another method than GET
+/// and HEAD or a header of the page's own leaves before that server has allowed it, whatever the
+/// renderer says about it: a simple POST and one in `no-cors` mode would need no preflight on the
+/// web, but do here.
 fn get_foreign(
     fetcher: &HttpFetcher,
     root: &Url,
     message: &Message,
+    body: Vec<u8>,
     dead: &Mutex<BTreeMap<String, Instant>>,
     cancel: &CancelToken,
 ) -> Option<Answer> {
     let target = foreign(root, message)?;
     let Message::Foreign {
         kind,
-        head,
+        method,
         headers,
+        content_type,
+        credentials,
         sender,
         ..
     } = message
@@ -400,9 +414,15 @@ fn get_foreign(
         return None;
     }
     let mut req = FetchRequest::new(target, destination(*kind));
-    if *head {
-        req.method = lode_net::Method::Head;
-    }
+    let writes = !matches!(method, Method::Get | Method::Head);
+    req.method = verb(*method);
+    req.body = writes.then_some(body);
+    req.content_type = content_type.clone();
+    req.credentials = if *credentials {
+        CredentialsMode::Include
+    } else {
+        CredentialsMode::Omit
+    };
     req.headers = headers.clone();
     if *sender != Sender::Unnamed {
         req.mode = RequestMode::Cors;
@@ -411,7 +431,12 @@ fn get_foreign(
         req.initiator = Some(Origin::of(root));
     }
     let mut bytes = Vec::new();
-    let answer = fetcher.fetch(&req, cancel).and_then(|res| {
+    let careful = Preflight {
+        fetcher,
+        deadline: start + FOREIGN_TIMEOUT,
+        force: writes,
+    };
+    let answer = careful.fetch(&req, cancel).and_then(|res| {
         let read = res.body.take(MAX_BODY as u64 + 1).read_to_end(&mut bytes);
         let mut headers = res.headers;
         headers.retain(|(n, _)| {
@@ -442,7 +467,7 @@ pub(super) fn serve_foreign(origin: &str) -> io::Result<()> {
     let client = HttpFetcher::within(AddressSpace::of_page(&root), FOREIGN_TIMEOUT);
     let dead = Mutex::default();
     work(
-        |message, _, cancel| get_foreign(&client, &root, &message, &dead, cancel),
+        |message, body, cancel| get_foreign(&client, &root, &message, body, &dead, cancel),
         |act, sink| connect(&client, &root, false, act, sink),
     )
 }

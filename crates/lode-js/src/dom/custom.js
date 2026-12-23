@@ -123,6 +123,7 @@
         constructor(t){if(t!==token)throw new Type("Illegal constructor")}
         define(name,ctor,options={}){
             check(this);
+            if(arguments.length<2)throw new Type("Expected name and constructor");
             name=str(name);
             if(!valid(name))throw new Exception("Invalid custom element name","SyntaxError");
             if(typeof ctor!=="function")throw new Type("Expected constructor");
@@ -153,10 +154,10 @@
             const pending=get(waiting,name);
             if(pending){remove(waiting,name);pending.resolve(ctor)}
         }
-        get(name){check(this);return get(defs,str(name))?.ctor}
-        getName(ctor){check(this);return get(ctors,ctor)?.name??null}
+        get(name){check(this);if(!arguments.length)throw new Type("Expected name");return get(defs,str(name))?.ctor}
+        getName(ctor){check(this);if(typeof ctor!=="function")throw new Type("Expected constructor");return get(ctors,ctor)?.name??null}
         whenDefined(name){
-            try{check(this);name=str(name)}catch(e){return reject(e)}
+            try{check(this);if(!arguments.length)throw new Type("Expected name");name=str(name)}catch(e){return reject(e)}
             if(!valid(name))return reject(new Exception("Invalid custom element name","SyntaxError"));
             const d=get(defs,name);
             if(d)return new C.Promise(resolve=>resolve(d.ctor));

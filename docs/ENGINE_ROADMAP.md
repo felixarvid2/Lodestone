@@ -156,7 +156,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   to the underlying value. Compatible transform lists can accumulate. Other values use
   replacement. Iteration accumulation, script targeting of pseudo-elements and scroll
   timelines remain open. See [limits](SECURITY_MODEL.md#css-animations).
-- The [GPU compositor](design/GPU_COMPOSITOR.md) can sample eligible opacity and transform
+- The [GPU compositor](design/GPU_COMPOSITOR.md) can sample eligible opacity, filter and transform
   effects independently of the view. Layout, hit testing, events and script readback use
   the document timeline. Mixed and unsupported effects stay on the normal paint path.
 
@@ -665,7 +665,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   items, table cells and out-of-flow boxes take only the width; vertical writing modes do not
   exist (inline size is the width). Skipped `content-visibility: auto` boxes keep their normal
   layout (they are only left out of painting), so the property does not apply to them.
-- `@container` size queries and `container-type`, `container-name`, `container`: **Partial**
+- `@container` size queries and `container-type`, `container-name`, `container`: **Implemented for size queries**
   (CSS Containment 3 §2, §3, §5). `container-type: normal | inline-size | size`,
   `container-name: none | <custom-ident>+` (at most 16 names) and the `container` shorthand
   (`<name>+ [/ <type>]`). `@container [<name>] <condition> { rules }` with the `@media` condition
@@ -677,7 +677,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `not`. All axes in the condition participate in selecting that ancestor, including both
   branches of `or`. An `inline-size` container answers width in horizontal writing and height
   in vertical writing. Block-axis, aspect ratio and orientation queries need a size container.
-  `style()`, `scroll-state()`, viewport features and
+  `style(--name)` and `style(--name: value)` queries (also joined by `and`, `or`, `not` and
+  combined with size features) compare the container's computed custom properties, inherited
+  ones included, with whitespace-insensitive and numerically equal tokens; a registered
+  property's initial value is used when it is not set, and its boolean form is true when the
+  value differs from the initial value. A condition of `style()` queries alone selects the
+  nearest ancestor element (also `container-type: normal`), filtered by the name; a condition
+  with a size feature still needs a size container. `scroll-state()`, viewport features and
   unknown features are unknown (false). Containment: `inline-size` and `size` make the box's
   intrinsic inline size (shrink-to-fit, `fit-content`, flex basis) that of an empty box; `size`
   also gives an `auto` height of 0 for block boxes (the contents overflow). Style and layout are
@@ -1496,8 +1502,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   containing-block property makes a containing block, as does `contain: layout`;
   pointer selection that is
   not over text (nearest-fragment mode) and scrolling a find match into view use document
-  coordinates and are wrong for text in a fixed box; the rasteriser has no horizontal page scroll in
-  `View` (the group handles an x scroll when a caller rasterises with one).
+  coordinates and are wrong for text in a fixed box.
 - `z-index` and stacking contexts: **Implemented** (partial). `z-index: auto | <integer>` (not
   inherited; integers beyond the `i32` range clamp to it; fractions are invalid). Paint order per CSS 2.1
   Appendix E inside each stacking context: own background and border, negative layers (lowest
@@ -1583,7 +1588,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `position: static` (Flexbox §4.3, Grid §9.5); `z-index: auto` items paint in flow like inline-blocks, and
   `position: absolute | fixed` children are not items. Hit testing follows the same display list. Layout containment, transforms,
   filters and qualifying `will-change` hints also start stacking contexts.
-- Tables (CSS 2.1 §17): **Partial**. `display: table | inline-table | table-row-group |
+- Tables (CSS 2.1 §17): **Implemented with the limits below**. `display: table | inline-table | table-row-group |
   table-header-group | table-footer-group | table-row | table-column-group | table-column |
   table-cell | table-caption`; the UA style sheet styles `table`, `caption`, `thead`, `tbody`,
   `tfoot`, `tr`, `td`, `th` (bold, centred), `col` and `colgroup`, and gives rows and row groups
@@ -1798,7 +1803,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     and, in `HitTestResult::frame`, the element in the innermost frame. The wheel scrolls the
     innermost frame under the pointer, then the scroll containers around the element under it
     (both axes), then that frame itself (both axes); what nobody takes chains on to the page's
-    containers and scroll (the page's own scroll is vertical only).
+    containers and scroll on both axes.
     Part 2: a click on an `<a href>` in a frame navigates by `target` (none, `_self` or an unknown
     name: that frame; `_parent`: the enclosing frame, the view for a frame of the page; `_top`:
     the view, as a click on the page's own link; `_blank`, Ctrl, Meta, middle click:
@@ -2488,12 +2493,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `scroll-snap-stop: always` stops at the first such position crossed in the direction of the
   scroll; fragment navigation takes the nearest position). Limits: programmatic scrolling
   (`set_scroll_offset_of`, CSSOM `scrollTo`), scrollbar dragging, smooth scroll animation
-  targets and find's page scroll do not snap; page snapping stays vertical (no horizontal page
-  scroll); targets are attached to the nearest scroll container, so an outer container does
+  targets and find's page scroll do not snap. Page snapping works on both axes. Targets are attached to the nearest scroll container, so an outer container does
   not see targets inside an inner scroll container. Scrollbars: **overlay** scrollbars (like macOS, Android and GTK: they take no layout space and are
   drawn over the content at the right and bottom edges of the padding box), on when
   `EngineConfig::show_scrollbars` is set (off by default, so existing pages and reftests render unchanged; the
-  `lode-shell` window turns it on). The viewport gets a vertical bar when the document is taller than it;
+  `lode-shell` window turns it on). The viewport gets one bar per overflowing axis.
   `overflow: scroll` always shows its axis, `auto` only when that axis overflows, `hidden` and `clip` none.
   8 px track (`scrollbar-width: thin`: 4 px, `none`: hidden but still scrollable), rounded thumb inset by a quarter
   of the thickness, at least 24 px long, proportional to the visible part; semi-transparent dark grey thumb and
@@ -2508,8 +2512,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   visible in-flow block on vertical relayout (`overflow-anchor: auto`), excluding subtrees with
   `none`, transforms, sticky, absolute or fixed positioning, and ports with scroll snapping.
   Each pass examines up to 16,384 block boxes and keeps at most 128 anchors. The adjustment
-  requires a surviving box in the same port with unchanged size. Horizontal page scrolling
-  remains unsupported. `position: sticky` inside a
+  requires a surviving box in the same port with unchanged size. Horizontal page scrolling uses the right overflow edge and resets on navigation.
+  Wheel steps, arrow keys, focus, fragments and CSSOM update the same offset.
+  History restoration and compositor glides remain vertical. `position: sticky` inside a
   container uses its scrolled padding box as scrollport; the viewport-level sticky offset is unchanged.
 - `text-wrap-mode: wrap | nowrap`, `text-wrap-style: auto | balance | pretty | stable` and the
   `text-wrap` shorthand (CSS Text 4 §5): **Implemented**. `text-wrap-mode` and
@@ -2609,10 +2614,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - CPU rasterization with tiny-skia to RGBA. **Implemented**. Frame size is clamped to 1..=16384 px
   per side.
 - PNG encode and decode, image diff for reftests. **Implemented**
-- GPU rendering with wgpu: **Partial** (steps 1 to 3 of the compositor, `lode-gpu`): CPU-rastered
-  tiles composited on the GPU, scrolling without painting, fixed layers, a main-thread fallback
+- GPU rendering with wgpu: **Implemented**. The compositor rasterizes device-aligned solid
+  rectangles with rectangular clips on the GPU and uses tiny-skia for other tiles. It supports
+  scrolling without painting, fixed layers and a main-thread fallback
   for scroll-dependent pages; see [design/GPU_COMPOSITOR.md](design/GPU_COMPOSITOR.md).
-  Eligible transform and opacity layers animate over cached tiles.
+  Eligible transform, opacity and colour filter layers animate over cached tiles.
   `lode-shell --window --gpu` presents through it (a wgpu surface, no readback) on a compositor
   thread that scrolls pages without non-passive `wheel` listeners by itself (a wheel over a
   scrollable box or a frame goes to the view), for wheels and for scroll keys without focus.
@@ -2831,7 +2837,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `View::mutate`, debug counters: **Implemented** (step 2 of the invalidation design). Since
   step 6 a flush restyles incrementally (`lode_css::restyle`, change kinds, see
   [design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md)) and a change that
-  only alters a block's `background-color` skips layout. Sheet changes, `@scope`, container queries, `::first-line` rules, unanchored
+  only alters a block's `background-color` skips layout. Simple explicit `@scope` boundaries invalidate the affected subtree.
+  Nested roots and limits count up to eight checks per selector toward a 32-check
+  budget per tree entry. Complex, implicit-owner and over-budget scopes, unsupported
+  sheet or container changes, `::first-line` rules, unanchored
   `:has()` and viewport changes restyle everything. Parent-relative layout coordinates are **Implemented**
   (step 5: the layout tree stores every position relative to the content-box origin of the box that
   holds it; layout still computes in document coordinates and converts at the end). Incremental
@@ -2953,7 +2962,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   13 x 13, a button or `input type=submit | reset | button` its label (`value`, else "Submit" /
   "Reset"), a select the selected option's label plus the arrow room. Content: the value (a password as
   U+2022 bullets, `number` only when it parses, line breaks removed), else the `placeholder` styled by
-  `::placeholder` (default grey #757575; color, font properties and opacity apply), one line clipped
+  `::placeholder` (default grey #757575, first-line properties and opacity apply), one line clipped
   to the content box; a textarea shows its text, wrapped; an empty
   control keeps one line (a no-break space). Checkbox and radio are replaced boxes
   (`ReplacedContent::control`) painted with a check or dot from rounded rects and discs, accent blue
@@ -3142,8 +3151,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   16 KiB per call. Inputs and textareas expose live and default values. Inputs also expose
   live and default checkedness. Live form controls, option and label lists, text selection,
   reset, focus and user edit events share the editor state. The View delivers bounded resize
-  and intersection notifications after layout. Element scrolling works on both axes and
-  viewport scrolling is vertical.
+  and intersection notifications after layout. Element and viewport scrolling work on both axes.
   Both M4 task-list pages pass. The second page clones a template, delegates clicks and
   switches filters using `history`, `popstate` and `hashchange`. Script navigation includes
   form submission under CSP `form-action`. Web Storage is partitioned by origin, with

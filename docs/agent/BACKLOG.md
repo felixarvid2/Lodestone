@@ -5519,10 +5519,15 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   default namespace never applies to attributes); `@supports selector()`, queries, `@scope`, `:has()`
   and `:nth-child(of S)` use them; unknown prefixes and malformed names are invalid; incremental
   restyle reacts to `xmlns` changes; tests in `lode-css/tests/namespace.rs`, fuzz cases extended.
-- [ ] `@container style()` queries for custom properties
+- [x] `@container style()` queries for custom properties
   `style(--name)` and `style(--name: value)` against the nearest container's computed custom
   properties, with `and`, `or`, `not` and combination with size conditions, reusing the `if()`
   `style()` matching; tests for matching, inheritance, no container and malformed queries.
+  Done: parsed `<style-query>` in `@container`, kept each element's computed custom properties
+  for container selection (style-only conditions select the nearest ancestor element, names
+  filter it, size features still need a size container), compared registered initial values,
+  and tested matching, inheritance, names, size combination, malformed queries and registered
+  properties in `lode-css/tests/container.rs`.
 - [ ] `@font-face` `size-adjust` descriptor
   A non-negative percentage (default 100%, clamped) scaling the web face's outlines, advances and
   metrics; parsing, layout and pixel tests with a bundled font.

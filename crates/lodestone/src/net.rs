@@ -617,6 +617,10 @@ impl Fetcher for NoReferrer {
         self.0.document_cookies()
     }
 
+    fn asks_first(&self) -> bool {
+        self.0.asks_first()
+    }
+
     fn open_socket(
         &self,
         req: &FetchRequest,

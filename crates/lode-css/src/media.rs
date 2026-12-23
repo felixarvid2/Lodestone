@@ -17,22 +17,27 @@
 //!
 //! The same condition grammar serves `@container` preludes (CSS Containment 3 §5, see
 //! [`parse_container_prelude`]): there `width`, `height`, `inline-size`, `block-size`,
-//! `aspect-ratio` and `orientation` are evaluated against a query container's content box
-//! and every other feature is unknown (false). A feature whose axis the container does not
-//! contain (`height` on an `inline-size` container) is unknown too.
+//! `aspect-ratio` and `orientation` are evaluated against a query container's content box,
+//! `style()` queries are evaluated against its computed custom properties (reusing the `if()`
+//! `style()` matching), and every other feature is unknown (false). A feature whose axis the
+//! container does not contain (`height` on an `inline-size` container) is unknown too.
 //!
 //! Queries are parsed once into a small tree; evaluating them allocates nothing. Parsing is
 //! bounded: [`MAX_QUERIES_PER_LIST`] queries per list, [`MAX_PRELUDE_TOKENS`] tokens per
 //! prelude and [`MAX_CONDITION_DEPTH`] levels of parentheses.
 
+use std::hash::RandomState;
 use std::sync::Arc;
 
 use crate::Viewport;
 use crate::calc::{CalcValue, Lin, parse_math};
+use crate::custom::StyleQuery;
 use crate::env::Environment;
 use crate::parser::skip_block;
+use crate::registered::Registry;
 use crate::tokenizer::Token;
 use crate::values::{Ctx, Length, parse_length};
+use crate::varmap::VarMap;
 
 /// Queries allowed in one comma-separated list; longer lists drop the whole `@media` rule.
 pub(crate) const MAX_QUERIES_PER_LIST: usize = 64;
@@ -230,7 +235,7 @@ impl Feature {
         }
     }
     /// Whether the feature is true in the boolean context `(feature)`.
-    fn boolean(self, env: Env) -> Tri {
+    fn boolean(self, env: Env<'_>) -> Tri {
         match self {
             _ if self.viewport_only() && matches!(env, Env::Container(_)) => Tri::Unknown,
             Feature::Color | Feature::ColorIndex | Feature::Monochrome | Feature::Resolution => {
@@ -272,18 +277,19 @@ fn orientation(w: f32, h: f32) -> &'static str {
 
 /// What a condition is evaluated against.
 #[derive(Copy, Clone, Debug)]
-pub(crate) enum Env {
+pub(crate) enum Env<'a> {
     /// `@media`: the viewport and the environment variables (`env()`).
     Viewport(Viewport, Environment),
     /// `@container`: a query container.
-    Container(ContainerEnv),
+    Container(ContainerEnv<'a>),
 }
 
 /// A query container as seen by a container condition: its content-box size along the axes
-/// it contains (`None`: not contained, so features on that axis are unknown), the font sizes
-/// that `em` / `rem` resolve against, and the viewport for viewport units.
+/// it contains (`None`: not contained or not measured, so features on that axis are unknown), the
+/// font sizes that `em` / `rem` resolve against, the viewport for viewport units, and its
+/// computed custom properties for `style()` queries.
 #[derive(Copy, Clone, Debug)]
-pub(crate) struct ContainerEnv {
+pub(crate) struct ContainerEnv<'a> {
     pub vertical: bool,
     pub environment: Environment,
     pub width: Option<f32>,
@@ -291,9 +297,12 @@ pub(crate) struct ContainerEnv {
     pub font_size: f32,
     pub root_font_size: f32,
     pub viewport: Viewport,
+    pub vars: &'a VarMap,
+    pub reg: &'a Registry,
+    pub hasher: &'a RandomState,
 }
 
-impl Env {
+impl Env<'_> {
     /// The size the size feature `f` measures, if this environment has it.
     fn size(self, f: Feature) -> Option<f32> {
         match (self, f) {
@@ -398,6 +407,8 @@ enum Cond {
     Keyword(Feature, &'static str),
     /// `feature <op> operand`
     Compare(Feature, Cmp, Operand),
+    /// `style()` over a query container's computed custom properties (CSS Containment 3 §5).
+    Style(StyleQuery),
     Not(Box<Cond>),
     And(Vec<Cond>),
     Or(Vec<Cond>),
@@ -409,6 +420,7 @@ impl Cond {
     fn inline_only(&self, vertical: bool) -> bool {
         match self {
             Cond::Unknown => true,
+            Cond::Style(_) => true,
             Cond::Not(c) => c.inline_only(vertical),
             Cond::And(cs) | Cond::Or(cs) => cs.iter().all(|c| c.inline_only(vertical)),
             Cond::Bool(f) | Cond::Keyword(f, _) | Cond::Compare(f, ..) => match f {
@@ -420,7 +432,19 @@ impl Cond {
         }
     }
 
-    fn eval(&self, env: Env) -> Tri {
+    /// Whether the condition is made of `style()` queries alone: only then does it select any
+    /// ancestor element as its query container. A condition with a size feature selects only a
+    /// container with a `container-type` other than `normal`.
+    fn is_style_only(&self) -> bool {
+        match self {
+            Cond::Style(_) => true,
+            Cond::Not(c) => c.is_style_only(),
+            Cond::And(cs) | Cond::Or(cs) => cs.iter().all(Cond::is_style_only),
+            Cond::Unknown | Cond::Bool(_) | Cond::Keyword(..) | Cond::Compare(..) => false,
+        }
+    }
+
+    fn eval(&self, env: Env<'_>) -> Tri {
         match self {
             Cond::Unknown => Tri::Unknown,
             Cond::Bool(f) => f.boolean(env),
@@ -432,6 +456,12 @@ impl Cond {
                 Env::Container(_) => Tri::Unknown,
             },
             Cond::Compare(f, op, o) => eval_compare(*f, *op, o, env),
+            Cond::Style(q) => match env {
+                Env::Container(c) => Tri::of(crate::custom::container_style_holds(
+                    q, c.vars, c.reg, c.hasher,
+                )),
+                Env::Viewport(..) => Tri::Unknown,
+            },
             Cond::Not(c) => c.eval(env).not(),
             Cond::And(cs) => cs.iter().fold(Tri::True, |a, c| a.and(c.eval(env))),
             Cond::Or(cs) => cs.iter().fold(Tri::False, |a, c| a.or(c.eval(env))),
@@ -439,7 +469,7 @@ impl Cond {
     }
 }
 
-fn eval_compare(f: Feature, op: Cmp, o: &Operand, env: Env) -> Tri {
+fn eval_compare(f: Feature, op: Cmp, o: &Operand, env: Env<'_>) -> Tri {
     match (f, o) {
         (
             Feature::Width | Feature::Height | Feature::InlineSize | Feature::BlockSize,
@@ -503,7 +533,7 @@ fn eval_compare(f: Feature, op: Cmp, o: &Operand, env: Env) -> Tri {
 
 /// The px a length operand stands for: a length, a `calc()` (clamped to 0), or `env()`.
 /// `None` when undefined or negative (an invalid media value).
-fn eval_env_length(e: &EnvOperand, env: Env, depth: usize) -> Option<f64> {
+fn eval_env_length(e: &EnvOperand, env: Env<'_>, depth: usize) -> Option<f64> {
     if depth > MAX_ENV_DEPTH {
         return None;
     }
@@ -520,7 +550,7 @@ fn eval_env_length(e: &EnvOperand, env: Env, depth: usize) -> Option<f64> {
 /// A fallback is a slice of the prelude, visited only when the name is
 /// unknown. Each call consumes its full input span and emits at most that
 /// many tokens, so the existing prelude and nesting limits still apply.
-fn expand_env(mut t: &[Token], env: Env, depth: usize, out: &mut Vec<Token>) -> Option<()> {
+fn expand_env(mut t: &[Token], env: Env<'_>, depth: usize, out: &mut Vec<Token>) -> Option<()> {
     while let Some(tok) = t.first() {
         if matches!(tok, Token::Function(n) if n.eq_ignore_ascii_case("env")) {
             if depth >= MAX_ENV_DEPTH {
@@ -541,7 +571,7 @@ fn expand_env(mut t: &[Token], env: Env, depth: usize, out: &mut Vec<Token>) -> 
     Some(())
 }
 
-fn eval_length_operand(o: &Operand, env: Env, depth: usize) -> Option<f64> {
+fn eval_length_operand(o: &Operand, env: Env<'_>, depth: usize) -> Option<f64> {
     match o {
         Operand::Dim(l) => {
             let v = f64::from(l.resolve(&env.ctx()));
@@ -683,11 +713,14 @@ pub(crate) struct ContainerQuery {
     pub name: Option<Arc<str>>,
     cond: Cond,
     pub inline_only: [bool; 2],
+    /// The condition has no size feature: `style()` queries then select the nearest ancestor
+    /// element, also one with `container-type: normal`.
+    pub style_only: bool,
 }
 
 impl ContainerQuery {
     /// Whether the condition is true for the container `env` (unknown counts as false).
-    pub(crate) fn matches(&self, env: ContainerEnv) -> bool {
+    pub(crate) fn matches(&self, env: ContainerEnv<'_>) -> bool {
         self.cond.eval(Env::Container(env)) == Tri::True
     }
 }
@@ -697,9 +730,10 @@ pub(crate) const MAX_CONTAINER_NAME_BYTES: usize = 256;
 
 /// Parses an `@container` prelude, `[<container-name>]? <container-condition>` (CSS Containment
 /// 3 §5.1). The condition is a media-condition of size features, so `and` / `or` / `not`, nesting
-/// and the range syntax work as in `@media`; `style()`, `scroll-state()` and other functions
-/// are general-enclosed (unknown, so false). A malformed prelude (no condition, a reserved
-/// name, mixed `and`/`or`) is an error and the whole rule is dropped.
+/// and the range syntax work as in `@media`; `style()` parses the `<style-query>` grammar of
+/// `if()` and the other functions (`scroll-state()` and unknown ones) are general-enclosed
+/// (unknown, so false). A malformed prelude (no condition, a reserved name, mixed `and`/`or`)
+/// is an error and the whole rule is dropped.
 pub(crate) fn parse_container_prelude(prelude: &[Token]) -> Result<ContainerQuery, String> {
     if prelude.len() > MAX_PRELUDE_TOKENS {
         return Err(format!(
@@ -727,10 +761,11 @@ pub(crate) fn parse_container_prelude(prelude: &[Token]) -> Result<ContainerQuer
     if rest.is_empty() {
         return Err(bad("no condition"));
     }
-    match parse_condition(rest, 0, true) {
+    match parse_condition(rest, 0, true, true) {
         Some(cond) => Ok(ContainerQuery {
             name,
             inline_only: [cond.inline_only(false), cond.inline_only(true)],
+            style_only: cond.is_style_only(),
             cond,
         }),
         None => Err(bad("invalid condition")),
@@ -772,7 +807,7 @@ fn parse_query(toks: &[Token], medium: &str) -> Option<Query> {
         return Some(Query::Q {
             negate: false,
             type_matches: None,
-            cond: Some(parse_condition(toks, 0, true)?),
+            cond: Some(parse_condition(toks, 0, true, false)?),
         });
     }
     let mut i = 0;
@@ -798,7 +833,7 @@ fn parse_query(toks: &[Token], medium: &str) -> Option<Query> {
             return None;
         }
         // After `and`: a condition without `or` / `not` at its top level.
-        Some(parse_condition(&toks[i + 1..], 0, false)?)
+        Some(parse_condition(&toks[i + 1..], 0, false, false)?)
     };
     Some(Query::Q {
         negate,
@@ -809,7 +844,7 @@ fn parse_query(toks: &[Token], medium: &str) -> Option<Query> {
 
 /// `<media-condition>`: `not <in-parens>`, or `<in-parens>` joined by one kind of `and`/`or`
 /// (`allow_or` false forbids `or` and `not`, as after a media type).
-fn parse_condition(toks: &[Token], depth: usize, allow_or: bool) -> Option<Cond> {
+fn parse_condition(toks: &[Token], depth: usize, allow_or: bool, container: bool) -> Option<Cond> {
     if depth > MAX_CONDITION_DEPTH {
         return None;
     }
@@ -817,10 +852,10 @@ fn parse_condition(toks: &[Token], depth: usize, allow_or: bool) -> Option<Cond>
         if !allow_or {
             return None;
         }
-        let (c, n) = parse_in_parens(&toks[1..], depth)?;
+        let (c, n) = parse_in_parens(&toks[1..], depth, container)?;
         return (n == toks.len() - 1).then(|| Cond::Not(Box::new(c)));
     }
-    let (first, mut i) = parse_in_parens(toks, depth)?;
+    let (first, mut i) = parse_in_parens(toks, depth, container)?;
     if i == toks.len() {
         return Some(first);
     }
@@ -833,7 +868,7 @@ fn parse_condition(toks: &[Token], depth: usize, allow_or: bool) -> Option<Cond>
         if ident_lc(&toks[i])? != op {
             return None;
         }
-        let (c, n) = parse_in_parens(&toks[i + 1..], depth)?;
+        let (c, n) = parse_in_parens(&toks[i + 1..], depth, container)?;
         items.push(c);
         i += 1 + n;
     }
@@ -845,8 +880,9 @@ fn parse_condition(toks: &[Token], depth: usize, allow_or: bool) -> Option<Cond>
 }
 
 /// Parses one `( ... )` or general-enclosed function at the start of `toks`; returns it and
-/// the number of tokens consumed.
-fn parse_in_parens(toks: &[Token], depth: usize) -> Option<(Cond, usize)> {
+/// the number of tokens consumed. In a `@container` prelude `style()` is a `<style-query>`
+/// (unknown when malformed); elsewhere functions are general-enclosed.
+fn parse_in_parens(toks: &[Token], depth: usize, container: bool) -> Option<(Cond, usize)> {
     let first = toks.first()?;
     if !matches!(first, Token::LParen | Token::Function(_)) {
         return None;
@@ -855,12 +891,18 @@ fn parse_in_parens(toks: &[Token], depth: usize) -> Option<(Cond, usize)> {
     if !closed {
         return None;
     }
-    if matches!(first, Token::Function(_)) {
+    if let Token::Function(name) = first {
+        if container && name.eq_ignore_ascii_case("style") {
+            let inner = &toks[1..end - 1];
+            let c =
+                crate::custom::parse_style_query(inner, depth).map_or(Cond::Unknown, Cond::Style);
+            return Some((c, end));
+        }
         return Some((Cond::Unknown, end));
     }
     let inner = &toks[1..end - 1];
     let c = if opens_condition(inner) {
-        parse_condition(inner, depth + 1, true)?
+        parse_condition(inner, depth + 1, true, container)?
     } else {
         parse_feature(inner).unwrap_or(Cond::Unknown)
     };
@@ -1502,7 +1544,10 @@ mod tests {
         assert!(!m(&"not (".repeat(100_000), d()));
     }
 
-    fn cenv(w: Option<f32>, h: Option<f32>) -> ContainerEnv {
+    fn cenv(w: Option<f32>, h: Option<f32>) -> ContainerEnv<'static> {
+        static VARS: std::sync::OnceLock<VarMap> = std::sync::OnceLock::new();
+        static REG: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+        static HASHER: std::sync::OnceLock<RandomState> = std::sync::OnceLock::new();
         ContainerEnv {
             vertical: false,
             environment: Environment::default(),
@@ -1511,10 +1556,13 @@ mod tests {
             font_size: 20.0,
             root_font_size: 16.0,
             viewport: Viewport::default(),
+            vars: VARS.get_or_init(VarMap::default),
+            reg: REG.get_or_init(Registry::default),
+            hasher: HASHER.get_or_init(RandomState::default),
         }
     }
 
-    fn c(q: &str, e: ContainerEnv) -> bool {
+    fn c(q: &str, e: ContainerEnv<'_>) -> bool {
         parse_container_prelude(&tokenize(q)).is_ok_and(|q| q.matches(e))
     }
 
@@ -1544,11 +1592,12 @@ mod tests {
         assert!(!c("(orientation: landscape)", inline));
         assert!(!c("not (orientation: landscape)", inline));
         assert!(c("(height > 1px) or (width > 1px)", inline));
-        // Features of the viewport and functions are unknown, never true.
+        // Features of the viewport and unknown functions are unknown, never true.
         assert!(!c("(hover: hover)", both));
         assert!(!c("(prefers-color-scheme: light)", both));
+        // `style()` is a real query against the container's custom properties.
         assert!(!c("style(--a: b)", both));
-        assert!(!c("not style(--a: b)", both));
+        assert!(c("not style(--a: b)", both));
         assert!(!c("scroll-state(stuck: top)", both));
         // A name, when given, is parsed off; it does not change the condition.
         let q = parse_container_prelude(&tokenize("card (width > 1px)")).unwrap();

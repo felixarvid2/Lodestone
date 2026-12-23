@@ -917,6 +917,10 @@ impl<F: Fetcher> Fetcher for CachingFetcher<F> {
         self.inner.document_cookies()
     }
 
+    fn asks_first(&self) -> bool {
+        self.inner.asks_first()
+    }
+
     fn open_socket(
         &self,
         req: &FetchRequest,

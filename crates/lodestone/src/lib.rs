@@ -902,7 +902,7 @@ pub enum InputEvent {
     /// by `delta_x` and `delta_y` CSS px (positive = right and down). Each axis scrolls the
     /// innermost scroll container under the point whose `overflow` lets the user scroll it
     /// (`auto` or `scroll`, not `hidden`) and that can still move in that direction, then its
-    /// ancestors (scroll chaining), and finally the page, which scrolls vertically only. A
+    /// ancestors (scroll chaining), and finally the page, on either axis. A
     /// point outside the viewport, or not finite, scrolls the page by `delta_y`; a non-finite
     /// delta is ignored. See the `scroll` module documentation.
     WheelAt {
@@ -1078,7 +1078,7 @@ pub struct ScrollThumb {
 
 /// See `Page::near_seen`.
 type NearSeen = (
-    (u64, u32),
+    (u64, [u32; 2]),
     std::collections::HashMap<lode_dom::NodeId, (f32, f32)>,
 );
 
@@ -1212,6 +1212,8 @@ struct Page {
     reveal: Option<lode_dom::NodeId>,
     /// Whether scrollbars are on and the viewport's size (see [`scrollbar`]).
     bar_env: scrollbar::BarEnv,
+    /// Horizontal viewport offset in document CSS pixels, reset on navigation.
+    scroll_x: f32,
     /// The scrollbars painted now, document coordinates; their items are the last `bar_items`
     /// items of `display_list`.
     bars: Vec<scrollbar::Bar>,
@@ -1414,7 +1416,7 @@ impl Page {
         let mut shifts = None;
         let sticky = self.has_viewport_effects.then(|| {
             let at = lode_layout::Point {
-                x: 0.0,
+                x: self.scroll_x,
                 y: scroll_y,
             };
             // Nothing inside a sticky box is placed apart from its paint: a caret moves with
@@ -2383,7 +2385,10 @@ impl View {
         if !page.images.any_put_off() || page.render_block.is_some() {
             return false;
         }
-        let seen = (self.counters.display_list_builds, self.scroll_y.to_bits());
+        let seen = (
+            self.counters.display_list_builds,
+            [page.scroll_x.to_bits(), self.scroll_y.to_bits()],
+        );
         if page.near_seen.as_ref() == Some(&(seen, page.offsets.clone())) {
             return false;
         }
@@ -2394,7 +2399,12 @@ impl View {
         let nodes = (&page.document, &page.styles);
         let size = self.viewport.css_size();
         let settled = page.images.load_near((size.width, size.height), |n| {
-            cssom::viewport_box(nodes, (layout, &page.boxes), self.scroll_y, n)
+            cssom::viewport_box(
+                nodes,
+                (layout, &page.boxes),
+                (page.scroll_x, self.scroll_y),
+                n,
+            )
         });
         if settled {
             page.dirty.relayout(&page.document);
@@ -3213,13 +3223,26 @@ impl View {
 
     /// Scrolls the page by `delta_y` (ignored unless finite), clamped to the document.
     pub(crate) fn scroll_page_by(&mut self, delta_y: f32) {
-        if !delta_y.is_finite() {
+        self.scroll_viewport_by(0., delta_y);
+    }
+
+    /// The horizontal page offset, in CSS pixels.
+    pub fn scroll_x(&self) -> f32 {
+        self.page.as_ref().map_or(0., |p| p.scroll_x)
+    }
+
+    pub(crate) fn scroll_viewport_by(&mut self, delta_x: f32, delta_y: f32) {
+        if !delta_x.is_finite() || !delta_y.is_finite() {
             return;
         }
         let before = self.scroll_y;
+        let before_x = self.scroll_x();
+        if let Some(page) = self.page.as_mut() {
+            page.scroll_x = (before_x + delta_x).clamp(0., page.max_scroll_x());
+        }
         self.scroll_y += delta_y;
         self.clamp_scroll();
-        if self.scroll_y != before {
+        if self.scroll_y != before || self.scroll_x() != before_x {
             let scroll_y = self.scroll_y;
             let size = self.viewport.css_size();
             let mut anim_changed = false;
@@ -3288,7 +3311,7 @@ impl View {
     /// the viewport, the same unit as [`View::scroll_y`]); `None` when no document is loaded, the
     /// point is outside the viewport or not finite.
     ///
-    /// The document point is `(x, y + scroll_y)`. Topmost means last painted, so the display
+    /// The document point is `(x + scroll_x, y + scroll_y)`. Topmost means last painted, so the display
     /// list's order decides (z-index, positioned boxes, later siblings, inline-blocks); a point
     /// outside an `overflow` clip does not hit the clipped content, and a point in a rounded
     /// corner that `border-radius` cuts off does not hit the box (descendants are still clipped
@@ -3340,13 +3363,13 @@ impl View {
         {
             return None;
         }
-        let (dx, dy) = (x, y + self.scroll_y);
+        let (dx, dy) = (x + page.scroll_x, y + self.scroll_y);
         let doc = &page.document;
         let (mut node, mut local) = match page.hit_map.hit_scrolled(
             dx,
             dy,
             lode_layout::Point {
-                x: 0.0,
+                x: page.scroll_x,
                 y: self.scroll_y,
             },
         ) {
@@ -3431,7 +3454,7 @@ impl View {
                     h,
                     scale,
                     lode_layout::Point {
-                        x: 0.0,
+                        x: page.scroll_x,
                         y: self.scroll_y,
                     },
                 );
@@ -3535,7 +3558,7 @@ impl View {
                 width,
                 height,
                 scale,
-                scroll_x: 0.0,
+                scroll_x: page.scroll_x,
                 scroll_y,
                 // Sticky boxes and scrollbars are placed in the list for this scroll offset,
                 // except a thumb the compositor can move.
@@ -5039,6 +5062,7 @@ impl View {
             find_marked: false,
             field_marked: None,
             reveal: None,
+            scroll_x: 0.,
             bar_env: scrollbar::BarEnv {
                 on: self.engine_config.show_scrollbars,
                 viewport: {
@@ -5080,6 +5104,7 @@ impl View {
             script_events,
         };
         if let Some(host) = &page.script {
+            page.scroll_x = host.initial_scroll.borrow().x;
             page.smooth = std::mem::take(&mut host.initial_scroll.borrow_mut().smooth);
             page.offsets = std::mem::take(&mut host.initial_scroll.borrow_mut().offsets);
         }

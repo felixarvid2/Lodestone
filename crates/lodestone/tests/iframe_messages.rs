@@ -760,3 +760,25 @@ fn every_form_keeps_its_own_planned_submission() {
         assert_eq!(log, ["?q=2", "?q=3"]);
     });
 }
+
+#[test]
+fn channel_methods_check_receiver_and_message_before_transfer_options() {
+    big_stack(|| {
+        let (_, events) = run(
+            r#"<script>
+            const c=new MessageChannel(), b=new BroadcastChannel("x");
+            let reads=0,errors=0;
+            const options={get transfer(){++reads;return []}};
+            for(const f of [()=>new BroadcastChannel(),()=>b.postMessage(),()=>c.port1.postMessage(),
+                ()=>c.port1.postMessage.call(b,1,options),()=>b.close.call(c.port2)]){
+                try{f()}catch(e){if(e instanceof TypeError)++errors}
+            }
+            c.port2.onmessage=e=>console.log(errors,reads,e.data);
+            c.port1.postMessage("delivered");
+        </script>"#,
+            1,
+        );
+        assert!(errors(&events).is_empty());
+        assert_eq!(console(&events), ["5 0 delivered"]);
+    });
+}

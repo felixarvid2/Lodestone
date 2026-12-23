@@ -678,8 +678,12 @@ impl View {
             .then(|| lode_layout::apply_scroll(&page.layout, &page.offsets));
         let layout = scrolled.as_ref().unwrap_or(&page.layout);
         let doc = (&page.document, &page.styles);
-        let [x, y, width, height] =
-            crate::cssom::viewport_box(doc, (layout, &page.boxes), self.scroll_y, node)?;
+        let [x, y, width, height] = crate::cssom::viewport_box(
+            doc,
+            (layout, &page.boxes),
+            (page.scroll_x, self.scroll_y),
+            node,
+        )?;
         Some(Rect {
             x: x as f32,
             y: y as f32,
@@ -704,12 +708,14 @@ impl View {
                 let doc = (&page.document, &page.styles);
                 let at = (&page.layout, &page.boxes);
                 let size = self.viewport.css_size();
-                crate::cssom::viewport_box(doc, at, self.scroll_y, n).is_some_and(|[x, y, w, h]| {
-                    // What sticks out of an empty box can be anywhere.
-                    let empty = w <= 0.0 || h <= 0.0;
-                    let (right, bottom) = (f64::from(size.width), f64::from(size.height));
-                    !empty && (x + w <= 0.0 || y + h <= 0.0 || x >= right || y >= bottom)
-                })
+                crate::cssom::viewport_box(doc, at, (page.scroll_x, self.scroll_y), n).is_some_and(
+                    |[x, y, w, h]| {
+                        // What sticks out of an empty box can be anywhere.
+                        let empty = w <= 0.0 || h <= 0.0;
+                        let (right, bottom) = (f64::from(size.width), f64::from(size.height));
+                        !empty && (x + w <= 0.0 || y + h <= 0.0 || x >= right || y >= bottom)
+                    },
+                )
             })
         })
     }
@@ -760,11 +766,11 @@ impl View {
             frames: &page.subframes,
             base: &page.base,
             scroll: Point {
-                x: 0.0,
+                x: page.scroll_x,
                 y: self.scroll_y,
             },
             sticky: None,
-            origin: (0.0, -self.scroll_y),
+            origin: (-page.scroll_x, -self.scroll_y),
             window: (!whole).then(|| self.screen()),
         });
         let (out, found) = (reader.out, reader.found);
@@ -818,11 +824,11 @@ impl View {
     pub fn control_point(&self, index: usize) -> Option<(f32, f32)> {
         let (path, node) = self.controls_read.get(index)?;
         let page = self.page.as_ref()?;
-        let mut origin = (0.0, -self.scroll_y);
+        let mut origin = (-page.scroll_x, -self.scroll_y);
         let (mut doc, mut hits, mut frames) = (&page.document, &page.hit_map, &page.subframes);
         let (mut scroll, mut sticky) = (
             Point {
-                x: 0.0,
+                x: page.scroll_x,
                 y: self.scroll_y,
             },
             None,

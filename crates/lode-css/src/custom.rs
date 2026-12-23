@@ -207,8 +207,8 @@ pub(crate) enum IfCond {
 /// (CSS Containment 3 style queries).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum StyleQuery {
-    /// `style(--name)` (true when the custom property is not guaranteed-invalid) or
-    /// `style(--name: value)`.
+    /// `style(--name)` (true when an unregistered property is not guaranteed-invalid, or a
+    /// registered one differs from its initial value) or `style(--name: value)`.
     Feature {
         name: Arc<str>,
         value: Option<Arc<[Token]>>,
@@ -1051,7 +1051,7 @@ fn parse_if_primary(toks: &[Token], i: usize, depth: usize) -> Result<(IfCond, u
 
 /// Parses the `<style-query>` of `style(...)`: custom property tests joined by `and`, `or` and
 /// `not`, with parentheses around compound parts.
-fn parse_style_query(toks: &[Token], depth: usize) -> Result<StyleQuery, String> {
+pub(crate) fn parse_style_query(toks: &[Token], depth: usize) -> Result<StyleQuery, String> {
     if depth > MAX_VAR_NESTING {
         return Err("`style()` test nested too deep".into());
     }
@@ -1309,6 +1309,9 @@ trait Lookup {
     /// The computed value of `name`, whether an `attr()` tainted it, and its reference-chain
     /// depth; or `None` when it is the guaranteed-invalid value.
     fn lookup(&self, name: &str) -> Option<(Arc<[Token]>, bool, u32)>;
+    /// The initial value of `name`: a registered property's initial value, or `None` (the
+    /// guaranteed-invalid value) for an unregistered property.
+    fn initial(&self, name: &str) -> Option<Arc<[Token]>>;
     /// The px value of the environment variable `name` (`None`: undefined).
     fn env(&self, name: &str, indices: bool) -> Option<f32>;
     /// The value of the attribute `name` on the element being styled (`None`: missing, or no
@@ -1508,6 +1511,53 @@ fn if_cond_holds(cond: &IfCond, src: &impl Lookup) -> bool {
     }
 }
 
+/// Whether the `style()` test `q` holds for the computed custom properties `vars` of a
+/// container, with `reg` supplying the initial values of registered properties and `hasher`
+/// the map's key hasher.
+pub(crate) fn container_style_holds(
+    q: &StyleQuery,
+    vars: &VarMap,
+    reg: &Registry,
+    hasher: &RandomState,
+) -> bool {
+    struct ContainerLookup<'a> {
+        vars: &'a VarMap,
+        reg: &'a Registry,
+        hasher: &'a RandomState,
+    }
+    impl Lookup for ContainerLookup<'_> {
+        fn lookup(&self, name: &str) -> Option<(Arc<[Token]>, bool, u32)> {
+            let slot = match self.vars.get(self.hasher.hash_one(name), name) {
+                Some(s) => s.clone(),
+                None => self.reg.get(name).and_then(|r| r.initial.clone()),
+            };
+            slot.map(|v| (v.tokens.clone(), v.tainted, 0))
+        }
+        fn initial(&self, name: &str) -> Option<Arc<[Token]>> {
+            self.reg
+                .get(name)
+                .and_then(|r| r.initial.as_ref())
+                .map(|v| v.tokens.clone())
+        }
+        fn env(&self, _name: &str, _indices: bool) -> Option<f32> {
+            None
+        }
+        fn attr(&self, _name: &str) -> Option<&str> {
+            None
+        }
+        fn sibling_index(&self) -> Option<u32> {
+            None
+        }
+        fn sibling_count(&self) -> Option<u32> {
+            None
+        }
+        fn media_matches(&self, _q: &MediaQueryList) -> bool {
+            false
+        }
+    }
+    style_query_holds(q, &ContainerLookup { vars, reg, hasher })
+}
+
 fn style_query_holds(q: &StyleQuery, src: &impl Lookup) -> bool {
     match q {
         StyleQuery::Feature { name, value } => {
@@ -1515,7 +1565,11 @@ fn style_query_holds(q: &StyleQuery, src: &impl Lookup) -> bool {
                 return false;
             };
             match value {
-                None => true,
+                // A boolean feature is true when the computed value is different from the
+                // property's initial value.
+                None => !src
+                    .initial(name)
+                    .is_some_and(|init| tokens_equal_ws(&tokens, &init)),
                 Some(want) => tokens_equal_ws(&tokens, want),
             }
         }
@@ -1533,9 +1587,31 @@ fn tokens_equal_ws(a: &[Token], b: &[Token]) -> bool {
     loop {
         match (ai.next(), bi.next()) {
             (None, None) => return true,
-            (Some(x), Some(y)) if x == y => {}
+            (Some(x), Some(y)) if tokens_equal(x, y) => {}
             _ => return false,
         }
+    }
+}
+
+/// Whether two tokens are equal as CSS values: numbers are compared by value (so `0px` and
+/// `0.0px` are equal), lengths by value and ASCII case-insensitive unit, and every other
+/// token exactly.
+fn tokens_equal(a: &Token, b: &Token) -> bool {
+    if a == b {
+        return true;
+    }
+    match (a, b) {
+        (Token::Number { value: x, .. }, Token::Number { value: y, .. }) => x == y,
+        (Token::Percentage(x), Token::Percentage(y)) => x == y,
+        (
+            Token::Dimension {
+                value: x, unit: u, ..
+            },
+            Token::Dimension {
+                value: y, unit: v, ..
+            },
+        ) => x == y && u.eq_ignore_ascii_case(v),
+        _ => false,
     }
 }
 
@@ -1701,6 +1777,9 @@ impl Lookup for LocalLookup<'_, '_> {
     }
     fn media_matches(&self, q: &MediaQueryList) -> bool {
         q.matches_with_env(self.rc.vp, &self.rc.env)
+    }
+    fn initial(&self, name: &str) -> Option<Arc<[Token]>> {
+        self.rc.initial(name).map(|v| v.tokens.clone())
     }
     fn lookup(&self, name: &str) -> Option<(Arc<[Token]>, bool, u32)> {
         if let Some(&j) = self.index.get(name) {
@@ -1946,6 +2025,9 @@ impl Lookup for MapLookup<'_> {
     }
     fn media_matches(&self, q: &MediaQueryList) -> bool {
         q.matches_with_env(self.rc.vp, &self.rc.env)
+    }
+    fn initial(&self, name: &str) -> Option<Arc<[Token]>> {
+        self.rc.initial(name).map(|v| v.tokens.clone())
     }
     fn lookup(&self, name: &str) -> Option<(Arc<[Token]>, bool, u32)> {
         let slot = match self.vars.get(self.hasher.hash_one(name), name) {
