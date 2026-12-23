@@ -10111,6 +10111,109 @@ fn math_style_parses_computes_and_is_inherited() {
 }
 
 #[test]
+fn math_script_percentages_are_absolute_and_invert_when_exiting_scripts() {
+    struct Metrics;
+    impl FontMetricsSource for Metrics {
+        fn math_script_percentages(&self, _: &ComputedStyle) -> Option<(u8, u8)> {
+            Some((80, 55))
+        }
+        fn unit_ratios(
+            &self,
+            _: GenericFamily,
+            _: &[String],
+            _: u16,
+            _: bool,
+        ) -> Option<FontUnitRatios> {
+            None
+        }
+    }
+    let (mut d, _, _, body) = skeleton("math{font-size:100px}");
+    let root = m_el(&mut d, body, "math", &[]);
+    let mut node = root;
+    let mut cases = Vec::new();
+    for (level, size) in [
+        ("1", 80.),
+        ("2", 55.),
+        ("3", 55. * 0.71),
+        ("1", 80.),
+        ("0", 100.),
+        ("2", 55.),
+    ] {
+        node = m_el(&mut d, node, "mi", &[("scriptlevel", level)]);
+        cases.push((node, size));
+    }
+    let sheets = author_stylesheets(&d);
+    let st = compute_styles_with_fonts(
+        &d,
+        &[user_agent_stylesheet(), &sheets[0]],
+        Viewport {
+            width: 800.,
+            height: 600.,
+            device_pixel_ratio: 1.,
+        },
+        &ContainerSizes::new(),
+        &Metrics,
+    );
+    for (node, size) in cases {
+        assert!((st.get(node).unwrap().font_size - size).abs() < 0.01);
+    }
+}
+
+#[test]
+fn mathml_presentation_hints_resolve_inherited_depth_and_displaystyle() {
+    let (mut d, _, _, body) =
+        skeleton("math {font-size:100px} .reset {math-depth:0;math-style:normal}");
+    let root = m_el(&mut d, body, "math", &[("display", "block")]);
+    let frac = m_el(&mut d, root, "mfrac", &[]);
+    let normal = m_el(&mut d, frac, "mi", &[]);
+    let compact = m_el(
+        &mut d,
+        frac,
+        "mrow",
+        &[("displaystyle", "false"), ("scriptlevel", "2")],
+    );
+    let deeper = m_el(
+        &mut d,
+        compact,
+        "mi",
+        &[("scriptlevel", "+1"), ("displaystyle", "true")],
+    );
+    let up = m_el(&mut d, deeper, "mo", &[("scriptlevel", "-2")]);
+    let reset = m_el(
+        &mut d,
+        up,
+        "mo",
+        &[
+            ("scriptlevel", "9"),
+            ("class", "reset"),
+            ("displaystyle", "false"),
+        ],
+    );
+    let bad = m_el(
+        &mut d,
+        up,
+        "mi",
+        &[("scriptlevel", "5;color:red"), ("displaystyle", "?")],
+    );
+    let html = el(&mut d, root, "mfrac", &[("scriptlevel", "5")]);
+    let html_child = el(&mut d, html, "span", &[]);
+    let st = styled(&d);
+    assert_eq!(st.get(html_child).unwrap().math_depth, 0);
+    assert_eq!(st.get(html_child).unwrap().math_style, MathStyle::Normal);
+    let g = |n| st.get(n).unwrap();
+    assert_eq!(g(root).math_style, MathStyle::Normal);
+    assert_eq!(g(normal).math_depth, 0);
+    assert_eq!(g(compact).math_style, MathStyle::Compact);
+    assert_eq!(g(deeper).math_style, MathStyle::Normal);
+    for (n, depth) in [(compact, 2), (deeper, 3), (up, 1), (bad, 1), (reset, 0)] {
+        assert_eq!(g(n).math_depth, depth);
+        assert!((g(n).font_size - 100.0 * 0.71_f32.powi(depth)).abs() < 0.01);
+    }
+    assert_eq!(g(reset).math_style, MathStyle::Normal);
+    assert_eq!(g(bad).color, g(up).color);
+}
+
+#[test]
 fn mathm_script_ua_rules_scale_nested_scripts() {
     let (mut d, _, _, body) = skeleton("math { font-size: 100px }");
     let close = |a: f32, b: f32| (a - b).abs() < 1e-3;

@@ -97,7 +97,7 @@ impl View {
         }
         match classify(doc, node) {
             Some(Control::Range) => {
-                if let Some(value) = frame.range_at(node, point.client.0)
+                if let Some(value) = frame.range_at(node, point.client)
                     && self.update_frame_control(path, |d| change_range(d, node, value))
                 {
                     self.frame_value_changed(path, node);
@@ -216,7 +216,12 @@ impl View {
                     )
                 }),
             Control::Range => {
-                let Some(target) = range_target(doc, node, key) else {
+                let style = self
+                    .page
+                    .as_ref()
+                    .and_then(|p| p.subframes.frame_at(path))
+                    .and_then(|f| f.range_style(node));
+                let Some(target) = range_target(doc, node, key, style) else {
                     return false;
                 };
                 self.update_frame_control(path, |d| change_range(d, node, target))

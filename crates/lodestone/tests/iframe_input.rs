@@ -846,3 +846,18 @@ fn an_image_map_dispatches_to_the_area_in_its_frame_before_navigation() {
         );
     });
 }
+
+#[test]
+fn a_zoomed_vertical_range_uses_frame_coordinates_and_the_rendered_size() {
+    big_stack(|| {
+        let doc = format!(
+            r#"{FRAME_STYLE}<input id=r type=range min=0 max=10 value=0 style="width:10px;height:46px;writing-mode:vertical-rl;zoom:2"><script>
+        document.addEventListener('change',e=>{{const r=e.target;console.log([r.value,r.currentCSSZoom,r.getBoundingClientRect().height].join('/'))}})</script>"#
+        );
+        let mut v = load(&page_html(&format!("srcdoc=\"{}\"", srcdoc(&doc)), ""));
+        click(&mut v, INSET + 10., INSET + 46.);
+        click(&mut v, INSET + 10., INSET + 88.);
+        key(&mut v, Key::ArrowUp);
+        assert_eq!(lines(&mut v), ["5/2/92", "10/2/92", "9/2/92"]);
+    });
+}

@@ -241,3 +241,21 @@ fn selection_pseudo_element_keeps_only_the_declared_colours() {
     assert_eq!(a.background_color, None);
     assert_eq!(st.selection_style(p.body), None);
 }
+
+#[test]
+fn svg_link_honors_the_xlink_namespace_and_preserves_history_privacy() {
+    let mut p = page();
+    for (name, attr, link) in [
+        ("a", Attribute::adjusted(Some("xlink"), "href", "/x"), true),
+        ("a", Attribute::new("href", ""), true),
+        ("a", Attribute::adjusted(Some("other"), "href", "/x"), false),
+        ("area", Attribute::new("href", "/x"), false),
+    ] {
+        let n = p
+            .doc
+            .create_element_in(name, lode_dom::Namespace::Svg, vec![attr]);
+        p.doc.append_child(p.body, n).unwrap();
+        let st = styles(&p.doc, ":any-link:link:not(:visited){background-color:red}");
+        assert_eq!(color(&st, n) == Color::rgb(255, 0, 0), link);
+    }
+}

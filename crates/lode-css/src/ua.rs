@@ -5,15 +5,12 @@
 //! Limitations: `details` / `summary` rendering is partly in box generation (closed details); links use `a[href]` rather than `:any-link` (same match, no `:visited`);
 //! presentational attributes are mapped in `cascade.rs` and `legacy_html.rs`; `big`/`small` use `larger`/`smaller` (x1.2).
 //!
-//! MathML gets `math-style: compact` and `math-depth: 0` on `math`, `font-size: math` on its
-//! descendants, and the script-depth rules of MathML Core Appendix A (`math-depth: add(1)` on
-//! the non-first children of scripts and `auto-add` on fraction children). Selectors have no
-//! namespaces, so the rules are scoped to `math` descendants: an HTML descendant inside a
-//! MathML integration point is matched too, and a MathML fragment outside `math` is not.
-//! MathML layout (`display: block math` / `inline math`), `math-shift`, `text-transform:
-//! math-auto`, `font-family: math` and the OpenType MATH table are not modelled.
+//! MathML script-depth rules use the MathML namespace. Display math defaults
+//! to normal and inline math to compact. Author declarations and presentation
+//! attributes can override the UA defaults. This does not position scripts.
 
 pub(crate) const UA_CSS: &str = r#"
+@namespace m url(http://www.w3.org/1998/Math/MathML);
 head, script, style, title, meta, link, base, template, noscript, datalist, audio:not([controls]), [hidden]:not([hidden="until-found" i]) { display: none }
 [hidden="until-found" i] { content-visibility: hidden }
 /* With scripting on the content is raw text and never gets a box, whatever the page's styles
@@ -193,14 +190,15 @@ button:disabled, input[type=submit i]:disabled, input[type=reset i]:disabled, in
   background-color: light-dark(rgba(239,239,239,0.3), rgba(19,1,1,0.3)); cursor: default
 }
 
-/* MathML (MathML Core §4.3, §4.5, Appendix A). `math` comes after `math *` so a nested
-   `math` resets `font-size` to `inherit` (same specificity, later rule). */
-math * { font-size: math }
-math { font-size: inherit; math-style: compact; math-depth: 0 }
-math msub > :not(:first-child), math msup > :not(:first-child),
-math msubsup > :not(:first-child), math mmultiscripts > :not(:first-child),
-math munder > :not(:first-child), math mover > :not(:first-child),
-math munderover > :not(:first-child) { math-depth: add(1); math-style: compact }
-math mfrac > * { math-depth: auto-add; math-style: compact }
-math mroot > :not(:first-child) { math-depth: add(2); math-style: compact }
+/* MathML Core §4.3, §4.5, Appendix A. HTML integration points must
+   not turn their HTML children into MathML script elements. */
+m|* { font-size: math }
+m|math { font-size: inherit; math-style: compact; math-depth: 0 }
+m|math[display="block"] { math-style: normal }
+m|msub > m|*:not(:first-child), m|msup > m|*:not(:first-child),
+m|msubsup > m|*:not(:first-child), m|mmultiscripts > m|*:not(:first-child),
+m|munder > m|*:not(:first-child), m|mover > m|*:not(:first-child),
+m|munderover > m|*:not(:first-child) { math-depth: add(1); math-style: compact }
+m|mfrac > m|* { math-depth: auto-add; math-style: compact }
+m|mroot > m|*:not(:first-child) { math-depth: add(2); math-style: compact }
 "#;

@@ -983,6 +983,18 @@ impl FontContext {
         }
         self.faces.get(self.face_index(font)).map(FaceRef::Bundled)
     }
+    /// Script and script-script percentages in the OpenType MATH constants.
+    /// Ignore invalid ratios and let callers use the MathML fallback.
+    pub fn math_script_percentages(&self, font: FontId) -> Option<(u8, u8)> {
+        use skrifa::raw::TableProvider;
+        let face = self.face(font)?;
+        let math = face.font.tables().math().ok()?;
+        let constants = math.math_constants().ok()?;
+        let first = constants.script_percent_scale_down();
+        let second = constants.script_script_percent_scale_down();
+        ((1..=100).contains(&first) && (1..=100).contains(&second))
+            .then_some((first as u8, second as u8))
+    }
     /// The OpenType feature records are sorted by tag. Binary search keeps even a large
     /// downloaded GSUB table logarithmic per query. Malformed or absent tables give no match.
     pub fn has_substitution(&self, font: FontId, tag: [u8; 4]) -> bool {

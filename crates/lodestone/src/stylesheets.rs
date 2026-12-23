@@ -1419,6 +1419,7 @@ impl Loader<'_, '_> {
             policy: self.services.referrer_policy,
         };
         let environment = self.services.document_encoding;
+        out.extend(sheet.import_layer_order());
         for import in sheet.imports() {
             let Some(target) = resolve(self.services.base_url, &import.href) else {
                 continue;
@@ -1507,6 +1508,7 @@ impl Loader<'_, '_> {
         };
         let sheet = loaded.parsed(&text, context, self.known);
         stack.push(url.clone());
+        out.extend(sheet.import_layer_order());
         for import in sheet.imports() {
             let Some(target) = resolve(base, &import.href) else {
                 continue;

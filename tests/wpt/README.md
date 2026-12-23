@@ -13,6 +13,10 @@ A script-free subset of the web-platform-tests CSS reftests, run by
   domain (CC0 in jurisdictions without one) in its own name table.
 - Layout: the files keep their WPT paths (`css/...`, `fonts/...`). `manifest.txt` lists
   `<test> <reference>` pairs, `expected-pass.txt` the tests that pass, `COMMIT` the pinned commit.
+- The optional `--include-mismatch` also samples single `rel=mismatch` references.
+  Their manifest syntax is `<test> != <reference>`. Both renders must succeed and
+  have the same dimensions. Differences must exceed the applicable fuzzy tolerance.
+  Default sampling retains the pinned corpus and its regression floor.
 - Changes to the files: none except that root-relative URLs (`/fonts/Ahem.ttf`, `/css/...`) were
   rewritten to relative paths, so the tree loads from `file:` URLs without reading outside it.
   Only text files that contained such URLs were touched.

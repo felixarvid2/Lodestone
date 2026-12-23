@@ -6746,6 +6746,19 @@ impl Stylesheet {
     pub fn imports(&self) -> &[ImportRule] {
         &self.imports
     }
+    /// Place leading named layer statements before the imported sheets in
+    /// cascade order. They have no rules, loads or new anonymous layer identities.
+    pub fn import_layer_order(&self) -> Option<Self> {
+        let (layers, events, media) = self.imports.first()?.prefix?;
+        let mut marker = Self::default();
+        let data = std::sync::Arc::get_mut(&mut marker.content)?;
+        data.origin = self.origin;
+        data.layers = self.layers[..layers].to_vec();
+        data.layer_events = self.layer_events[..events].to_vec();
+        data.media = self.media[..media].to_vec();
+        Some(marker)
+    }
+
     /// Whether each `@media` block applies at `viewport` (a block applies when its own query
     /// list and those of all enclosing blocks match). Parents precede their children, so one
     /// pass suffices. An `@container` block counts as applying when its enclosing blocks do:
@@ -7017,7 +7030,7 @@ impl MediaCondition {
     }
 }
 
-pub use parser::{ImportLayer, ImportRule, MAX_IMPORTS_PER_SHEET};
+pub use parser::{ImportLayer, ImportRule, MAX_IMPORTS_PER_SHEET, import_fields};
 
 /// Parses CSS source. Never fails: invalid rules/declarations are dropped
 /// per CSS error recovery and recorded as diagnostics.
@@ -7426,6 +7439,10 @@ pub fn snap_line_width(width: f32, scale: f32) -> f32 {
 /// Where the cascade gets the metrics behind `ch` and `ex` (this crate has no font code; the
 /// embedder implements this on its text system).
 pub trait FontMetricsSource {
+    /// Absolute percentages, relative to the unscripted size, at depths 1 and 2.
+    fn math_script_percentages(&self, _parent: &ComputedStyle) -> Option<(u8, u8)> {
+        None
+    }
     /// Whether the selected face advertises a substitution in its OpenType feature list.
     fn has_substitution(&self, _style: &ComputedStyle, _tag: [u8; 4]) -> bool {
         false

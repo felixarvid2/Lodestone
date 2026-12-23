@@ -10,7 +10,7 @@
 // arrays, the adoptedStyleSheets target, a rule's inner style declaration)
 // reach only built-ins from `P`: state records and internal arrays have no
 // prototype, and no method is called on them (see JS_BINDINGS.md).
-(function (P, share, split, adopt, linkText, setLinkText, pageParts,property,ownerKind,keyText,adoptShadow,sheetText) {
+(function (P, share, split, adopt, linkText, setLinkText, pageParts,property,ownerKind,keyText,adoptShadow,sheetText,importFields) {
     "use strict";
     const sheetsByObject=new P.WeakMap(),rulesByObject=new P.WeakMap();
     const mediaByObject=new P.WeakMap(),ruleLists=new P.WeakMap(),sheetLists=new P.WeakMap();
@@ -213,8 +213,9 @@
         get style(){return declaration(this,CSSStyleRule);}
     }
     class CSSImportRule extends CSSRule {
-        get href(){return P.regexpExec(/^@import\s*(?:url\(\s*)?["']?([^"'\s)]+)/i,state(this,CSSImportRule).head)?.[1]??"";}
-        get styleSheet(){return null;}
+        get href(){return state(this,CSSImportRule).fields[0];}
+        get layerName(){return state(this,CSSImportRule).fields[1];}
+        get styleSheet(){state(this,CSSImportRule);return null;}
     }
     class CSSFontFaceRule extends CSSRule {
         get style(){
@@ -342,6 +343,10 @@
                 [CSSLayerStatementRule,0]:P.mapGet(classes,name)??[CSSRule,0];
             const Class=spec[0],type=spec[1];
             const info={__proto__:null,sheet:s,parent,type,head,body,depth,kind:Class};
+            if(Class===CSSImportRule){
+                info.fields=body===null?importFields(head):null;
+                if(!info.fields){if(strict)fail("SyntaxError");continue;}
+            }
             if(keyframe){
                 info.head=keyText(head);
                 if(body===null||info.head===null){if(strict)fail("SyntaxError");continue;}
@@ -372,8 +377,14 @@
         if(rules.length>=1024)fail("QuotaExceededError");
         const entries=parse(source,s,parent,parent?state(parent).depth+1:0,true);
         if(entries.length!==1)fail("SyntaxError");
-        if(state(entries[0]).type===3)
-            for(let j=0;j<i;j++)if(state(rules[j]).type!==3)fail("HierarchyRequestError");
+        const kind=state(entries[0]).kind;
+        if(kind===CSSImportRule){
+            for(let j=0;j<i;j++){
+                const k=state(rules[j]).kind;
+                if(k!==CSSImportRule&&k!==CSSLayerStatementRule)fail("HierarchyRequestError");
+            }
+        }else if(i<rules.length&&state(rules[i]).kind===CSSImportRule&&
+            (kind!==CSSLayerStatementRule||(i>0&&state(rules[i-1]).kind===CSSImportRule)))fail("HierarchyRequestError");
         insertAt(rules,i,entries[0]);
         try{change(s);}catch(e){removeAt(rules,i);throw e;}
         return i;

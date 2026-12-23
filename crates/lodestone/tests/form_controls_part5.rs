@@ -568,3 +568,22 @@ fn a_closed_dialog_is_hidden_and_an_open_one_is_shown() {
     assert!(near(px(&f, x0 - 10, y0 + 5), [255, 255, 255]));
     assert!(near(px(&f, x0 - 20 - 2, y0 + 5), [0, 0, 0]));
 }
+
+#[test]
+fn vertical_sliders_paint_and_drag_along_the_inline_axis() {
+    for mode in ["vertical-lr", "vertical-rl"] {
+        for (dir, lo, hi) in [("ltr", "0", "100"), ("rtl", "100", "0")] {
+            let mut v = view(&format!(
+                "<input type=range id=r value=50 style='display:block;width:16px;height:120px;margin:0;writing-mode:{mode};direction:{dir}'>"
+            ));
+            let f = v.render();
+            assert_eq!(is_blue(px(&f, 8, 24)), dir == "ltr", "{mode} {dir}");
+            assert_eq!(is_blue(px(&f, 8, 96)), dir == "rtl");
+            pointer(&mut v, Some(true), 8., 2.);
+            assert_eq!(value(&mut v, "r"), lo);
+            pointer(&mut v, None, 8., 118.);
+            assert_eq!(value(&mut v, "r"), hi);
+            pointer(&mut v, Some(false), 8., 118.);
+        }
+    }
+}

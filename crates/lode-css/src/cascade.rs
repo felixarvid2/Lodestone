@@ -2448,11 +2448,12 @@ fn lighter(w: u16) -> u16 {
 /// its parent's `math-depth`.
 fn font_size_value(
     v: &FontSizeValue,
-    parent_size: f32,
+    parent: &ComputedStyle,
     parent_ctx: &Ctx,
-    parent_depth: i32,
+    fonts: &dyn crate::FontMetricsSource,
     depth: i32,
 ) -> f32 {
+    let parent_size = parent.font_size;
     match v {
         FontSizeValue::Length(l) => l.resolve(parent_ctx),
         FontSizeValue::Calc(c) => calc_px(c, parent_ctx, parent_size),
@@ -2460,7 +2461,12 @@ fn font_size_value(
         FontSizeValue::Absolute(px) => *px,
         FontSizeValue::Smaller => parent_size / 1.2,
         FontSizeValue::Larger => parent_size * 1.2,
-        FontSizeValue::Math => math_font_size(parent_size, parent_depth, depth),
+        FontSizeValue::Math => math_font_size(
+            parent_size,
+            parent.math_depth,
+            depth,
+            fonts.math_script_percentages(parent),
+        ),
     }
 }
 
@@ -2518,13 +2524,15 @@ fn math_depth_value(v: &MathDepthValue, inherited: i32, inherited_style: crate::
     }
 }
 
-/// `font-size: math` (MathML Core §4.5): the inherited font size is multiplied by 0.71 per
-/// level of `math-depth` difference, inverted when the depth decreases. The OpenType MATH
-/// table's `scriptPercentScaleDown` and `scriptScriptPercentScaleDown` are not read; the
-/// fallback constants 0.71 and 0.5041 (= 0.71²) reduce to the same power. The exponent is
-/// capped at 512 steps: beyond that the scale underflows to 0 (or overflows, clamped by the
-/// caller).
-fn math_font_size(parent_size: f32, parent_depth: i32, depth: i32) -> f32 {
+/// MATH script percentages are both relative to depth zero. Use their
+/// ratio for 1 -> 2, its reciprocal for 2 -> 1, and 0.71 outside that
+/// interval. Bound work independently of the size of the specified integers.
+fn math_font_size(
+    parent_size: f32,
+    parent_depth: i32,
+    depth: i32,
+    percentages: Option<(u8, u8)>,
+) -> f32 {
     const FACTOR: f32 = 0.71;
     const MAX_STEPS: u64 = 512;
     let diff = i64::from(depth) - i64::from(parent_depth);
@@ -2535,7 +2543,18 @@ fn math_font_size(parent_size: f32, parent_depth: i32, depth: i32) -> f32 {
     if steps > MAX_STEPS {
         return if diff > 0 { 0.0 } else { f32::INFINITY };
     }
-    let scale = FACTOR.powi(steps as i32);
+    let scale = if let Some((a @ 1..=100, b @ 1..=100)) = percentages {
+        let factor = |level: i32| match level {
+            0 => 1.0,
+            1 => f32::from(a) / 100.,
+            _ => f32::from(b) / 100.,
+        };
+        let lo = parent_depth.min(depth).clamp(0, 2);
+        let hi = parent_depth.max(depth).clamp(0, 2);
+        FACTOR.powi(steps as i32 - (hi - lo)) * (factor(hi) / factor(lo))
+    } else {
+        FACTOR.powi(steps as i32)
+    };
     if diff > 0 {
         parent_size * scale
     } else if scale == 0.0 {
@@ -3004,13 +3023,9 @@ fn compute_element_into(
     let fs = match act(cascaded, Prop::FontSize) {
         Act::Inherit => parent.font_size,
         Act::Initial => MEDIUM_FONT_SIZE,
-        Act::Value(Value::FontSize(v)) => font_size_value(
-            v,
-            parent.font_size,
-            &parent_ctx,
-            parent.math_depth,
-            s.math_depth,
-        ),
+        Act::Value(Value::FontSize(v)) => {
+            font_size_value(v, parent, &parent_ctx, fonts, s.math_depth)
+        }
         Act::Value(_) => parent.font_size,
     };
     let family = match act(cascaded, Prop::FontFamily) {
@@ -5217,6 +5232,25 @@ fn presentational_hint_css(
     data: &lode_dom::ElementData,
 ) -> String {
     let mut css = String::new();
+    if data.namespace == lode_dom::Namespace::MathMl {
+        // Presentation hints are below author rules. Emit only parsed values,
+        // never the attribute text, into the shared declarations cache.
+        if let Some(level) = data.attr("scriptlevel").map(str::trim)
+            && let Ok(n) = level.parse::<i32>()
+        {
+            if level.starts_with(['+', '-']) {
+                css.push_str(&format!("math-depth:add({n});"));
+            } else {
+                css.push_str(&format!("math-depth:{n};"));
+            }
+        }
+        match data.attr("displaystyle") {
+            Some("true") => css.push_str("math-style:normal;"),
+            Some("false") => css.push_str("math-style:compact;"),
+            _ => {}
+        }
+        return css;
+    }
     let html = data.namespace == lode_dom::Namespace::Html;
     match data.name.as_str() {
         "svg" if data.namespace == lode_dom::Namespace::Svg => {
@@ -5695,13 +5729,7 @@ fn cascade_declarations(
             };
             let fs = match winners[Prop::FontSize as usize] {
                 Some(DeclKind::Longhand(_, DeclValue::Specified(Value::FontSize(v)))) => {
-                    clamp_font_size(font_size_value(
-                        v,
-                        p.font_size,
-                        &parent_ctx,
-                        p.math_depth,
-                        depth,
-                    ))
+                    clamp_font_size(font_size_value(v, p, &parent_ctx, env.fonts, depth))
                 }
                 Some(DeclKind::Longhand(_, DeclValue::Initial)) => MEDIUM_FONT_SIZE,
                 _ => p.font_size,

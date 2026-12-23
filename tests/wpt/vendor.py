@@ -13,7 +13,7 @@ only.
 Selection (a test is taken only when all hold):
   * an .html/.htm/.xht/.xhtml file outside `reference`, `support`, `resources`, `tools` dirs
     whose name does not end in `-ref` and has no `.sub.` part;
-  * exactly one `<link rel=match>`, no `rel=mismatch`, and the reference has no
+  * exactly one `<link rel=match>` (or `rel=mismatch` with --include-mismatch), and the reference has no
     `rel=match`/`rel=mismatch` itself (no chains);
   * neither file contains `<script`, `testharness`, `reftest-wait`, `<iframe`, `<object`,
     `<embed`, `<video`, `<audio`, `<canvas`;
@@ -139,7 +139,7 @@ def closure(root, rel, text, seen, ignore):
     return True
 
 
-def candidate(root, rel):
+def candidate(root, rel, include_mismatch=False):
     data = read(root, rel)
     if len(data) > MAX_FILE:
         return None
@@ -147,10 +147,13 @@ def candidate(root, rel):
     if REJECT.search(text):
         return None
     rels = links(text)
-    matches = [h for r, h in rels if "match" in r]
-    if len(matches) != 1 or any("mismatch" in r for r, _ in rels):
+    refs = [(h, kind) for r, h in rels for kind in ("match", "mismatch") if kind in r]
+    if len(refs) != 1:
         return None
-    ref_local = local_ref(matches[0])
+    href, kind = refs[0]
+    if kind == "mismatch" and not include_mismatch:
+        return None
+    ref_local = local_ref(href)
     if ref_local is None:
         return None
     ref = resolve(rel, ref_local)
@@ -167,7 +170,7 @@ def candidate(root, rel):
         return None
     if not closure(root, ref, ref_text, files, None):
         return None
-    return rel, ref, files
+    return rel, ref, files, kind
 
 
 def walk_tests(root, base):
@@ -202,6 +205,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--work", required=True, help="scratch directory for the WPT checkout")
     ap.add_argument("--commit", default=PINNED)
+    ap.add_argument("--include-mismatch", action="store_true")
     args = ap.parse_args()
     out = os.path.dirname(os.path.abspath(__file__))
     src = os.path.join(args.work, "wpt")
@@ -222,7 +226,7 @@ def main():
 
     buckets = []
     for d in dirs:
-        cands = [c for c in (candidate(src, r) for r in walk_tests(src, d)) if c]
+        cands = [c for c in (candidate(src, r, args.include_mismatch) for r in walk_tests(src, d)) if c]
         cands.sort(key=lambda c: hashlib.sha1(c[0].encode()).hexdigest())
         buckets.append((d, cands))
         print(f"{d}: {len(cands)} candidates", file=sys.stderr)
@@ -234,11 +238,11 @@ def main():
         for _, cands in buckets:
             if index >= len(cands) or len(chosen) >= MAX_TESTS:
                 continue
-            t, r, fs = cands[index]
+            t, r, fs, kind = cands[index]
             size = sum(os.path.getsize(os.path.join(src, f)) for f in fs - files)
             if total + size > MAX_BYTES - 512 * 1024:
                 continue
-            chosen.append((t, r))
+            chosen.append((t, r, kind))
             files |= fs
             total += size
         index += 1
@@ -251,8 +255,9 @@ def main():
         with open(dest, "wb") as f:
             f.write(rewrite(rel, read(src, rel)))
     with open(os.path.join(out, "manifest.txt"), "w") as f:
-        for t, r in sorted(chosen):
-            f.write(f"{t} {r}\n")
+        for t, r, kind in sorted(chosen):
+            op = " != " if kind == "mismatch" else " "
+            f.write(f"{t}{op}{r}\n")
     with open(os.path.join(out, "COMMIT"), "w") as f:
         f.write(args.commit + "\n")
     with open(os.path.join(out, "LICENSE.md"), "wb") as f:

@@ -29,6 +29,25 @@ fn key_text(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     Ok(parsed.map_or_else(JsValue::null, |s| JsString::from(s).into()))
 }
 
+fn import_fields(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let s = args
+        .first()
+        .and_then(JsValue::as_string)
+        .ok_or_else(illegal)?;
+    if s.len() > 262144 {
+        return Err(quota(ctx));
+    }
+    let Some((href, layer)) = lode_css::import_fields(&s.to_std_string_lossy()) else {
+        return Ok(JsValue::null());
+    };
+    let name = match layer {
+        None => JsValue::null(),
+        Some(lode_css::ImportLayer::Anonymous) => JsString::from("").into(),
+        Some(lode_css::ImportLayer::Named(path)) => JsString::from(path.join(".")).into(),
+    };
+    Ok(JsArray::from_iter([JsValue::from(JsString::from(href)), name], ctx).into())
+}
+
 fn split(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let s = args
         .first()
@@ -166,6 +185,7 @@ pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
         key_text,
         super::shadow::adopt_sheets,
         super::shadow::sheet_text,
+        import_fields,
     ],
 };
 
