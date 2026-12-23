@@ -18,6 +18,7 @@ pub use attribute_handles::AttributeHandle;
 pub mod canvas;
 pub mod custom;
 mod layers;
+mod named;
 mod node_map;
 pub mod validation;
 pub use layers::{InvokerTarget, Layer};
@@ -616,6 +617,7 @@ pub struct Document {
     /// A Content Security Policy forbids inline styles: `style` attributes are not applied.
     inline_styles_blocked: bool,
     motion: NodeMap<Vec<WebAnimation>>,
+    named: named::NameIndex,
     registered_properties: Vec<(String, String)>,
     adopted_styles: Vec<String>,
     quirks_mode: bool,
@@ -683,6 +685,7 @@ impl Document {
             form: forms::FormState::default(),
             inline_styles_blocked: false,
             motion: NodeMap::default(),
+            named: named::NameIndex::default(),
             registered_properties: Vec::new(),
             adopted_styles: Vec::new(),
             quirks_mode: false,
@@ -1232,6 +1235,11 @@ impl Document {
         next: Option<NodeId>,
     ) {
         if let Mutation::Attribute { node, name } = &m
+            && matches!(name.as_str(), "id" | "name")
+        {
+            self.enter_names(*node);
+        }
+        if let Mutation::Attribute { node, name } = &m
             && name == "open"
             && self.is_details(*node)
             && self
@@ -1303,81 +1311,64 @@ impl Document {
     /// is then, so what is left does not have to keep their order. A batch that still holds more
     /// than four times [`Document::mutation_log_cap`] overflows.
     pub fn compact_mutations(&self, batch: &mut MutationBatch) {
-        #[derive(PartialEq, Eq, Hash)]
-        enum What {
-            Attribute(String),
-            /// The children, or where they are shown (a record without nodes).
-            Children {
-                shown: bool,
-            },
-            Other(std::mem::Discriminant<Mutation>),
-        }
-        struct Lists {
-            at: usize,
-            added: NodeSet,
-            removed: NodeSet,
-        }
-        let mut seen: std::collections::HashSet<(NodeId, What)> = Default::default();
-        let mut parents: NodeMap<Lists> = Default::default();
+        type Seen = std::collections::HashSet<(NodeId, std::mem::Discriminant<Mutation>)>;
+        let mut seen = Seen::default();
+        let mut attributes: NodeMap<Vec<String>> = Default::default();
+        // Where the children of a node are in `kept`, and how many records that was.
+        let mut parents: NodeMap<(usize, usize)> = Default::default();
         let mut kept: Vec<Mutation> = Vec::new();
         for m in std::mem::take(&mut batch.records) {
-            let (node, what) = match &m {
-                Mutation::Attribute { node, name } => (*node, What::Attribute(name.clone())),
+            let new = match &m {
+                Mutation::Attribute { node, name } => {
+                    let names = attributes.entry(*node).or_default();
+                    let new = !names.contains(name);
+                    if new {
+                        names.push(name.clone());
+                    }
+                    new
+                }
                 Mutation::Children {
                     parent,
                     added,
                     removed,
-                } => {
-                    let shown = added.is_empty() && removed.is_empty();
-                    (*parent, What::Children { shown })
+                } if !(added.is_empty() && removed.is_empty()) => {
+                    let (at, records) = parents.entry(*parent).or_insert((kept.len(), 0));
+                    *records += 1;
+                    if let Some(Mutation::Children {
+                        added: all_added,
+                        removed: all_removed,
+                        ..
+                    }) = kept.get_mut(*at)
+                    {
+                        all_added.extend(added);
+                        all_removed.extend(removed);
+                        continue;
+                    }
+                    true
                 }
-                Mutation::Text { node }
+                // Without nodes: that the children are shown elsewhere.
+                Mutation::Children { parent: node, .. }
+                | Mutation::Text { node }
                 | Mutation::State { node }
                 | Mutation::Editing { node }
                 | Mutation::Fonts { node }
                 | Mutation::Sheets { node }
                 | Mutation::Motion { node }
                 | Mutation::Canvas { node }
-                | Mutation::TopLayer { node } => (*node, What::Other(std::mem::discriminant(&m))),
+                | Mutation::TopLayer { node } => seen.insert((*node, std::mem::discriminant(&m))),
             };
-            let Mutation::Children { added, removed, .. } = m else {
-                if seen.insert((node, what)) {
-                    kept.push(m);
-                }
-                continue;
-            };
-            if added.is_empty() && removed.is_empty() {
-                if seen.insert((node, what)) {
-                    kept.push(Mutation::Children {
-                        parent: node,
-                        added,
-                        removed,
-                    });
-                }
-                continue;
+            if new {
+                kept.push(m);
             }
-            let lists = parents.entry(node).or_insert_with(|| {
-                kept.push(Mutation::Children {
-                    parent: node,
-                    added: Vec::new(),
-                    removed: Vec::new(),
-                });
-                Lists {
-                    at: kept.len() - 1,
-                    added: NodeSet::default(),
-                    removed: NodeSet::default(),
+        }
+        let mut once = NodeSet::default();
+        for (at, _) in parents.into_values().filter(|&(_, records)| records > 1) {
+            if let Mutation::Children { added, removed, .. } = &mut kept[at] {
+                for list in [added, removed] {
+                    once.clear();
+                    list.retain(|&n| once.insert(n));
                 }
-            });
-            let Mutation::Children {
-                added: all_added,
-                removed: all_removed,
-                ..
-            } = &mut kept[lists.at]
-            else {
-                continue;
-            };
-            all_added.extend(added.into_iter().filter(|&n| lists.added.insert(n)));
-            all_removed.extend(removed.into_iter().filter(|&n| lists.removed.insert(n)));
+            }
         }
         batch.records = kept;
         if log_size(&batch.records) > MAX_LOG_CAPS * self.mutation_log_cap() {
@@ -1742,6 +1733,7 @@ impl Document {
         };
         self.live += 1;
         self.add_candidate(id);
+        self.enter_names(id);
         id
     }
 

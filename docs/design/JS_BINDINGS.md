@@ -171,7 +171,7 @@ beyond a truncated selector or name.
 Every size or count a script can grow gets a named constant in `dom.rs`, documented there and in
 [../SECURITY_MODEL.md](../SECURITY_MODEL.md), and a test that hits it (`caps`, `tree_depth_is_capped`,
 `text_size_is_capped` in `dom_core.rs`). Current ones: `MAX_DOC_NODES`, `MAX_TEXT_BYTES`,
-`MAX_TREE_DEPTH`, `MAX_SELECTOR_BYTES`, `MAX_ID_SCAN` and the attribute caps. Rules of thumb: a native
+`MAX_TREE_DEPTH`, `MAX_SELECTOR_BYTES` and the attribute caps. Rules of thumb: a native
 call does work proportional to the document at most (a binding that is quadratic in the document is a
 bug, even if the script loop limit would eventually stop it); a result that can be as large as the
 document (a `NodeList`) is bounded by the document; never allocate from a number a script chose without

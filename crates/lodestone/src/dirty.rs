@@ -7,9 +7,9 @@
 //! next to them: `lode_css::restyle` widens them by what the sheets can depend on, and a flush
 //! that cannot restyle incrementally restyles the whole document.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-use lode_dom::{Document, Mutation, MutationBatch, NodeData, NodeId};
+use lode_dom::{Document, Mutation, MutationBatch, NodeData, NodeId, NodeMap, NodeSet};
 
 /// This element's own style must be recomputed (its `style` attribute changed).
 pub(crate) const STYLE_SELF: u8 = 1;
@@ -47,11 +47,11 @@ pub(crate) struct DirtySet {
     /// Arena indices of text nodes whose data changed, for the layout cache.
     text: HashSet<u32>,
     /// What changed at each element, for the incremental restyle.
-    roots: HashMap<NodeId, lode_css::DirtyRoot>,
+    roots: NodeMap<lode_css::DirtyRoot>,
     /// The `<img>` elements whose image arrived or failed.
     images: Vec<NodeId>,
     /// The canvases that were drawn on.
-    canvases: lode_dom::NodeSet,
+    canvases: NodeSet,
 }
 
 impl DirtySet {
@@ -112,7 +112,7 @@ impl DirtySet {
     }
 
     /// Takes the canvases whose pixels changed.
-    pub(crate) fn take_canvases(&mut self) -> lode_dom::NodeSet {
+    pub(crate) fn take_canvases(&mut self) -> NodeSet {
         std::mem::take(&mut self.canvases)
     }
 
@@ -216,18 +216,24 @@ impl DirtySet {
 
     /// Looks for a `<style>`, `<link>` or `<base>` in the subtree of `node`, without the parts of
     /// it that are in `seen`.
-    fn note_sources(&mut self, doc: &Document, node: NodeId, seen: &mut HashSet<NodeId>) {
+    fn note_sources(&mut self, doc: &Document, node: NodeId, seen: &mut NodeSet) {
         let mut stack = vec![node];
         while let Some(n) = stack.pop() {
-            if doc.get(n).is_none() || !seen.insert(n) {
+            let Some(node) = doc.get(n).filter(|_| seen.insert(n)) else {
                 continue;
+            };
+            if let NodeData::Element(e) = node.data()
+                && matches!(e.name.as_str(), "base" | "style" | "link")
+            {
+                if doc.is_element(n, "base") {
+                    // Every URL can depend on it.
+                    self.everything();
+                }
+                self.sheets |= is_sheet_source(doc, n);
             }
-            if doc.is_element(n, "base") {
-                // Every URL can depend on it.
-                self.everything();
+            if node.first_child().is_some() {
+                stack.extend(doc.children(n));
             }
-            self.sheets |= is_sheet_source(doc, n);
-            stack.extend(doc.children(n));
         }
     }
 
@@ -245,9 +251,9 @@ impl DirtySet {
             return;
         }
         // The subtrees that were looked through: those of a loop that moves one are the same.
-        let mut seen = HashSet::new();
+        let mut seen = NodeSet::default();
         for m in &batch.records {
-            let form = lode_css::changes_form_state(doc, m);
+            let form = || lode_css::changes_form_state(doc, m);
             match m {
                 Mutation::Attribute { node, name } => {
                     if !connected(doc, *node) {
@@ -282,7 +288,7 @@ impl DirtySet {
                         self.mark(doc, *node, bits);
                         let root = self.root(*node);
                         root.add_attr(name);
-                        root.form |= form;
+                        root.form |= form();
                     }
                 }
                 Mutation::State { node } => {
@@ -290,6 +296,7 @@ impl DirtySet {
                     // combinator reaches from it.
                     if connected(doc, *node) {
                         // The mark, the text and the caret of a control are drawn from its state.
+                        let form = form();
                         let own = if form { LAYOUT_SELF } else { 0 };
                         self.mark(doc, *node, STYLE_SUBTREE | own);
                         let root = self.root(*node);
@@ -315,7 +322,7 @@ impl DirtySet {
                         self.mark(doc, parent, if hidden { STYLE_SELF } else { LAYOUT_SELF });
                         let root = self.root(parent);
                         root.text = true;
-                        root.form |= form;
+                        root.form |= form();
                         self.text
                             .insert(u32::try_from(node.index()).unwrap_or(u32::MAX));
                     }
@@ -340,7 +347,7 @@ impl DirtySet {
                     self.mark(doc, *parent, STYLE_SUBTREE | boxes);
                     let root = self.root(*parent);
                     root.add_children(added, removed);
-                    root.form |= form;
+                    root.form |= form();
                     self.sheets |= is_sheet_source(doc, *parent);
                     for &n in added.iter().chain(removed) {
                         self.note_sources(doc, n, &mut seen);

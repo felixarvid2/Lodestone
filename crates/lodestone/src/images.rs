@@ -1796,17 +1796,20 @@ pub(crate) fn affects(doc: &Document, batch: &lode_dom::MutationBatch) -> bool {
         })
     };
     // Each node is looked at once, however often a script moved it.
-    let mut seen = HashSet::new();
+    let mut seen = lode_dom::NodeSet::default();
+    let mut stack = Vec::new();
     let mut holds_image = |n: NodeId| {
-        let mut stack = vec![n];
+        stack.push(n);
         while let Some(n) = stack.pop() {
-            if doc.get(n).is_none() || !seen.insert(n) {
+            let Some(node) = doc.get(n).filter(|_| seen.insert(n)) else {
                 continue;
-            }
+            };
             if of_image(n) {
                 return true;
             }
-            stack.extend(doc.children(n));
+            if node.first_child().is_some() {
+                stack.extend(doc.children(n));
+            }
         }
         false
     };

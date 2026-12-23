@@ -1977,8 +1977,7 @@ Part 3 (submission, reset, `<label>`; `lodestone::submit`, `lode_dom::forms::ent
   or `Content-Type` through request headers.
 - The POST body is never stored in history, so reload and back / forward cannot
   re-submit a form (they re-request the final URL with `GET`).
-- Scans: the `form` attribute lookup and the control list scan at most 200 000 nodes
-  (`MAX_FORM_ID_SCAN`); a label's control search at most 512 nodes; click activation walks at most 64
+- Scans: the control list scans at most 200 000 nodes (`MAX_FORM_ID_SCAN`); a label's control search at most 512 nodes; click activation walks at most 64
   ancestors.
 
 Part 5 (`progress`, `meter`, `range`, `color`, `file`; `lode_dom::forms`): no new caps are needed.
@@ -3051,8 +3050,9 @@ receives bytes only after the read completes and the abort state is checked agai
 - Every task (script or timer callback) runs under the gate's `Limits`, including the deadline;
   a task that exceeds it, or a microtask overflow, poisons the context and the loop stops.
   Timer callbacks are entered through a bytecode trampoline so that the deadline reaches them.
-- DOM wrappers: `getElementById` scans at most 1 000 000 nodes (`MAX_ID_SCAN`); attribute names at
-  most 1024 bytes, values 1 MiB, 1024 attributes per element; `setAttribute` rejects names with
+- DOM wrappers: `getElementById` looks at the elements that have the id (an index the document
+  keeps, of at most twice as many entries as there are ids), and walks the document at most once
+  when several have it; attribute names at most 1024 bytes, values 1 MiB, 1024 attributes per element; `setAttribute` rejects names with
   whitespace, control characters or any of `/ > < = " '`. A wrapper holds one pin on its node, so a
   script can keep at most as many nodes alive as the document has. A wrapper of a freed node throws
   (`InvalidStateError`); a document borrowed by the host makes wrapper calls throw instead of

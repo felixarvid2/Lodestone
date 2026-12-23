@@ -3,14 +3,10 @@
 //!
 //! It is a proxy between `Window.prototype` and `EventTarget.prototype`, so a property of the
 //! global object, a variable of a script and an interface member all win, and a name only gets
-//! here when nothing else has it. The names of the document are indexed once per tree revision:
-//! a page that asks for a missing global in a loop does not walk the document each time.
+//! here when nothing else has it. The document knows which elements have a name: a page that asks
+//! for a missing global in a loop does not walk it each time.
 
-use std::{
-    cell::RefCell,
-    collections::{HashMap, hash_map::Entry},
-    rc::Rc,
-};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use boa_engine::{
     Context, JsObject, JsResult, JsSymbol, JsValue, NativeFunction, js_string,
@@ -19,7 +15,7 @@ use boa_engine::{
 };
 use lode_dom::{Document, Namespace, NodeId};
 
-use super::{MAX_ID_SCAN, MAX_TEXT_BYTES, Native, Shared, collections, events, illegal, windows};
+use super::{Native, Shared, collections, events, illegal, windows};
 
 /// What a name stands for.
 #[derive(Clone, Copy)]
@@ -32,18 +28,43 @@ struct Named {
     many: bool,
 }
 
-/// The names of the document at one tree revision.
+/// The names that several elements of the document have and that were asked for at one tree
+/// revision: their order takes a walk through the document.
 #[derive(Default)]
-pub(super) struct Names(RefCell<Option<(u64, HashMap<String, Named>)>>);
+pub(super) struct Names(RefCell<(u64, HashMap<String, Named>)>);
 
 impl Names {
     fn get(&self, d: &Document, name: &str) -> Option<Named> {
-        let mut slot = self.0.borrow_mut();
-        let (revision, names) = slot.get_or_insert_with(|| (d.tree_revision(), index(d)));
-        if *revision != d.tree_revision() {
-            (*revision, *names) = (d.tree_revision(), index(d));
+        let mut kept = self.0.borrow_mut();
+        if kept.0 != d.tree_revision() {
+            *kept = (d.tree_revision(), HashMap::new());
         }
-        names.get(name).copied()
+        if let Some(n) = kept.1.get(name) {
+            return Some(*n);
+        }
+        let found = d.elements_named(d.root(), name);
+        let mut named = Named {
+            first: None,
+            frame: None,
+            many: false,
+        };
+        for &n in &found {
+            let Some(el) = d.element(n) else { continue };
+            if el.namespace == Namespace::Html
+                && &*el.name == "iframe"
+                && el.attr("name") == Some(name)
+            {
+                named.frame = named.frame.or(Some(n));
+            }
+            if names_of(el).contains(&Some(name)) {
+                named.many |= named.first.is_some();
+                named.first = named.first.or(Some(n));
+            }
+        }
+        if found.len() > 1 {
+            kept.1.insert(name.to_owned(), named);
+        }
+        (!found.is_empty()).then_some(named)
     }
 }
 
@@ -53,46 +74,6 @@ pub(super) fn names_of(el: &lode_dom::ElementData) -> [Option<&str>; 2] {
         el.namespace == Namespace::Html && matches!(&*el.name, "embed" | "form" | "img" | "object");
     let name = el.attr("name").filter(|_| named);
     [el.id(), name.filter(|n| el.id() != Some(n))]
-}
-
-fn index(d: &Document) -> HashMap<String, Named> {
-    let mut names: HashMap<String, Named> = HashMap::new();
-    // Bounded like `getElementById`, and the copied text like any other text a script makes.
-    let mut left = MAX_TEXT_BYTES;
-    for n in collections::ElementsBelow::new(d, d.root()).take(MAX_ID_SCAN) {
-        let Some(el) = d.element(n) else { continue };
-        let frame = (el.namespace == Namespace::Html && &*el.name == "iframe")
-            .then(|| el.attr("name"))
-            .flatten();
-        let mut add = |name: &str, first: Option<NodeId>, frame: Option<NodeId>| {
-            if name.is_empty() || name.len() > left {
-                return;
-            }
-            match names.entry(name.to_owned()) {
-                Entry::Occupied(mut e) => {
-                    let e = e.get_mut();
-                    e.frame = e.frame.or(frame);
-                    e.many |= e.first.is_some() && first.is_some();
-                    e.first = e.first.or(first);
-                }
-                Entry::Vacant(e) => {
-                    left -= name.len();
-                    e.insert(Named {
-                        first,
-                        frame,
-                        many: false,
-                    });
-                }
-            }
-        };
-        if let Some(name) = frame {
-            add(name, None, Some(n));
-        }
-        for name in names_of(el).into_iter().flatten() {
-            add(name, Some(n), None);
-        }
-    }
-    names
 }
 
 /// What `key` names in the document of the global object, unless an object further up the
