@@ -2901,7 +2901,7 @@ impl View {
         };
         let none = std::collections::HashMap::new();
         let at = lode_layout::Point {
-            x: 0.0,
+            x: page.scroll_x,
             y: self.scroll_y,
         };
         let deferred = page
