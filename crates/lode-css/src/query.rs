@@ -157,12 +157,27 @@ impl SelectorList {
         if live.is_empty() || doc.get(scope).is_none() {
             return Ok(out);
         }
+        // The document knows which elements have an id.
+        let ids = match &live[..] {
+            [s] => s.rightmost().first_id(),
+            _ => None,
+        };
+        let mut parts = live.iter().map(|s| (s.rightmost(), s.parts.len()));
+        if parts.all(|(c, len)| len == 1 && c.is_plain()) {
+            let test = |data: &_| live.iter().any(|s| s.rightmost().matches_plain(data));
+            return Ok(search_plain(doc, scope, up, first_only, ids, test));
+        }
         let top = doc.tree_root(scope);
         let sibling_index = SiblingIndex::build_under(doc, top);
         let mut budget = MatchBudget::new(steps).with_has_budget(has_steps);
         let scope_el = doc.element(scope).map(|_| scope);
 
-        let mut path = Path::new(doc, &sibling_index);
+        // A walk over the tree asks often enough to pay for a filter.
+        let filter = match (up, ids) {
+            (None, None) => AncestorFilter::default(),
+            _ => AncestorFilter::open(),
+        };
+        let mut path = Path::new(doc, &sibling_index, filter);
         path.open_from(scope);
         let mut test = |path: &mut Path<'_>| {
             let Some(&(_, data)) = path.open.last() else {
@@ -197,12 +212,9 @@ impl SelectorList {
             }
             return Ok(out);
         }
-        // The document knows which elements have an id.
-        if let [s] = &live[..]
-            && let Some(id) = s.rightmost().first_id()
-        {
+        if let Some(id) = ids {
             for node in doc.elements_by_id(scope, id) {
-                let mut path = Path::new(doc, &sibling_index);
+                let mut path = Path::new(doc, &sibling_index, AncestorFilter::open());
                 path.open_from(node);
                 if test(&mut path)? {
                     out.push(node);
@@ -236,6 +248,40 @@ impl SelectorList {
     }
 }
 
+/// [`SelectorList::search`] when `test` answers from the element alone. `id` is one that every
+/// match has.
+fn search_plain(
+    doc: &Document,
+    scope: NodeId,
+    up: Option<bool>,
+    first_only: bool,
+    id: Option<&str>,
+    test: impl Fn(&lode_dom::ElementData) -> bool,
+) -> Vec<NodeId> {
+    let hit = |node: NodeId| doc.element(node).is_some_and(&test);
+    let limit = if first_only { 1 } else { usize::MAX };
+    if let Some(ancestors) = up {
+        return std::iter::successors(Some(scope), |&n| doc.node(n).parent())
+            .take_while(|&n| doc.element(n).is_some())
+            .take(if ancestors { usize::MAX } else { 1 })
+            .find(|&n| hit(n))
+            .into_iter()
+            .collect();
+    }
+    if let Some(id) = id {
+        return doc
+            .elements_by_id(scope, id)
+            .into_iter()
+            .filter(|&n| hit(n))
+            .take(limit)
+            .collect();
+    }
+    std::iter::successors(advance(doc, scope, scope), |&n| advance(doc, n, scope))
+        .filter(|&n| hit(n))
+        .take(limit)
+        .collect()
+}
+
 /// An element with its element ancestors, from the top. They are prepared for matching only when
 /// a selector may match the element: most elements a query walks over are turned down by a name.
 struct Path<'a> {
@@ -250,13 +296,13 @@ struct Path<'a> {
 }
 
 impl<'a> Path<'a> {
-    fn new(doc: &'a Document, sibling_index: &'a SiblingIndex) -> Self {
+    fn new(doc: &'a Document, sibling_index: &'a SiblingIndex, filter: AncestorFilter) -> Self {
         Path {
             doc,
             sibling_index,
             open: Vec::new(),
             infos: Vec::new(),
-            filter: AncestorFilter::default(),
+            filter,
             filtered: 0,
         }
     }

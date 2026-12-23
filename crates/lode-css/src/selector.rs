@@ -542,6 +542,56 @@ pub(crate) struct Compound {
     pub pseudos: Vec<Pseudo>,
 }
 
+impl AttrSelector {
+    /// Whether the value of the attribute is as asked.
+    fn accepts(&self, v: &str) -> bool {
+        let ci = self.case_insensitive;
+        let eq = |p: &str, q: &str| {
+            if ci {
+                p.eq_ignore_ascii_case(q)
+            } else {
+                p == q
+            }
+        };
+        match &self.op {
+            AttrOp::Exists => true,
+            AttrOp::Equals(x) => eq(v, x),
+            AttrOp::Includes(x) => {
+                !x.is_empty()
+                    && !x.contains(|c: char| c.is_ascii_whitespace())
+                    && v.split_ascii_whitespace().any(|w| eq(w, x))
+            }
+            AttrOp::DashMatch(x) => {
+                eq(v, x)
+                    || (v.len() > x.len()
+                        && v.as_bytes()[x.len()] == b'-'
+                        && v.is_char_boundary(x.len())
+                        && eq(&v[..x.len()], x))
+            }
+            AttrOp::Prefix(x) => {
+                !x.is_empty()
+                    && v.len() >= x.len()
+                    && v.is_char_boundary(x.len())
+                    && eq(&v[..x.len()], x)
+            }
+            AttrOp::Suffix(x) => {
+                !x.is_empty()
+                    && v.len() >= x.len()
+                    && v.is_char_boundary(v.len() - x.len())
+                    && eq(&v[v.len() - x.len()..], x)
+            }
+            AttrOp::Substring(x) => {
+                !x.is_empty()
+                    && if ci {
+                        v.to_ascii_lowercase().contains(&x.to_ascii_lowercase())
+                    } else {
+                        v.contains(x.as_str())
+                    }
+            }
+        }
+    }
+}
+
 impl Compound {
     /// Whether a match can depend on the `xmlns` declarations on the element and its ancestors.
     fn resolves_a_prefix(&self) -> bool {
@@ -555,6 +605,39 @@ impl Compound {
     /// Whether a match spends no budget, whatever the element.
     fn spends_nothing(&self) -> bool {
         !self.resolves_a_prefix() && self.pseudos.iter().all(spends_nothing)
+    }
+
+    /// Whether nothing but the element's own name and attributes decides a match, so that
+    /// [`Compound::matches_plain`] can.
+    pub(crate) fn is_plain(&self) -> bool {
+        self.namespace == NsConstraint::Any
+            && !self.root
+            && self.scope == 0
+            && self.pseudos.is_empty()
+            // Some `xmlns` attributes are in a namespace without having a prefix.
+            && self.attrs.iter().all(|a| {
+                !matches!(a.namespace, NsConstraint::Uri(_)) && !a.name.eq_ignore_ascii_case("xmlns")
+            })
+    }
+
+    /// [`matches_compound`] for a compound that [`Compound::is_plain`].
+    pub(crate) fn matches_plain(&self, data: &ElementData) -> bool {
+        debug_assert!(self.is_plain());
+        self.tag.as_ref().is_none_or(|tag| {
+            let local = element_local_name(data);
+            match data.namespace {
+                lode_dom::Namespace::Xml => local == tag,
+                _ => local.eq_ignore_ascii_case(tag),
+            }
+        }) && self.ids.iter().all(|id| data.id() == Some(id.as_str()))
+            && self.classes.iter().all(|c| data.has_class(c))
+            && self.attrs.iter().all(|a| {
+                let any = a.namespace == NsConstraint::Any;
+                let mut named = data.attrs.iter().filter(|attr| {
+                    attr.name.eq_ignore_ascii_case(&a.name) && (any || attr.is_plain())
+                });
+                named.next().is_some_and(|attr| a.accepts(&attr.value))
+            })
     }
 
     /// An id that the element must have.
@@ -2816,6 +2899,7 @@ const FILTER_MASK: u32 = (1 << FILTER_SLOT_BITS) - 1;
 /// Counting Bloom filter (4096 counters, two slots per hash) of the features of the
 /// current element's ancestors. Insert on entering an element, remove on leaving it.
 /// Counters saturate and then stay put, which can only add false positives.
+/// An [`AncestorFilter::open`] one has no counters, and says that everything may be there.
 #[derive(Clone, Debug)]
 pub(crate) struct AncestorFilter {
     counters: Vec<u32>,
@@ -2830,6 +2914,13 @@ impl Default for AncestorFilter {
 }
 
 impl AncestorFilter {
+    /// For few questions, which are not worth filling a filter for.
+    pub(crate) fn open() -> Self {
+        AncestorFilter {
+            counters: Vec::new(),
+        }
+    }
+
     fn slots(h: u32) -> [usize; 2] {
         [
             (h & FILTER_MASK) as usize,
@@ -2837,6 +2928,9 @@ impl AncestorFilter {
         ]
     }
     pub(crate) fn insert_all(&mut self, hashes: &[u32]) {
+        if self.counters.is_empty() {
+            return;
+        }
         for &h in hashes {
             for s in Self::slots(h) {
                 self.counters[s] = self.counters[s].saturating_add(1);
@@ -2844,6 +2938,9 @@ impl AncestorFilter {
         }
     }
     pub(crate) fn remove_all(&mut self, hashes: &[u32]) {
+        if self.counters.is_empty() {
+            return;
+        }
         for &h in hashes {
             for s in Self::slots(h) {
                 let c = &mut self.counters[s];
@@ -2855,7 +2952,7 @@ impl AncestorFilter {
     }
     /// `false` means no ancestor has the feature; `true` means one may have it.
     pub(crate) fn might_contain(&self, h: u32) -> bool {
-        Self::slots(h).iter().all(|&s| self.counters[s] != 0)
+        self.counters.is_empty() || Self::slots(h).iter().all(|&s| self.counters[s] != 0)
     }
 }
 
@@ -4080,50 +4177,7 @@ fn matches_compound(c: &Compound, el: &ElementInfo<'_>, m: &Meter) -> bool {
         let Some(v) = value else {
             return false;
         };
-        let ci = a.case_insensitive;
-        let eq = |p: &str, q: &str| {
-            if ci {
-                p.eq_ignore_ascii_case(q)
-            } else {
-                p == q
-            }
-        };
-        let ok = match &a.op {
-            AttrOp::Exists => true,
-            AttrOp::Equals(x) => eq(v, x),
-            AttrOp::Includes(x) => {
-                !x.is_empty()
-                    && !x.contains(|c: char| c.is_ascii_whitespace())
-                    && v.split_ascii_whitespace().any(|w| eq(w, x))
-            }
-            AttrOp::DashMatch(x) => {
-                eq(v, x)
-                    || (v.len() > x.len()
-                        && v.as_bytes()[x.len()] == b'-'
-                        && v.is_char_boundary(x.len())
-                        && eq(&v[..x.len()], x))
-            }
-            AttrOp::Prefix(x) => {
-                !x.is_empty()
-                    && v.len() >= x.len()
-                    && v.is_char_boundary(x.len())
-                    && eq(&v[..x.len()], x)
-            }
-            AttrOp::Suffix(x) => {
-                !x.is_empty()
-                    && v.len() >= x.len()
-                    && v.is_char_boundary(v.len() - x.len())
-                    && eq(&v[v.len() - x.len()..], x)
-            }
-            AttrOp::Substring(x) => {
-                !x.is_empty()
-                    && if ci {
-                        v.to_ascii_lowercase().contains(&x.to_ascii_lowercase())
-                    } else {
-                        v.contains(x.as_str())
-                    }
-            }
-        };
+        let ok = a.accepts(v);
         if !ok {
             return false;
         }

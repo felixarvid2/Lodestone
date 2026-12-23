@@ -343,6 +343,7 @@ pub(crate) struct Shared {
     controls: collections::controls::Controls,
     members: collections::members::Members,
     tokens: reflection::TokenCache,
+    selectors: lookup::Selectors,
     insertion: RefCell<legacy::InsertionPoint>,
     /// Nodes whose wrapper (or collection) was finalized and whose pin is still held.
     released: RefCell<Vec<NodeId>>,
@@ -389,6 +390,7 @@ impl Shared {
             controls: Default::default(),
             members: Default::default(),
             tokens: Default::default(),
+            selectors: Default::default(),
             insertion: Default::default(),
             released: RefCell::new(Vec::new()),
             scripts: RefCell::default(),
