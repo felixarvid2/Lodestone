@@ -2100,8 +2100,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the context accumulates the 4x4 matrices and `perspective` matrices of the context root
   through its ancestors, and each plane is projected once through its accumulated matrix
   (painted in paint order, no depth sorting). With `flat` (or a flattened box) children are
-  flattened into the box's plane as before. The individual `translate`/`rotate`/`scale` properties
-  are unsupported (invalid or ignored).
+  flattened into the box's plane as before. For `translate`, `rotate` and `scale` see
+  part 26.
   `backface-visibility: visible | hidden` (not inherited): a `hidden` box whose projected normal has
   a negative z component (`rotateY(180deg)`, `rotateX(180deg)`, `scaleX(-1)`, also through a
   perspective row or the accumulated transform of a 3D rendering context; the inverse-transpose
@@ -3176,6 +3176,13 @@ Next, in order (the milestone each item serves in brackets):
   element with that id, or the whole file. As in browsers the file has to be of the document's own
   origin, also after redirects, and is loaded under the policies for images; its own sheets apply to
   it and those of the document do not. A URL of the document itself is the same as `#id`.
+- `translate`, `rotate` and `scale` (`lode-css/src/individual.rs`), in 2D and 3D: they come before
+  the functions of `transform`, animate and transition each on its own, and any value but `none`
+  makes a stacking context and places fixed boxes. An animation of them runs on the main thread.
+- `offsetLeft` and `offsetTop` against a static `<body>` are those from the document's corner.
+- A page may measure as often as it wants while it parses, up to 4 000 000 nodes in all, where 64
+  measurements after changes were the limit.
+- Computed `calc()` values have the percentage first, as in browsers.
 
 ### Web platform part 25
 

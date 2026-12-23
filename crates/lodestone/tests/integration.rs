@@ -207,6 +207,8 @@ mod images;
 mod incremental_relayout;
 #[path = "incremental_restyle.rs"]
 mod incremental_restyle;
+#[path = "individual_transforms.rs"]
+mod individual_transforms;
 #[path = "inline_relative.rs"]
 mod inline_relative;
 #[path = "inline_svg.rs"]

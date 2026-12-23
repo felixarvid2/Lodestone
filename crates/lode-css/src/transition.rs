@@ -904,9 +904,15 @@ pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::Display,
     Prop::ContentVisibility,
 ];
-// `transform` and `box-shadow` are animatable too; kept out of the array above so the array's
+// The transforms and `box-shadow` are animatable too; kept out of the array above so the array's
 // length stays a simple constant to check.
-const ANIMATABLE_LISTS: [Prop; 2] = [Prop::Transform, Prop::BoxShadow];
+const ANIMATABLE_LISTS: [Prop; 5] = [
+    Prop::Transform,
+    Prop::Translate,
+    Prop::Rotate,
+    Prop::Scale,
+    Prop::BoxShadow,
+];
 
 pub(crate) fn is_animatable(p: Prop) -> bool {
     ANIMATABLE.contains(&p) || ANIMATABLE_LISTS.contains(&p)
@@ -958,6 +964,9 @@ fn prop_name(p: Prop) -> &'static str {
         Prop::Display => "display",
         Prop::ContentVisibility => "content-visibility",
         Prop::Transform => "transform",
+        Prop::Translate => "translate",
+        Prop::Rotate => "rotate",
+        Prop::Scale => "scale",
         Prop::BoxShadow => "box-shadow",
         Prop::ClipPath => "clip-path",
         _ => "",
@@ -983,6 +992,9 @@ pub enum AnimValue {
     Display(Display),
     ContentVisibility(crate::ContentVisibility),
     Transform(Vec<TransformFunction>),
+    Translate(Option<crate::Translate>),
+    Rotate(Option<crate::Rotate>),
+    Scale(Option<[f32; 3]>),
     Shadows(Vec<BoxShadow>),
     ClipPath(Option<Arc<crate::ClipPath>>),
 }
@@ -1096,6 +1108,9 @@ pub(crate) fn read(s: &ComputedStyle, p: Prop) -> Option<AnimValue> {
         Prop::Display => V::Display(s.display),
         Prop::ContentVisibility => V::ContentVisibility(s.content_visibility),
         Prop::Transform => V::Transform(s.transform.clone()),
+        Prop::Translate => V::Translate(s.translate().cloned()),
+        Prop::Rotate => V::Rotate(s.rotate()),
+        Prop::Scale => V::Scale(s.scale()),
         Prop::ClipPath => V::ClipPath(s.clip_path.clone()),
         Prop::BoxShadow => V::Shadows(
             s.box_shadow
@@ -1205,6 +1220,16 @@ fn sanitize(v: &AnimValue) -> AnimValue {
                 })
                 .collect(),
         ),
+        V::Translate(Some(t)) => V::Translate(Some(crate::Translate {
+            x: fin_lp(&t.x),
+            y: fin_lp(&t.y),
+            z: fin(t.z),
+        })),
+        V::Rotate(Some(r)) => V::Rotate(Some(crate::Rotate {
+            axis: r.axis.map(fin),
+            angle: fin(r.angle),
+        })),
+        V::Scale(Some(v)) => V::Scale(Some(v.map(fin))),
         V::Shadows(list) => V::Shadows(
             list.iter()
                 .map(|b| BoxShadow {
@@ -1310,6 +1335,9 @@ pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
         (Prop::Display, V::Display(d)) => s.display = *d,
         (Prop::ContentVisibility, V::ContentVisibility(c)) => s.content_visibility = *c,
         (Prop::Transform, V::Transform(t)) => s.transform = t.clone(),
+        (Prop::Translate, V::Translate(t)) => s.set_individual(|i| i.translate = t.clone()),
+        (Prop::Rotate, V::Rotate(r)) => s.set_individual(|i| i.rotate = *r),
+        (Prop::Scale, V::Scale(v)) => s.set_individual(|i| i.scale = *v),
         (Prop::BoxShadow, V::Shadows(b)) => {
             s.box_shadow = b
                 .iter()
@@ -1866,6 +1894,37 @@ fn interpolate_with(
         }
         (V::Size(x), V::Size(y)) => V::Size(interpolate_size(x, y, p, allow_keywords)?),
         (V::Transform(x), V::Transform(y)) => V::Transform(interpolate_transform(x, y, p)?),
+        (V::Translate(None), V::Translate(None))
+        | (V::Rotate(None), V::Rotate(None))
+        | (V::Scale(None), V::Scale(None)) => a.clone(),
+        // `none` is the value that changes nothing.
+        (V::Translate(x), V::Translate(y)) => {
+            let still = crate::Translate {
+                x: LengthPercentage::Px(0.0),
+                y: LengthPercentage::Px(0.0),
+                z: 0.0,
+            };
+            let (x, y) = (x.as_ref().unwrap_or(&still), y.as_ref().unwrap_or(&still));
+            V::Translate(Some(crate::Translate {
+                x: lerp_lp(&x.x, &y.x, p)?,
+                y: lerp_lp(&x.y, &y.y, p)?,
+                z: lerp(x.z, y.z, p),
+            }))
+        }
+        (V::Rotate(x), V::Rotate(y)) => {
+            let still = |o: &crate::Rotate| crate::Rotate { angle: 0.0, ..*o };
+            let (x, y) = match (x, y) {
+                (Some(x), Some(y)) => (*x, *y),
+                (Some(x), None) => (*x, still(x)),
+                (None, Some(y)) => (still(y), *y),
+                (None, None) => return None,
+            };
+            V::Rotate(Some(crate::individual::mix_rotate(x, y, p)))
+        }
+        (V::Scale(x), V::Scale(y)) => {
+            let (x, y) = (x.unwrap_or([1.0; 3]), y.unwrap_or([1.0; 3]));
+            V::Scale(Some(std::array::from_fn(|i| lerp(x[i], y[i], p))))
+        }
         (V::Shadows(x), V::Shadows(y)) => V::Shadows(interpolate_shadows(x, y, p)?),
         (V::ClipPath(x), V::ClipPath(y)) => V::ClipPath(interpolate_clip_path(x, y, p)?),
         _ => return None,

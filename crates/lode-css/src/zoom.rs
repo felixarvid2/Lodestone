@@ -540,6 +540,15 @@ impl ComputedStyle {
                 scale_lp(y, zoom);
             }
         }
+        if s.translate().is_some() {
+            s.set_individual(|i| {
+                if let Some(t) = &mut i.translate {
+                    scale_lp(&mut t.x, zoom);
+                    scale_lp(&mut t.y, zoom);
+                    t.z = scale_len(t.z, zoom);
+                }
+            });
+        }
         scale_lp(&mut s.transform_origin.x, zoom);
         scale_lp(&mut s.transform_origin.y, zoom);
         if let Some(d) = &mut s.perspective {

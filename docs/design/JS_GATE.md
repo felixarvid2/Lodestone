@@ -902,9 +902,9 @@ and reads sees its own writes. Reads of a clean page cost no relayout. Reads aft
 bounded only by the script limits (one flush per read-after-write). While the page parses, scripts
 get the partial document's layout (`ParseHost`) with the `<style>` and `<link>` sheets before the
 parser's place (only the inline ones while a `<meta>` policy later in the source is still to
-come); the result is cached until the document changes, and at most 64 distinct
-layouts (`MAX_PARSE_LAYOUTS`) of at most 4 000 000 nodes (`MAX_PARSE_LAYOUT_NODES`) are made per
-parse, then `QuotaExceededError`. Rects are viewport-relative (scroll applied, fixed boxes
+come); the result is cached until the document changes, and the layouts
+of a parse have at most 4 000 000 nodes together (`MAX_PARSE_LAYOUT_NODES`, a small document
+counting as 1000), then `QuotaExceededError`. Rects are viewport-relative (scroll applied, fixed boxes
 unscrolled), include transforms (bounding box, non-invertible ones ignored), and are zeros for
 boxless elements (`display: none`, `display: contents`, detached). Computed values cover shadows, layered
 backgrounds and masks, grid tracks and placement, filters and clipping, font features, emphasis,

@@ -984,7 +984,14 @@ impl CascadedPool {
 /// Properties that are often animated and that nothing below the element takes from it unless it
 /// says `inherit`: while nothing does (see [`StyledDocument::inherits`]), a change of these alone
 /// recomputes no child.
-const LONERS: [Prop; 3] = [Prop::Opacity, Prop::Transform, Prop::BackgroundColor];
+const LONERS: [Prop; 6] = [
+    Prop::Opacity,
+    Prop::Transform,
+    Prop::BackgroundColor,
+    Prop::Translate,
+    Prop::Rotate,
+    Prop::Scale,
+];
 
 /// The bit of `p` among the [`LONERS`], 0 for any other property.
 fn loner(p: Prop) -> u8 {
@@ -4479,6 +4486,33 @@ fn compute_element_into(
             .collect(),
         Act::Initial | Act::Value(_) => Vec::new(),
     };
+    let translate = match act(cascaded, Prop::Translate) {
+        Act::Inherit => parent.translate().cloned(),
+        Act::Value(Value::Translate(t)) => t.as_ref().map(|t| crate::Translate {
+            x: resolve_lp(&t.0, &ctx),
+            y: resolve_lp(&t.1, &ctx),
+            z: clamp_length(t.2.resolve(&ctx)),
+        }),
+        Act::Initial | Act::Value(_) => None,
+    };
+    let rotate = match act(cascaded, Prop::Rotate) {
+        Act::Inherit => parent.rotate(),
+        Act::Value(Value::Rotate(r)) => *r,
+        Act::Initial | Act::Value(_) => None,
+    };
+    let scale = match act(cascaded, Prop::Scale) {
+        Act::Inherit => parent.scale(),
+        Act::Value(Value::Scale(v)) => *v,
+        Act::Initial | Act::Value(_) => None,
+    };
+    s.individual_transforms = None;
+    if translate.is_some() || rotate.is_some() || scale.is_some() {
+        s.individual_transforms = Some(Arc::new(crate::IndividualTransforms {
+            translate,
+            rotate,
+            scale,
+        }));
+    }
     s.transform_origin = match act(cascaded, Prop::TransformOrigin) {
         Act::Inherit => parent.transform_origin.clone(),
         Act::Value(Value::TransformOrigin(x, y)) => TransformOrigin {

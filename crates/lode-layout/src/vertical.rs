@@ -162,7 +162,7 @@ fn inline_style_ok(s: &ComputedStyle, mode: WritingMode) -> bool {
     s.writing_mode == mode
         && s.position == Position::Static
         && s.initial_letter == InitialLetter::Normal
-        && s.transform.is_empty()
+        && !s.has_transform()
         && s.filter.is_empty()
         && s.backdrop_filter.is_empty()
         && s.perspective.is_none()
@@ -244,7 +244,7 @@ fn eligible_atomic(
         && s.position == Position::Static
         && s.float == Float::None
         && s.column_span == lode_css::ColumnSpan::None
-        && s.transform.is_empty()
+        && !s.has_transform()
         && s.filter.is_empty()
         && s.backdrop_filter.is_empty()
         && s.perspective.is_none()
@@ -313,7 +313,7 @@ fn eligible(
         && (s.position == Position::Static || (depth == 0 && s.position == Position::Relative))
         && (s.float == Float::None || s.writing_mode != WritingMode::HorizontalTb)
         && s.column_span == lode_css::ColumnSpan::None
-        && s.transform.is_empty()
+        && !s.has_transform()
         && s.filter.is_empty()
         && s.backdrop_filter.is_empty()
         && s.perspective.is_none()

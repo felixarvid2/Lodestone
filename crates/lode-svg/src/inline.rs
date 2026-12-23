@@ -348,9 +348,9 @@ fn transform(s: &ComputedStyle, css: &mut String) {
         Lp::Percent(v) => format!("{v}%"),
         Lp::Calc(c) => format!("{}px", c.resolve(0.0)),
     };
-    if !s.transform.is_empty() {
+    if s.has_transform() {
         css.push_str("transform:");
-        for f in &s.transform {
+        for f in s.transform_list().iter() {
             let _ = match f {
                 F::Matrix([a, b, c, d, e, f]) => write!(css, "matrix({a} {b} {c} {d} {e} {f})"),
                 F::Translate(x, y) => {
@@ -374,7 +374,7 @@ fn transform(s: &ComputedStyle, css: &mut String) {
         css.push(';');
     }
     let o = &s.transform_origin;
-    if *o != lode_css::TransformOrigin::CENTER || !s.transform.is_empty() {
+    if *o != lode_css::TransformOrigin::CENTER || s.has_transform() {
         let _ = write!(css, "transform-origin:{} {};", length(&o.x), length(&o.y));
     }
 }

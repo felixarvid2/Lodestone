@@ -1282,7 +1282,7 @@ pub(crate) fn paint_spaces(
         } else {
             parent
         };
-        let space = if b.style.transform.is_empty() {
+        let space = if !b.style.has_transform() {
             base
         } else {
             let bb = lode_layout::placed(b, frame).border_box();

@@ -198,16 +198,16 @@ pub(crate) fn white_space_trim_text(t: WhiteSpaceTrim) -> String {
     }
 }
 
-/// A computed [`crate::Linear`] as a sum of px and percent terms.
+/// A computed [`crate::Linear`] as a sum of a percentage and px (CSS Values 4 §10.13).
 fn linear_text(l: crate::Linear) -> String {
     let mut out = String::new();
     let mut first = true;
-    if l.px != 0.0 {
-        push_term(&mut out, first, l.px < 0.0, &px(l.px.abs()));
-        first = false;
-    }
     if l.percent != 0.0 {
         push_term(&mut out, first, l.percent < 0.0, &percent(l.percent.abs()));
+        first = false;
+    }
+    if l.px != 0.0 {
+        push_term(&mut out, first, l.px < 0.0, &px(l.px.abs()));
     }
     if out.is_empty() { "0px".into() } else { out }
 }
@@ -728,6 +728,44 @@ fn transform(s: &ComputedStyle, used: Option<&UsedValues>) -> String {
     let m = [m[0], m[1], m[4], m[5], m[12], m[13]];
     let parts: Vec<String> = m.iter().map(|v| number(*v)).collect();
     format!("matrix({})", parts.join(", "))
+}
+
+fn translate(s: &ComputedStyle) -> String {
+    let Some(t) = s.translate() else {
+        return "none".into();
+    };
+    let mut out = lp(t.x.clone());
+    if t.z != 0.0 || t.y != LengthPercentage::Px(0.0) {
+        let _ = write!(out, " {}", lp(t.y.clone()));
+    }
+    if t.z != 0.0 {
+        let _ = write!(out, " {}", px(t.z));
+    }
+    out
+}
+
+fn rotate(s: &ComputedStyle) -> String {
+    let Some(r) = s.rotate() else {
+        return "none".into();
+    };
+    let axis = match r.axis {
+        [0.0, 0.0, 1.0] => String::new(),
+        [1.0, 0.0, 0.0] => "x ".into(),
+        [0.0, 1.0, 0.0] => "y ".into(),
+        axis => axis.map(|v| number(f64::from(v)) + " ").concat(),
+    };
+    format!("{axis}{}deg", number(f64::from(r.angle)))
+}
+
+fn scale(s: &ComputedStyle) -> String {
+    let Some([x, y, z]) = s.scale().map(|v| v.map(|v| number(f64::from(v)))) else {
+        return "none".into();
+    };
+    match (y == x, z == "1") {
+        (true, true) => x,
+        (false, true) => format!("{x} {y}"),
+        _ => format!("{x} {y} {z}"),
+    }
 }
 
 fn origin_string(origin: &TransformOrigin, used: Option<&UsedValues>) -> String {
@@ -1805,6 +1843,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     }),
     ("quotes", |s, _| text::quotes(s)),
     ("right", |s, u| inset(s, u, 1)),
+    ("rotate", |s, _| rotate(s)),
     ("row-gap", |s, _| gap(s.row_gap.clone())),
     ("ruby-align", |s, _| {
         match s.ruby_align {
@@ -1824,6 +1863,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("scale", |s, _| scale(s)),
     ("scroll-behavior", |s, _| {
         if s.smooth_scroll { "smooth" } else { "auto" }.into()
     }),
@@ -2170,6 +2210,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("transition-timing-function", |s, _| {
         crate::transition::serialize(s, 2)
     }),
+    ("translate", |s, _| translate(s)),
     ("unicode-bidi", |s, _| {
         match s.unicode_bidi {
             UnicodeBidi::Normal => "normal",

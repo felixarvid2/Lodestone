@@ -12,6 +12,7 @@ use crate::counter_style::parse_list_style_type_token;
 use crate::custom::{CustomValue, PendingValue};
 use crate::filter::{SpecFilter, parse_backdrop_filter, parse_filter};
 use crate::gradient::{SpecAxis, SpecPoint, split_commas};
+use crate::individual::{self, SpecTranslate};
 use crate::mask;
 use crate::mask_border;
 use crate::object_view_box::{SpecViewBox, parse_view_box};
@@ -210,6 +211,9 @@ pub(crate) enum Prop {
     JustifyItems,
     JustifySelf,
     Transform,
+    Translate,
+    Rotate,
+    Scale,
     TransformOrigin,
     TextOverflow,
     ScrollbarWidth,
@@ -529,6 +533,9 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::JustifyItems,
     Prop::JustifySelf,
     Prop::Transform,
+    Prop::Translate,
+    Prop::Rotate,
+    Prop::Scale,
     Prop::TransformOrigin,
     Prop::TextOverflow,
     Prop::ScrollbarWidth,
@@ -1304,6 +1311,10 @@ pub(crate) enum Value {
     Transform(Vec<SpecFn>),
     /// `transform-origin` (x, y).
     TransformOrigin(Lp, Lp),
+    /// `translate`, `rotate` and `scale`: `None` for `none`.
+    Translate(Option<SpecTranslate>),
+    Rotate(Option<crate::Rotate>),
+    Scale(Option<[f32; 3]>),
     /// `perspective`: `None` for `none`, else the distance (non-negative length).
     Perspective(Option<Length>),
     /// `perspective-origin` (x, y).
@@ -2674,6 +2685,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "opacity" => vec![Prop::Opacity],
         "transform" => vec![Prop::Transform],
         "transform-origin" => vec![Prop::TransformOrigin],
+        "translate" => vec![Prop::Translate],
+        "rotate" => vec![Prop::Rotate],
+        "scale" => vec![Prop::Scale],
         "perspective" => vec![Prop::Perspective],
         "perspective-origin" => vec![Prop::PerspectiveOrigin],
         "filter" => vec![Prop::Filter],
@@ -6551,6 +6565,21 @@ fn parse_specified(
             out,
             Prop::Transform,
             Value::Transform(parse_transform(toks)?),
+        ),
+        "translate" => spec(
+            out,
+            Prop::Translate,
+            Value::Translate(individual::parse_translate(toks)?),
+        ),
+        "rotate" => spec(
+            out,
+            Prop::Rotate,
+            Value::Rotate(individual::parse_rotate(toks)?),
+        ),
+        "scale" => spec(
+            out,
+            Prop::Scale,
+            Value::Scale(individual::parse_scale(toks)?),
         ),
         "filter" => spec(out, Prop::Filter, Value::Filter(parse_filter(toks)?)),
         "backdrop-filter" => spec(

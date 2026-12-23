@@ -56,6 +56,7 @@ pub use page::{
 mod gradient;
 mod has;
 mod image_set;
+mod individual;
 mod known_sheets;
 mod legacy_html;
 mod logical;
@@ -146,6 +147,7 @@ pub use font_features::{
     NumericFigure, NumericFraction, NumericSpacing,
 };
 pub use image_set::{ImageSet, ImageSetOption, MAX_IMAGE_SET_OPTIONS, MAX_IMAGE_SET_TYPE_BYTES};
+pub use individual::{IndividualTransforms, Rotate, Translate};
 pub use properties::{
     Declaration, MAX_BOX_SHADOWS, MAX_CONTAINER_NAMES, MAX_CONTENT_BYTES, MAX_WILL_CHANGE_FEATURES,
 };
@@ -4132,6 +4134,9 @@ pub struct ComputedStyle {
     /// `transform` as a list of functions applied left to right in the box's local coordinate
     /// system; empty for `none`; at most [`MAX_TRANSFORM_FUNCTIONS`] (not inherited).
     pub transform: Vec<TransformFunction>,
+    /// `translate`, `rotate` and `scale` (not inherited); `None` when all are `none`. See
+    /// [`ComputedStyle::has_transform`] and [`ComputedStyle::transform_list`].
+    pub individual_transforms: Option<Arc<IndividualTransforms>>,
     /// The `transition-*` longhands (not inherited); `None` when all have their initial values.
     pub transition: Option<Arc<TransitionStyle>>,
     /// The `animation-*` longhands (not inherited); `None` when all have their initial values.
@@ -4633,6 +4638,7 @@ impl Default for ComputedStyle {
             overflow_anchor: true,
             overflow_clip_margin: 0.0,
             transform: Vec::new(),
+            individual_transforms: None,
             transition: None,
             animation: None,
             scroll_timeline: None,
@@ -4852,6 +4858,9 @@ impl ComputedStyle {
         const CREATES: &[&str] = &[
             "opacity",
             "transform",
+            "translate",
+            "rotate",
+            "scale",
             "perspective",
             "filter",
             "backdrop-filter",
@@ -4876,6 +4885,9 @@ impl ComputedStyle {
     pub fn will_change_containing_block(&self) -> bool {
         const CREATES: &[&str] = &[
             "transform",
+            "translate",
+            "rotate",
+            "scale",
             "perspective",
             "filter",
             "backdrop-filter",
