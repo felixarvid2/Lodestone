@@ -65,11 +65,19 @@
 //! Attribute selectors: values are identifiers or strings. `[a|=v]` matches `v` or `v-...`;
 //! `[a^=v]`, `[a$=v]`, `[a*=v]` never match an empty `v`; `~=` never matches an empty `v` or
 //! one containing whitespace. The `i` flag compares values ASCII case-insensitively, `s` (and
-//! no flag) case-sensitively; other flags are invalid. Attribute NAMES are lower-cased in the
-//! selector and compared ASCII case-insensitively against the element's attributes for every
-//! element (HTML or not; the engine has no separate XML mode), so the HTML rule that only
-//! HTML elements get case-insensitive names is not distinguished. Attribute namespaces
-//! (`ns|attr`) are unsupported.
+//! no flag) case-sensitively; other flags are invalid. Attribute names take the namespace
+//! forms `[ns|a]`, `[*|a]` and `[|a]` (Selectors 4 §6.4): `ns` is a declared `@namespace`
+//! prefix (an unknown prefix makes the selector invalid), `*` is any namespace and `|` is no
+//! namespace. The default namespace never applies to attributes, so `[a]` and `[|a]` both
+//! match only attributes in no namespace. An attribute's namespace is the URI script gave it
+//! (`setAttributeNS`); otherwise an unprefixed attribute (except `xmlns` on a non-HTML element,
+//! which is the XMLNS namespace) is in no namespace, `xlink` on HTML, SVG and MathML elements
+//! is the XLink namespace, and another prefix resolves from `xmlns` declarations on the
+//! element and its ancestors (spending the ancestor budget; `xml` and `xmlns` are fixed).
+//! Attribute NAMES (local names) are lower-cased in the selector and compared ASCII
+//! case-insensitively against the element's attributes for every element (HTML or not; the
+//! engine has no separate XML mode), so the HTML rule that only HTML elements get
+//! case-insensitive names is not distinguished.
 //!
 //! Pseudo-elements: `::before` and `::after` (and the legacy single-colon `:before` /
 //! `:after`), `::first-letter` and `::first-line` (also the single-colon `:first-letter` /
@@ -91,16 +99,16 @@
 //! `:required` and `:optional`. Each is a pseudo-class `(0,1,0)`. Validation uses the DOM form state, including user interaction.
 //!
 //! Namespaces (CSS Namespaces 3): `@namespace` declarations at the top of a sheet resolve
-//! `ns|E`, `*|E`, `|E`, `ns|*`, `*|*` and `|*` for type and universal selectors at parse
-//! time; an unknown prefix makes the selector invalid. The default namespace applies to
-//! unprefixed type/universal selectors and implied universal selectors, not to the subject
-//! compound of a selector inside `:not()`, `:is()` or `:where()`. Inert XML elements resolve
-//! their namespace URI from `xmlns` declarations on themselves and their ancestors (spending
-//! the ancestor budget) and match local names case-sensitively. Attribute selector
-//! namespaces (`ns|attr`) stay unsupported.
+//! `ns|E`, `*|E`, `|E`, `ns|*`, `*|*` and `|*` for type and universal selectors, and
+//! `ns|a`, `*|a` and `|a` for attribute selectors, at parse time; an unknown prefix makes
+//! the selector invalid. The default namespace applies to unprefixed type/universal
+//! selectors and implied universal selectors, not to the subject compound of a selector
+//! inside `:not()`, `:is()` or `:where()`, and never to attributes. Inert XML elements
+//! resolve their namespace URI from `xmlns` declarations on themselves and their ancestors
+//! (spending the ancestor budget) and match local names case-sensitively.
 //!
-//! Everything else (other pseudo-classes, other pseudo-elements, namespaced attributes,
-//! other attribute operators, unknown attribute flags) makes the selector invalid, and an
+//! Everything else (other pseudo-classes, other pseudo-elements, other attribute operators,
+//! unknown attribute flags, malformed attribute names) makes the selector invalid, and an
 //! invalid selector drops the whole rule (the parser records a diagnostic).
 //!
 //! Matching runs against an [`ElementInfo`] path (the element and its element ancestors,
@@ -163,7 +171,7 @@
 
 use crate::PseudoElement;
 use crate::tokenizer::Token;
-use lode_dom::{Document, ElementData, NodeId};
+use lode_dom::{Attribute, Document, ElementData, NodeId};
 use std::cell::Cell;
 
 /// Selectors with more compounds than this are rejected. This bounds the recursion depth
@@ -307,6 +315,8 @@ const XHTML_NS: &str = "http://www.w3.org/1999/xhtml";
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const MATHML_NS: &str = "http://www.w3.org/1998/Math/MathML";
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
+const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
 
 /// The local name of an element. An inert XML element keeps its qualified name (with its
 /// prefix) in `name`; selectors match the local part after the single colon.
@@ -501,6 +511,9 @@ pub(crate) enum AttrOp {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AttrSelector {
     pub name: String,
+    /// The namespace the attribute matches: `Any` for `*|a`, `None` for `a` and `|a` (the
+    /// default namespace never applies to attributes), or the declared prefix's URI.
+    pub namespace: NsConstraint,
     pub op: AttrOp,
     /// `i` flag: the value comparison is ASCII case-insensitive (the default and the `s`
     /// flag compare case-sensitively).
@@ -683,7 +696,7 @@ fn parse_compound(
             },
             Some(Token::LBracket) => {
                 *pos += 1;
-                c.attrs.push(parse_attribute(toks, pos)?);
+                c.attrs.push(parse_attribute(toks, pos, ns)?);
             }
             Some(Token::Colon)
                 if tree_pseudo_at(toks, *pos).is_some()
@@ -1431,12 +1444,20 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, f: &mut Feature
             .extend(c.classes.iter().map(|c| c.to_ascii_lowercase()));
         n.attrs
             .extend(c.attrs.iter().map(|a| a.name.to_ascii_lowercase()));
-        if c.namespace != NsConstraint::Any {
-            // An inert XML element resolves its namespace from `xmlns` declarations on
-            // itself and its ancestors.
-            n.attrs.insert(String::from("xmlns"));
-        }
     });
+    if c.namespace != NsConstraint::Any
+        || c.attrs
+            .iter()
+            .any(|a| matches!(a.namespace, NsConstraint::Uri(_)))
+    {
+        // An inert XML element or a prefixed attribute resolves its namespace from
+        // `xmlns` declarations on itself and its ancestors. That holds also for the
+        // subject compound, so a declaration above it restyles the whole subtree.
+        f.anc.attrs.insert(String::from("xmlns"));
+        if matches!(pos, Pos::Sib | Pos::Both) {
+            f.sib.attrs.insert(String::from("xmlns"));
+        }
+    }
     for p in &c.pseudos {
         match p {
             Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::Nesting => {}
@@ -1830,20 +1851,43 @@ fn skip_ws(toks: &[Token], pos: &mut usize) -> bool {
     *pos > start
 }
 
-/// Parses an attribute selector; `pos` is just after `[`.
-fn parse_attribute(toks: &[Token], pos: &mut usize) -> Result<AttrSelector, String> {
+/// Parses an attribute selector; `pos` is just after `[`. The name is `[ns|a]`, `[*|a]`,
+/// `[|a]` or `[a]`; an unknown `@namespace` prefix is an error. The default namespace
+/// never applies to attributes, so `[a]` and `[|a]` are both in no namespace.
+fn parse_attribute(
+    toks: &[Token],
+    pos: &mut usize,
+    ns: &Namespaces,
+) -> Result<AttrSelector, String> {
     skip_ws(toks, pos);
-    let name = match toks.get(*pos) {
-        Some(Token::Ident(n)) => n.to_ascii_lowercase(),
+    let (namespace, name) = match (toks.get(*pos), toks.get(*pos + 1), toks.get(*pos + 2)) {
+        // `[ns|a]`; `[a|=v]` has `=` for the third token and is the `|=` operator below.
+        (Some(Token::Ident(prefix)), Some(Token::Delim('|')), Some(Token::Ident(local))) => {
+            let constraint = ns.prefixed(prefix)?;
+            *pos += 3;
+            (constraint, local.to_ascii_lowercase())
+        }
+        (Some(Token::Delim('*')), Some(Token::Delim('|')), Some(Token::Ident(local))) => {
+            *pos += 3;
+            (NsConstraint::Any, local.to_ascii_lowercase())
+        }
+        (Some(Token::Delim('|')), Some(Token::Ident(local)), _) => {
+            *pos += 2;
+            (NsConstraint::None, local.to_ascii_lowercase())
+        }
+        (Some(Token::Ident(local)), _, _) => {
+            *pos += 1;
+            (NsConstraint::None, local.to_ascii_lowercase())
+        }
         _ => return Err("expected attribute name".into()),
     };
-    *pos += 1;
     skip_ws(toks, pos);
     let wrap: fn(String) -> AttrOp = match toks.get(*pos) {
         Some(Token::RBracket) => {
             *pos += 1;
             return Ok(AttrSelector {
                 name,
+                namespace,
                 op: AttrOp::Exists,
                 case_insensitive: false,
             });
@@ -1890,6 +1934,7 @@ fn parse_attribute(toks: &[Token], pos: &mut usize) -> Result<AttrSelector, Stri
     *pos += 1;
     Ok(AttrSelector {
         name,
+        namespace,
         op: wrap(value),
         case_insensitive,
     })
@@ -2651,12 +2696,7 @@ fn name_bits(c: &Compound) -> u128 {
         .chain(c.ids.iter().map(|i| (Feature::Id, i)))
         .chain(c.classes.iter().map(|cl| (Feature::Class, cl)))
         // A qualified name matches a prefixed attribute, whose hash is of the local name.
-        .chain(
-            c.attrs
-                .iter()
-                .filter(|a| !a.name.contains(':'))
-                .map(|a| (Feature::Attr, &a.name)),
-        )
+        .chain(c.attrs.iter().map(|a| (Feature::Attr, &a.name)))
         .fold(0, |set, (kind, name)| {
             set | feature_bit(feature_hash(kind, name))
         })
@@ -3105,6 +3145,54 @@ impl<'a> ElementInfo<'a> {
                     _ => false,
                 };
                 if found {
+                    return Ok((!a.value.is_empty()).then_some(a.value.as_str()));
+                }
+            }
+            cur = self.doc.node(id).parent();
+        }
+        Ok(None)
+    }
+    /// The namespace URI of `a`; `None` when the attribute is in no namespace. An explicit
+    /// namespace from script (`setAttributeNS`) wins; otherwise `xmlns` on a non-HTML element
+    /// is the XMLNS namespace, `xlink` on HTML, SVG and MathML elements is the XLink
+    /// namespace, and any other prefix resolves from `xmlns` declarations on the element and
+    /// its ancestors, spending one unit of the ancestor budget per element visited (`Err` when
+    /// the budget runs out). An unprefixed attribute is in no namespace: the default
+    /// namespace never applies to attributes.
+    fn attribute_namespace_uri(&self, a: &'a Attribute, m: &Meter) -> Result<Option<&'a str>, ()> {
+        if let Some(uri) = &a.namespace {
+            return Ok(Some(&**uri));
+        }
+        match a.prefix.as_deref() {
+            None if a.name == "xmlns" && self.data.namespace != lode_dom::Namespace::Html => {
+                Ok(Some(XMLNS_NS))
+            }
+            None => Ok(None),
+            Some("xlink") if self.data.namespace != lode_dom::Namespace::Xml => Ok(Some(XLINK_NS)),
+            Some(prefix) => self.xml_prefix_uri(prefix, m),
+        }
+    }
+
+    /// The namespace URI bound to `prefix` by the nearest `xmlns:prefix` declaration on the
+    /// element or an ancestor; `xml` and `xmlns` are fixed. An empty declaration means no
+    /// namespace. Spends one unit of the ancestor budget per element visited.
+    fn xml_prefix_uri(&self, prefix: &str, m: &Meter) -> Result<Option<&'a str>, ()> {
+        if prefix == "xml" {
+            return Ok(Some(XML_NS));
+        }
+        if prefix == "xmlns" {
+            return Ok(Some(XMLNS_NS));
+        }
+        let mut cur = Some(self.node);
+        while let Some(id) = cur {
+            if !m.spend() {
+                return Err(());
+            }
+            let Some(data) = self.doc.element(id) else {
+                break;
+            };
+            for a in &data.attrs {
+                if a.prefix.as_deref() == Some("xmlns") && a.name == prefix {
                     return Ok((!a.value.is_empty()).then_some(a.value.as_str()));
                 }
             }
@@ -3735,7 +3823,25 @@ fn matches_compound(c: &Compound, el: &ElementInfo<'_>, m: &Meter) -> bool {
         return false;
     }
     for a in &c.attrs {
-        let Some(v) = data.attr(&a.name) else {
+        let mut value = None;
+        for attr in &data.attrs {
+            if !attr.name.eq_ignore_ascii_case(&a.name) {
+                continue;
+            }
+            let Ok(uri) = el.attribute_namespace_uri(attr, m) else {
+                return false;
+            };
+            let in_ns = match &a.namespace {
+                NsConstraint::Any => true,
+                NsConstraint::None => attr.is_plain() && uri.is_none(),
+                NsConstraint::Uri(want) => uri == Some(want.as_ref()),
+            };
+            if in_ns {
+                value = Some(attr.value.as_str());
+                break;
+            }
+        }
+        let Some(v) = value else {
             return false;
         };
         let ci = a.case_insensitive;

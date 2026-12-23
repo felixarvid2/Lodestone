@@ -279,6 +279,8 @@ In place or being built:
     the 512 sibling steps and the 8192 complex-argument steps of the match call and the global budget.
     Complex arguments of `:not()`/`:is()`/`:where()`: 8192 ancestor steps per match call (on top of
     the global ancestor budget below; exhaustion fails the match, also under `:not()`).
+    Inert XML element and prefixed attribute namespace lookups walk `xmlns` declarations up the
+    ancestors, one unit of the global ancestor budget per element visited.
   - `:lang()`: an element's language tag (its inherited `lang` / `xml:lang` value) is compared with
     at most its first 256 bytes and 32 subtags (`MAX_LANG_TAG_BYTES`, `MAX_LANG_SUBTAGS`). A longer
     tag is truncated as RFC 5646 §4.4.2 describes (whole subtags removed from the right, then a

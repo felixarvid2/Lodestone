@@ -461,8 +461,13 @@ fn selectors_query_understands_wildcards_and_rejects_unknown_prefixes() {
     // Inert XML elements match by local name and case-sensitively.
     assert_eq!(q("Item", n.body), [n.xml_item]);
     assert!(q("item", n.body).is_empty());
-    // Attribute namespace prefixes stay unsupported.
+    // Attribute namespace wildcards and the no-namespace form parse; a prefix without
+    // declarations is an unknown prefix.
+    assert!(SelectorList::parse("[*|a]").is_ok());
+    assert!(SelectorList::parse("[|a]").is_ok());
+    assert!(SelectorList::parse("[a]").is_ok());
     assert!(SelectorList::parse("[x|a]").is_err());
+    assert!(SelectorList::parse("[x|a], p").is_err());
 }
 
 #[test]
@@ -582,4 +587,582 @@ fn caps_and_hostile_namespace_input() {
     );
     let st = compute_styles(&doc, &[&sheet]);
     assert!(st.get(parent).is_some());
+}
+
+#[test]
+fn attribute_namespace_forms_parse_and_need_declared_prefixes() {
+    for css in [
+        "@namespace x \"urn:x\"; [x|a] { width: 1px }",
+        "@namespace x url(urn:x); [ x|a ] { width: 1px }",
+        "@namespace x \"urn:x\"; [x|a=b i] { width: 1px }",
+        "@namespace x \"urn:x\"; [x|a|=b] { width: 1px }",
+        "@namespace x \"\"; [x|a] { width: 1px }",
+        "[*|a] { width: 1px }",
+        "[ *|a ] { width: 1px }",
+        "[|a] { width: 1px }",
+        "[ |a ] { width: 1px }",
+        "[a] { width: 1px }",
+        "@namespace url(urn:x); [a] { width: 1px }",
+    ] {
+        assert!(diags(css).is_empty(), "{css}: {:?}", diags(css));
+        assert_eq!(rules(css), 1, "{css}");
+    }
+    // Unknown prefixes, including redeclarations that do not exist and wrong case, are errors.
+    for css in [
+        "[x|a] { width: 1px }",
+        "@namespace y \"urn:y\"; [x|a] { width: 1px }",
+        "@namespace x \"urn:x\"; [X|a] { width: 1px }",
+        "@namespace x \"urn:x\"; [x|a=b] { width: 1px } @namespace y \"urn:y\"; [Y|c] { width: 2px }",
+    ] {
+        let d = diags(css);
+        assert!(
+            d.iter().any(|m| m.contains("unknown namespace prefix")),
+            "{css}: {d:?}"
+        );
+    }
+    // `@supports selector()` resolves attribute prefixes against the sheet's declarations.
+    let css = "\
+        @namespace x \"urn:x\"; \
+        @supports selector([x|a]) { #a { width: 1px } } \
+        @supports selector([*|a]) { #b { width: 2px } } \
+        @supports selector([|a]) { #c { width: 3px } } \
+        @supports selector([y|a]) { #d { width: 4px } } \
+        @supports not selector([y|a]) { #e { width: 5px } }";
+    let sheet = parse_stylesheet(css, Origin::Author);
+    assert_eq!(sheet.rule_count(), 4, "{:?}", sheet.diagnostics());
+    assert!(css_supports("selector([*|a])", None));
+    assert!(css_supports("selector([|a])", None));
+    assert!(!css_supports("selector([x|a])", None));
+    // The rule text (CSSOM prelude serialization) keeps the attribute namespace name.
+    let rules = split_rule_text("@namespace x \"urn:x\"; [x|a=b i] { width: 1px }").expect("rules");
+    assert_eq!(rules.len(), 2);
+    assert_eq!(rules[1].prelude, "[x|a=b i]");
+    assert_eq!(rules[1].body.as_deref(), Some("width: 1px"));
+}
+
+#[test]
+fn default_namespace_never_applies_to_attributes() {
+    let mut doc = Document::new();
+    let root = doc.root();
+    let html = el(&mut doc, root, "html", &[]);
+    let body = el(&mut doc, html, "body", &[]);
+    let title = el(&mut doc, body, "title", &[("title", "t"), ("data-x", "v")]);
+    let css = "\
+        @namespace \"urn:not-html\"; \
+        title { margin-left: 4px } \
+        *|*[title] { width: 1px } \
+        *|*[|data-x] { height: 2px } \
+        *|*[*|title] { margin-top: 3px }";
+    assert!(diags(css).is_empty(), "{:?}", diags(css));
+    let st = compute_styles(&doc, &[&parse_stylesheet(css, Origin::Author)]);
+    let s = st.get(title).unwrap();
+    // The type selector uses the default namespace and misses the HTML `title`.
+    assert_eq!(s.margin.left, LengthPercentageAuto::Px(0.0));
+    assert_eq!(s.width, LengthPercentageAuto::Px(1.0));
+    assert_eq!(s.height, LengthPercentageAuto::Px(2.0));
+    assert_eq!(s.margin.top, LengthPercentageAuto::Px(3.0));
+    // An XHTML namespace prefix does not make attributes namespaced either.
+    let css = "@namespace h \"http://www.w3.org/1999/xhtml\"; [h|title] { width: 5px } [title] { height: 6px }";
+    let st = compute_styles(&doc, &[&parse_stylesheet(css, Origin::Author)]);
+    assert_eq!(
+        st.get(title).unwrap().width,
+        LengthPercentageAuto::Auto,
+        "HTML attributes are in no namespace"
+    );
+    assert_eq!(st.get(title).unwrap().height, LengthPercentageAuto::Px(6.0));
+}
+
+#[test]
+fn attribute_prefixes_match_html_and_foreign_attributes() {
+    let mut doc = Document::new();
+    let root = doc.root();
+    let html = el(&mut doc, root, "html", &[]);
+    let body = el(&mut doc, html, "body", &[]);
+    let div = el(&mut doc, body, "div", &[("title", "t"), ("href", "local")]);
+    let svg_xlink = el_in(
+        &mut doc,
+        body,
+        Namespace::Svg,
+        "a",
+        vec![
+            Attribute::adjusted(Some("xlink"), "href", "x"),
+            Attribute::adjusted(Some("xml"), "lang", "sv"),
+        ],
+    );
+    let svg_xmlns = el_in(
+        &mut doc,
+        body,
+        Namespace::Svg,
+        "g",
+        vec![Attribute::adjusted(
+            None,
+            "xmlns",
+            "http://www.w3.org/2000/svg",
+        )],
+    );
+    let math_xlink = el_in(
+        &mut doc,
+        body,
+        Namespace::MathMl,
+        "mi",
+        vec![Attribute::adjusted(Some("xlink"), "href", "m")],
+    );
+    let html_xmlns = el(&mut doc, body, "div", &[("xmlns", "urn:local")]);
+    // HTML attributes are in no namespace; `[href]`, `[|href]` and `[*|href]` match them.
+    let css = "[href] { width: 1px } [|title] { height: 2px } [*|title] { margin-top: 3px }";
+    assert_eq!(
+        width(
+            &doc,
+            css,
+            &[div, svg_xlink, math_xlink, svg_xmlns, html_xmlns]
+        ),
+        [PX(1.0), None, None, None, None]
+    );
+    let st = compute_styles(&doc, &[&parse_stylesheet(css, Origin::Author)]);
+    assert_eq!(st.get(div).unwrap().height, LengthPercentageAuto::Px(2.0));
+    assert_eq!(
+        st.get(div).unwrap().margin.top,
+        LengthPercentageAuto::Px(3.0)
+    );
+    // `xlink` on HTML, SVG and MathML elements is the XLink namespace.
+    let css = "\
+        @namespace xl \"http://www.w3.org/1999/xlink\"; \
+        [xl|href] { width: 4px } \
+        [xl|href=x] { height: 5px } \
+        [|href] { margin-top: 6px } \
+        [*|href] { margin-left: 7px }";
+    assert!(diags(css).is_empty(), "{:?}", diags(css));
+    let st = compute_styles(&doc, &[&parse_stylesheet(css, Origin::Author)]);
+    assert_eq!(
+        st.get(svg_xlink).unwrap().width,
+        LengthPercentageAuto::Px(4.0)
+    );
+    assert_eq!(
+        st.get(math_xlink).unwrap().width,
+        LengthPercentageAuto::Px(4.0)
+    );
+    assert_eq!(st.get(div).unwrap().width, LengthPercentageAuto::Auto);
+    assert_eq!(
+        st.get(svg_xlink).unwrap().height,
+        LengthPercentageAuto::Px(5.0)
+    );
+    assert_eq!(
+        st.get(math_xlink).unwrap().height,
+        LengthPercentageAuto::Auto
+    );
+    // `[|href]` matches the plain HTML `href` only.
+    assert_eq!(
+        st.get(div).unwrap().margin.top,
+        LengthPercentageAuto::Px(6.0)
+    );
+    assert_eq!(
+        st.get(svg_xlink).unwrap().margin.top,
+        LengthPercentageAuto::Px(0.0)
+    );
+    assert_eq!(
+        st.get(math_xlink).unwrap().margin.top,
+        LengthPercentageAuto::Px(0.0)
+    );
+    // `[*|href]` matches both namespaced and plain attributes.
+    assert_eq!(
+        st.get(div).unwrap().margin.left,
+        LengthPercentageAuto::Px(7.0)
+    );
+    assert_eq!(
+        st.get(svg_xlink).unwrap().margin.left,
+        LengthPercentageAuto::Px(7.0)
+    );
+    assert_eq!(
+        st.get(math_xlink).unwrap().margin.left,
+        LengthPercentageAuto::Px(7.0)
+    );
+    // The fixed `xml` prefix is the XML namespace.
+    let css = "\
+        @namespace xml \"http://www.w3.org/XML/1998/namespace\"; \
+        [xml|lang] { width: 8px } \
+        [|lang] { height: 9px }";
+    let st = compute_styles(&doc, &[&parse_stylesheet(css, Origin::Author)]);
+    assert_eq!(
+        st.get(svg_xlink).unwrap().width,
+        LengthPercentageAuto::Px(8.0)
+    );
+    assert_eq!(
+        st.get(svg_xlink).unwrap().height,
+        LengthPercentageAuto::Auto
+    );
+    // `xmlns` is in the XMLNS namespace on non-HTML elements, in none on HTML elements.
+    let css = "\
+        @namespace z \"http://www.w3.org/2000/xmlns/\"; \
+        [z|xmlns] { width: 10px } \
+        [|xmlns] { height: 11px } \
+        [*|xmlns] { margin-top: 12px }";
+    assert!(diags(css).is_empty(), "{:?}", diags(css));
+    let st = compute_styles(&doc, &[&parse_stylesheet(css, Origin::Author)]);
+    assert_eq!(
+        st.get(svg_xmlns).unwrap().width,
+        LengthPercentageAuto::Px(10.0)
+    );
+    assert_eq!(
+        st.get(html_xmlns).unwrap().width,
+        LengthPercentageAuto::Auto
+    );
+    assert_eq!(
+        st.get(svg_xmlns).unwrap().height,
+        LengthPercentageAuto::Auto
+    );
+    assert_eq!(
+        st.get(html_xmlns).unwrap().height,
+        LengthPercentageAuto::Px(11.0)
+    );
+    assert_eq!(
+        st.get(svg_xmlns).unwrap().margin.top,
+        LengthPercentageAuto::Px(12.0)
+    );
+    assert_eq!(
+        st.get(html_xmlns).unwrap().margin.top,
+        LengthPercentageAuto::Px(12.0)
+    );
+}
+
+#[test]
+fn attribute_namespaces_on_inert_xml_elements() {
+    let mut doc = Document::new();
+    let root = doc.root();
+    let body = el(&mut doc, root, "body", &[]);
+    let xml_root = el_in(
+        &mut doc,
+        body,
+        Namespace::Xml,
+        "root",
+        vec![
+            Attribute::new("xmlns", "urn:default"),
+            Attribute::adjusted(Some("xmlns"), "p", "urn:p"),
+            Attribute::adjusted(Some("xmlns"), "q", "urn:q"),
+            Attribute::new("bar", "plain"),
+            Attribute::adjusted(Some("p"), "baz", "pval"),
+            Attribute::adjusted(Some("q"), "baz", "qval"),
+        ],
+    );
+    let xml_child = el_in(
+        &mut doc,
+        xml_root,
+        Namespace::Xml,
+        "child",
+        vec![
+            Attribute::adjusted(Some("p"), "baz", "inherited"),
+            Attribute::adjusted(Some("q"), "baz", "inherited-q"),
+        ],
+    );
+    let xml_override = el_in(
+        &mut doc,
+        xml_root,
+        Namespace::Xml,
+        "override",
+        vec![
+            Attribute::adjusted(Some("xmlns"), "p", "urn:p2"),
+            Attribute::adjusted(Some("p"), "baz", "redeclared"),
+            Attribute::adjusted(Some("xmlns"), "e", ""),
+            Attribute::adjusted(Some("e"), "gone", "still-prefixed"),
+        ],
+    );
+    let nodes = [xml_root, xml_child, xml_override];
+    // Declared prefixes select by namespace URI, not by the prefix spelling.
+    let css = "\
+        @namespace p \"urn:p\"; \
+        @namespace alt \"urn:p\"; \
+        @namespace q \"urn:q\"; \
+        [p|baz] { width: 1px } \
+        [alt|baz] { height: 2px } \
+        [q|baz] { margin-top: 3px }";
+    assert!(diags(css).is_empty(), "{:?}", diags(css));
+    let st = compute_styles(&doc, &[&parse_stylesheet(css, Origin::Author)]);
+    assert_eq!(
+        st.get(xml_root).unwrap().width,
+        LengthPercentageAuto::Px(1.0)
+    );
+    assert_eq!(
+        st.get(xml_child).unwrap().width,
+        LengthPercentageAuto::Px(1.0)
+    );
+    assert_eq!(
+        st.get(xml_override).unwrap().width,
+        LengthPercentageAuto::Auto
+    );
+    assert_eq!(
+        st.get(xml_root).unwrap().height,
+        LengthPercentageAuto::Px(2.0)
+    );
+    assert_eq!(
+        st.get(xml_child).unwrap().height,
+        LengthPercentageAuto::Px(2.0)
+    );
+    assert_eq!(
+        st.get(xml_override).unwrap().height,
+        LengthPercentageAuto::Auto
+    );
+    assert_eq!(
+        st.get(xml_root).unwrap().margin.top,
+        LengthPercentageAuto::Px(3.0)
+    );
+    assert_eq!(
+        st.get(xml_child).unwrap().margin.top,
+        LengthPercentageAuto::Px(3.0)
+    );
+    assert_eq!(
+        st.get(xml_override).unwrap().margin.top,
+        LengthPercentageAuto::Px(0.0)
+    );
+    // A declaration on the element itself overrides an ancestor's.
+    let css = "@namespace p2 \"urn:p2\"; [p2|baz] { width: 4px }";
+    let st = compute_styles(&doc, &[&parse_stylesheet(css, Origin::Author)]);
+    assert_eq!(
+        st.get(xml_override).unwrap().width,
+        LengthPercentageAuto::Px(4.0)
+    );
+    assert_eq!(st.get(xml_root).unwrap().width, LengthPercentageAuto::Auto);
+    assert_eq!(st.get(xml_child).unwrap().width, LengthPercentageAuto::Auto);
+    // The default namespace never applies to attributes: plain `bar` is in no namespace.
+    let css = "@namespace d \"urn:default\"; [d|bar] { width: 5px } [|bar] { height: 6px } [*|bar] { margin-top: 7px }";
+    let st = compute_styles(&doc, &[&parse_stylesheet(css, Origin::Author)]);
+    assert_eq!(st.get(xml_root).unwrap().width, LengthPercentageAuto::Auto);
+    assert_eq!(
+        st.get(xml_root).unwrap().height,
+        LengthPercentageAuto::Px(6.0)
+    );
+    assert_eq!(
+        st.get(xml_root).unwrap().margin.top,
+        LengthPercentageAuto::Px(7.0)
+    );
+    // `[|baz]` matches none of the prefixed attributes; `[*|baz]` matches all of them.
+    let css = "[|baz] { width: 8px } [*|baz] { height: 9px }";
+    let st = compute_styles(&doc, &[&parse_stylesheet(css, Origin::Author)]);
+    assert_eq!(
+        width(&doc, css, &nodes),
+        [None, None, None],
+        "prefixed attributes are not in no namespace"
+    );
+    assert_eq!(
+        st.get(xml_root).unwrap().height,
+        LengthPercentageAuto::Px(9.0)
+    );
+    assert_eq!(
+        st.get(xml_child).unwrap().height,
+        LengthPercentageAuto::Px(9.0)
+    );
+    assert_eq!(
+        st.get(xml_override).unwrap().height,
+        LengthPercentageAuto::Px(9.0)
+    );
+    // An empty `xmlns:p` declaration leaves the prefix unresolved; the attribute is not
+    // treated as being in no namespace.
+    let css = "@namespace e \"\"; [e|gone] { width: 10px } [|gone] { height: 11px } [*|gone] { margin-top: 12px }";
+    let st = compute_styles(&doc, &[&parse_stylesheet(css, Origin::Author)]);
+    assert_eq!(
+        st.get(xml_override).unwrap().width,
+        LengthPercentageAuto::Auto
+    );
+    assert_eq!(
+        st.get(xml_override).unwrap().height,
+        LengthPercentageAuto::Auto
+    );
+    assert_eq!(
+        st.get(xml_override).unwrap().margin.top,
+        LengthPercentageAuto::Px(12.0)
+    );
+    // `xmlns` declarations are attributes in the XMLNS namespace.
+    let css = "\
+        @namespace z \"http://www.w3.org/2000/xmlns/\"; \
+        [z|p] { width: 13px } \
+        [|xmlns] { height: 14px } \
+        [z|xmlns] { margin-top: 15px }";
+    let st = compute_styles(&doc, &[&parse_stylesheet(css, Origin::Author)]);
+    assert_eq!(
+        st.get(xml_root).unwrap().width,
+        LengthPercentageAuto::Px(13.0)
+    );
+    assert_eq!(st.get(xml_root).unwrap().height, LengthPercentageAuto::Auto);
+    assert_eq!(
+        st.get(xml_root).unwrap().margin.top,
+        LengthPercentageAuto::Px(15.0)
+    );
+}
+
+#[test]
+fn explicit_attribute_namespaces_override_prefixes() {
+    let mut doc = Document::new();
+    let root = doc.root();
+    let body = el(&mut doc, root, "body", &[]);
+    let mut plain_ns = Attribute::new("data", "v");
+    plain_ns.namespace = Some("urn:x".into());
+    let mut prefixed_ns = Attribute::adjusted(Some("p"), "data", "w");
+    prefixed_ns.namespace = Some("urn:y".into());
+    let div = el_in(
+        &mut doc,
+        body,
+        Namespace::Html,
+        "div",
+        vec![
+            plain_ns,
+            prefixed_ns,
+            Attribute::adjusted(Some("xmlns"), "p", "urn:x"),
+        ],
+    );
+    let css = "\
+        @namespace x \"urn:x\"; \
+        @namespace y \"urn:y\"; \
+        [x|data] { width: 1px } \
+        [y|data] { height: 2px } \
+        [|data] { margin-top: 3px } \
+        [data] { margin-left: 4px } \
+        [*|data] { margin-bottom: 5px }";
+    assert!(diags(css).is_empty(), "{:?}", diags(css));
+    let st = compute_styles(&doc, &[&parse_stylesheet(css, Origin::Author)]);
+    let s = st.get(div).unwrap();
+    // Both attributes are matched by a local name and namespace: the explicit namespace wins
+    // over the prefix's `xmlns:p` declaration.
+    assert_eq!(s.width, LengthPercentageAuto::Px(1.0));
+    assert_eq!(s.height, LengthPercentageAuto::Px(2.0));
+    assert_eq!(s.margin.top, LengthPercentageAuto::Px(0.0));
+    assert_eq!(s.margin.left, LengthPercentageAuto::Px(0.0));
+    assert_eq!(s.margin.bottom, LengthPercentageAuto::Px(5.0));
+}
+
+#[test]
+fn malformed_attribute_namespace_names_are_rejected() {
+    for bad in [
+        "[|]",
+        "[|*]",
+        "[*|]",
+        "[*|*]",
+        "[x|]",
+        "[x|*]",
+        "[x||a]",
+        "[x|a|b]",
+        "[x|a|]",
+        "[x| a]",
+        "[x |a]",
+        "[* |a]",
+        "[*| a]",
+        "[| a]",
+        "[x|.a]",
+        "[x|#a]",
+        "[x|:hover]",
+        "[x|a=]",
+        "[x|a=1]",
+        "[x|a=b x]",
+        "[x|a=b i s]",
+        "[x|a i]",
+        "[x|a",
+        "[x|a=",
+        "[x|a=b",
+        "[|a",
+        "[*|a",
+        "[x|@a]",
+        "[x|a b]",
+        "[x|a~]",
+    ] {
+        let css = format!("@namespace x \"urn:x\"; {bad} {{ width: 1px }}");
+        let s = parse_stylesheet(&css, Origin::Author);
+        assert_eq!(s.rule_count(), 0, "{bad}");
+        assert!(!s.diagnostics().is_empty(), "{bad}");
+    }
+    // `[x|a]` with a prefix that is not declared is an error too.
+    let s = parse_stylesheet(
+        "@namespace y \"urn:y\"; [x|a] { width: 1px }",
+        Origin::Author,
+    );
+    assert_eq!(s.rule_count(), 0);
+    assert!(
+        s.diagnostics()
+            .iter()
+            .any(|d| d.contains("unknown namespace prefix"))
+    );
+}
+
+#[test]
+fn attribute_namespace_lookups_stay_within_the_matcher_budget() {
+    // A deep inert XML tree with a prefix declaration at the root: the lookup walks the
+    // ancestors within the budget and matches (or stops after the budget) without hanging.
+    let mut doc = Document::new();
+    let root = doc.root();
+    let mut parent = root;
+    let mut leaf = root;
+    for i in 0..400 {
+        let attrs = if i == 0 {
+            vec![Attribute::adjusted(Some("xmlns"), "p", "urn:x")]
+        } else if i == 399 {
+            vec![Attribute::adjusted(Some("p"), "a", "1")]
+        } else {
+            vec![]
+        };
+        let n = doc.create_element_in("p:node", Namespace::Xml, attrs);
+        doc.append_child(parent, n).unwrap();
+        parent = n;
+        leaf = n;
+    }
+    let sheet = parse_stylesheet(
+        "@namespace p url(urn:x); [p|a] { width: 1px }",
+        Origin::Author,
+    );
+    assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+    let st = compute_styles(&doc, &[&sheet]);
+    assert_eq!(st.get(leaf).unwrap().width, LengthPercentageAuto::Px(1.0));
+    // Many failing prefixed attribute selectors on a deep tree stay bounded.
+    let many = "[p|missing], ".repeat(600);
+    let sheet = parse_stylesheet(
+        &format!("@namespace p url(urn:x); {many} p|node {{ width: 2px }}"),
+        Origin::Author,
+    );
+    assert!(sheet.rule_count() <= 65_536);
+    let st = compute_styles(&doc, &[&sheet]);
+    assert!(st.get(leaf).is_some());
+}
+
+#[test]
+fn adding_an_xmlns_declaration_restyles_attribute_selectors() {
+    let mut doc = Document::new();
+    let root = doc.root();
+    let body = el(&mut doc, root, "body", &[]);
+    let xml_root = el_in(&mut doc, body, Namespace::Xml, "root", vec![]);
+    let item = el_in(
+        &mut doc,
+        xml_root,
+        Namespace::Xml,
+        "item",
+        vec![Attribute::adjusted(Some("p"), "a", "1")],
+    );
+    let sheet = parse_stylesheet(
+        "@namespace p \"urn:x\"; [p|a] { width: 1px }",
+        Origin::Author,
+    );
+    assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+    let vp = Viewport {
+        width: 200.0,
+        height: 100.0,
+        device_pixel_ratio: 1.0,
+    };
+    let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
+    let mut styled = compute_styles_with_containers(&doc, &sheets, vp, &ContainerSizes::new());
+    assert_eq!(
+        styled.get(item).unwrap().width,
+        LengthPercentageAuto::Auto,
+        "the prefix is unresolved before the declaration"
+    );
+    doc.enable_mutation_log();
+    doc.take_mutations();
+    assert!(
+        doc.set_namespaced_attribute(xml_root, Attribute::adjusted(Some("xmlns"), "p", "urn:x"))
+    );
+    let batch = doc.take_mutations();
+    let roots = roots_from_mutations(&doc, &batch).expect("roots");
+    restyle(&doc, &sheets, vp, &mut styled, &roots).expect("incremental restyle");
+    let full = compute_styles_with_containers(&doc, &sheets, vp, &ContainerSizes::new());
+    assert_eq!(
+        styled.get(item).unwrap().width,
+        LengthPercentageAuto::Px(1.0)
+    );
+    assert_eq!(
+        styled.get(item).unwrap().width,
+        full.get(item).unwrap().width
+    );
 }

@@ -55,13 +55,13 @@ name = "CSS selectors"
 [[category.feature]]
 name = "Type, universal, `#id`, `.class`"
 status = "supported"
-note = "`@namespace` (`[<ident>]? <string> | url(...)`, last declaration wins, only after `@import` and before other rules); `ns|E`, `*|E`, `|E`, `ns|*`, `*|*`, `|*` and the default namespace on unprefixed type/universal and implied universal selectors (not the subject compound of `:not()`/`:is()`/`:where()`), for HTML, SVG, MathML and inert XML elements; XML names match case-sensitively and resolve `xmlns` under the matcher budget; `@supports selector()`, queries, `@scope`, `:has()` and `:nth-child(of S)`; unknown prefixes drop the rule; caps: 256 declarations per sheet, 256-byte prefixes, 4096-byte URIs; no namespace prefixes on attribute selectors"
+note = "`@namespace` (`[<ident>]? <string> | url(...)`, last declaration wins, only after `@import` and before other rules); `ns|E`, `*|E`, `|E`, `ns|*`, `*|*`, `|*` and the default namespace on unprefixed type/universal and implied universal selectors (not the subject compound of `:not()`/`:is()`/`:where()`), for HTML, SVG, MathML and inert XML elements; XML names match case-sensitively and resolve `xmlns` under the matcher budget; `@supports selector()`, queries, `@scope`, `:has()` and `:nth-child(of S)`; unknown prefixes drop the rule; caps: 256 declarations per sheet, 256-byte prefixes, 4096-byte URIs; attribute selectors also take `ns|a`, `*|a` and `|a` (default namespace never applies to attributes)"
 demo = "selectors"
 
 [[category.feature]]
 name = "Attribute selectors"
 status = "supported"
-note = "`[attr]`, `=`, `~=`, `|=`, `^=`, `$=`, `*=` with identifier or string values and the `i`/`s` flags (ASCII case-insensitive values); attribute names match ASCII case-insensitively on every element; no namespaces (`ns|attr`)"
+note = "`[attr]`, `=`, `~=`, `|=`, `^=`, `$=`, `*=` with identifier or string values and the `i`/`s` flags (ASCII case-insensitive values); attribute names match ASCII case-insensitively on every element; namespace prefixes `[ns|attr]`, `[*|attr]` and `[|attr]` with the sheet's `@namespace` declarations (default namespace never applies to attributes; `xlink` on HTML/SVG/MathML is XLink, `xml` and `xmlns` fixed, other prefixes resolve from `xmlns` under the matcher budget); unknown prefixes and malformed names are invalid"
 demo = "selectors"
 
 [[category.feature]]
