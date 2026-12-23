@@ -316,7 +316,9 @@ fn post_message_copies_plain_data_and_checks_its_arguments() {
         assert_eq!(
             console(&events),
             [
-                "DataCloneError DataCloneError DataCloneError SyntaxError ok",
+                // A copy reads accessors (HTML 2.7.3, StructuredSerializeInternal).
+                "DataCloneError DataCloneError ok SyntaxError ok",
+                r#"self got {"x":1} true true"#,
                 // The second message (the options form) is a string.
                 "self got \"x\" true true",
                 r#"self got {"n":1} true true"#,

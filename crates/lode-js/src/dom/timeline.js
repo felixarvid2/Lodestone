@@ -214,7 +214,8 @@
             fetchStart:startTime,workerStart:0,domainLookupStart:0,domainLookupEnd:0,connectStart:0,connectEnd:0,
             secureConnectionStart:0,requestStart:0,responseStart:0,firstInterimResponseStart:0,finalResponseHeadersStart:0,
             redirectStart:0,redirectEnd:0,
-            nextHopProtocol:"",transferSize,encodedBodySize,decodedBodySize,responseStatus:status,serverTiming:freeze([])};
+            nextHopProtocol:"",transferSize,encodedBodySize,decodedBodySize,responseStatus:status,serverTiming:freeze([]),
+            contentType:"",contentEncoding:"",deliveryType:"",renderBlockingStatus:"non-blocking"};
         if(d){
             for(let i=0;i<phaseNames.length;i++)obj[phaseNames[i]]=d[i];
             obj.finalResponseHeadersStart=obj.responseStart;

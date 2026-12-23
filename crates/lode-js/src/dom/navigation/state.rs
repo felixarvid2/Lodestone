@@ -233,14 +233,15 @@ impl Writer<'_> {
             if descriptor.enumerable() != Some(true) {
                 continue;
             }
-            let v = descriptor.value().ok_or_else(|| {
-                exception(self.proto, "DataCloneError", "accessors are not plain data")
-            })?;
+            let v = match descriptor.value() {
+                Some(v) => v.clone(),
+                None => o.get(key.clone(), ctx)?,
+            };
             let k = match key {
                 PropertyKey::String(s) => self.text(&s)?,
                 _ => self.text(&JsString::from(key.to_string()))?,
             };
-            properties.push((k, self.value(v)?));
+            properties.push((k, self.value(&v)?));
         }
         Ok(Node {
             length,

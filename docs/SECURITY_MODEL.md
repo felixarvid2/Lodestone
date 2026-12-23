@@ -1552,7 +1552,7 @@ shared between two contexts, and no context has a handle on another's document. 
 prototype, made in the caller's own realm, that holds only the host's window id and has
 `postMessage`, `parent`, `top`, `self`, `window`, `frames`, `length`, `closed` and `location`; anything else
 reads as `undefined`, for a same-origin window too (`contentDocument` does not exist).
-`postMessage` copies the message as plain data (no functions, DOM nodes or accessors;
+`postMessage` copies the message as plain data (no functions or DOM nodes; an accessor is read once;
 16 MiB and 262,144 properties, else `DataCloneError` or `QuotaExceededError`), and the host
 (`lodestone::windows`) queues it; `View::pump` delivers it as a `message` event, never inside
 another script. The `targetOrigin` is checked at delivery against the target document's origin

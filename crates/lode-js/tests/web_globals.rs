@@ -182,6 +182,23 @@ fn clone_builtins_preserves_shared_buffers_cycles_and_file_identity() {
         "true|true|true|12|2|true|no|true|gi|0|82|true|true|2|f|a/b|9|true|8",
     );
 }
+
+#[test]
+fn a_clone_reads_accessors_once_in_key_order() {
+    check(
+        r#"
+    const log=[], o={a:1,get b(){log.push("b");delete this.c;return {n:2}},get c(){log.push("c")},
+        get d(){log.push("d");return this.a}};
+    Object.defineProperty(o,"hidden",{get(){log.push("hidden")}});
+    const c=structuredClone(o);
+    let thrown;
+    try{structuredClone({get x(){throw new RangeError("mine")}})}catch(e){thrown=e.message}
+    [JSON.stringify(c),log.join(""),Object.getOwnPropertyDescriptor(c,"b").value.n,thrown].join("|")
+    "#,
+        r#"{"a":1,"b":{"n":2},"d":1}|bd|2|mine"#,
+    );
+}
+
 #[test]
 fn clone_limits_are_shared_by_containers() {
     check(
