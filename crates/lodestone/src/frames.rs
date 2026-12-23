@@ -1442,7 +1442,9 @@ impl FrameSet {
         owner: &Owner<'_>,
         cx: &mut SyncCx<'_>,
     ) -> bool {
-        let mut wanted: Vec<(NodeId, Size, Option<(f32, f32)>)> = Vec::new();
+        // The size of the content box and its offset in the border box (`None` without a box).
+        type Wanted = (NodeId, Size, Option<(f32, f32)>);
+        let mut wanted: Vec<Wanted> = Vec::new();
         layout.for_each_box(|b, frame| {
             if b.replaced.as_ref().and_then(|r| r.control) == Some(ControlMark::Frame)
                 && let Some(node) = b.node
