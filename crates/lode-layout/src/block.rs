@@ -204,7 +204,7 @@ pub(crate) struct LineFloat {
 /// The floats among the inline content of a block, with what they laid out.
 #[derive(Default)]
 struct LineFloats<'b> {
-    results: Vec<Box<BlockResult<'b>>>,
+    results: Vec<BlockResult<'b>>,
     floats: Vec<LineFloat>,
 }
 
@@ -4373,7 +4373,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         for (i, a) in b.abs.iter().enumerate() {
             if is_float(&a.node) {
                 let (r, f) = self.measure_float(&a.node, cb, y);
-                out.results.push(r);
+                out.results.push(*r);
                 out.floats.push(LineFloat { abs: i, ..f });
             }
         }
@@ -4443,7 +4443,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             (g.h.content_x, start, g.h.width),
             g.specified_height,
         );
-        self.take_lines(b, g, st, start, flow, floats);
+        self.take_lines(b, g, st, start, *flow, floats);
     }
 
     /// The part of [`Self::flow_inline`] after the recursion.
@@ -4454,7 +4454,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         g: &Geometry,
         st: &mut Flowed<'b>,
         start: f32,
-        flow: Box<crate::inline::InlineFlow<'b>>,
+        flow: crate::inline::InlineFlow<'b>,
         line_floats: Option<Box<LineFloats<'b>>>,
     ) {
         let crate::inline::InlineFlow {
@@ -4462,7 +4462,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             mut statics,
             mut escaped,
             floats: placed,
-        } = *flow;
+        } = flow;
         if let Some(floats) = line_floats {
             self.take_line_floats(b, g, st, *floats, placed);
         }
