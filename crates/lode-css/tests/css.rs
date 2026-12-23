@@ -4579,9 +4579,10 @@ fn z_index_out_of_range_clamps_and_non_integers_are_invalid() {
     assert_eq!(z_of("99999999999"), Some(i32::MAX));
     assert_eq!(z_of("-99999999999"), Some(i32::MIN));
     // Invalid declarations are dropped, so the earlier `7` stays.
-    for bad in ["1.5", "1e2", "10px", "50%", "foo", "1 2", "calc(1 + 1)"] {
+    for bad in ["1.5", "1e2", "10px", "50%", "foo", "1 2", "calc(1px + 1px)"] {
         assert_eq!(z_of(bad), Some(7), "{bad:?}");
     }
+    assert_eq!(z_of("calc(1 + 1)"), Some(2));
 }
 
 #[test]
@@ -6258,7 +6259,7 @@ fn aspect_ratio_rejects_invalid_values() {
         "auto auto",
         "auto 2 auto",
         "none",
-        "calc(1 + 1)",
+        "calc(1px + 1px)",
         "1 2",
         "auto /",
     ] {

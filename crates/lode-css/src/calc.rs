@@ -1304,7 +1304,7 @@ impl Parser<'_> {
                 }
                 self.expect_rparen()?;
                 match name.as_str() {
-                    "calc" if args.len() == 1 => args.pop(),
+                    "calc" | "-webkit-calc" if args.len() == 1 => args.pop(),
                     "min" => min_max(true, args),
                     "max" => min_max(false, args),
                     "clamp" => clamp_fn(args),

@@ -37,6 +37,7 @@ fn parses_normal_numbers_percentages_zero_and_reset() {
         ("zoom: 0", Zoom::Factor(1.0)),
         ("zoom: 0%", Zoom::Factor(1.0)),
         ("zoom: calc(1 - 0.5)", Zoom::Factor(0.5)),
+        ("zoom: calc(0 - 1)", Zoom::Factor(1.0)),
         ("zoom: calc(100% - 50%)", Zoom::Factor(0.5)),
         ("zoom: reset", Zoom::Reset),
     ];
@@ -50,7 +51,6 @@ fn parses_normal_numbers_percentages_zero_and_reset() {
         "zoom: -100%",
         "zoom: auto",
         "zoom: document",
-        "zoom: calc(0 - 1)",
         "zoom: 10px",
         "zoom: 1 2",
     ] {

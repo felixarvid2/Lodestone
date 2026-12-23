@@ -192,7 +192,7 @@ fn computed_values_of_placeholder() {
              console.log('color='+p.color);\
              console.log('font-size='+p.fontSize);\
              console.log('opacity='+p.opacity);\
-             console.log('div='+getComputedStyle(document.getElementById('d'),'::placeholder').length);",
+             console.log('div='+getComputedStyle(document.getElementById('d'),'::placeholder').opacity);",
         );
         assert_eq!(
             m,
@@ -200,7 +200,7 @@ fn computed_values_of_placeholder() {
                 "color=rgb(255, 0, 0)",
                 "font-size=20px",
                 "opacity=0.5",
-                "div=0"
+                "div=1"
             ]
         );
     });
@@ -1769,5 +1769,146 @@ fn a_button_with_a_percentage_max_width_is_as_wide_as_its_text() {
             "for(const b of document.querySelectorAll('button'))console.log(b.offsetWidth)",
         );
         assert_eq!(m, ["80", "80", "80", "80", "50"]);
+    });
+}
+
+/// Sites keep the name of a breakpoint in the `content` of an `::after` without a box.
+#[test]
+fn a_pseudo_element_without_a_box_has_a_computed_style() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>body::after{content:'wide';display:none}p{color:rgb(1,2,3)}\
+             p::before{content:none;width:7px}i::after{content:'x';color:rgb(4,5,6)}\
+             .off::after{display:none}</style><p id=p>t</p><i id=i>t</i>",
+        );
+        let m = run(
+            &mut v,
+            "const $=i=>document.getElementById(i),q=(e,p)=>{const s=getComputedStyle(e,p);\
+             console.log(s.content,s.display,s.color,s.width,s.length>99)};\
+             q(document.body,':after');q($('p'),'::before');q($('p'),'::after');q($('i'),'::after');\
+             $('i').className='off';q($('i'),'after');$('i').className='';q($('i'),'::after');\
+             q($('p'),'::nope')",
+        );
+        assert_eq!(
+            m,
+            [
+                "\"wide\" none rgb(0, 0, 0) auto true",
+                "none inline rgb(1, 2, 3) 7px true",
+                "none inline rgb(1, 2, 3) auto true",
+                "\"x\" inline rgb(4, 5, 6) auto true",
+                "\"x\" none rgb(4, 5, 6) auto true",
+                "\"x\" inline rgb(4, 5, 6) auto true",
+                "    false",
+            ]
+        );
+    });
+}
+
+/// A clearfix: an empty `display: table` keeps the margins around it apart.
+#[test]
+fn an_empty_generated_table_keeps_margins_apart() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>body{margin:0}.c::before,.c::after{content:'';display:table}\
+             section{display:flow-root}</style>\
+             <section><div class=c style='margin-top:20px'></div><p style='margin:6px 0 0'>t</p>\
+             </section><section><div class=c><p style='margin:9px 0;height:10px'></p></div>\
+             </section>",
+        );
+        let m = run(
+            &mut v,
+            "for(const s of document.querySelectorAll('section'))console.log(\
+             s.querySelector('p').offsetTop-s.offsetTop,s.querySelector('.c').offsetHeight)",
+        );
+        assert_eq!(m, ["26 0", "9 28"]);
+    });
+}
+
+/// Values as in Chromium.
+#[test]
+fn math_functions_stand_for_numbers_times_and_angles() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>:root{--a:.25;--n:3;--t:200ms}#v{opacity:calc(1 - var(--a));\
+             transition:opacity calc(var(--t)*2) ease calc(1s - 200ms);\
+             order:calc(var(--n) - 5);aspect-ratio:calc(var(--n)/2)}</style>\
+             <p id=v></p><p id=d></p>",
+        );
+        let m = run(
+            &mut v,
+            "const s=getComputedStyle(document.getElementById('v'));\
+             console.log(s.opacity,s.transitionDuration,s.transitionDelay,s.order,s.aspectRatio);\
+             const d=document.getElementById('d');\
+             for(const [p,x] of [['opacity','calc(0)'],['opacity','calc(10%*5)'],\
+             ['order','calc(1.5)'],['order','calc(-1.5)'],['z-index','calc(7/2)'],\
+             ['flex-grow','calc(-1)'],['width','calc(0)'],['width','calc(1 - 1)'],\
+             ['rotate','calc(45deg*2)'],['transform','rotate(calc(0))'],\
+             ['transition-duration','calc(-1s)'],['transition-duration','calc(1s + 1)'],\
+             ['transition-duration','clamp(1s,3s,2s)'],['transition-duration','calc(0)'],\
+             ['animation-iteration-count','calc(1 + .5)'],\
+             ['flex','calc(1 + 1) 0 calc(10px + 1px)'],\
+             ['grid-row','calc(1 + 1) / span calc(1*2)'],['stroke-width','calc(1 + 1)'],\
+             ['counter-reset','a calc(1 + 2)'],['opacity','-webkit-calc(1/2)'],\
+             ['background-position','calc(100% - 9px)']]){\
+             d.style.cssText='';d.style.setProperty(p,x);\
+             console.log(p,x,'|',getComputedStyle(d).getPropertyValue(p),CSS.supports(p,x))}",
+        );
+        assert_eq!(
+            m,
+            [
+                "0.75 0.4s 0.8s -2 1.5 / 1",
+                "opacity calc(0) | 0 true",
+                "opacity calc(10%*5) | 0.5 true",
+                "order calc(1.5) | 2 true",
+                "order calc(-1.5) | -1 true",
+                "z-index calc(7/2) | 4 true",
+                "flex-grow calc(-1) | 0 true",
+                "width calc(0) | 384px false",
+                "width calc(1 - 1) | 384px false",
+                "rotate calc(45deg*2) | 90deg true",
+                "transform rotate(calc(0)) | none false",
+                "transition-duration calc(-1s) | 0s true",
+                "transition-duration calc(1s + 1) | 0s false",
+                "transition-duration clamp(1s,3s,2s) | 2s true",
+                "transition-duration calc(0) | 0s false",
+                "animation-iteration-count calc(1 + .5) | 1.5 true",
+                "flex calc(1 + 1) 0 calc(10px + 1px) | 2 0 11px true",
+                "grid-row calc(1 + 1) / span calc(1*2) | 2 / span 2 true",
+                "stroke-width calc(1 + 1) | 2px true",
+                "counter-reset a calc(1 + 2) | a 3 true",
+                "opacity -webkit-calc(1/2) | 0.5 true",
+                "background-position calc(100% - 9px) | calc(100% - 9px) 50% true",
+            ]
+        );
+    });
+}
+
+/// The arrow of a menu button, `background: url(…) calc(100% - 10px)/16px 16px no-repeat`.
+#[test]
+fn background_and_mask_shorthands_take_math_functions_in_a_position() {
+    big_stack(|| {
+        let (mut v, _) = load("<p id=d></p>");
+        let m = run(
+            &mut v,
+            "const d=document.getElementById('d'),s=getComputedStyle(d);\
+             for(const x of ['url(/a.svg) calc(100% - 9px)/16px 9px no-repeat',\
+             'linear-gradient(red,blue)calc(50% + 1px)calc(50% - 1px)/9px 8px red',\
+             'url(/a.svg) right calc(10px + 1px) top 5px/calc(1px*2) 3px repeat-x',\
+             'none calc(9px*2) red']){\
+             d.style.background=x;console.log(s.backgroundPosition,'|',s.backgroundSize,'|',\
+             s.backgroundRepeat,'|',s.backgroundColor)}\
+             d.style.mask='url(/a.svg) calc(100% - 9px)/16px 9px no-repeat';\
+             console.log(s.maskPosition,'|',s.maskSize)",
+        );
+        assert_eq!(
+            m,
+            [
+                "calc(100% - 9px) 50% | 16px 9px | no-repeat | rgba(0, 0, 0, 0)",
+                "calc(50% + 1px) calc(50% - 1px) | 9px 8px | repeat | rgb(255, 0, 0)",
+                "calc(100% - 11px) 5px | 2px 3px | repeat-x | rgba(0, 0, 0, 0)",
+                "18px 50% | auto | repeat | rgb(255, 0, 0)",
+                "calc(100% - 9px) 50% | 16px 9px",
+            ]
+        );
     });
 }

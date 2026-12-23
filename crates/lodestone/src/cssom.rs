@@ -239,22 +239,39 @@ impl Snapshot<'_> {
     }
 
     /// The resolved value of `property` for `node` (or its pseudo-element); `None` when there is
-    /// no style (an element outside the tree, a pseudo-element that generates no box, one the
-    /// page does not expose).
+    /// no style (an element outside the tree, a pseudo-element the page does not expose).
     pub(crate) fn computed_value(
         &self,
         node: NodeId,
         pseudo: Pseudo,
         property: &str,
     ) -> Option<String> {
+        let own = self.styles.get(node)?;
+        let before = lode_css::PseudoElement::Before;
+        let after = lode_css::PseudoElement::After;
         let style = match pseudo {
-            Pseudo::None => self.styles.get(node)?,
-            Pseudo::Before => self.styles.pseudo(node, lode_css::PseudoElement::Before)?,
-            Pseudo::After => self.styles.pseudo(node, lode_css::PseudoElement::After)?,
-            Pseudo::Marker => self.styles.pseudo(node, lode_css::PseudoElement::Marker)?,
-            Pseudo::Placeholder => self.styles.placeholder_style(node)?,
+            Pseudo::None => Some(own),
+            Pseudo::Before => self.styles.pseudo_or_boxless(node, before),
+            Pseudo::After => self.styles.pseudo_or_boxless(node, after),
+            Pseudo::Marker => (self.styles).pseudo(node, lode_css::PseudoElement::Marker),
+            Pseudo::Placeholder => self.styles.placeholder_style(node),
             Pseudo::FirstLine | Pseudo::FirstLetter | Pseudo::Invalid => return None,
         };
+        // No rule applies to it: what it inherits.
+        let inherited;
+        let style = match style {
+            Some(style) => style,
+            None => {
+                inherited = lode_css::ComputedStyle::inherit_from(own);
+                &inherited
+            }
+        };
+        if property == "content"
+            && matches!(pseudo, Pseudo::Before | Pseudo::After)
+            && style.content.is_none()
+        {
+            return Some("none".into());
+        }
         if property.starts_with("--") {
             // A pseudo-element has no custom property maps of its own here.
             return Some(if pseudo == Pseudo::None {

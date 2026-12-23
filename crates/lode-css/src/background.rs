@@ -368,8 +368,21 @@ pub(crate) fn size_end(toks: &[Token], mut i: usize) -> usize {
     i
 }
 
-pub(crate) fn is_position_token(t: &Token) -> bool {
-    position_keyword(t).is_some() || parse_pos(t).is_some()
+/// The index after the `<position>` at `toks[i]`: up to four values, of which each can be a math
+/// function. `i` when none is there.
+pub(crate) fn position_end(toks: &[Token], mut i: usize) -> usize {
+    for _ in 0..4 {
+        let Some(t) = toks.get(i) else { break };
+        let end = match t {
+            Token::Function(_) => crate::parser::skip_block(toks, i).0,
+            _ => i + 1,
+        };
+        if position_keyword(t).is_none() && parse_position(&toks[i..end]).is_none() {
+            break;
+        }
+        i = end;
+    }
+    i
 }
 
 /// `<bg-layer>` parts in any order: an image (`none`, a gradient or a `url()`), `<position> [ / <size> ]?`, `<repeat-style>`, an attachment keyword and
@@ -451,15 +464,12 @@ fn parse_layer(toks: &[Token], want_color: bool) -> Option<(Layer, Option<ColorV
                 boxes.extend(clip_keyword(t));
                 i += 1;
             }
-            _ if is_position_token(t) => {
+            _ if position_end(toks, i) > i => {
                 // `<position>` is up to four consecutive values.
                 if position.is_some() {
                     return None;
                 }
-                let mut end = i;
-                while end < toks.len() && end - i < 4 && is_position_token(&toks[end]) {
-                    end += 1;
-                }
+                let end = position_end(toks, i);
                 position = Some(parse_position(&toks[i..end])?);
                 i = end;
                 if matches!(toks.get(i), Some(Token::Delim('/'))) {
