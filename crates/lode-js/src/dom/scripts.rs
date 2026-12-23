@@ -288,9 +288,7 @@ pub(super) fn members(b: &mut Builder<'_>) {
         "text",
         |this, _, _| {
             let (id, s) = script(this)?;
-            read(&s, id, |d| {
-                JsString::from(node::text_content(d, id).unwrap_or_default()).into()
-            })
+            s.texts.get(&s, id)
         },
         |this, args, ctx| {
             script(this)?;

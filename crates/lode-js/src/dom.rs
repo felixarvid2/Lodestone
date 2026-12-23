@@ -362,6 +362,7 @@ pub(crate) struct Shared {
     /// The other windows (see [`windows`]); no host until one is attached.
     windows: RefCell<windows::Windows>,
     names: named_window::Names,
+    texts: node::Texts,
     events: events::EventsShared,
 }
 
@@ -397,6 +398,7 @@ impl Shared {
             storage: RefCell::new(None),
             windows: RefCell::default(),
             names: Default::default(),
+            texts: Default::default(),
             events,
         })
     }
