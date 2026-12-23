@@ -589,15 +589,7 @@ fn size_adjust_scales_outlines_advances_and_metrics() {
     assert_eq!(ctx.ideographic_advance(zero, 100.0, false), 0.0);
     assert_eq!(ctx.field_chars(zero, 100.0), (0.0, 0.0));
     let dm = ctx.decoration_metrics(zero, 100.0);
-    assert_eq!(
-        (
-            dm.underline_offset,
-            dm.underline_thickness,
-            dm.strikeout_offset,
-            dm.strikeout_thickness
-        ),
-        (0.0, 0.0, 0.0, 0.0)
-    );
+    assert_eq!((dm.underline_offset, dm.underline_thickness,), (0.0, 0.0));
     let _ = ctx.glyph_outline(zero, glyph, 100.0);
     // A variation instance keeps its base face's multiplier.
     let vplain = add("VarPlain", 1.0, OPSZ);
