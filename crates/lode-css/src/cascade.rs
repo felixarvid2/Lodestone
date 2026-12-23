@@ -6190,12 +6190,70 @@ pub(crate) struct Inputs {
     pub keys: Option<(u64, u64)>,
 }
 
-/// The rules that an element or a part of it matches, as they go into [`Inputs`].
-struct HitHasher<H> {
-    hasher: H,
+/// The two halves of `x * y`, folded.
+fn fold(x: u64, y: u64) -> u64 {
+    let p = u128::from(x) * u128::from(y);
+    (p as u64) ^ ((p >> 64) as u64)
 }
 
-impl<H: Hasher> HitHasher<H> {
+/// A hasher for the inputs of an element's style: a few numbers for each rule, for each element
+/// of a restyle. With secret keys, so that a page cannot choose rules that are taken for others;
+/// and only its own elements would have the wrong style.
+#[derive(Clone, Copy)]
+struct InputHasher {
+    state: u64,
+    key: u64,
+}
+
+impl InputHasher {
+    fn new(random: &RandomState) -> Self {
+        InputHasher {
+            state: random.hash_one(1u8),
+            key: random.hash_one(2u8) | 1,
+        }
+    }
+}
+
+impl Hasher for InputHasher {
+    fn finish(&self) -> u64 {
+        fold(self.state, self.key.rotate_left(32) | 1)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let (words, rest) = bytes.as_chunks::<8>();
+        for w in words {
+            self.write_u64(u64::from_le_bytes(*w));
+        }
+        let mut last = [0; 8];
+        last[..rest.len()].copy_from_slice(rest);
+        self.write_u64(u64::from_le_bytes(last));
+        self.write_u64(bytes.len() as u64);
+    }
+
+    fn write_u8(&mut self, w: u8) {
+        self.write_u64(u64::from(w));
+    }
+
+    fn write_u32(&mut self, w: u32) {
+        self.write_u64(u64::from(w));
+    }
+
+    fn write_u64(&mut self, w: u64) {
+        // The sum keeps a product of zero from losing what came before.
+        self.state = fold(self.state ^ w, self.key).wrapping_add(self.state.rotate_left(23));
+    }
+
+    fn write_usize(&mut self, w: usize) {
+        self.write_u64(w as u64);
+    }
+}
+
+/// The rules that an element or a part of it matches, as they go into [`Inputs`].
+struct HitHasher {
+    hasher: InputHasher,
+}
+
+impl HitHasher {
     /// `part`: what of the element.
     fn add(&mut self, part: u8, hits: &[Hit], sheet_ids: &[u64]) {
         let h = &mut self.hasher;
@@ -6334,6 +6392,7 @@ pub(crate) struct Pass<'a, 'o> {
     cq: crate::container::CqState<'a>,
     budget: MatchBudget,
     hasher: RandomState,
+    input_hasher: InputHasher,
     var_budget: Budget,
     /// The flat tree ancestors of the current element (root first), and what its selectors are
     /// matched against. `var_path[i]` and `extra_path[i]` hold the custom properties and extra
@@ -6475,6 +6534,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 HAS_BUDGET_BASE
                     .saturating_add(HAS_BUDGET_PER_NODE.saturating_mul(doc.len() as u64)),
             ),
+            input_hasher: InputHasher::new(&hasher),
             hasher,
             var_budget: Budget::for_document(doc.len()),
             stack: TreeStack::new(doc, sheets),
@@ -6717,6 +6777,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             cq,
             budget,
             hasher,
+            input_hasher,
             var_budget,
             stack,
             var_path,
@@ -6805,7 +6866,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         });
         let own_key = own_inputs.map(|&parent| {
             let mut h = HitHasher {
-                hasher: hasher.build_hasher(),
+                hasher: *input_hasher,
             };
             h.add(PART_SELF, &matched, &sets.sheet_ids);
             (parent, &hint_css, inline_css, rem_bits).hash(&mut h.hasher);
@@ -6826,7 +6887,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             let (style, extra, vars) = (style.clone(), extra.clone(), vars.clone());
             cq.push(stack.depth(), el, &style, &vars);
             let mut h = HitHasher {
-                hasher: hasher.build_hasher(),
+                hasher: *input_hasher,
             };
             h.add_units(cq.units(vp));
             let mut add = |part, which| {
@@ -6880,7 +6941,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         }
         let pseudos_before = out.take_pseudos(el);
         let mut parts = HitHasher {
-            hasher: hasher.build_hasher(),
+            hasher: *input_hasher,
         };
         // `attr()` reads the element's own attributes and the sibling functions read its
         // position among its siblings: neither is a sharing input, so an element whose cascade
