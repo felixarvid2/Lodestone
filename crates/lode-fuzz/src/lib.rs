@@ -781,7 +781,8 @@ li.c::marker { display: none; transition: display 30ms allow-discrete, color 25m
 /// running CSS transitions ([`lodestone::View::debug_check_incremental_layout`]); a mismatch
 /// panics with the seed, the document and the edits so far. Some documents and `style` values
 /// declare transitions of a few frames: time advances by a seeded few milliseconds per pump,
-/// and up to two frames without edits are pumped and checked after each step. Bounded: 8 steps
+/// and up to two frames without edits are pumped and checked after each step. At times the styles
+/// are read, and checked, before the layout is made. Bounded: 8 steps
 /// of at most 3 edits on about 60 elements.
 pub fn fuzz_relayout(data: &[u8]) {
     let _ = relayout_run(data);
@@ -828,9 +829,9 @@ const RELAYOUT_TAGS: [&str; 17] = [
 ];
 
 /// [`fuzz_relayout`]; returns the number of text blocks and of containers the cache reused and
-/// the number of frames checked while transitions ran, so that a test can check that the target
-/// exercises the cache and the transitions at all.
-pub fn relayout_run(data: &[u8]) -> (u64, u64, u64) {
+/// the number of frames checked while transitions ran and of styles read before their layout was
+/// made, so that a test can check that the target exercises all of them.
+pub fn relayout_run(data: &[u8]) -> [u64; 4] {
     use lodestone::NodeHandle;
     let seed = data.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
@@ -854,15 +855,21 @@ pub fn relayout_run(data: &[u8]) -> (u64, u64, u64) {
     view.load_html(&html, Url::parse("https://fuzz.test/").expect("static url"));
     let _ = view.drain_events();
     let mut log: Vec<String> = Vec::new();
+    let fail = |log: &[String], step: &str, e: &str| -> ! {
+        panic!(
+            "relayout mismatch {step}: {e}\nseed {seed:#x}\ndocument: {}\nedits:\n  {}",
+            html.replace(generate::RELAYOUT_CSS, "<RELAYOUT_CSS>"),
+            log.join("\n  ")
+        );
+    };
     let check = |view: &lodestone::View, log: &[String], step: &str| {
         if let Err(e) = view.debug_check_incremental_layout() {
-            panic!(
-                "relayout mismatch {step}: {e}\nseed {seed:#x}\ndocument: {}\nedits:\n  {}",
-                html.replace(generate::RELAYOUT_CSS, "<RELAYOUT_CSS>"),
-                log.join("\n  ")
-            );
+            fail(log, step, &e);
         }
     };
+    // Of its own, so that the edits of a seed do not depend on it.
+    let mut reads = rng::Rng::new(seed ^ 0x5eed);
+    let mut style_reads = 0;
     // The oracle must hold for the document as loaded, or the edits below prove nothing.
     check(&view, &log, "after the load");
     // Transitions are timed by the `now` of each pump alone: a fixed origin and seeded steps.
@@ -1104,6 +1111,18 @@ pub fn relayout_run(data: &[u8]) -> (u64, u64, u64) {
             }
         });
         log.extend(ops.into_iter().map(|o| format!("{step}: {o}")));
+        // A script reads a style: the layout is left for later. Then at times more edits come
+        // before it is made.
+        if reads.chance(30) {
+            log.push(format!("{step}: read the styles"));
+            match view.debug_read_styles() {
+                Ok(waits) => style_reads += u64::from(waits),
+                Err(e) => fail(&log, &format!("reading a style in step {step}"), &e),
+            }
+            if reads.chance(40) {
+                continue;
+            }
+        }
         t += std::time::Duration::from_millis(u64::from(rng.below(20)));
         log.push(format!("{step}: pump at {} ms", t.as_millis()));
         // A document without script wants a next frame only while transitions run.
@@ -1119,12 +1138,16 @@ pub fn relayout_run(data: &[u8]) -> (u64, u64, u64) {
             check(&view, &log, &format!("after frame {frame} of step {step}"));
         }
     }
+    // Edits after the last frame are still to be shown.
+    view.pump(t0 + t);
+    check(&view, &log, "at the end");
     let counters = view.debug_counters();
-    (
+    [
         counters.reused_text_blocks,
         counters.reused_containers,
         animated_frames,
-    )
+        style_reads,
+    ]
 }
 
 /// Incremental restyle and layout of frame documents against full ones: a page of
@@ -1532,17 +1555,19 @@ mod tests {
         // The differential check proves nothing unless cached blocks are reused. 80 documents:
         // in the first 40, the few containers the layout cache reuses whole vary with the shapes
         // the generator draws.
-        let runs: Vec<(u64, u64, u64)> = (0..80u8).map(|i| relayout_run(&[i, 7])).collect();
-        let reused: u64 = runs.iter().map(|r| r.0).sum();
+        let runs: Vec<[u64; 4]> = (0..80u8).map(|i| relayout_run(&[i, 7])).collect();
+        let reused: u64 = runs.iter().map(|r| r[0]).sum();
         assert!(reused > 100, "only {reused} reused text blocks");
-        let containers: u64 = runs.iter().map(|r| r.1).sum();
+        let containers: u64 = runs.iter().map(|r| r[1]).sum();
         assert!(containers > 5, "only {containers} reused containers");
         // Nor the transitions unless frames are checked while they run.
-        let animated: u64 = runs.iter().map(|r| r.2).sum();
+        let animated: u64 = runs.iter().map(|r| r[2]).sum();
         assert!(
             animated > 20,
             "only {animated} frames with running transitions"
         );
+        let read: u64 = runs.iter().map(|r| r[3]).sum();
+        assert!(read > 20, "only {read} styles read before their layout");
     }
 
     #[test]

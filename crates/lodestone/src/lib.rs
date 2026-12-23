@@ -2765,6 +2765,49 @@ impl View {
             .map_or(Ok(()), |page| page.subframes.debug_check())
     }
 
+    /// The kept styles against a full cascade.
+    fn debug_check_styles(&self, page: &Page) -> Result<(), String> {
+        let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
+        sheets.extend(page.author.iter());
+        let none = lode_css::ContainerSizes::new();
+        let full = lode_css::compute_styles_animated(
+            &page.document,
+            &sheets,
+            self.viewport.style_viewport(),
+            page.styles.container_sizes().unwrap_or(&none),
+            &fonts::FontUnits::new(&page.fonts.ctx),
+            page.transitions.overrides(),
+        );
+        let Some((node, what, [kept, expected])) =
+            page.styles.first_difference(&full, &page.document)
+        else {
+            return Ok(());
+        };
+        let name = page.document.element(node).map_or("?", |e| e.name.as_str());
+        Err(format!(
+            "the kept {what} of <{name}> (node {}) differ from a full cascade {}",
+            node.index(),
+            first_line_difference(&kept, &expected)
+        ))
+    }
+
+    /// Brings the styles up to date as a script that reads one does, which leaves the layout to
+    /// the next update, and checks them. For tests and fuzzing; returns whether a layout waits.
+    #[doc(hidden)]
+    pub fn debug_read_styles(&mut self) -> Result<bool, String> {
+        let Some(mut page) = self.page.take() else {
+            return Ok(false);
+        };
+        let mut env = self.take_flush_env();
+        (env.for_script, env.styles_only) = (true, true);
+        flush_page(&mut page, &mut env, false);
+        self.put_flush_env(env);
+        let checked = self.debug_check_styles(&page);
+        let waits = page.layout_waits;
+        self.page = Some(page);
+        checked.map(|()| waits)
+    }
+
     /// The differential check of incremental updates, for tests and fuzzing: the kept styles
     /// must equal a full cascade (with the same sizes of the query containers), and the kept layout and display list must equal those
     /// of a layout from scratch of the same document and styles, bit for bit. Call it after a
@@ -2782,29 +2825,7 @@ impl View {
         if page.document.has_pending_mutations() || !page.dirty.is_clean() || page.new_sheets {
             return Err("edits are waiting for a rendering update".into());
         }
-        let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
-        sheets.extend(page.author.iter());
-        {
-            let none = lode_css::ContainerSizes::new();
-            let full = lode_css::compute_styles_animated(
-                &page.document,
-                &sheets,
-                self.viewport.style_viewport(),
-                page.styles.container_sizes().unwrap_or(&none),
-                &fonts::FontUnits::new(&page.fonts.ctx),
-                page.transitions.overrides(),
-            );
-            if let Some((node, what, [kept, expected])) =
-                page.styles.first_difference(&full, &page.document)
-            {
-                let name = page.document.element(node).map_or("?", |e| e.name.as_str());
-                return Err(format!(
-                    "the kept {what} of <{name}> (node {}) differ from a full cascade {}",
-                    node.index(),
-                    first_line_difference(&kept, &expected)
-                ));
-            }
-        }
+        self.debug_check_styles(page)?;
         let expected = lode_layout::layout_with_images(
             &page.document,
             &page.styles,
