@@ -248,5 +248,6 @@ fn sizes_are_right_after_the_view_is_resized() {
         scale_factor: 1.0,
     });
     page.pump();
-    assert_eq!(page.console, ["70 80"]);
+    // The text is one px taller than its line.
+    assert_eq!(page.console, ["69 80"]);
 }

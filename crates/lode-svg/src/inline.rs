@@ -13,6 +13,8 @@ use crate::sprite::Part;
 /// The attribute with the computed values of an element (see [`painted_source`]). It is not
 /// written for an attribute of this name in the document.
 pub(crate) const COMPUTED: &str = "lode-computed";
+/// The attribute with the number of an element in a [`marked_source`].
+pub(crate) const MARK: &str = "lode-mark";
 /// Most elements outside of the `<svg>` that one refers to and that go with it.
 const MAX_REFERENCES: usize = 64;
 
@@ -54,6 +56,8 @@ pub fn outside_link(e: &ElementData) -> Option<&str> {
 struct Writer<'a> {
     css: &'a str,
     styled: Option<Styled<'a>>,
+    /// The elements written so far, when each gets its number.
+    marks: Option<Vec<NodeId>>,
     xml: String,
     nodes: usize,
     bytes: usize,
@@ -107,6 +111,11 @@ impl Writer<'_> {
                 }
                 self.push("<")?;
                 self.push(&e.name)?;
+                if let Some(marks) = &mut self.marks {
+                    let mark = format!(" {MARK}=\"{}\"", marks.len());
+                    marks.push(id);
+                    self.push(&mark)?;
+                }
                 let mut link = None;
                 if let Some(styled) = &mut self.styled {
                     if let Some(outside) = outside_link(e) {
@@ -160,6 +169,7 @@ impl Writer<'_> {
                     if (link.is_some() && a.name == "href")
                         || a.name == "xmlns"
                         || a.name == COMPUTED
+                        || a.name == MARK
                         || a.namespace.is_some()
                         || !name(&a.name)
                         || (a.name == "style" && d.style_attribute(e).is_none())
@@ -220,6 +230,7 @@ pub fn styled_source(
     let mut w = Writer {
         css,
         styled: None,
+        marks: None,
         xml: String::new(),
         nodes: MAX_ELEMENTS,
         bytes,
@@ -243,6 +254,36 @@ pub fn painted_source<'a>(
     by_id: impl Fn(&str) -> Option<NodeId>,
     outside: &'a dyn Fn(&str) -> Option<Outside>,
 ) -> Option<String> {
+    Some(snapshot(d, styles, id, budget, css, by_id, outside, None)?.0)
+}
+
+/// [`painted_source`] with a number on every element, and which elements those are (see
+/// [`crate::bounds::places`]).
+pub fn marked_source<'a>(
+    d: &'a Document,
+    styles: &'a StyledDocument,
+    id: NodeId,
+    css: &'a str,
+    by_id: impl Fn(&str) -> Option<NodeId>,
+    outside: &'a dyn Fn(&str) -> Option<Outside>,
+) -> Option<(String, Vec<NodeId>)> {
+    let mut budget = MAX_INPUT as usize;
+    let marks = Some(Vec::new());
+    let (xml, marks) = snapshot(d, styles, id, &mut budget, css, by_id, outside, marks)?;
+    Some((xml, marks?))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn snapshot<'a>(
+    d: &'a Document,
+    styles: &'a StyledDocument,
+    id: NodeId,
+    budget: &mut usize,
+    css: &'a str,
+    by_id: impl Fn(&str) -> Option<NodeId>,
+    outside: &'a dyn Fn(&str) -> Option<Outside>,
+    marks: Option<Vec<NodeId>>,
+) -> Option<(String, Option<Vec<NodeId>>)> {
     let bytes = (*budget).min(MAX_INPUT as usize);
     let mut w = Writer {
         css,
@@ -253,6 +294,7 @@ pub fn painted_source<'a>(
             outside,
             parts: Vec::new(),
         }),
+        marks,
         xml: String::new(),
         nodes: MAX_ELEMENTS,
         bytes,
@@ -261,7 +303,7 @@ pub fn painted_source<'a>(
         .visit(d, id, 0, false)
         .and_then(|()| w.references(d, id, by_id));
     *budget -= bytes - w.bytes;
-    ok.map(|()| w.xml)
+    ok.map(|()| (w.xml, w.marks))
 }
 
 impl Writer<'_> {
@@ -461,6 +503,23 @@ fn computed(
             "font-style:{};",
             if italic { "italic" } else { "normal" }
         );
+    }
+    if above.is_none_or(|p| p.letter_spacing != s.letter_spacing) {
+        let _ = write!(css, "letter-spacing:{}px;", s.letter_spacing);
+    }
+    if above.is_none_or(|p| p.dominant_baseline != s.dominant_baseline) {
+        let _ = write!(css, "dominant-baseline:{};", s.dominant_baseline.to_css());
+    }
+    // The attribute is a rule of the user agent's sheet in browsers.
+    let kept = |s: &ComputedStyle| s.white_space_collapse != lode_css::WhiteSpaceCollapse::Collapse;
+    let preserved = e.attrs.iter().any(|a| {
+        a.value == "preserve"
+            && (a.name == "xml:space" || (a.prefix.as_deref() == Some("xml") && a.name == "space"))
+    });
+    if preserved || kept(s) {
+        css.push_str("white-space:pre;");
+    } else if above.is_none_or(kept) {
+        css.push_str("white-space:normal;");
     }
     if above.is_none_or(|p| p.paint_order != s.paint_order) {
         let _ = write!(css, "paint-order:{};", s.paint_order.to_css());

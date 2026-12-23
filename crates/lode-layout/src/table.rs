@@ -1798,9 +1798,11 @@ fn column_backgrounds(ctx: &TableCtx<'_>, tops: &[f32], rh: &[f32], out: &mut Ve
 fn is_empty_box(b: &LayoutBox) -> bool {
     b.children.is_empty()
         && b.marker.is_none()
-        && b.lines
-            .iter()
-            .all(|l| l.fragments.is_empty() && l.atomics.is_empty() && l.inline_boxes.is_empty())
+        && b.lines.iter().all(|l| {
+            l.fragments.is_empty()
+                && l.atomics.is_empty()
+                && l.inline_boxes.iter().all(|ib| ib.silent)
+        })
 }
 
 /// Removes a box's own background, borders and shadow from painting (its layout stays).

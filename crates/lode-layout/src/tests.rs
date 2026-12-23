@@ -10899,7 +10899,7 @@ mod text_overflow {
         d.text(s, "xyz");
         let t = d.layout();
         let line = &get(&t, p).lines[0];
-        assert!(line.inline_boxes.is_empty(), "{:?}", line.inline_boxes);
+        assert!(line.inline_boxes.iter().all(|b| b.silent), "{line:?}");
         assert_eq!(line_texts(get(&t, p)), ["abcdefghi\u{2026}"]);
     }
 

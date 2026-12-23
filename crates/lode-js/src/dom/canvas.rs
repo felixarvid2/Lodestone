@@ -363,12 +363,43 @@ fn bbox(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     {
         return Err(illegal());
     }
-    let mut budget = 65536;
-    let bounds = lode_svg::inline::source(&doc, id, true, &mut budget)
-        .and_then(|xml| lode_svg::shape_bounds(&xml, (300., 150.)))
-        .unwrap_or_default();
-    drop(doc);
+    // A shape has its box in its attributes, unless they depend on the viewport.
+    let own = doc.element(id).is_some_and(|e| {
+        let shape = "rect circle ellipse line polyline polygon path";
+        shape.split(' ').any(|s| s == e.name) && !e.attrs.iter().any(|a| a.value.contains('%'))
+    });
+    let shape = |doc: &lode_dom::Document| {
+        let mut budget = 65536;
+        lode_svg::inline::source(doc, id, true, &mut budget)
+            .and_then(|xml| lode_svg::shape_bounds(&xml, (300., 150.)))
+    };
+    let bounds = if own {
+        shape(&doc)
+    } else {
+        drop(doc);
+        super::cssom::query(&s, |host, doc| {
+            Ok(host.shape_box(doc, id)?.or_else(|| shape(doc)))
+        })?
+    }
+    .unwrap_or_default();
     Ok(JsArray::from_iter(bounds.map(|v| JsValue::from(f64::from(v))), ctx).into())
+}
+
+/// `getTotalLength()` of a shape, or with a distance the point there as `[x, y]`.
+fn outline(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (id, s) = this_element(args.first().ok_or_else(illegal)?)?;
+    let outline = {
+        let mut budget = 65536;
+        lode_svg::inline::source(&*s.doc()?, id, true, &mut budget)
+            .and_then(|xml| lode_svg::bounds::Outline::of(&xml, (300., 150.)))
+    };
+    let Some(distance) = args.get(1).and_then(JsValue::as_number) else {
+        return Ok(f64::from(outline.map_or(0., |o| o.length())).into());
+    };
+    let (x, y) = outline
+        .and_then(|o| o.point(distance as f32))
+        .unwrap_or_default();
+    Ok(JsArray::from_iter([x, y].map(|v| JsValue::from(f64::from(v))), ctx).into())
 }
 
 /// Installed lazily (see `lazy.rs`): nothing else reads these names while it installs, and Rust
@@ -399,7 +430,7 @@ pub(super) fn install(
     super::platform::factory(
         ctx,
         include_str!("svg.js"),
-        &[bbox, super::reflection::receiver, owner_svg],
+        &[bbox, super::reflection::receiver, owner_svg, outline],
     )?;
     bitmap::install(ctx);
     let global = ctx.global_object();

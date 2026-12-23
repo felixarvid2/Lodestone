@@ -194,6 +194,8 @@ pub(crate) struct Run<'a> {
     pub line: Rect,
     /// The x of the fragment's pen start, in document px.
     pub origin_x: f32,
+    /// The y of the fragment's baseline, in document px.
+    pub baseline: f32,
     /// The text node, when the fragment came from one.
     pub node: NodeId,
     /// Chars of the node's text before this fragment.
@@ -256,6 +258,7 @@ impl<'a> Collector<'a> {
                         ..line.rect
                     },
                     origin_x: own.x + f.origin.x,
+                    baseline: own.y + f.origin.y,
                     node: f.node,
                     start,
                     len: if is_text { len } else { 0 },
