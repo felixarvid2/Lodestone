@@ -55,6 +55,7 @@ name = "CSS selectors"
 [[category.feature]]
 name = "Type, universal, `#id`, `.class`"
 status = "supported"
+note = "`@namespace` (`[<ident>]? <string> | url(...)`, last declaration wins, only after `@import` and before other rules); `ns|E`, `*|E`, `|E`, `ns|*`, `*|*`, `|*` and the default namespace on unprefixed type/universal and implied universal selectors (not the subject compound of `:not()`/`:is()`/`:where()`), for HTML, SVG, MathML and inert XML elements; XML names match case-sensitively and resolve `xmlns` under the matcher budget; `@supports selector()`, queries, `@scope`, `:has()` and `:nth-child(of S)`; unknown prefixes drop the rule; caps: 256 declarations per sheet, 256-byte prefixes, 4096-byte URIs; no namespace prefixes on attribute selectors"
 demo = "selectors"
 
 [[category.feature]]
@@ -500,7 +501,7 @@ note = "`math-depth: auto-add | add(<integer>) | <integer>` (inherited, initial 
 [[category.feature]]
 name = "`math-style` and the MathML script-depth UA rules"
 status = "partial"
-note = "`math-style: normal | compact` (inherited, initial `normal`) parses, cascades, serializes and answers `@supports` / `getComputedStyle`; `math-depth: auto-add` adds one when the inherited `math-style` is `compact`. The UA sheet sets `math-style: compact`, `math-depth: 0` and `font-size: inherit` on `math`, `font-size: math` on its descendants, `math-depth: add(1)` and `math-style: compact` on the non-first children of `msub`, `msup`, `msubsup`, `mmultiscripts`, `munder`, `mover` and `munderover`, `math-depth: auto-add` and `math-style: compact` on `mfrac` children and `math-depth: add(2)` and `math-style: compact` on the `mroot` index; the rules are scoped to `math` descendants because selectors have no namespaces (HTML descendants inside MathML integration points are matched too). Not supported: MathML layout (`display: block math` / `inline math` and raised superscripts), `math-shift`, `text-transform: math-auto`, `font-family: math`, transitions and the OpenType MATH table constants"
+note = "`math-style: normal | compact` (inherited, initial `normal`) parses, cascades, serializes and answers `@supports` / `getComputedStyle`; `math-depth: auto-add` adds one when the inherited `math-style` is `compact`. The UA sheet sets `math-style: compact`, `math-depth: 0` and `font-size: inherit` on `math`, `font-size: math` on its descendants, `math-depth: add(1)` and `math-style: compact` on the non-first children of `msub`, `msup`, `msubsup`, `mmultiscripts`, `munder`, `mover` and `munderover`, `math-depth: auto-add` and `math-style: compact` on `mfrac` children and `math-depth: add(2)` and `math-style: compact` on the `mroot` index; the rules are scoped to `math` descendants by element name (HTML descendants inside MathML integration points are matched too). Not supported: MathML layout (`display: block math` / `inline math` and raised superscripts), `math-shift`, `text-transform: math-auto`, `font-family: math`, transitions and the OpenType MATH table constants"
 
 [[category.feature]]
 name = "Synthesized bold (serif and monospace) and `font-synthesis`"

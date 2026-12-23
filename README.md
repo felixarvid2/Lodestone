@@ -27,6 +27,11 @@ Last updated: 2026-12-22
   estimated from the pace so far ([LONG_TERM_PLAN.md](docs/LONG_TERM_PLAN.md#pace-and-timeline)).
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
+- CSS Namespaces 3 `@namespace` resolves namespace prefixes and the default namespace in
+  type and universal selectors (`ns|E`, `*|E`, `|E`, `ns|*`, `*|*`, `|*`) for HTML, SVG,
+  MathML and inert XML elements, in sheets, `@supports selector()`, queries, `@scope`, `:has()`
+  and `:nth-child(of S)`; default namespace does not apply to the subject compound of
+  `:not()`/`:is()`/`:where()`, and attribute selectors still have no namespace prefixes.
 - CSS `zoom` (CSS Viewport 1 §4) scales layout used lengths and replaced, background and
   border-image natural sizes by the effective zoom; computed values stay unscaled, script CSSOM
   reports unscaled values (`getBoundingClientRect` uses the zoomed boxes and `currentCSSZoom`

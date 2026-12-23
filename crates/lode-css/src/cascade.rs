@@ -322,20 +322,30 @@ impl Buckets {
             entry,
         };
         let (map, kind, name) = if let Some(id) = c.ids.first() {
-            (&mut self.by_id, Feature::Id, id)
+            (&mut self.by_id, Feature::Id, id.as_str())
         } else if let Some(cl) = c.classes.first() {
-            (&mut self.by_class, Feature::Class, cl)
+            (&mut self.by_class, Feature::Class, cl.as_str())
         } else if let Some(t) = &c.tag {
-            (&mut self.by_tag, Feature::Tag, t)
+            // Tags are bucketed in lower case; inert XML names match case-sensitively in
+            // `matches_compound`, so a shared bucket is only a false positive there.
+            let lower = t.to_ascii_lowercase();
+            self.names |= feature_bit(feature_hash(Feature::Tag, &lower));
+            match self.by_tag.get_mut(lower.as_str()) {
+                Some(list) => list.push(e),
+                None => {
+                    self.by_tag.insert(lower.into_boxed_str(), vec![e]);
+                }
+            }
+            return;
         } else {
             self.universal.push(e);
             return;
         };
         self.names |= feature_bit(feature_hash(kind, name));
-        match map.get_mut(name.as_str()) {
+        match map.get_mut(name) {
             Some(list) => list.push(e),
             None => {
-                map.insert(name.as_str().into(), vec![e]);
+                map.insert(name.into(), vec![e]);
             }
         }
     }
@@ -624,12 +634,13 @@ impl<'a> RuleIndex<'a> {
                 }
             }
             // Tags are bucketed in lower case; most names already are.
+            let local = crate::selector::element_local_name(data);
             let lower;
-            let tag = if data.name.bytes().any(|c| c.is_ascii_uppercase()) {
-                lower = data.name.to_ascii_lowercase();
+            let tag = if local.bytes().any(|c| c.is_ascii_uppercase()) {
+                lower = local.to_ascii_lowercase();
                 lower.as_str()
             } else {
-                data.name.as_str()
+                local
             };
             if tag_named && let Some(v) = b.by_tag.get(tag) {
                 test(v);
@@ -696,7 +707,11 @@ pub(crate) fn candidates(
         if any(Some(&b.universal))
             || el.id().is_some_and(|id| any(b.by_id.get(id)))
             || el.classes().iter().any(|&c| any(b.by_class.get(c)))
-            || any(b.by_tag.get(data.name.to_ascii_lowercase().as_str()))
+            || any(b.by_tag.get(
+                crate::selector::element_local_name(data)
+                    .to_ascii_lowercase()
+                    .as_str(),
+            ))
         {
             if found.len() == most {
                 return None;
