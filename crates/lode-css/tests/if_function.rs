@@ -233,3 +233,53 @@ fn if_caps_branch_count_and_nesting() {
     let s = styled("", &format!("#x {{ height: {deep}; }}"));
     assert_eq!(s.height, LengthPercentageAuto::Auto);
 }
+
+#[test]
+fn if_media_branches_see_display_and_scripting_features() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let x = el(&mut d, body, "div", &[("id", "x")]);
+    let sheet = parse_stylesheet(
+        "#x { \
+           width: if(media(scripting: enabled): 10px; else: 20px); \
+           height: if(media(scripting: none): 30px; else: 40px); \
+           margin-top: if(media(scripting: initial-only): 1px; else: 2px); \
+           padding-top: if(media(update: fast) and media(display-mode: browser) \
+                             and media(prefers-reduced-transparency: no-preference): 50px; \
+                          else: 60px); \
+           padding-left: if(media(update: slow): 3px; else: 4px); \
+           padding-right: if(media(display-mode: standalone): 5px; else: 6px); \
+           padding-bottom: if(media(prefers-reduced-transparency: reduce): 7px; else: 8px); }",
+        Origin::Author,
+    );
+    let sheets = [&sheet];
+    for (scripting, width, height) in [(false, 20.0, 30.0), (true, 10.0, 40.0)] {
+        let env = Environment {
+            scripting,
+            ..Environment::default()
+        };
+        let styled = compute_styles_with_environment(
+            &d,
+            &sheets,
+            Viewport {
+                width: 800.0,
+                height: 600.0,
+                device_pixel_ratio: 1.0,
+            },
+            &ContainerSizes::new(),
+            &NoFontMetrics,
+            &Overrides::default(),
+            &env,
+        );
+        let s = styled.get(x).unwrap();
+        assert_eq!(s.width, px(width));
+        assert_eq!(s.height, px(height));
+        assert_eq!(s.margin.top, px(2.0));
+        assert_eq!(s.padding.top, LengthPercentage::Px(50.0));
+        assert_eq!(s.padding.left, LengthPercentage::Px(4.0));
+        assert_eq!(s.padding.right, LengthPercentage::Px(6.0));
+        assert_eq!(s.padding.bottom, LengthPercentage::Px(8.0));
+    }
+}

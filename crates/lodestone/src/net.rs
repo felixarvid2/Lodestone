@@ -1002,7 +1002,14 @@ pub(crate) fn opaque_page_record(
 #[cfg(test)]
 pub(crate) fn full_pool(gate: &Arc<AtomicBool>) -> Arc<WorkerPool> {
     let pool = Arc::new(WorkerPool::new());
-    let mut settled = false;
+    let workers = pool.ensure_started();
+    assert_eq!(workers, NETWORK_THREADS, "starts every worker");
+    // A full pool accepts one job per worker (each blocked on the gate) plus `QUEUE_CAPACITY`
+    // queued jobs before the queue refuses one. Keep submitting until every job stays: a
+    // freshly started worker may not have taken its job yet, which would leave a queue slot
+    // free for a loader to submit into later.
+    let capacity = workers + QUEUE_CAPACITY;
+    let mut accepted = 0;
     loop {
         let gate = Arc::clone(gate);
         let job: Job = Box::new(move || {
@@ -1011,13 +1018,9 @@ pub(crate) fn full_pool(gate: &Arc<AtomicBool>) -> Arc<WorkerPool> {
             }
         });
         match pool.try_submit(job) {
-            Ok(()) => {}
-            // Full once every worker has taken its job (they start on the first one).
-            Err(SubmitError::Busy) if settled => return pool,
-            Err(SubmitError::Busy) => {
-                std::thread::sleep(Duration::from_millis(50));
-                settled = true;
-            }
+            Ok(()) => accepted += 1,
+            Err(SubmitError::Busy) if accepted >= capacity => return pool,
+            Err(SubmitError::Busy) => std::thread::sleep(Duration::from_millis(1)),
             Err(e) => panic!("{e}"),
         }
     }
