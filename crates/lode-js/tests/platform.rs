@@ -3422,3 +3422,22 @@ fn command_discovery_matches_the_editor_without_authorizing_clipboard_writes() {
     "###,
     );
 }
+
+#[test]
+fn template_contents_share_an_inert_owner_and_change_owner_on_insertion() {
+    check(
+        r###"
+        m.innerHTML='<template><span id=x>hi</span><template><b></b></template></template><template></template>';
+        const t=m.firstChild, c=t.content, x=c.firstChild, attr=x.attributes[0], owner=c.ownerDocument;
+        ok(owner!==d && owner.nodeType===9 && !owner.documentElement,"inert");
+        ok(t.ownerDocument===d && owner===m.lastChild.content.ownerDocument,"shared");
+        ok(owner===x.ownerDocument && owner===attr.ownerDocument && owner===x.firstChild.ownerDocument,"subtree");
+        ok(owner===c.lastChild.content.firstChild.ownerDocument,"nested");
+        ok(d.createDocumentFragment().ownerDocument===d,"plain fragment");
+        m.appendChild(x);
+        ok(x.ownerDocument===d && attr.ownerDocument===d && x.isConnected,"adoption");
+        c.appendChild(x);
+        ok(x.ownerDocument===owner && !x.isConnected,"return");
+    "###,
+    );
+}

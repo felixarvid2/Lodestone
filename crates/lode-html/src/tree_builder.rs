@@ -1329,7 +1329,7 @@ impl TreeBuilder {
     }
 
     /// Inserts an HTML element and pushes it unless the stack holds `limit` entries.
-    /// Keeps where the values of the `on*` attributes of `id`, an HTML element just created
+    /// Keeps where the values of the `on*` attributes of `id`, an element just created
     /// from the attributes of the start tag being processed, start in the document's source
     /// ([`Document::note_attribute_start`]). Not for elements made otherwise (implied, cloned by
     /// the adoption agency or reconstruction) or for attributes merged into existing elements.
@@ -1391,6 +1391,7 @@ impl TreeBuilder {
             name.to_string()
         };
         let id = self.doc.create_element_in(&name, namespace, attrs);
+        self.note_attribute_starts(id);
         let place = self.appropriate_place(None);
         self.insert_at(place, id);
         let pushed = self.push_open(id, MAX_OPEN_ELEMENTS);

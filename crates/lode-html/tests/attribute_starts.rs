@@ -141,3 +141,16 @@ fn a_written_changed_or_freed_attribute_loses_its_position() {
     assert_eq!(doc.attribute_start(reused, "onblur"), None);
     assert_eq!(doc.attribute_start(a, "onblur"), None);
 }
+
+#[test]
+fn adjusted_foreign_elements_keep_the_source_of_unprefixed_handlers() {
+    let doc=parse_document("<svg><linearGradient id=a onclick='x()'/></svg>\n<math><mi id=b onfocus='y()'>x</mi></math>").document;
+    assert_eq!(
+        doc.attribute_start(by_id(&doc, "a"), "onclick"),
+        Some((1, 36))
+    );
+    assert_eq!(
+        doc.attribute_start(by_id(&doc, "b"), "onfocus"),
+        Some((2, 25))
+    );
+}
