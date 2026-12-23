@@ -4619,6 +4619,81 @@ mod tests {
         }
     }
 
+    /// An element whose generated box has a transition style is not computed again when nothing
+    /// changed for it, before and after its transition; and the transition runs from what it had.
+    #[test]
+    fn a_box_with_a_transition_style_keeps_it_until_something_changes() {
+        let vp = crate::Viewport {
+            width: 800.0,
+            height: 600.0,
+            device_pixel_ratio: 1.0,
+        };
+        let sheet = crate::parse_stylesheet(
+            "div::before { content: 'x'; color: rgb(0, 0, 0); transition: color 1s linear }\
+             .to::before { color: rgb(200, 0, 0) }",
+            crate::Origin::Author,
+        );
+        let sheets = [crate::user_agent_stylesheet(), &sheet];
+        let (mut doc, els) = divs(1);
+        let el = els[0];
+        let mut tr = Transitions::new();
+        let t0 = Instant::now();
+        let mut styles = crate::compute_styles_animated(
+            &doc,
+            &sheets,
+            vp,
+            &crate::ContainerSizes::default(),
+            &crate::NoFontMetrics,
+            tr.overrides(),
+        );
+        tr.after_style(&doc, &mut styles, Some(t0));
+        for (ms, class, color, running, kept) in [
+            (0, "a", 0, 0, true),
+            (0, "a to", 0, 1, false),
+            (500, "a to", 100, 1, false),
+            (1000, "a to", 200, 0, false),
+            (1000, "a to", 200, 0, true),
+            (1000, "a", 200, 1, false),
+            (1500, "a", 100, 1, false),
+            (2000, "a", 0, 0, false),
+            (2000, "a", 0, 0, true),
+        ] {
+            let at = t0 + std::time::Duration::from_millis(ms);
+            let mut roots: Vec<_> = tr
+                .tick(at)
+                .into_iter()
+                .map(|n| crate::DirtyRoot::new(n).with(crate::DirtyKind::Animated))
+                .collect();
+            doc.set_attribute(el, "class", class);
+            roots.push(crate::DirtyRoot::new(el));
+            // The second round is for what the transitions say after the first.
+            for round in 0..2 {
+                let out = crate::restyle_animated_with_environment(
+                    &doc,
+                    &sheets,
+                    vp,
+                    &mut styles,
+                    &roots,
+                    &crate::NoFontMetrics,
+                    tr.overrides(),
+                    &crate::Environment::default(),
+                )
+                .unwrap();
+                if round == 0 {
+                    assert_eq!(out.kept == out.recomputed, kept, "{class} at {ms} ms");
+                }
+                roots = tr
+                    .after_style(&doc, &mut styles, Some(at))
+                    .into_iter()
+                    .map(|n| crate::DirtyRoot::new(n).with(crate::DirtyKind::Animated))
+                    .collect();
+            }
+            let before = styles.pseudo(el, PseudoElement::Before).unwrap();
+            assert_eq!(before.color.r, color, "{class} at {ms} ms");
+            assert_eq!(tr.running(), running, "{class} at {ms} ms");
+        }
+    }
+
     /// A generated box that loses its transition while that runs: the values of the last frame are
     /// in the style that the change computes, and must not stay as those of unchanged rules.
     #[test]

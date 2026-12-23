@@ -5701,6 +5701,16 @@ impl StyledDocument {
     ) {
         self.pseudo_before_change.insert((el, which), style);
     }
+    /// Notes the before-change style of a generated box that stays as it is; returns whether it
+    /// has a transition style.
+    pub(crate) fn keeps_moving_pseudo(&mut self, el: NodeId, which: PseudoElement) -> bool {
+        let style = self.pseudo.get(&(el, which)).filter(|s| s.has_motion());
+        let Some(style) = style.cloned() else {
+            return false;
+        };
+        self.set_pseudo_before_change(el, which, style);
+        true
+    }
     /// Forgets what the elements restyled so far had before the update: another one starts.
     pub(crate) fn clear_first_styles(&mut self) {
         self.first_styles.clear();

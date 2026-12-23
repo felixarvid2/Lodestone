@@ -7045,10 +7045,16 @@ impl<'a, 'o> Pass<'a, 'o> {
             }
             if h.finish() == before.1 {
                 let hidden = style.display == Display::None;
-                if style.has_motion() {
+                let mut moves = style.has_motion();
+                if moves {
+                    out.set_before_change(el, style);
+                }
+                for which in [PseudoElement::Before, PseudoElement::After] {
+                    moves |= out.keeps_moving_pseudo(el, which);
+                }
+                if moves {
                     out.note_restyled(el);
                     out.note_transitions();
-                    out.set_before_change(el, style);
                 }
                 out.set_class(el, data.attr("class"));
                 *next_id += 1;
@@ -7714,7 +7720,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                 palette_rules,
             );
             ps.transition_variables(important.base.as_ref().unwrap_or(&pvars), registry, hasher);
-            plain &= !ps.has_motion() && ps.animation.is_none();
+            // As for the element itself (see below); its transitions are noted without a visit.
+            plain &= ps.animation.is_none() && !(sets.has_starting && ps.transition.is_some());
             out.pseudo_inherits |= inherited_loners(&pc);
             if ps.animation.is_some() {
                 out.pseudo_inherits |= resolve_animations(
@@ -7790,6 +7797,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                     );
                     out.set_pseudo_hidden(el, which, crate::SharedStyle::new(ps));
                     pseudo_noted = true;
+                    plain = false;
                 } else {
                     out.set_boxless(el, which, ps);
                 }
