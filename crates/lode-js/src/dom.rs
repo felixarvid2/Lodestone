@@ -96,6 +96,7 @@ mod tables;
 mod timeline;
 mod transferables;
 pub use document::ReadyState;
+pub use scripts::{InlineGate, InlineScript};
 pub use timeline::{ResourcePhases, ResourceTiming};
 mod channels;
 mod event_handlers;

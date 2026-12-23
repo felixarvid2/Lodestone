@@ -51,10 +51,13 @@ fn node_type(data: &NodeData) -> u8 {
     }
 }
 
-fn node_name(data: &NodeData) -> String {
+fn node_name(data: &NodeData, xml: bool) -> String {
     match data {
-        // HTML elements report their upper-case tag name, others keep their case.
-        NodeData::Element(e) if e.namespace == Namespace::Html => e.name.to_ascii_uppercase(),
+        // HTML elements of an HTML document report their upper-case tag name, others keep their
+        // case.
+        NodeData::Element(e) if e.namespace == Namespace::Html && !xml => {
+            e.name.to_ascii_uppercase()
+        }
         NodeData::Element(e) => e.name.clone(),
         NodeData::Text(_) => "#text".into(),
         NodeData::ProcessingInstruction { target, .. } => target.clone(),
@@ -202,7 +205,9 @@ pub(super) fn node_members(b: &mut Builder<'_>) {
         }
         let (id, shared) = this_wrapper(this)?;
         read(&shared, id, |d| {
-            JsValue::from(JsString::from(node_name(d.data(id)).as_str()))
+            JsValue::from(JsString::from(
+                node_name(d.data(id), shared.xml.get().is_some()).as_str(),
+            ))
         })
     });
     getter(b, "parentNode", |this, _, _| node_link(this, parent));

@@ -778,11 +778,15 @@ meta.setAttribute("content","require-trusted-types-for 'script'");
 setTimeout(()=>{
     document.head.append(meta);
     const s=document.createElement("script");
-    s.textContent="setTimeout(()=>{meta.remove();"
-        +"const b=document.createElement('iframe');"
-        +"b.setAttribute('src',URL.createObjectURL(new Blob([inner('blob')],{type:'text/html'})));"
-        +"document.body.append(b)},0)";
+    // Text that is no trusted value: it is checked, and does not run.
+    s.append("console.log('page script ran')");
     document.head.append(s);
+    setTimeout(()=>{
+        meta.remove();
+        const b=document.createElement('iframe');
+        b.setAttribute('src',URL.createObjectURL(new Blob([inner('blob')],{type:'text/html'})));
+        document.body.append(b);
+    },0);
 },0);
 </script>"#;
         let mut v = view(page(html));

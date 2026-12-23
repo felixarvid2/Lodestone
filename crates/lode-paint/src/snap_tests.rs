@@ -628,3 +628,57 @@ fn hostile_geometry_does_not_panic() {
     );
     assert_eq!(img.width, 40);
 }
+
+/// A repeating layer whose box starts between two device pixels: the first row is the start of its own
+/// tile, not a sliver of the tile before it nor a blend with the tile's other edge.
+#[test]
+fn a_repeating_tile_does_not_show_its_other_edge() {
+    let at = |y: f32| r(0.0, y, 20.0, 20.0);
+    let last_row_black = lode_image::DecodedImage::from_premultiplied(
+        10,
+        10,
+        (0..100)
+            .flat_map(|i| if i < 90 { [255; 4] } else { [0, 0, 0, 255] })
+            .collect::<Vec<u8>>(),
+    )
+    .expect("image");
+    let image = std::sync::Arc::new(last_row_black);
+    for y in [10.0, 10.3, 9.498, 10.49, 10.6] {
+        let stop = |offset, color| crate::ColorStop { offset, color };
+        let gradient = DisplayItem::Gradient {
+            rect: at(y),
+            tile: at(y),
+            tiling: crate::Tiling::both(at(y)),
+            radii: CornerRadii::default(),
+            shape: crate::GradientShape::Linear {
+                start: Point { x: 0.0, y },
+                end: Point {
+                    x: 0.0,
+                    y: y + 20.0,
+                },
+            },
+            repeat: false,
+            stops: vec![stop(0.0, Color::WHITE), stop(1.0, Color::BLACK)],
+            fixed: false,
+        };
+        let picture = DisplayItem::BackgroundImage {
+            rect: at(y),
+            tile: at(y),
+            tiling: crate::Tiling::both(at(y)),
+            radii: CornerRadii::default(),
+            image: image.clone(),
+            fixed: false,
+        };
+        for (name, item) in [("gradient", gradient), ("image", picture)] {
+            let img = render_at(vec![item], 20, 40, 1.0);
+            let top = y.round() as u32;
+            assert!(
+                img.pixel(5, top)[0] > 240,
+                "{name} at {y}: {:?}",
+                img.pixel(5, top)
+            );
+            assert!(img.pixel(5, top + 19)[0] < 30, "{name} at {y}");
+            assert_eq!(img.pixel(5, top + 20), CANVAS_PX, "{name} at {y}");
+        }
+    }
+}

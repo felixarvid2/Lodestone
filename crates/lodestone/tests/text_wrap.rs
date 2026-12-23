@@ -188,8 +188,9 @@ fn balance_applies_up_to_six_lines_and_not_beyond() {
 }
 
 #[test]
-fn balance_keeps_paragraphs_separated_by_forced_breaks() {
-    // Two paragraphs: 15 words, <br>, 15 words. Six lines in all; each keeps three lines.
+fn balance_stops_at_a_forced_break() {
+    // Two paragraphs: 15 words, <br>, 15 words. The first is balanced, the second is filled (as in
+    // Chromium).
     let body = format!(
         "<div class=c id=a style=\"text-wrap:balance\">{}<br>{}</div>",
         ab(15),
@@ -199,7 +200,7 @@ fn balance_keeps_paragraphs_separated_by_forced_breaks() {
     assert_eq!(l.len(), 6, "{l:?}");
     assert_eq!(
         l.iter().map(|x| x.text.clone()).collect::<Vec<_>>(),
-        vec![ab(5); 6]
+        vec![ab(5), ab(5), ab(5), ab(7), ab(7), ab(1)]
     );
 }
 

@@ -3,6 +3,7 @@
 //! lookup outside the bundled faces. Only local fragment links are followed.
 pub mod bounds;
 mod filter;
+mod image;
 pub mod inline;
 mod path;
 pub mod sprite;
@@ -40,6 +41,7 @@ fn shape_path(source: &str, viewport: (f32, f32)) -> Option<Path> {
 mod shapes;
 mod style;
 mod text;
+pub use image::Pictures;
 use lode_image::{DecodedImage, Drawing, ImageError, ImageLimits, NaturalSize};
 use roxmltree::{Document, ParsingOptions};
 use std::borrow::Cow;
@@ -155,35 +157,10 @@ impl Space {
             return self;
         };
         self.size = (a, b);
-        let (mut sx, mut sy) = (w / a, h / b);
-        let mut words = n
-            .attribute("preserveAspectRatio")
-            .unwrap_or("")
-            .split_ascii_whitespace();
-        let align = words.next().unwrap_or("xMidYMid");
-        if align != "none" {
-            sx = if words.next() == Some("slice") {
-                sx.max(sy)
-            } else {
-                sx.min(sy)
-            };
-            sy = sx;
-        }
-        let offset = |min, max, left| {
-            if align.contains(min) {
-                0.
-            } else if align.contains(max) {
-                left
-            } else {
-                left / 2.
-            }
-        };
+        let ((sx, sy), (dx, dy)) = fit(n, (w, h), (a, b));
         self.t = self
             .t
-            .pre_translate(
-                offset("xMin", "xMax", w - a * sx),
-                offset("YMin", "YMax", h - b * sy),
-            )
+            .pre_translate(dx, dy)
             .pre_scale(sx, sy)
             .pre_translate(-x, -y);
         self
@@ -195,6 +172,39 @@ impl Space {
             && t.ty.abs() <= 1e6
             && [t.sx, t.sy, t.kx, t.ky].iter().all(|v| v.abs() <= 4096.)
     }
+}
+
+/// How content of `own` size goes into a viewport of `size`, by the `preserveAspectRatio` of
+/// `n`: its scale, and where it starts.
+fn fit(n: N<'_>, size: (f32, f32), own: (f32, f32)) -> ((f32, f32), (f32, f32)) {
+    let (mut sx, mut sy) = (size.0 / own.0, size.1 / own.1);
+    let mut words = n
+        .attribute("preserveAspectRatio")
+        .unwrap_or("")
+        .split_ascii_whitespace();
+    let align = words.next().unwrap_or("xMidYMid");
+    if align != "none" {
+        sx = if words.next() == Some("slice") {
+            sx.max(sy)
+        } else {
+            sx.min(sy)
+        };
+        sy = sx;
+    }
+    let offset = |min, max, left| {
+        if align.contains(min) {
+            0.
+        } else if align.contains(max) {
+            left
+        } else {
+            left / 2.
+        }
+    };
+    let start = (
+        offset("xMin", "xMax", size.0 - own.0 * sx),
+        offset("YMin", "YMax", size.1 - own.1 * sy),
+    );
+    ((sx, sy), start)
 }
 
 struct Scene<'a> {
@@ -210,6 +220,12 @@ struct Scene<'a> {
     layers: u64,
     /// The opacity of the shape that is drawn next.
     fade: f32,
+    /// The pictures of the `<image>` elements so far, by their `href`, and where they come from.
+    pictures: HashMap<&'a str, Option<Arc<DecodedImage>>>,
+    given: Option<Pictures<'a>>,
+    limits: ImageLimits,
+    /// How many bytes more pictures may take.
+    picture_bytes: u64,
 }
 impl<'a> Scene<'a> {
     fn new(
@@ -229,6 +245,10 @@ impl<'a> Scene<'a> {
             work,
             layers,
             fade: 1.,
+            pictures: HashMap::new(),
+            given: None,
+            limits: ImageLimits::default(),
+            picture_bytes: 0,
         }
     }
     fn visit(&mut self, n: N<'_>) -> Option<()> {
@@ -634,6 +654,7 @@ impl<'a> Scene<'a> {
                 self.node(pix, target, s, Self::shown(n, target, sp), true)?;
             }
             "text" => self.text(pix, n, s, sp)?,
+            "image" => self.image(pix, n, s, sp)?,
             _ => {
                 if let Some(p) = shapes::shape(n, sp.size, &mut self.segments) {
                     self.draw(pix, p, s, sp)?
@@ -643,12 +664,14 @@ impl<'a> Scene<'a> {
         Some(())
     }
 }
-/// Whether `n` is a shape with a fill or a stroke, but not both: its opacity is that of the paint.
+/// Whether `n` is a picture, or a shape with a fill or a stroke but not both: its opacity is that
+/// of the paint.
 fn one_paint(n: N<'_>, s: &Style<'_>) -> bool {
-    matches!(
-        n.tag_name().name(),
-        "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon"
-    ) && (s.get("fill") == "none" || matches!(s.get("stroke"), "" | "none"))
+    n.has_tag_name("image")
+        || matches!(
+            n.tag_name().name(),
+            "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon"
+        ) && (s.get("fill") == "none" || matches!(s.get("stroke"), "" | "none"))
 }
 /// SVG 2 §8.6: a zero viewBox dimension disables rendering of this viewport, even if the outer
 /// CSS box has positive area.
@@ -674,7 +697,7 @@ fn svg(n: N<'_>) -> bool {
 /// An independent SVG image, rasterized to premultiplied RGBA8 at its natural size. It is
 /// drawn again for other sizes ([`DecodedImage::drawn_at`]).
 pub fn decode(bytes: &[u8], limits: &ImageLimits) -> Result<DecodedImage, ImageError> {
-    let (image, natural) = render(bytes, View::Natural, limits, &mut (64 << 20))?;
+    let (image, natural) = render(bytes, View::Natural, limits, &mut (64 << 20), None)?;
     let file = File {
         bytes: bytes.into(),
         limits: *limits,
@@ -690,7 +713,7 @@ struct File {
 impl Drawing for File {
     fn draw(&self, size: (f32, f32), pixels: (u32, u32), work: &mut u64) -> Option<DecodedImage> {
         let view = View::Image(size, pixels);
-        Some(render(&self.bytes, view, &self.limits, work).ok()?.0)
+        Some(render(&self.bytes, view, &self.limits, work, None).ok()?.0)
     }
 
     fn source(&self) -> Option<&[u8]> {
@@ -701,13 +724,15 @@ impl Drawing for File {
 /// Rasterize the snapshot of an inline `<svg>` (see [`inline::painted_source`]) whose box is
 /// `size` px, with `scale` pixels to the px. The opacity, transform and visibility of the root
 /// are those of the box. A large box gets fewer pixels, within the limits. `work` is the number
-/// of pixels that may be touched for this image and the next ones.
+/// of pixels that may be touched for this image and the next ones. `pictures` has what the
+/// `<image>` elements in it show.
 pub fn draw(
     source: &str,
     size: (f32, f32),
     scale: f32,
     limits: &ImageLimits,
     work: &mut u64,
+    pictures: Pictures<'_>,
 ) -> Result<DecodedImage, ImageError> {
     let (w, h) = size;
     if !(w > 0. && h > 0. && w.is_finite() && h.is_finite() && scale > 0. && scale.is_finite()) {
@@ -720,7 +745,7 @@ pub fn draw(
         .min((area / (w * h)).sqrt() * 0.99);
     let px = |v: f32| ((v * scale).ceil() as u32).clamp(1, side as u32);
     let view = View::Inline(size, (px(w), px(h)));
-    Ok(render(source.as_bytes(), view, limits, work)?.0)
+    Ok(render(source.as_bytes(), view, limits, work, Some(pictures))?.0)
 }
 
 /// What is drawn: for the last two the size of the box in px and of the raster in pixels.
@@ -739,6 +764,7 @@ fn render(
     view: View,
     limits: &ImageLimits,
     work: &mut u64,
+    given: Option<Pictures<'_>>,
 ) -> Result<(DecodedImage, NaturalSize), ImageError> {
     let limit = limits.max_encoded_bytes.min(MAX_INPUT);
     if bytes.len() as u64 > limit {
@@ -800,6 +826,9 @@ fn render(
         (*work).min(64 << 20),
         (limits.max_alloc - pixels * 4).min(32 * 1024 * 1024),
     );
+    scene.given = given;
+    scene.limits = *limits;
+    scene.picture_bytes = image::MAX_BYTES;
     let mut pix = Pixmap::new(width, height).ok_or_else(invalid)?;
     let sp = Space {
         t: Transform::from_scale(width as f32 / size.0, height as f32 / size.1),
