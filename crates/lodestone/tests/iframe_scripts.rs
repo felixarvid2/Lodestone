@@ -670,8 +670,7 @@ fn a_frame_timer_can_insert_an_inline_classic_script() {
             None,
             "after append",
         );
-        // Inserted scripts are prepared once the task that inserted them ends.
-        assert_eq!(logs, ["after append", "inline ran number"]);
+        assert_eq!(logs, ["inline ran number", "after append"]);
     });
 }
 
@@ -727,7 +726,7 @@ fn a_script_a_frame_inserts_without_its_policys_nonce_stays_blocked() {
             Some("script-src 'nonce-n'"),
             "done",
         );
-        assert_eq!(logs, ["done", "ran with nonce n"]);
+        assert_eq!(logs, ["ran with nonce n", "done"]);
     });
 }
 
@@ -781,8 +780,8 @@ fn a_srcdoc_frame_inserts_scripts_under_the_policy_it_inherits() {
             format!(r#"<iframe srcdoc="{frame}"></iframe>"#).as_bytes(),
         );
         let (mut v, mut events) = run(mock);
-        pump_until(&mut v, &mut events, "ran with");
-        assert_eq!(console(&events), ["done", "ran with nonce n"], "{events:?}");
+        pump_until(&mut v, &mut events, "done");
+        assert_eq!(console(&events), ["ran with nonce n", "done"], "{events:?}");
     });
 }
 

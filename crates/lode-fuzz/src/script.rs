@@ -3,6 +3,7 @@
 
 use std::{cell::RefCell, collections::HashSet, fmt::Write, rc::Rc};
 
+mod batch;
 mod form;
 
 use lode_dom::Document;
@@ -392,6 +393,18 @@ const PROBES: &[&str] = &[
         box.dispatchEvent(new Event(key));
         return calls===1;
     "#,
+    r#"
+        const impl=document.implementation, ns=(n&1)?"http://www.w3.org/2000/svg":null;
+        const dt=impl.createDocumentType("R","public"+n,"urn:"+m);
+        const src=impl.createDocument(ns,"R",dt), dst=src.cloneNode(true);
+        if(dst.contentType!==src.contentType||dst.doctype.ownerDocument!==dst)return false;
+        try{dst.insertBefore(dt,dst.documentElement);return false}
+        catch(e){if(e.name!=="HierarchyRequestError")throw e}
+        const copy=dst.importNode(dt,!!(m&1));
+        dst.replaceChild(copy,dst.doctype);
+        return copy!==dt&&copy.ownerDocument===dst&&dst.isEqualNode(src)&&src.doctype===dt
+            &&new XMLSerializer().serializeToString(copy)==='<!DOCTYPE R PUBLIC "public'+n+'" "urn:'+m+'">';
+    "#,
 ];
 
 fn check_binding(page: &mut EventLoop, op: u8, arg: u8) {
@@ -447,6 +460,12 @@ fn run(data: &[u8]) {
         limits,
     );
     page.js_mut().attach_document(doc.clone()).unwrap();
+    if let Some((&first, rest)) = data.split_first()
+        && first & 15 == 12
+        && !rest.is_empty()
+    {
+        batch::check(&mut page, rest);
+    }
     // Exercise body parsing on a subset of pages, preserving pages
     // without a Fetch host and the full DOM sequence on both paths.
     if data.first().is_some_and(|b| b & 15 == 14) {

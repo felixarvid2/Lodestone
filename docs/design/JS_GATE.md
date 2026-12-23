@@ -1277,7 +1277,10 @@ Selector matching shares the cascade matcher and its work budgets. `:scope` stay
 bound to the starting element throughout `closest`.
 
 `append`, `prepend`, `before`, `after`, `replaceWith` and `replaceChildren` accept nodes
-and strings. The tree is checked before moves. Inserting a `DocumentFragment` moves
+and strings. After argument conversion, a detached sibling operation returns without
+adopting any inputs. Mixed-document batches check cycles, document order, depth,
+node count and transfer sizes before moving foreign children. Repeated nodes occupy
+their last position in the batch. Inserting a `DocumentFragment` moves
 its children and empties the fragment. `template.content` is a separate tree for
 traversal, selectors, text and observation. `cloneNode` copies structure and attributes
 without event listeners. Document clones are inert. `normalize` merges adjacent text
@@ -1631,11 +1634,18 @@ URL component encoding, including IDNA hosts, numeric ports and path normalizati
 Parameter names and regular expressions keep their spelling. Full canonicalization of
 opaque URLs and JavaScript regular expression extensions remain outside this subset.
 
-DOMParser builds inert XMLDocument trees for XML, XHTML and SVG MIME types. XMLSerializer
-keeps qualified names and uses the existing HTML serializer for HTML. XML creation accepts
-a namespace and a qualified name. Node namespace queries use the current document
-element or element ancestry. Fragments and doctypes have no namespace context.
-Doctype import is unsupported. ARIA strings reflect
+DOMParser builds inert XMLDocument trees for XML, XHTML and SVG MIME types.
+DOMImplementation.createDocument selects the MIME type from the namespace even for an
+empty document. Shallow and deep document clones retain their MIME type and have no
+browsing context. Import copies a DocumentType and adoption moves it, preserving the
+public and system identifiers. XMLSerializer writes those identifiers within the usual
+serialization budget. The XML parser still rejects DTDs and never resolves external
+identifiers. The child insertion methods check the receiving document's root and
+doctype order before detaching a foreign node or emptying a foreign fragment.
+Node namespace queries use the current document element or element ancestry.
+Fragments and doctypes have no namespace context.
+
+ARIA strings reflect
 nullable attributes. Reference lists use the same tree and internals provide separate defaults.
 
 Typed OM installs on first use of a unit factory, typed value or style map. Numeric

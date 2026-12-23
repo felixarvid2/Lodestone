@@ -24,23 +24,34 @@ struct Styled<'a> {
     /// The ids that are in the snapshot, and those that something in it refers to.
     ids: HashSet<String>,
     wanted: Vec<String>,
-    outside: &'a dyn Fn(&str) -> Option<Outside>,
+    outside: &'a dyn Fn(Link<'_>) -> Option<Outside>,
     /// What comes from other files.
     parts: Vec<Arc<Part>>,
 }
 
 #[derive(Debug)]
-/// What the `href` of a `<use>` that does not start with `#` refers to.
+/// What a [`Link`] refers to.
 pub enum Outside {
     /// The element of the document itself with this id: the URL is the document's own.
     Document(String),
     /// An element of another file.
     Part(Arc<Part>),
+    /// The picture of an `<image>`, by its key for [`crate::Pictures`].
+    Picture(String),
 }
 
-/// The `href` of a `<use>` element that is more than an id.
-pub fn outside_link(e: &ElementData) -> Option<&str> {
-    if e.name != "use" || e.namespace != Namespace::Svg {
+/// The `href` of an element that shows something from outside of its document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Link<'a> {
+    /// Of a `<use>`: more than an id.
+    Use(&'a str),
+    /// Of an `<image>`.
+    Image(&'a str),
+}
+
+/// What `e` shows from outside of its document.
+pub fn outside_link(e: &ElementData) -> Option<Link<'_>> {
+    if e.namespace != Namespace::Svg || !matches!(e.name.as_str(), "use" | "image") {
         return None;
     }
     let link = e.attr("href").or_else(|| {
@@ -50,7 +61,13 @@ pub fn outside_link(e: &ElementData) -> Option<&str> {
         e.attrs.iter().find(xlink).map(|a| a.value.as_str())
     })?;
     let link = link.trim();
-    (!link.is_empty() && !link.starts_with('#')).then_some(link)
+    if link.is_empty() || link.starts_with('#') {
+        return None;
+    }
+    Some(match e.name.as_str() {
+        "use" => Link::Use(link),
+        _ => Link::Image(link),
+    })
 }
 
 struct Writer<'a> {
@@ -122,13 +139,14 @@ impl Writer<'_> {
                         link = Some(match (styled.outside)(outside) {
                             Some(Outside::Document(id)) => {
                                 styled.want(Some(&id));
-                                id
+                                format!("#{id}")
                             }
+                            Some(Outside::Picture(key)) => key,
                             Some(Outside::Part(part)) => {
                                 if styled.ids.insert(part.id.clone()) {
                                     styled.parts.push(part.clone());
                                 }
-                                part.id.clone()
+                                format!("#{}", part.id)
                             }
                             None => String::new(),
                         });
@@ -161,7 +179,7 @@ impl Writer<'_> {
                     }
                 }
                 if let Some(id) = &link {
-                    self.push(" href=\"#")?;
+                    self.push(" href=\"")?;
                     self.escape(id)?;
                     self.push("\"")?;
                 }
@@ -243,7 +261,7 @@ pub fn styled_source(
 /// The `<svg>` element `id` as it is painted: every element has its computed values with it, and
 /// what it refers to elsewhere in the document (a `<symbol>` of a sprite, a gradient) comes
 /// along. `by_id` finds an element of the document, `outside` what a `<use>` refers to with a URL
-/// (see [`outside_link`]). `css` has the rules for what is no computed
+/// or an `<image>` (see [`outside_link`]). `css` has the rules for what is no computed
 /// value here (see [`uncovered_rules`]).
 pub fn painted_source<'a>(
     d: &'a Document,
@@ -252,7 +270,7 @@ pub fn painted_source<'a>(
     budget: &mut usize,
     css: &'a str,
     by_id: impl Fn(&str) -> Option<NodeId>,
-    outside: &'a dyn Fn(&str) -> Option<Outside>,
+    outside: &'a dyn Fn(Link<'_>) -> Option<Outside>,
 ) -> Option<String> {
     Some(snapshot(d, styles, id, budget, css, by_id, outside, None)?.0)
 }
@@ -265,7 +283,7 @@ pub fn marked_source<'a>(
     id: NodeId,
     css: &'a str,
     by_id: impl Fn(&str) -> Option<NodeId>,
-    outside: &'a dyn Fn(&str) -> Option<Outside>,
+    outside: &'a dyn Fn(Link<'_>) -> Option<Outside>,
 ) -> Option<(String, Vec<NodeId>)> {
     let mut budget = MAX_INPUT as usize;
     let marks = Some(Vec::new());
@@ -281,7 +299,7 @@ fn snapshot<'a>(
     budget: &mut usize,
     css: &'a str,
     by_id: impl Fn(&str) -> Option<NodeId>,
-    outside: &'a dyn Fn(&str) -> Option<Outside>,
+    outside: &'a dyn Fn(Link<'_>) -> Option<Outside>,
     marks: Option<Vec<NodeId>>,
 ) -> Option<(String, Option<Vec<NodeId>>)> {
     let bytes = (*budget).min(MAX_INPUT as usize);

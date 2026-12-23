@@ -103,6 +103,7 @@ use lode_net::policy::{self, Initiator, Verdict};
 use lode_net::redirect::{FetchLimits, HopDecision, PolicyContext, fetch_with_redirects};
 use lode_net::sniff::{ImageKind, sniff_image};
 use lode_net::{CancelToken, Destination, FetchRequest, Fetcher, Origin, ReferrerPolicy};
+use lode_svg::inline::Link;
 
 use crate::crossorigin::CrossOrigin;
 use url::Url;
@@ -241,6 +242,8 @@ struct Sprites {
     by_link: HashMap<String, SpriteUse>,
     /// The number of the next file, which is in the ids of its parts.
     files: u64,
+    /// What `<image>` elements show, by their `href` as written, with its key.
+    pictures: HashMap<String, (String, Arc<DecodedImage>)>,
 }
 
 #[derive(Clone)]
@@ -252,8 +255,12 @@ enum SpriteUse {
 }
 
 impl Sprites {
-    fn find(&self, link: &str) -> Option<lode_svg::inline::Outside> {
+    fn find(&self, link: Link<'_>) -> Option<lode_svg::inline::Outside> {
         use lode_svg::inline::Outside;
+        let link = match link {
+            Link::Use(link) => link,
+            Link::Image(link) => return Some(Outside::Picture(self.pictures.get(link)?.0.clone())),
+        };
         match self.by_link.get(link)? {
             SpriteUse::Document(id) => Some(Outside::Document(id.clone())),
             SpriteUse::Part(part) => part.clone().map(Outside::Part),
@@ -312,7 +319,10 @@ impl InlineSvgs {
         let mut kept = 0;
         let mut drawn = HashMap::with_capacity(boxes.len());
         let sprites = &self.sprites;
-        let outside = |link: &str| sprites.find(link);
+        let outside = |link: Link<'_>| sprites.find(link);
+        let keyed: HashMap<&str, &Arc<DecodedImage>> =
+            sprites.pictures.values().map(|(k, i)| (&**k, i)).collect();
+        let pictures = |key: &str| keyed.get(key).map(|&i| i.clone());
         for (node, (w, h)) in boxes {
             let size = [w, h, scale].map(f32::to_bits);
             if !changed && old.get(&node).is_some_and(|d| d.of.size == size) {
@@ -331,7 +341,9 @@ impl InlineSvgs {
                 .entry(of.clone())
                 .or_insert_with(|| {
                     let limits = decode_limits(decoded_bytes + kept);
-                    let image = lode_svg::draw(&of.xml, (w, h), scale, &limits, &mut work).ok()?;
+                    let image =
+                        lode_svg::draw(&of.xml, (w, h), scale, &limits, &mut work, &pictures)
+                            .ok()?;
                     kept += image.byte_len();
                     Some(Arc::new(image))
                 })
@@ -692,23 +704,29 @@ impl PageImages {
         self.inline.stale = true;
     }
 
-    /// Finds what the `<use>` elements of the inline `<svg>` elements with a box in `tree` take
+    /// Finds what the `<use>` and `<image>` elements of the inline `<svg>` elements with a box in `tree` take
     /// from other files, and starts loading those. As in browsers only `http(s)` files of the
-    /// document's own origin are used, also after redirects; the policies for images apply.
+    /// document's own origin are used by `<use>`, also after redirects. An `<image>` can show
+    /// any image that an `<img>` can. The policies for images apply to both.
     /// Returns whether a file that arrived gave some.
     fn load_sprites(&mut self, document: &Document, tree: &lode_layout::LayoutTree) -> bool {
         let mut links = HashSet::new();
         let mut order = Vec::new();
+        let mut shown = Vec::new();
         for (svg, _) in lode_layout::svg_boxes(tree, MAX_INLINE_SVGS) {
             for n in document.descendants(svg) {
                 if let Some(link) = document.element(n).and_then(lode_svg::inline::outside_link)
                     && links.len() < MAX_INLINE_SVGS
                     && links.insert(link)
                 {
-                    order.push(link);
+                    match link {
+                        Link::Use(link) => order.push(link),
+                        Link::Image(link) => shown.push(link),
+                    }
                 }
             }
         }
+        let mut any = self.load_pictures(shown);
         let mut old = std::mem::take(&mut self.inline.sprites.by_link);
         let mut left = MAX_INLINE_SVG_BYTES;
         // The links to files that are there, for every file that has to be read.
@@ -744,7 +762,6 @@ impl PageImages {
                 None => missing.push((url, vec![(link, id)])),
             }
         }
-        let mut any = false;
         for (url, uses) in missing {
             let key = (url, CrossOrigin::None);
             self.exclusive.remove(&key);
@@ -768,6 +785,31 @@ impl PageImages {
         }
         if any {
             self.inline.touch();
+        }
+        any
+    }
+
+    /// The pictures at `links`, for `<image>` elements. Returns whether there is a new one.
+    fn load_pictures(&mut self, links: Vec<&str>) -> bool {
+        let mut old = std::mem::take(&mut self.inline.sprites.pictures);
+        let mut any = false;
+        for link in links {
+            if let Some((link, known)) = old.remove_entry(link) {
+                self.inline.sprites.pictures.insert(link, known);
+                continue;
+            }
+            let Some(url) = resolve(&self.base, link) else {
+                continue;
+            };
+            let key = (url, CrossOrigin::None);
+            self.exclusive.remove(&key);
+            if let Some(image) = self.image_of(&key.0, key.1, self.referrer_policy) {
+                let sprites = &mut self.inline.sprites;
+                let name = format!("lode-picture-{}", sprites.files);
+                sprites.files += 1;
+                sprites.pictures.insert(link.to_owned(), (name, image));
+                any = true;
+            }
         }
         any
     }

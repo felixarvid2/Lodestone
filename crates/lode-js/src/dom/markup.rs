@@ -6,7 +6,7 @@ mod parser;
 pub(super) mod sanitize;
 mod serialize;
 pub(super) mod xml;
-pub(super) use parser::{inert, install_parser, response_document};
+pub(super) use parser::{create_document, inert, install_parser, response_document};
 
 use boa_engine::{Context, JsResult, JsString, JsValue, js_string};
 use lode_dom::{Document, NodeData, NodeId};
@@ -34,7 +34,8 @@ fn this_target(this: &JsValue) -> JsResult<(NodeId, Rc<Shared>)> {
 fn html(this: &JsValue, outer: bool) -> JsResult<JsValue> {
     let (id, shared) = this_target(this)?;
     let result = read(&shared, id, |d| {
-        serialize::serialize(d, id, outer, shared.scripting())
+        let xml = shared.xml.get().is_some();
+        serialize::write_tree(d, id, outer, shared.scripting(), xml, &|_| false)
     })?
     .map_err(|_| shared.exc("QuotaExceededError", "the serialized HTML is too large"))?;
     Ok(JsString::from(result.as_str()).into())

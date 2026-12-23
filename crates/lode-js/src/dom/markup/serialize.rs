@@ -125,16 +125,8 @@ fn first(doc: &Document, id: NodeId) -> Option<NodeId> {
 }
 
 /// Keep only the next sibling and pending end tags on the stack, even for
-/// documents built by the host with many siblings or very deep trees.
-pub(super) fn serialize(
-    doc: &Document,
-    id: NodeId,
-    outer: bool,
-    scripting: bool,
-) -> Result<String, fmt::Error> {
-    write_tree(doc, id, outer, scripting, false, &|_| false)
-}
-
+/// documents built by the host with many siblings or very deep trees. With `xml` the text is XML:
+/// namespaces are declared and empty elements closed. The shadow roots `shadow` accepts are written.
 pub(super) fn write_tree(
     doc: &Document,
     id: NodeId,
@@ -198,10 +190,10 @@ pub(super) fn write_tree(
         match doc.data(n) {
             NodeData::Element(e) => {
                 let declare = xml
-                    && doc
-                        .node(n)
-                        .parent()
-                        .is_none_or(|p| doc.element(p).is_none_or(|a| a.namespace != e.namespace));
+                    && (n == id
+                        || doc.node(n).parent().is_none_or(|p| {
+                            doc.element(p).is_none_or(|a| a.namespace != e.namespace)
+                        }));
                 out.start_tag(e, declare)?;
                 if void(e) {
                     continue;
@@ -224,7 +216,24 @@ pub(super) fn write_tree(
                 }
                 out.write_str("?>")?;
             }
-            NodeData::Doctype { name, .. } => write!(out, "<!DOCTYPE {name}>")?,
+            NodeData::Doctype {
+                name,
+                public_id,
+                system_id,
+            } => {
+                write!(out, "<!DOCTYPE {name}")?;
+                if xml {
+                    if !public_id.is_empty() {
+                        write!(out, r#" PUBLIC "{public_id}""#)?;
+                    } else if !system_id.is_empty() {
+                        out.write_str(" SYSTEM")?;
+                    }
+                    if !system_id.is_empty() {
+                        write!(out, r#" "{system_id}""#)?;
+                    }
+                }
+                out.write_char('>')?;
+            }
             NodeData::TemplateContents | NodeData::ShadowRoot(_) | NodeData::Document => {}
         }
     }

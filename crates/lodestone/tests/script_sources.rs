@@ -280,8 +280,8 @@ fn dynamic_scripts_are_one_shot_and_fragments_stay_inert() {
             mock.clone(),
             &[
                 "true true https://a.test/dir/code",
-                "end",
                 "inline",
+                "end",
                 "ok",
                 "done",
             ],
@@ -1208,7 +1208,7 @@ fn inline_script_positions_count_from_the_document_source() {
                 "  throw new Error('late');\n",
                 "</script>\n",
                 "<script>var s = document.createElement('script');\n",
-                "  s.textContent = 'console.log(new Error().stack)';\n",
+                "  s.textContent = 'var k = new Error().stack.split(`\\\\n`);console.log(k[1], k.at(-2))';\n",
                 "  document.body.appendChild(s);</script>\n",
                 "<script src=\"https://b.test/cdn\"></script>\n",
             ),
@@ -1236,7 +1236,8 @@ fn inline_script_positions_count_from_the_document_source() {
                 format!("Error\n    at <eval> ({PAGE}:6:39)\n"),
                 "EvalError".to_owned(),
                 format!("error true {PAGE} 9 18"),
-                format!("Error\n    at <eval> ({PAGE}:1:22)\n"),
+                // The insertion, too, is on the stack.
+                format!("    at <eval> ({PAGE}:1:18)     at <eval> ({PAGE}:13:28)"),
                 "Error\n    at <eval> (cross-origin script)\n".to_owned(),
                 "error false  0 0".to_owned(),
                 "csp 8 13".to_owned(),
@@ -1377,4 +1378,105 @@ fn handler_attributes_count_positions_from_the_document_source() {
             ],
         );
     });
+}
+
+/// `mk(text, attributes)` makes a script, `L(…)` logs.
+const TOOLS: &str = r#"<body><div id=h></div><script nonce=n id=main>
+  const L=(...a)=>console.log(a.join(" "));
+  const mk=(t,a={})=>{const s=document.createElement("script");s.text=t;for(const k in a)s.setAttribute(k,a[k]);return s};"#;
+
+#[test]
+fn an_inserted_inline_script_runs_inside_the_insertion() {
+    // The output is Chromium's.
+    big_stack(|| {
+        let page = format!(
+            r#"{TOOLS}
+          h.append(mk('L("one",document.currentScript.id)',{{id:"x"}}));L("after",document.currentScript.id);
+          document.head.appendChild(mk("var glob=5")).parentNode.removeChild(document.head.lastChild);L("glob",glob);
+          window.onerror=(m,f,l,c,e)=>{{L("onerror",m,l,!!e);return true}};
+          h.append(mk('L("before");\nthrow new Error("boom")'));L("after throw");
+          h.append(mk('h.append(mk("L(`inner`,document.currentScript.id)",{{id:"in"}}));L("outer",document.currentScript.id)',{{id:"out"}}));
+          const f=document.createDocumentFragment();
+          f.append(mk('L("f1");document.getElementById("f2").remove()'),mk('L("removed, not run")',{{id:"f2"}}),mk('L("f3")'));h.append(f);
+          const e=document.createElement("script");h.append(e);L("empty");e.append('L("text later")');L("done");
+          h.append(mk('L("json")',{{type:"application/json"}}));
+          Promise.resolve().then(()=>L("microtask"));h.append(mk('L("sync")'));
+          h.append(mk('L("clone")').cloneNode(true));
+          const o=mk('L("once")');h.append(o);h.append(o);h.append(o.cloneNode(true));
+          document.addEventListener("click",()=>{{h.append(mk('L("in listener")'));L("listener ends")}});h.click();
+          L("end");</script>"#
+        );
+        check(
+            setup(&page, ""),
+            &[
+                "one x",
+                "after main",
+                "glob 5",
+                "before",
+                "onerror Error: boom 2 true",
+                "after throw",
+                "inner in",
+                "outer out",
+                "f1",
+                "f3",
+                "empty",
+                "text later",
+                "done",
+                "sync",
+                "clone",
+                "once",
+                "in listener",
+                "listener ends",
+                "end",
+                "microtask",
+            ],
+        );
+    });
+}
+
+#[test]
+fn an_inserted_inline_script_needs_what_every_script_needs() {
+    big_stack(|| {
+        let run = |body: &str, csp: &str| {
+            let page = format!("{TOOLS}{body}</script>");
+            let mut v = view(setup(&page, csp), None);
+            let events = settle(&mut v);
+            let lines: Vec<_> = lines(&events).iter().map(|s| s.to_string()).collect();
+            let blocked = events
+                .iter()
+                .any(|e| matches!(e, ViewEvent::ResourceBlocked { .. }));
+            (lines, blocked)
+        };
+        let two = r#"h.append(mk('L("without")'));h.append(mk('L("with")',{nonce:"n"}));L("end")"#;
+        let (lines, blocked) = run(two, "script-src 'nonce-n'");
+        assert_eq!(lines, ["with", "end"]);
+        assert!(blocked, "the refusal is reported");
+        // A policy that the script itself adds holds for the next one.
+        let meta = r#"const m=document.createElement("meta");m.httpEquiv="Content-Security-Policy";
+          m.content="script-src 'nonce-n'";h.append(mk('L("before")'));document.head.append(m);
+          h.append(mk('L("without")'));h.append(mk('L("with")',{nonce:"n"}));L("end")"#;
+        assert_eq!(run(meta, "").0, ["before", "with", "end"]);
+        // Trusted Types: text that is no trusted value.
+        let typed = r#"const s=document.createElement("script");
+          s.append('L("untrusted")');h.append(s);L("end")"#;
+        let page = format!(r#"<body><div id=h></div><script>const L=console.log;{typed}</script>"#);
+        let mut v = view(setup(&page, "require-trusted-types-for 'script'"), None);
+        assert_eq!(lines_of(&mut v), ["end"]);
+        // Each script inserts the next: they all run, the deep ones after the turn.
+        let deep = r#"window.n=0;window.go=()=>{if(++n<30)h.append(mk("go()"));};go();
+          const at=n;addEventListener("load",()=>L(at,n))"#;
+        assert_eq!(run(deep, "").0, ["9 30"]);
+        // They count as any others.
+        let endless = r#"window.go=()=>h.append(mk("go()"));go();"#;
+        let mut v = view(setup(&format!("{TOOLS}{endless}</script>"), ""), None);
+        let stopped = settle(&mut v).iter().any(|e| {
+            matches!(e, ViewEvent::ScriptError { message } if message.contains("at most 1000 scripts"))
+        });
+        assert!(stopped);
+    });
+}
+
+fn lines_of(v: &mut View) -> Vec<String> {
+    let events = settle(v);
+    lines(&events).iter().map(|s| s.to_string()).collect()
 }

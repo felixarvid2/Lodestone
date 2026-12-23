@@ -5,6 +5,26 @@ use crate::dom::{
 use boa_engine::{Context, JsResult, JsString, JsValue};
 use lode_dom::{Attribute, Document, ElementData, Namespace, NodeData, NodeId};
 
+const XHTML: &str = "http://www.w3.org/1999/xhtml";
+const SVG: &str = "http://www.w3.org/2000/svg";
+const MATHML: &str = "http://www.w3.org/1998/Math/MathML";
+
+/// The namespace that the element `name` of `ns` has of its own. The elements of other namespaces,
+/// those with a prefix and those in capitals that HTML names cannot have are [`Namespace::Xml`]
+/// with their declarations.
+fn own_namespace(ns: &str, name: &str) -> Option<Namespace> {
+    if name.contains(':') {
+        return None;
+    }
+    match ns {
+        XHTML if name.contains(|c: char| c.is_ascii_uppercase()) => None,
+        XHTML => Some(Namespace::Html),
+        SVG => Some(Namespace::Svg),
+        MATHML => Some(Namespace::MathMl),
+        _ => None,
+    }
+}
+
 fn build(s: &str) -> Option<Document> {
     let opt = roxmltree::ParsingOptions {
         allow_dtd: false,
@@ -56,7 +76,8 @@ fn build(s: &str) -> Option<Document> {
                     a.value(),
                 ));
             }
-            let id = doc.create_element_in(name, Namespace::Xml, attrs);
+            let namespace = (node.tag_name().namespace()).and_then(|ns| own_namespace(ns, name));
+            let id = doc.create_element_in(name, namespace.unwrap_or(Namespace::Xml), attrs);
             parents.push((node, id));
             id
         } else if node.is_text() {
@@ -126,9 +147,9 @@ fn resolve<'a>(doc: &'a Document, id: NodeId, prefix: &str) -> Option<&'a str> {
         if let Some(e) = doc.element(node) {
             if prefix.is_empty() {
                 match e.namespace {
-                    Namespace::Html => return Some("http://www.w3.org/1999/xhtml"),
-                    Namespace::Svg => return Some("http://www.w3.org/2000/svg"),
-                    Namespace::MathMl => return Some("http://www.w3.org/1998/Math/MathML"),
+                    Namespace::Html => return Some(XHTML),
+                    Namespace::Svg => return Some(SVG),
+                    Namespace::MathMl => return Some(MATHML),
                     Namespace::Xml => {}
                 }
             }
@@ -204,9 +225,9 @@ pub(in crate::dom) fn element_namespace<'a>(
     e: &ElementData,
 ) -> Option<&'a str> {
     match e.namespace {
-        Namespace::Html => Some("http://www.w3.org/1999/xhtml"),
-        Namespace::Svg => Some("http://www.w3.org/2000/svg"),
-        Namespace::MathMl => Some("http://www.w3.org/1998/Math/MathML"),
+        Namespace::Html => Some(XHTML),
+        Namespace::Svg => Some(SVG),
+        Namespace::MathMl => Some(MATHML),
         Namespace::Xml => resolve(doc, id, e.name.split_once(':').map_or("", |p| p.0)),
     }
 }
@@ -279,7 +300,13 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     };
     let action = text(0);
     if action == "new" {
-        return super::parser::create_document(ctx, Document::new(), Some("application/xml"));
+        // DOMImplementation.createDocument chooses the MIME type even without a root.
+        let mime = match text(2).as_str() {
+            XHTML => "application/xhtml+xml",
+            SVG => "image/svg+xml",
+            _ => "application/xml",
+        };
+        return super::parser::create_document(ctx, Document::new(), Some(mime));
     }
     let item = a.get(1).ok_or_else(illegal)?;
     if action == "document" {
@@ -332,6 +359,12 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         }
         return Ok(item.clone());
     }
+    if action == "html" {
+        let (_, shared) = this_document(item)?;
+        let name = text(3);
+        let html = own_namespace(&text(2), &name) == Some(Namespace::Html);
+        return Ok((html && shared.xml.get().is_none()).into());
+    }
     if action == "create" {
         let (_, shared) = this_document(item)?;
         let ns = text(2);
@@ -352,9 +385,8 @@ fn op(_: &JsValue, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             return Err(shared.exc("NamespaceError", "Invalid XML namespace"));
         }
         return tree::create(&shared, |doc| {
-            if ns == "http://www.w3.org/2000/svg" && shared.xml.get().is_none() && prefix.is_none()
-            {
-                return doc.create_element_in(&name, Namespace::Svg, vec![]);
+            if let Some(namespace) = own_namespace(&ns, &name) {
+                return doc.create_element_in(&name, namespace, vec![]);
             }
             let attrs = if ns.is_empty() {
                 vec![]

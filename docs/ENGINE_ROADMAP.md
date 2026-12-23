@@ -3313,6 +3313,8 @@ Next, in order (the milestone each item serves in brackets):
   element with that id, or the whole file. As in browsers the file has to be of the document's own
   origin, also after redirects, and is loaded under the policies for images; its own sheets apply to
   it and those of the document do not. A URL of the document itself is the same as `#id`.
+- `<image>` in an inline `<svg>` shows what an `<img>` can; in an SVG file, the pictures in it.
+- An inline script that script inserts runs inside the insertion, as in browsers.
 - `translate`, `rotate` and `scale` (`lode-css/src/individual.rs`), in 2D and 3D: they come before
   the functions of `transform`, animate and transition each on its own, and any value but `none`
   makes a stacking context and places fixed boxes. An animation of them runs on the main thread.
@@ -3370,7 +3372,7 @@ Next, in order (the milestone each item serves in brackets):
   presentation attributes below every author rule (`lode-css/src/svg.rs`). It is drawn after layout,
   at the size of its box and the pixels of the screen, and takes gradients, symbols and masks from
   the rest of the document. Without a size of its own it is as wide as a block (CSS 2.2 §10.3.2).
-  Not done: `<image>`, `<foreignObject>`, drawing outside the box, a gradient in a `display: none`
+  Not done: `<foreignObject>`, drawing outside the box, a gradient in a `display: none`
   `<svg>`.
 - An absolutely placed or fixed box is painted in the stacking context of its ancestor in
   the document, not that of its containing block (`lode-paint/src/adopt.rs`), and `clip-path`

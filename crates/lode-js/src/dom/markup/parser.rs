@@ -118,7 +118,7 @@ fn full(live: &[std::rc::Weak<Shared>], new: &Document) -> bool {
         || (live.iter().map(nodes)).fold(new.live_count(), usize::saturating_add) > MAX_DOC_NODES
 }
 
-pub(super) fn create_document(
+pub(in crate::dom) fn create_document(
     ctx: &mut Context,
     doc: Document,
     mime: Option<&'static str>,

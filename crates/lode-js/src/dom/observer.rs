@@ -296,6 +296,7 @@ pub(super) fn native(f: Native) -> NativeFunction {
 pub(super) fn after_mutation(ctx: &mut Context) -> JsResult<()> {
     harvest(ctx)?;
     super::shadow::signal(ctx)?;
+    super::scripts::run_inserted(ctx)?;
     super::custom::flush(ctx)
 }
 
