@@ -1826,15 +1826,16 @@ mod list_markers {
         };
         assert_eq!(*shape, BulletShape::Disc);
         assert_eq!(*color, Color::BLACK);
-        assert!(approx(rect.width, 16.0 * 0.33) && approx(rect.height, rect.width));
+        // The ascent is 13px: 8 (two thirds) are for the bullet, which fills half of them.
+        assert_eq!((rect.width, rect.height), (4.0, 4.0));
         let content_x = li.dimensions.content.x;
-        assert!(rect.x + rect.width < content_x && rect.x > 0.0);
+        assert_eq!(rect.x, content_x - 7.0 - 8.0);
         // Vertically centred between the baseline and the x-height, inside the line.
         let line = &li.lines[0];
         let cy = rect.y + rect.height / 2.0;
         assert!(cy < line.baseline && cy > line.rect.y);
 
-        // Twice the font size: twice the bullet.
+        // Twice the font size: the ascent is 26px.
         let mut d2 = Doc::new();
         let (_, body2) = d2.html_body();
         let ul = d2.el(body2, "ul", block());
@@ -1855,7 +1856,7 @@ mod list_markers {
             panic!("bullet")
         };
         assert_eq!(*shape, BulletShape::Square);
-        assert!(approx(r2.width, 2.0 * rect.width));
+        assert_eq!(r2.width, 9.0);
     }
 
     #[test]
@@ -7369,7 +7370,8 @@ mod justify {
 // ---------------------------------------------------------------- vertical-align
 //
 // Fake metrics at 16px: ascent 12.8, descent 3.2, normal line height 19.2, i.e. 14.4 above and
-// 4.8 below the baseline. `sub` is 0.2em (3.2px at 16px) down, `super` 0.34em (5.44px) up.
+// 4.8 below the baseline. `sub` is a fifth of the size and 1px (4.2px at 16px) down,
+// `super` a third and 1px (6.33px) up.
 
 mod vertical_align {
     use super::*;
@@ -7465,29 +7467,32 @@ mod vertical_align {
         assert_eq!(ComputedStyle::default().vertical_align, VA::Baseline);
     }
 
+    /// How far `super` goes up in a 16px parent.
+    const SUPER: f32 = 16.0 / 3.0 + 1.0;
+
     #[test]
     fn sub_lowers_and_grows_the_line_below() {
         let (h, above, off) = measure(span(VA::Sub));
-        assert!(approx(off, 3.2), "{off}");
+        assert!(approx(off, 4.2), "{off}");
         assert!(approx(above, 14.4));
-        assert!(approx(h, 14.4 + 4.8 + 3.2), "{h}");
+        assert!(approx(h, 14.4 + 4.8 + 4.2), "{h}");
     }
 
     #[test]
     fn super_raises_and_grows_the_line_above() {
         let (h, above, off) = measure(span(VA::Super));
-        assert!(approx(off, -5.44), "{off}");
-        assert!(approx(above, 14.4 + 5.44), "{above}");
-        assert!(approx(h, 14.4 + 5.44 + 4.8), "{h}");
+        assert!(approx(off, -SUPER), "{off}");
+        assert!(approx(above, 14.4 + SUPER), "{above}");
+        assert!(approx(h, 14.4 + SUPER + 4.8), "{h}");
     }
 
     #[test]
     fn sub_and_super_use_the_parents_font_size() {
-        // The span is 32px, the paragraph 16px: the offset is 0.34 * 16, not * 32.
+        // The span is 32px, the paragraph 16px: the offset is 16 / 3 + 1, not 32 / 3 + 1.
         let mut s = span(VA::Super);
         s.font_size = 32.0;
         let (_, _, off) = measure(s);
-        assert!(approx(off, -5.44), "{off}");
+        assert!(approx(off, -SUPER), "{off}");
     }
 
     #[test]
@@ -7617,11 +7622,11 @@ mod vertical_align {
             .iter()
             .map(|f| f.origin.y - l.baseline)
             .collect();
-        // Outer: 0.34 * 16 up. Inner: its parent is 32px, so 0.2 * 32 down from the outer.
+        // Outer: 16 / 3 + 1 up. Inner: its parent is 32px, so 32 / 5 + 1 down from the outer.
         assert!(approx(ys[0], 0.0));
-        assert!(approx(ys[1], -5.44), "{ys:?}");
-        assert!(approx(ys[2], -5.44 + 6.4), "{ys:?}");
-        assert!(approx(ys[3], -5.44), "{ys:?}");
+        assert!(approx(ys[1], -SUPER), "{ys:?}");
+        assert!(approx(ys[2], -SUPER + 7.4), "{ys:?}");
+        assert!(approx(ys[3], -SUPER), "{ys:?}");
     }
 
     #[test]
@@ -7655,7 +7660,7 @@ mod vertical_align {
         let pb = get(&t, p);
         assert_eq!(pb.lines.len(), 2);
         for l in &pb.lines {
-            assert!(approx(l.fragments[0].origin.y - l.baseline, -5.44));
+            assert!(approx(l.fragments[0].origin.y - l.baseline, -SUPER));
         }
     }
 
@@ -7670,7 +7675,7 @@ mod vertical_align {
         let t = d.layout();
         let l = &get(&t, p).lines[0];
         // Only the outer element shifts: the inner one is `baseline` relative to it.
-        assert!(approx(l.fragments[0].origin.y - l.baseline, -5.44));
+        assert!(approx(l.fragments[0].origin.y - l.baseline, -SUPER));
     }
 
     fn ibox(va: VA, f: impl FnOnce(&mut ComputedStyle)) -> (LayoutTree, NodeId, NodeId) {
@@ -8005,8 +8010,8 @@ mod baseline_alignment {
         let mut s = span_style(AB::TextTop, DB::Auto, 8.0);
         s.vertical_align = VA::Super;
         let (_, _, off) = measure(block(), s);
-        // -6.4 raised by text-top, then 0.34em of the 16px parent = 5.44 raised more.
-        assert!(approx(off, -11.84), "{off}");
+        // -6.4 raised by text-top, then 16 / 3 + 1 raised more.
+        assert!(approx(off, -6.4 - (16.0 / 3.0 + 1.0)), "{off}");
         // A line-relative `top` / `bottom` still aligns with the line box.
         let mut s = span_style(AB::TextTop, DB::Auto, 8.0);
         s.vertical_align = VA::Bottom;
@@ -8682,7 +8687,7 @@ mod absolute {
     }
 
     #[test]
-    fn inline_block_contains_its_out_of_flow_children() {
+    fn a_positioned_inline_block_contains_its_out_of_flow_children() {
         let mut d = Doc::new();
         let (_, body) = d.html_body();
         let p = d.el(body, "div", block());
@@ -8691,6 +8696,7 @@ mod absolute {
             "span",
             ComputedStyle {
                 display: Display::InlineBlock,
+                position: Position::Relative,
                 width: px(50.0),
                 height: px(20.0),
                 ..ComputedStyle::default()

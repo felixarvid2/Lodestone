@@ -155,12 +155,23 @@ fn contain_intrinsic_text(c: crate::ContainIntrinsic) -> String {
     if c.auto { format!("auto {len}") } else { len }
 }
 
+/// Six significant digits, which is what an `f32` can carry: `19.2` and not `19.200001`.
+fn significant(v: f32) -> String {
+    let v = f64::from(v);
+    if !v.is_finite() || v == 0.0 {
+        return "0".into();
+    }
+    let before = v.abs().log10().floor() as i32 + 1;
+    let scale = 10f64.powi((6 - before).clamp(0, 6));
+    number((v * scale).round() / scale)
+}
+
 fn px(v: f32) -> String {
-    format!("{}px", number(f64::from(v)))
+    format!("{}px", significant(v))
 }
 
 fn percent(v: f32) -> String {
-    format!("{}%", number(f64::from(v)))
+    format!("{}%", significant(v))
 }
 
 /// `rgb(r, g, b)` or `rgba(r, g, b, a)`.
@@ -626,6 +637,9 @@ fn align_items(a: AlignItems) -> &'static str {
         AlignItems::Center => "center",
         AlignItems::Baseline => "baseline",
         AlignItems::LastBaseline => "last baseline",
+        AlignItems::SafeCenter => "safe center",
+        AlignItems::SafeEnd => "safe end",
+        AlignItems::SafeFlexEnd => "safe flex-end",
         AlignItems::Start => "start",
         AlignItems::End => "end",
         AlignItems::FlowStart => "flow-start",
@@ -687,7 +701,7 @@ fn blend(b: BlendMode) -> &'static str {
 
 /// A CSS string or identifier list item: a name with anything but letters, digits, `-` and `_`
 /// is quoted.
-fn family_name(n: &str) -> String {
+pub(crate) fn family_name(n: &str) -> String {
     if !n.is_empty()
         && n.chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
@@ -700,6 +714,9 @@ fn family_name(n: &str) -> String {
 }
 
 fn font_family(s: &ComputedStyle) -> String {
+    if let Some(list) = &s.font_family_list {
+        return list.to_string();
+    }
     let mut out: Vec<String> = s.font_family_names.iter().map(|n| family_name(n)).collect();
     out.push(
         match s.font_family {
@@ -1095,6 +1112,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             AlignContent::SpaceBetween => "space-between",
             AlignContent::SpaceAround => "space-around",
             AlignContent::SpaceEvenly => "space-evenly",
+            AlignContent::SafeCenter => "safe center",
+            AlignContent::SafeEnd => "safe end",
+            AlignContent::SafeFlexEnd => "safe flex-end",
             AlignContent::Start => "start",
             AlignContent::End => "end",
         }
@@ -1686,6 +1706,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             JustifyContent::SpaceBetween => "space-between",
             JustifyContent::SpaceAround => "space-around",
             JustifyContent::SpaceEvenly => "space-evenly",
+            JustifyContent::SafeCenter => "safe center",
+            JustifyContent::SafeEnd => "safe end",
+            JustifyContent::SafeFlexEnd => "safe flex-end",
             JustifyContent::Start => "start",
             JustifyContent::End => "end",
             JustifyContent::Left => "left",

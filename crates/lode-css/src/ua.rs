@@ -2,7 +2,7 @@
 //!
 //! `dialog` is the non-modal one: `showModal`, the top layer and `::backdrop` need script and are not modelled.
 //!
-//! Limitations: `details` / `summary` rendering is partly in box generation (closed details); links use `a[href]` rather than `:any-link` (same match, no `:visited`); `sub`/`sup`
+//! Limitations: `details` / `summary` rendering is partly in box generation (closed details); links use `a[href]` rather than `:any-link` (same match, no `:visited`);
 //! presentational attributes are mapped in `cascade.rs` and `legacy_html.rs`; `big`/`small` use `larger`/`smaller` (x1.2).
 //!
 //! MathML gets `math-style: compact` and `math-depth: 0` on `math`, `font-size: math` on its
@@ -14,7 +14,7 @@
 //! math-auto`, `font-family: math` and the OpenType MATH table are not modelled.
 
 pub(crate) const UA_CSS: &str = r#"
-head, script, style, title, meta, link, base, template, noscript, [hidden]:not([hidden="until-found" i]) { display: none }
+head, script, style, title, meta, link, base, template, noscript, datalist, audio:not([controls]), [hidden]:not([hidden="until-found" i]) { display: none }
 [hidden="until-found" i] { content-visibility: hidden }
 /* With scripting on the content is raw text and never gets a box, whatever the page's styles
    say. */
@@ -22,7 +22,7 @@ head, script, style, title, meta, link, base, template, noscript, [hidden]:not([
 
 html, body, address, article, aside, blockquote, center, details, dialog, dd, dl, dt, div,
 figure, figcaption, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, main, menu, nav,
-ol, p, pre, section, summary, ul, legend, fieldset { display: block }
+ol, p, pre, section, summary, ul, legend, fieldset, dir, listing, plaintext, search, xmp { display: block }
 
 li { display: list-item }
 
@@ -58,16 +58,16 @@ q::after { content: close-quote }
 
 body { margin: 8px }
 
-p, dl, figure, ul, ol, pre { margin-top: 1em; margin-bottom: 1em }
-blockquote { margin: 1em 40px }
+p, dl, ul, ol, menu, dir, pre, listing, plaintext, xmp { margin-top: 1em; margin-bottom: 1em }
+blockquote, figure { margin: 1em 40px }
 dd { margin-left: 40px }
-ul, ol { padding-inline-start: 40px }
-ul ul, ul ol, ol ul, ol ol { margin-top: 0; margin-bottom: 0 }
+ul, ol, menu, dir { padding-inline-start: 40px }
+:is(ul, ol, menu, dir) :is(ul, ol, menu, dir) { margin-top: 0; margin-bottom: 0 }
 
-ul { list-style-type: disc }
+ul, menu, dir { list-style-type: disc }
 ol { list-style-type: decimal }
-ul ul, ol ul { list-style-type: circle }
-ul ul ul, ul ol ul, ol ul ul, ol ol ul { list-style-type: square }
+:is(ul, ol, menu, dir) :is(ul, menu, dir) { list-style-type: circle }
+:is(ul, ol, menu, dir) :is(ul, ol, menu, dir) :is(ul, menu, dir) { list-style-type: square }
 
 h1 { font-size: 2em; margin-top: 0.67em; margin-bottom: 0.67em }
 h2 { font-size: 1.5em; margin-top: 0.83em; margin-bottom: 0.83em }
@@ -78,7 +78,10 @@ h6 { font-size: 0.67em; margin-top: 2.33em; margin-bottom: 2.33em }
 h1, h2, h3, h4, h5, h6 { font-weight: bold }
 
 b, strong { font-weight: bolder }
-i, em, cite, var, dfn { font-style: italic }
+i, em, cite, var, dfn, address { font-style: italic }
+mark { background-color: yellow; color: black }
+sub { vertical-align: sub; font-size: smaller }
+sup { vertical-align: super; font-size: smaller }
 a[href] { color: #0000EE; text-decoration: underline; cursor: pointer }
 /* `auto` paints the focus ring: two pixels in the UA focus colour, whatever the width and
    colour; the width and colour here keep the run after an author rule that only replaces the
@@ -87,8 +90,12 @@ a[href] { color: #0000EE; text-decoration: underline; cursor: pointer }
 u, ins { text-decoration: underline }
 s, strike, del { text-decoration: line-through }
 
-pre, code, kbd, samp, tt { font-family: monospace }
-pre { white-space: pre }
+pre, code, kbd, samp, tt, listing, plaintext, xmp { font-family: monospace }
+pre, listing, plaintext, xmp { white-space: pre }
+nobr { white-space: nowrap }
+marquee { display: inline-block; overflow: hidden; white-space: nowrap }
+label { cursor: default }
+video { object-fit: contain }
 
 hr { color: gray; border: 1px inset; margin: 0.5em auto; overflow: hidden }
 center { text-align: -webkit-center }
@@ -100,12 +107,17 @@ big { font-size: larger }
 bdo, bdo[dir] { unicode-bidi: isolate-override }
 small { font-size: smaller }
 
+/* `fieldset` and `legend` (HTML §15.3.13). */
+fieldset { margin-inline: 2px; padding-block: 0.35em 0.625em; padding-inline: 0.75em;
+  border: 2px groove light-dark(#efefef, #444); min-inline-size: min-content }
+legend { padding-inline: 2px }
+
 /* Form controls (HTML §15.5). `<input>`, `<textarea>`, `<select>` and `<button>` are inline-block
    boxes that do not inherit the font; their size comes from `size` / `cols` / `rows` (see the
    presentational hints) and from their content. */
 input, textarea, select, button {
   display: inline-block; box-sizing: content-box; margin: 0em; appearance: auto;
-  font: 13.333px sans-serif; color: light-dark(#000, #fff); text-align: start; text-indent: 0;
+  font: 13.3333px sans-serif; color: light-dark(#000, #fff); text-align: start; text-indent: 0;
   text-transform: none; letter-spacing: normal; word-spacing: normal; text-shadow: none;
   cursor: text
 }

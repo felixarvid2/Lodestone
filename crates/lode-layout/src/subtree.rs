@@ -838,8 +838,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         match flow {
             Flow::Normal => h.word(1),
             Flow::Root => h.word(2),
-            Flow::Atomic { width } => {
-                h.word(3);
+            Flow::Atomic { width, claims } => {
+                h.word(if claims { 9 } else { 3 });
                 h.float(width);
             }
             Flow::Flex { width, height } => {
