@@ -21,6 +21,8 @@ const MAX_TYPED: usize = 10_000;
 /// Bytes of page text in one answer.
 const PART: usize = 20_000;
 const SETTLE: Duration = Duration::from_secs(8);
+/// How long a control may move or stay covered before it is clicked or given up.
+const REST: Duration = Duration::from_millis(1500);
 const INSTRUCTIONS: &str = "\
 A web browser window that you use the way a person does. Open an address or search, call \
 read_page to get the visible text and the numbered controls, then click or type. Numbers are \
@@ -613,16 +615,31 @@ impl Server<'_> {
     fn target(&mut self, args: &Args, must: bool) -> Result<bool, String> {
         let (x, y) = match (args.count("control")?, args.num("x")?, args.num("y")?) {
             (Some(n), None, None) => {
-                let known = self.page.as_ref().map_or(0, |p| p.controls.len());
-                if n >= known {
+                let controls = self.page.as_ref().map_or(&[][..], |p| &p.controls);
+                let Some(control) = controls.get(n) else {
+                    let known = controls.len();
                     return Err(format!("no control {n}: the last read_page has {known}"));
-                }
-                let Answer::Point(point) = self.hands.ask(Question::Reveal(n as u16))? else {
-                    return Err("unexpected answer".into());
                 };
-                point.ok_or_else(|| {
-                    format!("control {n} is gone or behind something else, read the page again")
-                })?
+                let mut before = control.point;
+                // To scroll there can move it again: a header that shrinks, content that loads.
+                // A person clicks where it comes to rest.
+                let end = Instant::now() + REST;
+                loop {
+                    let Answer::Point(point) = self.hands.ask(Question::Reveal(n as u16))? else {
+                        return Err("unexpected answer".into());
+                    };
+                    let late = Instant::now() >= end;
+                    if let Some(point) = point.filter(|_| point == before || late) {
+                        break point;
+                    }
+                    if late {
+                        return Err(format!(
+                            "control {n} is gone or behind something else, read the page again"
+                        ));
+                    }
+                    before = point;
+                    std::thread::sleep(Duration::from_millis(60));
+                }
             }
             (None, Some(x), Some(y)) => (x, y),
             (None, None, None) if !must => return Ok(false),

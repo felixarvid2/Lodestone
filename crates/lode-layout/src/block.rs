@@ -61,7 +61,7 @@
 //! cells are laid out as [`Flow::Cell`] boxes by the table algorithm.
 
 use lode_css::{
-    AlignItems, AnchorScope, BoxSizing, Clear, ComputedStyle, Direction, Display, Float,
+    AlignItems, AnchorScope, BlockSide, BoxSizing, Clear, ComputedStyle, Direction, Display, Float,
     LengthPercentage, LengthPercentageAuto, Overflow, Position, PositionArea, PositionAreaAxis,
     SharedStyle, SizeKeyword, StyledDocument, WritingMode,
 };
@@ -2472,7 +2472,21 @@ fn horizontal(
             solved = solve_width(cbw, edges, Some(min), ml, mr, cb.rtl);
         }
     }
-    let (width, ml, mr) = solved;
+    let (width, mut l, mut r) = solved;
+    // `<center>` and `align` place a narrower child that has no auto margin. The free space is
+    // in the margin that gave way.
+    if let (Some(side), Some(ml), Some(mr)) = (style.parent_align, ml, mr) {
+        let free = (l - ml).max(r - mr);
+        if free > 0.0 {
+            let before = match side {
+                BlockSide::Left => 0.0,
+                BlockSide::Center => free / 2.0,
+                BlockSide::Right => free,
+            };
+            (l, r) = (finite(ml + before), finite(mr + free - before));
+        }
+    }
+    let (ml, mr) = (l, r);
     Horizontal {
         content_x: finite(cb.x + ml + bl + pl),
         width,
@@ -2610,8 +2624,8 @@ fn may_have_line(b: &BoxNode) -> bool {
 
 /// Whether `child` is laid out as a float: a block-level block, flex or grid container with
 /// `float` other than `none` (a flex or grid container floats with its shrink-to-fit width,
-/// CSS 2.1 §10.3.5). A flex container's items and tables do not float (CSS 2.1 §9.5, documented
-/// deviation).
+/// CSS 2.1 §10.3.5, a table with the width of [`BlockLayout::table_width`]). A flex container's
+/// items do not float (CSS 2.1 §9.5).
 fn is_float(child: &BoxNode) -> bool {
     child.style.float != Float::None
         && matches!(
@@ -2624,6 +2638,7 @@ fn is_float(child: &BoxNode) -> bool {
                 | Display::Grid
                 | Display::GridLanes
                 | Display::RunIn
+                | Display::Table
         )
 }
 
@@ -3894,7 +3909,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// untouched.
     #[inline(never)]
     fn layout_float<'b>(&self, child: &'b BoxNode, cb: ContainingBlock, y: f32) -> BlockResult<'b> {
-        let width = float_width(self, child, cb.width, cb.height);
+        let width = match self.child_flow(child, cb) {
+            Flow::Table { width } => width,
+            _ => float_width(self, child, cb.width, cb.height),
+        };
         let mut r = self.layout_block(
             child,
             cb,

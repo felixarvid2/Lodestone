@@ -3172,6 +3172,7 @@ fn compute_element_into(
         },
         Act::Value(_) => parent.text_align,
     };
+    s.parent_align = parent.text_align.block_side();
     s.text_align_last = match act(cascaded, Prop::TextAlignLast) {
         Act::Inherit => parent.text_align_last,
         Act::Initial => ComputedStyle::default().text_align_last,
@@ -4979,8 +4980,8 @@ fn is_block_container(d: Display) -> bool {
 /// is the padding of the `td`/`th` cells whose nearest `table` ancestor it is (read by walking up
 /// from the cell), and `width`/`height` of `table`, `td` and `th` (and `width` of `col`) are
 /// dimensions like those of `<img>`. `cellspacing` and `cellpadding` are non-negative integers
-/// (leading digits, at most [`MAX_TABLE_ATTR`] px). Not mapped: `border`, `align`, `valign`,
-/// `bgcolor`, `hspace`/`vspace`, `rules`/`frame`.
+/// (leading digits, at most [`MAX_TABLE_ATTR`] px). `bgcolor`, `align` and the like are in
+/// [`crate::legacy_html`].
 ///
 /// Returned as the CSS text of the declarations (parsed by [`presentational_hints`]): style
 /// sharing compares it byte for byte.
@@ -5016,10 +5017,11 @@ fn presentational_hint_css(
                 }
             }
         }
-        "table" | "td" | "th" | "col" if html => {
+        "table" | "tr" | "td" | "th" | "col" | "colgroup" if html => {
             let name = data.name.as_str();
             let dims: &[&str] = match name {
-                "col" => &["width"],
+                "col" | "colgroup" => &["width"],
+                "tr" => &["height"],
                 _ => &["width", "height"],
             };
             for dim in dims {
@@ -5031,7 +5033,7 @@ fn presentational_hint_css(
                 if let Some(n) = data.attr("cellspacing").and_then(table_length) {
                     css.push_str(&format!("border-spacing:{n}px;"));
                 }
-            } else if name != "col"
+            } else if matches!(name, "td" | "th")
                 && let Some(n) = cell_padding(doc, el)
             {
                 css.push_str(&format!("padding:{n}px;"));
@@ -5073,6 +5075,9 @@ fn presentational_hint_css(
         }
         _ => {}
     }
+    if html {
+        crate::legacy_html::hints(doc, el, data, &mut css);
+    }
     css
 }
 
@@ -5089,7 +5094,7 @@ pub const MAX_TABLE_ATTR: u32 = 10_000;
 
 /// A `cellspacing` / `cellpadding` value: leading ASCII digits (a non-negative integer), clamped
 /// to [`MAX_TABLE_ATTR`]; `None` when it does not start with a digit.
-fn table_length(v: &str) -> Option<u32> {
+pub(crate) fn table_length(v: &str) -> Option<u32> {
     let digits: String = v
         .trim_matches(|c: char| c.is_ascii_whitespace())
         .chars()
@@ -5099,19 +5104,10 @@ fn table_length(v: &str) -> Option<u32> {
     digits.parse::<u32>().ok().map(|n| n.min(MAX_TABLE_ATTR))
 }
 
-/// The `cellpadding` of the nearest `table` ancestor of the cell `el`, if it has a valid one.
+/// The `cellpadding` of the table of the cell `el`, if it has a valid one.
 fn cell_padding(doc: &lode_dom::Document, el: lode_dom::NodeId) -> Option<u32> {
-    let mut at = doc.node(el).parent();
-    while let Some(id) = at {
-        if let Some(t) = doc.element(id)
-            && t.name == "table"
-            && t.namespace == lode_dom::Namespace::Html
-        {
-            return t.attr("cellpadding").and_then(table_length);
-        }
-        at = doc.node(id).parent();
-    }
-    None
+    let table = crate::legacy_html::table_of(doc, el)?;
+    table.attr("cellpadding").and_then(table_length)
 }
 
 /// The largest `size` / `cols` of a form control that is used (larger ones are clamped).
@@ -5138,7 +5134,7 @@ fn control_count(v: Option<&str>, default: u32, max: u32) -> u32 {
 /// HTML §2.4.4.4 "rules for parsing dimension values", reduced to the common forms: `12`,
 /// `12.5`, `12px`-less numbers and `50%`. Returns the CSS length text, `None` when invalid or
 /// not positive.
-fn html_dimension(value: &str) -> Option<String> {
+pub(crate) fn html_dimension(value: &str) -> Option<String> {
     let v = value.trim_matches(|c: char| c.is_ascii_whitespace());
     let end = v
         .find(|c: char| !(c.is_ascii_digit() || c == '.'))
@@ -6419,6 +6415,10 @@ impl<'a, 'o> Pass<'a, 'o> {
                     false,
                     inside_svg,
                 );
+                // As in other browsers, what places the table does not place what is in it.
+                if data.name == "table" && style.text_align.block_side().is_some() {
+                    style.text_align = TextAlign::Start;
+                }
                 style.transition_variables(
                     important.base.as_ref().unwrap_or(&vars),
                     registry,

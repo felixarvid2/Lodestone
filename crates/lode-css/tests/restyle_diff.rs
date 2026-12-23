@@ -1349,6 +1349,22 @@ fn the_answer_of_a_has_is_not_kept_while_nobody_asks() {
 
 /// Changes of one element recompute what a selector can reach from them, not all that is below.
 #[test]
+fn siblings_at_the_top_of_a_template_follow_each_other() {
+    // Their parent is the contents of the template, which is no element.
+    let html = "<template><p id=a></p><p id=b><i id=x></i></p><p id=c><i></i></p></template>";
+    stepwise(
+        html,
+        ".on + p { color: red } :nth-child(odd of :has(i)) { top: 5px }",
+        &[
+            ("a", "class", Some("on")),
+            ("a", "class", None),
+            ("x", "move to", None),
+            ("a", "move to", None),
+        ],
+    );
+}
+
+#[test]
 fn a_change_recomputes_only_what_selectors_can_reach_from_it() {
     let mut doc = Document::new();
     let mut rng = Rng(78);

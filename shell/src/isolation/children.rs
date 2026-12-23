@@ -2,6 +2,7 @@
 //! the parent renderer. The latter gets neither pixels nor response bytes.
 use super::{Settings, Site, Source, invalid, network};
 use lode_ipc::{Input, Message, Size, Surface};
+use lode_net::AddressSpace;
 use lodestone::{Frame, Url};
 use std::io;
 use std::sync::{
@@ -22,6 +23,8 @@ pub(super) struct Children {
     // Attempts are charged to the entire tree even after a process exits.
     starts: Arc<AtomicUsize>,
     ancestors: Vec<String>,
+    /// The addresses the frames may be loaded from, besides what the owner's own URL says.
+    pub(super) within: Option<AddressSpace>,
 }
 // Do not redirect typing to another origin when a focused surface
 // disappears, fails, or becomes fully covered. Require a fresh click or Tab.
@@ -62,9 +65,10 @@ impl Child {
         settings: &Settings,
         surface: &Surface,
         target: &Url,
-        ancestors: &[String],
+        (ancestors, reach): (&[String], AddressSpace),
     ) -> io::Result<Site> {
-        let source = Source::remote(target.clone(), settings.network)?;
+        let mut source = Source::remote(target.clone(), settings.network)?;
+        source.within = Some(reach);
         let mut site = Site::start(&source, settings, false)?;
         // Give the child only the embedding origin. The original path,
         // query, DOM and any parent capabilities stay in the top renderer.
@@ -274,7 +278,9 @@ impl Children {
                     continue;
                 }
                 self.starts.fetch_add(1, Ordering::Relaxed);
-                let site = Child::open(owner, settings, &s, &target, &self.ancestors)
+                let reach = network::reach(owner, self.within);
+                let above = (&self.ancestors[..], reach);
+                let site = Child::open(owner, settings, &s, &target, above)
                     .inspect_err(|e| {
                         if settings.events {
                             eprintln!("iframe {} unavailable: {}", s.id, e);
@@ -289,6 +295,7 @@ impl Children {
                     stride: 0,
                     rows: 0,
                     children: Children {
+                        within: Some(reach),
                         starts: Arc::clone(&self.starts),
                         ancestors: self
                             .ancestors

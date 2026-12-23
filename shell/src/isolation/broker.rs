@@ -21,15 +21,12 @@ pub(super) struct Source {
     pub(super) local: Option<Vec<u8>>,
     /// A link on another site led here: `SameSite=Strict` cookies stay at home.
     pub(super) foreign: bool,
-    /// Another origin's redirect led here: the addresses the page may be loaded from.
+    /// Another origin's redirect or frame led here: the addresses the page may be loaded from.
     pub(super) within: Option<AddressSpace>,
 }
 impl Source {
-    /// What a redirect of this page reaches. It needs no click, so a public page must not send
-    /// the tab to a router or a service on this machine.
     fn reach(&self) -> AddressSpace {
-        let own = AddressSpace::of_page(&self.url);
-        self.within.map_or(own, |w| w.min(own))
+        network::reach(&self.url, self.within)
     }
     pub(super) fn remote(url: Url, allow: bool) -> io::Result<Self> {
         if !allow {
@@ -672,6 +669,7 @@ impl Session {
     /// `candidate`: the click that led here can still end in a download.
     fn open(&mut self, candidate: Option<Candidate>) -> io::Result<()> {
         self.stop();
+        self.children.within = self.source.within;
         let mut site = Site::start(&self.source, &self.settings, true)?;
         site.candidate = candidate;
         let Settings {

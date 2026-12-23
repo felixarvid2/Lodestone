@@ -99,6 +99,24 @@ struct Snapshot<'a> {
     scroll_y: f32,
 }
 
+/// `[x, y, width, height]` of the border box of `node` in viewport px, `None` when it has no
+/// box. `layout` has its containers scrolled, `boxes` is its index.
+pub(crate) fn viewport_box(
+    (doc, styles): (&Document, &StyledDocument),
+    (layout, boxes): (&LayoutTree, &Boxes),
+    scroll_y: f32,
+    node: NodeId,
+) -> Option<[f64; 4]> {
+    let snapshot = Snapshot {
+        doc,
+        styles,
+        layout,
+        boxes,
+        scroll_y,
+    };
+    snapshot.bounds(node, true)
+}
+
 /// Where a box is, as the walks below see it.
 struct Found<'a> {
     b: &'a LayoutBox,

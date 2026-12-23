@@ -56,8 +56,17 @@
 //! side, pixel and encoded-size limits of [`lode_image::ImageLimits`] (`MAX_IMAGE_BYTES`
 //! encoded). The results live in a per-page resource map keyed by URL (fragment removed); a
 //! failure is remembered too. Every `<img>` with a `src` is loaded, also one that styles hide
-//! (`display: none`) or that says `loading="lazy"` (no lazy loading: there is no
-//! scrolling-driven fetch to defer to).
+//! (`display: none`), except those with `loading="lazy"`.
+//!
+//! # Lazy images
+//! In a document with scripting, an `http(s)` image with `loading="lazy"` is *put off*: nothing
+//! is requested until a box of it is within [`LAZY_MARGIN`] of the viewport
+//! ([`PageImages::load_near`], asked after a layout or a scroll). Until then it is laid out as a
+//! pending image, `complete` is false and it has no event. The box is taken where scroll
+//! containers put it but is not clipped by them, so the next slides of a carousel load. An
+//! image that is not in the document, or has no box, stays put off. Fetches that only lazy
+//! images want never hold back `load` ([`PageImages::pending_load`]). Without scripting the
+//! attribute does nothing, so that it cannot tell a site how far a reader scrolled.
 //!
 //! # Responsive images
 //! Which URL an `<img>` loads is decided by [`crate::responsive::select_with_environment`] (`srcset`, `sizes`,
@@ -140,6 +149,9 @@ pub(crate) struct ImageNet {
     /// `None`: the origin of the document URL.
     pub(crate) origin: Option<Origin>,
 }
+
+/// How far from the viewport, in CSS px, a lazy image starts loading.
+const LAZY_MARGIN: f64 = 1250.0;
 
 /// A worker's answer for one image URL.
 pub(crate) struct ImageResult {
@@ -237,6 +249,10 @@ pub(crate) struct PageImages {
     /// Non-owning ids. The wrapper, not the loader, keeps the node alive.
     detached: Vec<NodeId>,
     invalid: HashSet<NodeId>,
+    /// Lazy images that are not requested yet, with the Referrer Policy for when they are.
+    put_off: HashMap<NodeId, ReferrerPolicy>,
+    /// The resources only lazy images have asked for so far.
+    lazy: HashSet<Key>,
     /// What responsive source selection looks at: the viewport in CSS px and the device pixel
     /// ratio.
     viewport: lode_css::Viewport,
@@ -355,6 +371,8 @@ pub(crate) fn load_with_policy(
         reported: HashSet::new(),
         detached: Vec::new(),
         invalid: HashSet::new(),
+        put_off: HashMap::new(),
+        lazy: HashSet::new(),
         viewport,
         environment,
         backgrounds: lode_paint::BackgroundImages::default(),
@@ -572,12 +590,32 @@ impl PageImages {
             if !is_detached && network && !self.exclusive.is_empty() {
                 self.exclusive.remove(&(choice.url.clone(), choice.cors));
             }
-            if self.node_choice.get(&id) != Some(&choice) {
+            let lazy = network
+                && self.environment.scripting
+                && el
+                    .attr("loading")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("lazy"));
+            let key = (choice.url.clone(), choice.cors);
+            if !lazy {
+                self.lazy.remove(&key);
+            }
+            if self.node_choice.get(&id) != Some(&choice)
+                || (!lazy && self.put_off.contains_key(&id))
+            {
                 let private = (is_detached && network)
-                    .then(|| (choice.url.clone(), choice.cors))
+                    .then(|| key.clone())
                     .filter(|key| !self.loading.contains(key));
-                let key = (choice.url.clone(), choice.cors);
                 self.refused_nodes.remove(&id);
+                self.put_off.remove(&id);
+                let policy = crate::referrer::element_policy(el, self.referrer_policy);
+                if lazy && !self.loading.contains(&key) && !self.resources.contains_key(&key) {
+                    self.put_off.insert(id, policy);
+                    self.by_node
+                        .entry(id)
+                        .or_insert_with(lode_layout::ImageEntry::pending);
+                    live.insert(id, choice);
+                    continue;
+                }
                 // Joining a fetch already in flight is a new use too: the policy in force now
                 // decides, not the one the fetch was started under.
                 if self.loading.contains(&key) && !self.reuse_allowed(&key) {
@@ -586,25 +624,7 @@ impl PageImages {
                     live.insert(id, choice);
                     continue;
                 }
-                match self.image_of(
-                    &choice.url,
-                    choice.cors,
-                    crate::referrer::element_policy(el, self.referrer_policy),
-                ) {
-                    Some(image) => {
-                        self.by_node
-                            .insert(id, lode_layout::ImageEntry::loaded(image, choice.density));
-                    }
-                    None if self.loading.contains(&(choice.url.clone(), choice.cors)) => {
-                        // Still the old image (if any) until the new one arrives.
-                        self.by_node
-                            .entry(id)
-                            .or_insert_with(lode_layout::ImageEntry::pending);
-                    }
-                    None => {
-                        self.by_node.remove(&id);
-                    }
-                }
+                self.show(id, &choice, policy);
                 if let Some(key) = private
                     && self.loading.contains(&key)
                 {
@@ -657,6 +677,7 @@ impl PageImages {
         });
         self.invalid = invalid;
         self.refused_nodes.retain(|n| live.contains_key(n));
+        self.put_off.retain(|n, _| live.contains_key(n));
         // Posters never cause a request. Only reuse a decoded resource under the same
         // URL and CORS mode, without adding the video to script-visible image choices. A new
         // poster is a new use (see `reuse_allowed`); one already shown keeps its image.
@@ -684,6 +705,67 @@ impl PageImages {
         self.refresh_counts();
     }
 
+    /// Gives an `<img>` the image of its choice: now, or once the fetch this starts is done.
+    fn show(&mut self, id: NodeId, choice: &Choice, policy: ReferrerPolicy) {
+        match self.image_of(&choice.url, choice.cors, policy) {
+            Some(image) => {
+                self.by_node
+                    .insert(id, lode_layout::ImageEntry::loaded(image, choice.density));
+            }
+            None if self.loading.contains(&(choice.url.clone(), choice.cors)) => {
+                // Still the old image (if any) until the new one arrives.
+                self.by_node
+                    .entry(id)
+                    .or_insert_with(lode_layout::ImageEntry::pending);
+            }
+            None => {
+                self.by_node.remove(&id);
+            }
+        }
+    }
+
+    /// Whether lazy images wait to come near the viewport.
+    pub(crate) fn any_put_off(&self) -> bool {
+        !self.put_off.is_empty()
+    }
+
+    /// Starts the lazy images that are near the viewport. `rect` gives the border box
+    /// `[x, y, width, height]` of an element in viewport px, `None` when it has no box. Returns
+    /// whether an image is there or has failed already: the document must be laid out again.
+    pub(crate) fn load_near(
+        &mut self,
+        (width, height): (f32, f32),
+        rect: impl Fn(NodeId) -> Option<[f64; 4]>,
+    ) -> bool {
+        let reach = |start: f64, length: f64, side: f32| {
+            start <= f64::from(side) + LAZY_MARGIN && start + length >= -LAZY_MARGIN
+        };
+        let mut near: Vec<NodeId> = self
+            .put_off
+            .keys()
+            .copied()
+            .filter(|&n| {
+                rect(n).is_some_and(|[x, y, w, h]| reach(x, w, width) && reach(y, h, height))
+            })
+            .collect();
+        near.sort_unstable();
+        let mut settled = false;
+        for id in near {
+            let (Some(policy), Some(choice)) =
+                (self.put_off.remove(&id), self.node_choice.get(&id).cloned())
+            else {
+                continue;
+            };
+            let key = (choice.url.clone(), choice.cors);
+            if !self.loading.contains(&key) && !self.resources.contains_key(&key) {
+                self.lazy.insert(key.clone());
+            }
+            self.show(id, &choice, policy);
+            settled |= !self.loading.contains(&key);
+        }
+        settled
+    }
+
     pub(crate) fn script_status(&self, id: NodeId) -> Option<(String, u32, u32, bool)> {
         if self.invalid.contains(&id) {
             return Some((String::new(), 0, 0, true));
@@ -709,13 +791,13 @@ impl PageImages {
             c.url.to_string(),
             size.0,
             size.1,
-            !self.loading.contains(&key),
+            !self.loading.contains(&key) && !self.put_off.contains_key(&id),
         ))
     }
 
     /// Drain at most one batch, after a load or failure has reached the image map.
     pub(crate) fn take_events(&mut self, doc: &Document) -> Vec<(NodeId, bool)> {
-        if self.reported.len() == self.node_choice.len() + self.invalid.len() {
+        if self.reported.len() + self.put_off.len() == self.node_choice.len() + self.invalid.len() {
             return Vec::new();
         }
         // Whether the image arrived (or failed), if there is something to say about it.
@@ -725,7 +807,7 @@ impl PageImages {
             }
             if let Some(c) = self.node_choice.get(n) {
                 let key = (c.url.clone(), c.cors);
-                (!self.loading.contains(&key))
+                (!self.loading.contains(&key) && !self.put_off.contains_key(n))
                     .then(|| self.by_node.get(n).is_some_and(|e| e.image.is_some()))
             } else {
                 self.invalid.contains(n).then_some(false)
@@ -768,6 +850,15 @@ impl PageImages {
     /// URLs whose fetch is queued or running.
     pub(crate) fn pending(&self) -> usize {
         self.loading.len()
+    }
+
+    /// Those of them that hold back the document's `load` event: not the ones only lazy images
+    /// use.
+    pub(crate) fn pending_load(&self) -> usize {
+        if self.lazy.is_empty() {
+            return self.loading.len();
+        }
+        self.loading.difference(&self.lazy).count()
     }
 
     /// The URLs the resource policy blocked since the last call.
@@ -906,6 +997,9 @@ impl PageImages {
         }
         self.resources.insert(key, image.clone());
         let same = |c: &Choice| c.url == url && c.cors == result.cors;
+        let choices = &self.node_choice;
+        self.put_off
+            .retain(|n, _| !choices.get(n).is_some_and(same));
         for (node, choice) in &self.node_choice {
             if same(choice) && !self.refused_nodes.contains(node) {
                 match &image {
@@ -1381,8 +1475,9 @@ pub(crate) fn load_backgrounds(images: &mut PageImages, tree: &lode_layout::Layo
 }
 
 /// Whether the mutations in `batch` can change the page's images: an overflowed log, a child
-/// list change with an image in it or in an image, or an attribute change of `src`, `srcset`, `sizes` (an `<img>`) or `media` and
-/// `type` (a `<source>`); the element is checked by the sync.
+/// list change with an image in it or in an image, or an attribute change of `src`, `srcset`,
+/// `sizes`, `loading` (an `<img>`) or `media` and `type` (a `<source>`); the element is checked by
+/// the sync.
 pub(crate) fn affects(doc: &Document, batch: &lode_dom::MutationBatch) -> bool {
     let of_image = |n: NodeId| {
         doc.element(n).is_some_and(|e| {
@@ -1410,7 +1505,7 @@ pub(crate) fn affects(doc: &Document, batch: &lode_dom::MutationBatch) -> bool {
             lode_dom::Mutation::Attribute { name, .. } => {
                 matches!(
                     name.as_str(),
-                    "src" | "srcset" | "sizes" | "media" | "type" | "crossorigin"
+                    "src" | "srcset" | "sizes" | "media" | "type" | "crossorigin" | "loading"
                 )
             }
             lode_dom::Mutation::Text { .. } => false,

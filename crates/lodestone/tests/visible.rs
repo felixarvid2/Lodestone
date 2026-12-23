@@ -241,6 +241,19 @@ fn frames_are_read_with_their_address_and_clicked_through() {
 }
 
 #[test]
+fn a_control_that_a_bar_would_cover_is_shown_in_the_middle() {
+    let mut v = view(
+        "<div style='position:fixed;left:0;right:0;bottom:0;height:80px;background:white'>We use
+         cookies</div><div style='height:900px'></div><a href='x'>Far</a><div style='height:900px'>",
+    );
+    let all = v.read_page(true);
+    let at = index(&all, "Far");
+    assert!(v.reveal_control(at));
+    let (_, y) = v.control_point(at).expect("not behind the bar");
+    assert!((130.0..170.0).contains(&y), "{y}");
+}
+
+#[test]
 fn zoom_and_navigation_keep_the_indices_honest() {
     let mut v = view("<a href=x style='position:absolute;left:100px;top:50px'>Go</a>");
     v.set_zoom(2.0);

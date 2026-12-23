@@ -5,7 +5,7 @@
 use super::super::network::{FOREIGN_TIMEOUT, OWN_TIMEOUT};
 use super::process;
 use lode_ipc::{MAX_WAITING, Message, Method, Socket, receive, send};
-use lode_net::{CookieJar, websocket::MESSAGE_COST};
+use lode_net::{AddressSpace, CookieJar, websocket::MESSAGE_COST};
 use lodestone::Url;
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
@@ -112,6 +112,8 @@ impl Drop for Service {
 
 struct Server {
     args: Vec<String>,
+    /// One more from the second start on.
+    again: Option<String>,
     /// Without an answer for this long, while something waits, it hangs.
     patience: Duration,
     service: Option<Service>,
@@ -123,6 +125,7 @@ impl Server {
     fn new(args: Vec<String>, timeout: Duration) -> Self {
         Self {
             args,
+            again: None,
             patience: timeout + SLACK,
             service: None,
             starts: 0,
@@ -227,9 +230,15 @@ impl Requests {
         let origin = root.origin().ascii_serialization();
         let foreign = ["--foreign-service", "--allow-network", &origin].map(str::to_owned);
         let (sender, replies) = mpsc::sync_channel(1);
+        let mut own = Server::new(own, OWN_TIMEOUT);
+        if AddressSpace::of_page(root) == AddressSpace::Public
+            && !own.args.iter().any(|a| a == "--public")
+        {
+            own.again = Some("--public".into());
+        }
         Self {
             executable,
-            own: Server::new(own, OWN_TIMEOUT),
+            own,
             foreign: Server::new(foreign.into(), FOREIGN_TIMEOUT),
             replies,
             sender,
@@ -430,6 +439,11 @@ impl Requests {
             return false;
         }
         server.starts += 1;
+        if server.starts > 1 {
+            // The one before it knew where the host was found. A name could be anywhere by now,
+            // so it counts as public.
+            server.args.extend(server.again.take());
+        }
         let start = (lane, server.starts);
         server.service = Service::spawn(&executable, &server.args, replies, start).ok();
         server.service.is_some()

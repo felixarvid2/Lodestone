@@ -132,6 +132,11 @@ the release (decided on 2026-12-21).
 Progress against the gates, newest first. Nothing here counts until the gate's pass rule is
 checked on the tested commit.
 
+- 2026-12-22, late night: gate 6, an independent review of the sandbox and the broker's IPC. Its
+  three findings are fixed: DNS rebinding through the page's own origin, frames of local addresses,
+  and a window that never named the page's host. The network services lost their right to programs,
+  local sockets and the user's files. A public suffix list and a limit on a renderer's threads are
+  open ([findings and outcomes](M6_SECURITY_REVIEW.md)).
 - 2026-12-22, late night: gate 2, workers. A classic worker runs same-origin network scripts as well
   as `blob:` ones, and has `fetch`, `XMLHttpRequest`, timers, streams, `importScripts` and transferred
   ports, all through its page ([the design](design/DEDICATED_WORKERS.md)). About 12 of the 50 sites

@@ -1,5 +1,8 @@
 //! Linux renderer lockdown. Call once at process entry, before receiving any
 //! document or starting any worker. Never continue on a seccomp failure.
+//!
+//! [`confine_service`] is the weaker one of the network services, which need sockets, the
+//! resolver's settings and the certificates of the system, and nothing else of the user's.
 #[derive(Debug, Clone, Copy)]
 pub struct Protection {
     pub landlock: bool,
@@ -9,7 +12,7 @@ pub struct Protection {
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-pub use linux::install;
+pub use linux::{confine_service, install};
 
 #[cfg(not(all(
     target_os = "linux",
@@ -19,13 +22,24 @@ pub fn install() -> Result<Protection, String> {
     Err("isolated rendering requires Linux x86-64 or AArch64".into())
 }
 
+#[cfg(not(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+)))]
+pub fn confine_service() -> Result<Protection, String> {
+    install()
+}
+
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod linux {
     use super::*;
-    use landlock::{ABI, Access, AccessFs, AccessNet, Ruleset, RulesetAttr, RulesetStatus};
+    use landlock::{
+        ABI, Access, AccessFs, AccessNet, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus,
+        Scope, path_beneath_rules,
+    };
     use rustix::process::{self, Resource, Rlimit};
     use seccompiler::{
         BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
@@ -145,6 +159,96 @@ mod linux {
         .map_err(error)?
         .try_into()
         .map_err(error)
+    }
+
+    /// What a network service reads: the resolver's settings and name service modules, and the
+    /// certificates. `/run` has what `/etc/resolv.conf` often links to.
+    const SERVICE_READS: [&str; 11] = [
+        "/etc",
+        "/usr",
+        "/lib",
+        "/lib64",
+        "/nix/store",
+        "/run/systemd/resolve",
+        "/run/resolvconf",
+        "/run/NetworkManager",
+        "/run/connman",
+        "/var/lib/ca-certificates",
+        "/dev/urandom",
+    ];
+
+    /// Calls that a network service never makes and that would reach other processes or widen
+    /// what it may do.
+    fn service_program() -> Result<BpfProgram, String> {
+        use libc::*;
+        let mut calls: BTreeMap<i64, Vec<SeccompRule>> = [
+            SYS_execve,
+            SYS_execveat,
+            SYS_ptrace,
+            SYS_process_vm_readv,
+            SYS_process_vm_writev,
+            SYS_pidfd_open,
+            SYS_pidfd_getfd,
+            SYS_io_uring_setup,
+            SYS_bpf,
+            SYS_perf_event_open,
+            SYS_userfaultfd,
+            SYS_unshare,
+            SYS_setns,
+            SYS_mount,
+            SYS_umount2,
+            SYS_pivot_root,
+            SYS_chroot,
+            SYS_add_key,
+            SYS_request_key,
+            SYS_keyctl,
+        ]
+        .into_iter()
+        .map(|n| (n, vec![]))
+        .collect();
+        // Only the internet, and netlink, where the resolver asks which addresses this machine
+        // has. Local sockets lead to the display server, the session bus and agents that hold
+        // keys. The resolver does without its caching daemons.
+        let other = [AF_INET, AF_INET6, AF_NETLINK]
+            .map(|family| {
+                let (int, not) = (SeccompCmpArgLen::Dword, SeccompCmpOp::Ne);
+                SeccompCondition::new(0, int, not, family as u64).map_err(error)
+            })
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?;
+        calls.insert(SYS_socket, vec![SeccompRule::new(other).map_err(error)?]);
+        let arch = std::env::consts::ARCH.try_into().map_err(error)?;
+        SeccompFilter::new(
+            calls,
+            SeccompAction::Allow,
+            SeccompAction::Errno(EPERM as u32),
+            arch,
+        )
+        .map_err(error)?
+        .try_into()
+        .map_err(error)
+    }
+
+    /// The lockdown of a process that parses what servers send: no new programs, no writes to
+    /// files, no reads of the user's files, and no local sockets. The network stays open.
+    pub fn confine_service() -> Result<Protection, String> {
+        let bpf = service_program()?;
+        limit(Resource::Core, 0)?;
+        limit(Resource::Fsize, 0)?;
+        process::set_dumpable_behavior(process::DumpableBehavior::NotDumpable).map_err(error)?;
+        rustix::thread::set_no_new_privs(true).map_err(error)?;
+        let reads = AccessFs::ReadFile | AccessFs::ReadDir;
+        let ll = Ruleset::default()
+            .handle_access(AccessFs::from_all(ABI::V6))
+            .and_then(|r| r.scope(Scope::from_all(ABI::V6)))
+            .and_then(|r| r.create())
+            .and_then(|r| r.add_rules(path_beneath_rules(SERVICE_READS, reads)))
+            .and_then(|r| r.restrict_self())
+            .map_err(error)?;
+        seccompiler::apply_filter_all_threads(&bpf).map_err(error)?;
+        Ok(Protection {
+            landlock: ll.ruleset != RulesetStatus::NotEnforced,
+        })
     }
 
     pub fn install() -> Result<Protection, String> {

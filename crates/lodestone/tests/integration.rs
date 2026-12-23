@@ -85,6 +85,8 @@ mod csp_late_meta;
 mod cssom;
 #[path = "cssom_origin_clean.rs"]
 mod cssom_origin_clean;
+#[path = "deferred_scripts.rs"]
+mod deferred_scripts;
 #[path = "details.rs"]
 mod details;
 #[path = "dom_events.rs"]
@@ -213,6 +215,10 @@ mod justify;
 mod keyboard;
 #[path = "layout_cache.rs"]
 mod layout_cache;
+#[path = "lazy_images.rs"]
+mod lazy_images;
+#[path = "legacy_html.rs"]
+mod legacy_html;
 #[path = "legacy_scripts.rs"]
 mod legacy_scripts;
 #[path = "line_clamp.rs"]
@@ -243,6 +249,8 @@ mod media_features;
 mod multicol;
 #[path = "multipart_submission.rs"]
 mod multipart_submission;
+#[path = "named_window.rs"]
+mod named_window;
 #[path = "nesting.rs"]
 mod nesting;
 #[path = "net_security.rs"]

@@ -129,7 +129,7 @@ fn frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
 fn connect_to(
     url: &Url,
     protocols: &[&str],
-    space: Option<AddressSpace>,
+    space: Option<crate::AddressSpace>,
     config: Option<Arc<ClientConfig>>,
 ) -> (Box<dyn Socket>, Receiver<SocketEvent>) {
     let (tx, rx) = mpsc::channel();
@@ -138,7 +138,7 @@ fn connect_to(
         origin: "https://page.test".into(),
         protocols: protocols.iter().map(|p| (*p).to_owned()).collect(),
         cookie: Some("a=1".into()),
-        space,
+        reach: space.map_or_else(Default::default, crate::reach::Reach::within),
         store: Box::new(|cookies| cookies),
     };
     let sink: SocketSink = Box::new(move |event| drop(tx.send(event)));
@@ -243,7 +243,7 @@ fn an_address_the_page_does_not_reach_is_not_connected_to() {
     let port = listener.local_addr().unwrap().port();
     for host in ["127.0.0.1", "localhost"] {
         let url = Url::parse(&format!("http://{host}:{port}/")).unwrap();
-        for space in [AddressSpace::Public, AddressSpace::Private] {
+        for space in [crate::AddressSpace::Public, crate::AddressSpace::Private] {
             let (_socket, events) = connect_to(&url, &[], Some(space), None);
             assert_eq!(next(&events), SocketEvent::failed());
         }

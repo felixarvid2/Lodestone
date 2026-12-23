@@ -724,7 +724,9 @@ impl View {
     }
 
     /// Scrolls the least that shows the control `index` of the last [`View::read_page`], as
-    /// moving the focus to it does; nothing when it is reachable already. False when it is gone.
+    /// moving the focus to it does, or to the middle of the view when something covers it there
+    /// (a bar that stays at an edge, a cookie notice); nothing when it is reachable already.
+    /// False when it is gone.
     pub fn reveal_control(&mut self, index: usize) -> bool {
         self.flush_rendering(false);
         let Some((path, node)) = self.controls_read.get(index).cloned() else {
@@ -748,8 +750,17 @@ impl View {
         let Some(&rect) = rects.get(&node) else {
             return false;
         };
+        let outer = path.first().copied().unwrap_or(node);
         self.reveal_stop(&TabStop { path, node, rect });
         self.flush_rendering(false);
+        if self.control_point(index).is_none() {
+            let rects = (self.page.as_ref()).map(|p| p.element_rects(&HashSet::from([outer])));
+            if let Some(rect) = rects.and_then(|r| r.get(&outer).copied()) {
+                let spare = self.viewport.css_size().height - rect.height;
+                self.scroll_page_to(rect.y - (spare / 2.0).max(0.0));
+                self.flush_rendering(false);
+            }
+        }
         true
     }
 
