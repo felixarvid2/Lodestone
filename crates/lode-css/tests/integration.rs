@@ -89,6 +89,8 @@ mod marker;
 mod mask_border;
 #[path = "multicol.rs"]
 mod multicol;
+#[path = "namespace.rs"]
+mod namespace;
 #[path = "nesting.rs"]
 mod nesting;
 #[path = "node_ids.rs"]

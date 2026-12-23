@@ -68,8 +68,8 @@
 //! no flag) case-sensitively; other flags are invalid. Attribute NAMES are lower-cased in the
 //! selector and compared ASCII case-insensitively against the element's attributes for every
 //! element (HTML or not; the engine has no separate XML mode), so the HTML rule that only
-//! HTML elements get case-insensitive names is not distinguished. Namespaces (`ns|attr`) are
-//! unsupported.
+//! HTML elements get case-insensitive names is not distinguished. Attribute namespaces
+//! (`ns|attr`) are unsupported.
 //!
 //! Pseudo-elements: `::before` and `::after` (and the legacy single-colon `:before` /
 //! `:after`), `::first-letter` and `::first-line` (also the single-colon `:first-letter` /
@@ -90,9 +90,18 @@
 //! `value`; a checkbox's script-only `indeterminate` is never set), `:read-only`, `:read-write`,
 //! `:required` and `:optional`. Each is a pseudo-class `(0,1,0)`. Validation uses the DOM form state, including user interaction.
 //!
-//! Everything else (other pseudo-classes, other pseudo-elements, namespaces, other attribute
-//! operators, unknown attribute flags) makes the selector invalid, and an invalid selector
-//! drops the whole rule (the parser records a diagnostic).
+//! Namespaces (CSS Namespaces 3): `@namespace` declarations at the top of a sheet resolve
+//! `ns|E`, `*|E`, `|E`, `ns|*`, `*|*` and `|*` for type and universal selectors at parse
+//! time; an unknown prefix makes the selector invalid. The default namespace applies to
+//! unprefixed type/universal selectors and implied universal selectors, not to the subject
+//! compound of a selector inside `:not()`, `:is()` or `:where()`. Inert XML elements resolve
+//! their namespace URI from `xmlns` declarations on themselves and their ancestors (spending
+//! the ancestor budget) and match local names case-sensitively. Attribute selector
+//! namespaces (`ns|attr`) stay unsupported.
+//!
+//! Everything else (other pseudo-classes, other pseudo-elements, namespaced attributes,
+//! other attribute operators, unknown attribute flags) makes the selector invalid, and an
+//! invalid selector drops the whole rule (the parser records a diagnostic).
 //!
 //! Matching runs against an [`ElementInfo`] path (the element and its element ancestors,
 //! root first) that the cascade maintains during its pre-order walk, together with a
@@ -193,6 +202,123 @@ pub(crate) const DEFAULT_HAS_BUDGET: u64 = 1 << 22;
 
 /// At most this many ancestor feature hashes are kept per selector for the Bloom filter.
 const MAX_ANCESTOR_HASHES: usize = 8;
+
+/// Most `@namespace` declarations (distinct prefixes, plus the default namespace) kept per
+/// stylesheet; further new prefixes are dropped with a diagnostic.
+pub(crate) const MAX_NAMESPACE_DECLARATIONS: usize = 256;
+/// Longest namespace prefix kept, in bytes.
+pub(crate) const MAX_NAMESPACE_PREFIX_BYTES: usize = 256;
+/// Longest namespace URI kept, in bytes.
+pub(crate) const MAX_NAMESPACE_URI_BYTES: usize = 4096;
+
+/// The namespace a compound selector's type or universal selector matches against.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum NsConstraint {
+    /// Any namespace (no default namespace declared, or `*|`).
+    #[default]
+    Any,
+    /// No namespace (`|E`, `|*`).
+    None,
+    /// The namespace URI (exact, case-sensitive).
+    Uri(std::sync::Arc<str>),
+}
+
+/// The `@namespace` declarations of a stylesheet, resolved at parse time. The default
+/// namespace applies to unprefixed type and universal selectors (and implied universal
+/// selectors outside the subject compound of a logical pseudo-class).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Namespaces {
+    /// `Some(uri)` when a default namespace was declared (an empty URI is no namespace).
+    default: Option<std::sync::Arc<str>>,
+    /// Prefix declarations in declaration order; a later redeclaration wins.
+    prefixes: Vec<(String, std::sync::Arc<str>)>,
+}
+
+impl Namespaces {
+    /// Declares `prefix` (`None`: the default namespace) with `uri`. Returns the diagnostic
+    /// when the declaration is dropped (too long or over the cap); a redeclaration always
+    /// updates the existing entry and is never over the cap.
+    pub(crate) fn declare(&mut self, prefix: Option<&str>, uri: &str) -> Result<(), String> {
+        if uri.len() > MAX_NAMESPACE_URI_BYTES {
+            return Err(format!(
+                "@namespace dropped: namespace URI longer than {MAX_NAMESPACE_URI_BYTES} bytes"
+            ));
+        }
+        match prefix {
+            None => {
+                if self.default.is_none() && self.prefixes.len() >= MAX_NAMESPACE_DECLARATIONS {
+                    return Err(format!(
+                        "@namespace dropped: more than {MAX_NAMESPACE_DECLARATIONS} in one stylesheet"
+                    ));
+                }
+                self.default = Some(uri.into());
+            }
+            Some(p) => {
+                if p.len() > MAX_NAMESPACE_PREFIX_BYTES {
+                    return Err(format!(
+                        "@namespace dropped: prefix longer than {MAX_NAMESPACE_PREFIX_BYTES} bytes"
+                    ));
+                }
+                if let Some(entry) = self.prefixes.iter_mut().find(|(n, _)| n == p) {
+                    entry.1 = uri.into();
+                    return Ok(());
+                }
+                if self.prefixes.len() + usize::from(self.default.is_some())
+                    >= MAX_NAMESPACE_DECLARATIONS
+                {
+                    return Err(format!(
+                        "@namespace dropped: more than {MAX_NAMESPACE_DECLARATIONS} in one stylesheet"
+                    ));
+                }
+                self.prefixes.push((p.to_owned(), uri.into()));
+            }
+        }
+        Ok(())
+    }
+
+    /// The constraint for an unprefixed type or universal selector.
+    pub(crate) fn unprefixed(&self) -> NsConstraint {
+        match &self.default {
+            None => NsConstraint::Any,
+            Some(u) if u.is_empty() => NsConstraint::None,
+            Some(u) => NsConstraint::Uri(u.clone()),
+        }
+    }
+
+    /// The constraint for the prefix `prefix`: `*` is any namespace, `""` (the `|` form) is
+    /// no namespace, and another identifier must have been declared.
+    pub(crate) fn prefixed(&self, prefix: &str) -> Result<NsConstraint, String> {
+        if prefix == "*" {
+            return Ok(NsConstraint::Any);
+        }
+        if prefix.is_empty() {
+            return Ok(NsConstraint::None);
+        }
+        match self.prefixes.iter().rev().find(|(n, _)| n == prefix) {
+            None => Err(format!("unknown namespace prefix `{prefix}`")),
+            Some((_, u)) if u.is_empty() => Ok(NsConstraint::None),
+            Some((_, u)) => Ok(NsConstraint::Uri(u.clone())),
+        }
+    }
+}
+
+/// The namespace URIs of the DOM namespaces (WHATWG HTML §13.1.2).
+const XHTML_NS: &str = "http://www.w3.org/1999/xhtml";
+const SVG_NS: &str = "http://www.w3.org/2000/svg";
+const MATHML_NS: &str = "http://www.w3.org/1998/Math/MathML";
+const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+
+/// The local name of an element. An inert XML element keeps its qualified name (with its
+/// prefix) in `name`; selectors match the local part after the single colon.
+pub(crate) fn element_local_name(data: &ElementData) -> &str {
+    if data.namespace == lode_dom::Namespace::Xml {
+        data.name
+            .rsplit_once(':')
+            .map_or(data.name.as_str(), |(_, local)| local)
+    } else {
+        &data.name
+    }
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Combinator {
@@ -383,8 +509,13 @@ pub(crate) struct AttrSelector {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Compound {
-    /// Lower-case type name; `None` for `*` or no type selector.
+    /// Type name as written; `None` for `*` or no type selector. Matched ASCII
+    /// case-insensitively except in inert XML elements, whose names are case-sensitive.
     pub tag: Option<String>,
+    /// The namespace the type or universal selector matches.
+    pub namespace: NsConstraint,
+    /// Whether the compound contains an explicit type or universal selector (`*` counts).
+    pub explicit_type: bool,
     pub ids: Vec<String>,
     pub classes: Vec<String>,
     pub attrs: Vec<AttrSelector>,
@@ -442,6 +573,79 @@ impl Selector {
     }
 }
 
+/// Parses the optional type or universal selector (with an optional namespace prefix) at
+/// `pos`, filling `c.tag`, `c.namespace` and `c.explicit_type`. Returns whether one was
+/// written. An unknown prefix is an error (CSS Namespaces 3 §3.1).
+fn parse_type_selector(
+    toks: &[Token],
+    pos: &mut usize,
+    ns: &Namespaces,
+    c: &mut Compound,
+) -> Result<bool, String> {
+    match (toks.get(*pos), toks.get(*pos + 1), toks.get(*pos + 2)) {
+        (Some(Token::Ident(ns_name)), Some(Token::Delim('|')), local) => {
+            let constraint = ns.prefixed(ns_name)?;
+            match local {
+                Some(Token::Ident(name)) => {
+                    c.tag = Some(name.clone());
+                    *pos += 3;
+                }
+                Some(Token::Delim('*')) => *pos += 3,
+                _ => {
+                    return Err(format!("expected a type selector after `{ns_name}|`"));
+                }
+            }
+            c.namespace = constraint;
+            c.explicit_type = true;
+            Ok(true)
+        }
+        (Some(Token::Ident(name)), _, _) => {
+            c.tag = Some(name.clone());
+            c.namespace = ns.unprefixed();
+            c.explicit_type = true;
+            *pos += 1;
+            Ok(true)
+        }
+        (Some(Token::Delim('*')), Some(Token::Delim('|')), local) => {
+            match local {
+                Some(Token::Ident(name)) => {
+                    c.tag = Some(name.clone());
+                    *pos += 3;
+                }
+                Some(Token::Delim('*')) => *pos += 3,
+                _ => return Err("expected a type selector after `*|`".into()),
+            }
+            c.namespace = NsConstraint::Any;
+            c.explicit_type = true;
+            Ok(true)
+        }
+        (Some(Token::Delim('*')), _, _) => {
+            c.namespace = ns.unprefixed();
+            c.explicit_type = true;
+            *pos += 1;
+            Ok(true)
+        }
+        (Some(Token::Delim('|')), local, _) => {
+            match local {
+                Some(Token::Ident(name)) => {
+                    c.tag = Some(name.clone());
+                    *pos += 2;
+                }
+                Some(Token::Delim('*')) => *pos += 2,
+                _ => return Err("expected a type selector after `|`".into()),
+            }
+            c.namespace = NsConstraint::None;
+            c.explicit_type = true;
+            Ok(true)
+        }
+        _ => {
+            c.namespace = ns.unprefixed();
+            c.explicit_type = false;
+            Ok(false)
+        }
+    }
+}
+
 /// Parses one compound selector. `depth` is the logical-pseudo nesting level (0 at the top);
 /// `nodes` counts all compounds of the complex selector being parsed.
 fn parse_compound(
@@ -449,25 +653,14 @@ fn parse_compound(
     pos: &mut usize,
     depth: usize,
     nodes: &mut usize,
+    ns: &Namespaces,
 ) -> Result<Compound, String> {
     *nodes += 1;
     if *nodes > MAX_SELECTOR_NODES {
         return Err("selector too complex".into());
     }
     let mut c = Compound::default();
-    let mut any = false;
-    match toks.get(*pos) {
-        Some(Token::Ident(name)) => {
-            c.tag = Some(name.to_ascii_lowercase());
-            *pos += 1;
-            any = true;
-        }
-        Some(Token::Delim('*')) => {
-            *pos += 1;
-            any = true;
-        }
-        _ => {}
-    }
+    let mut any = parse_type_selector(toks, pos, ns, &mut c)?;
     loop {
         match toks.get(*pos) {
             Some(Token::Hash { value, is_id }) => {
@@ -573,10 +766,14 @@ fn parse_compound(
                     let name = name.to_ascii_lowercase();
                     *pos += 2;
                     let pseudo = match name.as_str() {
-                        "nth-child" => parse_nth_arg(toks, pos, false, false, depth, nodes)?,
-                        "nth-last-child" => parse_nth_arg(toks, pos, true, false, depth, nodes)?,
-                        "nth-of-type" => parse_nth_arg(toks, pos, false, true, depth, nodes)?,
-                        "nth-last-of-type" => parse_nth_arg(toks, pos, true, true, depth, nodes)?,
+                        "nth-child" => parse_nth_arg(toks, pos, false, false, depth, nodes, ns)?,
+                        "nth-last-child" => {
+                            parse_nth_arg(toks, pos, true, false, depth, nodes, ns)?
+                        }
+                        "nth-of-type" => parse_nth_arg(toks, pos, false, true, depth, nodes, ns)?,
+                        "nth-last-of-type" => {
+                            parse_nth_arg(toks, pos, true, true, depth, nodes, ns)?
+                        }
                         "not" | "is" | "where" => {
                             if depth >= MAX_NESTING {
                                 return Err(format!(
@@ -591,7 +788,15 @@ fn parse_compound(
                             let forgiving = kind != Logical::Not;
                             Pseudo::Logical(
                                 kind,
-                                parse_logical_list(toks, pos, depth + 1, nodes, forgiving)?,
+                                parse_logical_list(
+                                    toks,
+                                    pos,
+                                    depth + 1,
+                                    nodes,
+                                    ns,
+                                    forgiving,
+                                    true,
+                                )?,
                             )
                         }
                         "host" | "host-context" => {
@@ -600,7 +805,7 @@ fn parse_compound(
                                     "`:{name}()` nested deeper than {MAX_NESTING} levels"
                                 ));
                             }
-                            let arg = parse_compound_arg(toks, pos, depth + 1, nodes)?;
+                            let arg = parse_compound_arg(toks, pos, depth + 1, nodes, ns)?;
                             if name == "host" {
                                 Pseudo::Host(vec![arg])
                             } else {
@@ -613,7 +818,7 @@ fn parse_compound(
                                     "`:has()` nested deeper than {MAX_NESTING} levels"
                                 ));
                             }
-                            Pseudo::Has(parse_has_list(toks, pos, depth + 1, nodes)?)
+                            Pseudo::Has(parse_has_list(toks, pos, depth + 1, nodes, ns)?)
                         }
                         "state" => {
                             skip_ws(toks, pos);
@@ -670,9 +875,10 @@ fn parse_compound_arg(
     pos: &mut usize,
     depth: usize,
     nodes: &mut usize,
+    ns: &Namespaces,
 ) -> Result<Complex, String> {
     skip_ws(toks, pos);
-    let compound = parse_compound(toks, pos, depth, nodes)?;
+    let compound = parse_compound(toks, pos, depth, nodes, ns)?;
     skip_ws(toks, pos);
     if toks.get(*pos) != Some(&Token::RParen) {
         return Err("expected one compound selector".into());
@@ -793,7 +999,9 @@ fn parse_logical_list(
     pos: &mut usize,
     depth: usize,
     nodes: &mut usize,
+    ns: &Namespaces,
     forgiving: bool,
+    exempt_subject: bool,
 ) -> Result<Vec<Complex>, String> {
     let end = closing_paren(toks, *pos).ok_or_else(|| String::from("unclosed `(`"))?;
     let inner = &toks[*pos..end];
@@ -818,10 +1026,21 @@ fn parse_logical_list(
         let parsed = if piece.is_empty() {
             Err(String::from("expected a selector"))
         } else {
-            parse_complex_parts(piece, depth, nodes).map(|(parts, _)| parts)
+            parse_complex_parts(piece, depth, nodes, ns).map(|(parts, _)| parts)
         };
         match parsed {
-            Ok(parts) => out.push(parts),
+            Ok(mut parts) => {
+                // The default namespace does not constrain the subject compound of a
+                // selector within `:not()`, `:is()` or `:where()` when it has no explicit
+                // type or universal selector (Selectors 4 §3.2, §4.3).
+                if exempt_subject
+                    && let Some(last) = parts.last_mut()
+                    && !last.compound.explicit_type
+                {
+                    last.compound.namespace = NsConstraint::Any;
+                }
+                out.push(parts);
+            }
             Err(e) if forgiving && !is_unforgivable(&e) => {}
             Err(e) => return Err(e),
         }
@@ -949,6 +1168,7 @@ impl Names {
     pub(crate) fn attr_matters(&self, name: &str) -> bool {
         (self.all && !is_stateless(name))
             || self.attrs.contains(name)
+            || (self.attrs.contains("xmlns") && (name == "xmlns" || name.starts_with("xmlns:")))
             || match name {
                 "class" => self.classes,
                 "id" => self.ids,
@@ -1092,7 +1312,9 @@ impl HasRules {
     pub(crate) fn for_anchor(&self, data: &ElementData, mut f: impl FnMut(u32)) {
         self.any.iter().for_each(|&i| f(i));
         if !self.tags.is_empty() {
-            let rules = self.tags.get(&data.name.to_ascii_lowercase());
+            let rules = self
+                .tags
+                .get(&element_local_name(data).to_ascii_lowercase());
             rules.into_iter().flatten().for_each(|&i| f(i));
         }
         if !self.classes.is_empty() {
@@ -1209,6 +1431,11 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, f: &mut Feature
             .extend(c.classes.iter().map(|c| c.to_ascii_lowercase()));
         n.attrs
             .extend(c.attrs.iter().map(|a| a.name.to_ascii_lowercase()));
+        if c.namespace != NsConstraint::Any {
+            // An inert XML element resolves its namespace from `xmlns` declarations on
+            // itself and its ancestors.
+            n.attrs.insert(String::from("xmlns"));
+        }
     });
     for p in &c.pseudos {
         match p {
@@ -1326,6 +1553,7 @@ fn parse_has_list(
     pos: &mut usize,
     depth: usize,
     nodes: &mut usize,
+    ns: &Namespaces,
 ) -> Result<Vec<Relative>, String> {
     let end = closing_paren(toks, *pos).ok_or_else(|| String::from("unclosed `(`"))?;
     let inner = &toks[*pos..end];
@@ -1358,7 +1586,7 @@ fn parse_has_list(
         if piece.is_empty() {
             return Err("expected a selector".into());
         }
-        let (parts, _) = parse_complex_parts(piece, depth, nodes)?;
+        let (parts, _) = parse_complex_parts(piece, depth, nodes, ns)?;
         if complex_contains_has(&parts) {
             return Err("`:has()` cannot be nested inside `:has()`".into());
         }
@@ -1423,6 +1651,7 @@ fn parse_nth_arg(
     of_type: bool,
     depth: usize,
     nodes: &mut usize,
+    ns: &Namespaces,
 ) -> Result<Pseudo, String> {
     let mut paren = 0usize;
     let mut end = None;
@@ -1460,7 +1689,7 @@ fn parse_nth_arg(
         // S is a list of complex selectors, parsed like the unforgiving `:not()` list (one
         // invalid selector, or an empty one, invalidates the whole selector). The list stops
         // at the closing `)` of the function, which must be the one at `end`.
-        let of = parse_logical_list(toks, &mut p, depth + 1, nodes, false)?;
+        let of = parse_logical_list(toks, &mut p, depth + 1, nodes, ns, false, false)?;
         if p != end + 1 {
             return Err("unbalanced parentheses in `of S`".into());
         }
@@ -1734,11 +1963,12 @@ fn parse_complex_parts(
     toks: &[Token],
     depth: usize,
     nodes: &mut usize,
+    ns: &Namespaces,
 ) -> Result<(Complex, usize), String> {
     let mut pos = 0;
     let mut parts = vec![Part {
         combinator: Combinator::Descendant,
-        compound: parse_compound(toks, &mut pos, depth, nodes)?,
+        compound: parse_compound(toks, &mut pos, depth, nodes, ns)?,
     }];
     while pos < toks.len() && toks[pos] != Token::Colon {
         let ws = skip_ws(toks, &mut pos);
@@ -1762,7 +1992,7 @@ fn parse_complex_parts(
         }
         parts.push(Part {
             combinator,
-            compound: parse_compound(toks, &mut pos, depth, nodes)?,
+            compound: parse_compound(toks, &mut pos, depth, nodes, ns)?,
         });
     }
     if depth > 0 && pos < toks.len() {
@@ -1771,8 +2001,8 @@ fn parse_complex_parts(
     Ok((parts, pos))
 }
 
-fn parse_complex(toks: &[Token]) -> Result<Selector, String> {
-    parse_complex_counted(toks, None).map(|(s, _)| s)
+fn parse_complex(toks: &[Token], ns: &Namespaces) -> Result<Selector, String> {
+    parse_complex_counted(toks, None, ns).map(|(s, _)| s)
 }
 
 /// Parses one complex selector. With `parent`, the selector is a nested one (CSS Nesting 1):
@@ -1782,6 +2012,7 @@ fn parse_complex(toks: &[Token]) -> Result<Selector, String> {
 fn parse_complex_counted(
     toks: &[Token],
     parent: Option<&NestParent>,
+    ns: &Namespaces,
 ) -> Result<(Selector, usize), String> {
     let mut pos = 0;
     skip_ws(toks, &mut pos);
@@ -1806,21 +2037,21 @@ fn parse_complex_counted(
         }
     }
     let mut nodes = 0usize;
-    let (mut parts, mut pos) = parse_complex_parts(toks, 0, &mut nodes)?;
+    let (mut parts, mut pos) = parse_complex_parts(toks, 0, &mut nodes, ns)?;
     let mut pseudo_element = None;
     let mut highlight_name = None;
     let mut part = Vec::new();
     if let Some(combinator) = tree_pseudo_at(toks, pos) {
         pos += 3;
         let compound = if combinator == Combinator::Slotted {
-            let mut arg = parse_compound_arg(toks, &mut pos, 1, &mut nodes)?;
+            let mut arg = parse_compound_arg(toks, &mut pos, 1, &mut nodes, ns)?;
             arg.remove(0).compound
         } else {
             part = parse_part_names(toks, &mut pos)?;
             // Pseudo-classes of the part itself: `::part(label):hover`.
             if pos < toks.len() && pseudo_element_at(toks, pos).is_none() {
                 let start = pos;
-                let c = parse_compound(toks, &mut pos, 0, &mut nodes)?;
+                let c = parse_compound(toks, &mut pos, 0, &mut nodes, ns)?;
                 let simple = matches!(toks[start], Token::Colon)
                     && c.ids.is_empty()
                     && c.classes.is_empty()
@@ -2103,11 +2334,15 @@ impl NestParent {
     /// Parses the selector list of a nested rule (relative forms and `&` allowed; one invalid
     /// selector invalidates the list). Also returns the compounds the expansion of `&` added
     /// beyond the source, for the stylesheet's budget.
-    pub(crate) fn parse_list(&self, prelude: &[Token]) -> Result<(Vec<Selector>, usize), String> {
+    pub(crate) fn parse_list(
+        &self,
+        prelude: &[Token],
+        ns: &Namespaces,
+    ) -> Result<(Vec<Selector>, usize), String> {
         let mut out = Vec::new();
         let mut added = 0usize;
         for piece in split_commas(prelude) {
-            let (s, a) = parse_complex_counted(piece, Some(self))?;
+            let (s, a) = parse_complex_counted(piece, Some(self), ns)?;
             added = added.saturating_add(a);
             out.push(s);
         }
@@ -2228,7 +2463,11 @@ fn complex_contains_scope(parts: &[Part]) -> bool {
 /// implicit `:scope` (specificity zero) and a descendant combinator, or the leading `>`, `+` or
 /// `~` it was written with, in front. `&` is not supported by the engine. Any invalid selector
 /// invalidates the whole list.
-pub(crate) fn parse_relative_selector_list(prelude: &[Token]) -> Result<Vec<Selector>, String> {
+/// Parses a relative selector list with the stylesheet's `@namespace` declarations.
+pub(crate) fn parse_relative_selector_list_with(
+    prelude: &[Token],
+    ns: &Namespaces,
+) -> Result<Vec<Selector>, String> {
     let mut out = Vec::new();
     let mut depth = 0usize;
     let mut start = 0;
@@ -2254,7 +2493,7 @@ pub(crate) fn parse_relative_selector_list(prelude: &[Token]) -> Result<Vec<Sele
             _ => None,
         };
         let body = if lead.is_some() { &piece[1..] } else { piece };
-        let mut sel = parse_complex(body)?;
+        let mut sel = parse_complex(body, ns)?;
         if lead.is_some() || !complex_contains_scope(&sel.parts) {
             sel.parts[0].combinator = lead.unwrap_or(Combinator::Descendant);
             sel.parts.insert(
@@ -2276,9 +2515,17 @@ pub(crate) fn parse_relative_selector_list(prelude: &[Token]) -> Result<Vec<Sele
 
 /// Parses a selector list. Any invalid selector invalidates the whole list.
 pub(crate) fn parse_selector_list(prelude: &[Token]) -> Result<Vec<Selector>, String> {
+    parse_selector_list_with(prelude, &Namespaces::default())
+}
+
+/// [`parse_selector_list`] with the stylesheet's `@namespace` declarations.
+pub(crate) fn parse_selector_list_with(
+    prelude: &[Token],
+    ns: &Namespaces,
+) -> Result<Vec<Selector>, String> {
     split_commas(prelude)
         .into_iter()
-        .map(parse_complex)
+        .map(|piece| parse_complex(piece, ns))
         .collect()
 }
 
@@ -2739,7 +2986,7 @@ impl<'a> ElementInfo<'a> {
         classes.dedup();
         let id = data.id();
         let mut hashes = Vec::with_capacity(2 + classes.len() + data.attrs.len());
-        hashes.push(feature_hash(Feature::Tag, &data.name));
+        hashes.push(feature_hash(Feature::Tag, element_local_name(data)));
         hashes.extend(id.map(|id| feature_hash(Feature::Id, id)));
         hashes.extend(classes.iter().map(|c| feature_hash(Feature::Class, c)));
         hashes.extend(
@@ -2818,6 +3065,52 @@ impl<'a> ElementInfo<'a> {
 
     pub(crate) fn data(&self) -> &'a ElementData {
         self.data
+    }
+
+    /// The element's namespace URI; `None` when it is in no namespace. An inert XML element
+    /// resolves its prefix from `xmlns` declarations on itself and its ancestors, spending one
+    /// unit of the ancestor budget per element visited; `Err` when the budget runs out.
+    fn namespace_uri(&self, m: &Meter) -> Result<Option<&'a str>, ()> {
+        match self.data.namespace {
+            lode_dom::Namespace::Html => Ok(Some(XHTML_NS)),
+            lode_dom::Namespace::Svg => Ok(Some(SVG_NS)),
+            lode_dom::Namespace::MathMl => Ok(Some(MATHML_NS)),
+            lode_dom::Namespace::Xml => self.xml_namespace_uri(m),
+        }
+    }
+
+    /// The namespace URI of an inert XML element from the nearest matching `xmlns`
+    /// declaration on the element or an ancestor. The `xml` prefix is fixed; `xmlns` may not
+    /// prefix an element. A declaration with an empty URI means no namespace.
+    fn xml_namespace_uri(&self, m: &Meter) -> Result<Option<&'a str>, ()> {
+        let prefix = self.data.name.split_once(':').map(|(p, _)| p);
+        if prefix == Some("xml") {
+            return Ok(Some(XML_NS));
+        }
+        if prefix == Some("xmlns") {
+            return Ok(None);
+        }
+        let mut cur = Some(self.node);
+        while let Some(id) = cur {
+            if !m.spend() {
+                return Err(());
+            }
+            let Some(data) = self.doc.element(id) else {
+                break;
+            };
+            for a in &data.attrs {
+                let found = match (prefix, a.prefix.as_deref()) {
+                    (Some(p), Some("xmlns")) if a.name == p => true,
+                    (None, None) if a.name == "xmlns" => true,
+                    _ => false,
+                };
+                if found {
+                    return Ok((!a.value.is_empty()).then_some(a.value.as_str()));
+                }
+            }
+            cur = self.doc.node(id).parent();
+        }
+        Ok(None)
     }
     pub(crate) fn id(&self) -> Option<&'a str> {
         self.id
@@ -3411,10 +3704,29 @@ fn matches_compound(c: &Compound, el: &ElementInfo<'_>, m: &Meter) -> bool {
         return matches_host(c, el, m);
     }
     let data = el.data;
-    if let Some(tag) = &c.tag
-        && !data.name.eq_ignore_ascii_case(tag)
-    {
-        return false;
+    if c.namespace != NsConstraint::Any {
+        let Ok(uri) = el.namespace_uri(m) else {
+            return false;
+        };
+        let ok = match &c.namespace {
+            NsConstraint::Any => true,
+            NsConstraint::None => uri.is_none(),
+            NsConstraint::Uri(want) => uri == Some(want.as_ref()),
+        };
+        if !ok {
+            return false;
+        }
+    }
+    if let Some(tag) = &c.tag {
+        let local = element_local_name(data);
+        let equal = if data.namespace == lode_dom::Namespace::Xml {
+            local == tag
+        } else {
+            local.eq_ignore_ascii_case(tag)
+        };
+        if !equal {
+            return false;
+        }
     }
     if !c.ids.iter().all(|id| el.id == Some(id.as_str())) {
         return false;
