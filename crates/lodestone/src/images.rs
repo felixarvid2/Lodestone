@@ -1789,12 +1789,7 @@ pub(crate) fn restyles_svg(
 /// `sizes`, `loading` (an `<img>`) or `media` and `type` (a `<source>`); the element is checked by
 /// the sync.
 pub(crate) fn affects(doc: &Document, batch: &lode_dom::MutationBatch) -> bool {
-    let of_image = |n: NodeId| {
-        doc.element(n).is_some_and(|e| {
-            e.namespace == lode_dom::Namespace::Svg
-                || matches!(&*e.name, "img" | "svg" | "picture" | "source" | "video")
-        })
-    };
+    let of_image = |n: NodeId| doc.element(n).is_some_and(lode_dom::shows_images);
     // Each node is looked at once, however often a script moved it.
     let mut seen = lode_dom::NodeSet::default();
     let mut stack = Vec::new();
@@ -1829,7 +1824,10 @@ pub(crate) fn affects(doc: &Document, batch: &lode_dom::MutationBatch) -> bool {
                 parent,
                 added,
                 removed,
-            } => of_image(*parent) || added.iter().chain(removed).any(|&n| holds_image(n)),
+            } => {
+                doc.may_have_images()
+                    && (of_image(*parent) || added.iter().chain(removed).any(|&n| holds_image(n)))
+            }
             // Any kind added later.
             _ => true,
         })

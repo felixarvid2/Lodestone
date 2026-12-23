@@ -82,7 +82,7 @@ impl FormState {
 
     /// Drops the entries of freed nodes (see `Document::collect`).
     pub(crate) fn forget(&mut self, ids: &[NodeId]) {
-        if self.is_empty() {
+        if ids.is_empty() || self.is_empty() {
             return;
         }
         let gone: crate::NodeSet = ids.iter().copied().collect();

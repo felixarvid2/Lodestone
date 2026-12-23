@@ -557,6 +557,11 @@ impl Compound {
         !self.resolves_a_prefix() && self.pseudos.iter().all(spends_nothing)
     }
 
+    /// An id that the element must have.
+    pub(crate) fn first_id(&self) -> Option<&str> {
+        self.ids.first().map(String::as_str)
+    }
+
     /// Whether an element has the names the compound asks for: necessary for a match, and found
     /// without preparing the element for one.
     pub(crate) fn names_match(&self, data: &ElementData) -> bool {
@@ -2940,6 +2945,41 @@ impl Need {
     }
 }
 
+/// What is known of the nodes of a document (the default value: nothing). A map while it is of
+/// few nodes, as for a query in a small part of a large document, and else a list of all.
+#[derive(Debug, Default)]
+struct NodeTable<T> {
+    few: lode_dom::NodeMap<T>,
+    all: Vec<T>,
+}
+
+impl<T: Copy + Default> NodeTable<T> {
+    fn get(&self, node: NodeId) -> T {
+        match self.all.is_empty() {
+            true => self.few.get(&node).copied(),
+            false => self.all.get(node.index()).copied(),
+        }
+        .unwrap_or_default()
+    }
+
+    /// `nodes`: how many the document has.
+    fn set(&mut self, node: NodeId, nodes: usize, to: impl FnOnce(&mut T)) {
+        if self.all.is_empty() && self.few.len() >= nodes / 16 {
+            self.all.resize(nodes, T::default());
+            for (n, v) in self.few.drain() {
+                if let Some(at) = self.all.get_mut(n.index()) {
+                    *at = v;
+                }
+            }
+        }
+        if self.all.is_empty() {
+            to(self.few.entry(node).or_default());
+        } else if let Some(at) = self.all.get_mut(node.index()) {
+            to(at);
+        }
+    }
+}
+
 /// Positions of the elements among their element siblings: 1-based `[from start, from end, of its
 /// type from start, of its type from end]`. Found for all children of a parent when one of them is
 /// first asked for, and kept, so that selectors that ask often cost no more than a walk over the
@@ -2950,15 +2990,14 @@ pub(crate) struct SiblingIndex {
     top: NodeId,
     /// The number of nodes in the document.
     nodes: usize,
-    entries: std::cell::RefCell<Vec<[u32; 4]>>,
+    entries: std::cell::RefCell<NodeTable<[u32; 4]>>,
     /// Whether a node has no element and no text in it (0: not asked yet, 1: no, 2: yes). Kept so
     /// repeated `:empty` tests never rescan a long sequence of comments or zero-length text nodes.
-    empty: std::cell::RefCell<Vec<u8>>,
+    empty: std::cell::RefCell<NodeTable<u8>>,
     /// Whether a node is in the indexed tree, as `empty`.
-    inside: std::cell::RefCell<Vec<u8>>,
-    /// The directionality of elements for `:dir()` (0: not asked yet, 1: ltr, 2: rtl). Empty
-    /// until the first question.
-    dirs: std::cell::RefCell<Vec<u8>>,
+    inside: std::cell::RefCell<NodeTable<u8>>,
+    /// The directionality of elements for `:dir()` (0: not asked yet, 1: ltr, 2: rtl).
+    dirs: std::cell::RefCell<NodeTable<u8>>,
     /// Nodes that `dir=auto` elements may still visit for `dirs`.
     dir_budget: std::cell::Cell<usize>,
 }
@@ -2977,38 +3016,25 @@ impl SiblingIndex {
         SiblingIndex {
             top,
             nodes: doc.len(),
-            entries: Vec::new().into(),
-            empty: Vec::new().into(),
-            inside: Vec::new().into(),
-            dirs: Vec::new().into(),
+            entries: Default::default(),
+            empty: Default::default(),
+            inside: Default::default(),
+            dirs: Default::default(),
             dir_budget: crate::MAX_AUTO_DIR_VISITS.into(),
         }
-    }
-
-    /// One of the tables, which most queries never ask: as long as the document from its first
-    /// use on.
-    fn table<'t, T: Clone + Default>(
-        &self,
-        table: &'t std::cell::RefCell<Vec<T>>,
-    ) -> std::cell::RefMut<'t, Vec<T>> {
-        let mut table = table.borrow_mut();
-        if table.is_empty() {
-            table.resize(self.nodes, T::default());
-        }
-        table
     }
 
     /// The directionality of `node` (HTML §3.2.6.4): what the nearest `dir` attribute at or
     /// above it says, `ltr` without one. In a shadow tree it goes on at the host.
     fn directionality(&self, doc: &Document, node: NodeId) -> crate::Direction {
         use crate::Direction::{Ltr, Rtl};
-        let mut dirs = self.table(&self.dirs);
+        let mut dirs = self.dirs.borrow_mut();
         let mut path = Vec::new();
         let mut cur = node;
         let dir = loop {
-            match dirs.get(cur.index()) {
-                Some(1) => break Ltr,
-                Some(2) => break Rtl,
+            match dirs.get(cur) {
+                1 => break Ltr,
+                2 => break Rtl,
                 _ => path.push(cur),
             }
             if let Some(data) = doc.element(cur) {
@@ -3030,16 +3056,14 @@ impl SiblingIndex {
             }
         };
         for n in path {
-            if let Some(d) = dirs.get_mut(n.index()) {
-                *d = if dir == Ltr { 1 } else { 2 };
-            }
+            dirs.set(n, self.nodes, |d| *d = if dir == Ltr { 1 } else { 2 });
         }
         dir
     }
 
     /// Fills in the children of `parent`.
     fn number(&self, doc: &Document, parent: NodeId) {
-        let mut entries = self.table(&self.entries);
+        let mut entries = self.entries.borrow_mut();
         let kids: Vec<(NodeId, &str)> = doc
             .children(parent)
             .filter_map(|c| Some((c, doc.element(c)?.name.as_str())))
@@ -3048,10 +3072,10 @@ impl SiblingIndex {
         let total = u32::try_from(n).unwrap_or(u32::MAX);
         for (i, (node, _)) in kids.iter().enumerate() {
             let pos = u32::try_from(i + 1).unwrap_or(u32::MAX);
-            if let Some(e) = entries.get_mut(node.index()) {
+            entries.set(*node, self.nodes, |e| {
                 e[0] = pos;
                 e[1] = total.saturating_sub(pos).saturating_add(1);
-            }
+            });
         }
         // Positions among elements of the same type: group by name (stable sort keeps
         // document order inside a group).
@@ -3066,18 +3090,17 @@ impl SiblingIndex {
             let group = u32::try_from(j - i).unwrap_or(u32::MAX);
             for (k, &ix) in order[i..j].iter().enumerate() {
                 let pos = u32::try_from(k + 1).unwrap_or(u32::MAX);
-                if let Some(e) = entries.get_mut(kids[ix].0.index()) {
+                entries.set(kids[ix].0, self.nodes, |e| {
                     e[2] = pos;
                     e[3] = group.saturating_sub(pos).saturating_add(1);
-                }
+                });
             }
             i = j;
         }
     }
 
     fn get(&self, doc: &Document, node: NodeId) -> [u32; 4] {
-        let known = |i: &Self| i.entries.borrow().get(node.index()).copied();
-        let e = known(self).unwrap_or([0; 4]);
+        let e = self.entries.borrow().get(node);
         if e[0] != 0 {
             return e;
         }
@@ -3088,19 +3111,19 @@ impl SiblingIndex {
             return e;
         }
         self.number(doc, parent);
-        known(self).unwrap_or([0; 4])
+        self.entries.borrow().get(node)
     }
 
     /// Whether `node` is in the indexed tree.
     fn is_inside(&self, doc: &Document, node: NodeId) -> bool {
-        let mut known = self.table(&self.inside);
+        let mut known = self.inside.borrow_mut();
         let mut path = Vec::new();
         let mut cur = node;
         let inside = loop {
-            match known.get(cur.index()) {
+            match known.get(cur) {
                 _ if cur == self.top => break true,
-                Some(1) => break false,
-                Some(2) => break true,
+                1 => break false,
+                2 => break true,
                 _ => path.push(cur),
             }
             match doc.get(cur).and_then(|n| n.parent()) {
@@ -3109,27 +3132,25 @@ impl SiblingIndex {
             }
         };
         for n in path {
-            if let Some(k) = known.get_mut(n.index()) {
-                *k = 1 + u8::from(inside);
-            }
+            known.set(n, self.nodes, |k| *k = 1 + u8::from(inside));
         }
         inside
     }
 
     /// Whether `node` has no element and no text in it.
     fn is_empty(&self, doc: &Document, node: NodeId) -> bool {
-        let known = self.empty.borrow().get(node.index()).copied();
+        let known = self.empty.borrow().get(node);
         match known {
-            Some(1) => false,
-            Some(2) => true,
+            1 => false,
+            2 => true,
             _ => {
                 let empty = !doc.children(node).any(|c| {
                     doc.element(c).is_some()
                         || matches!(doc.data(c), lode_dom::NodeData::Text(t) if !t.is_empty())
                 });
-                if let Some(e) = self.table(&self.empty).get_mut(node.index()) {
-                    *e = 1 + u8::from(empty);
-                }
+                self.empty
+                    .borrow_mut()
+                    .set(node, self.nodes, |e| *e = 1 + u8::from(empty));
                 empty
             }
         }

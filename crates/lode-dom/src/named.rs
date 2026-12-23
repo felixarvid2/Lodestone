@@ -124,6 +124,11 @@ impl Document {
             .copied()
     }
 
+    /// All those elements, in tree order.
+    pub fn elements_by_id(&self, root: NodeId, id: &str) -> Vec<NodeId> {
+        self.named_below(root, id, usize::MAX, |e| e.id() == Some(id))
+    }
+
     /// The elements below `root`, in its tree and in tree order, that have the id `name`, or are
     /// an `embed`, `form`, `iframe`, `img` or `object` of that name.
     pub fn elements_named(&self, root: NodeId, name: &str) -> Vec<NodeId> {
@@ -170,7 +175,8 @@ mod tests {
         // In a tree of its own.
         let template = d.create_element("template", vec![]);
         d.append_child(html, template).unwrap();
-        let contents = d.template_contents(template).unwrap();
+        let contents = d.create_template_contents();
+        d.append_child(template, contents).unwrap();
         let c = with_id(&mut d, contents, "c");
         assert_eq!(d.element_by_id(root, "c"), None);
         assert_eq!(d.element_by_id(contents, "c"), Some(c));

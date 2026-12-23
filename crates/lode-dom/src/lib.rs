@@ -456,6 +456,15 @@ pub struct MutationBatch {
     pub overflowed: bool,
 }
 
+/// Whether an element is an image, or can be in one or choose one.
+pub fn shows_images(e: &ElementData) -> bool {
+    e.namespace == Namespace::Svg
+        || matches!(
+            e.name.as_str(),
+            "img" | "svg" | "picture" | "source" | "video"
+        )
+}
+
 /// Whether the `style` attribute has `cq` in it, in any case.
 fn style_has_cq(element: &ElementData) -> bool {
     element.attr("style").is_some_and(|s| {
@@ -623,6 +632,8 @@ pub struct Document {
     quirks_mode: bool,
     /// Whether there ever was a `<base>` in the document.
     had_base: bool,
+    /// Whether there ever was an element that [`shows_images`] holds for.
+    had_images: bool,
     /// Whether a `style` attribute ever had `cq` in it.
     had_cq: bool,
     /// Where the HTML parser saw the values of some attributes start in the document's source
@@ -690,6 +701,7 @@ impl Document {
             adopted_styles: Vec::new(),
             quirks_mode: false,
             had_base: false,
+            had_images: false,
             had_cq: false,
             attribute_starts: NodeMap::default(),
             attribute_start_count: 0,
@@ -1129,13 +1141,11 @@ impl Document {
                 }
             }
         }
-        let candidates = std::mem::take(&mut self.candidates);
-        let mut seen: NodeSet = NodeSet::default();
-        let mut freed = 0;
+        let mut candidates = std::mem::take(&mut self.candidates);
+        candidates.sort_unstable();
+        candidates.dedup();
+        let mut freed = Vec::new();
         for c in candidates {
-            if c.index() == 0 || !seen.insert(c) {
-                continue;
-            }
             let Some(n) = self.get(c) else { continue };
             if n.parent.is_some() {
                 continue;
@@ -1143,17 +1153,20 @@ impl Document {
             if kept_roots.contains(&c) {
                 self.candidates.push(c);
             } else {
-                freed += self.free_component(c);
+                self.free_component(c, &mut freed);
             }
         }
         self.prune_at = MIN_CANDIDATE_PRUNE.max(self.candidates.len() * 2);
-        freed
+        self.live -= freed.len();
+        self.form.forget(&freed);
+        freed.len()
     }
 
-    /// Frees `root` and its descendants.
-    fn free_component(&mut self, root: NodeId) -> usize {
-        let ids: Vec<NodeId> = self.descendants(root).collect();
-        for &id in &ids {
+    /// Frees `root` and its descendants, and adds them to `freed`.
+    fn free_component(&mut self, root: NodeId, freed: &mut Vec<NodeId>) {
+        let from = freed.len();
+        freed.extend(self.descendants(root));
+        for &id in &freed[from..] {
             self.motion.remove(&id);
             self.canvases.remove(&id);
             self.validation.forget(id);
@@ -1180,9 +1193,6 @@ impl Document {
                 self.free.push(id.index);
             }
         }
-        self.live -= ids.len();
-        self.form.forget(&ids);
-        ids.len()
     }
 
     // ---- mutation log ----
@@ -1763,9 +1773,20 @@ impl Document {
         attrs: Vec<Attribute>,
     ) -> NodeId {
         let element = ElementData::new_in(namespace, name, attrs);
-        self.had_base |= element.name == "base";
-        self.had_cq |= style_has_cq(&element);
+        self.enter_element(&element);
         self.push(NodeData::Element(element))
+    }
+
+    fn enter_element(&mut self, element: &ElementData) {
+        self.had_base |= element.name == "base";
+        self.had_images |= shows_images(element);
+        self.had_cq |= style_has_cq(element);
+    }
+
+    /// Whether the document can have an element that [`shows_images`] holds for: when it cannot,
+    /// nobody has to look for one.
+    pub fn may_have_images(&self) -> bool {
+        self.had_images
     }
 
     /// Whether the document can have a `<base>`: when it cannot, nobody has to look for one.
@@ -1791,8 +1812,7 @@ impl Document {
             data => std::mem::replace(data, NodeData::TemplateContents),
         };
         if let NodeData::Element(element) = &data {
-            self.had_base |= element.name == "base";
-            self.had_cq |= style_has_cq(element);
+            self.enter_element(element);
         }
         Some(self.push(data))
     }
