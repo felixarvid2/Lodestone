@@ -97,6 +97,7 @@ impl<P, V> Run<P, V> {
             fill: "backwards".into(),
             easing,
             default_op: 0,
+            iteration_accumulate: false,
             composition: Vec::new(),
             frames: Vec::new(),
             computed,

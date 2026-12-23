@@ -352,6 +352,9 @@ pub(crate) struct Shared {
     protos: Rc<Protos>,
     /// Only the page has a registry. Inert documents share its prototypes,
     /// but have independent node ids, wrappers and pin release queues.
+    /// The page's template fragments share one inert owner. It participates
+    /// in the same live document quota as DOMParser documents.
+    template_owner: std::cell::OnceCell<Rc<Shared>>,
     parsed: Option<RefCell<Vec<Weak<Shared>>>>,
     /// The page lease for geometry and computed style (see [`cssom`]); unset until the host
     /// attaches a slot.
@@ -392,6 +395,7 @@ impl Shared {
             released: RefCell::new(Vec::new()),
             scripts: RefCell::default(),
             protos,
+            template_owner: Default::default(),
             parsed: active.then(RefCell::default),
             layout: RefCell::new(None),
             navigation: RefCell::new(None),

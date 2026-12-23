@@ -24,6 +24,38 @@ pub(super) fn endpoint(
         return None;
     }
     let base = base.or(t.base.as_deref())?;
+    combine(op, base, value)
+}
+
+// Accumulate the final keyframe of each completed iteration, including when
+// seeking directly to a later iteration. Never loop once per elapsed iteration.
+pub(super) fn previous(e: &Effect, t: &Track, iteration: f64) -> Option<AnimValue> {
+    if !e.control.as_ref()?.iteration_accumulate || iteration < 1. || t.implicit_end {
+        return None;
+    }
+    let mut count = iteration as u32;
+    let mut add = t.points.last()?.1.clone();
+    let mut sum = None;
+    while count != 0 {
+        if count & 1 != 0 {
+            sum = Some(match sum {
+                Some(v) => combine(2, &v, &add)?,
+                None => add.clone(),
+            });
+        }
+        count >>= 1;
+        if count != 0 {
+            add = combine(2, &add, &add)?;
+        }
+    }
+    sum
+}
+
+pub(super) fn iteration_value(previous: &AnimValue, value: &AnimValue) -> Option<AnimValue> {
+    combine(2, previous, value)
+}
+
+fn combine(op: u8, base: &AnimValue, value: &AnimValue) -> Option<AnimValue> {
     use AnimValue as V;
     Some(match (base, value) {
         (V::Number(x), V::Number(y)) => V::Number(x + y),
@@ -64,7 +96,13 @@ pub(super) fn endpoint(
             (x, y) => x.or(*y),
         }),
         (V::Scale(x), V::Scale(y)) => V::Scale(match (x, y) {
-            (Some(x), Some(y)) => Some(std::array::from_fn(|i| x[i] * y[i])),
+            (Some(x), Some(y)) => Some(std::array::from_fn(|i| {
+                if op == 2 {
+                    x[i] + y[i] - 1.
+                } else {
+                    x[i] * y[i]
+                }
+            })),
             (x, y) => x.or(*y),
         }),
         _ => return None,
