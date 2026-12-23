@@ -822,6 +822,29 @@ impl Geometry {
     }
 }
 
+/// The labels a drop-down makes room for, those of a group being indented: of its first 2000
+/// options.
+fn menu_items(doc: &Document, select: NodeId) -> impl Iterator<Item = String> + '_ {
+    lode_dom::forms::options(doc, select)
+        .into_iter()
+        .take(2000)
+        .map(move |o| {
+            let mut label = lode_dom::forms::option_label(doc, o);
+            if doc.dom_parent(o) != Some(select) {
+                label.insert_str(0, "    ");
+            }
+            label
+        })
+}
+
+/// A number that stands for [`menu_items`].
+pub(crate) fn menu_labels(doc: &Document, select: NodeId) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    menu_items(doc, select).for_each(|label| label.hash(&mut h));
+    h.finish()
+}
+
 /// Which axes have size containment (CSS Containment 2 §3): `(inline, block)`. A box whose
 /// contents are skipped (`content-visibility: hidden`) and a `container-type: size` box have both;
 /// `container-type: inline-size` has the inline axis only (writing mode is horizontal-tb, so the
@@ -4417,8 +4440,6 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// indented, and the room around the label. At most [`MAX_OPTIONS`] options are measured.
     #[inline(never)]
     pub(crate) fn menu_width(&self, b: &BoxNode) -> Option<f32> {
-        /// More options than this do not make the drop-down wider.
-        const MAX_OPTIONS: usize = 2000;
         let e = self.html_element(b)?;
         let style = self.style_of(b);
         if e.name != "select"
@@ -4430,14 +4451,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let select = b.node?;
         let font = crate::inline::vertical_metrics(self.text, &style);
         let mut widest = 0.0f32;
-        for o in lode_dom::forms::options(self.doc, select)
-            .into_iter()
-            .take(MAX_OPTIONS)
-        {
-            let mut label = lode_dom::forms::option_label(self.doc, o);
-            if self.doc.dom_parent(o) != Some(select) {
-                label.insert_str(0, "    ");
-            }
+        for label in menu_items(self.doc, select) {
             widest = widest.max(self.label_width(&label, &font, &style));
         }
         let p = crate::box_gen::MENU_PADDING;

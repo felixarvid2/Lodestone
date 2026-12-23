@@ -562,6 +562,133 @@ impl Builder<'_> {
     }
 
     fn container(&self, kind: BoxKind, el: NodeId, style: &SharedStyle, depth: usize) -> BoxNode {
+        match self.rendered_legend(el, style) {
+            Some(legend) => self.fieldset(kind, el, legend, style, depth),
+            // It contains its floats, like any formatting context.
+            None if style.display == Display::Block
+                && self.doc.is_html_element(el)
+                && self.doc.is_element(el, "fieldset") =>
+            {
+                self.principal(kind, el, &fieldset_frame(style), depth)
+            }
+            None => self.principal(kind, el, style, depth),
+        }
+    }
+
+    /// The rendered legend of the `fieldset` `el` (HTML §15.3.13): its first `legend` child, when
+    /// that is in flow and does not float.
+    fn rendered_legend(&self, el: NodeId, style: &SharedStyle) -> Option<NodeId> {
+        let html = |n: NodeId, name: &str| {
+            self.doc
+                .element(n)
+                .is_some_and(|e| e.namespace == lode_dom::Namespace::Html && e.name == name)
+        };
+        if !html(el, "fieldset") {
+            return None;
+        }
+        self.doc.flat_children(el).find(|&c| {
+            html(c, "legend")
+                && crate::zoom::shared(self.styles, c).is_some_and(|s| {
+                    !matches!(s.display, Display::None | Display::Contents)
+                        && !is_out_of_flow(&s)
+                        && s.float == lode_css::Float::None
+                        // A border as thick as that would have the legend in its middle.
+                        && style.border_width.top <= s.font_size
+                })
+        })
+    }
+
+    /// The box of the `fieldset` `el` with the rendered legend `legend`: the legend, over the top
+    /// border, and an anonymous box with the rest, whose top padding is that of the fieldset.
+    #[inline(never)]
+    fn fieldset(
+        &self,
+        kind: BoxKind,
+        el: NodeId,
+        legend: NodeId,
+        style: &SharedStyle,
+        depth: usize,
+    ) -> BoxNode {
+        let mut b = self.principal(kind, el, style, depth);
+        let BoxContent::Blocks(children) = &mut b.content else {
+            return b;
+        };
+        let Some(at) = children.iter().position(|c| c.node == Some(legend)) else {
+            return b;
+        };
+        let mut top = children.remove(at);
+        for a in &mut b.abs {
+            if a.anchor > at {
+                a.anchor -= 1;
+            }
+        }
+        let padding = match style.padding.top {
+            lode_css::LengthPercentage::Px(v) => v,
+            _ => 0.0,
+        };
+        let up = padding + style.border_width.top;
+        top.style =
+            SharedStyle::derived(&top.style, derive::LEGEND | u64::from(up.to_bits()), |s| {
+                let mut s = s.clone();
+                s.margin.top = LengthPercentageAuto::Px(-up);
+                if matches!(s.width, LengthPercentageAuto::Auto) {
+                    s.size_keywords.width = lode_css::SizeKeyword::FitContent;
+                }
+                s
+            });
+        let frame = fieldset_frame(style);
+        b.style = SharedStyle::derived(style, derive::FIELDSET_CONTENT, |s| {
+            let mut inner = anonymous_style(s);
+            let zero = lode_css::LengthPercentage::Px(0.0);
+            inner.padding = lode_css::Edges {
+                top: s.padding.top.clone(),
+                right: zero.clone(),
+                bottom: zero.clone(),
+                left: zero,
+            };
+            inner.display = match s.display {
+                Display::Flex | Display::InlineFlex => Display::Flex,
+                Display::Grid | Display::InlineGrid => Display::Grid,
+                _ => Display::FlowRoot,
+            };
+            if inner.display != Display::FlowRoot {
+                inner.flex_direction = s.flex_direction;
+                inner.flex_wrap = s.flex_wrap;
+                inner.align_items = s.align_items;
+                inner.align_content = s.align_content;
+                inner.justify_content = s.justify_content;
+                inner.justify_items = s.justify_items;
+                inner.row_gap = s.row_gap.clone();
+                inner.column_gap = s.column_gap.clone();
+                inner.grid_template_columns = s.grid_template_columns.clone();
+                inner.grid_template_rows = s.grid_template_rows.clone();
+                inner.grid_columns_extra = s.grid_columns_extra.clone();
+                inner.grid_rows_extra = s.grid_rows_extra.clone();
+                inner.grid_template_areas = s.grid_template_areas.clone();
+                inner.grid_auto_columns = s.grid_auto_columns.clone();
+                inner.grid_auto_rows = s.grid_auto_rows.clone();
+                inner.grid_auto_flow = s.grid_auto_flow;
+            }
+            inner
+        });
+        b.kind = BoxKind::AnonymousBlock;
+        b.node = None;
+        let order = std::mem::take(&mut b.order);
+        BoxNode {
+            kind,
+            node: Some(el),
+            order,
+            style: frame,
+            content: BoxContent::Blocks(vec![top, b]),
+            extra: Some(Box::new(BoxExtra::Decor(ControlMark::Fieldset))),
+            abs: Vec::new(),
+            first_line: None,
+            inline_relative: None,
+        }
+    }
+
+    /// The box of `el` for [`Self::container`] without a rendered legend.
+    fn principal(&self, kind: BoxKind, el: NodeId, style: &SharedStyle, depth: usize) -> BoxNode {
         // Keep the principal box. Stop before generated content, replaced content,
         // table fixup or the collection of out-of-flow descendants.
         if style.content_visibility == lode_css::ContentVisibility::Hidden {
@@ -810,13 +937,19 @@ impl Builder<'_> {
         }
     }
 
+    /// Whether `el` is a `select` that is a drop-down.
+    fn is_menu(&self, el: NodeId) -> bool {
+        self.doc.element(el).is_some_and(|d| {
+            d.namespace == lode_dom::Namespace::Html
+                && d.name == "select"
+                && !lode_dom::forms::select_is_list_box(d)
+        })
+    }
+
     /// The arrow of a `select` drop-down (a list box has none).
     fn select_arrow(&self, el: NodeId) -> Option<ControlMark> {
-        let d = self.doc.element(el)?;
-        (d.namespace == lode_dom::Namespace::Html
-            && d.name == "select"
-            && !lode_dom::forms::select_is_list_box(d))
-        .then(|| ControlMark::SelectArrow {
+        self.is_menu(el).then(|| ControlMark::SelectArrow {
+            labels: crate::block::menu_labels(self.doc, el),
             disabled: lode_dom::forms::is_disabled(self.doc, el),
         })
     }
@@ -832,7 +965,7 @@ impl Builder<'_> {
     /// out their children.
     #[inline(never)]
     fn control_children(&self, el: NodeId, style: &SharedStyle, out: &mut Vec<Child>) -> bool {
-        if style.appearance.draws_native() && self.select_arrow(el).is_some() {
+        if style.appearance.draws_native() && self.is_menu(el) {
             // The label is in a box of its own, with room for the arrow after it.
             let label = SharedStyle::derived(style, derive::MENU_LABEL, menu_label_style);
             let mut inner = Vec::new();
@@ -3161,6 +3294,7 @@ impl Builder<'_> {
                     | "meter"
                     | "iframe"
                     | "details"
+                    | "fieldset"
             )
             && (root
                 || (cs.counter_reset.is_empty()
@@ -3568,6 +3702,11 @@ pub(crate) mod derive {
     pub(crate) const MENU_LABEL: u64 = 7 << 32;
     /// The button of a file input.
     pub(crate) const FILE_BUTTON: u64 = 8 << 32;
+    /// A legend over a border; the argument is how far up it moves, as the bits of an `f32`.
+    pub(crate) const LEGEND: u64 = 9 << 32;
+    /// The box of a `fieldset` with a legend, and that of its other content.
+    pub(crate) const FIELDSET: u64 = 10 << 32;
+    pub(crate) const FIELDSET_CONTENT: u64 = 11 << 32;
 }
 
 /// The room for the arrow of a drop-down after its label, and that before and around the label,
@@ -3600,6 +3739,20 @@ fn menu_label_style(s: &ComputedStyle) -> ComputedStyle {
     label
 }
 
+/// The style of the principal box of a `fieldset`: a formatting context of its own.
+fn fieldset_frame(style: &SharedStyle) -> SharedStyle {
+    SharedStyle::derived(style, derive::FIELDSET, |s| {
+        let mut s = s.clone();
+        s.display = match s.display {
+            Display::InlineBlock | Display::InlineFlex | Display::InlineGrid => {
+                Display::InlineBlock
+            }
+            _ => Display::FlowRoot,
+        };
+        s
+    })
+}
+
 /// The style of the button of the file input `s`: that of a `<button>`, with a gap after it.
 fn file_button_style(s: &ComputedStyle, disabled: bool) -> ComputedStyle {
     let mut b = anonymous_style(s);
@@ -3620,11 +3773,20 @@ fn file_button_style(s: &ComputedStyle, disabled: bool) -> ComputedStyle {
     };
     b.border_width = lode_css::Edges::all(2.0 * s.effective_zoom);
     b.border_style = lode_css::Edges::all(lode_css::BorderStyle::Outset);
-    // Those of the user agent style sheet, at 0.3 of their alpha when disabled.
-    let (edge, face, text) = if disabled {
-        (gray(118, 77), gray(239, 77), gray(16, 77))
-    } else {
-        (gray(0, 255), gray(239, 255), gray(0, 255))
+    // Those of the user agent style sheet.
+    let dark = s.color_scheme.uses_dark();
+    let (edge, face, text) = match (disabled, dark) {
+        (false, false) => (gray(0, 255), gray(239, 255), gray(0, 255)),
+        (false, true) => (gray(255, 255), gray(107, 255), gray(255, 255)),
+        (true, false) => (gray(118, 77), gray(239, 77), gray(16, 77)),
+        (true, true) => (
+            gray(195, 77),
+            lode_css::Color {
+                r: 19,
+                ..gray(1, 77)
+            },
+            gray(255, 77),
+        ),
     };
     b.border_color = lode_css::Edges::all(edge);
     b.background_color = face;

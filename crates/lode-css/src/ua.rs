@@ -121,20 +121,20 @@ input, textarea, select, button {
   text-transform: none; letter-spacing: normal; word-spacing: normal; text-shadow: none;
   cursor: text
 }
-input, textarea { background-color: light-dark(#fff, #252525); border: 2px inset #767676; padding: 1px 2px; white-space: pre }
+input, textarea { background-color: light-dark(#fff, #3b3b3b); border: 2px inset light-dark(#767676, #858585); padding: 1px 2px; white-space: pre }
 /* HTML §15.5.1 has `clip`; the text of a field scrolls in a box of its own there, and here in the
    field (layout gives it the automatic minimum size of a box that does not scroll). */
 input:not([type=image i], [type=range i], [type=checkbox i], [type=radio i]) { overflow: hidden !important }
 input::placeholder, textarea::placeholder { color: light-dark(#757575, #b4b4b4) }
 textarea { overflow: hidden; white-space: pre-wrap; overflow-wrap: break-word;
-  font-family: monospace; border: 1px solid #767676; padding: 2px }
+  font-family: monospace; border: 1px solid light-dark(#767676, #858585); padding: 2px }
 input[type=search i] { box-sizing: border-box }
 /* The border and background of a control whose page sets neither are painted in its own look
    (lode-paint `controls::native_look`), which goes by the ones here. */
-select { box-sizing: border-box; background-color: light-dark(#efefef, #444); border: 1px solid #767676;
+select { box-sizing: border-box; background-color: light-dark(#efefef, #6b6b6b); border: 1px solid light-dark(#767676, #858585);
   padding: 0; white-space: pre; overflow: clip; cursor: default }
 button, input[type=submit i], input[type=reset i], input[type=button i] {
-  box-sizing: border-box; background-color: light-dark(#efefef, #444); border: 2px outset light-dark(#000, #fff);
+  box-sizing: border-box; background-color: light-dark(#efefef, #6b6b6b); border: 2px outset light-dark(#000, #fff);
   padding: 1px 6px; text-align: center; cursor: default
 }
 button { white-space: inherit; overflow: visible }
@@ -188,8 +188,9 @@ input:disabled, textarea:disabled { color: light-dark(#545454, #aaa); border-col
 input[type=file i]:disabled, input[type=image i]:disabled { background: none }
 select:disabled { opacity: 0.7; color: light-dark(#808080, #aaa); border-color: rgba(118,118,118,0.3); cursor: default }
 button:disabled, input[type=submit i]:disabled, input[type=reset i]:disabled, input[type=button i]:disabled {
-  color: light-dark(rgba(16,16,16,0.3), rgba(255,255,255,0.3)); border-color: rgba(118,118,118,0.3);
-  background-color: light-dark(rgba(239,239,239,0.3), rgba(59,59,59,0.3)); cursor: default
+  color: light-dark(rgba(16,16,16,0.3), rgba(255,255,255,0.3));
+  border-color: light-dark(rgba(118,118,118,0.3), rgba(195,195,195,0.3));
+  background-color: light-dark(rgba(239,239,239,0.3), rgba(19,1,1,0.3)); cursor: default
 }
 
 /* MathML (MathML Core §4.3, §4.5, Appendix A). `math` comes after `math *` so a nested

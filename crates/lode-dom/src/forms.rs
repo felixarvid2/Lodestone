@@ -2733,6 +2733,13 @@ mod tests {
                 p("ta", "l1\r\nl2"),
             ]
         );
+        // An image button names the place it was clicked at.
+        let image = d
+            .descendants(f)
+            .find(|&n| d.element(n).and_then(input_type) == Some(InputType::Image));
+        let sent = pairs(&d, f, image);
+        assert_eq!(sent.len(), 8);
+        assert!(sent.contains(&p("img.x", "0")) && sent.contains(&p("img.y", "0")));
     }
 
     #[test]

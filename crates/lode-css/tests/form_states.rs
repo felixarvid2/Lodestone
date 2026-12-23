@@ -192,10 +192,10 @@ fn list_box_selects_get_row_height_padding_and_line_height() {
         LineHeight::Px(v) => v,
         LineHeight::Normal => panic!("normal"),
     };
-    // `size=3`: three rows of 1.275em, plus the 1px border on each side (border-box).
+    // `size=3`: three rows of 1.2em and 1px, plus the 1px border on each side (border-box).
     let s = style_of("select", &[("size", "3")]);
-    assert!((rows(&s) - 1.275 * fs).abs() < 1e-3);
-    assert!((height_of(&s) - (3.0 * 1.275 * fs + 2.0)).abs() < 1e-2);
+    assert!((rows(&s) - 1.2 * fs - 1.0).abs() < 1e-3);
+    assert!((height_of(&s) - (3.0 * (1.2 * fs + 1.0) + 2.0)).abs() < 1e-2);
     assert_eq!(s.padding.top, LengthPercentage::Px(0.0));
     assert_eq!(s.padding.bottom, LengthPercentage::Px(0.0));
     assert_eq!(s.padding.left, LengthPercentage::Px(2.0));
@@ -203,11 +203,11 @@ fn list_box_selects_get_row_height_padding_and_line_height() {
     assert_eq!(s.width, LengthPercentageAuto::Auto);
     // `multiple` defaults to four rows; `size` overrides it (even with `multiple`).
     let s = style_of("select", &[("multiple", "")]);
-    assert!((height_of(&s) - (4.0 * 1.275 * fs + 2.0)).abs() < 1e-2);
+    assert!((height_of(&s) - (4.0 * (1.2 * fs + 1.0) + 2.0)).abs() < 1e-2);
     let s = style_of("select", &[("multiple", ""), ("size", "2")]);
-    assert!((height_of(&s) - (2.0 * 1.275 * fs + 2.0)).abs() < 1e-2);
+    assert!((height_of(&s) - (2.0 * (1.2 * fs + 1.0) + 2.0)).abs() < 1e-2);
     let s = style_of("select", &[("size", "99999999")]);
-    assert!((height_of(&s) - (1275.0 * fs + 2.0)).abs() < 1e-1);
+    assert!((height_of(&s) - (1000.0 * (1.2 * fs + 1.0) + 2.0)).abs() < 1e-1);
     // A drop-down (no `multiple`, `size` 0, 1 or invalid) has no padding (layout keeps
     // room for the arrow), no row height and a normal line height.
     for attrs in [
@@ -351,27 +351,11 @@ fn ua_styles_of_range_color_file_progress_and_meter() {
     );
     let color = style_of("input", &[("type", "color")]);
     assert_eq!((px(color.width), px(color.height)), (50.0, 27.0));
-    // A file input is a button-like box that looks disabled, not a white text field.
+    // A file input has no box of its own to see; its button is made by layout.
     let file = style_of("input", &[("type", "file")]);
     assert_eq!(file.display, Display::InlineBlock);
-    assert_eq!(
-        file.background_color,
-        Color {
-            r: 239,
-            g: 239,
-            b: 239,
-            a: 255
-        }
-    );
-    assert_eq!(
-        file.color,
-        Color {
-            r: 84,
-            g: 84,
-            b: 84,
-            a: 255
-        }
-    );
+    assert_eq!(file.background_color.a, 0);
+    assert_eq!(file.border_width.top, 0.0);
     // 10em and 5em by 1em at the default 16px.
     for (name, width) in [("progress", 160.0), ("meter", 80.0)] {
         let s = style_of(name, &[]);

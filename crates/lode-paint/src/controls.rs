@@ -11,7 +11,7 @@
 //! Basic User Interface 4 §7.2); the swatch of a `color` input is its content and stays.
 
 use lode_css::{BorderRadius, BorderStyle, Color, ComputedStyle, Edges};
-use lode_layout::{BulletShape, ControlMark, Point, Rect};
+use lode_layout::{BulletShape, ControlMark, Dimensions, LayoutBox, Point, Rect};
 
 use crate::{CornerRadii, DisplayItem, Radius};
 
@@ -33,6 +33,9 @@ const METER_WARN: Color = rgb(255, 185, 0);
 const METER_BAD: Color = rgb(216, 59, 1);
 /// The line around a `meter`.
 const METER_LINE: Color = rgb(203, 203, 203);
+
+/// The face of a field in the dark color scheme.
+const DARK_FACE: Color = rgb(59, 59, 59);
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color { r, g, b, a: 255 }
@@ -256,6 +259,8 @@ pub(crate) fn items(
         ControlMark::Frame => {}
         // Drawn as a polygon, see [`shape`].
         ControlMark::SelectArrow { .. } => {}
+        // See [`legend`].
+        ControlMark::Fieldset => {}
     }
     out
 }
@@ -321,6 +326,45 @@ fn stroke([a, b, c]: [Point; 3], width: f32) -> Vec<Point> {
     ]
 }
 
+/// How far down the background and border of `b` (whose box model in document px is `d`) start
+/// when it is a `fieldset` with a rendered legend, at the middle of that, and the border box of
+/// the legend, behind which there is no border (HTML §15.3.13).
+pub(crate) fn legend(b: &LayoutBox, d: &Dimensions) -> Option<(f32, Rect)> {
+    if b.replaced.as_ref()?.control != Some(ControlMark::Fieldset) {
+        return None;
+    }
+    let content = Point {
+        x: d.content.x,
+        y: d.content.y,
+    };
+    let gap = lode_layout::placed_border_box(b.children.first()?, content);
+    let down = ((gap.height - d.border.top) / 2.0).max(0.0);
+    Some((down.min(d.border_box().height), gap))
+}
+
+/// What is in and just around the rectangle `r`, without `gap`.
+pub(crate) fn all_but(r: Rect, gap: Rect) -> crate::ClipShape {
+    let corners = |r: Rect| {
+        let (x, y) = (r.x + r.width, r.y + r.height);
+        [(r.x, r.y), (x, r.y), (x, y), (r.x, y), (r.x, r.y)].map(|(x, y)| Point { x, y })
+    };
+    // The gap reaches over the edge of `r`, where a border may round to.
+    let up = (r.y - gap.y).max(0.0) + 2.0;
+    let around = Rect {
+        x: r.x - 2.0,
+        y: r.y - up,
+        width: r.width + 4.0,
+        height: r.height + up + 2.0,
+    };
+    let (outer, inner) = (corners(around), corners(gap));
+    // There and back again between the two, which adds no area.
+    let points = outer.into_iter().chain(inner).chain([outer[0]]);
+    crate::ClipShape::Polygon {
+        points: points.collect(),
+        evenodd: true,
+    }
+}
+
 /// How a control looks that keeps the user agent's look.
 pub(crate) struct NativeLook {
     pub face: Color,
@@ -338,46 +382,54 @@ pub(crate) fn native_look(style: &ComputedStyle) -> Option<NativeLook> {
         return None;
     }
     let zoom = style.effective_zoom;
-    let border = style.border_style.top;
-    let color = style.border_color.top;
-    let (width, own_color) = match border {
-        BorderStyle::Outset => (2.0, matches!(color.r, 0 | 118 | 255)),
-        BorderStyle::Inset => (2.0, color.r == 118),
-        BorderStyle::Solid => (1.0, color.r == 118),
+    let line = style.border_style.top;
+    let (edge, face) = (style.border_color.top, style.background_color);
+    let tone = |c: Color| (c.r, c.g, c.b, c.a);
+    // Each pair of an edge and a face in the user agent style sheet, and how they look: enabled
+    // and disabled in the light scheme, then in the dark one.
+    let (width, edge, face) = match (line, tone(edge), tone(face)) {
+        (BorderStyle::Outset, (0, 0, 0, 255), (239, 239, 239, 255)) => (2.0, BORDER, face),
+        (BorderStyle::Outset, (118, 118, 118, 77), (239, 239, 239, 77)) => {
+            (2.0, edge, rgb(238, 238, 238))
+        }
+        (BorderStyle::Outset, (255, 255, 255, 255), (107, 107, 107, 255)) => (2.0, face, face),
+        (BorderStyle::Outset, (195, 195, 195, 77), (19, 1, 1, 77)) => {
+            (2.0, rgb(54, 54, 54), rgb(54, 54, 54))
+        }
+        (BorderStyle::Inset | BorderStyle::Solid, (118 | 133, _, _, _), face_tone)
+            if edge.r == edge.g && edge.g == edge.b =>
+        {
+            let width = if line == BorderStyle::Inset { 2.0 } else { 1.0 };
+            let face = match face_tone {
+                (255, 255, 255, 255) | (59, 59, 59, 255) | (239, 239, 239, 77) => face,
+                (59, 59, 59, 77) => DARK_FACE,
+                // A drop-down looks like a field, whatever its background color is.
+                (239, 239, 239, 255) if width == 1.0 => FACE,
+                (107, 107, 107, 255) if width == 1.0 => DARK_FACE,
+                _ => return None,
+            };
+            (width, edge, face)
+        }
         _ => return None,
     };
-    let gray = |c: Color| c.r == c.g && c.g == c.b;
-    let face = style.background_color;
-    let own_face = match border {
-        BorderStyle::Outset => matches!(face.r, 239 | 68 | 59),
-        BorderStyle::Inset => matches!(face.r, 255 | 37 | 239 | 59),
-        _ => matches!(face.r, 255 | 37 | 239 | 68 | 59),
-    };
-    if !(own_color && own_face && gray(color) && gray(face))
-        || face.a == 0
-        || style.border_radius != BorderRadius::ZERO
-        || style.border_style != Edges::all(border)
-        || style.border_color != Edges::all(color)
+    if style.border_radius != BorderRadius::ZERO
+        || style.border_style != Edges::all(line)
+        || style.border_color != Edges::all(style.border_color.top)
         || style.border_width != Edges::all(width * zoom)
         || !style.background_image.is_empty()
         || style.background_urls.iter().any(Option::is_some)
     {
         return None;
     }
-    let button = border == BorderStyle::Outset;
     Some(NativeLook {
-        // A drop-down is lighter than the background it has in its style.
-        face: match (border, face.r) {
-            (BorderStyle::Solid, 239) if face.a == 255 => FACE,
-            (BorderStyle::Solid, 68) => rgb(59, 59, 59),
-            _ => face,
-        },
-        border: Color {
-            a: color.a,
-            ..BORDER
-        },
+        face,
+        border: edge,
         width: zoom,
-        radius: if button { 2.5 } else { 2.0 } * zoom,
+        radius: if line == BorderStyle::Outset {
+            2.5
+        } else {
+            2.0
+        } * zoom,
     })
 }
 

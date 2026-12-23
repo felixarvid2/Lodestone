@@ -5261,9 +5261,10 @@ fn presentational_hint_css(
         "select" if html && lode_dom::forms::select_is_list_box(data) => {
             let rows = lode_dom::forms::select_display_size(data);
             css.push_str(&format!(
-                "overflow:hidden;line-height:1.275;height:calc({rows} * 1.275em + 2px);\
+                "overflow:hidden;line-height:calc(1.2em + 1px);\
+                 height:calc({rows} * (1.2em + 1px) + 2px);\
                  padding:0 2px;vertical-align:text-bottom;\
-                 border-radius:2px;background-color:light-dark(#fff, #252525);"
+                 border-radius:2px;background-color:light-dark(#fff, #3b3b3b);"
             ));
         }
         "option" | "optgroup" if html => {

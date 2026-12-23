@@ -3005,7 +3005,16 @@ fn paint_head<'a>(
     }
     // The box model in document px: the content rectangle at its position, the rest derived.
     let wrapper = lode_layout::placed(b, frame);
-    let dims = b.table_grid_dimensions(wrapper);
+    let mut dims = b.table_grid_dimensions(wrapper);
+    let mut clipped = dims;
+    let legend = controls::legend(b, &dims);
+    if let Some((down, _)) = legend {
+        dims.content.y += down;
+        dims.content.height -= down;
+        // The legend is not in what `overflow` clips.
+        clipped.padding.top += clipped.border.top;
+        clipped.border.top = 0.0;
+    }
     let rect = dims.border_box();
     // `visibility: hidden` skips the box's own items (background, border, outline, marker)
     // but keeps its layers and clips, so visible descendants still paint inside them.
@@ -3088,7 +3097,13 @@ fn paint_head<'a>(
             ),
             None => (dims.border, b.style.border_color, styles),
         };
+        if let Some((_, gap)) = legend {
+            out.push_clip_path(controls::all_but(rect, gap));
+        }
         shade::push_border(out, rect, widths, colors, styles, radii);
+        if legend.is_some() {
+            out.pop_group();
+        }
     }
     // A replaced element's image fills the content box, above the background and border.
     if visible
@@ -3226,7 +3241,7 @@ fn paint_head<'a>(
         }
     }
     if b.style.overflow_x.clips() || b.style.overflow_y.clips() {
-        push_overflow_clip(out, stack, &overflow_clip(b, &dims));
+        push_overflow_clip(out, stack, &overflow_clip(b, &clipped));
     }
 }
 
