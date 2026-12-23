@@ -1500,8 +1500,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   containing-block property makes a containing block, as does `contain: layout`;
   pointer selection that is
   not over text (nearest-fragment mode) and scrolling a find match into view use document
-  coordinates and are wrong for text in a fixed box; the rasteriser has no horizontal page scroll in
-  `View` (the group handles an x scroll when a caller rasterises with one).
+  coordinates and are wrong for text in a fixed box.
 - `z-index` and stacking contexts: **Implemented** (partial). `z-index: auto | <integer>` (not
   inherited; integers beyond the `i32` range clamp to it; fractions are invalid). Paint order per CSS 2.1
   Appendix E inside each stacking context: own background and border, negative layers (lowest
@@ -1802,7 +1801,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     and, in `HitTestResult::frame`, the element in the innermost frame. The wheel scrolls the
     innermost frame under the pointer, then the scroll containers around the element under it
     (both axes), then that frame itself (both axes); what nobody takes chains on to the page's
-    containers and scroll (the page's own scroll is vertical only).
+    containers and scroll on both axes.
     Part 2: a click on an `<a href>` in a frame navigates by `target` (none, `_self` or an unknown
     name: that frame; `_parent`: the enclosing frame, the view for a frame of the page; `_top`:
     the view, as a click on the page's own link; `_blank`, Ctrl, Meta, middle click:
@@ -2492,12 +2491,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `scroll-snap-stop: always` stops at the first such position crossed in the direction of the
   scroll; fragment navigation takes the nearest position). Limits: programmatic scrolling
   (`set_scroll_offset_of`, CSSOM `scrollTo`), scrollbar dragging, smooth scroll animation
-  targets and find's page scroll do not snap; page snapping stays vertical (no horizontal page
-  scroll); targets are attached to the nearest scroll container, so an outer container does
+  targets and find's page scroll do not snap. Page snapping works on both axes. Targets are attached to the nearest scroll container, so an outer container does
   not see targets inside an inner scroll container. Scrollbars: **overlay** scrollbars (like macOS, Android and GTK: they take no layout space and are
   drawn over the content at the right and bottom edges of the padding box), on when
   `EngineConfig::show_scrollbars` is set (off by default, so existing pages and reftests render unchanged; the
-  `lode-shell` window turns it on). The viewport gets a vertical bar when the document is taller than it;
+  `lode-shell` window turns it on). The viewport gets one bar per overflowing axis.
   `overflow: scroll` always shows its axis, `auto` only when that axis overflows, `hidden` and `clip` none.
   8 px track (`scrollbar-width: thin`: 4 px, `none`: hidden but still scrollable), rounded thumb inset by a quarter
   of the thickness, at least 24 px long, proportional to the visible part; semi-transparent dark grey thumb and
@@ -2512,8 +2510,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   visible in-flow block on vertical relayout (`overflow-anchor: auto`), excluding subtrees with
   `none`, transforms, sticky, absolute or fixed positioning, and ports with scroll snapping.
   Each pass examines up to 16,384 block boxes and keeps at most 128 anchors. The adjustment
-  requires a surviving box in the same port with unchanged size. Horizontal page scrolling
-  remains unsupported. `position: sticky` inside a
+  requires a surviving box in the same port with unchanged size. Horizontal page scrolling uses the right overflow edge and resets on navigation.
+  Wheel steps, arrow keys, focus, fragments and CSSOM update the same offset.
+  History restoration and compositor glides remain vertical. `position: sticky` inside a
   container uses its scrolled padding box as scrollport; the viewport-level sticky offset is unchanged.
 - `text-wrap-mode: wrap | nowrap`, `text-wrap-style: auto | balance | pretty | stable` and the
   `text-wrap` shorthand (CSS Text 4 §5): **Implemented**. `text-wrap-mode` and
@@ -3146,8 +3145,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   16 KiB per call. Inputs and textareas expose live and default values. Inputs also expose
   live and default checkedness. Live form controls, option and label lists, text selection,
   reset, focus and user edit events share the editor state. The View delivers bounded resize
-  and intersection notifications after layout. Element scrolling works on both axes and
-  viewport scrolling is vertical.
+  and intersection notifications after layout. Element and viewport scrolling work on both axes.
   Both M4 task-list pages pass. The second page clones a template, delegates clicks and
   switches filters using `history`, `popstate` and `hashchange`. Script navigation includes
   form submission under CSP `form-action`. Web Storage is partitioned by origin, with

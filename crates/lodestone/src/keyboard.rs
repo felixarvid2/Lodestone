@@ -48,8 +48,7 @@
 //!   there: the frame's user-scrollable containers and its own scroll on both axes
 //!   (ArrowLeft / ArrowRight and the horizontal containers for `scroll_x`), without chaining
 //!   for Home and End; what the relative keys do not take chains to the page's scroll
-//!   containers around the `<iframe>` and the page's vertical scroll (the page itself never
-//!   scrolls horizontally, so the horizontal part stops there).
+//!   containers around the `<iframe>` and finally the page itself.
 //!
 //! The ring is the user-agent rule `:focus-visible { outline: 2px auto #1A73E8; outline-offset:
 //! 1px }`, painted by `outline-style: auto` as two pixels in the UA focus colour
@@ -367,6 +366,8 @@ impl View {
         let chain = self.key_scroll_chain();
         let page = self.key_page_px(&chain);
         match key {
+            Key::ArrowRight => self.key_scroll_by_xy(&chain, LINE_PX, 0.),
+            Key::ArrowLeft => self.key_scroll_by_xy(&chain, -LINE_PX, 0.),
             Key::ArrowDown => self.key_scroll_by(&chain, LINE_PX),
             Key::ArrowUp => self.key_scroll_by(&chain, -LINE_PX),
             Key::PageDown => self.key_scroll_by(&chain, page),
@@ -451,8 +452,7 @@ impl View {
 
     /// Scrolls the focused frame by `dx`; what is left after the frame's horizontal
     /// containers and its own `scroll_x` goes to the page's containers around the
-    /// `<iframe>` (which may scroll horizontally; the page itself never does, so whatever is
-    /// still left is dropped).
+    /// `<iframe>` and then to the page.
     fn frame_scroll_by_x(&mut self, path: &[NodeId], dx: f32) {
         let (rest, changed, iframe) = {
             let Some(page) = self.page.as_mut() else {
@@ -474,7 +474,7 @@ impl View {
                 (Some(page), Some(node)) => page.container_chain(node, false),
                 _ => Vec::new(),
             };
-            self.scroll_chain(&chain, rest, 0.0);
+            self.key_scroll_by_xy(&chain, rest, 0.0);
         }
     }
 
@@ -698,6 +698,7 @@ impl View {
     /// Scrolls the least that brings `rect` (document space) into the viewport (inset by the
     /// root element's `scroll-padding`); a rect taller than that region is aligned to its top.
     fn scroll_into_view(&mut self, rect: Rect) {
+        self.reveal_viewport_x(rect);
         let pad = self.viewport_padding();
         let p_top = self.scroll_y + pad.top;
         let p_bottom = self.scroll_y + self.viewport.css_size().height - pad.bottom;

@@ -13,7 +13,7 @@
 //! - **Wheel** ([`crate::InputEvent::WheelAt`]): per axis, the innermost user-scrollable
 //!   container (`overflow` of `auto` or `scroll`) among the ancestors-or-self of the element
 //!   under the pointer that can still move in the direction of the delta takes the whole delta
-//!   (clamped); if none can, the page scrolls (vertically). A box at its end with
+//!   (clamped); if none can, the page scrolls. A box at its end with
 //!   `overscroll-behavior` `contain` or `none` keeps the delta instead of chaining to its
 //!   ancestors or the page (CSS Overscroll 1 §3; no bounce or glow exists, so the two behave
 //!   alike). `overflow: hidden` boxes are never scrolled by the user. Inside an `<iframe>` the
@@ -46,7 +46,7 @@
 //!   always` stops at the first such position crossed in the direction of the scroll, while
 //!   fragment navigation and scroll-into-view take the nearest position. Limits: programmatic
 //!   scrolling (`set_scroll_offset_of`, CSSOM `scrollTo`), scrollbar dragging, smooth scroll
-//!   animation targets and find's page scroll do not snap; page snapping is vertical only.
+//!   animation targets and find's page scroll do not snap; viewport wheel snapping operates on both axes.
 //! - Scrollbars are overlays and opt-in, see the `scrollbar` module; `scrollbar-gutter: stable`
 //!   reserves the gutter in layout (see `lode_layout::scroll`) whether or not a bar is shown.
 //!   Scrolled content is translated inside the container's existing clip; boxes are not followed
@@ -205,7 +205,7 @@ fn align_position(align: SnapAlign, area: Rect, region: Rect, horizontal: bool, 
 
 /// Snap positions of every snap container (and of the viewport) from the unscrolled
 /// `layout` and the computed `styles`. `viewport` is the viewport's CSS size; `viewport_x`
-/// says whether the viewport scrolls horizontally (true for frames, false for the page).
+/// says whether the viewport scrolls horizontally (both pages and frames can).
 pub(crate) fn build_snaps(
     styles: &StyledDocument,
     document: &Document,
@@ -1036,9 +1036,13 @@ impl Page {
         })
     }
 
-    /// Recomputes what depends on the layout: sticky flag, scroll containers, snap
-    /// positions, and the offsets (re-clamped; unknown boxes and zero offsets are dropped).
+    pub(crate) fn max_scroll_x(&self) -> f32 {
+        finite_nonneg(self.layout.document_width - self.layout.viewport.width)
+    }
+
+    /// Refresh containers, sticky state and snap positions, then clamp surviving offsets.
     pub(crate) fn refresh_scroll(&mut self) {
+        self.scroll_x = clamp_offset(self.scroll_x, self.max_scroll_x());
         self.has_viewport_effects = lode_layout::has_viewport_effects(&self.layout);
         let list = lode_layout::scroll_containers(&self.layout);
         self.scroll_order = list.iter().map(|c| c.node).collect();
@@ -1057,7 +1061,7 @@ impl Page {
             &self.layout,
             scrollers,
             (self.layout.viewport.width, self.layout.viewport.height),
-            false,
+            true,
         );
         self.apply_reveal();
         self.refresh_find();
@@ -1081,7 +1085,7 @@ impl Page {
         let mut timelines = Vec::with_capacity(self.scrollers.len() + 1);
         timelines.push(lode_css::ScrollTimelineState {
             node: None,
-            offset_x: 0.0,
+            offset_x: self.scroll_x,
             offset_y: scroll_y,
             range_x: max_x,
             range_y: max_y,
@@ -1429,10 +1433,8 @@ impl View {
         let chain = located
             .and_then(|(node, _, _)| self.page.as_ref().map(|p| p.container_chain(node, false)))
             .unwrap_or_default();
-        let (_, rest_y) = self.scroll_chain(&chain, rest.0, rest.1);
-        if rest_y != 0.0 {
-            self.scroll_page_by(rest_y);
-        }
+        let (rest_x, rest_y) = self.scroll_chain(&chain, rest.0, rest.1);
+        self.scroll_viewport_step(rest_x, rest_y);
         self.snap_after_scroll(&before, before_y);
     }
 
@@ -1516,18 +1518,48 @@ impl View {
         h * 0.9
     }
 
+    /// One directional step. Vertical snapping is applied together with the containers
+    /// in snap_after_scroll, which also handles vertical-only host gestures.
+    fn scroll_viewport_step(&mut self, dx: f32, dy: f32) {
+        if dx == 0. && dy == 0. {
+            return;
+        }
+        let Some(p) = self.page.as_ref() else { return };
+        let before = (p.scroll_x, self.scroll_y);
+        let after = (
+            (p.scroll_x + dx).clamp(0., p.max_scroll_x()),
+            self.scroll_y + dy,
+        );
+        let dx = p.snaps.snap(None, before, after, true).0 - before.0;
+        self.scroll_viewport_by(dx, dy);
+    }
+
+    pub(crate) fn reveal_viewport_x(&mut self, rect: Rect) {
+        let pad = self.viewport_padding();
+        let x = self.scroll_x();
+        let width = (self.viewport.css_size().width - pad.left - pad.right).max(0.);
+        let dx = delta(rect.x, rect.width, x + pad.left, width, false);
+        if let Some(p) = self.page.as_ref() {
+            let after = ((x + dx).clamp(0., p.max_scroll_x()), self.scroll_y);
+            let to = p.snaps.snap_nearest(None, after).0;
+            self.scroll_viewport_by(to - x, 0.);
+        }
+    }
+
     /// A key scroll by `dy`: through `chain` (see [`View::scroll_chain`]), then the page.
     pub(crate) fn key_scroll_by(&mut self, chain: &[NodeId], dy: f32) {
+        self.key_scroll_by_xy(chain, 0., dy);
+    }
+
+    pub(crate) fn key_scroll_by_xy(&mut self, chain: &[NodeId], dx: f32, dy: f32) {
         let before = self
             .page
             .as_ref()
             .map(|p| p.offsets.clone())
             .unwrap_or_default();
         let before_y = self.scroll_y;
-        let (_, rest) = self.scroll_chain(chain, 0.0, dy);
-        if rest != 0.0 {
-            self.scroll_page_by(rest);
-        }
+        let (rx, ry) = self.scroll_chain(chain, dx, dy);
+        self.scroll_viewport_step(rx, ry);
         self.snap_after_scroll(&before, before_y);
     }
 
