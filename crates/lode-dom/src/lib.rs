@@ -18,6 +18,7 @@ pub use attribute_handles::AttributeHandle;
 pub mod canvas;
 pub mod custom;
 mod layers;
+mod named;
 mod node_map;
 pub mod validation;
 pub use layers::{InvokerTarget, Layer};
@@ -117,9 +118,11 @@ pub struct Attribute {
 impl Attribute {
     /// An attribute without a namespace prefix; the name is lower-cased.
     pub fn new(name: impl Into<String>, value: impl Into<String>) -> Self {
+        let mut name = name.into();
+        name.make_ascii_lowercase();
         Attribute {
             prefix: None,
-            name: name.into().to_ascii_lowercase(),
+            name,
             value: value.into(),
             namespace: None,
             from_cssom: false,
@@ -233,28 +236,31 @@ impl ElementData {
     /// An element in `namespace`. HTML names are lower-cased; foreign names
     /// keep their case (the parser already adjusted SVG tag names).
     pub fn new_in(namespace: Namespace, name: impl Into<String>, attrs: Vec<Attribute>) -> Self {
-        let mut out: Vec<Attribute> = Vec::with_capacity(attrs.len());
-        for a in attrs {
-            if !out.iter().any(|b| {
-                if namespace == Namespace::Html {
-                    b.same_name(&a)
-                } else {
-                    b.prefix == a.prefix && b.name == a.name && b.namespace == a.namespace
-                }
-            }) {
-                out.push(a);
+        let same = |b: &Attribute, a: &Attribute| {
+            if namespace == Namespace::Html {
+                b.same_name(a)
+            } else {
+                b.prefix == a.prefix && b.name == a.name && b.namespace == a.namespace
+            }
+        };
+        let mut attrs = attrs;
+        // Stays where it is when there is nothing to leave out.
+        let mut i = 1;
+        while i < attrs.len() {
+            if attrs[..i].iter().any(|b| same(b, &attrs[i])) {
+                attrs.remove(i);
+            } else {
+                i += 1;
             }
         }
-        let name = name.into();
-        let name = if namespace == Namespace::Html {
-            name.to_ascii_lowercase()
-        } else {
-            name
-        };
+        let mut name = name.into();
+        if namespace == Namespace::Html {
+            name.make_ascii_lowercase();
+        }
         ElementData {
             namespace,
             name,
-            attrs: out,
+            attrs,
         }
     }
 
@@ -295,7 +301,9 @@ impl ElementData {
     }
 
     pub fn has_class(&self, class: &str) -> bool {
-        self.classes().any(|c| c == class)
+        self.attr("class").is_some_and(|names| {
+            names.len() >= class.len() && names.split_ascii_whitespace().any(|c| c == class)
+        })
     }
 }
 
@@ -392,17 +400,29 @@ impl std::error::Error for DomError {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Mutation {
-    /// Script changed font set membership or requested a font.
+    /// The range that is edited or a custom highlight changed: only what is painted over the
+    /// boxes depends on them.
     Editing {
         node: NodeId,
     },
+    /// `designMode` changed, and with it what `:read-write` matches everywhere.
+    DesignMode {
+        node: NodeId,
+    },
+    /// Script changed font set membership or requested a font.
     Fonts {
         node: NodeId,
     },
-    /// A change to the author sheets adopted by this document.
+    /// A change to the author sheets adopted by this document or by a shadow root, or to its
+    /// registered properties.
     Sheets {
         node: NodeId,
     },
+    /// The Web Animations of an element changed.
+    Motion {
+        node: NodeId,
+    },
+    /// The pixels of the canvas `node` changed.
     Canvas {
         node: NodeId,
     },
@@ -441,9 +461,19 @@ pub enum Mutation {
 pub struct MutationBatch {
     /// The records in the order the changes happened. Empty when `overflowed`.
     pub records: Vec<Mutation>,
-    /// More than [`Document::mutation_log_cap`] records piled up since the last take: the log was
-    /// dropped and the consumer must treat the whole document as changed.
+    /// Too many different changes piled up since the last take (see
+    /// [`Document::mutation_log_cap`]): the log was dropped and the consumer must treat the whole
+    /// document as changed.
     pub overflowed: bool,
+}
+
+/// Whether an element is an image, or can be in one or choose one.
+pub fn shows_images(e: &ElementData) -> bool {
+    e.namespace == Namespace::Svg
+        || matches!(
+            e.name.as_str(),
+            "img" | "svg" | "picture" | "source" | "video"
+        )
 }
 
 /// Whether the `style` attribute has `cq` in it, in any case.
@@ -457,15 +487,30 @@ fn style_has_cq(element: &ElementData) -> bool {
 /// Smallest length of the garbage candidate list that triggers pruning it.
 const MIN_CANDIDATE_PRUNE: usize = 1024;
 
-/// Fewest records the log keeps before it collapses to "everything changed".
+/// Fewest records the log keeps before it is compacted.
 pub const MIN_MUTATION_LOG_CAP: usize = 8192;
+
+/// How many times [`Document::mutation_log_cap`] a compacted log may hold before it collapses to
+/// "everything changed".
+pub const MAX_LOG_CAPS: usize = 4;
 
 #[derive(Clone, Debug, Default)]
 struct MutationLog {
     observations: Option<Box<observations::ObservationLog>>,
     enabled: bool,
     records: Vec<Mutation>,
+    /// How much `records` held after it was last compacted, as counted by [`log_size`].
+    compacted: usize,
     overflowed: bool,
+}
+
+/// How much `records` hold: one for each and for each node they list.
+fn log_size(records: &[Mutation]) -> usize {
+    let nodes = |m: &Mutation| match m {
+        Mutation::Children { added, removed, .. } => added.len() + removed.len(),
+        _ => 0,
+    };
+    records.iter().map(|m| 1 + nodes(m)).sum()
 }
 
 /// A bounded Web Animations input. Only the style engine interprets declarations.
@@ -536,7 +581,7 @@ impl Document {
         } else {
             return true;
         }
-        self.record(Mutation::Sheets { node: self.root() });
+        self.record(Mutation::Motion { node: self.root() });
         true
     }
 }
@@ -604,11 +649,14 @@ pub struct Document {
     /// A Content Security Policy forbids inline styles: `style` attributes are not applied.
     inline_styles_blocked: bool,
     motion: NodeMap<Vec<WebAnimation>>,
+    named: named::NameIndex,
     registered_properties: Vec<(String, String)>,
     adopted_styles: Vec<String>,
     quirks_mode: bool,
     /// Whether there ever was a `<base>` in the document.
     had_base: bool,
+    /// Whether there ever was an element that [`shows_images`] holds for.
+    had_images: bool,
     /// Whether a `style` attribute ever had `cq` in it.
     had_cq: bool,
     /// Where the HTML parser saw the values of some attributes start in the document's source
@@ -672,10 +720,12 @@ impl Document {
             form: forms::FormState::default(),
             inline_styles_blocked: false,
             motion: NodeMap::default(),
+            named: named::NameIndex::default(),
             registered_properties: Vec::new(),
             adopted_styles: Vec::new(),
             quirks_mode: false,
             had_base: false,
+            had_images: false,
             had_cq: false,
             attribute_starts: NodeMap::default(),
             attribute_start_count: 0,
@@ -1145,13 +1195,11 @@ impl Document {
                 }
             }
         }
-        let candidates = std::mem::take(&mut self.candidates);
-        let mut seen: NodeSet = NodeSet::default();
-        let mut freed = 0;
+        let mut candidates = std::mem::take(&mut self.candidates);
+        candidates.sort_unstable();
+        candidates.dedup();
+        let mut freed = Vec::new();
         for c in candidates {
-            if c.index() == 0 || !seen.insert(c) {
-                continue;
-            }
             let Some(n) = self.get(c) else { continue };
             if n.parent.is_some() {
                 continue;
@@ -1159,17 +1207,20 @@ impl Document {
             if kept_roots.contains(&c) {
                 self.candidates.push(c);
             } else {
-                freed += self.free_component(c);
+                self.free_component(c, &mut freed);
             }
         }
         self.prune_at = MIN_CANDIDATE_PRUNE.max(self.candidates.len() * 2);
-        freed
+        self.live -= freed.len();
+        self.form.forget(&freed);
+        freed.len()
     }
 
-    /// Frees `root` and its descendants.
-    fn free_component(&mut self, root: NodeId) -> usize {
-        let ids: Vec<NodeId> = self.descendants(root).collect();
-        for &id in &ids {
+    /// Frees `root` and its descendants, and adds them to `freed`.
+    fn free_component(&mut self, root: NodeId, freed: &mut Vec<NodeId>) {
+        let from = freed.len();
+        freed.extend(self.descendants(root));
+        for &id in &freed[from..] {
             self.motion.remove(&id);
             self.canvases.remove(&id);
             self.validation.forget(id);
@@ -1196,9 +1247,6 @@ impl Document {
                 self.free.push(id.index);
             }
         }
-        self.live -= ids.len();
-        self.form.forget(&ids);
-        ids.len()
     }
 
     // ---- mutation log ----
@@ -1215,9 +1263,11 @@ impl Document {
         self.log.enabled
     }
 
-    /// Most records the log keeps for this document right now: `max(8192, nodes / 2)`. One more
-    /// record collapses the log (see [`MutationBatch::overflowed`]), so a script that changes
-    /// the tree in a loop cannot make the log grow without bound.
+    /// How many records the log takes for this document right now before it is compacted:
+    /// `max(8192, nodes / 2)`. A script that changes the same nodes in a loop records little that
+    /// is new, and what is left after [`Document::compact_mutations`] is kept. When that is more
+    /// than four times this the log collapses (see [`MutationBatch::overflowed`]), so it cannot
+    /// grow without bound.
     pub fn mutation_log_cap(&self) -> usize {
         MIN_MUTATION_LOG_CAP.max(self.nodes.len() / 2)
     }
@@ -1230,10 +1280,19 @@ impl Document {
     /// Takes the recorded mutations and starts a new log.
     pub fn take_mutations(&mut self) -> MutationBatch {
         let overflowed = std::mem::take(&mut self.log.overflowed);
+        self.log.compacted = 0;
         MutationBatch {
             records: std::mem::take(&mut self.log.records),
             overflowed,
         }
+    }
+
+    /// Whether anything reads the records of changed children.
+    fn changes_are_seen(&self) -> bool {
+        self.log.enabled
+            || self.log.observations.is_some()
+            || self.custom.is_some()
+            || self.has_shadow_roots()
     }
 
     fn record(&mut self, m: Mutation) {
@@ -1247,6 +1306,11 @@ impl Document {
         previous: Option<NodeId>,
         next: Option<NodeId>,
     ) {
+        if let Mutation::Attribute { node, name } = &m
+            && matches!(name.as_str(), "id" | "name")
+        {
+            self.enter_names(*node);
+        }
         if let Mutation::Attribute { node, name } = &m
             && name == "open"
             && self.is_details(*node)
@@ -1295,11 +1359,94 @@ impl Document {
         if !self.log.enabled || self.log.overflowed {
             return;
         }
-        if self.log.records.len() >= self.mutation_log_cap() {
-            self.log.records = Vec::new();
-            self.log.overflowed = true;
-        } else {
-            self.log.records.push(m);
+        if matches!(m, Mutation::Canvas { .. }) && self.log.records.last() == Some(&m) {
+            // One for each drawing command.
+            return;
+        }
+        let cap = self.mutation_log_cap();
+        // Twice what the last time left: the work stays in proportion to the records.
+        if self.log.records.len() >= cap.max(2 * self.log.compacted) {
+            let mut batch = self.take_mutations();
+            self.compact_mutations(&mut batch);
+            self.log.compacted = log_size(&batch.records);
+            self.log.records = batch.records;
+            self.log.overflowed = batch.overflowed;
+            if self.log.overflowed {
+                return;
+            }
+        }
+        self.log.records.push(m);
+    }
+
+    /// Makes the records of `batch` as few as say the same: one for each node and what changed
+    /// at it. Records are read together, against the tree as it
+    /// is then, so what is left does not have to keep their order. A batch that still holds more
+    /// than four times [`Document::mutation_log_cap`] overflows.
+    pub fn compact_mutations(&self, batch: &mut MutationBatch) {
+        type Seen = std::collections::HashSet<(NodeId, std::mem::Discriminant<Mutation>)>;
+        let mut seen = Seen::default();
+        let mut attributes: NodeMap<Vec<String>> = Default::default();
+        // Where the children of a node are in `kept`, and how many records that was.
+        let mut parents: NodeMap<(usize, usize)> = Default::default();
+        let mut kept: Vec<Mutation> = Vec::new();
+        for m in std::mem::take(&mut batch.records) {
+            let new = match &m {
+                Mutation::Attribute { node, name } => {
+                    let names = attributes.entry(*node).or_default();
+                    let new = !names.contains(name);
+                    if new {
+                        names.push(name.clone());
+                    }
+                    new
+                }
+                Mutation::Children {
+                    parent,
+                    added,
+                    removed,
+                } if !(added.is_empty() && removed.is_empty()) => {
+                    let (at, records) = parents.entry(*parent).or_insert((kept.len(), 0));
+                    *records += 1;
+                    if let Some(Mutation::Children {
+                        added: all_added,
+                        removed: all_removed,
+                        ..
+                    }) = kept.get_mut(*at)
+                    {
+                        all_added.extend(added);
+                        all_removed.extend(removed);
+                        continue;
+                    }
+                    true
+                }
+                // Without nodes: that the children are shown elsewhere.
+                Mutation::Children { parent: node, .. }
+                | Mutation::Text { node }
+                | Mutation::State { node }
+                | Mutation::Editing { node }
+                | Mutation::DesignMode { node }
+                | Mutation::Fonts { node }
+                | Mutation::Sheets { node }
+                | Mutation::Motion { node }
+                | Mutation::Canvas { node }
+                | Mutation::TopLayer { node } => seen.insert((*node, std::mem::discriminant(&m))),
+            };
+            if new {
+                kept.push(m);
+            }
+        }
+        let mut once = NodeSet::default();
+        for (at, _) in parents.into_values().filter(|&(_, records)| records > 1) {
+            if let Mutation::Children { added, removed, .. } = &mut kept[at] {
+                for list in [added, removed] {
+                    once.clear();
+                    list.retain(|&n| once.insert(n));
+                }
+            }
+        }
+        batch.records = kept;
+        if log_size(&batch.records) > MAX_LOG_CAPS * self.mutation_log_cap() {
+            batch.records = Vec::new();
+            batch.overflowed = true;
         }
     }
 
@@ -1659,6 +1806,7 @@ impl Document {
         };
         self.live += 1;
         self.add_candidate(id);
+        self.enter_names(id);
         id
     }
 
@@ -1683,14 +1831,25 @@ impl Document {
     /// Creates a detached element in `namespace`.
     pub fn create_element_in(
         &mut self,
-        name: &str,
+        name: impl Into<String>,
         namespace: Namespace,
         attrs: Vec<Attribute>,
     ) -> NodeId {
         let element = ElementData::new_in(namespace, name, attrs);
-        self.had_base |= element.name == "base";
-        self.had_cq |= style_has_cq(&element);
+        self.enter_element(&element);
         self.push(NodeData::Element(element))
+    }
+
+    fn enter_element(&mut self, element: &ElementData) {
+        self.had_base |= element.name == "base";
+        self.had_images |= shows_images(element);
+        self.had_cq |= style_has_cq(element);
+    }
+
+    /// Whether the document can have an element that [`shows_images`] holds for: when it cannot,
+    /// nobody has to look for one.
+    pub fn may_have_images(&self) -> bool {
+        self.had_images
     }
 
     /// Whether the document can have a `<base>`: when it cannot, nobody has to look for one.
@@ -1716,8 +1875,7 @@ impl Document {
             data => std::mem::replace(data, NodeData::TemplateContents),
         };
         if let NodeData::Element(element) = &data {
-            self.had_base |= element.name == "base";
-            self.had_cq |= style_has_cq(element);
+            self.enter_element(element);
         }
         Some(self.push(data))
     }
@@ -1952,20 +2110,53 @@ impl Document {
             Some(r) => self.nodes[r.index()].prev_sibling = Some(child),
             None => self.nodes[parent.index()].last_child = Some(child),
         }
-        self.record_detail(
-            Mutation::Children {
-                parent,
-                added: vec![child],
-                removed: Vec::new(),
-            },
-            None,
-            prev,
-            reference,
-        );
+        if self.changes_are_seen() {
+            self.record_detail(
+                Mutation::Children {
+                    parent,
+                    added: vec![child],
+                    removed: Vec::new(),
+                },
+                None,
+                prev,
+                reference,
+            );
+        } else {
+            // While a parser builds the tree.
+            self.tree_revision = self.tree_revision.wrapping_add(1);
+        }
         for t in targets {
             self.log_state_chain(t);
         }
         Ok(())
+    }
+
+    /// Appends the node `child` to `parent` where both were made just now and nothing has seen
+    /// them: a subtree under construction. Only its insertion into a tree that a page can see is a
+    /// change, so this records none.
+    pub fn graft(&mut self, parent: NodeId, child: NodeId) {
+        debug_assert!(self.node(child).parent.is_none() && child != parent);
+        let prev = self.node(parent).last_child;
+        let c = &mut self.nodes[child.index()];
+        c.parent = Some(parent);
+        c.prev_sibling = prev;
+        match prev {
+            Some(p) => self.nodes[p.index()].next_sibling = Some(child),
+            None => self.nodes[parent.index()].first_child = Some(child),
+        }
+        self.nodes[parent.index()].last_child = Some(child);
+        // It is no garbage of its own.
+        if self.candidates.last() == Some(&child) {
+            self.candidates.pop();
+        }
+        // The slots of a new shadow tree have the nodes assigned that come with it.
+        if self.has_shadow_roots() {
+            self.shadow_change(&Mutation::Children {
+                parent,
+                added: vec![child],
+                removed: Vec::new(),
+            });
+        }
     }
 
     /// Appends text to `parent`: merged into the last child if that is a text node,
@@ -2581,17 +2772,65 @@ mod tests {
     }
 
     #[test]
-    fn log_overflow_collapses() {
-        let (mut d, _, _, p) = tree();
+    fn a_long_log_is_compacted() {
+        let (mut d, html, body, p) = tree();
         d.enable_mutation_log();
         let cap = d.mutation_log_cap();
         assert_eq!(cap, MIN_MUTATION_LOG_CAP);
         for i in 0..cap {
             d.set_attribute(p, "data-i", i.to_string());
         }
-        assert!(!d.take_mutations().overflowed, "exactly the cap still fits");
-        for i in 0..=cap {
+        assert_eq!(d.take_mutations().records.len(), cap, "the cap still fits");
+        // The same few changes again and again.
+        for i in 0..cap {
             d.set_attribute(p, "data-i", format!("v{i}"));
+            d.set_attribute(p, "data-j", format!("v{i}"));
+            d.detach(p);
+            d.append_child(html, p).unwrap();
+            d.append_child(body, p).unwrap();
+        }
+        let mut b = d.take_mutations();
+        assert!(!b.overflowed);
+        assert!(b.records.len() <= cap, "{}", b.records.len());
+        d.compact_mutations(&mut b);
+        let name = |n: &str| Mutation::Attribute {
+            node: p,
+            name: n.into(),
+        };
+        let children = |parent, added: &[NodeId], removed: &[NodeId]| Mutation::Children {
+            parent,
+            added: added.to_vec(),
+            removed: removed.to_vec(),
+        };
+        assert_eq!(b.records.len(), 4, "{:?}", b.records);
+        assert!(b.records.contains(&name("data-i")));
+        assert!(b.records.contains(&name("data-j")));
+        assert!(b.records.contains(&children(html, &[p], &[p])));
+        assert!(b.records.contains(&children(body, &[p], &[p])));
+        // A record without nodes says something else than one with them.
+        let mut b = MutationBatch {
+            records: vec![children(body, &[], &[]), children(body, &[p], &[])],
+            overflowed: false,
+        };
+        let same = b.clone();
+        d.compact_mutations(&mut b);
+        assert_eq!(b, same);
+    }
+
+    #[test]
+    fn log_overflow_collapses() {
+        let (mut d, _, body, p) = tree();
+        d.enable_mutation_log();
+        let nodes: Vec<_> = (0..100)
+            .map(|_| {
+                let n = d.create_element("i", vec![]);
+                d.append_child(body, n).unwrap();
+                n
+            })
+            .collect();
+        let most = MAX_LOG_CAPS * d.mutation_log_cap();
+        for i in 0..=2 * most {
+            d.set_attribute(nodes[i % 100], &format!("data-{}", i / 100), "");
         }
         let b = d.take_mutations();
         assert!(b.overflowed);

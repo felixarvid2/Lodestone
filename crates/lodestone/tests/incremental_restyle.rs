@@ -238,7 +238,7 @@ fn a_font_size_change_on_the_root_is_a_full_restyle_because_of_rem() {
 }
 
 #[test]
-fn container_query_documents_restyle_fully_only_when_a_container_is_resized() {
+fn a_container_that_is_resized_restyles_what_is_in_it() {
     let e = engine();
     let html = "<style>p{margin:0}.c{container-type:inline-size}\
         @container (min-width:100px){.x{height:900px;width:50cqw}}</style>\
@@ -255,12 +255,40 @@ fn container_query_documents_restyle_fully_only_when_a_container_is_resized() {
     assert_eq!(step("i", "data-a", "1"), (0, 1));
     assert_eq!(step("p", "class", "x"), (0, 2));
     // The container is not wide enough any more, in the same rendering update.
-    assert_eq!(step("c", "style", "width:90px"), (1, 0));
+    assert_eq!(step("c", "style", "width:90px"), (0, 0));
     assert_eq!(step("c", "data-a", "1"), (0, 0));
-    assert_eq!(step("c", "style", ""), (1, 2));
+    assert_eq!(step("c", "style", ""), (0, 2));
     // It stops being one, and is one again.
     assert_eq!(step("c", "style", "container-type:normal").1, 0);
     assert_eq!(step("c", "style", "").1, 2);
+}
+
+#[test]
+fn containers_in_containers_come_to_rest_in_one_update() {
+    let e = engine();
+    // The size of each container follows from a query of the one around it.
+    let html = "<style>div{container-type:inline-size}p{margin:0;height:100px}\
+        @container (min-width:150px){#b{width:80px}}\
+        @container (max-width:100px){#c{width:40px}}\
+        @container (max-width:50px){p{height:700px;margin-left:10cqw}}</style>\
+        <body style='margin:0'><div id=a style='width:120px'><div id=b><div id=c><p id=p></p>\
+        </div></div></div><p id=q></p>";
+    let mut v = loaded(&e, html);
+    assert_eq!(v.document_height(), 200.0);
+    for (style, height) in [
+        ("width:160px", 800.0),
+        ("width:120px", 200.0),
+        ("width:160px;color:red", 800.0),
+        ("width:30px", 800.0),
+    ] {
+        let before = v.debug_counters();
+        apply(&mut v, "a", "style", style);
+        v.debug_check_incremental_layout().unwrap();
+        assert_eq!(v.document_height(), height, "{style}");
+        assert_eq!(since(&v, before).0, 0, "{style}");
+        let page = html.replace("width:120px", style);
+        assert_eq!(v.render(), fresh(&e, &page), "{style}");
+    }
 }
 
 #[test]
@@ -570,4 +598,160 @@ fn a_colour_in_an_inline_svg_is_paint_only() {
     let html = page.replace("<path ", "<path class=on ");
     assert_eq!(v.render(), fresh(&e, &html));
     v.debug_check_incremental_layout().unwrap();
+}
+
+fn big_stack(body: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(body)
+        .expect("spawn the script thread")
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+/// A view of `html` with scripts, painted once, and the counters after that.
+fn scripted(html: &str) -> (View, DebugCounters) {
+    let e = Engine::new(EngineConfig {
+        scripting: true,
+        ..Default::default()
+    });
+    let mut v = loaded(&e, html);
+    v.pump(Instant::now());
+    v.render();
+    let before = v.debug_counters();
+    (v, before)
+}
+
+/// Runs `script` in the page and brings the page up to date.
+fn run(v: &mut View, script: &str) {
+    assert!(v.evaluate_script(script), "{script}");
+    v.pump(Instant::now());
+}
+
+#[test]
+fn drawing_on_a_canvas_only_paints() {
+    big_stack(|| {
+        let (mut v, before) = scripted(
+            "<body style='margin:0'><p style='margin:0;height:20px'>text</p>\
+             <canvas width=50 height=50 style='display:block'></canvas>\
+             <script>const c = document.querySelector('canvas'), g = c.getContext('2d');\
+             g.fillStyle = 'red'; g.fillRect(0, 0, 50, 50)</script>",
+        );
+        assert_eq!(pixel(&v.render(), 5, 30), [255, 0, 0, 255]);
+        // More commands than the mutation log has room for.
+        run(
+            &mut v,
+            "g.fillStyle = 'lime'; for (let i = 0; i < 9000; i++) g.fillRect(i % 40, 0, 10, 50)",
+        );
+        assert_eq!(since(&v, before), (0, 1, 0, 1, 1), "nothing is laid out");
+        assert_eq!(pixel(&v.render(), 5, 30), [0, 255, 0, 255]);
+        // Another size takes a layout.
+        run(
+            &mut v,
+            "c.width = 20; g.fillStyle = 'blue'; g.fillRect(0, 0, 50, 50)",
+        );
+        let f = v.render();
+        assert_eq!(pixel(&f, 5, 30), [0, 0, 255, 255]);
+        assert_eq!(pixel(&f, 25, 30), [255, 255, 255, 255]);
+        // One that is not shown.
+        let before = v.debug_counters();
+        run(
+            &mut v,
+            "document.createElement('canvas').getContext('2d').fillRect(0, 0, 9, 9)",
+        );
+        assert_eq!(since(&v, before), (0, 1, 0, 0, 0), "nothing is painted");
+    });
+}
+
+#[test]
+fn drawing_on_a_canvas_in_a_frame_only_paints() {
+    big_stack(|| {
+        let (mut v, before) = scripted(
+            "<body style='margin:0'><iframe style='border:0;width:100px;height:60px' srcdoc=\"\
+             <body style='margin:0'><canvas width=50 height=50 style='display:block'></canvas>\
+             <script>const g = document.querySelector('canvas').getContext('2d');\
+             g.fillStyle = 'red'; g.fillRect(0, 0, 50, 50);\
+             onmessage = () => { g.fillStyle = 'lime'; g.fillRect(0, 0, 50, 50) }</script>\
+             \"></iframe>",
+        );
+        assert_eq!(pixel(&v.render(), 5, 5), [255, 0, 0, 255]);
+        run(
+            &mut v,
+            "document.querySelector('iframe').contentWindow.postMessage('', '*')",
+        );
+        for _ in 0..5 {
+            v.pump(Instant::now());
+        }
+        assert_eq!(pixel(&v.render(), 5, 5), [0, 255, 0, 255]);
+        let after = v.debug_counters();
+        assert_eq!(after.frame_restyles, before.frame_restyles);
+        assert_eq!(after.relayouts, before.relayouts);
+    });
+}
+
+#[test]
+fn moving_the_caret_of_an_editing_host_only_paints() {
+    big_stack(|| {
+        let (mut v, _) = scripted(
+            "<body style='margin:0'><div id=a contenteditable style='font-size:30px'>abc</div>\
+             <script>const a = document.getElementById('a'); a.focus();\
+             getSelection().collapse(a.firstChild, 0)</script>",
+        );
+        let first = v.render();
+        let before = v.debug_counters();
+        run(&mut v, "getSelection().collapse(a.firstChild, 2)");
+        let (restyles, _, relayouts, painted, _) = since(&v, before);
+        assert_eq!((restyles, relayouts), (0, 0));
+        assert!(painted > 0);
+        assert_ne!(first.rgba, v.render().rgba, "the caret is in another place");
+    });
+}
+
+#[test]
+fn the_sheets_of_a_new_shadow_tree_restyle_only_that_tree() {
+    big_stack(|| {
+        let (mut v, _) = scripted(
+            "<body style='margin:0'><p>1<p>2<p>3<div id=a></div><script>\
+             const sheet = new CSSStyleSheet(); sheet.replaceSync('i { color: red }');\
+             function add() {\
+                 const host = document.createElement('div');\
+                 const root = host.attachShadow({ mode: 'open' });\
+                 root.innerHTML = '<i>x</i>'; root.adoptedStyleSheets = [sheet];\
+                 document.getElementById('a').append(host);\
+                 return getComputedStyle(root.firstChild).color;\
+             }\
+             add()</script>",
+        );
+        let before = v.debug_counters();
+        run(
+            &mut v,
+            "document.title = add(); sheet.replaceSync('i { color: lime }');\
+             document.title += getComputedStyle(document.getElementById('a').firstChild.shadowRoot.firstChild).color",
+        );
+        assert_eq!(v.title().as_deref(), Some("rgb(255, 0, 0)rgb(0, 255, 0)"));
+        assert_eq!(since(&v, before).0, 0, "the whole document is not restyled");
+    });
+}
+
+#[test]
+fn a_list_that_is_written_again_and_again_is_restyled_in_part() {
+    big_stack(|| {
+        let (mut v, before) = scripted(
+            "<style>li:nth-child(2n) { color: red }</style><ul id=a></ul><p>1<p>2<p>3\
+             <script>const a = document.getElementById('a');\
+             function add(n) { for (let i = 0; i < n; i++) {\
+                 const rows = [...a.children, document.createElement('li')];\
+                 a.replaceChildren(); for (const r of rows) a.append(r) } }</script>",
+        );
+        // About 20,000 changes.
+        run(&mut v, "add(140)");
+        let (restyles, incremental, ..) = since(&v, before);
+        assert_eq!((restyles, incremental > 0), (0, true));
+        run(
+            &mut v,
+            "document.title = getComputedStyle(a.children[139]).color + \
+             getComputedStyle(a.children[138]).color",
+        );
+        assert_eq!(v.title().as_deref(), Some("rgb(255, 0, 0)rgb(0, 0, 0)"));
+    });
 }

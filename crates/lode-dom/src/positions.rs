@@ -206,8 +206,10 @@ impl Document {
         self.design_mode
     }
     pub fn set_design_mode(&mut self, enabled: bool) {
-        self.design_mode = enabled;
-        self.record(crate::Mutation::Editing { node: self.root() });
+        if self.design_mode != enabled {
+            self.design_mode = enabled;
+            self.record(crate::Mutation::DesignMode { node: self.root() });
+        }
     }
     pub fn edit_host(&self, id: NodeId) -> Option<NodeId> {
         let mut host = None;

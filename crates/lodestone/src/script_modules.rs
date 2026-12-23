@@ -558,6 +558,11 @@ impl Modules {
     }
 
     /// Takes in finished fetches, scans them, times out stuck ones and starts queued ones.
+    /// Takes in the modules that have arrived, which starts the next.
+    pub(crate) fn receive(&mut self) {
+        self.pump();
+    }
+
     fn pump(&mut self) {
         while let Some(done) = self.net.as_ref().and_then(|n| n.rx.try_recv().ok()) {
             self.received(done);

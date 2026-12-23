@@ -3,7 +3,8 @@
 
 use lode_dom::{Document, NodeData, NodeId};
 use lode_html::{
-    ParserOptions, parse_document_with_script_hook, parse_fragment, serialize_html5lib,
+    Parser, ParserOptions, Step, parse_document_with_script_hook, parse_fragment,
+    serialize_html5lib,
 };
 
 const ON: ParserOptions = ParserOptions {
@@ -17,7 +18,47 @@ fn run(html: &str) -> (Vec<(String, String)>, Document) {
     let out = parse_document_with_script_hook(html, ON, &mut |doc, script| {
         seen.push((doc.text_content(script), serialize_html5lib(doc)));
     });
+    in_steps(html, &seen, &out.document);
     (seen, out.document)
+}
+
+/// The parser that stops at each script sees the same as the hook.
+fn in_steps(html: &str, seen: &[(String, String)], whole: &Document) {
+    let mut doc = Document::new();
+    let mut parser = Parser::new(html, ON);
+    let mut stops = Vec::new();
+    while let Step::Script(node, _) = parser.run(&mut doc) {
+        // Module preload links are for the hook with links.
+        if doc.is_element(node, "script") {
+            stops.push((doc.text_content(node), serialize_html5lib(&doc)));
+        }
+    }
+    assert_eq!(stops, seen, "{html}");
+    assert_eq!(
+        serialize_html5lib(&doc),
+        serialize_html5lib(whole),
+        "{html}"
+    );
+}
+
+#[test]
+fn what_a_script_wrote_is_parsed_where_the_parser_stopped() {
+    let mut doc = Document::new();
+    let mut parser = Parser::new("<p>a<script></script>c<link rel=stylesheet>", ON);
+    assert!(matches!(parser.run(&mut doc), Step::Script(..)));
+    assert_eq!(parser.links(), 0);
+    // The document may be changed, and what the parser is in may leave it.
+    let p = doc
+        .descendants(doc.root())
+        .find(|&n| doc.is_element(n, "p"));
+    doc.detach(p.expect("a paragraph"));
+    doc.collect();
+    parser.insert("<b>b</b>");
+    assert_eq!(parser.run(&mut doc), Step::End);
+    assert_eq!(parser.links(), 1);
+    assert_eq!(doc.text_content(p.expect("a paragraph")), "abc");
+    assert_eq!(doc.text_content(doc.body().expect("a body")), "");
+    assert_eq!(parser.run(&mut doc), Step::End);
 }
 
 fn count_elements(doc: &Document, name: &str) -> usize {

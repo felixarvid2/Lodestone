@@ -169,6 +169,48 @@ pub fn place_images(
     Some(any)
 }
 
+/// Shows what is drawn on the `<canvas>` elements `nodes` in a finished layout, so that it equals
+/// a fresh [`crate::layout_with_images`] without laying out. Returns whether a box shows another
+/// image, or `None` when one has another size than the canvas has now.
+pub fn place_canvases(
+    tree: &mut LayoutTree,
+    doc: &Document,
+    nodes: &lode_dom::NodeSet,
+) -> Option<bool> {
+    let mut any = false;
+    // As above, only a tree with something to change is touched.
+    let mut stack: Vec<&LayoutBox> = match nodes.is_empty() {
+        true => Vec::new(),
+        false => tree.root.iter().collect(),
+    };
+    while let Some(b) = stack.pop() {
+        if let Some(n) = b.node.filter(|n| nodes.contains(n))
+            && let Some(r) = &b.replaced
+        {
+            any = true;
+            if r.canvas_size != Some(doc.canvas_size(n)) {
+                return None;
+            }
+        }
+        stack.extend(b.children.iter());
+        stack.extend(b.lines.iter().flat_map(|l| &l.atomics).map(|a| &a.layout));
+    }
+    if any {
+        let mut images: lode_dom::NodeMap<_> = lode_dom::NodeMap::default();
+        visit(tree, &mut |b| {
+            if let Some(n) = b.node.filter(|n| nodes.contains(n))
+                && let Some(r) = &mut b.replaced
+            {
+                r.image = images
+                    .entry(n)
+                    .or_insert_with(|| doc.canvas(n).and_then(crate::box_gen::canvas_image))
+                    .clone();
+            }
+        });
+    }
+    Some(any)
+}
+
 /// Whether the replaced box `b` of the element `node` has a size that its image has no part in,
 /// and nothing around it asks for the size of the image.
 fn has_own_size(

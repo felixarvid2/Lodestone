@@ -432,6 +432,16 @@ impl Cond {
         }
     }
 
+    /// Whether a `style()` query is in the condition.
+    fn has_style(&self) -> bool {
+        match self {
+            Cond::Style(_) => true,
+            Cond::Not(c) => c.has_style(),
+            Cond::And(cs) | Cond::Or(cs) => cs.iter().any(Cond::has_style),
+            Cond::Unknown | Cond::Bool(_) | Cond::Keyword(..) | Cond::Compare(..) => false,
+        }
+    }
+
     /// Whether the condition is made of `style()` queries alone: only then does it select any
     /// ancestor element as its query container. A condition with a size feature selects only a
     /// container with a `container-type` other than `normal`.
@@ -716,6 +726,8 @@ pub(crate) struct ContainerQuery {
     /// The condition has no size feature: `style()` queries then select the nearest ancestor
     /// element, also one with `container-type: normal`.
     pub style_only: bool,
+    /// The condition has a `style()` query: it depends on the custom properties of the container.
+    pub has_style: bool,
 }
 
 impl ContainerQuery {
@@ -766,6 +778,7 @@ pub(crate) fn parse_container_prelude(prelude: &[Token]) -> Result<ContainerQuer
             name,
             inline_only: [cond.inline_only(false), cond.inline_only(true)],
             style_only: cond.is_style_only(),
+            has_style: cond.has_style(),
             cond,
         }),
         None => Err(bad("invalid condition")),

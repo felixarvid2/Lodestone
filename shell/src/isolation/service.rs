@@ -26,8 +26,11 @@ const THREADS: usize = 8;
 /// from the same one, and each would hold it up.
 const DEAD: Duration = Duration::from_secs(30);
 
+/// The least of a page that is passed on before the rest. It is again when it has doubled.
+const FIRST_LOOK: usize = 1024;
+type Headers = Vec<(String, String)>;
 /// One answer: status, headers and body.
-type Answer = (u16, Vec<(String, String)>, Vec<u8>);
+type Answer = (u16, Headers, Vec<u8>);
 type Connection = Box<dyn websocket::Socket>;
 
 /// Opens a WebSocket for a page of `root`'s origin: to that origin when `own`, else to another
@@ -111,6 +114,7 @@ fn get(
     message: Message,
     body: Vec<u8>,
     cancel: &CancelToken,
+    begin: &dyn Fn(u16, Headers, &[u8]),
 ) -> Option<Answer> {
     let target = request(root, &message)?;
     let Message::Fetch {
@@ -153,11 +157,27 @@ fn get(
         }
         keep
     });
+    // The page can ask for what it needs before all of it is here.
+    let page = kind == Kind::Document && method == Method::Get && res.status == 200;
+    let mut next = if page { FIRST_LOOK } else { usize::MAX };
     let mut bytes = Vec::new();
-    res.body
-        .take(MAX_BODY as u64 + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
+    let mut body = res.body.take(MAX_BODY as u64 + 1);
+    let mut chunk = vec![0; 64 << 10];
+    loop {
+        let n = match body.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
+        bytes.extend_from_slice(&chunk[..n]);
+        if (next..=MAX_BODY).contains(&bytes.len()) {
+            next = bytes.len() * 2;
+            begin(res.status, res.headers.clone(), &bytes);
+            // The cookies are kept with the first.
+            (res.headers).retain(|(n, _)| !n.eq_ignore_ascii_case("set-cookie"));
+        }
+    }
     if bytes.len() > MAX_BODY {
         return None;
     }
@@ -174,7 +194,7 @@ pub(super) fn serve(origin: &str, within: Option<AddressSpace>) -> io::Result<()
     }
     let client = HttpFetcher::for_origin(within, OWN_TIMEOUT);
     work(
-        |message, body, cancel| get(&client, &root, message, body, cancel),
+        |message, body, cancel, begin| get(&client, &root, message, body, cancel, begin),
         |act, sink| connect(&client, &root, true, act, sink),
     )
 }
@@ -254,7 +274,8 @@ fn say(socket: &Connection, act: Socket, body: Vec<u8>) -> bool {
 /// Answers the requests on standard input with `answer`, in parallel, until the broker is gone,
 /// and opens WebSockets with `connect`.
 fn work(
-    answer: impl Fn(Message, Vec<u8>, &CancelToken) -> Option<Answer> + Sync,
+    answer: impl Fn(Message, Vec<u8>, &CancelToken, &dyn Fn(u16, Headers, &[u8])) -> Option<Answer>
+    + Sync,
     connect: impl Fn(Socket, SocketSink) -> Option<Connection>,
 ) -> io::Result<()> {
     let board = Mutex::new(Board::default());
@@ -279,7 +300,20 @@ fn work(
     };
     let run = |mut job: Job| {
         loop {
-            let answer = answer(job.message, job.body, &job.cancel);
+            let id = job.id;
+            let begin = |status, headers, body: &[u8]| {
+                let beginning = Message::Beginning {
+                    id,
+                    status,
+                    headers,
+                };
+                match send(&mut *output.lock().unwrap(), &beginning, body) {
+                    // Headers that do not fit in a packet, as above.
+                    Err(e) if e.kind() != ErrorKind::InvalidData => std::process::exit(1),
+                    _ => {}
+                }
+            };
+            let answer = answer(job.message, job.body, &job.cancel, &begin);
             // An unread answer keeps its place, so that bodies do not pile up here.
             reply(job.id, answer);
             let mut board = board.lock().unwrap();
@@ -467,7 +501,7 @@ pub(super) fn serve_foreign(origin: &str) -> io::Result<()> {
     let client = HttpFetcher::within(AddressSpace::of_page(&root), FOREIGN_TIMEOUT);
     let dead = Mutex::default();
     work(
-        |message, body, cancel| get_foreign(&client, &root, &message, body, &dead, cancel),
+        |message, body, cancel, _| get_foreign(&client, &root, &message, body, &dead, cancel),
         |act, sink| connect(&client, &root, false, act, sink),
     )
 }

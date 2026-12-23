@@ -155,6 +155,9 @@ pub struct FetchRequest {
     /// The `Cookie` header chosen by a host that keeps the jar in another process. The built-in
     /// transport sends it only when it has no jar of its own. The engine never sets it.
     pub cookie: Option<String>,
+    /// The body is wanted as it arrives. A fetcher that waits for the end of a body before it
+    /// answers (to store it, say) does not do so then, if it can.
+    pub progressive: bool,
 }
 
 impl FetchRequest {
@@ -181,6 +184,7 @@ impl FetchRequest {
             tainted_origin: false,
             cors_tainting: false,
             cookie: None,
+            progressive: false,
         }
     }
 

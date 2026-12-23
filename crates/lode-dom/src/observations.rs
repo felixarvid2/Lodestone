@@ -31,8 +31,10 @@ impl Observation {
             | Mutation::Canvas { node }
             | Mutation::TopLayer { node }
             | Mutation::Editing { node }
+            | Mutation::DesignMode { node }
             | Mutation::Fonts { node }
             | Mutation::Sheets { node }
+            | Mutation::Motion { node }
             | Mutation::State { node } => node,
             Mutation::Children { parent, .. } => parent,
         }
@@ -139,8 +141,10 @@ impl Document {
             Mutation::Canvas { .. }
             | Mutation::TopLayer { .. }
             | Mutation::Editing { .. }
+            | Mutation::DesignMode { .. }
             | Mutation::Fonts { .. }
             | Mutation::Sheets { .. }
+            | Mutation::Motion { .. }
             | Mutation::State { .. } => return,
         };
         let bytes = log.bytes + extra + old.map_or(0, str::len);
@@ -209,7 +213,8 @@ mod tests {
             doc.set_text(b, i.to_string());
         }
         assert_eq!(doc.take_observations().len(), MAX_RECORDS);
-        assert!(doc.take_mutations().overflowed);
+        // The log of the renderer keeps what changed once.
+        assert!(doc.take_mutations().records.len() <= doc.mutation_log_cap());
         doc.set_text(b, "last");
         assert_eq!(doc.take_observations().len(), 1);
         assert!(doc.has_pending_mutations());

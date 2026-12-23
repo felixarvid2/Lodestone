@@ -516,6 +516,30 @@ fn the_descendants_of_an_element_shown_from_display_none_fade_in() {
 }
 
 #[test]
+fn the_descendants_of_an_element_that_an_animation_shows_fade_in() {
+    let mut v = load(
+        &format!(
+            "{FADE}<style>@keyframes reveal{{from{{display:none}}to{{display:block}}}}\
+             #p{{animation:reveal 100ms 1s linear backwards}}</style>\
+             <div id=p><div class=f></div></div>"
+        ),
+        false,
+    );
+    let t0 = Instant::now();
+    for (t, want) in [
+        (0, WHITE),
+        (500, WHITE),
+        (1010, RED),
+        (1510, PURPLE),
+        (2010, BLUE),
+    ] {
+        v.pump(t0 + ms(t));
+        let got = px(&v.render(), 10, 10);
+        assert!(near(got, want), "at {t} ms: {got:?}");
+    }
+}
+
+#[test]
 fn a_display_none_subtree_inside_a_shown_element_stays_put() {
     let mut v = load(
         &format!(

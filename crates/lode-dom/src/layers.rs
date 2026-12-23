@@ -52,7 +52,7 @@ impl Document {
         }
     }
     /// Resolve IDs in the source tree, not necessarily the page document.
-    pub fn invoker_target(&self, node: NodeId, kind: InvokerTarget, scan: usize) -> Option<NodeId> {
+    pub fn invoker_target(&self, node: NodeId, kind: InvokerTarget) -> Option<NodeId> {
         let value = self.element(node)?.attr(kind.attribute())?;
         let scope = self.tree_root(node);
         if value.is_empty() {
@@ -60,9 +60,7 @@ impl Document {
             self.element(target)?;
             return (self.tree_root(target) == scope).then_some(target);
         }
-        self.tree_descendants(scope)
-            .take(scan)
-            .find(|&id| self.element(id).is_some_and(|e| e.id() == Some(value)))
+        crate::forms::find_by_id(self, scope, value)
     }
     pub fn top_layer(&self) -> &[(NodeId, Layer)] {
         &self.layers
@@ -148,17 +146,16 @@ mod tests {
         d.append_child(d.root(), target).unwrap();
         d.set_attribute(source, kind.attribute(), "");
         d.remember_invoker_target(source, kind, target);
-        assert_eq!(d.invoker_target(source, kind, 0), Some(target));
+        assert_eq!(d.invoker_target(source, kind), Some(target));
         d.detach(target);
-        assert_eq!(d.invoker_target(source, kind, 0), None);
+        assert_eq!(d.invoker_target(source, kind), None);
         assert_eq!(d.collect(), 1);
         let replacement = d.create_element("p", vec![]);
         d.append_child(d.root(), replacement).unwrap();
-        assert_eq!(d.invoker_target(source, kind, 0), None);
+        assert_eq!(d.invoker_target(source, kind), None);
         d.set_attribute(replacement, "id", "t");
         d.set_attribute(source, kind.attribute(), "t");
-        assert_eq!(d.invoker_target(source, kind, 1), None);
-        assert_eq!(d.invoker_target(source, kind, 3), Some(replacement));
+        assert_eq!(d.invoker_target(source, kind), Some(replacement));
         assert!(d.invoker_targets.is_empty());
         d.set_attribute(source, kind.attribute(), "");
         d.remember_invoker_target(source, kind, replacement);

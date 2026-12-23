@@ -356,6 +356,9 @@ pub(crate) struct PageFonts {
     declared: Vec<Declared>,
     pub(crate) script: Option<Registry>,
     queue: VecDeque<QueuedFetch>,
+    /// The sources that are queued or being fetched, by URL: rules that declare the same file
+    /// load it once. The first of each is the one in `queue` or with a worker.
+    shared: Vec<(Url, Vec<(usize, usize)>)>,
     /// The wait of `queue` for the engine's full worker queue (see
     /// [`PageFonts::retry_refused`]).
     wait: PoolWait,
@@ -375,6 +378,10 @@ impl std::fmt::Debug for PageFonts {
 }
 
 impl PageFonts {
+    pub(crate) fn set_referrer_policy(&mut self, policy: ReferrerPolicy) {
+        self.referrer_policy = policy;
+    }
+
     /// The page is about to be replaced: stops its fetches.
     pub(crate) fn leave(&self) {
         self.cancel.cancel();
@@ -431,6 +438,7 @@ impl PageFonts {
             declared: Vec::new(),
             script: None,
             queue: VecDeque::new(),
+            shared: Vec::new(),
             wait: PoolWait::default(),
             in_flight: 0,
             attempts: 0,
@@ -566,6 +574,7 @@ impl PageFonts {
         self.cancel.cancel();
         self.cancel = CancelToken::new();
         self.queue.clear();
+        self.shared.clear();
         self.wait.clear();
         self.in_flight = 0;
         for d in &mut self.declared {
@@ -580,17 +589,17 @@ impl PageFonts {
     /// Applies a worker's result. Returns whether a face was registered (the page must be laid
     /// out again). A result of another page or of a rule no longer waiting is ignored.
     pub(crate) fn apply(&mut self, result: FontResult) -> bool {
-        let waiting = self
-            .declared
-            .get(result.rule)
-            .is_some_and(|d| d.status == Status::Loading && d.next_source == result.source + 1);
-        if result.generation != self.generation || !waiting {
+        if result.generation != self.generation {
+            return false;
+        }
+        let sharing = self.take_shared(result.rule, result.source);
+        if sharing.is_empty() {
             return false;
         }
         self.in_flight = self.in_flight.saturating_sub(1);
         self.stats.bytes = self.stats.bytes.saturating_add(result.encoded);
         let mut changed = false;
-        let mut failed = true;
+        let mut loaded = None;
         match result.outcome {
             // The workers ran in parallel, so the budget is checked again here.
             FontOutcome::Parsed(font, timing)
@@ -602,10 +611,7 @@ impl PageFonts {
                     self.timings
                         .push(crate::net::timing_record(&url, "css", &timing))
                 }
-                if self.register(result.rule, &font) {
-                    changed = true;
-                    failed = false;
-                }
+                loaded = Some(font);
             }
             FontOutcome::Blocked => {
                 if let Some(url) = self.source_url(result.rule, result.source) {
@@ -614,14 +620,35 @@ impl PageFonts {
             }
             _ => {}
         }
-        if failed {
-            // Try the next `src` entry.
-            self.declared[result.rule].status = Status::Idle;
-            changed |= self.advance(result.rule);
+        for rule in sharing {
+            if loaded.as_ref().is_some_and(|f| self.register(rule, f)) {
+                changed = true;
+            } else {
+                // Try the next `src` entry.
+                self.declared[rule].status = Status::Idle;
+                changed |= self.advance(rule);
+            }
         }
         self.dispatch();
         self.refresh();
         changed
+    }
+
+    /// Ends the fetch that was queued for `source` of `rule`: the rules that wait for it.
+    fn take_shared(&mut self, rule: usize, source: usize) -> Vec<usize> {
+        let first = |(_, of): &(Url, Vec<(usize, usize)>)| of.first() == Some(&(rule, source));
+        let Some(at) = self.shared.iter().position(first) else {
+            return Vec::new();
+        };
+        let (_, of) = self.shared.swap_remove(at);
+        of.into_iter()
+            .filter(|&(rule, source)| {
+                self.declared
+                    .get(rule)
+                    .is_some_and(|d| d.status == Status::Loading && d.next_source == source + 1)
+            })
+            .map(|(rule, _)| rule)
+            .collect()
     }
 
     fn source_url(&self, rule: usize, source: usize) -> Option<Url> {
@@ -805,13 +832,18 @@ impl PageFonts {
         if self.net.as_ref().is_none_or(|n| n.fetcher.is_none()) {
             return false;
         }
+        self.declared[rule].status = Status::Loading;
+        if let Some((_, of)) = self.shared.iter_mut().find(|(url, _)| *url == fetch_url) {
+            of.push((rule, source));
+            return true;
+        }
+        self.shared.push((fetch_url.clone(), vec![(rule, source)]));
         // The resource policy runs on the worker, where it may be slow.
         self.queue.push_back(QueuedFetch {
             rule,
             source,
             fetch_url,
         });
-        self.declared[rule].status = Status::Loading;
         self.dispatch();
         // `dispatch` gives up a rule it could not submit to a gone pool; report whether it is
         // still loading (or queued, also when the full worker queue refused it).
@@ -837,12 +869,9 @@ impl PageFonts {
                 // together (running ones still arrive). Taken first, so the next entries the
                 // rules queue are not failed with them.
                 for q in std::mem::take(&mut self.queue) {
-                    let waiting = self.declared.get(q.rule).is_some_and(|d| {
-                        d.status == Status::Loading && d.next_source == q.source + 1
-                    });
-                    if waiting {
-                        self.declared[q.rule].status = Status::Idle;
-                        changed |= self.advance(q.rule);
+                    for rule in self.take_shared(q.rule, q.source) {
+                        self.declared[rule].status = Status::Idle;
+                        changed |= self.advance(rule);
                     }
                 }
                 self.dispatch();
@@ -901,7 +930,9 @@ impl PageFonts {
                 Err(_) => {
                     // The pool is gone: this entry is given up, the rule tries its next one
                     // (or is retried by the next `update`).
-                    self.declared[next.rule].status = Status::Idle;
+                    for rule in self.take_shared(next.rule, next.source) {
+                        self.declared[rule].status = Status::Idle;
+                    }
                 }
             }
         }
@@ -1169,6 +1200,36 @@ mod tests {
         assert_eq!(requests(&mock, "a2.ttf"), 0);
         assert_eq!(requests(&mock, "b.ttf"), 1);
         assert_eq!(fonts.retry_refused(later + MAX_POOL_WAIT), (false, None));
+    }
+
+    #[test]
+    fn rules_with_the_same_file_load_it_once() {
+        let gate = Arc::new(AtomicBool::new(false));
+        let mock = serving(&["a.ttf", "c.ttf"]);
+        // The second `src` of the last one is a file that the third is loading by then, or has.
+        let css = "@font-face{font-family:A;font-weight:400;src:url(a.ttf)}\
+                   @font-face{font-family:A;font-weight:700;src:url(a.ttf#bold)}\
+                   @font-face{font-family:B;src:url(c.ttf)}\
+                   @font-face{font-family:C;src:url(none.ttf),url(c.ttf)}\
+                   @font-face{font-family:D;src:url(none.ttf)}";
+        let used = ["a", "b", "c", "d"];
+        let (mut fonts, rx) = fonts_on(full_pool(&gate), mock.clone(), None, css, &used);
+        assert_eq!((fonts.pending(), fonts.shared.len()), (5, 3));
+        gate.store(true, Ordering::SeqCst);
+        pump_until_settled(&mut fonts, &rx, Instant::now());
+        assert_eq!((fonts.stats.loaded, fonts.stats.failed), (4, 1));
+        assert_eq!(fonts.ctx.web_faces_loaded(), 4);
+        assert_eq!(requests(&mock, "a.ttf"), 1);
+        assert_eq!(requests(&mock, "none.ttf"), 1);
+        assert!(requests(&mock, "c.ttf") <= 2);
+        assert!(fonts.shared.is_empty());
+        // Given up, they all are.
+        let gate = Arc::new(AtomicBool::new(false));
+        let (mut fonts, _rx) = fonts_on(full_pool(&gate), mock.clone(), None, css, &used);
+        fonts.cancel_pending();
+        assert_eq!((fonts.pending(), fonts.stats.failed), (0, 5));
+        assert!(fonts.shared.is_empty());
+        gate.store(true, Ordering::SeqCst);
     }
 
     #[test]

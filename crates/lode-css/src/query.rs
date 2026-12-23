@@ -163,14 +163,7 @@ impl SelectorList {
         let scope_el = doc.element(scope).map(|_| scope);
 
         let mut path = Path::new(doc, &sibling_index);
-        // The scope and its element ancestors (an element's chain ends at the first node that is
-        // not an element: the document, template contents or a shadow root).
-        let mut at = Some(scope);
-        while let Some((node, data)) = at.and_then(|a| Some((a, doc.element(a)?))) {
-            path.open.push((node, data));
-            at = doc.node(node).parent();
-        }
-        path.open.reverse();
+        path.open_from(scope);
         let mut test = |path: &mut Path<'_>| {
             let Some(&(_, data)) = path.open.last() else {
                 return Ok(false);
@@ -201,6 +194,22 @@ impl SelectorList {
                     break;
                 }
                 path.leave();
+            }
+            return Ok(out);
+        }
+        // The document knows which elements have an id.
+        if let [s] = &live[..]
+            && let Some(id) = s.rightmost().first_id()
+        {
+            for node in doc.elements_by_id(scope, id) {
+                let mut path = Path::new(doc, &sibling_index);
+                path.open_from(node);
+                if test(&mut path)? {
+                    out.push(node);
+                    if first_only {
+                        break;
+                    }
+                }
             }
             return Ok(out);
         }
@@ -250,6 +259,17 @@ impl<'a> Path<'a> {
             filter: AncestorFilter::default(),
             filtered: 0,
         }
+    }
+
+    /// Makes `open` the element `node` with its element ancestors: the chain ends at the first
+    /// node that is not an element (the document, template contents or a shadow root).
+    fn open_from(&mut self, node: NodeId) {
+        let mut at = Some(node);
+        while let Some((node, data)) = at.and_then(|a| Some((a, self.doc.element(a)?))) {
+            self.open.push((node, data));
+            at = self.doc.node(node).parent();
+        }
+        self.open.reverse();
     }
 
     /// Makes `infos` all of `open`, and `filter` all but the last.

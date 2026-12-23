@@ -821,3 +821,48 @@ fn resource_timing_counts_the_encoded_and_the_decoded_body() {
     assert!(p.request_start <= p.response_start && p.response_start <= r.end);
     server.join().unwrap();
 }
+
+/// The connection of a redirect takes the request that it leads to, unless the redirect does
+/// not say how long its body is: that one is not waited for.
+#[test]
+fn a_redirect_keeps_its_connection() {
+    for (length, connections) in [("Content-Length: 5\r\n", 1), ("", 2)] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let start = u(&format!("http://{}/start", listener.local_addr().unwrap()));
+        let server = thread::spawn(move || {
+            for accepted in 1.. {
+                let (mut stream, _) = listener.accept().unwrap();
+                loop {
+                    let request = read_request(&mut stream);
+                    if request.starts_with("GET /start ") {
+                        let head = format!("HTTP/1.1 302 Found\r\nLocation: /end\r\n{length}\r\n");
+                        stream.write_all(head.as_bytes()).unwrap();
+                        stream.write_all(b"moved").unwrap();
+                        if length.is_empty() {
+                            // It stays open.
+                            thread::spawn(move || stream.read(&mut [0]));
+                            break;
+                        }
+                    } else if request.starts_with("GET /end ") {
+                        let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+                        stream.write_all(answer).unwrap();
+                        return accepted;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            0
+        });
+        let mut end = fetch_with_redirects(
+            &HttpFetcher::new(),
+            FetchRequest::new(start, Destination::Document),
+            PolicyContext::new(Initiator::Embedder),
+            &mut |_| HopDecision::Follow,
+            &FetchLimits::new(100, CancelToken::new()),
+        )
+        .unwrap();
+        assert_eq!(end.read_body().unwrap(), b"ok");
+        assert_eq!(server.join().unwrap(), connections);
+    }
+}
