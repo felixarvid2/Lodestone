@@ -299,7 +299,7 @@ mod snapshot {
     fn source(body: &str, css: &str, budget: &mut usize) -> Option<String> {
         let (doc, styled) = page(body, css);
         let id = find(&doc, "x").unwrap();
-        painted_source(&doc, &styled, id, budget, "", |i| find(&doc, i))
+        painted_source(&doc, &styled, id, budget, "", |i| find(&doc, i), &|_| None)
     }
 
     #[test]

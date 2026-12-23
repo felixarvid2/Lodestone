@@ -60,8 +60,8 @@
 //! sheets seen so far (see the `preload` module; not images: an `<img>` has no size) at the view's
 //! viewport, with the page's fonts but no web fonts. The result is cached until the tree changes,
 //! and then brought up to date like a page's (see [`update`]). That can take the whole partial
-//! document, so the updates are capped: [`MAX_PARSE_LAYOUTS`] per page and
-//! [`MAX_PARSE_LAYOUT_NODES`] nodes laid out in all; one more throws `QuotaExceededError`.
+//! document, so the updates are capped: [`MAX_PARSE_LAYOUT_NODES`] nodes laid out in all, each
+//! time at least [`MIN_PARSE_LAYOUT_NODES`]; one more throws `QuotaExceededError`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -80,11 +80,12 @@ use crate::boxes::{Boxes, Line};
 use crate::script::ScriptHost;
 use crate::{FlushEnv, Page, View, ViewConfig, ViewEvent};
 
-/// Most times a script that runs while the page parses may make the engine style and lay out the
-/// partial document (cached between changes); the next query throws `QuotaExceededError`.
-pub(crate) const MAX_PARSE_LAYOUTS: usize = 64;
-/// Most nodes, summed over those layouts, a page may have laid out while it parses.
+/// Most nodes, summed over all layouts that scripts make the engine do while the page parses
+/// (cached between changes), a page may have laid out; the next query throws
+/// `QuotaExceededError`.
 pub(crate) const MAX_PARSE_LAYOUT_NODES: usize = 4_000_000;
+/// What a layout of a smaller document counts as: its sheets take time too.
+pub(crate) const MIN_PARSE_LAYOUT_NODES: usize = 1000;
 
 // ---- Answers from styles and layout ----
 
@@ -603,7 +604,7 @@ impl Snapshot<'_> {
             if b.style.position == Position::Fixed {
                 matrix = Matrix::IDENTITY;
             }
-            if viewport && !b.style.transform.is_empty() {
+            if viewport && b.style.has_transform() {
                 let bb = lode_layout::placed(b, frame).border_box();
                 if let Some(t) = lode_paint::transform::box_matrix(&b.style, bb) {
                     matrix = matrix.compose(t);
@@ -744,19 +745,23 @@ impl Snapshot<'_> {
                 // stays that tree's secret: the search goes on around it.
                 let hidden = self.doc.has_shadow_roots()
                     && !self.doc.is_inclusive_ancestor(self.doc.tree_root(p), id);
+                let places = style.is_some_and(|s| {
+                    s.position != Position::Static
+                        || s.has_transform()
+                        || s.perspective.is_some()
+                        || zoom_factor(s.effective_zoom) != zoom
+                });
+                let body = Some(p) == self.doc.body();
                 if !hidden
-                    && (table
-                        || Some(p) == self.doc.body()
-                        || style.is_some_and(|s| {
-                            s.position != Position::Static
-                                || !s.transform.is_empty()
-                                || s.perspective.is_some()
-                                || zoom_factor(s.effective_zoom) != zoom
-                        }))
+                    && (table || body || places)
                     && let Some(parent) = self.find_box(p)
                 {
-                    let origin = lode_layout::placed(parent.b, parent.frame).padding_box();
                     g.offset_parent = Some(p);
+                    // As in browsers a body that places nothing is no origin: the document is.
+                    if body && !places {
+                        break;
+                    }
+                    let origin = lode_layout::placed(parent.b, parent.frame).padding_box();
                     offset[0] -= origin.x;
                     offset[1] -= origin.y;
                     break;
@@ -1350,7 +1355,6 @@ pub(crate) struct ParseHost {
     /// The view's CSS environment variables (`env()`).
     environment: lode_css::Environment,
     header_csp: Csp,
-    layouts: usize,
     nodes: usize,
     /// With the `<link>` sheets; `None` in tests.
     page_sheets: Option<Rc<RefCell<crate::preload::ParseSheets>>>,
@@ -1433,7 +1437,6 @@ impl ParseHost {
             viewport,
             environment,
             header_csp,
-            layouts: 0,
             nodes: 0,
             known: lode_css::KnownSheets::default(),
             sheets: Vec::new(),
@@ -1457,17 +1460,13 @@ impl ParseHost {
         if let Some((styles, ..)) = &self.cache {
             self.dirty.absorb(doc, styles, &batch);
         }
-        let live = doc.live_count();
-        if self.layouts >= MAX_PARSE_LAYOUTS
-            || self.nodes.saturating_add(live) > MAX_PARSE_LAYOUT_NODES
-        {
+        self.nodes += doc.live_count().max(MIN_PARSE_LAYOUT_NODES);
+        if self.nodes > MAX_PARSE_LAYOUT_NODES {
             return Err(LayoutError::Quota(format!(
-                "a page may make the engine lay out the document while it parses at most \
-                 {MAX_PARSE_LAYOUTS} times"
+                "a page may make the engine lay out at most {MAX_PARSE_LAYOUT_NODES} nodes \
+                 while it parses"
             )));
         }
-        self.layouts += 1;
-        self.nodes += live;
         // The sheets so far, as the page's CSP so far allows them.
         let csp = crate::csp::csp_so_far(doc, &self.header_csp);
         crate::csp::apply_to_document(&csp, doc);

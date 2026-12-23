@@ -1629,6 +1629,16 @@ fn value_to_anim(p: Prop, v: &Value) -> Option<AnimValue> {
         (Prop::Order, Value::Order(n)) => AnimValue::Integer(*n),
         (Prop::ZIndex, Value::ZIndex(z)) => AnimValue::ZIndex(*z),
         (Prop::Visibility, Value::Visibility(v)) => AnimValue::Visibility(*v),
+        (Prop::Translate, Value::Translate(t)) => AnimValue::Translate(match t {
+            Some(t) => Some(crate::Translate {
+                x: lp_value(&t.0)?,
+                y: lp_value(&t.1)?,
+                z: resolve_len(&t.2)?,
+            }),
+            None => None,
+        }),
+        (Prop::Rotate, Value::Rotate(r)) => AnimValue::Rotate(*r),
+        (Prop::Scale, Value::Scale(v)) => AnimValue::Scale(*v),
         (Prop::Transform, Value::Transform(list)) => AnimValue::Transform(
             list.iter()
                 .map(|f| match f {

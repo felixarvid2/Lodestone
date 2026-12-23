@@ -1049,7 +1049,7 @@ fn geometry(
     // Layout containment keeps positioned descendants inside an auto subtree.
     // `will-change` creates the same containing block when it names one of those properties
     // (CSS Will Change 1 §2.1).
-    let transformed = !style.transform.is_empty()
+    let transformed = style.has_transform()
         || !style.filter.is_empty()
         || !style.backdrop_filter.is_empty()
         || style.perspective.is_some()

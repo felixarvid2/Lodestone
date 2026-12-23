@@ -3,6 +3,7 @@
 //! lookup outside the bundled faces. Only local fragment links are followed.
 pub mod inline;
 mod path;
+pub mod sprite;
 
 /// Share the image path grammar with Path2D, including relative commands and arcs.
 pub fn path_data(d: &str, limit: usize) -> Option<tiny_skia::Path> {
@@ -639,6 +640,10 @@ impl Drawing for File {
     fn draw(&self, size: (f32, f32), pixels: (u32, u32), work: &mut u64) -> Option<DecodedImage> {
         let view = View::Image(size, pixels);
         Some(render(&self.bytes, view, &self.limits, work).ok()?.0)
+    }
+
+    fn source(&self) -> Option<&[u8]> {
+        Some(&self.bytes)
     }
 }
 

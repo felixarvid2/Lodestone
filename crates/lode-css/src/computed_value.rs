@@ -198,16 +198,16 @@ pub(crate) fn white_space_trim_text(t: WhiteSpaceTrim) -> String {
     }
 }
 
-/// A computed [`crate::Linear`] as a sum of px and percent terms.
+/// A computed [`crate::Linear`] as a sum of a percentage and px (CSS Values 4 §10.13).
 fn linear_text(l: crate::Linear) -> String {
     let mut out = String::new();
     let mut first = true;
-    if l.px != 0.0 {
-        push_term(&mut out, first, l.px < 0.0, &px(l.px.abs()));
-        first = false;
-    }
     if l.percent != 0.0 {
         push_term(&mut out, first, l.percent < 0.0, &percent(l.percent.abs()));
+        first = false;
+    }
+    if l.px != 0.0 {
+        push_term(&mut out, first, l.px < 0.0, &px(l.px.abs()));
     }
     if out.is_empty() { "0px".into() } else { out }
 }
@@ -728,6 +728,44 @@ fn transform(s: &ComputedStyle, used: Option<&UsedValues>) -> String {
     let m = [m[0], m[1], m[4], m[5], m[12], m[13]];
     let parts: Vec<String> = m.iter().map(|v| number(*v)).collect();
     format!("matrix({})", parts.join(", "))
+}
+
+fn translate(s: &ComputedStyle) -> String {
+    let Some(t) = s.translate() else {
+        return "none".into();
+    };
+    let mut out = lp(t.x.clone());
+    if t.z != 0.0 || t.y != LengthPercentage::Px(0.0) {
+        let _ = write!(out, " {}", lp(t.y.clone()));
+    }
+    if t.z != 0.0 {
+        let _ = write!(out, " {}", px(t.z));
+    }
+    out
+}
+
+fn rotate(s: &ComputedStyle) -> String {
+    let Some(r) = s.rotate() else {
+        return "none".into();
+    };
+    let axis = match r.axis {
+        [0.0, 0.0, 1.0] => String::new(),
+        [1.0, 0.0, 0.0] => "x ".into(),
+        [0.0, 1.0, 0.0] => "y ".into(),
+        axis => axis.map(|v| number(f64::from(v)) + " ").concat(),
+    };
+    format!("{axis}{}deg", number(f64::from(r.angle)))
+}
+
+fn scale(s: &ComputedStyle) -> String {
+    let Some([x, y, z]) = s.scale().map(|v| v.map(|v| number(f64::from(v)))) else {
+        return "none".into();
+    };
+    match (y == x, z == "1") {
+        (true, true) => x,
+        (false, true) => format!("{x} {y}"),
+        _ => format!("{x} {y} {z}"),
+    }
 }
 
 fn origin_string(origin: &TransformOrigin, used: Option<&UsedValues>) -> String {
@@ -1357,7 +1395,15 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
-    ("display", |s, _| display(s.display).into()),
+    ("display", |s, _| {
+        match s.display {
+            Display::Flex if s.webkit_box => "-webkit-box",
+            Display::InlineFlex if s.webkit_box => "-webkit-inline-box",
+            Display::Block if s.webkit_box => "flow-root",
+            d => display(d),
+        }
+        .into()
+    }),
     ("dominant-baseline", |s, _| {
         s.dominant_baseline.to_css().into()
     }),
@@ -1805,6 +1851,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     }),
     ("quotes", |s, _| text::quotes(s)),
     ("right", |s, u| inset(s, u, 1)),
+    ("rotate", |s, _| rotate(s)),
     ("row-gap", |s, _| gap(s.row_gap.clone())),
     ("ruby-align", |s, _| {
         match s.ruby_align {
@@ -1824,6 +1871,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("scale", |s, _| scale(s)),
     ("scroll-behavior", |s, _| {
         if s.smooth_scroll { "smooth" } else { "auto" }.into()
     }),
@@ -2170,6 +2218,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("transition-timing-function", |s, _| {
         crate::transition::serialize(s, 2)
     }),
+    ("translate", |s, _| translate(s)),
     ("unicode-bidi", |s, _| {
         match s.unicode_bidi {
             UnicodeBidi::Normal => "normal",
@@ -2290,7 +2339,11 @@ const RENAMED: &[(&str, &str)] = &[
     ("page-break-before", "break-before"),
     ("page-break-inside", "break-inside"),
     ("word-wrap", "overflow-wrap"),
-    ("-webkit-box-orient", "-webkit-box-orient"),
+    ("-webkit-box-align", ""),
+    ("-webkit-box-direction", ""),
+    ("-webkit-box-flex", ""),
+    ("-webkit-box-orient", ""),
+    ("-webkit-box-pack", ""),
     ("-webkit-line-clamp", "line-clamp"),
     ("-webkit-mask-box-image-outset", "mask-border-outset"),
     ("-webkit-mask-box-image-repeat", "mask-border-repeat"),
@@ -2312,14 +2365,40 @@ pub fn computed_property_value(
             .find(|(n, _)| *n == name)
             .map(|(_, f)| f(style, used))
             .or_else(|| match RENAMED.iter().find(|(old, _)| *old == name) {
-                Some((_, "-webkit-box-orient")) => {
-                    let vertical = style.webkit_box_vertical;
-                    Some(if vertical { "vertical" } else { "horizontal" }.into())
-                }
+                Some((_, "")) => webkit_box_value(style, name),
                 Some((_, new)) => computed_property_value(style, new, used),
                 None => logical(style, name, used),
             })
     })
+}
+
+/// A property of the first flexbox draft.
+fn webkit_box_value(style: &ComputedStyle, name: &str) -> Option<String> {
+    let own = style.webkit_flex;
+    Some(
+        match name {
+            "-webkit-box-orient" if style.webkit_box_vertical => "vertical",
+            "-webkit-box-orient" => "horizontal",
+            "-webkit-box-direction" if own.reverse => "reverse",
+            "-webkit-box-direction" => "normal",
+            "-webkit-box-flex" => return Some(number(f64::from(own.flex))),
+            "-webkit-box-align" => match own.align {
+                crate::AlignItems::FlexStart => "start",
+                crate::AlignItems::FlexEnd => "end",
+                crate::AlignItems::Center => "center",
+                crate::AlignItems::Baseline => "baseline",
+                _ => "stretch",
+            },
+            "-webkit-box-pack" => match own.pack {
+                crate::JustifyContent::FlexEnd => "end",
+                crate::JustifyContent::Center => "center",
+                crate::JustifyContent::SpaceBetween => "justify",
+                _ => "start",
+            },
+            _ => return None,
+        }
+        .into(),
+    )
 }
 
 /// A logical property: the value of the physical one, or of both of them.

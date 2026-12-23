@@ -255,11 +255,12 @@ fn parse_time_reads() {
 fn parse_time_quota() {
     big_stack(|| {
         let (_v, m) = load(
-            "<div id=a></div><script>var a=document.getElementById('a'),n=0;\
+            "<div id=a></div><div id=b hidden></div><script>var a=document.getElementById('a'),n=0;\
+             document.getElementById('b').innerHTML='<!---->'.repeat(49000);\
              try{for(var i=0;i<200;i++){a.setAttribute('style','height:'+i+'px');a.getBoundingClientRect();n++}}\
-             catch(e){console.log(e.name+' '+(n>=1))}</script>",
+             catch(e){console.log(e.name+' '+n)}</script>",
         );
-        assert_eq!(m, ["QuotaExceededError true"]);
+        assert_eq!(m, ["QuotaExceededError 81"]);
     });
 }
 
@@ -1342,5 +1343,17 @@ fn a_script_that_asks_for_layout_leaves_the_paint_to_the_update() {
         assert_eq!(run(&mut v, hit), ["a", "200"]);
         let frame = v.render();
         assert_eq!(&frame.rgba[(190 * 400 + 5) * 4..][..4], [0, 0, 255, 255]);
+    });
+}
+
+#[test]
+fn a_small_page_can_measure_often_while_it_parses() {
+    big_stack(|| {
+        let (_v, m) = load(
+            "<div id=a></div><script>var a=document.getElementById('a'),sum=0;\
+             for(var i=0;i<200;i++){a.style.height=i+'px';sum+=a.offsetHeight}\
+             console.log(sum)</script>",
+        );
+        assert_eq!(m, ["19900"]);
     });
 }

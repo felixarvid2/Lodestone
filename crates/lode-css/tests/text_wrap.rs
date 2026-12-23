@@ -263,7 +263,7 @@ fn line_clamp_parses_integers_and_none() {
 #[test]
 fn webkit_box_and_orient() {
     let s = one("display: -webkit-box");
-    assert_eq!(s.display, Display::Block);
+    assert_eq!(s.display, Display::Flex);
     assert!(s.webkit_box);
     assert!(!s.webkit_box_vertical);
     let s = one("display: -webkit-box; -webkit-box-orient: vertical");
@@ -278,11 +278,27 @@ fn webkit_box_and_orient() {
     // A later `display` clears it.
     let s = one("display: -webkit-box; display: block");
     assert!(!s.webkit_box);
-    // Other `-webkit-` displays and orient values are invalid.
     assert_eq!(
-        one("display: block; display: -webkit-inline-box").display,
+        one("display: -webkit-inline-box").display,
+        Display::InlineFlex
+    );
+    // One that clamps its lines is a block container.
+    let clamp = "display: -webkit-box; -webkit-line-clamp: 2;";
+    assert_eq!(
+        one(&format!("{clamp} -webkit-box-orient: vertical")).display,
         Display::Block
     );
+    assert_eq!(one(clamp).display, Display::Flex);
+    let s = one(
+        "display: -webkit-box; -webkit-box-orient: vertical; -webkit-box-direction: reverse; \
+         -webkit-box-align: center; -webkit-box-pack: justify; -webkit-box-flex: 2; \
+         align-items: end; justify-content: end; flex-flow: row wrap",
+    );
+    assert_eq!(s.flex_direction, FlexDirection::ColumnReverse);
+    assert_eq!(s.flex_wrap, FlexWrap::NoWrap);
+    assert_eq!(s.align_items, AlignItems::Center);
+    assert_eq!(s.justify_content, JustifyContent::SpaceBetween);
+    assert_eq!(s.webkit_flex.flex, 2.0);
     assert!(one("-webkit-box-orient: vertical; -webkit-box-orient: diagonal").webkit_box_vertical);
 }
 

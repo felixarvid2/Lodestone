@@ -93,7 +93,8 @@ pub fn repaint_styles(
             new,
             background: !same_background(old, new),
             opacity: old.opacity.to_bits() != new.opacity.to_bits(),
-            transform: old.transform != new.transform,
+            transform: old.transform != new.transform
+                || old.individual_transforms != new.individual_transforms,
             seen: false,
         };
         if !change.is_svg_content(doc) && (!change.is_all() || !change.applies(doc, styles)) {
@@ -241,13 +242,15 @@ impl Change<'_> {
         copy_background(&mut t, self.new);
         t.opacity = self.new.opacity;
         t.transform.clone_from(&self.new.transform);
+        t.individual_transforms
+            .clone_from(&self.new.individual_transforms);
         t.transition.clone_from(&self.new.transition);
         t == **self.new
     }
 
     /// Whether the new opacity and transform belong to the box as they are.
     fn applies(&self, doc: &Document, styles: &lode_css::StyledDocument) -> bool {
-        if self.transform && (self.old.transform.is_empty() || self.new.transform.is_empty()) {
+        if self.transform && (!self.old.has_transform() || !self.new.has_transform()) {
             return false;
         }
         // The anonymous boxes in a ruby container have copies of its style.
@@ -293,7 +296,8 @@ impl Change<'_> {
                 // The other boxes of a split inline element are fragments of lines.
                 || (self.new.display == Display::Inline && b.replaced.is_none())
                 || b.style.opacity.to_bits() != self.old.opacity.to_bits()
-                || b.style.transform != self.old.transform)
+                || b.style.transform != self.old.transform
+                || b.style.individual_transforms != self.old.individual_transforms)
         {
             return false;
         }
@@ -322,6 +326,8 @@ impl Change<'_> {
         }
         if self.transform {
             to.transform.clone_from(&self.new.transform);
+            to.individual_transforms
+                .clone_from(&self.new.individual_transforms);
         }
         to.transition.clone_from(&self.new.transition);
     }

@@ -511,7 +511,7 @@ fn has_vertical_inset(b: &LayoutBox) -> bool {
 /// A box whose descendants are not placed in the page's own space (a transform or filter
 /// group, or a fixed group, paints them in one of its own).
 fn blocks_deferral(b: &LayoutBox) -> bool {
-    !b.style.transform.is_empty()
+    b.style.has_transform()
         || !b.style.filter.is_empty()
         || !b.style.backdrop_filter.is_empty()
         || b.style.perspective.is_some()

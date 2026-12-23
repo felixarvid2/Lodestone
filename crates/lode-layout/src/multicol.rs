@@ -263,7 +263,7 @@ fn monolithic(b: &LayoutBox) -> bool {
         || s.overflow_x != Overflow::Visible
         || s.overflow_y != Overflow::Visible
         || s.is_multicol()
-        || !s.transform.is_empty()
+        || s.has_transform()
         || !s.filter.is_empty()
         || !s.backdrop_filter.is_empty()
         || s.perspective.is_some()

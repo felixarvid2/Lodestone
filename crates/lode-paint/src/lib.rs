@@ -1847,7 +1847,7 @@ enum Work<'a> {
 fn is_stacking_context(b: &lode_layout::LayoutBox) -> bool {
     b.style.animated_layer()
         || sane_opacity(b.style.opacity) < 1.0
-        || !b.style.transform.is_empty()
+        || b.style.has_transform()
         || b.style.perspective.is_some()
         || !b.style.filter.is_empty()
         || !b.style.backdrop_filter.is_empty()
@@ -2542,11 +2542,14 @@ fn build_lists(
                 // paints the box and everything inside it as nothing; the identity needs no
                 // group. A parent's perspective combines with the box's own transform in 4x4
                 // before the plane is projected.
-                let own = if b.style.transform.is_empty() {
+                let own = if !b.style.has_transform() {
                     transform::Matrix4::IDENTITY
                 } else {
-                    match transform::matrix4(&b.style.transform, &b.style.transform_origin, border)
-                    {
+                    match transform::matrix4(
+                        &b.style.transform_list(),
+                        &b.style.transform_origin,
+                        border,
+                    ) {
                         Some(m) => m,
                         None => continue,
                     }
@@ -2580,13 +2583,13 @@ fn build_lists(
                 let has_3d_space = b.style.transform_style == lode_css::TransformStyle::Preserve3d
                     && !flattens_3d(&b.style)
                     && (acc3d.is_some()
-                        || !b.style.transform.is_empty()
+                        || b.style.has_transform()
                         || b.style.perspective.is_some());
                 if has_3d_space {
                     // No group wraps the whole context: its own plane (head, flow content,
                     // outline and flattened entries) gets the box's projected transform, and
                     // each participating child gets the accumulated 4x4 projected on its own.
-                    if !b.style.transform.is_empty() || b.style.perspective.is_some() {
+                    if b.style.has_transform() || b.style.perspective.is_some() {
                         out.no_fixed += 1;
                         out.fixed_blocked += 1;
                         stack.push(Work::EndNoFixed);
@@ -2687,7 +2690,7 @@ fn build_lists(
                     stack.push(Work::PopFixed);
                 }
                 let outermost = out.no_fixed == 0 && out.fixed_blocked == 0;
-                if !b.style.transform.is_empty()
+                if b.style.has_transform()
                     || !b.style.filter.is_empty()
                     || has_backdrop
                     || b.style.perspective.is_some()

@@ -10,6 +10,11 @@ pub trait Drawing: Send + Sync {
     /// The image in a viewport of `size` CSS px, as `pixels`. `None` when it cannot be drawn in
     /// the `work` that is left, which what it took is subtracted from.
     fn draw(&self, size: (f32, f32), pixels: (u32, u32), work: &mut u64) -> Option<DecodedImage>;
+
+    /// The file it is drawn from.
+    fn source(&self) -> Option<&[u8]> {
+        None
+    }
 }
 
 /// The natural size of an image in CSS px (CSS Images 3 §4.1). A raster image has all three.
@@ -131,6 +136,10 @@ impl Vector {
                 work: WORK,
             }),
         }
+    }
+
+    pub(crate) fn source(&self) -> Option<&[u8]> {
+        self.drawing.source()
     }
 
     /// See [`DecodedImage::drawn_at`].

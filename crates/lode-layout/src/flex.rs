@@ -168,7 +168,7 @@ pub(crate) fn static_fractions(container: &ComputedStyle, child: &ComputedStyle)
     // Whether the cross-start of a column is its left side (the vertical cross axis always
     // starts at the top).
     let start_left = if wrap_reverse { rtl } else { !rtl };
-    let cross = match child.align_self.unwrap_or(container.align_items) {
+    let cross = match own_align(child, container).unwrap_or(container.align_items) {
         AlignItems::Center => 0.5,
         AlignItems::FlexEnd => {
             if row {
@@ -340,6 +340,11 @@ pub(crate) struct ItemSize {
     pub border_bottom: f32,
 }
 
+/// The item's own alignment. The items of a `-webkit-box` have none.
+fn own_align(item: &ComputedStyle, container: &ComputedStyle) -> Option<AlignItems> {
+    item.align_self.filter(|_| !container.webkit_box)
+}
+
 /// An item's box address, content width, containing block width and containing block height
 /// (bit patterns): the inputs of an auto-height [`BlockLayout::measure_item`].
 pub(crate) type ItemSizeKey = (usize, u32, u32, Option<u32>);
@@ -365,6 +370,8 @@ struct Item<'a> {
     target: f32,
     frozen: bool,
     align: AlignItems,
+    /// The container is a `-webkit-box`: `-webkit-box-flex` holds.
+    webkit: bool,
     /// A stretched item of a wrapping column: its width is the line's cross size, known only
     /// once the lines are.
     stretch_pending: bool,
@@ -402,7 +409,9 @@ impl Item<'_> {
         self.margins.cs.is_none() || self.margins.ce.is_none()
     }
     fn flex_factor(&self, grow: bool) -> f32 {
-        if grow {
+        if self.webkit {
+            self.node.style.webkit_flex.flex
+        } else if grow {
             self.node.style.flex_grow
         } else {
             self.node.style.flex_shrink
@@ -1417,7 +1426,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             Margins { ms, me, cs, ce }
         };
         let (main_pb, cross_pb) = if axis.row { (ph, pv) } else { (pv, ph) };
-        let align = st.align_self.unwrap_or(container.align_items);
+        let align = own_align(st, container).unwrap_or(container.align_items);
 
         // Column: the cross size (width) needs no layout.
         let mut cross = 0.0;
@@ -1470,6 +1479,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             target: 0.0,
             frozen: false,
             align,
+            webkit: container.webkit_box,
             stretch_pending,
             cross,
             cross_definite,
@@ -1535,6 +1545,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
             // Block-axis min/max content coincide at the measured cross width.
             FlexBasis::Intrinsic(_) => it.natural,
+            // An item of a `-webkit-box` is no wider than the box where its words allow it.
+            _ if it.webkit && axis.row => main_size.or_else(|| {
+                let c = *it
+                    .intrinsic
+                    .get_or_insert_with(|| self.content_intrinsic(it.node));
+                let avail = area.width
+                    - it.main_pb
+                    - it.margins.ms.unwrap_or(0.0)
+                    - it.margins.me.unwrap_or(0.0);
+                Some(non_negative(avail).max(c.min).min(c.max))
+            }),
             FlexBasis::Auto => main_size,
             FlexBasis::Size(lp) => size(&lp_to_lpa(lp)),
         };
