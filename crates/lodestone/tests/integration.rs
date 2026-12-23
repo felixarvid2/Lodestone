@@ -207,6 +207,8 @@ mod incremental_relayout;
 mod incremental_restyle;
 #[path = "inline_relative.rs"]
 mod inline_relative;
+#[path = "inline_svg.rs"]
+mod inline_svg;
 #[path = "justify.rs"]
 mod justify;
 #[path = "keyboard.rs"]
@@ -257,6 +259,8 @@ mod network_nav;
 mod node_ids;
 #[path = "oblique.rs"]
 mod oblique;
+#[path = "out_of_flow_stacking.rs"]
+mod out_of_flow_stacking;
 #[path = "outline_radius.rs"]
 mod outline_radius;
 #[path = "overflow.rs"]

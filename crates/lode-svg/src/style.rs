@@ -10,6 +10,9 @@ pub struct Rule<'a> {
     selector: &'a str,
     body: &'a str,
 }
+/// Most rules of the sheets of an image that are used.
+const MAX_RULES: usize = 512;
+
 pub fn rules<'a>(root: N<'a>) -> Option<Vec<Rule<'a>>> {
     let mut rules = vec![];
     let mut total = 0;
@@ -31,8 +34,8 @@ pub fn rules<'a>(root: N<'a>) -> Option<Vec<Rule<'a>>> {
                 if selector.len() > 128 || selector.is_empty() || selector.starts_with('@') {
                     continue;
                 }
-                if rules.len() >= 128 {
-                    return None;
+                if rules.len() == MAX_RULES {
+                    break;
                 }
                 rules.push(Rule { selector, body });
             }
@@ -106,6 +109,38 @@ fn stroke_first(value: &str) -> Option<bool> {
     (seen != 0).then_some(first == Some(2))
 }
 
+/// What an element with its computed values takes only from those (see [`crate::inline`]).
+fn is_computed(key: &str) -> bool {
+    matches!(
+        key,
+        "fill"
+            | "stroke"
+            | "fill-opacity"
+            | "stroke-opacity"
+            | "opacity"
+            | "color"
+            | "fill-rule"
+            | "clip-rule"
+            | "stroke-width"
+            | "stroke-linecap"
+            | "stroke-linejoin"
+            | "stroke-miterlimit"
+            | "stroke-dasharray"
+            | "stroke-dashoffset"
+            | "stop-color"
+            | "stop-opacity"
+            | "font-family"
+            | "font-size"
+            | "font-style"
+            | "font-weight"
+            | "text-anchor"
+            | "display"
+            | "visibility"
+            | "vector-effect"
+            | "paint-order"
+    )
+}
+
 impl<'a> Style<'a> {
     pub fn paint_order(&self) -> [&'static str; 2] {
         if stroke_first(self.get("paint-order")) == Some(true) {
@@ -133,6 +168,8 @@ impl<'a> Style<'a> {
                     | "color"
                     | "fill-rule"
                     | "clip-path"
+                    | "mask"
+                    | "mask-type"
                     | "clip-rule"
                     | "stroke-width"
                     | "stroke-linecap"
@@ -160,9 +197,14 @@ impl<'a> Style<'a> {
             self.0.insert(k, v);
         }
     }
-    fn declarations(&mut self, s: &'a str) {
+    fn declarations(&mut self, s: &'a str, computed: bool) {
         for d in s.split(';') {
-            if let Some((key, value)) = d.split_once(':') {
+            if let Some((key, value)) = d.split_once(':')
+                && !(computed
+                    && (is_computed(key.trim())
+                        // The attribute of that name is no declaration here.
+                        || matches!(key.trim(), "transform" | "transform-origin")))
+            {
                 self.insert(key.trim(), value.trim())
             }
         }
@@ -172,29 +214,40 @@ impl<'a> Style<'a> {
         for k in [
             "opacity",
             "clip-path",
+            "mask",
+            "mask-type",
             "display",
             "transform",
             "transform-box",
             "transform-origin",
             "vector-effect",
+            "stop-color",
+            "stop-opacity",
             "width",
             "height",
         ] {
             st.0.remove(k);
         }
+        let values = n.attribute(crate::inline::COMPUTED);
+        let computed = values.is_some();
         for a in n.attributes() {
-            st.insert(a.name(), a.value())
+            if !(computed && is_computed(a.name())) {
+                st.insert(a.name(), a.value())
+            }
         }
         let class_cost = n.attribute("class").map_or(0, str::len);
         for rule in rules {
             *budget = budget.checked_sub(class_cost + rule.selector.len())?;
             if matches(n, rule.selector) {
                 *budget = budget.checked_sub(rule.body.len())?;
-                st.declarations(rule.body)
+                st.declarations(rule.body, computed)
             }
         }
         if let Some(s) = n.attribute("style") {
-            st.declarations(s)
+            st.declarations(s, computed)
+        }
+        if let Some(s) = values {
+            st.declarations(s, false)
         }
         Some(st)
     }

@@ -65,6 +65,8 @@ pub struct Geometry {
     /// Content rect relative to the padding edge, unscaled.
     pub content: [f32; 4],
     pub clips: [bool; 2],
+    /// `position: fixed`: no scroll of the viewport moves the box.
+    pub fixed: bool,
     /// The element's effective zoom (1 for the viewport and the root's viewport metrics),
     /// for the observers' scaled client boxes.
     pub zoom: f32,
@@ -80,6 +82,7 @@ impl Default for Geometry {
             auto_skipped: false,
             content: [0.0; 4],
             clips: [false; 2],
+            fixed: false,
             zoom: 1.0,
         }
     }

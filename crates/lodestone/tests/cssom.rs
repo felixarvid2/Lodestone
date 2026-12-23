@@ -1103,6 +1103,25 @@ fn scroll_into_view_validates_once_and_can_stop_at_the_nearest_container() {
 }
 
 #[test]
+fn scroll_into_view_in_a_fixed_box_leaves_the_page_where_it_is() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<div id=side style='position:fixed;top:0;height:200px;width:90px;overflow:auto'>
+             <div style='height:900px'></div><a id=a style='display:block;height:20px'>A</a>
+             <div style='height:900px'></div></div><div style='height:3000px'></div>",
+        );
+        assert_eq!(
+            one(
+                &mut v,
+                "a.scrollIntoView({block:'center'});side.scrollIntoView();
+                 console.log(side.scrollTop,scrollY)"
+            ),
+            "810 0"
+        );
+    })
+}
+
+#[test]
 fn first_geometry_query_uses_original_viewport_and_layout_operations() {
     big_stack(|| {
         let (mut v, _) = load(SCROLL_PAGE);
@@ -1137,4 +1156,144 @@ fn first_geometry_query_uses_original_viewport_and_layout_operations() {
         v.pump(std::time::Instant::now());
         assert_eq!(messages(&v.drain_events()), ["resize 480 320"]);
     })
+}
+
+/// The widths are those of Chromium. Each cell has a minimum and a maximum content width.
+#[test]
+fn table_columns_share_the_width_as_in_css_tables_3() {
+    big_stack(|| {
+        let (_, widths) = load(
+            r##"<!doctype html><style>body{margin:0;font:16px/20px sans-serif}table{border-spacing:0;border-collapse:separate}td{padding:0;height:10px}i{display:inline-block;height:5px}</style>
+<div id=o></div><script>
+const cases=[
+ [600,['100%',50,50],['',30,30]],
+ [600,['100%',50,150],['',30,90],['',20,20]],
+ [600,['50%',50,50],['',30,30],['',30,90]],
+ [600,['50%',50,50],['20%',30,30]],
+ [600,['100px',50,50],['',30,30]],
+ [600,['100px',50,50],['200px',30,30]],
+ [100,['100px',50,50],['',30,90]],
+ [130,['100px',50,50],['',30,90]],
+ [600,['60%',50,50],['60%',50,50],['',30,30]],
+ [600,['100px',50,50],['50%',30,30]],
+ [600,['0%',50,50],['',30,30]],
+ [60,['50%',50,50],['',30,60]],
+];
+for(const [w,...c] of cases){const t=document.createElement('table');t.style.width=w+'px';const r=t.insertRow();
+for(const [cw,mn,mx] of c){const d=r.insertCell();d.style.width=cw;let h=`<i style="width:${mn}px"></i>`;for(let x=mn;x<mx;x+=10)h+='<wbr><i style="width:10px"></i>';d.innerHTML=h}
+o.append(t);console.log(t.offsetWidth,[...r.cells].map(d=>Math.round(d.getBoundingClientRect().width)).join(' '))}
+</script>"##,
+        );
+        assert_eq!(
+            widths,
+            [
+                "600 570 30",
+                "600 550 30 20",
+                "600 300 75 225",
+                "600 429 171",
+                "600 100 500",
+                "600 200 400",
+                "100 70 30",
+                "130 100 30",
+                "600 341 229 30",
+                "600 300 300",
+                "600 50 550",
+                "80 50 30",
+            ]
+        );
+    });
+}
+
+/// Content that is not as tall as its box: in the middle of a button, and where `align-content`
+/// says in a block (CSS Box Alignment 3 §5.1.1). The positions are those of Chromium.
+#[test]
+fn content_is_aligned_in_a_tall_box() {
+    big_stack(|| {
+        let (_, tops) = load(
+            r##"<style>body{margin:0;font:16px/20px sans-serif}
+            button,div{display:block;position:absolute;top:0;margin:0;padding:0;border:0;width:60px;height:60px}
+            i{display:block;height:20px}</style>
+            <button><i></i></button>
+            <button style="display:inline-block;height:auto;min-height:40px"><i></i></button>
+            <button style="height:10px"><i></i></button>
+            <button style="display:grid"><i></i></button>
+            <button><i style="margin:5px 0 15px"></i></button>
+            <div><i></i></div>
+            <div style="align-content:center"><i></i></div>
+            <div style="align-content:end"><i></i></div>
+            <div style="align-content:space-evenly"><i></i></div>
+            <div style="align-content:space-between"><i></i></div>
+            <div style="align-content:center;height:10px"><i></i></div>
+            <div style="align-content:center"><b style="position:relative;display:block;height:20px"><i style="position:absolute;top:3px"></i></b></div>
+            <div style="align-content:center"><i style="position:absolute"></i><b style="display:block;height:30px"></b></div>
+            <div style="align-content:center"><i style="float:left"></i></div>
+            <section style="display:flex;height:80px"><button style="position:static;height:auto"><i></i></button></section>
+            <script>console.log([...document.querySelectorAll("i")].map(e => e.getBoundingClientRect().top).join(" "))</script>"##,
+        );
+        assert_eq!(tops, ["20 10 0 0 15 0 20 40 20 0 0 23 15 20 30"]);
+    });
+}
+
+/// The line of a text field is in the middle, whatever its height.
+#[test]
+fn the_text_of_a_tall_field_is_in_the_middle() {
+    big_stack(|| {
+        for (style, value) in [
+            ("height:60px", "value"),
+            ("height:60px", "placeholder"),
+            ("min-height:60px;height:auto", "value"),
+            ("height:40px;padding:10px 0", "value"),
+        ] {
+            let (mut v, _) = load(&format!(
+                "<style>body{{margin:0}}input,input::placeholder{{color:#000;background:#fff}}</style>
+                 <input {value}=HHHH style='display:block;border:0;padding:0;font:20px/24px sans-serif;{style}'>"
+            ));
+            let f = v.render();
+            let dark = |y: &u32| (0..60).any(|x| f.rgba[((y * f.width + x) * 4) as usize] < 60);
+            let (top, bottom) = (
+                (0..60).find(dark).expect("ink"),
+                (0..60).rev().find(dark).expect("ink"),
+            );
+            assert!(
+                top.abs_diff(59 - bottom) <= 3,
+                "{style} {value}: {top} {bottom}"
+            );
+        }
+    });
+}
+
+/// Likewise with `table-layout: fixed`.
+#[test]
+fn fixed_table_columns_share_the_width() {
+    big_stack(|| {
+        let (_, widths) = load(
+            r##"<!doctype html><style>body{margin:0;font:16px/20px sans-serif}.t{display:table;width:600px;table-layout:fixed;border-spacing:0}.r{display:table-row}.c{display:table-cell;padding:0 20px}</style><div id=o></div>
+<script>for(const ws of [['60%','40%'],['100%','100px'],['90%','10%','auto'],['60%','auto'],['80%','200px'],['80%','200px','auto'],['50%','20%'],['50%','100px'],['100px','200px'],['400px','300px'],['100%','auto'],['100%','0%'],['50%','50%','50%'],['30%','30%','30%','100px']]){
+let h='<div class=t><div class=r>'+ws.map(w=>`<div class=c style="width:${w}"></div>`).join('')+'</div></div>';o.innerHTML=h;console.log(o.firstChild.offsetWidth,[...o.querySelectorAll('.c')].map(e=>e.getBoundingClientRect().width.toFixed(1)).join(' '))}</script>"##,
+        );
+        assert_eq!(
+            widths,
+            [
+                "600 352.9 247.1",
+                "600 460.0 140.0",
+                "600 511.8 88.2 0.0",
+                "600 400.0 200.0",
+                "600 360.0 240.0",
+                "600 360.0 240.0 0.0",
+                "600 408.0 192.0",
+                "600 340.0 260.0",
+                "600 221.1 378.9",
+                "780 440.0 340.0",
+                "600 600.0 0.0",
+                "600 564.7 35.3",
+                "600 200.0 200.0 200.0",
+                "600 153.3 153.3 153.3 140.0",
+            ]
+        );
+        let (_, border_box) = load(
+            r##"<table style="table-layout:fixed;width:600px;border-spacing:0"><tr><td id=a style="box-sizing:border-box;padding:0 12px;width:60%"><td style="box-sizing:border-box;width:40%"></table>
+            <script>console.log(a.offsetWidth)</script>"##,
+        );
+        assert_eq!(border_box, ["360"]);
+    });
 }

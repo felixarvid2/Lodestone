@@ -745,7 +745,10 @@ fn restyle_from(
         let mut cur = Some(node);
         while let Some(a) = cur {
             if doc.element(a).is_some_and(crate::bidi::is_auto) {
-                plan.add(a, Scope::SelfOnly);
+                match features.dir {
+                    true => plan.add_parent_subtree(a),
+                    false => plan.add(a, Scope::SelfOnly),
+                }
             }
             cur = doc.get(a).and_then(|n| n.parent());
         }
@@ -1030,6 +1033,14 @@ mod tests {
         let f = features("input:disabled { color: red }");
         assert!(f.anc.attr_matters("disabled") && !f.anc.attr_matters("class"));
         assert!(features("textarea:placeholder-shown { color: red }").text);
+    }
+
+    #[test]
+    fn dir_reads_the_nearest_dir_attribute_and_text() {
+        let f = features("p:dir(rtl) { color: red }");
+        assert!(f.anc.attr_matters("dir") && f.sib.attr_matters("dir"));
+        assert!(f.dir && f.text && !f.global);
+        assert!(features(":has(:dir(rtl)) { color: red }").global);
     }
 
     #[test]

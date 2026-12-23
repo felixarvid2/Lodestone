@@ -241,6 +241,22 @@ fn frames_are_read_with_their_address_and_clicked_through() {
 }
 
 #[test]
+fn a_menu_that_is_put_away_beside_the_page_is_not_read() {
+    let mut v = view(
+        "<div id=m style='position:fixed;top:0;right:0;width:200px;height:100%;overflow:auto;
+         transform:translateX(100%)'>Menu <a href='x'>In the menu</a></div><p>Text</p>
+         <div style='position:fixed;left:0;top:100px;width:90px;height:60px'>
+         <a href='y'>Beside</a></div>
+         <div style='position:fixed;left:0;top:0;width:0;height:0'><a href='z'
+         style='position:absolute;top:50px'>Out</a></div><div style='height:900px'></div>",
+    );
+    let all = v.read_page(true);
+    assert!(!all.text.contains("menu"), "{}", all.text);
+    let names: Vec<&str> = all.controls.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["Beside", "Out"]);
+}
+
+#[test]
 fn a_control_that_a_bar_would_cover_is_shown_in_the_middle() {
     let mut v = view(
         "<div style='position:fixed;left:0;right:0;bottom:0;height:80px;background:white'>We use
