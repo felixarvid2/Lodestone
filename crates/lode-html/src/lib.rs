@@ -43,15 +43,11 @@
 //!
 //! * XHTML (XML syntax) documents: see [`parse_xhtml`] and [`decode_xml`].
 //!
-//! # Not supported (yet)
-//! * SVG and MathML layout and rendering (the elements are parsed but laid out
-//!   as ordinary boxes).
-//! * Encoding sniffing is partial, see [`encoding`]: BOM, HTTP charset (`decode_with_encoding_hint`; `decode_with_bom` for classic scripts)
+//! * Encoding sniffing, see [`encoding`]: BOM, HTTP charset, XML signatures and declarations
 //!   and `<meta>` prescan for UTF-8, UTF-16, the WHATWG single-byte and multi-byte encodings
 //!   (decoders only, no encoders); the late "change the encoding" algorithm is not supported.
 //! * Template contents are a [`lode_dom::NodeData::TemplateContents`] node in
-//!   the arena, the template element's only child, rather than a fragment with
-//!   its own owner document.
+//!   the arena. The scripting layer supplies the inert owner document.
 //!
 //! # Robustness
 //! Parsing never panics and does bounded work: the stack of open elements is

@@ -115,31 +115,37 @@ pub fn decode_xml_with_encoding_hint(bytes: &[u8], hint: Option<Encoding>) -> (S
 }
 
 /// The `encoding` of a leading XML declaration.
-fn declared_encoding(bytes: &[u8]) -> Option<Encoding> {
-    let head = &bytes[..bytes.len().min(256)];
+pub(super) fn declared_encoding(bytes: &[u8]) -> Option<Encoding> {
+    let head = &bytes[..bytes.len().min(1024)];
     let rest = head.strip_prefix(b"<?xml")?;
     let end = rest.windows(2).position(|w| w == b"?>")?;
-    let decl = &rest[..end];
-    let mut i = decl.windows(8).position(|w| w == b"encoding")? + 8;
-    let skip_ws = |i: &mut usize| {
-        while decl.get(*i).is_some_and(u8::is_ascii_whitespace) {
-            *i += 1;
+    let mut decl = &rest[..end];
+    // Walk complete pseudo-attributes. A stylesheet PI, a suffix in an
+    // unrelated name or the inside of a quoted value is not a declaration.
+    while !decl.is_empty() {
+        if !decl[0].is_ascii_whitespace() {
+            return None;
         }
-    };
-    skip_ws(&mut i);
-    if decl.get(i) != Some(&b'=') {
-        return None;
+        decl = decl.trim_ascii_start();
+        let eq = decl.iter().position(|&b| b == b'=')?;
+        let key = decl[..eq].trim_ascii_end();
+        let value = decl[eq + 1..].trim_ascii_start();
+        let (&quote, tail) = value.split_first()?;
+        if !matches!(quote, b'"' | b'\'') {
+            return None;
+        }
+        let close = tail.iter().position(|&b| b == quote)?;
+        if key == b"encoding" {
+            let enc = Encoding::from_label(std::str::from_utf8(&tail[..close]).ok()?)?;
+            // This branch is reached only for ASCII-compatible input.
+            return Some(match enc {
+                Encoding::Utf16Le | Encoding::Utf16Be => Encoding::Utf8,
+                e => e,
+            });
+        }
+        decl = &tail[close + 1..];
     }
-    i += 1;
-    skip_ws(&mut i);
-    let quote = *decl.get(i)?;
-    if quote != b'"' && quote != b'\'' {
-        return None;
-    }
-    let start = i + 1;
-    let len = decl[start..].iter().position(|&c| c == quote)?;
-    let label = std::str::from_utf8(&decl[start..start + len]).ok()?;
-    Encoding::from_label(label.trim())
+    None
 }
 
 /// Whether `text` is a well-formed XML document whose root element is `html` in the XHTML
@@ -846,4 +852,25 @@ mod tests {
             let _ = is_xhtml_document(s);
         }
     }
+}
+
+#[test]
+fn only_the_declaration_sets_the_encoding() {
+    for input in [
+        "<?xml-stylesheet encoding='latin1'?>",
+        "<?xml otherencoding='latin1'?>",
+        "<?xml version=\"encoding='latin1'\"?>",
+        "<?xml encoding='latin1'",
+    ] {
+        assert_eq!(decode_xml(input.as_bytes()).1, Encoding::Utf8);
+    }
+    let input = format!(
+        "<?xml version='1.0'{} encoding = 'windows-1252'?>",
+        " ".repeat(300)
+    );
+    assert_eq!(decode_xml(input.as_bytes()).1, Encoding::Windows1252);
+    assert_eq!(
+        decode_xml_with_encoding_hint(input.as_bytes(), Some(Encoding::Utf8)).1,
+        Encoding::Utf8
+    );
 }

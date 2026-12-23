@@ -37,7 +37,7 @@
 //! * The "change the encoding" algorithm for a `<meta charset>` found after the first 1024 bytes
 //!   during parsing; such a meta is ignored (the document stays in the encoding chosen here).
 //! * Per spec, a UTF-16 label found by the prescan means UTF-8 (the bytes are evidently ASCII
-//!   compatible), so UTF-16 is only chosen by a BOM.
+//!   compatible), except for a UTF-16 XML byte signature or a transport label.
 //!
 //! # Robustness
 //! The prescan reads at most [`PRESCAN_LIMIT`] bytes with a single forward pass (every loop
@@ -728,9 +728,23 @@ fn extract_from_meta(s: &[u8]) -> Option<Encoding> {
 }
 
 /// "Prescan a byte stream to determine its encoding" (13.2.3.2) over `b` (the caller limits it
-/// to the first 1024 bytes). A UTF-16 result is mapped to UTF-8 and `x-user-defined` to
+/// to the first 1024 bytes). A UTF-16 meta label is mapped to UTF-8 and `x-user-defined` to
 /// windows-1252, as the spec says.
 pub fn prescan(b: &[u8]) -> Option<Encoding> {
+    let b = &b[..b.len().min(PRESCAN_LIMIT)];
+    // The UTF-16 signatures include the '<' itself; they are not BOMs.
+    if b.starts_with(b"<\0?\0x\0") {
+        return Some(Encoding::Utf16Le);
+    }
+    if b.starts_with(b"\0<\0?\0x") {
+        return Some(Encoding::Utf16Be);
+    }
+    // A meta declaration wins over the XML fallback, including when a
+    // comment or an attribute later runs off the end of the prescan.
+    scan_meta(b).or_else(|| crate::xhtml::declared_encoding(b))
+}
+
+fn scan_meta(b: &[u8]) -> Option<Encoding> {
     let mut pos = 0;
     while pos < b.len() {
         if b[pos] == b'<' {
@@ -1015,6 +1029,38 @@ mod tests {
         assert_eq!(
             decode_with_encoding_hint(b"", w),
             (String::new(), Encoding::Windows1252)
+        );
+    }
+
+    #[test]
+    fn xml_signatures_and_declarations_have_distinct_prescan_priority() {
+        let text = "<?xml version='1.0'?><title>名</title>";
+        for (enc, le) in [(Encoding::Utf16Le, true), (Encoding::Utf16Be, false)] {
+            let bytes: Vec<_> = text
+                .encode_utf16()
+                .flat_map(|x| if le { x.to_le_bytes() } else { x.to_be_bytes() })
+                .collect();
+            assert_eq!(sniff(&bytes), (enc, 0));
+            assert_eq!(decode(&bytes).0, text);
+            assert_eq!(
+                decode_with_encoding_hint(&bytes, Some(Encoding::Utf8)).1,
+                Encoding::Utf8
+            );
+        }
+        let xml = b"<?xml version='1.0' encoding='latin1'?>";
+        assert_eq!(sniff(xml).0, Encoding::Windows1252);
+        assert_eq!(
+            prescan(&[xml.as_slice(), b"<!--"].concat()),
+            Some(Encoding::Windows1252)
+        );
+        assert_eq!(
+            prescan(&[xml.as_slice(), b"<meta charset=Shift_JIS>"].concat()),
+            Encoding::from_label("Shift_JIS")
+        );
+        assert_eq!(prescan(b"<?xml encoding='UTF-16'?>"), Some(Encoding::Utf8));
+        assert_eq!(
+            prescan(&[vec![b' '; 1024], b"<meta charset=latin1>".to_vec()].concat()),
+            None
         );
     }
 
