@@ -400,9 +400,13 @@ impl std::error::Error for DomError {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Mutation {
-    /// The range that is edited, a custom highlight or `designMode` changed: only what is painted
-    /// over the boxes depends on them.
+    /// The range that is edited or a custom highlight changed: only what is painted over the
+    /// boxes depends on them.
     Editing {
+        node: NodeId,
+    },
+    /// `designMode` changed, and with it what `:read-write` matches everywhere.
+    DesignMode {
         node: NodeId,
     },
     /// Script changed font set membership or requested a font.
@@ -1376,6 +1380,7 @@ impl Document {
                 | Mutation::Text { node }
                 | Mutation::State { node }
                 | Mutation::Editing { node }
+                | Mutation::DesignMode { node }
                 | Mutation::Fonts { node }
                 | Mutation::Sheets { node }
                 | Mutation::Motion { node }

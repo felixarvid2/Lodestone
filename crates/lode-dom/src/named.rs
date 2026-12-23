@@ -14,6 +14,10 @@ const MIN_PRUNE: usize = 256;
 /// Most elements with one name that are looked at one by one. For more the tree is walked.
 const MAX_CHECKED: usize = 64;
 
+/// Longest name that is entered, in bytes: the index keeps a copy, also for a while after the last
+/// element lost the name. For a longer one the tree is walked.
+const MAX_NAME: usize = 256;
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct NameIndex {
     of: HashMap<Box<str>, Vec<NodeId>>,
@@ -54,6 +58,9 @@ impl Document {
             return;
         };
         for name in names(e).into_iter().flatten() {
+            if name.len() > MAX_NAME {
+                continue;
+            }
             match self.named.of.get_mut(name) {
                 Some(nodes) if nodes.last() == Some(&node) => continue,
                 Some(nodes) => nodes.push(node),
@@ -96,10 +103,12 @@ impl Document {
         matches: impl Fn(&ElementData) -> bool,
     ) -> Vec<NodeId> {
         let matches = |n: NodeId| self.element(n).is_some_and(&matches);
-        let Some(nodes) = self.named.of.get(name) else {
-            return Vec::new();
+        let nodes = match self.named.of.get(name) {
+            Some(nodes) => &nodes[..],
+            None if name.len() <= MAX_NAME => return Vec::new(),
+            None => &[],
         };
-        if nodes.len() <= MAX_CHECKED {
+        if name.len() <= MAX_NAME && nodes.len() <= MAX_CHECKED {
             let mut found: Vec<NodeId> = nodes
                 .iter()
                 .copied()
@@ -205,6 +214,12 @@ mod tests {
         let same: Vec<_> = (0..200).map(|_| with_id(&mut d, html, "x")).collect();
         assert_eq!(d.element_by_id(root, "x"), Some(same[0]));
         assert_eq!(d.elements_named(root, "x"), same);
+        // A long name is not kept, and found all the same.
+        let long = "y".repeat(MAX_NAME + 1);
+        let y = with_id(&mut d, html, &long);
+        assert!(!d.named.of.contains_key(&*long));
+        assert_eq!(d.element_by_id(root, &long), Some(y));
+        assert_eq!(d.elements_by_id(root, &long), [y]);
         let form = d.create_element("form", vec![]);
         d.set_attribute(form, "name", "f");
         let input = d.create_element("input", vec![]);

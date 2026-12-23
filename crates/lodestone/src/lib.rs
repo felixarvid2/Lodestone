@@ -6094,7 +6094,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv) {
 impl Page {
     /// Whether the styles are those of the document as it is, and at most a layout is missing.
     fn styles_hold(&self) -> bool {
-        self.layout_waits && !self.dirty.needs_restyle() && !self.new_sheets
+        self.layout_waits && self.dirty.styles_hold() && !self.new_sheets
     }
 
     /// Whether a layout can change the styles: container queries and scroll-driven animations.

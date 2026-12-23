@@ -962,7 +962,11 @@ pub fn relayout_run(data: &[u8]) -> [u64; 4] {
                         ops.push(format!("{name}: remove lang"));
                     }
                     6 | 7 => {
-                        let text = generate::relayout_text(&mut rng, greek_text);
+                        // At times none: `:empty` starts to match, and `dir=auto` looks further.
+                        let text = match reads.chance(15) {
+                            true => String::new(),
+                            false => generate::relayout_text(&mut rng, greek_text),
+                        };
                         let kids = d.children(el);
                         if let Some(k) = kids.iter().position(|&k| d.set_text(k, &text)) {
                             ops.push(format!("{name}.child[{k}].text = {text:?}"));
@@ -1114,10 +1118,26 @@ pub fn relayout_run(data: &[u8]) -> [u64; 4] {
         // A script reads a style: the layout is left for later. Then at times more edits come
         // before it is made.
         if reads.chance(30) {
-            log.push(format!("{step}: read the styles"));
-            match view.debug_read_styles() {
-                Ok(waits) => style_reads += u64::from(waits),
-                Err(e) => fail(&log, &format!("reading a style in step {step}"), &e),
+            let mut read = |view: &mut lodestone::View, log: &mut Vec<String>| {
+                log.push(format!("{step}: read the styles"));
+                match view.debug_read_styles() {
+                    Ok(waits) => style_reads += u64::from(waits),
+                    Err(e) => fail(log, &format!("reading a style in step {step}"), &e),
+                }
+            };
+            read(&mut view, &mut log);
+            // A text alone changes, which asks for a layout and at times for styles too.
+            if reads.chance(50) {
+                let text = *reads.pick(&["", "", "abc", "\u{5e9}\u{5dc}"]);
+                let tag = *reads.pick(&["p", "div", "span", "b", "li", "td"]);
+                let set = view.mutate(|d| {
+                    let all = d.elements_by_tag(tag);
+                    let el = *all.get(reads.below(all.len().max(1) as u32) as usize)?;
+                    let i = d.children(el).iter().position(|&k| d.set_text(k, text))?;
+                    Some(format!("a {tag}.child[{i}].text = {text:?}"))
+                });
+                log.extend(set.flatten().map(|op| format!("{step}: {op}")));
+                read(&mut view, &mut log);
             }
             if reads.chance(40) {
                 continue;

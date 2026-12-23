@@ -100,7 +100,8 @@ pub(crate) fn affects(batch: &MutationBatch) -> bool {
             Mutation::Text { .. }
             | Mutation::State { .. }
             | Mutation::Canvas { .. }
-            | Mutation::Editing { .. } => false,
+            | Mutation::Editing { .. }
+            | Mutation::DesignMode { .. } => false,
             _ => true,
         })
 }

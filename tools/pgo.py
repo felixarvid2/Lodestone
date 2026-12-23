@@ -74,7 +74,7 @@ def main():
     base = args.out.resolve().parent
     base.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=base) as tmp:
-        counting = build(base / "counting", host, f"-Cprofile-generate={tmp}")
+        counting = build(base / "counting", host, "-Cprofile-generate")
         train(counting, Path(tmp), args.jobs)
         profile = base / "lode-shell.profdata"
         subprocess.run([tool, "merge", "-o", profile, *Path(tmp).glob("*.profraw")], check=True)

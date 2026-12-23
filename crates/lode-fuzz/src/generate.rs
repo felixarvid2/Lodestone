@@ -2036,6 +2036,9 @@ pub fn relayout_doc(rng: &mut Rng, langs: &[&str], greek: bool) -> String {
     if rng.chance(25) {
         s.push_str(RELAYOUT_HAS_CSS);
     }
+    if rng.chance(20) {
+        s.push_str("p:empty, li:empty { padding-top: 3px } div:has(> :empty) { color: teal }");
+    }
     if rng.chance(50) {
         s.push_str(RELAYOUT_COMBINATOR_CSS);
     }

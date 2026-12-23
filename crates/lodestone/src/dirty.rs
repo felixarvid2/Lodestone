@@ -63,6 +63,12 @@ impl DirtySet {
         self.everything || self.sheets || self.seen & (STYLE_BITS | BOX_TREE) != 0
     }
 
+    /// Whether no style can have changed. A text that did asks for a layout alone, but has a root
+    /// for what selectors and `dir=auto` see of it.
+    pub(crate) fn styles_hold(&self) -> bool {
+        !self.needs_restyle() && self.roots.is_empty()
+    }
+
     pub(crate) fn sheets_dirty(&self) -> bool {
         self.sheets
     }

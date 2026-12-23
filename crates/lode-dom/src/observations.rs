@@ -31,6 +31,7 @@ impl Observation {
             | Mutation::Canvas { node }
             | Mutation::TopLayer { node }
             | Mutation::Editing { node }
+            | Mutation::DesignMode { node }
             | Mutation::Fonts { node }
             | Mutation::Sheets { node }
             | Mutation::Motion { node }
@@ -140,6 +141,7 @@ impl Document {
             Mutation::Canvas { .. }
             | Mutation::TopLayer { .. }
             | Mutation::Editing { .. }
+            | Mutation::DesignMode { .. }
             | Mutation::Fonts { .. }
             | Mutation::Sheets { .. }
             | Mutation::Motion { .. }

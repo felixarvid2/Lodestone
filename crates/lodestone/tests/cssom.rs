@@ -1408,6 +1408,39 @@ fn a_style_that_depends_on_the_layout_is_read_with_it() {
 }
 
 #[test]
+fn a_style_is_fresh_after_a_change_of_text_while_a_layout_waits() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>#a:empty, #c:has(:empty) { color: red }</style>
+             <div id=c><div id=a>x</div></div><p id=b>b</p><p id=d dir=auto>d</p>",
+        );
+        let m = run(
+            &mut v,
+            "const [a, b, c, d] = ['a', 'b', 'c', 'd'].map(i => document.getElementById(i));
+             b.style.margin = '5px'; getComputedStyle(b).color;
+             a.firstChild.data = ''; d.firstChild.data = 'ש';
+             console.log(getComputedStyle(a).color, getComputedStyle(c).color,
+                 getComputedStyle(d).direction)",
+        );
+        assert_eq!(m, ["rgb(255, 0, 0) rgb(255, 0, 0) rtl"]);
+    });
+}
+
+#[test]
+fn design_mode_changes_what_can_be_written() {
+    big_stack(|| {
+        let (mut v, _) = load("<style>p:read-write { color: red }</style><p id=p>t</p>");
+        let m = run(
+            &mut v,
+            "const s = getComputedStyle(document.getElementById('p')), seen = [s.color];
+             document.designMode = 'on'; seen.push(s.color);
+             document.designMode = 'off'; seen.push(s.color); console.log(seen.join(' '))",
+        );
+        assert_eq!(m, ["rgb(0, 0, 0) rgb(255, 0, 0) rgb(0, 0, 0)"]);
+    });
+}
+
+#[test]
 fn a_script_that_asks_for_layout_leaves_the_paint_to_the_update() {
     big_stack(|| {
         let mut v = view(true);
