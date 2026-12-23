@@ -214,7 +214,7 @@ fn selectedness_only_logs_transitions_as_state_changes() {
         assert!(!batch.overflowed);
         assert!(
             matches!(batch.records.as_slice(),
-            [lode_dom::Mutation::State{node:a},lode_dom::Mutation::State{node:b}] if a==b),
+            [lode_dom::Mutation::State{node:a,..},lode_dom::Mutation::State{node:b,..}] if a==b),
             "{batch:?}"
         );
     });

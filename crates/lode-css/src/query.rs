@@ -39,7 +39,7 @@ use crate::selector::{
     parse_selector_list,
 };
 use crate::tokenizer::tokenize;
-use lode_dom::{Document, NodeId};
+use lode_dom::{Document, NameFilter, NodeId};
 
 /// Matcher work a query may spend regardless of the document size (ancestor and sibling steps).
 pub const QUERY_BUDGET_BASE: u64 = 1 << 24;
@@ -162,9 +162,18 @@ impl SelectorList {
             [s] => s.rightmost().first_id(),
             _ => None,
         };
+        let asked: Vec<NameFilter> = live.iter().map(|s| s.rightmost().asked_names()).collect();
         let mut parts = live.iter().map(|s| (s.rightmost(), s.parts.len()));
         if parts.all(|(c, len)| len == 1 && c.is_plain()) {
-            let test = |data: &_| live.iter().any(|s| s.rightmost().matches_plain(data));
+            let test = |node: NodeId| {
+                let names = doc.names_of(node);
+                live.iter().zip(&asked).any(|(s, &asked)| {
+                    names.may_have(asked)
+                        && doc
+                            .element(node)
+                            .is_some_and(|data| s.rightmost().matches_plain(data))
+                })
+            };
             return Ok(search_plain(doc, scope, up, first_only, ids, test));
         }
         let top = doc.tree_root(scope);
@@ -180,12 +189,15 @@ impl SelectorList {
         let mut path = Path::new(doc, &sibling_index, filter);
         path.open_from(scope);
         let mut test = |path: &mut Path<'_>| {
-            let Some(&(_, data)) = path.open.last() else {
+            let Some(&(node, data)) = path.open.last() else {
                 return Ok(false);
             };
+            let names = doc.names_of(node);
             let mut candidates = live
                 .iter()
-                .filter(|s| s.rightmost().names_match(data))
+                .zip(&asked)
+                .filter(|(s, asked)| names.may_have(**asked) && s.rightmost().names_match(data))
+                .map(|(s, _)| s)
                 .peekable();
             if candidates.peek().is_none() {
                 return Ok(false);
@@ -248,7 +260,7 @@ impl SelectorList {
     }
 }
 
-/// [`SelectorList::search`] when `test` answers from the element alone. `id` is one that every
+/// [`SelectorList::search`] when `hit` answers from the element alone. `id` is one that every
 /// match has.
 fn search_plain(
     doc: &Document,
@@ -256,9 +268,8 @@ fn search_plain(
     up: Option<bool>,
     first_only: bool,
     id: Option<&str>,
-    test: impl Fn(&lode_dom::ElementData) -> bool,
+    hit: impl Fn(NodeId) -> bool,
 ) -> Vec<NodeId> {
-    let hit = |node: NodeId| doc.element(node).is_some_and(&test);
     let limit = if first_only { 1 } else { usize::MAX };
     if let Some(ancestors) = up {
         return std::iter::successors(Some(scope), |&n| doc.node(n).parent())

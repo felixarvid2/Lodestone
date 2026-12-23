@@ -18,6 +18,7 @@ pub use attribute_handles::AttributeHandle;
 pub mod canvas;
 pub mod custom;
 mod layers;
+mod name_filter;
 mod named;
 mod node_map;
 pub mod validation;
@@ -27,6 +28,7 @@ pub mod numeric;
 mod observations;
 pub mod positions;
 mod shadow;
+pub use name_filter::NameFilter;
 pub use node_map::{NodeHasher, NodeHashing, NodeMap, NodeSet};
 pub use observations::Observation;
 pub use shadow::{
@@ -339,6 +341,8 @@ pub struct Node {
     generation: u32,
     /// False for a freed slot (its data is gone, its links are cleared).
     live: bool,
+    /// Of `data`: see [`Document::names_of`].
+    names: NameFilter,
     data: NodeData,
     parent: Option<NodeId>,
     first_child: Option<NodeId>,
@@ -860,6 +864,7 @@ impl Document {
         Node {
             generation,
             live: true,
+            names: NameFilter::of(&data),
             data,
             parent: None,
             first_child: None,
@@ -1288,6 +1293,7 @@ impl Document {
             }
             let n = &mut self.nodes[id.index()];
             n.data = NodeData::Comment(String::new());
+            n.names = NameFilter::default();
             n.parent = None;
             n.first_child = None;
             n.last_child = None;
@@ -1359,10 +1365,11 @@ impl Document {
         previous: Option<NodeId>,
         next: Option<NodeId>,
     ) {
-        if let Mutation::Attribute { node, name } = &m
-            && matches!(name.as_str(), "id" | "name")
-        {
-            self.enter_names(*node);
+        if let Mutation::Attribute { node, name } = &m {
+            self.names_changed(*node);
+            if matches!(name.as_str(), "id" | "name") {
+                self.enter_names(*node);
+            }
         }
         if let Mutation::Attribute { node, name } = &m
             && name == "open"
@@ -1843,6 +1850,7 @@ impl Document {
     fn push(&mut self, data: NodeData) -> NodeId {
         let id = if let Some(index) = self.free.pop() {
             let n = &mut self.nodes[index as usize];
+            n.names = NameFilter::of(&data);
             n.data = data;
             n.live = true;
             NodeId {

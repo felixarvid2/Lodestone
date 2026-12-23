@@ -230,6 +230,18 @@ impl Source {
         }
     }
 
+    /// The names that an element must have for [`Source::matches`].
+    fn asked_names(&self) -> lode_dom::NameFilter {
+        let mut asked = lode_dom::NameFilter::default();
+        match self {
+            Source::Tag { exact, .. } if exact != "*" => asked.add_type(exact),
+            Source::Class { classes } => classes.iter().for_each(|c| asked.add_class(c)),
+            Source::Named { .. } => asked.add_attribute("name"),
+            _ => {}
+        }
+        asked
+    }
+
     // Form state, internals and option selectedness can change without
     // advancing the tree revision. Opt in only the simple tree walks.
     fn tree_only(&self) -> bool {
@@ -294,7 +306,10 @@ impl Source {
                 if let Some(prev) = after {
                     walk.next = walk.after(prev);
                 }
-                Box::new(walk.filter(move |&n| self.matches(doc, n)))
+                let asked = self.asked_names();
+                Box::new(
+                    walk.filter(move |&n| doc.names_of(n).may_have(asked) && self.matches(doc, n)),
+                )
             }
         }
     }

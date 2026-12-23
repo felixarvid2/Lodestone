@@ -172,7 +172,7 @@
 use crate::PseudoElement;
 use crate::invalidation::{HashMap32, Places, Targets, folded};
 use crate::tokenizer::Token;
-use lode_dom::{Attribute, Document, ElementData, NodeId, States};
+use lode_dom::{Attribute, Document, ElementData, NameFilter, NodeId, States};
 use std::cell::Cell;
 
 /// Selectors with more compounds than this are rejected. This bounds the recursion depth
@@ -656,6 +656,17 @@ impl Compound {
     /// An id that the element must have.
     pub(crate) fn first_id(&self) -> Option<&str> {
         self.ids.first().map(String::as_str)
+    }
+
+    /// The names that an element must have.
+    pub(crate) fn asked_names(&self) -> NameFilter {
+        let mut asked = NameFilter::default();
+        if let Some(tag) = &self.tag {
+            asked.add_type(tag);
+        }
+        self.classes.iter().for_each(|c| asked.add_class(c));
+        self.attrs.iter().for_each(|a| asked.add_attribute(&a.name));
+        asked
     }
 
     /// Whether an element has the names the compound asks for: necessary for a match, and found
