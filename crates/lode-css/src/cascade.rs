@@ -6628,9 +6628,10 @@ impl<'a, 'o> Pass<'a, 'o> {
         // animated either (one that the element has not got can be: a transition of `display`
         // brings it back) and read nothing of it.
         let pseudos = self.out.pseudos(el);
-        if crate::transition::TRANSITION_PSEUDOS
-            .into_iter()
-            .any(|w| anim.has_pseudo(el, w) || self.out.has_pseudo_anim_base(el, w))
+        if anim.has_pseudos(el)
+            || crate::transition::TRANSITION_PSEUDOS
+                .into_iter()
+                .any(|w| self.out.has_pseudo_anim_base(el, w))
             || !pseudos.is_empty()
                 && !(pseudos.only_boxes() && only_loners(self.out.pseudo_inherits))
         {
@@ -6796,7 +6797,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         let own_inputs = input_path.last().filter(|_| {
             animated.is_none()
                 && web.is_empty()
-                && !anim.is_some_and(|a| a.has_variables(el))
+                && !anim.is_some_and(|a| a.has_variables(el) || a.has_pseudos(el))
                 && Some(el) != *root_el
                 && !sets.has_first_line
                 && !crate::bidi::is_auto(data)

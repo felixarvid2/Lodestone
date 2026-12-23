@@ -2612,6 +2612,13 @@ impl Overrides {
     pub(crate) fn has_pseudo(&self, el: NodeId, which: PseudoElement) -> bool {
         self.pseudo.contains_key(&(el, which))
     }
+    /// Whether anything of a generated box of `el` is animated.
+    pub(crate) fn has_pseudos(&self, el: NodeId) -> bool {
+        !self.pseudo.is_empty()
+            && TRANSITION_PSEUDOS
+                .into_iter()
+                .any(|which| self.has_pseudo(el, which))
+    }
     /// Whether a custom property is animated on `el` or one of its generated boxes.
     pub(crate) fn has_variables(&self, el: NodeId) -> bool {
         !self.variables.is_empty()
@@ -4400,6 +4407,76 @@ mod tests {
             }
             assert_eq!(tr.running(), 0, "{css}");
         }
+    }
+
+    /// A generated box that loses its transition while that runs: the values of the last frame are
+    /// in the style that the change computes, and must not stay as those of unchanged rules.
+    #[test]
+    fn a_box_whose_transition_is_cancelled_gets_its_own_values() {
+        let vp = crate::Viewport {
+            width: 800.0,
+            height: 600.0,
+            device_pixel_ratio: 1.0,
+        };
+        let sheet = crate::parse_stylesheet(
+            "div::before { content: 'x'; color: rgb(0, 0, 0) }\
+             .on::before { transition: color 1s linear } .on.to::before { color: rgb(200, 0, 0) }",
+            crate::Origin::Author,
+        );
+        let sheets = [crate::user_agent_stylesheet(), &sheet];
+        let (mut doc, els) = divs(1);
+        let el = els[0];
+        let mut tr = Transitions::new();
+        let t0 = Instant::now();
+        let mut styles = StyledDocument::default();
+        for (ms, class, color) in [
+            (0, "on", 0),
+            (0, "on to", 0),
+            (500, "on to", 100),
+            (500, "", 0),
+        ] {
+            let at = t0 + std::time::Duration::from_millis(ms);
+            let mut roots: Vec<_> = tr
+                .tick(at)
+                .into_iter()
+                .map(|n| crate::DirtyRoot::new(n).with(crate::DirtyKind::Animated))
+                .collect();
+            if doc.element(el).unwrap().attr("class") != Some(class) {
+                doc.set_attribute(el, "class", class);
+                roots.push(crate::DirtyRoot::new(el));
+            }
+            // The second round is for what the transitions say after the first.
+            for _ in 0..2 {
+                if ms == 0 && class == "on" {
+                    styles = crate::compute_styles_animated(
+                        &doc,
+                        &sheets,
+                        vp,
+                        &crate::ContainerSizes::default(),
+                        &crate::NoFontMetrics,
+                        tr.overrides(),
+                    );
+                } else if !roots.is_empty() {
+                    crate::restyle_animated_with_environment(
+                        &doc,
+                        &sheets,
+                        vp,
+                        &mut styles,
+                        &roots,
+                        &crate::NoFontMetrics,
+                        tr.overrides(),
+                        &crate::Environment::default(),
+                    )
+                    .unwrap();
+                }
+                roots = (tr.after_style(&doc, &mut styles, Some(at)).into_iter())
+                    .map(|n| crate::DirtyRoot::new(n).with(crate::DirtyKind::Animated))
+                    .collect();
+            }
+            let before = styles.pseudo(el, PseudoElement::Before).unwrap();
+            assert_eq!(before.color.r, color, "{class:?} at {ms} ms");
+        }
+        assert_eq!(tr.running(), 0);
     }
 
     /// A child transitioning `color`, which it inherits through an element without a
