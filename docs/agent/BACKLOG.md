@@ -5528,9 +5528,13 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   filter it, size features still need a size container), compared registered initial values,
   and tested matching, inheritance, names, size combination, malformed queries and registered
   properties in `lode-css/tests/container.rs`.
-- [ ] `@font-face` `size-adjust` descriptor
+- [x] `@font-face` `size-adjust` descriptor
   A non-negative percentage (default 100%, clamped) scaling the web face's outlines, advances and
   metrics; parsing, layout and pixel tests with a bundled font.
+  Done: parsed (non-negative, clamped to 1000%), carried to web faces and applied in `lode-text`
+  to shaping, advances, outlines, metrics, decorations, form metrics and unit ratios, with metric
+  overrides as percentages of the adjusted size; tests in `font_face.rs`, `web_tests.rs`,
+  `font_metrics.rs` and `web_fonts.rs`.
 - [ ] `@font-face` `font-feature-settings` and `font-variation-settings` descriptors
   Default feature tags and axis values for the face, with the properties' grammar and caps, used
   unless the element's properties set the same tag or axis; parsing and shaping tests.

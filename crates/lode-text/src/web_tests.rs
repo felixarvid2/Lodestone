@@ -29,6 +29,7 @@ fn desc(family: &str, weight: (u16, u16), style: WebStyle, ranges: &[(u32, u32)]
         ascent_override: None,
         descent_override: None,
         line_gap_override: None,
+        size_adjust: 1.0,
     }
 }
 
@@ -480,6 +481,7 @@ fn metric_overrides_replace_ascent_descent_and_line_gap() {
             ascent_override: Some(0.9),
             descent_override: Some(0.1),
             line_gap_override: Some(0.25),
+            size_adjust: 1.0,
         },
         &font(SERIF),
     )
@@ -504,6 +506,7 @@ fn metric_overrides_replace_ascent_descent_and_line_gap() {
             ascent_override: Some(0.5),
             descent_override: None,
             line_gap_override: None,
+            size_adjust: 1.0,
         },
         &font(SERIF),
     )
@@ -516,6 +519,104 @@ fn metric_overrides_replace_ascent_descent_and_line_gap() {
     // A variation instance of a web face keeps its base face's overrides.
     let varied = ctx.vary_font(a, &[(*b"opsz", 40.0)]);
     assert_eq!(varied, a, "a static face has no opsz axis");
+}
+
+#[test]
+fn size_adjust_scales_outlines_advances_and_metrics() {
+    let ctx = FontContext::with_bundled_fonts();
+    let add = |name: &str, size_adjust: f32, data: &[u8]| {
+        ctx.add_web_face(
+            WebFaceDesc {
+                family: name.into(),
+                size_adjust,
+                ..desc(name, (400, 400), WebStyle::Normal, &[])
+            },
+            &font(data),
+        )
+        .unwrap();
+        ctx.select_named(&q(400, false), &[name])
+    };
+    let plain = add("Plain", 1.0, SERIF);
+    let half = add("Half", 0.5, SERIF);
+    let double = add("Double", 2.0, SERIF);
+    let at = |f: FontId, size: f32| {
+        (
+            ctx.metrics(f, size),
+            ctx.shape(f, size, "Hamburge").width,
+            ctx.x_height(f, size),
+            ctx.cap_height(f, size),
+            ctx.zero_advance(f, size),
+            ctx.ideographic_advance(f, size, false),
+            ctx.field_chars(f, size),
+            ctx.decoration_metrics(f, size),
+        )
+    };
+    // 50% at 100px is the face at 50px; 200% at 100px is the face at 200px.
+    assert_eq!(at(half, 100.0), at(plain, 50.0));
+    assert_eq!(at(double, 100.0), at(plain, 200.0));
+    assert_ne!(at(plain, 100.0), at(half, 100.0));
+    // Outlines scale too.
+    let glyph = ctx.shape(plain, 100.0, "H").glyphs[0].glyph_id;
+    let bounds = |f, size| ctx.glyph_outline(f, glyph, size).and_then(|o| o.bounds());
+    assert_eq!(bounds(half, 100.0), bounds(plain, 50.0));
+    assert_eq!(bounds(double, 100.0), bounds(plain, 200.0));
+    assert!(bounds(half, 100.0).is_some());
+    // The metric overrides multiply the adjusted size (CSS Fonts 5 §4.4–4.5).
+    let ctx2 = FontContext::with_bundled_fonts();
+    ctx2.add_web_face(
+        WebFaceDesc {
+            family: "HalfOver".into(),
+            size_adjust: 0.5,
+            ascent_override: Some(1.0),
+            descent_override: Some(0.2),
+            line_gap_override: Some(0.1),
+            ..desc("HalfOver", (400, 400), WebStyle::Normal, &[])
+        },
+        &font(SERIF),
+    )
+    .unwrap();
+    let over_font = ctx2.select_named(&q(400, false), &["HalfOver"]);
+    let m = ctx2.metrics(over_font, 100.0);
+    assert_eq!((m.ascent, m.descent, m.line_gap), (50.0, 10.0, 5.0));
+    // Zero collapses everything safely.
+    let zero = add("Zero", 0.0, SERIF);
+    let m = ctx.metrics(zero, 100.0);
+    assert_eq!((m.ascent, m.descent, m.line_gap), (0.0, 0.0, 0.0));
+    assert_eq!(ctx.shape(zero, 100.0, "H").width, 0.0);
+    assert_eq!(ctx.x_height(zero, 100.0), 0.0);
+    assert_eq!(ctx.cap_height(zero, 100.0), 0.0);
+    assert_eq!(ctx.zero_advance(zero, 100.0), 0.0);
+    assert_eq!(ctx.ideographic_advance(zero, 100.0, false), 0.0);
+    assert_eq!(ctx.field_chars(zero, 100.0), (0.0, 0.0));
+    let dm = ctx.decoration_metrics(zero, 100.0);
+    assert_eq!(
+        (
+            dm.underline_offset,
+            dm.underline_thickness,
+            dm.strikeout_offset,
+            dm.strikeout_thickness
+        ),
+        (0.0, 0.0, 0.0, 0.0)
+    );
+    let _ = ctx.glyph_outline(zero, glyph, 100.0);
+    // A variation instance keeps its base face's multiplier.
+    let vplain = add("VarPlain", 1.0, OPSZ);
+    let vhalf = add("VarHalf", 0.5, OPSZ);
+    let vp = ctx.vary_font(vplain, &[(*b"opsz", 40.0)]);
+    let vh = ctx.vary_font(vhalf, &[(*b"opsz", 40.0)]);
+    assert_ne!(vp, vplain);
+    assert_eq!(ctx.metrics(vh, 100.0), ctx.metrics(vp, 50.0));
+    assert_eq!(
+        ctx.shape(vh, 100.0, "H").width,
+        ctx.shape(vp, 50.0, "H").width
+    );
+    // Values past the cap are clamped to 1000% and invalid ones default to 100%.
+    let clamped = add("Clamped", 1000.0, SERIF);
+    assert_eq!(ctx.metrics(clamped, 10.0), ctx.metrics(plain, 100.0));
+    let invalid = add("Invalid", f32::NAN, SERIF);
+    assert_eq!(ctx.metrics(invalid, 100.0), ctx.metrics(plain, 100.0));
+    let negative = add("Negative", -1.0, SERIF);
+    assert_eq!(ctx.metrics(negative, 100.0), ctx.metrics(plain, 100.0));
 }
 
 fn styled(ctx: &FontContext, names: &[&str], weight: u16, width: f32, slant: f32) -> FontId {

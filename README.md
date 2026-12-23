@@ -335,7 +335,7 @@ and highlighting does not change it.
 - Fonts: the bundled Liberation Sans and Serif (the generic `sans-serif` and `serif`), DejaVu
   faces (`monospace` and fallback), Open Sans and a fixed Noto Sans for `system-ui` (regular and bold), plus opt-in system fonts
   (`EngineConfig::system_fonts`, `lode-shell --system-fonts`; named `font-family` entries only, no
-  `font-stretch`); `@font-face` loads TrueType, OpenType, WOFF 1.0 and WOFF2 faces (no collections, no `local()`); Liberation and Open Sans include italic and bold italic faces, other bundled italics use a synthetic oblique and bold monospace is synthesized (`font-synthesis` controls both); `font-kerning` (the `kern` feature),
+  `font-stretch`); `@font-face` loads TrueType, OpenType, WOFF 1.0 and WOFF2 faces (no collections, no `local()`; `size-adjust` and ascent/descent/line-gap overrides scale its outlines, advances and metrics); Liberation and Open Sans include italic and bold italic faces, other bundled italics use a synthetic oblique and bold monospace is synthesized (`font-synthesis` controls both); `font-kerning` (the `kern` feature),
   `font-size-adjust` (an ex-height ratio, scaling the used font size; the other aspect ratios and
   `from-font` are not supported) and `math-style` / `math-depth` with `font-size: math`
   (`math-style: normal | compact`, inherited; `math-depth` inherited, initial `0`, `auto-add`

@@ -924,3 +924,40 @@ fn font_face_metric_overrides_change_the_rendered_line_box() {
     let overridden = render("ascent-override:100%;descent-override:20%;line-gap-override:25%");
     assert_ne!(natural, overridden);
 }
+
+#[test]
+fn font_face_size_adjust_scales_glyphs_advances_and_metrics() {
+    let render = |face: &str, font_css: &str| {
+        let css = format!(
+            "{face}body{{margin:0;background:#fff}} p{{margin:0;{font_css}}}\
+             div{{height:10px;background:#000}}"
+        );
+        let mut v = plain_view();
+        v.load_html(
+            &format!("<!DOCTYPE html><style>{css}</style><p>Hamburgefonstiv</p><div></div>"),
+            u("https://example.test/"),
+        );
+        v.render().rgba
+    };
+    let face = |extra: &str| {
+        format!(
+            "@font-face{{font-family:Webby;src:url({});{extra}}}",
+            data_url(SERIF)
+        )
+    };
+    // 50% at 28px equals the bundled serif at 14px (outlines, advances and line box).
+    let half = render(&face("size-adjust:50%"), "font:28px Webby");
+    assert_eq!(half, render("", "font:14px DejaVu Serif"));
+    assert_ne!(half, render("", "font:28px DejaVu Serif"));
+    // 200% at 14px equals the bundled serif at 28px.
+    let double = render(&face("size-adjust:200%"), "font:14px Webby");
+    assert_eq!(double, render("", "font:28px DejaVu Serif"));
+    assert_ne!(double, render("", "font:14px DejaVu Serif"));
+    // Metric overrides multiply the adjusted size.
+    let over = render(
+        &face("size-adjust:50%;ascent-override:100%;descent-override:20%;line-gap-override:25%"),
+        "font:28px Webby",
+    );
+    assert_ne!(over, half);
+    assert_ne!(over, render(&face(""), "font:28px Webby"));
+}
