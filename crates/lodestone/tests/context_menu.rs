@@ -323,3 +323,46 @@ fn every_secondary_press_asks_once_and_the_middle_click_still_opens_a_view() {
     press(&mut v, -5.0, 10.0, PointerButton::Secondary);
     assert!(menu_requests(&v.drain_events()).is_empty());
 }
+
+#[test]
+fn image_maps_use_content_coordinates_and_keep_the_image_in_the_menu() {
+    let mut v = view(
+        "<img id=pic style='width:100px;height:60px;border:2px solid;padding:4px' src=pic.png alt=photo usemap='#hot'>\
+        <map name=hot><area id=mask coords='0,0,9,9'>\
+        <area id=round shape=circle coords='20,20,10' href='/go' alt='Go here'>\
+        <area id=triangle shape=poly coords='50,0 100,0 100,50' href='javascript:alert(1)'>\
+        <area id=save shape=default href='data:text/plain,ok' download=map.txt></map>",
+    );
+    for (x, y, id) in [
+        (4., 4., "pic"),
+        (10., 10., "mask"),
+        (26., 26., "round"),
+        (86., 16., "triangle"),
+        (16., 56., "save"),
+    ] {
+        assert_eq!(v.hit_test(x, y).unwrap().id.as_deref(), Some(id));
+    }
+    assert!(v.context_info(10., 10.).link.is_none());
+    assert!(v.context_info(86., 16.).link.is_none());
+    let info = v.context_info(26., 26.);
+    assert!(info.image.is_some());
+    let link = info.link.unwrap();
+    assert_eq!(link.text, "Go here");
+    assert_eq!(link.url.as_str(), "https://example.test/go");
+    click(&mut v, 16., 56., PointerButton::Primary);
+    assert!(v.drain_events().iter().any(|e|matches!(e,ViewEvent::DownloadRequested{suggested_filename,..} if suggested_filename=="map.txt")));
+}
+
+#[test]
+fn image_map_rejects_external_names_and_skips_templates() {
+    let v = view(
+        "<img id=first usemap='x#nav'><img id=second usemap='#nav'>\
+        <template><map name=nav><area shape=default href='/hidden'></map></template>\
+        <map name=nav><area shape=default href='/visible'></map>",
+    );
+    assert!(v.context_info(10., 10.).link.is_none());
+    assert_eq!(
+        v.context_info(10., 30.).link.unwrap().url.path(),
+        "/visible"
+    );
+}

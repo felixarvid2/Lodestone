@@ -3455,7 +3455,7 @@ impl FrameDoc {
         }
         // A form control lets through what it does not take (`Page::keys_taken`).
         if let Some(f) = self.document.focus()
-            && (crate::details::is_summary_widget(&self.document, f)
+            && (crate::details::disclosure_for_key(&self.document, f).is_some()
                 || self.document.edit_host(f).is_some())
         {
             return None;
@@ -5393,12 +5393,15 @@ impl FrameDoc {
         let mut cur = Some(node);
         while let Some(n) = cur {
             if let Some(el) = doc.element(n)
-                && el.name == "a"
+                && (el.name == "a" || (el.name == "area" && doc.is_html_element(n)))
                 && let Some(href) = el.attr("href")
             {
                 return lode_net::join_url(&self.base, href.trim())
                     .filter(|u| matches!(u.scheme(), "http" | "https" | "file" | "blob"))
                     .map(|u| (n, u));
+            }
+            if doc.is_element(n, "area") && doc.is_html_element(n) {
+                return None;
             }
             cur = doc.flat_parent(n);
         }
@@ -5582,7 +5585,15 @@ impl FrameDoc {
         let mut node = Some(r.node);
         while let Some(n) = node {
             if doc.element(n).is_some() {
-                return Some((n, (r.point.x - r.rect.x, r.point.y - r.rect.y)));
+                let local = (r.point.x - r.rect.x, r.point.y - r.rect.y);
+                let area = crate::image_map::area_at(
+                    doc,
+                    &self.layout,
+                    &crate::boxes::Boxes::default(),
+                    n,
+                    local,
+                );
+                return Some((area.unwrap_or(n), local));
             }
             node = doc.flat_parent(n);
         }

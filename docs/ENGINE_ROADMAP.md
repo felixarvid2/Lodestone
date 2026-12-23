@@ -1166,10 +1166,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   on the summary or a non-interactive descendant (not links, controls, `label`, ...) flips `open`
   through the DOM mutation API (restyle and relayout by the dirty tracking, `FrameInvalidated`); the
   first summary is focusable (Tab like a link) and Enter / Space toggle it. `name` groups are exclusive:
-  opening one closes the others, and at load only the first open one of a group stays open. Not done:
-  the `toggle` event, `::details-content`, `hidden=until-found` and find-in-page, animations; the default
-  summary is not focusable (no keyboard toggle); an `open` set through `View::mutate` does not close the
-  others of its group.
+  opening one closes the others, and at load only the first open one of a group stays open.
+  Later changes to open and name enforce exclusivity and coalesce toggle events. The host of a
+  generated summary handles Tab, Enter and Space. Find and fragment navigation can reveal hidden
+  matches. Remaining deviations include `::details-content` and disclosure animations.
 - List markers for `display: list-item`: **Implemented**. `list-style-type` none, any counter
   style (see "CSS Counter Styles 3" below: every predefined style of §6 and `@counter-style`
   rules) or a string; the `list-style` shorthand; `ol start`, `li value`, `ol reversed`. `list-style-position: outside` draws
@@ -2765,8 +2765,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   history and scroll stay, there is no `LoadFailed`, and the body is not read (a link is fetched for its
   headers only). Name: `filename*` (UTF-8 only), `filename`, the `download` attribute, the URL's last path
   segment, `"download"`, sanitised (200 bytes, no separators, controls, bidi controls or leading dots, Windows
-  device names prefixed). The engine never writes files. Not done: saving, progress, `<area download>` (no image
-  maps); `data:` downloads get no `NavigationStarted`.
+  device names prefixed). The engine never writes files. The embedder handles saving and progress.
+  Mapped image areas use the link policy, and accepted data downloads emit `NavigationStarted`.
+  Local map hit testing admits 16,384 nodes per lookup stage, 1,024 bytes per name, 65,536
+  bytes per map for shape and coordinates and 2,048 numbers per area.
   Text selection and copy: **Implemented** (partial, `crates/lodestone/src/selection.rs`). Primary press and
   drag select text, a double click a word, a triple click a block; Ctrl or Meta + A selects all and + C queues
   `ViewEvent::CopyRequested` (no clipboard access); `View::selected_text()` (blocks and `<br>` are `\n`, soft

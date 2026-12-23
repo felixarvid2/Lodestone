@@ -345,6 +345,9 @@ fn a_data_url_download_needs_no_fetch() {
     let before = mock.calls().len();
     click_link(&mut v, "data");
     let events = v.drain_events();
+    assert!(
+        events.windows(3).any(|w| matches!(w, [ViewEvent::NavigationStarted{nav:first,..},ViewEvent::DownloadRequested{nav:second,..},ViewEvent::LoadFinished{nav:last,..}] if first==second && first==last))
+    );
     assert_eq!(
         downloads(&events),
         vec![Dl {
