@@ -828,8 +828,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `displaystyle` presentation hints. The two OpenType MATH script percentages
   give sizes relative to depth zero. Both must be in 1…100. Missing or invalid
   metrics and steps beyond these levels use the 0.71 factor. The existing
-  512-step exponent cap and font size clamp apply. Depth changes discretely.
-  Full mathematical layout, raised scripts and `math-shift` remain open.
+  512-step exponent cap and font size clamp apply. `math-depth` transitions and
+  animates as an integer (`add()`, `auto-add` and integers resolve in the cascade
+  first), and an animated depth rescales `font-size: math`. Full mathematical
+  layout, raised scripts and `math-shift` remain open.
   The tests cover computation in `lode-css/tests/css.rs` and painting in
   `lodestone/tests/mathml.rs`.
 - `font-optical-sizing` and `font-variation-settings`: **Implemented** (inherited).

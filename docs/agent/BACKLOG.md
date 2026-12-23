@@ -5538,9 +5538,15 @@ supported instead of a stub. Split a task that grows past about 800 changed line
 - [ ] `@font-face` `font-feature-settings` and `font-variation-settings` descriptors
   Default feature tags and axis values for the face, with the properties' grammar and caps, used
   unless the element's properties set the same tag or axis; parsing and shaping tests.
-- [ ] `math-depth` transitions
+- [x] `math-depth` transitions
   `add(n)`, `auto-add` and integer values interpolate as integers through `AnimValue`; tests for
   the midpoint, mismatched values and very large values.
+  Done: `math-depth` is animatable as `AnimValue::Integer` (read, written and interpolated in
+  `transition.rs`, so transitions and keyframes interpolate `add(n)`, `auto-add` and integer
+  values after the cascade resolves them); integer interpolation uses `f64` with saturation at the
+  `i32` bounds, and an animated `math-depth` recomputes `font-size: math` in the cascade; tests
+  cover the midpoint, mismatched values, large values, every specified form and rescaled font
+  sizes.
 - [ ] `CSSScopeRule` in CSSOM
   Expose kept `@scope` blocks with `start`, `end`, `cssRules` and `cssText`; tests for parsing,
   script readback, rule insertion limits and malformed preludes.
