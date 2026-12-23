@@ -89,6 +89,27 @@ fn page_parts(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     Ok(JsArray::from_iter([JsString::from(d).into(), JsString::from(r).into()], ctx).into())
 }
 
+/// The start and end selector text of a valid `@scope` prelude (`null` when omitted),
+/// or `null` for a malformed prelude.
+fn scope_parts(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let s = args
+        .first()
+        .and_then(JsValue::as_string)
+        .ok_or_else(illegal)?;
+    if s.len() > 262144 {
+        return Err(quota(ctx));
+    }
+    let nested = args.get(1).is_some_and(JsValue::to_boolean);
+    let Some((start, end)) = lode_css::scope_parts(&s.to_std_string_lossy(), nested) else {
+        return Ok(JsValue::null());
+    };
+    let value = |v: Option<String>| match v {
+        None => JsValue::null(),
+        Some(s) => JsString::from(s).into(),
+    };
+    Ok(JsArray::from_iter([value(start), value(end)], ctx).into())
+}
+
 fn adopt(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (_, shared) = this_document(args.first().ok_or_else(illegal)?)?;
     let list = JsArray::from_object(
@@ -186,6 +207,7 @@ pub(super) static BINDING: super::lazy::Binding = super::lazy::Binding {
         super::shadow::adopt_sheets,
         super::shadow::sheet_text,
         import_fields,
+        scope_parts,
     ],
 };
 
@@ -221,6 +243,7 @@ pub(super) fn install(
             (&global, "CSSPageRule", super::lazy::HIDDEN),
             (&global, "CSSPropertyRule", super::lazy::HIDDEN),
             (&global, "CSSStartingStyleRule", super::lazy::HIDDEN),
+            (&global, "CSSScopeRule", super::lazy::HIDDEN),
             (&css, "registerProperty", super::lazy::METHOD),
             (&global, "CSSRule", super::lazy::HIDDEN),
             (&global, "CSSRuleList", super::lazy::HIDDEN),
