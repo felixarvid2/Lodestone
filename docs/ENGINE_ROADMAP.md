@@ -995,8 +995,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (`font_face.rs`; also inside `@media`, `@supports` and `@layer`, dropped in `@container`) with `font-family`,
   `src` (`url()` with `format()` and `tech()`, `local()`), `font-weight` and `font-style` ranges, `font-stretch`
   (parsed, not matched), `unicode-range` (a tokenizer special case inside that declaration), `font-display`
-  (parsed) and `ascent-override`, `descent-override` and `line-gap-override` (`normal | <percentage>`,
-  negative invalid, invalid descriptor dropped, clamped to `MAX_METRIC_OVERRIDE` 1000%); an invalid descriptor is dropped, an invalid rule dropped, entries that do not parse skipped.
+  (parsed), `size-adjust` (a non-negative percentage, invalid descriptor dropped, clamped to
+  `MAX_SIZE_ADJUST_DESCRIPTOR` 1000%) and `ascent-override`, `descent-override` and
+  `line-gap-override` (`normal | <percentage>`, negative invalid, invalid descriptor dropped,
+  clamped to `MAX_METRIC_OVERRIDE` 1000%); an invalid descriptor is dropped, an invalid rule dropped, entries that do not parse skipped.
   `lodestone` (`fonts.rs`, next to `images.rs`) loads a face only when some computed `font-family` names its
   family (also after a restyle or a resize that makes a `@media` rule apply): `data:` and `file:` synchronously
   before the first layout, `http(s)` on the worker pool with destination `Font` (mixed content blocked, the
@@ -1011,10 +1013,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `font-display` is always `swap`: no invisible text; on arrival the page is laid out again, the shaped-text
   cache dropped and a frame invalidated, and `LoadFinished` waits for pending fonts. Variable axes are
   applied through `lode_text::FontContext::vary_font` instances shared by the page
-  (`MAX_VARIATION_INSTANCES` 4096), and the metric overrides replace ascent, descent and line gap in
-  `FontContext::metrics` as ratios of the font size. Not done: font collections
+  (`MAX_VARIATION_INSTANCES` 4096); the metric overrides replace ascent, descent and line gap in
+  `FontContext::metrics` as ratios of the adjusted font size, and `size-adjust` scales the face's
+  outlines, advances and metrics (overrides included) in shaping, metrics, decorations, outlines and
+  `ex` / `ch` units. Not done: font collections
   (also as WOFF2),
-  `local()` sources, `font-stretch` matching, `size-adjust`,
+  `local()` sources, `font-stretch` matching,
   `font-feature-settings` / `font-variation-settings` descriptors, synthetic bold or
   oblique for web families, `@font-face` in `@container`, `FontFace` API, `font-display` timing. Caps: 256
   rules per sheet and per page, 16 `src` entries, 256 `unicode-range` ranges, 256 faces per page, 16 MiB per

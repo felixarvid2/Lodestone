@@ -446,6 +446,7 @@ fn desc(family: &str) -> WebFaceDesc {
         ascent_override: None,
         descent_override: None,
         line_gap_override: None,
+        size_adjust: 1.0,
     }
 }
 

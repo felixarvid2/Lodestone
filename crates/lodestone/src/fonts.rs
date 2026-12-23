@@ -61,8 +61,9 @@
 //! [`limits::MAX_FONTS_TOTAL_BYTES`] of encoded font data per page, at most
 //! [`limits::MAX_SUBRESOURCE_REQUESTS`] source attempts per page and
 //! `MAX_CONCURRENT_FETCHES_PER_VIEW` fetches in flight (font fetches have their own slots).
-//! Not supported: font collections, `local()`, `size-adjust`, `font-variation-settings` as a
-//! descriptor and `font-display` timing.
+//! `size-adjust` scales the face's outlines, advances and metrics, and the metric overrides
+//! replace its vertical metrics (see `lode_text::FontContext`). Not supported: font
+//! collections, `local()`, `font-variation-settings` as a descriptor and `font-display` timing.
 
 use std::collections::{HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -196,7 +197,7 @@ impl lode_css::FontMetricsSource for FontUnits<'_> {
             };
             let ratio = |v: f32| {
                 let r = v / MEASURE_PX;
-                if r.is_finite() && r > 0.0 { r } else { 0.5 }
+                if r.is_finite() && r >= 0.0 { r } else { 0.5 }
             };
             Some(lode_css::FontUnitRatios {
                 ch: ratio(self.ctx.zero_advance(font, MEASURE_PX)),
@@ -654,6 +655,7 @@ impl PageFonts {
             ascent_override: r.ascent_override,
             descent_override: r.descent_override,
             line_gap_override: r.line_gap_override,
+            size_adjust: r.size_adjust,
         };
         if self.ctx.add_web_face(desc, font).is_ok() {
             self.declared[rule].status = Status::Loaded;

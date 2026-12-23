@@ -7,10 +7,12 @@
 //! (`normal`, `italic`, `auto`, `oblique` with an optional angle range), `font-stretch` (a
 //! keyword or one or two percentages; parsed and validated but not used for matching),
 //! `unicode-range` (a list of `U+` ranges), `font-display` (parsed; the engine always draws
-//! the fallback until the face arrives, which is what `swap` does) and the metric overrides
+//! the fallback until the face arrives, which is what `swap` does), the metric overrides
 //! `ascent-override`, `descent-override` and `line-gap-override` (`normal | <percentage>`,
-//! clamped to [`MAX_METRIC_OVERRIDE`] times the font size). Other descriptors
-//! (`font-variation-settings`, `size-adjust`, ...) are dropped with a diagnostic.
+//! clamped to [`MAX_METRIC_OVERRIDE`] times the font size) and `size-adjust` (a non-negative
+//! percentage, `100%` by default, clamped to [`MAX_SIZE_ADJUST_DESCRIPTOR`]): it scales the
+//! face's outlines, advances and all its metrics, the metric overrides included. Other
+//! descriptors (`font-variation-settings`, ...) are dropped with a diagnostic.
 //!
 //! A descriptor with an invalid value is dropped and the default stays, except `font-family`
 //! and `src`, which make the rule invalid. `@font-face` follows `@media` and `@supports` (the
@@ -37,6 +39,9 @@ pub const MAX_FONT_NAME_BYTES: usize = 256;
 /// Largest metric override ratio (`1000%` of the font size); larger percentages are clamped
 /// (documented in `docs/SECURITY_MODEL.md`).
 pub const MAX_METRIC_OVERRIDE: f32 = 10.0;
+/// Largest `size-adjust` multiplier (`1000%` of the font size); larger percentages are clamped
+/// (documented in `docs/SECURITY_MODEL.md`).
+pub const MAX_SIZE_ADJUST_DESCRIPTOR: f32 = 10.0;
 
 /// One `src` entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,6 +128,9 @@ pub struct FontFaceRule {
     pub descent_override: Option<f32>,
     /// `line-gap-override` as a ratio of the font size; `None` is `normal`.
     pub line_gap_override: Option<f32>,
+    /// `size-adjust` as a multiplier of the font size (`1.0` when unspecified, clamped to
+    /// [`MAX_SIZE_ADJUST_DESCRIPTOR`]): scales outlines, advances and metrics.
+    pub size_adjust: f32,
 }
 
 /// A rule of a stylesheet and the `@media` block it sits in.
@@ -425,6 +433,17 @@ fn parse_unicode_range(v: &[Token]) -> Option<Vec<(u32, u32)>> {
     (!out.is_empty()).then_some(out)
 }
 
+/// `size-adjust`: a non-negative percentage as a ratio, clamped to
+/// [`MAX_SIZE_ADJUST_DESCRIPTOR`].
+fn parse_size_adjust(v: &[Token]) -> Option<f32> {
+    match v {
+        [Token::Percentage(p)] if p.is_finite() && *p >= 0.0 => {
+            Some(((*p as f32) / 100.0).min(MAX_SIZE_ADJUST_DESCRIPTOR))
+        }
+        _ => None,
+    }
+}
+
 /// `normal | <percentage>` as a ratio of the font size, clamped to [`MAX_METRIC_OVERRIDE`].
 fn parse_metric_override(v: &[Token]) -> Option<Option<f32>> {
     match v {
@@ -478,6 +497,7 @@ pub(crate) fn parse_font_face_rule(
         ascent_override: None,
         descent_override: None,
         line_gap_override: None,
+        size_adjust: 1.0,
     };
     let mut i = 0;
     while i < body.len() {
@@ -534,6 +554,7 @@ pub(crate) fn parse_font_face_rule(
             "line-gap-override" => parse_metric_override(v)
                 .map(|o| rule.line_gap_override = o)
                 .is_some(),
+            "size-adjust" => parse_size_adjust(v).map(|s| rule.size_adjust = s).is_some(),
             _ => {
                 diags.push(format!("unsupported @font-face descriptor `{d}`"));
                 continue;
@@ -591,6 +612,7 @@ pub fn script_font_face(
         ascent_override: None,
         descent_override: None,
         line_gap_override: None,
+        size_adjust: 1.0,
     })
 }
 
@@ -831,6 +853,57 @@ mod tests {
             rules("@font-face{font-family:x;src:url(a);bogus:1}")[0].ascent_override,
             None
         );
+    }
+
+    #[test]
+    fn size_adjust_parses_and_clamps() {
+        let r = rules("@font-face{font-family:x;src:url(a);size-adjust:50%}");
+        assert_eq!(r[0].size_adjust, 0.5);
+        assert_eq!(
+            rules("@font-face{font-family:x;src:url(a)}")[0].size_adjust,
+            1.0
+        );
+        assert_eq!(
+            rules("@font-face{font-family:x;src:url(a);size-adjust:0%}")[0].size_adjust,
+            0.0
+        );
+        assert_eq!(
+            rules("@font-face{font-family:x;src:url(a);size-adjust:125%}")[0].size_adjust,
+            1.25
+        );
+        // Extreme percentages are clamped to the documented cap.
+        let r = rules("@font-face{font-family:x;src:url(a);size-adjust:99999999%}");
+        assert_eq!(r[0].size_adjust, MAX_SIZE_ADJUST_DESCRIPTOR);
+        let r = rules("@font-face{font-family:x;src:url(a);size-adjust:1e300%}");
+        assert_eq!(r[0].size_adjust, MAX_SIZE_ADJUST_DESCRIPTOR);
+        // An invalid value drops only the descriptor; the earlier value stays.
+        for bad in [
+            "",
+            "1",
+            "1px",
+            "normal",
+            "auto",
+            "-1%",
+            "calc(50%)",
+            "50% 50%",
+            "50%,",
+        ] {
+            let r = rules(&format!(
+                "@font-face{{font-family:x;src:url(a);size-adjust:50%;size-adjust:{bad}}}"
+            ));
+            assert_eq!(r[0].size_adjust, 0.5, "{bad}");
+        }
+        let r = rules("@font-face{font-family:x;src:url(a);size-adjust:-1%}");
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].size_adjust, 1.0);
+        // A script face has the default 100%.
+        let r = script_font_face(
+            "x",
+            Some("url(a)"),
+            ["normal", "normal", "normal", "U+0-10FFFF", "auto"],
+        )
+        .unwrap();
+        assert_eq!(r.size_adjust, 1.0);
     }
 
     #[test]
