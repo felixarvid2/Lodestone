@@ -313,6 +313,7 @@ fn is_unit(unit: &str) -> bool {
             | "cqmax"
             | "ch"
             | "ex"
+            | "lh"
             | "pt"
             | "pc"
             | "in"

@@ -5111,6 +5111,7 @@ fn parse_zoom(toks: &[Token]) -> Option<crate::Zoom> {
                     && l.vmax == 0.0
                     && l.ch == 0.0
                     && l.ex == 0.0
+                    && l.lh == 0.0
                     && l.cqw == 0.0
                     && l.cqh == 0.0
                     && l.cqi == 0.0
@@ -5157,7 +5158,8 @@ fn overflow_keyword(tok: &Token) -> Option<Overflow> {
         "hidden" => Overflow::Hidden,
         "clip" => Overflow::Clip,
         "scroll" => Overflow::Scroll,
-        "auto" => Overflow::Auto,
+        // The legacy name of `auto`.
+        "auto" | "overlay" => Overflow::Auto,
         _ => return None,
     })
 }

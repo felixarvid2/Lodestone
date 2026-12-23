@@ -2784,6 +2784,7 @@ fn overflow_keywords_and_shorthand() {
         ("clip visible", (Clip, Visible)),
         ("hidden auto", (Hidden, Auto)),
         ("HIDDEN Scroll", (Hidden, Scroll)),
+        ("overlay", (Auto, Auto)),
     ] {
         assert_eq!(ov(&format!("overflow: {v}")), want, "{v}");
     }
@@ -2793,7 +2794,6 @@ fn overflow_keywords_and_shorthand() {
         "",
         "hidden bogus",
         "10px",
-        "overlay",
         "hidden, auto",
     ] {
         let css = format!("div {{ overflow: hidden; overflow: {bad} }}");
@@ -4453,7 +4453,6 @@ fn transform_invalid_values_are_dropped() {
         "translate(10)",
         "scale()",
         "scale(1, 2, 3)",
-        "scale(50%)",
         "scale(1px)",
         "rotate(10)",
         "rotate(10px)",

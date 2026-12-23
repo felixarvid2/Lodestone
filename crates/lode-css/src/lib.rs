@@ -7322,6 +7322,11 @@ pub trait FontMetricsSource {
         false
     }
 
+    /// The height in px of a line of the style's first available face with `line-height: normal`.
+    fn normal_line_height(&self, style: &ComputedStyle) -> f32 {
+        style.font_size * 1.149
+    }
+
     /// Reference fraction for `font-size-adjust: from-font`. Embedders with
     /// outlines override the cap height and ideographic fallback estimates.
     fn aspect_ratio(&self, style: &ComputedStyle, metric: FontAspect) -> f32 {

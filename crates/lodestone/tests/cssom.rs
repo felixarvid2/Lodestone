@@ -1732,3 +1732,74 @@ fn background_and_mask_shorthands_take_math_functions_in_a_position() {
         );
     });
 }
+
+/// Values as in Chromium.
+#[test]
+fn the_line_height_unit() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>body{margin:0;font:16px/1.5 sans-serif}#a{line-height:30px;height:2lh}\
+             #b{height:calc(1lh + 2px);line-height:2;font-size:10px}\
+             #c{line-height:2lh;height:1lh}#d{line-height:normal;height:1lh;width:3lh}\
+             #e{font-size:.5lh;height:1lh}#f{line-height:normal;font:20px serif;height:1lh}\
+             #g{margin-top:.5lh;padding:calc(.5lh - .5em)}#g::before{content:'';width:1lh}</style>\
+             <p id=a>x<p id=b>x<p id=c>x<p id=d>x<p id=e>x<p id=f>x<p id=g>x",
+        );
+        let m = run(
+            &mut v,
+            "const g=(e,...p)=>{const s=getComputedStyle(document.getElementById(e));\
+             console.log(e,...p.map(x=>s[x]))};\
+             for(const e of 'abcdef')g(e,'height','fontSize');g('d','width');\
+             g('g','marginTop','paddingTop');\
+             console.log(getComputedStyle(document.getElementById('g'),'::before').width);\
+             document.getElementById('a').style.lineHeight='40px';g('a','height');\
+             document.body.style.lineHeight='2';g('e','height','fontSize');g('c','height');\
+             console.log(CSS.supports('height','1lh'),CSS.supports('height','-1lh'))",
+        );
+        assert_eq!(
+            m,
+            [
+                "a 60px 16px",
+                "b 22px 10px",
+                "c 48px 16px",
+                "d 18px 16px",
+                "e 18px 12px",
+                "f 23px 20px",
+                "d 54px",
+                "g 12px 4px",
+                "24px",
+                "a 80px",
+                "e 32px 16px",
+                "c 64px",
+                "true false",
+            ]
+        );
+    });
+}
+
+#[test]
+fn values_that_older_sheets_use() {
+    big_stack(|| {
+        let (mut v, _) = load("<p id=d></p>");
+        let m = run(
+            &mut v,
+            "const d=document.getElementById('d'),s=getComputedStyle(d);\
+             for(const [p,x] of [['overflow-y','overlay'],['overflow','overlay'],\
+             ['transform','scaleX(50%) scale(200%,3)'],['transform','scale3d(1,50%,2)'],\
+             ['outline','auto 5px -webkit-focus-ring-color'],\
+             ['outline','5px auto -webkit-focus-ring-color']]){\
+             d.style.cssText='';d.style.setProperty(p,x);console.log(s.getPropertyValue(p))}",
+        );
+        assert_eq!(
+            m,
+            [
+                "auto",
+                "auto",
+                "matrix(1, 0, 0, 3, 0, 0)",
+                "matrix3d(1, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1)",
+                "5px auto rgb(16, 16, 16)",
+                "5px auto rgb(16, 16, 16)",
+            ]
+        );
+    });
+}

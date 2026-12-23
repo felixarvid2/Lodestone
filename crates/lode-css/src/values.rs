@@ -19,6 +19,9 @@ pub(crate) struct Ctx {
     /// Advance of "0" and x-height of the element's first available face, in px.
     pub ch: f32,
     pub ex: f32,
+    /// The element's line height in px (its parent's in `font-size` and `line-height`), once
+    /// something uses the unit (see [`line_units`]).
+    pub lh: f32,
     pub rem: f32,
     pub vw: f32,
     pub vh: f32,
@@ -59,6 +62,7 @@ impl Ctx {
             font_size,
             ch: font_size * r.ch,
             ex: font_size * r.ex,
+            lh: 0.0,
             rem,
             vw: vp.width,
             vh: vp.height,
@@ -72,6 +76,10 @@ impl Ctx {
                 1.0
             },
         }
+    }
+    pub(crate) fn with_lh(mut self, lh: f32) -> Ctx {
+        self.lh = lh;
+        self
     }
     /// This context with `cq` units resolving against `cq` instead of the viewport.
     pub(crate) fn with_cq(mut self, cq: crate::container::CqUnits) -> Ctx {
@@ -98,6 +106,18 @@ pub(crate) fn take_font_units() -> bool {
     FONT_UNITS.replace(false)
 }
 
+/// Whether a style sheet or an attribute has used `lh`: the line height that `normal` gives needs
+/// the face of the element, which costs a lookup for every element.
+static LINE_UNITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn note_line_unit() {
+    LINE_UNITS.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn line_units() -> bool {
+    LINE_UNITS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A length whose conversion to px may depend on font sizes and the viewport.
 ///
 /// `ch` and `ex` scale with the metrics of the element's first available face; the ratios are
@@ -109,6 +129,8 @@ pub(crate) enum Length {
     Rem(f32),
     Ch(f32),
     Ex(f32),
+    /// The line height of the element.
+    Lh(f32),
     /// 1% of the viewport width / height / smaller side / larger side. The small, large and
     /// dynamic viewports (`svh`, `lvh`, `dvh`, ...) are the same viewport here: no browser
     /// interface grows or shrinks over the page. `vi`/`vb` parse as `vw`/`vh` (horizontal
@@ -140,6 +162,10 @@ impl Length {
                 note_font_unit();
                 v * ctx.ex
             }
+            Length::Lh(v) => {
+                note_font_unit();
+                v * ctx.lh
+            }
             Length::Vw(v) => v * ctx.vw / 100.0,
             Length::Vh(v) => v * ctx.vh / 100.0,
             Length::Vmin(v) => v * ctx.vw.min(ctx.vh) / 100.0,
@@ -159,6 +185,7 @@ impl Length {
             | Length::Rem(v)
             | Length::Ch(v)
             | Length::Ex(v)
+            | Length::Lh(v)
             | Length::Vw(v)
             | Length::Vh(v)
             | Length::Vmin(v)
@@ -178,6 +205,7 @@ impl Length {
             | Length::Rem(v)
             | Length::Ch(v)
             | Length::Ex(v)
+            | Length::Lh(v)
             | Length::Vw(v)
             | Length::Vh(v)
             | Length::Vmin(v)
@@ -277,6 +305,13 @@ pub(crate) fn unit_lin(v: f64, unit: &str) -> Option<Lin> {
             ex: v,
             ..Lin::default()
         },
+        "lh" => {
+            note_line_unit();
+            Lin {
+                lh: v,
+                ..Lin::default()
+            }
+        }
         "rem" => Lin {
             rem: v,
             ..Lin::default()
@@ -347,6 +382,10 @@ pub(crate) fn parse_length(tok: &Token) -> Option<Length> {
                 "cqmax" => Length::Cqmax(v),
                 "ch" => Length::Ch(v),
                 "ex" => Length::Ex(v),
+                "lh" => {
+                    note_line_unit();
+                    Length::Lh(v)
+                }
                 "pt" => Length::Px(finite(v * 4.0 / 3.0)),
                 "pc" => Length::Px(finite(v * 16.0)),
                 "in" => Length::Px(finite(v * 96.0)),
@@ -379,6 +418,7 @@ fn lp_from_calc(c: SCalc) -> Lp {
         Some((13, v)) => Lp::Len(Length::Cqmax(f(v))),
         Some((8, v)) => Lp::Len(Length::Ch(f(v))),
         Some((9, v)) => Lp::Len(Length::Ex(f(v))),
+        Some((16, v)) => Lp::Len(Length::Lh(f(v))),
         Some((_, v)) => Lp::Percent(f(v)),
         None => Lp::Calc(Arc::new(c)),
     }
@@ -645,6 +685,9 @@ const SYSTEM_COLORS: &[(&str, u32, u32)] = &[
     ("selecteditem", 0xb5d5ff, 0x264f78),
     ("selecteditemtext", 0x000000, 0xffffff),
     ("visitedtext", 0x551a8b, 0xd0adf0),
+    // `outline: auto 5px -webkit-focus-ring-color`, in style sheets that keep the default ring.
+    ("-webkit-focus-ring-color", 0x101010, 0xffffff),
+    ("-webkit-link", 0x0000ee, 0x9e9eff),
     // Deprecated: same as the system colour named in the comment.
     ("activeborder", 0x767676, 0xaaaaaa),        // ButtonBorder
     ("activecaption", 0xffffff, 0x121212),       // Canvas

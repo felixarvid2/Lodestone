@@ -115,7 +115,7 @@ fn invalid_overflow_values_are_ignored() {
         [RED, WHITE, WHITE, WHITE]
     );
     assert_eq!(
-        samples(&render(&page("overflow-x:clip;overflow-y:overlay"))),
+        samples(&render(&page("overflow-x:clip;overflow-y:bogus"))),
         [RED, WHITE, RED, WHITE]
     );
 }

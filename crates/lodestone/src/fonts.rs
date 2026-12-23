@@ -148,6 +148,11 @@ impl lode_css::FontMetricsSource for FontUnits<'_> {
     fn has_substitution(&self, style: &lode_css::ComputedStyle, tag: [u8; 4]) -> bool {
         self.ctx.has_substitution(self.primary_face(style), tag)
     }
+    fn normal_line_height(&self, style: &lode_css::ComputedStyle) -> f32 {
+        let m = (self.ctx).metrics(self.primary_face(style), style.font_size);
+        // In whole pixels, as the lines of the layout are.
+        m.ascent.round() + m.descent.round() + m.line_gap.round()
+    }
     fn aspect_ratio(&self, style: &lode_css::ComputedStyle, metric: lode_css::FontAspect) -> f32 {
         use lode_css::FontAspect::*;
         let font = self.primary_face(style);
