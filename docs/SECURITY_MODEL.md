@@ -2936,7 +2936,8 @@ locale lookup runs. Locale lists take up to 64 names of 128 UTF-16 units. Format
 accepts 1,024 entries and 65,536 units including separators. Collation accepts up to 65,536
 units per operand. Segmentation accepts 65,536 units and 16,384 parts.
 XPath bounds each expression to 4,096 units, 512 tokens and 32 nesting levels, each set to
-4,096 nodes and traversal and pair comparison to 65,536 visits or pairs. Concatenation,
+1,000,000 nodes (as many as a document can have), a comparison of two sets to as many pairs and
+the traversal of one evaluation to 16,000,000 visits. Concatenation,
 substring, string-length, normalize-space and translation work are bounded to 1,048,576 units
 or comparisons. The lazily installed NamedNodeMap caches at most 1,024 Attr wrappers per
 element, matching the attribute count limit. XPath uses the same cache.

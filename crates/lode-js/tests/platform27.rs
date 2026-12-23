@@ -266,6 +266,46 @@ fn xpath_snapshot_iterator_and_predicates() {
 "###,
     );
 }
+
+/// A page of the size of a shop's: more nodes than a set could hold before.
+#[test]
+fn xpath_reads_a_large_document() {
+    check(
+        r###"
+ const m=d.querySelector("main"),svg="http://www.w3.org/2000/svg";
+ for(let i=0;i<1500;i++){
+  const p=d.createElement("section"),s=d.createElement("span");
+  p.className="r"+i%7;s.id="s"+i;s.textContent="t"+i;
+  p.append(s,d.createElement("i"),d.createComment(i));m.append(p);
+ }
+ const v=d.createElementNS(svg,"svg");v.setAttribute("viewBox","0");m.append(v);
+ const run=(s,n=d)=>{
+  const r=d.evaluate(s,n,null,0,null);
+  if(r.resultType===1)return r.numberValue;
+  let out="",x,c=0;while(x=r.iterateNext())if(c++<3)out+=(x.id||x.name||x.localName||x.data)+" ";
+  return c+" "+out;
+ };
+ for(const [path,want,from] of [
+  ["//span","1500 s0 s1 s2 "],["//SPAN[1]","1500 s0 s1 s2 "],
+  ["//section[@class='r3']/span","214 s3 s10 s17 "],["//section[last()]/span","1 s1499 "],
+  ["(//span)[1000]","1 s999 "],["//section[2]/span","1 s1 "],["//section[count(i)][2]","0 "],
+  ["//section[string-length(@class)=2][2]/span","1 s1 "],["//section[@CLASS='r1' and i]/span","215 s1 s8 s15 "],
+  ["//span[contains(@id,'99') and not(@class)]","24 s99 s199 s299 "],["//*[@nope]","0 "],
+  ["//*[@viewBox]","1 svg "],["//*[@viewbox]","0 "],["//span/@id","1500 id id id "],
+  ["//span[@id='s1499']/preceding::i","1499 i i i "],["//span[@id='s1490']/following::span","9 s1491 s1492 s1493 "],
+  ["//span[@id='s2']/following::span[1]|//span[@id='s0']","2 s0 s3 "],["//span[.='t7']/..//i","1 i "],
+  ["//section[1]/comment()","1 0 "],["..","1 s1 ",0],["following::span[1]","1 s2 ",0],
+  ["ancestor::main/section[1]/span","1 s0 ",0],["../i","0 ",0],
+ ]){
+  const n=from===0?d.getElementById("s1").getAttributeNode("id"):d;
+  ok(run(path,n)===want,path+" "+run(path,n));
+ }
+ Function.prototype.attr="id";Array.prototype.attr="id";
+ ok(run("//section[i]")==="1500 section section section ","own names");
+"###,
+    );
+}
+
 #[test]
 fn web35_stream_callbacks() {
     check(
