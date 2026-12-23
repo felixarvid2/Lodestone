@@ -2516,8 +2516,12 @@ The core reports the origin status of the decoded image. Unknown provenance fail
 A `blob:` image is clean only when decoded from the drawing document's own store (see
 "`blob:` URLs").
 No JavaScript drawing state can declare a bitmap origin-clean. Paths have at most 8,192
-commands, with 32 clips, 64 saved states and 256 stops or dash entries. Draw commands
-are capped at 1,048,576 UTF-16 units and text at 16,384 UTF-8 bytes.
+commands, with 32 clips, 64 saved states and 256 stops or dash entries. The options of a
+draw command (gradient, dashes, text, shadow, filter) are capped at 1,048,576 UTF-16 units
+and text at 16,384 UTF-8 bytes. Paths and clips are native objects that the JS heap limit does
+not see: together a context's hold at most 4,194,304 commands and points (some 100 MB). At the
+limit the context collects its garbage, and then throws `QuotaExceededError`. One clip mask,
+the size of the canvas, is kept per context.
 
 ### CSS Font Loading
 
@@ -3117,7 +3121,7 @@ on the documents that scripts can create and modify.
   that a parent the page swaps under the interface never runs. The remaining promise audit
   covers `await` and `.then` in fetch, XHR and file reader. The
   `adoptedStyleSheets` array applies its quota, checks and sync to `defineProperty`, `delete` and
-  `length` writes as to assignments, and the canvas option lists and the payload handed to the
+  `length` writes as to assignments, and the canvas option lists and the options handed to the
   painter (serialized with `JSON.stringify`, which reads `toJSON`) are out of reach too. Not
   covered: shims still call such built-ins on objects the page already holds and on temporary
   values that carry no binding state (strings, fresh regular expressions); see

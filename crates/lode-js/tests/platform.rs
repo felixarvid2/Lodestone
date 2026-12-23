@@ -325,6 +325,67 @@ fn canvas_paths_pixels_and_limits() {
 }
 
 #[test]
+fn canvas_paths_and_clips_keep_their_points_and_their_state() {
+    check(
+        r###"
+    let el=d.createElement("canvas"), c=el.getContext("2d");
+    let alpha=(x,y)=>c.getImageData(x,y,1,1).data[3];
+    let clear=()=>{c.resetTransform();c.clearRect(0,0,300,150)};
+    // A point is mapped when it is added, and a path outlives the change of the matrix.
+    c.translate(100,0);c.rect(0,0,10,10);c.resetTransform();c.fill();
+    ok(alpha(105,5)===255 && !alpha(5,5),"mapped once");clear();
+    // A path of its own is mapped when it is drawn, each time anew.
+    let p=new Path2D("M0 0h10v10h-10z");
+    c.translate(50,0);c.fill(p);c.translate(50,0);c.fill(p);
+    ok(alpha(55,5)===255 && alpha(105,5)===255 && !alpha(5,5),"Path2D follows the matrix");clear();
+    // Adding to a path that has been drawn draws the addition too.
+    p.rect(20,0,10,10);c.fill(p);p.addPath(p,{e:100});c.fill(p);
+    ok(alpha(25,5)===255 && alpha(125,5)===255,"grown path");clear();
+    // A restored state has its own clip back, whatever was drawn in between.
+    c.save();c.beginPath();c.rect(0,0,20,20);c.clip();
+    c.save();c.beginPath();c.rect(10,0,20,20);c.clip();c.fillRect(0,0,300,150);
+    ok(!alpha(5,5) && alpha(15,5)===255 && !alpha(25,5),"both clips");
+    c.restore();c.fillRect(0,0,300,150);
+    ok(alpha(5,5)===255 && !alpha(25,5),"outer clip");
+    c.restore();c.fillRect(0,0,300,150);ok(alpha(25,5)===255,"no clip");clear();
+    // An empty clip lets nothing through.
+    c.save();c.beginPath();c.clip();c.fillRect(0,0,300,150);c.restore();ok(!alpha(5,5),"empty clip");
+    c.save();
+    throws("QuotaExceededError",()=>{for(let i=0;i<33;i++){c.beginPath();c.rect(0,0,9,9);c.clip()}});
+    c.restore();
+    // The part of an image that is outside it draws nothing.
+    let source=d.createElement("canvas");source.width=source.height=10;
+    let s=source.getContext("2d");s.fillRect(0,0,10,10);
+    c.drawImage(source,5,5,10,10,100,100,20,20);
+    ok(alpha(105,105)===255 && !alpha(115,115) && !alpha(99,105),"part of an image");clear();
+    // arcTo without a length to round is a line, and without a point it only moves.
+    c.beginPath();c.arcTo(10,10,20,20,5);c.lineTo(40,10);c.lineTo(40,40);c.fill();
+    ok(alpha(35,20)===255,"arcTo");
+    ok(c.isPointInPath(35,20) && !c.isPointInPath(200,20),"point in path");
+    throws("QuotaExceededError",()=>{for(let i=0;i<8193;i++)c.lineTo(i,i)});
+    "###,
+    );
+}
+
+/// Paths live outside the script heap: what the page dropped is collected at their limit, and
+/// what it keeps is refused past it.
+#[test]
+fn canvas_paths_have_a_budget_of_their_own() {
+    check(
+        r###"
+    let big=()=>{const p=new Path2D();for(let i=0;i<15;i++)p.arc(0,0,99999,0,7);return p};
+    const one=big();
+    let copy=()=>new Path2D(one);
+    for(let i=0;i<400;i++)copy();
+    const kept=[];
+    throws("QuotaExceededError",()=>{for(let i=0;i<400;i++)kept.push(copy())});
+    ok(kept.length>200,"most of them fit");
+    kept.length=0;copy();
+    "###,
+    );
+}
+
+#[test]
 fn stream_transform_waits_for_demand_and_strategy_does_not_receive_the_queue() {
     check(
         r###"

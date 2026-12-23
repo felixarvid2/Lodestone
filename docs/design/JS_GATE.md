@@ -1446,6 +1446,11 @@ colours, linear and radial gradients and global alpha. Curved arcs are tessellat
 bundled families. `drawImage` accepts loaded page images and canvas bitmaps. Pixel reads
 and writes use unpremultiplied RGBA. `toDataURL` encodes PNG.
 
+The drawing state is in `canvas.js`. Paths and clips are native (`dom/canvas/path.rs`), and a
+command that only fills, strokes or clears passes its few numbers to the painter as arguments.
+What few commands have (gradients, patterns, dashes, text, shadows, filters) goes along as JSON.
+The painter keeps the mask of the last clip and the last colour it parsed.
+
 A successful CORS load, a same-origin image throughout its redirect chain, a `data:` image
 or an image decoded from the document's own `blob:` store can be read back. Other image draws propagate taint, including canvas-to-canvas copies. Reading a
 tainted bitmap through `getImageData` or `toDataURL` throws `SecurityError`. Clearing or
