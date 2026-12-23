@@ -194,3 +194,46 @@ fn a_sticky_box_moved_at_the_scroll_position_matches_a_layout_from_scratch() {
     v.pump(Instant::now());
     v.debug_check_incremental_layout().unwrap();
 }
+
+/// The relayout fuzzer's seed 122330, iteration 19389. A style read left
+/// work for the next layout, then the host repeated its current size.
+#[test]
+fn same_viewport_finishes_edits_without_forcing_another_layout() {
+    let mut v = loaded("<style>p {height:200px} p.tall {height:400px}</style><p>word</p>");
+    let size = v.viewport();
+    let height = v.document_height();
+    let before = v.debug_counters().relayouts;
+    v.mutate(|d| {
+        let p = d.elements_by_tag("p")[0];
+        d.set_attribute(p, "class", "tall");
+    });
+    assert!(v.debug_read_styles().unwrap());
+    v.resize(size);
+    v.debug_check_incremental_layout().unwrap();
+    assert_eq!(v.document_height(), height + 200.0);
+    assert_eq!(v.debug_counters().relayouts, before + 1);
+    v.resize(size);
+    assert_eq!(v.debug_counters().relayouts, before + 1);
+    assert!(v.drain_events().is_empty());
+}
+
+#[test]
+fn same_sanitized_size_applies_pending_dom_edits_and_preserves_zoom() {
+    let mut v = loaded("<p style='height:250px'>word</p>");
+    v.set_zoom(1.5);
+    v.drain_events();
+    let size = v.viewport();
+    let height = v.document_height();
+    v.mutate(|d| {
+        let p = d.elements_by_tag("p")[0];
+        d.set_attribute(p, "style", "height:350px");
+    });
+    v.resize(ViewConfig {
+        scale_factor: f32::NAN,
+        ..size
+    });
+    v.debug_check_incremental_layout().unwrap();
+    assert_eq!(v.document_height(), height + 100.0);
+    assert_eq!(v.effective_scale(), 1.5);
+    assert!(v.drain_events().is_empty());
+}
