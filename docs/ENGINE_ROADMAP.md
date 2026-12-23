@@ -2907,9 +2907,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   largest (the first of equal resolutions), stores it in `BackgroundLayerStyle::image_density` and
   divides the intrinsic size by it; `getComputedStyle` serializes `image-set(...)` with every
   option in `dppx` (`x`) and its `type()`. The same value is accepted in `content` (a single item,
-  the chosen option's density scaling the content image placement) and `list-style-image`. Gradients
-  inside `image-set()` are not supported (the declaration is invalid). Not supported: `url()` in
-  `border-image-source` and `mask-image`, URL background images on inline elements' own fragments. `http(s)` background images load
+  the chosen option's density scaling the content image placement), `list-style-image`,
+  `mask-image`, `border-image-source` and `mask-border-source`, including the shorthands.
+  Only selected URLs enter the loader. An unsupported mask set gives a transparent layer.
+  Gradients in `image-set()` and URL backgrounds on inline fragments are unsupported. `http(s)` background images load
   asynchronously with relayout on arrival (images part 2b).
   `object-fit`, `object-position`, `image-rendering` and images inserted or changed by DOM mutation
   are done for `<img>` (see Replaced elements).

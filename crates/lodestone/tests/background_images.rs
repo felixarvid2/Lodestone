@@ -562,3 +562,32 @@ fn cursor_loader_obeys_csp() {
     v.send_input(lodestone::InputEvent::PointerMove { x: 20., y: 20. });
     assert!(v.cursor_image().is_none());
 }
+
+#[test]
+fn density_selected_mask_fetches_just_one_source_and_scales_its_natural_size() {
+    let clear = solid(20, 20, [0; 4]);
+    let opaque = solid(40, 40, BLUE);
+    let css = format!(
+        "background:red;mask-image:image-set({clear} 1x,{opaque} 2x);mask-repeat:no-repeat"
+    );
+    let url = Url::parse("https://example.test/").unwrap();
+    let (_e, mut v) = scaled_view(120, 60, 2.);
+    v.load_html(&page(&css), url.clone());
+    let f = v.render();
+    assert_px(&f, 30, 30, RED);
+    assert_px(&f, 61, 30, WHITE);
+    assert_eq!(v.image_stats().decoded, 1);
+    let (_e, mut v) = view(120, 60);
+    v.load_html(&page(&css), url.clone());
+    assert_px(&v.render(), 15, 15, WHITE);
+    assert_eq!(v.image_stats().decoded, 1);
+    let (_e, mut v) = view(120, 60);
+    v.load_html(
+        &page(&format!(
+            "background:red;mask-image:image-set({opaque} type('image/unknown'))"
+        )),
+        url,
+    );
+    assert_px(&v.render(), 15, 15, WHITE);
+    assert_eq!(v.image_stats().decoded, 0);
+}

@@ -3359,6 +3359,8 @@ pub struct BorderImage {
     /// written, resolved against the sheet's base URL when it had one). Never set together
     /// with [`BorderImage::source`].
     pub source_url: Option<std::sync::Arc<str>>,
+    /// The full source list. Only the chosen URL goes to the image loader.
+    pub source_set: Option<std::sync::Arc<ImageSet>>,
     pub slice: [BorderImageSlice; 4],
     /// The `fill` keyword of `border-image-slice`.
     pub fill: bool,
@@ -3372,6 +3374,7 @@ pub struct BorderImage {
 static INITIAL_BORDER_IMAGE: BorderImage = BorderImage {
     source: None,
     source_url: None,
+    source_set: None,
     slice: [BorderImageSlice::Percent(100.0); 4],
     fill: false,
     width: [const { BorderImageWidth::Number(1.0) }; 4],
@@ -3492,6 +3495,8 @@ pub struct MaskBorder {
     pub source: Option<Gradient>,
     /// `mask-border-source`: the `url()` when the source is an image reference.
     pub source_url: Option<std::sync::Arc<str>>,
+    /// The full source list. Only the chosen URL goes to the image loader.
+    pub source_set: Option<std::sync::Arc<ImageSet>>,
     pub slice: [BorderImageSlice; 4],
     /// The `fill` keyword of `mask-border-slice`.
     pub fill: bool,
@@ -3506,6 +3511,7 @@ pub struct MaskBorder {
 static INITIAL_MASK_BORDER: MaskBorder = MaskBorder {
     source: None,
     source_url: None,
+    source_set: None,
     slice: [BorderImageSlice::Number(0.0); 4],
     fill: false,
     width: [const { BorderImageWidth::Auto }; 4],
@@ -3526,6 +3532,8 @@ impl Default for MaskBorder {
 /// backgrounds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaskLayerStyle {
+    /// All alternatives for serialization and density-correct natural size.
+    pub source_set: Option<std::sync::Arc<ImageSet>>,
     pub image: Option<Gradient>,
     /// The `url()` of a layer whose image is an image reference (the URL as written, resolved
     /// against the sheet's base URL when it had one); `None` for a gradient or `none`.

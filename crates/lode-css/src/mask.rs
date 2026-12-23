@@ -3,8 +3,8 @@
 //!
 //! Every property is a comma-separated list with one entry per mask layer, at most
 //! [`crate::MAX_BACKGROUND_LAYERS`], parsed with the background layer code (positions, sizes,
-//! repeat styles and boxes mean the same). A `mask-image` layer is `none`, a gradient or a
-//! `url()` (an image; no SVG `<mask>` reference); `image()`, `cross-fade()`, `image-set()` and
+//! repeat styles and boxes mean the same). A `mask-image` layer is `none`, a gradient, an `image-set()` or a
+//! `url()` (an image; no SVG `<mask>` reference). `image()`, `cross-fade()` and
 //! the like make the declaration invalid. The SVG boxes (`fill-box`, `stroke-box`, `view-box`)
 //! and `margin-box` are invalid for `mask-origin` and `mask-clip`. The `mask-border-*`
 //! properties and `mask-type` are not supported; the `mask` shorthand therefore does not reset
@@ -85,20 +85,11 @@ pub(crate) fn parse_clip(toks: &[Token]) -> Option<Vec<Option<BackgroundBox>>> {
         .collect()
 }
 
-/// `mask-image`: `none`, a gradient or a `url()` per layer.
+/// Masks and both border shorthands share the image source grammar.
 pub(crate) fn parse_image(toks: &[Token]) -> Option<Vec<Option<SpecSource>>> {
     layers_of(toks)?
         .into_iter()
-        .map(|l| match l {
-            [Token::Ident(i)] if i.eq_ignore_ascii_case("none") => Some(None),
-            _ => {
-                if let Some((u, end)) = url_at(l, 0) {
-                    return (end == l.len()).then_some(Some(SpecSource::Url(u)));
-                }
-                let (g, end) = parse_gradient_call(l, 0)?;
-                (end == l.len()).then_some(Some(SpecSource::Gradient(g)))
-            }
-        })
+        .map(crate::border_image::parse_source)
         .collect()
 }
 
@@ -137,6 +128,14 @@ fn parse_layer(toks: &[Token]) -> Option<Layer> {
         let t = &toks[i];
         let word = ident_lc(t);
         match t {
+            Token::Function(name) if crate::image_set::is_image_set_function(name) => {
+                if image.is_some() {
+                    return None;
+                }
+                let (set, end) = crate::image_set::parse_image_set_call(toks, i)?;
+                image = Some(Some(SpecSource::Set(std::sync::Arc::new(set))));
+                i = end;
+            }
             Token::Function(name) if is_gradient_function(name) => {
                 if image.is_some() {
                     return None;
