@@ -830,12 +830,15 @@ fn quick_wrap(shared: &Shared, id: Option<NodeId>, reply: Reply<'_, '_>) -> Opti
     reply.object(wrapper.as_ref()?)
 }
 
+/// Finds a node from another.
+type Pick = dyn Fn(&Document, NodeId) -> Option<NodeId>;
+
 /// A getter of the node that `pick` finds, or null. `get` is the one for what is no node, or has
 /// no wrapper yet.
 fn link_getter(
     b: &mut Builder<'_>,
     name: &'static str,
-    get: fn(&JsValue, &dyn Fn(&Document, NodeId) -> Option<NodeId>) -> JsResult<JsValue>,
+    get: fn(&JsValue, &Pick) -> JsResult<JsValue>,
     pick: impl Fn(&Document, NodeId) -> Option<NodeId> + Copy + 'static,
 ) {
     let slow = NativeFunction::from_copy_closure(move |this, _, _| get(this, &pick));

@@ -12,9 +12,9 @@ use boa_engine::{Context, JsResult, JsString, JsValue, NativeFunction};
 use lode_dom::{Document, ElementData, Namespace, NodeData, NodeId};
 
 use super::{
-    Builder, MAX_ATTR_NAME_BYTES, MAX_ATTR_VALUE_BYTES, MAX_ATTRS_PER_ELEMENT, Shared, arg_string,
-    getter, invalid_character, link_getter, markup::xml, method, quick_getter, quick_wrap, read,
-    string_or_null, this_document, this_element, this_wrapper, tree, wrap_opt,
+    Builder, MAX_ATTR_NAME_BYTES, MAX_ATTR_VALUE_BYTES, MAX_ATTRS_PER_ELEMENT, Pick, Shared,
+    arg_string, getter, invalid_character, link_getter, markup::xml, method, quick_getter,
+    quick_wrap, read, string_or_null, this_document, this_element, this_wrapper, tree, wrap_opt,
 };
 
 /// `Node.ELEMENT_NODE` and the rest, from the DOM Standard.
@@ -130,17 +130,14 @@ pub(super) fn text_content(doc: &Document, id: NodeId) -> Option<String> {
 }
 
 /// `link` getters: the node `pick` selects from the node's links, wrapped, or `null`.
-fn link(this: &JsValue, pick: &dyn Fn(&Document, NodeId) -> Option<NodeId>) -> JsResult<JsValue> {
+fn link(this: &JsValue, pick: &Pick) -> JsResult<JsValue> {
     let (id, shared) = this_wrapper(this)?;
     let target = read(&shared, id, |d| pick(d, id))?;
     wrap_opt(&shared, target)
 }
 
 // Attributes have an owner but no parent, siblings or children.
-fn node_link(
-    this: &JsValue,
-    pick: &dyn Fn(&Document, NodeId) -> Option<NodeId>,
-) -> JsResult<JsValue> {
+fn node_link(this: &JsValue, pick: &Pick) -> JsResult<JsValue> {
     if AttrNode::from_value(this).is_some() {
         return Ok(JsValue::null());
     }
