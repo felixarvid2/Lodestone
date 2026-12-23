@@ -448,9 +448,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   min/max sizes, margin, padding, border widths, font-size, line-height and border-radius.
   **Implemented**. Caps: nesting 16, 64 operands; division by zero is invalid. Not supported:
   calc in some non-length properties.
-- `progress()` (CSS Values 5): **Implemented** (partial). `progress(<value>, <start>, <end>)` in
+- `progress()` (CSS Values 5): **Implemented**. `progress(<value>, <start>, <end>)` in
   `calc()` and the other math contexts returns a number clamped to 0..1; a zero range returns 0
-  and NaN returns 0. Number arguments are folded at parse time. Length and percentage arguments
+  and NaN returns 0. Numbers, angles and compatible time, frequency and resolution literals fold at parse time. Length and percentage arguments
   fold when the three linear combinations are collinear in unit space (same unit, compatible sums,
   or a scalar multiple such as `2em, 1em, 3em` or `50%, 0px, 100%`); mixed number/dimension
   arguments, wrong argument counts, non-plain expressions (bounded `min()`/`max()`/`clamp()` or
@@ -538,7 +538,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (Tarjan; every property in a cycle is guaranteed-invalid), invalid at computed-value time,
   `initial`, `inherit`, `unset`, and `var()` inside calc and shorthands. In custom properties `revert`
   and `revert-layer` act as `unset`. The security caps are listed in [SECURITY_MODEL.md](SECURITY_MODEL.md).
-- `if()` (CSS Values 5): **Implemented** (partial). `if(<condition>: <value>; ...; else: <value>)`
+- `if()` (CSS Values 5): **Implemented**. `if(<condition>: <value>; ...; else: <value>)`
   is a substitution function like `var()`, parsed into branches (`MAX_IF_BRANCHES` 64, shared
   32-level nesting with the other substitution functions) and chosen at computed-value time. A
   condition is `else`, or a boolean expression (`not`, `and`, `or`, parentheses) of `style()`,
@@ -554,9 +554,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   works in custom properties, `var()` fallbacks, `calc()` and `@supports`. Malformed conditions,
   empty branches, unsupported tests and non-custom-property `style()` features make the
   declaration invalid at parse time. Not supported: `if()` in `content`, in `@property`
-  `initial-value`, and in `@media`/`@container` conditions; `style()` range queries and regular
+  `initial-value`, and in `@media`/`@container` conditions; `style()` queries on regular
   properties; general-enclosed tests (invalid instead of false); media/print media other than
-  the screen view.
+  the screen view. Style ranges compare one numeric custom property with one or two
+  bounds of a compatible type, including in container queries. Relative units must match.
 - `sibling-index()` and `sibling-count()`: **Implemented** (CSS Values 5). The zero-argument
   functions are substituted at computed-value time with the element's 1-based index among its
   element siblings and their count, as integer tokens, so they work in `calc()` and anywhere a
@@ -598,8 +599,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   parser accepts the property and value; custom properties and `var()` values count), `not`, `and`,
   `or`, parentheses and `selector()` (one complex selector accepted by the selector parser).
   Values the parser accepts but the engine does not implement are false (none at the moment; table in `properties.rs`, remove an entry when implementing it); `overflow: auto | scroll` stay true. Unknown functions and other `<general-enclosed>` blocks are false; mixing `and` and `or` without
-  parentheses drops the rule. Evaluated once at parse time; nests with `@media`. Not supported:
-  `font-tech()`, `font-format()` (false), `@import supports()`.
+  parentheses drops the rule. Evaluated once at parse time; nests with `@media`.
+  `font-tech()` and `font-format()` share the font loader's checks for OpenType features,
+  variations, COLR v0, palettes and supported formats.
+- Typed attribute syntax accepts space and comma lists, URL-free images, transform functions
+  and transform lists. Substituted values still carry URL taint.
+- `@page` parsing stores selectors, size, margins, rotation, bleed, marks and margin boxes.
+  Limits per sheet are 256 rules, with 256 selectors and 64 boxes per rule. These descriptors
+  have no effect on screen styles. There is no print renderer.
 - `@layer`: **Implemented**. Named, anonymous (unique each time) and nested layers, dotted names,
   layer statements, in `@media` / `@supports` / other layers. Order per Cascade 5: unlayered beats
   layers, later layers beat earlier ones, a layer's own rules beat its sublayers, `!important`

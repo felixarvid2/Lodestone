@@ -61,12 +61,68 @@ pub struct MarginBox {
     pub declarations: Vec<Declaration>,
 }
 
+/// Rotation of the laid-out page, independent of the requested paper size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageRotation {
+    Upright,
+    RotateLeft,
+    RotateRight,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PageBleed {
+    Auto,
+    Length(PageLength),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageMarks {
+    pub crop: bool,
+    pub cross: bool,
+}
+
+/// Last valid value at the winning importance level in this rule.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageDescriptor<T> {
+    pub value: T,
+    pub important: bool,
+}
+
+fn assign<T>(field: &mut Option<PageDescriptor<T>>, value: T, important: bool) {
+    if important || !field.as_ref().is_some_and(|d| d.important) {
+        *field = Some(PageDescriptor { value, important });
+    }
+}
+
+fn marks(t: &[Token]) -> Option<PageMarks> {
+    if t.is_empty() || t.len() > 2 {
+        return None;
+    }
+    let mut m = PageMarks {
+        crop: false,
+        cross: false,
+    };
+    for token in t {
+        let Token::Ident(s) = token else { return None };
+        match s.to_ascii_lowercase().as_str() {
+            "crop" if !m.crop => m.crop = true,
+            "cross" if !m.cross => m.cross = true,
+            "none" if t.len() == 1 => {}
+            _ => return None,
+        }
+    }
+    Some(m)
+}
+
 #[derive(Clone, Debug)]
 pub struct PageRule {
     /// An empty list selects every page.
     pub selectors: Vec<PageSelector>,
     pub size: Option<PageSize>,
     pub size_important: bool,
+    pub orientation: Option<PageDescriptor<PageRotation>>,
+    pub bleed: Option<PageDescriptor<PageBleed>>,
+    pub marks: Option<PageDescriptor<PageMarks>>,
     /// Margin longhands, including expanded shorthands, in source order.
     pub margins: Vec<Declaration>,
     pub boxes: Vec<MarginBox>,
@@ -209,6 +265,9 @@ pub(crate) fn parse(
         selectors,
         size: None,
         size_important: false,
+        orientation: None,
+        bleed: None,
+        marks: None,
         margins: Vec::new(),
         boxes: Vec::new(),
         media,
@@ -243,7 +302,7 @@ pub(crate) fn parse(
                 i = end + 1;
                 let Token::Ident(name) = tok else { continue };
                 match name.to_ascii_lowercase().as_str() {
-                    "size" => {
+                    prop @ ("size" | "bleed" | "marks" | "page-orientation") => {
                         let v: Vec<_> = decl[1..]
                             .iter()
                             .filter(|t| **t != Token::Whitespace)
@@ -253,13 +312,36 @@ pub(crate) fn parse(
                             continue;
                         };
                         let important = matches!(rest,[..,Token::Delim('!'),Token::Ident(s)] if s.eq_ignore_ascii_case("important"));
-                        if let Some(sz) = size(&rest[..rest.len() - 2 * usize::from(important)]) {
-                            if important || !rule.size_important {
-                                rule.size = Some(sz);
-                                rule.size_important = important;
+                        let tokens = &rest[..rest.len() - 2 * usize::from(important)];
+                        let parsed = match prop {
+                            "size" => size(tokens).map(|sz| {
+                                if important || !rule.size_important {
+                                    rule.size = Some(sz);
+                                    rule.size_important = important;
+                                }
+                            }),
+                            "marks" => marks(tokens).map(|m| assign(&mut rule.marks, m, important)),
+                            "bleed" => match tokens {
+                                [Token::Ident(id)] if id.eq_ignore_ascii_case("auto") => {
+                                    Some(PageBleed::Auto)
+                                }
+                                [one] => length(one).map(PageBleed::Length),
+                                _ => None,
                             }
-                        } else {
-                            d.push("invalid @page size".into());
+                            .map(|b| assign(&mut rule.bleed, b, important)),
+                            _ => match tokens {
+                                [Token::Ident(id)] => match id.to_ascii_lowercase().as_str() {
+                                    "upright" => Some(PageRotation::Upright),
+                                    "rotate-left" => Some(PageRotation::RotateLeft),
+                                    "rotate-right" => Some(PageRotation::RotateRight),
+                                    _ => None,
+                                },
+                                _ => None,
+                            }
+                            .map(|o| assign(&mut rule.orientation, o, important)),
+                        };
+                        if parsed.is_none() {
+                            d.push(format!("invalid @page {prop}"));
                         }
                     }
                     "margin" | "margin-top" | "margin-right" | "margin-bottom" | "margin-left"

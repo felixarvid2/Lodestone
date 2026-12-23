@@ -170,6 +170,20 @@ fn parse_in_parens(toks: &[Token], depth: usize, ns: &Namespaces) -> Option<(boo
         Token::Function(name) if name.eq_ignore_ascii_case("selector") => {
             supports_selector(inner, ns)
         }
+        Token::Function(name)
+            if name.eq_ignore_ascii_case("font-tech")
+                || name.eq_ignore_ascii_case("font-format") =>
+        {
+            match trim_ws(inner) {
+                [Token::Ident(word)] if name.eq_ignore_ascii_case("font-tech") => {
+                    crate::font_face::supports_tech(&word.to_ascii_lowercase())
+                }
+                [Token::Ident(word)] => {
+                    crate::font_face::supports_format(&word.to_ascii_lowercase())
+                }
+                _ => false,
+            }
+        }
         Token::Function(_) => false,
         _ => paren_value(trim_ws(inner), depth, ns),
     };

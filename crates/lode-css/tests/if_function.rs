@@ -283,3 +283,29 @@ fn if_media_branches_see_display_and_scripting_features() {
         assert_eq!(s.padding.bottom, LengthPercentage::Px(8.0));
     }
 }
+
+#[test]
+fn numeric_style_ranges_compare_compatible_units_and_order_dependencies() {
+    for (query, expected) in [
+        ("1in <= --v < 100px", 1.),
+        ("100px > --v >= 96px", 1.),
+        ("--v = 1in", 1.),
+        ("--v < 96px", 2.),
+        ("--v > 0em", 2.),
+        ("--missing > 1px", 2.),
+    ] {
+        let s = styled(
+            &format!("--result:if(style({query}):1px;else:2px);--v:96px;width:var(--result)"),
+            "",
+        );
+        assert_eq!(s.width, px(expected), "{query}");
+    }
+    assert_eq!(
+        styled(
+            "--v:1s;width:if(style((--v >= 500ms) and (--v < 2s)):3px;else:4px)",
+            ""
+        )
+        .width,
+        px(3.)
+    );
+}
