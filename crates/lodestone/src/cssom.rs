@@ -429,34 +429,19 @@ impl Snapshot<'_> {
 
     // Layout omits spaces at soft wraps. Restore those gaps before
     // translating fragment-relative offsets to UTF-16 DOM positions.
-    fn dom_runs(&self) -> Vec<crate::selection::Run<'_>> {
-        let mut runs = crate::selection::collect_runs(self.doc, self.styles, self.layout);
-        let mut offsets = std::collections::HashMap::<NodeId, (usize, usize)>::new();
-        for r in &mut runs {
-            if r.len == 0 {
-                continue;
-            }
-            let lode_dom::NodeData::Text(t) = self.doc.data(r.node) else {
-                continue;
-            };
-            let (byte, chars) = offsets.entry(r.node).or_default();
-            if !r.frag.text.starts_with(char::is_whitespace) {
-                for c in t[*byte..].chars().take_while(|c| c.is_whitespace()) {
-                    *byte += c.len_utf8();
-                    *chars += 1;
-                }
-            }
-            r.start = *chars;
-            for c in t[*byte..].chars().take(r.len) {
-                *byte += c.len_utf8();
-                *chars += 1;
-            }
-        }
-        runs
+    /// Every text run, and where the chars of those of `only` (of all without it) are in the data of
+    /// their node.
+    fn dom_runs(
+        &self,
+        only: Option<NodeId>,
+    ) -> (Vec<crate::selection::Run<'_>>, Vec<crate::selection::Map>) {
+        let runs = crate::selection::collect_runs(self.doc, self.styles, self.layout);
+        let maps = crate::selection::maps(self.doc, self.styles, &runs, only);
+        (runs, maps)
     }
     pub(crate) fn caret(&self, request: CaretQuery) -> Option<(NodeId, usize)> {
-        use crate::selection::{boundaries, nearest_boundary, nearest_run, word_range};
-        let runs = self.dom_runs();
+        use crate::selection::{boundaries, nearest_boundary, nearest_run, rendered, word_range};
+        let (runs, maps) = self.dom_runs(None);
         let text = |n| match self.doc.data(n) {
             lode_dom::NodeData::Text(t) => Some(t.as_str()),
             _ => None,
@@ -467,7 +452,7 @@ impl Snapshot<'_> {
                 r.node,
                 text(r.node)?
                     .chars()
-                    .take(r.start + at.min(r.len))
+                    .take(*maps[i].get(at.min(r.len))?)
                     .map(char::len_utf16)
                     .sum::<usize>(),
             ))
@@ -501,8 +486,11 @@ impl Snapshot<'_> {
                 units <= off
             })
             .count();
-        let i = runs.iter().position(|r| {
-            r.selectable && r.node == node && r.start <= at && at <= r.start + r.len
+        let i = runs.iter().zip(&maps).position(|(r, map)| {
+            r.selectable
+                && r.node == node
+                && map.first().is_some_and(|&d| d <= at)
+                && map.last().is_some_and(|&d| at <= d)
         })?;
         let r = &runs[i];
         let same = |j: usize| runs[j].block == r.block && runs[j].line_no == r.line_no;
@@ -523,7 +511,7 @@ impl Snapshot<'_> {
                 pos(j, if forward { runs[j].len } else { 0 })
             }
             CaretUnit::Line => {
-                let x = r.origin_x + *boundaries(r.frag).get(at - r.start)?;
+                let x = r.origin_x + *boundaries(r.frag).get(rendered(&maps[i], at))?;
                 let j = next(i).find(|&j| !same(j))?;
                 let dest = &runs[j];
                 let nearest = std::iter::once(j)
@@ -542,9 +530,9 @@ impl Snapshot<'_> {
             CaretUnit::Word | CaretUnit::Character => {
                 let mut j = i;
                 let mut ch = at;
-                if (forward && at == r.start + r.len) || (!forward && at == r.start) {
+                if at == maps[i][if forward { r.len } else { 0 }] {
                     j = next(i).next()?;
-                    ch = runs[j].start + if forward { 0 } else { runs[j].len };
+                    ch = *maps[j].get(if forward { 0 } else { runs[j].len })?;
                 }
                 let s = text(runs[j].node)?;
                 let offset = if unit == CaretUnit::Word {
@@ -571,22 +559,28 @@ impl Snapshot<'_> {
         let lode_dom::NodeData::Text(text) = self.doc.data(node) else {
             return Vec::new();
         };
-        let chars = |offset| {
+        // The chars before `offset`; an offset inside a surrogate pair counts the whole char at the
+        // end of a range and not at its start.
+        let chars = |offset, whole: bool| {
             let mut n = 0;
             text.chars()
                 .take_while(|c| {
+                    let from = n;
                     n += c.len_utf16();
-                    n <= offset
+                    if whole { from < offset } else { n <= offset }
                 })
                 .count()
         };
-        let (start, end) = (chars(start), chars(end));
-        self.dom_runs()
-            .into_iter()
-            .filter(|r| r.node == node && r.start <= end && r.start + r.len >= start)
-            .filter_map(|r| {
-                let a = start.saturating_sub(r.start).min(r.len);
-                let b = end.saturating_sub(r.start).min(r.len);
+        let (start, end) = (chars(start, false), chars(end, start != end));
+        let (runs, maps) = self.dom_runs(Some(node));
+        runs.into_iter()
+            .zip(maps)
+            .filter(|(_, map)| {
+                map.first().is_some_and(|&d| d <= end) && map.last().is_some_and(|&d| d >= start)
+            })
+            .filter_map(|(r, map)| {
+                let a = crate::selection::rendered(&map, start);
+                let b = crate::selection::rendered(&map, end);
                 if a == b && start != end {
                     return None;
                 }

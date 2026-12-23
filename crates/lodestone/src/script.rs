@@ -332,8 +332,7 @@ pub(crate) struct ScriptHost {
     pub(crate) observed_csp: Csp,
     /// Changes whenever `observed_csp` does (see `csp::InForce`).
     pub(crate) observed_version: u64,
-    scripts: usize,
-    bytes: usize,
+    gate: Rc<Gate>,
     spent: Duration,
     /// Scripting ended for this page (a runaway, the time budget, or a failed setup).
     pub(crate) disabled: bool,
@@ -352,7 +351,7 @@ impl std::fmt::Debug for ScriptHost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ScriptHost")
             .field("started", &self.el.is_some())
-            .field("scripts", &self.scripts)
+            .field("scripts", &self.gate.ran.get().0)
             .field("disabled", &self.disabled)
             .finish_non_exhaustive()
     }
@@ -458,6 +457,28 @@ pub(crate) fn classify(doc: &Document, script: NodeId) -> Kind {
     Kind::Inline(text())
 }
 
+/// What the gate of inserted scripts (see [`ScriptHost::inline_gate`]) shares with the host.
+#[derive(Default)]
+struct Gate {
+    /// How many scripts ran, and their bytes.
+    ran: Cell<(usize, usize)>,
+    /// The host's `observed_csp`, and what the gate observed since.
+    csp: RefCell<Csp>,
+    /// The gate observed something that the host has not.
+    stricter: Cell<bool>,
+}
+
+/// Counts a script of `bytes` among those that `ran`, unless the page has had all it can.
+fn count_script(ran: &Cell<(usize, usize)>, limits: &ScriptLimits, bytes: usize) -> bool {
+    let (scripts, total) = ran.get();
+    let total = total.saturating_add(bytes);
+    let fits = scripts < limits.scripts && total <= limits.script_bytes;
+    if fits {
+        ran.set((scripts + 1, total));
+    }
+    fits
+}
+
 /// Whether `id` is a classic script with a `src`, which runs when it has arrived.
 pub(crate) fn is_external_classic(doc: &Document, id: NodeId) -> bool {
     classify(doc, id) == Kind::External
@@ -525,8 +546,7 @@ impl ScriptHost {
             parsed_sources: Default::default(),
             written: None,
             parser_waits: false,
-            scripts: 0,
-            bytes: 0,
+            gate: Rc::default(),
             spent: Duration::ZERO,
             disabled: false,
             blocked_reported: false,
@@ -720,6 +740,38 @@ impl ScriptHost {
         if let Some(message) = self.loader.as_mut().and_then(Loader::take_refusal) {
             self.out.console(ConsoleLevel::Warn, message);
         }
+    }
+
+    /// Which of the classic inline scripts that script inserts run at once: those that
+    /// [`ScriptHost::prepare`] would run. It gets the others at the end of the turn, and says
+    /// what is wrong with them.
+    fn inline_gate(&self) -> lode_js::dom::InlineGate {
+        let (header, gate, limits) = (self.header_csp.clone(), self.gate.clone(), self.limits);
+        let navigation = self.navigation.as_ref().map(|n| n.model.clone());
+        Rc::new(move |doc, script| {
+            let Kind::Inline(source) = classify(doc, script) else {
+                return None;
+            };
+            let mut policy = crate::csp::csp_so_far(doc, &header);
+            policy.retain_constraints(&gate.csp.borrow());
+            if policy != *gate.csp.borrow() {
+                gate.csp.replace(policy.clone());
+                gate.stricter.set(true);
+            }
+            let nonce = doc.element(script).and_then(|el| el.attr("nonce"));
+            if doc.in_template_contents(script)
+                || !policy.trusted_types_sink_violations().is_empty()
+                || crate::script_integrity::inline_refusal(&policy, nonce, &source).is_some()
+            {
+                return None;
+            }
+            let url = match &navigation {
+                Some(model) => model.try_borrow().ok()?.url().to_string(),
+                None => String::new(),
+            };
+            count_script(&gate.ran, &limits, source.len())
+                .then_some(lode_js::dom::InlineScript { source, url })
+        })
     }
 
     /// The CSP check of an inline script, module or import map; reports the first block.
@@ -935,16 +987,12 @@ impl ScriptHost {
         url: Option<&str>,
         start: Option<ScriptStart>,
     ) {
-        if self.scripts >= self.limits.scripts
-            || self.bytes.saturating_add(source.len()) > self.limits.script_bytes
-        {
+        if !count_script(&self.gate.ran, &self.limits, source.len()) {
             if !std::mem::replace(&mut self.limit_noted, true) {
                 self.note_script_limit();
             }
             return;
         }
-        self.scripts += 1;
-        self.bytes += source.len();
         self.run(doc, source, muted, Some(id), url, start);
     }
 
@@ -1013,6 +1061,10 @@ impl ScriptHost {
     /// Keep a script that appends another script off the Rust call stack.
     /// The DOM registry and the page's normal script caps bound this loop.
     pub(crate) fn schedule_inserted(&mut self, doc: &mut Document) {
+        // What a script saw stays in force, also when its `<meta>` is gone by now.
+        if self.gate.stricter.get() {
+            self.refresh_policy(doc);
+        }
         while !self.disabled {
             let Some(el) = &self.el else { break };
             let added = el.js().take_inserted_scripts();
@@ -1036,8 +1088,11 @@ impl ScriptHost {
     fn refresh_policy(&mut self, doc: &mut Document) -> Csp {
         let mut policy = crate::csp::csp_so_far(doc, &self.header_csp);
         policy.retain_constraints(&self.observed_csp);
+        policy.retain_constraints(&self.gate.csp.borrow());
+        self.gate.stricter.set(false);
         if policy != self.observed_csp {
             self.observed_csp = policy.clone();
+            self.gate.csp.replace(policy.clone());
             self.observed_version += 1;
         }
         self.inline_ok = policy.allows_inline_handler();
@@ -1229,16 +1284,12 @@ impl ScriptHost {
             .filter(|(k, _, _)| !el.js().has_module_source(k))
             .map(|(_, _, s)| s.len())
             .sum();
-        if self.scripts >= self.limits.scripts
-            || self.bytes.saturating_add(new) > self.limits.script_bytes
-        {
+        if !count_script(&self.gate.ran, &self.limits, new) {
             if !std::mem::replace(&mut self.limit_noted, true) {
                 self.note_script_limit();
             }
             return false;
         }
-        self.scripts += 1;
-        self.bytes += new;
         for (key, url, source) in sources {
             el.js_mut().add_module_source_at(&key, &url, &source);
         }
@@ -1456,6 +1507,7 @@ impl ScriptHost {
                     .set_module_resolver(document.as_str(), modules.resolver());
                 el.enable_imports(modules.import_host());
             }
+            el.js_mut().set_inline_gate(self.inline_gate());
             // The document's first script makes the context.
             if self.parser_waits {
                 el.js_mut().open_insertion_point();

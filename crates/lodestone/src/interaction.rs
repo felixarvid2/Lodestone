@@ -18,9 +18,16 @@ fn text(doc: &Document, n: NodeId) -> Option<&str> {
         None
     }
 }
-pub(crate) fn edit_selection(doc: &Document) -> Option<Selection> {
+pub(crate) fn edit_selection(
+    doc: &Document,
+    styles: &lode_css::StyledDocument,
+    tree: &lode_layout::LayoutTree,
+) -> Option<Selection> {
     let [a, b] = doc.edit_range()?;
+    text(doc, a.0).and(text(doc, b.0))?;
+    let runs = selection::collect_runs(doc, styles, tree);
     let pos = |(node, offset)| {
+        let maps = selection::maps(doc, styles, &runs, Some(node));
         let mut total = 0;
         let offset = text(doc, node)?
             .chars()
@@ -29,7 +36,7 @@ pub(crate) fn edit_selection(doc: &Document) -> Option<Selection> {
                 total <= offset
             })
             .count();
-        Some(TextPos { node, offset })
+        selection::to_rendered(&runs, &maps, node, offset).or(Some(TextPos { node, offset }))
     };
     Some(Selection {
         anchor: pos(a)?,
@@ -48,7 +55,7 @@ pub(crate) fn edit_caret(
     }
     let style = styles.get(host)?;
     let color = style.caret_color.unwrap_or(style.color);
-    if let Some(sel) = edit_selection(doc) {
+    if let Some(sel) = edit_selection(doc, styles, tree) {
         let p = sel.focus;
         for r in selection::collect_runs(doc, styles, tree) {
             if r.node == p.node && (r.start..=r.start + r.len).contains(&p.offset) && r.selectable {
@@ -132,11 +139,13 @@ impl View {
             .filter(|s| p.document.edit_host(s.focus.node) == Some(host));
         let (node, at) = hit
             .and_then(|s| {
+                let runs = selection::collect_runs(&p.document, &p.styles, &p.layout);
+                let maps = selection::maps(&p.document, &p.styles, &runs, Some(s.focus.node));
                 Some((
                     s.focus.node,
                     text(&p.document, s.focus.node)?
                         .chars()
-                        .take(s.focus.offset)
+                        .take(selection::to_dom(&runs, &maps, s.focus)?)
                         .map(char::len_utf16)
                         .sum::<usize>(),
                 ))

@@ -136,7 +136,7 @@ fn xml_is_inert_and_preserves_qualified_names() {
  const z=d.implementation.createDocument("urn:x","p:Root");
  z.documentElement.append(z.createElement("MyTag"));
  ok(s.serializeToString(z)==='<p:Root xmlns:p="urn:x"><MyTag></MyTag></p:Root>',s.serializeToString(z));
- ok(s.serializeToString(m)==='<main><p id="a">one</p><p id="b">two</p></main>',"HTML");
+ ok(s.serializeToString(m)==='<main xmlns="http://www.w3.org/1999/xhtml"><p id="a">one</p><p id="b">two</p></main>',"HTML");
  "###,
     );
 }
@@ -436,5 +436,50 @@ for(let i=0;i<256;i++)root.appendChild(child.cloneNode(false));
 throws("QuotaExceededError",()=>new XMLSerializer().serializeToString(root));
 ok(root.childNodes.length===256,"intact");
 "###,
+    );
+}
+
+#[test]
+fn elements_of_the_known_namespaces_are_real_elements() {
+    check(
+        r###"
+ const H="http://www.w3.org/1999/xhtml",S="http://www.w3.org/2000/svg",show=e=>[e.constructor.name,e.nodeName,e.namespaceURI,e.outerHTML].join(" ");
+ const is=(e,want)=>ok(show(e)===want,show(e));
+ const i=d.createElementNS(H,"input",{placeholder:1});i.placeholder="x";i.setAttribute("autoCorrect","off");
+ is(i,`HTMLInputElement INPUT ${H} <input placeholder="x" autocorrect="off">`);
+ let made=0;customElements.define("ns-a",class extends HTMLElement{constructor(){super();made++}});
+ is(d.createElementNS(H,"ns-a"),`${customElements.get("ns-a").name} NS-A ${H} <ns-a></ns-a>`);ok(made===1,"custom");
+ ok(d.createElementNS(H,"template").content instanceof DocumentFragment,"template");
+ const p=(t,m)=>new DOMParser().parseFromString(t,m).documentElement;
+ const svg=p(`<svg xmlns="${S}" viewBox="0 0 1 1"><rect/></svg>`,"image/svg+xml");
+ is(svg,`SVGSVGElement svg ${S} <svg xmlns="${S}" viewBox="0 0 1 1"><rect></rect></svg>`);
+ m.append(svg);is(svg.firstChild,`SVGRectElement rect ${S} <rect></rect>`);svg.remove();
+ const x=p(`<div xmlns="${H}"><input/><Odd/></div>`,"text/xml");
+ is(x,`HTMLDivElement div ${H} <div xmlns="${H}"><input /><Odd></Odd></div>`);
+ is(d.importNode(x,true),`HTMLDivElement DIV ${H} <div xmlns="${H}"><input><Odd></Odd></div>`);
+ const c=d.implementation.createDocument(H,"html");
+ ok(c.contentType==="application/xhtml+xml"&&c.createElement("p").namespaceURI===H,"xhtml document");
+ is(c.documentElement,`HTMLHtmlElement html ${H} <html xmlns="${H}"></html>`);
+ "###,
+    );
+}
+
+#[test]
+fn known_and_custom_namespaces_survive_a_round_trip_together() {
+    check(
+        r###"
+ const S="http://www.w3.org/2000/svg",H="http://www.w3.org/1999/xhtml",M="http://www.w3.org/1998/Math/MathML";
+ const parse=t=>new DOMParser().parseFromString(t,"application/xml").documentElement;
+ const x=parse(`<div xmlns="${H}" xmlns:q="urn:q"><svg xmlns="${S}"><rect q:n="1"/></svg><math xmlns="${M}"><q:x/></math></div>`);
+ const written=x=>new XMLSerializer().serializeToString(x);
+ const copy=d.importNode(x,true);m.append(copy);
+ const rect=copy.firstChild.firstChild;
+ ok(rect instanceof SVGRectElement&&rect.getAttributeNS("urn:q","n")==="1","import");
+ ok(written(rect)===`<rect xmlns="${S}" xmlns:q="urn:q" q:n="1"></rect>`,"attached svg");
+ const y=parse(written(copy));
+ ok(y.namespaceURI===H&&y.firstChild.namespaceURI===S&&y.lastChild.namespaceURI===M,"native");
+ ok(y.lastChild.firstChild.namespaceURI==="urn:q"&&y.firstChild.firstChild.getAttributeNS("urn:q","n")==="1","custom");
+ ok(written(a)===`<p xmlns="${H}" id="a">one</p>`,"attached html");
+ "###,
     );
 }

@@ -1277,7 +1277,10 @@ Selector matching shares the cascade matcher and its work budgets. `:scope` stay
 bound to the starting element throughout `closest`.
 
 `append`, `prepend`, `before`, `after`, `replaceWith` and `replaceChildren` accept nodes
-and strings. The tree is checked before moves. Inserting a `DocumentFragment` moves
+and strings. After argument conversion, a detached sibling operation returns without
+adopting any inputs. Mixed-document batches check cycles, document order, depth,
+node count and transfer sizes before moving foreign children. Repeated nodes occupy
+their last position in the batch. Inserting a `DocumentFragment` moves
 its children and empties the fragment. `template.content` is a separate tree for
 traversal, selectors, text and observation. `cloneNode` copies structure and attributes
 without event listeners. Document clones are inert. `normalize` merges adjacent text

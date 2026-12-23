@@ -3441,3 +3441,104 @@ fn template_contents_share_an_inert_owner_and_change_owner_on_insertion() {
     "###,
     );
 }
+
+#[test]
+fn foreign_batches_reject_bad_document_order_before_adopting_anything() {
+    check(
+        r###"
+        const source=d.implementation.createHTMLDocument(),target=d.implementation.createHTMLDocument();
+        const root=source.documentElement,dt=source.doctype,comment=source.createComment("stay");
+        source.insertBefore(comment,root);
+        const observer=new MutationObserver(()=>{});
+        observer.observe(source,{childList:true});
+        observer.observe(target,{childList:true});
+        for(const attempt of [
+            ()=>target.append(comment,root),
+            ()=>target.prepend(dt,comment),
+            ()=>target.doctype.before(comment,root),
+            ()=>target.documentElement.after(comment,dt),
+            ()=>target.doctype.replaceWith(comment,root),
+            ()=>target.replaceChildren(root,comment,dt),
+            ()=>target.replaceChildren(dt,comment,root),
+            ()=>source.replaceChildren(dt,root),
+            ()=>target.replaceChildren(comment,"text")
+        ]){
+            throws("HierarchyRequestError",attempt);
+            ok(source.documentElement===root&&source.doctype===dt&&comment.parentNode===source,"source");
+            ok(root.ownerDocument===source&&dt.ownerDocument===source&&comment.ownerDocument===source,"owner");
+            ok(observer.takeRecords().length===0,"records");
+        }
+        target.replaceChildren(root,comment,root);
+        ok(source.firstChild===dt&&target.documentElement===root&&comment.nextSibling===root,"last occurrence");
+        target.prepend(dt);
+        ok(!source.firstChild&&target.doctype===dt&&dt.nextSibling===comment,"single doctype");
+        ok(root.ownerDocument===target&&comment.ownerDocument===target&&dt.ownerDocument===target,"moved");
+    "###,
+    );
+}
+
+#[test]
+fn foreign_batches_preflight_fragment_children_local_cycles_and_unparented_receivers() {
+    check(
+        r###"
+        const src=d.implementation.createHTMLDocument(),frag=src.createDocumentFragment();
+        const one=src.createElement("i"),two=src.createElement("b"),loose=d.createElement("em");
+        frag.append(one,two);
+        const observer=new MutationObserver(()=>{});
+        observer.observe(frag,{childList:true});
+        throws("HierarchyRequestError",()=>d.replaceChildren(frag));
+        throws("HierarchyRequestError",()=>a.append(one,m));
+        throws("HierarchyRequestError",()=>m.prepend(two,src));
+        throws("HierarchyRequestError",()=>m.replaceChildren(frag,src.doctype));
+        ok(frag.firstChild===one&&frag.lastChild===two&&frag.childNodes.length===2,"fragment unchanged");
+        let strings=0;
+        for(const method of ["before","after","replaceWith"])
+            loose[method](frag,{toString(){++strings;return "x"}});
+        ok(strings===3&&one.ownerDocument===src&&two.parentNode===frag,"detached");
+        ok(observer.takeRecords().length===0,"no speculative mutation");
+        a.replaceWith(frag,one,frag);
+        ok(one.ownerDocument===d&&two.ownerDocument===d&&!frag.firstChild&&frag.ownerDocument===src,"ownership");
+        ok(m.firstChild===two&&two.nextSibling===one&&one.nextSibling===b,"last argument wins");
+    "###,
+    );
+}
+
+#[test]
+fn foreign_batches_use_the_final_parent_after_conversion_and_distinguish_arenas() {
+    check(
+        r###"
+        const left=d.implementation.createHTMLDocument(),right=d.implementation.createHTMLDocument();
+        const x=left.createElement("em"),y=right.createElement("i");
+        left.body.append(x);right.body.append(y);
+        const marker={toString(){a.remove();return "text"}};
+        a.before(x,marker,y);
+        ok(!a.parentNode&&x.parentNode===left.body&&y.parentNode===right.body,"became detached");
+        const other=d.implementation.createDocument(null,"");
+        throws("HierarchyRequestError",()=>other.append(x,y));
+        ok(x.ownerDocument===left&&y.ownerDocument===right&&!other.firstChild,"distinct IDs");
+        m.append(x,y,x);
+        ok(x.ownerDocument===d&&y.ownerDocument===d&&m.lastChild===x&&x.previousSibling===y,"success");
+    "###,
+    );
+}
+
+#[test]
+fn foreign_batches_check_depth_before_draining_a_fragment() {
+    check(
+        r###"
+        const src=d.implementation.createHTMLDocument(),frag=src.createDocumentFragment();
+        const head=src.createComment("ok"),inner=src.createElement("i");
+        inner.append("too deep");
+        frag.append(head,inner);
+        const outer=d.createElement("div");
+        outer.innerHTML="<div>".repeat(511);
+        let at=outer;
+        for(let i=0;i<511;i++)at=at.firstChild;
+        throws("HierarchyRequestError",()=>at.append(frag));
+        ok(!at.firstChild&&frag.firstChild===head&&frag.lastChild===inner,"no partial detach");
+        ok(head.ownerDocument===src&&inner.ownerDocument===src,"ownership");
+        at.parentElement.append(frag);
+        ok(at.nextSibling===head&&head.nextSibling===inner&&inner.firstChild.ownerDocument===d,"exact limit");
+    "###,
+    );
+}

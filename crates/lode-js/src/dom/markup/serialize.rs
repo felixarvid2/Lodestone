@@ -116,16 +116,8 @@ fn first(doc: &Document, id: NodeId) -> Option<NodeId> {
 }
 
 /// Keep only the next sibling and pending end tags on the stack, even for
-/// documents built by the host with many siblings or very deep trees.
-pub(super) fn serialize(
-    doc: &Document,
-    id: NodeId,
-    outer: bool,
-    scripting: bool,
-) -> Result<String, fmt::Error> {
-    write_tree(doc, id, outer, scripting, false, &|_| false)
-}
-
+/// documents built by the host with many siblings or very deep trees. With `xml` the text is XML:
+/// namespaces are declared and empty elements closed. The shadow roots `shadow` accepts are written.
 pub(super) fn write_tree(
     doc: &Document,
     id: NodeId,

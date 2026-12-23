@@ -126,3 +126,49 @@ fn the_policy_for_images_covers_the_file() {
     assert_eq!(px(&v.render(), 10, 10), WHITE);
     assert!(fetcher.calls().is_empty());
 }
+
+/// Red, green over blue, orange: 4 by 2 px.
+const FOUR: &str = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAYAAAB/qH1jAAAAGklEQVR4nGP4z8DwH4QZGqAYyv//fykDGAMA+bYQPbjgOZoAAAAASUVORK5CYII=";
+
+#[test]
+fn an_image_element_shows_what_an_img_can() {
+    let four = lode_net::data_url::forgiving_base64_decode(FOUR.as_bytes(), 1 << 16).unwrap();
+    let fetcher = Arc::new(MockFetcher::new());
+    let png = [("Content-Type", "image/png")];
+    fetcher.respond("https://b.test/four.png", 200, &png, &four);
+    serve(&fetcher, "https://a.test/s.svg");
+    let data = format!(r#"<image href="data:image/png;base64,{FOUR}" width=20 height=20 />"#);
+    let icons = [
+        r#"<image href="https://b.test/four.png" width=20 height=20 />"#,
+        &data,
+        r#"<image xlink:href="https://b.test/four.png" width=20 height=20 preserveAspectRatio=none />"#,
+        r#"<image href="/s.svg" width=20 height=20 />"#,
+        r#"<image href="/missing.png" width=20 height=20 />"#,
+        r##"<image href="#here" width=20 height=20 />"##,
+    ];
+    let mut v = load(&fetcher, "", &icons);
+    let f = v.render();
+    let top: Vec<_> = (0..6).map(|i| px(&f, i * 20 + 3, 7)).collect();
+    // The file has no size of its own, so it gets that of the element.
+    assert_eq!(top[..2], [RED, RED]);
+    assert_eq!(top[3..], [PURPLE, WHITE, WHITE]);
+    let above: Vec<_> = (0..4).map(|i| px(&f, i * 20 + 3, 2)).collect();
+    assert_eq!(above, [WHITE, WHITE, RED, PURPLE]);
+    let mut asked: Vec<_> = fetcher.calls().iter().map(|c| c.url.to_string()).collect();
+    asked.sort();
+    asked.dedup();
+    assert_eq!(
+        asked.len(),
+        fetcher.calls().len(),
+        "one file is loaded once"
+    );
+    assert_eq!(asked.len(), 3);
+
+    let csp = "<meta http-equiv=Content-Security-Policy content=\"img-src https://a.test\">";
+    let fetcher = Arc::new(MockFetcher::new());
+    fetcher.respond("https://b.test/four.png", 200, &png, &four);
+    let mut v = load(&fetcher, csp, &icons[..2]);
+    let f = v.render();
+    assert_eq!([px(&f, 3, 7), px(&f, 23, 7)], [WHITE, WHITE]);
+    assert!(fetcher.calls().is_empty(), "the policy holds for both");
+}

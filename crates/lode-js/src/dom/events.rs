@@ -289,7 +289,7 @@ impl EventsShared {
     }
 
     /// Replaces the script location in effect and returns the previous one.
-    fn swap_location(&self, new: Option<ScriptLocation>) -> Option<ScriptLocation> {
+    pub(super) fn swap_location(&self, new: Option<ScriptLocation>) -> Option<ScriptLocation> {
         match &self.location {
             Some(c) => c
                 .try_borrow_mut()
@@ -906,7 +906,7 @@ pub(super) fn standalone(shared: &Shared, proto: JsObject) -> JsObject {
 /// returned array holds `dispatchEvent` and the entry the host runs. `callBind` is the original
 /// `Function.prototype.bind` applied with `call`, captured here so that page script cannot
 /// replace it.
-const DRIVER: &str = r"(function (begin, step, end, report, reported, takeHost, settle) {
+const DRIVER: &str = r"(function (begin, step, end, report, reported, takeHost, settle, evaluate) {
   var callBind = Function.prototype.call.bind(Function.prototype.bind);
   function run(target, event) {
     begin(target, event);
@@ -951,6 +951,17 @@ const DRIVER: &str = r"(function (begin, step, end, report, reported, takeHost, 
         try { ok=run(p[0],p[1]); } finally { reported(ok); }
     }
   }});
+  // A script that script inserted. Its exception is reported, and the insertion goes on.
+  function inserted() {
+    try { evaluate(); } catch (e) {
+      var p = report(e);
+      if (p !== undefined) {
+        var ok = true;
+        try { ok = run(p[0], p[1]); } catch (_) {}
+        reported(ok);
+      }
+    }
+  }
   return [
     function dispatchEvent(event) { return run(this, event); },
     function () {
@@ -961,7 +972,8 @@ const DRIVER: &str = r"(function (begin, step, end, report, reported, takeHost, 
             return __lodeLayerDefault(p[0],p[1]);
         }
         return false;
-    }
+    },
+    inserted
   ];
 })";
 
@@ -992,6 +1004,7 @@ fn build_driver(ctx: &mut Context) -> JsResult<(JsObject, JsObject)> {
         native_fn(ctx, native_reported),
         native_fn(ctx, native_take_host),
         native_fn(ctx, native_settle),
+        native_fn(ctx, super::scripts::evaluate),
     ];
     let pair = maker.call(&JsValue::undefined(), &args, ctx)?;
     let pair = pair
@@ -1002,6 +1015,8 @@ fn build_driver(ctx: &mut Context) -> JsResult<(JsObject, JsObject)> {
             .as_object()
             .ok_or_else(|| JsNativeError::typ().with_message("event driver").into())
     };
+    let inserted = get(2, ctx)?;
+    ctx.insert_data(super::scripts::Runner(inserted));
     Ok((get(0, ctx)?, get(1, ctx)?))
 }
 

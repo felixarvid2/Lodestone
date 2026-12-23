@@ -8,8 +8,8 @@
 //! docs), so that the layer's edge does not blend into what is beneath it; the tile's place and
 //! the distance between tiles stay as laid out, so the number of tiles does not change.
 //! - `repeat` and `round` (the tiles touch) are one `SpreadMode::Repeat` pattern over the whole
-//!   area, so the number of tiles does not matter; a scaled image whose tiles all start on device
-//!   pixels (and that has at most 64 per axis) is painted tile by tile instead, so that
+//!   area, so the number of tiles does not matter; an image that is scaled or between device
+//!   pixels (and that has at most 64 tiles per axis) is painted tile by tile instead, so that
 //!   filtering does not blend the opposite edge of the image into the tile's edge pixels; an axis with `no-repeat` limits the painted
 //!   region to that one tile on that axis (so, with a fractional tile edge, bilinear filtering
 //!   blends a half pixel of the opposite edge there: a known, tiny deviation).
@@ -73,31 +73,33 @@ pub(crate) fn draw(
     // A scaled, repeating image sampled as one `Repeat` pattern blends the opposite edge into the
     // first and last pixels of every tile (bilinear filtering wraps around); painted tile by tile
     // with padded edges it does not. The tiles are separate fills, so this is only done when
-    // their edges fall on device pixels (no seams) and there are few enough of them.
+    // their edges fall on device pixels, by themselves or snapped (no seams), and there are few
+    // enough of them.
     let on_pixel = |v: f32, k: f32| ((v * k) - (v * k).round()).abs() < 1e-3;
     let (kx, ky) = (ts.sx.abs(), ts.sy.abs());
     let scaled = (tile.width - image.width() as f32).abs() > 1e-3
         || (tile.height - image.height() as f32).abs() > 1e-3;
-    let by_tile = scaled
+    let exact = [
+        tile.x,
+        tile.y,
+        tile.width,
+        tile.height,
+        tiling.step_x,
+        tiling.step_y,
+    ]
+    .iter()
+    .zip([kx, ky, kx, ky, kx, ky])
+    .all(|(&v, k)| on_pixel(v, k));
+    let by_tile = (scaled || !exact)
         && (tiling.repeat_x || tiling.repeat_y)
         && ts.kx == 0.0
         && ts.ky == 0.0
-        && [
-            tile.x,
-            tile.y,
-            tile.width,
-            tile.height,
-            tiling.step_x,
-            tiling.step_y,
-        ]
-        .iter()
-        .zip([kx, ky, kx, ky, kx, ky])
-        .all(|(&v, k)| on_pixel(v, k))
+        && (exact || (tile_snap.is_some() && tile.width * kx >= 2.0 && tile.height * ky >= 2.0))
         && (!tiling.repeat_x || (rect.width / tiling.step_x).ceil() + 1.0 <= 64.0)
         && (!tiling.repeat_y || (rect.height / tiling.step_y).ceil() + 1.0 <= 64.0);
     // Values that are on device pixels up to float noise are made exact: the sampled colours
     // then do not depend on the noise.
-    let snap = |v: f32, k: f32| if by_tile { (v * k).round() / k } else { v };
+    let snap = |v: f32, k: f32| if exact { (v * k).round() / k } else { v };
     let tile = Rect {
         x: snap(tile.x, kx),
         y: snap(tile.y, ky),
@@ -135,26 +137,29 @@ pub(crate) fn draw(
     // snapped by the caller) bounds it: the layer's edge does not blend into what is beneath it.
     let edges = |(x0, y0, x1, y1): (f32, f32, f32, f32)| match tile_snap {
         Some(snap) => {
-            // A tile narrower than half a device pixel grows to one: it is kept inside the
-            // painting area.
-            let a = snap.rect(Rect {
+            let part = Rect {
                 x: x0,
                 y: y0,
                 width: x1 - x0,
                 height: y1 - y0,
-            });
-            (
+            };
+            // A tile narrower than half a device pixel grows to one: it is kept inside the
+            // painting area.
+            let a = snap.tile_part(part, tile)?;
+            Some((
                 a.x.max(rect.x),
                 a.y.max(rect.y),
                 (a.x + a.width).min(rect.x + rect.width),
                 (a.y + a.height).min(rect.y + rect.height),
-            )
+            ))
         }
-        None => (x0, y0, x1, y1),
+        None => Some((x0, y0, x1, y1)),
     };
     let fill =
         |pm: &mut Pixmap, region: (f32, f32, f32, f32), spread: SpreadMode, at: Transform| {
-            let (x0, y0, x1, y1) = edges(region);
+            let Some((x0, y0, x1, y1)) = edges(region) else {
+                return;
+            };
             let Some(area) = tiny_skia::Rect::from_ltrb(x0, y0, x1, y1) else {
                 return;
             };

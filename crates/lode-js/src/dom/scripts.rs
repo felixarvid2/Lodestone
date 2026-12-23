@@ -1,10 +1,12 @@
 //! Only explicit createElement calls in the active document and
 //! Range.createContextualFragment produce fresh scripts or module preload links. Other parsed fragments and inert documents never enter this registry.
-//! The host takes newly connected elements at the end of a script turn.
+//! A classic script with its text in it runs as part of the operation that inserts it, if the
+//! host lets it (see [`InlineGate`]). The host takes the other newly connected elements at the
+//! end of a script turn.
 
 use std::rc::Rc;
 
-use boa_engine::{JsResult, JsString, JsValue};
+use boa_engine::{Context, JsObject, JsResult, JsString, JsValue, Script, Source};
 use lode_dom::{Document, NodeData, NodeId};
 
 use super::{
@@ -13,6 +15,25 @@ use super::{
 };
 
 const MAX_CREATED: usize = 1000;
+/// Most scripts that run inside one another, each inserted by the one around it. The host runs a
+/// deeper one at the end of the turn.
+const MAX_NESTED: usize = 8;
+
+/// What a script that was inserted runs as.
+#[derive(Debug)]
+pub struct InlineScript {
+    pub source: String,
+    /// The URL that its errors are reported with: the document's.
+    pub url: String,
+}
+
+/// Says whether the classic inline script that script just inserted may run at once. With `None`
+/// nothing happens to it now: the host gets it with [`crate::JsContext::take_inserted_scripts`]
+/// and refuses it, or loads it, there.
+pub type InlineGate = Rc<dyn Fn(&Document, NodeId) -> Option<InlineScript>>;
+
+/// The function of the event driver that runs the script in `Created::next`.
+pub(super) struct Runner(pub(super) JsObject);
 
 #[derive(Default)]
 pub(super) struct Created {
@@ -23,6 +44,110 @@ pub(super) struct Created {
     queued: Vec<(NodeId, bool)>,
     count: usize,
     links: usize,
+    gate: Option<(InlineGate, crate::Limits)>,
+    next: Option<String>,
+    nested: usize,
+}
+
+/// Runs the scripts that the operation before inserted, in order, until it is done with all.
+pub(super) fn run_inserted(ctx: &mut Context) -> JsResult<()> {
+    let Ok(shared) = super::events::shared_of(ctx) else {
+        return Ok(());
+    };
+    let (gate, limits, queued) = {
+        let Ok(mut created) = shared.scripts.try_borrow_mut() else {
+            return Ok(());
+        };
+        if created.queued.is_empty() || created.nested >= MAX_NESTED {
+            return Ok(());
+        }
+        let Some((gate, limits)) = created.gate.clone() else {
+            return Ok(());
+        };
+        (gate, limits, std::mem::take(&mut created.queued))
+    };
+    let mut later = Vec::new();
+    let mut result = Ok(());
+    for (id, forced) in queued {
+        let trusted = trusted::required(ctx);
+        let script = {
+            let doc = shared.doc()?;
+            if doc.get(id).is_none() {
+                continue;
+            }
+            let script = doc.is_element(id, "script");
+            // A script before it can have taken this one out again: it runs once it is back.
+            if script && !doc.ancestors(id).any(|p| p == doc.root()) {
+                shared.scripts.borrow_mut().fresh.insert(id);
+                continue;
+            }
+            // Or have changed the policy.
+            match script && result.is_ok() && !trusted {
+                true => gate(&doc, id),
+                false => None,
+            }
+        };
+        match script {
+            Some(s) => result = run(&shared, &limits, id, s, ctx),
+            None => later.push((id, forced)),
+        }
+    }
+    let mut created = shared.scripts.borrow_mut();
+    later.append(&mut created.queued);
+    created.queued = later;
+    result
+}
+
+fn run(
+    shared: &Rc<Shared>,
+    limits: &crate::Limits,
+    id: NodeId,
+    script: InlineScript,
+    ctx: &mut Context,
+) -> JsResult<()> {
+    let Some(runner) = ctx.get_data::<Runner>().map(|r| r.0.clone()) else {
+        return Ok(());
+    };
+    let location = crate::event_loop::ScriptLocation {
+        filename: script.url.into(),
+        muted: false,
+    };
+    let outer = shared.events.swap_location(Some(location));
+    let too_much = script.source.len() > limits.max_source_bytes
+        || !crate::nests_within(&script.source, limits, false);
+    let current = {
+        let mut created = shared.scripts.borrow_mut();
+        created.nested += 1;
+        created.next = (!too_much).then_some(script.source);
+        created.current.replace(id)
+    };
+    let result = runner.call(&JsValue::undefined(), &[], ctx);
+    {
+        let mut created = shared.scripts.borrow_mut();
+        created.nested -= 1;
+        created.next = None;
+        created.current = current;
+    }
+    shared.events.swap_location(outer);
+    result.map(drop)
+}
+
+/// `evaluate()` in the event driver: the script in `Created::next`, under the limits of the
+/// script that runs.
+pub(super) fn evaluate(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let shared = super::events::shared_of(ctx)?;
+    let next = shared.scripts.borrow_mut().next.take();
+    let Some(source) = next else {
+        return Err(super::type_error("the inserted script is too large"));
+    };
+    let path = crate::origin::script_path(ctx);
+    let source = Source::from_bytes(source.as_bytes());
+    let script = match &path {
+        Some(p) => Script::parse(source.with_path(p), None, ctx),
+        None => Script::parse(source, None, ctx),
+    }?;
+    script.evaluate(ctx)?;
+    Ok(JsValue::undefined())
 }
 
 impl Created {
@@ -36,6 +161,13 @@ impl Created {
             self.fresh.insert(id);
             self.forced.insert(id);
             self.count += 1;
+        }
+    }
+
+    /// `copy` is a copy of `of`: it runs when inserted if `of` did not run yet and can.
+    pub(super) fn copied(&mut self, doc: &Document, of: NodeId, copy: NodeId) {
+        if self.fresh.contains(&of) {
+            self.created(copy, doc.is_element(copy, "link"));
         }
     }
 
@@ -92,6 +224,14 @@ impl crate::JsContext {
     pub(crate) fn set_current_script(&self, script: Option<NodeId>) {
         if let Some(s) = &self.dom {
             s.scripts.borrow_mut().current = script;
+        }
+    }
+
+    /// Lets classic inline scripts that script inserts run at once, those that `gate` gives.
+    pub fn set_inline_gate(&mut self, gate: InlineGate) {
+        let limits = self.limits;
+        if let Some(s) = &self.dom {
+            s.scripts.borrow_mut().gate = Some((gate, limits));
         }
     }
 

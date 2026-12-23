@@ -87,14 +87,7 @@ impl<'a> Scope<'a> {
                 self.bind(key, &a.value);
             }
         }
-        // Keep the existing HTML fragment convention for an attached root.
-        let html_fragment = e.namespace == Namespace::Html
-            && mark == 0
-            && doc
-                .node(id)
-                .parent()
-                .is_some_and(|p| doc.is_html_element(p));
-        if !html_fragment && self.uri(prefix) != ns {
+        if self.uri(prefix) != ns {
             self.declare(out, prefix, ns)?;
         } else {
             // Reserve even an inherited prefix against conflicting attributes.

@@ -24,29 +24,30 @@ fn allocate(d: &mut Document, data: NodeData, namespace: Option<&str>) -> NodeId
     }
 }
 
-fn bytes(data: &NodeData) -> usize {
-    match data {
-        NodeData::Element(e) => {
-            e.name.len()
-                + e.attrs
-                    .iter()
-                    .map(|a| {
-                        a.name.len()
-                            + a.value.len()
-                            + a.prefix.as_deref().map_or(0, str::len)
-                            + a.namespace.as_deref().map_or(0, str::len)
-                    })
-                    .sum::<usize>()
+pub(super) fn bytes(doc: &Document, n: NodeId) -> usize {
+    doc.xml_namespace(n).map_or(0, str::len)
+        + match doc.data(n) {
+            NodeData::Element(e) => {
+                e.name.len()
+                    + e.attrs
+                        .iter()
+                        .map(|a| {
+                            a.name.len()
+                                + a.value.len()
+                                + a.prefix.as_deref().map_or(0, str::len)
+                                + a.namespace.as_deref().map_or(0, str::len)
+                        })
+                        .sum::<usize>()
+            }
+            NodeData::Text(s) | NodeData::Comment(s) => s.len(),
+            NodeData::Doctype {
+                name,
+                public_id,
+                system_id,
+            } => name.len() + public_id.len() + system_id.len(),
+            NodeData::ProcessingInstruction { target, data } => target.len() + data.len(),
+            _ => 0,
         }
-        NodeData::Text(s) | NodeData::Comment(s) => s.len(),
-        NodeData::Doctype {
-            name,
-            public_id,
-            system_id,
-        } => name.len() + public_id.len() + system_id.len(),
-        NodeData::ProcessingInstruction { target, data } => target.len() + data.len(),
-        _ => 0,
-    }
 }
 
 /// The children a copy of `n` gets: a shadow root when it is clonable (an adopted host keeps its
@@ -82,7 +83,7 @@ pub(super) fn clone_node(this: &JsValue, args: &[JsValue], ctx: &mut Context) ->
     let mut i = 0;
     while i < nodes.len() {
         let (n, _, depth) = nodes[i];
-        total += bytes(doc.data(n)) + doc.xml_namespace(n).map_or(0, str::len);
+        total += bytes(&doc, n);
         if nodes.len() > capacity || total > MAX_TEXT_BYTES {
             return Err(shared.exc("QuotaExceededError", "the copy is too large"));
         }
@@ -100,17 +101,22 @@ pub(super) fn clone_node(this: &JsValue, args: &[JsValue], ctx: &mut Context) ->
         copy.set_quirks_mode(doc.quirks_mode());
     }
     let mut ids = Vec::with_capacity(nodes.len());
+    let mut scripts = shared.scripts.borrow_mut();
     for (n, parent, _) in nodes {
         let data = doc.data(n).clone();
         let namespace = doc.xml_namespace(n).map(str::to_owned);
+        let own = other.is_none();
         let dest = other.as_mut().unwrap_or(&mut doc);
         let copy = allocate(dest, data, namespace.as_deref());
+        if own {
+            scripts.copied(dest, n, copy);
+        }
         if let Some(p) = parent {
             dest.graft(ids[p], copy);
         }
         ids.push(copy);
     }
-    drop(doc);
+    drop((doc, scripts));
     if let Some(d) = other {
         return crate::dom::markup::create_document(ctx, d, shared.xml.get());
     }
@@ -278,7 +284,7 @@ pub(super) fn transfer(
     let mut total = 0;
     while i < nodes.len() {
         let (n, _, depth) = nodes[i];
-        total += bytes(from.data(n)) + from.xml_namespace(n).map_or(0, str::len);
+        total += bytes(&from, n);
         if nodes.len() > capacity || total > MAX_TEXT_BYTES {
             return Err(dest.exc("QuotaExceededError", "The transferred subtree is too large"));
         }
