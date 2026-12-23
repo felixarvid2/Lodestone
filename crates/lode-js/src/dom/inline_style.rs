@@ -1,89 +1,375 @@
 //! Inline declarations use the DOM attribute as their only source of truth.
 //! A write takes the normal mutation path including CSP and restyling.
-use super::{MAX_ATTR_VALUE_BYTES, illegal, node, observer, read, this_element, type_error};
-use boa_engine::{Context, JsResult, JsString, JsValue, Script, Source, object::builtins::JsArray};
+use super::{
+    MAX_ATTR_VALUE_BYTES, Native, Shared, illegal, node, observer, part, this_element,
+    this_wrapper, type_error,
+};
+use boa_engine::{
+    Context, JsData, JsError, JsObject, JsResult, JsString, JsValue, JsVariant, Script, Source,
+    js_string,
+    object::{FunctionObjectBuilder, builtins::JsArray},
+    property::PropertyKey,
+    traps::{Answer, HostTraps, Target},
+};
+use boa_gc::{Finalize, Trace};
 use lode_css::InlineStyle;
+use lode_dom::NodeId;
+use std::borrow::Cow;
+use std::cell::{OnceCell, RefCell};
+use std::rc::Rc;
 
+/// What `element.style` stands for: the target of its proxy.
+#[derive(Trace, Finalize, JsData)]
+struct Declarations {
+    /// The element's wrapper.
+    owner: JsValue,
+    /// The declarations of the attribute's text when last asked.
+    #[unsafe_ignore_trace]
+    parsed: RefCell<Option<Parsed>>,
+}
+
+struct Parsed {
+    text: String,
+    style: InlineStyle,
+}
+
+fn limit(s: &Shared) -> JsError {
+    s.exc("QuotaExceededError", "inline style exceeds its limit")
+}
+
+impl Declarations {
+    /// Runs `f` with the current declarations.
+    fn with<R>(&self, f: impl FnOnce(&mut Parsed) -> R) -> JsResult<(R, NodeId, Rc<Shared>)> {
+        let (id, s) = this_wrapper(&self.owner)?;
+        let result = {
+            let d = s.doc()?;
+            let e = d.element(id).ok_or_else(|| s.stale())?;
+            // Text that the page's policy blocks is not in the element's declarations.
+            let text = d.style_attribute(e).unwrap_or("");
+            let mut slot = self.parsed.borrow_mut();
+            match &mut *slot {
+                Some(parsed) if parsed.text == text => f(parsed),
+                slot => f(slot.insert(Parsed {
+                    text: text.to_owned(),
+                    style: InlineStyle::parse(text).ok_or_else(|| limit(&s))?,
+                })),
+            }
+        };
+        Ok((result, id, s))
+    }
+
+    fn read<R>(&self, f: impl FnOnce(&InlineStyle) -> R) -> JsResult<R> {
+        Ok(self.with(|parsed| f(&parsed.style))?.0)
+    }
+
+    /// Writes the attribute if `f` reports a change. The caller finishes the mutation.
+    fn change<R>(&self, f: impl FnOnce(&mut InlineStyle) -> Option<R>) -> JsResult<Option<R>> {
+        let (changed, id, s) = self.with(|parsed| {
+            let result = f(&mut parsed.style)?;
+            // Should the write fail, this is not the attribute's text, and is parsed anew.
+            parsed.text = parsed.style.css_text();
+            Some((result, parsed.text.clone()))
+        })?;
+        let Some((result, text)) = changed else {
+            return Ok(None);
+        };
+        node::set_cssom_style(&s, id, &text)?;
+        Ok(Some(result))
+    }
+}
+
+/// Runs `f` with the declarations behind `this`, a style object.
+fn declarations<R>(
+    this: &JsValue,
+    ctx: &mut Context,
+    f: impl FnOnce(&Declarations) -> JsResult<R>,
+) -> JsResult<R> {
+    let object = this.as_object().ok_or_else(illegal)?;
+    let target = match ctx.host_target(&object) {
+        Some(target) => target,
+        None => ctx.host_object(&object)?,
+    };
+    let declarations = target.downcast_ref::<Declarations>().ok_or_else(illegal)?;
+    f(&declarations)
+}
+
+/// The document of the style object `this`.
+fn shared(this: &JsValue, ctx: &mut Context) -> JsResult<Rc<Shared>> {
+    declarations(this, ctx, |d| Ok(this_wrapper(&d.owner)?.1))
+}
+
+fn text(value: &JsValue, s: &Shared, ctx: &mut Context) -> JsResult<String> {
+    let value = value.to_string(ctx)?;
+    if value.len() > MAX_ATTR_VALUE_BYTES {
+        return Err(limit(s));
+    }
+    let text = value.to_std_string_lossy();
+    if text.len() > MAX_ATTR_VALUE_BYTES {
+        return Err(limit(s));
+    }
+    Ok(text)
+}
+
+fn string(text: &str) -> JsValue {
+    JsString::from(text).into()
+}
+
+/// `f` over a named property of the style object `this`.
+fn of_property(
+    this: &JsValue,
+    args: &[JsValue],
+    ctx: &mut Context,
+    f: impl FnOnce(&InlineStyle, &str) -> JsValue,
+) -> JsResult<JsValue> {
+    let Some(name) = args.first() else {
+        return Err(type_error("Expected a property"));
+    };
+    let s = shared(this, ctx)?;
+    let name = text(name, &s, ctx)?;
+    declarations(this, ctx, |d| d.read(|style| f(style, &name)))
+}
+
+fn get_property_value(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    of_property(this, args, ctx, |style, name| string(style.value(name)))
+}
+
+fn get_property_priority(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    of_property(this, args, ctx, |style, name| {
+        string(if style.important(name) {
+            "important"
+        } else {
+            ""
+        })
+    })
+}
+
+fn set_property(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let [name, value, rest @ ..] = args else {
+        return Err(type_error("Expected a property and a value"));
+    };
+    let s = shared(this, ctx)?;
+    let name = text(name, &s, ctx)?;
+    let value = match value.is_null() {
+        true => String::new(),
+        false => text(value, &s, ctx)?,
+    };
+    let priority = match rest.first() {
+        Some(priority) if !priority.is_null_or_undefined() => text(priority, &s, ctx)?,
+        _ => String::new(),
+    };
+    // The conversions can have run a script that rewrote the attribute.
+    declarations(this, ctx, |d| {
+        d.change(|style| style.set(&name, &value, &priority).then_some(()))
+    })?;
+    Ok(JsValue::undefined())
+}
+
+fn remove_property(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let Some(name) = args.first() else {
+        return Err(type_error("Expected a property"));
+    };
+    let s = shared(this, ctx)?;
+    let name = text(name, &s, ctx)?;
+    let old = declarations(this, ctx, |d| d.change(|style| style.remove(&name)))?;
+    Ok(string(&old.unwrap_or_default()))
+}
+
+/// `(op, name, value)`: the rare operations of the traps (`inline_style.js`) on the style object
+/// `this`, and those named as the property of a getter.
 fn operation(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (id, s) = this_element(this)?;
-    let limit = || s.exc("QuotaExceededError", "inline style exceeds its limit");
-    let mut argument = |index: usize| -> JsResult<String> {
-        let v = args
-            .get(index)
-            .ok_or_else(|| type_error("missing style argument"))?
-            .to_string(ctx)?;
-        if v.len() > MAX_ATTR_VALUE_BYTES {
-            return Err(limit());
-        }
-        let text = v.to_std_string_lossy();
-        if text.len() > MAX_ATTR_VALUE_BYTES {
-            return Err(limit());
-        }
-        Ok(text)
+    let s = shared(this, ctx)?;
+    let mut argument = |index: usize| {
+        let missing = || type_error("missing style argument");
+        text(args.get(index).ok_or_else(missing)?, &s, ctx)
     };
     let op = argument(0)?;
-    let name = argument(1)?;
-    let value = if op == "set" || op == "replace" {
-        argument(2)?
-    } else {
-        String::new()
-    };
-    let priority = if op == "set" {
-        argument(3)?
-    } else {
-        String::new()
-    };
-    // Argument conversion can run script that rewrites the same attribute.
-    let mut style = if op == "replace" {
-        InlineStyle::parse(&value)
-    } else {
-        read(&s, id, |d| {
-            // Text that the page's policy blocks is not in the element's declarations.
-            InlineStyle::parse(
-                d.element(id)
-                    .and_then(|e| d.style_attribute(e))
-                    .unwrap_or(""),
-            )
-        })?
-    }
-    .ok_or_else(limit)?;
-    let mut result = JsValue::undefined();
-    match op.as_str() {
-        "text" => return Ok(JsString::from(style.css_text()).into()),
-        "get" => return Ok(JsString::from(style.value(&name)).into()),
-        "priority" => {
-            return Ok(JsString::from(if style.important(&name) {
-                "important"
-            } else {
-                ""
-            })
-            .into());
+    Ok(match op.as_str() {
+        "text" => declarations(this, ctx, |d| d.read(|style| string(&style.css_text())))?,
+        "length" => declarations(this, ctx, |d| d.read(|style| style.len().into()))?,
+        "get" => {
+            let name = argument(1)?;
+            declarations(this, ctx, |d| d.read(|style| string(style.value(&name))))?
         }
-        "item" => return Ok(JsString::from(style.item(name.parse().unwrap_or(usize::MAX))).into()),
-        "length" => return Ok(style.len().into()),
+        "item" => {
+            let index = argument(1)?.parse().unwrap_or(usize::MAX);
+            declarations(this, ctx, |d| d.read(|style| string(style.item(index))))?
+        }
         "keys" => {
-            return Ok(JsArray::from_iter(
-                (0..style.len()).map(|i| JsValue::from(JsString::from(style.item(i)))),
-                ctx,
-            )
-            .into());
-        }
-        "remove" => {
-            let Some(old) = style.remove(&name) else {
-                return Ok(JsString::default().into());
-            };
-            result = JsString::from(old).into();
+            let keys = declarations(this, ctx, |d| {
+                d.read(|style| {
+                    (0..style.len())
+                        .map(|i| string(style.item(i)))
+                        .collect::<Vec<_>>()
+                })
+            })?;
+            JsArray::from_iter(keys, ctx).into()
         }
         "set" => {
-            if !style.set(&name, &value, &priority) {
-                return Ok(result);
-            }
+            let (name, value) = (argument(1)?, argument(2)?);
+            declarations(this, ctx, |d| {
+                d.change(|style| style.set(&name, &value, "").then_some(()))
+            })?;
+            JsValue::undefined()
         }
-        "replace" => {}
+        "replace" => {
+            let value = argument(1)?;
+            declarations(this, ctx, |d| replace(&d.owner, &value))?;
+            JsValue::undefined()
+        }
         _ => return Err(illegal()),
+    })
+}
+
+/// Makes the declarations of `text` those of the element `owner`.
+fn replace(owner: &JsValue, text: &str) -> JsResult<()> {
+    let (id, s) = this_element(owner)?;
+    let style = InlineStyle::parse(text).ok_or_else(|| limit(&s))?;
+    node::set_cssom_style(&s, id, &style.css_text())
+}
+
+/// The CSS property that an IDL attribute of a style object stands for.
+fn css_name(key: &str) -> Cow<'_, str> {
+    if key == "cssFloat" {
+        return "float".into();
     }
-    node::set_cssom_style(&s, id, &style.css_text())?;
-    Ok(result)
+    if key.len() > 1024 || key.starts_with("--") || !key.bytes().any(|b| b.is_ascii_uppercase()) {
+        return key.into();
+    }
+    let mut name = String::with_capacity(key.len() + 4);
+    if let Some(rest) = key.strip_prefix("webkit")
+        && rest.starts_with(|c: char| c.is_ascii_uppercase())
+    {
+        name.push('-');
+    }
+    for c in key.chars() {
+        if c.is_ascii_uppercase() {
+            name.push('-');
+        }
+        name.push(c.to_ascii_lowercase());
+    }
+    name.into()
+}
+
+/// What the engine asks for a read or a write on a style object itself.
+struct Fast {
+    /// The members of the interface, over what any object has (`api` in `inline_style.js`).
+    members: OnceCell<JsObject>,
+}
+
+impl HostTraps for Fast {
+    fn get(&self, target: &Target, key: &PropertyKey, ctx: &mut Context) -> JsResult<Answer> {
+        let d = target.downcast_ref::<Declarations>().ok_or_else(illegal)?;
+        let text = match key {
+            PropertyKey::Index(i) => {
+                let item = d.read(|style| match style.item(i.get() as usize) {
+                    "" => JsValue::undefined(),
+                    name => string(name),
+                })?;
+                return Ok(Answer::Value(item));
+            }
+            PropertyKey::String(name) => name.to_std_string_lossy(),
+            PropertyKey::Symbol(_) => return Ok(Answer::Trap),
+        };
+        match text.as_str() {
+            "cssText" => return Ok(Answer::Value(d.read(|style| string(&style.css_text()))?)),
+            "length" => return Ok(Answer::Value(d.read(|style| style.len().into())?)),
+            _ => {}
+        }
+        let name = css_name(&text);
+        let value = d.read(|style| match style.value(&name) {
+            "" => None,
+            value => Some(string(value)),
+        })?;
+        drop(d);
+        if let Some(value) = value {
+            return Ok(Answer::Value(value));
+        }
+        let members = self.members.get().ok_or_else(illegal)?;
+        if text != "constructor" && !members.has_property(key.clone(), ctx)? {
+            return Ok(Answer::Value(JsString::default().into()));
+        }
+        if METHODS.iter().any(|(method, ..)| *method == text) {
+            return members.get(key.clone(), ctx).map(Answer::Value);
+        }
+        Ok(Answer::Trap)
+    }
+
+    fn set(
+        &self,
+        target: &Target,
+        key: &PropertyKey,
+        value: &JsValue,
+        ctx: &mut Context,
+    ) -> JsResult<Option<bool>> {
+        let PropertyKey::String(name) = key else {
+            return Ok(None);
+        };
+        // Any other value converts by a script's own functions, or not at all.
+        let value = match value.variant() {
+            JsVariant::Null => String::new(),
+            JsVariant::String(_) | JsVariant::Integer32(_) | JsVariant::Float64(_) => {
+                let d = target.downcast_ref::<Declarations>().ok_or_else(illegal)?;
+                text(value, &this_wrapper(&d.owner)?.1, ctx)?
+            }
+            _ => return Ok(None),
+        };
+        let name = name.to_std_string_lossy();
+        let changed = {
+            let d = target.downcast_ref::<Declarations>().ok_or_else(illegal)?;
+            if name == "cssText" {
+                replace(&d.owner, &value)?;
+                Some(())
+            } else {
+                d.change(|style| style.set(&css_name(&name), &value, "").then_some(()))?
+            }
+        };
+        if changed.is_none() {
+            // Nothing to write, or a member that is read-only.
+            let members = self.members.get().ok_or_else(illegal)?;
+            return Ok(Some(!members.has_property(key.clone(), ctx)?));
+        }
+        observer::after_mutation(ctx)?;
+        Ok(Some(true))
+    }
+}
+
+/// The members of the interface that are functions.
+const METHODS: [(&str, usize, Native); 4] = [
+    ("getPropertyValue", 1, get_property_value),
+    ("getPropertyPriority", 1, get_property_priority),
+    ("setProperty", 2, set_property),
+    ("removeProperty", 1, remove_property),
+];
+
+/// Per context: what the style object of an element is made of.
+struct Maker {
+    prototype: JsObject,
+    handler: JsObject,
+}
+
+fn get_style(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    this_element(this)?;
+    part(
+        this,
+        ctx,
+        |parts| &mut parts.style,
+        |ctx| {
+            let maker = Rc::clone(ctx.get_data::<Rc<Maker>>().ok_or_else(illegal)?);
+            let declarations = Declarations {
+                owner: this.clone(),
+                parsed: RefCell::default(),
+            };
+            let target = JsObject::from_proto_and_data(maker.prototype.clone(), declarations);
+            ctx.host_proxy(&target, &maker.handler)
+        },
+    )
+}
+
+fn set_style(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (_, s) = this_element(this)?;
+    let value = text(args.first().unwrap_or(&JsValue::undefined()), &s, ctx)?;
+    replace(this, &value)?;
+    Ok(JsValue::undefined())
 }
 
 fn value_parts(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -185,10 +471,37 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
         ctx,
     )?
     .evaluate(ctx)?;
-    let api = observer::native(operation).to_js_function(ctx.realm());
-    factory
-        .as_callable()
+    let fast = Rc::new(Fast {
+        members: OnceCell::new(),
+    });
+    let handler = ctx.host_handler(fast.clone())?;
+    let methods = JsObject::with_null_proto();
+    for (name, length, function) in METHODS {
+        let function = FunctionObjectBuilder::new(ctx.realm(), observer::native(function))
+            .name(JsString::from(name))
+            .length(length)
+            .build();
+        methods.create_data_property_or_throw(JsString::from(name), function, ctx)?;
+    }
+    let mut arguments: Vec<JsValue> = vec![handler.clone().into(), methods.into()];
+    for function in [operation, get_style, set_style] {
+        let function = observer::native(function).to_js_function(ctx.realm());
+        arguments.push(function.into());
+    }
+    let members =
+        factory
+            .as_callable()
+            .ok_or_else(illegal)?
+            .call(&JsValue::undefined(), &arguments, ctx)?;
+    let _ = fast.members.set(members.as_object().ok_or_else(illegal)?);
+    let prototype = ctx
+        .global_object()
+        .get(js_string!("CSSStyleDeclaration"), ctx)?
+        .as_object()
         .ok_or_else(illegal)?
-        .call(&JsValue::undefined(), &[api.into()], ctx)?;
+        .get(js_string!("prototype"), ctx)?
+        .as_object()
+        .ok_or_else(illegal)?;
+    ctx.insert_data(Rc::new(Maker { prototype, handler }));
     Ok(())
 }

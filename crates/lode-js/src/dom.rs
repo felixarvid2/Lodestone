@@ -518,9 +518,40 @@ struct NodeWrapper {
     shared: Rc<Shared>,
     // Weak attribute wrappers, allocated on first use.
     attributes: Option<Box<traversal::Watched>>,
+    // The objects that stand for parts of the element, made on first use.
+    parts: Option<Box<Parts>>,
     /// Keeps the weak map's target alive exactly as long as the wrapper.
     #[allow(dead_code)]
     cell: Gc<WrapCell>,
+}
+
+/// What an element's wrapper hands out again and again. Each object holds the wrapper in turn; the
+/// collector sees both ways.
+#[derive(Default, Trace, Finalize)]
+struct Parts {
+    style: Option<JsObject>,
+    /// By `reflection::ATTRIBUTES`.
+    tokens: [Option<JsObject>; 3],
+    dataset: Option<JsObject>,
+}
+
+/// The part `which` of the element with the wrapper `this`, made by `make` the first time.
+fn part(
+    this: &JsValue,
+    ctx: &mut Context,
+    which: impl Fn(&mut Parts) -> &mut Option<JsObject>,
+    make: impl FnOnce(&mut Context) -> JsResult<JsObject>,
+) -> JsResult<JsValue> {
+    let element = this.as_object().ok_or_else(illegal)?;
+    let wrapper = || element.downcast_mut::<NodeWrapper>().ok_or_else(illegal);
+    if let Some(parts) = &mut wrapper()?.parts
+        && let Some(known) = which(parts)
+    {
+        return Ok(known.clone().into());
+    }
+    let made = make(ctx)?;
+    *which(wrapper()?.parts.get_or_insert_default()) = Some(made.clone());
+    Ok(made.into())
 }
 
 impl Finalize for NodeWrapper {
@@ -688,6 +719,7 @@ fn wrap(shared: &Rc<Shared>, id: NodeId) -> JsResult<JsValue> {
             id,
             shared: shared.clone(),
             attributes: None,
+            parts: None,
             cell: cell.clone(),
         },
     );

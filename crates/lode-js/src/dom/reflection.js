@@ -1,10 +1,10 @@
-// Wrapper identity is weakly keyed by the node wrapper. Retaining a list
-// or a map keeps its owner pinned through the usual NodeWrapper path.
-(function(P,share,C,tokens,dataNames,check){
+// The members and the rare traps of token lists and data maps; `reflection.rs` makes the objects,
+// one of each per element, and answers the reads and writes on them.
+(function(P,share,C,tokens,classList,tokenList,prepareTokens,dataNames,dataOwner,prepareData,htmlData,svgData,check){
     "use strict";
     const get=P.attr,set=P.attribute,remove=C.remove;
     const find=P.weakMapGet,save=P.weakMapSet,WeakMap=P.WeakMap;
-    const apply=P.reflectApply,define=P.defineProperty,ProxyCtor=P.Proxy;
+    const apply=P.reflectApply,define=P.defineProperty;
     const fallback=P.reflectGet,has=C.has,descriptor=C.descriptor;
     const ownKeys=C.ownKeys,removeKey=P.reflectDeleteProperty,reflectSet=P.reflectSet;
     const defineKey=P.reflectDefineProperty,setProto=C.setProto;
@@ -14,23 +14,10 @@
     const stringify=P.String,lower=P.lower,upper=P.toUpper;
     const own=(t,k)=>{const d=descriptor(t,k);if(d!==undefined)setProto(d,null);return d};
     const isIndex = key => typeof key === "string" && key !== "4294967295" && stringify(key >>> 0) === key;
-    const owners = new WeakMap(), lists = new WeakMap(), maps = new WeakMap();
-    function owner(list) {
-        const node = find(owners, list);
-        if (!node) throw new OwnerError("Expected a DOMTokenList");
-        return node;
-    }
-    const forLists=new WeakMap(),relLists=new WeakMap(),isFor=new WeakMap();
     const resourceLinks=new WeakMap();
-    const tokenAttribute = list=>find(isFor,list)===2?"rel":find(isFor,list)?"for":"class";
-    const items = list => apply(tokens, owner(list), [find(isFor,list),"list"]);
-    // `[for, op, ...args]` without the array iterator or index setters a page can replace: the
-    // list has no prototype and is filled by index.
-    const call = (list, op, args) => {
-        const a = bare([find(isFor,list), op], null);
-        for (let i = 0; i < args.length; i++) a[i + 2] = args[i];
-        return apply(tokens, owner(list), a);
-    };
+    // `list` is a token list or the target behind it. Throws for anything else.
+    const run = (list, ...args) => apply(tokens, list, args);
+    const owner = list => run(list, "owner");
     // An ownKeys result: `names` (converted by `convert`), then the own keys of `t`.
     const keyList = (names, convert, t) => {
         const keys = bare([], null), rest = ownKeys(t);
@@ -40,21 +27,14 @@
     };
     class DOMTokenList {
         constructor() { throw new OwnerError("Illegal constructor"); }
-        get length() { return apply(tokens, owner(this), [find(isFor,this),"length"]); }
-        get value() { return get(owner(this), tokenAttribute(this)) ?? ""; }
-        set value(v) { set(owner(this), tokenAttribute(this), v); }
-        toString() { return get(owner(this), tokenAttribute(this)) ?? ""; }
-        item(...args) { return call(this, "item", args); }
-        contains(...args) { return call(this, "contains", args); }
-        toggle(...args) { return call(this, "toggle", args); }
-        replace(...args) { return call(this, "replace", args); }
-        add(...args) { call(this, "add", args); }
-        remove(...args) { call(this, "remove", args); }
+        get value() { return run(this, "value"); }
+        set value(v) { set(owner(this), run(this, "attribute"), v); }
+        toString() { return run(this, "value"); }
         supports(value) {
             owner(this);
             if(!arguments.length||typeof value==="symbol")throw new OwnerError("Expected token");
             const name=lower(stringify(value));
-            if(find(isFor,this)!==2)throw new OwnerError("No supported tokens for this list");
+            if(run(this,"attribute")!=="rel")throw new OwnerError("No supported tokens for this list");
             if(find(resourceLinks,this))return name==="stylesheet"||name==="modulepreload"||
                 name==="icon"||name==="apple-touch-icon";
             return name==="noopener"||name==="noreferrer"||name==="opener";
@@ -63,42 +43,32 @@
         values() { owner(this); return arrayValues(this); }
         entries() { owner(this); return arrayEntries(this); }
         forEach(callback, receiver = undefined) {
-            const node=owner(this),kind=find(isFor,this);
+            owner(this);
             if (typeof callback !== "function") throw new OwnerError("Expected a callback");
-            const length=apply(tokens,node,[kind,"length"]);
+            const length=run(this,"length");
             for(let i=0;i<length;++i){
-                const value=apply(tokens,node,[kind,"item",i]);
+                const value=run(this,"item",i);
                 if(value!==null)apply(callback,receiver,[value,i,this]);
             }
         }
     }
     define(DOMTokenList.prototype, P.iterator, {__proto__:null,value:DOMTokenList.prototype.values, configurable:true, writable:true});
-    const create = P.create;
-    function classList() {return makeList(this,false)}
-    function makeList(node,output) {
-        const cache=output===2?relLists:output?forLists:lists;
-        get(node, "class"); // Check the receiver, even on a cache hit.
-        let list = find(cache, node);
-        if (list) return list;
-        const at = k => apply(tokens, node, [output,"item", k]);
-        list = new ProxyCtor(create(DOMTokenList.prototype), {__proto__:null,
-            get(t,k,r) { return isIndex(k) ? at(k) ?? undefined : fallback(t,k,r); },
-            has(t,k) { return isIndex(k) ? at(k) !== null : has(t,k); },
-            set(t,k,v,r) { return !isIndex(k) && reflectSet(t,k,v,r); },
-            defineProperty(t,k,d) { setProto(d,null); return !isIndex(k) && defineKey(t,k,d); },
-            deleteProperty(t,k) { return isIndex(k) ? at(k) === null : removeKey(t,k); },
-            preventExtensions() { return false; },
-            ownKeys(t) { return keyList(items(list), (_,i)=>stringify(i), t); },
-            getOwnPropertyDescriptor(t,k) {
-                if (!isIndex(k)) return own(t,k);
-                const value = at(k);
-                if (value !== null) return {__proto__:null, value, enumerable:true, configurable:true, writable:false};
-            }
-        });
-        save(owners, list, node);
-        save(cache, node, list); save(isFor,list,output);
-        return list;
-    }
+    const at = (t,k) => run(t, "item", k);
+    prepareTokens(DOMTokenList.prototype, {__proto__:null,
+        get(t,k,r) { return isIndex(k) ? at(t,k) ?? undefined : fallback(t,k,r); },
+        has(t,k) { return isIndex(k) ? at(t,k) !== null : has(t,k); },
+        set(t,k,v,r) { return !isIndex(k) && reflectSet(t,k,v,r); },
+        defineProperty(t,k,d) { setProto(d,null); return !isIndex(k) && defineKey(t,k,d); },
+        deleteProperty(t,k) { return isIndex(k) ? at(t,k) === null : removeKey(t,k); },
+        preventExtensions() { return false; },
+        ownKeys(t) { return keyList(run(t,"list"), (_,i)=>stringify(i), t); },
+        getOwnPropertyDescriptor(t,k) {
+            if (!isIndex(k)) return own(t,k);
+            const value = at(t,k);
+            if (value !== null) return {__proto__:null, value, enumerable:true, configurable:true, writable:false};
+        }
+    });
+    const makeList = (node, kind) => apply(tokenList, node, [kind]);
     class DOMStringMap {
         constructor() { throw new OwnerError("Illegal constructor"); }
     }
@@ -123,46 +93,39 @@
         }
         return out;
     }
-    function dataset() {
-        let data = find(maps, this);
-        if (data) return data;
-        const node = this;
-        const read = key => {
-            const name = attribute(key);
-            return name === null ? null : get(node, name);
-        };
-        function write(k,v) {
-            const name = attribute(k);
-            if (name === null) throw new Exception("Invalid dataset key", "SyntaxError");
-            set(node, name, v);
-            return true;
-        }
-        data = new ProxyCtor(create(DOMStringMap.prototype), {__proto__:null,
-            get(t,k,r) { return read(k) ?? fallback(t,k,r); },
-            has(t,k) { return read(k) !== null || has(t,k); },
-            set(t,k,v,r) { return typeof k === "symbol" ? reflectSet(t,k,v,r) : write(k,v); },
-            defineProperty(t,k,d) {
-                setProto(d,null); // A fresh copy made by the engine: read only what the caller gave.
-                if (typeof k === "symbol") return defineKey(t,k,d);
-                if ("get" in d || "set" in d || d.configurable === false) return false;
-                return write(k,d.value);
-            },
-            deleteProperty(t,k) {
-                if (typeof k === "symbol") return removeKey(t,k);
-                const name = attribute(k);
-                if (name !== null) remove(node, name);
-                return true;
-            },
-            preventExtensions() { return false; },
-            ownKeys(t) { return keyList(apply(dataNames,node,[]), property, t); },
-            getOwnPropertyDescriptor(t,k) {
-                const value = read(k);
-                return value === null ? own(t,k) : {__proto__:null, value, enumerable:true, configurable:true, writable:true};
-            }
-        });
-        save(maps,node,data);
-        return data;
+    const read = (t,key) => {
+        const name = attribute(key);
+        return name === null ? null : get(dataOwner(t), name);
+    };
+    function write(t,k,v) {
+        const name = attribute(k);
+        if (name === null) throw new Exception("Invalid dataset key", "SyntaxError");
+        set(dataOwner(t), name, v);
+        return true;
     }
+    prepareData(DOMStringMap.prototype, {__proto__:null,
+        get(t,k,r) { return read(t,k) ?? fallback(t,k,r); },
+        has(t,k) { return read(t,k) !== null || has(t,k); },
+        set(t,k,v,r) { return typeof k === "symbol" ? reflectSet(t,k,v,r) : write(t,k,v); },
+        defineProperty(t,k,d) {
+            setProto(d,null); // A fresh copy made by the engine: read only what the caller gave.
+            if (typeof k === "symbol") return defineKey(t,k,d);
+            if ("get" in d || "set" in d || d.configurable === false) return false;
+            return write(t,k,d.value);
+        },
+        deleteProperty(t,k) {
+            if (typeof k === "symbol") return removeKey(t,k);
+            const name = attribute(k);
+            if (name !== null) remove(dataOwner(t), name);
+            return true;
+        },
+        preventExtensions() { return false; },
+        ownKeys(t) { return keyList(apply(dataNames,dataOwner(t),[]), property, t); },
+        getOwnPropertyDescriptor(t,k) {
+            const value = read(t,k);
+            return value === null ? own(t,k) : {__proto__:null, value, enumerable:true, configurable:true, writable:true};
+        }
+    });
     function reflect(p,key,tag,read,write) {
         share(p,key,{__proto__:null,configurable:true,enumerable:true,
             get:function(){return read(check(this,tag))},
@@ -204,10 +167,10 @@
     links(C.a,"a",C.anchorUrl);
     links(C.area,"area",C.areaUrl);
     rel(P.HTMLLinkElementPrototype,"link");
-    reflect(C.output,"htmlFor","output",o=>makeList(o,true),(o,v)=>set(o,"for",v));
+    reflect(C.output,"htmlFor","output",o=>makeList(o,1),(o,v)=>set(o,"for",v));
     share(P.ElementPrototype,"classList",{__proto__:null,get:classList,set(v){set(this,"class",v)},configurable:true,enumerable:true});
-    reflect(C.html,"dataset","html-element",el=>apply(dataset,el,[]));
-    reflect(C.svg,"dataset","svg-element",el=>apply(dataset,el,[]));
+    share(C.html,"dataset",{__proto__:null,configurable:true,enumerable:true,get:htmlData,set:undefined});
+    share(C.svg,"dataset",{__proto__:null,configurable:true,enumerable:true,get:svgData,set:undefined});
     share(P.global,"DOMTokenList",{__proto__:null,value:DOMTokenList,writable:true,configurable:true});
     share(P.global,"DOMStringMap",{__proto__:null,value:DOMStringMap,writable:true,configurable:true});
 })

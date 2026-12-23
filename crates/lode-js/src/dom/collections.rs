@@ -1,12 +1,12 @@
 //! Live HTMLCollection views and live or static NodeList views.
 //!
-//! Each collection has one native target behind a Proxy. Its traps provide
-//! indexed reads, membership and reflection for the current matches.
-//! Boa has no exotic-object hook a crate that forbids `unsafe` can use, so the proxy is the
-//! mechanism. Consequences: methods run with `this` set to the proxy, and [`this_collection`]
-//! finds the real object in a per-context weak map from proxy to target (never by a property
-//! read, which a page `Proxy` passed as `this` would see); a page accessor on the prototype gets
-//! the proxy as receiver, as for a platform object; `Object.getPrototypeOf(list)` is the interface
+//! Each collection has one native target behind a Proxy. Its handler provides
+//! indexed reads, membership and reflection for the current matches: the engine asks [`Fast`]
+//! for a read or write on the list itself, and the trap functions of [`indexed`] for the rest.
+//! Consequences: methods run with `this` set to the proxy, and [`this_collection`] asks the
+//! engine for the target of a proxy with our handler (never by a property read, which a page
+//! `Proxy` passed as `this` would see); a page accessor on the prototype gets the proxy as
+//! receiver, as for a platform object; `Object.getPrototypeOf(list)` is the interface
 //! prototype as usual. Both kinds of iterators read positions on demand.
 //!
 //! Live queries on tree structure and attributes can resume a forward index
@@ -28,6 +28,7 @@ use std::rc::Rc;
 use boa_engine::object::FunctionObjectBuilder;
 use boa_engine::object::builtins::JsWeakMap;
 use boa_engine::property::PropertyKey;
+use boa_engine::traps::{Answer, HostTraps, Target};
 use boa_engine::{
     Context, JsData, JsObject, JsResult, JsSymbol, JsValue, NativeFunction, js_string,
 };
@@ -36,8 +37,9 @@ use lode_dom::{Document, Namespace, NodeId};
 
 use super::{Builder, Shared, getter, illegal, method, type_error, wrap};
 
-/// Per context, made before any page script: the collection behind each proxy, and the original
-/// `Reflect.get` (a page may replace the global one later).
+/// Per context, made before any page script: the handler of the lists, the collection behind each
+/// alias of one ([`alias`]), and the original `Reflect.get` (a page may replace the global one
+/// later).
 struct Unwrap {
     handler: std::cell::OnceCell<JsObject>,
     names: names::Last,
@@ -465,30 +467,37 @@ pub(super) fn alias(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
         .clone();
     let target = this_collection(&args.get(1).cloned().unwrap_or_default(), ctx)?;
     let data = unwrap_data(ctx)?;
-    if wrapper.is::<Collection>() || data.targets.has(&wrapper, ctx)? {
+    if wrapper.is::<Collection>()
+        || ctx.host_target(&wrapper).is_some()
+        || data.targets.has(&wrapper, ctx)?
+    {
         return Err(illegal());
     }
+    let target = target.object(ctx);
     data.targets.set(&wrapper, target.into(), ctx)?;
     Ok(JsValue::undefined())
 }
 
 /// The real collection object behind `this` (the object itself, or the target of its proxy).
-fn this_collection(this: &JsValue, ctx: &mut Context) -> JsResult<JsObject> {
+fn this_collection(this: &JsValue, ctx: &mut Context) -> JsResult<Target> {
     let obj = this.as_object().ok_or_else(illegal)?;
-    if obj.is::<Collection>() {
-        return Ok(obj.clone());
+    if let Some(target) = ctx.host_target(&obj)
+        && target.downcast_ref::<Collection>().is_some()
+    {
+        return Ok(target);
     }
     let t = unwrap_data(ctx)?.targets.get(&obj, ctx)?;
-    match t.as_object() {
-        Some(o) if o.is::<Collection>() => Ok(o.clone()),
-        _ => Err(illegal()),
+    let target = ctx.host_object(t.as_object().as_ref().unwrap_or(&obj))?;
+    if target.downcast_ref::<Collection>().is_none() {
+        return Err(illegal());
     }
+    Ok(target)
 }
 
 /// The wrapper of the `i`-th node, or `None` when there is none.
-fn item_value(target: &JsObject, i: usize) -> JsResult<Option<JsValue>> {
+fn item_value(c: Option<std::cell::Ref<'_, Collection>>, i: usize) -> JsResult<Option<JsValue>> {
     let found = {
-        let c = target.downcast_ref::<Collection>().ok_or_else(illegal)?;
+        let c = c.ok_or_else(illegal)?;
         match &*c {
             Collection::Static(list, _) => {
                 list.members()?.get(i).map(|p| p.resolve()).transpose()?
@@ -518,6 +527,40 @@ fn named_element(target: &JsObject, key: &PropertyKey) -> JsResult<Option<(Rc<Sh
     c.named(&name.to_std_string_escaped())
 }
 
+/// What the engine asks for a read or a write on a list itself.
+struct Fast;
+
+impl HostTraps for Fast {
+    fn get(&self, target: &Target, key: &PropertyKey, ctx: &mut Context) -> JsResult<Answer> {
+        let c = target.downcast_ref::<Collection>();
+        match key {
+            PropertyKey::Index(i) => Ok(Answer::Value(
+                item_value(c, i.get() as usize)?.unwrap_or_default(),
+            )),
+            PropertyKey::String(_)
+                if c.as_ref()
+                    .is_some_and(|c| c.interface() == Interface::HtmlCollection) =>
+            {
+                Ok(match names::visible(&target.object(ctx), key, ctx)? {
+                    Some((shared, node)) => Answer::Value(wrap(&shared, node)?),
+                    None => Answer::Target,
+                })
+            }
+            _ => Ok(Answer::Target),
+        }
+    }
+
+    fn set(
+        &self,
+        _: &Target,
+        key: &PropertyKey,
+        _: &JsValue,
+        _: &mut Context,
+    ) -> JsResult<Option<bool>> {
+        Ok(matches!(key, PropertyKey::Index(_)).then_some(false))
+    }
+}
+
 fn trap_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let target = args
         .first()
@@ -526,7 +569,7 @@ fn trap_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     let raw = args.get(1).cloned().unwrap_or_default();
     let key = raw.to_property_key(ctx)?;
     if let PropertyKey::Index(i) = &key {
-        return Ok(item_value(&target, i.get() as usize)?.unwrap_or_default());
+        return Ok(item_value(target.downcast_ref(), i.get() as usize)?.unwrap_or_default());
     }
     if let Some((s, node)) = names::visible(&target, &key, ctx)? {
         return wrap(&s, node);
@@ -590,7 +633,7 @@ pub(super) fn live_list(
 
 fn make(ctx: &mut Context, proto: &JsObject, data: Collection) -> JsResult<JsValue> {
     let target = JsObject::from_proto_and_data(proto.clone(), data);
-    // A single private handler per realm. No trap uses its receiver.
+    // A single private handler per realm. No trap function uses its receiver.
     // Build it on demand, with no inherited properties.
     let registry = unwrap_data(ctx)?;
     let handler = if let Some(handler) = registry.handler.get() {
@@ -603,13 +646,7 @@ fn make(ctx: &mut Context, proto: &JsObject, data: Collection) -> JsResult<JsVal
             .map_err(|_| illegal())?;
         handler
     };
-    let proxy = ctx.intrinsics().objects().proxy().construct(
-        &[target.clone().into(), handler.into()],
-        None,
-        ctx,
-    )?;
-    registry.targets.set(&proxy, target.into(), ctx)?;
-    Ok(proxy.into())
+    Ok(ctx.host_proxy(&target, &handler)?.into())
 }
 
 /// A live `HTMLCollection` of the elements named `name` below `root`.
@@ -670,7 +707,7 @@ pub(super) fn new_static_list(
 
 impl Interface {
     // Check the receiver before running a user-defined conversion.
-    fn receiver(self, this: &JsValue, ctx: &mut Context) -> JsResult<JsObject> {
+    fn receiver(self, this: &JsValue, ctx: &mut Context) -> JsResult<Target> {
         let target = this_collection(this, ctx)?;
         if target
             .downcast_ref::<Collection>()
@@ -700,7 +737,7 @@ impl Interface {
             ));
         };
         let index = arg.to_u32(ctx)?;
-        Ok(item_value(&t, index as usize)?.unwrap_or_else(JsValue::null))
+        Ok(item_value(t.downcast_ref(), index as usize)?.unwrap_or_else(JsValue::null))
     }
 }
 
@@ -748,7 +785,7 @@ fn for_each(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
         .ok_or_else(illegal)?
         .len()?;
     for i in 0..len {
-        let Some(node) = item_value(&target, i)? else {
+        let Some(node) = item_value(target.downcast_ref(), i)? else {
             break;
         };
         callback.call(

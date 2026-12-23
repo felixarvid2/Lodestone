@@ -1,19 +1,14 @@
-// A retained style declaration stays live across direct attribute writes.
-(function (operation) {
+// The members and the rare traps of `element.style`; `inline_style.rs` answers the reads and
+// writes on a style object itself. Returns the members, over what any object has.
+(function (hosted, methods, operation, getStyle, setStyle) {
     "use strict";
     const bind = fn => Function.call.bind(fn);
-    const get=bind(WeakMap.prototype.get), set=bind(WeakMap.prototype.set);
     const lower=bind(String.prototype.toLowerCase), iter=bind(Array.prototype.values);
     const apply=Reflect.apply, fallback=Reflect.get, has=Reflect.has;
-    const create=Object.create, define=Object.defineProperty, ProxyCtor=Proxy;
-    const stringify=String, iterator=Symbol.iterator, ErrorCtor=TypeError;
-    const owners=new WeakMap(), styles=new WeakMap(), proto=CSSStyleDeclaration.prototype;
+    const define=Object.defineProperty;
+    const stringify=String, iterator=Symbol.iterator;
     const index=k=>typeof k==="string" && k!=="4294967295" && stringify(k>>>0)===k;
-    function run(style,op,name="",value="",priority="") {
-        const node=get(owners,style);
-        if (!node) throw new ErrorCtor("Illegal invocation");
-        return apply(operation,node,[op,name,value,priority]);
-    }
+    const run=(style,op,name="",value="")=>apply(operation,style,[op,name,value]);
     function cssName(k) {
         if (k==="cssFloat") return "float";
         if (k.length>1024 || k[0]==="-" && k[1]==="-") return k;
@@ -25,17 +20,11 @@
         return s;
     }
     const api={
+        ...methods,
         get length(){return run(this,"length");},
         get cssText(){return run(this,"text");},
         get parentRule(){return null;},
-        getPropertyValue(name){if(!arguments.length)throw new ErrorCtor("Expected a property");return run(this,"get",name);},
-        getPropertyPriority(name){if(!arguments.length)throw new ErrorCtor("Expected a property");return run(this,"priority",name);},
-        setProperty(name,value,priority=""){
-            if(arguments.length<2)throw new ErrorCtor("Expected a property and a value");
-            return run(this,"set",name,value===null?"":value,priority??"");
-        },
-        removeProperty(name){if(!arguments.length)throw new ErrorCtor("Expected a property");return run(this,"remove",name);},
-        item(i){if(!arguments.length)throw new ErrorCtor("Expected an index");return run(this,"item",i>>>0);},
+        item(i){if(!arguments.length)throw new TypeError("Expected an index");return run(this,"item",i>>>0);},
         [iterator](){return iter(run(this,"keys"));},
     };
     const ownKeys=Reflect.ownKeys,descriptor=Reflect.getOwnPropertyDescriptor;
@@ -70,24 +59,13 @@
             return run(r,"get",cssName(k));
         },
         set(t,k,v,r){
-            if(k==="cssText"){run(r,"replace","",v);return true;}
+            if(k==="cssText"){run(r,"replace",v);return true;}
             if(typeof k!=="string"||index(k)||has(api,k))return false;
             run(r,"set",cssName(k),v===null?"":v);
             return true;
         }
     };
-    define(Element.prototype,"style",{__proto__:null,enumerable:true,configurable:true,
-        get(){
-            let style=get(styles,this);
-            if(!style){
-                apply(operation,this,["length",""]);
-                const target=create(proto);
-                set(owners,target,this);
-                style=new ProxyCtor(target,handler);
-                set(owners,style,this);set(styles,this,style);
-            }
-            return style;
-        },
-        set(v){apply(operation,this,["replace","",v]);}
-    });
+    for(const trap of ownKeys(handler))hosted[trap]=handler[trap];
+    define(Element.prototype,"style",{__proto__:null,enumerable:true,configurable:true,get:getStyle,set:setStyle});
+    return api;
 })
