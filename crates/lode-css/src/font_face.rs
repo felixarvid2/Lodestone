@@ -11,8 +11,10 @@
 //! `ascent-override`, `descent-override` and `line-gap-override` (`normal | <percentage>`,
 //! clamped to [`MAX_METRIC_OVERRIDE`] times the font size) and `size-adjust` (a non-negative
 //! percentage, `100%` by default, clamped to [`MAX_SIZE_ADJUST_DESCRIPTOR`]): it scales the
-//! face's outlines, advances and all its metrics, the metric overrides included. Other
-//! descriptors (`font-variation-settings`, ...) are dropped with a diagnostic.
+//! face's outlines, advances and all its metrics, the metric overrides included),
+//! `font-feature-settings` and `font-variation-settings` (the properties' values, used as
+//! defaults for the face unless an element property sets the same feature or axis; CSS Fonts 4
+//! §7.2). Other descriptors are dropped with a diagnostic.
 //!
 //! A descriptor with an invalid value is dropped and the default stays, except `font-family`
 //! and `src`, which make the rule invalid. `@font-face` follows `@media` and `@supports` (the
@@ -116,8 +118,11 @@ pub struct FontFaceRule {
     pub stretch: (f32, f32),
     /// The descriptors that are missing or `auto`: a variable font answers with its own ranges.
     pub auto: AutoDescriptors,
-    /// `font-feature-settings`.
+    /// `font-feature-settings`: defaults for the face, overridden by the element's features.
     pub features: Vec<crate::FontFeatureSetting>,
+    /// `font-variation-settings`: default axis values for the face, overridden by the
+    /// element's variation settings or `font-optical-sizing`.
+    pub variations: Vec<crate::FontVariationSetting>,
     /// Inclusive code point ranges; empty means every character (the default
     /// `U+0-10FFFF`).
     pub unicode_range: Vec<(u32, u32)>,
@@ -492,6 +497,7 @@ pub(crate) fn parse_font_face_rule(
             stretch: true,
         },
         features: Vec::new(),
+        variations: Vec::new(),
         unicode_range: Vec::new(),
         display: FontDisplay::Auto,
         ascent_override: None,
@@ -540,6 +546,9 @@ pub(crate) fn parse_font_face_rule(
                 .is_some(),
             "font-feature-settings" => crate::font_features::parse_feature_settings(v)
                 .map(|f| rule.features = f)
+                .is_some(),
+            "font-variation-settings" => crate::font_features::parse_variation_settings(v)
+                .map(|f| rule.variations = f)
                 .is_some(),
             "unicode-range" => parse_unicode_range(v)
                 .map(|r| rule.unicode_range = r)
@@ -603,6 +612,7 @@ pub fn script_font_face(
             stretch: auto(stretch),
         },
         features: Vec::new(),
+        variations: Vec::new(),
         weight: parse_weight(&tokens(weight))?,
         style: parse_style(&tokens(style))?,
         stretch: parse_stretch(&tokens(stretch))?,
@@ -804,6 +814,120 @@ mod tests {
         assert!(r[0].unicode_range.is_empty());
         let long = "a".repeat(MAX_FONT_NAME_BYTES + 1);
         assert!(rules(&format!("@font-face{{font-family:{long};src:url(a)}}")).is_empty());
+    }
+
+    #[test]
+    fn feature_and_variation_descriptors_parse() {
+        use crate::{FontFeatureSetting, FontVariationSetting, MAX_FONT_VARIATION_VALUE};
+        let r = rules(
+            "@font-face{font-family:x;src:url(a);\
+             font-feature-settings:'liga' 0,'dlig' on;\
+             font-variation-settings:'wght' 650,'opsz' 20.5}",
+        );
+        assert_eq!(
+            r[0].features,
+            [
+                FontFeatureSetting {
+                    tag: *b"liga",
+                    value: 0
+                },
+                FontFeatureSetting {
+                    tag: *b"dlig",
+                    value: 1
+                }
+            ]
+        );
+        assert_eq!(
+            r[0].variations,
+            [
+                FontVariationSetting {
+                    tag: *b"wght",
+                    value: 650.0
+                },
+                FontVariationSetting {
+                    tag: *b"opsz",
+                    value: 20.5
+                }
+            ]
+        );
+        // `normal` is the default; a later declaration replaces the earlier one.
+        let r = rules("@font-face{font-family:x;src:url(a);font-feature-settings:'liga' 0}");
+        assert_eq!(r[0].features.len(), 1);
+        assert!(r[0].variations.is_empty());
+        let r = rules(
+            "@font-face{font-family:x;src:url(a);font-feature-settings:'liga' 0;\
+             font-feature-settings:normal;font-variation-settings:'wght' 1;\
+             font-variation-settings:normal}",
+        );
+        assert!(r[0].features.is_empty());
+        assert!(r[0].variations.is_empty());
+        // Values clamp to the documented bounds.
+        let r = rules(
+            "@font-face{font-family:x;src:url(a);\
+             font-variation-settings:'wght' 1e300,'wdth' -1e300}",
+        );
+        assert_eq!(
+            r[0].variations.iter().map(|v| v.value).collect::<Vec<_>>(),
+            [MAX_FONT_VARIATION_VALUE, -MAX_FONT_VARIATION_VALUE]
+        );
+        // An invalid value drops only that descriptor and keeps the earlier one.
+        for bad in [
+            "",
+            "normal 1",
+            "'wght'",
+            "'wght' on",
+            "'w' 1",
+            "'wght' auto",
+            "'wght' 1px",
+            "'wght' 1,",
+            "1 1",
+        ] {
+            let r = rules(&format!(
+                "@font-face{{font-family:x;src:url(a);\
+                 font-variation-settings:'wght' 30;font-variation-settings:{bad}}}"
+            ));
+            assert_eq!(r.len(), 1, "{bad}");
+            assert_eq!(r[0].variations.len(), 1, "{bad}");
+            assert_eq!(r[0].variations[0].value, 30.0, "{bad}");
+        }
+        for bad in ["", "normal 1", "'liga' 1.5", "'ligas' 0", "'liga' -1", "1"] {
+            let r = rules(&format!(
+                "@font-face{{font-family:x;src:url(a);\
+                 font-feature-settings:'liga' 0;font-feature-settings:{bad}}}"
+            ));
+            assert_eq!(r.len(), 1, "{bad}");
+            assert_eq!(r[0].features.len(), 1, "{bad}");
+            assert_eq!(r[0].features[0].value, 0, "{bad}");
+        }
+        // Both descriptors cap at 32 entries; a longer value is invalid.
+        let list = |n: usize, item: &str| (0..n).map(|_| item).collect::<Vec<_>>().join(",");
+        let r = rules(&format!(
+            "@font-face{{font-family:x;src:url(a);\
+             font-feature-settings:{};font-variation-settings:{}}}",
+            list(32, "'liga' 0"),
+            list(32, "'wght' 10")
+        ));
+        assert_eq!(r[0].features.len(), 32);
+        assert_eq!(r[0].variations.len(), 32);
+        let r = rules(&format!(
+            "@font-face{{font-family:x;src:url(a);font-feature-settings:{}}}",
+            list(33, "'liga' 0")
+        ));
+        assert!(r[0].features.is_empty());
+        let r = rules(&format!(
+            "@font-face{{font-family:x;src:url(a);font-variation-settings:{}}}",
+            list(33, "'wght' 10")
+        ));
+        assert!(r[0].variations.is_empty());
+        // A script face has neither descriptor.
+        let r = script_font_face(
+            "x",
+            Some("url(a)"),
+            ["normal", "normal", "normal", "U+0-10FFFF", "auto"],
+        )
+        .unwrap();
+        assert!(r.features.is_empty());
+        assert!(r.variations.is_empty());
     }
 
     #[test]

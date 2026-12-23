@@ -62,8 +62,10 @@
 //! [`limits::MAX_SUBRESOURCE_REQUESTS`] source attempts per page and
 //! `MAX_CONCURRENT_FETCHES_PER_VIEW` fetches in flight (font fetches have their own slots).
 //! `size-adjust` scales the face's outlines, advances and metrics, and the metric overrides
-//! replace its vertical metrics (see `lode_text::FontContext`). Not supported: font
-//! collections, `local()`, `font-variation-settings` as a descriptor and `font-display` timing.
+//! replace its vertical metrics (see `lode_text::FontContext`). The `font-feature-settings` and
+//! `font-variation-settings` descriptors give defaults for the face, overridden by the element's
+//! properties (CSS Fonts 4 §7.2). Not supported: font collections, `local()` and `font-display`
+//! timing.
 
 use std::collections::{HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -653,6 +655,7 @@ impl PageFonts {
                 FontFaceStyle::Oblique(from, to) => Some((from, to)),
             },
             features: r.features.iter().map(|f| (f.tag, f.value)).collect(),
+            variations: r.variations.iter().map(|v| (v.tag, v.value)).collect(),
             unicode_ranges: r.unicode_range.clone(),
             order: u32::try_from(rule).unwrap_or(u32::MAX),
             ascent_override: r.ascent_override,
