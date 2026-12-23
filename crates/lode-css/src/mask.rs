@@ -58,6 +58,21 @@ pub(crate) fn parse_composite(toks: &[Token]) -> Option<Vec<MaskComposite>> {
     keyword_list(toks, composite_keyword)
 }
 
+/// Translates the operators of `-webkit-mask-composite` to those of `mask-composite`.
+pub(crate) fn standard_composite(toks: &mut [Token]) {
+    for t in toks {
+        let Token::Ident(k) = t else { continue };
+        *k = match k.to_ascii_lowercase().as_str() {
+            "source-over" => "add",
+            "source-in" => "intersect",
+            "source-out" => "subtract",
+            "xor" => "exclude",
+            _ => continue,
+        }
+        .into();
+    }
+}
+
 /// `mask-clip`: a box, or `no-clip` (`None`).
 pub(crate) fn parse_clip(toks: &[Token]) -> Option<Vec<Option<BackgroundBox>>> {
     layers_of(toks)?

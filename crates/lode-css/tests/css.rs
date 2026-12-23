@@ -6346,13 +6346,20 @@ fn size_keywords_reject_invalid_input() {
         "fit-content(1px, 2px)",
         "fit-content 10px",
         "min-content 10px",
-        "-webkit-fit-content",
         "-moz-min-content",
-        "-webkit-max-content",
-        "stretch",
+        "-webkit-stretch",
         "min-content()",
     ] {
         assert_eq!(w(bad), LengthPercentageAuto::Px(7.0), "{bad}");
+    }
+    for (prefixed, keyword) in [
+        ("-webkit-fit-content", SizeKeyword::FitContent),
+        ("-webkit-min-content", SizeKeyword::MinContent),
+        ("-webkit-max-content", SizeKeyword::MaxContent),
+        ("-webkit-fill-available", SizeKeyword::Stretch),
+    ] {
+        let s = one(&format!("width: 7px; width: {prefixed}"));
+        assert_eq!(s.size_keywords.width, keyword, "{prefixed}");
     }
     // `none` stays max-width only, `auto` is not a max-width.
     let mw = |v: &str| one(&format!("max-width: 7px; max-width: {v}")).max_width;
@@ -6498,11 +6505,14 @@ fn stretch_parses_on_the_block_axis() {
 }
 
 #[test]
-fn stretch_is_rejected_on_the_inline_axis_and_its_invalid_forms() {
-    // The inline axis: `stretch` and `stretch()` are not supported (`auto` gives a block-level
-    // box the same size, but they are invalid rather than silently ignored).
+fn stretch_on_the_inline_axis_and_its_invalid_forms() {
+    assert_eq!(
+        one("width: stretch").size_keywords.width,
+        SizeKeyword::Stretch
+    );
+    // The inline axis has no `stretch()`.
     for p in ["width", "min-width", "max-width", "inline-size"] {
-        for v in ["stretch", "stretch(10px)", "stretch(25%)"] {
+        for v in ["stretch(10px)", "stretch(25%)"] {
             let s = one(&format!("{p}: 7px; {p}: {v}"));
             let stored = match p {
                 "width" | "inline-size" => (s.width, s.size_keywords.width),
@@ -10367,4 +10377,56 @@ fn font_stretch_accepts_keyword_and_percentage_and_resets() {
         one("font-stretch:60%;font-stretch: 50% 80%").font_stretch,
         60.
     );
+}
+
+#[test]
+fn prefixed_gradients_name_the_side_they_start_at() {
+    let image = |v: &str| {
+        let s = one(&format!("background-image: {v}"));
+        format!("{:?}", s.background_layers)
+    };
+    for (prefixed, standard) in [
+        ("linear-gradient(red, blue)", "linear-gradient(red, blue)"),
+        (
+            "linear-gradient(top, red, blue)",
+            "linear-gradient(red, blue)",
+        ),
+        (
+            "linear-gradient(left, red, blue)",
+            "linear-gradient(to right, red, blue)",
+        ),
+        (
+            "linear-gradient(left top, red, blue)",
+            "linear-gradient(to right bottom, red, blue)",
+        ),
+        (
+            "linear-gradient(30deg, red, blue)",
+            "linear-gradient(60deg, red, blue)",
+        ),
+        (
+            "repeating-linear-gradient(0deg, red, blue 9px)",
+            "repeating-linear-gradient(90deg, red, blue 9px)",
+        ),
+        (
+            "radial-gradient(top left, circle contain, red, blue)",
+            "radial-gradient(circle closest-side at top left, red, blue)",
+        ),
+        (
+            "radial-gradient(center, cover, red, blue)",
+            "radial-gradient(red, blue)",
+        ),
+        ("radial-gradient(red, blue)", "radial-gradient(red, blue)"),
+    ] {
+        assert_eq!(
+            image(&format!("-webkit-{prefixed}")),
+            image(standard),
+            "{prefixed}"
+        );
+    }
+    for bad in [
+        "-webkit-linear-gradient(to left, red, blue)",
+        "-webkit-conic-gradient(red, blue)",
+    ] {
+        assert_eq!(image(bad), image("none"), "{bad}");
+    }
 }

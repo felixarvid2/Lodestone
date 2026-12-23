@@ -109,17 +109,19 @@ input, textarea, select, button {
   text-transform: none; letter-spacing: normal; word-spacing: normal; text-shadow: none;
   cursor: text
 }
-input, textarea { background-color: light-dark(#fff, #252525); border: 2px inset #767676; padding: 1px 2px; white-space: pre; overflow: hidden }
+input, textarea { background-color: light-dark(#fff, #252525); border: 2px inset #767676; padding: 1px 2px; white-space: pre }
+/* HTML §15.5.1 has `clip`; the text of a field scrolls in a box of its own there, and here in the
+   field (layout gives it the automatic minimum size of a box that does not scroll). */
+input:not([type=image i], [type=range i], [type=checkbox i], [type=radio i]) { overflow: hidden !important }
 input::placeholder, textarea::placeholder { color: light-dark(#757575, #b4b4b4) }
-textarea { white-space: pre-wrap; overflow-wrap: break-word; line-height: 1.2; padding: 2px; vertical-align: text-bottom }
+textarea { overflow: hidden; white-space: pre-wrap; overflow-wrap: break-word; line-height: 1.2; padding: 2px; vertical-align: text-bottom }
 select { box-sizing: border-box; background-color: light-dark(#fff, #252525); border: 1px solid #767676; border-radius: 4px;
-  padding: 0px 22px 0px 4px; white-space: pre; overflow: hidden; cursor: default }
+  padding: 0px 22px 0px 4px; white-space: pre; overflow: clip; cursor: default }
 button, input[type=submit i], input[type=reset i], input[type=button i] {
   box-sizing: border-box; background-color: light-dark(#efefef, #444); border: 2px outset #767676; border-radius: 3px;
   padding: 1px 6px; text-align: center; cursor: default
 }
 button { white-space: inherit; overflow: visible }
-input[type=submit i], input[type=reset i], input[type=button i] { overflow: hidden }
 input[type=checkbox i], input[type=radio i] {
   box-sizing: border-box; width: 13px; height: 13px; margin: 3px 3px 3px 4px; padding: 0;
   border: 0 none; background: none; cursor: default; overflow: visible
@@ -140,7 +142,7 @@ input[type=color i] {
 }
 input[type=file i] {
   box-sizing: border-box; background-color: #efefef; border: 2px outset #cfcfcf; border-radius: 3px;
-  padding: 1px 6px; color: #545454; cursor: default; overflow: hidden
+  padding: 1px 6px; color: #545454; cursor: default
 }
 progress, meter {
   display: inline-block; box-sizing: content-box; width: 10em; height: 1em; margin: 0;

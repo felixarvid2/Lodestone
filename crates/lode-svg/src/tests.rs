@@ -72,7 +72,7 @@ fn an_image_says_what_it_knows_of_its_size() {
         (
             &format!(r#"{view} preserveAspectRatio="none""#),
             (300, 150),
-            (None, None, None),
+            (None, None, Some(2.0)),
         ),
         (
             r#"width="20.6" height="10.3""#,

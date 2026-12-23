@@ -6,6 +6,7 @@
 //! `author_stylesheets` and `compute_styles` must not change without the architect's
 //! agreement. Everything else in this crate is internal and may be organised freely.
 
+mod alias;
 mod animation;
 mod aspect;
 mod background;
@@ -105,6 +106,7 @@ pub use cascade::MAX_FONT_SIZE;
 /// Largest `zoom` (and effective zoom): larger factors are clamped (a guard against huge
 /// lengths and layout coordinates; documented in `docs/SECURITY_MODEL.md`).
 pub const MAX_ZOOM: f32 = 1e6;
+pub use alias::{prefixed_names, standard_name};
 pub use change::{ChangeKind, PAINT_ONLY_PROPERTIES, classify, paints_background_image};
 pub use clip_path::{MAX_CLIP_PATH_POINTS, MAX_SHAPE_COMMANDS};
 pub use computed_value::{
@@ -400,9 +402,7 @@ pub enum SizeKeyword {
     /// `fit-content(<length-percentage>)`: `min(max-content, max(min-content, L))`.
     FitContentLp(LengthPercentage),
     /// `stretch`: the stretch-fit size (CSS Box Sizing 3 §3.2, Box Sizing 4 §4.2): the containing
-    /// block's size in the axis, minus the box's margins, border and padding. Supported on the
-    /// block axis only (`width: stretch` is invalid; the inline stretch-fit size is what `auto`
-    /// gives a block-level box in normal flow).
+    /// block's size in the axis, minus the box's margins, border and padding.
     Stretch,
     /// `stretch(<length-percentage>)`: the stretch-fit size of that argument.
     StretchLp(LengthPercentage),
@@ -2246,15 +2246,15 @@ impl Cursor {
             "move" => Cursor::Move,
             "no-drop" => Cursor::NoDrop,
             "not-allowed" => Cursor::NotAllowed,
-            "grab" => Cursor::Grab,
-            "grabbing" => Cursor::Grabbing,
+            "grab" | "-webkit-grab" => Cursor::Grab,
+            "grabbing" | "-webkit-grabbing" => Cursor::Grabbing,
             "all-scroll" => Cursor::AllScroll,
             "col-resize" => Cursor::ColResize,
             "row-resize" => Cursor::RowResize,
             "ew-resize" => Cursor::EwResize,
             "ns-resize" => Cursor::NsResize,
-            "zoom-in" => Cursor::ZoomIn,
-            "zoom-out" => Cursor::ZoomOut,
+            "zoom-in" | "-webkit-zoom-in" => Cursor::ZoomIn,
+            "zoom-out" | "-webkit-zoom-out" => Cursor::ZoomOut,
             _ => return None,
         })
     }

@@ -3176,6 +3176,14 @@ Next, in order (the milestone each item serves in brackets):
   generated content draw the file for the device pixels it covers. A file without a width and
   height is sized by its box (CSS Images 3 §4.3), and one with a DOCTYPE is read.
 - `width` and `height` of an `<img>` are the size it is shown at.
+- The `-webkit-` names of properties are other spellings of the standard ones
+  (`lode-css/src/alias.rs`), also for scripts, and so are the prefixed gradients and keywords.
+- `stretch` (and `-webkit-fill-available`) works on widths.
+- Computed styles answer to logical names (`marginInlineStart`), and can be iterated.
+- Form controls have the sizes of browsers: `size`, `cols` and `rows` are the natural size of the
+  content, so `width: auto` keeps it, flex and grid containers stretch it, and a block-level
+  button is as wide as its content. A button's content is in the middle of its height.
+- An out-of-flow `::before` or `::after` is placed by the positioned inline element around it.
 
 ### Web platform part 24
 

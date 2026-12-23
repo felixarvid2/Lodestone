@@ -19,6 +19,9 @@ pub struct NaturalSize {
     pub height: Option<f32>,
     /// Width over height, positive and finite.
     pub ratio: Option<f32>,
+    /// The content fills any box (`preserveAspectRatio="none"`): as in browsers the box of an
+    /// `<img>` does not keep the ratio then, a background does.
+    pub stretches: bool,
 }
 
 impl NaturalSize {
@@ -28,6 +31,7 @@ impl NaturalSize {
             width: Some(width),
             height: Some(height),
             ratio: Some(width / height).filter(|r| r.is_finite() && *r > 0.0),
+            stretches: false,
         }
     }
 
@@ -37,6 +41,7 @@ impl NaturalSize {
             width: self.width.map(|w| w * k),
             height: self.height.map(|h| h * k),
             ratio: self.ratio,
+            stretches: self.stretches,
         }
     }
 
@@ -251,6 +256,7 @@ mod tests {
             width,
             height,
             ratio,
+            stretches: false,
         };
         let area = (100.0, 40.0);
         let ratio = n(None, None, Some(1.0));

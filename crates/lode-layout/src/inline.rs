@@ -587,7 +587,7 @@ pub(crate) struct ItemFont {
 }
 
 /// The used `line-height` of `style` in px (`normal`: the font's ascent + descent + line gap).
-fn used_line_height<T: TextSystem>(text: &T, style: &ComputedStyle) -> f32 {
+pub(crate) fn used_line_height<T: TextSystem>(text: &T, style: &ComputedStyle) -> f32 {
     vertical_metrics(text, style).line_height
 }
 

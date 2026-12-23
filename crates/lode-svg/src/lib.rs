@@ -104,7 +104,6 @@ fn natural(root: N<'_>) -> NaturalSize {
     let ratio = match (width, height) {
         (Some(w), Some(h)) => NaturalSize::of(w, h).ratio,
         _ => viewbox(root)
-            .filter(|_| !stretches(root))
             .map(|(_, _, w, h)| w / h)
             .filter(|r| r.is_finite() && *r > 0.),
     };
@@ -112,6 +111,7 @@ fn natural(root: N<'_>) -> NaturalSize {
         width,
         height,
         ratio,
+        stretches: stretches(root),
     }
 }
 /// Whether the content fills the viewport in both directions, whatever its proportions.

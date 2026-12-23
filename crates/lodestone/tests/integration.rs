@@ -71,6 +71,8 @@ mod container_queries;
 mod container_units;
 #[path = "context_menu.rs"]
 mod context_menu;
+#[path = "control_sizes.rs"]
+mod control_sizes;
 #[path = "cors.rs"]
 mod cors;
 #[path = "counter_style.rs"]
@@ -277,6 +279,8 @@ mod paint_order;
 mod pixel_snapping;
 #[path = "pointer.rs"]
 mod pointer;
+#[path = "prefixed_css.rs"]
+mod prefixed_css;
 #[path = "preload_scan.rs"]
 mod preload_scan;
 #[path = "property_rule.rs"]

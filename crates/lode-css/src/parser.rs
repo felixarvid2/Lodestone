@@ -247,7 +247,8 @@ pub(crate) fn parse_one_declaration(
         parse_custom_declaration(raw_name, &toks[1..], diags, out);
         return;
     }
-    let name = raw_name.to_ascii_lowercase();
+    let written = raw_name.to_ascii_lowercase();
+    let name = crate::standard_name(&written);
     let mut rest: Vec<Token> = toks[1..]
         .iter()
         .filter(|t| **t != Token::Whitespace)
@@ -265,8 +266,11 @@ pub(crate) fn parse_one_declaration(
         important = true;
         rest.truncate(rest.len() - 2);
     }
-    match crate::logical::expand(&name, &rest) {
-        None => match physical_declarations(&name, &rest, important, None) {
+    if written == "-webkit-mask-composite" {
+        crate::mask::standard_composite(&mut rest);
+    }
+    match crate::logical::expand(name, &rest) {
+        None => match physical_declarations(name, &rest, important, None) {
             Ok(decls) => out.extend(decls),
             Err(e) => diags.push(e),
         },

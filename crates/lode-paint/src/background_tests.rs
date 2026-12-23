@@ -335,6 +335,7 @@ mod image_sizes {
             width,
             height,
             ratio,
+            stretches: false,
         };
         for (natural, expected) in [
             (

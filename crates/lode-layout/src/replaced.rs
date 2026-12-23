@@ -54,7 +54,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use lode_css::{ComputedStyle, ImageOrientation};
+use lode_css::{ComputedStyle, ImageOrientation, SizeKeyword};
 use lode_dom::NodeId;
 use lode_image::DecodedImage;
 
@@ -215,7 +215,7 @@ impl SvgSize {
         SvgSize {
             width: n.width,
             height: n.height,
-            view: n.ratio.map(|r| (r, 1.0)),
+            view: n.ratio.filter(|_| !n.stretches).map(|r| (r, 1.0)),
         }
     }
 
@@ -416,7 +416,14 @@ pub(crate) fn used_size(
     let pct_base = cbw.unwrap_or(0.0);
     let hedges = horizontal_edges(style, pct_base);
     let vedges = crate::aspect::vertical_edges(style, pct_base);
-    let w_spec = content_size(&style.width, cbw, hedges, style.box_sizing);
+    let k = &style.size_keywords;
+    // `stretch`: what the containing block has room for.
+    let stretch = |kw: &SizeKeyword| {
+        let room = cbw.filter(|_| *kw == SizeKeyword::Stretch)?;
+        Some(crate::block::stretch_width(style, room))
+    };
+    let w_spec =
+        stretch(&k.width).or_else(|| content_size(&style.width, cbw, hedges, style.box_sizing));
     let h_spec = content_size(&style.height, cbh, vedges, style.box_sizing);
     let wl = size_limits(
         style,
@@ -424,6 +431,10 @@ pub(crate) fn used_size(
         style.max_width.clone(),
         cbw,
         hedges,
+    );
+    let wl = (
+        stretch(&k.min_width).unwrap_or(wl.0),
+        stretch(&k.max_width).unwrap_or(wl.1),
     );
     let hl = size_limits(
         style,

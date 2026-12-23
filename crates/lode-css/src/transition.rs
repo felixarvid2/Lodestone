@@ -732,7 +732,7 @@ fn parse_target(name: &str) -> Option<TransitionTarget> {
         "all" => TransitionTarget::All,
         "none" => TransitionTarget::None,
         "initial" | "inherit" | "unset" | "default" | "revert" | "revert-layer" => return None,
-        n => match longhands_of(n) {
+        n => match longhands_of(crate::standard_name(n)) {
             Some(ps) => TransitionTarget::Props(n.into(), ps.into_iter().map(PropId).collect()),
             None => TransitionTarget::Unknown(n.into()),
         },

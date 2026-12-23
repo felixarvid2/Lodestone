@@ -241,6 +241,7 @@ css/CSS2/generated-content/content-053.xht
 css/CSS2/generated-content/content-083.xht
 css/CSS2/generated-content/content-129.xht
 css/CSS2/generated-content/content-144.xht
+css/CSS2/generated-content/content-145.xht
 css/CSS2/generated-content/content-150.xht
 css/CSS2/generated-content/content-175.xht
 css/CSS2/generated-content/content-counter-000.xht
@@ -396,6 +397,7 @@ css/CSS2/normal-flow/width-046.xht
 css/CSS2/normal-flow/width-101.xht
 css/CSS2/positioning/absolute-non-replaced-width-025.xht
 css/CSS2/positioning/absolute-replaced-width-003a.xht
+css/CSS2/positioning/absolute-replaced-width-024.xht
 css/CSS2/positioning/absolute-replaced-width-029.xht
 css/CSS2/positioning/absolute-replaced-width-038.xht
 css/CSS2/positioning/absolute-replaced-width-055.xht
@@ -535,12 +537,22 @@ css/css-backgrounds/background-repeat-space-3.html
 css/css-backgrounds/background-repeat-space-7.html
 css/css-backgrounds/background-repeat/background-repeat-repeat-y.xht
 css/css-backgrounds/background-size-017.html
+css/css-backgrounds/background-size/vector/background-size-vector-014.html
+css/css-backgrounds/background-size/vector/background-size-vector-016.html
+css/css-backgrounds/background-size/vector/tall--auto-32px--nonpercent-width-omitted-height.html
 css/css-backgrounds/background-size/vector/tall--auto-32px--percent-width-nonpercent-height-viewbox.html
+css/css-backgrounds/background-size/vector/tall--cover--nonpercent-width-nonpercent-height--crisp.html
 css/css-backgrounds/background-size/vector/tall--cover--omitted-width-nonpercent-height-viewbox.html
+css/css-backgrounds/background-size/vector/tall--cover--percent-width-omitted-height.html
 css/css-backgrounds/background-size/vector/wide--auto--nonpercent-width-nonpercent-height.html
+css/css-backgrounds/background-size/vector/wide--auto--omitted-width-omitted-height.html
+css/css-backgrounds/background-size/vector/wide--auto--percent-width-percent-height-viewbox.html
 css/css-backgrounds/background-size/vector/wide--auto-32px--percent-width-omitted-height-viewbox.html
+css/css-backgrounds/background-size/vector/wide--contain--nonpercent-width-omitted-height-viewbox.html
+css/css-backgrounds/background-size/vector/wide--contain--percent-width-omitted-height.html
 css/css-backgrounds/background-size/vector/wide--cover--nonpercent-width-nonpercent-height-viewbox.html
 css/css-backgrounds/background-size/vector/wide--cover--nonpercent-width-omitted-height-viewbox.html
+css/css-backgrounds/background-size/vector/wide--cover--percent-width-omitted-height.html
 css/css-backgrounds/background-size/vector/zero-height-ratio-auto-5px.html
 css/css-backgrounds/background-size/vector/zero-height-ratio-cover.html
 css/css-backgrounds/background-size/vector/zero-ratio-no-dimensions-auto-auto.html
@@ -745,6 +757,7 @@ css/css-position/sticky/position-sticky-stacking-context-002.html
 css/css-sizing/aspect-ratio/abspos-007.html
 css/css-sizing/aspect-ratio/abspos-018.html
 css/css-sizing/aspect-ratio/block-aspect-ratio-006.html
+css/css-sizing/aspect-ratio/block-aspect-ratio-014.html
 css/css-sizing/aspect-ratio/block-aspect-ratio-036.html
 css/css-sizing/aspect-ratio/block-aspect-ratio-050.html
 css/css-sizing/aspect-ratio/block-aspect-ratio-058.html
