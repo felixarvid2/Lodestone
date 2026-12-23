@@ -679,7 +679,7 @@ pub(crate) fn system_color(name: &str, dark: bool) -> Option<Color> {
     Some(Color::rgb(r, g, b))
 }
 
-fn named_color(name: &str) -> Option<Color> {
+pub(crate) fn named_color(name: &str) -> Option<Color> {
     if let Some(c) = system_color(name, false) {
         return Some(c);
     }

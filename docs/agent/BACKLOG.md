@@ -5475,25 +5475,50 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   context grows to include it. Tests in `lode-css/tests/css.rs`, `lode-layout/src/tests.rs` and
   `lodestone/tests/first_letter.rs` (Ahem pixels). A plain block whose auto height ignores
   floats keeps its line height (CSS 2.1 §10.6.7).
-- [ ] Exponential math functions in `calc()`
+- [x] Exponential math functions in `calc()`
   `pow()`, `sqrt()`, `hypot()`, `log()` and `exp()` (CSS Values 4 §10) with the spec's argument
   types, the existing math caps and finite clamping; tests for numbers, lengths, percentages,
   nesting, bad arity and types, and hostile input.
-- [ ] Trigonometric math functions in `calc()`
+  Done: `pow()`, `sqrt()`, `log()` (one or two arguments) and `exp()` take numbers and fold
+  at parse time with infectious NaN and the spec's infinity tables; `hypot()` takes numbers or
+  length-percentages (not mixed), folds collinear non-negative combinations at parse time,
+  and keeps other length-percentage arguments as one `SHypot` term (or a `Calc::hypot`)
+  evaluated after units resolve and at layout. Shares the 16-level nesting and 64-term caps
+  and finite clamping; tests in `lode-css/tests/exponential_math.rs`. Not done: `hypot()` of
+  bounded or `round()`-like arguments, and two non-linear terms in one sum.
+- [x] Trigonometric math functions in `calc()`
   `sin()`, `cos()`, `tan()`, `asin()`, `acos()`, `atan()` and `atan2()` with angle units and
   numbers, small results rounded to 0, the existing math caps and finite clamping; tests for each
   function, unit conversion, argument types and hostile input.
-- [ ] `@media` features `scripting`, `update`, `display-mode` and `prefers-reduced-transparency`
+  Done: already built on main in `lode-css/src/calc.rs` by a Claude session.
+- [x] `@media` features `scripting`, `update`, `display-mode` and `prefers-reduced-transparency`
   Evaluate them per Media Queries 5 from the view's real settings (scripting on or off, screen
   updates, `browser` display mode, no transparency preference), in sheets, `media` attributes and
   `if()`; tests for each value, the boolean form, `not` and unknown values.
-- [ ] (tag: namespace) `@namespace` and namespace prefixes in type and universal selectors
+  Done: all four features evaluate from the view and document scripting flag (and each frame's
+  sandbox), in sheets, `<link media>` and `if()`; tests cover every keyword, the boolean form,
+  `not`, unknown values and container conditions; README updated.
+- [x] (tag: namespace) `@namespace` and namespace prefixes in type and universal selectors
   Parse `@namespace` at the top of a sheet, resolve `ns|E`, `*|E`, `|E` and the universal forms
   with the default namespace, for HTML, SVG, MathML and XML elements; serialization,
   `@supports selector()`, unknown prefixes, caps and robustness tests.
-- [ ] (after: namespace) Namespace prefixes in attribute selectors
+  Done: `@namespace` (prefix/default, string/`url()`, last declaration wins, only before other
+  rules and after `@import`) resolves `ns|E`, `*|E`, `|E`, `ns|*`, `*|*`, `|*` and the default
+  namespace on unprefixed type/universal and implied universal selectors (not the subject of
+  `:not()`/`:is()`/`:where()`), across HTML, SVG, MathML and inert XML elements (local names,
+  case-sensitive in XML, resolved from `xmlns` under the matcher budget); `@supports selector()`,
+  queries, `@scope`, `:has()` and `:nth-child(of S)` use them; unknown prefixes drop the rule;
+  caps: 256 declarations per sheet, 256-byte prefixes, 4096-byte URIs; tests in
+  `lode-css/tests/namespace.rs`, fuzz cases extended.
+- [x] (after: namespace) Namespace prefixes in attribute selectors
   `[ns|attr]`, `[*|attr]` and `[|attr]` (Selectors 4 §6.4); the default namespace never applies to
   attributes. Tests for each form on HTML and XML attributes, serialization and malformed names.
+  Done: `[ns|a]`, `[*|a]` and `[|a]` parse against the sheet's `@namespace` prefixes and match
+  attributes on HTML, SVG, MathML and inert XML elements (explicit `setAttributeNS` namespaces,
+  `xlink`/`xml`/`xmlns` fixed, other prefixes resolved from `xmlns` under the matcher budget; the
+  default namespace never applies to attributes); `@supports selector()`, queries, `@scope`, `:has()`
+  and `:nth-child(of S)` use them; unknown prefixes and malformed names are invalid; incremental
+  restyle reacts to `xmlns` changes; tests in `lode-css/tests/namespace.rs`, fuzz cases extended.
 - [ ] `@container style()` queries for custom properties
   `style(--name)` and `style(--name: value)` against the nearest container's computed custom
   properties, with `and`, `or`, `not` and combination with size conditions, reusing the `if()`

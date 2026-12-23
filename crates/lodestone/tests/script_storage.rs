@@ -671,6 +671,38 @@ fn indexeddb_upgrades_indexes_cursors_abort_and_origin_lifetime() {
     });
 }
 #[test]
+fn an_indexeddb_record_holds_a_mebibyte() {
+    big_stack(|| {
+        let e = engine(StorageConfig {
+            quota_bytes: 4 << 20,
+            ..Default::default()
+        });
+        let mut v = view(&e, pages(&[PAGE]));
+        v.load_url(PAGE);
+        let lines = run(
+            &mut v,
+            r#"
+const q=indexedDB.open("large");
+q.onupgradeneeded=()=>q.result.createObjectStore("s");
+q.onsuccess=()=>{
+  const t=q.result.transaction("s","readwrite"),s=t.objectStore("s");
+  s.put(new ArrayBuffer((1<<20)-1024),"k");
+  try{s.put("a".repeat(1<<19),"long")}catch(e){console.log(e.name)}
+  try{structuredClone("a".repeat(40000))}catch(e){console.log(e.name)}
+  t.oncomplete=()=>q.result.transaction("s").objectStore("s").getAll().onsuccess=
+    e=>console.log(e.target.result.map(b=>b.byteLength).join());
+};
+q.onerror=()=>console.log(q.error.name);
+ "#,
+        );
+        assert_eq!(
+            lines,
+            ["QuotaExceededError", "QuotaExceededError", "1047552"]
+        );
+    });
+}
+
+#[test]
 fn indexeddb_failed_upgrade_is_atomic_and_does_not_spend_web_storage() {
     big_stack(|| {
         let e = engine(StorageConfig {

@@ -732,7 +732,7 @@ fn parse_target(name: &str) -> Option<TransitionTarget> {
         "all" => TransitionTarget::All,
         "none" => TransitionTarget::None,
         "initial" | "inherit" | "unset" | "default" | "revert" | "revert-layer" => return None,
-        n => match longhands_of(n) {
+        n => match longhands_of(crate::standard_name(n)) {
             Some(ps) => TransitionTarget::Props(n.into(), ps.into_iter().map(PropId).collect()),
             None => TransitionTarget::Unknown(n.into()),
         },
@@ -856,7 +856,7 @@ pub(crate) fn parse(name: &str, toks: &[Token]) -> Option<Vec<(Prop, TransitionV
 // ---- values ----
 
 /// The properties that interpolate (see the module documentation).
-pub const ANIMATABLE_COUNT: usize = 44;
+pub const ANIMATABLE_COUNT: usize = 45;
 pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::Color,
     Prop::BackgroundColor,
@@ -900,13 +900,20 @@ pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::ZIndex,
     Prop::Visibility,
     Prop::ClipPath,
+    Prop::Clip,
     // Discrete: only with `allow-discrete` (see `Run::value`).
     Prop::Display,
     Prop::ContentVisibility,
 ];
-// `transform` and `box-shadow` are animatable too; kept out of the array above so the array's
+// The transforms and `box-shadow` are animatable too; kept out of the array above so the array's
 // length stays a simple constant to check.
-const ANIMATABLE_LISTS: [Prop; 2] = [Prop::Transform, Prop::BoxShadow];
+const ANIMATABLE_LISTS: [Prop; 5] = [
+    Prop::Transform,
+    Prop::Translate,
+    Prop::Rotate,
+    Prop::Scale,
+    Prop::BoxShadow,
+];
 
 pub(crate) fn is_animatable(p: Prop) -> bool {
     ANIMATABLE.contains(&p) || ANIMATABLE_LISTS.contains(&p)
@@ -958,8 +965,12 @@ fn prop_name(p: Prop) -> &'static str {
         Prop::Display => "display",
         Prop::ContentVisibility => "content-visibility",
         Prop::Transform => "transform",
+        Prop::Translate => "translate",
+        Prop::Rotate => "rotate",
+        Prop::Scale => "scale",
         Prop::BoxShadow => "box-shadow",
         Prop::ClipPath => "clip-path",
+        Prop::Clip => "clip",
         _ => "",
     }
 }
@@ -983,8 +994,12 @@ pub enum AnimValue {
     Display(Display),
     ContentVisibility(crate::ContentVisibility),
     Transform(Vec<TransformFunction>),
+    Translate(Option<crate::Translate>),
+    Rotate(Option<crate::Rotate>),
+    Scale(Option<[f32; 3]>),
     Shadows(Vec<BoxShadow>),
     ClipPath(Option<Arc<crate::ClipPath>>),
+    Clip(Option<[Option<f32>; 4]>),
 }
 
 /// A computed sizing value (see [`AnimValue::Size`]).
@@ -1096,7 +1111,11 @@ pub(crate) fn read(s: &ComputedStyle, p: Prop) -> Option<AnimValue> {
         Prop::Display => V::Display(s.display),
         Prop::ContentVisibility => V::ContentVisibility(s.content_visibility),
         Prop::Transform => V::Transform(s.transform.clone()),
+        Prop::Translate => V::Translate(s.translate().cloned()),
+        Prop::Rotate => V::Rotate(s.rotate()),
+        Prop::Scale => V::Scale(s.scale()),
         Prop::ClipPath => V::ClipPath(s.clip_path.clone()),
+        Prop::Clip => V::Clip(s.clip),
         Prop::BoxShadow => V::Shadows(
             s.box_shadow
                 .iter()
@@ -1205,6 +1224,16 @@ fn sanitize(v: &AnimValue) -> AnimValue {
                 })
                 .collect(),
         ),
+        V::Translate(Some(t)) => V::Translate(Some(crate::Translate {
+            x: fin_lp(&t.x),
+            y: fin_lp(&t.y),
+            z: fin(t.z),
+        })),
+        V::Rotate(Some(r)) => V::Rotate(Some(crate::Rotate {
+            axis: r.axis.map(fin),
+            angle: fin(r.angle),
+        })),
+        V::Scale(Some(v)) => V::Scale(Some(v.map(fin))),
         V::Shadows(list) => V::Shadows(
             list.iter()
                 .map(|b| BoxShadow {
@@ -1217,6 +1246,7 @@ fn sanitize(v: &AnimValue) -> AnimValue {
                 .collect(),
         ),
         V::ClipPath(c) => V::ClipPath(c.as_ref().map(|c| Arc::new(fin_clip_path(c)))),
+        V::Clip(c) => V::Clip(c.map(|c| c.map(|v| v.map(fin)))),
         o => o.clone(),
     }
 }
@@ -1310,6 +1340,9 @@ pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
         (Prop::Display, V::Display(d)) => s.display = *d,
         (Prop::ContentVisibility, V::ContentVisibility(c)) => s.content_visibility = *c,
         (Prop::Transform, V::Transform(t)) => s.transform = t.clone(),
+        (Prop::Translate, V::Translate(t)) => s.set_individual(|i| i.translate = t.clone()),
+        (Prop::Rotate, V::Rotate(r)) => s.set_individual(|i| i.rotate = *r),
+        (Prop::Scale, V::Scale(v)) => s.set_individual(|i| i.scale = *v),
         (Prop::BoxShadow, V::Shadows(b)) => {
             s.box_shadow = b
                 .iter()
@@ -1320,6 +1353,7 @@ pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
                 .collect()
         }
         (Prop::ClipPath, V::ClipPath(c)) => s.clip_path = c.clone(),
+        (Prop::Clip, V::Clip(c)) => s.clip = *c,
         _ => {}
     }
 }
@@ -1637,7 +1671,7 @@ fn fin_clip_path(c: &crate::ClipPath) -> crate::ClipPath {
 }
 
 fn fin_scalc(c: &crate::calc::SCalc) -> crate::calc::SCalc {
-    use crate::calc::{Lin, SCalc, SNl};
+    use crate::calc::{Lin, SCalc, SHypot, SNl};
     let lin = |l: &Lin| -> Lin {
         Lin {
             px: f64::from(fin(l.px as f32)),
@@ -1657,6 +1691,19 @@ fn fin_scalc(c: &crate::calc::SCalc) -> crate::calc::SCalc {
                 k: f64::from(fin(n.k as f32)),
                 a: lin(&n.a),
                 b: lin(&n.b),
+            })
+        }),
+        hypot: c.hypot.as_ref().map(|h| {
+            Box::new(SHypot {
+                k: f64::from(fin(h.k as f32)),
+                args: h.args.iter().map(lin).collect(),
+            })
+        }),
+        term: c.term.as_ref().map(|t| {
+            Box::new(crate::calc::STerm {
+                op: t.op,
+                k: f64::from(fin(t.k as f32)),
+                args: t.args.iter().map(fin_scalc).collect(),
             })
         }),
     }
@@ -1755,7 +1802,7 @@ fn linear_of_lpa(l: &LengthPercentageAuto) -> Option<(Linear, bool)> {
 }
 
 fn plain_calc(c: &Calc) -> Option<(Linear, bool)> {
-    (c.lo == [None, None] && c.hi == [None, None] && c.nl.is_none()).then_some((c.value, true))
+    c.is_linear().then_some((c.value, true))
 }
 
 fn calc_of(l: Linear) -> Calc {
@@ -1764,6 +1811,8 @@ fn calc_of(l: Linear) -> Calc {
         lo: [None, None],
         hi: [None, None],
         nl: None,
+        hypot: None,
+        term: None,
     }
 }
 
@@ -1858,8 +1907,50 @@ fn interpolate_with(
         }
         (V::Size(x), V::Size(y)) => V::Size(interpolate_size(x, y, p, allow_keywords)?),
         (V::Transform(x), V::Transform(y)) => V::Transform(interpolate_transform(x, y, p)?),
+        (V::Translate(None), V::Translate(None))
+        | (V::Rotate(None), V::Rotate(None))
+        | (V::Scale(None), V::Scale(None)) => a.clone(),
+        // `none` is the value that changes nothing.
+        (V::Translate(x), V::Translate(y)) => {
+            let still = crate::Translate {
+                x: LengthPercentage::Px(0.0),
+                y: LengthPercentage::Px(0.0),
+                z: 0.0,
+            };
+            let (x, y) = (x.as_ref().unwrap_or(&still), y.as_ref().unwrap_or(&still));
+            V::Translate(Some(crate::Translate {
+                x: lerp_lp(&x.x, &y.x, p)?,
+                y: lerp_lp(&x.y, &y.y, p)?,
+                z: lerp(x.z, y.z, p),
+            }))
+        }
+        (V::Rotate(x), V::Rotate(y)) => {
+            let still = |o: &crate::Rotate| crate::Rotate { angle: 0.0, ..*o };
+            let (x, y) = match (x, y) {
+                (Some(x), Some(y)) => (*x, *y),
+                (Some(x), None) => (*x, still(x)),
+                (None, Some(y)) => (still(y), *y),
+                (None, None) => return None,
+            };
+            V::Rotate(Some(crate::individual::mix_rotate(x, y, p)))
+        }
+        (V::Scale(x), V::Scale(y)) => {
+            let (x, y) = (x.unwrap_or([1.0; 3]), y.unwrap_or([1.0; 3]));
+            V::Scale(Some(std::array::from_fn(|i| lerp(x[i], y[i], p))))
+        }
         (V::Shadows(x), V::Shadows(y)) => V::Shadows(interpolate_shadows(x, y, p)?),
         (V::ClipPath(x), V::ClipPath(y)) => V::ClipPath(interpolate_clip_path(x, y, p)?),
+        (V::Clip(Some(x)), V::Clip(Some(y))) => {
+            let mut out = [None; 4];
+            for (o, sides) in out.iter_mut().zip(x.iter().zip(y)) {
+                *o = match sides {
+                    (Some(x), Some(y)) => Some(lerp(*x, *y, p)),
+                    (None, None) => None,
+                    _ => return None,
+                };
+            }
+            V::Clip(Some(out))
+        }
         _ => return None,
     })
 }
@@ -1913,6 +2004,19 @@ fn public_calc_scalc(c: &Calc) -> crate::calc::SCalc {
                 k: f64::from(n.k),
                 a: linear_to_lin(&n.a),
                 b: linear_to_lin(&n.b),
+            })
+        }),
+        hypot: c.hypot.as_ref().map(|h| {
+            Box::new(crate::calc::SHypot {
+                k: f64::from(h.k),
+                args: h.args.iter().map(linear_to_lin).collect(),
+            })
+        }),
+        term: c.term.as_ref().map(|t| {
+            Box::new(crate::calc::STerm {
+                op: t.op,
+                k: f64::from(t.k),
+                args: t.args.iter().map(public_calc_scalc).collect(),
             })
         }),
     }
@@ -2095,6 +2199,8 @@ fn interpolate_scalc(
         lo: Vec::new(),
         hi: Vec::new(),
         nl: None,
+        hypot: None,
+        term: None,
     })
 }
 
@@ -2369,13 +2475,19 @@ fn interpolate_shadows(a: &[BoxShadow], b: &[BoxShadow], p: f32) -> Option<Vec<B
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Overrides {
     pub(crate) variables: HashMap<Target, VariableSamples>,
-    map: HashMap<NodeId, Vec<(Prop, AnimValue)>>,
+    map: lode_dom::NodeMap<Vec<(Prop, AnimValue)>>,
     pseudo: HashMap<(NodeId, PseudoElement), Vec<(Prop, AnimValue)>>,
 }
 
 impl Overrides {
     pub fn is_empty(&self) -> bool {
         self.map.is_empty() && self.pseudo.is_empty() && self.variables.is_empty()
+    }
+    /// The elements with an animated value, their generated boxes' included; some more than once.
+    pub fn elements(&self) -> impl Iterator<Item = NodeId> + '_ {
+        let boxes = self.pseudo.keys().map(|k| k.0);
+        let variables = self.variables.keys().map(|k| k.0);
+        self.map.keys().copied().chain(boxes).chain(variables)
     }
     /// The animated value of `property` (its CSS name) on `el`, if any.
     pub fn value(&self, el: NodeId, property: &str) -> Option<&AnimValue> {
@@ -2417,8 +2529,8 @@ impl Overrides {
     /// (an entry of `other` replaces the same property, others are kept).
     pub fn extend(&mut self, other: &Overrides) {
         fn merge(
-            dest: &mut HashMap<NodeId, Vec<(Prop, AnimValue)>>,
-            src: &HashMap<NodeId, Vec<(Prop, AnimValue)>>,
+            dest: &mut lode_dom::NodeMap<Vec<(Prop, AnimValue)>>,
+            src: &lode_dom::NodeMap<Vec<(Prop, AnimValue)>>,
         ) {
             for (el, vals) in src {
                 let list = dest.entry(*el).or_default();
@@ -2647,28 +2759,28 @@ impl<P, V> Run<P, V> {
 /// The before-change styles of one rendering update (see [`Transitions::after_style`]): the
 /// ones the cascade noted, then the styles of the document a full restyle replaced.
 pub(crate) struct BeforeChange {
-    noted: HashMap<NodeId, crate::SharedStyle>,
-    noted_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
+    noted: lode_dom::NodeMap<crate::SharedStyle>,
+    noted_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
     prior: Vec<Option<(u32, crate::SharedStyle)>>,
-    prior_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
-    starting: HashMap<NodeId, crate::SharedStyle>,
-    starting_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
+    prior_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
+    starting: lode_dom::NodeMap<crate::SharedStyle>,
+    starting_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
     /// The generated boxes computed with `display: none` that can hide with a `display`
     /// transition (not generated, so not in the styles).
-    hidden_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
+    hidden_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
     /// The elements an incremental restyle showed from `display: none`.
-    shown: HashSet<NodeId>,
+    shown: lode_dom::NodeSet,
 }
 
 /// Before-change styles of elements, and of generated boxes.
 type NotedStyles = (
-    HashMap<NodeId, crate::SharedStyle>,
-    HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
+    lode_dom::NodeMap<crate::SharedStyle>,
+    HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
 );
 /// The styles of a replaced document: of elements by arena slot, and of generated boxes.
 type PriorStyles = (
     Vec<Option<(u32, crate::SharedStyle)>>,
-    HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
+    HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
 );
 
 impl BeforeChange {
@@ -2676,8 +2788,8 @@ impl BeforeChange {
         (noted, noted_pseudo): NotedStyles,
         (prior, prior_pseudo): PriorStyles,
         (starting, starting_pseudo): NotedStyles,
-        hidden_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle>,
-        shown: HashSet<NodeId>,
+        hidden_pseudo: HashMap<(NodeId, PseudoElement), crate::SharedStyle, lode_dom::NodeHashing>,
+        shown: lode_dom::NodeSet,
     ) -> Self {
         BeforeChange {
             noted,
@@ -2770,7 +2882,7 @@ pub struct Transitions {
     /// The roots of the subtrees inserted into a tree since the last `after_style` (see
     /// [`Transitions::note_mutations`]): their elements were not in the document at the last
     /// style change, so they have no before-change style.
-    inserted: HashSet<NodeId>,
+    inserted: lode_dom::NodeSet,
     /// Insertions happened that were not noted (an overflowed mutation log): every element is
     /// treated as inserted at the next `after_style`.
     inserted_unknown: bool,
@@ -2791,20 +2903,37 @@ impl Transitions {
         &self.merged
     }
 
+    /// The values of the scroll-driven animations alone.
+    pub fn scroll_overrides(&self) -> &Overrides {
+        &self.scroll
+    }
+
     /// Rebuilds the merged overrides after either map changed.
     fn rebuild_merged(&mut self) {
         self.merged = self.scroll.clone();
         self.merged.extend(&self.transition_values);
     }
 
-    /// Replaces the scroll-driven animation overrides; returns whether they changed.
-    pub fn set_scroll_overrides(&mut self, scroll: Overrides) -> bool {
+    /// Replaces the scroll-driven animation overrides; returns the elements for which they
+    /// changed, which must be restyled.
+    pub fn set_scroll_overrides(&mut self, scroll: Overrides) -> Vec<NodeId> {
         if self.scroll == scroll {
-            return false;
+            return Vec::new();
         }
-        self.scroll = scroll;
+        let old = std::mem::replace(&mut self.scroll, scroll);
         self.rebuild_merged();
-        true
+        let new = &self.scroll;
+        let mut changed = HashSet::new();
+        for (a, b) in [(&old, new), (new, &old)] {
+            let map = a.map.iter().filter(|(n, v)| b.map.get(n) != Some(v));
+            let pseudo = a.pseudo.iter().filter(|(t, v)| b.pseudo.get(t) != Some(v));
+            let vars = a.variables.iter();
+            let vars = vars.filter(|(t, v)| b.variables.get(t) != Some(v));
+            changed.extend(map.map(|(n, _)| *n));
+            changed.extend(pseudo.map(|(t, _)| t.0));
+            changed.extend(vars.map(|(t, _)| t.0));
+        }
+        changed.into_iter().collect()
     }
 
     /// Running transitions and advancing animations, including their delays.
@@ -2890,7 +3019,7 @@ impl Transitions {
     /// has nothing to examine, see [`Transitions::needs_scan`]).
     pub fn clear_inserted(&mut self) {
         if !self.inserted.is_empty() {
-            self.inserted = HashSet::new();
+            self.inserted = Default::default();
         }
         self.inserted_unknown = false;
     }
@@ -3452,7 +3581,7 @@ fn placement(
     doc: &Document,
     (styles, previous): (&StyledDocument, &BeforeChange),
     el: NodeId,
-    inserted: &HashSet<NodeId>,
+    inserted: &lode_dom::NodeSet,
 ) -> (bool, bool, bool) {
     let root = doc.root();
     let mut fresh = false;
@@ -3759,6 +3888,8 @@ mod tests {
                 ..crate::calc::Lin::default()
             }],
             nl: None,
+            hypot: None,
+            term: None,
         };
         let b = size_calc_size(CalcSizeBasis::Auto, bounded);
         assert!(interpolate_with(&a, &b, 0.5, false).is_none());

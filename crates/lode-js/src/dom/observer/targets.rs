@@ -4,12 +4,12 @@ use super::{Active, MAX_RECORDS, Observation, Options, State};
 use crate::dom::{Shared, this_wrapper};
 use boa_engine::{Context, JsResult, JsValue};
 use lode_dom::{Mutation, NodeId};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 struct Removed {
     doc: Rc<Shared>,
-    roots: HashSet<NodeId>,
+    roots: lode_dom::NodeSet,
 }
 
 pub(super) struct Registration {
@@ -51,14 +51,14 @@ impl Registration {
         !self.removed.is_empty()
     }
 
-    fn roots(&mut self, doc: &Rc<Shared>) -> &mut HashSet<NodeId> {
+    fn roots(&mut self, doc: &Rc<Shared>) -> &mut lode_dom::NodeSet {
         if let Some(i) = self.removed.iter().position(|g| Rc::ptr_eq(&g.doc, doc)) {
             return &mut self.removed[i].roots;
         }
         let next = self.removed.len();
         self.removed.push(Removed {
             doc: doc.clone(),
-            roots: HashSet::new(),
+            roots: Default::default(),
         });
         &mut self.removed[next].roots
     }

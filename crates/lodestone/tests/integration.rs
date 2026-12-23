@@ -65,12 +65,18 @@ mod color_fonts;
 mod color_functions;
 #[path = "complex_selectors.rs"]
 mod complex_selectors;
+#[path = "compressible_images.rs"]
+mod compressible_images;
 #[path = "container_queries.rs"]
 mod container_queries;
 #[path = "container_units.rs"]
 mod container_units;
 #[path = "context_menu.rs"]
 mod context_menu;
+#[path = "control_look.rs"]
+mod control_look;
+#[path = "control_sizes.rs"]
+mod control_sizes;
 #[path = "cors.rs"]
 mod cors;
 #[path = "counter_style.rs"]
@@ -85,6 +91,8 @@ mod csp_late_meta;
 mod cssom;
 #[path = "cssom_origin_clean.rs"]
 mod cssom_origin_clean;
+#[path = "deferred_scripts.rs"]
+mod deferred_scripts;
 #[path = "details.rs"]
 mod details;
 #[path = "dom_events.rs"]
@@ -171,6 +179,8 @@ mod http_images;
 mod iframe_activation;
 #[path = "iframe_input.rs"]
 mod iframe_input;
+#[path = "iframe_layout.rs"]
+mod iframe_layout;
 #[path = "iframe_messages.rs"]
 mod iframe_messages;
 #[path = "iframe_scripts.rs"]
@@ -205,14 +215,24 @@ mod images;
 mod incremental_relayout;
 #[path = "incremental_restyle.rs"]
 mod incremental_restyle;
+#[path = "individual_transforms.rs"]
+mod individual_transforms;
+#[path = "inline_look.rs"]
+mod inline_look;
 #[path = "inline_relative.rs"]
 mod inline_relative;
+#[path = "inline_svg.rs"]
+mod inline_svg;
 #[path = "justify.rs"]
 mod justify;
 #[path = "keyboard.rs"]
 mod keyboard;
 #[path = "layout_cache.rs"]
 mod layout_cache;
+#[path = "lazy_images.rs"]
+mod lazy_images;
+#[path = "legacy_html.rs"]
+mod legacy_html;
 #[path = "legacy_scripts.rs"]
 mod legacy_scripts;
 #[path = "line_clamp.rs"]
@@ -223,6 +243,8 @@ mod list_inside;
 mod logical_properties;
 #[path = "logical_radius.rs"]
 mod logical_radius;
+#[path = "look_ahead.rs"]
+mod look_ahead;
 #[path = "margin_clear.rs"]
 mod margin_clear;
 #[path = "marker.rs"]
@@ -241,6 +263,8 @@ mod media_features;
 mod multicol;
 #[path = "multipart_submission.rs"]
 mod multipart_submission;
+#[path = "named_window.rs"]
+mod named_window;
 #[path = "nesting.rs"]
 mod nesting;
 #[path = "net_security.rs"]
@@ -251,6 +275,8 @@ mod network_nav;
 mod node_ids;
 #[path = "oblique.rs"]
 mod oblique;
+#[path = "out_of_flow_stacking.rs"]
+mod out_of_flow_stacking;
 #[path = "outline_radius.rs"]
 mod outline_radius;
 #[path = "overflow.rs"]
@@ -267,6 +293,10 @@ mod paint_order;
 mod pixel_snapping;
 #[path = "pointer.rs"]
 mod pointer;
+#[path = "prefixed_css.rs"]
+mod prefixed_css;
+#[path = "preload_scan.rs"]
+mod preload_scan;
 #[path = "property_rule.rs"]
 mod property_rule;
 #[path = "pump_mutation.rs"]
@@ -345,6 +375,10 @@ mod starting_style;
 mod sticky;
 #[path = "stylesheets.rs"]
 mod stylesheets;
+#[path = "svg_images.rs"]
+mod svg_images;
+#[path = "svg_sprites.rs"]
+mod svg_sprites;
 #[path = "system_fonts.rs"]
 mod system_fonts;
 #[path = "tab_size.rs"]
@@ -389,6 +423,8 @@ mod transforms;
 mod transitions;
 #[path = "trusted_types.rs"]
 mod trusted_types;
+#[path = "ua_styles.rs"]
+mod ua_styles;
 #[path = "vertical_align.rs"]
 mod vertical_align;
 #[path = "vertical_flow.rs"]

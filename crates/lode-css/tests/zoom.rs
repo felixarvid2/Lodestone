@@ -162,6 +162,8 @@ fn computed_values_and_serialization_are_unscaled() {
         lo: [None; 2],
         hi: [None; 2],
         nl: None,
+        hypot: None,
+        term: None,
     });
     let scaled = calc_style.scaled_for_zoom(2.0);
     assert_eq!(
@@ -174,6 +176,8 @@ fn computed_values_and_serialization_are_unscaled() {
             lo: [None; 2],
             hi: [None; 2],
             nl: None,
+            hypot: None,
+            term: None,
         })
     );
 }

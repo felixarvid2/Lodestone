@@ -28,7 +28,7 @@
 //!   `stretch` or nothing, and are reported as `normal` (what a page that wrote nothing reads);
 //!   `letter-spacing` and `word-spacing` report `normal` for 0 (the keyword is not kept).
 //! - A `calc()` that mixes units and percentages is serialized as `calc(<px> + <percent>%)`
-//!   (min/max/clamp bounds are not shown); with a [`UsedValues`] the used px are shown instead.
+//!   (with the functions around it); with a [`UsedValues`] the used px are shown instead.
 //! - `font-family` is the named families then the generic keyword; a generic keyword the
 //!   author did not write is shown too.
 //!
@@ -102,6 +102,7 @@ fn url(s: &str) -> String {
     format!("url({})", string(s))
 }
 
+use crate::properties::Prop;
 use crate::{
     AlignContent, AlignItems, BlendMode, BorderStyle, Clear, Color, ComputedStyle, Cursor,
     Direction, Display, FlexBasis, FlexDirection, FlexWrap, Float, FontStyle, Gap, GenericFamily,
@@ -154,12 +155,23 @@ fn contain_intrinsic_text(c: crate::ContainIntrinsic) -> String {
     if c.auto { format!("auto {len}") } else { len }
 }
 
+/// Six significant digits, which is what an `f32` can carry: `19.2` and not `19.200001`.
+fn significant(v: f32) -> String {
+    let v = f64::from(v);
+    if !v.is_finite() || v == 0.0 {
+        return "0".into();
+    }
+    let before = v.abs().log10().floor() as i32 + 1;
+    let scale = 10f64.powi((6 - before).clamp(0, 6));
+    number((v * scale).round() / scale)
+}
+
 fn px(v: f32) -> String {
-    format!("{}px", number(f64::from(v)))
+    format!("{}px", significant(v))
 }
 
 fn percent(v: f32) -> String {
-    format!("{}%", number(f64::from(v)))
+    format!("{}%", significant(v))
 }
 
 /// `rgb(r, g, b)` or `rgba(r, g, b, a)`.
@@ -197,24 +209,99 @@ pub(crate) fn white_space_trim_text(t: WhiteSpaceTrim) -> String {
     }
 }
 
-fn calc_text(c: &crate::Calc) -> String {
-    let v = c.value;
-    let mut s = String::from("calc(");
-    match (v.px != 0.0, v.percent != 0.0) {
-        (true, true) => {
-            let _ = write!(
-                s,
-                "{} {} {}",
-                px(v.px),
-                if v.percent < 0.0 { '-' } else { '+' },
-                percent(v.percent.abs())
-            );
-        }
-        (_, true) => s.push_str(&percent(v.percent)),
-        _ => s.push_str(&px(v.px)),
+/// A computed [`crate::Linear`] as a sum of a percentage and px (CSS Values 4 §10.13).
+fn linear_text(l: crate::Linear) -> String {
+    let mut out = String::new();
+    let mut first = true;
+    if l.percent != 0.0 {
+        push_term(&mut out, first, l.percent < 0.0, &percent(l.percent.abs()));
+        first = false;
     }
-    s.push(')');
-    s
+    if l.px != 0.0 {
+        push_term(&mut out, first, l.px < 0.0, &px(l.px.abs()));
+    }
+    if out.is_empty() { "0px".into() } else { out }
+}
+
+/// `k * call` without its sign.
+fn times_text(k: f64, call: String) -> String {
+    let mag = k.abs();
+    if mag == 1.0 {
+        call
+    } else {
+        format!("{} * {call}", number(mag))
+    }
+}
+
+fn nl_text(op: crate::NlOp, a: &str, b: &str) -> String {
+    match op {
+        crate::NlOp::Abs => format!("abs({a})"),
+        crate::NlOp::Mod => format!("mod({a}, {b})"),
+        crate::NlOp::Rem => format!("rem({a}, {b})"),
+        crate::NlOp::RoundNearest => format!("round({a}, {b})"),
+        crate::NlOp::RoundUp => format!("round(up, {a}, {b})"),
+        crate::NlOp::RoundDown => format!("round(down, {a}, {b})"),
+        crate::NlOp::RoundToZero => format!("round(to-zero, {a}, {b})"),
+    }
+}
+
+/// `min(...)`, `max(...)` or a sum in parentheses.
+fn term_text(op: crate::TermOp, args: Vec<String>) -> String {
+    match op {
+        crate::TermOp::Min => format!("min({})", args.join(", ")),
+        crate::TermOp::Max => format!("max({})", args.join(", ")),
+        crate::TermOp::Sum => format!("({})", args.join(" + ")),
+    }
+}
+
+/// A computed `calc()` without a `calc()` around it, and whether it is one function call.
+fn calc_inner(c: &crate::Calc) -> (String, bool) {
+    let v = c.value;
+    let mut terms: Vec<(f64, String)> = Vec::new();
+    if let Some(n) = &c.nl {
+        let call = nl_text(n.op, &linear_text(n.a), &linear_text(n.b));
+        terms.push((f64::from(n.k), call));
+    }
+    if let Some(h) = &c.hypot {
+        let args: Vec<String> = h.args.iter().map(|l| linear_text(*l)).collect();
+        terms.push((f64::from(h.k), format!("hypot({})", args.join(", "))));
+    }
+    if let Some(t) = &c.term {
+        let args = t.args.iter().map(|a| calc_inner(a).0).collect();
+        terms.push((f64::from(t.k), term_text(t.op, args)));
+    }
+    terms.retain(|(k, _)| *k != 0.0);
+    let has_value = v.px != 0.0 || v.percent != 0.0 || terms.is_empty();
+    let mut call = !has_value && matches!(&terms[..], [(k, t)] if *k == 1.0 && !t.starts_with('('));
+    let mut out = if has_value {
+        linear_text(v)
+    } else {
+        String::new()
+    };
+    for (i, (k, t)) in terms.into_iter().enumerate() {
+        push_term(&mut out, i == 0 && !has_value, k < 0.0, &times_text(k, t));
+    }
+    let bounds = |b: &[Option<crate::Linear>; 2]| -> Vec<String> {
+        b.iter().flatten().map(|l| linear_text(*l)).collect()
+    };
+    let (lo, hi) = (bounds(&c.lo), bounds(&c.hi));
+    if let ([lo], [hi]) = (&lo[..], &hi[..]) {
+        return (format!("clamp({lo}, {out}, {hi})"), true);
+    }
+    for (name, side) in [("min", hi), ("max", lo)] {
+        if !side.is_empty() {
+            out = format!("{name}({out}, {})", side.join(", "));
+            call = true;
+        }
+    }
+    (out, call)
+}
+
+fn calc_text(c: &crate::Calc) -> String {
+    match calc_inner(c) {
+        (text, true) => text,
+        (text, false) => format!("calc({text})"),
+    }
 }
 
 fn lp(v: LengthPercentage) -> String {
@@ -550,6 +637,9 @@ fn align_items(a: AlignItems) -> &'static str {
         AlignItems::Center => "center",
         AlignItems::Baseline => "baseline",
         AlignItems::LastBaseline => "last baseline",
+        AlignItems::SafeCenter => "safe center",
+        AlignItems::SafeEnd => "safe end",
+        AlignItems::SafeFlexEnd => "safe flex-end",
         AlignItems::Start => "start",
         AlignItems::End => "end",
         AlignItems::FlowStart => "flow-start",
@@ -611,7 +701,7 @@ fn blend(b: BlendMode) -> &'static str {
 
 /// A CSS string or identifier list item: a name with anything but letters, digits, `-` and `_`
 /// is quoted.
-fn family_name(n: &str) -> String {
+pub(crate) fn family_name(n: &str) -> String {
     if !n.is_empty()
         && n.chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
@@ -624,6 +714,9 @@ fn family_name(n: &str) -> String {
 }
 
 fn font_family(s: &ComputedStyle) -> String {
+    if let Some(list) = &s.font_family_list {
+        return list.to_string();
+    }
     let mut out: Vec<String> = s.font_family_names.iter().map(|n| family_name(n)).collect();
     out.push(
         match s.font_family {
@@ -702,6 +795,44 @@ fn transform(s: &ComputedStyle, used: Option<&UsedValues>) -> String {
     let m = [m[0], m[1], m[4], m[5], m[12], m[13]];
     let parts: Vec<String> = m.iter().map(|v| number(*v)).collect();
     format!("matrix({})", parts.join(", "))
+}
+
+fn translate(s: &ComputedStyle) -> String {
+    let Some(t) = s.translate() else {
+        return "none".into();
+    };
+    let mut out = lp(t.x.clone());
+    if t.z != 0.0 || t.y != LengthPercentage::Px(0.0) {
+        let _ = write!(out, " {}", lp(t.y.clone()));
+    }
+    if t.z != 0.0 {
+        let _ = write!(out, " {}", px(t.z));
+    }
+    out
+}
+
+fn rotate(s: &ComputedStyle) -> String {
+    let Some(r) = s.rotate() else {
+        return "none".into();
+    };
+    let axis = match r.axis {
+        [0.0, 0.0, 1.0] => String::new(),
+        [1.0, 0.0, 0.0] => "x ".into(),
+        [0.0, 1.0, 0.0] => "y ".into(),
+        axis => axis.map(|v| number(f64::from(v)) + " ").concat(),
+    };
+    format!("{axis}{}deg", number(f64::from(r.angle)))
+}
+
+fn scale(s: &ComputedStyle) -> String {
+    let Some([x, y, z]) = s.scale().map(|v| v.map(|v| number(f64::from(v)))) else {
+        return "none".into();
+    };
+    match (y == x, z == "1") {
+        (true, true) => x,
+        (false, true) => format!("{x} {y}"),
+        _ => format!("{x} {y} {z}"),
+    }
 }
 
 fn origin_string(origin: &TransformOrigin, used: Option<&UsedValues>) -> String {
@@ -810,27 +941,26 @@ fn lin_size_text(l: &crate::calc::Lin) -> String {
 /// with `min()` / `max()` bounds wrapped around it.
 fn calc_size_calc_text(c: &crate::calc::SCalc) -> String {
     let mut sum = lin_size_text(&c.value);
-    if let Some(n) = &c.nl {
-        let a = lin_size_text(&n.a);
-        let b = lin_size_text(&n.b);
-        let op = match n.op {
-            crate::NlOp::Abs => format!("abs({a})"),
-            crate::NlOp::Mod => format!("mod({a}, {b})"),
-            crate::NlOp::Rem => format!("rem({a}, {b})"),
-            crate::NlOp::RoundNearest => format!("round(nearest, {a}, {b})"),
-            crate::NlOp::RoundUp => format!("round(up, {a}, {b})"),
-            crate::NlOp::RoundDown => format!("round(down, {a}, {b})"),
-            crate::NlOp::RoundToZero => format!("round(to-zero, {a}, {b})"),
-        };
-        if n.k != 0.0 {
-            let mag = n.k.abs();
-            let t = if mag == 1.0 {
-                op
-            } else {
-                format!("{} * {op}", number(mag))
-            };
-            push_term(&mut sum, false, n.k < 0.0, &t);
+    let mut add = |k: f64, call: String| {
+        if k != 0.0 {
+            push_term(&mut sum, false, k < 0.0, &times_text(k, call));
         }
+    };
+    if let Some(n) = &c.nl {
+        add(
+            n.k,
+            nl_text(n.op, &lin_size_text(&n.a), &lin_size_text(&n.b)),
+        );
+    }
+    if let Some(h) = &c.hypot {
+        let args: Vec<String> = h.args.iter().map(lin_size_text).collect();
+        add(h.k, format!("hypot({})", args.join(", ")));
+    }
+    if let Some(t) = &c.term {
+        add(
+            t.k,
+            term_text(t.op, t.args.iter().map(calc_size_calc_text).collect()),
+        );
     }
     let mut out = sum;
     if !c.hi.is_empty() {
@@ -950,6 +1080,15 @@ fn vertical_align(v: VerticalAlign) -> String {
     }
 }
 
+fn svg(s: &ComputedStyle, p: Prop) -> String {
+    let style = s.svg.as_deref().unwrap_or(crate::SvgStyle::initial());
+    let own = s
+        .svg_own
+        .as_deref()
+        .unwrap_or(crate::SvgOwnStyle::initial());
+    crate::svg::value(p, style, own, Some(s.color)).unwrap_or_default()
+}
+
 /// The serialized properties. One row per property: the name (a longhand, lower case) and the
 /// function that writes its resolved value. [`UsedValues`] is `Some` only for an element with a
 /// box of its own.
@@ -973,6 +1112,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             AlignContent::SpaceBetween => "space-between",
             AlignContent::SpaceAround => "space-around",
             AlignContent::SpaceEvenly => "space-evenly",
+            AlignContent::SafeCenter => "safe center",
+            AlignContent::SafeEnd => "safe end",
+            AlignContent::SafeFlexEnd => "safe flex-end",
             AlignContent::Start => "start",
             AlignContent::End => "end",
         }
@@ -1202,7 +1344,15 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("clip", |s, _| match s.clip {
+        None => "auto".into(),
+        Some(sides) => {
+            let side = |v: Option<f32>| v.map_or_else(|| "auto".into(), px);
+            format!("rect({})", sides.map(side).join(", "))
+        }
+    }),
     ("clip-path", |s, _| images::clip(s)),
+    ("clip-rule", |s, _| svg(s, Prop::ClipRule)),
     ("color", |s, _| color(s.color)),
     ("color-scheme", |s, _| {
         match s.color_scheme {
@@ -1308,7 +1458,15 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
-    ("display", |s, _| display(s.display).into()),
+    ("display", |s, _| {
+        match s.display {
+            Display::Flex if s.webkit_box => "-webkit-box",
+            Display::InlineFlex if s.webkit_box => "-webkit-inline-box",
+            Display::Block if s.webkit_box => "flow-root",
+            d => display(d),
+        }
+        .into()
+    }),
     ("dominant-baseline", |s, _| {
         s.dominant_baseline.to_css().into()
     }),
@@ -1326,6 +1484,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("fill", |s, _| svg(s, Prop::Fill)),
+    ("fill-opacity", |s, _| svg(s, Prop::FillOpacity)),
+    ("fill-rule", |s, _| svg(s, Prop::FillRule)),
     ("filter", |s, _| images::filters(s)),
     ("fit-tolerance", |s, _| grid::tolerance(s)),
     ("flex-basis", |s, _| flex_basis(s.flex_basis.clone())),
@@ -1545,6 +1706,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             JustifyContent::SpaceBetween => "space-between",
             JustifyContent::SpaceAround => "space-around",
             JustifyContent::SpaceEvenly => "space-evenly",
+            JustifyContent::SafeCenter => "safe center",
+            JustifyContent::SafeEnd => "safe end",
+            JustifyContent::SafeFlexEnd => "safe flex-end",
             JustifyContent::Start => "start",
             JustifyContent::End => "end",
             JustifyContent::Left => "left",
@@ -1725,6 +1889,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         match s.pointer_events {
             PointerEvents::Auto => "auto",
             PointerEvents::None => "none",
+            PointerEvents::Svg(v) => v,
         }
         .into()
     }),
@@ -1752,6 +1917,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     }),
     ("quotes", |s, _| text::quotes(s)),
     ("right", |s, u| inset(s, u, 1)),
+    ("rotate", |s, _| rotate(s)),
     ("row-gap", |s, _| gap(s.row_gap.clone())),
     ("ruby-align", |s, _| {
         match s.ruby_align {
@@ -1771,6 +1937,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("scale", |s, _| scale(s)),
     ("scroll-behavior", |s, _| {
         if s.smooth_scroll { "smooth" } else { "auto" }.into()
     }),
@@ -1849,6 +2016,16 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     }),
     ("shape-margin", |s, _| lp(s.shape_margin.clone())),
     ("shape-outside", |s, _| images::shape_outside(s)),
+    ("stop-color", |s, _| svg(s, Prop::StopColor)),
+    ("stop-opacity", |s, _| svg(s, Prop::StopOpacity)),
+    ("stroke", |s, _| svg(s, Prop::Stroke)),
+    ("stroke-dasharray", |s, _| svg(s, Prop::StrokeDasharray)),
+    ("stroke-dashoffset", |s, _| svg(s, Prop::StrokeDashoffset)),
+    ("stroke-linecap", |s, _| svg(s, Prop::StrokeLinecap)),
+    ("stroke-linejoin", |s, _| svg(s, Prop::StrokeLinejoin)),
+    ("stroke-miterlimit", |s, _| svg(s, Prop::StrokeMiterlimit)),
+    ("stroke-opacity", |s, _| svg(s, Prop::StrokeOpacity)),
+    ("stroke-width", |s, _| svg(s, Prop::StrokeWidth)),
     ("tab-size", |s, _| match s.tab_size {
         TabSize::Count(n) => number(f64::from(n)),
         TabSize::Length(l) => px(l),
@@ -1868,6 +2045,9 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             TextAlign::End => "end",
             TextAlign::Center => "center",
             TextAlign::Justify => "justify",
+            TextAlign::WebkitLeft => "-webkit-left",
+            TextAlign::WebkitRight => "-webkit-right",
+            TextAlign::WebkitCenter => "-webkit-center",
         };
         match s.text_align_char {
             None => keyword.into(),
@@ -1887,6 +2067,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("text-anchor", |s, _| svg(s, Prop::TextAnchor)),
     ("text-autospace", |s, _| {
         match s.text_autospace {
             TextAutospace::Normal => "normal",
@@ -2103,6 +2284,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
     ("transition-timing-function", |s, _| {
         crate::transition::serialize(s, 2)
     }),
+    ("translate", |s, _| translate(s)),
     ("unicode-bidi", |s, _| {
         match s.unicode_bidi {
             UnicodeBidi::Normal => "normal",
@@ -2123,6 +2305,7 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
+    ("vector-effect", |s, _| svg(s, Prop::VectorEffect)),
     ("vertical-align", |s, _| {
         vertical_align(s.vertical_align.clone())
     }),
@@ -2207,8 +2390,33 @@ pub fn computed_property_names() -> impl Iterator<Item = &'static str> {
 
 /// Named shorthand accessors. CSSOM indexes only longhands in the declaration.
 pub fn computed_shorthand_names() -> impl Iterator<Item = &'static str> {
-    shorthand::SHORTHANDS.iter().map(|(name, _)| *name)
+    let own = shorthand::SHORTHANDS.iter().map(|(name, _)| *name);
+    let renamed = RENAMED.iter().map(|(name, _)| *name);
+    own.chain(renamed)
+        .chain(crate::logical::NAMES.iter().copied())
 }
+
+/// Older names of properties, with the ones they have now.
+const RENAMED: &[(&str, &str)] = &[
+    ("grid-column-gap", "column-gap"),
+    ("grid-gap", "gap"),
+    ("grid-row-gap", "row-gap"),
+    ("page-break-after", "break-after"),
+    ("page-break-before", "break-before"),
+    ("page-break-inside", "break-inside"),
+    ("word-wrap", "overflow-wrap"),
+    ("-webkit-box-align", ""),
+    ("-webkit-box-direction", ""),
+    ("-webkit-box-flex", ""),
+    ("-webkit-box-orient", ""),
+    ("-webkit-box-pack", ""),
+    ("-webkit-line-clamp", "line-clamp"),
+    ("-webkit-mask-box-image-outset", "mask-border-outset"),
+    ("-webkit-mask-box-image-repeat", "mask-border-repeat"),
+    ("-webkit-mask-box-image-slice", "mask-border-slice"),
+    ("-webkit-mask-box-image-source", "mask-border-source"),
+    ("-webkit-mask-box-image-width", "mask-border-width"),
+];
 
 /// The resolved value of a supported longhand or shorthand. An unrepresentable
 /// shorthand is the empty string. An unknown property returns `None`.
@@ -2222,6 +2430,57 @@ pub fn computed_property_value(
             .iter()
             .find(|(n, _)| *n == name)
             .map(|(_, f)| f(style, used))
+            .or_else(|| match RENAMED.iter().find(|(old, _)| *old == name) {
+                Some((_, "")) => webkit_box_value(style, name),
+                Some((_, new)) => computed_property_value(style, new, used),
+                None => logical(style, name, used),
+            })
+    })
+}
+
+/// A property of the first flexbox draft.
+fn webkit_box_value(style: &ComputedStyle, name: &str) -> Option<String> {
+    let own = style.webkit_flex;
+    Some(
+        match name {
+            "-webkit-box-orient" if style.webkit_box_vertical => "vertical",
+            "-webkit-box-orient" => "horizontal",
+            "-webkit-box-direction" if own.reverse => "reverse",
+            "-webkit-box-direction" => "normal",
+            "-webkit-box-flex" => return Some(number(f64::from(own.flex))),
+            "-webkit-box-align" => match own.align {
+                crate::AlignItems::FlexStart => "start",
+                crate::AlignItems::FlexEnd => "end",
+                crate::AlignItems::Center => "center",
+                crate::AlignItems::Baseline => "baseline",
+                _ => "stretch",
+            },
+            "-webkit-box-pack" => match own.pack {
+                crate::JustifyContent::FlexEnd => "end",
+                crate::JustifyContent::Center => "center",
+                crate::JustifyContent::SpaceBetween => "justify",
+                _ => "start",
+            },
+            _ => return None,
+        }
+        .into(),
+    )
+}
+
+/// A logical property: the value of the physical one, or of both of them.
+fn logical(style: &ComputedStyle, name: &str, used: Option<&UsedValues>) -> Option<String> {
+    let names = crate::logical::physical_names(name, style.writing_mode, style.direction)?;
+    let mut values = names
+        .iter()
+        .map(|n| computed_property_value(style, n, used).unwrap_or_default());
+    let start = values.next()?;
+    Some(match values.next() {
+        Some(end) if end != start => match name {
+            // The two sides of `border-inline` cannot be told apart.
+            "border-block" | "border-inline" => String::new(),
+            _ => format!("{start} {end}"),
+        },
+        _ => start,
     })
 }
 fn longhand(style: &ComputedStyle, name: &str, used: Option<&UsedValues>) -> Option<String> {
@@ -2426,6 +2685,7 @@ mod tests {
             ("break-before", "auto"),
             ("break-inside", "auto"),
             ("caret-color", "rgb(0, 0, 0)"),
+            ("clip", "auto"),
             ("clip-path", "none"),
             ("color-scheme", "normal"),
             ("column-count", "auto"),

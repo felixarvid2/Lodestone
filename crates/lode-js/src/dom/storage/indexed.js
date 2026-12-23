@@ -6,7 +6,7 @@
 // of iterating.
 (function(P,share,store,handler){
     "use strict";
-    const def=P.defineProperty, str=P.String, clone=P.structuredClone, queue=P.queueMicrotask??(async f=>{await 0;f()}),
+    const def=P.defineProperty, str=P.String, clone=v=>store("clone",v), queue=P.queueMicrotask??(async f=>{await 0;f()}),
         E=P.DOMException, EventCtor=P.Event, Target=P.EventTarget, Type=P.TypeError,
         state=new P.WeakMap(), ranges=new P.WeakMap();
     const dispatch=P.dispatchEvent, wget=P.weakMapGet, wset=P.weakMapSet, own=P.hasOwn,

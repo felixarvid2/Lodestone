@@ -841,7 +841,7 @@ fn invalid_selectors_are_syntax_errors() {
             "'p:nope'",
             "':hover-ish'",
             "'a|b'",
-            "'*|*'",
+            "'[a|b]'",
             "'['",
             "'[a=]'",
             "'p::nope'",
@@ -904,6 +904,12 @@ fn invalid_selectors_are_syntax_errors() {
         let probe = "(function () { try { document.querySelector(); } catch (e) { \
                      return (e instanceof TypeError) + ':' + (e instanceof DOMException); } })()";
         is(&mut c, probe, "true:false");
+        // Namespace wildcards parse; namespace prefixes on attributes stay unsupported.
+        yes(
+            &mut c,
+            "document.querySelector('*|*') === document.documentElement",
+        );
+        yes(&mut c, "document.querySelectorAll('*|*').length > 1");
         // A selector that parses is not affected by the errors before it.
         num(&mut c, "document.querySelectorAll('p').length", 2.0);
         // Arguments are converted like WebIDL strings.

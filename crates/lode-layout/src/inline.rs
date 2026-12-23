@@ -126,8 +126,8 @@ use lode_text::{EmojiVariant, FontId, ShapedGlyph};
 
 use crate::bidi::{self, MAX_BIDI_RUNS_PER_LINE, ParaBidi};
 use crate::block::{
-    BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Floats, Flow, clamp_size,
-    horizontal_edges, relative_offset, resolve_lp, resolve_margin, width_sizes,
+    BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Floats, Flow, PendingAbs,
+    clamp_size, horizontal_edges, relative_offset, resolve_lp, resolve_margin, width_sizes,
 };
 use crate::box_gen::FirstLine;
 use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
@@ -193,25 +193,80 @@ const PRETTY_STEPS: usize = 4;
 /// recursion into nested boxes); the lines are made by [`layout_lines`], whose large context
 /// would otherwise sit on the stack once per nesting level.
 #[inline(never)]
-pub(crate) fn layout_inline<T: TextSystem>(
-    items: &[InlineItem],
+pub(crate) fn layout_inline<'b, T: TextSystem>(
+    items: &'b [InlineItem],
     block_style: &ComputedStyle,
     first_line: Option<&FirstLine>,
     ellipsis: bool,
     engine: &BlockLayout<'_, T>,
     (x, y, width): (f32, f32, f32),
     cb_height: Option<f32>,
-) -> (Vec<LineBox>, InlineStatics) {
+) -> Box<InlineFlow<'b>> {
     let width = non_negative(width);
-    let atomics = layout_atomics(engine, items, width, cb_height);
-    layout_lines(
+    let mut escaped = Vec::new();
+    let atomics = layout_atomics(engine, items, width, cb_height, &mut escaped);
+    make_lines(
         (items, block_style, first_line),
         ellipsis,
         engine,
         (x, y, width),
         cb_height,
-        atomics,
+        (atomics, escaped),
     )
+}
+
+/// What [`layout_inline`] made.
+pub(crate) struct InlineFlow<'b> {
+    pub lines: Vec<LineBox>,
+    pub statics: InlineStatics,
+    /// The out-of-flow boxes in the atomic inlines that wait for a containing block outside.
+    pub escaped: Vec<Escaped<'b>>,
+}
+
+/// Takes the out-of-flow boxes that nothing in the atomic inline `item` contains.
+#[inline(never)]
+fn keep_escaped<'b>(item: usize, r: &mut BlockResult<'b>, escaped: &mut Vec<Escaped<'b>>) {
+    escaped.extend(r.abs.drain(..).map(|abs| Escaped {
+        item,
+        abs,
+        containing: None,
+    }));
+}
+
+/// The part of [`layout_inline`] after the recursion.
+#[inline(never)]
+fn make_lines<'b, T: TextSystem>(
+    text: (&[InlineItem], &ComputedStyle, Option<&FirstLine>),
+    ellipsis: bool,
+    engine: &BlockLayout<'_, T>,
+    (x, y, width): (f32, f32, f32),
+    cb_height: Option<f32>,
+    (atomics, mut escaped): (Vec<Option<Box<PlacedAtomic>>>, Vec<Escaped<'b>>),
+) -> Box<InlineFlow<'b>> {
+    let (lines, statics) = layout_lines(
+        text,
+        ellipsis,
+        engine,
+        (x, y, width),
+        cb_height,
+        (atomics, !escaped.is_empty()),
+    );
+    let mut moved = statics.atomics.clone();
+    moved.sort_unstable_by_key(|m| m.item);
+    for e in &mut escaped {
+        let at = moved
+            .binary_search_by_key(&e.item, |m| m.item)
+            .ok()
+            .map(|i| moved[i]);
+        let (dx, dy) = at.map_or((x, y), |p| (p.dx, p.dy));
+        e.abs.shift(dx, dy);
+        e.containing = at.and_then(|p| p.containing);
+    }
+    Box::new(InlineFlow {
+        lines,
+        statics,
+        escaped,
+    })
 }
 
 /// The lines of [`layout_inline`] around the laid-out `atomics`.
@@ -222,7 +277,8 @@ fn layout_lines<T: TextSystem>(
     engine: &BlockLayout<'_, T>,
     (x, y, width): (f32, f32, f32),
     cb_height: Option<f32>,
-    atomics: Vec<Option<Box<PlacedAtomic>>>,
+    // Whether out-of-flow boxes in the atomics wait for a containing block outside them.
+    (atomics, escaped): (Vec<Option<Box<PlacedAtomic>>>, bool),
 ) -> (Vec<LineBox>, InlineStatics) {
     // A first-line style matters only when an item has a style of its own for the first line.
     let first_line = first_line.filter(|_| {
@@ -234,9 +290,10 @@ fn layout_lines<T: TextSystem>(
     });
     // The floats of the block formatting context the lines are in (empty without any).
     let floats = engine.floats.borrow().clone();
-    let track = items
-        .iter()
-        .any(|i| matches!(i, InlineItem::Open(o) if o.abs.is_some()));
+    let track = escaped
+        || items
+            .iter()
+            .any(|i| matches!(i, InlineItem::Open(o) if o.abs.is_some()));
     let make = |atomics, probe| {
         let mut cx = InlineContext {
             items,
@@ -264,7 +321,7 @@ fn layout_lines<T: TextSystem>(
             last_content_width: 0.,
             cut: None,
             ellipsis: ellipsis.then_some(block_style),
-            align: block_style.text_align,
+            align: block_style.text_align.of_text(),
             align_last: block_style.text_align_last,
             justify: block_style.text_justify,
             block: block_style,
@@ -290,6 +347,7 @@ fn layout_lines<T: TextSystem>(
             force_break: None,
             last_break: None,
             statics: Vec::new(),
+            moved: Vec::new(),
             cbs: Vec::new(),
             cb_index: std::collections::HashMap::new(),
             track,
@@ -324,6 +382,7 @@ fn layout_lines<T: TextSystem>(
         cx.layout_paragraph(p, i, starts_after_break(&paragraphs, i));
     }
     let statics = take_statics(&mut cx);
+    join_slices(&mut cx.lines);
     (cx.lines, statics)
 }
 
@@ -331,6 +390,7 @@ fn layout_lines<T: TextSystem>(
 fn take_statics<T: TextSystem>(cx: &mut InlineContext<'_, T>) -> InlineStatics {
     InlineStatics {
         positions: std::mem::take(&mut cx.statics),
+        atomics: std::mem::take(&mut cx.moved),
         containing: std::mem::take(&mut cx.cbs)
             .into_iter()
             .map(|c| (c.node, c.rect()))
@@ -383,10 +443,30 @@ impl CbTrack {
     }
 }
 
+/// How far an atomic inline laid out at the origin was moved to its place on a line, and the
+/// `position: relative` inline element around it.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct MovedAtomic {
+    item: usize,
+    dx: f32,
+    dy: f32,
+    containing: Option<lode_dom::NodeId>,
+}
+
+/// An out-of-flow box in the atomic inline `item`, which is not its containing block.
+pub(crate) struct Escaped<'b> {
+    item: usize,
+    pub abs: PendingAbs<'b>,
+    /// The `position: relative` inline element around the atomic inline, if there is one.
+    pub containing: Option<lode_dom::NodeId>,
+}
+
 /// What [`layout_inline`] knows about the out-of-flow boxes in the content.
 #[derive(Default)]
 pub(crate) struct InlineStatics {
     pub positions: Vec<StaticPos>,
+    /// Where the atomic inlines were put.
+    pub atomics: Vec<MovedAtomic>,
     /// The padding box (union over the line fragments, absolute px) of every `position:
     /// relative` inline element, by element, when the content has out-of-flow boxes.
     pub containing: Vec<(lode_dom::NodeId, Rect)>,
@@ -540,11 +620,12 @@ fn text_style(items: &[InlineItem], item: usize) -> Option<&ComputedStyle> {
 /// The atomic inlines among `items` laid out by item index (empty when there are none). A plain
 /// loop in its own frame: iterator adapter chains cost several frames per nesting level.
 #[inline(never)]
-fn layout_atomics<T: TextSystem>(
+fn layout_atomics<'b, T: TextSystem>(
     engine: &BlockLayout<'_, T>,
-    items: &[InlineItem],
+    items: &'b [InlineItem],
     width: f32,
     cb_height: Option<f32>,
+    escaped: &mut Vec<Escaped<'b>>,
 ) -> Vec<Option<Box<PlacedAtomic>>> {
     let mut out = Vec::new();
     for (i, item) in items.iter().enumerate() {
@@ -552,7 +633,7 @@ fn layout_atomics<T: TextSystem>(
             if out.is_empty() {
                 out.resize_with(items.len(), || None);
             }
-            out[i] = Some(layout_atomic(engine, a, width, cb_height));
+            out[i] = Some(layout_atomic(engine, (i, a), width, cb_height, escaped));
         }
     }
     out
@@ -572,8 +653,8 @@ pub(crate) fn resolve_indent(v: &LengthPercentage, base: f32) -> f32 {
 /// of one style.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct ItemFont {
-    font: FontId,
-    size: f32,
+    pub(crate) font: FontId,
+    pub(crate) size: f32,
     pub(crate) above: f32,
     below: f32,
     /// Font ascent and descent (the content area, no leading); for an atomic inline its
@@ -587,7 +668,7 @@ pub(crate) struct ItemFont {
 }
 
 /// The used `line-height` of `style` in px (`normal`: the font's ascent + descent + line gap).
-fn used_line_height<T: TextSystem>(text: &T, style: &ComputedStyle) -> f32 {
+pub(crate) fn used_line_height<T: TextSystem>(text: &T, style: &ComputedStyle) -> f32 {
     vertical_metrics(text, style).line_height
 }
 
@@ -601,7 +682,12 @@ pub(crate) fn vertical_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -
         LineHeight::Normal => finite(content + finite(m.line_gap)),
         LineHeight::Px(v) => non_negative(v),
     };
-    let half_leading = finite((line_height - content) / 2.0);
+    // The half above is in whole pixels and the half below takes the rest, as in other engines.
+    let mut half_leading = finite((line_height - content) / 2.0);
+    if text.whole_pixels() {
+        half_leading = half_leading.floor();
+    }
+    let below = finite(line_height - content - half_leading);
     // `text-emphasis` marks need room above (below) the text; the leading may already have it.
     let (over, under) = crate::emphasis::mark_extent(text, style);
     ItemFont {
@@ -613,9 +699,9 @@ pub(crate) fn vertical_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -
             finite(ascent + half_leading)
         },
         below: if under > 0.0 {
-            finite(descent + half_leading).max(finite(descent + under))
+            finite(descent + below).max(finite(descent + under))
         } else {
-            finite(descent + half_leading)
+            finite(descent + below)
         },
         ascent,
         descent,
@@ -679,11 +765,12 @@ pub(crate) struct PlacedAtomic {
 /// Sizes and lays out an `inline-block` in a line of width `cbw`. Out of line
 /// to keep the recursive frames small.
 #[inline(never)]
-fn layout_atomic<T: TextSystem>(
+fn layout_atomic<'b, T: TextSystem>(
     engine: &BlockLayout<'_, T>,
-    a: &AtomicItem,
+    (item, a): (usize, &'b AtomicItem),
     cbw: f32,
     cb_height: Option<f32>,
+    escaped: &mut Vec<Escaped<'b>>,
 ) -> Box<PlacedAtomic> {
     // A horizontal `inline-block` on a line of a vertical block container (marked by the
     // transposed copy, see `vertical`): laid out in its own horizontal axes.
@@ -703,14 +790,20 @@ fn layout_atomic<T: TextSystem>(
         trim_start: false,
         trim_end: false,
     };
-    let r = engine.layout_block(
+    let mut r = engine.layout_block(
         &a.node,
         cb,
         0.0,
         CollapsedMargin::default(),
-        Flow::Atomic { width },
+        Flow::Atomic {
+            width,
+            // A transposed copy of a vertical box does not outlive its layout.
+            claims: engine.vertical_mode.get().is_some() || engine.vertical_depth.get() > 0,
+        },
     );
-    let mut placed = place_atomic(&a.node.style, r);
+    keep_escaped(item, &mut r, escaped);
+    let baseline = engine.control_baseline(&a.node, &r);
+    let mut placed = place_atomic(&a.node.style, r, baseline);
     if let Some(crate::box_gen::BoxExtra::Ruby { annotation, align }) = a.node.extra.as_deref() {
         adjust_ruby_align(&mut placed.layout, *annotation, *align);
     }
@@ -825,9 +918,14 @@ pub(crate) fn atomic_width<T: TextSystem>(
     clamp_size(width, limits)
 }
 
-/// The placed atomic inline for the laid-out box `r`.
+/// The placed atomic inline for the laid-out box `r`. A form control can have a baseline of its
+/// own, `control`.
 #[inline(never)]
-pub(crate) fn place_atomic(style: &ComputedStyle, r: Box<BlockResult<'_>>) -> Box<PlacedAtomic> {
+pub(crate) fn place_atomic(
+    style: &ComputedStyle,
+    r: Box<BlockResult<'_>>,
+    control: Option<f32>,
+) -> Box<PlacedAtomic> {
     let r = *r;
     let m = r.layout.dimensions.margin_box();
     let height = finite(m.height);
@@ -842,7 +940,8 @@ pub(crate) fn place_atomic(style: &ComputedStyle, r: Box<BlockResult<'_>>) -> Bo
         lode_css::BaselineSource::First => r.first_baseline,
         lode_css::BaselineSource::Last => r.last_baseline,
     };
-    let above = match baseline {
+    let above = match control.or(baseline) {
+        Some(b) if control.is_some() => finite(b - m.y),
         Some(b) if !style.overflow_x.is_scrollable() && !style.overflow_y.is_scrollable() => {
             finite(b - m.y)
         }
@@ -1178,6 +1277,8 @@ struct InlineContext<'a, T> {
     last_break: Option<(usize, usize)>,
     /// Out-of-flow markers placed so far (see [`StaticPos`]).
     statics: Vec<StaticPos>,
+    /// The atomic inlines placed so far.
+    moved: Vec<MovedAtomic>,
     /// Padding boxes of the first and last fragments of the `position: relative` inline
     /// elements (only kept when the content has out-of-flow boxes, `track`).
     cbs: Vec<CbTrack>,
@@ -2274,6 +2375,16 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }
     }
 
+    /// The innermost open `position: relative` element.
+    fn relative_owner(&self) -> Option<lode_dom::NodeId> {
+        self.open.iter().rev().find_map(|&i| {
+            let s = self.open_style(i)?;
+            (s.position == lode_css::Position::Relative)
+                .then(|| self.open_item(i).map(|o| o.node))
+                .flatten()
+        })
+    }
+
     /// The style of the element opened by `item`: its first-line style for a first-line item.
     fn open_style(&self, item: usize) -> Option<&ComputedStyle> {
         self.open_item(item).map(|o| {
@@ -2390,7 +2501,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         // A relatively positioned element is tracked for the out-of-flow boxes it contains.
         let tracked = self.track && s.position == lode_css::Position::Relative;
         if s.background_color.is_transparent()
-            && s.background_image.is_empty()
+            && !has_look(s)
             && !has_border
             && outline.is_none()
             && !tracked
@@ -2433,20 +2544,16 @@ impl<T: TextSystem> InlineContext<'_, T> {
             },
             border,
             background_color: s.background_color,
-            gradients: (!s.background_image.is_empty()).then(|| {
-                (
-                    s.clone(),
-                    EdgeSizes {
-                        left: if first { padding.left } else { 0. },
-                        ..padding
-                    },
-                )
+            look: has_look(s).then(|| crate::InlineLook {
+                style: s.clone(),
+                padding,
+                slice: None,
             }),
             border_color: s.border_color,
             border_style: s.border_style,
             opacity: o.alpha.clamp(0.0, 1.0),
             visible: s.visibility == lode_css::Visibility::Visible,
-            hittable: s.pointer_events == lode_css::PointerEvents::Auto,
+            hittable: s.pointer_events.hits(),
             outline,
         })
     }
@@ -2659,7 +2766,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 .iter()
                 .any(|w| *w > 0.0);
             if b.background_color.is_transparent()
-                && b.gradients.is_none()
+                && b.look.is_none()
                 && !has_border
                 && b.outline.is_none()
                 && !hit_padding(s, self.width)
@@ -2935,9 +3042,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let slack = non_negative(avail - content_width);
         let shift = match align {
             // A justified line is already full; one that could not be stretches from the start.
-            TextAlign::Left | TextAlign::Justify | TextAlign::Start | TextAlign::End => 0.0,
-            TextAlign::Right => slack,
-            TextAlign::Center => slack / 2.0,
+            TextAlign::Right | TextAlign::WebkitRight => slack,
+            TextAlign::Center | TextAlign::WebkitCenter => slack / 2.0,
+            _ => 0.0,
         };
         // A line that overflows starts at the start edge, which is the right one in a
         // right-to-left block.
@@ -3046,12 +3153,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     if let Some(abs) = self.open_item(item).and_then(|o| o.abs)
                         && !self.probe
                     {
-                        let containing = self.open.iter().rev().find_map(|&i| {
-                            let s = self.open_style(i)?;
-                            (s.position == lode_css::Position::Relative)
-                                .then(|| self.open_item(i).map(|o| o.node))
-                                .flatten()
-                        });
+                        let containing = self.relative_owner();
                         self.statics.push(StaticPos {
                             abs,
                             x: pen,
@@ -3128,11 +3230,16 @@ impl<T: TextSystem> InlineContext<'_, T> {
                         let own = relative_offset(&placed.layout.style, cb);
                         (dx, dy) = (finite(dx + own.0), finite(dy + own.1));
                     }
-                    translate(
-                        &mut placed.layout,
-                        finite(pen + dx),
-                        finite(base - placed.above + dy),
-                    );
+                    let (dx, dy) = (finite(pen + dx), finite(base - placed.above + dy));
+                    translate(&mut placed.layout, dx, dy);
+                    if self.track {
+                        self.moved.push(MovedAtomic {
+                            item,
+                            dx,
+                            dy,
+                            containing: self.relative_owner(),
+                        });
+                    }
                     atomics.push(AtomicInline {
                         before_fragment: fragments.len(),
                         layout: placed.layout,
@@ -3215,7 +3322,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 shadows: crate::fragment_shadows(style),
                 opacity: style.opacity.clamp(0.0, 1.0),
                 visible: style.visibility == lode_css::Visibility::Visible,
-                hittable: style.pointer_events == lode_css::PointerEvents::Auto,
+                hittable: style.pointer_events.hits(),
                 skew: style.synthetic_skew(),
                 emphasis: emphasis.map(Box::new),
                 selection: None,
@@ -3264,9 +3371,6 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 }
             } else if let Some(b) = boxes.get_mut(slot) {
                 b.rect.width = finite(pen - b.rect.x);
-                if let Some((_, padding)) = &mut b.gradients {
-                    padding.right = 0.;
-                }
             }
         }
         // Bidi lines: the inline boxes span their own edges (and the line's content where an
@@ -3397,17 +3501,18 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     },
                     border: EdgeSizes::default(),
                     background_color: fl.style.background_color,
-                    gradients: (!fl.style.background_image.is_empty()).then(|| {
-                        (
-                            lode_css::SharedStyle::new(fl.style.clone()),
-                            EdgeSizes::default(),
-                        )
-                    }),
+                    look: (!fl.style.background_image.is_empty() || has_url(&fl.style)).then(
+                        || crate::InlineLook {
+                            style: lode_css::SharedStyle::new(fl.style.clone()),
+                            padding: EdgeSizes::default(),
+                            slice: None,
+                        },
+                    ),
                     border_color: fl.style.border_color,
                     border_style: fl.style.border_style,
                     opacity: 1.0,
                     visible: fl.style.visibility == lode_css::Visibility::Visible,
-                    hittable: fl.style.pointer_events == lode_css::PointerEvents::Auto,
+                    hittable: fl.style.pointer_events.hits(),
                     outline: None,
                 },
             );
@@ -3456,11 +3561,63 @@ impl<T: TextSystem> InlineContext<'_, T> {
     }
 }
 
+fn has_url(s: &ComputedStyle) -> bool {
+    s.background_urls.iter().any(Option::is_some)
+}
+
+/// Whether an inline element with the style `s` needs an [`crate::InlineLook`].
+fn has_look(s: &ComputedStyle) -> bool {
+    !s.background_image.is_empty()
+        || has_url(s)
+        || s.border_radius != lode_css::BorderRadius::ZERO
+        || !s.box_shadow.is_empty()
+        || !s.mask.is_empty()
+        || s.clip_path.is_some()
+}
+
+/// Gives the fragments of each inline element that is cut over several lines their place in the
+/// whole ([`crate::InlineLook::slice`]).
+fn join_slices(lines: &mut [LineBox]) {
+    let sliced = |b: &InlineBoxFragment| {
+        b.look
+            .as_ref()
+            .is_some_and(|l| l.style.box_decoration_break == lode_css::BoxDecorationBreak::Slice)
+    };
+    let mut widths: HashMap<lode_dom::NodeId, (usize, f32)> = HashMap::new();
+    for b in lines.iter().flat_map(|l| &l.inline_boxes) {
+        if sliced(b) {
+            let (n, w) = widths.entry(b.node).or_default();
+            *n += 1;
+            *w = finite(*w + b.rect.width);
+        }
+    }
+    widths.retain(|_, (n, _)| *n > 1);
+    if widths.is_empty() {
+        return;
+    }
+    let mut before: HashMap<lode_dom::NodeId, f32> = HashMap::new();
+    for b in lines.iter_mut().flat_map(|l| &mut l.inline_boxes) {
+        if sliced(b)
+            && let Some(&(_, all)) = widths.get(&b.node)
+            && let Some(look) = &mut b.look
+        {
+            let at = before.entry(b.node).or_default();
+            let left = if look.style.direction == Direction::Rtl {
+                finite(all - *at - b.rect.width)
+            } else {
+                *at
+            };
+            look.slice = Some((left, all));
+            *at = finite(*at + b.rect.width);
+        }
+    }
+}
+
 /// Text hit regions exclude padding. Keep the inline fragment for the extra
 /// target area even if the element has no background or border.
 fn hit_padding(s: &ComputedStyle, width: f32) -> bool {
     let p = &s.padding;
-    s.pointer_events == lode_css::PointerEvents::Auto
+    s.pointer_events.hits()
         && s.visibility == lode_css::Visibility::Visible
         && [&p.left, &p.right, &p.top, &p.bottom]
             .iter()
@@ -3742,8 +3899,8 @@ fn place_box_metric(
         (Some(metric), _) => metric_shift(metric, own, pf, atomic),
     };
     match *va {
-        VerticalAlign::Sub => shift += pf.size * SUB_SHIFT,
-        VerticalAlign::Super => shift -= pf.size * SUPER_SHIFT,
+        VerticalAlign::Sub => shift += sub_shift(pf.size),
+        VerticalAlign::Super => shift -= super_shift(pf.size),
         VerticalAlign::Length(ref lp) => {
             shift -= match *lp {
                 LengthPercentage::Px(px) => px,
@@ -3756,10 +3913,15 @@ fn place_box_metric(
     (Place::Shift(*frame, finite(pdy + finite(shift))), dominant)
 }
 
-/// `sub` lowers the baseline by this part of the parent's font size.
-const SUB_SHIFT: f32 = 0.2;
-/// `super` raises the baseline by this part of the parent's font size.
-const SUPER_SHIFT: f32 = 0.34;
+/// How far `sub` lowers the baseline in a parent of the font size `size`, as other engines do.
+fn sub_shift(size: f32) -> f32 {
+    size / 5.0 + 1.0
+}
+
+/// How far `super` raises the baseline.
+fn super_shift(size: f32) -> f32 {
+    size / 3.0 + 1.0
+}
 
 /// Where a box with metrics `own` and `vertical-align: va` goes inside `parent` (its font, frame
 /// and baseline offset in that frame). Offsets are y-down: positive lowers the box.
@@ -3768,8 +3930,8 @@ fn place_box(va: &VerticalAlign, own: &ItemFont, parent: &(ItemFont, usize, f32)
     let shift = match *va {
         VerticalAlign::Top | VerticalAlign::Bottom => return Place::Aligned(va.clone()),
         VerticalAlign::Baseline => 0.0,
-        VerticalAlign::Sub => pf.size * SUB_SHIFT,
-        VerticalAlign::Super => -pf.size * SUPER_SHIFT,
+        VerticalAlign::Sub => sub_shift(pf.size),
+        VerticalAlign::Super => -super_shift(pf.size),
         VerticalAlign::TextTop => own.ascent - pf.ascent,
         VerticalAlign::TextBottom => pf.descent - own.descent,
         VerticalAlign::Middle => -pf.x_height / 2.0 - (own.below - own.above) / 2.0,

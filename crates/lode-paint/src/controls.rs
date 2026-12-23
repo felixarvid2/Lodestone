@@ -10,8 +10,8 @@
 //! checkboxes, radio buttons, `range`, `progress` and `meter` and the `select` arrow (CSS
 //! Basic User Interface 4 §7.2); the swatch of a `color` input is its content and stays.
 
-use lode_css::Color;
-use lode_layout::{BulletShape, ControlMark, Rect};
+use lode_css::{BorderRadius, BorderStyle, Color, ComputedStyle, Edges};
+use lode_layout::{BulletShape, ControlMark, Dimensions, LayoutBox, Point, Rect};
 
 use crate::{CornerRadii, DisplayItem, Radius};
 
@@ -21,19 +21,21 @@ const ACCENT: Color = rgb(0, 117, 255);
 const BORDER_OFF: Color = rgb(190, 190, 190);
 const FACE_OFF: Color = rgb(239, 239, 239);
 const ACCENT_OFF: Color = rgb(160, 160, 160);
-const ARROW: Color = rgb(0, 0, 0);
-const ARROW_OFF: Color = rgb(138, 138, 138);
-/// The track of a `progress` bar or `meter` gauge.
-const TRACK: Color = rgb(224, 224, 224);
-/// The fill of a `progress` bar.
-const PROGRESS: Color = rgb(26, 115, 232);
+/// The unfilled part of a bar or slider, and the line around it and the filled part.
+const TRACK: Color = rgb(239, 239, 239);
+const BAR_LINE: Color = Color {
+    a: 128,
+    ..rgb(118, 118, 118)
+};
 /// The `meter` fills: optimum, suboptimal and even less good.
-const METER_GOOD: Color = rgb(30, 160, 60);
-const METER_WARN: Color = rgb(245, 190, 0);
-const METER_BAD: Color = rgb(220, 50, 47);
-/// The unfilled part of a `range` track.
-const SLIDER_TRACK: Color = rgb(201, 201, 201);
-const SLIDER_TRACK_OFF: Color = rgb(225, 225, 225);
+const METER_GOOD: Color = rgb(16, 124, 16);
+const METER_WARN: Color = rgb(255, 185, 0);
+const METER_BAD: Color = rgb(216, 59, 1);
+/// The line around a `meter`.
+const METER_LINE: Color = rgb(203, 203, 203);
+
+/// The face of a field in the dark color scheme.
+const DARK_FACE: Color = rgb(59, 59, 59);
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color { r, g, b, a: 255 }
@@ -48,7 +50,7 @@ fn inset(r: Rect, d: f32) -> Rect {
     }
 }
 
-fn round(r: f32) -> CornerRadii {
+pub(crate) fn round(r: f32) -> CornerRadii {
     let q = Radius { x: r, y: r };
     CornerRadii {
         top_left: q,
@@ -58,21 +60,73 @@ fn round(r: f32) -> CornerRadii {
     }
 }
 
+/// The middle half of the height of `r`, where bars are.
+fn middle(r: Rect) -> Rect {
+    Rect {
+        y: r.y + r.height / 4.0,
+        height: r.height / 2.0,
+        ..r
+    }
+}
+
+/// Draws the bar `r` with round ends: `part` (from its left edge, and the width) in `color`, the
+/// rest in [`TRACK`], and `line` around it all.
+fn bar(out: &mut Vec<(DisplayItem, Rect)>, r: Rect, part: (f32, f32), color: Color, line: Color) {
+    let end = r.height / 2.0;
+    let radii = round(end);
+    let fill = |rect: Rect, color: Color, radii: CornerRadii| {
+        (DisplayItem::RoundedRect { rect, color, radii }, rect)
+    };
+    out.push(fill(r, TRACK, radii));
+    let (from, width) = (part.0, part.1.min(r.width - part.0));
+    if width >= 1.0 {
+        // Straight where the track goes on.
+        let square = Radius { x: 0.0, y: 0.0 };
+        let mut ends = round(end.min(width / 2.0));
+        if from > 0.0 {
+            ends.top_left = square;
+            ends.bottom_left = square;
+        }
+        if from + width < r.width - 0.5 {
+            ends.top_right = square;
+            ends.bottom_right = square;
+        }
+        let part = Rect {
+            x: r.x + from,
+            width,
+            ..r
+        };
+        out.push(fill(part, color, ends));
+    }
+    let widths = lode_layout::EdgeSizes {
+        top: 1.0,
+        right: 1.0,
+        bottom: 1.0,
+        left: 1.0,
+    };
+    out.push((
+        DisplayItem::RoundedBorder {
+            rect: r,
+            widths,
+            colors: Edges::all(line),
+            styles: Edges::all(BorderStyle::Solid),
+            radii,
+        },
+        r,
+    ));
+}
+
 /// The items that draw `mark`, bottom to top, each with the rectangle it covers. A checkbox or
 /// radio button is drawn in its content box `content` (so a border, padding or background that
-/// an author gives it stay around the mark); the arrow of a select sits in the border box
-/// `border`.
+/// an author gives it stay around the mark); the arrow of a select is
+/// drawn by [`shape`].
 pub(crate) fn items(
     mark: ControlMark,
-    border: Rect,
     content: Rect,
     accent_color: Option<Color>,
 ) -> Vec<(DisplayItem, Rect)> {
     let mut out = Vec::new();
-    let rect = match mark {
-        ControlMark::SelectArrow { .. } => border,
-        _ => content,
-    };
+    let rect = content;
     if !(rect.width > 0.0 && rect.height > 0.0 && rect.width.is_finite() && rect.height.is_finite())
     {
         return out;
@@ -102,40 +156,7 @@ pub(crate) fn items(
                 rounded(rect, border, 2.0);
                 rounded(inset(rect, 1.0), face, 1.0);
             }
-            if checked {
-                // A check mark made of small squares along two strokes, in a 13 x 13 grid scaled
-                // to the box: (3, 6.5) to (5.5, 9.5) to (10, 3.5).
-                let s = rect.width.min(rect.height) / 13.0;
-                let t = 1.8 * s;
-                let (ox, oy) = (
-                    rect.x + (rect.width - 13.0 * s) / 2.0,
-                    rect.y + (rect.height - 13.0 * s) / 2.0,
-                );
-                let mut dots = Vec::new();
-                let stroke = |dots: &mut Vec<Rect>, a: (f32, f32), b: (f32, f32)| {
-                    let n = 6;
-                    for i in 0..=n {
-                        let f = i as f32 / n as f32;
-                        dots.push(Rect {
-                            x: ox + (a.0 + (b.0 - a.0) * f) * s - t / 2.0,
-                            y: oy + (a.1 + (b.1 - a.1) * f) * s - t / 2.0,
-                            width: t,
-                            height: t,
-                        });
-                    }
-                };
-                stroke(&mut dots, (3.2, 6.6), (5.5, 9.0));
-                stroke(&mut dots, (5.5, 9.0), (9.8, 3.8));
-                for d in dots {
-                    out.push((
-                        DisplayItem::SolidRect {
-                            rect: d,
-                            color: FACE,
-                        },
-                        d,
-                    ));
-                }
-            }
+            // The check itself is a polygon, see [`shape`].
         }
         ControlMark::Radio { checked, disabled } => {
             let (border, face, accent) = if disabled {
@@ -157,68 +178,49 @@ pub(crate) fn items(
             disc(rect, ring);
             disc(inset(rect, 1.0), face);
             if checked {
-                disc(inset(rect, rect.width.min(rect.height) * 0.27), accent);
+                disc(inset(rect, rect.width.min(rect.height) * 0.19), accent);
             }
         }
         ControlMark::Progress { permille } => {
             // A pill track; the fill (rounded ends too) grows from the left. Indeterminate: a
             // static partial bar in the middle (no animation).
-            let r = rect.height / 2.0;
-            rounded(rect, TRACK, r);
-            let (x0, w) = match permille {
+            let accent = accent_color.unwrap_or(ACCENT);
+            let part = match permille {
                 Some(p) => (0.0, part(p, rect.width)),
                 None => (rect.width * 0.3, rect.width * 0.4),
             };
-            if w >= 1.0 {
-                let fill = Rect {
-                    x: rect.x + x0,
-                    y: rect.y,
-                    width: w,
-                    height: rect.height,
-                };
-                rounded(fill, accent_color.unwrap_or(PROGRESS), r.min(w / 2.0));
-            }
+            bar(&mut out, middle(rect), part, accent, BAR_LINE);
         }
         ControlMark::Meter { permille, region } => {
-            let r = rect.height / 2.0;
-            rounded(rect, TRACK, r);
-            let w = part(permille, rect.width);
-            if w >= 1.0 {
-                let color = match region {
-                    lode_dom::forms::MeterRegion::Optimum => METER_GOOD,
-                    lode_dom::forms::MeterRegion::Suboptimal => METER_WARN,
-                    lode_dom::forms::MeterRegion::EvenLessGood => METER_BAD,
-                };
-                let fill = Rect { width: w, ..rect };
-                rounded(fill, color, r.min(w / 2.0));
-            }
+            let color = match region {
+                lode_dom::forms::MeterRegion::Optimum => METER_GOOD,
+                lode_dom::forms::MeterRegion::Suboptimal => METER_WARN,
+                lode_dom::forms::MeterRegion::EvenLessGood => METER_BAD,
+            };
+            let part = (0.0, part(permille, rect.width));
+            bar(&mut out, middle(rect), part, color, METER_LINE);
         }
         ControlMark::Range { permille, disabled } => {
-            // A 4 px track in the middle, the part up to the thumb in the accent colour, and a
-            // disc as high as the box whose centre runs from one radius in to one radius short
-            // of the right edge.
+            // The track in the middle, the part up to the thumb in the accent colour, and a disc
+            // nearly as high as the box whose centre runs from one radius in to one radius
+            // short of the right edge.
             let d = rect.height.min(rect.width);
+            let d = if d > 2.0 { d * 15.0 / 16.0 } else { d };
             let r = d / 2.0;
-            let (accent, rest) = if disabled {
-                (ACCENT_OFF, SLIDER_TRACK_OFF)
+            let accent = if disabled {
+                ACCENT_OFF
             } else {
-                (accent_color.unwrap_or(ACCENT), SLIDER_TRACK)
+                accent_color.unwrap_or(ACCENT)
             };
             let cx = rect.x + r + part(permille, rect.width - d);
+            let track = middle(rect);
             let track = Rect {
-                x: rect.x,
-                y: rect.y + rect.height / 2.0 - 2.0,
-                width: rect.width,
-                height: 4.0,
-            };
-            rounded(track, rest, 2.0);
-            let filled = Rect {
-                width: (cx - rect.x).max(0.0),
+                x: track.x + 1.0,
+                width: (track.width - 2.0).max(0.0),
                 ..track
             };
-            if filled.width >= 1.0 {
-                rounded(filled, accent, 2.0f32.min(filled.width / 2.0));
-            }
+            let part = (0.0, (cx - track.x).max(0.0));
+            bar(&mut out, track, part, accent, BAR_LINE);
             let thumb = Rect {
                 x: cx - r,
                 y: rect.y + (rect.height - d) / 2.0,
@@ -238,34 +240,197 @@ pub(crate) fn items(
             rgb: [r, g, b],
             disabled,
         } => {
-            // The swatch: a thin dark frame and the colour inside it.
+            // The swatch: a thin frame and the colour inside it.
             let frame = if disabled {
                 BORDER_OFF
             } else {
-                rgb(70, 70, 70)
+                rgb(119, 119, 119)
             };
-            rounded(rect, frame, 1.0);
-            rounded(inset(rect, 1.0), rgb(r, g, b), 0.0);
+            let swatch = Rect {
+                x: rect.x + 2.0,
+                y: rect.y + 1.0,
+                width: (rect.width - 4.0).max(0.0),
+                height: (rect.height - 2.0).max(0.0),
+            };
+            rounded(swatch, frame, 0.0);
+            rounded(inset(swatch, 1.0), rgb(r, g, b), 0.0);
         }
         // The nested document of an `<iframe>` is painted by the display list builder.
         ControlMark::Frame => {}
-        ControlMark::SelectArrow { disabled } => {
-            let color = if disabled { ARROW_OFF } else { ARROW };
-            // A down-pointing triangle of four rows, 8 px from the right edge.
-            let cx = rect.x + rect.width - 11.0;
-            let top = rect.y + rect.height / 2.0 - 2.0;
-            for (i, w) in [8.0f32, 6.0, 4.0, 2.0].into_iter().enumerate() {
-                let r = Rect {
-                    x: cx - w / 2.0,
-                    y: top + i as f32,
-                    width: w,
-                    height: 1.0,
-                };
-                out.push((DisplayItem::SolidRect { rect: r, color }, r));
-            }
-        }
+        // Drawn as a polygon, see [`shape`].
+        ControlMark::SelectArrow { .. } => {}
+        // See [`legend`].
+        ControlMark::Fieldset => {}
     }
     out
+}
+
+/// What of `mark` is drawn as a polygon over [`items`]: the check of a checkbox with the content
+/// box `content`, and the arrow of a drop-down with the border box `border`, which is near its
+/// end side. The colour of an arrow is that of the text.
+pub(crate) fn shape(
+    mark: ControlMark,
+    (border, content): (Rect, Rect),
+    style: &ComputedStyle,
+) -> Option<(Vec<Point>, Color)> {
+    let zoom = style.effective_zoom;
+    match mark {
+        ControlMark::Checkbox { checked: true, .. } => {
+            let at = |x: f32, y: f32| Point {
+                x: content.x + content.width * x,
+                y: content.y + content.height * y,
+            };
+            let line = [at(0.2, 0.5), at(0.4, 0.7), at(0.8, 0.2)];
+            Some((stroke(line, content.height * 0.16), FACE))
+        }
+        ControlMark::SelectArrow { .. } => {
+            let x = if style.direction == lode_css::Direction::Rtl {
+                border.x + 8.0 * zoom
+            } else {
+                border.x + border.width - 9.0 * zoom
+            };
+            let y = border.y + border.height / 2.0;
+            let at = |dx: f32, dy: f32| Point {
+                x: x + dx * zoom,
+                y: y + dy * zoom,
+            };
+            let line = [at(-4.0, -2.5), at(0.0, 1.4), at(4.0, -2.5)];
+            Some((stroke(line, 2.0 * zoom), style.color))
+        }
+        _ => None,
+    }
+}
+
+/// The outline of a line `width` wide through three points, with a mitred corner.
+fn stroke([a, b, c]: [Point; 3], width: f32) -> Vec<Point> {
+    let normal = |p: Point, q: Point| {
+        let (dx, dy) = (q.x - p.x, q.y - p.y);
+        let l = dx.hypot(dy).max(f32::MIN_POSITIVE);
+        (-dy / l, dx / l)
+    };
+    let (m, n) = (normal(a, b), normal(b, c));
+    let h = width / 2.0;
+    let k = h / (1.0 + m.0 * n.0 + m.1 * n.1).max(0.1);
+    let moved = |p: Point, d: (f32, f32), by: f32| Point {
+        x: p.x + d.0 * by,
+        y: p.y + d.1 * by,
+    };
+    let corner = (m.0 + n.0, m.1 + n.1);
+    vec![
+        moved(a, m, h),
+        moved(b, corner, k),
+        moved(c, n, h),
+        moved(c, n, -h),
+        moved(b, corner, -k),
+        moved(a, m, -h),
+    ]
+}
+
+/// How far down the background and border of `b` (whose box model in document px is `d`) start
+/// when it is a `fieldset` with a rendered legend, at the middle of that, and the border box of
+/// the legend, behind which there is no border (HTML §15.3.13).
+pub(crate) fn legend(b: &LayoutBox, d: &Dimensions) -> Option<(f32, Rect)> {
+    if b.replaced.as_ref()?.control != Some(ControlMark::Fieldset) {
+        return None;
+    }
+    let content = Point {
+        x: d.content.x,
+        y: d.content.y,
+    };
+    let gap = lode_layout::placed_border_box(b.children.first()?, content);
+    let down = ((gap.height - d.border.top) / 2.0).max(0.0);
+    Some((down.min(d.border_box().height), gap))
+}
+
+/// What is in and just around the rectangle `r`, without `gap`.
+pub(crate) fn all_but(r: Rect, gap: Rect) -> crate::ClipShape {
+    let corners = |r: Rect| {
+        let (x, y) = (r.x + r.width, r.y + r.height);
+        [(r.x, r.y), (x, r.y), (x, y), (r.x, y), (r.x, r.y)].map(|(x, y)| Point { x, y })
+    };
+    // The gap reaches over the edge of `r`, where a border may round to.
+    let up = (r.y - gap.y).max(0.0) + 2.0;
+    let around = Rect {
+        x: r.x - 2.0,
+        y: r.y - up,
+        width: r.width + 4.0,
+        height: r.height + up + 2.0,
+    };
+    let (outer, inner) = (corners(around), corners(gap));
+    // There and back again between the two, which adds no area.
+    let points = outer.into_iter().chain(inner).chain([outer[0]]);
+    crate::ClipShape::Polygon {
+        points: points.collect(),
+        evenodd: true,
+    }
+}
+
+/// How a control looks that keeps the user agent's look.
+pub(crate) struct NativeLook {
+    pub face: Color,
+    pub border: Color,
+    pub width: f32,
+    pub radius: f32,
+}
+
+/// The look of a button, field or drop-down with the border and background of the user agent
+/// style sheet: a thin line with round corners inside the wider border. A page that sets either
+/// gets what it asks for, on square corners, and never sees these values. `None` for all other
+/// boxes.
+pub(crate) fn native_look(style: &ComputedStyle) -> Option<NativeLook> {
+    if !style.appearance.draws_native() {
+        return None;
+    }
+    let zoom = style.effective_zoom;
+    let line = style.border_style.top;
+    let (edge, face) = (style.border_color.top, style.background_color);
+    let tone = |c: Color| (c.r, c.g, c.b, c.a);
+    // Each pair of an edge and a face in the user agent style sheet, and how they look: enabled
+    // and disabled in the light scheme, then in the dark one.
+    let (width, edge, face) = match (line, tone(edge), tone(face)) {
+        (BorderStyle::Outset, (0, 0, 0, 255), (239, 239, 239, 255)) => (2.0, BORDER, face),
+        (BorderStyle::Outset, (118, 118, 118, 77), (239, 239, 239, 77)) => {
+            (2.0, edge, rgb(238, 238, 238))
+        }
+        (BorderStyle::Outset, (255, 255, 255, 255), (107, 107, 107, 255)) => (2.0, face, face),
+        (BorderStyle::Outset, (195, 195, 195, 77), (19, 1, 1, 77)) => {
+            (2.0, rgb(54, 54, 54), rgb(54, 54, 54))
+        }
+        (BorderStyle::Inset | BorderStyle::Solid, (118 | 133, _, _, _), face_tone)
+            if edge.r == edge.g && edge.g == edge.b =>
+        {
+            let width = if line == BorderStyle::Inset { 2.0 } else { 1.0 };
+            let face = match face_tone {
+                (255, 255, 255, 255) | (59, 59, 59, 255) | (239, 239, 239, 77) => face,
+                (59, 59, 59, 77) => DARK_FACE,
+                // A drop-down looks like a field, whatever its background color is.
+                (239, 239, 239, 255) if width == 1.0 => FACE,
+                (107, 107, 107, 255) if width == 1.0 => DARK_FACE,
+                _ => return None,
+            };
+            (width, edge, face)
+        }
+        _ => return None,
+    };
+    if style.border_radius != BorderRadius::ZERO
+        || style.border_style != Edges::all(line)
+        || style.border_color != Edges::all(style.border_color.top)
+        || style.border_width != Edges::all(width * zoom)
+        || !style.background_image.is_empty()
+        || style.background_urls.iter().any(Option::is_some)
+    {
+        return None;
+    }
+    Some(NativeLook {
+        face,
+        border: edge,
+        width: zoom,
+        radius: if line == BorderStyle::Outset {
+            2.5
+        } else {
+            2.0
+        } * zoom,
+    })
 }
 
 /// Whether `appearance: none` removes `mark`: the marks of a checkbox, radio button, `range`,

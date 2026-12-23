@@ -56,8 +56,17 @@
 //! side, pixel and encoded-size limits of [`lode_image::ImageLimits`] (`MAX_IMAGE_BYTES`
 //! encoded). The results live in a per-page resource map keyed by URL (fragment removed); a
 //! failure is remembered too. Every `<img>` with a `src` is loaded, also one that styles hide
-//! (`display: none`) or that says `loading="lazy"` (no lazy loading: there is no
-//! scrolling-driven fetch to defer to).
+//! (`display: none`), except those with `loading="lazy"`.
+//!
+//! # Lazy images
+//! In a document with scripting, an `http(s)` image with `loading="lazy"` is *put off*: nothing
+//! is requested until a box of it is within [`LAZY_MARGIN`] of the viewport
+//! ([`PageImages::load_near`], asked after a layout or a scroll). Until then it is laid out as a
+//! pending image, `complete` is false and it has no event. The box is taken where scroll
+//! containers put it but is not clipped by them, so the next slides of a carousel load. An
+//! image that is not in the document, or has no box, stays put off. Fetches that only lazy
+//! images want never hold back `load` ([`PageImages::pending_load`]). Without scripting the
+//! attribute does nothing, so that it cannot tell a site how far a reader scrolled.
 //!
 //! # Responsive images
 //! Which URL an `<img>` loads is decided by [`crate::responsive::select_with_environment`] (`srcset`, `sizes`,
@@ -98,7 +107,7 @@ use lode_net::{CancelToken, Destination, FetchRequest, Fetcher, Origin, Referrer
 use crate::crossorigin::CrossOrigin;
 use url::Url;
 
-use crate::net::{Job, PoolPoll, PoolWait, SubmitError, WakeHub, WorkerPool};
+use crate::net::{Job, Place, PoolPoll, PoolWait, SubmitError, WakeHub, WorkerPool};
 use crate::responsive;
 use crate::{ResourceDecision, ResourcePolicy, ResourceRequest};
 
@@ -140,6 +149,9 @@ pub(crate) struct ImageNet {
     /// `None`: the origin of the document URL.
     pub(crate) origin: Option<Origin>,
 }
+
+/// How far from the viewport, in CSS px, a lazy image starts loading.
+const LAZY_MARGIN: f64 = 1250.0;
 
 /// A worker's answer for one image URL.
 pub(crate) struct ImageResult {
@@ -202,14 +214,156 @@ struct Choice {
 /// request mode is part of the request).
 type Key = (Url, CrossOrigin);
 
+/// Most inline `<svg>` elements of a document that are drawn, the most text their snapshots have
+/// together, and the most pixels that are touched to draw them after one change.
+const MAX_INLINE_SVGS: usize = 2048;
+const MAX_INLINE_SVG_BYTES: usize = 4 << 20;
+const MAX_INLINE_SVG_WORK: u64 = 256 << 20;
+
+/// The inline `<svg>` elements of a document as they are drawn: each at the size of its box,
+/// with the computed styles of what is in it.
+#[derive(Default)]
+struct InlineSvgs {
+    /// See [`PageImages::svg_sheets`].
+    css: String,
+    /// The document, its styles or its layout may have changed since the last drawing.
+    stale: bool,
+    drawn: HashMap<NodeId, DrawnSvg>,
+    sprites: Sprites,
+}
+
+/// What the `<use>` elements in the inline `<svg>` elements that have a box take from other
+/// files, by their `href` as written. See [`PageImages::load_sprites`].
+#[derive(Clone, Default)]
+struct Sprites {
+    by_link: HashMap<String, SpriteUse>,
+    /// The number of the next file, which is in the ids of its parts.
+    files: u64,
+}
+
+#[derive(Clone)]
+enum SpriteUse {
+    /// The document itself, and the id.
+    Document(String),
+    /// The part of another file, `None` when it has none with this id.
+    Part(Option<Arc<lode_svg::sprite::Part>>),
+}
+
+impl Sprites {
+    fn find(&self, link: &str) -> Option<lode_svg::inline::Outside> {
+        use lode_svg::inline::Outside;
+        match self.by_link.get(link)? {
+            SpriteUse::Document(id) => Some(Outside::Document(id.clone())),
+            SpriteUse::Part(part) => part.clone().map(Outside::Part),
+        }
+    }
+}
+
+impl InlineSvgs {
+    /// Puts the drawings for the boxes in `tree` in `images`. The page has `decoded_bytes` of
+    /// other images.
+    fn draw(
+        &mut self,
+        (document, styles, tree): (
+            &Document,
+            &lode_css::StyledDocument,
+            &lode_layout::LayoutTree,
+        ),
+        scale: f32,
+        decoded_bytes: u64,
+        images: &mut lode_paint::BackgroundImages,
+    ) {
+        if !std::mem::take(&mut self.stale) {
+            return;
+        }
+        let boxes = lode_layout::svg_boxes(tree, MAX_INLINE_SVGS);
+        if boxes.is_empty() && self.drawn.is_empty() {
+            return;
+        }
+        let ids: std::cell::OnceCell<HashMap<&str, NodeId>> = std::cell::OnceCell::new();
+        let by_id = |id: &str| {
+            let ids = ids.get_or_init(|| {
+                let mut ids = HashMap::new();
+                for n in document.descendants(document.root()) {
+                    if let Some(id) = document.element(n).and_then(|e| e.attr("id")) {
+                        ids.entry(id).or_insert(n);
+                    }
+                }
+                ids
+            });
+            ids.get(id).copied()
+        };
+        let mut bytes = MAX_INLINE_SVG_BYTES;
+        let mut work = MAX_INLINE_SVG_WORK;
+        let mut old = std::mem::take(&mut self.drawn);
+        // The same icon many times is one image.
+        let mut same: HashMap<Arc<SvgSnapshot>, Option<Arc<DecodedImage>>> = old
+            .values()
+            .map(|d| (d.of.clone(), d.image.clone()))
+            .collect();
+        let mut kept = 0;
+        let mut drawn = HashMap::with_capacity(boxes.len());
+        let sprites = &self.sprites;
+        let outside = |link: &str| sprites.find(link);
+        for (node, (w, h)) in boxes {
+            let Some(xml) = lode_svg::inline::painted_source(
+                document, styles, node, &mut bytes, &self.css, by_id, &outside,
+            ) else {
+                continue;
+            };
+            let of = Arc::new(SvgSnapshot {
+                xml,
+                size: [w, h, scale].map(f32::to_bits),
+            });
+            let image = same
+                .entry(of.clone())
+                .or_insert_with(|| {
+                    let limits = decode_limits(decoded_bytes + kept);
+                    let image = lode_svg::draw(&of.xml, (w, h), scale, &limits, &mut work).ok()?;
+                    kept += image.byte_len();
+                    Some(Arc::new(image))
+                })
+                .clone();
+            let key = old
+                .remove(&node)
+                .map_or_else(|| lode_paint::inline_svg_key(node), |d| d.key);
+            match &image {
+                Some(image) => {
+                    images.insert(key.clone(), image.clone());
+                }
+                None => {
+                    images.remove(&key);
+                }
+            }
+            drawn.insert(node, DrawnSvg { of, key, image });
+        }
+        for gone in old.values() {
+            images.remove(&gone.key);
+        }
+        self.drawn = drawn;
+    }
+}
+
+struct DrawnSvg {
+    of: Arc<SvgSnapshot>,
+    key: Arc<str>,
+    /// `None` when it could not be drawn.
+    image: Option<Arc<DecodedImage>>,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct SvgSnapshot {
+    xml: String,
+    /// Width, height and pixels to the px, as bits.
+    size: [u32; 3],
+}
+
 /// The images of one page.
 pub(crate) struct PageImages {
     /// What the layout needs to know of each `<img>` element: its decoded image and density (an
     /// entry without an image is a load in flight). An element without an entry is broken.
     pub by_node: lode_layout::ImageMap,
-    inline_css: String,
-    inline: HashMap<NodeId, String>,
-    pub(crate) inline_revision: u64,
+    inline: InlineSvgs,
     pub stats: ImageStats,
     /// The images of `background-image: url()` layers, by the URL as written in the style (see
     /// [`lode_paint::BackgroundImages`]); a URL that gave no image is absent.
@@ -237,6 +391,10 @@ pub(crate) struct PageImages {
     /// Non-owning ids. The wrapper, not the loader, keeps the node alive.
     detached: Vec<NodeId>,
     invalid: HashSet<NodeId>,
+    /// Lazy images that are not requested yet, with the Referrer Policy for when they are.
+    put_off: HashMap<NodeId, ReferrerPolicy>,
+    /// The resources only lazy images have asked for so far.
+    lazy: HashSet<Key>,
     /// What responsive source selection looks at: the viewport in CSS px and the device pixel
     /// ratio.
     viewport: lode_css::Viewport,
@@ -337,9 +495,7 @@ pub(crate) fn load_with_policy(
     let mut out = PageImages {
         referrer_policy,
         by_node: lode_layout::ImageMap::new(),
-        inline_css: String::new(),
-        inline: HashMap::new(),
-        inline_revision: 0,
+        inline: InlineSvgs::default(),
         stats: ImageStats::default(),
         document_url: document_url.clone(),
         initiator: net
@@ -355,6 +511,8 @@ pub(crate) fn load_with_policy(
         reported: HashSet::new(),
         detached: Vec::new(),
         invalid: HashSet::new(),
+        put_off: HashMap::new(),
+        lazy: HashSet::new(),
         viewport,
         environment,
         backgrounds: lode_paint::BackgroundImages::default(),
@@ -382,6 +540,24 @@ pub(crate) fn load_with_policy(
 }
 
 impl PageImages {
+    /// Makes the images of a `preload::Scan` those of `document`, which was parsed since
+    /// from the same source: what they fetched is there, or on its way.
+    pub(crate) fn adopt(
+        &mut self,
+        document: &Document,
+        base: &Url,
+        net: ImageNet,
+        referrer_policy: ReferrerPolicy,
+    ) {
+        self.net = Some(net);
+        self.referrer_policy = referrer_policy;
+        self.set_base(base);
+        // The nodes were the other document's.
+        self.by_node.clear();
+        self.node_choice.clear();
+        self.sync(document);
+    }
+
     /// A pending source change can leave the old bitmap on screen. Require
     /// the selected resource and the displayed pixels to agree before readback.
     pub(crate) fn canvas_source(
@@ -439,6 +615,8 @@ impl PageImages {
         if self.base != *base {
             self.base = base.clone();
             self.backgrounds.clear();
+            self.inline.sprites = Sprites::default();
+            self.inline.stale = true;
         }
     }
 
@@ -461,31 +639,152 @@ impl PageImages {
         self.sync(document);
     }
 
-    /// Brings the images in line with the document after it changed: every connected `<img>`
-    /// with a `src` or a usable `srcset` has the image of its current choice (see
-    /// [`crate::responsive::select_with_environment`]; loaded under the same policy and the same page-wide caps
-    /// as at page build, a known URL reused; a pending one keeps the image it had, or else is
-    /// marked as loading), and nodes that are gone, are no longer an `<img>` or have nothing to
-    /// load have no entry. Only the chosen URL of an element is looked up.
-    /// The walk is linear in the document; a flush restyles the whole document anyway.
-    pub(crate) fn svg_sheets(&mut self, document: &Document, author: &[lode_css::Stylesheet]) {
+    /// The small author sheets with rules for what an inline `<svg>` has as presentation
+    /// attributes and is no computed value here (see [`lode_svg::inline::painted_source`]).
+    pub(crate) fn svg_sheets(&mut self, author: &[lode_css::Stylesheet]) {
         let mut css = String::new();
         for src in author
             .iter()
             .filter_map(|s| s.svg_presentation(self.viewport))
         {
+            let src = lode_svg::inline::uncovered_rules(src);
+            if src.is_empty() {
+                continue;
+            }
             if css.len() + src.len() + 1 > 65536 {
                 break;
             }
-            css.push_str(src);
+            css.push_str(&src);
             css.push('\n');
         }
-        if css != self.inline_css {
-            self.inline_css = css;
-            if !self.inline.is_empty() {
-                self.sync(document);
+        if css != self.inline.css {
+            self.inline.css = css;
+            self.inline.stale = true;
+        }
+    }
+
+    /// Notes that the styles or the layout changed, for [`PageImages::draw_inline`].
+    pub(crate) fn touch_inline(&mut self) {
+        self.inline.stale = true;
+    }
+
+    /// Finds what the `<use>` elements of the inline `<svg>` elements with a box in `tree` take
+    /// from other files, and starts loading those. As in browsers only `http(s)` files of the
+    /// document's own origin are used, also after redirects; the policies for images apply.
+    /// Returns whether a file that arrived gave some.
+    fn load_sprites(&mut self, document: &Document, tree: &lode_layout::LayoutTree) -> bool {
+        let mut links = HashSet::new();
+        let mut order = Vec::new();
+        for (svg, _) in lode_layout::svg_boxes(tree, MAX_INLINE_SVGS) {
+            for n in document.descendants(svg) {
+                if let Some(link) = document.element(n).and_then(lode_svg::inline::outside_link)
+                    && links.len() < MAX_INLINE_SVGS
+                    && links.insert(link)
+                {
+                    order.push(link);
+                }
             }
         }
+        let mut old = std::mem::take(&mut self.inline.sprites.by_link);
+        let mut left = MAX_INLINE_SVG_BYTES;
+        // The links to files that are there, for every file that has to be read.
+        let mut missing: Vec<(Url, Vec<(&str, String)>)> = Vec::new();
+        for link in order {
+            if let Some((key, found)) = old.remove_entry(link) {
+                if let SpriteUse::Part(Some(part)) = &found {
+                    left = left.saturating_sub(part.xml.len());
+                }
+                self.inline.sprites.by_link.insert(key, found);
+                continue;
+            }
+            let Some(target) = lode_net::join_url(&self.base, link) else {
+                continue;
+            };
+            let id = crate::fragment::percent_decode(target.fragment().unwrap_or(""));
+            let mut url = target;
+            url.set_fragment(None);
+            let mut own = self.document_url.clone();
+            own.set_fragment(None);
+            if url == own {
+                let found = SpriteUse::Document(id);
+                self.inline.sprites.by_link.insert(link.to_owned(), found);
+                continue;
+            }
+            if !matches!(url.scheme(), "http" | "https")
+                || !self.initiator.same_origin(&Origin::of(&url))
+            {
+                continue;
+            }
+            match missing.iter_mut().find(|m| m.0 == url) {
+                Some(m) => m.1.push((link, id)),
+                None => missing.push((url, vec![(link, id)])),
+            }
+        }
+        let mut any = false;
+        for (url, uses) in missing {
+            let key = (url, CrossOrigin::None);
+            self.exclusive.remove(&key);
+            let Some(image) = self.image_of(&key.0, key.1, self.referrer_policy) else {
+                continue;
+            };
+            let Some(file) = image.drawing_source().filter(|_| self.clean.contains(&key)) else {
+                continue;
+            };
+            let sprites = &mut self.inline.sprites;
+            // Not an id that the document has by accident.
+            let prefix = format!("lode-file-{}-", sprites.files);
+            sprites.files += 1;
+            let ids: Vec<&str> = uses.iter().map(|u| u.1.as_str()).collect();
+            let parts = lode_svg::sprite::parts(file, &prefix, &ids, &mut left);
+            for ((link, _), part) in uses.iter().zip(parts) {
+                let found = SpriteUse::Part(part.map(Arc::new));
+                sprites.by_link.insert((*link).to_owned(), found);
+            }
+            any = true;
+        }
+        self.inline.stale |= any;
+        any
+    }
+
+    /// Draws the inline `<svg>` elements that have a box in `tree` for the next paint, those
+    /// that changed since the last time.
+    pub(crate) fn draw_inline(
+        &mut self,
+        document: &Document,
+        styles: &lode_css::StyledDocument,
+        tree: &lode_layout::LayoutTree,
+    ) {
+        self.inline.draw(
+            (document, styles, tree),
+            self.viewport.device_pixel_ratio,
+            self.stats.decoded_bytes,
+            &mut self.backgrounds,
+        );
+    }
+
+    /// What [`PageImages::draw_inline`] gives when nothing is drawn yet, for the check of the
+    /// incremental layout.
+    pub(crate) fn inline_from_scratch(
+        &self,
+        document: &Document,
+        styles: &lode_css::StyledDocument,
+        tree: &lode_layout::LayoutTree,
+    ) -> lode_paint::BackgroundImages {
+        let mut out = lode_paint::BackgroundImages::default();
+        let mut inline = InlineSvgs {
+            css: self.inline.css.clone(),
+            stale: true,
+            drawn: HashMap::new(),
+            sprites: self.inline.sprites.clone(),
+        };
+        let scale = self.viewport.device_pixel_ratio;
+        inline.draw(
+            (document, styles, tree),
+            scale,
+            self.stats.decoded_bytes,
+            &mut out,
+        );
+        out
     }
 
     /// A collected wrapper can disappear without any DOM mutation.
@@ -493,12 +792,17 @@ impl PageImages {
         self.detached.iter().any(|&n| !document.is_pinned(n))
     }
 
+    /// Brings the images in line with the document after it changed: every connected `<img>`
+    /// with a `src` or a usable `srcset` has the image of its current choice (see
+    /// [`crate::responsive::select_with_environment`]; loaded under the same policy and the same page-wide caps
+    /// as at page build, a known URL reused; a pending one keeps the image it had, or else is
+    /// marked as loading), and nodes that are gone, are no longer an `<img>` or have nothing to
+    /// load have no entry. Only the chosen URL of an element is looked up.
+    /// The walk is linear in the document; a flush restyles the whole document anyway.
     pub(crate) fn sync(&mut self, document: &Document) {
+        self.inline.stale = true;
         let mut invalid = HashSet::new();
         let mut live: HashMap<NodeId, Choice> = HashMap::new();
-        let mut inline = HashMap::new();
-        let mut budget = 2 << 20;
-        let mut roots = 0;
         let mut elements = 0;
         let detached: Vec<_> = document.detached_image_candidates().collect();
         // Give connected images priority within the existing resource limits.
@@ -510,27 +814,7 @@ impl PageImages {
             let Some(el) = document.element(id) else {
                 continue;
             };
-            if el.namespace == lode_dom::Namespace::Svg
-                && el.name == "svg"
-                && roots < 64
-                && !document
-                    .node(id)
-                    .parent()
-                    .and_then(|p| document.element(p))
-                    .is_some_and(|p| p.namespace == lode_dom::Namespace::Svg)
-            {
-                roots += 1;
-                if let Some(xml) = lode_svg::inline::styled_source(
-                    document,
-                    id,
-                    false,
-                    &mut budget,
-                    &self.inline_css,
-                ) {
-                    inline.insert(id, xml);
-                }
-            }
-            if el.name != "img" {
+            if !lode_dom::forms::is_image(el) {
                 continue;
             }
             let chosen =
@@ -554,12 +838,32 @@ impl PageImages {
             if !is_detached && network && !self.exclusive.is_empty() {
                 self.exclusive.remove(&(choice.url.clone(), choice.cors));
             }
-            if self.node_choice.get(&id) != Some(&choice) {
+            let lazy = network
+                && self.environment.scripting
+                && el
+                    .attr("loading")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("lazy"));
+            let key = (choice.url.clone(), choice.cors);
+            if !lazy {
+                self.lazy.remove(&key);
+            }
+            if self.node_choice.get(&id) != Some(&choice)
+                || (!lazy && self.put_off.contains_key(&id))
+            {
                 let private = (is_detached && network)
-                    .then(|| (choice.url.clone(), choice.cors))
+                    .then(|| key.clone())
                     .filter(|key| !self.loading.contains(key));
-                let key = (choice.url.clone(), choice.cors);
                 self.refused_nodes.remove(&id);
+                self.put_off.remove(&id);
+                let policy = crate::referrer::element_policy(el, self.referrer_policy);
+                if lazy && !self.loading.contains(&key) && !self.resources.contains_key(&key) {
+                    self.put_off.insert(id, policy);
+                    self.by_node
+                        .entry(id)
+                        .or_insert_with(lode_layout::ImageEntry::pending);
+                    live.insert(id, choice);
+                    continue;
+                }
                 // Joining a fetch already in flight is a new use too: the policy in force now
                 // decides, not the one the fetch was started under.
                 if self.loading.contains(&key) && !self.reuse_allowed(&key) {
@@ -568,25 +872,7 @@ impl PageImages {
                     live.insert(id, choice);
                     continue;
                 }
-                match self.image_of(
-                    &choice.url,
-                    choice.cors,
-                    crate::referrer::element_policy(el, self.referrer_policy),
-                ) {
-                    Some(image) => {
-                        self.by_node
-                            .insert(id, lode_layout::ImageEntry::loaded(image, choice.density));
-                    }
-                    None if self.loading.contains(&(choice.url.clone(), choice.cors)) => {
-                        // Still the old image (if any) until the new one arrives.
-                        self.by_node
-                            .entry(id)
-                            .or_insert_with(lode_layout::ImageEntry::pending);
-                    }
-                    None => {
-                        self.by_node.remove(&id);
-                    }
-                }
+                self.show(id, &choice, policy);
                 if let Some(key) = private
                     && self.loading.contains(&key)
                 {
@@ -609,36 +895,14 @@ impl PageImages {
         }
         self.detached = detached;
         self.stats.elements = elements;
-        if self.inline != inline {
-            self.inline_revision = self.inline_revision.wrapping_add(1);
-            for (id, old) in &self.inline {
-                if inline.get(id) != Some(old)
-                    && let Some(image) = self.by_node.remove(id).and_then(|e| e.image)
-                {
-                    self.stats.decoded_bytes -= image.byte_len();
-                }
-            }
-            for id in document.descendants(document.root()) {
-                if let Some(xml) = inline.get(&id)
-                    && !self.by_node.contains_key(&id)
-                    && let Ok(image) =
-                        lode_svg::decode(xml.as_bytes(), &decode_limits(self.stats.decoded_bytes))
-                {
-                    self.stats.decoded_bytes += image.byte_len();
-                    self.by_node
-                        .insert(id, lode_layout::ImageEntry::loaded(Arc::new(image), 1.0));
-                }
-            }
-            self.inline = inline;
-        }
-        self.by_node
-            .retain(|id, _| live.contains_key(id) || self.inline.contains_key(id));
+        self.by_node.retain(|id, _| live.contains_key(id));
         self.reported.retain(|n| {
             (invalid.contains(n) && self.invalid.contains(n))
                 || (live.contains_key(n) && self.node_choice.get(n) == live.get(n))
         });
         self.invalid = invalid;
         self.refused_nodes.retain(|n| live.contains_key(n));
+        self.put_off.retain(|n, _| live.contains_key(n));
         // Posters never cause a request. Only reuse a decoded resource under the same
         // URL and CORS mode, without adding the video to script-visible image choices. A new
         // poster is a new use (see `reuse_allowed`); one already shown keeps its image.
@@ -666,6 +930,67 @@ impl PageImages {
         self.refresh_counts();
     }
 
+    /// Gives an `<img>` the image of its choice: now, or once the fetch this starts is done.
+    fn show(&mut self, id: NodeId, choice: &Choice, policy: ReferrerPolicy) {
+        match self.image_of(&choice.url, choice.cors, policy) {
+            Some(image) => {
+                self.by_node
+                    .insert(id, lode_layout::ImageEntry::loaded(image, choice.density));
+            }
+            None if self.loading.contains(&(choice.url.clone(), choice.cors)) => {
+                // Still the old image (if any) until the new one arrives.
+                self.by_node
+                    .entry(id)
+                    .or_insert_with(lode_layout::ImageEntry::pending);
+            }
+            None => {
+                self.by_node.remove(&id);
+            }
+        }
+    }
+
+    /// Whether lazy images wait to come near the viewport.
+    pub(crate) fn any_put_off(&self) -> bool {
+        !self.put_off.is_empty()
+    }
+
+    /// Starts the lazy images that are near the viewport. `rect` gives the border box
+    /// `[x, y, width, height]` of an element in viewport px, `None` when it has no box. Returns
+    /// whether an image is there or has failed already: the document must be laid out again.
+    pub(crate) fn load_near(
+        &mut self,
+        (width, height): (f32, f32),
+        rect: impl Fn(NodeId) -> Option<[f64; 4]>,
+    ) -> bool {
+        let reach = |start: f64, length: f64, side: f32| {
+            start <= f64::from(side) + LAZY_MARGIN && start + length >= -LAZY_MARGIN
+        };
+        let mut near: Vec<NodeId> = self
+            .put_off
+            .keys()
+            .copied()
+            .filter(|&n| {
+                rect(n).is_some_and(|[x, y, w, h]| reach(x, w, width) && reach(y, h, height))
+            })
+            .collect();
+        near.sort_unstable();
+        let mut settled = false;
+        for id in near {
+            let (Some(policy), Some(choice)) =
+                (self.put_off.remove(&id), self.node_choice.get(&id).cloned())
+            else {
+                continue;
+            };
+            let key = (choice.url.clone(), choice.cors);
+            if !self.loading.contains(&key) && !self.resources.contains_key(&key) {
+                self.lazy.insert(key.clone());
+            }
+            self.show(id, &choice, policy);
+            settled |= !self.loading.contains(&key);
+        }
+        settled
+    }
+
     pub(crate) fn script_status(&self, id: NodeId) -> Option<(String, u32, u32, bool)> {
         if self.invalid.contains(&id) {
             return Some((String::new(), 0, 0, true));
@@ -683,6 +1008,11 @@ impl PageImages {
                     .is_some_and(|i| Arc::ptr_eq(i, loaded))
             })
             .map(|i| {
+                if i.is_drawing() {
+                    let n = i.natural_size().scaled(1.0 / c.density);
+                    let (w, h) = n.concrete(None, None, (300.0, 150.0));
+                    return (w.round() as u32, h.round() as u32);
+                }
                 let scale = |v: u32| (v as f32 / c.density) as u32;
                 (scale(i.width()), scale(i.height()))
             })
@@ -691,13 +1021,30 @@ impl PageImages {
             c.url.to_string(),
             size.0,
             size.1,
-            !self.loading.contains(&key),
+            !self.loading.contains(&key) && !self.put_off.contains_key(&id),
         ))
     }
 
     /// Drain at most one batch, after a load or failure has reached the image map.
     pub(crate) fn take_events(&mut self, doc: &Document) -> Vec<(NodeId, bool)> {
-        if self.reported.len() == self.node_choice.len() + self.invalid.len() {
+        if self.reported.len() + self.put_off.len() == self.node_choice.len() + self.invalid.len() {
+            return Vec::new();
+        }
+        // Whether the image arrived (or failed), if there is something to say about it.
+        let news = |n: &NodeId| -> Option<bool> {
+            if self.reported.contains(n) {
+                return None;
+            }
+            if let Some(c) = self.node_choice.get(n) {
+                let key = (c.url.clone(), c.cors);
+                (!self.loading.contains(&key) && !self.put_off.contains_key(n))
+                    .then(|| self.by_node.get(n).is_some_and(|e| e.image.is_some()))
+            } else {
+                self.invalid.contains(n).then_some(false)
+            }
+        };
+        let mut images = self.node_choice.keys().chain(&self.invalid);
+        if !images.any(|n| news(n).is_some()) {
             return Vec::new();
         }
         let mut out = Vec::new();
@@ -705,26 +1052,13 @@ impl PageImages {
             .descendants(doc.root())
             .chain(self.detached.iter().copied().filter(|&n| doc.is_pinned(n)))
         {
-            if self.reported.contains(&n) {
-                continue;
-            }
-            let loaded = if let Some(c) = self.node_choice.get(&n) {
-                let key = (c.url.clone(), c.cors);
-                if self.loading.contains(&key) {
-                    continue;
-                }
-                self.by_node.get(&n).is_some_and(|e| e.image.is_some())
-            } else if self.invalid.contains(&n) {
-                false
-            } else {
-                continue;
-            };
-            self.reported.insert(n);
+            let Some(loaded) = news(&n) else { continue };
             out.push((n, loaded));
             if out.len() == 128 {
                 break;
             }
         }
+        self.reported.extend(out.iter().map(|(n, _)| *n));
         out
     }
 
@@ -746,6 +1080,15 @@ impl PageImages {
     /// URLs whose fetch is queued or running.
     pub(crate) fn pending(&self) -> usize {
         self.loading.len()
+    }
+
+    /// Those of them that hold back the document's `load` event: not the ones only lazy images
+    /// use.
+    pub(crate) fn pending_load(&self) -> usize {
+        if self.lazy.is_empty() {
+            return self.loading.len();
+        }
+        self.loading.difference(&self.lazy).count()
     }
 
     /// The URLs the resource policy blocked since the last call.
@@ -835,21 +1178,20 @@ impl PageImages {
         }
     }
 
-    /// Applies a worker's result. Returns whether an `<img>` is affected (the page must be laid out
-    /// again). A result of another page or of a URL no longer pending is ignored.
-    pub(crate) fn apply(&mut self, result: ImageResult) -> bool {
+    /// Applies a worker's result. Returns the `<img>` elements it is for, none for an image that
+    /// only the styles name, or `None` when nothing that is shown can change: a result of another
+    /// page or of a URL no longer pending is ignored.
+    pub(crate) fn apply(&mut self, result: ImageResult) -> Option<Vec<NodeId>> {
         let key = (result.url.clone(), result.cors);
         if result.generation != self.generation {
-            return false;
+            return None;
         }
-        let Some((_, token)) = self.active.remove(&result.request) else {
-            return false;
-        };
+        let (_, token) = self.active.remove(&result.request)?;
         self.encoded_total = self.encoded_total.saturating_add(result.encoded);
         if token.is_cancelled() || !self.loading.remove(&key) {
             self.dispatch();
             self.refresh_counts();
-            return false;
+            return None;
         }
         self.exclusive.remove(&key);
         let url = result.url;
@@ -884,8 +1226,13 @@ impl PageImages {
         }
         self.resources.insert(key, image.clone());
         let same = |c: &Choice| c.url == url && c.cors == result.cors;
+        let choices = &self.node_choice;
+        self.put_off
+            .retain(|n, _| !choices.get(n).is_some_and(same));
+        let mut nodes = Vec::new();
         for (node, choice) in &self.node_choice {
             if same(choice) && !self.refused_nodes.contains(node) {
+                nodes.push(*node);
                 match &image {
                     Some(image) => {
                         self.by_node.insert(
@@ -903,7 +1250,7 @@ impl PageImages {
         self.dispatch();
         self.refresh_counts();
         // A failure changes the layout too: a broken image may show its alt text.
-        image.is_some() || self.node_choice.values().any(same)
+        (image.is_some() || !nodes.is_empty()).then_some(nodes)
     }
 
     /// The image of `url`: from the resource map, or loaded now if the request cap allows (an
@@ -1134,7 +1481,7 @@ impl PageImages {
                 ),
                 decode_limits(self.stats.decoded_bytes),
             );
-            match net.pool.try_submit(job) {
+            match net.pool.try_submit(Place::later(&retry.fetch_url), job) {
                 Ok(()) => {
                     self.active.insert(request, ((next.url, next.cors), token));
                     self.wait.accepted();
@@ -1307,10 +1654,14 @@ fn fetch_image(
     };
     let encoded = body.len() as u64;
     // Under `nosniff` the declared type must be the image type the signature shows.
-    let decoded = match sniff_image(response.content_type(), response.nosniff(), &body) {
-        Some(ImageKind::Svg) => lode_svg::decode(&body, decode),
-        Some(_) => lode_image::decode(&body, decode),
-        None => return (encoded, ImageOutcome::Failed),
+    let kind = sniff_image(response.content_type(), response.nosniff(), &body);
+    let limits = *decode;
+    let decoded = crate::net::compute(move || match kind? {
+        ImageKind::Svg => Some(lode_svg::decode(&body, &limits)),
+        _ => Some(lode_image::decode(&body, &limits)),
+    });
+    let Some(decoded) = decoded else {
+        return (encoded, ImageOutcome::Failed);
     };
     match decoded {
         Ok(image) => {
@@ -1337,7 +1688,13 @@ fn fetch_image(
 /// Loads the images of the `background-image: url()` layers of `tree` (absolute, or resolved
 /// against the document base URL) into [`PageImages::backgrounds`]. Safe to call again after a
 /// restyle: URLs already looked up are not fetched again, and one that arrived since is picked up.
-pub(crate) fn load_backgrounds(images: &mut PageImages, tree: &lode_layout::LayoutTree) {
+/// Returns whether one was. The same for the files that `<use>` elements refer to.
+pub(crate) fn load_backgrounds(
+    images: &mut PageImages,
+    document: &Document,
+    tree: &lode_layout::LayoutTree,
+) -> bool {
+    let mut any = images.load_sprites(document, tree);
     for style_url in lode_layout::background_urls(tree, limits::MAX_SUBRESOURCE_REQUESTS) {
         if images.backgrounds.contains_key(&style_url) {
             continue;
@@ -1350,24 +1707,85 @@ pub(crate) fn load_backgrounds(images: &mut PageImages, tree: &lode_layout::Layo
         }
         if let Some(image) = images.image_of(&url, CrossOrigin::None, images.referrer_policy) {
             images.backgrounds.insert(style_url, image);
+            any = true;
         }
     }
+    any
+}
+
+/// What an `<svg>` that is drawn again needs.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum SvgChange {
+    /// Only attributes for the styles changed, which tell themselves what else they change.
+    Paint,
+    Layout,
+}
+
+/// Whether the mutations in `batch` changed something in an `<svg>`, which is then drawn again.
+pub(crate) fn affects_svg(
+    document: &Document,
+    batch: &lode_dom::MutationBatch,
+) -> Option<SvgChange> {
+    let changes = batch.records.iter().filter_map(|m| {
+        let mut change = SvgChange::Layout;
+        let node = match m {
+            lode_dom::Mutation::Attribute { node, name } => {
+                if matches!(name.as_str(), "class" | "style") {
+                    change = SvgChange::Paint;
+                }
+                Some(*node)
+            }
+            lode_dom::Mutation::Text { node } => document.get(*node).and_then(|n| n.parent()),
+            lode_dom::Mutation::Children { parent, .. } => Some(*parent),
+            _ => None,
+        };
+        let element = document.element(node?)?;
+        (element.namespace == lode_dom::Namespace::Svg).then_some(change)
+    });
+    changes.max()
 }
 
 /// Whether the mutations in `batch` can change the page's images: an overflowed log, a child
-/// list change, or an attribute change of `src`, `srcset`, `sizes` (an `<img>`) or `media` and
-/// `type` (a `<source>`); the element is checked by the sync.
-pub(crate) fn affects(batch: &lode_dom::MutationBatch) -> bool {
+/// list change with an image in it or in an image, or an attribute change of `src`, `srcset`,
+/// `sizes`, `loading` (an `<img>`) or `media` and `type` (a `<source>`); the element is checked by
+/// the sync.
+pub(crate) fn affects(doc: &Document, batch: &lode_dom::MutationBatch) -> bool {
+    let of_image = |n: NodeId| {
+        doc.element(n).is_some_and(|e| {
+            e.namespace == lode_dom::Namespace::Svg
+                || matches!(&*e.name, "img" | "svg" | "picture" | "source" | "video")
+        })
+    };
+    // Each node is looked at once, however often a script moved it.
+    let mut seen = HashSet::new();
+    let mut holds_image = |n: NodeId| {
+        let mut stack = vec![n];
+        while let Some(n) = stack.pop() {
+            if doc.get(n).is_none() || !seen.insert(n) {
+                continue;
+            }
+            if of_image(n) {
+                return true;
+            }
+            stack.extend(doc.children(n));
+        }
+        false
+    };
     batch.overflowed
         || batch.records.iter().any(|m| match m {
             lode_dom::Mutation::Attribute { name, .. } => {
                 matches!(
                     name.as_str(),
-                    "src" | "srcset" | "sizes" | "media" | "type" | "crossorigin"
+                    "src" | "srcset" | "sizes" | "media" | "type" | "crossorigin" | "loading"
                 )
             }
             lode_dom::Mutation::Text { .. } => false,
-            // `Children` and any kind added later.
+            lode_dom::Mutation::Children {
+                parent,
+                added,
+                removed,
+            } => of_image(*parent) || added.iter().chain(removed).any(|&n| holds_image(n)),
+            // Any kind added later.
             _ => true,
         })
 }

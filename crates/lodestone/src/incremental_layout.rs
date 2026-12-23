@@ -3119,7 +3119,7 @@ fn a_running_width_transition_stays_exact_and_ends_at_the_after_change_style() {
         &lode_css::Overrides::default(),
         &v.environment,
     );
-    if let Some((node, what)) = page.styles.first_difference(&plain, &page.document) {
+    if let Some((node, what, _)) = page.styles.first_difference(&plain, &page.document) {
         panic!(
             "the {what} of node {} differ from the after-change style",
             node.index()
@@ -3351,6 +3351,44 @@ fn a_reinserted_element_does_not_transition_from_its_old_style() {
     v.pump(t0 + Duration::from_millis(50));
     assert_eq!(v.page.as_ref().unwrap().transitions.running(), 1);
     verify(&v, 0);
+}
+
+/// Sheets that come while the first paint waits, with a script that reads geometry in between:
+/// each restyles only what it can match, and what it changes starts no transition.
+#[test]
+fn a_sheet_before_the_first_paint_restyles_what_it_matches() {
+    let html = "<style>a { color: rgb(0, 0, 200); transition: color 1s linear }\
+                @keyframes k { from { opacity: 0 } } #at { animation: k 1s }</style>\
+                <a href=#x id=a>a</a><p id=p>text</p><div id=at></div>";
+    let mut v = loaded(html);
+    let later = Instant::now() + Duration::from_secs(60);
+    v.page.as_mut().unwrap().render_block = Some(later);
+    for css in ["a { color: rgb(200, 0, 0) }", "p { padding: 3px }"] {
+        let before = v.counters;
+        v.mutate(|d| {
+            let (at, style) = (d.element_by_id("at").unwrap(), d.create_element("style"));
+            let text = d.create_text(css);
+            assert!(d.append_child(style, text) && d.append_child(at, style));
+        });
+        v.flush_rendering(false);
+        assert_eq!(v.counters.restyles, before.restyles, "{css}");
+        assert_eq!(
+            v.counters.incremental_restyles,
+            before.incremental_restyles + 1
+        );
+        let page = v.page.as_ref().unwrap();
+        // The animation started again; no transition did.
+        assert_eq!(page.transitions.running(), 1, "{css}");
+        verify(&v, 0);
+    }
+    // Once the page was painted there is something to change from.
+    v.page.as_mut().unwrap().render_block = None;
+    v.mutate(|d| {
+        let a = d.element_by_id("a").unwrap();
+        d.set_attribute(a, "style", "color: rgb(0, 200, 0)");
+    });
+    v.flush_rendering(false);
+    assert_eq!(v.page.as_ref().unwrap().transitions.running(), 2);
 }
 
 /// An overflowed mutation log does not say what was inserted: elements with running
@@ -3886,6 +3924,7 @@ fn changed_sheets_match_a_full_layout() {
         "",
         "b { display: block; width: 4ch } @media print { p { color: blue } }",
         "@font-face { font-family: F; src: url(f.ttf) } p { color: green }",
+        "@layer x { p { height: 9px } p:has(b) { left: 1px } }",
         "p { height: 30px }",
     ];
     for (i, css) in sheets.iter().enumerate() {
@@ -3904,9 +3943,64 @@ fn changed_sheets_match_a_full_layout() {
     );
     v.mutate(|d| {
         let text = d.children(sheet)[0];
-        assert!(d.set_text(text, "@layer x { p { height: 9px } }"));
+        assert!(d.set_text(text, "@counter-style x { system: cyclic; symbols: y }"));
     });
     v.pump(Instant::now());
     verify(&v, sheets.len());
     assert_eq!(v.debug_counters().restyles, start.restyles + 1);
+}
+
+/// Scripts that read geometry and styles while the page parses get those of the document so far,
+/// brought up to date from question to question, and the page starts from the last ones. Every
+/// answer must be that of a page which asks once, and the page that of one which never asks.
+#[test]
+fn questions_during_the_parse_get_and_leave_what_a_full_layout_gives() {
+    let asks = "<script>ask()</script>";
+    let parts = [
+        "<style>p{margin:0;width:100px} .w p{width:50px} p:last-child{height:30px} \
+         .late~p{height:7px} #q:empty{width:9px}</style><div id=d><p>one<p>two</div>",
+        "<script>document.getElementById('d').className = 'w'</script>",
+        "<p id=q></p><script>document.getElementById('q').textContent = 'text here'</script>",
+        "<script>document.getElementById('d').style.fontSize = '30px'</script>",
+        "<style>p{font-size:20px} @media (min-width:1px){.w{padding:3px}}</style><p>three",
+        "<p class=late>four<p>five<script>document.querySelector('style').remove()</script>",
+        "<style>@layer a{p{border:1px solid}} @container (min-width:1px){p{height:3px}}</style>\
+         <div style=container-type:inline-size><p>six</div>",
+        "<script>document.getElementById('d').firstChild.remove()</script>",
+        "<meta http-equiv=content-security-policy content=\"style-src 'unsafe-inline'\"><p>end",
+    ];
+    let head = "<title>-</title><script>var said = []; function ask() { \
+        said.push([...document.querySelectorAll('p,div')].map(e => { \
+        let r = e.getBoundingClientRect(), s = getComputedStyle(e); \
+        return [r.x, r.y, r.width, r.height, s.fontSize, s.borderTopWidth].join() }).join(';')) \
+        } function tell() { document.title = said.at(-1) }</script>";
+    let load = |html: String| {
+        let engine = Engine::new(EngineConfig {
+            scripting: true,
+            ..Default::default()
+        });
+        let mut v = engine.create_view(ViewConfig::default(), Box::new(AllowAll));
+        v.load_html(&html, Url::parse("https://a.test/").unwrap());
+        v
+    };
+    let last = |v: &View| v.title().unwrap_or_default();
+    for n in 1..=parts.len() {
+        let some = &parts[..n];
+        let often = load(format!(
+            "{head}{}{asks}<script>tell()</script>",
+            some.join(asks)
+        ));
+        let once = load(format!(
+            "{head}{}{asks}<script>tell()</script>",
+            some.concat()
+        ));
+        assert!(last(&often).len() > 20, "{}", last(&often));
+        // The scripts that ask are elements too, but none that the sheets count.
+        assert_eq!(last(&often), last(&once), "after {n} parts");
+        for v in [&once, &often] {
+            if let Err(e) = v.debug_check_incremental_layout() {
+                panic!("after {n} parts: {e}");
+            }
+        }
+    }
 }

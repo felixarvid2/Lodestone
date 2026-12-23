@@ -934,7 +934,7 @@ impl View {
             };
             page.subframes = set;
             if changed {
-                page.frames_stale = true;
+                page.paint_stale = true;
             }
         }
         if changed {

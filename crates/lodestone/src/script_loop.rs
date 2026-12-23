@@ -69,6 +69,9 @@ use crate::script::{Lease, ScriptHost};
 /// A task that began inside the budget runs to its own limits, so a pump can take longer by one
 /// task (at most the 1 s deadline).
 pub(crate) const TICK_BUDGET: Duration = Duration::from_millis(16);
+/// Wall-clock time one `pump` may spend starting deferred scripts. Longer than a task's: each
+/// pump between them may lay the page out and paint it.
+pub(crate) const FINISH_BUDGET: Duration = Duration::from_millis(50);
 /// Tasks one `pump` starts at most, whatever the time.
 pub(crate) const MAX_TASKS_PER_PUMP: usize = 100;
 /// Shortest time between two animation frames of a page (60 frames per second), on the `now` the
@@ -101,6 +104,13 @@ enum Outcome {
     Rejection(String),
 }
 
+/// The wall clock, for `performance.timeOrigin`: when the clock of the page's loop starts.
+pub(crate) fn wall_clock_ms() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+}
+
 impl ScriptHost {
     /// Runs the due tasks and, if it is time, one animation frame of this page (see the module
     /// documentation) with `doc` leased to the context. Does nothing for a page whose scripting
@@ -121,13 +131,12 @@ impl ScriptHost {
             return tick;
         }
         let origin = *self.timing.origin.get_or_insert_with(|| {
-            // The wall clock is read here and nowhere else: `performance.timeOrigin`.
-            let unix_ms = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0.0, |d| d.as_secs_f64() * 1000.0);
-            el.set_time_origin(unix_ms);
-            el.js_mut().set_timeline_origin(now);
-            now
+            let zero = el.start_clock(now);
+            if zero == now {
+                el.set_time_origin(wall_clock_ms());
+            }
+            el.js_mut().set_timeline_origin(zero);
+            zero
         });
         let micros = now.saturating_duration_since(origin).as_micros();
         el.set_time_micros(u64::try_from(micros).unwrap_or(u64::MAX));

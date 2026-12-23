@@ -349,6 +349,7 @@ impl Doc<'_> {
                 f::InputType::Range => "slider",
                 f::InputType::File => "file",
                 f::InputType::Color => "color",
+                f::InputType::Image => "button",
                 t if t.is_push_button() => "button",
                 _ => "textbox",
             },
@@ -585,7 +586,11 @@ impl Reader<'_> {
     }
 
     fn document(&mut self, d: &Doc<'_>) {
-        let targets = d.hits.painted_targets(d.scroll, d.sticky);
+        let mut targets = d.hits.painted_targets(d.scroll, d.sticky);
+        if d.path.is_empty() {
+            let mut away = HashMap::new();
+            targets.retain(|t| !self.view.is_put_away(t.node, &mut away));
+        }
         let mut by_text: HashMap<NodeId, Vec<lode_paint::PaintedTarget>> = HashMap::new();
         for t in &targets {
             if matches!(d.doc.data(t.node), NodeData::Text(_)) {
@@ -665,6 +670,56 @@ impl View {
         }
     }
 
+    /// The border box of `node` in the viewport (CSS px), `None` when it has none.
+    pub fn viewport_rect(&self, node: crate::NodeHandle) -> Option<Rect> {
+        let page = self.page.as_ref()?;
+        let node = node.resolve(&page.document)?;
+        let scrolled = (!page.offsets.is_empty())
+            .then(|| lode_layout::apply_scroll(&page.layout, &page.offsets));
+        let layout = scrolled.as_ref().unwrap_or(&page.layout);
+        let doc = (&page.document, &page.styles);
+        let [x, y, width, height] = crate::cssom::viewport_box(
+            doc,
+            (layout, &page.boxes),
+            (page.scroll_x, self.scroll_y),
+            node,
+        )?;
+        Some(Rect {
+            x: x as f32,
+            y: y as f32,
+            width: width as f32,
+            height: height as f32,
+        })
+    }
+
+    /// Whether `node` is in a fixed box that is outside the viewport (a closed menu at the side):
+    /// no scroll brings it in. `known` has the answers for the fixed boxes seen so far.
+    fn is_put_away(&self, node: NodeId, known: &mut HashMap<NodeId, bool>) -> bool {
+        let Some(page) = self.page.as_ref() else {
+            return false;
+        };
+        let fixed = std::iter::once(node)
+            .chain(page.document.flat_ancestors(node))
+            .find(|&n| {
+                (page.styles.get(n)).is_some_and(|s| s.position == lode_css::Position::Fixed)
+            });
+        fixed.is_some_and(|n| {
+            *known.entry(n).or_insert_with(|| {
+                let doc = (&page.document, &page.styles);
+                let at = (&page.layout, &page.boxes);
+                let size = self.viewport.css_size();
+                crate::cssom::viewport_box(doc, at, (page.scroll_x, self.scroll_y), n).is_some_and(
+                    |[x, y, w, h]| {
+                        // What sticks out of an empty box can be anywhere.
+                        let empty = w <= 0.0 || h <= 0.0;
+                        let (right, bottom) = (f64::from(size.width), f64::from(size.height));
+                        !empty && (x + w <= 0.0 || y + h <= 0.0 || x >= right || y >= bottom)
+                    },
+                )
+            })
+        })
+    }
+
     /// Whether the pointer at the viewport point `at` is over `node` (or something inside it)
     /// of the document at `path`.
     fn pointer_hits(&self, path: &[NodeId], node: NodeId, at: (f32, f32)) -> bool {
@@ -711,11 +766,11 @@ impl View {
             frames: &page.subframes,
             base: &page.base,
             scroll: Point {
-                x: 0.0,
+                x: page.scroll_x,
                 y: self.scroll_y,
             },
             sticky: None,
-            origin: (0.0, -self.scroll_y),
+            origin: (-page.scroll_x, -self.scroll_y),
             window: (!whole).then(|| self.screen()),
         });
         let (out, found) = (reader.out, reader.found);
@@ -724,7 +779,9 @@ impl View {
     }
 
     /// Scrolls the least that shows the control `index` of the last [`View::read_page`], as
-    /// moving the focus to it does; nothing when it is reachable already. False when it is gone.
+    /// moving the focus to it does, or to the middle of the view when something covers it there
+    /// (a bar that stays at an edge, a cookie notice); nothing when it is reachable already.
+    /// False when it is gone.
     pub fn reveal_control(&mut self, index: usize) -> bool {
         self.flush_rendering(false);
         let Some((path, node)) = self.controls_read.get(index).cloned() else {
@@ -748,8 +805,17 @@ impl View {
         let Some(&rect) = rects.get(&node) else {
             return false;
         };
+        let outer = path.first().copied().unwrap_or(node);
         self.reveal_stop(&TabStop { path, node, rect });
         self.flush_rendering(false);
+        if self.control_point(index).is_none() {
+            let rects = (self.page.as_ref()).map(|p| p.element_rects(&HashSet::from([outer])));
+            if let Some(rect) = rects.and_then(|r| r.get(&outer).copied()) {
+                let spare = self.viewport.css_size().height - rect.height;
+                self.scroll_page_to(rect.y - (spare / 2.0).max(0.0));
+                self.flush_rendering(false);
+            }
+        }
         true
     }
 
@@ -758,11 +824,11 @@ impl View {
     pub fn control_point(&self, index: usize) -> Option<(f32, f32)> {
         let (path, node) = self.controls_read.get(index)?;
         let page = self.page.as_ref()?;
-        let mut origin = (0.0, -self.scroll_y);
+        let mut origin = (-page.scroll_x, -self.scroll_y);
         let (mut doc, mut hits, mut frames) = (&page.document, &page.hit_map, &page.subframes);
         let (mut scroll, mut sticky) = (
             Point {
-                x: 0.0,
+                x: page.scroll_x,
                 y: self.scroll_y,
             },
             None,

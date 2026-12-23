@@ -963,8 +963,7 @@ impl Page {
             seen += 1;
             seen > MAX_HIT_WALK
                 || self.styles.get(n).is_some_and(|s| {
-                    s.visibility == lode_css::Visibility::Visible
-                        && s.pointer_events == lode_css::PointerEvents::Auto
+                    s.visibility == lode_css::Visibility::Visible && s.pointer_events.hits()
                 })
         })
     }
@@ -1069,12 +1068,18 @@ impl Page {
     }
 
     /// Recomputes the scroll-driven animation overrides from the current layout, scrollers and
-    /// scroll offsets (the viewport uses `scroll_y`). Returns whether they changed.
+    /// scroll offsets (the viewport uses `scroll_y`). Returns whether they changed: the elements
+    /// they changed for are marked to be restyled.
     pub(crate) fn refresh_scroll_animations(
         &mut self,
         scroll_y: f32,
         viewport: lode_layout::Size,
     ) -> bool {
+        if !self.styles.has_scroll_timelines(&self.document)
+            && self.transitions.scroll_overrides().is_empty()
+        {
+            return false;
+        }
         let max_x = (self.layout.document_width - viewport.width).max(0.0);
         let max_y = (self.layout.document_height - viewport.height).max(0.0);
         let mut timelines = Vec::with_capacity(self.scrollers.len() + 1);
@@ -1197,7 +1202,11 @@ impl Page {
             &timelines,
             &views,
         );
-        self.transitions.set_scroll_overrides(overrides)
+        let changed = self.transitions.set_scroll_overrides(overrides);
+        for &node in &changed {
+            self.dirty.restyle_element(&self.document, node);
+        }
+        !changed.is_empty()
     }
 
     /// Snaps the scroll containers whose offset changed since `before`; returns whether
@@ -1287,7 +1296,7 @@ pub(crate) fn paint_spaces(
         } else {
             parent
         };
-        let space = if b.style.transform.is_empty() {
+        let space = if !b.style.has_transform() {
             base
         } else {
             let bb = lode_layout::placed(b, frame).border_box();
@@ -1336,12 +1345,8 @@ impl View {
         let mut anim_changed = false;
         if let Some(page) = self.page.as_mut() {
             anim_changed = page.refresh_scroll_animations(scroll_y, size);
-            if anim_changed {
-                page.dirty.restyle_all();
-            } else {
-                page.rebuild_paint(scroll_y);
-                self.counters.display_list_builds += 1;
-            }
+            page.rebuild_paint(scroll_y);
+            self.counters.display_list_builds += 1;
         }
         if anim_changed {
             self.flush_rendering(false);

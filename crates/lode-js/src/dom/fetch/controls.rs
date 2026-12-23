@@ -12,9 +12,7 @@ use lode_dom::{
 use std::rc::Rc;
 
 fn image(e: &ElementData) -> bool {
-    e.name == "input"
-        && e.attr("type")
-            .is_some_and(|t| t.eq_ignore_ascii_case("image"))
+    forms::input_type(e) == Some(InputType::Image)
 }
 
 fn submitter(form: NodeId, shared: &Rc<Shared>, arg: &JsValue) -> JsResult<Option<NodeId>> {
@@ -23,11 +21,7 @@ fn submitter(form: NodeId, shared: &Rc<Shared>, arg: &JsValue) -> JsResult<Optio
     }
     let (id, owner) = this_element(arg)?;
     let doc = owner.doc()?;
-    if !doc.is_html_element(id)
-        || !doc
-            .element(id)
-            .is_some_and(|e| forms::is_submit_button(e) || image(e))
-    {
+    if !doc.is_html_element(id) || !doc.element(id).is_some_and(forms::is_submit_button) {
         return Err(type_error("Expected a submitter"));
     }
     if !Rc::ptr_eq(shared, &owner) || forms::form_owner(&doc, id) != Some(form) {
@@ -120,7 +114,7 @@ pub(super) fn snapshot(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
             out.text(name, &forms::current_text(&doc, id))?;
         } else if let Some(ty) = forms::input_type(e) {
             match ty {
-                InputType::Button | InputType::Reset | InputType::Submit => {}
+                InputType::Button | InputType::Reset | InputType::Submit | InputType::Image => {}
                 InputType::Checkbox | InputType::Radio => {
                     if forms::checkedness(&doc, id) {
                         out.text(name, e.attr("value").unwrap_or("on"))?;

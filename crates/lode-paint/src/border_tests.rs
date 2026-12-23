@@ -416,7 +416,7 @@ fn outline_box(style: ComputedStyle, rect: Rect) -> LayoutBox {
             content: rect,
             ..Default::default()
         },
-        children: vec![],
+        children: Default::default(),
         lines: Default::default(),
         marker: None,
         replaced: None,
@@ -462,7 +462,8 @@ fn outline_item_is_inflated_and_paints_after_children() {
             ..Default::default()
         },
         r(25.0, 25.0, 10.0, 10.0),
-    )];
+    )]
+    .into();
     let l = build_display_list(&tree(root));
     assert_eq!(l.items.len(), 3, "{:?}", l.items);
     assert!(matches!(l.items[0], DisplayItem::SolidRect { .. }));
@@ -550,7 +551,8 @@ fn outline_is_outside_overflow_clip_and_inside_opacity_layer() {
             ..Default::default()
         },
         r(25.0, 25.0, 10.0, 10.0),
-    )];
+    )]
+    .into();
     let kinds: Vec<&str> = build_display_list(&tree(root))
         .items
         .iter()

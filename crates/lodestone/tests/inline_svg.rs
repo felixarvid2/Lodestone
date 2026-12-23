@@ -1,0 +1,210 @@
+//! Inline `<svg>`: the size of its box, and what it is painted with (the computed styles of its
+//! elements, and what it refers to elsewhere in the document).
+
+use lodestone::{
+    AllowAll, Engine, EngineConfig, FindOptions, Frame, InputEvent, Url, View, ViewConfig,
+    ViewEvent,
+};
+
+const WHITE: [u8; 4] = [255, 255, 255, 255];
+const RED: [u8; 4] = [255, 0, 0, 255];
+const LIME: [u8; 4] = [0, 255, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+/// Page scripts need the stack of the shell's main thread.
+fn big_stack(body: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(body)
+        .unwrap()
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+fn load_at(html: &str, scale_factor: f32) -> (View, Vec<String>) {
+    let engine = Engine::new(EngineConfig {
+        scripting: true,
+        ..EngineConfig::default()
+    });
+    let mut v = engine.create_view(
+        ViewConfig {
+            width: 400,
+            height: 300,
+            scale_factor,
+        },
+        Box::new(AllowAll),
+    );
+    v.load_html(html, Url::parse("https://a.test/").unwrap());
+    let m = messages(&v.drain_events());
+    (v, m)
+}
+
+fn load(body: &str) -> View {
+    let head = "<!DOCTYPE html><style>body{margin:0;background:#fff}svg{display:block}</style>";
+    load_at(&format!("{head}{body}"), 1.0).0
+}
+
+fn messages(events: &[ViewEvent]) -> Vec<String> {
+    let text = |e: &ViewEvent| match e {
+        ViewEvent::Console { message, .. } => Some(message.clone()),
+        _ => None,
+    };
+    events.iter().filter_map(text).collect()
+}
+
+fn px(f: &Frame, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * f.width + x) * 4) as usize;
+    [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2], f.rgba[i + 3]]
+}
+
+/// Runs `src` and gives the pixel at (`x`, `y`) after it.
+fn after(v: &mut View, src: &str, x: u32, y: u32) -> [u8; 4] {
+    assert!(v.evaluate_script(src));
+    px(&v.render(), x, y)
+}
+
+/// The sizes are those of Chromium.
+#[test]
+fn the_box_has_the_size_of_a_replaced_element() {
+    big_stack(|| {
+        let page = r##"<!DOCTYPE html><style>body{margin:0;font:16px/20px sans-serif}.w{width:300px}.f{display:flex;width:300px}.g{display:grid;grid-template-columns:200px;grid-template-rows:80px}.r{position:relative;width:200px;height:80px}.a{position:absolute;inset:0}</style>
+<div class=w><svg id=none></svg></div>
+<div class=w><svg id=ratio viewBox="0 0 20 10" style="display:block"></svg></div>
+<div class=w><svg id=attrs width=40 height=30 viewBox="0 0 20 10"></svg></div>
+<div class=w><svg id=onlyw width=40 viewBox="0 0 20 10"></svg></div>
+<div class=w><svg id=onlyh height=40 viewBox="0 0 20 10"></svg></div>
+<div class=w><svg id=css width=40 height=30 style="width:50%;height:auto" viewBox="0 0 20 10"></svg></div>
+<div class=w><svg id=em width=2em height=1em></svg></div>
+<div class=f><svg id=flex viewBox="0 0 24 24" style="height:24px"></svg><span style="flex:1"></span></div>
+<div class=f><svg id=grow viewBox="0 0 30 10" style="flex:1"></svg></div>
+<div class=g><svg id=grid viewBox="0 0 30 10"></svg></div>
+<div class=r><svg id=abs class=a viewBox="0 0 30 10" style="width:100%;height:100%"></svg></div>
+<div class=r><svg id=absw class=a viewBox="0 0 30 10" style="width:60px"></svg></div>
+<noscript>never shown</noscript>
+<script>
+            for (const s of document.querySelectorAll("svg")) {
+                const r = s.getBoundingClientRect();
+                console.log(s.id, r.width.toFixed(1), r.height.toFixed(1));
+            }
+            </script>"##;
+        let (mut v, sizes) = load_at(page, 1.0);
+        assert_eq!(
+            sizes,
+            [
+                "none 300.0 150.0",
+                "ratio 300.0 150.0",
+                "attrs 40.0 30.0",
+                "onlyw 40.0 20.0",
+                "onlyh 80.0 40.0",
+                "css 150.0 112.5",
+                "em 32.0 16.0",
+                "flex 24.0 24.0",
+                "grow 300.0 100.0",
+                "grid 200.0 66.7",
+                "abs 200.0 80.0",
+                "absw 60.0 20.0",
+            ]
+        );
+        assert_eq!(v.find("never shown", FindOptions::default()).matches, 0);
+    });
+}
+
+const BOX: &str = "viewBox='0 0 10 10' style='width:100px;height:100px'";
+
+#[test]
+fn sheets_and_attributes_paint_it() {
+    big_stack(|| {
+        let f = load(&format!(
+            "<style>a:not(.x) .i{{color:lime}}.i path{{fill:currentColor}}.i rect{{stroke:blue}}</style>
+             <a><svg class=i {BOX}><path d='M0 0h5v10h-5z'/>
+             <rect x=6 y=1 width=3 height=8 fill=red stroke-width=1 /></svg></a>"
+        ))
+        .render();
+        assert_eq!(px(&f, 20, 50), LIME);
+        assert_eq!(px(&f, 75, 50), RED);
+        assert_eq!(px(&f, 60, 50), BLUE);
+        assert_eq!(px(&f, 99, 50), WHITE);
+    });
+}
+
+/// It is drawn at the size it is shown in, so its edges are sharp.
+#[test]
+fn it_is_drawn_at_the_scale_of_the_screen() {
+    big_stack(|| {
+        let page = "<!DOCTYPE html><style>body{margin:0}svg{display:block}</style>
+            <svg viewBox='0 0 4 4' style='width:100px;height:100px'><path fill=blue d='M0 0h2v4h-2z'/></svg>";
+        let (mut v, _) = load_at(page, 2.0);
+        let f = v.render();
+        assert_eq!(px(&f, 99, 100), BLUE);
+        assert_eq!(px(&f, 100, 100), WHITE);
+    });
+}
+
+#[test]
+fn changed_styles_redraw_it() {
+    big_stack(|| {
+        let mut v = load(&format!(
+            "<style>path{{fill:red}}#w:hover path{{fill:lime}}.on path{{fill:blue}}</style>
+             <div id=w style='width:100px'><svg {BOX}><path d='M0 0h10v10h-10z'/></svg></div>"
+        ));
+        assert_eq!(px(&v.render(), 50, 50), RED);
+        v.send_input(InputEvent::PointerMove { x: 50.0, y: 50.0 });
+        assert_eq!(px(&v.render(), 50, 50), LIME);
+        v.send_input(InputEvent::PointerMove { x: 50.0, y: 200.0 });
+        assert_eq!(px(&v.render(), 50, 50), RED);
+        assert_eq!(after(&mut v, "w.className='on'", 50, 50), BLUE);
+        let shrink = "document.querySelector('svg').style.width='40px'";
+        assert_eq!(after(&mut v, shrink, 50, 50), WHITE);
+        assert_eq!(px(&v.render(), 20, 50), BLUE);
+        assert_eq!(
+            after(&mut v, "document.querySelector('path').remove()", 20, 50),
+            WHITE
+        );
+    });
+}
+
+#[test]
+fn what_it_refers_to_can_be_elsewhere_in_the_document() {
+    big_stack(|| {
+        let mut v = load(&format!(
+            "<style>.dot{{fill:currentColor}}.g{{fill:url(#grad)}}</style>
+             <svg width=0 height=0><symbol id=s viewBox='0 0 10 10'><path class=dot d='M0 0h10v10h-10z'/></symbol>
+             <linearGradient id=grad><stop stop-color=blue /></linearGradient></svg>
+             <svg {BOX} color=lime><use href='#s'/></svg>
+             <svg {BOX}><path class=g d='M0 0h10v10h-10z'/></svg>"
+        ));
+        let f = v.render();
+        assert_eq!(px(&f, 50, 50), LIME);
+        assert_eq!(px(&f, 50, 150), BLUE);
+        let edit = "document.querySelector('stop').setAttribute('stop-color','red')";
+        assert_eq!(after(&mut v, edit, 50, 150), RED);
+    });
+}
+
+/// A sheet of many rules, as sites have, does not keep it from being drawn.
+#[test]
+fn a_long_sheet_does_not_matter() {
+    big_stack(|| {
+        let rules: String = (0..3000)
+            .map(|i| format!(".c{i}{{fill:red;clip-path:none}}"))
+            .collect();
+        let f = load(&format!(
+            "<style>{rules}.i{{fill:lime}}</style><svg class=i {BOX}><path d='M0 0h10v10h-10z'/></svg>"
+        ))
+        .render();
+        assert_eq!(px(&f, 50, 50), LIME);
+    });
+}
+
+#[test]
+fn a_mask_shows_what_is_light() {
+    big_stack(|| {
+        let f = load(&format!(
+            "<svg {BOX}><mask id=m><path fill=white d='M0 0h5v10h-5z'/><path fill=black d='M5 0h5v10h-5z'/></mask>
+             <path mask='url(#m)' fill=blue d='M0 0h10v10h-10z'/></svg>"
+        ))
+        .render();
+        assert_eq!(px(&f, 25, 50), BLUE);
+        assert_eq!(px(&f, 75, 50), WHITE);
+    });
+}

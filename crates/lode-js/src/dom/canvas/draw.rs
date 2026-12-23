@@ -1,13 +1,22 @@
 //! Rasterize bounded Canvas commands with the same premultiplied pixel
 //! convention as the image loader and the page painter.
+use std::rc::Rc;
+
+use super::path::Clip;
 use lode_text::{Family, FontContext, FontQuery, PathCmd};
 use serde_json::Value;
 use tiny_skia::{
     self as sk, FillRule, Mask, Paint, Path, PathBuilder, PixmapMut, Point, Transform,
 };
 
-pub(super) fn number(v: &Value) -> f32 {
-    v.as_f64().unwrap_or(0.).clamp(-1e7, 1e7) as f32
+pub(super) fn clamped(v: f64) -> f32 {
+    match v.is_nan() {
+        true => 0.,
+        false => v.clamp(-1e7, 1e7) as f32,
+    }
+}
+fn number(v: &Value) -> f32 {
+    clamped(v.as_f64().unwrap_or(0.))
 }
 fn transform(a: &Value) -> Transform {
     Transform::from_row(
@@ -19,38 +28,94 @@ fn transform(a: &Value) -> Transform {
         number(&a[5]),
     )
 }
-fn path(v: &Value) -> Option<Path> {
-    let list = v.as_array()?;
-    if list.len() > 8192 {
-        return None;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Kind {
+    Fill,
+    Stroke,
+    Clear,
+    Image,
+}
+
+/// How a line is drawn: `cap` is 0 for butt, 1 round and 2 square; `join` 0 for miter, 1 round and
+/// 2 bevel.
+pub(super) struct Line {
+    pub width: f32,
+    pub cap: u8,
+    pub join: u8,
+    pub miter: f32,
+}
+
+/// One draw command.
+pub(super) struct Op<'a> {
+    pub kind: Kind,
+    /// `None` draws nothing.
+    pub path: Option<Rc<Path>>,
+    pub rule: FillRule,
+    /// What the clips let through, if they hide anything.
+    pub mask: Option<Rc<Mask>>,
+    /// The solid colour. Without one the style is in `more`, or there is none.
+    pub color: Option<lode_css::Color>,
+    pub alpha: f32,
+    pub matrix: Transform,
+    pub line: Line,
+    /// Gradient, pattern, dashes, shadow, filter; `null` for most commands.
+    pub more: &'a Value,
+    pub source: Option<&'a lode_image::DecodedImage>,
+}
+
+impl Op<'_> {
+    /// Whether the command needs a surface of its own, or a conic gradient's.
+    pub(super) fn needs_layer(&self) -> bool {
+        let v = self.more;
+        v["filter"].is_string()
+            || is_conic(&v["style"])
+            || ["sx", "sy", "blur"].iter().any(|k| number(&v[*k]) != 0.)
     }
-    let mut b = PathBuilder::new();
-    for a in list {
-        let f = |i: usize| number(&a[i]);
-        match a[0].as_u64()? {
-            0 => b.move_to(f(1), f(2)),
-            1 => b.line_to(f(1), f(2)),
-            2 => b.quad_to(f(1), f(2), f(3), f(4)),
-            3 => b.cubic_to(f(1), f(2), f(3), f(4), f(5), f(6)),
-            4 => b.close(),
-            _ => return None,
-        }
+}
+
+fn is_conic(style: &Value) -> bool {
+    style["args"].as_array().is_some_and(|a| a.len() == 3)
+}
+
+/// The mask of the clip that was drawn with last. The commands between two changes of the clip
+/// share it.
+pub(super) struct LastMask {
+    clip: Rc<Clip>,
+    size: (u32, u32),
+    mask: Option<Rc<Mask>>,
+}
+
+/// What `clip` lets through on a canvas of this size; `None` if that is everything.
+pub(super) fn mask(
+    last: &mut Option<LastMask>,
+    w: u32,
+    h: u32,
+    clip: Rc<Clip>,
+) -> Option<Rc<Mask>> {
+    if let Some(last) = last
+        && last.size == (w, h)
+        && Rc::ptr_eq(&last.clip, &clip)
+    {
+        return last.mask.clone();
     }
-    b.finish()
+    let mask = clip_mask(w, h, &clip)
+        .filter(|m| m.data().iter().any(|&v| v != 255))
+        .map(Rc::new);
+    *last = Some(LastMask {
+        clip,
+        size: (w, h),
+        mask: mask.clone(),
+    });
+    mask
+}
+fn solid(c: lode_css::Color, alpha: f32) -> sk::Color {
+    sk::Color::from_rgba8(c.r, c.g, c.b, (alpha * f32::from(c.a)).round() as u8)
 }
 fn color(v: &Value, alpha: f32) -> Option<sk::Color> {
-    let c = lode_css::canvas_color(v.as_str()?)?;
-    Some(sk::Color::from_rgba8(
-        c.r,
-        c.g,
-        c.b,
-        (alpha * f32::from(c.a)).round() as u8,
-    ))
+    Some(solid(lode_css::canvas_color(v.as_str()?)?, alpha))
 }
 fn shader(v: &Value, alpha: f32) -> Option<sk::Shader<'static>> {
-    if v.is_string() {
-        return Some(sk::Shader::SolidColor(color(v, alpha)?));
-    }
     let mut stops = vec![];
     for stop in v["stops"].as_array()?.iter().take(256) {
         stops.push(sk::GradientStop::new(
@@ -75,34 +140,30 @@ fn shader(v: &Value, alpha: f32) -> Option<sk::Shader<'static>> {
         )
     }
 }
-fn rule(v: &Value) -> FillRule {
-    if v == "evenodd" {
-        FillRule::EvenOdd
-    } else {
-        FillRule::Winding
-    }
-}
-fn clip(width: u32, height: u32, a: &Value) -> Option<Mask> {
-    let clips = a.as_array()?;
-    if clips.is_empty() {
-        return None;
-    }
-    let mut mask = Mask::new(width, height)?;
-    for (i, clip) in clips.iter().take(32).enumerate() {
-        let Some(p) = path(&clip[0]) else {
+fn clip_mask(w: u32, h: u32, clip: &Clip) -> Option<Mask> {
+    let mut mask = Mask::new(w, h)?;
+    let mut all: Vec<&Clip> = std::iter::successors(Some(clip), |c| c.before.as_deref()).collect();
+    all.reverse();
+    for (i, clip) in all.into_iter().enumerate() {
+        let Some(p) = &clip.path else {
             mask.clear();
             return Some(mask);
         };
         if i == 0 {
-            mask.fill_path(&p, rule(&clip[1]), true, Transform::identity())
+            mask.fill_path(p, clip.rule, true, Transform::identity())
         } else {
-            mask.intersect_path(&p, rule(&clip[1]), true, Transform::identity())
+            mask.intersect_path(p, clip.rule, true, Transform::identity())
         }
     }
     Some(mask)
 }
 
-pub(super) fn text(fonts: &FontContext, v: &Value, measure: bool) -> ([f32; 7], Option<Path>) {
+/// The metrics of a text, and its outline mapped by `matrix` if there is one.
+pub(super) fn text(
+    fonts: &FontContext,
+    v: &Value,
+    matrix: Option<Transform>,
+) -> ([f32; 7], Option<Path>) {
     let size = number(&v["size"]).clamp(0.1, 1024.);
     let family = v["family"].as_str().unwrap_or("sans-serif");
     let query = FontQuery {
@@ -187,7 +248,7 @@ pub(super) fn text(fonts: &FontContext, v: &Value, measure: bool) -> ([f32; 7], 
         .finish()
         .and_then(|p| p.transform(Transform::from_scale(stretch, 1.)));
     let mut metrics = [width, fm.ascent, fm.descent, 0., 0., 0., 0.];
-    if measure {
+    let Some(matrix) = matrix else {
         if let Some(p) = path {
             let bounds = p.compute_tight_bounds().unwrap_or_else(|| p.bounds());
             metrics[3..].copy_from_slice(&[
@@ -197,13 +258,9 @@ pub(super) fn text(fonts: &FontContext, v: &Value, measure: bool) -> ([f32; 7], 
                 bounds.bottom(),
             ]);
         }
-        (metrics, None)
-    } else {
-        (
-            metrics,
-            path.and_then(|p| p.transform(transform(&v["matrix"]))),
-        )
-    }
+        return (metrics, None);
+    };
+    (metrics, path.and_then(|p| p.transform(matrix)))
 }
 
 fn conic(v: &Value, w: u32, h: u32, alpha: f32) -> Option<sk::Pixmap> {
@@ -228,16 +285,12 @@ fn conic(v: &Value, w: u32, h: u32, alpha: f32) -> Option<sk::Pixmap> {
     }
     Some(tile)
 }
-pub(super) fn paint(
-    canvas: &mut lode_dom::canvas::Canvas,
-    v: &Value,
-    text: Option<Path>,
-    source: Option<&lode_image::DecodedImage>,
-) {
+pub(super) fn paint(canvas: &mut lode_dom::canvas::Canvas, op: &Op) {
+    let v = op.more;
     let (w, h) = (canvas.width, canvas.height);
     let mut filters = Vec::new();
-    if v["op"] != "clear" {
-        if let Some(css) = v["filter"].as_str().filter(|s| *s != "none") {
+    if op.kind != Kind::Clear {
+        if let Some(css) = v["filter"].as_str() {
             filters = lode_css::canvas_filter(css, number(&v["size"])).unwrap_or_default();
         }
         let (x, y, b) = (number(&v["sx"]), number(&v["sy"]), number(&v["blur"]));
@@ -256,7 +309,7 @@ pub(super) fn paint(
         }
     }
     if filters.is_empty() {
-        raster(canvas, v, text, source, true);
+        raster(canvas, op, op.mask.as_deref());
         return;
     }
     let mut layer = lode_dom::canvas::Canvas {
@@ -265,7 +318,7 @@ pub(super) fn paint(
         pixels: vec![0; canvas.pixels.len()],
         tainted: false,
     };
-    raster(&mut layer, v, text, source, false);
+    raster(&mut layer, op, None);
     let Some(size) = sk::IntSize::from_wh(w, h) else {
         return;
     };
@@ -282,86 +335,87 @@ pub(super) fn paint(
             layer.as_ref(),
             &sk::PixmapPaint::default(),
             Transform::identity(),
-            clip(w, h, &v["clips"]).as_ref(),
+            op.mask.as_deref(),
         );
     }
 }
 
-fn raster(
-    canvas: &mut lode_dom::canvas::Canvas,
-    v: &Value,
-    text: Option<Path>,
-    source: Option<&lode_image::DecodedImage>,
-    clipped: bool,
-) {
-    let mut mask = if clipped {
-        clip(canvas.width, canvas.height, &v["clips"])
-    } else {
-        None
+/// Draws the part of an image that the command names.
+fn image(pix: &mut PixmapMut, op: &Op, src: &lode_image::DecodedImage, mask: Option<&Mask>) {
+    let mut a: Vec<_> = op.more["image"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(8)
+        .map(number)
+        .collect();
+    let (w, h) = (src.width() as f32, src.height() as f32);
+    if a.len() == 2 {
+        a.extend([w, h]);
+    }
+    if a.len() == 4 {
+        a.splice(0..0, [0., 0., w, h]);
+    }
+    let [sx, sy, sw, sh, dx, dy, dw, dh] = a[..] else {
+        return;
     };
-    let tile;
+    if sw == 0. || sh == 0. || sk::Rect::from_xywh(dx, dy, dw, dh).is_none() {
+        return;
+    }
+    // The named part, in the image's own pixels, and no more than there are.
+    let part = sk::Rect::from_ltrb(
+        sx.min(sx + sw).max(0.),
+        sy.min(sy + sh).max(0.),
+        sx.max(sx + sw).min(w),
+        sy.max(sy + sh).min(h),
+    );
+    let (Some(part), Some(pixels)) = (
+        part,
+        sk::PixmapRef::from_bytes(src.rgba(), src.width(), src.height()),
+    ) else {
+        return;
+    };
+    let tr = op
+        .matrix
+        .pre_translate(dx, dy)
+        .pre_scale(dw / sw, dh / sh)
+        .pre_translate(-sx, -sy);
+    let paint = Paint {
+        shader: sk::Pattern::new(
+            pixels,
+            sk::SpreadMode::Pad,
+            sk::FilterQuality::Nearest,
+            op.alpha,
+            Transform::identity(),
+        ),
+        anti_alias: false,
+        ..Default::default()
+    };
+    pix.fill_rect(part, &paint, tr, mask);
+}
+
+fn raster(canvas: &mut lode_dom::canvas::Canvas, op: &Op, mask: Option<&Mask>) {
+    let v = op.more;
+    let (tile, own);
+    let mut mask = mask;
     let Some(mut pix) = PixmapMut::from_bytes(&mut canvas.pixels, canvas.width, canvas.height)
     else {
         return;
     };
-    let alpha = number(&v["alpha"]).clamp(0., 1.);
-    let matrix = transform(&v["matrix"]);
-    if let Some(src) = source.filter(|_| v["op"] == "image") {
-        let args = &v["image"];
-        let mut a: Vec<_> = args
-            .as_array()
-            .into_iter()
-            .flatten()
-            .take(8)
-            .map(number)
-            .collect();
-        let (w, h) = (src.width() as f32, src.height() as f32);
-        if a.len() == 2 {
-            a.extend([w, h]);
+    let (alpha, matrix) = (op.alpha, op.matrix);
+    if op.kind == Kind::Image {
+        if let Some(src) = op.source {
+            image(&mut pix, op, src, mask);
         }
-        if a.len() == 4 {
-            a.splice(0..0, [0., 0., w, h]);
-        }
-        let [sx, sy, sw, sh, dx, dy, dw, dh] = a[..] else {
-            return;
-        };
-        if sw == 0. || sh == 0. {
-            return;
-        }
-        let Some(rect) = sk::Rect::from_xywh(dx, dy, dw, dh) else {
-            return;
-        };
-        let crop = PathBuilder::from_rect(rect);
-        if let Some(m) = mask.as_mut() {
-            m.intersect_path(&crop, FillRule::Winding, false, matrix)
-        } else {
-            let Some(mut m) = Mask::new(canvas.width, canvas.height) else {
-                return;
-            };
-            m.fill_path(&crop, FillRule::Winding, false, matrix);
-            mask = Some(m);
-        }
-        let Some(src) = sk::PixmapRef::from_bytes(src.rgba(), src.width(), src.height()) else {
-            return;
-        };
-        let tr = matrix
-            .pre_translate(dx, dy)
-            .pre_scale(dw / sw, dh / sh)
-            .pre_translate(-sx, -sy);
-        let pp = sk::PixmapPaint {
-            opacity: alpha,
-            ..Default::default()
-        };
-        pix.draw_pixmap(0, 0, src, &pp, tr, mask.as_ref());
         return;
     }
-    let Some(p) = text.or_else(|| path(&v["path"])) else {
+    let Some(p) = &op.path else {
         return;
     };
     let mut paint = Paint::default();
-    if v["op"] == "clear" {
+    if op.kind == Kind::Clear {
         paint.blend_mode = sk::BlendMode::Clear
-    } else if let Some(src) = source {
+    } else if let Some(src) = op.source {
         let tr = matrix.pre_concat(transform(&v["pattern"]));
         let Some(inv) = tr.invert() else { return };
         let Some(tile) = sk::PixmapRef::from_bytes(src.rgba(), src.width(), src.height()) else {
@@ -369,30 +423,33 @@ fn raster(
         };
         let repeat = v["repeat"].as_str().unwrap_or_default();
         if repeat != "repeat" {
-            if mask.is_none() {
-                let Some(mut m) = Mask::new(canvas.width, canvas.height) else {
-                    return;
-                };
-                m.data_mut().fill(255);
-                mask = Some(m);
-            }
-            if let Some(m) = mask.as_mut() {
-                for (i, pixel) in m.data_mut().iter_mut().enumerate() {
-                    if *pixel == 0 {
-                        continue;
-                    }
-                    let mut q = Point::from_xy(
-                        (i % canvas.width as usize) as f32 + 0.5,
-                        (i / canvas.width as usize) as f32 + 0.5,
-                    );
-                    inv.map_point(&mut q);
-                    if (repeat != "repeat-x" && !(0.0..src.width() as f32).contains(&q.x))
-                        || (repeat != "repeat-y" && !(0.0..src.height() as f32).contains(&q.y))
-                    {
-                        *pixel = 0
-                    }
+            let mut m = match mask {
+                Some(m) => m.clone(),
+                None => {
+                    let Some(mut m) = Mask::new(canvas.width, canvas.height) else {
+                        return;
+                    };
+                    m.data_mut().fill(255);
+                    m
+                }
+            };
+            for (i, pixel) in m.data_mut().iter_mut().enumerate() {
+                if *pixel == 0 {
+                    continue;
+                }
+                let mut q = Point::from_xy(
+                    (i % canvas.width as usize) as f32 + 0.5,
+                    (i / canvas.width as usize) as f32 + 0.5,
+                );
+                inv.map_point(&mut q);
+                if (repeat != "repeat-x" && !(0.0..src.width() as f32).contains(&q.x))
+                    || (repeat != "repeat-y" && !(0.0..src.height() as f32).contains(&q.y))
+                {
+                    *pixel = 0
                 }
             }
+            own = m;
+            mask = Some(&own);
         }
         paint.shader = sk::Pattern::new(
             tile,
@@ -401,7 +458,9 @@ fn raster(
             alpha,
             tr,
         );
-    } else if v["style"]["args"].as_array().is_some_and(|a| a.len() == 3) {
+    } else if let Some(color) = op.color {
+        paint.set_color(solid(color, alpha));
+    } else if is_conic(&v["style"]) {
         let Some(pm) = conic(&v["style"], canvas.width, canvas.height, alpha) else {
             return;
         };
@@ -418,57 +477,50 @@ fn raster(
     } else {
         return;
     }
-    if v["op"] == "stroke" {
-        let stroke = stroke(v, matrix);
-        pix.stroke_path(&p, &paint, &stroke, Transform::identity(), mask.as_ref());
+    if op.kind == Kind::Stroke {
+        pix.stroke_path(p, &paint, &stroke(op), Transform::identity(), mask);
     } else {
-        pix.fill_path(
-            &p,
-            &paint,
-            rule(&v["rule"]),
-            Transform::identity(),
-            mask.as_ref(),
-        );
+        pix.fill_path(p, &paint, op.rule, Transform::identity(), mask);
     }
 }
 
-fn stroke(v: &Value, matrix: Transform) -> sk::Stroke {
-    let scale = matrix.sx.hypot(matrix.ky).clamp(0.0001, 10000.);
+fn stroke(op: &Op) -> sk::Stroke {
+    let scale = op.matrix.sx.hypot(op.matrix.ky).clamp(0.0001, 10000.);
     let mut stroke = sk::Stroke {
-        width: (number(&v["lineWidth"]) * scale).clamp(0.0001, 16384.),
-        line_cap: match v["lineCap"].as_str() {
-            Some("square") => sk::LineCap::Square,
-            Some("round") => sk::LineCap::Round,
+        width: (op.line.width * scale).clamp(0.0001, 16384.),
+        line_cap: match op.line.cap {
+            1 => sk::LineCap::Round,
+            2 => sk::LineCap::Square,
             _ => sk::LineCap::Butt,
         },
-        line_join: match v["lineJoin"].as_str() {
-            Some("round") => sk::LineJoin::Round,
-            Some("bevel") => sk::LineJoin::Bevel,
+        line_join: match op.line.join {
+            1 => sk::LineJoin::Round,
+            2 => sk::LineJoin::Bevel,
             _ => sk::LineJoin::Miter,
         },
-        miter_limit: number(&v["miterLimit"]).clamp(1., 10000.),
+        miter_limit: op.line.miter.clamp(1., 10000.),
         ..Default::default()
     };
-    if let Some(d) = v["dash"]
+    if let Some(d) = op.more["dash"]
         .as_array()
         .filter(|v| !v.is_empty() && v.len() <= 256)
     {
         stroke.dash = sk::StrokeDash::new(
             d.iter().map(|x| number(x) * scale).collect(),
-            number(&v["lineDashOffset"]) * scale,
+            number(&op.more["lineDashOffset"]) * scale,
         );
     }
-
     stroke
 }
 
 /// Probe the same fill rule or stroked path at a pixel centered on the query.
 /// A canvas clip and paint transparency do not participate in geometry tests.
-pub(super) fn hit(v: &Value) -> bool {
-    let Some(p) = path(&v["path"]) else {
+pub(super) fn hit(op: &Op) -> bool {
+    let Some(p) = &op.path else {
         return false;
     };
-    let offset = Transform::from_translate(0.5 - number(&v["hit"][0]), 0.5 - number(&v["hit"][1]));
+    let at = &op.more["hit"];
+    let offset = Transform::from_translate(0.5 - number(&at[0]), 0.5 - number(&at[1]));
     let Some(mut pix) = sk::Pixmap::new(1, 1) else {
         return false;
     };
@@ -476,16 +528,10 @@ pub(super) fn hit(v: &Value) -> bool {
         anti_alias: false,
         ..Default::default()
     };
-    if v["op"] == "stroke" {
-        pix.stroke_path(
-            &p,
-            &paint,
-            &stroke(v, transform(&v["matrix"])),
-            offset,
-            None,
-        )
+    if op.kind == Kind::Stroke {
+        pix.stroke_path(p, &paint, &stroke(op), offset, None)
     } else {
-        pix.fill_path(&p, &paint, rule(&v["rule"]), offset, None)
+        pix.fill_path(p, &paint, op.rule, offset, None)
     }
     pix.data()[3] != 0
 }

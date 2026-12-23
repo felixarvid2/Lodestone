@@ -220,8 +220,8 @@ fn login_controls_follow_their_own_scheme_and_author_overrides() {
             "<form style='color-scheme:dark'><input style='display:block;width:60px;height:26px;{style}' {state}></form>"
         ))
     };
-    assert_eq!(px(&field("", ""), 15, 15), [37, 37, 37, 255]);
-    assert_eq!(px(&field("", "disabled"), 15, 15), [51, 51, 51, 255]);
+    assert_eq!(px(&field("", ""), 15, 15), [59, 59, 59, 255]);
+    assert_eq!(px(&field("", "disabled"), 15, 15), [59, 59, 59, 255]);
     assert_eq!(px(&field("color-scheme:light", ""), 15, 15), [255; 4]);
     assert_eq!(
         px(&field("background:#123456", ""), 15, 15),

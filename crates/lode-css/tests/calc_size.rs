@@ -40,7 +40,7 @@ fn calc_size(k: &SizeKeyword) -> std::sync::Arc<CalcSize> {
 
 fn calc_of(v: LengthPercentageAuto) -> Calc {
     match v {
-        LengthPercentageAuto::Calc(c) => *c,
+        LengthPercentageAuto::Calc(c) => (*c).clone(),
         other => panic!("expected calc, got {other:?}"),
     }
 }
@@ -302,7 +302,7 @@ fn calc_size_serializes_as_calc_size() {
     assert_eq!(calc_of(s.width.clone()).resolve(200.0), 120.0);
     assert_eq!(
         computed_property_value(&s, "width", None).as_deref(),
-        Some("calc(100px + 10%)")
+        Some("calc(10% + 100px)")
     );
     let s = one("width: 10px; width: calc-size(any, size)");
     assert_eq!(s.width, px(10.0));

@@ -18,6 +18,7 @@ pub use attribute_handles::AttributeHandle;
 pub mod canvas;
 pub mod custom;
 mod layers;
+mod node_map;
 pub mod validation;
 pub use layers::{InvokerTarget, Layer};
 pub mod forms;
@@ -25,6 +26,7 @@ pub mod numeric;
 mod observations;
 pub mod positions;
 mod shadow;
+pub use node_map::{NodeHasher, NodeHashing, NodeMap, NodeSet};
 pub use observations::Observation;
 pub use shadow::{
     FlatChildren, FlatDescendants, MAX_SHADOW_SHEET_BYTES, MAX_SHADOW_SHEETS, ShadowInit,
@@ -107,6 +109,9 @@ pub struct Attribute {
     /// the element implies it. The engine's own lookups ([`ElementData::attr`]) never see such
     /// an attribute under its bare name.
     pub namespace: Option<Box<str>>,
+    /// Script wrote this `style` attribute through the element's `style` object, which a
+    /// Content Security Policy does not restrict (see [`Document::style_attribute`]).
+    pub from_cssom: bool,
 }
 
 impl Attribute {
@@ -117,6 +122,7 @@ impl Attribute {
             name: name.into().to_ascii_lowercase(),
             value: value.into(),
             namespace: None,
+            from_cssom: false,
         }
     }
 
@@ -127,6 +133,7 @@ impl Attribute {
             name: name.to_string(),
             value: value.into(),
             namespace: None,
+            from_cssom: false,
         }
     }
 
@@ -152,7 +159,12 @@ impl Attribute {
                     && n[..p.len()].eq_ignore_ascii_case(p.as_bytes())
                     && n[p.len() + 1..].eq_ignore_ascii_case(self.name.as_bytes())
             }
-            None => self.is_plain() && self.name.eq_ignore_ascii_case(name),
+            // Most lookups ask for a name that is not there: its length tells first.
+            None => {
+                self.name.len() == name.len()
+                    && self.is_plain()
+                    && self.name.eq_ignore_ascii_case(name)
+            }
         }
     }
 
@@ -434,11 +446,19 @@ pub struct MutationBatch {
     pub overflowed: bool,
 }
 
+/// Whether the `style` attribute has `cq` in it, in any case.
+fn style_has_cq(element: &ElementData) -> bool {
+    element.attr("style").is_some_and(|s| {
+        let pairs = s.as_bytes().windows(2);
+        pairs.into_iter().any(|w| w.eq_ignore_ascii_case(b"cq"))
+    })
+}
+
 /// Smallest length of the garbage candidate list that triggers pruning it.
 const MIN_CANDIDATE_PRUNE: usize = 1024;
 
 /// Fewest records the log keeps before it collapses to "everything changed".
-pub const MIN_MUTATION_LOG_CAP: usize = 1024;
+pub const MIN_MUTATION_LOG_CAP: usize = 8192;
 
 #[derive(Clone, Debug, Default)]
 struct MutationLog {
@@ -535,16 +555,16 @@ pub struct Document {
     /// Prune `candidates` when it reaches this length.
     prune_at: usize,
     /// Counted pins, see [`Document::pin`].
-    pins: HashMap<NodeId, u32>,
+    pins: NodeMap<u32>,
     // Weak ids in creation order. Never root an image merely to load it.
     script_images: Vec<NodeId>,
-    canvases: HashMap<NodeId, canvas::Canvas>,
+    canvases: NodeMap<canvas::Canvas>,
     validation: validation::Registry,
     edit_range: Option<positions::PositionHandle>,
     highlights: Vec<(std::sync::Arc<str>, positions::HighlightRange)>,
     design_mode: bool,
     tree_revision: u64,
-    canvas_epochs: HashMap<NodeId, u32>,
+    canvas_epochs: NodeMap<u32>,
     layers: Vec<(NodeId, Layer)>,
     invoker_targets: HashMap<(NodeId, InvokerTarget), NodeId>,
     aria: aria::References,
@@ -570,13 +590,17 @@ pub struct Document {
     form: forms::FormState,
     /// A Content Security Policy forbids inline styles: `style` attributes are not applied.
     inline_styles_blocked: bool,
-    motion: HashMap<NodeId, Vec<WebAnimation>>,
+    motion: NodeMap<Vec<WebAnimation>>,
     registered_properties: Vec<(String, String)>,
     adopted_styles: Vec<String>,
     quirks_mode: bool,
+    /// Whether there ever was a `<base>` in the document.
+    had_base: bool,
+    /// Whether a `style` attribute ever had `cq` in it.
+    had_cq: bool,
     /// Where the HTML parser saw the values of some attributes start in the document's source
     /// (see [`Document::note_attribute_start`]), per element.
-    attribute_starts: HashMap<NodeId, Vec<AttributeStart>>,
+    attribute_starts: NodeMap<Vec<AttributeStart>>,
     /// Entries in `attribute_starts` (at most [`MAX_ATTRIBUTE_STARTS`]).
     attribute_start_count: usize,
 }
@@ -608,15 +632,15 @@ impl Document {
             live: 1,
             candidates: Vec::new(),
             prune_at: MIN_CANDIDATE_PRUNE,
-            pins: HashMap::new(),
+            pins: NodeMap::default(),
             script_images: Vec::new(),
-            canvases: HashMap::new(),
+            canvases: NodeMap::default(),
             validation: Default::default(),
             edit_range: None,
             highlights: vec![],
             design_mode: false,
             tree_revision: 0,
-            canvas_epochs: HashMap::new(),
+            canvas_epochs: NodeMap::default(),
             layers: vec![],
             invoker_targets: HashMap::new(),
             aria: aria::References::default(),
@@ -633,11 +657,13 @@ impl Document {
             focus_visible: false,
             form: forms::FormState::default(),
             inline_styles_blocked: false,
-            motion: HashMap::new(),
+            motion: NodeMap::default(),
             registered_properties: Vec::new(),
             adopted_styles: Vec::new(),
             quirks_mode: false,
-            attribute_starts: HashMap::new(),
+            had_base: false,
+            had_cq: false,
+            attribute_starts: NodeMap::default(),
             attribute_start_count: 0,
         }
     }
@@ -709,8 +735,21 @@ impl Document {
         self.quirks_mode = quirks
     }
 
-    /// Whether `style` attributes are ignored by styling (a Content Security Policy without
-    /// `'unsafe-inline'`). Not a DOM mutation: the attributes stay readable.
+    /// The `style` attribute of `e` as far as it counts for styling: `None` if
+    /// [`Document::inline_styles_blocked`] is set and it did not come from the CSSOM.
+    pub fn style_attribute<'a>(&self, e: &'a ElementData) -> Option<&'a str> {
+        let a = e.attrs.iter().find(|a| a.matches("style"))?;
+        (!self.inline_styles_blocked || a.from_cssom).then_some(a.value.as_str())
+    }
+
+    /// Sets the `style` attribute as the element's `style` object does.
+    pub fn set_cssom_style(&mut self, id: NodeId, css: impl Into<String>) -> bool {
+        self.write_attribute(id, "style", css.into(), Lookup::Plain, true)
+    }
+
+    /// Whether `style` attributes are ignored by styling, other than those the CSSOM wrote (a
+    /// Content Security Policy without `'unsafe-inline'`). Not a DOM mutation: the attributes
+    /// stay readable.
     pub fn inline_styles_blocked(&self) -> bool {
         self.inline_styles_blocked
     }
@@ -1023,12 +1062,24 @@ impl Document {
     /// Call it at a point where no pass is walking the tree, with no id of a freed node still
     /// needed: ids that the caller holds across the call and must keep go in `keep`. A call
     /// while mutation records are unread frees nothing (they may name detached nodes).
-    /// Cost: the candidate list plus the freed nodes plus the depth of each kept node.
+    /// Cost: the candidate list and, when a node on it is detached, the freed nodes, the kept
+    /// ones and their ancestors.
     pub fn collect_keeping(&mut self, keep: &[NodeId]) -> usize {
         if self.candidates.is_empty() || self.has_pending_mutations() || self.has_observations() {
             return 0;
         }
-        let mut kept_roots: HashSet<NodeId> = HashSet::new();
+        // Most calls find nothing detached. Nodes on the free list are not live.
+        let nodes = &self.nodes;
+        self.candidates.retain(|c| {
+            let n = &nodes[c.index()];
+            c.index() != 0 && n.live && n.generation == c.generation && n.parent.is_none()
+        });
+        if self.candidates.is_empty() {
+            return 0;
+        }
+        let mut kept_roots: NodeSet = NodeSet::default();
+        // The nodes whose root is known.
+        let mut seen_nodes = vec![false; self.nodes.len()];
         let held = self
             .pins
             .keys()
@@ -1041,13 +1092,17 @@ impl Document {
                 continue;
             }
             let mut top = h;
-            while let Some(p) = self.nodes[top.index()].parent {
-                top = p;
+            while !std::mem::replace(&mut seen_nodes[top.index()], true) {
+                match self.nodes[top.index()].parent {
+                    Some(p) => top = p,
+                    None => {
+                        kept_roots.insert(top);
+                    }
+                }
             }
-            kept_roots.insert(top);
         }
         let candidates = std::mem::take(&mut self.candidates);
-        let mut seen: HashSet<NodeId> = HashSet::new();
+        let mut seen: NodeSet = NodeSet::default();
         let mut freed = 0;
         for c in candidates {
             if c.index() == 0 || !seen.insert(c) {
@@ -1116,11 +1171,11 @@ impl Document {
         self.log.enabled
     }
 
-    /// Most records the log keeps for this document right now: `max(1024, nodes / 8)`. One more
+    /// Most records the log keeps for this document right now: `max(8192, nodes / 2)`. One more
     /// record collapses the log (see [`MutationBatch::overflowed`]), so a script that changes
     /// the tree in a loop cannot make the log grow without bound.
     pub fn mutation_log_cap(&self) -> usize {
-        MIN_MUTATION_LOG_CAP.max(self.nodes.len() / 8)
+        MIN_MUTATION_LOG_CAP.max(self.nodes.len() / 2)
     }
 
     /// Whether there is anything for [`Document::take_mutations`] to return.
@@ -1174,7 +1229,10 @@ impl Document {
             if name == "type" {
                 self.file_type_changed(*node)
             }
-            self.reset_canvas(*node, name)
+            self.reset_canvas(*node, name);
+            if name == "style" && !self.had_cq {
+                self.had_cq = self.element(*node).is_some_and(style_has_cq);
+            }
         }
         if matches!(
             m,
@@ -1243,7 +1301,7 @@ impl Document {
     /// (ASCII lower-cased, like [`ElementData::set_attr`]). Returns false and
     /// changes nothing if `id` is not an element.
     pub fn set_attribute(&mut self, id: NodeId, name: &str, value: impl Into<String>) -> bool {
-        self.write_attribute(id, name, value.into(), Lookup::Folded)
+        self.write_attribute(id, name, value.into(), Lookup::Folded, false)
     }
 
     /// Element.setAttribute matches an existing qualified name, preserving
@@ -1254,7 +1312,7 @@ impl Document {
         name: &str,
         value: impl Into<String>,
     ) -> bool {
-        self.write_attribute(id, name, value.into(), Lookup::Qualified)
+        self.write_attribute(id, name, value.into(), Lookup::Qualified, false)
     }
 
     /// `setAttributeNS` without a namespace: like [`Document::set_qualified_attribute`], but
@@ -1265,10 +1323,18 @@ impl Document {
         name: &str,
         value: impl Into<String>,
     ) -> bool {
-        self.write_attribute(id, name, value.into(), Lookup::Plain)
+        self.write_attribute(id, name, value.into(), Lookup::Plain, false)
     }
 
-    fn write_attribute(&mut self, id: NodeId, name: &str, value: String, by: Lookup) -> bool {
+    fn write_attribute(
+        &mut self,
+        id: NodeId,
+        name: &str,
+        value: String,
+        by: Lookup,
+        from_cssom: bool,
+    ) -> bool {
+        let blocked = self.inline_styles_blocked;
         let lowered = name.to_ascii_lowercase();
         // Attribute writes clear an explicit reference, including same-value writes.
         self.clear_invoker_attribute(id, &lowered);
@@ -1282,12 +1348,14 @@ impl Document {
             name: lowered,
         };
         let ns = e.namespace;
+        let mut local = None;
         let old = if let Some(a) = e.attrs.iter_mut().find(|a| match by {
             Lookup::Qualified => a.matches_dom(ns, name),
             Lookup::Plain => a.is_plain() && a.matches_dom(ns, name),
             Lookup::Folded => a.is_plain() && a.name.eq_ignore_ascii_case(name),
         }) {
-            if a.value == value {
+            let counts = std::mem::replace(&mut a.from_cssom, from_cssom);
+            if a.value == value && (counts == from_cssom || !blocked) {
                 // A same-value write is observable but needs no restyle.
                 if let Mutation::Attribute { name, .. } = &change {
                     self.reset_canvas(id, name)
@@ -1296,6 +1364,7 @@ impl Document {
                 self.observe_change(&change, Some(&value), None, None);
                 return true;
             }
+            local = a.prefix.is_some().then(|| a.name.to_ascii_lowercase());
             Some(std::mem::replace(&mut a.value, value))
         } else {
             if by != Lookup::Folded && ns != Namespace::Html {
@@ -1303,11 +1372,15 @@ impl Document {
             } else {
                 e.set_attr(name, value);
             }
+            if from_cssom && let Some(a) = e.attrs.iter_mut().find(|a| a.matches("style")) {
+                a.from_cssom = true;
+            }
             None
         };
         let opened = name.eq_ignore_ascii_case("open") && old.is_none();
         let regroup = name.eq_ignore_ascii_case("name");
         self.record_detail(change, old.as_deref(), None, None);
+        self.log_local_name(id, local);
         if (opened || regroup)
             && self.is_details(id)
             && let Some(group) = self
@@ -1350,18 +1423,31 @@ impl Document {
             node: id,
             name: new.qualified_name().to_ascii_lowercase(),
         };
+        let local = new.prefix.is_some().then(|| new.name.to_ascii_lowercase());
         let same = |a: &&mut Attribute| {
             a.prefix == new.prefix && a.name == new.name && a.namespace == new.namespace
         };
         let old = match e.attrs.iter_mut().find(same) {
-            Some(a) => Some(std::mem::replace(&mut a.value, new.value)),
+            Some(a) => {
+                a.from_cssom = false;
+                Some(std::mem::replace(&mut a.value, new.value))
+            }
             None => {
                 e.attrs.push(new);
                 None
             }
         };
         self.record_detail(change, old.as_deref(), None, None);
+        self.log_local_name(id, local);
         true
+    }
+
+    /// Selectors ask for a prefixed attribute by its local name too (`[svg|href]`), and a
+    /// change is recorded by the whole name.
+    fn log_local_name(&mut self, id: NodeId, local: Option<String>) {
+        if let Some(name) = local {
+            self.log_only(Mutation::Attribute { node: id, name });
+        }
     }
 
     /// Removes the attribute `name` (ASCII case-insensitive; may be a qualified
@@ -1399,6 +1485,12 @@ impl Document {
                     None,
                     None,
                 );
+                if removed.prefix.is_some() {
+                    // Observers have the local name. Selectors ask for the whole name, by which
+                    // setting it is recorded too (`xml:lang`, `xmlns:svg`).
+                    let name = removed.qualified_name().to_ascii_lowercase();
+                    self.log_only(Mutation::Attribute { node: id, name });
+                }
                 self.attribute_handles.remove(id, i, removed.value);
                 true
             }
@@ -1551,9 +1643,39 @@ impl Document {
         namespace: Namespace,
         attrs: Vec<Attribute>,
     ) -> NodeId {
-        self.push(NodeData::Element(ElementData::new_in(
-            namespace, name, attrs,
-        )))
+        let element = ElementData::new_in(namespace, name, attrs);
+        self.had_base |= element.name == "base";
+        self.had_cq |= style_has_cq(&element);
+        self.push(NodeData::Element(element))
+    }
+
+    /// Whether the document can have a `<base>`: when it cannot, nobody has to look for one.
+    pub fn may_have_base(&self) -> bool {
+        self.had_base
+    }
+
+    /// Whether a `style` attribute can have a container query length unit (`cqw` and so on).
+    pub fn styles_may_use_cq_units(&self) -> bool {
+        self.had_cq
+    }
+
+    /// Moves what the node `from` of `source` holds into a new detached node of this document:
+    /// `None` for a document or a doctype. The children stay behind, and `from` holds nothing
+    /// after it.
+    pub fn take_node(&mut self, source: &mut Document, from: NodeId) -> Option<NodeId> {
+        let data = match &mut source.nodes[from.index()].data {
+            NodeData::Document | NodeData::Doctype { .. } => return None,
+            NodeData::ShadowRoot(init) => {
+                let init = *init;
+                return Some(self.create_shadow_root(init));
+            }
+            data => std::mem::replace(data, NodeData::TemplateContents),
+        };
+        if let NodeData::Element(element) = &data {
+            self.had_base |= element.name == "base";
+            self.had_cq |= style_has_cq(element);
+        }
+        Some(self.push(data))
     }
 
     /// The namespace of the element `id` (HTML for non-elements).
@@ -2438,10 +2560,10 @@ mod tests {
     #[test]
     fn log_cap_grows_with_the_document() {
         let mut d = Document::new();
-        for _ in 0..16_000 {
+        for _ in 0..20_000 {
             el(&mut d, "i");
         }
-        assert_eq!(d.mutation_log_cap(), d.len() / 8);
+        assert_eq!(d.mutation_log_cap(), d.len() / 2);
     }
 
     #[test]

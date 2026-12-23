@@ -19,8 +19,8 @@
 //! parent's flow. While the in-flow tree is laid out each one is recorded with its static
 //! position ([`PendingAbs`]); the nearest ancestor that is positioned (any `position` other than
 //! `static`) or has a `transform`, `filter` or `backdrop-filter` (for `fixed` boxes too,
-//! CSS Transforms 1 §3, Filter Effects 1 §2, Filter Effects 2 §3), or an
-//! `inline-block`, then lays them out against its padding box once its own size
+//! CSS Transforms 1 §3, Filter Effects 1 §2, Filter Effects 2 §3) then lays
+//! them out against its padding box once its own size
 //! is known (§10.1, §10.3.7, §10.6.4; a replaced box takes its width as an inline replaced
 //! box does, §10.3.8) and appends them to its `children` (so they paint after the
 //! in-flow content and are clipped by that box's `overflow`, as §11.1.1 requires). Boxes nothing
@@ -61,7 +61,7 @@
 //! cells are laid out as [`Flow::Cell`] boxes by the table algorithm.
 
 use lode_css::{
-    AlignItems, AnchorScope, BoxSizing, Clear, ComputedStyle, Direction, Display, Float,
+    AlignItems, AnchorScope, BlockSide, BoxSizing, Clear, ComputedStyle, Direction, Display, Float,
     LengthPercentage, LengthPercentageAuto, Overflow, Position, PositionArea, PositionAreaAxis,
     SharedStyle, SizeKeyword, StyledDocument, WritingMode,
 };
@@ -513,8 +513,8 @@ impl StaticAlign {
     pub(crate) fn fraction(align: lode_css::AlignItems) -> f32 {
         use lode_css::AlignItems as A;
         match align {
-            A::Center => 0.5,
-            A::End | A::FlexEnd | A::FlowEnd => 1.0,
+            A::Center | A::SafeCenter => 0.5,
+            A::SafeEnd | A::SafeFlexEnd | A::End | A::FlexEnd | A::FlowEnd => 1.0,
             A::Stretch | A::FlexStart | A::Start | A::Baseline | A::LastBaseline | A::FlowStart => {
                 0.0
             }
@@ -654,7 +654,9 @@ pub(crate) enum Flow {
     Root,
     /// An `inline-block` box with its used content width already decided; it
     /// establishes a block formatting context and its auto margins are 0.
-    Atomic { width: f32 },
+    /// `claims`: it is the containing block of every absolute box in it, positioned or not (its
+    /// caller has nowhere to pass them on to).
+    Atomic { width: f32, claims: bool },
     /// A flex item laid out by [`crate::flex`]: like `Atomic` (a formatting context root with
     /// auto margins 0, which the flex algorithm resolves itself), and `height`, when set, is the
     /// used content height (the main size or the stretched cross size decided by the flex
@@ -820,6 +822,29 @@ impl Geometry {
     }
 }
 
+/// The labels a drop-down makes room for, those of a group being indented: of its first 2000
+/// options.
+fn menu_items(doc: &Document, select: NodeId) -> impl Iterator<Item = String> + '_ {
+    lode_dom::forms::options(doc, select)
+        .into_iter()
+        .take(2000)
+        .map(move |o| {
+            let mut label = lode_dom::forms::option_label(doc, o);
+            if doc.dom_parent(o) != Some(select) {
+                label.insert_str(0, "    ");
+            }
+            label
+        })
+}
+
+/// A number that stands for [`menu_items`].
+pub(crate) fn menu_labels(doc: &Document, select: NodeId) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    menu_items(doc, select).for_each(|label| label.hash(&mut h));
+    h.finish()
+}
+
 /// Which axes have size containment (CSS Containment 2 §3): `(inline, block)`. A box whose
 /// contents are skipped (`content-visibility: hidden`) and a `container-type: size` box have both;
 /// `container-type: inline-size` has the inline axis only (writing mode is horizontal-tb, so the
@@ -852,6 +877,7 @@ pub(crate) fn establishes_bfc(style: &ComputedStyle) -> bool {
         || scrolls(style.overflow_x)
         || scrolls(style.overflow_y)
         || style.is_multicol()
+        || style.align_content != lode_css::AlignContent::Stretch
 }
 
 /// Whether a block's block-start / block-end margin would be adjoining to its parent's if the
@@ -868,12 +894,12 @@ fn geometry(
     style: &ComputedStyle,
     cb: ContainingBlock,
     flow: Flow,
-    intr: Option<Intrinsic>,
+    (intr, fits): (Option<Intrinsic>, bool),
     adjoin: Adjoin,
     replaced: bool,
 ) -> Geometry {
     let is_root = !matches!(flow, Flow::Normal);
-    let mut h = horizontal(style, cb, flow, intr);
+    let mut h = horizontal(style, cb, flow, (intr, fits));
     // `scrollbar-gutter: stable` on a scroll container: the gutter is reserved inside the
     // content box (the box's border and padding boxes keep their size; the content width
     // shrinks by the gutter and the padding on those edges grows by it).
@@ -1048,7 +1074,7 @@ fn geometry(
     // Layout containment keeps positioned descendants inside an auto subtree.
     // `will-change` creates the same containing block when it names one of those properties
     // (CSS Will Change 1 §2.1).
-    let transformed = !style.transform.is_empty()
+    let transformed = style.has_transform()
         || !style.filter.is_empty()
         || !style.backdrop_filter.is_empty()
         || style.perspective.is_some()
@@ -1062,10 +1088,11 @@ fn geometry(
         | Flow::Float { .. }
         | Flow::Flex { .. }
         | Flow::Table { .. }
-        | Flow::Cell { .. } => {
+        | Flow::Cell { .. }
+        | Flow::Atomic { claims: false, .. } => {
             matches!(style.position, Position::Relative | Position::Sticky) || transformed
         }
-        Flow::Atomic { .. } | Flow::Abs(_) => true,
+        Flow::Atomic { claims: true, .. } | Flow::Abs(_) => true,
     };
     g.takes_fixed = transformed && !matches!(flow, Flow::Root);
     g
@@ -1198,6 +1225,44 @@ impl<'b> Flowed<'b> {
         apply_relative(&mut child_box, child_cb);
         apply_inline_relative(&mut child_box, inline_relative, child_cb);
         self.children.push(child_box);
+    }
+}
+
+/// How content that is not as tall as its box is placed in it.
+#[derive(Copy, Clone, Debug, PartialEq)]
+struct ContentAlign {
+    /// The part of the free space that is above the content.
+    fraction: f32,
+    /// Content that is taller than the box starts at its top.
+    safe: bool,
+}
+
+impl ContentAlign {
+    const START: ContentAlign = ContentAlign {
+        fraction: 0.0,
+        safe: true,
+    };
+}
+
+/// Moves everything in a box down by `dy`, also the static positions of its out-of-flow boxes.
+#[inline(never)]
+fn shift_content(st: &mut Flowed<'_>, dy: f32) {
+    for child in &mut st.children {
+        crate::translate(child, 0.0, dy);
+    }
+    crate::translate_lines(&mut st.lines, dy);
+    for a in &mut st.abs {
+        a.shift(0.0, dy);
+    }
+    for y in [
+        &mut st.baseline,
+        &mut st.first_baseline,
+        &mut st.last_baseline,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        *y = finite(*y + dy);
     }
 }
 
@@ -1622,6 +1687,25 @@ impl AnchorIndex {
     }
 }
 
+/// The share of the free space before an out-of-flow box between two offsets with this
+/// `justify-self` or `align-self`; `None` for one that is stretched. A `table` fits its content
+/// also at `normal`.
+fn self_alignment(a: Option<AlignItems>, table: bool) -> Option<f32> {
+    match a {
+        None | Some(AlignItems::Stretch) => table.then_some(0.0),
+        Some(AlignItems::Center | AlignItems::SafeCenter) => Some(0.5),
+        Some(
+            AlignItems::End
+            | AlignItems::FlexEnd
+            | AlignItems::FlowEnd
+            | AlignItems::SafeEnd
+            | AlignItems::SafeFlexEnd
+            | AlignItems::LastBaseline,
+        ) => Some(1.0),
+        Some(_) => Some(0.0),
+    }
+}
+
 /// Moves an out-of-flow box placed with a `bottom` offset and an auto height once its
 /// height is known.
 fn adjust_abs_y(r: &mut BlockResult<'_>, known_y: Option<f32>, vertical: &AbsVertical) {
@@ -1967,15 +2051,17 @@ fn area_align_axis(
     if let Some(a) = user {
         return match a {
             AlignItems::Stretch => AreaAlign::Stretch,
-            AlignItems::Center => AreaAlign::Fraction(0.5),
+            AlignItems::Center | AlignItems::SafeCenter => AreaAlign::Fraction(0.5),
             AlignItems::Start
             | AlignItems::FlexStart
             | AlignItems::FlowStart
             | AlignItems::Baseline
             | AlignItems::LastBaseline => AreaAlign::Fraction(start_fraction),
-            AlignItems::End | AlignItems::FlexEnd | AlignItems::FlowEnd => {
-                AreaAlign::Fraction(1.0 - start_fraction)
-            }
+            AlignItems::End
+            | AlignItems::FlexEnd
+            | AlignItems::FlowEnd
+            | AlignItems::SafeEnd
+            | AlignItems::SafeFlexEnd => AreaAlign::Fraction(1.0 - start_fraction),
         };
     }
     match track {
@@ -2201,9 +2287,9 @@ pub(crate) fn keyword_width(
         SizeKeyword::FitContentLp(l) => Some(fit(
             content_size(&lp_to_lpa(l), base, edges, sizing).unwrap_or(0.0)
         )),
-        // The block-axis stretch keywords are never an inline-axis `width` keyword (the parser
-        // rejects `width: stretch` and `width: stretch(...)`), so they act as `auto` here.
-        SizeKeyword::Stretch | SizeKeyword::StretchLp(_) => None,
+        SizeKeyword::Stretch => avail.map(|a| non_negative(finite(a))),
+        // The parser rejects it on this axis.
+        SizeKeyword::StretchLp(_) => None,
         SizeKeyword::CalcSize(cs) => calc_size_width(cs, c, avail, base, edges, sizing, 0),
     }
 }
@@ -2291,6 +2377,13 @@ pub(crate) fn size_limits(
     (lo, hi)
 }
 
+/// The content width of a box that fills a containing block `cbw` wide (`stretch`).
+pub(crate) fn stretch_width(style: &ComputedStyle, cbw: f32) -> f32 {
+    let margins = resolve_margin(&style.margin.left, cbw).unwrap_or(0.0)
+        + resolve_margin(&style.margin.right, cbw).unwrap_or(0.0);
+    non_negative(finite(cbw - margins - horizontal_edges(style, cbw)))
+}
+
 /// CSS 2.1 §10.4 / §10.7: the maximum applies first, then the minimum (which
 /// wins when the two conflict).
 pub(crate) fn clamp_size(v: f32, (lo, hi): (f32, f32)) -> f32 {
@@ -2369,10 +2462,10 @@ fn horizontal(
     style: &ComputedStyle,
     cb: ContainingBlock,
     flow: Flow,
-    intr: Option<Intrinsic>,
+    (intr, fits): (Option<Intrinsic>, bool),
 ) -> Horizontal {
     let cbw = cb.width;
-    if let Flow::Atomic { width } | Flow::Flex { width, .. } | Flow::Float { width } = flow {
+    if let Flow::Atomic { width, .. } | Flow::Flex { width, .. } | Flow::Float { width } = flow {
         let pl = resolve_lp(&style.padding.left, cbw);
         let bl = non_negative(style.border_width.left);
         let ml = resolve_margin(&style.margin.left, cbw).unwrap_or(0.0);
@@ -2453,6 +2546,9 @@ fn horizontal(
         {
             sizes.min = Some(measure.min.min(sizes.max.unwrap_or(MAX_COORD)));
         }
+        if sizes.width.is_none() && fits {
+            sizes.width = intr.map(|c| c.max.min(c.min.max(avail)));
+        }
     }
 
     let mut solved = if let Flow::Table { width } = flow {
@@ -2472,7 +2568,21 @@ fn horizontal(
             solved = solve_width(cbw, edges, Some(min), ml, mr, cb.rtl);
         }
     }
-    let (width, ml, mr) = solved;
+    let (width, mut l, mut r) = solved;
+    // `<center>` and `align` place a narrower child that has no auto margin. The free space is
+    // in the margin that gave way.
+    if let (Some(side), Some(ml), Some(mr)) = (style.parent_align, ml, mr) {
+        let free = (l - ml).max(r - mr);
+        if free > 0.0 {
+            let before = match side {
+                BlockSide::Left => 0.0,
+                BlockSide::Center => free / 2.0,
+                BlockSide::Right => free,
+            };
+            (l, r) = (finite(ml + before), finite(mr + free - before));
+        }
+    }
+    let (ml, mr) = (l, r);
     Horizontal {
         content_x: finite(cb.x + ml + bl + pl),
         width,
@@ -2520,6 +2630,7 @@ fn trim_inline_lines<T: TextSystem>(
     style: &ComputedStyle,
     lines: &mut [LineBox],
     statics: &mut crate::inline::InlineStatics,
+    escaped: &mut [crate::inline::Escaped<'_>],
     trim_start: bool,
     trim_end: bool,
 ) {
@@ -2572,6 +2683,9 @@ fn trim_inline_lines<T: TextSystem>(
         for (_, r) in &mut statics.containing {
             r.y = finite(r.y - shift);
         }
+        for e in escaped {
+            e.abs.shift(0.0, -shift);
+        }
     }
     // The static positions of out-of-flow boxes on the lines follow the trimmed lines
     // (their markers recorded the line's top and height).
@@ -2610,8 +2724,8 @@ fn may_have_line(b: &BoxNode) -> bool {
 
 /// Whether `child` is laid out as a float: a block-level block, flex or grid container with
 /// `float` other than `none` (a flex or grid container floats with its shrink-to-fit width,
-/// CSS 2.1 §10.3.5). A flex container's items and tables do not float (CSS 2.1 §9.5, documented
-/// deviation).
+/// CSS 2.1 §10.3.5, a table with the width of [`BlockLayout::table_width`]). A flex container's
+/// items do not float (CSS 2.1 §9.5).
 fn is_float(child: &BoxNode) -> bool {
     child.style.float != Float::None
         && matches!(
@@ -2624,6 +2738,7 @@ fn is_float(child: &BoxNode) -> bool {
                 | Display::Grid
                 | Display::GridLanes
                 | Display::RunIn
+                | Display::Table
         )
 }
 
@@ -2972,12 +3087,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             && !matches!(st.height, LengthPercentageAuto::Auto)
             && !st.overflow_x.is_scrollable()
             && !st.overflow_y.is_scrollable();
+        let fits = matches!(flow, Flow::Normal) && self.fits_content(b);
         let intr = if ratio_min && matches!(flow, Flow::Normal) {
             // The cached width includes the ratio itself. Measure this box
             // without transfer, retaining normal caching on its descendants.
             Some(self.measure_intrinsic(b, false))
         } else {
-            (st.size_keywords.any() && matches!(flow, Flow::Normal | Flow::Root))
+            ((st.size_keywords.any() || fits) && matches!(flow, Flow::Normal | Flow::Root))
                 .then(|| self.content_intrinsic(b))
         };
         // A replaced block-level box in normal flow takes its width from the replaced sizing
@@ -3000,10 +3116,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             &self.style_of(b),
             cb,
             flow,
-            intr,
+            (intr, fits),
             adjoin,
             replaced.is_some(),
         );
+        if g.specified_height.is_none()
+            && let Some((_, Some(height))) = self.text_control_size(b)
+        {
+            g.specified_height = Some(g.clamp_h(height));
+        }
         // The hidden details content follows the summary even when it
         // contributes no height. Its boundary keeps the summary's bottom
         // margin inside the closed disclosure. The top may still collapse.
@@ -3096,7 +3217,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             } => return,
             Flow::Abs(a) if a.height.is_some() => return,
             // The width was decided by the algorithm of the flow (stretch, shrink-to-fit, ...).
-            Flow::Flex { width, .. } | Flow::Float { width } | Flow::Atomic { width } => {
+            Flow::Flex { width, .. } | Flow::Float { width } | Flow::Atomic { width, .. } => {
                 crate::replaced::height_for_width(style, natural, width, Some(cb.width), cb.height)
             }
             Flow::Abs(a) => crate::replaced::height_for_width(
@@ -3791,7 +3912,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let margins = ml + mr;
         let sizes = width_sizes(style, Some(cb.width), edges, None, None);
         let limits = (sizes.min.unwrap_or(0.0), sizes.max.unwrap_or(MAX_COORD));
-        let mut fixed = sizes.width.map(|w| clamp_size(w, limits));
+        let own = || {
+            self.fits_content(child)
+                .then(|| self.content_intrinsic(child).max)
+        };
+        let mut fixed = (sizes.width.or_else(own)).map(|w| clamp_size(w, limits));
         let mut min = limits.0;
         if let Some(r) = child.replaced() {
             // A replaced box has its used width from the replaced sizing rules (§10.3.4).
@@ -3894,7 +4019,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// untouched.
     #[inline(never)]
     fn layout_float<'b>(&self, child: &'b BoxNode, cb: ContainingBlock, y: f32) -> BlockResult<'b> {
-        let width = float_width(self, child, cb.width, cb.height);
+        let width = match self.child_flow(child, cb) {
+            Flow::Table { width } => width,
+            _ => float_width(self, child, cb.width, cb.height),
+        };
         let mut r = self.layout_block(
             child,
             cb,
@@ -3954,7 +4082,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let ellipsis = !style.text_overflow.is_clip()
             && (style.overflow_x != lode_css::Overflow::Visible
                 || b.kind == crate::BoxKind::AnonymousBlock);
-        let (mut lines, mut statics) = layout_inline(
+        let flow = layout_inline(
             items,
             style,
             b.first_line.as_deref(),
@@ -3963,11 +4091,32 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             (g.h.content_x, start, g.h.width),
             g.specified_height,
         );
+        self.take_lines(b, g, st, start, *flow);
+    }
+
+    /// The part of [`Self::flow_inline`] after the recursion.
+    #[inline(never)]
+    fn take_lines<'b>(
+        &self,
+        b: &'b BoxNode,
+        g: &Geometry,
+        st: &mut Flowed<'b>,
+        start: f32,
+        flow: crate::inline::InlineFlow<'b>,
+    ) {
+        let crate::inline::InlineFlow {
+            mut lines,
+            mut statics,
+            mut escaped,
+        } = flow;
+        let __s = self.style_of(b);
+        let style = &*__s;
         trim_inline_lines(
             self.text,
             style,
             &mut lines,
             &mut statics,
+            &mut escaped,
             g.trim_start,
             g.trim_end,
         );
@@ -3989,7 +4138,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             st.pending = CollapsedMargin::default();
             st.has_content = true;
         }
-        self.place_inline_abs(b, g, st, start, statics);
+        self.place_inline_abs(b, g, st, start, statics, escaped);
     }
 
     /// Records the out-of-flow boxes of the inline content of `b` (see [`crate::inline`]): a box
@@ -4006,6 +4155,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         st: &mut Flowed<'b>,
         start: f32,
         statics: crate::inline::InlineStatics,
+        escaped: Vec<crate::inline::Escaped<'b>>,
     ) {
         // By box (the markers are recorded in line order; there is one per box).
         let mut recs: Vec<Option<&crate::inline::StaticPos>> = vec![None; b.abs.len()];
@@ -4016,6 +4166,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         }
         let containing: std::collections::HashMap<_, _> =
             statics.containing.iter().copied().collect();
+        let mut waiting = Vec::with_capacity(b.abs.len() + escaped.len());
         for (index, a) in b.abs.iter().enumerate() {
             let Some(rec) = recs[index] else {
                 if st.content_y.is_none() {
@@ -4031,8 +4182,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 let below = if rec.content_before { rec.height } else { 0.0 };
                 (g.h.content_x, finite(rec.y + below))
             };
-            let pending = PendingAbs::new(&a.node, x, y);
-            let owner = rec.containing;
+            waiting.push((PendingAbs::new(&a.node, x, y), rec.containing));
+        }
+        waiting.extend(escaped.into_iter().map(|e| (e.abs, e.containing)));
+        for (pending, owner) in waiting {
             let cb = owner.and_then(|n| containing.get(&n).copied());
             match cb {
                 Some(rect) => {
@@ -4202,9 +4355,221 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         } else {
             height
         };
+        let content_h = {
+            let flow = finite(cursor + pending.resolve() - content_y);
+            floats_bottom.map_or(flow, |bottom| flow.max(finite(bottom - content_y)))
+        };
+        let free = finite(non_negative(height) - content_h);
+        let align = self.content_align(b, g);
+        if free != 0.0 && align != ContentAlign::START && (free > 0.0 || !align.safe) {
+            shift_content(&mut st, finite(free * align.fraction));
+        }
         let border_y = finite(content_y - g.bt - g.pt);
         let dims = dimensions(g, border_y, non_negative(height));
         self.finish(b, dims, st, (margin_out, false))
+    }
+
+    /// The content size that the `size` of a text field, or the `cols` and `rows` of a `textarea`,
+    /// gives it instead of its text (HTML §15.5.4 and §15.5.18); a field has no height of its own.
+    /// The presentational hints carry the characters and lines as the px of
+    /// `contain-intrinsic-size`.
+    #[inline(never)]
+    pub(crate) fn text_control_size(&self, b: &BoxNode) -> Option<(f32, Option<f32>)> {
+        let e = self.html_element(b)?;
+        let style = self.style_of(b);
+        let rows = match e.name.as_str() {
+            "textarea" => Some(2.0),
+            "input" => match lode_dom::forms::input_type(e)? {
+                t if t.is_text_field() => None,
+                lode_dom::forms::InputType::File => {
+                    // Room for 34 digits (Chromium).
+                    let font = crate::inline::vertical_metrics(self.text, &style);
+                    let digit = self.label_width("0", &font, &style);
+                    return Some((finite((34.0 * digit).ceil()), None));
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if style.field_sizing == lode_css::FieldSizing::Content {
+            return None;
+        }
+        let font = crate::inline::vertical_metrics(self.text, &style);
+        let (average, widest) = self.text.field_chars(font.font, font.size);
+        // Without the hint (`all: unset`) it has the default size.
+        let hint =
+            |v: Option<f32>, default| v.map_or(default, |v| non_negative(v / style.effective_zoom));
+        let columns = hint(style.contain_intrinsic_width.length, 20.0);
+        let height = rows.map(|rows| {
+            let rows = hint(style.contain_intrinsic_height.length, rows);
+            finite(rows * font.line_height)
+        });
+        /// The width of the scroll bar Chromium keeps room for.
+        const SCROLLBAR: f32 = 15.0;
+        // Chromium's sums: a field has room for its widest character once, a `textarea` for its
+        // scroll bar.
+        let width = if rows.is_none() {
+            (average * (columns - 1.0) + widest).ceil()
+        } else {
+            (average * columns).ceil() + SCROLLBAR
+        };
+        Some((finite(width), height))
+    }
+
+    /// The width of `label` on one line in the control style `style`, whose font is `font`.
+    fn label_width(
+        &self,
+        label: &str,
+        font: &crate::inline::ItemFont,
+        style: &ComputedStyle,
+    ) -> f32 {
+        crate::inline::tabbed_width(
+            self.text,
+            self.cache,
+            (font.font, font.size),
+            (style.letter_spacing, style.word_spacing),
+            style.tab_size,
+            label,
+            0.0,
+            &style.font_features(),
+            crate::text_system::emoji_variant(style),
+        )
+    }
+
+    /// The content width of a drop-down: that of its widest option, those of a group being
+    /// indented, and the room around the label. At most [`MAX_OPTIONS`] options are measured.
+    #[inline(never)]
+    pub(crate) fn menu_width(&self, b: &BoxNode) -> Option<f32> {
+        let e = self.html_element(b)?;
+        let style = self.style_of(b);
+        if e.name != "select"
+            || lode_dom::forms::select_is_list_box(e)
+            || style.field_sizing == lode_css::FieldSizing::Content
+        {
+            return None;
+        }
+        let select = b.node?;
+        let font = crate::inline::vertical_metrics(self.text, &style);
+        let mut widest = 0.0f32;
+        let transforms = style.text_transform != lode_css::TextTransform::None
+            || style.text_transform_extra != lode_css::TextTransformExtra::default();
+        for mut label in menu_items(self.doc, select) {
+            if transforms {
+                let indent = label.len() - label.trim_start().len();
+                let item = crate::box_gen::InlineItem::Text {
+                    node: select,
+                    style: style.clone(),
+                    generated: Some(label[indent..].into()),
+                    first_line: None,
+                    option_selected: false,
+                };
+                label.truncate(indent);
+                for p in crate::whitespace::process(&[item], self.doc) {
+                    label.push_str(&p.text);
+                }
+            }
+            widest = widest.max(self.label_width(&label, &font, &style));
+        }
+        let p = crate::box_gen::MENU_PADDING;
+        let room = if style.appearance.draws_native() {
+            (p.left + p.right) * style.effective_zoom
+        } else {
+            0.0
+        };
+        Some(finite(widest.ceil() + room))
+    }
+
+    /// The baseline of a form control as an atomic inline where it is not that of its content
+    /// or its bottom margin edge: a field has that of its text although it clips, a checkbox,
+    /// radio button or slider its bottom border edge, and a button without text the bottom of
+    /// its content.
+    #[inline(never)]
+    pub(crate) fn control_baseline(&self, b: &BoxNode, r: &BlockResult<'_>) -> Option<f32> {
+        use lode_dom::forms::InputType as T;
+        let e = self.html_element(b)?;
+        let d = &r.layout.dimensions;
+        let content = finite(d.content.y + d.content.height);
+        match e.name.as_str() {
+            "button" => r.baseline.or(Some(content)),
+            "input" => match lode_dom::forms::input_type(e)? {
+                T::Checkbox | T::Radio | T::Range => {
+                    let b = d.border_box();
+                    Some(finite(b.y + b.height))
+                }
+                T::Color => Some(content),
+                _ => r.baseline,
+            },
+            _ => None,
+        }
+    }
+
+    /// The HTML element whose own box `b` is.
+    fn html_element(&self, b: &BoxNode) -> Option<&lode_dom::ElementData> {
+        let e = self.doc.element(b.node?)?;
+        (e.namespace == lode_dom::Namespace::Html && b.kind != crate::BoxKind::AnonymousBlock)
+            .then_some(e)
+    }
+
+    /// Whether an `auto` width of the block-level box `b` is its `fit-content` width: that of a
+    /// form control is, unlike that of other blocks (HTML §15.5.1).
+    pub(crate) fn fits_content(&self, b: &BoxNode) -> bool {
+        let style = self.style_of(b);
+        matches!(style.width, LengthPercentageAuto::Auto)
+            && style.size_keywords.width == SizeKeyword::None
+            && self.is_form_control(b)
+    }
+
+    /// Whether `b` scrolls, so that it has no automatic minimum size (CSS Flexbox 1 §4.5, CSS
+    /// Grid 1 §6.6). An `<input>` scrolls its text, but does not count as a scroll container.
+    pub(crate) fn scrolls_content(&self, b: &BoxNode) -> bool {
+        let style = self.style_of(b);
+        (style.overflow_x.is_scrollable() || style.overflow_y.is_scrollable())
+            && self.html_element(b).is_none_or(|e| e.name != "input")
+    }
+
+    pub(crate) fn is_form_control(&self, b: &BoxNode) -> bool {
+        self.html_element(b)
+            .is_some_and(|e| matches!(e.name.as_str(), "button" | "input" | "select" | "textarea"))
+    }
+
+    /// Where the content of the block container `b` goes in its content box when that is taller:
+    /// `align-content` (CSS Box Alignment 3 §5.1.1), and the middle for a button, a drop-down
+    /// and the one line of a text field (HTML §15.5). Tables align their cells themselves.
+    fn content_align(&self, b: &BoxNode, g: &Geometry) -> ContentAlign {
+        use lode_css::AlignContent as A;
+        if g.is_flex || g.is_grid || g.is_table || b.replaced().is_some() {
+            return ContentAlign::START;
+        }
+        let style = self.style_of(b);
+        if style.display == Display::TableCell {
+            return ContentAlign::START;
+        }
+        let safe = |fraction| ContentAlign {
+            fraction,
+            safe: true,
+        };
+        match style.align_content {
+            A::Start | A::FlexStart | A::SpaceBetween => return ContentAlign::START,
+            A::Center | A::SafeCenter | A::SpaceAround | A::SpaceEvenly => return safe(0.5),
+            A::End | A::FlexEnd | A::SafeEnd | A::SafeFlexEnd => return safe(1.0),
+            A::Stretch => {}
+        }
+        let Some(e) = self.html_element(b) else {
+            return ContentAlign::START;
+        };
+        match e.name.as_str() {
+            "button" => safe(0.5),
+            "input" => match lode_dom::forms::input_type(e) {
+                Some(t) if t.is_push_button() => safe(0.5),
+                Some(t) if t.is_text_field() => ContentAlign {
+                    fraction: 0.5,
+                    safe: false,
+                },
+                _ => ContentAlign::START,
+            },
+            "select" if !lode_dom::forms::select_is_list_box(e) => safe(0.5),
+            _ => ContentAlign::START,
+        }
     }
 
     /// Build the box and marker, retaining pending out-of-flow boxes for the
@@ -4227,7 +4592,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 order: b.order,
                 style: self.style_of(b),
                 dimensions: dims,
-                children: st.children,
+                children: st.children.into(),
                 lines: st.lines.into(),
                 marker,
                 replaced: b.paint_content(),
@@ -4967,6 +5332,18 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 ),
             )
         });
+        // Between two offsets `justify-self` and `align-self` place the box in the space they
+        // leave (CSS Position 3 §4.1), and then an `auto` size is not stretched. A table never is.
+        let cb_style = owner.and_then(|n| self.styles.get(n));
+        let rtl = cb_style.is_some_and(|s| s.direction == lode_css::Direction::Rtl);
+        let upright = pa.is_none() && !cb_style.is_some_and(|s| s.writing_mode.is_vertical());
+        let is_table = matches!(style.display, Display::Table | Display::InlineTable);
+        let own_h = (left.is_some() && right.is_some() && upright)
+            .then(|| self_alignment(style.justify_self, is_table))
+            .flatten();
+        let own_v = (top.is_some() && bottom.is_some() && upright)
+            .then(|| self_alignment(style.align_self, is_table))
+            .flatten();
         let stretch_h = matches!(align, Some((AreaAlign::Stretch, _)));
         let stretch_v = matches!(align, Some((_, AreaAlign::Stretch)));
         let (ins_l, ins_r) = (left.unwrap_or(0.0), right.unwrap_or(0.0));
@@ -4977,7 +5354,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let intrinsic: Option<Intrinsic> = (k.width.is_intrinsic()
             || k.min_width.is_intrinsic()
             || k.max_width.is_intrinsic()
-            || (wsz(&style.width).is_none() && !(left.is_some() && right.is_some()))
+            || (wsz(&style.width).is_none()
+                && (own_h.is_some() || !(left.is_some() && right.is_some())))
             || (pa.is_some() && !stretch_h && wsz(&style.width).is_none()))
         .then(|| self.box_intrinsic(node));
         // Static left edge, relative to the containing block.
@@ -5029,7 +5407,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 let free = cbw - l - r - w - hedges;
                 let (ml, mr) = match (ml, mr) {
                     (None, None) if free >= 0.0 => (free / 2.0, free / 2.0),
-                    // Negative: `direction: ltr` zeroes the left margin.
+                    // Negative: the margin on the start side is zero.
+                    (None, None) if rtl => (free, 0.0),
                     (None, None) => (0.0, free),
                     (None, Some(mr)) => (free - mr, mr),
                     (Some(ml), None) => (ml, free - ml),
@@ -5068,16 +5447,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // width is the natural width even when `left` and `right` are both set, and the
         // over-constrained offsets then resolve around it (steps 3 to 6).
         let replaced_width = node.replaced().and_then(|r| {
-            // Only a loaded image has a natural size of its own here. A form control (a
-            // "semi-replaced" element) and a frame keep the equation of §10.3.7 instead:
-            // their `auto` width stretches or shrinks between the offsets, and a control
-            // without an intrinsic width would otherwise collapse to nothing.
-            r.image.as_ref().map(|_| {
+            // A form control (a "semi-replaced" element) keeps the equation of §10.3.7: its
+            // `auto` width stretches or shrinks between the offsets, and one without an
+            // intrinsic width would otherwise collapse to nothing.
+            r.control.is_none().then(|| {
                 crate::replaced::used_size(style, r.natural(style), Some(cbw), Some(cbh)).0
             })
         });
-        let fit_width = (pa.is_some() && !stretch_h && width_value.is_none())
+        let fit_width = ((pa.is_some() && !stretch_h || own_h.is_some()) && width_value.is_none())
             .then(|| shrink(cbw - ins_l - ins_r - ml.unwrap_or(0.0) - mr.unwrap_or(0.0) - hedges));
+        let inset_both = left.is_some() && right.is_some();
+        let auto_margins = (ml.is_none() || mr.is_none(), mt.is_none() || mb.is_none());
         let mut solved = solve_h(replaced_width.or(ratio_width).or(width_value).or(fit_width));
         if let Some(max) = wsz(&style.max_width).or_else(|| keyword(&k.max_width))
             && solved.1 > max
@@ -5104,6 +5484,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 }
             }
         }
+        // Both offsets are set: what is left over goes to the end side, or as `justify-self` has
+        // it.
+        if upright && inset_both && !auto_margins.0 {
+            let free = cbw - ins_l - ins_r - hedges - ml - mr - width;
+            let f = own_h.filter(|_| free > 0.0).unwrap_or(0.0);
+            left = finite(ins_l + if rtl { 1.0 - f } else { f } * free);
+        }
         // The static position of a flex or grid container's child: aligned in the container's
         // content box (Flexbox §4.1, Grid §9.2).
         if pa.is_none()
@@ -5125,6 +5512,21 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // and no `aspect-ratio` derives it.
         let height_kw = style.size_keywords.height.is_intrinsic();
         let mut height = vsz(&style.height).map(clamp_h);
+        // Like the width: the height of a replaced box is its own, also between two offsets
+        // (CSS 2.2 §10.6.5).
+        if height.is_none()
+            && replaced_width.is_some()
+            && let Some(r) = node.replaced()
+        {
+            let nat = r.natural(style);
+            height = Some(crate::replaced::height_for_width(
+                style,
+                nat,
+                width,
+                Some(cbw),
+                Some(cbh),
+            ));
+        }
         // An auto height that is not stretched between two offsets follows from the used width.
         if height.is_none() && !height_kw && !(top.is_some() && bottom.is_some()) {
             height =
@@ -5144,12 +5546,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         };
         if let (None, Some(t), Some(bt)) = (height, top, bottom)
             && !height_kw
+            && own_v.is_none()
             && (pa.is_none() || stretch_v)
         {
             // Auto height between two offsets stretches to fill the containing block
             // (or the position-area with `align-self: stretch`).
             height = Some(clamp_h(non_negative(cbh - t - bt - mt - mb - vedges)));
         }
+        let own_area = own_v.filter(|_| !auto_margins.1).map(AreaAlign::Fraction);
         let vertical = AbsVertical {
             top,
             bottom,
@@ -5158,11 +5562,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             margins: (mt, mb),
             vedges,
             align: p.align,
-            area: align.as_ref().map(|(_, v)| *v),
+            area: align.as_ref().map(|(_, v)| *v).or(own_area),
             static_y: p.y,
         };
         let needs_height = p.align.is_some_and(|a| a.y != 0.0) && top.is_none() && bottom.is_none();
-        let known = (pa.is_none() || height.is_some())
+        let known = (pa.is_none() && own_v.is_none() || height.is_some())
             && (top.is_some() || bottom.is_none() || height.is_some())
             && (height.is_some() || !needs_height);
         let known_y = known.then(|| finite(cb.y + vertical.margin_top(height.unwrap_or(0.0))));

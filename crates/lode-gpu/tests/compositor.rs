@@ -391,8 +391,8 @@ fn a_caret_in_a_sticky_header_moves_with_it_on_the_compositor() {
     let mut v = scripted_view(html);
     assert_eq!(v.focused_id().as_deref(), Some("f"));
     v.send_input(InputEvent::Text { text: "ab".into() });
-    // The stuck header (38 px tall) shows its field with the caret at every offset.
-    let header = |f: &Image| f.rgba[..(f.width * 36 * 4) as usize].to_vec();
+    // The stuck header (34 px tall) shows its field with the caret at every offset.
+    let header = |f: &Image| f.rgba[..(f.width * 34 * 4) as usize].to_vec();
     let top = header(&cpu(&mut v));
     v.send_input(InputEvent::Wheel { delta_y: 300.0 });
     assert_eq!(v.scroll_y(), 300.0);

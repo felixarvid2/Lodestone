@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::WritingMode;
 use crate::border_image::{SpecOutset, SpecWidth};
-use crate::calc::{Lin, SCalc, SNl};
+use crate::calc::{Lin, SCalc, SHypot, SNl};
 use crate::clip_path::{SpecClipPath, SpecRadius, SpecShape, SpecShapeOutside};
 use crate::custom::{
     Budget, CustomValue, PendingCache, RegCtx, compute_element_vars, reset_non_inherited,
@@ -44,7 +44,7 @@ use crate::{
     FlexDirection, FlexWrap, Float, FontKerning, FontOpticalSizing, FontSizeAdjust, FontStyle,
     FontVariantAlternates, FontVariantCaps, FontVariantEastAsian, FontVariantEmoji,
     FontVariantLigatures, FontVariantNumeric, FontVariantPosition, Gap, Gradient, GradientPoint,
-    GridAutoFlow, GridLanesDirection, GridLine, GridPlacement, Hyphens, ImageOrientation,
+    GridAutoFlow, GridLanesDirection, GridLine, GridPlacement, Hyphens, Hypot, ImageOrientation,
     ImageRendering, JustifyContent, LengthPercentage, LengthPercentageAuto, LineBreak, LineHeight,
     Linear, MaskComposite, MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin, Overflow,
     OverflowClipBox, OverflowWrap, OverscrollBehavior, PointerEvents, Position, PositionTryTactic,
@@ -322,20 +322,30 @@ impl Buckets {
             entry,
         };
         let (map, kind, name) = if let Some(id) = c.ids.first() {
-            (&mut self.by_id, Feature::Id, id)
+            (&mut self.by_id, Feature::Id, id.as_str())
         } else if let Some(cl) = c.classes.first() {
-            (&mut self.by_class, Feature::Class, cl)
+            (&mut self.by_class, Feature::Class, cl.as_str())
         } else if let Some(t) = &c.tag {
-            (&mut self.by_tag, Feature::Tag, t)
+            // Tags are bucketed in lower case; inert XML names match case-sensitively in
+            // `matches_compound`, so a shared bucket is only a false positive there.
+            let lower = t.to_ascii_lowercase();
+            self.names |= feature_bit(feature_hash(Feature::Tag, &lower));
+            match self.by_tag.get_mut(lower.as_str()) {
+                Some(list) => list.push(e),
+                None => {
+                    self.by_tag.insert(lower.into_boxed_str(), vec![e]);
+                }
+            }
+            return;
         } else {
             self.universal.push(e);
             return;
         };
         self.names |= feature_bit(feature_hash(kind, name));
-        match map.get_mut(name.as_str()) {
+        match map.get_mut(name) {
             Some(list) => list.push(e),
             None => {
-                map.insert(name.as_str().into(), vec![e]);
+                map.insert(name.into(), vec![e]);
             }
         }
     }
@@ -624,12 +634,13 @@ impl<'a> RuleIndex<'a> {
                 }
             }
             // Tags are bucketed in lower case; most names already are.
+            let local = crate::selector::element_local_name(data);
             let lower;
-            let tag = if data.name.bytes().any(|c| c.is_ascii_uppercase()) {
-                lower = data.name.to_ascii_lowercase();
+            let tag = if local.bytes().any(|c| c.is_ascii_uppercase()) {
+                lower = local.to_ascii_lowercase();
                 lower.as_str()
             } else {
-                data.name.as_str()
+                local
             };
             if tag_named && let Some(v) = b.by_tag.get(tag) {
                 test(v);
@@ -696,7 +707,11 @@ pub(crate) fn candidates(
         if any(Some(&b.universal))
             || el.id().is_some_and(|id| any(b.by_id.get(id)))
             || el.classes().iter().any(|&c| any(b.by_class.get(c)))
-            || any(b.by_tag.get(data.name.to_ascii_lowercase().as_str()))
+            || any(b.by_tag.get(
+                crate::selector::element_local_name(data)
+                    .to_ascii_lowercase()
+                    .as_str(),
+            ))
         {
             if found.len() == most {
                 return None;
@@ -750,6 +765,7 @@ pub(crate) struct Extra {
     raw_border_width: [f32; 4],
     /// `line-height: <number>` factor, inherited as a number.
     line_height_factor: Option<f32>,
+    font_basis: FontBasis,
     /// The after-change values (see `transition.rs`) of the inherited properties whose computed
     /// values are animated, on the element or on the ancestor it inherits them from: what a
     /// child that inherits one transitions to (CSS Transitions 1 §3: the after-change style
@@ -762,6 +778,7 @@ fn initial_extra() -> Extra {
         current_color: 0b11110,
         raw_border_width: [MEDIUM_BORDER_WIDTH; 4],
         line_height_factor: None,
+        font_basis: FontBasis::Keyword(MEDIUM_FONT_SIZE),
         relative: Default::default(),
         anim_inherit: None,
     }
@@ -799,11 +816,11 @@ fn compute_mask(
     color: Color,
     dark: bool,
 ) -> Vec<MaskLayerStyle> {
-    fn at<T: Copy>(list: &[T], i: usize, initial: T) -> T {
+    fn at<T: Clone>(list: &[T], i: usize, initial: T) -> T {
         if list.is_empty() {
             initial
         } else {
-            list[i % list.len()]
+            list[i % list.len()].clone()
         }
     }
     let pm = &parent.mask;
@@ -848,7 +865,7 @@ fn compute_mask(
     let sizes = mask_list(
         cascaded,
         Prop::MaskSize,
-        || pm.iter().map(|l| l.size).collect(),
+        || pm.iter().map(|l| l.size.clone()).collect(),
         |v| match v {
             Value::BgSize(l) => l.iter().map(|z| z.compute(ctx)).collect(),
             _ => Vec::new(),
@@ -984,7 +1001,14 @@ impl CascadedPool {
 /// Properties that are often animated and that nothing below the element takes from it unless it
 /// says `inherit`: while nothing does (see [`StyledDocument::inherits`]), a change of these alone
 /// recomputes no child.
-const LONERS: [Prop; 3] = [Prop::Opacity, Prop::Transform, Prop::BackgroundColor];
+const LONERS: [Prop; 6] = [
+    Prop::Opacity,
+    Prop::Transform,
+    Prop::BackgroundColor,
+    Prop::Translate,
+    Prop::Rotate,
+    Prop::Scale,
+];
 
 /// The bit of `p` among the [`LONERS`], 0 for any other property.
 fn loner(p: Prop) -> u8 {
@@ -1477,13 +1501,13 @@ fn reduce(items: &[Lin], ctx: &Ctx, keep_small: bool) -> Vec<Linear> {
     kept
 }
 
-pub(crate) fn resolve_calc(c: &SCalc, ctx: &Ctx) -> Resolved {
+/// The units of `c` in px; percentages stay.
+fn computed_calc(c: &SCalc, ctx: &Ctx) -> Calc {
     let lo = reduce(&c.lo, ctx, false);
     let hi = reduce(&c.hi, ctx, true);
-    let value = linear(&c.value, ctx);
     let pair = |v: &[Linear]| [v.first().copied(), v.get(1).copied()];
-    let calc = Calc {
-        value,
+    Calc {
+        value: linear(&c.value, ctx),
         lo: pair(&lo),
         hi: pair(&hi),
         nl: c.nl.as_deref().map(|n| Nl {
@@ -1492,12 +1516,28 @@ pub(crate) fn resolve_calc(c: &SCalc, ctx: &Ctx) -> Resolved {
             a: linear(&n.a, ctx),
             b: linear(&n.b, ctx),
         }),
-    };
-    let has_percent = c.has_percent();
-    if !has_percent {
+        hypot: c.hypot.as_ref().map(|h| {
+            Box::new(Hypot {
+                k: clamp_length(h.k as f32),
+                args: h.args.iter().map(|a| linear(a, ctx)).collect(),
+            })
+        }),
+        term: c.term.as_ref().map(|t| {
+            Box::new(crate::Term {
+                op: t.op,
+                k: clamp_length(t.k as f32),
+                args: t.args.iter().map(|a| computed_calc(a, ctx)).collect(),
+            })
+        }),
+    }
+}
+
+pub(crate) fn resolve_calc(c: &SCalc, ctx: &Ctx) -> Resolved {
+    let calc = computed_calc(c, ctx);
+    if !c.has_percent() {
         Resolved::Px(calc.resolve(0.0))
-    } else if lo.is_empty() && hi.is_empty() && value.px == 0.0 && calc.nl.is_none() {
-        Resolved::Percent(value.percent)
+    } else if calc.is_linear() && calc.value.px == 0.0 {
+        Resolved::Percent(calc.value.percent)
     } else {
         Resolved::Calc(calc)
     }
@@ -2080,23 +2120,13 @@ fn computed_lp_lin(v: &LengthPercentage) -> Option<Lin> {
             ..Lin::default()
         }),
         LengthPercentage::Percent(p) => Some(percent_lin(p)),
-        LengthPercentage::Calc(ref c) if c.nl.is_none() => {
-            // Bounds are strict here: only a plain linear combination substitutes.
-            if c.lo.iter().all(Option::is_none) && c.hi.iter().all(Option::is_none) {
-                Some(Lin {
-                    px: f64::from(c.value.px),
-                    pct: f64::from(c.value.percent),
-                    pct_seen: if c.value.percent == 0.0 {
-                        0.0
-                    } else {
-                        (f64::from(c.value.percent)).abs()
-                    },
-                    ..Lin::default()
-                })
-            } else {
-                None
-            }
-        }
+        // Bounds are strict here: only a plain linear combination substitutes.
+        LengthPercentage::Calc(ref c) if c.is_linear() => Some(Lin {
+            px: f64::from(c.value.px),
+            pct: f64::from(c.value.percent),
+            pct_seen: f64::from(c.value.percent).abs(),
+            ..Lin::default()
+        }),
         LengthPercentage::Calc(_) => None,
     }
 }
@@ -2142,6 +2172,19 @@ fn resolve_units_scalc(c: &SCalc, ctx: &Ctx) -> SCalc {
                 k: n.k,
                 a: lin(&n.a),
                 b: lin(&n.b),
+            })
+        }),
+        hypot: c.hypot.as_ref().map(|h| {
+            Box::new(SHypot {
+                k: h.k,
+                args: h.args.iter().map(lin).collect(),
+            })
+        }),
+        term: c.term.as_ref().map(|t| {
+            Box::new(crate::calc::STerm {
+                op: t.op,
+                k: t.k,
+                args: t.args.iter().map(|a| resolve_units_scalc(a, ctx)).collect(),
             })
         }),
     }
@@ -2386,6 +2429,46 @@ fn font_size_value(
         FontSizeValue::Smaller => parent_size / 1.2,
         FontSizeValue::Larger => parent_size * 1.2,
         FontSizeValue::Math => math_font_size(parent_size, parent_depth, depth),
+    }
+}
+
+/// Where a font size comes from, for the size of `monospace` (see [`monospace_size`]).
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+enum FontBasis {
+    /// A keyword, with its size in px for other families.
+    Keyword(f32),
+    /// Relative to one that is not absolute.
+    Relative,
+    /// A length of its own.
+    #[default]
+    Absolute,
+}
+
+/// Whether `font-family` is the keyword `monospace` alone.
+fn is_monospace(s: &ComputedStyle) -> bool {
+    s.font_family == crate::GenericFamily::Monospace
+        && s.font_family_list.as_deref() == Some("monospace")
+}
+
+/// Text in `monospace` alone is 13px where other text is 16px, as in other browsers (`pre` and
+/// `code` rely on it), unless the size was given as a length. `fs` is the size worked out from
+/// the parent's, which is in `monospace` if `parent_mono`.
+fn monospace_size(fs: f32, basis: FontBasis, parent_mono: bool, mono: bool) -> f32 {
+    match basis {
+        FontBasis::Absolute => fs,
+        FontBasis::Keyword(px) if mono => match px as i32 {
+            13 => 12.0,
+            16 => 13.0,
+            18 => 16.0,
+            24 => 20.0,
+            32 => 26.0,
+            48 => 39.0,
+            _ => px,
+        },
+        FontBasis::Keyword(px) => px,
+        FontBasis::Relative if mono == parent_mono => fs,
+        FontBasis::Relative if mono => fs * 13.0 / 16.0,
+        FontBasis::Relative => fs * 16.0 / 13.0,
     }
 }
 
@@ -2898,6 +2981,47 @@ fn compute_element_into(
         ),
         Act::Value(_) => parent.font_size,
     };
+    let family = match act(cascaded, Prop::FontFamily) {
+        Act::Initial => None,
+        Act::Value(Value::FontFamily(v, names, list)) => {
+            Some((*v, names.clone(), Some(Arc::clone(list))))
+        }
+        Act::Inherit | Act::Value(_) => Some((
+            parent.font_family,
+            parent.font_family_names.clone(),
+            parent.font_family_list.clone(),
+        )),
+    };
+    if let Some(f) = family {
+        (s.font_family, s.font_family_names, s.font_family_list) = f;
+    }
+    x.font_basis = match act(cascaded, Prop::FontSize) {
+        Act::Initial => FontBasis::Keyword(MEDIUM_FONT_SIZE),
+        Act::Value(Value::FontSize(v)) => match v {
+            FontSizeValue::Absolute(px) => FontBasis::Keyword(*px),
+            FontSizeValue::Length(Length::Em(_) | Length::Ex(_) | Length::Ch(_))
+            | FontSizeValue::Percent(_)
+            | FontSizeValue::Smaller
+            | FontSizeValue::Larger
+            | FontSizeValue::Math
+                if pextra.font_basis != FontBasis::Absolute =>
+            {
+                FontBasis::Relative
+            }
+            _ => FontBasis::Absolute,
+        },
+        Act::Inherit | Act::Value(_) => pextra.font_basis,
+    };
+    let (parent_mono, mono) = (is_monospace(parent), is_monospace(s));
+    let own = matches!(
+        act(cascaded, Prop::FontSize),
+        Act::Initial | Act::Value(Value::FontSize(_))
+    );
+    let fs = if own || mono != parent_mono {
+        monospace_size(fs, x.font_basis, parent_mono, mono)
+    } else {
+        fs
+    };
     let fs = clamp_font_size(fs);
     s.font_size = fs;
 
@@ -3061,15 +3185,6 @@ fn compute_element_into(
         Act::Value(Value::FontSynthesis(v)) => *v,
         Act::Value(_) => parent.font_synthesis_position,
     };
-    (s.font_family, s.font_family_names) = match act(cascaded, Prop::FontFamily) {
-        Act::Inherit => (parent.font_family, parent.font_family_names.clone()),
-        Act::Initial => {
-            let d = ComputedStyle::default();
-            (d.font_family, d.font_family_names)
-        }
-        Act::Value(Value::FontFamily(v, names)) => (*v, names.clone()),
-        Act::Value(_) => (parent.font_family, parent.font_family_names.clone()),
-    };
     s.font_palette_resolved =
         crate::font_palette::resolve(&s.font_palette, &s.font_family_names, font_rules.palettes);
     s.font_variant_alternates_resolved = crate::font_feature_values::resolve(
@@ -3155,6 +3270,7 @@ fn compute_element_into(
         },
         Act::Value(_) => parent.text_align,
     };
+    s.parent_align = parent.text_align.block_side();
     s.text_align_last = match act(cascaded, Prop::TextAlignLast) {
         Act::Inherit => parent.text_align_last,
         Act::Initial => ComputedStyle::default().text_align_last,
@@ -3338,6 +3454,36 @@ fn compute_element_into(
         Act::Value(Value::Flag(v)) => *v,
         Act::Initial | Act::Value(_) => false,
     };
+    s.webkit_flex = crate::WebkitFlex {
+        align: match act(cascaded, Prop::WebkitBoxAlign) {
+            Act::Inherit => parent.webkit_flex.align,
+            Act::Value(Value::AlignItems(v)) => *v,
+            Act::Initial | Act::Value(_) => Default::default(),
+        },
+        pack: match act(cascaded, Prop::WebkitBoxPack) {
+            Act::Inherit => parent.webkit_flex.pack,
+            Act::Value(Value::JustifyContent(v)) => *v,
+            Act::Initial | Act::Value(_) => Default::default(),
+        },
+        reverse: match act(cascaded, Prop::WebkitBoxDirection) {
+            Act::Inherit => parent.webkit_flex.reverse,
+            Act::Value(Value::Flag(v)) => *v,
+            Act::Initial | Act::Value(_) => false,
+        },
+        flex: match act(cascaded, Prop::WebkitBoxFlex) {
+            Act::Inherit => parent.webkit_flex.flex,
+            Act::Value(Value::Number(v)) => *v,
+            Act::Initial | Act::Value(_) => 0.0,
+        },
+    };
+    // A `-webkit-box` that clamps its lines stays a block container; any other is a flex container.
+    let webkit_flex = s.webkit_box && !(s.webkit_box_vertical && s.line_clamp.is_some());
+    if webkit_flex {
+        s.display = match s.display {
+            Display::InlineBlock => Display::InlineFlex,
+            _ => Display::Flex,
+        };
+    }
     s.word_break = match act(cascaded, Prop::WordBreak) {
         Act::Inherit => parent.word_break,
         Act::Initial => WordBreak::Normal,
@@ -3563,6 +3709,16 @@ fn compute_element_into(
         Act::Value(Value::PaintOrder(v)) => *v,
         Act::Initial | Act::Value(_) => crate::PaintOrder::NORMAL,
     };
+    (s.svg, s.svg_own) = crate::svg::compute(
+        (&parent.svg, &parent.svg_own),
+        |p| match act(cascaded, p) {
+            Act::Inherit => crate::svg::Given::Inherit,
+            Act::Value(Value::Svg(v)) => crate::svg::Given::Value(v),
+            Act::Initial | Act::Value(_) => crate::svg::Given::Initial,
+        },
+        |v| resolve_lp(v, &ctx),
+        (s.color, dark),
+    );
     s.text_decoration_style = match act(cascaded, Prop::TextDecorationStyle) {
         Act::Inherit => parent.text_decoration_style,
         Act::Value(Value::TextDecorationStyle(v)) => *v,
@@ -3623,7 +3779,12 @@ fn compute_element_into(
     s.text_decorations = accumulate_decorations(
         &parent.text_decorations,
         TextDecoration {
-            line: s.text_decoration_line,
+            // `display: contents` has no box to decorate; what comes from above goes on.
+            line: if s.display == Display::Contents {
+                TextDecorationLine::NONE
+            } else {
+                s.text_decoration_line
+            },
             color: s.text_decoration_color,
             style: s.text_decoration_style,
             thickness: s.text_decoration_thickness,
@@ -3938,6 +4099,17 @@ fn compute_element_into(
         Act::Value(Value::AlignItems(v)) => *v,
         Act::Value(_) => AlignItems::Stretch,
     };
+    if webkit_flex {
+        s.flex_direction = match (s.webkit_box_vertical, s.webkit_flex.reverse) {
+            (false, false) => FlexDirection::Row,
+            (false, true) => FlexDirection::RowReverse,
+            (true, false) => FlexDirection::Column,
+            (true, true) => FlexDirection::ColumnReverse,
+        };
+        s.flex_wrap = FlexWrap::NoWrap;
+        s.justify_content = s.webkit_flex.pack;
+        s.align_items = s.webkit_flex.align;
+    }
     s.align_self = match act(cascaded, Prop::AlignSelf) {
         Act::Inherit => parent.align_self,
         Act::Initial => None,
@@ -4083,7 +4255,11 @@ fn compute_element_into(
     };
     let count = images.len().max(1);
     let sizes: Vec<BackgroundSize> = match act(cascaded, Prop::BackgroundSize) {
-        Act::Inherit => parent.background_layers.iter().map(|l| l.size).collect(),
+        Act::Inherit => parent
+            .background_layers
+            .iter()
+            .map(|l| l.size.clone())
+            .collect(),
         Act::Value(Value::BgSize(v)) => v.iter().map(|z| z.compute(&ctx)).collect(),
         _ => Vec::new(),
     };
@@ -4132,11 +4308,11 @@ fn compute_element_into(
     let ys = axis(Prop::BackgroundPositionY, |l| {
         (l.position.y_percent, l.position.y_px)
     });
-    fn at<T: Copy>(list: &[T], i: usize, initial: T) -> T {
+    fn at<T: Clone>(list: &[T], i: usize, initial: T) -> T {
         if list.is_empty() {
             initial
         } else {
-            list[i % list.len()]
+            list[i % list.len()].clone()
         }
     }
     s.background_layers = (0..count)
@@ -4451,6 +4627,33 @@ fn compute_element_into(
             .collect(),
         Act::Initial | Act::Value(_) => Vec::new(),
     };
+    let translate = match act(cascaded, Prop::Translate) {
+        Act::Inherit => parent.translate().cloned(),
+        Act::Value(Value::Translate(t)) => t.as_ref().map(|t| crate::Translate {
+            x: resolve_lp(&t.0, &ctx),
+            y: resolve_lp(&t.1, &ctx),
+            z: clamp_length(t.2.resolve(&ctx)),
+        }),
+        Act::Initial | Act::Value(_) => None,
+    };
+    let rotate = match act(cascaded, Prop::Rotate) {
+        Act::Inherit => parent.rotate(),
+        Act::Value(Value::Rotate(r)) => *r,
+        Act::Initial | Act::Value(_) => None,
+    };
+    let scale = match act(cascaded, Prop::Scale) {
+        Act::Inherit => parent.scale(),
+        Act::Value(Value::Scale(v)) => *v,
+        Act::Initial | Act::Value(_) => None,
+    };
+    s.individual_transforms = None;
+    if translate.is_some() || rotate.is_some() || scale.is_some() {
+        s.individual_transforms = Some(Arc::new(crate::IndividualTransforms {
+            translate,
+            rotate,
+            scale,
+        }));
+    }
     s.transform_origin = match act(cascaded, Prop::TransformOrigin) {
         Act::Inherit => parent.transform_origin.clone(),
         Act::Value(Value::TransformOrigin(x, y)) => TransformOrigin {
@@ -4587,6 +4790,16 @@ fn compute_element_into(
     };
     s.mask = compute_mask(cascaded, parent, &ctx, s.color, dark);
     s.mask_border = compute_mask_border(cascaded, parent, &ctx, s.color, dark);
+    s.clip = match act(cascaded, Prop::Clip) {
+        Act::Inherit => parent.clip,
+        Act::Value(Value::Clip(Some(sides))) => Some(std::array::from_fn(|i| {
+            sides[i].as_ref().map(|l| match resolve_lp(l, &ctx) {
+                LengthPercentage::Px(v) => v,
+                _ => 0.0,
+            })
+        })),
+        _ => None,
+    };
     s.clip_path = match act(cascaded, Prop::ClipPath) {
         Act::Inherit => parent.clip_path.clone(),
         Act::Value(Value::ClipPath(Some(c))) => Some(Arc::new(resolve_clip_path(c, &ctx))),
@@ -4947,23 +5160,22 @@ fn is_block_container(d: Display) -> bool {
 /// The declarations an element's presentational attributes stand for. `<img>` and `<iframe>` `width` and
 /// `height` are mapped (an HTML dimension: digits with an optional fraction, then an optional
 /// `%`; anything else is ignored, as are a zero or negative value and a number too large to be
-/// a length), and the size of form controls: a text field's `size` (default 20) is
-/// `width: <size>ch` and a `textarea`'s `cols` (default 20) / `rows` (default 2) are
-/// `width: <cols>ch` and `height: <rows * 1.2>em` (the UA `line-height` of a textarea is 1.2).
-/// A list box `select` (`multiple`, or `size` above 1; HTML §4.10.7) gets `line-height: 1.2`,
-/// `height: calc(<rows * 1.2>em + 2px)` (the `1px` border on each side, with the UA
-/// `border-box`) and `padding: 0 4px` (no arrow room), where its rows are
+/// a length), and the size of form controls: a text field's `size` (default 20)
+/// and a `textarea`'s `cols` (default 20) and `rows` (default 2) are `contain-intrinsic-size`, in
+/// characters and lines instead of px; layout multiplies them with the measures of the font.
+/// A list box `select` (`multiple`, or `size` above 1; HTML §4.10.7) gets `line-height: 1.275`
+/// (an option of the default font is 17px high), the height of its rows and the borders, and
+/// `padding: 0 2px`, where its rows are
 /// [`lode_dom::forms::select_display_size`] (N, or 4 with `multiple`, capped at 1000).
-/// Browsers use the font's average character width; `ch` (the advance of `0`) is the engine's
-/// approximation. Values are positive integers (zero and garbage fall back to the default) and
+/// Values are positive integers (zero and garbage fall back to the default) and
 /// are capped at [`MAX_CONTROL_COLS`] / [`MAX_CONTROL_ROWS`].
 ///
 /// Table attributes (HTML §15.3.8): `<table cellspacing>` is `border-spacing`, `<table cellpadding>`
 /// is the padding of the `td`/`th` cells whose nearest `table` ancestor it is (read by walking up
 /// from the cell), and `width`/`height` of `table`, `td` and `th` (and `width` of `col`) are
 /// dimensions like those of `<img>`. `cellspacing` and `cellpadding` are non-negative integers
-/// (leading digits, at most [`MAX_TABLE_ATTR`] px). Not mapped: `border`, `align`, `valign`,
-/// `bgcolor`, `hspace`/`vspace`, `rules`/`frame`.
+/// (leading digits, at most [`MAX_TABLE_ATTR`] px). `bgcolor`, `align` and the like are in
+/// [`crate::legacy_html`].
 ///
 /// Returned as the CSS text of the declarations (parsed by [`presentational_hints`]): style
 /// sharing compares it byte for byte.
@@ -4975,9 +5187,14 @@ fn presentational_hint_css(
     let mut css = String::new();
     let html = data.namespace == lode_dom::Namespace::Html;
     match data.name.as_str() {
-        n if matches!(n, "img" | "iframe" | "canvas")
-            || (n == "svg" && data.namespace == lode_dom::Namespace::Svg) =>
-        {
+        "svg" if data.namespace == lode_dom::Namespace::Svg => {
+            for name in ["width", "height"] {
+                if let Some(v) = data.attr(name).and_then(svg_dimension) {
+                    css.push_str(&format!("{name}:{v};"));
+                }
+            }
+        }
+        "img" | "iframe" | "canvas" => {
             for name in ["width", "height"] {
                 if let Some(v) = data.attr(name).and_then(html_dimension) {
                     css.push_str(&format!("{name}:{v};"));
@@ -4999,10 +5216,11 @@ fn presentational_hint_css(
                 }
             }
         }
-        "table" | "td" | "th" | "col" if html => {
+        "table" | "tr" | "td" | "th" | "col" | "colgroup" if html => {
             let name = data.name.as_str();
             let dims: &[&str] = match name {
-                "col" => &["width"],
+                "col" | "colgroup" => &["width"],
+                "tr" => &["height"],
                 _ => &["width", "height"],
             };
             for dim in dims {
@@ -5014,33 +5232,39 @@ fn presentational_hint_css(
                 if let Some(n) = data.attr("cellspacing").and_then(table_length) {
                     css.push_str(&format!("border-spacing:{n}px;"));
                 }
-            } else if name != "col"
+            } else if matches!(name, "td" | "th")
                 && let Some(n) = cell_padding(doc, el)
             {
                 css.push_str(&format!("padding:{n}px;"));
             }
         }
+        "input" if html && lode_dom::forms::is_image(data) => {
+            for name in ["width", "height"] {
+                if let Some(v) = data.attr(name).and_then(html_dimension) {
+                    css.push_str(&format!("{name}:{v};"));
+                }
+            }
+        }
         "input" if html => {
             if lode_dom::forms::input_type(data).is_some_and(|t| t.is_text_field()) {
                 let n = control_count(data.attr("size"), 20, MAX_CONTROL_COLS);
-                css.push_str(&format!("width:{n}ch;"));
+                css.push_str(&format!("contain-intrinsic-width:{n}px;"));
             }
         }
         "textarea" if html => {
             let cols = control_count(data.attr("cols"), 20, MAX_CONTROL_COLS);
             let rows = control_count(data.attr("rows"), 2, MAX_CONTROL_ROWS);
             css.push_str(&format!(
-                "width:{cols}ch;height:{}em;",
-                f64::from(rows) * 1.2
+                "contain-intrinsic-width:{cols}px;contain-intrinsic-height:{rows}px;"
             ));
         }
         "select" if html && lode_dom::forms::select_is_list_box(data) => {
             let rows = lode_dom::forms::select_display_size(data);
-            let tenths = u64::from(rows) * 12;
             css.push_str(&format!(
-                "line-height:1.2;height:calc({}.{}em + 2px);padding:0 4px;",
-                tenths / 10,
-                tenths % 10
+                "overflow:hidden;line-height:calc(1.2em + 1px);\
+                 height:calc({rows} * (1.2em + 1px) + 2px);\
+                 padding:0 2px;vertical-align:text-bottom;\
+                 border-radius:2px;background-color:light-dark(#fff, #3b3b3b);"
             ));
         }
         "option" | "optgroup" if html => {
@@ -5055,6 +5279,15 @@ fn presentational_hint_css(
             }
         }
         _ => {}
+    }
+    if html {
+        crate::legacy_html::hints(doc, el, data, &mut css);
+    } else if data.namespace == lode_dom::Namespace::Svg {
+        let inner = data.name != "svg"
+            || (doc.node(el).parent())
+                .and_then(|p| doc.element(p))
+                .is_some_and(|p| p.namespace == lode_dom::Namespace::Svg);
+        crate::svg::hints(data, inner, &mut css);
     }
     css
 }
@@ -5072,7 +5305,7 @@ pub const MAX_TABLE_ATTR: u32 = 10_000;
 
 /// A `cellspacing` / `cellpadding` value: leading ASCII digits (a non-negative integer), clamped
 /// to [`MAX_TABLE_ATTR`]; `None` when it does not start with a digit.
-fn table_length(v: &str) -> Option<u32> {
+pub(crate) fn table_length(v: &str) -> Option<u32> {
     let digits: String = v
         .trim_matches(|c: char| c.is_ascii_whitespace())
         .chars()
@@ -5082,19 +5315,10 @@ fn table_length(v: &str) -> Option<u32> {
     digits.parse::<u32>().ok().map(|n| n.min(MAX_TABLE_ATTR))
 }
 
-/// The `cellpadding` of the nearest `table` ancestor of the cell `el`, if it has a valid one.
+/// The `cellpadding` of the table of the cell `el`, if it has a valid one.
 fn cell_padding(doc: &lode_dom::Document, el: lode_dom::NodeId) -> Option<u32> {
-    let mut at = doc.node(el).parent();
-    while let Some(id) = at {
-        if let Some(t) = doc.element(id)
-            && t.name == "table"
-            && t.namespace == lode_dom::Namespace::Html
-        {
-            return t.attr("cellpadding").and_then(table_length);
-        }
-        at = doc.node(id).parent();
-    }
-    None
+    let table = crate::legacy_html::table_of(doc, el)?;
+    table.attr("cellpadding").and_then(table_length)
 }
 
 /// The largest `size` / `cols` of a form control that is used (larger ones are clamped).
@@ -5121,7 +5345,7 @@ fn control_count(v: Option<&str>, default: u32, max: u32) -> u32 {
 /// HTML §2.4.4.4 "rules for parsing dimension values", reduced to the common forms: `12`,
 /// `12.5`, `12px`-less numbers and `50%`. Returns the CSS length text, `None` when invalid or
 /// not positive.
-fn html_dimension(value: &str) -> Option<String> {
+pub(crate) fn html_dimension(value: &str) -> Option<String> {
     let v = value.trim_matches(|c: char| c.is_ascii_whitespace());
     let end = v
         .find(|c: char| !(c.is_ascii_digit() || c == '.'))
@@ -5140,6 +5364,28 @@ fn html_dimension(value: &str) -> Option<String> {
     } else {
         format!("{n}px")
     })
+}
+
+/// The `width` or `height` of an `<svg>`. They are presentation attributes, so the value is CSS
+/// (`1em`, `50%`, `2rem`), where a bare number is px. Only one plain dimension is taken: it goes
+/// into CSS text. `None` when it is something else.
+fn svg_dimension(value: &str) -> Option<String> {
+    let v = value.trim_matches(|c: char| c.is_ascii_whitespace());
+    let end = v
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(v.len());
+    let (number, unit) = v.split_at(end);
+    let n: f64 = number.parse().ok()?;
+    if !(n.is_finite() && (0.0..1e7).contains(&n)) {
+        return None;
+    }
+    match unit {
+        "" => Some(format!("{n}px")),
+        "%" => Some(format!("{n}%")),
+        // An unknown unit makes the declaration invalid, like in a style sheet.
+        u if u.len() <= 5 && u.bytes().all(|b| b.is_ascii_alphabetic()) => Some(format!("{n}{u}")),
+        _ => None,
+    }
 }
 
 /// Where a declaration sits for `revert` / `revert-layer`.
@@ -5489,6 +5735,51 @@ fn cascade_declarations(
             &mut important,
         );
     }
+    // The rounded corners in the user agent sheet are part of the native look of a control. A
+    // background or border of the page takes that away (CSS UI 4 §7.2, HTML §15.5.1).
+    const CORNERS: [Prop; 4] = [
+        Prop::BorderTopLeftRadius,
+        Prop::BorderTopRightRadius,
+        Prop::BorderBottomRightRadius,
+        Prop::BorderBottomLeftRadius,
+    ];
+    if winners[CORNERS[0] as usize].is_some() {
+        let of_page = |key: &CascadeKey| key.0 >> 8 != 0 || key.1;
+        let sets = |on: &dyn Fn(Prop) -> bool| {
+            applicable.iter().any(|(key, d, _)| {
+                of_page(key)
+                    && match &d.kind {
+                        DeclKind::Longhand(p, _) | DeclKind::Pending(p, _) => on(*p),
+                        DeclKind::Logical(flows) => flows.iter().any(|k| {
+                            matches!(k, DeclKind::Longhand(p, _) | DeclKind::Pending(p, _) if on(*p))
+                        }),
+                        DeclKind::Custom(..) => false,
+                    }
+            })
+        };
+        let look = |p: Prop| {
+            matches!(p, Prop::BackgroundColor | Prop::BackgroundImage)
+                || SIDES.iter().any(|&s| {
+                    [
+                        Prop::border_width(s),
+                        Prop::border_style(s),
+                        Prop::border_color(s),
+                    ]
+                    .contains(&p)
+                })
+        };
+        let none = Value::Appearance(crate::Appearance::None);
+        let bare = match winners[Prop::Appearance as usize] {
+            Some(DeclKind::Longhand(_, DeclValue::Specified(v))) => *v == none,
+            Some(DeclKind::Longhand(_, DeclValue::Initial | DeclValue::Unset)) => true,
+            _ => false,
+        };
+        if !sets(&|p| CORNERS.contains(&p)) && (bare || sets(&look)) {
+            for p in CORNERS {
+                winners[p as usize] = None;
+            }
+        }
+    }
     // Only slots with a winning declaration are written (most elements set few), in the order of
     // the properties.
     let set_slots = set.iter().enumerate().flat_map(|(word, &bits)| {
@@ -5527,7 +5818,12 @@ fn cascade_declarations(
             _ => false,
         };
         if content {
-            for p in [Prop::Width, Prop::Height] {
+            for p in [
+                Prop::Width,
+                Prop::Height,
+                Prop::ContainIntrinsicWidth,
+                Prop::ContainIntrinsicHeight,
+            ] {
                 if hint_winners[p as usize] {
                     cascaded[p as usize] = None;
                 }
@@ -5545,10 +5841,12 @@ pub(crate) fn run(
     fonts: &dyn crate::FontMetricsSource,
     env: Environment,
 ) -> StyledDocument {
-    run_with_budget(doc, sheets, vp, containers, fonts, true, None, env).0
+    run_with_budget(doc, sheets, vp, containers, fonts, true, None, env, None).0
 }
 
-/// [`run`] with the animated values of running transitions applied.
+/// [`run`] with the animated values of running transitions applied. `before` are styles of the
+/// document from before, whose indexes serve again when the sheets are the same.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_animated(
     doc: &Document,
     sheets: &[&Stylesheet],
@@ -5557,8 +5855,10 @@ pub(crate) fn run_animated(
     fonts: &dyn crate::FontMetricsSource,
     anim: &crate::Overrides,
     env: Environment,
+    before: Option<&StyledDocument>,
 ) -> StyledDocument {
-    run_with_budget(doc, sheets, vp, containers, fonts, true, Some(anim), env).0
+    let anim = Some(anim);
+    run_with_budget(doc, sheets, vp, containers, fonts, true, anim, env, before).0
 }
 
 /// The animations origin of a generated box that can transition (`::before`, `::after`,
@@ -5609,6 +5909,15 @@ fn animate_pseudo(
         out.set_pseudo_anim_base(el, which, base);
     }
     has_transition
+}
+
+/// `d` blockified (CSS Display 3 §2.7): the computed `display` of a flex or grid item.
+/// `contents` and `none` have no box to change.
+pub fn blockified(d: Display) -> Display {
+    match d {
+        Display::Contents => d,
+        d => root_display(d),
+    }
 }
 
 /// The `display` of the root element's box (CSS Display 3 §2.7): the root is blockified.
@@ -5743,7 +6052,7 @@ pub(crate) fn run_unshared(
     fonts: &dyn crate::FontMetricsSource,
     env: Environment,
 ) -> StyledDocument {
-    run_with_budget(doc, sheets, vp, containers, fonts, false, None, env).0
+    run_with_budget(doc, sheets, vp, containers, fonts, false, None, env, None).0
 }
 
 /// [`run`] with sharing on or off, also returning how many elements could share a result and
@@ -5764,6 +6073,7 @@ pub(crate) fn run_share_counts(
         share,
         None,
         Environment::default(),
+        None,
     );
     (out, tried, hits)
 }
@@ -5785,6 +6095,7 @@ pub(crate) fn run_with_stats(
         true,
         None,
         Environment::default(),
+        None,
     );
     (out, budget)
 }
@@ -6223,11 +6534,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         // An element with animated values neither shares nor is shared (its result is not a
         // function of the cascade inputs alone).
         let animated = anim.and_then(|a| a.get(el));
-        let web = if doc.inline_styles_blocked() {
-            &[][..]
-        } else {
-            doc.web_animations(el)
-        };
+        let web = doc.web_animations(el);
         // The result id of the parent, when it was visited in this pass (it then is on top).
         let parent_result = id_path.last().copied();
         let shareable = *share
@@ -6245,10 +6552,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         let info = |parent_lang| ElementInfo::new(doc, el, data, sibling_index, parent_lang);
         stack.enter(el, info, list, &mut *budget);
         let views = stack.views(sets);
-        let inline_css = match data.attr("style") {
-            _ if doc.inline_styles_blocked() => None,
-            attr => attr,
-        };
+        let inline_css = doc.style_attribute(data);
         let mut hint_css = presentational_hint_css(doc, el, data);
         // Resolve once, before logical declarations are mapped to physical sides.
         // An author direction still wins over this HTML hint.
@@ -6396,6 +6700,10 @@ impl<'a, 'o> Pass<'a, 'o> {
                     false,
                     inside_svg,
                 );
+                // As in other browsers, what places the table does not place what is in it.
+                if data.name == "table" && style.text_align.block_side().is_some() {
+                    style.text_align = TextAlign::Start;
+                }
                 style.transition_variables(
                     important.base.as_ref().unwrap_or(&vars),
                     registry,
@@ -7529,6 +7837,7 @@ fn run_with_budget(
     share: bool,
     anim: Option<&crate::Overrides>,
     env: Environment,
+    before: Option<&StyledDocument>,
 ) -> (StyledDocument, Budget, u64, u64) {
     let vp = sane_viewport(vp);
     let env = env.sane();
@@ -7540,7 +7849,11 @@ fn run_with_budget(
         &env,
     ));
     let sibling_index = SiblingIndex::build(doc);
-    let kept = crate::trees::KeptSets::build(doc, &list, vp, env);
+    let kept = before
+        .and_then(StyledDocument::inc)
+        .filter(|inc| inc.vp == vp && inc.env == env && inc.sets.fits(doc, &list))
+        .map(|inc| inc.sets.clone())
+        .unwrap_or_else(|| crate::trees::KeptSets::build(doc, &list, vp, env));
     let sets = RuleSets::of(&list, kept.clone());
     // Custom properties: one random hash key per computation (see `varmap.rs`), and the
     // substitution budgets (see `custom.rs`).

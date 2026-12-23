@@ -14,6 +14,49 @@ use url::Url;
 use crate::parser::ImportLayer;
 use crate::{MediaCondition, Origin, SheetContent, Stylesheet};
 
+/// What an author sheet is parsed with, besides its text (see
+/// [`crate::parse_stylesheet_with_base_and_layer`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SheetContext {
+    pub gates: Vec<MediaCondition>,
+    pub base: Option<Url>,
+    pub layer: Option<ImportLayer>,
+}
+
+/// An author sheet and what it was parsed from. Any thread can parse one, such as the one that
+/// fetched the text.
+#[derive(Debug)]
+pub struct ParsedSheet {
+    text: Arc<str>,
+    context: SheetContext,
+    sheet: Stylesheet,
+}
+
+impl ParsedSheet {
+    #[must_use]
+    pub fn new(text: Arc<str>, context: SheetContext) -> ParsedSheet {
+        let SheetContext { gates, base, layer } = &context;
+        let sheet = crate::parse_stylesheet_with_base_and_layer(
+            &text,
+            Origin::Author,
+            gates,
+            base.as_ref(),
+            layer.as_ref(),
+        );
+        ParsedSheet {
+            text,
+            context,
+            sheet,
+        }
+    }
+
+    /// The sheet, if it was parsed from this very text in this context.
+    #[must_use]
+    pub fn get(&self, text: &Arc<str>, context: &SheetContext) -> Option<Stylesheet> {
+        (Arc::ptr_eq(&self.text, text) && self.context == *context).then(|| self.sheet.clone())
+    }
+}
+
 /// Sheets under this many are not swept for ones no longer in use.
 const MIN_SWEEP: usize = 64;
 
@@ -98,6 +141,27 @@ mod tests {
 
     fn same(a: &Stylesheet, b: &Stylesheet) -> bool {
         Arc::ptr_eq(&a.content, &b.content)
+    }
+
+    #[test]
+    fn a_parsed_sheet_is_for_its_text_and_context() {
+        let text: Arc<str> = Arc::from("a { color: red }");
+        let context = SheetContext {
+            gates: vec![MediaCondition::parse("print")],
+            base: Some(Url::parse("https://a.example/").unwrap()),
+            layer: None,
+        };
+        let parsed = ParsedSheet::new(text.clone(), context.clone());
+        let first = parsed.get(&text, &context).unwrap();
+        assert!(same(&first, &parsed.get(&text, &context).unwrap()));
+        assert!(parsed.get(&Arc::from(&*text), &context).is_none());
+        assert!(parsed.get(&text, &SheetContext::default()).is_none());
+        let layer = Some(ImportLayer::Anonymous);
+        assert!(
+            parsed
+                .get(&text, &SheetContext { layer, ..context })
+                .is_none()
+        );
     }
 
     #[test]

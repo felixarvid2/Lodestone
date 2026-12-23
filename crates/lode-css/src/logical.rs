@@ -37,6 +37,91 @@ use crate::tokenizer::Token;
 use crate::values::components;
 use crate::{Direction, WritingMode};
 
+/// Every name [`expand`] takes.
+pub(crate) const NAMES: &[&str] = &[
+    "block-size",
+    "border-block",
+    "border-block-color",
+    "border-block-end",
+    "border-block-end-color",
+    "border-block-end-style",
+    "border-block-end-width",
+    "border-block-start",
+    "border-block-start-color",
+    "border-block-start-style",
+    "border-block-start-width",
+    "border-block-style",
+    "border-block-width",
+    "border-end-end-radius",
+    "border-end-start-radius",
+    "border-inline",
+    "border-inline-color",
+    "border-inline-end",
+    "border-inline-end-color",
+    "border-inline-end-style",
+    "border-inline-end-width",
+    "border-inline-start",
+    "border-inline-start-color",
+    "border-inline-start-style",
+    "border-inline-start-width",
+    "border-inline-style",
+    "border-inline-width",
+    "border-start-end-radius",
+    "border-start-start-radius",
+    "contain-intrinsic-block-size",
+    "contain-intrinsic-inline-size",
+    "inline-size",
+    "inset-block",
+    "inset-block-end",
+    "inset-block-start",
+    "inset-inline",
+    "inset-inline-end",
+    "inset-inline-start",
+    "margin-block",
+    "margin-block-end",
+    "margin-block-start",
+    "margin-inline",
+    "margin-inline-end",
+    "margin-inline-start",
+    "max-block-size",
+    "max-inline-size",
+    "min-block-size",
+    "min-inline-size",
+    "overflow-block",
+    "overflow-inline",
+    "overscroll-behavior-block",
+    "overscroll-behavior-inline",
+    "padding-block",
+    "padding-block-end",
+    "padding-block-start",
+    "padding-inline",
+    "padding-inline-end",
+    "padding-inline-start",
+    "scroll-margin-block",
+    "scroll-margin-block-end",
+    "scroll-margin-block-start",
+    "scroll-margin-inline",
+    "scroll-margin-inline-end",
+    "scroll-margin-inline-start",
+    "scroll-padding-block",
+    "scroll-padding-block-end",
+    "scroll-padding-block-start",
+    "scroll-padding-inline",
+    "scroll-padding-inline-end",
+    "scroll-padding-inline-start",
+];
+
+/// The physical properties `name` stands for in a box of this flow: one, or those of the start
+/// and the end. `None` if it is not a logical property.
+pub(crate) fn physical_names(name: &str, mode: WritingMode, dir: Direction) -> Option<Vec<String>> {
+    let subs = expand(name, &[Token::Ident(String::new())])?.ok()?;
+    let flow = flow_index(mode, dir);
+    let names = subs
+        .into_iter()
+        .map(|mut s| std::mem::take(&mut s.names[flow]));
+    Some(names.collect())
+}
+
 /// The number of `(writing mode, direction)` flows a logical declaration can resolve under.
 pub(crate) const FLOWS: usize = 6;
 
@@ -282,4 +367,20 @@ pub(crate) fn expand(name: &str, toks: &[Token]) -> Option<Result<Vec<Sub>, Stri
         [a, b] => Ok(vec![side_sub(false, a), side_sub(true, b)]),
         _ => Err(format!("invalid value for `{name}`")),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_name_is_a_logical_property() {
+        assert!(NAMES.is_sorted());
+        for name in NAMES {
+            let names = physical_names(name, WritingMode::VerticalRl, Direction::Rtl);
+            for n in names.expect(name) {
+                assert!(crate::properties::longhands_of(&n).is_some(), "{name}: {n}");
+            }
+        }
+    }
 }

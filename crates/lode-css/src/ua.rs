@@ -2,8 +2,8 @@
 //!
 //! `dialog` is the non-modal one: `showModal`, the top layer and `::backdrop` need script and are not modelled.
 //!
-//! Limitations: `details` / `summary` rendering is partly in box generation (closed details); links use `a[href]` rather than `:any-link` (same match, no `:visited`); `sub`/`sup`
-//! the presentational table attributes `border`, `align`, `valign` and `bgcolor` are not mapped (`cellspacing`, `cellpadding`, `width`, `height` are, in `cascade.rs`); `big`/`small` use `larger`/`smaller` (x1.2).
+//! Limitations: `details` / `summary` rendering is partly in box generation (closed details); links use `a[href]` rather than `:any-link` (same match, no `:visited`);
+//! presentational attributes are mapped in `cascade.rs` and `legacy_html.rs`; `big`/`small` use `larger`/`smaller` (x1.2).
 //!
 //! MathML gets `math-style: compact` and `math-depth: 0` on `math`, `font-size: math` on its
 //! descendants, and the script-depth rules of MathML Core Appendix A (`math-depth: add(1)` on
@@ -14,12 +14,15 @@
 //! math-auto`, `font-family: math` and the OpenType MATH table are not modelled.
 
 pub(crate) const UA_CSS: &str = r#"
-head, script, style, title, meta, link, base, template, noscript, [hidden]:not([hidden="until-found" i]) { display: none }
+head, script, style, title, meta, link, base, template, noscript, datalist, audio:not([controls]), [hidden]:not([hidden="until-found" i]) { display: none }
 [hidden="until-found" i] { content-visibility: hidden }
+/* With scripting on the content is raw text and never gets a box, whatever the page's styles
+   say. */
+@media (scripting: enabled) { noscript { display: none !important } }
 
 html, body, address, article, aside, blockquote, center, details, dialog, dd, dl, dt, div,
 figure, figcaption, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, main, menu, nav,
-ol, p, pre, section, summary, ul, legend, fieldset { display: block }
+ol, p, pre, section, summary, ul, legend, fieldset, dir, listing, plaintext, search, xmp { display: block }
 
 li { display: list-item }
 
@@ -55,16 +58,16 @@ q::after { content: close-quote }
 
 body { margin: 8px }
 
-p, dl, figure, ul, ol, pre { margin-top: 1em; margin-bottom: 1em }
-blockquote { margin: 1em 40px }
+p, dl, ul, ol, menu, dir, pre, listing, plaintext, xmp { margin-top: 1em; margin-bottom: 1em }
+blockquote, figure { margin: 1em 40px }
 dd { margin-left: 40px }
-ul, ol { padding-inline-start: 40px }
-ul ul, ul ol, ol ul, ol ol { margin-top: 0; margin-bottom: 0 }
+ul, ol, menu, dir { padding-inline-start: 40px }
+:is(ul, ol, menu, dir) :is(ul, ol, menu, dir) { margin-top: 0; margin-bottom: 0 }
 
-ul { list-style-type: disc }
+ul, menu, dir { list-style-type: disc }
 ol { list-style-type: decimal }
-ul ul, ol ul { list-style-type: circle }
-ul ul ul, ul ol ul, ol ul ul, ol ol ul { list-style-type: square }
+:is(ul, ol, menu, dir) :is(ul, menu, dir) { list-style-type: circle }
+:is(ul, ol, menu, dir) :is(ul, ol, menu, dir) :is(ul, menu, dir) { list-style-type: square }
 
 h1 { font-size: 2em; margin-top: 0.67em; margin-bottom: 0.67em }
 h2 { font-size: 1.5em; margin-top: 0.83em; margin-bottom: 0.83em }
@@ -75,7 +78,10 @@ h6 { font-size: 0.67em; margin-top: 2.33em; margin-bottom: 2.33em }
 h1, h2, h3, h4, h5, h6 { font-weight: bold }
 
 b, strong { font-weight: bolder }
-i, em, cite, var, dfn { font-style: italic }
+i, em, cite, var, dfn, address { font-style: italic }
+mark { background-color: yellow; color: black }
+sub { vertical-align: sub; font-size: smaller }
+sup { vertical-align: super; font-size: smaller }
 a[href] { color: #0000EE; text-decoration: underline; cursor: pointer }
 /* `auto` paints the focus ring: two pixels in the UA focus colour, whatever the width and
    colour; the width and colour here keep the run after an author rule that only replaces the
@@ -84,11 +90,15 @@ a[href] { color: #0000EE; text-decoration: underline; cursor: pointer }
 u, ins { text-decoration: underline }
 s, strike, del { text-decoration: line-through }
 
-pre, code, kbd, samp, tt { font-family: monospace }
-pre { white-space: pre }
+pre, code, kbd, samp, tt, listing, plaintext, xmp { font-family: monospace }
+pre, listing, plaintext, xmp { white-space: pre }
+nobr { white-space: nowrap }
+marquee { display: inline-block; overflow: hidden; white-space: nowrap }
+label { cursor: default }
+video { object-fit: contain }
 
-hr { border: 1px solid gray; margin: 0.5em auto }
-center { text-align: center }
+hr { color: gray; border: 1px inset; margin: 0.5em auto; overflow: hidden }
+center { text-align: -webkit-center }
 big { font-size: larger }
 
 [dir=ltr i], [dir=rtl i], [dir=auto i], bdi, output { unicode-bidi: isolate }
@@ -97,26 +107,37 @@ big { font-size: larger }
 bdo, bdo[dir] { unicode-bidi: isolate-override }
 small { font-size: smaller }
 
+/* `fieldset` and `legend` (HTML §15.3.13). */
+fieldset { margin-inline: 2px; padding-block: 0.35em 0.625em; padding-inline: 0.75em;
+  border: 2px groove light-dark(#efefef, #444); min-inline-size: min-content }
+legend { padding-inline: 2px }
+
 /* Form controls (HTML §15.5). `<input>`, `<textarea>`, `<select>` and `<button>` are inline-block
    boxes that do not inherit the font; their size comes from `size` / `cols` / `rows` (see the
    presentational hints) and from their content. */
 input, textarea, select, button {
   display: inline-block; box-sizing: content-box; margin: 0em; appearance: auto;
-  font: 13.333px sans-serif; color: light-dark(#000, #fff); text-align: start; text-indent: 0;
+  font: 13.3333px Arial; color: light-dark(#000, #fff); text-align: start; text-indent: 0;
   text-transform: none; letter-spacing: normal; word-spacing: normal; text-shadow: none;
   cursor: text
 }
-input, textarea { background-color: light-dark(#fff, #252525); border: 2px inset #767676; padding: 1px 2px; white-space: pre; overflow: hidden }
+input, textarea { background-color: light-dark(#fff, #3b3b3b); border: 2px inset light-dark(#767676, #858585); padding: 1px 2px; white-space: pre }
+/* HTML §15.5.1 has `clip`; the text of a field scrolls in a box of its own there, and here in the
+   field (layout gives it the automatic minimum size of a box that does not scroll). */
+input:not([type=image i], [type=range i], [type=checkbox i], [type=radio i]) { overflow: hidden !important }
 input::placeholder, textarea::placeholder { color: light-dark(#757575, #b4b4b4) }
-textarea { white-space: pre-wrap; overflow-wrap: break-word; line-height: 1.2; padding: 2px; vertical-align: text-bottom }
-select { box-sizing: border-box; background-color: light-dark(#fff, #252525); border: 1px solid #767676; border-radius: 4px;
-  padding: 0px 22px 0px 4px; white-space: pre; overflow: hidden; cursor: default }
+textarea { overflow: hidden; white-space: pre-wrap; overflow-wrap: break-word;
+  font-family: monospace; border: 1px solid light-dark(#767676, #858585); padding: 2px }
+input[type=search i] { box-sizing: border-box }
+/* The border and background of a control whose page sets neither are painted in its own look
+   (lode-paint `controls::native_look`), which goes by the ones here. */
+select { box-sizing: border-box; background-color: light-dark(#efefef, #6b6b6b); border: 1px solid light-dark(#767676, #858585);
+  padding: 0; white-space: pre; overflow: clip; cursor: default }
 button, input[type=submit i], input[type=reset i], input[type=button i] {
-  box-sizing: border-box; background-color: light-dark(#efefef, #444); border: 2px outset #767676; border-radius: 3px;
+  box-sizing: border-box; background-color: light-dark(#efefef, #6b6b6b); border: 2px outset light-dark(#000, #fff);
   padding: 1px 6px; text-align: center; cursor: default
 }
-button { white-space: normal; overflow: visible }
-input[type=submit i], input[type=reset i], input[type=button i] { overflow: hidden }
+button { white-space: inherit; overflow: visible }
 input[type=checkbox i], input[type=radio i] {
   box-sizing: border-box; width: 13px; height: 13px; margin: 3px 3px 3px 4px; padding: 0;
   border: 0 none; background: none; cursor: default; overflow: visible
@@ -124,26 +145,28 @@ input[type=checkbox i], input[type=radio i] {
 input[type=hidden i] { display: none }
 /* `input type=range`, `color` and `file`, `progress` and `meter` (HTML §15.5). Range, colour,
    progress and meter are replaced boxes that paint themselves (lode-paint `controls`); the file
-   input is a button-like box with the generated text "Choose file  No file chosen" that looks
-   disabled (there is no file picker). */
+   input is a box with a generated button and text. */
 input[type=range i] {
   box-sizing: content-box; width: 129px; height: 16px; margin: 2px; padding: 0; border: 0 none;
   background: none; cursor: default; overflow: visible
 }
+input[type=image i] { box-sizing: border-box; padding: 0; border: 0 none; background: none; cursor: pointer;
+  overflow: visible }
 input[type=color i] {
   box-sizing: border-box; width: 50px; height: 27px; margin: 0; padding: 4px 2px;
   border: 1px solid #767676; border-radius: 3px; background-color: #efefef; cursor: default;
   overflow: visible
 }
 input[type=file i] {
-  box-sizing: border-box; background-color: #efefef; border: 2px outset #cfcfcf; border-radius: 3px;
-  padding: 1px 6px; color: #545454; cursor: default; overflow: hidden
+  box-sizing: content-box; background: none; border: 0 none; padding: 0; cursor: default;
+  text-overflow: ellipsis
 }
 progress, meter {
   display: inline-block; box-sizing: content-box; width: 10em; height: 1em; margin: 0;
   padding: 0; border: 0 none; background: none; appearance: auto; vertical-align: -0.2em;
   cursor: default
 }
+meter { width: 5em }
 /* `iframe` (HTML §15.4.1): a replaced box of 300 x 150 px (lode-layout `replaced`) with an inset
    border; the nested document is painted by lodestone `frames`. */
 iframe { border: 2px inset; }
@@ -160,9 +183,14 @@ dialog {
   border: solid; padding: 1em; background-color: #fff; color: #000
 }
 option, optgroup { display: none }
-input:disabled, textarea:disabled, select:disabled { color: light-dark(#545454, #bbb); background-color: light-dark(#ebebeb, #333); cursor: default }
+input:disabled, textarea:disabled { color: light-dark(#545454, #aaa); border-color: rgba(118,118,118,0.3);
+  background-color: light-dark(rgba(239,239,239,0.3), rgba(59,59,59,0.3)); cursor: default }
+input[type=file i]:disabled, input[type=image i]:disabled { background: none }
+select:disabled { opacity: 0.7; color: light-dark(#808080, #aaa); border-color: rgba(118,118,118,0.3); cursor: default }
 button:disabled, input[type=submit i]:disabled, input[type=reset i]:disabled, input[type=button i]:disabled {
-  color: light-dark(#545454, #bbb); background-color: light-dark(#efefef, #444); border-color: light-dark(#cfcfcf, #666); cursor: default
+  color: light-dark(rgba(16,16,16,0.3), rgba(255,255,255,0.3));
+  border-color: light-dark(rgba(118,118,118,0.3), rgba(195,195,195,0.3));
+  background-color: light-dark(rgba(239,239,239,0.3), rgba(19,1,1,0.3)); cursor: default
 }
 
 /* MathML (MathML Core §4.3, §4.5, Appendix A). `math` comes after `math *` so a nested

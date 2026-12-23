@@ -7,11 +7,12 @@
 //! never the view. A worker's result goes through the view's `mpsc` channel and is applied by
 //! `View::pump`.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::referrer::NavReferrer;
@@ -100,23 +101,124 @@ pub trait ResourcePolicy: Send + Sync {
     fn resource_request(&self, request: &ResourceRequest) -> ResourceDecision;
 }
 
-/// Worker threads of an engine's pool (the design's `network_threads`).
-pub(crate) const NETWORK_THREADS: usize = 4;
+/// Most worker threads of an engine's pool (the design's `network_threads`). They mostly wait for
+/// servers, so there are more of them than processors: a page asks for dozens of files, and each
+/// round of fetches costs a round trip. What there is to compute runs on other threads, see [`compute`].
+pub(crate) const NETWORK_THREADS: usize = 16;
 /// Jobs that may wait for a free worker. A full queue fails the navigation ("network busy")
 /// instead of growing: with at most one live navigation per view this only fills when many views
 /// start loads while every worker is stuck.
-pub(crate) const QUEUE_CAPACITY: usize = 16;
+pub(crate) const QUEUE_CAPACITY: usize = 64;
+
+/// Most workers that fetch from one host at a time, as in other browsers over HTTP/1.1.
+pub(crate) const FETCHES_PER_HOST: usize = 6;
 
 pub(crate) type Job = Box<dyn FnOnce() + Send>;
 
-/// A fixed pool of named threads (`lode-net-0` ...) started on the first job, so an engine that
-/// never loads over the network never spawns a thread. No async runtime. Workers exit when the
-/// last handle to the pool (the engine and its views) is dropped; they are never joined, because
-/// one may be blocked in a transport read.
+/// When a queued job runs.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Place {
+    /// The host it fetches from, for [`FETCHES_PER_HOST`].
+    host: Option<Box<str>>,
+    need: Need,
+}
+
+/// How much the first frame of a page needs a job: one with less need waits for those with more,
+/// and leaves room at its host for what the page turns out to need first.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+enum Need {
+    /// The page is not shown without it.
+    #[default]
+    First,
+    /// Runs once the page is shown.
+    Soon,
+    /// An image.
+    Later,
+}
+
+impl Need {
+    /// The most fetches from one host at a time.
+    fn per_host(self) -> usize {
+        match self {
+            Need::First => FETCHES_PER_HOST,
+            Need::Soon => FETCHES_PER_HOST - 1,
+            Need::Later => FETCHES_PER_HOST - 2,
+        }
+    }
+}
+
+impl Place {
+    /// A fetch of `url`.
+    pub(crate) fn at(url: &Url) -> Place {
+        Place {
+            host: url.host_str().map(Into::into),
+            need: Need::First,
+        }
+    }
+
+    /// A fetch of `url`, a script that runs once the page is shown.
+    pub(crate) fn soon(url: &Url) -> Place {
+        Place {
+            need: Need::Soon,
+            ..Place::at(url)
+        }
+    }
+
+    /// A fetch of `url` that waits for those the page needs before it can be shown.
+    pub(crate) fn later(url: &Url) -> Place {
+        Place {
+            need: Need::Later,
+            ..Place::at(url)
+        }
+    }
+}
+
+/// A pool of named threads (`lode-net-0` ...), each started when a job finds no idle one, so an
+/// engine that never loads over the network never spawns a thread and a small page only a few. No
+/// async runtime. Workers exit when the last handle to the pool (the engine and its views) is
+/// dropped; they are never joined, because one may be blocked in a transport read.
 pub(crate) struct WorkerPool {
-    sender: SyncSender<Job>,
-    receiver: Arc<Mutex<Receiver<Job>>>,
-    started: Mutex<Option<usize>>,
+    shared: Arc<PoolShared>,
+}
+
+#[derive(Default)]
+struct PoolShared {
+    state: Mutex<PoolState>,
+    /// A job was queued, or the pool was dropped.
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct PoolState {
+    queue: VecDeque<(Place, Job)>,
+    /// The hosts that running jobs fetch from, one entry per job.
+    hosts: Vec<Box<str>>,
+    threads: usize,
+    /// Threads that wait for a job.
+    idle: usize,
+    closed: bool,
+}
+
+impl PoolState {
+    /// Takes the next job that may run now.
+    fn next(&mut self) -> Option<(Option<Box<str>>, Job)> {
+        let free = |place: &Place| {
+            place.host.as_ref().is_none_or(|host| {
+                let running = self.hosts.iter().filter(|h| *h == host).count();
+                running < place.need.per_host()
+            })
+        };
+        let first = |need| {
+            let mut queue = self.queue.iter();
+            queue.position(|(place, _)| place.need == need && free(place))
+        };
+        let at = first(Need::First)
+            .or_else(|| first(Need::Soon))
+            .or_else(|| first(Need::Later))?;
+        let (place, job) = self.queue.remove(at)?;
+        self.hosts.extend(place.host.clone());
+        Some((place.host, job))
+    }
 }
 
 impl fmt::Debug for WorkerPool {
@@ -125,50 +227,52 @@ impl fmt::Debug for WorkerPool {
     }
 }
 
+impl Drop for WorkerPool {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.shared.state.lock() {
+            state.closed = true;
+        }
+        self.shared.changed.notify_all();
+    }
+}
+
 impl WorkerPool {
     pub(crate) fn new() -> WorkerPool {
-        let (sender, receiver) = mpsc::sync_channel(QUEUE_CAPACITY);
         WorkerPool {
-            sender,
-            receiver: Arc::new(Mutex::new(receiver)),
-            started: Mutex::new(None),
+            shared: Arc::default(),
         }
     }
 
-    fn ensure_started(&self) -> usize {
-        let Ok(mut started) = self.started.lock() else {
-            return 0;
-        };
-        *started.get_or_insert_with(|| {
-            let mut n = 0;
-            for i in 0..NETWORK_THREADS {
-                let rx = Arc::clone(&self.receiver);
-                let spawned = std::thread::Builder::new()
-                    .name(format!("lode-net-{i}"))
-                    .spawn(move || worker_loop(&rx));
-                if spawned.is_ok() {
-                    n += 1;
-                }
-            }
-            n
-        })
-    }
-
     /// Queues `job`; `Err` with a message if there is no worker or the queue is full.
-    pub(crate) fn submit(&self, job: Job) -> Result<(), String> {
-        self.try_submit(job).map_err(|e| e.to_string())
+    pub(crate) fn submit(&self, place: Place, job: Job) -> Result<(), String> {
+        self.try_submit(place, job).map_err(|e| e.to_string())
     }
 
     /// Queues `job`, telling a full queue (worth trying again later) from a pool that cannot
     /// run anything.
-    pub(crate) fn try_submit(&self, job: Job) -> Result<(), SubmitError> {
-        if self.ensure_started() == 0 {
-            return Err(SubmitError::NoWorker);
+    pub(crate) fn try_submit(&self, place: Place, job: Job) -> Result<(), SubmitError> {
+        let mut state = self.shared.state.lock().map_err(|_| SubmitError::Stopped)?;
+        // Every queued job has an idle thread to take it, but for those that wait for a busy one.
+        if state.queue.len() >= state.idle && state.threads < NETWORK_THREADS {
+            let shared = Arc::clone(&self.shared);
+            let spawned = std::thread::Builder::new()
+                .name(format!("lode-net-{}", state.threads))
+                .spawn(move || worker_loop(&shared));
+            if spawned.is_ok() {
+                // Counted as idle until it takes its first job.
+                state.threads += 1;
+                state.idle += 1;
+            } else if state.threads == 0 {
+                return Err(SubmitError::NoWorker);
+            }
         }
-        self.sender.try_send(job).map_err(|e| match e {
-            TrySendError::Full(_) => SubmitError::Busy,
-            TrySendError::Disconnected(_) => SubmitError::Stopped,
-        })
+        if state.queue.len() >= state.idle + QUEUE_CAPACITY {
+            return Err(SubmitError::Busy);
+        }
+        state.queue.push_back((place, job));
+        drop(state);
+        self.shared.changed.notify_one();
+        Ok(())
     }
 }
 
@@ -304,17 +408,104 @@ impl PoolWait {
     }
 }
 
-fn worker_loop(rx: &Mutex<Receiver<Job>>) {
+/// Runs jobs until the pool is dropped (the jobs queued by then still run). The thread is counted
+/// as idle when it starts.
+fn worker_loop(shared: &PoolShared) {
     loop {
         // The lock is held only while waiting for a job, not while running it.
-        let job = match rx.lock() {
-            Ok(guard) => guard.recv(),
-            Err(_) => return,
+        let (host, job) = {
+            let Ok(mut state) = shared.state.lock() else {
+                return;
+            };
+            loop {
+                if let Some(job) = state.next() {
+                    state.idle -= 1;
+                    // The job before this one may have made room at its host for one that waits,
+                    // and it woke nobody.
+                    if state.idle > 0 && !state.queue.is_empty() {
+                        shared.changed.notify_one();
+                    }
+                    break job;
+                }
+                if state.closed {
+                    return;
+                }
+                state = match shared.changed.wait(state) {
+                    Ok(state) => state,
+                    Err(_) => return,
+                };
+            }
         };
-        match job {
-            Ok(job) => job(),
-            Err(_) => return, // every sender is gone: the pool was dropped
+        // A job that panics ends its thread; the next job then starts another.
+        let running = Running(shared, host);
+        job();
+        drop(running);
+    }
+}
+
+/// A worker that runs a job, and the host of the job.
+struct Running<'a>(&'a PoolShared, Option<Box<str>>);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.state.lock() {
+            if let Some(host) = &self.1
+                && let Some(at) = state.hosts.iter().position(|h| h == host)
+            {
+                state.hosts.swap_remove(at);
+            }
+            if std::thread::panicking() {
+                state.threads -= 1;
+            } else {
+                state.idle += 1;
+            }
         }
+    }
+}
+
+/// Most threads that compute what workers fetched.
+const COMPUTE_THREADS: usize = 4;
+
+/// Runs `work` (parse, compile, decode) on one of a few threads of the process that only compute,
+/// and waits for it. There are fewer of them than processors, so that they do not slow down the
+/// thread that runs a page, and the memory that the work leaves behind for the page is in few of
+/// the allocator's arenas, not in one per network thread. A panic of `work` goes on here.
+pub(crate) fn compute<R: Send + 'static>(work: impl FnOnce() -> R + Send + 'static) -> R {
+    static QUEUE: OnceLock<Option<Sender<Job>>> = OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get().saturating_sub(1).clamp(1, COMPUTE_THREADS));
+        let (tx, rx) = mpsc::channel::<Job>();
+        let rx = Arc::new(Mutex::new(rx));
+        let spawned = (0..threads).filter(|i| {
+            let rx = Arc::clone(&rx);
+            let thread = std::thread::Builder::new().name(format!("lode-work-{i}"));
+            let run = move || {
+                loop {
+                    let next = rx.lock().unwrap_or_else(PoisonError::into_inner).recv();
+                    match next {
+                        Ok(job) => job(),
+                        Err(_) => return,
+                    }
+                }
+            };
+            thread.spawn(run).is_ok()
+        });
+        (spawned.count() > 0).then_some(tx)
+    });
+    let Some(queue) = queue else {
+        return work();
+    };
+    let (tx, rx) = mpsc::sync_channel(1);
+    let job = Box::new(move || {
+        // The receiver waits below.
+        let _ = tx.send(catch_unwind(AssertUnwindSafe(work)));
+    });
+    // The threads never end, so neither the queue nor the answer can fail.
+    match queue.send(job).ok().and_then(|()| rx.recv().ok()) {
+        Some(Ok(result)) => result,
+        Some(Err(panic)) => std::panic::resume_unwind(panic),
+        None => unreachable!("the compute threads never end"),
     }
 }
 
@@ -630,7 +821,9 @@ impl NetState {
                 hub.wake();
             }
         });
-        self.pool.submit(job).map_err(LoadError::Network)
+        self.pool
+            .submit(Place::default(), job)
+            .map_err(LoadError::Network)
     }
 }
 
@@ -997,7 +1190,7 @@ pub(crate) fn opaque_page_record(
     }
 }
 
-/// An engine pool whose 4 workers and 16 queue slots all hold jobs that wait for `gate` (unit
+/// An engine pool whose workers and queue slots all hold jobs that wait for `gate` (unit
 /// tests of the loaders' waits for a full pool).
 #[cfg(test)]
 pub(crate) fn full_pool(gate: &Arc<AtomicBool>) -> Arc<WorkerPool> {
@@ -1010,7 +1203,7 @@ pub(crate) fn full_pool(gate: &Arc<AtomicBool>) -> Arc<WorkerPool> {
                 std::thread::sleep(Duration::from_millis(1));
             }
         });
-        match pool.try_submit(job) {
+        match pool.try_submit(Place::default(), job) {
             Ok(()) => {}
             // Full once every worker has taken its job (they start on the first one).
             Err(SubmitError::Busy) if settled => return pool,
@@ -1019,6 +1212,132 @@ pub(crate) fn full_pool(gate: &Arc<AtomicBool>) -> Arc<WorkerPool> {
                 settled = true;
             }
             Err(e) => panic!("{e}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use super::*;
+
+    fn host(url: &str) -> Url {
+        Url::parse(url).unwrap()
+    }
+
+    #[test]
+    fn one_host_gets_six_fetches_at_a_time() {
+        let mut state = PoolState::default();
+        for _ in 0..=FETCHES_PER_HOST {
+            let place = Place::at(&host("https://a.test/x"));
+            state.queue.push_back((place, Box::new(|| {})));
+        }
+        for _ in 0..FETCHES_PER_HOST {
+            assert!(state.next().is_some());
+        }
+        assert!(state.next().is_none());
+        // Another host does not wait for this one, and neither does what has none.
+        for place in [Place::at(&host("https://b.test/")), Place::default()] {
+            state.queue.push_back((place, Box::new(|| {})));
+            assert!(state.next().is_some());
+        }
+        state.hosts.swap_remove(0);
+        assert!(state.next().is_some());
+    }
+
+    #[test]
+    fn a_host_gets_its_six_fetches_back_after_other_hosts_had_the_threads() {
+        // A thread that ends a fetch from one host and goes on with another leaves a place at
+        // the first: a thread that waits must take it.
+        let pool = WorkerPool::new();
+        let running = Arc::new((Mutex::new([0usize; 2]), Condvar::new()));
+        let gate = Arc::new(AtomicBool::new(false));
+        let job = |host: usize| -> Job {
+            let (running, gate) = (Arc::clone(&running), Arc::clone(&gate));
+            Box::new(move || {
+                running.0.lock().unwrap()[host] += 1;
+                running.1.notify_all();
+                while !gate.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                if host == 1 {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            })
+        };
+        let urls = [host("https://a.test/x"), host("https://b.test/x")];
+        let place = |host: usize| Place::at(&urls[host]);
+        for _ in 0..FETCHES_PER_HOST {
+            pool.try_submit(place(0), job(0)).unwrap();
+            pool.try_submit(place(1), job(1)).unwrap();
+        }
+        // More threads than those twelve jobs keep busy, and jobs that wait for a place.
+        for host in [None; 4] {
+            let place = host.map_or_else(Place::default, place);
+            pool.try_submit(place, Box::new(|| {})).unwrap();
+        }
+        for _ in 0..FETCHES_PER_HOST {
+            pool.try_submit(place(1), job(1)).unwrap();
+            pool.try_submit(place(0), job(0)).unwrap();
+        }
+        gate.store(true, Ordering::SeqCst);
+        let count = running.0.lock().unwrap();
+        let (count, _) = (running.1)
+            .wait_timeout_while(count, Duration::from_secs(10), |n| {
+                *n != [2 * FETCHES_PER_HOST; 2]
+            })
+            .unwrap();
+        assert_eq!(*count, [2 * FETCHES_PER_HOST; 2]);
+    }
+
+    #[test]
+    fn what_the_page_needs_first_runs_first() {
+        let mut state = PoolState::default();
+        let (tx, rx) = mpsc::channel();
+        let url = host("https://a.test/x");
+        for (name, place) in [
+            ("image", Place::later(&url)),
+            ("module", Place::soon(&url)),
+            ("sheet", Place::at(&url)),
+            ("script", Place::at(&url)),
+        ] {
+            let tx = tx.clone();
+            let job = Box::new(move || tx.send(name).unwrap());
+            state.queue.push_back((place, job));
+        }
+        while let Some((_, job)) = state.next() {
+            job();
+        }
+        drop(tx);
+        let order: Vec<_> = rx.iter().collect();
+        assert_eq!(order, ["sheet", "script", "module", "image"]);
+    }
+
+    #[test]
+    fn computing_answers_and_passes_a_panic_on() {
+        assert_eq!(compute(|| 6 * 7), 42);
+        let name = compute(|| std::thread::current().name().map(str::to_owned));
+        assert!(name.is_some_and(|n| n.starts_with("lode-work-")));
+        assert!(catch_unwind(|| compute(|| panic!("work that panics"))).is_err());
+        assert_eq!(compute(|| 1), 1);
+    }
+
+    #[test]
+    fn a_job_that_panics_leaves_its_place() {
+        let pool = WorkerPool::new();
+        let url = host("https://a.test/x");
+        for _ in 0..NETWORK_THREADS {
+            let job = Box::new(|| panic!("a job that panics"));
+            pool.try_submit(Place::at(&url), job).unwrap();
+        }
+        let (tx, rx) = mpsc::channel();
+        // Submitted until a thread takes it: the last panic may still unwind.
+        let start = Instant::now();
+        while rx.try_recv().is_err() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            let tx = tx.clone();
+            let job = Box::new(move || tx.send(()).unwrap_or(()));
+            let _ = pool.try_submit(Place::at(&url), job);
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 }

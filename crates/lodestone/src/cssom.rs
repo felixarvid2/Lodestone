@@ -39,7 +39,7 @@
 //!   of the element and its ancestors, nested ones composed). A transform that is not invertible
 //!   (`scale(0)`) is ignored: the untransformed box is reported.
 //! - `getClientRects` visits the same fragments, capped at 16,384 per call.
-//! - Not supported: iframe layout queries, multicolumn fragmentation (the box is reported where it is
+//! - Not supported: multicolumn fragmentation (the box is reported where it is
 //!   laid out), `transform-box` other than the border box.
 //!
 //! # `getComputedStyle` rules
@@ -56,21 +56,21 @@
 //! # While the page parses
 //!
 //! A script that runs during parsing has no page yet. [`ParseHost`] answers from a styled and
-//! laid-out copy of the **partial document**: the user-agent sheet plus the inline `<style>`
-//! elements seen so far (not external stylesheets, not images: an `<img>` has no size, and a
-//! `<link>`ed sheet does not apply) at the view's viewport, with the page's fonts but no web
-//! fonts. The result is cached until the tree changes. Each recomputation lays out the whole
-//! partial document, so they are capped: [`MAX_PARSE_LAYOUTS`] per page and
-//! [`MAX_PARSE_LAYOUT_NODES`] nodes laid out in all; one more throws `QuotaExceededError`.
+//! laid-out copy of the **partial document**: the user-agent sheet plus the `<style>` and `<link>`
+//! sheets seen so far (see the `preload` module; not images: an `<img>` has no size) at the view's
+//! viewport, with the page's fonts but no web fonts. The result is cached until the tree changes,
+//! and then brought up to date like a page's (see [`update`]). That can take the whole partial
+//! document, so the updates are capped: [`MAX_PARSE_LAYOUT_NODES`] nodes laid out in all, each
+//! time at least [`MIN_PARSE_LAYOUT_NODES`]; one more throws `QuotaExceededError`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use lode_css::{ComputedStyle, Position, StyledDocument, UsedValues};
+use lode_css::{ComputedStyle, Display, Position, StyledDocument, UsedValues};
 use lode_dom::{Document, NodeId};
 use lode_js::dom::cssom::{CaretQuery, CaretUnit};
-use lode_js::{Geometry, LayoutError, LayoutHost, LayoutSlot, Pseudo};
+use lode_js::{Geometry, LayoutError, LayoutHost, LayoutSlot, Pseudo, VisiblePart};
 use lode_layout::{LayoutBox, LayoutTree, Point, Rect};
 use lode_net::Csp;
 use lode_paint::Matrix;
@@ -80,24 +80,44 @@ use crate::boxes::{Boxes, Line};
 use crate::script::ScriptHost;
 use crate::{FlushEnv, Page, View, ViewConfig, ViewEvent};
 
-/// Most times a script that runs while the page parses may make the engine style and lay out the
-/// partial document (cached between changes); the next query throws `QuotaExceededError`.
-pub(crate) const MAX_PARSE_LAYOUTS: usize = 64;
-/// Most nodes, summed over those layouts, a page may have laid out while it parses.
+/// Most nodes, summed over all layouts that scripts make the engine do while the page parses
+/// (cached between changes), a page may have laid out; the next query throws
+/// `QuotaExceededError`.
 pub(crate) const MAX_PARSE_LAYOUT_NODES: usize = 4_000_000;
+/// What a layout of a smaller document counts as: its sheets take time too.
+pub(crate) const MIN_PARSE_LAYOUT_NODES: usize = 1000;
 
 // ---- Answers from styles and layout ----
 
 /// Up-to-date styles and layout of a document, and how the viewport is scrolled.
-struct Snapshot<'a> {
-    doc: &'a Document,
-    styles: &'a StyledDocument,
+pub(crate) struct Snapshot<'a> {
+    pub(crate) doc: &'a Document,
+    pub(crate) styles: &'a StyledDocument,
     /// The layout as painted: scroll containers scrolled, sticky boxes placed.
-    layout: &'a LayoutTree,
+    pub(crate) layout: &'a LayoutTree,
     /// Where the boxes of a node are in `layout`.
-    boxes: &'a Boxes,
-    scroll_x: f32,
-    scroll_y: f32,
+    pub(crate) boxes: &'a Boxes,
+    pub(crate) scroll_x: f32,
+    pub(crate) scroll_y: f32,
+}
+
+/// `[x, y, width, height]` of the border box of `node` in viewport px, `None` when it has no
+/// box. `layout` has its containers scrolled, `boxes` is its index.
+pub(crate) fn viewport_box(
+    (doc, styles): (&Document, &StyledDocument),
+    (layout, boxes): (&LayoutTree, &Boxes),
+    (scroll_x, scroll_y): (f32, f32),
+    node: NodeId,
+) -> Option<[f64; 4]> {
+    let snapshot = Snapshot {
+        doc,
+        styles,
+        layout,
+        boxes,
+        scroll_x,
+        scroll_y,
+    };
+    snapshot.bounds(node, true)
 }
 
 /// Where a box is, as the walks below see it.
@@ -197,7 +217,16 @@ impl Snapshot<'_> {
             width: inv(width),
             height: inv(height),
             border_box: (inv(bb.width), inv(bb.height)),
-            margin: edges(d.margin).map(inv),
+            margin: {
+                let mut margin = edges(d.margin).map(inv);
+                // A rendered legend is moved over the border with its margin.
+                if let (true, lode_css::LengthPercentageAuto::Px(own)) =
+                    (self.doc.is_element(node, "legend"), &style.margin.top)
+                {
+                    margin[0] = inv(*own);
+                }
+                margin
+            },
             padding: edges(d.padding).map(inv),
             inset,
         })
@@ -206,7 +235,12 @@ impl Snapshot<'_> {
     /// The resolved value of `property` for `node` (or its pseudo-element); `None` when there is
     /// no style (an element outside the tree, a pseudo-element that generates no box, one the
     /// page does not expose).
-    fn computed_value(&self, node: NodeId, pseudo: Pseudo, property: &str) -> Option<String> {
+    pub(crate) fn computed_value(
+        &self,
+        node: NodeId,
+        pseudo: Pseudo,
+        property: &str,
+    ) -> Option<String> {
         let style = match pseudo {
             Pseudo::None => self.styles.get(node)?,
             Pseudo::Before => self.styles.pseudo(node, lode_css::PseudoElement::Before)?,
@@ -225,15 +259,42 @@ impl Snapshot<'_> {
                 String::new()
             });
         }
+        if property == "display" && self.is_item(node, pseudo) {
+            let mut item = style.clone();
+            item.display = lode_css::blockified(style.display);
+            return lode_css::computed_property_value(&item, property, None);
+        }
         let used = (pseudo == Pseudo::None && !lode_css::has_no_box(style))
             .then(|| self.used_values(node, style))
             .flatten();
         Some(lode_css::computed_property_value(style, property, used.as_ref()).unwrap_or_default())
     }
 
+    /// Whether the box of `node` (or of its `::before` / `::after`) is a child of a flex or grid
+    /// container, past any `display: contents`.
+    fn is_item(&self, node: NodeId, pseudo: Pseudo) -> bool {
+        let mut at = match pseudo {
+            Pseudo::None => self.doc.flat_parent(node),
+            Pseudo::Before | Pseudo::After => Some(node),
+            _ => None,
+        };
+        while let Some(style) = at.and_then(|n| self.styles.get(n)) {
+            if style.display != lode_css::Display::Contents {
+                return matches!(
+                    lode_css::blockified(style.display),
+                    lode_css::Display::Flex
+                        | lode_css::Display::Grid
+                        | lode_css::Display::GridLanes
+                );
+            }
+            at = at.and_then(|n| self.doc.flat_parent(n));
+        }
+        false
+    }
+
     /// `[x, y, width, height]` of the border box of `node` in viewport CSS px (see the module
     /// documentation); zeros when it has no box.
-    fn bounding_rect(&self, node: NodeId) -> [f64; 4] {
+    pub(crate) fn bounding_rect(&self, node: NodeId) -> [f64; 4] {
         self.bounds(node, true).unwrap_or_default()
     }
 
@@ -246,6 +307,48 @@ impl Snapshot<'_> {
             });
         });
         union.map(|[x0, y0, x1, y1]| [x0, y0, x1 - x0, y1 - y0])
+    }
+
+    /// The box of `node` in the viewport and what the padding boxes of the scrolling and
+    /// clipping elements around it, up to `root`, leave of it.
+    pub(crate) fn visible_part(&self, node: NodeId, root: Option<NodeId>) -> VisiblePart {
+        let mut part = VisiblePart::default();
+        let Some(rect) = self.bounds(node, true) else {
+            return part;
+        };
+        (part.rect, part.rendered) = (rect, true);
+        let page = self.doc.document_element();
+        let mut around = self.doc.dom_parent(node);
+        while let Some(id) = around.filter(|&id| Some(id) != root && Some(id) != page) {
+            around = self.doc.dom_parent(id);
+            // Most elements clip nothing, which their style tells without the way to their box.
+            // Layout makes a table cell clip that is in a collapsed row or column.
+            if self.styles.get(id).is_none_or(|s| {
+                !(s.overflow_x.clips() || s.overflow_y.clips() || s.display == Display::TableCell)
+            }) {
+                continue;
+            }
+            let Some(f) = self.find_box(id) else {
+                continue;
+            };
+            let clips = [f.b.style.overflow_x.clips(), f.b.style.overflow_y.clips()];
+            if clips == [false; 2] {
+                continue;
+            }
+            let d = lode_layout::placed(f.b, f.frame);
+            let (port, (gl, gr)) = (d.padding_box(), lode_layout::container_gutter(&f.b.style));
+            let [x, y, ..] = self.bounding_rect(id);
+            let (left, top) = (x + f64::from(d.border.left), y + f64::from(d.border.top));
+            if clips[0] {
+                part.clip[0] = part.clip[0].max(left);
+                part.clip[2] = part.clip[2].min(left + f64::from((port.width - gl - gr).max(0.0)));
+            }
+            if clips[1] {
+                part.clip[1] = part.clip[1].max(top);
+                part.clip[3] = part.clip[3].min(top + f64::from(port.height));
+            }
+        }
+        part
     }
 
     // Layout omits spaces at soft wraps. Restore those gaps before
@@ -275,7 +378,7 @@ impl Snapshot<'_> {
         }
         runs
     }
-    fn caret(&self, request: CaretQuery) -> Option<(NodeId, usize)> {
+    pub(crate) fn caret(&self, request: CaretQuery) -> Option<(NodeId, usize)> {
         use crate::selection::{boundaries, nearest_boundary, nearest_run, word_range};
         let runs = self.dom_runs();
         let text = |n| match self.doc.data(n) {
@@ -305,8 +408,7 @@ impl Snapshot<'_> {
             if !(x >= 0. && y >= 0. && x < vp.width && y < vp.height) {
                 return None;
             }
-            let x = x + self.scroll_x;
-            let y = y + self.scroll_y;
+            let (x, y) = (x + self.scroll_x, y + self.scroll_y);
             let i = nearest_run(&runs, x, y)?;
             let r = &runs[i];
             if y < r.line.y || y > r.line.y + r.line.height {
@@ -385,11 +487,11 @@ impl Snapshot<'_> {
         }
     }
 
-    fn rendered_text(&self, node: NodeId) -> Option<String> {
+    pub(crate) fn rendered_text(&self, node: NodeId) -> Option<String> {
         crate::inner_text::inner_text(self.doc, self.styles, node)
     }
 
-    fn text_rects(&self, node: NodeId, [start, end]: [usize; 2]) -> Vec<[f64; 4]> {
+    pub(crate) fn text_rects(&self, node: NodeId, [start, end]: [usize; 2]) -> Vec<[f64; 4]> {
         let lode_dom::NodeData::Text(text) = self.doc.data(node) else {
             return Vec::new();
         };
@@ -428,7 +530,7 @@ impl Snapshot<'_> {
             .collect()
     }
 
-    fn client_rects(&self, node: NodeId) -> Vec<[f64; 4]> {
+    pub(crate) fn client_rects(&self, node: NodeId) -> Vec<[f64; 4]> {
         let mut rects = Vec::new();
         self.visit_rects(node, true, |r| {
             if rects.len() < 16384 {
@@ -536,7 +638,7 @@ impl Snapshot<'_> {
             if b.style.position == Position::Fixed {
                 matrix = Matrix::IDENTITY;
             }
-            if viewport && !b.style.transform.is_empty() {
+            if viewport && b.style.has_transform() {
                 let bb = lode_layout::placed(b, frame).border_box();
                 if let Some(t) = lode_paint::transform::box_matrix(&b.style, bb) {
                     matrix = matrix.compose(t);
@@ -548,7 +650,7 @@ impl Snapshot<'_> {
     }
 
     /// Offset metrics use the original layout, independent of scrolling and transforms.
-    fn auto_skipped(&self, id: NodeId) -> bool {
+    pub(crate) fn auto_skipped(&self, id: NodeId) -> bool {
         self.find_box(id).is_some_and(|f| {
             lode_layout::skips_auto_contents(
                 f.b,
@@ -563,11 +665,12 @@ impl Snapshot<'_> {
         })
     }
 
-    fn geometry(
+    pub(crate) fn geometry(
         &self,
         node: Option<NodeId>,
         container: Option<&lode_layout::ScrollContainer>,
         offset: (f32, f32),
+        scrollable: bool,
     ) -> Geometry {
         let mut g = Geometry::default();
         let is_view = node.is_none() || node == self.doc.document_element();
@@ -617,6 +720,7 @@ impl Snapshot<'_> {
         if !is_view || Some(id) == self.doc.document_element() {
             g.zoom = z;
         }
+        g.fixed = style.position == Position::Fixed;
         if style.content_visibility == lode_css::ContentVisibility::Auto {
             g.auto_skipped = self.auto_skipped(id);
         }
@@ -637,9 +741,12 @@ impl Snapshot<'_> {
                 (port.height - gt - gb).max(0.) / z,
             ];
             g.clips = [style.overflow_x.clips(), style.overflow_y.clips()];
-            let area =
-                container.map_or_else(|| lode_layout::overflow_area(f.b, f.frame), |c| c.area);
-            g.scroll = [offset.0 / z, offset.1 / z, area.width / z, area.height / z];
+            g.scroll = [offset.0 / z, offset.1 / z, 0.0, 0.0];
+            if scrollable {
+                let area =
+                    container.map_or_else(|| lode_layout::overflow_area(f.b, f.frame), |c| c.area);
+                g.scroll[2..].copy_from_slice(&[area.width / z, area.height / z]);
+            }
         }
         if is_view || Some(id) == self.doc.body() {
             g.offset = [0., 0., bb.width / z, bb.height / z];
@@ -672,19 +779,23 @@ impl Snapshot<'_> {
                 // stays that tree's secret: the search goes on around it.
                 let hidden = self.doc.has_shadow_roots()
                     && !self.doc.is_inclusive_ancestor(self.doc.tree_root(p), id);
+                let places = style.is_some_and(|s| {
+                    s.position != Position::Static
+                        || s.has_transform()
+                        || s.perspective.is_some()
+                        || zoom_factor(s.effective_zoom) != zoom
+                });
+                let body = Some(p) == self.doc.body();
                 if !hidden
-                    && (table
-                        || Some(p) == self.doc.body()
-                        || style.is_some_and(|s| {
-                            s.position != Position::Static
-                                || !s.transform.is_empty()
-                                || s.perspective.is_some()
-                                || zoom_factor(s.effective_zoom) != zoom
-                        }))
+                    && (table || body || places)
                     && let Some(parent) = self.find_box(p)
                 {
-                    let origin = lode_layout::placed(parent.b, parent.frame).padding_box();
                     g.offset_parent = Some(p);
+                    // As in browsers a body that places nothing is no origin: the document is.
+                    if body && !places {
+                        break;
+                    }
+                    let origin = lode_layout::placed(parent.b, parent.frame).padding_box();
                     offset[0] -= origin.x;
                     offset[1] -= origin.y;
                     break;
@@ -696,7 +807,7 @@ impl Snapshot<'_> {
 }
 
 /// A finite positive effective zoom, else 1 (a zero zoom is treated as 1).
-fn zoom_factor(z: f32) -> f32 {
+pub(crate) fn zoom_factor(z: f32) -> f32 {
     if z.is_finite() && z > 0.0 { z } else { 1.0 }
 }
 
@@ -769,7 +880,7 @@ impl PageHost {
     /// of `pump`), runs `f` on it, and swaps the document out again, also when `f` panics.
     fn with_fresh_page<R>(&mut self, doc: &mut Document, f: impl FnOnce(&mut PageHost) -> R) -> R {
         let guard = Swap::new(self, doc);
-        crate::flush_page(&mut guard.0.page, &mut guard.0.env, true);
+        crate::flush_page(&mut guard.0.page, &mut guard.0.env, false);
         guard.0.refresh_tree();
         f(guard.0)
     }
@@ -797,7 +908,7 @@ impl PageHost {
         let c = &self.env.counters;
         let key = (
             c.relayouts,
-            c.display_list_builds,
+            c.paint_only_updates,
             c.restyles,
             [p.scroll_x.to_bits(), self.env.scroll_y.to_bits()],
         );
@@ -821,6 +932,15 @@ impl PageHost {
         self.tree = Some((key, tree));
     }
 
+    /// Makes the display list and the hit map that the flush left stale.
+    fn fresh_paint(&mut self) {
+        if self.page.paint_stale {
+            self.page.rebuild_paint(self.env.scroll_y);
+            self.env.counters.display_list_builds += 1;
+            self.env.invalidate_frame(&self.page);
+        }
+    }
+
     fn snapshot(&self) -> Snapshot<'_> {
         Snapshot {
             doc: &self.page.document,
@@ -834,7 +954,7 @@ impl PageHost {
 }
 
 impl Snapshot<'_> {
-    fn hits(&self, map: &lode_paint::HitMap, x: f32, y: f32) -> Vec<NodeId> {
+    pub(crate) fn hits(&self, map: &lode_paint::HitMap, x: f32, y: f32) -> Vec<NodeId> {
         let vp = self.layout.viewport;
         if !(x >= 0. && y >= 0. && x < vp.width && y < vp.height) {
             return vec![];
@@ -944,10 +1064,10 @@ impl LayoutHost for PageLease {
     }
     fn hits(&mut self, doc: &mut Document, x: f32, y: f32) -> Result<Vec<NodeId>, LayoutError> {
         let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
-        Ok(slot
-            .as_mut()
-            .ok_or_else(gone)?
-            .with_fresh_page(doc, |h| h.snapshot().hits(&h.page.hit_map, x, y)))
+        Ok(slot.as_mut().ok_or_else(gone)?.with_fresh_page(doc, |h| {
+            h.fresh_paint();
+            h.snapshot().hits(&h.page.hit_map, x, y)
+        }))
     }
     fn caret(
         &mut self,
@@ -998,6 +1118,7 @@ impl LayoutHost for PageLease {
         &mut self,
         doc: &mut Document,
         node: Option<NodeId>,
+        scrollable: bool,
     ) -> Result<Geometry, LayoutError> {
         let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
         Ok(slot.as_mut().ok_or_else(gone)?.with_fresh_page(doc, |h| {
@@ -1010,6 +1131,7 @@ impl LayoutHost for PageLease {
                 node,
                 node.and_then(|id| p.scrollers.get(&id)),
                 node.map(|id| p.offset(id)).unwrap_or_default(),
+                scrollable,
             );
             if let Some(id) = node
                 && h.tree.is_some()
@@ -1022,6 +1144,18 @@ impl LayoutHost for PageLease {
             }
             geometry
         }))
+    }
+    fn visible_part(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+        root: Option<NodeId>,
+    ) -> Result<VisiblePart, LayoutError> {
+        let mut slot = self.0.try_borrow_mut().map_err(|_| busy())?;
+        Ok(slot
+            .as_mut()
+            .ok_or_else(gone)?
+            .with_fresh_page(doc, |h| h.snapshot().visible_part(node, root)))
     }
     fn scroll_to(
         &mut self,
@@ -1081,8 +1215,8 @@ impl LayoutHost for PageLease {
                 }
             }
             if !viewport || p.paint_follows_scroll() {
-                p.rebuild_paint(env.scroll_y);
-                env.counters.display_list_builds += 1;
+                p.paint_stale = true;
+                h.tree = None;
             } else {
                 p.scrolled_bars(env.scroll_y);
             }
@@ -1138,7 +1272,8 @@ impl View {
         };
         let slot = host.layout_slot();
         let doc = std::mem::replace(&mut page.document, Document::new());
-        let env = self.take_flush_env();
+        let mut env = self.take_flush_env();
+        env.for_script = true;
         let lease = Rc::new(RefCell::new(Some(PageHost {
             page,
             env,
@@ -1163,6 +1298,18 @@ impl View {
             result
         });
         drop(run);
+        // A pump paints what the script made stale. Without one the page is whole again now, but
+        // for what has changed since.
+        if self.anim_now.is_none()
+            && let Some(page) = &mut self.page
+            && page.paint_stale
+            && page.dirty.is_clean()
+            && !page.document.has_pending_mutations()
+        {
+            page.rebuild_paint(self.scroll_y);
+            self.counters.display_list_builds += 1;
+            self.invalidate_frame();
+        }
         self.apply_script_history();
         result
     }
@@ -1250,12 +1397,66 @@ pub(crate) struct ParseHost {
     /// The view's CSS environment variables (`env()`).
     environment: lode_css::Environment,
     header_csp: Csp,
-    layouts: usize,
     nodes: usize,
+    /// With the `<link>` sheets; `None` in tests.
+    page_sheets: Option<Rc<RefCell<crate::preload::ParseSheets>>>,
+    /// Text blocks that a later layout can use again.
+    blocks: lode_layout::LayoutCache,
     /// The sheets of the last layout: the next one uses most of them again.
     known: lode_css::KnownSheets,
     sheets: Vec<lode_css::Stylesheet>,
+    /// What changed since `cache` was made.
+    dirty: crate::dirty::DirtySet,
+    /// Whether `cache` was made with the `style` attributes, which the policy can forbid.
+    inline_styles: bool,
     cache: Option<(StyledDocument, LayoutTree, Boxes)>,
+    /// Where the styles go in the end, for the page that is built then.
+    left: Rc<RefCell<Option<ParseStyles>>>,
+}
+
+/// The styles that the last question of a script during the parse needed.
+pub(crate) struct ParseStyles {
+    styles: StyledDocument,
+    dirty: crate::dirty::DirtySet,
+    inline_styles: bool,
+}
+
+impl ParseStyles {
+    /// Takes in what the scripts and the build changed since.
+    pub(crate) fn changed(&mut self, doc: &Document, batch: &lode_dom::MutationBatch) {
+        self.dirty.absorb(doc, &self.styles, batch);
+    }
+
+    /// The styles of the document as it is now, if they are not to be computed from nothing. The
+    /// arguments are those of [`lode_css::compute_styles_with_environment`].
+    pub(crate) fn update(
+        mut self,
+        doc: &Document,
+        sheets: &[&lode_css::Stylesheet],
+        viewport: ViewConfig,
+        fonts: &FontContext,
+        environment: &lode_css::Environment,
+        inline_styles: bool,
+    ) -> Option<StyledDocument> {
+        if inline_styles != self.inline_styles {
+            return None;
+        }
+        let using = (fonts, viewport, environment);
+        restyle(doc, sheets, using, &mut self.dirty, &mut self.styles)?;
+        Some(self.styles)
+    }
+}
+
+impl Drop for ParseHost {
+    fn drop(&mut self) {
+        if let Some((styles, ..)) = self.cache.take() {
+            *self.left.borrow_mut() = Some(ParseStyles {
+                styles,
+                dirty: std::mem::take(&mut self.dirty),
+                inline_styles: self.inline_styles,
+            });
+        }
+    }
 }
 
 impl ParseHost {
@@ -1265,18 +1466,24 @@ impl ParseHost {
         environment: lode_css::Environment,
         header_csp: Csp,
         scroll: Rc<RefCell<ScrollState>>,
+        page_sheets: Option<Rc<RefCell<crate::preload::ParseSheets>>>,
+        left: Rc<RefCell<Option<ParseStyles>>>,
     ) -> Self {
         ParseHost {
+            left,
+            page_sheets,
+            blocks: lode_layout::LayoutCache::with_block_reuse(),
             faces: vec![],
             scroll,
             fonts,
             viewport,
             environment,
             header_csp,
-            layouts: 0,
             nodes: 0,
             known: lode_css::KnownSheets::default(),
             sheets: Vec::new(),
+            dirty: crate::dirty::DirtySet::default(),
+            inline_styles: true,
             cache: None,
         }
     }
@@ -1287,48 +1494,72 @@ impl ParseHost {
         // query know whether anything changed since (a changed tree is logged, the log is
         // capped). The log is emptied again when the page is built.
         doc.enable_mutation_log();
-        if self.cache.is_some() && !doc.has_pending_mutations() {
+        let arrived = (self.page_sheets.as_ref()).is_some_and(|s| s.borrow_mut().arrived());
+        if self.cache.is_some() && !doc.has_pending_mutations() && !arrived {
             return Ok(());
         }
-        let _ = doc.take_mutations();
-        let live = doc.live_count();
-        if self.layouts >= MAX_PARSE_LAYOUTS
-            || self.nodes.saturating_add(live) > MAX_PARSE_LAYOUT_NODES
-        {
+        let batch = doc.take_mutations();
+        if let Some((styles, ..)) = &self.cache {
+            self.dirty.absorb(doc, styles, &batch);
+        }
+        self.nodes += doc.live_count().max(MIN_PARSE_LAYOUT_NODES);
+        if self.nodes > MAX_PARSE_LAYOUT_NODES {
             return Err(LayoutError::Quota(format!(
-                "a page may make the engine lay out the document while it parses at most \
-                 {MAX_PARSE_LAYOUTS} times"
+                "a page may make the engine lay out at most {MAX_PARSE_LAYOUT_NODES} nodes \
+                 while it parses"
             )));
         }
-        self.layouts += 1;
-        self.nodes += live;
-        // The inline `<style>` elements so far, as the page's CSP so far allows them.
+        // The sheets so far, as the page's CSP so far allows them.
         let csp = crate::csp::csp_so_far(doc, &self.header_csp);
         crate::csp::apply_to_document(&csp, doc);
-        let mut author = lode_css::author_stylesheets_gated(
-            doc,
-            None,
-            |_| Vec::new(),
-            |_| Vec::new(),
-            |n| crate::csp::style_element_allowed(&csp, doc, n),
-            &self.known,
-        );
-        crate::stylesheets::append_constructed(&mut author, doc, &csp, None, &self.known);
+        let inline_styles = csp.allows_inline(lode_net::InlineStyle::Attribute);
+        let shared = self.page_sheets.clone();
+        let mut shared = shared.as_ref().map(|s| s.borrow_mut());
+        let mut inline = Vec::new();
+        let author = match shared.as_mut().and_then(|s| s.collect(doc, &csp)) {
+            Some(author) => author,
+            None => {
+                inline.extend(lode_css::author_stylesheets_gated(
+                    doc,
+                    None,
+                    |_| Vec::new(),
+                    |_| Vec::new(),
+                    |n| crate::csp::style_element_allowed(&csp, doc, n),
+                    &self.known,
+                ));
+                crate::stylesheets::append_constructed(&mut inline, doc, &csp, None, &self.known);
+                &inline[..]
+            }
+        };
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
-        let (styles, layout, _, _) = crate::style_and_layout(
-            doc,
-            &sheets,
-            &self.fonts,
-            self.viewport.style_viewport(),
-            self.environment,
-            self.viewport.css_size(),
-            None,
-            (
-                &lode_layout::LayoutCache::new(),
-                &lode_layout::ImageMap::new(),
-            ),
-        );
+        self.blocks.forget_nodes(&self.dirty.take_text());
+        // What the scripts of a page change between two questions is little next to the page.
+        let before = (self.cache.take()).filter(|_| inline_styles == self.inline_styles);
+        let updated = before.and_then(|(styles, layout, _)| {
+            update(
+                doc,
+                &sheets,
+                (&self.fonts, self.viewport, &self.environment, &self.blocks),
+                &mut self.dirty,
+                (styles, layout),
+            )
+        });
+        let (styles, layout) = updated.unwrap_or_else(|| {
+            let (styles, layout, _, _) = crate::style_and_layout(
+                doc,
+                &sheets,
+                &self.fonts,
+                self.viewport.style_viewport(),
+                self.environment,
+                self.viewport.css_size(),
+                None,
+                (&self.blocks, &lode_layout::ImageMap::new()),
+            );
+            (styles, layout)
+        });
+        self.dirty.clear();
+        self.inline_styles = inline_styles;
         self.faces = author
             .iter()
             .flat_map(|s| {
@@ -1337,7 +1568,7 @@ impl ParseHost {
             .take(crate::fonts::MAX_DECLARED_FACES)
             .cloned()
             .collect();
-        self.sheets = author;
+        self.sheets = inline;
         self.cache = Some((styles, layout, Boxes::default()));
         Ok(())
     }
@@ -1362,6 +1593,77 @@ impl ParseHost {
         };
         Ok(f(&snap))
     }
+}
+
+/// Brings `styles` up to date with `doc`, given what changed. `None` when everything has to be
+/// computed again.
+fn restyle(
+    doc: &Document,
+    sheets: &[&lode_css::Stylesheet],
+    (fonts, viewport, environment): (&FontContext, ViewConfig, &lode_css::Environment),
+    dirty: &mut crate::dirty::DirtySet,
+    styles: &mut StyledDocument,
+) -> Option<lode_css::RestyleOutcome> {
+    // The restyle finds out for itself which sheets are new.
+    dirty.sheets_collected();
+    if dirty.restyle_everything() {
+        return None;
+    }
+    let outcome = lode_css::restyle_animated_with_environment(
+        doc,
+        sheets,
+        viewport.style_viewport(),
+        styles,
+        &dirty.take_roots(),
+        &crate::fonts::FontUnits::new(fonts),
+        &lode_css::Overrides::default(),
+        environment,
+    )?;
+    // No transition starts before the page is there.
+    styles.count_as_first();
+    Some(outcome)
+}
+
+/// The styles and layout of `doc`, given those from before the changes in `dirty`: what a
+/// rendering update of a page does (see `flush_page_once`), without transitions, images and web
+/// fonts, which there are none of yet. `None` when everything has to be made again.
+fn update(
+    doc: &Document,
+    sheets: &[&lode_css::Stylesheet],
+    (fonts, viewport, environment, blocks): (
+        &FontContext,
+        ViewConfig,
+        &lode_css::Environment,
+        &lode_layout::LayoutCache,
+    ),
+    dirty: &mut crate::dirty::DirtySet,
+    (mut styles, mut layout): (StyledDocument, LayoutTree),
+) -> Option<(StyledDocument, LayoutTree)> {
+    let outcome = restyle(
+        doc,
+        sheets,
+        (fonts, viewport, environment),
+        dirty,
+        &mut styles,
+    )?;
+    let kept = !dirty.needs_layout()
+        && (outcome.kind == lode_css::ChangeKind::None
+            || (outcome.kind < lode_css::ChangeKind::Layout
+                && lode_layout::repaint_styles(&mut layout, doc, &styles, &outcome.painted)));
+    if !kept {
+        (layout, _) = lode_layout::layout_with_images(
+            doc,
+            &styles,
+            fonts,
+            viewport.css_size(),
+            Some(blocks),
+            &lode_layout::ImageMap::new(),
+        );
+        if !crate::container_sizes_hold(&styles, &layout) {
+            return None;
+        }
+    }
+    Some((styles, layout))
 }
 
 /// During parsing this is transferred to the real page at commit. Afterwards
@@ -1421,6 +1723,7 @@ impl LayoutHost for ParseHost {
         &mut self,
         doc: &mut Document,
         node: Option<NodeId>,
+        scrollable: bool,
     ) -> Result<Geometry, LayoutError> {
         self.refresh(doc)?;
         let (styles, layout, boxes) = self.cache.as_ref().ok_or_else(gone)?;
@@ -1433,7 +1736,7 @@ impl LayoutHost for ParseHost {
             scroll_x: scroll.x,
             scroll_y: scroll.y,
         };
-        let c = node.and_then(|id| {
+        let c = node.filter(|_| scrollable).and_then(|id| {
             lode_layout::scroll_containers(layout)
                 .into_iter()
                 .find(|c| c.node == id)
@@ -1443,7 +1746,16 @@ impl LayoutHost for ParseHost {
             c.as_ref(),
             node.and_then(|n| scroll.offsets.get(&n).copied())
                 .unwrap_or_default(),
+            scrollable,
         ))
+    }
+    fn visible_part(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+        root: Option<NodeId>,
+    ) -> Result<VisiblePart, LayoutError> {
+        self.with_snapshot(doc, |s| s.visible_part(node, root))
     }
     fn scroll_to(
         &mut self,

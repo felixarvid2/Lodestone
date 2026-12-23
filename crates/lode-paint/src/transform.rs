@@ -647,11 +647,11 @@ pub fn matrix4_faces_away(m: &Matrix4) -> bool {
 /// 2 §11.1, `backface-visibility: hidden`). A degenerate (zero-determinant, edge-on) box
 /// faces the viewer.
 pub fn faces_away(style: &ComputedStyle) -> bool {
-    if style.transform.is_empty() {
+    if !style.has_transform() {
         return false;
     }
     match matrix4(
-        &style.transform,
+        &style.transform_list(),
         &TransformOrigin::CENTER,
         Rect {
             x: 0.0,
@@ -668,7 +668,7 @@ pub fn faces_away(style: &ComputedStyle) -> bool {
 /// The affine projection of a box's transform, or `None` when it is projective or not
 /// paintable.
 pub fn box_matrix(style: &ComputedStyle, border_box: Rect) -> Option<Matrix> {
-    layer_matrix(&style.transform, &style.transform_origin, border_box)
+    layer_matrix(&style.transform_list(), &style.transform_origin, border_box)
 }
 
 /// Motion layers and CPU painting use the same local coordinates and pivot; only affine

@@ -64,8 +64,8 @@ pub struct MaskBorderLayer {
     pub repeat: [lode_css::BorderImageRepeat; 2],
     /// `(shape, gradient_repeat, stops)` for a gradient source.
     pub gradient: Option<(GradientShape, bool, Vec<ColorStop>)>,
-    /// The decoded image for a `url()` source.
-    pub image: Option<std::sync::Arc<lode_image::DecodedImage>>,
+    /// The decoded image for a `url()` source, and its natural size as the slices count it.
+    pub image: Option<(std::sync::Arc<lode_image::DecodedImage>, (f32, f32))>,
 }
 
 /// One mask layer, in a [`crate::DisplayItem::PushMask`] top-most first.
@@ -100,7 +100,7 @@ fn layer_coverage(
         scratch.fill(tiny_skia::Color::TRANSPARENT);
         let (iw, ih) = match (&b.gradient, &b.image) {
             (Some(_), _) => (b.rect.width, b.rect.height),
-            (None, Some(img)) => (img.width() as f32, img.height() as f32),
+            (None, Some((_, natural))) => *natural,
             (None, None) => (0.0, 0.0),
         };
         let geometry = crate::border_image::Geometry {
@@ -120,7 +120,7 @@ fn layer_coverage(
                 flat: 1.0,
             }
             .draw(scratch, ts);
-        } else if let Some(img) = &b.image {
+        } else if let Some((img, _)) = &b.image {
             crate::border_image::BorderImageImageDraw {
                 geometry,
                 image: img,

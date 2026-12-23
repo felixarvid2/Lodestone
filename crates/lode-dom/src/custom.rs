@@ -15,7 +15,7 @@ pub enum Reaction {
 #[derive(Clone, Debug, Default)]
 pub(super) struct Registry {
     names: HashSet<String>,
-    upgraded: HashSet<NodeId>,
+    upgraded: crate::NodeSet,
     pending: Vec<Reaction>,
     forms_dirty: bool,
     bytes: usize,

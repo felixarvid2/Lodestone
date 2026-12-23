@@ -21,7 +21,7 @@ use BackgroundRepeatStyle::{NoRepeat, Repeat, Round, Space};
 use BackgroundSizeDim::{Auto, Calc, Percent, Px};
 
 fn layer(s: &ComputedStyle, i: usize) -> BackgroundLayerStyle {
-    s.background_layers[i]
+    s.background_layers[i].clone()
 }
 
 fn pos(x_percent: f32, x_px: f32, y_percent: f32, y_px: f32) -> GradientPoint {
@@ -369,7 +369,7 @@ fn layer_lists_repeat_and_truncate() {
     assert_eq!(s.background_image.len(), 3);
     let has: Vec<bool> = s.background_layers.iter().map(|l| l.has_image).collect();
     assert_eq!(has, [true, false, true, false, true]);
-    let widths: Vec<_> = s.background_layers.iter().map(|l| l.size).collect();
+    let widths: Vec<_> = s.background_layers.iter().map(|l| l.size.clone()).collect();
     let sz = |w| BackgroundSize::Dims(Px(w), Auto);
     assert_eq!(widths, [sz(10.0), sz(20.0), sz(10.0), sz(20.0), sz(10.0)]);
     let reps: Vec<_> = s.background_layers.iter().map(|l| l.repeat).collect();

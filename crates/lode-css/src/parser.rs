@@ -21,8 +21,9 @@ use crate::media::{
 };
 use crate::properties::{DeclKind, Declaration, longhands_of, parse_property};
 use crate::registered::{MAX_PROPERTY_RULES, SheetProperty, parse_property_rule};
-use crate::selector::{NestParent, Selector, parse_relative_selector_list, parse_selector_list};
-use crate::supports::evaluate_supports;
+use crate::selector::{
+    Namespaces, NestParent, Selector, parse_relative_selector_list_with, parse_selector_list_with,
+};
 use crate::tokenizer::{Token, tokenize};
 
 /// Rules are dropped (with one diagnostic) once a stylesheet holds this many selectors:
@@ -247,7 +248,8 @@ pub(crate) fn parse_one_declaration(
         parse_custom_declaration(raw_name, &toks[1..], diags, out);
         return;
     }
-    let name = raw_name.to_ascii_lowercase();
+    let written = raw_name.to_ascii_lowercase();
+    let name = crate::standard_name(&written);
     let mut rest: Vec<Token> = toks[1..]
         .iter()
         .filter(|t| **t != Token::Whitespace)
@@ -265,8 +267,11 @@ pub(crate) fn parse_one_declaration(
         important = true;
         rest.truncate(rest.len() - 2);
     }
-    match crate::logical::expand(&name, &rest) {
-        None => match physical_declarations(&name, &rest, important, None) {
+    if written == "-webkit-mask-composite" {
+        crate::mask::standard_composite(&mut rest);
+    }
+    match crate::logical::expand(name, &rest) {
+        None => match physical_declarations(name, &rest, important, None) {
             Ok(decls) => out.extend(decls),
             Err(e) => diags.push(e),
         },
@@ -493,6 +498,8 @@ struct RuleParser<'a> {
     /// The next `parse_list` call is the sheet's top level (where `@import` may appear).
     at_top: bool,
     imports: Vec<ImportRule>,
+    /// The `@namespace` declarations at the top of the sheet.
+    namespaces: Namespaces,
     /// The `@layer` the list being parsed sits in.
     layer: Option<usize>,
     /// The list being parsed sits in an `@starting-style` block.
@@ -523,6 +530,8 @@ impl RuleParser<'_> {
         let top = std::mem::take(&mut self.at_top);
         // `@import` is only valid before every rule other than `@charset` (and `@import`).
         let mut imports_ok = top;
+        // `@namespace` must follow all `@import` rules and precede all other rules.
+        let mut namespaces_ok = top;
         let mut i = 0;
         while i < toks.len() {
             if !matches!(&toks[i], Token::Whitespace | Token::Cdo | Token::Cdc)
@@ -530,6 +539,14 @@ impl RuleParser<'_> {
                     if n.eq_ignore_ascii_case("import") || n.eq_ignore_ascii_case("charset"))
             {
                 imports_ok = false;
+            }
+            if !matches!(&toks[i], Token::Whitespace | Token::Cdo | Token::Cdc)
+                && !matches!(&toks[i], Token::AtKeyword(n)
+                    if n.eq_ignore_ascii_case("import")
+                        || n.eq_ignore_ascii_case("charset")
+                        || n.eq_ignore_ascii_case("namespace"))
+            {
+                namespaces_ok = false;
             }
             match &toks[i] {
                 Token::Whitespace | Token::Cdo | Token::Cdc => i += 1,
@@ -546,6 +563,9 @@ impl RuleParser<'_> {
                             .push("@import ignored: it must come before all other rules".into());
                     }
                     i = end;
+                }
+                Token::AtKeyword(name) if name.eq_ignore_ascii_case("namespace") => {
+                    i = self.parse_namespace(toks, i, namespaces_ok);
                 }
                 Token::AtKeyword(name) if name.eq_ignore_ascii_case("media") => {
                     i = self.parse_media(toks, i, depth, parent);
@@ -640,9 +660,9 @@ impl RuleParser<'_> {
                     let (end, closed) = skip_block(toks, j);
                     let body = &toks[j + 1..if closed { end - 1 } else { end }];
                     let parsed = if self.scope.is_some() {
-                        parse_relative_selector_list(&toks[i..j])
+                        parse_relative_selector_list_with(&toks[i..j], &self.namespaces)
                     } else {
-                        parse_selector_list(&toks[i..j])
+                        parse_selector_list_with(&toks[i..j], &self.namespaces)
                     };
                     match parsed {
                         Ok(selectors)
@@ -663,6 +683,49 @@ impl RuleParser<'_> {
                 }
             }
         }
+    }
+
+    /// Handles the `@namespace` at `toks[i]`; returns the index after it. The rule must be
+    /// at the top of the sheet, after `@charset` and all `@import` rules and before every
+    /// other rule (CSS Namespaces 3 §3); one out of place is ignored with a diagnostic. The
+    /// prelude is `[<ident>]? <string> | url(...)`; the URI is kept as written (not resolved
+    /// against the sheet's base URL). A redeclaration of a prefix or the default namespace
+    /// wins over the earlier one.
+    fn parse_namespace(&mut self, toks: &[Token], i: usize, allowed: bool) -> usize {
+        let mut j = i + 1;
+        while j < toks.len() && !matches!(toks[j], Token::Semicolon | Token::LBrace) {
+            j = if opens_block(&toks[j]) {
+                skip_block(toks, j).0
+            } else {
+                j + 1
+            };
+        }
+        if j >= toks.len() {
+            self.diags
+                .push("@namespace rule without `;` dropped (unexpected end of input)".into());
+            return toks.len();
+        }
+        if toks[j] == Token::LBrace {
+            let (end, _) = skip_block(toks, j);
+            self.diags
+                .push("@namespace rule with a block dropped".into());
+            return end;
+        }
+        let end = j + 1;
+        if !allowed {
+            self.diags
+                .push("@namespace ignored: it must come before all other rules".into());
+            return end;
+        }
+        match parse_namespace_prelude(&toks[i + 1..j]) {
+            Ok((prefix, uri)) => {
+                if let Err(e) = self.namespaces.declare(prefix.as_deref(), &uri) {
+                    self.diags.push(e);
+                }
+            }
+            Err(e) => self.diags.push(format!("@namespace rule dropped: {e}")),
+        }
+        end
     }
 
     /// Handles the `@scope` at `toks[i]`; returns the index after it. The prelude is
@@ -711,13 +774,14 @@ impl RuleParser<'_> {
             self.scopes_dropped += 1;
             return end;
         }
-        let (start, limit) = match parse_scope_prelude(&toks[i + 1..j], self.scope.is_some()) {
-            Ok(p) => p,
-            Err(e) => {
-                self.diags.push(format!("@scope rule dropped: {e}"));
-                return end;
-            }
-        };
+        let (start, limit) =
+            match parse_scope_prelude(&toks[i + 1..j], self.scope.is_some(), &self.namespaces) {
+                Ok(p) => p,
+                Err(e) => {
+                    self.diags.push(format!("@scope rule dropped: {e}"));
+                    return end;
+                }
+            };
         self.scopes.push(ScopeBlock {
             parent: self.scope,
             start,
@@ -900,7 +964,7 @@ impl RuleParser<'_> {
             return end;
         }
         let body = &toks[brace + 1..if closed { end - 1 } else { end }];
-        match frame.parse_list(&toks[i..brace]) {
+        match frame.parse_list(&toks[i..brace], &self.namespaces) {
             Ok((selectors, _))
                 if self.selector_count.saturating_add(selectors.len())
                     > MAX_SELECTORS_PER_SHEET =>
@@ -1332,7 +1396,7 @@ impl RuleParser<'_> {
             ));
             return end;
         }
-        match evaluate_supports(&toks[i + 1..j]) {
+        match crate::supports::evaluate_supports_with(&toks[i + 1..j], &self.namespaces) {
             Ok(true) => {
                 let body = &toks[j + 1..if closed { end - 1 } else { end }];
                 self.parse_list(body, depth + 1, parent);
@@ -1550,7 +1614,7 @@ impl RuleParser<'_> {
             } else {
                 inner.to_vec()
             };
-            match evaluate_supports(&cond) {
+            match crate::supports::evaluate_supports_with(&cond, &self.namespaces) {
                 Ok(true) => {}
                 Ok(false) => {
                     self.diags
@@ -1667,10 +1731,13 @@ impl RuleParser<'_> {
 /// absolute URLs and the cascade needs no per-sheet base. Both token forms are handled: the
 /// unquoted `url(a.png)` token and `url(` followed by a string. Bare string candidates of
 /// `image-set()` are resolved too (one linear scan with a stack of open blocks). An empty URL
-/// (kept invalid by the property parsers) or one that does not resolve is left as written.
+/// (kept invalid by the property parsers), a fragment, or one that does not resolve is left as
+/// written.
 pub(crate) fn absolutize_urls(toks: &mut [Token], base: &url::Url) {
     fn abs(base: &url::Url, u: &str) -> Option<String> {
-        if u.is_empty() {
+        // A URL that is only a fragment is a place in the document, whatever the base (CSS Values
+        // 4 §4.5.1.1).
+        if u.is_empty() || u.starts_with('#') {
             return None;
         }
         // `Url::join` fails a `debug_assert!` in url 2.5.9 for a `file:` base whose last
@@ -1770,6 +1837,13 @@ pub(crate) fn absolutize_urls(toks: &mut [Token], base: &url::Url) {
     }
     let mut i = 0;
     while i < toks.len() {
+        // A namespace URI is a name, not a URL to resolve.
+        if let Token::AtKeyword(name) = &toks[i]
+            && name.eq_ignore_ascii_case("namespace")
+        {
+            i = skip_at_rule(toks, i);
+            continue;
+        }
         match &toks[i] {
             Token::Url(u) => {
                 if let Some(a) = abs(base, u) {
@@ -1831,6 +1905,7 @@ pub(crate) fn parse_rules(
         properties_dropped: 0,
         at_top: true,
         imports: Vec::new(),
+        namespaces: Namespaces::default(),
         layer: None,
         starting: false,
         selector_count: 0,
@@ -1965,6 +2040,7 @@ pub(crate) fn parse_rules(
 fn parse_scope_prelude(
     prelude: &[Token],
     nested: bool,
+    ns: &Namespaces,
 ) -> Result<(Option<Vec<Selector>>, Vec<Selector>), String> {
     let toks = trim_whitespace(prelude);
     if toks.is_empty() {
@@ -1978,11 +2054,16 @@ fn parse_scope_prelude(
         }
         Ok((&toks[1..end - 1], trim_whitespace(&toks[end..])))
     }
-    fn selectors(inner: &[Token], relative: bool, what: &str) -> Result<Vec<Selector>, String> {
+    fn selectors(
+        inner: &[Token],
+        relative: bool,
+        what: &str,
+        ns: &Namespaces,
+    ) -> Result<Vec<Selector>, String> {
         let list = if relative {
-            parse_relative_selector_list(inner)
+            parse_relative_selector_list_with(inner, ns)
         } else {
-            parse_selector_list(inner)
+            parse_selector_list_with(inner, ns)
         }
         .map_err(|e| format!("invalid {what} ({e})"))?;
         if list.iter().any(|s| s.pseudo_element.is_some()) {
@@ -1994,7 +2075,7 @@ fn parse_scope_prelude(
     let mut start = None;
     if rest.first() == Some(&Token::LParen) {
         let (inner, after) = group(rest)?;
-        start = Some(selectors(inner, nested, "<scope-start>")?);
+        start = Some(selectors(inner, nested, "<scope-start>", ns)?);
         rest = after;
     }
     let mut limit = Vec::new();
@@ -2015,9 +2096,44 @@ fn parse_scope_prelude(
         if !after.is_empty() {
             return Err("unexpected tokens after `<scope-end>`".into());
         }
-        limit = selectors(inner, true, "<scope-end>")?;
+        limit = selectors(inner, true, "<scope-end>", ns)?;
     }
     Ok((start, limit))
+}
+
+/// Parses an `@namespace` prelude: `<namespace-prefix>? <url>`, where `<url>` is a string,
+/// an unquoted `url(...)` token or `url(<string>)`. Returns the prefix (`None` for the
+/// default namespace) and the namespace URI as written.
+fn parse_namespace_prelude(prelude: &[Token]) -> Result<(Option<String>, String), String> {
+    let t = trim_whitespace(prelude);
+    if t.is_empty() {
+        return Err("expected a URL".into());
+    }
+    match &t[0] {
+        Token::Ident(prefix) => {
+            let rest = trim_whitespace(&t[1..]);
+            Ok((Some(prefix.clone()), parse_namespace_url(rest)?))
+        }
+        _ => Ok((None, parse_namespace_url(t)?)),
+    }
+}
+
+/// Parses the `<url>` of an `@namespace` rule.
+fn parse_namespace_url(toks: &[Token]) -> Result<String, String> {
+    let t = trim_whitespace(toks);
+    match t {
+        [Token::String(u) | Token::Url(u)] => Ok(u.clone()),
+        [Token::Function(f), rest @ ..] if f.eq_ignore_ascii_case("url") => {
+            let Some((&Token::RParen, inner)) = rest.split_last() else {
+                return Err("unclosed `url(`".into());
+            };
+            match trim_whitespace(inner) {
+                [Token::String(u)] => Ok(u.clone()),
+                _ => Err("expected one string in `url()`".into()),
+            }
+        }
+        _ => Err("expected a URL or a string".into()),
+    }
 }
 
 /// Parses the comma-separated `<layer-name>` list of an `@layer` prelude (possibly empty).

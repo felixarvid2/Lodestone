@@ -37,6 +37,14 @@ pub enum ConsoleLevel {
 /// The host's receiver of console messages.
 type Sink = Rc<dyn Fn(ConsoleLevel, String)>;
 
+/// Hands the host a message that is not from this context's own `console`: a worker's.
+pub(crate) fn relay(ctx: &Context, level: ConsoleLevel, text: String) {
+    if let Some(console) = ctx.get_data::<Console>() {
+        let sink = console.sink.clone();
+        sink(level, text)
+    }
+}
+
 struct Console {
     sink: Sink,
     groups: Cell<usize>,

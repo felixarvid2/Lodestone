@@ -248,6 +248,10 @@ fn site(path: &str) -> Option<(&'static str, String)> {
              let keys='';addEventListener('keydown',e=>{keys+=e.isTrusted?e.key+' ':'';
              document.getElementById('log').textContent=keys})</script>",
         ),
+        "/need" => page(
+            "Need",
+            "<form action=/done><label>Mail <input name=m required></label><button>Send</button>",
+        ),
         "/done" => page("Done", &format!("<p>Got {}</p>", path.replace('&', " "))),
         "/long" => page(
             "Long",
@@ -355,6 +359,47 @@ fn an_agent_scrolls_finds_zooms_and_copies() {
     a.call("press_key", json!({"key": "Control+V"}));
     assert!(a.read().1.contains("= \"Welcome"));
     a.finish();
+}
+
+#[test]
+fn an_agent_sees_what_is_missing_in_a_form() {
+    let origin = serve(site);
+    let mut a = Agent::start(&["--allow-network", "--enable-javascript"]);
+    a.call("open_url", json!({"url": format!("{origin}/need")}));
+    let send = a.control("Send");
+    a.call("click", json!({"control": send}));
+    let (text, controls) = a.read();
+    assert!(text.contains("[message at the field] "), "{text}");
+    assert!(controls.contains("(focused, required"), "{controls}");
+    // It goes when the person answers.
+    let mail = a.control("textbox \"Mail\"");
+    a.call("type", json!({"control": mail, "text": "x"}));
+    assert!(!a.read().0.contains("[message"));
+    a.call("click", json!({"control": send}));
+    assert!(a.read().0.contains("Got"));
+    a.finish();
+}
+
+#[test]
+fn an_agent_clicks_a_control_that_moves_when_it_scrolls_to_it() {
+    let origin = serve(|path| {
+        (path == "/" || path == "/there").then(|| {
+            let page = "<!doctype html><style>body{margin:0}*{overflow-anchor:none}#top{position:sticky;top:0;height:120px;\
+                background:#eee}.small{height:20px!important}a{display:block;height:24px}</style>\
+                <div id=top>Top</div><div style='height:1200px'>Text</div><a href='/wrong'>Before</a>\
+                <a href='/there'>Target</a><a href='/wrong'>After</a><div style='height:900px'></div>\
+                <script>addEventListener('scroll',()=>\
+                document.getElementById('top').className='small')</script>";
+            ("text/html", if path == "/" { page.into() } else { "<title>There</title>".into() })
+        })
+    });
+    let mut agent = Agent::start(&["--allow-network", "--enable-javascript", &origin]);
+    let parts = agent.call("read_page", json!({"whole": true}));
+    let line = parts[2].lines().find(|l| l.contains("Target")).unwrap();
+    let n: u64 = line[1..line.find(']').unwrap()].parse().unwrap();
+    let facts = agent.call("click", json!({"control": n}));
+    assert!(facts[0].contains("/there"), "{facts:?}");
+    agent.finish();
 }
 
 #[test]

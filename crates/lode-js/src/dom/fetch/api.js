@@ -439,7 +439,7 @@
         if(stream&&(keepalive||supplied&&duplex!=="half"||locked(stream)||streamApi().disturbed(stream)))throw new Type("Invalid request stream");
         const body=stream?new AB(0):item==null?previous?.body??null:upload(item,h);
         const options={__proto__:null,method:init.method,mode:init.mode,credentials:init.credentials,
-            signal:init.signal,headers:get(headerData,h).list,body};
+            referrerPolicy:init.referrerPolicy,signal:init.signal,headers:get(headerData,h).list,body};
         const raw=new RawRequest(previous ? previous.raw : input,options);
         // Option getters and conversions can consume or lock the source.
         if(inherit&&(get(requests,input)!==previous||unavailable(previous)))throw new Type("Body already used");
@@ -476,7 +476,7 @@
         get redirect(){required(requests,this);return "follow"}
         get destination(){required(requests,this);return ""}
         get referrer(){required(requests,this);return "about:client"}
-        get referrerPolicy(){required(requests,this);return ""}
+        get referrerPolicy(){return required(requests,this).raw.referrerPolicy}
         get integrity(){required(requests,this);return ""}
         get keepalive(){return required(requests,this).keepalive}
         get duplex(){required(requests,this);return "half"}

@@ -1,7 +1,7 @@
 //! Shared policy, applied independently by the broker and network service.
 use lode_ipc::{Kind, MAX_URL, Message, Method};
 use lode_net::websocket::request_url;
-use lode_net::{Destination, Initiator, Url, Verdict, policy::check_request};
+use lode_net::{AddressSpace, Destination, Initiator, Url, Verdict, policy::check_request};
 use std::time::Duration;
 
 /// For one request to the page's own origin, with its body.
@@ -16,6 +16,14 @@ pub(super) fn can_navigate(from: &Url, target: &Url) -> bool {
             check_request(target, Destination::Document, Initiator::Document(from)),
             Verdict::Allow
         )
+}
+
+/// What a redirect or a frame of `page` reaches. Neither needs a click, so a public page must not
+/// send the tab to a router or a service on this machine, or frame one. `within` is the same of
+/// the pages that led to it.
+pub(super) fn reach(page: &Url, within: Option<AddressSpace>) -> AddressSpace {
+    let own = AddressSpace::of_page(page);
+    within.map_or(own, |w| w.min(own))
 }
 
 pub(super) fn can_frame(owner: &Url, target: &Url) -> bool {
@@ -181,6 +189,19 @@ pub(super) fn header(name: &str, value: &str) -> bool {
         .contains(&name.as_str())
 }
 
+/// Whether `referrer` is what a document of the origin of `root` may send as the `Referer` of a
+/// request of `kind`: an address there, without credentials and fragment. Navigations have none.
+fn sent_from(root: &Url, kind: Kind, referrer: &str) -> bool {
+    !matches!(kind, Kind::Document | Kind::Frame)
+        && Url::parse(referrer).is_ok_and(|r| {
+            r.as_str() == referrer
+                && r.origin() == root.origin()
+                && r.username().is_empty()
+                && r.password().is_none()
+                && r.fragment().is_none()
+        })
+}
+
 /// A request that may go to the origin of `root`: its URL. Only documents, frames and script
 /// requests have another method than GET.
 pub(super) fn request(root: &Url, message: &Message) -> Option<Url> {
@@ -190,6 +211,7 @@ pub(super) fn request(root: &Url, message: &Message) -> Option<Url> {
         method,
         headers,
         content_type,
+        referrer,
         ..
     } = message
     else {
@@ -201,6 +223,7 @@ pub(super) fn request(root: &Url, message: &Message) -> Option<Url> {
         _ => *method == Method::Get,
     };
     (method
+        && referrer.as_ref().is_none_or(|r| sent_from(root, *kind, r))
         && headers.iter().all(|(n, v)| header(n, v))
         && content_type
             .as_ref()
@@ -239,6 +262,7 @@ mod tests {
                     method,
                     headers: vec![],
                     content_type: content_type.map(str::to_owned),
+                    referrer: None,
                     credentials: true,
                     cookie: None,
                 },
@@ -257,6 +281,28 @@ mod tests {
             Method::Post,
             None
         ));
+    }
+    #[test]
+    fn a_referrer_is_an_address_of_the_own_origin() {
+        let root = Url::parse("https://a.example/x").unwrap();
+        for (referrer, ok) in [
+            ("https://a.example/", true),
+            ("https://a.example/shop?q=1", true),
+            ("https://a.example/#part", false),
+            ("https://me:pw@a.example/", false),
+            ("https://me@a.example/", false),
+            ("http://a.example/", false),
+            ("https://a.example:8443/", false),
+            ("https://b.example/", false),
+            ("https://a.example/\r\nCookie: a=b", false),
+            ("about:blank", false),
+            ("", false),
+        ] {
+            let sent = |kind| sent_from(&root, kind, referrer);
+            assert_eq!(sent(Kind::Style), ok, "{referrer}");
+            assert_eq!(sent(Kind::Connect), ok, "{referrer}");
+            assert!(!sent(Kind::Document) && !sent(Kind::Frame), "{referrer}");
+        }
     }
     #[test]
     fn sockets_have_the_policy_of_requests() {

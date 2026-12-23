@@ -519,9 +519,16 @@ impl ComputedStyle {
     pub fn animated_layer(&self) -> bool {
         self.animation.as_ref().is_some_and(|a| {
             a.effects.iter().any(|e| {
-                e.tracks
-                    .iter()
-                    .any(|t| matches!(t.prop, Prop::Transform | Prop::Opacity))
+                e.tracks.iter().any(|t| {
+                    matches!(
+                        t.prop,
+                        Prop::Opacity
+                            | Prop::Transform
+                            | Prop::Translate
+                            | Prop::Rotate
+                            | Prop::Scale
+                    )
+                })
             })
         })
     }
@@ -552,6 +559,9 @@ impl Transitions {
             return None;
         }
         let style = styles.get(node)?;
+        if style.individual_transforms.is_some() {
+            return None;
+        }
         Some(LayerMotion {
             node,
             animations: stack.cloned().unwrap_or_default(),
