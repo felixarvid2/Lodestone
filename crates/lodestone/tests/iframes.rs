@@ -1701,7 +1701,7 @@ fn sandbox_is_parsed_and_changes_nothing() {
 }
 
 #[test]
-fn display_none_and_removed_frames_have_no_document() {
+fn display_none_and_removed_frames_paint_nothing() {
     let html = html_doc(
         "<iframe id=x style='display:none' src='https://a.test/never'></iframe>\
          <iframe id=y style='border:0;width:20px;height:20px;display:block' \

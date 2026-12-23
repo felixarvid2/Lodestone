@@ -1725,8 +1725,10 @@ already name.
 Caps (a frame over a cap stays empty; no request is made for it):
 
 - At most 8 levels of nesting (`frames::MAX_FRAME_DEPTH`; the page's frames are level 1).
-- At most 64 `<iframe>` boxes per page (`frames::MAX_FRAMES_PER_PAGE`), nested ones included,
-  counted in tree order across the whole page.
+- At most 64 `<iframe>` elements per page (`frames::MAX_FRAMES_PER_PAGE`), nested ones included,
+  counted in tree order across the whole page, in each document those with a box first. One
+  without a box (`display: none`) loads and runs scripts under every rule here, but takes no
+  focus. With `--remote-frames` one of another site gets no process before it has a box.
 - A frame whose URL (after redirects, fragment removed) equals the URL of an ancestor, the page
   included, stays empty: a page cannot frame itself, and mutual recursion ends at the first repeat.
   `srcdoc` and `about:blank` frames are finite text and are bounded by the two caps above.

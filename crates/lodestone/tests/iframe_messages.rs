@@ -760,3 +760,85 @@ fn every_form_keeps_its_own_planned_submission() {
         assert_eq!(log, ["?q=2", "?q=3"]);
     });
 }
+
+/// An iframe without a box has a document in a viewport of 0 x 0. One with `loading=lazy` waits
+/// for its box, and the contents of a `<template>` are no part of the page.
+#[test]
+fn frames_without_a_box_load_and_run_scripts() {
+    big_stack(|| {
+        let mock = page(
+            r#"<script>
+                onmessage = e => console.log(e.data);
+                function add(name, parent) {
+                    const f = document.createElement('iframe');
+                    f.style.display = 'none';
+                    f.onload = () => console.log('load ' + name);
+                    f.src = 'frame?' + name;
+                    parent.append(f);
+                }
+                addEventListener('load', () => setTimeout(() => add('late', document.body), 20));
+            </script>
+            <body><iframe src="frame?none" style="display:none"></iframe>
+            <div hidden><iframe src="frame?inside" onload="console.log('load inside')"></iframe></div>
+            <iframe src="frame?shown" width=200 height=100></iframe>
+            <iframe src="frame?lazy" loading=LAZY style="display:none"></iframe>
+            <template><iframe src="frame?template"></iframe></template>
+            <div id=host hidden></div>
+            <script>add('shadow', host.attachShadow({mode: 'open'}));</script>"#,
+        );
+        let frame = "<script>parent.postMessage(location.search + ' ' + innerWidth, '*')</script>";
+        for name in [
+            "none", "inside", "shown", "late", "shadow", "lazy", "template",
+        ] {
+            let url = format!("https://a.test/frame?{name}");
+            mock.respond(&url, 200, &[HTML], frame.as_bytes());
+        }
+        let mut v = view(mock);
+        let events = run_until(&mut v, 8);
+        assert_eq!(errors(&events), Vec::<&str>::new());
+        assert_eq!(
+            sorted(console(&events)),
+            [
+                "?inside 0",
+                "?late 0",
+                "?none 0",
+                "?shadow 0",
+                "?shown 200",
+                "load inside",
+                "load late",
+                "load shadow"
+            ]
+        );
+    });
+}
+
+/// Hiding an iframe and showing it again changes the size of its viewport, not its document.
+#[test]
+fn a_frame_keeps_its_document_while_it_is_hidden() {
+    big_stack(|| {
+        let frame = srcdoc(
+            "<script>let asked = 0; onmessage = () => \
+             parent.postMessage(++asked + ' ' + innerWidth, '*')</script>",
+        );
+        let (_v, events) = run(
+            &format!(
+                r#"<iframe id=f width=120 srcdoc="{frame}"></iframe>
+                <script>
+                const f = document.getElementById('f');
+                const ask = () => f.contentWindow.postMessage('', '*');
+                let loads = 0;
+                f.onload = () => {{ console.log('loads', ++loads); ask(); }};
+                onmessage = e => {{
+                    console.log(e.data);
+                    if (e.data[0] === '3') return;
+                    f.style.display = e.data[0] === '1' ? 'none' : '';
+                    setTimeout(ask, 30);
+                }};
+                </script>"#
+            ),
+            4,
+        );
+        assert_eq!(errors(&events), Vec::<&str>::new());
+        assert_eq!(console(&events), ["loads 1", "1 120", "2 0", "3 120"]);
+    });
+}

@@ -1888,10 +1888,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     in a frame document, even with `EngineConfig::scripting`), `allow`, frame history, forms
     (submission and keys), `<area>` and downloads from a frame's link, a fragment on a
     navigated frame's URL (dropped), `loading`, `frame-ancestors` for `data:`, `file:` and
-    `srcdoc` frames (they have no response headers), a `display: none` iframe (no box, no
-    load), a frame's own `<link>` sheets on the worker pool (they load on the embedder
-    thread), and the frame's image counts in `View::image_stats` / `font_stats` (those report
-    the page).
+    `srcdoc` frames (they have no response headers), a frame's own `<link>` sheets on the
+    worker pool (they load on the embedder thread), and the frame's image counts in
+    `View::image_stats` / `font_stats` (those report the page). An iframe without a box
+    (`display: none`) has a document in a viewport of 0 x 0 and keeps it while the page hides
+    and shows it; with `loading=lazy` it waits for its box.
 
 ### Paint
 
