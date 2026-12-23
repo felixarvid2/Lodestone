@@ -881,7 +881,10 @@ the next; a frame is cut off after the same 16 ms budget), then the rendering up
 timer's DOM change is painted by the same pump. `next_wakeup` carries the next timer and the next
 frame. `View::render` never runs script and `View::stop` does not stop timers. Navigation drops
 the loop with the page. `queueMicrotask` enqueues a promise job; `performance.now()` is the clock
-rounded down to 100 microseconds. `performance.mark` and `measure` use that clock, support
+rounded down to 100 microseconds. During a task it moves with the real time, in whole
+milliseconds: schedulers such as React's stop after 5 ms by it. Timers are due against the time of
+the pump. A page whose scripts read the time during the parse has its zero there and not at the
+first pump. `performance.mark` and `measure` use that clock, support
 named marks and numeric options, and expose snapshots via `getEntries`, `getEntriesByName`
 and `getEntriesByType`. Clear entries with `clearMarks` and `clearMeasures`.
 `crypto.getRandomValues` fills integer typed arrays via the OS. `crypto.randomUUID` creates
@@ -971,7 +974,7 @@ properties and content attributes (`pointerdown`, `pointerup`, `pointermove`, `d
 order; an attribute compiles on first dispatch or read as `function (event) { ... }` and
 `return false` cancels. Caps and the CSP rule are in SECURITY_MODEL.md. Known limits: a listener
 that captures the detached node it is registered on keeps both until the context is dropped;
-`timeStamp` counts from the context's creation, not from the page's time origin.
+`timeStamp` is on the clock of `performance.now()`.
 
 `lodestone` turns input into events (see `crates/lodestone/src/dom_events.rs` for the table):
 `pointerdown`, `pointerup`, `pointermove`, `mousedown`, `mouseup`, `click`, `dblclick`, `mousemove`,

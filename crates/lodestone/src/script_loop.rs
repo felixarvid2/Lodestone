@@ -104,6 +104,13 @@ enum Outcome {
     Rejection(String),
 }
 
+/// The wall clock, for `performance.timeOrigin`: when the clock of the page's loop starts.
+pub(crate) fn wall_clock_ms() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+}
+
 impl ScriptHost {
     /// Runs the due tasks and, if it is time, one animation frame of this page (see the module
     /// documentation) with `doc` leased to the context. Does nothing for a page whose scripting
@@ -124,13 +131,12 @@ impl ScriptHost {
             return tick;
         }
         let origin = *self.timing.origin.get_or_insert_with(|| {
-            // The wall clock is read here and nowhere else: `performance.timeOrigin`.
-            let unix_ms = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0.0, |d| d.as_secs_f64() * 1000.0);
-            el.set_time_origin(unix_ms);
-            el.js_mut().set_timeline_origin(now);
-            now
+            let zero = el.start_clock(now);
+            if zero == now {
+                el.set_time_origin(wall_clock_ms());
+            }
+            el.js_mut().set_timeline_origin(zero);
+            zero
         });
         let micros = now.saturating_duration_since(origin).as_micros();
         el.set_time_micros(u64::try_from(micros).unwrap_or(u64::MAX));

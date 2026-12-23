@@ -1338,6 +1338,8 @@ impl ScriptHost {
                 ..Limits::default()
             };
             let mut el = EventLoop::new(limits, LoopLimits::default());
+            el.follow_time_early();
+            el.set_time_origin(crate::script_loop::wall_clock_ms());
             el.js_mut().set_font_registry(self.fonts.clone());
             el.js_mut().set_user_agent(lode_net::DEFAULT_USER_AGENT);
             el.configure_view(self.hidden, self.max_touch);

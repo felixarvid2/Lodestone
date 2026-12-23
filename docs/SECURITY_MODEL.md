@@ -3009,11 +3009,12 @@ receives bytes only after the read completes and the abort state is checked agai
   caps above.
 - Unhandled rejections: at most 128 promises are tracked between two task ends and 128 messages
   wait for the host; more are dropped (a script can reject without bound).
-- `performance.now()` and `performance.timeOrigin` are **coarsened to 100 microseconds**
-  (`PERFORMANCE_RESOLUTION_US`) and the clock they read is the embedder's `pump` clock, not a
-  high-resolution timer, so script cannot time other origins' loads or CPU side channels to the
-  microsecond. `Date.now()` is the engine's own (millisecond, wall clock). A finer clock must not be added
-  without revisiting this.
+- `performance.now()`, `Event.timeStamp` and `performance.timeOrigin` are **coarsened to 100
+  microseconds** (`PERFORMANCE_RESOLUTION_US`) and the clock they read is the embedder's `pump`
+  clock, not a high-resolution timer, so script cannot time other origins' loads or CPU side
+  channels to the microsecond. During a task that clock moves in whole milliseconds
+  (`EventLoop::follow_time`): that is the resolution of `Date.now()`, which is the engine's own
+  (wall clock). A finer clock must not be added without revisiting this.
 - Every task (script or timer callback) runs under the gate's `Limits`, including the deadline;
   a task that exceeds it, or a microtask overflow, poisons the context and the loop stops.
   Timer callbacks are entered through a bytecode trampoline so that the deadline reaches them.
