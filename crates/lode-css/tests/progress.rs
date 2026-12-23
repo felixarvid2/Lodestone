@@ -101,3 +101,26 @@ fn progress_rejects_invalid_types_and_arguments() {
         LengthPercentageAuto::Auto
     );
 }
+
+#[test]
+fn progress_in_compatible_dimensions() {
+    for args in [
+        "90deg,0turn,200grad",
+        "calc(0.5turn - 90deg),0deg,180deg",
+        "500ms,0s,1s",
+        "1kHz,0Hz,2kHz",
+        "96dpi,0x,2dppx",
+    ] {
+        assert_eq!(
+            width(&format!("calc(progress({args}) * 100px)")),
+            px(50.),
+            "{args}"
+        );
+    }
+    for args in ["90deg,0turn,1s", "500ms,0s,1px", "1khz,0hz,2dppx"] {
+        assert_eq!(
+            width(&format!("calc(progress({args}) * 100px)")),
+            LengthPercentageAuto::Auto
+        );
+    }
+}

@@ -448,9 +448,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   min/max sizes, margin, padding, border widths, font-size, line-height and border-radius.
   **Implemented**. Caps: nesting 16, 64 operands; division by zero is invalid. Not supported:
   calc in some non-length properties.
-- `progress()` (CSS Values 5): **Implemented** (partial). `progress(<value>, <start>, <end>)` in
+- `progress()` (CSS Values 5): **Implemented**. `progress(<value>, <start>, <end>)` in
   `calc()` and the other math contexts returns a number clamped to 0..1; a zero range returns 0
-  and NaN returns 0. Number arguments are folded at parse time. Length and percentage arguments
+  and NaN returns 0. Numbers, angles and compatible time, frequency and resolution literals fold at parse time. Length and percentage arguments
   fold when the three linear combinations are collinear in unit space (same unit, compatible sums,
   or a scalar multiple such as `2em, 1em, 3em` or `50%, 0px, 100%`); mixed number/dimension
   arguments, wrong argument counts, non-plain expressions (bounded `min()`/`max()`/`clamp()` or
@@ -538,7 +538,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (Tarjan; every property in a cycle is guaranteed-invalid), invalid at computed-value time,
   `initial`, `inherit`, `unset`, and `var()` inside calc and shorthands. In custom properties `revert`
   and `revert-layer` act as `unset`. The security caps are listed in [SECURITY_MODEL.md](SECURITY_MODEL.md).
-- `if()` (CSS Values 5): **Implemented** (partial). `if(<condition>: <value>; ...; else: <value>)`
+- `if()` (CSS Values 5): **Implemented**. `if(<condition>: <value>; ...; else: <value>)`
   is a substitution function like `var()`, parsed into branches (`MAX_IF_BRANCHES` 64, shared
   32-level nesting with the other substitution functions) and chosen at computed-value time. A
   condition is `else`, or a boolean expression (`not`, `and`, `or`, parentheses) of `style()`,
@@ -554,9 +554,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   works in custom properties, `var()` fallbacks, `calc()` and `@supports`. Malformed conditions,
   empty branches, unsupported tests and non-custom-property `style()` features make the
   declaration invalid at parse time. Not supported: `if()` in `content`, in `@property`
-  `initial-value`, and in `@media`/`@container` conditions; `style()` range queries and regular
+  `initial-value`, and in `@media`/`@container` conditions; `style()` queries on regular
   properties; general-enclosed tests (invalid instead of false); media/print media other than
-  the screen view.
+  the screen view. Style ranges compare one numeric custom property with one or two
+  bounds of a compatible type, including in container queries. Relative units must match.
 - `sibling-index()` and `sibling-count()`: **Implemented** (CSS Values 5). The zero-argument
   functions are substituted at computed-value time with the element's 1-based index among its
   element siblings and their count, as integer tokens, so they work in `calc()` and anywhere a
@@ -598,8 +599,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   parser accepts the property and value; custom properties and `var()` values count), `not`, `and`,
   `or`, parentheses and `selector()` (one complex selector accepted by the selector parser).
   Values the parser accepts but the engine does not implement are false (none at the moment; table in `properties.rs`, remove an entry when implementing it); `overflow: auto | scroll` stay true. Unknown functions and other `<general-enclosed>` blocks are false; mixing `and` and `or` without
-  parentheses drops the rule. Evaluated once at parse time; nests with `@media`. Not supported:
-  `font-tech()`, `font-format()` (false), `@import supports()`.
+  parentheses drops the rule. Evaluated once at parse time; nests with `@media`.
+  `font-tech()` and `font-format()` share the font loader's checks for OpenType features,
+  variations, COLR v0, palettes and supported formats.
+- Typed attribute syntax accepts space and comma lists, URL-free images, transform functions
+  and transform lists. Substituted values still carry URL taint.
+- `@page` parsing stores selectors, size, margins, rotation, bleed, marks and margin boxes.
+  Limits per sheet are 256 rules, with 256 selectors and 64 boxes per rule. These descriptors
+  have no effect on screen styles. There is no print renderer.
 - `@layer`: **Implemented**. Named, anonymous (unique each time) and nested layers, dotted names,
   layer statements, in `@media` / `@supports` / other layers. Order per Cascade 5: unlayered beats
   layers, later layers beat earlier ones, a layer's own rules beat its sublayers, `!important`
@@ -663,7 +670,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   items, table cells and out-of-flow boxes take only the width; vertical writing modes do not
   exist (inline size is the width). Skipped `content-visibility: auto` boxes keep their normal
   layout (they are only left out of painting), so the property does not apply to them.
-- `@container` size queries and `container-type`, `container-name`, `container`: **Partial**
+- `@container` size queries and `container-type`, `container-name`, `container`: **Implemented for size queries**
   (CSS Containment 3 §2, §3, §5). `container-type: normal | inline-size | size`,
   `container-name: none | <custom-ident>+` (at most 16 names) and the `container` shorthand
   (`<name>+ [/ <type>]`). `@container [<name>] <condition> { rules }` with the `@media` condition
@@ -1166,10 +1173,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   on the summary or a non-interactive descendant (not links, controls, `label`, ...) flips `open`
   through the DOM mutation API (restyle and relayout by the dirty tracking, `FrameInvalidated`); the
   first summary is focusable (Tab like a link) and Enter / Space toggle it. `name` groups are exclusive:
-  opening one closes the others, and at load only the first open one of a group stays open. Not done:
-  the `toggle` event, `::details-content`, `hidden=until-found` and find-in-page, animations; the default
-  summary is not focusable (no keyboard toggle); an `open` set through `View::mutate` does not close the
-  others of its group.
+  opening one closes the others, and at load only the first open one of a group stays open.
+  Later changes to open and name enforce exclusivity and coalesce toggle events. The host of a
+  generated summary handles Tab, Enter and Space. Find and fragment navigation can reveal hidden
+  matches. Remaining deviations include `::details-content` and disclosure animations.
 - List markers for `display: list-item`: **Implemented**. `list-style-type` none, any counter
   style (see "CSS Counter Styles 3" below: every predefined style of §6 and `@counter-style`
   rules) or a string; the `list-style` shorthand; `ol start`, `li value`, `ol reversed`. `list-style-position: outside` draws
@@ -1586,7 +1593,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `position: static` (Flexbox §4.3, Grid §9.5); `z-index: auto` items paint in flow like inline-blocks, and
   `position: absolute | fixed` children are not items. Hit testing follows the same display list. Layout containment, transforms,
   filters and qualifying `will-change` hints also start stacking contexts.
-- Tables (CSS 2.1 §17): **Partial**. `display: table | inline-table | table-row-group |
+- Tables (CSS 2.1 §17): **Implemented with the limits below**. `display: table | inline-table | table-row-group |
   table-header-group | table-footer-group | table-row | table-column-group | table-column |
   table-cell | table-caption`; the UA style sheet styles `table`, `caption`, `thead`, `tbody`,
   `tfoot`, `tr`, `td`, `th` (bold, centred), `col` and `colgroup`, and gives rows and row groups
@@ -2613,8 +2620,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - CPU rasterization with tiny-skia to RGBA. **Implemented**. Frame size is clamped to 1..=16384 px
   per side.
 - PNG encode and decode, image diff for reftests. **Implemented**
-- GPU rendering with wgpu: **Partial** (steps 1 to 3 of the compositor, `lode-gpu`): CPU-rastered
-  tiles composited on the GPU, scrolling without painting, fixed layers, a main-thread fallback
+- GPU rendering with wgpu: **Implemented**. The compositor rasterizes device-aligned solid
+  rectangles with rectangular clips on the GPU and uses tiny-skia for other tiles. It supports
+  scrolling without painting, fixed layers and a main-thread fallback
   for scroll-dependent pages; see [design/GPU_COMPOSITOR.md](design/GPU_COMPOSITOR.md).
   Eligible transform, opacity and colour filter layers animate over cached tiles.
   `lode-shell --window --gpu` presents through it (a wgpu surface, no readback) on a compositor
@@ -2765,8 +2773,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   history and scroll stay, there is no `LoadFailed`, and the body is not read (a link is fetched for its
   headers only). Name: `filename*` (UTF-8 only), `filename`, the `download` attribute, the URL's last path
   segment, `"download"`, sanitised (200 bytes, no separators, controls, bidi controls or leading dots, Windows
-  device names prefixed). The engine never writes files. Not done: saving, progress, `<area download>` (no image
-  maps); `data:` downloads get no `NavigationStarted`.
+  device names prefixed). The engine never writes files. The embedder handles saving and progress.
+  Mapped image areas use the link policy, and accepted data downloads emit `NavigationStarted`.
+  Local map hit testing admits 16,384 nodes per lookup stage, 1,024 bytes per name, 65,536
+  bytes per map for shape and coordinates and 2,048 numbers per area.
   Text selection and copy: **Implemented** (partial, `crates/lodestone/src/selection.rs`). Primary press and
   drag select text, a double click a word, a triple click a block; Ctrl or Meta + A selects all and + C queues
   `ViewEvent::CopyRequested` (no clipboard access); `View::selected_text()` (blocks and `<br>` are `\n`, soft
@@ -2835,7 +2845,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `View::mutate`, debug counters: **Implemented** (step 2 of the invalidation design). Since
   step 6 a flush restyles incrementally (`lode_css::restyle`, change kinds, see
   [design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md)) and a change that
-  only alters a block's `background-color` skips layout. Sheet changes, `@scope`, container queries, `::first-line` rules, unanchored
+  only alters a block's `background-color` skips layout. Simple explicit `@scope` boundaries invalidate the affected subtree.
+  Nested roots and limits count up to eight checks per selector toward a 32-check
+  budget per tree entry. Complex, implicit-owner and over-budget scopes, unsupported
+  sheet or container changes, `::first-line` rules, unanchored
   `:has()` and viewport changes restyle everything. Parent-relative layout coordinates are **Implemented**
   (step 5: the layout tree stores every position relative to the content-box origin of the box that
   holds it; layout still computes in document coordinates and converts at the end). Incremental
@@ -2957,7 +2970,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   13 x 13, a button or `input type=submit | reset | button` its label (`value`, else "Submit" /
   "Reset"), a select the selected option's label plus the arrow room. Content: the value (a password as
   U+2022 bullets, `number` only when it parses, line breaks removed), else the `placeholder` styled by
-  `::placeholder` (default grey #757575; color, font properties and opacity apply), one line clipped
+  `::placeholder` (default grey #757575, first-line properties and opacity apply), one line clipped
   to the content box; a textarea shows its text, wrapped; an empty
   control keeps one line (a no-break space). Checkbox and radio are replaced boxes
   (`ReplacedContent::control`) painted with a check or dot from rounded rects and discs, accent blue

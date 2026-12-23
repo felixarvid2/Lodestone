@@ -9,11 +9,10 @@
 //! - a document response with `Content-Disposition: attachment` (`text/html` included); the
 //!   body is not read;
 //! - a document response whose type the engine cannot render (the old `NotRenderable` case);
-//! - an `<a download>` link, activated by click or Enter, whose URL is same-origin with the
+//! - an `<a download>` or image map `<area download>` link, activated by click or Enter, whose URL is same-origin with the
 //!   document (the response is then fetched for its headers only and always becomes a download,
 //!   whatever its type) or a `data:` URL (no fetch). A cross-origin link with `download` is a
-//!   normal navigation, as the HTML Standard allows. `<area download>` is not supported because
-//!   the engine has no image maps.
+//!   normal navigation, as the HTML Standard allows.
 //!
 //! `Content-Disposition: inline` (with or without a filename) is treated as no header.
 //!

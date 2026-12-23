@@ -618,6 +618,17 @@ fn incremental_equals_full_with_every_kind_of_selector() {
 }
 
 #[test]
+fn scope_boundaries_match_full_styles_after_random_tree_edits() {
+    let css = "@scope (.a, .b) to (.c) { p, span { color: red } .a::before { content:'A' } @scope (.d) { * { width:20px } } }";
+    let mut stats = Stats::default();
+    for seed in 0..8 {
+        stats.add(&run(seed, css, 32, 36));
+    }
+    assert!(stats.incremental > stats.fallback, "{stats:?}");
+    assert!(stats.changed > 0);
+}
+
+#[test]
 fn incremental_equals_full_with_own_element_rules() {
     let mut stats = Stats::default();
     for seed in 100..=140 {

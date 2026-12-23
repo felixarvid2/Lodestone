@@ -684,7 +684,7 @@ impl Page {
     /// a click, say, or a form control, which lets through the keys it does not take
     /// ([`crate::forms::taken_keys`], `PaintSnapshot::keys_taken`).
     fn keys_reach(&self, node: NodeId) -> bool {
-        !crate::details::is_summary_widget(&self.document, node)
+        crate::details::disclosure_for_key(&self.document, node).is_none()
             && self.document.edit_host(node).is_none()
     }
 

@@ -18,8 +18,8 @@
 //!   go through Document, which queues coalesced toggle events for script.
 //!
 //! Fragment navigation and host-authorized find reveal hidden matches before opening
-//! a closed `details`. The default summary is generated content, so it is not
-//! focusable and has no Tab stop.
+//! a closed `details`. For a generated summary the details host is the
+//! keyboard focus target. It does not turn other descendants into click targets.
 
 use std::collections::HashSet;
 
@@ -35,6 +35,18 @@ pub(crate) fn is_summary_widget(doc: &Document, node: NodeId) -> bool {
     doc.node(node)
         .parent()
         .is_some_and(|p| doc.is_details(p) && doc.first_summary(p) == Some(node))
+}
+
+/// A generated summary has no DOM node. Expose its host as a single stop.
+pub(crate) fn disclosure_for_key(doc: &Document, node: NodeId) -> Option<NodeId> {
+    if doc.is_details(node) && doc.first_summary(node).is_none() {
+        return Some(node);
+    }
+    if is_summary_widget(doc, node) {
+        doc.node(node).parent()
+    } else {
+        None
+    }
 }
 
 /// Interactive content (HTML §3.2.5.2.7) that handles a click itself.
@@ -147,10 +159,7 @@ impl View {
         let Some(node) = page.document.focus() else {
             return false;
         };
-        if !is_summary_widget(&page.document, node) {
-            return false;
-        }
-        let Some(details) = page.document.node(node).parent() else {
+        let Some(details) = disclosure_for_key(&page.document, node) else {
             return false;
         };
         self.toggle_details(details);

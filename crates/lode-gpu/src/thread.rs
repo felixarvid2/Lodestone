@@ -13,7 +13,8 @@
 //! tiles a scroll left behind before a raster thread took them are dropped.
 
 use crate::plan::LayerKind;
-use crate::scene::{BoxScroll, RasteredTile, Scene, TILE_SIZE, TileKey, Viewport};
+use crate::rects::PreparedTile;
+use crate::scene::{BoxScroll, Scene, TILE_SIZE, TileKey, Viewport};
 use crate::surface::{Presented, WindowSurface};
 use crate::{Composited, Compositor, Drawn, GpuError, NodeId};
 use lode_text::FontContext;
@@ -183,7 +184,7 @@ enum Msg {
     },
     Resize(u32, u32),
     Redraw,
-    Tiles(Vec<RasteredTile>),
+    Tiles(Vec<PreparedTile>),
     Quit,
 }
 
@@ -380,7 +381,7 @@ impl CompositorThread {
                 .name(format!("lode-gpu raster {i}"))
                 .spawn(move || {
                     while let Some(((scene, fonts, vp), keys)) = worker_queue.take() {
-                        let tiles = scene.raster(&fonts, &keys, vp);
+                        let tiles = scene.prepare_tiles(&fonts, &keys, vp);
                         if tiles_tx.send(Msg::Tiles(tiles)).is_err() {
                             break;
                         }
@@ -718,7 +719,7 @@ impl State {
                             });
                         }
                         if !tiles.is_empty()
-                            && let Err(e) = self.compositor.upload(tiles)
+                            && let Err(e) = self.compositor.upload_prepared(tiles)
                         {
                             self.fail(e);
                         }

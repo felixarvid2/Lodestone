@@ -147,9 +147,10 @@
             return freeze(types);
         }
         getData(k){
+            const s=mode(this);
+            if(!arguments.length || typeof k==="symbol")throw new Type("Expected format");
             const format=lower(str(k));
             k=mime(format);
-            const s=mode(this);
             if(s.access!=="write"&&s.access!=="read")return "";
             const i=position(s.store.entries,k);
             if(i<0)return "";
@@ -164,8 +165,12 @@
             return "";
         }
         setData(k,v){
-            k=mime(k);v=str(v);
-            const s=mode(this);if(s.access!=="write")return;
+            const s=mode(this);
+            if(arguments.length<2 || typeof k==="symbol")throw new Type("Expected format and data");
+            k=mime(k);
+            if(typeof v==="symbol")throw new Type("Expected data");
+            v=str(v);
+            if(s.access!=="write")return;
             const a=s.store.entries,i=position(a,k);
             let n=v.length;
             for(let j=0;j<a.length;j++)if(j!==i&&!("file" in a[j]))n+=a[j].value.length;
@@ -174,8 +179,10 @@
             a[i<0?a.length:i]={__proto__:null,type:k,value:v};sync(this);
         }
         clearData(k){
-            const s=mode(this);if(s.access!=="write")return;
+            const s=mode(this);
+            if(typeof k==="symbol")throw new Type("Expected format");
             k=k===undefined?undefined:mime(k);
+            if(s.access!=="write")return;
             const a=s.store.entries,kept=bare([],null);
             for(let i=0;i<a.length;i++)if("file" in a[i]||(k!==undefined&&a[i].type!==k))kept[kept.length]=a[i];
             s.store.entries=kept;sync(this);

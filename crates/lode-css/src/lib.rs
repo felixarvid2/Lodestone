@@ -50,8 +50,8 @@ pub use font_palette::{
     BasePalette, FontPalette, FontPaletteValues, MAX_FONT_PALETTE_RULES, ResolvedFontPalette,
 };
 pub use page::{
-    MAX_PAGE_RULES, MarginBox, PageLength, PageOrientation, PagePseudo, PageRule, PageSelector,
-    PageSize,
+    MAX_PAGE_RULES, MarginBox, PageBleed, PageDescriptor, PageLength, PageMarks, PageOrientation,
+    PagePseudo, PageRotation, PageRule, PageSelector, PageSize,
 };
 mod gradient;
 mod has;

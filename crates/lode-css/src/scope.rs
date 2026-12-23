@@ -43,6 +43,56 @@ pub(crate) const MAX_SCOPE_ROOTS: usize = 8;
 const EVAL_BUDGET_BASE: u64 = 1 << 16;
 const EVAL_BUDGET_PER_NODE: u64 = 64;
 
+/// A shortened traversal has to see exactly the same scope roots and limits
+/// as a full traversal. Restrict boundaries to names on the current element
+/// (optionally relative to a remembered root) and prove that even a full
+/// traversal cannot spend the shared evaluation budget. A host may be
+/// entered in its own tree as well as in its parent's tree.
+pub(crate) fn incremental(sheets: &[&Stylesheet]) -> bool {
+    use crate::selector::Combinator;
+    let mut remaining = EVAL_BUDGET_PER_NODE / 2;
+    for block in sheets.iter().flat_map(|s| &s.scopes) {
+        let Some(start) = &block.start else {
+            return false;
+        };
+        for (selectors, cost) in [
+            (
+                start,
+                if block.parent.is_some() {
+                    MAX_SCOPE_ROOTS
+                } else {
+                    1
+                },
+            ),
+            (&block.end, MAX_SCOPE_ROOTS),
+        ] {
+            for sel in selectors {
+                let Some(next) = remaining.checked_sub(cost as u64) else {
+                    return false;
+                };
+                remaining = next;
+                if sel.pseudo_element.is_some()
+                    || !sel.part.is_empty()
+                    || sel.parts.iter().any(|p| !p.compound.pseudos.is_empty())
+                {
+                    return false;
+                }
+                match sel.parts.as_slice() {
+                    [_] => {}
+                    [root, tail]
+                        if root.compound.scope != 0
+                            && matches!(
+                                tail.combinator,
+                                Combinator::Descendant | Combinator::Child
+                            ) => {}
+                    _ => return false,
+                }
+            }
+        }
+    }
+    true
+}
+
 pub(crate) struct ScopeTracker {
     /// Global scope index -> (sheet, index in the sheet).
     scopes: Vec<(usize, usize)>,

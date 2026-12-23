@@ -6142,8 +6142,8 @@ pub(crate) struct IncState {
     /// The container sizes the styles were computed with, when they can depend on them (see
     /// [`crate::needs_container_pass`]).
     pub sizes: Option<std::sync::Arc<crate::ContainerSizes>>,
-    /// An incremental restyle is possible: no budget or cap was hit, no `::first-line` rules, no
-    /// `@scope`.
+    /// An incremental restyle is possible: no budget or cap was hit, no `::first-line` rules,
+    /// and all scope boundaries can be tracked within budget.
     pub ok: bool,
 }
 
@@ -7901,7 +7901,7 @@ fn run_with_budget(
     let (tried, hits) = (pass.share_tried, pass.share_hits);
     let registry = std::mem::take(&mut pass.registry);
     let (var_budget, capped, rem, generated_bytes, hasher) = pass.finish();
-    let ok = !capped && !has_first_line && sheets.iter().all(|s| s.scopes.is_empty());
+    let ok = !capped && !has_first_line && crate::scope::incremental(sheets);
     out.set_inc(IncState {
         registry,
         hasher,

@@ -51,7 +51,7 @@
 //!
 //! # What falls back to a full restyle (`None`)
 //!
-//! `@scope`, `::first-line` rules, a `style` attribute that is the first to use container query
+//! Complex or over-budget `@scope` boundaries, `::first-line` rules, a `style` attribute that is the first to use container query
 //! units, sheets that came or went and do more than match elements (see `sheet_roots`), a change
 //! of the root element's `font-size` (every `rem`), a viewport that differs from the one the
 //! styles were computed for, more than [`MAX_RESTYLE_ROOTS`] roots, and any walk that spends a
@@ -402,7 +402,7 @@ pub(crate) fn scan_features(sheets: &[&Stylesheet]) -> Features {
             .any(crate::custom::declaration_uses_sibling);
         for scope in &sheet.scopes {
             for sel in scope.start.iter().flatten().chain(&scope.end) {
-                sel.scan_features(&mut f);
+                sel.scan_boundary(&mut f);
             }
         }
     }

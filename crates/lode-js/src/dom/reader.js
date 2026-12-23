@@ -15,6 +15,7 @@
     }
     class ProgressEvent extends EventCtor {
         constructor(type,init={}) {
+            if(!arguments.length)throw new P.TypeError("Expected event type");
             super(type,init);
             set(progress,this,{__proto__:null,lengthComputable:!!init?.lengthComputable,
                 loaded:count(init?.loaded),total:count(init?.total)});

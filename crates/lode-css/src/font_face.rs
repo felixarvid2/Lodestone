@@ -56,28 +56,15 @@ pub enum FontSource {
 impl FontSource {
     /// Whether the engine can use this entry: a `url()` whose `format()` is `truetype`,
     /// `opentype`, `woff` or `woff2`, or one of those with `-variations` (or absent: the bytes are
-    /// sniffed) and whose `tech()` only names `features-opentype` or `variations`.
+    /// sniffed) and whose `tech()` requirements are all supported by the font backend.
     /// Entries with any other format are skipped and a later fallback in the list is used. `local()`
     /// entries are usable (the loader decides whether the face exists).
     pub fn is_supported(&self) -> bool {
         match self {
             FontSource::Local(_) => true,
             FontSource::Url { format, tech, .. } => {
-                format.as_deref().is_none_or(|f| {
-                    matches!(
-                        f,
-                        "truetype"
-                            | "opentype"
-                            | "woff"
-                            | "woff2"
-                            | "truetype-variations"
-                            | "opentype-variations"
-                            | "woff-variations"
-                            | "woff2-variations"
-                    )
-                }) && tech
-                    .iter()
-                    .all(|t| matches!(t.as_str(), "features-opentype" | "variations"))
+                format.as_deref().is_none_or(supports_format)
+                    && tech.iter().all(|t| supports_tech(t))
             }
         }
     }
@@ -863,4 +850,48 @@ mod tests {
             let _ = rules(css);
         }
     }
+}
+
+/// Keep feature queries consistent with the URL source selection path.
+pub(crate) fn supports_format(f: &str) -> bool {
+    matches!(
+        f,
+        "truetype"
+            | "opentype"
+            | "woff"
+            | "woff2"
+            | "truetype-variations"
+            | "opentype-variations"
+            | "woff-variations"
+            | "woff2-variations"
+    )
+}
+pub(crate) fn supports_tech(t: &str) -> bool {
+    matches!(
+        t,
+        "features-opentype" | "variations" | "color-colrv0" | "palettes"
+    )
+}
+
+#[test]
+fn palette_sources_and_feature_queries_agree() {
+    for (name, expected) in [
+        ("color-COLRv0", true),
+        ("palettes", true),
+        ("color-COLRv1", false),
+        ("color-SVG", false),
+    ] {
+        let source = FontSource::Url {
+            url: "example.woff2".into(),
+            format: Some("woff2".into()),
+            tech: vec!["variations".into(), name.to_ascii_lowercase()],
+        };
+        assert_eq!(source.is_supported(), expected);
+        assert_eq!(
+            crate::css_supports(&format!("font-tech({name})"), None),
+            expected
+        );
+    }
+    assert!(crate::css_supports("font-format(WOFF2)", None));
+    assert!(!crate::css_supports("font-format(woff2, invalid)", None));
 }

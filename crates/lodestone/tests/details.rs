@@ -300,10 +300,18 @@ fn a_missing_summary_gets_a_default_one() {
 }
 
 #[test]
-fn the_default_summary_is_not_a_tab_stop() {
-    let mut v = view(&format!("{HEAD}<details><p>x</p></details>"));
+fn generated_summary_uses_one_tab_stop_and_respects_negative_tabindex() {
+    let mut v = view(&format!(
+        "{HEAD}<details tabindex=-1><p>x</p></details><details id=d><p id=c>x</p></details><a href='/' id=next>next</a>"
+    ));
     key(&mut v, Key::Tab);
-    assert!(!v.has_focus());
+    assert_eq!(v.focused_id().as_deref(), Some("d"));
+    key(&mut v, Key::Enter);
+    assert!(shown(&v, "c"));
+    key(&mut v, Key::Space);
+    assert!(!shown(&v, "c"));
+    key(&mut v, Key::Tab);
+    assert_eq!(v.focused_id().as_deref(), Some("next"));
 }
 
 #[test]

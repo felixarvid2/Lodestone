@@ -236,3 +236,44 @@ fn palette_rules_resolve_by_family_media_and_overrides() {
         BasePalette::Dark
     );
 }
+
+#[test]
+fn page_rotation_and_printer_marks_are_independent_descriptors() {
+    let s = parse_stylesheet(
+        "@page :left { size: landscape A4; page-orientation: rotate-left !important; page-orientation: upright; marks: cross crop; marks: crop crop; bleed: 2mm; bleed: 10% } @page { marks:none; bleed:auto; page-orientation: landscape; }",
+        Origin::Author,
+    );
+    let [a, b] = s.page_rules() else {
+        panic!("expected two page rules")
+    };
+    assert_eq!(
+        a.orientation,
+        Some(PageDescriptor {
+            value: PageRotation::RotateLeft,
+            important: true
+        })
+    );
+    assert_eq!(
+        a.marks.as_ref().unwrap().value,
+        PageMarks {
+            crop: true,
+            cross: true
+        }
+    );
+    assert_eq!(
+        a.bleed.as_ref().unwrap().value,
+        PageBleed::Length(PageLength {
+            value: 2.,
+            unit: "mm".into()
+        })
+    );
+    assert_eq!(
+        b.marks.as_ref().unwrap().value,
+        PageMarks {
+            crop: false,
+            cross: false
+        }
+    );
+    assert_eq!(b.bleed.as_ref().unwrap().value, PageBleed::Auto);
+    assert!(b.orientation.is_none());
+}
