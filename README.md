@@ -283,8 +283,10 @@ and highlighting does not change it.
   its lanes, at the parent's gap and merged line names, its items contributing per track and its
   auto inline size stretched over its lane run). `stretch` and `stretch()` size the
   block axis (`height`, `min-height`, `max-height`, also through `block-size`) but not the inline
-  axis (`width: stretch` and `width: stretch()` are invalid). `@media`
-  has no `scripting`, `update` or `display-mode` features. See the roadmap for the full list.
+  axis (`width: stretch` and `width: stretch()` are invalid). `@media` has `update` (fast),
+  `display-mode` (browser), `prefers-reduced-transparency` (no-preference) and `scripting`
+  (`enabled` or `none` from the document's scripting flag, including each frame's sandbox;
+  `initial-only` never matches). See the roadmap for the full list.
 - Layout: `baseline-source: auto | first | last` picks the first or last baseline of an
   `inline-block`, `inline-flex`, `inline-grid` or `inline-table` box for alignment in its line
   (`auto`: the last line for an inline-block, the first baseline otherwise).
