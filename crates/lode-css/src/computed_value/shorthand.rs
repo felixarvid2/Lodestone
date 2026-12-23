@@ -227,15 +227,25 @@ fn transition(s: &ComputedStyle) -> String {
                 TransitionTarget::None => "none".into(),
                 TransitionTarget::Unknown(n) | TransitionTarget::Props(n, _) => super::ident(n),
             };
-            let duration = super::scalar(t.duration[i]);
-            let delay = super::scalar(t.delay[i]);
+            // Only what is not the initial value; a delay needs the duration before it.
+            let mut out: Vec<String> = Vec::new();
+            if t.duration[i] != 0.0 || t.delay[i] != 0.0 {
+                out.push(format!("{}s", super::scalar(t.duration[i])));
+            }
             let timing = t.timing[i].to_css();
-            let behavior = if t.allow_discrete[i] {
-                " allow-discrete"
-            } else {
-                ""
-            };
-            format!("{name} {duration}s {timing} {delay}s{behavior}")
+            if timing != "ease" {
+                out.push(timing);
+            }
+            if t.delay[i] != 0.0 {
+                out.push(format!("{}s", super::scalar(t.delay[i])));
+            }
+            if t.allow_discrete[i] {
+                out.push("allow-discrete".into());
+            }
+            if out.is_empty() || !matches!(p, TransitionTarget::All) {
+                out.insert(0, name);
+            }
+            out.join(" ")
         })
         .collect::<Vec<_>>()
         .join(", ")
@@ -277,9 +287,13 @@ pub(super) static SHORTHANDS: &[(&str, Serialize)] = &[
     ("border-style", |s, _| quad(edges(s, "style"))),
     ("border-radius", |s, u| images::radii(&s.border_radius, u)),
     ("border-image", |s, _| {
+        let source = images::border_source(s);
+        if source == "none" {
+            return source;
+        }
         format!(
             "{} {} / {} / {} {}",
-            images::border_source(s),
+            source,
             images::border_slice(s),
             images::border_width(s),
             images::border_outset(s),
@@ -287,7 +301,7 @@ pub(super) static SHORTHANDS: &[(&str, Serialize)] = &[
         )
     }),
     ("outline", |s, _| {
-        parts(s, &["outline-width", "outline-style", "outline-color"])
+        parts(s, &["outline-color", "outline-style", "outline-width"])
     }),
     ("background", |s, _| {
         images::background(s, images::Layer::All)
@@ -308,15 +322,29 @@ pub(super) static SHORTHANDS: &[(&str, Serialize)] = &[
         )
     }),
     ("text-decoration", |s, _| {
-        parts(
-            s,
-            &[
-                "text-decoration-line",
-                "text-decoration-thickness",
-                "text-decoration-style",
-                "text-decoration-color",
-            ],
-        )
+        // Only what is not the initial value.
+        let mut out: Vec<String> = Vec::new();
+        for (name, initial) in [
+            ("text-decoration-line", "none"),
+            ("text-decoration-thickness", "auto"),
+            ("text-decoration-style", "solid"),
+            ("text-decoration-color", ""),
+        ] {
+            let v = get(s, name);
+            let initial = if initial.is_empty() {
+                v == get(s, "color")
+            } else {
+                v == initial
+            };
+            if !initial {
+                out.push(v);
+            }
+        }
+        if out.is_empty() {
+            "none".into()
+        } else {
+            out.join(" ")
+        }
     }),
     ("text-box", |s, _| {
         let trim = get(s, "text-box-trim");

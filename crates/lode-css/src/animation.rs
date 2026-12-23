@@ -1516,6 +1516,7 @@ fn resolve_len(l: &Length) -> Option<f32> {
         Length::Px(v) => *v,
         Length::Em(v) | Length::Rem(v) => *v * 16.0,
         Length::Ch(v) | Length::Ex(v) => *v * 8.0,
+        Length::Lh(v) => *v * 18.0,
         _ => return None,
     })
 }

@@ -859,7 +859,7 @@ fn functions_in_other_properties() {
         (
             "background-size: min(100px, 2em) auto",
             "background-size",
-            "32px",
+            "32px auto",
         ),
         (
             "background-position: max(3px, 1em, 1rem) 4px",

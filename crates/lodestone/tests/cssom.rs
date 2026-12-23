@@ -1912,3 +1912,180 @@ fn background_and_mask_shorthands_take_math_functions_in_a_position() {
         );
     });
 }
+
+/// Values as in Chromium.
+#[test]
+fn the_line_height_unit() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>body{margin:0;font:16px/1.5 sans-serif}#a{line-height:30px;height:2lh}\
+             #b{height:calc(1lh + 2px);line-height:2;font-size:10px}\
+             #c{line-height:2lh;height:1lh}#d{line-height:normal;height:1lh;width:3lh}\
+             #e{font-size:.5lh;height:1lh}#f{line-height:normal;font:20px serif;height:1lh}\
+             #g{margin-top:.5lh;padding:calc(.5lh - .5em)}#g::before{content:'';width:1lh}</style>\
+             <p id=a>x<p id=b>x<p id=c>x<p id=d>x<p id=e>x<p id=f>x<p id=g>x",
+        );
+        let m = run(
+            &mut v,
+            "const g=(e,...p)=>{const s=getComputedStyle(document.getElementById(e));\
+             console.log(e,...p.map(x=>s[x]))};\
+             for(const e of 'abcdef')g(e,'height','fontSize');g('d','width');\
+             g('g','marginTop','paddingTop');\
+             console.log(getComputedStyle(document.getElementById('g'),'::before').width);\
+             document.getElementById('a').style.lineHeight='40px';g('a','height');\
+             document.body.style.lineHeight='2';g('e','height','fontSize');g('c','height');\
+             console.log(CSS.supports('height','1lh'),CSS.supports('height','-1lh'))",
+        );
+        assert_eq!(
+            m,
+            [
+                "a 60px 16px",
+                "b 22px 10px",
+                "c 48px 16px",
+                "d 18px 16px",
+                "e 18px 12px",
+                "f 23px 20px",
+                "d 54px",
+                "g 12px 4px",
+                "24px",
+                "a 80px",
+                "e 32px 16px",
+                "c 64px",
+                "true false",
+            ]
+        );
+    });
+}
+
+#[test]
+fn values_that_older_sheets_use() {
+    big_stack(|| {
+        let (mut v, _) = load("<p id=d></p>");
+        let m = run(
+            &mut v,
+            "const d=document.getElementById('d'),s=getComputedStyle(d);\
+             for(const [p,x] of [['overflow-y','overlay'],['overflow','overlay'],\
+             ['transform','scaleX(50%) scale(200%,3)'],['transform','scale3d(1,50%,2)'],\
+             ['outline','auto 5px -webkit-focus-ring-color'],\
+             ['outline','5px auto -webkit-focus-ring-color']]){\
+             d.style.cssText='';d.style.setProperty(p,x);console.log(s.getPropertyValue(p))}",
+        );
+        assert_eq!(
+            m,
+            [
+                "auto",
+                "auto",
+                "matrix(1, 0, 0, 3, 0, 0)",
+                "matrix3d(1, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1)",
+                "rgb(16, 16, 16) auto 5px",
+                "rgb(16, 16, 16) auto 5px",
+            ]
+        );
+    });
+}
+
+/// What `getComputedStyle` gives for shorthands and short values, as in Chromium.
+#[test]
+fn computed_values_are_short() {
+    big_stack(|| {
+        let (mut v, _) = load("<body style=color:#010203><p id=d></p>");
+        let m = run(
+            &mut v,
+            "const d=document.getElementById('d'),s=getComputedStyle(d);\
+             for(const [p,...vs] of [\
+             ['transition','none','all 0s','opacity 1s ease','opacity 0s .5s','1s','none 1s',\
+             'opacity 1s linear .2s,color .3s','opacity 1s allow-discrete'],\
+             ['text-decoration','none','underline','underline 2px dotted red','none dotted'],\
+             ['scroll-snap-align','start','start end'],\
+             ['background-size','auto','10px','cover'],\
+             ['transform','translateZ(0) scale(2)','translate3d(1px,2px,0)','rotateX(0)'],\
+             ['outline','1px solid red'],['cursor','ne-resize','w-resize'],\
+             ['border-image','none']])for(const x of vs){\
+             d.style.cssText='';d.style.setProperty(p,x);console.log(s.getPropertyValue(p))}",
+        );
+        assert_eq!(
+            m,
+            [
+                "none",
+                "all",
+                "opacity 1s",
+                "opacity 0s 0.5s",
+                "1s",
+                "none 1s",
+                "opacity 1s linear 0.2s, color 0.3s",
+                "opacity 1s allow-discrete",
+                "none",
+                "underline",
+                "underline 2px dotted rgb(255, 0, 0)",
+                "dotted",
+                "start",
+                "start end",
+                "auto",
+                "10px auto",
+                "cover",
+                "matrix(2, 0, 0, 2, 0, 0)",
+                "matrix(1, 0, 0, 1, 1, 2)",
+                "matrix(1, 0, 0, 1, 0, 0)",
+                "rgb(255, 0, 0) solid 1px",
+                "ne-resize",
+                "w-resize",
+                "none",
+            ]
+        );
+    });
+}
+
+/// `contain` with each of its keywords: heights, clipping and containing blocks as in Chromium.
+#[test]
+fn contain_has_all_its_kinds() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>body{margin:0;font:16px/20px sans-serif}.b{width:100px}\
+             .b>i{display:block;width:150px;height:40px;margin:10px 0}</style><div id=o></div>",
+        );
+        let m = run(
+            &mut v,
+            "const o=document.getElementById('o');\
+             for(const c of ['none','size','inline-size','paint','style','content','strict',\
+             'paint layout','style size','size layout paint style','size inline-size',\
+             'strict paint','layout layout','PAINT']){\
+             o.innerHTML='<div class=b><i></i>t</div>';const d=o.firstChild,s=getComputedStyle(d);\
+             d.style.contain=c;const r=d.getBoundingClientRect();\
+             console.log(s.contain,s.overflow,r.height,\
+             document.elementFromPoint(120,r.top+20)===d.firstChild)}\
+             for(const [w,c] of [['float:left','size'],['float:left','inline-size'],\
+             ['float:left','content'],['display:inline-block','strict'],\
+             ['display:flex;contain-intrinsic-size:33px 22px','size'],\
+             ['display:table','size'],['display:inline','strict']]){\
+             o.innerHTML='<div style=\"'+w+';contain:'+c+'\"><div style=\"width:80px;height:50px\">\
+             </div></div>';const r=o.firstChild.getBoundingClientRect();\
+             console.log(w,c,r.height)}",
+        );
+        assert_eq!(
+            m,
+            [
+                "none visible 70 true",
+                "size visible 0 true",
+                "inline-size visible 70 true",
+                "paint visible 80 false",
+                "style visible 70 true",
+                "content visible 80 false",
+                "strict visible 0 false",
+                "layout paint visible 80 false",
+                "size style visible 0 true",
+                "strict visible 0 false",
+                "none visible 70 true",
+                "none visible 70 true",
+                "none visible 70 true",
+                "paint visible 80 false",
+                "float:left size 0",
+                "float:left inline-size 50",
+                "float:left content 50",
+                "display:inline-block strict 0",
+                "display:flex;contain-intrinsic-size:33px 22px size 22",
+                "display:table size 50",
+                "display:inline strict 50",
+            ]
+        );
+    });
+}

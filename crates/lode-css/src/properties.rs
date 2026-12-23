@@ -1232,7 +1232,7 @@ pub(crate) enum Value {
     WordBreak(WordBreak),
     BorderCollapse(BorderCollapse),
     CaptionSide(CaptionSide),
-    ContainLayout(bool),
+    Contain(crate::Contain),
     ContentVisibility(crate::ContentVisibility),
     TableLayout(TableLayout),
     EmptyCells(EmptyCells),
@@ -5111,6 +5111,7 @@ fn parse_zoom(toks: &[Token]) -> Option<crate::Zoom> {
                     && l.vmax == 0.0
                     && l.ch == 0.0
                     && l.ex == 0.0
+                    && l.lh == 0.0
                     && l.cqw == 0.0
                     && l.cqh == 0.0
                     && l.cqi == 0.0
@@ -5157,7 +5158,8 @@ fn overflow_keyword(tok: &Token) -> Option<Overflow> {
         "hidden" => Overflow::Hidden,
         "clip" => Overflow::Clip,
         "scroll" => Overflow::Scroll,
-        "auto" => Overflow::Auto,
+        // The legacy name of `auto`.
+        "auto" | "overlay" => Overflow::Auto,
         _ => return None,
     })
 }
@@ -7252,12 +7254,12 @@ fn parse_specified(
             );
         }
         "contain" => {
-            let layout = match kw(one()?)?.as_str() {
-                "none" => false,
-                "layout" => true,
-                _ => return None,
-            };
-            spec(out, Prop::Contain, Value::ContainLayout(layout));
+            let mut words = Vec::with_capacity(toks.len().min(8));
+            for t in toks.iter().filter(|t| **t != Token::Whitespace) {
+                words.push(kw(t)?);
+            }
+            let v = crate::Contain::parse(words.iter().map(|w| w.as_str()))?;
+            spec(out, Prop::Contain, Value::Contain(v));
         }
         "content-visibility" => {
             let v = match kw(one()?)?.as_str() {

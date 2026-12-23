@@ -38,7 +38,7 @@ fn initial_values_and_serialization() {
     assert_eq!(s.scroll_snap_align, align(SnapAlign::None, SnapAlign::None));
     assert_eq!(s.scroll_snap_stop, ScrollSnapStop::Normal);
     assert_eq!(text(&s, "scroll-snap-type"), "none");
-    assert_eq!(text(&s, "scroll-snap-align"), "none none");
+    assert_eq!(text(&s, "scroll-snap-align"), "none");
     assert_eq!(text(&s, "scroll-snap-stop"), "normal");
 }
 
@@ -120,7 +120,7 @@ fn snap_align_takes_one_or_two_values_block_then_inline() {
         s.scroll_snap_align,
         align(SnapAlign::Start, SnapAlign::Start)
     );
-    assert_eq!(text(&s, "scroll-snap-align"), "start start");
+    assert_eq!(text(&s, "scroll-snap-align"), "start");
     let s = one("scroll-snap-align: start end");
     assert_eq!(s.scroll_snap_align, align(SnapAlign::Start, SnapAlign::End));
     assert_eq!(text(&s, "scroll-snap-align"), "start end");

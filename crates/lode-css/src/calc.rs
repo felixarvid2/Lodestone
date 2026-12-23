@@ -69,6 +69,8 @@ pub(crate) struct Lin {
     pub pct: f64,
     pub ch: f64,
     pub ex: f64,
+    /// Line heights of the element.
+    pub lh: f64,
     /// 1% of the query container's physical and logical axes and their extrema.
     pub cqw: f64,
     pub cqh: f64,
@@ -85,7 +87,7 @@ pub(crate) struct Lin {
 }
 
 impl Lin {
-    fn coefs(&self) -> [f64; 18] {
+    fn coefs(&self) -> [f64; 19] {
         [
             self.px,
             self.em,
@@ -103,11 +105,12 @@ impl Lin {
             self.cqmax,
             self.cqi,
             self.cqb,
+            self.lh,
             self.sz,
             self.pct_seen,
         ]
     }
-    fn from_coefs(c: [f64; 18]) -> Lin {
+    fn from_coefs(c: [f64; 19]) -> Lin {
         Lin {
             px: sane(c[0]),
             em: sane(c[1]),
@@ -125,8 +128,9 @@ impl Lin {
             cqmax: sane(c[13]),
             cqi: sane(c[14]),
             cqb: sane(c[15]),
-            sz: sane(c[16]),
-            pct_seen: sane(c[17]),
+            lh: sane(c[16]),
+            sz: sane(c[17]),
+            pct_seen: sane(c[18]),
         }
     }
     fn zip(self, o: Lin, f: impl Fn(f64, f64) -> f64) -> Lin {
@@ -149,7 +153,7 @@ impl Lin {
         self.coefs()
             .iter()
             .zip(o.coefs())
-            .take(17)
+            .take(18)
             .all(|(a, b)| *a <= b)
     }
 }
@@ -311,7 +315,7 @@ impl SCalc {
         if self.value.pct == 0.0 && self.value.pct_seen != 0.0 {
             return None;
         }
-        let mut nz = c.iter().take(16).enumerate().filter(|(_, v)| **v != 0.0);
+        let mut nz = c.iter().take(17).enumerate().filter(|(_, v)| **v != 0.0);
         match (nz.next(), nz.next()) {
             (Some((i, v)), None) => Some((i, *v)),
             (None, _) => Some((0, 0.0)),
@@ -382,7 +386,7 @@ impl SCalc {
                 .coefs()
                 .iter()
                 .enumerate()
-                .all(|(i, v)| i == 16 || *v == 0.0)
+                .all(|(i, v)| i == 17 || *v == 0.0)
     }
 
     /// The value of a computed `calc-size()` calculation (all units already in px, percent and
@@ -590,18 +594,18 @@ fn ratio_progress(v: &Lin, s: &Lin, e: &Lin) -> Option<f64> {
         if l.sz != 0.0 || (l.pct_seen - l.pct.abs()).abs() > 1e-9 * (1.0 + l.pct_seen.abs()) {
             return None;
         }
-        for c in l.coefs().into_iter().take(17) {
+        for c in l.coefs().into_iter().take(18) {
             scale = scale.max(c.abs());
         }
     }
     let eps = 1e-9 * scale;
     let (vc, sc, ec) = (v.coefs(), s.coefs(), e.coefs());
-    let range: [f64; 17] = std::array::from_fn(|i| ec[i] - sc[i]);
+    let range: [f64; 18] = std::array::from_fn(|i| ec[i] - sc[i]);
     if range.iter().all(|r| r.abs() <= eps) {
         return Some(0.0);
     }
     let mut k: Option<f64> = None;
-    for i in 0..17 {
+    for i in 0..18 {
         let r = range[i];
         let d = vc[i] - sc[i];
         if r.abs() <= eps {
@@ -883,12 +887,12 @@ fn exp_function(name: &str, args: Vec<CalcValue>) -> Option<CalcValue> {
 /// Deliberate deviation: collinearity uses a relative tolerance of 1e-9 times the largest
 /// coefficient, so nearly (but not exactly) collinear arguments fold into one scaled vector.
 fn fold_hypot(lins: &[Lin]) -> Option<Lin> {
-    let vector = |l: &Lin| -> [f64; 17] {
+    let vector = |l: &Lin| -> [f64; 18] {
         let c = l.coefs();
         std::array::from_fn(|i| c[i])
     };
     let saw_pct = lins.iter().any(Lin::has_pct);
-    let mut dir: Option<[f64; 17]> = None;
+    let mut dir: Option<[f64; 18]> = None;
     for l in lins {
         let v = vector(l);
         if v.iter().all(|&x| x == 0.0) {
@@ -911,7 +915,7 @@ fn fold_hypot(lins: &[Lin]) -> Option<Lin> {
         }
         return Some(out);
     };
-    let pivot = (0..17).max_by(|&i, &j| u[i].abs().total_cmp(&u[j].abs()))?;
+    let pivot = (0..18).max_by(|&i, &j| u[i].abs().total_cmp(&u[j].abs()))?;
     let mut scale = 0.0f64;
     for l in lins {
         for c in vector(l) {
@@ -926,7 +930,7 @@ fn fold_hypot(lins: &[Lin]) -> Option<Lin> {
         if !k.is_finite() {
             return None;
         }
-        for i in 0..17 {
+        for i in 0..18 {
             let rhs = k * u[i];
             if (v[i] - rhs).abs() > eps * (1.0 + rhs.abs()) {
                 return None;
@@ -938,8 +942,8 @@ fn fold_hypot(lins: &[Lin]) -> Option<Lin> {
     if !mag.is_finite() {
         return None;
     }
-    let mut coefs = [0.0f64; 18];
-    coefs[..17].copy_from_slice(&u);
+    let mut coefs = [0.0f64; 19];
+    coefs[..18].copy_from_slice(&u);
     let mut out = Lin::from_coefs(coefs).scale(mag);
     if saw_pct {
         out.pct_seen = out.pct_seen.max(out.pct.abs()).max(f64::MIN_POSITIVE);

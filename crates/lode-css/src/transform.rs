@@ -117,9 +117,18 @@ fn zero() -> Lp {
     Lp::Len(Length::Px(0.0))
 }
 
+/// The argument of a scale function: a number or a percentage (CSS Transforms 2 §8).
+fn factor(arg: &[Token]) -> Option<f32> {
+    match arg {
+        [Token::Percentage(p)] => Some(finite((*p / 100.0) as f32)),
+        _ => number(arg),
+    }
+}
+
 /// One `<transform-function>` from its lowercased name and comma-separated arguments.
 fn parse_function(name: &str, args: &[&[Token]]) -> Option<SpecFn> {
     let n = |i: usize| args.get(i).and_then(|a| number(a));
+    let f = |i: usize| args.get(i).and_then(|a| factor(a));
     let a = |i: usize| args.get(i).and_then(|a| angle(a));
     let l = |i: usize| args.get(i).and_then(|a| parse_lp(a, true));
     Some(match (name, args.len()) {
@@ -127,10 +136,10 @@ fn parse_function(name: &str, args: &[&[Token]]) -> Option<SpecFn> {
         ("translate", 1) | ("translatex", 1) => SpecFn::Translate(l(0)?, zero()),
         ("translate", 2) => SpecFn::Translate(l(0)?, l(1)?),
         ("translatey", 1) => SpecFn::Translate(zero(), l(0)?),
-        ("scale", 1) => SpecFn::Scale(n(0)?, n(0)?),
-        ("scale", 2) => SpecFn::Scale(n(0)?, n(1)?),
-        ("scalex", 1) => SpecFn::Scale(n(0)?, 1.0),
-        ("scaley", 1) => SpecFn::Scale(1.0, n(0)?),
+        ("scale", 1) => SpecFn::Scale(f(0)?, f(0)?),
+        ("scale", 2) => SpecFn::Scale(f(0)?, f(1)?),
+        ("scalex", 1) => SpecFn::Scale(f(0)?, 1.0),
+        ("scaley", 1) => SpecFn::Scale(1.0, f(0)?),
         ("rotate", 1) => SpecFn::Rotate(a(0)?),
         ("skew", 1) | ("skewx", 1) => SpecFn::Skew(a(0)?, 0.0),
         ("skew", 2) => SpecFn::Skew(a(0)?, a(1)?),
@@ -152,12 +161,12 @@ fn parse_function(name: &str, args: &[&[Token]]) -> Option<SpecFn> {
         },
         ("scalez", 1) => {
             let mut m = IDENTITY_4;
-            m[10] = n(0)?;
+            m[10] = f(0)?;
             SpecFn::Matrix3d(m)
         }
         ("scale3d", 3) => {
             let mut m = IDENTITY_4;
-            (m[0], m[5], m[10]) = (n(0)?, n(1)?, n(2)?);
+            (m[0], m[5], m[10]) = (f(0)?, f(1)?, f(2)?);
             SpecFn::Matrix3d(m)
         }
         ("rotatex", 1) => SpecFn::Matrix3d(rotate3d(1.0, 0.0, 0.0, a(0)?)),
@@ -365,6 +374,7 @@ pub fn geometry_transforms(source: &str) -> Option<Vec<(String, Vec<f64>)>> {
                     }
                     (b'a', _) => f64::from(angle(arg)?),
                     (b'n', [Token::Number { value, .. }]) => *value,
+                    (b'n', [Token::Percentage(p)]) if f.starts_with("scale") => *p / 100.0,
                     (b'n', _) => f64::from(number(arg)?),
                     _ => return None,
                 };

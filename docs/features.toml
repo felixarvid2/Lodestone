@@ -184,9 +184,9 @@ note = "The small, large and dynamic viewport units (`svh`, `lvh`, `dvh` and the
 demo = "variables"
 
 [[category.feature]]
-name = "Units: `ch`, `ex`"
+name = "Units: `ch`, `ex`, `lh`"
 status = "supported"
-note = "From the first available font's \"0\" advance and x-height: a web (or system) face when its unicode-range includes the space, else the bundled face per generic family and bold; in media and container queries the initial font. `sxHeight` is not read (the `x` outline is measured)"
+note = "From the first available font's \"0\" advance and x-height: a web (or system) face when its unicode-range includes the space, else the bundled face per generic family and bold; in media and container queries the initial font. `sxHeight` is not read (the `x` outline is measured). `lh` is the used line height of the element, of its parent in `font-size` and `line-height`; `rlh` is not supported"
 demo = "layout"
 
 [[category.feature]]
@@ -288,7 +288,7 @@ demo = "boxmodel"
 [[category.feature]]
 name = "`display: flow-root` and block formatting contexts"
 status = "supported"
-note = "`display: contents` (no box; children and pseudo-element text join the parent, also in flex containers; on SVG per CSS Display 3 Appendix B.2, with `<use>` shadow content and inline text content children), `display: run-in` (runs into the following block; CSS Display 3 §5), multi-keyword `display` (no `ruby` or `inline list-item`), `flow-root list-item`; `flow-root`, `overflow` other than `visible`/`clip`, `inline-block`, flex items and containers, table cells, and out-of-flow boxes establish a BFC: their margins do not collapse with their children's and they are not collapsed through, an auto height includes the floats they contain, and in flow they are narrowed beside the floats of the surrounding context (or moved below them); `contain: layout` establishes a formatting context, a stacking context and a containing block for fixed and absolute descendants. Only `none` and `layout` are parsed for `contain` (`transform` and `filter` correctly do not establish one). Size query containers establish independent contexts. Vertical block flow roots use the column layout."
+note = "`display: contents` (no box; children and pseudo-element text join the parent, also in flex containers; on SVG per CSS Display 3 Appendix B.2, with `<use>` shadow content and inline text content children), `display: run-in` (runs into the following block; CSS Display 3 §5), multi-keyword `display` (no `ruby` or `inline list-item`), `flow-root list-item`; `flow-root`, `overflow` other than `visible`/`clip`, `inline-block`, flex items and containers, table cells, and out-of-flow boxes establish a BFC: their margins do not collapse with their children's and they are not collapsed through, an auto height includes the floats they contain, and in flow they are narrowed beside the floats of the surrounding context (or moved below them); `contain: layout` establishes a formatting context, a stacking context and a containing block for fixed and absolute descendants. `contain: paint` does the same and clips to the padding box, `size` and `inline-size` lay the box out as if it were empty (with `contain-intrinsic-size`), `strict` and `content` combine them, and `style` has no effect (counters are not scoped). `transform` and `filter` correctly do not establish a formatting context. Size query containers establish independent contexts. Vertical block flow roots use the column layout."
 
 [[category.feature]]
 name = "Margin, padding, border widths"

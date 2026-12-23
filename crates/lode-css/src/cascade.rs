@@ -1096,8 +1096,9 @@ fn resolve_animations(
     let default = crate::AnimationStyle::default();
     let a = style.animation.as_deref().unwrap_or(&default);
     let mut effects = Vec::new();
-    let ctx =
-        Ctx::with_ratios(style.font_size, v.rem, v.vp, unit_ratios(v.fonts, style)).with_cq(v.cq);
+    let ctx = Ctx::with_ratios(style.font_size, v.rem, v.vp, unit_ratios(v.fonts, style))
+        .with_cq(v.cq)
+        .with_lh(line_height_px(v.fonts, style));
     let rc = RegCtx {
         reg: v.reg,
         ctx: Some(ctx),
@@ -1480,7 +1481,7 @@ pub(crate) fn lin_px(l: &Lin, ctx: &Ctx) -> f32 {
 }
 
 fn linear(l: &Lin, ctx: &Ctx) -> Linear {
-    if l.ch != 0.0 || l.ex != 0.0 {
+    if l.ch != 0.0 || l.ex != 0.0 || l.lh != 0.0 {
         crate::values::note_font_unit();
     }
     let (fs, rem) = (f64::from(ctx.font_size), f64::from(ctx.rem));
@@ -1491,6 +1492,7 @@ fn linear(l: &Lin, ctx: &Ctx) -> Linear {
         + l.em * fs
         + l.ch * f64::from(ctx.ch)
         + l.ex * f64::from(ctx.ex)
+        + l.lh * f64::from(ctx.lh)
         + l.rem * rem
         + (l.vw * vw + l.vh * vh + l.vmin * vw.min(vh) + l.vmax * vw.max(vh)) / 100.0
         + l.cqw * cqw
@@ -2080,6 +2082,10 @@ fn length_lin(l: Length) -> Lin {
             ex: f(v),
             ..Lin::default()
         },
+        Length::Lh(v) => Lin {
+            lh: f(v),
+            ..Lin::default()
+        },
         Length::Vw(v) => Lin {
             vw: f(v),
             ..Lin::default()
@@ -2465,8 +2471,9 @@ fn recompute_math_font_size(
     ) {
         return;
     }
-    let parent_ctx =
-        Ctx::with_ratios(parent.font_size, rem, vp, unit_ratios(fonts, parent)).with_cq(cq);
+    let parent_ctx = Ctx::with_ratios(parent.font_size, rem, vp, unit_ratios(fonts, parent))
+        .with_cq(cq)
+        .with_lh(line_height_px(fonts, parent));
     let fs = font_size_value(
         &FontSizeValue::Math,
         parent,
@@ -2598,6 +2605,15 @@ fn math_font_size(
         f32::INFINITY
     } else {
         parent_size / scale
+    }
+}
+
+/// The line height of `s` in px for the `lh` unit; 0 while nothing uses the unit.
+fn line_height_px(fonts: &dyn crate::FontMetricsSource, s: &ComputedStyle) -> f32 {
+    match s.line_height {
+        LineHeight::Px(v) => v,
+        LineHeight::Normal if crate::values::line_units() => fonts.normal_line_height(s),
+        LineHeight::Normal => 0.0,
     }
 }
 
@@ -3055,8 +3071,9 @@ fn compute_element_into(
         }
         Act::Value(_) => parent.math_depth,
     };
-    let parent_ctx =
-        Ctx::with_ratios(parent.font_size, rem, vp, unit_ratios(fonts, parent)).with_cq(cq);
+    let parent_ctx = Ctx::with_ratios(parent.font_size, rem, vp, unit_ratios(fonts, parent))
+        .with_cq(cq)
+        .with_lh(line_height_px(fonts, parent));
     let fs = match act(cascaded, Prop::FontSize) {
         Act::Inherit => parent.font_size,
         Act::Initial => MEDIUM_FONT_SIZE,
@@ -3287,7 +3304,36 @@ fn compute_element_into(
             FontSizeAdjust::None
         };
     }
-    let ctx = Ctx::with_ratios(fs, rem, vp, unit_ratios(fonts, s)).with_cq(cq);
+    let ctx = Ctx::with_ratios(fs, rem, vp, unit_ratios(fonts, s))
+        .with_cq(cq)
+        .with_lh(line_height_px(fonts, parent));
+    // Before every other property: they can use `lh`.
+    s.line_height = match act(cascaded, Prop::LineHeight) {
+        Act::Inherit => match pextra.line_height_factor {
+            Some(f) => {
+                x.line_height_factor = Some(f);
+                LineHeight::Px(f * fs)
+            }
+            None => parent.line_height,
+        },
+        Act::Initial => LineHeight::Normal,
+        Act::Value(Value::LineHeight(v)) => match v {
+            LineHeightValue::Normal => LineHeight::Normal,
+            LineHeightValue::Number(n) => {
+                let n = clamp_non_negative(*n);
+                x.line_height_factor = Some(n);
+                LineHeight::Px(n * fs)
+            }
+            LineHeightValue::Length(l) => LineHeight::Px(l.resolve(&ctx)),
+            LineHeightValue::Percent(p) => LineHeight::Px(p / 100.0 * fs),
+            LineHeightValue::Calc(c) => LineHeight::Px(calc_px(c, &ctx, fs)),
+        },
+        Act::Value(_) => LineHeight::Normal,
+    };
+    if let LineHeight::Px(v) = &mut s.line_height {
+        *v = clamp_non_negative(*v);
+    }
+    let ctx = ctx.with_lh(line_height_px(fonts, s));
     s.direction = match act(cascaded, Prop::Direction) {
         Act::Inherit => parent.direction,
         Act::Initial => Direction::Ltr,
@@ -3647,10 +3693,10 @@ fn compute_element_into(
         Act::Value(Value::CaptionSide(v)) => *v,
         Act::Value(_) => parent.caption_side,
     };
-    s.contain_layout = match act(cascaded, Prop::Contain) {
-        Act::Inherit => parent.contain_layout,
-        Act::Value(Value::ContainLayout(v)) => *v,
-        _ => false,
+    s.contain = match act(cascaded, Prop::Contain) {
+        Act::Inherit => parent.contain,
+        Act::Value(Value::Contain(v)) => *v,
+        _ => crate::Contain::NONE,
     };
     s.content_visibility = match act(cascaded, Prop::ContentVisibility) {
         Act::Inherit => parent.content_visibility,
@@ -4204,6 +4250,21 @@ fn compute_element_into(
         axis(Prop::OverflowX, parent.overflow_x),
         axis(Prop::OverflowY, parent.overflow_y),
     );
+    // Paint containment clips what is visible otherwise (CSS Containment 2 §3.4).
+    s.overflow_contained = (
+        s.overflow_x == Overflow::Visible,
+        s.overflow_y == Overflow::Visible,
+    );
+    if s.has_containment(crate::Contain::PAINT) {
+        if s.overflow_contained.0 {
+            s.overflow_x = Overflow::Clip;
+        }
+        if s.overflow_contained.1 {
+            s.overflow_y = Overflow::Clip;
+        }
+    } else {
+        s.overflow_contained = (false, false);
+    }
     s.overflow_anchor = match act(cascaded, Prop::OverflowAnchor) {
         Act::Inherit => parent.overflow_anchor,
         Act::Value(Value::OverflowAnchor(v)) => *v,
@@ -4238,32 +4299,6 @@ fn compute_element_into(
             }),
             Act::Value(_) => LengthPercentageAuto::Auto,
         };
-    }
-
-    s.line_height = match act(cascaded, Prop::LineHeight) {
-        Act::Inherit => match pextra.line_height_factor {
-            Some(f) => {
-                x.line_height_factor = Some(f);
-                LineHeight::Px(f * fs)
-            }
-            None => parent.line_height,
-        },
-        Act::Initial => LineHeight::Normal,
-        Act::Value(Value::LineHeight(v)) => match v {
-            LineHeightValue::Normal => LineHeight::Normal,
-            LineHeightValue::Number(n) => {
-                let n = clamp_non_negative(*n);
-                x.line_height_factor = Some(n);
-                LineHeight::Px(n * fs)
-            }
-            LineHeightValue::Length(l) => LineHeight::Px(l.resolve(&ctx)),
-            LineHeightValue::Percent(p) => LineHeight::Px(p / 100.0 * fs),
-            LineHeightValue::Calc(c) => LineHeight::Px(calc_px(c, &ctx, fs)),
-        },
-        Act::Value(_) => LineHeight::Normal,
-    };
-    if let LineHeight::Px(v) = &mut s.line_height {
-        *v = clamp_non_negative(*v);
     }
 
     s.background_color = match act(cascaded, Prop::BackgroundColor) {
@@ -5754,7 +5789,8 @@ fn cascade_declarations(
             let p = env.parent;
             let parent_ctx =
                 Ctx::with_ratios(p.font_size, env.rem, env.vp, unit_ratios(env.fonts, p))
-                    .with_cq(env.cq);
+                    .with_cq(env.cq)
+                    .with_lh(line_height_px(env.fonts, p));
             // A `font-size` or `math-depth` set with `var()` is not known yet: its em is
             // the parent's and `font-size: math` uses the parent's depth.
             let depth = match winners[Prop::MathDepth as usize] {
@@ -5772,7 +5808,9 @@ fn cascade_declarations(
                 _ => p.font_size,
             };
             rc.ctx = Some(
-                Ctx::with_ratios(fs, env.rem, env.vp, unit_ratios(env.fonts, p)).with_cq(env.cq),
+                Ctx::with_ratios(fs, env.rem, env.vp, unit_ratios(env.fonts, p))
+                    .with_cq(env.cq)
+                    .with_lh(line_height_px(env.fonts, p)),
             );
         }
         if let Some((samples, transitions)) = env.samples {
@@ -7181,7 +7219,8 @@ impl<'a, 'o> Pass<'a, 'o> {
         {
             let fallbacks = style.position_try_fallbacks.clone();
             let ctx = Ctx::with_ratios(style.font_size, rem, vp, unit_ratios(fonts, &style))
-                .with_cq(cq_units);
+                .with_cq(cq_units)
+                .with_lh(line_height_px(fonts, &style));
             let rc = RegCtx {
                 reg: &*registry,
                 ctx: Some(ctx),

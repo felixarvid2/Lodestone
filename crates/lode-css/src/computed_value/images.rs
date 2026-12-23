@@ -160,7 +160,7 @@ fn size(d: BackgroundSize) -> String {
     match d {
         BackgroundSize::Cover => "cover".into(),
         BackgroundSize::Contain => "contain".into(),
-        BackgroundSize::Dims(x, BackgroundSizeDim::Auto) => dim(x),
+        BackgroundSize::Dims(BackgroundSizeDim::Auto, BackgroundSizeDim::Auto) => "auto".into(),
         BackgroundSize::Dims(x, y) => format!("{} {}", dim(x), dim(y)),
     }
 }
