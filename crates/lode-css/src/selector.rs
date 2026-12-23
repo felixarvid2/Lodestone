@@ -1695,6 +1695,12 @@ fn scan_compound(c: &Compound, pos: Pos, outer: Option<&Anchor>, to: &Targets, f
 }
 
 impl Selector {
+    /// A scope boundary changes rule membership throughout its subtree,
+    /// even when the changed name is in the rightmost compound.
+    pub(crate) fn scan_boundary(&self, f: &mut Features) {
+        scan_complex(&self.parts, Pos::Anc, None, &Targets::everything(), f);
+    }
+
     /// Adds what this selector depends on to `f`.
     pub(crate) fn scan_features(&self, f: &mut Features) {
         if let [only] = &self.parts[..]
