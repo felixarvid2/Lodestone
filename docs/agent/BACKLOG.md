@@ -5510,9 +5510,15 @@ supported instead of a stub. Split a task that grows past about 800 changed line
   queries, `@scope`, `:has()` and `:nth-child(of S)` use them; unknown prefixes drop the rule;
   caps: 256 declarations per sheet, 256-byte prefixes, 4096-byte URIs; tests in
   `lode-css/tests/namespace.rs`, fuzz cases extended.
-- [ ] (after: namespace) Namespace prefixes in attribute selectors
+- [x] (after: namespace) Namespace prefixes in attribute selectors
   `[ns|attr]`, `[*|attr]` and `[|attr]` (Selectors 4 §6.4); the default namespace never applies to
   attributes. Tests for each form on HTML and XML attributes, serialization and malformed names.
+  Done: `[ns|a]`, `[*|a]` and `[|a]` parse against the sheet's `@namespace` prefixes and match
+  attributes on HTML, SVG, MathML and inert XML elements (explicit `setAttributeNS` namespaces,
+  `xlink`/`xml`/`xmlns` fixed, other prefixes resolved from `xmlns` under the matcher budget; the
+  default namespace never applies to attributes); `@supports selector()`, queries, `@scope`, `:has()`
+  and `:nth-child(of S)` use them; unknown prefixes and malformed names are invalid; incremental
+  restyle reacts to `xmlns` changes; tests in `lode-css/tests/namespace.rs`, fuzz cases extended.
 - [ ] `@container style()` queries for custom properties
   `style(--name)` and `style(--name: value)` against the nearest container's computed custom
   properties, with `and`, `or`, `not` and combination with size conditions, reusing the `if()`
