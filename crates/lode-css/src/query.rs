@@ -21,9 +21,9 @@
 //!
 //! # Cost
 //!
-//! One query builds the sibling index of the tree that holds the scope (`O(n)` plus a sort of
-//! each parent's children by tag name) and walks the scope's subtree once, so it is `O(n)` in
-//! the size of the tree, plus the matcher's own bounds (see the `selector` module: the ancestor,
+//! One query walks the scope's subtree once and prepares only the elements that have the names a
+//! selector ends in, with their ancestors. Positions among siblings are found when a selector asks
+//! (a sort of the parent's children by tag name), so it is `O(n)` in the size of the tree, plus the matcher's own bounds (see the `selector` module: the ancestor,
 //! sibling, argument and `:has()` budgets). The work budget is [`QUERY_BUDGET_BASE`] plus
 //! [`QUERY_BUDGET_PER_NODE`] per node of the document; a query that spends it fails with
 //! [`QueryError::BudgetExhausted`] instead of returning a result that depends on where the
@@ -157,46 +157,45 @@ impl SelectorList {
         let mut budget = MatchBudget::new(steps).with_has_budget(has_steps);
         let scope_el = doc.element(scope).map(|_| scope);
 
-        let mut path: Vec<ElementInfo<'_>> = Vec::new();
-        let mut filter = AncestorFilter::default();
+        let mut path = Path::new(doc, &sibling_index);
         // The scope and its element ancestors (an element's chain ends at the first node that is
         // not an element: the document, template contents or a shadow root).
-        let mut chain = Vec::new();
         let mut at = Some(scope);
-        while let Some(a) = at {
-            if doc.element(a).is_none() {
-                break;
-            }
-            chain.push(a);
-            at = doc.node(a).parent();
+        while let Some((node, data)) = at.and_then(|a| Some((a, doc.element(a)?))) {
+            path.open.push((node, data));
+            at = doc.node(node).parent();
         }
-        for &a in chain.iter().rev() {
-            if let Some(data) = doc.element(a) {
-                let parent_lang = path.last().and_then(|p| p.lang());
-                path.push(ElementInfo::new(doc, a, data, &sibling_index, parent_lang));
-                if let Some(me) = path.last() {
-                    filter.insert_all(&me.hashes);
-                }
+        path.open.reverse();
+        let mut test = |path: &mut Path<'_>| {
+            let Some(&(_, data)) = path.open.last() else {
+                return Ok(false);
+            };
+            let mut candidates = live
+                .iter()
+                .filter(|s| s.rightmost().names_match(data))
+                .peekable();
+            if candidates.peek().is_none() {
+                return Ok(false);
             }
-        }
+            path.prepare();
+            let hit = candidates
+                .any(|s| matches_scoped(s, &path.infos, &path.filter, &mut budget, scope_el));
+            if budget.exhausted() {
+                return Err(QueryError::BudgetExhausted);
+            }
+            Ok(hit)
+        };
 
         if let Some(ancestors) = up {
-            while let Some(me) = path.last() {
-                filter.remove_all(&me.hashes);
-                let hit = live
-                    .iter()
-                    .any(|s| matches_scoped(s, &path, &filter, &mut budget, scope_el));
-                if budget.exhausted() {
-                    return Err(QueryError::BudgetExhausted);
-                }
-                if hit {
-                    out.push(me.node);
+            while let Some(&(node, _)) = path.open.last() {
+                if test(&mut path)? {
+                    out.push(node);
                     break;
                 }
                 if !ancestors {
                     break;
                 }
-                path.pop();
+                path.leave();
             }
             return Ok(out);
         }
@@ -206,38 +205,81 @@ impl SelectorList {
                 let parent = doc.node(node).parent();
                 // Leave the elements whose subtrees are finished: afterwards `path` holds
                 // exactly the element ancestors of `node`.
-                while path.last().is_some_and(|t| Some(t.node) != parent) {
-                    if let Some(done) = path.pop() {
-                        filter.remove_all(&done.hashes);
-                    }
+                while path.open.last().is_some_and(|t| Some(t.0) != parent) {
+                    path.leave();
                 }
-                let parent_lang = path.last().and_then(|p| p.lang());
-                path.push(ElementInfo::new(
-                    doc,
-                    node,
-                    data,
-                    &sibling_index,
-                    parent_lang,
-                ));
-                let hit = live
-                    .iter()
-                    .any(|s| matches_scoped(s, &path, &filter, &mut budget, scope_el));
-                if budget.exhausted() {
-                    return Err(QueryError::BudgetExhausted);
-                }
-                if hit {
+                path.open.push((node, data));
+                if test(&mut path)? {
                     out.push(node);
                     if first_only {
                         break;
                     }
                 }
-                if let Some(me) = path.last() {
-                    filter.insert_all(&me.hashes);
-                }
             }
             cur = advance(doc, node, scope);
         }
         Ok(out)
+    }
+}
+
+/// An element with its element ancestors, from the top. They are prepared for matching only when
+/// a selector may match the element: most elements a query walks over are turned down by a name.
+struct Path<'a> {
+    doc: &'a Document,
+    sibling_index: &'a SiblingIndex,
+    open: Vec<(NodeId, &'a lode_dom::ElementData)>,
+    /// The first elements of `open`, prepared.
+    infos: Vec<ElementInfo<'a>>,
+    /// Has the first `filtered` elements of `infos`.
+    filter: AncestorFilter,
+    filtered: usize,
+}
+
+impl<'a> Path<'a> {
+    fn new(doc: &'a Document, sibling_index: &'a SiblingIndex) -> Self {
+        Path {
+            doc,
+            sibling_index,
+            open: Vec::new(),
+            infos: Vec::new(),
+            filter: AncestorFilter::default(),
+            filtered: 0,
+        }
+    }
+
+    /// Makes `infos` all of `open`, and `filter` all but the last.
+    fn prepare(&mut self) {
+        for &(node, data) in &self.open[self.infos.len()..] {
+            let parent_lang = self.infos.last().and_then(|p| p.lang());
+            self.infos.push(ElementInfo::new(
+                self.doc,
+                node,
+                data,
+                self.sibling_index,
+                parent_lang,
+            ));
+        }
+        let above = self.infos.len().saturating_sub(1);
+        while self.filtered > above {
+            self.filtered -= 1;
+            self.filter.remove_all(&self.infos[self.filtered].hashes);
+        }
+        for info in &self.infos[self.filtered..above] {
+            self.filter.insert_all(&info.hashes);
+        }
+        self.filtered = above;
+    }
+
+    /// Goes from the last element to its parent.
+    fn leave(&mut self) {
+        self.open.pop();
+        if self.infos.len() > self.open.len()
+            && let Some(done) = self.infos.pop()
+            && self.filtered > self.infos.len()
+        {
+            self.filter.remove_all(&done.hashes);
+            self.filtered = self.infos.len();
+        }
     }
 }
 
@@ -364,6 +406,117 @@ mod tests {
         assert_eq!(q(&d, r, "html"), [""]);
         assert_eq!(q(&d, r, ":root > body > #o"), ["o"]);
         assert_eq!(q(&d, r, "div:has(> ul)"), ["m"]);
+    }
+
+    /// What `select` finds, with every element prepared together with all of its ancestors.
+    fn prepared(d: &Document, scope: NodeId, sel: &str) -> Vec<NodeId> {
+        let list = SelectorList::parse(sel).unwrap();
+        let index = SiblingIndex::build(d);
+        let below = |n: NodeId| std::iter::successors(d.node(n).parent(), |&a| d.node(a).parent());
+        d.descendants(d.root())
+            .filter(|&n| d.element(n).is_some() && below(n).any(|a| a == scope))
+            .filter(|&n| {
+                let mut chain: Vec<NodeId> = below(n).filter(|&a| d.element(a).is_some()).collect();
+                chain.reverse();
+                let mut filter = AncestorFilter::default();
+                let mut path: Vec<ElementInfo<'_>> = Vec::new();
+                for a in chain.into_iter().chain([n]) {
+                    if let Some(above) = path.last() {
+                        filter.insert_all(&above.hashes);
+                    }
+                    let lang = path.last().and_then(|p| p.lang());
+                    path.push(ElementInfo::new(d, a, d.element(a).unwrap(), &index, lang));
+                }
+                let mut budget = MatchBudget::new(1 << 24).with_has_budget(1 << 24);
+                let scope = d.element(scope).map(|_| scope);
+                list.selectors
+                    .iter()
+                    .any(|s| matches_scoped(s, &path, &filter, &mut budget, scope))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn elements_passed_over_by_name_are_the_ones_that_cannot_match() {
+        let mut d = Document::new();
+        let mut nodes = vec![d.root()];
+        let mut seed = 7u32;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as usize % n
+        };
+        for i in 0..160 {
+            // Deep in places, so that paths are prepared, left and prepared again.
+            let parent = if i == 0 {
+                0
+            } else {
+                nodes.len() - 1 - next(nodes.len().min(6)).min(nodes.len() - 2)
+            };
+            let mut attrs = Vec::new();
+            if next(3) == 0 {
+                attrs.push(Attribute::new("id", ["x", "y", "Z"][next(3)]));
+            }
+            if next(2) == 0 {
+                attrs.push(Attribute::new("class", ["a", "b a", "c  b", ""][next(4)]));
+            }
+            if next(4) == 0 {
+                attrs.push(Attribute::new("lang", ["sv", "en-GB"][next(2)]));
+            }
+            if next(4) == 0 {
+                attrs.push(Attribute::new("data-k", ["1", "2 3"][next(2)]));
+            }
+            let el = d.create_element(["div", "p", "li"][next(3)], attrs);
+            d.append_child(nodes[parent], el).unwrap();
+            nodes.push(el);
+        }
+        for sel in [
+            "p",
+            "*",
+            ".a",
+            "#x",
+            "#x.a, li",
+            "div .b",
+            "div > .a.b",
+            ".a .b .c",
+            "[data-k~='3'] p",
+            "[DATA-K]",
+            "p + .a",
+            "li ~ #y",
+            ":scope > *",
+            ":scope .a",
+            ":not(.a)",
+            ":is(#x, .c) :where(p, li)",
+            "li:nth-of-type(2n+1)",
+            "div:has(> .a)",
+            ":root",
+            ":lang(sv)",
+            "p:lang(en)",
+            ".a:first-child",
+            "p:empty",
+        ] {
+            let list = SelectorList::parse(sel).unwrap();
+            for &scope in nodes.iter().step_by(9) {
+                let expected = prepared(&d, scope, sel);
+                assert_eq!(list.select(&d, scope, false).unwrap(), expected, "{sel}");
+                let first = list.select(&d, scope, true).unwrap();
+                assert_eq!(
+                    first.as_slice(),
+                    &expected[..expected.len().min(1)],
+                    "{sel}"
+                );
+            }
+            if sel.contains(":scope") {
+                continue;
+            }
+            let all = prepared(&d, d.root(), sel);
+            for &n in &nodes[1..] {
+                let own = list.closest(&d, n, false).unwrap();
+                assert_eq!(own.is_some(), all.contains(&n), "{sel}");
+                let up = std::iter::successors(Some(n), |&a| d.node(a).parent())
+                    .find(|a| all.contains(a));
+                assert_eq!(list.closest(&d, n, true).unwrap(), up, "{sel}");
+            }
+        }
     }
 
     #[test]

@@ -394,6 +394,19 @@ pub(crate) struct Compound {
     pub pseudos: Vec<Pseudo>,
 }
 
+impl Compound {
+    /// Whether an element has the names the compound asks for: necessary for a match, and found
+    /// without preparing the element for one.
+    pub(crate) fn names_match(&self, data: &ElementData) -> bool {
+        self.tag
+            .as_ref()
+            .is_none_or(|t| data.name.eq_ignore_ascii_case(t))
+            && self.ids.iter().all(|id| data.id() == Some(id.as_str()))
+            && self.classes.iter().all(|c| data.has_class(c))
+            && self.attrs.iter().all(|a| data.attr(&a.name).is_some())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Part {
     /// Relation to the previous (left) part; meaningless for the first part.
@@ -2573,6 +2586,8 @@ impl Need {
 pub(crate) struct SiblingIndex {
     /// The root of the indexed tree.
     top: NodeId,
+    /// The number of nodes in the document.
+    nodes: usize,
     entries: std::cell::RefCell<Vec<[u32; 4]>>,
     /// Whether a node has no element and no text in it (0: not asked yet, 1: no, 2: yes). Kept so
     /// repeated `:empty` tests never rescan a long sequence of comments or zero-length text nodes.
@@ -2594,15 +2609,29 @@ impl SiblingIndex {
     pub(crate) fn build_under(doc: &Document, top: NodeId) -> Self {
         SiblingIndex {
             top,
-            entries: vec![[0; 4]; doc.len()].into(),
-            empty: vec![0; doc.len()].into(),
-            inside: vec![0; doc.len()].into(),
+            nodes: doc.len(),
+            entries: Vec::new().into(),
+            empty: Vec::new().into(),
+            inside: Vec::new().into(),
         }
+    }
+
+    /// One of the tables, which most queries never ask: as long as the document from its first
+    /// use on.
+    fn table<'t, T: Clone + Default>(
+        &self,
+        table: &'t std::cell::RefCell<Vec<T>>,
+    ) -> std::cell::RefMut<'t, Vec<T>> {
+        let mut table = table.borrow_mut();
+        if table.is_empty() {
+            table.resize(self.nodes, T::default());
+        }
+        table
     }
 
     /// Fills in the children of `parent`.
     fn number(&self, doc: &Document, parent: NodeId) {
-        let mut entries = self.entries.borrow_mut();
+        let mut entries = self.table(&self.entries);
         let kids: Vec<(NodeId, &str)> = doc
             .children(parent)
             .filter_map(|c| Some((c, doc.element(c)?.name.as_str())))
@@ -2656,7 +2685,7 @@ impl SiblingIndex {
 
     /// Whether `node` is in the indexed tree.
     fn is_inside(&self, doc: &Document, node: NodeId) -> bool {
-        let mut known = self.inside.borrow_mut();
+        let mut known = self.table(&self.inside);
         let mut path = Vec::new();
         let mut cur = node;
         let inside = loop {
@@ -2690,7 +2719,7 @@ impl SiblingIndex {
                     doc.element(c).is_some()
                         || matches!(doc.data(c), lode_dom::NodeData::Text(t) if !t.is_empty())
                 });
-                if let Some(e) = self.empty.borrow_mut().get_mut(node.index()) {
+                if let Some(e) = self.table(&self.empty).get_mut(node.index()) {
                     *e = 1 + u8::from(empty);
                 }
                 empty
