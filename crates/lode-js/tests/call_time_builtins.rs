@@ -193,7 +193,7 @@ const PATCH: &str = r#"(() => {
             } });
     }
     const fields = ["style", "items", "rules", "sheet", "doc", "constructed", "owner", "external", "last",
-        "list", "read", "write", "parent", "head", "body", "depth", "descriptors", "mediaText", "node",
+        "list", "read", "write", "parent", "head", "body", "depth", "descriptors", "scope", "mediaText", "node",
         "target", "proxy", "state", "data", "type", "headers", "method", "mode", "credentials", "signal",
         "body", "keepalive", "entries", "allowed", "bubbles", "cancelable", "composed", "lengthComputable",
         "loaded", "total", "fontfaces", "changed", "deleted", "highWaterMark", "size", "callback", "due",
@@ -297,15 +297,18 @@ const EXERCISE: &str = r#"(() => {
     });
     run("constructed", () => {
         const s = keep(new CSSStyleSheet({ media: "screen" }));
-        s.replaceSync("p { color: green } @font-face { font-family: x; src: url(a) } @media print { q { color: red } }");
-        const r = keep(s.cssRules), font = keep(r[1]), media = keep(r[2]);
+        s.replaceSync("p { color: green } @font-face { font-family: x; src: url(a) } @media print { q { color: red } } @scope (.a) to (.b) { c { color: red } }");
+        const r = keep(s.cssRules), font = keep(r[1]), media = keep(r[2]), scope = keep(r[3]);
         keep(r[0]); keep(media.cssRules); keep(media.cssRules[0]);
+        keep(scope.cssRules); keep(scope.cssRules[0]);
         let a = J(r.length, keep(font.style).getPropertyValue("font-family"), keep(media.media).mediaText,
-            keep(s.media).mediaText, keep(r[0].style).color);
+            keep(s.media).mediaText, keep(r[0].style).color, scope.start, scope.end, scope.cssText,
+            scope.insertRule("d { color: blue }", 1), scope.cssRules.length, scope.deleteRule(1),
+            scope.cssRules.length);
         media.media.mediaText = "screen";
         s.media.mediaText = "all";
         s.disabled = true; s.disabled = false;
-        a = J(a, s.insertRule("b { color: red }", 1), r.length, media.cssText);
+        a = J(a, s.insertRule("b { color: red }", 4), r.length, media.cssText);
         keep(r[1]);
         s.deleteRule(1);
         r[0].style.color = "blue";

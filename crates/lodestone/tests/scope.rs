@@ -1,7 +1,7 @@
 //! End to end: `@scope` (CSS Cascade 6 §2.5) through the HTML parser, the cascade, layout and
 //! paint, checked on painted pixels.
 
-use lodestone::{AllowAll, Engine, EngineConfig, Frame, Url, View, ViewConfig};
+use lodestone::{AllowAll, Engine, EngineConfig, Frame, Url, View, ViewConfig, ViewEvent};
 
 fn render(html: &str) -> Frame {
     let engine = Engine::new(EngineConfig::default());
@@ -74,4 +74,51 @@ fn prelude_less_scope_and_scope_pseudo_class() {
     assert_eq!(px(&f, 10, 10), BLUE, ":scope is the style element's parent");
     assert_eq!(px(&f, 10, 30), LIME, "descendant of the root");
     assert_eq!(px(&f, 10, 50), RED, "outside the root");
+}
+
+#[test]
+fn cssom_reads_and_edits_a_scope_rule() {
+    let engine = Engine::new(EngineConfig {
+        scripting: true,
+        ..Default::default()
+    });
+    let mut view = engine.create_view(
+        ViewConfig {
+            width: 400,
+            height: 400,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    view.load_html(
+        "<!DOCTYPE html><style>@scope (.card) to (.slot) { p { color: rgb(1, 2, 3) } }</style>\
+         <div class=card><p></p></div>",
+        Url::parse("https://example.test/").unwrap(),
+    );
+    assert!(view.evaluate_script(
+        "const r=document.styleSheets[0].cssRules[0];\
+         console.log(r instanceof CSSScopeRule, r instanceof CSSGroupingRule, r.start, r.end,\
+           r.cssRules.length, r.cssRules[0].selectorText);\
+         r.insertRule('.x { color: rgb(4, 5, 6) }', 1);\
+         console.log(r.cssRules.length, r.cssRules[1].selectorText);\
+         console.log(r.cssText);"
+    ));
+    let log: Vec<String> = view
+        .drain_events()
+        .iter()
+        .filter_map(|e| match e {
+            ViewEvent::Console { message, .. } => Some(message.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(log.len(), 3, "{log:?}");
+    assert_eq!(log[0], "true true .card .slot 1 p");
+    assert_eq!(log[1], "2 .x");
+    assert!(
+        log[2].starts_with("@scope (.card) to (.slot) {"),
+        "{}",
+        log[2]
+    );
+    assert!(log[2].contains("p { color: rgb(1, 2, 3)"), "{}", log[2]);
+    assert!(log[2].contains(".x { color: rgb(4, 5, 6)"), "{}", log[2]);
 }
