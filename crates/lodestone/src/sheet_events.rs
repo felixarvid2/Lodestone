@@ -144,11 +144,11 @@ mod tests {
     fn a_preload_reports_when_it_arrives_and_not_again_when_collected() {
         let (a, b) = nodes();
         let url = Url::parse("https://a.test/x").unwrap();
-        let preload = Source::Preload(url.clone(), CrossOrigin::None);
+        let preload = Source::Preload(url, CrossOrigin::None);
         let mut events = SheetEvents::default();
         events.enable();
         events.collected(vec![(a, preload.clone(), None), (b, link("x"), None)]);
-        events.preloaded(&url, CrossOrigin::None, true);
+        events.preloaded(&preload, true);
         assert_eq!(events.take(), [(a, true)], "not the link that applies it");
         events.collected(vec![(a, preload, Some(true)), (b, link("x"), Some(true))]);
         assert_eq!(events.take(), [(b, true)]);

@@ -21,6 +21,8 @@
 //! is to a small traced cell that the wrapper owns and that points back at the wrapper; the cycle
 //! is collectable.)
 //!
+//! A wrapper that script has changed is kept with its node's tree: see [`changed`].
+//!
 //! # Pins
 //!
 //! Creating a wrapper takes one [`Document::pin`] on its node, so [`Document::collect`] keeps the
@@ -81,6 +83,7 @@
 mod aria;
 mod canvas;
 mod capture;
+mod changed;
 mod collections;
 pub mod cssom;
 pub(crate) mod custom;
@@ -161,7 +164,7 @@ use boa_engine::{
     Context, JsData, JsError, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction,
     js_string,
 };
-use boa_gc::{Finalize, Gc, GcRefCell, Trace, WeakGc};
+use boa_gc::{Finalize, Gc, GcRefCell, Trace, Tracer, WeakGc};
 use lode_dom::{Document, Namespace, NodeData, NodeId};
 
 pub(crate) use errors::describe as describe_exception;
@@ -338,6 +341,7 @@ pub(crate) struct Shared {
     referrer: RefCell<String>,
     doc: Rc<RefCell<Document>>,
     map: RefCell<lode_dom::NodeMap<WeakGc<WrapCell>>>,
+    changed: changed::Changed,
     /// Static lists can follow an adopted node before its first wrapper exists.
     snapshots: collections::snapshot::Pins,
     cursors: positions::Cursors,
@@ -386,6 +390,7 @@ impl Shared {
             referrer: RefCell::default(),
             doc,
             map: RefCell::new(Default::default()),
+            changed: Default::default(),
             snapshots: Default::default(),
             cursors: Default::default(),
             controls: Default::default(),
@@ -513,11 +518,9 @@ impl Shared {
 }
 
 /// The native data of a node wrapper.
-#[derive(Trace, JsData)]
+#[derive(JsData)]
 struct NodeWrapper {
-    #[unsafe_ignore_trace]
     id: NodeId,
-    #[unsafe_ignore_trace]
     shared: Rc<Shared>,
     // Weak attribute wrappers, allocated on first use.
     attributes: Option<Box<traversal::Watched>>,
@@ -557,6 +560,22 @@ fn part(
     let made = make(ctx)?;
     *which(wrapper()?.parts.get_or_insert_default()) = Some(made.clone());
     Ok(made.into())
+}
+
+impl Trace for NodeWrapper {
+    fn trace(&self, tracer: &mut Tracer<'_, '_>) {
+        self.attributes.trace(tracer);
+        self.parts.trace(tracer);
+        self.cell.trace(tracer);
+        self.shared.reach_changed(self.id, tracer);
+    }
+
+    fn run_finalizer(&self) {
+        self.finalize();
+        self.attributes.run_finalizer();
+        self.parts.run_finalizer();
+        self.cell.run_finalizer();
+    }
 }
 
 impl Finalize for NodeWrapper {

@@ -3,6 +3,7 @@
 //! a pin between lists of the same node so adoption only moves it once.
 use super::{Document, NodeId, Rc, Shared};
 use boa_engine::JsResult;
+use boa_gc::{Finalize, Trace, Tracer};
 use std::cell::RefCell;
 use std::rc::Weak;
 
@@ -14,6 +15,21 @@ pub(super) struct Snapshot {
     // an exclusive borrow of the document that produced the result.
     home: Weak<Shared>,
     members: Vec<Rc<Member>>,
+}
+
+impl Finalize for Snapshot {}
+
+/// The list leads to its nodes, and so to what script left on their wrappers.
+impl Trace for Snapshot {
+    fn trace(&self, tracer: &mut Tracer<'_, '_>) {
+        for member in &self.members {
+            if let Ok(current) = member.current.try_borrow() {
+                current.0.reach_changed(current.1, tracer);
+            }
+        }
+    }
+
+    fn run_finalizer(&self) {}
 }
 
 impl Snapshot {

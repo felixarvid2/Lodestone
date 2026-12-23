@@ -663,7 +663,7 @@ fn many_wrappers_on_a_wide_tree() {
         Ok(Value::Number(2000.0))
     );
     c.collect_garbage();
-    let pinned = (0..f.doc.borrow().len())
+    let pinned = (0..f.doc.borrow().live_count())
         .filter_map(|i| f.doc.borrow().id_at(i))
         .filter(|&id| f.doc.borrow().is_pinned(id))
         .count();
@@ -1534,5 +1534,82 @@ fn a_long_text_content_follows_every_change() {
     assert_eq!(
         c.eval(script),
         s("3008,3008,3009,3013,3016,9,3016,5016,5016,3002,3003,true")
+    );
+}
+
+/// What a page leaves on an element is there again after a collection, however it left it.
+#[test]
+fn what_script_leaves_on_a_node_stays_with_its_tree() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    c.eval(
+        "const byKey = new WeakMap, seen = new WeakSet;
+         const at = id => document.getElementById(id);
+         class Bare { constructor(o) { return o } }
+         class Secret extends Bare { #x = 7; static read(o) { return o.#x } }
+         at('a').data = {deep: [1, 2]};
+         byKey.set(at('b'), 'kept'); seen.add(document.body);
+         new Secret(document.documentElement);
+         at('a').firstChild.note = 'text';
+         // A detached tree lives as long as anything in it.
+         var top = document.createElement('div');
+         top.innerHTML = '<p><i>x</i></p>';
+         top.querySelector('i').data = {of: 'detached'};
+         // So does one that only a list leads to.
+         var list = (() => {
+             const t = document.createElement('div');
+             t.innerHTML = '<u></u><s></s>';
+             t.querySelector('s').data = 's';
+             return t.querySelectorAll('u');
+         })();
+         // A shadow tree and a template's contents go with their element.
+         at('a').attachShadow({mode: 'open'}).appendChild(document.createElement('em')).data = 'em';
+         const t = document.body.appendChild(document.createElement('template'));
+         t.id = 't';
+         t.content.appendChild(document.createElement('q')).data = 'q';
+         undefined",
+    )
+    .unwrap();
+    for _ in 0..3 {
+        c.collect_garbage();
+        f.doc.borrow_mut().collect();
+    }
+    assert_eq!(
+        c.eval(
+            "[JSON.stringify(at('a').data), byKey.get(at('b')), seen.has(document.body),
+              Secret.read(document.documentElement), at('a').firstChild.note,
+              JSON.stringify(top.querySelector('i').data), list[0].nextSibling.data,
+              at('a').shadowRoot.firstChild.data].join('|')"
+        ),
+        s("{\"deep\":[1,2]}|kept|true|7|text|{\"of\":\"detached\"}|s|em"),
+    );
+    assert_eq!(c.eval("at('t').content.firstChild.data"), s("q"));
+}
+
+/// A changed wrapper does not keep itself, its tree or its document.
+#[test]
+fn a_changed_wrapper_goes_with_its_detached_tree() {
+    let f = fixture();
+    let mut c = ctx_with(&f);
+    c.eval(
+        "for (let i = 0; i < 50; i++) {
+             const t = document.createElement('div');
+             t.innerHTML = '<p><b></b></p>';
+             t.data = t.querySelector('b').data = {t};
+             document.body.appendChild(t);
+             t.remove();
+             new DOMParser().parseFromString('<p>', 'text/html').body.data = {t};
+         }",
+    )
+    .unwrap();
+    for _ in 0..3 {
+        c.collect_garbage();
+        f.doc.borrow_mut().collect();
+    }
+    assert!(c.tracked_wrappers() < 10, "{}", c.tracked_wrappers());
+    assert!(
+        f.doc.borrow().live_count() < 60,
+        "{}",
+        f.doc.borrow().live_count()
     );
 }

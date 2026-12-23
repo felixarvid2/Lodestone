@@ -340,10 +340,7 @@ enum Collection {
         #[unsafe_ignore_trace]
         names: names::Slot,
     },
-    Static(
-        #[unsafe_ignore_trace] snapshot::Snapshot,
-        #[unsafe_ignore_trace] Interface,
-    ),
+    Static(snapshot::Snapshot, #[unsafe_ignore_trace] Interface),
 }
 
 impl Collection {
