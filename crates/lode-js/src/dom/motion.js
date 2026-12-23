@@ -176,23 +176,29 @@
             prop(r,"progress",p);prop(r,"currentIteration",it);return r;
         }
     }
+    function iterationMode(v){
+        const mode=str(v);
+        return mode==="replace"||mode==="accumulate"?mode:invalid();
+    }
     class KeyframeEffect extends AnimationEffect{
         constructor(target,frames,options){
             super();
             const old=get(effects,target);
-            if(old){set(effects,this,{__proto__:null,target:old.target,keys:old.keys,timing:old.timing,owner:null,composite:old.composite});return;}
+            if(old){set(effects,this,{__proto__:null,target:old.target,keys:old.keys,timing:old.timing,owner:null,composite:old.composite,iteration:old.iteration});return;}
             if(target!==null)valid(target);
+            const iteration=options?.iterationComposite;
             const composite=operation(str(options?.composite??"replace"));
             if(options&&options.pseudoElement!=null)fail("NotSupportedError");
-            set(effects,this,{__proto__:null,target,keys:normalize(frames),timing:timing(options),owner:null,composite});
+            set(effects,this,{__proto__:null,target,keys:normalize(frames),timing:timing(options),owner:null,composite,
+                iteration:iterationMode(iteration===undefined?"replace":iteration)});
         }
         get target(){return effect(this).target;}
         set target(v){const e=effect(this);if(v!==null)valid(v);e.target=v;changed(e);}
         get pseudoElement(){effect(this);return null;}
         get composite(){return effect(this).composite;}
         set composite(v){const e=effect(this);e.composite=operation(str(v));changed(e);}
-        get iterationComposite(){effect(this);return "replace";}
-        set iterationComposite(v){effect(this);if(v!=="replace")fail("NotSupportedError");}
+        get iterationComposite(){return effect(this).iteration;}
+        set iterationComposite(v){const e=effect(this);e.iteration=iterationMode(v);changed(e);}
         setKeyframes(v){const e=effect(this);if(e.owner?.transition)fail("NotSupportedError");e.keys=normalize(v);e.edited=true;changed(e);}
         getKeyframes(){
             const a=effect(this).keys.frames,out=[];
@@ -246,7 +252,7 @@
                 ops+=v==="auto"?"-":str(code(v));
             }
             send(node,s.id,++s.revision,s.css,s.slot,time,s.rate,s.paused||s.timeline===null,false,
-                 t.delay,duration(t),t.iterations,t.iterationStart,t.direction,t.fill,t.easing,e.keys.blocks,t.endDelay,!!e.edited,s.transition,code(e.composite),ops);
+                 t.delay,duration(t),t.iterations,t.iterationStart,t.direction,t.fill,t.easing,e.keys.blocks,t.endDelay,!!e.edited,s.transition,code(e.composite),ops,e.iteration==="accumulate");
             s.last=node;
         }
         remember(s);
@@ -366,7 +372,7 @@
             const s=anim(this);if(current(s)===null)return;
             if(s.last){
                 if(s.css===null)send(s.last,s.id);
-                else send(s.last,s.id,++s.revision,s.css,s.slot,0,1,true,true,0,0,1,0,"normal","none","linear",array(),0,false,s.transition,0,"");
+                else send(s.last,s.id,++s.revision,s.css,s.slot,0,1,true,true,0,0,1,0,"normal","none","linear",array(),0,false,s.transition,0,"",false);
             }
             s.last=null;s.hold=null;s.start=null;s.paused=false;s.done=false;drop(s);
             if(s.waiting){
@@ -412,7 +418,7 @@
     }
     class CSSAnimation extends Animation{
         constructor(){invalid();}
-        get animationName(){const name=anim(this).css;return name===null?invalid():name;}
+        get animationName(){const s=anim(this);return s.css===null||s.transition?invalid():s.css;}
     }
     class CSSTransition extends Animation{
         constructor(){invalid();}

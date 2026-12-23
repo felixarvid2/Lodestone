@@ -152,8 +152,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   styles and inspect computed timing. CSSAnimation and CSSTransition expose author effects.
   Effects and individual keyframes can add numbers, linear lengths, colors and transforms
   to the underlying value. Compatible transform lists can accumulate. Other values use
-  replacement. Iteration accumulation, script targeting of pseudo-elements and scroll
-  timelines remain open. See [limits](SECURITY_MODEL.md#css-animations).
+  replacement. KeyframeEffect.iterationComposite can accumulate an explicit last endpoint
+  over completed iterations (saturating the index at u32::MAX, at most 32 doubling steps).
+  Custom properties and implicit endpoints use one iteration. Script targeting of pseudo-elements
+  and script-created scroll timelines remain open. See [limits](SECURITY_MODEL.md#css-animations).
 - The [GPU compositor](design/GPU_COMPOSITOR.md) can sample eligible opacity, filter and transform
   effects independently of the view. Layout, hit testing, events and script readback use
   the document timeline. Mixed and unsupported effects stay on the normal paint path.

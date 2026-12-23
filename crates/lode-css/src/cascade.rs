@@ -1239,11 +1239,9 @@ fn resolve_animations(
             let Some(underlying) = read(style, track.prop) else {
                 return false;
             };
-            if spec
-                .control
-                .as_ref()
-                .is_some_and(|c| c.default_op != 0 || !c.composition.is_empty())
-            {
+            if spec.control.as_ref().is_some_and(|c| {
+                c.iteration_accumulate || c.default_op != 0 || !c.composition.is_empty()
+            }) {
                 track.base = Some(Arc::new(underlying.clone()));
             }
             if track.points[0].0 != 0. {
