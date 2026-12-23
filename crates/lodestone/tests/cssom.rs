@@ -192,7 +192,7 @@ fn computed_values_of_placeholder() {
              console.log('color='+p.color);\
              console.log('font-size='+p.fontSize);\
              console.log('opacity='+p.opacity);\
-             console.log('div='+getComputedStyle(document.getElementById('d'),'::placeholder').length);",
+             console.log('div='+getComputedStyle(document.getElementById('d'),'::placeholder').opacity);",
         );
         assert_eq!(
             m,
@@ -200,7 +200,7 @@ fn computed_values_of_placeholder() {
                 "color=rgb(255, 0, 0)",
                 "font-size=20px",
                 "opacity=0.5",
-                "div=0"
+                "div=1"
             ]
         );
     });
@@ -1589,5 +1589,57 @@ fn a_button_with_a_percentage_max_width_is_as_wide_as_its_text() {
             "for(const b of document.querySelectorAll('button'))console.log(b.offsetWidth)",
         );
         assert_eq!(m, ["80", "80", "80", "80", "50"]);
+    });
+}
+
+/// Sites keep the name of a breakpoint in the `content` of an `::after` without a box.
+#[test]
+fn a_pseudo_element_without_a_box_has_a_computed_style() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>body::after{content:'wide';display:none}p{color:rgb(1,2,3)}\
+             p::before{content:none;width:7px}i::after{content:'x';color:rgb(4,5,6)}\
+             .off::after{display:none}</style><p id=p>t</p><i id=i>t</i>",
+        );
+        let m = run(
+            &mut v,
+            "const $=i=>document.getElementById(i),q=(e,p)=>{const s=getComputedStyle(e,p);\
+             console.log(s.content,s.display,s.color,s.width,s.length>99)};\
+             q(document.body,':after');q($('p'),'::before');q($('p'),'::after');q($('i'),'::after');\
+             $('i').className='off';q($('i'),'after');$('i').className='';q($('i'),'::after');\
+             q($('p'),'::nope')",
+        );
+        assert_eq!(
+            m,
+            [
+                "\"wide\" none rgb(0, 0, 0) auto true",
+                "none inline rgb(1, 2, 3) 7px true",
+                "none inline rgb(1, 2, 3) auto true",
+                "\"x\" inline rgb(4, 5, 6) auto true",
+                "\"x\" none rgb(4, 5, 6) auto true",
+                "\"x\" inline rgb(4, 5, 6) auto true",
+                "    false",
+            ]
+        );
+    });
+}
+
+/// A clearfix: an empty `display: table` keeps the margins around it apart.
+#[test]
+fn an_empty_generated_table_keeps_margins_apart() {
+    big_stack(|| {
+        let (mut v, _) = load(
+            "<style>body{margin:0}.c::before,.c::after{content:'';display:table}\
+             section{display:flow-root}</style>\
+             <section><div class=c style='margin-top:20px'></div><p style='margin:6px 0 0'>t</p>\
+             </section><section><div class=c><p style='margin:9px 0;height:10px'></p></div>\
+             </section>",
+        );
+        let m = run(
+            &mut v,
+            "for(const s of document.querySelectorAll('section'))console.log(\
+             s.querySelector('p').offsetTop-s.offsetTop,s.querySelector('.c').offsetHeight)",
+        );
+        assert_eq!(m, ["26 0", "9 28"]);
     });
 }

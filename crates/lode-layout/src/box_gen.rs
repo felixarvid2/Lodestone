@@ -3530,7 +3530,12 @@ impl Builder<'_> {
                             | Display::RunIn
                     )
                 {
-                    style.display = Display::Block;
+                    // An empty table as in a clearfix keeps margins apart too.
+                    style.display = if ps.display == Display::Table {
+                        Display::FlowRoot
+                    } else {
+                        Display::Block
+                    };
                 }
                 let b = BoxNode {
                     first_line: None,

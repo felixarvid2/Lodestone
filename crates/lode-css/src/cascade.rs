@@ -7257,6 +7257,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         // after-change values are recorded again below, when they are animated.
         out.clear_pseudo_anim_bases(el);
         out.clear_pseudo_hidden(el);
+        out.clear_boxless(el);
         for which in [
             PseudoElement::Before,
             PseudoElement::After,
@@ -7343,6 +7344,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             // `content: none` (an empty list) generates no box either.
             let Some(items) = ps.content.as_ref().filter(|i| !i.is_empty()) else {
                 spare.give(pc);
+                out.set_boxless(el, which, ps);
                 continue;
             };
             // Static text counts by its length; every computed item (counter, attribute,
@@ -7378,6 +7380,8 @@ impl<'a, 'o> Pass<'a, 'o> {
                     );
                     out.set_pseudo_hidden(el, which, crate::SharedStyle::new(ps));
                     pseudo_noted = true;
+                } else {
+                    out.set_boxless(el, which, ps);
                 }
                 spare.give(pc);
                 continue;

@@ -5306,6 +5306,9 @@ pub struct StyledDocument {
     /// generated starts hiding with them, and stays generated while its `display` transition
     /// runs (the cascade applies the animated `display`).
     pseudo_hidden: HashMap<(NodeId, PseudoElement), SharedStyle, lode_dom::NodeHashing>,
+    /// The styles of the `::before` / `::after` boxes that rules apply to and that are not
+    /// generated (`content: none` or `display: none`), for `getComputedStyle`.
+    boxless: HashMap<(NodeId, PseudoElement), SharedStyle, lode_dom::NodeHashing>,
     /// Elements the cascade recomputed with a `transition-*` style before or after (on the
     /// element or one of its generated boxes), until
     /// `Transitions::after_style` takes them; `restyled_all` when every element must be
@@ -5491,6 +5494,7 @@ impl StyledDocument {
             starting: Default::default(),
             pseudo_starting: Default::default(),
             pseudo_hidden: Default::default(),
+            boxless: Default::default(),
             restyled: Vec::new(),
             restyled_all: true,
             shown: Default::default(),
@@ -5569,6 +5573,21 @@ impl StyledDocument {
                 self.pseudo_hidden.remove(&(el, w));
             }
         }
+    }
+    pub(crate) fn set_boxless(&mut self, el: NodeId, which: PseudoElement, s: ComputedStyle) {
+        self.boxless.insert((el, which), SharedStyle::new(s));
+    }
+    pub(crate) fn clear_boxless(&mut self, el: NodeId) {
+        if !self.boxless.is_empty() {
+            for w in [PseudoElement::Before, PseudoElement::After] {
+                self.boxless.remove(&(el, w));
+            }
+        }
+    }
+    /// The style that the `::before` or `::after` of `id` has or would have.
+    pub fn pseudo_or_boxless(&self, id: NodeId, which: PseudoElement) -> Option<&ComputedStyle> {
+        self.pseudo(id, which)
+            .or_else(|| self.boxless.get(&(id, which)).map(|s| &**s))
     }
     /// Records that the cascade recomputed `el`, which has or had a transition style.
     pub(crate) fn note_restyled(&mut self, el: NodeId) {
@@ -6295,6 +6314,7 @@ impl StyledDocument {
         self.starting.retain(|id, _| live(id));
         self.pseudo_starting.retain(|(id, _), _| live(id));
         self.pseudo_hidden.retain(|(id, _), _| live(id));
+        self.boxless.retain(|(id, _), _| live(id));
         self.pseudo.retain(|(id, _), _| live(id));
         self.first_letter.retain(|id, _| live(id));
         self.first_line.retain(|id, _| live(id));

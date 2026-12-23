@@ -142,8 +142,8 @@ impl Pseudo {
     fn parse(s: &str) -> Pseudo {
         match s.to_ascii_lowercase().as_str() {
             "" => Pseudo::None,
-            "::before" | ":before" => Pseudo::Before,
-            "::after" | ":after" => Pseudo::After,
+            "::before" | ":before" | "before" => Pseudo::Before,
+            "::after" | ":after" | "after" => Pseudo::After,
             "::marker" => Pseudo::Marker,
             "::placeholder" => Pseudo::Placeholder,
             "::first-line" | ":first-line" => Pseudo::FirstLine,

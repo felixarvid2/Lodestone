@@ -171,6 +171,26 @@ fn empty_bfc_root_does_not_collapse_through() {
     }
 }
 
+/// As if it had a bottom border: the margins of its content are above it.
+#[test]
+fn a_box_collapsed_through_is_below_the_margins_of_its_content() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let outer = d.el(body, "div", block());
+    let inner = d.el(
+        outer,
+        "div",
+        ComputedStyle {
+            margin: margins(3.0, 7.0),
+            ..block()
+        },
+    );
+    let next = d.el(body, "div", sized(10.0));
+    let t = d.layout();
+    let y = |n| get(&t, n).dimensions.border_box().y;
+    assert_eq!((y(outer), y(inner), y(next)), (7.0, 7.0, 7.0));
+}
+
 #[test]
 fn nested_bfc_roots_and_collapsing_inside_them() {
     // outer (hidden) > middle (plain, margin 10) > inner (margin 30, 5): middle and inner

@@ -3290,7 +3290,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             floats_bottom = self.floats.borrow().lowest_bottom();
             self.floats.replace(outer);
         }
-        Box::new(self.close_block(b, &g, y, top_set, st, floats_bottom))
+        Box::new(self.close_block(b, &g, y, st, floats_bottom))
     }
 
     /// The content height of a replaced box (CSS 2.2 §10.6.2). A height decided by the flex or
@@ -4436,7 +4436,6 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         b: &'b BoxNode,
         g: &Geometry,
         y: f32,
-        top_set: CollapsedMargin,
         mut st: Flowed<'b>,
         floats_bottom: Option<f32>,
     ) -> BlockResult<'b> {
@@ -4510,7 +4509,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     }
                     top
                 }
-                None => finite(y + top_set.resolve()),
+                None => finite(y + st.pending.resolve()),
             };
             let dims = dimensions(g, border_y, 0.0);
             let margin_out = st.pending.join(g.mb);
