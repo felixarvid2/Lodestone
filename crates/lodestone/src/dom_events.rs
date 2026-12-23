@@ -68,7 +68,7 @@
 //! off, XHTML, or no script and no `on*` attribute). After a dispatch the page's document may have
 //! pending mutations: the view is woken so that the next rendering update shows them.
 
-use lode_dom::NodeId;
+use lode_dom::{FocusBy, NodeId};
 use lode_js::dom::{HostEvent, HostEventKind, HostTarget};
 
 use crate::View;
@@ -683,7 +683,7 @@ impl View {
             if !candidates.is_empty() {
                 let rects = page.element_rects(&candidates.iter().copied().collect());
                 if let Some(id) = candidates.into_iter().find(|n| rects.contains_key(n)) {
-                    self.set_focus(Some(id), false);
+                    self.set_focus(Some(id), FocusBy::Script(None));
                 }
             }
         }

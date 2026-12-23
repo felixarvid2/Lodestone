@@ -434,7 +434,7 @@ impl Snapshot<'_> {
                 return None;
             }
             let (x, y) = (x + self.scroll_x, y + self.scroll_y);
-            let i = nearest_run(&runs, x, y)?;
+            let i = nearest_run(&runs, x, y, |_| true)?;
             let r = &runs[i];
             if y < r.line.y || y > r.line.y + r.line.height {
                 return None;

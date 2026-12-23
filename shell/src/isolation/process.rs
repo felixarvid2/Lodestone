@@ -13,7 +13,7 @@ pub(super) struct Process {
     replies: Receiver<io::Result<Packet>>,
     pub landlock: bool,
 }
-/// A child with an empty environment and private pipes.
+/// A child with an empty environment and private pipes. [`Process::spawn`] sets one variable.
 pub(super) fn command(executable: &std::path::Path, args: &[&str]) -> Command {
     let mut command = Command::new(executable);
     command
@@ -30,7 +30,12 @@ impl Process {
         self.child.id()
     }
     pub fn spawn(executable: &std::path::Path, args: &[&str]) -> io::Result<Self> {
-        let mut child = command(executable, args).spawn()?;
+        // glibc gives threads that allocate at the same time an arena each and reserves 64 MiB
+        // for it, up to eight per processor. A page with many images would use up the address
+        // space that the sandbox leaves the renderer, and the next allocation end it.
+        let mut child = command(executable, args)
+            .env("MALLOC_ARENA_MAX", "4")
+            .spawn()?;
         let mut input = child.stdout.take().unwrap();
         let mut output = child.stdin.take().unwrap();
         let (commands, rx) = mpsc::sync_channel::<Packet>(1);

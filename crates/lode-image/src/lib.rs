@@ -30,6 +30,7 @@
 //!   16-bit and float samples are reduced to 8 bits.
 //! - The result is premultiplied (rounded), as tiny-skia expects.
 
+pub mod blur;
 mod bmp;
 mod drawing;
 use std::fmt;

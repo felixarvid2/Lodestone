@@ -109,7 +109,7 @@
 //! the urlencoded and `text/plain` encodings (left out there); charsets other than UTF-8.
 
 use lode_dom::forms::{self as f, FormEnctype, FormMethod};
-use lode_dom::{Document, NodeId};
+use lode_dom::{Document, FocusBy, NodeId};
 use lode_js::dom::fetch::{FormFiles, FormFilesError, FormPart, MAX_FORM_PARTS, encode_form_data};
 use lode_net::form;
 use lode_net::limits::MAX_REQUEST_BODY_BYTES;
@@ -594,7 +594,7 @@ impl View {
             && p.document.contains(n)
         {
             p.document.report_invalid(n);
-            self.set_focus(Some(n), true);
+            self.set_focus(Some(n), FocusBy::Keyboard);
         }
         bad.is_empty()
     }
@@ -894,7 +894,7 @@ impl View {
             return;
         }
         let is_button = button_kind(doc, control).is_some();
-        self.set_focus(Some(control), false);
+        self.set_focus(Some(control), FocusBy::Pointer);
         if is_button {
             self.activate_button(control);
         } else {

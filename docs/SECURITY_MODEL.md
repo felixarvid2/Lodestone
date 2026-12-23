@@ -1285,8 +1285,11 @@ for M3.2.
   Limits per SVG are 1 MiB UTF-8, 8192 XML nodes, 4096 elements, 128 attributes per element,
   depth 48, 16384 visits, 512 expansions, 65536 segment units, 16 KiB of shaped text,
   128 style rules, 128 gradient stops and 8 MiB of repeated attribute and rule work. The
-  raster is at most 4096 px per axis and 4194304 pixels. Offscreen layers and masks together
-  have a 32 MiB budget. A separate 64 Mi-unit budget charges area and path scan work.
+  raster is at most 4096 px per axis and 4194304 pixels. Offscreen layers, masks and the
+  pictures of a filter that are in use at the same time have a 32 MiB budget. A separate
+  64 Mi-unit budget charges area and path scan work, also for every layer and every pass of a
+  filter. A filter has at most 32 primitives, a deviation of 100 px and a radius of 64 px; one
+  that would use more than half of the work that is left is not applied.
   A DOCTYPE without an internal subset is skipped, not read; one with declarations is an error.
   The file is drawn again for each size it is shown at, with the same limits per drawing. An
   image keeps at most 8 such rasters and 16 MiB of them, and has 2^31 units of work for all of
@@ -3391,6 +3394,8 @@ these facts:
     build) and 13.6 MB on Discord's (5.8 s and 900 MB). Parsing is not interruptible, so the 5 s
     count from its end. Denser code takes more memory (about 650 MB for 4 MiB), so a hostile page
     can reach the renderer's 2 GiB of address space: that ends the renderer, not the browser.
+    The renderer's C library keeps at most four memory arenas (`MALLOC_ARENA_MAX`), as each
+    reserves 64 MiB of that space.
     Worker sources have the 2 MiB cap of scripted responses in both.
   - Per script: the `lode-js` limits (1 MiB source unless `ScriptLimits::source_bytes` says
     otherwise, nesting 128, 1 000 000 loop iterations, recursion
