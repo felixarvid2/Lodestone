@@ -799,11 +799,11 @@ fn compute_mask(
     color: Color,
     dark: bool,
 ) -> Vec<MaskLayerStyle> {
-    fn at<T: Copy>(list: &[T], i: usize, initial: T) -> T {
+    fn at<T: Clone>(list: &[T], i: usize, initial: T) -> T {
         if list.is_empty() {
             initial
         } else {
-            list[i % list.len()]
+            list[i % list.len()].clone()
         }
     }
     let pm = &parent.mask;
@@ -848,7 +848,7 @@ fn compute_mask(
     let sizes = mask_list(
         cascaded,
         Prop::MaskSize,
-        || pm.iter().map(|l| l.size).collect(),
+        || pm.iter().map(|l| l.size.clone()).collect(),
         |v| match v {
             Value::BgSize(l) => l.iter().map(|z| z.compute(ctx)).collect(),
             _ => Vec::new(),
@@ -1484,13 +1484,13 @@ fn reduce(items: &[Lin], ctx: &Ctx, keep_small: bool) -> Vec<Linear> {
     kept
 }
 
-pub(crate) fn resolve_calc(c: &SCalc, ctx: &Ctx) -> Resolved {
+/// The units of `c` in px; percentages stay.
+fn computed_calc(c: &SCalc, ctx: &Ctx) -> Calc {
     let lo = reduce(&c.lo, ctx, false);
     let hi = reduce(&c.hi, ctx, true);
-    let value = linear(&c.value, ctx);
     let pair = |v: &[Linear]| [v.first().copied(), v.get(1).copied()];
-    let calc = Calc {
-        value,
+    Calc {
+        value: linear(&c.value, ctx),
         lo: pair(&lo),
         hi: pair(&hi),
         nl: c.nl.as_deref().map(|n| Nl {
@@ -1505,17 +1505,22 @@ pub(crate) fn resolve_calc(c: &SCalc, ctx: &Ctx) -> Resolved {
                 args: h.args.iter().map(|a| linear(a, ctx)).collect(),
             })
         }),
-    };
-    let has_percent = c.has_percent();
-    if !has_percent {
+        term: c.term.as_ref().map(|t| {
+            Box::new(crate::Term {
+                op: t.op,
+                k: clamp_length(t.k as f32),
+                args: t.args.iter().map(|a| computed_calc(a, ctx)).collect(),
+            })
+        }),
+    }
+}
+
+pub(crate) fn resolve_calc(c: &SCalc, ctx: &Ctx) -> Resolved {
+    let calc = computed_calc(c, ctx);
+    if !c.has_percent() {
         Resolved::Px(calc.resolve(0.0))
-    } else if lo.is_empty()
-        && hi.is_empty()
-        && value.px == 0.0
-        && calc.nl.is_none()
-        && calc.hypot.is_none()
-    {
-        Resolved::Percent(value.percent)
+    } else if calc.is_linear() && calc.value.px == 0.0 {
+        Resolved::Percent(calc.value.percent)
     } else {
         Resolved::Calc(calc)
     }
@@ -2098,23 +2103,13 @@ fn computed_lp_lin(v: &LengthPercentage) -> Option<Lin> {
             ..Lin::default()
         }),
         LengthPercentage::Percent(p) => Some(percent_lin(p)),
-        LengthPercentage::Calc(ref c) if c.nl.is_none() && c.hypot.is_none() => {
-            // Bounds are strict here: only a plain linear combination substitutes.
-            if c.lo.iter().all(Option::is_none) && c.hi.iter().all(Option::is_none) {
-                Some(Lin {
-                    px: f64::from(c.value.px),
-                    pct: f64::from(c.value.percent),
-                    pct_seen: if c.value.percent == 0.0 {
-                        0.0
-                    } else {
-                        (f64::from(c.value.percent)).abs()
-                    },
-                    ..Lin::default()
-                })
-            } else {
-                None
-            }
-        }
+        // Bounds are strict here: only a plain linear combination substitutes.
+        LengthPercentage::Calc(ref c) if c.is_linear() => Some(Lin {
+            px: f64::from(c.value.px),
+            pct: f64::from(c.value.percent),
+            pct_seen: f64::from(c.value.percent).abs(),
+            ..Lin::default()
+        }),
         LengthPercentage::Calc(_) => None,
     }
 }
@@ -2166,6 +2161,13 @@ fn resolve_units_scalc(c: &SCalc, ctx: &Ctx) -> SCalc {
             Box::new(SHypot {
                 k: h.k,
                 args: h.args.iter().map(lin).collect(),
+            })
+        }),
+        term: c.term.as_ref().map(|t| {
+            Box::new(crate::calc::STerm {
+                op: t.op,
+                k: t.k,
+                args: t.args.iter().map(|a| resolve_units_scalc(a, ctx)).collect(),
             })
         }),
     }
@@ -3688,7 +3690,12 @@ fn compute_element_into(
     s.text_decorations = accumulate_decorations(
         &parent.text_decorations,
         TextDecoration {
-            line: s.text_decoration_line,
+            // `display: contents` has no box to decorate; what comes from above goes on.
+            line: if s.display == Display::Contents {
+                TextDecorationLine::NONE
+            } else {
+                s.text_decoration_line
+            },
             color: s.text_decoration_color,
             style: s.text_decoration_style,
             thickness: s.text_decoration_thickness,
@@ -4159,7 +4166,11 @@ fn compute_element_into(
     };
     let count = images.len().max(1);
     let sizes: Vec<BackgroundSize> = match act(cascaded, Prop::BackgroundSize) {
-        Act::Inherit => parent.background_layers.iter().map(|l| l.size).collect(),
+        Act::Inherit => parent
+            .background_layers
+            .iter()
+            .map(|l| l.size.clone())
+            .collect(),
         Act::Value(Value::BgSize(v)) => v.iter().map(|z| z.compute(&ctx)).collect(),
         _ => Vec::new(),
     };
@@ -4208,11 +4219,11 @@ fn compute_element_into(
     let ys = axis(Prop::BackgroundPositionY, |l| {
         (l.position.y_percent, l.position.y_px)
     });
-    fn at<T: Copy>(list: &[T], i: usize, initial: T) -> T {
+    fn at<T: Clone>(list: &[T], i: usize, initial: T) -> T {
         if list.is_empty() {
             initial
         } else {
-            list[i % list.len()]
+            list[i % list.len()].clone()
         }
     }
     s.background_layers = (0..count)
@@ -4690,6 +4701,16 @@ fn compute_element_into(
     };
     s.mask = compute_mask(cascaded, parent, &ctx, s.color, dark);
     s.mask_border = compute_mask_border(cascaded, parent, &ctx, s.color, dark);
+    s.clip = match act(cascaded, Prop::Clip) {
+        Act::Inherit => parent.clip,
+        Act::Value(Value::Clip(Some(sides))) => Some(std::array::from_fn(|i| {
+            sides[i].as_ref().map(|l| match resolve_lp(l, &ctx) {
+                LengthPercentage::Px(v) => v,
+                _ => 0.0,
+            })
+        })),
+        _ => None,
+    };
     s.clip_path = match act(cascaded, Prop::ClipPath) {
         Act::Inherit => parent.clip_path.clone(),
         Act::Value(Value::ClipPath(Some(c))) => Some(Arc::new(resolve_clip_path(c, &ctx))),
@@ -5789,6 +5810,15 @@ fn animate_pseudo(
         out.set_pseudo_anim_base(el, which, base);
     }
     has_transition
+}
+
+/// `d` blockified (CSS Display 3 §2.7): the computed `display` of a flex or grid item.
+/// `contents` and `none` have no box to change.
+pub fn blockified(d: Display) -> Display {
+    match d {
+        Display::Contents => d,
+        d => root_display(d),
+    }
 }
 
 /// The `display` of the root element's box (CSS Display 3 §2.7): the root is blockified.

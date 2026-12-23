@@ -28,7 +28,7 @@
 //!   `stretch` or nothing, and are reported as `normal` (what a page that wrote nothing reads);
 //!   `letter-spacing` and `word-spacing` report `normal` for 0 (the keyword is not kept).
 //! - A `calc()` that mixes units and percentages is serialized as `calc(<px> + <percent>%)`
-//!   (min/max/clamp bounds are not shown); with a [`UsedValues`] the used px are shown instead.
+//!   (with the functions around it); with a [`UsedValues`] the used px are shown instead.
 //! - `font-family` is the named families then the generic keyword; a generic keyword the
 //!   author did not write is shown too.
 //!
@@ -212,35 +212,85 @@ fn linear_text(l: crate::Linear) -> String {
     if out.is_empty() { "0px".into() } else { out }
 }
 
-/// A computed [`crate::Hypot`] term as `k * hypot(...)` (without its leading sign).
-fn hypot_text(h: &crate::Hypot) -> String {
-    let args: Vec<String> = h.args.iter().map(|l| linear_text(*l)).collect();
-    let op = format!("hypot({})", args.join(", "));
-    let mag = h.k.abs();
+/// `k * call` without its sign.
+fn times_text(k: f64, call: String) -> String {
+    let mag = k.abs();
     if mag == 1.0 {
-        op
+        call
     } else {
-        format!("{} * {}", number(f64::from(mag)), op)
+        format!("{} * {call}", number(mag))
     }
 }
 
-fn calc_text(c: &crate::Calc) -> String {
+fn nl_text(op: crate::NlOp, a: &str, b: &str) -> String {
+    match op {
+        crate::NlOp::Abs => format!("abs({a})"),
+        crate::NlOp::Mod => format!("mod({a}, {b})"),
+        crate::NlOp::Rem => format!("rem({a}, {b})"),
+        crate::NlOp::RoundNearest => format!("round({a}, {b})"),
+        crate::NlOp::RoundUp => format!("round(up, {a}, {b})"),
+        crate::NlOp::RoundDown => format!("round(down, {a}, {b})"),
+        crate::NlOp::RoundToZero => format!("round(to-zero, {a}, {b})"),
+    }
+}
+
+/// `min(...)`, `max(...)` or a sum in parentheses.
+fn term_text(op: crate::TermOp, args: Vec<String>) -> String {
+    match op {
+        crate::TermOp::Min => format!("min({})", args.join(", ")),
+        crate::TermOp::Max => format!("max({})", args.join(", ")),
+        crate::TermOp::Sum => format!("({})", args.join(" + ")),
+    }
+}
+
+/// A computed `calc()` without a `calc()` around it, and whether it is one function call.
+fn calc_inner(c: &crate::Calc) -> (String, bool) {
     let v = c.value;
-    let has_value = v.px != 0.0 || v.percent != 0.0;
-    let mut inner = if has_value {
+    let mut terms: Vec<(f64, String)> = Vec::new();
+    if let Some(n) = &c.nl {
+        let call = nl_text(n.op, &linear_text(n.a), &linear_text(n.b));
+        terms.push((f64::from(n.k), call));
+    }
+    if let Some(h) = &c.hypot {
+        let args: Vec<String> = h.args.iter().map(|l| linear_text(*l)).collect();
+        terms.push((f64::from(h.k), format!("hypot({})", args.join(", "))));
+    }
+    if let Some(t) = &c.term {
+        let args = t.args.iter().map(|a| calc_inner(a).0).collect();
+        terms.push((f64::from(t.k), term_text(t.op, args)));
+    }
+    terms.retain(|(k, _)| *k != 0.0);
+    let has_value = v.px != 0.0 || v.percent != 0.0 || terms.is_empty();
+    let mut call = !has_value && matches!(&terms[..], [(k, t)] if *k == 1.0 && !t.starts_with('('));
+    let mut out = if has_value {
         linear_text(v)
     } else {
         String::new()
     };
-    if let Some(h) = &c.hypot
-        && h.k != 0.0
-    {
-        push_term(&mut inner, !has_value, h.k < 0.0, &hypot_text(h));
+    for (i, (k, t)) in terms.into_iter().enumerate() {
+        push_term(&mut out, i == 0 && !has_value, k < 0.0, &times_text(k, t));
     }
-    if inner.is_empty() {
-        inner = "0px".into();
+    let bounds = |b: &[Option<crate::Linear>; 2]| -> Vec<String> {
+        b.iter().flatten().map(|l| linear_text(*l)).collect()
+    };
+    let (lo, hi) = (bounds(&c.lo), bounds(&c.hi));
+    if let ([lo], [hi]) = (&lo[..], &hi[..]) {
+        return (format!("clamp({lo}, {out}, {hi})"), true);
     }
-    format!("calc({inner})")
+    for (name, side) in [("min", hi), ("max", lo)] {
+        if !side.is_empty() {
+            out = format!("{name}({out}, {})", side.join(", "));
+            call = true;
+        }
+    }
+    (out, call)
+}
+
+fn calc_text(c: &crate::Calc) -> String {
+    match calc_inner(c) {
+        (text, true) => text,
+        (text, false) => format!("calc({text})"),
+    }
 }
 
 fn lp(v: LengthPercentage) -> String {
@@ -874,40 +924,26 @@ fn lin_size_text(l: &crate::calc::Lin) -> String {
 /// with `min()` / `max()` bounds wrapped around it.
 fn calc_size_calc_text(c: &crate::calc::SCalc) -> String {
     let mut sum = lin_size_text(&c.value);
-    if let Some(n) = &c.nl {
-        let a = lin_size_text(&n.a);
-        let b = lin_size_text(&n.b);
-        let op = match n.op {
-            crate::NlOp::Abs => format!("abs({a})"),
-            crate::NlOp::Mod => format!("mod({a}, {b})"),
-            crate::NlOp::Rem => format!("rem({a}, {b})"),
-            crate::NlOp::RoundNearest => format!("round(nearest, {a}, {b})"),
-            crate::NlOp::RoundUp => format!("round(up, {a}, {b})"),
-            crate::NlOp::RoundDown => format!("round(down, {a}, {b})"),
-            crate::NlOp::RoundToZero => format!("round(to-zero, {a}, {b})"),
-        };
-        if n.k != 0.0 {
-            let mag = n.k.abs();
-            let t = if mag == 1.0 {
-                op
-            } else {
-                format!("{} * {op}", number(mag))
-            };
-            push_term(&mut sum, false, n.k < 0.0, &t);
+    let mut add = |k: f64, call: String| {
+        if k != 0.0 {
+            push_term(&mut sum, false, k < 0.0, &times_text(k, call));
         }
+    };
+    if let Some(n) = &c.nl {
+        add(
+            n.k,
+            nl_text(n.op, &lin_size_text(&n.a), &lin_size_text(&n.b)),
+        );
     }
-    if let Some(h) = &c.hypot
-        && h.k != 0.0
-    {
+    if let Some(h) = &c.hypot {
         let args: Vec<String> = h.args.iter().map(lin_size_text).collect();
-        let op = format!("hypot({})", args.join(", "));
-        let mag = h.k.abs();
-        let t = if mag == 1.0 {
-            op
-        } else {
-            format!("{} * {op}", number(mag))
-        };
-        push_term(&mut sum, false, h.k < 0.0, &t);
+        add(h.k, format!("hypot({})", args.join(", ")));
+    }
+    if let Some(t) = &c.term {
+        add(
+            t.k,
+            term_text(t.op, t.args.iter().map(calc_size_calc_text).collect()),
+        );
     }
     let mut out = sum;
     if !c.hi.is_empty() {
@@ -1287,6 +1323,13 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
             Clear::Both => "both",
         }
         .into()
+    }),
+    ("clip", |s, _| match s.clip {
+        None => "auto".into(),
+        Some(sides) => {
+            let side = |v: Option<f32>| v.map_or_else(|| "auto".into(), px);
+            format!("rect({})", sides.map(side).join(", "))
+        }
     }),
     ("clip-path", |s, _| images::clip(s)),
     ("clip-rule", |s, _| svg(s, Prop::ClipRule)),
@@ -2619,6 +2662,7 @@ mod tests {
             ("break-before", "auto"),
             ("break-inside", "auto"),
             ("caret-color", "rgb(0, 0, 0)"),
+            ("clip", "auto"),
             ("clip-path", "none"),
             ("color-scheme", "normal"),
             ("column-count", "auto"),

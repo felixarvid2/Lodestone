@@ -2051,6 +2051,16 @@ fn collect_entries<'a>(
     }) = stack.pop()
     {
         let mut nested = nested;
+        // The `clip` of a box that paints in several places of this context is one of the
+        // clips on the way down; a stacking context opens its own.
+        let mut chain = chain;
+        if let Some(clip) = css_clip(b, frame)
+            && !is_item_context(parent, b)
+            && !is_stacking_context(b)
+        {
+            arena.push((clip, chain));
+            chain = Some(arena.len() - 1);
+        }
         // `b` has no transform or perspective of its own when it is not a stacking
         // context, so its children inherit the same accumulated matrix when it preserves 3D.
         let child_acc = match acc {
@@ -2177,7 +2187,10 @@ fn collect_entries<'a>(
             frame: m.frame,
             z: z_layer(m.b),
             stacking: is_stacking_context(m.b),
-            clips: Vec::new(),
+            clips: css_clip(m.b, m.frame)
+                .filter(|_| !is_stacking_context(m.b))
+                .into_iter()
+                .collect(),
             direct: false,
             incoming: Incoming::Flat(None),
             wrapper: root_ctx.and_then(|c| c.projection),
@@ -2761,6 +2774,9 @@ fn build_lists(
                     out.push_clip_path(shape);
                     stack.push(Work::PopClipPath);
                 }
+                if let Some(clip) = css_clip(b, frame) {
+                    push_overflow_clip(&mut out, &mut stack, &clip);
+                }
                 // The filter is innermost: it runs in the box's own coordinates, before the
                 // transform moves the result and the opacity fades it (Filter Effects 1 §2).
                 if !b.style.filter.is_empty() {
@@ -3196,6 +3212,30 @@ struct OverflowClip {
     /// The padding edge with the inner radii (CSS Backgrounds 3 §5.3: the outer radii minus the
     /// border widths, floored at 0); `None` for square corners.
     shape: Option<ClipShape>,
+}
+
+/// The rectangle of `clip: rect()` for an absolutely positioned box (Masking 1 §8.1): the sides
+/// count from the top left corner of the border box, `auto` is the border edge.
+fn css_clip(b: &lode_layout::LayoutBox, frame: Point) -> Option<OverflowClip> {
+    let [top, right, bottom, left] = b.style.clip?;
+    if !matches!(
+        b.style.position,
+        lode_css::Position::Absolute | lode_css::Position::Fixed
+    ) {
+        return None;
+    }
+    let r = lode_layout::placed(b, frame).border_box();
+    let (x0, y0) = (left.unwrap_or(0.0), top.unwrap_or(0.0));
+    Some(OverflowClip {
+        node: None,
+        rect: Rect {
+            x: r.x + x0,
+            y: r.y + y0,
+            width: (right.unwrap_or(r.width) - x0).max(0.0),
+            height: (bottom.unwrap_or(r.height) - y0).max(0.0),
+        },
+        shape: None,
+    })
 }
 
 fn overflow_clip(b: &lode_layout::LayoutBox, d: &lode_layout::Dimensions) -> OverflowClip {
@@ -3922,7 +3962,7 @@ fn gradient_layer_item(
     if !(clip.width > 0.0 && clip.height > 0.0) {
         return None;
     }
-    let p = background::place(layer.size, layer.position, layer.repeat, origin)?;
+    let p = background::place(layer.size.clone(), layer.position, layer.repeat, origin)?;
     let r = gradient::resolve(g, p.tile.width, p.tile.height)?;
     Some(DisplayItem::Gradient {
         rect: clip,
@@ -3966,7 +4006,13 @@ fn image_layer_item(
         1.0
     };
     let intrinsic = image.natural_size().scaled(zoom / density);
-    let p = background::place_image(layer.size, layer.position, layer.repeat, origin, intrinsic)?;
+    let p = background::place_image(
+        layer.size.clone(),
+        layer.position,
+        layer.repeat,
+        origin,
+        intrinsic,
+    )?;
     Some(DisplayItem::BackgroundImage {
         rect: clip,
         tile: p.tile,
@@ -4026,7 +4072,7 @@ fn mask_layers(
                 if !visible_box {
                     return None;
                 }
-                let p = background::place(l.size, l.position, l.repeat, origin)?;
+                let p = background::place(l.size.clone(), l.position, l.repeat, origin)?;
                 let r = gradient::resolve(g, p.tile.width, p.tile.height)?;
                 if !bound(clip) {
                     return None;
@@ -4052,8 +4098,13 @@ fn mask_layers(
                     any = true;
                     let img = images.get(url)?;
                     let intrinsic = img.natural_size().scaled(zoom);
-                    let p =
-                        background::place_image(l.size, l.position, l.repeat, origin, intrinsic)?;
+                    let p = background::place_image(
+                        l.size.clone(),
+                        l.position,
+                        l.repeat,
+                        origin,
+                        intrinsic,
+                    )?;
                     Some(MaskImage {
                         rect: clip,
                         radii: clip_radii,
@@ -5162,7 +5213,7 @@ fn glyph_path(
     skew: f32,
 ) -> Option<Path> {
     let mut outline = fonts.glyph_outline(font, glyph, size)?;
-    if skew != 0.0 && !font.is_bundled_italic() {
+    if skew != 0.0 && !fonts.is_slanted(font) {
         outline = outline.skewed(skew);
     }
     let mut pb = PathBuilder::new();

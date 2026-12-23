@@ -52,6 +52,15 @@ pub(crate) trait TextSystem {
     ) -> FontId {
         self.select_named_with(query, names, synthesize_bold)
     }
+    /// As `select_named_width`, with the weight, width and slant for variable faces.
+    fn select_styled(
+        &self,
+        query: &FontQuery,
+        names: &[String],
+        style: &lode_text::FaceStyle,
+    ) -> FontId {
+        self.select_named_width(query, names, style.synthesize_bold, style.width)
+    }
     /// Applies user-space variation `settings` (`tag`, value) to `font` and returns the font id
     /// to use for shaping, metrics and outlines. The default (test text systems) ignores them.
     fn vary_font(&self, font: FontId, settings: &[([u8; 4], f32)]) -> FontId {
@@ -159,6 +168,14 @@ impl TextSystem for FontContext {
     ) -> FontId {
         FontContext::select_named_width(self, query, names, synthesize_bold, width)
     }
+    fn select_styled(
+        &self,
+        query: &FontQuery,
+        names: &[String],
+        style: &lode_text::FaceStyle,
+    ) -> FontId {
+        FontContext::select_styled(self, query, names, style)
+    }
     fn vary_font(&self, font: FontId, settings: &[([u8; 4], f32)]) -> FontId {
         FontContext::vary_font(self, font, settings)
     }
@@ -252,11 +269,15 @@ pub(crate) fn emoji_code(emoji: EmojiVariant) -> u8 {
 /// `font-variation-settings` plus, for `font-optical-sizing: auto` without an explicit `opsz`,
 /// the used font size in CSS px.
 pub(crate) fn select_font<T: TextSystem + ?Sized>(text: &T, style: &ComputedStyle) -> FontId {
-    let base = text.select_named_width(
+    let base = text.select_styled(
         &font_query(style),
         &style.font_family_names,
-        style.font_synthesis_weight,
-        style.font_stretch,
+        &lode_text::FaceStyle {
+            weight: style.font_weight,
+            width: style.font_stretch,
+            slant: style.font_style.slant(),
+            synthesize_bold: style.font_synthesis_weight,
+        },
     );
     let mut variations: Vec<([u8; 4], f32)> = style
         .font_variation_settings

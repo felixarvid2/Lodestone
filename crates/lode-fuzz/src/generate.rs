@@ -625,6 +625,7 @@ const PROPS: &[&str] = &[
     "border-spacing",
     "aspect-ratio",
     "clip-path",
+    "clip",
     "mask",
     "mask-image",
     "mask-mode",
