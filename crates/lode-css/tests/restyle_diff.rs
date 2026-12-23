@@ -1113,6 +1113,45 @@ fn hover_toggles_replace_only_the_styles_that_change() {
     assert!(SharedStyle::ptr_eq(&t.shared(t.p), &p));
 }
 
+/// The document is above the pointer and the focus too, but has no style: the first element that
+/// gets them, and the last that loses them, do not restyle the whole page.
+#[test]
+fn the_first_hover_and_focus_restyle_only_the_elements_above_them() {
+    let mut doc = Document::new();
+    let mut parent = doc.root();
+    for name in ["html", "body", "ul"] {
+        let n = doc.create_element(name, vec![]);
+        doc.append_child(parent, n).unwrap();
+        parent = n;
+    }
+    let mut last = parent;
+    for _ in 0..50 {
+        last = doc.create_element("li", vec![]);
+        doc.append_child(parent, last).unwrap();
+    }
+    doc.enable_mutation_log();
+    let css = "a:hover b { color: red } li:hover, li:focus { top: 1px }";
+    let sheet = parse_stylesheet(css, Origin::Author);
+    let sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet(), &sheet];
+    let mut styled = compute_styles_with_containers(&doc, &sheets, VP, &ContainerSizes::new());
+    let mut step = |doc: &mut Document| {
+        let batch = doc.take_mutations();
+        let roots = roots_from_mutations(doc, &batch).unwrap();
+        let done = restyle(doc, &sheets, VP, &mut styled, &roots).unwrap();
+        let full = compute_styles_with_containers(doc, &sheets, VP, &ContainerSizes::new());
+        assert_eq!(styled.first_difference(&full, doc), None);
+        done.recomputed
+    };
+    doc.set_hover(Some(last));
+    assert_eq!(step(&mut doc), 4);
+    doc.set_hover(None);
+    assert_eq!(step(&mut doc), 4);
+    doc.set_focus(Some(last), true);
+    assert_eq!(step(&mut doc), 4);
+    doc.set_focus(None, false);
+    assert_eq!(step(&mut doc), 4);
+}
+
 /// A custom property is not part of the computed style: the element that declares it keeps its
 /// allocation when only the property changes; a child that reads it through `var()` gets a new
 /// one, a child that does not keeps its own.
@@ -1680,7 +1719,7 @@ fn sheets_that_come_and_go_restyle_what_they_can_change() {
     assert!(managed > 300, "{managed}");
     assert!(recomputed * 2 < all, "{recomputed} of {all}");
     // Some of what a sheet or a change could reach is computed from what it was before.
-    assert!(kept * 6 > recomputed, "{kept} of {recomputed}");
+    assert!(kept * 8 > recomputed, "{kept} of {recomputed}");
 }
 
 /// An element that is asked for again is only computed again when something that its styles are

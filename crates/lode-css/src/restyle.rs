@@ -1049,7 +1049,10 @@ fn restyle_from(
         if r.only_animated() {
             continue;
         }
-        if !r.text_only() || features.text {
+        // The document, a shadow root and the contents of a template have no style and no state
+        // of their own. (The document is above what has the focus, and is recorded with the rest.)
+        let element = doc.element(node).is_some();
+        if element && (!r.text_only() || features.text) {
             plan.add(node, Scope::SelfOnly);
         }
         let classes = match r.attrs.iter().any(|a| a == "class") {
@@ -1078,7 +1081,7 @@ fn restyle_from(
             (Some(all), Some(c)) => all.extend(c),
             (all, _) => *all = None,
         }
-        if r.state && !new {
+        if r.state && element && !new {
             plan.add_below(node, features.anc.to_all.clone());
             plan.add_beside(node, features.sib.to_all.clone());
         }
