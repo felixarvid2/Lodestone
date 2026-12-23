@@ -3170,6 +3170,13 @@ Next, in order (the milestone each item serves in brackets):
 5. The remaining phase 6 gaps: clipboard and download handling in the shell.
 6. Ferrite integration (phase 8, D14) as an opt-in engine, once approved (M6).
 
+### Web platform part 26
+
+- Icons from a file of their own: `<use href="icons.svg#menu">` in an inline `<svg>` shows the
+  element with that id, or the whole file. As in browsers the file has to be of the document's own
+  origin, also after redirects, and is loaded under the policies for images; its own sheets apply to
+  it and those of the document do not. A URL of the document itself is the same as `#id`.
+
 ### Web platform part 25
 
 - SVG files used as images are sharp at every size: `<img>`, backgrounds, masks, border images and

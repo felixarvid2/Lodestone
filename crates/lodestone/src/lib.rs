@@ -4825,7 +4825,7 @@ impl View {
                 (&layout_cache, &images.by_node),
             );
         }
-        images::load_backgrounds(&mut images, &layout);
+        images::load_backgrounds(&mut images, &document, &layout);
         let css_errors = author.iter().map(|s| s.diagnostics().len()).sum();
         let has_viewport_effects = lode_layout::has_viewport_effects(&layout);
         let pointer_rules = author.iter().any(|s| s.uses_pointer_state());
@@ -5545,7 +5545,7 @@ fn flush_page_once(page: &mut Page, env: &mut FlushEnv, notify: bool) {
         env.counters.restyles += 1;
     }
     env.counters.relayouts += 1;
-    images::load_backgrounds(&mut page.images, &page.layout);
+    images::load_backgrounds(&mut page.images, &page.document, &page.layout);
     scroll_anchor::restore(page, &mut env.scroll_y, anchors);
     page.refresh_scroll();
     env.clamp_scroll(page);

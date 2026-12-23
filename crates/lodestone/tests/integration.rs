@@ -363,6 +363,8 @@ mod sticky;
 mod stylesheets;
 #[path = "svg_images.rs"]
 mod svg_images;
+#[path = "svg_sprites.rs"]
+mod svg_sprites;
 #[path = "system_fonts.rs"]
 mod system_fonts;
 #[path = "tab_size.rs"]
