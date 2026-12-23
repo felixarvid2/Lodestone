@@ -60,8 +60,9 @@ fn valid(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
 #[derive(Default)]
 struct Kit {
     fonts: RefCell<Option<lode_text::FontContext>>,
-    /// The colour that was parsed last: a chart draws a series in one.
-    color: RefCell<Option<(JsString, Option<lode_css::Color>)>>,
+    /// The colours that were parsed last: a chart draws a series in one, with
+    /// others for its lines and labels.
+    colors: RefCell<Vec<(JsString, Option<lode_css::Color>)>>,
     mask: RefCell<Option<draw::LastMask>>,
     /// What the paths and clips hold together, see `path.rs`.
     used: Rc<Cell<usize>>,
@@ -69,14 +70,16 @@ struct Kit {
 
 impl Kit {
     fn color(&self, text: &JsString) -> Option<lode_css::Color> {
-        let mut last = self.color.borrow_mut();
-        if let Some((known, color)) = &*last
-            && known == text
-        {
-            return *color;
+        const KEPT: usize = 8;
+        let mut last = self.colors.borrow_mut();
+        if let Some(at) = last.iter().position(|(known, _)| known == text) {
+            let color = last[at].1;
+            last[..=at].rotate_right(1);
+            return color;
         }
         let color = lode_css::canvas_color(&text.to_std_string_lossy());
-        *last = Some((text.clone(), color));
+        last.truncate(KEPT - 1);
+        last.insert(0, (text.clone(), color));
         color
     }
 }

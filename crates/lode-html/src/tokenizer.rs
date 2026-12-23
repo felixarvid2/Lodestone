@@ -215,24 +215,39 @@ impl std::fmt::Debug for DoctypeBuilder {
     }
 }
 
+/// The characters of `input` with CR LF and lone CR as LF, and the byte each one starts
+/// at, with the end of the input after the last.
+fn characters(input: &str) -> (Vec<char>, Vec<usize>) {
+    let mut chars = Vec::with_capacity(input.len());
+    let mut offsets = Vec::with_capacity(input.len() + 1);
+    let mut it = input.char_indices().peekable();
+    while let Some((i, c)) = it.next() {
+        if c == '\r' {
+            if matches!(it.peek(), Some(&(_, '\n'))) {
+                it.next();
+            }
+            chars.push('\n');
+        } else {
+            chars.push(c);
+        }
+        offsets.push(i);
+    }
+    offsets.push(input.len());
+    (chars, offsets)
+}
+
 impl Tokenizer {
     /// Preprocesses `input` (CR LF and lone CR become LF) and starts in the data state.
     pub fn new(input: &str) -> Self {
-        let mut chars = Vec::with_capacity(input.len());
-        let mut offsets = Vec::with_capacity(input.len() + 1);
-        let mut it = input.char_indices().peekable();
-        while let Some((i, c)) = it.next() {
-            if c == '\r' {
-                if matches!(it.peek(), Some(&(_, '\n'))) {
-                    it.next();
-                }
-                chars.push('\n');
-            } else {
-                chars.push(c);
-            }
-            offsets.push(i);
-        }
-        offsets.push(input.len());
+        let (chars, offsets) = if input.bytes().all(|b| b.is_ascii() && b != b'\r') {
+            // One byte, one character: most of what scripts write.
+            (
+                input.bytes().map(char::from).collect(),
+                (0..=input.len()).collect(),
+            )
+        } else {
+            characters(input)
+        };
         Tokenizer {
             chars,
             offsets,
