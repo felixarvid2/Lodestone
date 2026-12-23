@@ -1,7 +1,7 @@
 //! A page as the compositor sees it: a display list, its layers and the tiles they are cut into.
 //!
-//! Tiles are rasterized on the CPU with `lode-paint` (tiny-skia stays the one rasterizer, D13),
-//! premultiplied, and uploaded once; the GPU only places them. A [`Scene`] is immutable and
+//! The reference path rasterizes premultiplied tiles with tiny-skia (D13).
+//! The compositor can draw eligible solid tiles directly on the GPU. A [`Scene`] is immutable and
 //! `Send + Sync`, so the main thread can rasterize tiles for it while the compositor thread
 //! composites the tiles it already has.
 

@@ -2612,8 +2612,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - CPU rasterization with tiny-skia to RGBA. **Implemented**. Frame size is clamped to 1..=16384 px
   per side.
 - PNG encode and decode, image diff for reftests. **Implemented**
-- GPU rendering with wgpu: **Partial** (steps 1 to 3 of the compositor, `lode-gpu`): CPU-rastered
-  tiles composited on the GPU, scrolling without painting, fixed layers, a main-thread fallback
+- GPU rendering with wgpu: **Implemented**. The compositor rasterizes device-aligned solid
+  rectangles with rectangular clips on the GPU and uses tiny-skia for other tiles. It supports
+  scrolling without painting, fixed layers and a main-thread fallback
   for scroll-dependent pages; see [design/GPU_COMPOSITOR.md](design/GPU_COMPOSITOR.md).
   Eligible transform, opacity and colour filter layers animate over cached tiles.
   `lode-shell --window --gpu` presents through it (a wgpu surface, no readback) on a compositor
