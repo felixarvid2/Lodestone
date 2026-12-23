@@ -63,6 +63,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use lode_dom::{Document, NodeData, NodeId};
@@ -260,6 +261,9 @@ pub(crate) struct ScriptHost {
     /// Parsing has finished (`finish`): fetch policy snapshots carry the document's referrer
     /// policy from then on.
     parse_finished: bool,
+    /// The page is shown before its deferred scripts ran: they and `DOMContentLoaded` are for
+    /// [`ScriptHost::finish_ready`].
+    finishing: bool,
     pub(crate) reports: crate::csp::Reports,
     pub(crate) document_status: u16,
     pub(crate) hidden: bool,
@@ -490,6 +494,7 @@ impl ScriptHost {
             windows: None,
             fetch: None,
             parse_finished: false,
+            finishing: false,
             cell: Rc::new(RefCell::new(Document::new())),
             out: Rc::new(Out::default()),
             modals: true,
@@ -1086,6 +1091,7 @@ impl ScriptHost {
     /// Worker tasks keep the pump active without delaying the load event.
     pub(crate) fn pending_tasks(&self, kind: Pending) -> usize {
         self.pending_loads()
+            + usize::from(self.finishing())
             + usize::from(matches!(kind, Pending::Pump) && self.worker_delay().is_some())
     }
 
@@ -1638,10 +1644,11 @@ impl ScriptHost {
     /// Before that: the page's CSP decides whether `on*` attributes may compile; a page that has
     /// such attributes gets its context here if no script made one; and `DOMContentLoaded` is
     /// dispatched at the document (it bubbles to `window`).
+    ///
+    /// This one waits for the scripts that are not there yet; [`ScriptHost::finish_later`] and
+    /// [`ScriptHost::finish_ready`] do the same without waiting.
     pub(crate) fn finish(&mut self, doc: &mut Document) {
-        self.parse_finished = true;
-        self.refresh_policy(doc);
-        self.set_ready(doc, lode_js::dom::ReadyState::Interactive);
+        self.begin_finish(doc);
         while !self.disabled
             && let Some((id, module)) = self.deferred.pop_front()
         {
@@ -1658,6 +1665,93 @@ impl ScriptHost {
             }
             self.schedule_inserted(doc);
         }
+        self.end_finish(doc);
+    }
+
+    fn begin_finish(&mut self, doc: &mut Document) {
+        self.parse_finished = true;
+        self.refresh_policy(doc);
+        self.set_ready(doc, lode_js::dom::ReadyState::Interactive);
+    }
+
+    /// The parse is over, and the page is shown before the rest of [`ScriptHost::finish`]
+    /// happens, if there is anything for a script to do in it: [`ScriptHost::finish_ready`]
+    /// does that.
+    pub(crate) fn finish_later(&mut self, doc: &mut Document) {
+        self.begin_finish(doc);
+        if self.deferred.is_empty() && self.el.is_none() && !has_handler_attribute(doc) {
+            self.end_finish(doc);
+        } else {
+            self.finishing = true;
+            *self.layout.borrow_mut() = None;
+        }
+    }
+
+    /// Whether [`ScriptHost::finish_ready`] still has something to do.
+    pub(crate) fn finishing(&self) -> bool {
+        self.finishing && !self.disabled
+    }
+
+    /// Runs the deferred scripts that are there, in document order and for about `budget`, and
+    /// dispatches `DOMContentLoaded` after the last. Returns whether there is more to do now;
+    /// when a script is missing, its arrival wakes the embedder.
+    pub(crate) fn finish_ready(&mut self, doc: &mut Document, budget: Duration) -> bool {
+        if !self.finishing {
+            return false;
+        }
+        let start = Instant::now();
+        while !self.disabled
+            && let Some(&(id, module)) = self.deferred.front()
+        {
+            if start.elapsed() >= budget {
+                return true;
+            }
+            if module {
+                let Some(done) = self.modules.as_mut().map(|m| m.poll(id)) else {
+                    self.deferred.pop_front();
+                    continue;
+                };
+                let Poll::Ready(done) = done else {
+                    return false;
+                };
+                self.deferred.pop_front();
+                self.refresh_policy(doc);
+                if let Some(done) = done {
+                    self.module_settled(doc, done);
+                }
+            } else {
+                let Some(done) = self.loader.as_mut().map(Loader::poll_deferred) else {
+                    self.deferred.pop_front();
+                    continue;
+                };
+                let Poll::Ready(done) = done else {
+                    return false;
+                };
+                self.deferred.pop_front();
+                self.refresh_policy(doc);
+                self.log_refusal();
+                if let Some(done) = done {
+                    debug_assert_eq!(done.0, id, "classic deferred scripts keep document order");
+                    self.completed(doc, done);
+                }
+            }
+            self.schedule_inserted(doc);
+        }
+        if !self.disabled && start.elapsed() >= budget {
+            return true;
+        }
+        self.end_finish(doc);
+        false
+    }
+
+    /// `DOMContentLoaded` and what follows it, for a page whose load was stopped.
+    pub(crate) fn finish_stopped(&mut self, doc: &mut Document) {
+        if self.finishing {
+            self.end_finish(doc);
+        }
+    }
+
+    fn end_finish(&mut self, doc: &mut Document) {
         self.run_async(doc, Duration::from_millis(4));
         if self.el.is_none() && !self.disabled && has_handler_attribute(doc) {
             // A page with `on*` attributes and no script gets its context now.
@@ -1671,8 +1765,11 @@ impl ScriptHost {
             self.dispatch(doc, HostTarget::Node(root), &event);
         }
         self.schedule_inserted(doc);
-        // The parse is over: its layout host (the partial document's) goes.
-        *self.layout.borrow_mut() = None;
+        // The parse is over: its layout host (the partial document's) goes. After the parse the
+        // slot holds the page, which whoever lent it takes back.
+        if !std::mem::take(&mut self.finishing) {
+            *self.layout.borrow_mut() = None;
+        }
         if let Some(loader) = &mut self.loader {
             loader.end_preload();
         }

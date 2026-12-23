@@ -769,18 +769,14 @@ impl JsContext {
                 max: self.limits.max_source_bytes,
             });
         }
-        if !check_nesting(
-            source,
-            self.limits.max_nesting,
-            self.limits.max_operator_run,
-        ) {
+        self.modules.partition().enter();
+        if !nests_within(source, &self.limits, false) {
             return Err(JsError::TooDeeplyNested);
         }
         // The script's code is attributed to the location in effect (see the `origin` module).
         let path = origin::script_path(&self.ctx);
         let padded = self.pad(source, line, column);
         let src = Source::from_bytes(padded.as_deref().unwrap_or(source).as_bytes());
-        self.modules.partition().enter();
         let parsed = match &path {
             Some(p) => Script::parse(src.with_path(p), None, &mut self.ctx),
             None => Script::parse(src, None, &mut self.ctx),
@@ -1018,6 +1014,13 @@ impl JsContext {
 /// the parser, or a sandboxed process.
 pub fn check_nesting(source: &str, max_nesting: usize, max_operator_run: usize) -> bool {
     scan(source, max_nesting, max_operator_run, |_, _| {})
+}
+
+/// [`check_nesting`] for a script (or `module`) that this thread is about to compile in the
+/// partition it is in. One that is parsed already went through it before that.
+pub(crate) fn nests_within(source: &str, limits: &Limits, module: bool) -> bool {
+    boa_engine::script::is_parsed(source.as_bytes(), module)
+        || check_nesting(source, limits.max_nesting, limits.max_operator_run)
 }
 
 /// A token [`scan`] reports: a name, keyword or number, or a punctuator byte (one byte of a

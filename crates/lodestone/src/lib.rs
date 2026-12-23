@@ -1113,6 +1113,8 @@ struct Page {
     /// The first paint waits for the sheets that were pending at the build until this time (see
     /// [`View::pump`]); `None` once released or if nothing was pending.
     render_block: Option<Instant>,
+    /// The deferred scripts wait for the first frame, which a pump has offered since.
+    presented: bool,
     /// `author` is not what the styles were computed with.
     new_sheets: bool,
     /// The navigation that created the page, for `ResourceBlocked` events of later rebuilds.
@@ -2107,6 +2109,12 @@ impl View {
         if released {
             self.invalidate_frame();
         }
+        if (self.page.as_ref())
+            .and_then(|p| p.script.as_ref())
+            .is_some_and(|s| s.finishing())
+        {
+            self.run_in_page(|host, doc| host.finish_stopped(doc));
+        }
         self.release_load_finished();
         for stale in std::mem::take(&mut self.pending) {
             self.events.push_back(ViewEvent::LoadFailed {
@@ -2205,11 +2213,14 @@ impl View {
             next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
         }
         self.animate_scroll(now);
-        if let Some(wake) = self.script_tick(now) {
-            next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
-        }
-        if let Some(wake) = self.frame_scripts(now) {
-            next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
+        // The pump that can show the page for the first time runs no script before it.
+        if !self.first_frame_due(now) {
+            if let Some(wake) = self.script_tick(now) {
+                next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
+            }
+            if let Some(wake) = self.frame_scripts(now) {
+                next_wakeup = Some(next_wakeup.map_or(wake, |w: Instant| w.min(wake)));
+            }
         }
         if self.deliver_windows() {
             next_wakeup = Some(now);
@@ -2282,6 +2293,14 @@ impl View {
             } else {
                 next_wakeup = Some(next_wakeup.map_or(deadline, |w: Instant| w.min(deadline)));
             }
+        }
+        // The page can be shown now: its deferred scripts are next.
+        if let Some(page) = &mut self.page
+            && page.render_block.is_none()
+            && !std::mem::replace(&mut page.presented, true)
+            && page.script.as_ref().is_some_and(|s| s.finishing())
+        {
+            next_wakeup = Some(now);
         }
         // `LoadFinished` follows the rendering update of the last arrival.
         if !deferred
@@ -2483,8 +2502,27 @@ impl View {
         }
         // Through the page lease (see `cssom`), so that timer and frame callbacks can read
         // geometry and computed style; the lease delivers the script's events when it ends.
-        let tick = self.run_in_page(|host, doc| host.tick(doc, now))?;
+        let presented = self.page.as_ref().is_some_and(|p| p.presented);
+        let tick = self.run_in_page(|host, doc| {
+            let more = presented && host.finish_ready(doc, script_loop::FINISH_BUDGET);
+            let mut tick = host.tick(doc, now);
+            if more {
+                tick.next_wakeup = Some(now);
+            }
+            tick
+        })?;
         tick.next_wakeup
+    }
+
+    /// Whether a pump at `now` can show the page for the first time, and the page has deferred
+    /// scripts or `DOMContentLoaded` to run after that.
+    fn first_frame_due(&self, now: Instant) -> bool {
+        self.page.as_ref().is_some_and(|p| {
+            !p.presented
+                && p.script.as_ref().is_some_and(|s| s.finishing())
+                && (p.render_block)
+                    .is_none_or(|deadline| p.sheet_cache.pending_applied() == 0 || now >= deadline)
+        })
     }
 
     /// Starts the waiting refresh's clock, fires it when due (at most one per call) and returns
@@ -4616,7 +4654,11 @@ impl View {
                         host.take_written()
                     },
                 );
-                host.guarded(&mut parsed.document, |host, doc| host.finish(doc));
+                let later = self.subresource_mode == LoadMode::Deferred;
+                host.guarded(&mut parsed.document, |host, doc| match later {
+                    true => host.finish_later(doc),
+                    false => host.finish(doc),
+                });
                 host.parse_sheets = None;
                 parsed
             }
@@ -4873,6 +4915,7 @@ impl View {
             sheet_cache,
             sheet_stats: loaded.stats,
             render_block: None,
+            presented: false,
             new_sheets: false,
             nav: None,
             blocked_at_build: Vec::new(),

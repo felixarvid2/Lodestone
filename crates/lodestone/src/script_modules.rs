@@ -18,6 +18,7 @@ use std::{
         Arc,
         mpsc::{self, Receiver, Sender},
     },
+    task::Poll,
     time::{Duration, Instant},
 };
 
@@ -855,6 +856,21 @@ impl Modules {
                 None => {}
             }
         }
+    }
+
+    /// [`Modules::wait`] without waiting: pending while the graph has something to fetch.
+    pub(crate) fn poll(&mut self, id: NodeId) -> Poll<Option<(NodeId, Settled)>> {
+        let Some(index) = self.graphs.iter().position(|g| g.id == id) else {
+            return Poll::Ready(None);
+        };
+        self.pump();
+        let settled = self.settle(&self.graphs[index].root);
+        let fetching = (self.entries.values()).any(|e| matches!(e, Entry::Fetching { .. }))
+            || self.retry_deadline().is_some();
+        if settled.is_none() && fetching {
+            return Poll::Pending;
+        }
+        Poll::Ready(Some(self.take(index, settled)))
     }
 
     /// The next asynchronous graph that settled.

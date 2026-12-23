@@ -69,6 +69,9 @@ use crate::script::{Lease, ScriptHost};
 /// A task that began inside the budget runs to its own limits, so a pump can take longer by one
 /// task (at most the 1 s deadline).
 pub(crate) const TICK_BUDGET: Duration = Duration::from_millis(16);
+/// Wall-clock time one `pump` may spend starting deferred scripts. Longer than a task's: each
+/// pump between them may lay the page out and paint it.
+pub(crate) const FINISH_BUDGET: Duration = Duration::from_millis(50);
 /// Tasks one `pump` starts at most, whatever the time.
 pub(crate) const MAX_TASKS_PER_PUMP: usize = 100;
 /// Shortest time between two animation frames of a page (60 frames per second), on the `now` the

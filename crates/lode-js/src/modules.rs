@@ -28,7 +28,7 @@ use boa_engine::{
 use url::Url;
 
 use crate::prepare::CodePartition;
-use crate::{Limits, Token, check_nesting};
+use crate::{Limits, Token, nests_within};
 mod maps;
 pub use maps::PageMap;
 
@@ -114,7 +114,7 @@ fn scan(source: &str, limits: &Limits, defer_syntax: bool) -> Result<Requests, S
     if source.len() > limits.max_source_bytes {
         return Err("module source is too large".into());
     }
-    if !check_nesting(source, limits.max_nesting, limits.max_operator_run) {
+    if !nests_within(source, limits, true) {
         return Err("module source nests too deeply".into());
     }
     let requests = match boa_engine::module::requests(source) {
@@ -559,9 +559,8 @@ impl WebModuleLoader {
                 .into());
         }
         let kind = ModuleType::split(key).0;
-        if kind != ModuleType::Css
-            && !check_nesting(&source, limits.max_nesting, limits.max_operator_run)
-        {
+        self.partition().enter();
+        if kind != ModuleType::Css && !nests_within(&source, &limits, true) {
             return Err(JsNativeError::syntax()
                 .with_message(format!("the module {key} nests too deeply"))
                 .into());
@@ -576,7 +575,6 @@ impl WebModuleLoader {
                 // Attributed to the module's own URL, or muted while a muted script's location is in
                 // effect (see `crate::origin`).
                 let path = crate::origin::module_path(context, meta_url);
-                self.partition().enter();
                 let src = Source::from_bytes(padded.unwrap_or(&source).as_bytes());
                 match &path {
                     Some(p) => Module::parse(src.with_path(p), None, context)?,

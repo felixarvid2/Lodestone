@@ -13,6 +13,7 @@ use std::{
         Arc,
         mpsc::{self, Receiver, Sender},
     },
+    task::Poll,
     time::{Duration, Instant},
 };
 
@@ -462,6 +463,10 @@ impl Loader {
                 self.hub.wake();
             }
         } else if !self.take_early(id, &request, &req, asynchronous) {
+            // Before its fetch starts: `submit` asks.
+            if !asynchronous && defer {
+                self.deferred.push_back(id);
+            }
             self.queued.push_back(Box::new(Queued {
                 id,
                 request,
@@ -474,7 +479,9 @@ impl Loader {
             if !defer {
                 return Ok(Some(self.wait(id)));
             }
-            self.deferred.push_back(id);
+            if self.deferred.back() != Some(&id) {
+                self.deferred.push_back(id);
+            }
         }
         Ok(None)
     }
@@ -700,7 +707,7 @@ impl Loader {
             queued.request.clone(),
             queued.req.clone(),
             token.clone(),
-            asynchronous,
+            asynchronous || self.deferred.contains(&id),
         );
         let submitted = (self.pool).try_submit(Place::at(&queued.req.url), job);
         let outcome = match submitted {
@@ -825,6 +832,33 @@ impl Loader {
     pub(crate) fn deferred(&mut self) -> Option<Completion> {
         let id = self.deferred.pop_front()?;
         Some(self.wait(id))
+    }
+
+    /// [`Loader::deferred`] without waiting: pending while the script is not there. When it
+    /// arrives, the embedder is woken.
+    pub(crate) fn poll_deferred(&mut self) -> Poll<Option<Completion>> {
+        while let Ok(done) = self.rx.try_recv() {
+            self.received(done);
+        }
+        let Some(&id) = self.deferred.front() else {
+            return Poll::Ready(None);
+        };
+        // Its turn has come: the places may be held by async scripts.
+        if let Some(i) = self.queued.iter().position(|q| q.id == id)
+            && let Some(queued) = self.queued.remove(i)
+            && let Err(queued) = self.submit(queued)
+        {
+            self.queued.push_front(queued);
+            self.retry_at = Some(Instant::now() + POOL_RETRY_DELAY);
+            return Poll::Pending;
+        }
+        if (self.waiting.get(&id))
+            .is_some_and(|p| p.outcome.is_none() && Instant::now() < p.deadline)
+        {
+            return Poll::Pending;
+        }
+        self.deferred.pop_front();
+        Poll::Ready(Some(self.take(id)))
     }
 
     pub(crate) fn next(&mut self) -> Option<Completion> {
