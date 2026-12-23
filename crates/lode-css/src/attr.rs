@@ -37,8 +37,8 @@
 //! # Not supported
 //!
 //! - Namespaced attribute names (`attr(svg|href)`): the declaration is invalid.
-//! - `type(<image>)`, `type(<transform-function>)`, `<url>` and syntax multipliers (`+`, `#`),
-//!   or keyword components mixed with other components: the fallback applies.
+//! - Direct `<url>` syntax. Images must be URL-free. Attribute substitution
+//!   still taints list items and their enclosing functions.
 //! - Substitution inside attribute values (see above).
 //! - Typed `attr()` in `content` (declaration invalid) and in `@property` `initial-value` (the
 //!   rule is dropped).
@@ -80,6 +80,13 @@ pub(crate) enum AttrSyntax {
 /// One alternative of a `type(<syntax>)` argument.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum AttrAlt {
+    Image,
+    Transform,
+    TransformList,
+    List {
+        item: Box<AttrAlt>,
+        comma: bool,
+    },
     Length,
     Number,
     Integer,
@@ -223,9 +230,23 @@ pub(crate) fn parse_type_syntax(toks: &[Token]) -> AttrSyntax {
 }
 
 fn parse_alt(part: &[Token]) -> Option<AttrAlt> {
+    if let [base @ .., Token::Delim(op @ ('+' | '#'))] = part {
+        let item = parse_atom(base)?;
+        return Some(AttrAlt::List {
+            item: Box::new(item),
+            comma: *op == '#',
+        });
+    }
+    parse_atom(part)
+}
+
+fn parse_atom(part: &[Token]) -> Option<AttrAlt> {
     match part {
         [Token::Delim('<'), Token::Ident(name), Token::Delim('>')] => {
             match name.to_ascii_lowercase().as_str() {
+                "image" => Some(AttrAlt::Image),
+                "transform-function" => Some(AttrAlt::Transform),
+                "transform-list" => Some(AttrAlt::TransformList),
                 "length" => Some(AttrAlt::Length),
                 "number" => Some(AttrAlt::Number),
                 "integer" => Some(AttrAlt::Integer),
@@ -402,7 +423,10 @@ fn syntax_tokens(text: &str, syn: &AttrSyntax) -> Option<Vec<Token>> {
         AttrSyntax::Universal => (!stripped.is_empty()).then_some(toks),
         AttrSyntax::Alts(alts) => alts
             .iter()
-            .any(|a| alt_matches(a, &stripped))
+            .any(|a| match a {
+                AttrAlt::List { item, comma } => matches_list(item, &toks, *comma),
+                _ => alt_matches(a, &stripped),
+            })
             .then_some(toks),
     }
 }
@@ -431,8 +455,48 @@ fn balanced(toks: &[Token]) -> bool {
     stack.is_empty()
 }
 
+/// Split only at the top level, preserving commas and spaces nested in
+/// color, gradient, transform and math functions. No nested multipliers.
+fn matches_list(item: &AttrAlt, tokens: &[Token], comma: bool) -> bool {
+    let mut group = Vec::new();
+    let mut depth = 0usize;
+    for t in trim_ws(tokens) {
+        if depth == 0
+            && (if comma {
+                *t == Token::Comma
+            } else {
+                *t == Token::Whitespace
+            })
+        {
+            if group.is_empty() || !alt_matches(item, &group) {
+                return false;
+            }
+            group.clear();
+            continue;
+        }
+        if crate::parser::opens_block(t) {
+            depth += 1;
+        }
+        if matches!(t, Token::RParen | Token::RBrace | Token::RBracket) {
+            depth = depth.saturating_sub(1);
+        }
+        if *t != Token::Whitespace {
+            group.push(t.clone());
+        }
+    }
+    !group.is_empty() && alt_matches(item, &group)
+}
+
 fn alt_matches(alt: &AttrAlt, toks: &[Token]) -> bool {
     match alt {
+        AttrAlt::List { .. } => false,
+        AttrAlt::Transform | AttrAlt::TransformList => crate::transform::parse_transform(toks)
+            .is_some_and(|v| !v.is_empty() && (v.len() == 1 || *alt == AttrAlt::TransformList)),
+        AttrAlt::Image => {
+            !has_tainted_url(toks, &vec![true; toks.len()])
+                && crate::background::parse_bg_image(toks)
+                    .is_some_and(|v| matches!(v.as_slice(), [Some(_)]))
+        }
         AttrAlt::Length => crate::values::parse_length_only(toks, true).is_some(),
         AttrAlt::LengthPercentage => crate::values::parse_lp(toks, true).is_some(),
         AttrAlt::Percentage => matches!(
@@ -572,9 +636,6 @@ mod tests {
 
         for (src, never) in [
             ("attr(x type(<url>))", true),
-            ("attr(x type(<image>))", true),
-            ("attr(x type(<length>+))", true),
-            ("attr(x type(<length>#))", true),
             ("attr(x type())", true),
             ("attr(x type(<length> |))", true),
             ("attr(x type(<bogus>))", true),
@@ -705,7 +766,26 @@ mod tests {
             "taint is checked later"
         );
         assert!(attr_value_tokens("\"unterminated\n", &any).is_none());
-        // Anything not supported fails: the fallback applies.
+        for (src, ok, bad) in [
+            ("type(<length>+)", "1px calc(2px + 3px)", "1px, 2px"),
+            ("type(<color>#)", "red, rgb(1, 2, 3)", "red,,blue"),
+            ("type(<image>)", "linear-gradient(red, blue)", "url(x)"),
+            (
+                "type(<transform-function>)",
+                "scale(2)",
+                "scale(2) rotate(90deg)",
+            ),
+            (
+                "type(<transform-list>)",
+                "scale(2) translate(2px, 3px)",
+                "none",
+            ),
+        ] {
+            let ty = AttrType::Syntax(syn(src));
+            assert!(attr_value_tokens(ok, &ty).is_some(), "{src} {ok}");
+            assert!(attr_value_tokens(bad, &ty).is_none(), "{src} {bad}");
+        }
+        // URL consumption remains forbidden for attribute-derived images.
         let never = AttrType::Syntax(syn("type(<image>)"));
         assert!(attr_value_tokens("url(x)", &never).is_none());
     }

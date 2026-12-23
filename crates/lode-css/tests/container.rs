@@ -466,6 +466,8 @@ fn style_queries_match_the_containers_custom_properties() {
     };
     // Boolean form: defined, even if empty, versus missing.
     assert!(red("style(--a)"));
+    assert!(red("style(0 < --a <= 1)"));
+    assert!(!red("style(--a > 1)"));
     assert!(!red("style(--missing)"));
     assert!(red("not style(--missing)"));
     assert!(!red("style(--missing: x)"));
