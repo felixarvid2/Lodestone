@@ -6603,6 +6603,19 @@ impl Stylesheet {
     pub fn imports(&self) -> &[ImportRule] {
         &self.imports
     }
+    /// Place leading named layer statements before the imported sheets in
+    /// cascade order. They have no rules, loads or new anonymous layer identities.
+    pub fn import_layer_order(&self) -> Option<Self> {
+        let (layers, events, media) = self.imports.first()?.prefix?;
+        let mut marker = Self::default();
+        let data = std::sync::Arc::get_mut(&mut marker.content)?;
+        data.origin = self.origin;
+        data.layers = self.layers[..layers].to_vec();
+        data.layer_events = self.layer_events[..events].to_vec();
+        data.media = self.media[..media].to_vec();
+        Some(marker)
+    }
+
     /// Whether each `@media` block applies at `viewport` (a block applies when its own query
     /// list and those of all enclosing blocks match). Parents precede their children, so one
     /// pass suffices. An `@container` block counts as applying when its enclosing blocks do:
@@ -6868,7 +6881,7 @@ impl MediaCondition {
     }
 }
 
-pub use parser::{ImportLayer, ImportRule, MAX_IMPORTS_PER_SHEET};
+pub use parser::{ImportLayer, ImportRule, MAX_IMPORTS_PER_SHEET, import_fields};
 
 /// Parses CSS source. Never fails: invalid rules/declarations are dropped
 /// per CSS error recovery and recorded as diagnostics.

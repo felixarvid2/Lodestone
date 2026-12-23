@@ -1,5 +1,5 @@
 //! WPT CSS reftests: a vendored, script-free subset of web-platform-tests (`tests/wpt`, see its
-//! README) rendered through the public API. Each test and its `<link rel=match>` reference are
+//! README) rendered through the public API. Each test and its match or mismatch reference are
 //! loaded from `file:` URLs inside the vendored tree at 800x600, scale 1, and their pixels
 //! compared exactly, or within the range of a `<meta name=fuzzy>` when the test has one.
 //!
@@ -159,6 +159,9 @@ fn diff(a: &Frame, b: &Frame) -> Option<(u32, u32)> {
 fn run_case(engine: &Engine, root: &Path, test: &str, reference: &str) -> Result<(), String> {
     let html = String::from_utf8_lossy(&std::fs::read(root.join(test)).map_err(|e| e.to_string())?)
         .into_owned();
+    let (reference, mismatch) = reference
+        .strip_prefix("!= ")
+        .map_or((reference, false), |r| (r, true));
     let ref_name = reference.rsplit('/').next().unwrap_or(reference);
     let fuzzy = parse_fuzzy(&html, ref_name);
     let result = catch_unwind(AssertUnwindSafe(|| {
@@ -166,13 +169,18 @@ fn run_case(engine: &Engine, root: &Path, test: &str, reference: &str) -> Result
         let b = render(engine, &root.join(reference))?;
         Ok::<_, String>(diff(&a, &b))
     }));
+    check_relation(result.map_err(|_| "panic".to_string())??, fuzzy, mismatch)
+}
+
+fn check_relation(result: Option<(u32, u32)>, fuzzy: Fuzzy, mismatch: bool) -> Result<(), String> {
     match result {
-        Err(_) => Err("panic".into()),
-        Ok(Err(e)) => Err(e),
-        Ok(Ok(None)) => Err("size differs".into()),
-        Ok(Ok(Some((max, count)))) => {
-            if max <= fuzzy.max_difference && count <= fuzzy.total_pixels {
+        None => Err("size differs".into()),
+        Some((max, count)) => {
+            let equal = max <= fuzzy.max_difference && count <= fuzzy.total_pixels;
+            if equal != mismatch {
                 Ok(())
+            } else if mismatch {
+                Err("mismatch reference is within tolerance".into())
             } else {
                 Err(format!("{count} pixels differ, max difference {max}"))
             }
@@ -330,4 +338,21 @@ fn wpt_css_reftests() {
         "passed {} < baseline {BASELINE}",
         passed.len()
     );
+}
+
+#[test]
+fn mismatch_requires_a_real_difference_and_successful_rendering() {
+    let fuzzy = Fuzzy {
+        max_difference: 2,
+        total_pixels: 4,
+    };
+    assert!(check_relation(None, fuzzy, true).is_err());
+    for diff in [(0, 0), (2, 4), (1, 3)] {
+        assert!(check_relation(Some(diff), fuzzy, true).is_err());
+        assert!(check_relation(Some(diff), fuzzy, false).is_ok());
+    }
+    for diff in [(2, 5), (3, 1)] {
+        assert!(check_relation(Some(diff), fuzzy, true).is_ok());
+        assert!(check_relation(Some(diff), fuzzy, false).is_err());
+    }
 }

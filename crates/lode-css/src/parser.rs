@@ -145,6 +145,8 @@ pub struct ImportRule {
     pub media: crate::MediaCondition,
     /// `layer` or `layer(<name>)`, if the import names a layer.
     pub layer: Option<ImportLayer>,
+    // Named layer order statements at the start of the importing sheet.
+    pub(crate) prefix: Option<(usize, usize, usize)>,
 }
 
 /// `toks[i]` must open a block (`{`, `(`, `[` or a function). Returns the index just after the
@@ -528,15 +530,18 @@ impl RuleParser<'_> {
             return;
         }
         let top = std::mem::take(&mut self.at_top);
-        // `@import` is only valid before every rule other than `@charset` (and `@import`).
+        // `@import` is only valid after charset and leading layer statements, before other rules.
         let mut imports_ok = top;
+        let mut saw_import = false;
         // `@namespace` must follow all `@import` rules and precede all other rules.
         let mut namespaces_ok = top;
         let mut i = 0;
         while i < toks.len() {
             if !matches!(&toks[i], Token::Whitespace | Token::Cdo | Token::Cdc)
                 && !matches!(&toks[i], Token::AtKeyword(n)
-                    if n.eq_ignore_ascii_case("import") || n.eq_ignore_ascii_case("charset"))
+                    if n.eq_ignore_ascii_case("import") || n.eq_ignore_ascii_case("charset")
+                    || (!saw_import && n.eq_ignore_ascii_case("layer")
+                        && toks.get(skip_at_rule(toks, i).saturating_sub(1)) == Some(&Token::Semicolon)))
             {
                 imports_ok = false;
             }
@@ -556,6 +561,7 @@ impl RuleParser<'_> {
                 }
                 Token::AtKeyword(name) if name.eq_ignore_ascii_case("import") => {
                     let end = skip_at_rule(toks, i);
+                    saw_import = true;
                     if imports_ok {
                         self.parse_import(&toks[i + 1..end]);
                     } else {
@@ -1517,79 +1523,15 @@ impl RuleParser<'_> {
     /// rules in a new anonymous layer, `layer(<name>)` in the named layer; the loader parses the
     /// imported sheet with [`ImportLayer`].
     fn parse_import(&mut self, body: &[Token]) {
-        let mut body: Vec<Token> = body.to_vec();
-        if body.last() == Some(&Token::Semicolon) {
-            body.pop();
-        }
-        let mut i = 0;
-        while body.get(i) == Some(&Token::Whitespace) {
-            i += 1;
-        }
-        let (href, rest) = match (body.get(i), body.get(i + 1), body.get(i + 2)) {
-            (Some(Token::Url(u) | Token::String(u)), _, _) => (u.clone(), i + 1),
-            (Some(Token::Function(f)), Some(Token::String(u)), Some(Token::RParen))
-                if f.eq_ignore_ascii_case("url") =>
-            {
-                (u.clone(), i + 3)
-            }
-            _ => {
-                self.diags
-                    .push("@import dropped: it must start with a URL or a string".into());
+        let body = body.strip_suffix(&[Token::Semicolon]).unwrap_or(body);
+        let (href, layer, rest) = match import_start(body) {
+            Ok(v) => v,
+            Err(e) => {
+                self.diags.push(format!("@import dropped: {e}"));
                 return;
             }
         };
-        let rest = &body[rest.min(body.len())..];
-        let mut at = 0;
-        while rest.get(at) == Some(&Token::Whitespace) {
-            at += 1;
-        }
-        // `layer` / `layer(<name>)` comes before `supports()` and the media list.
-        let layer = match rest.get(at) {
-            Some(Token::Ident(n)) if n.eq_ignore_ascii_case("layer") => {
-                at += 1;
-                Some(ImportLayer::Anonymous)
-            }
-            Some(Token::Function(f)) if f.eq_ignore_ascii_case("layer") => {
-                let (end, closed) = skip_block(rest, at);
-                if !closed {
-                    self.diags.push("@import dropped: unclosed layer()".into());
-                    return;
-                }
-                let names = match parse_layer_names(&rest[at + 1..end - 1]) {
-                    Ok(names) if names.len() == 1 => names,
-                    Ok(_) => {
-                        self.diags
-                            .push("@import dropped: layer() takes one layer name".into());
-                        return;
-                    }
-                    Err(e) => {
-                        self.diags.push(format!("@import dropped: layer(): {e}"));
-                        return;
-                    }
-                };
-                // The imported sheet creates one layer node per component (at most
-                // `MAX_LAYERS` in a sheet): bound the path here so a small source cannot carry
-                // an unbounded name.
-                if names[0].len() > MAX_LAYERS {
-                    self.diags.push(format!(
-                        "@import dropped: layer name has more than {MAX_LAYERS} components"
-                    ));
-                    return;
-                }
-                at = end;
-                Some(ImportLayer::Named(
-                    names
-                        .into_iter()
-                        .next()
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|s| s.to_string())
-                        .collect(),
-                ))
-            }
-            _ => None,
-        };
-        let rest = &rest[at.min(rest.len())..];
+
         let mut at = 0;
         while rest.get(at) == Some(&Token::Whitespace) {
             at += 1;
@@ -1654,6 +1596,10 @@ impl RuleParser<'_> {
                 href,
                 media: crate::MediaCondition(list),
                 layer,
+                prefix: (self.imports.is_empty()
+                    && !self.layer_events.is_empty()
+                    && self.layers.iter().all(|l| l.name.is_some()))
+                .then_some((self.layers.len(), self.layer_events.len(), self.media.len())),
             }),
             Err(e) => self.diags.push(e),
         }
@@ -2172,6 +2118,65 @@ fn parse_layer_names(prelude: &[Token]) -> Result<Vec<Vec<Arc<str>>>, String> {
     Ok(out)
 }
 
+/// CSSOM reads the original URL and layer even for imports whose supports()
+/// condition is false. Parsing these fields never initiates a load.
+pub fn import_fields(source: &str) -> Option<(String, Option<ImportLayer>)> {
+    let tokens = crate::tokenizer::tokenize(source);
+    let [Token::AtKeyword(name), tail @ ..] = trim_whitespace(&tokens) else {
+        return None;
+    };
+    if !name.eq_ignore_ascii_case("import") {
+        return None;
+    }
+    let (href, layer, _) = import_start(tail).ok()?;
+    Some((href, layer))
+}
+
+fn import_start(body: &[Token]) -> Result<(String, Option<ImportLayer>, &[Token]), String> {
+    let body = trim_whitespace(body);
+    let (href, rest) = match body {
+        [Token::Url(u) | Token::String(u), rest @ ..] => (u.clone(), rest),
+        [Token::Function(f), ..] if f.eq_ignore_ascii_case("url") => {
+            let (end, closed) = skip_block(body, 0);
+            if !closed {
+                return Err("unclosed url()".into());
+            }
+            let [Token::String(u)] = trim_whitespace(&body[1..end - 1]) else {
+                return Err("invalid url()".into());
+            };
+            (u.clone(), &body[end..])
+        }
+        _ => return Err("it must start with a URL or a string".into()),
+    };
+    let rest = trim_whitespace(rest);
+    let (layer, rest) = match rest {
+        [Token::Ident(n), tail @ ..] if n.eq_ignore_ascii_case("layer") => {
+            (Some(ImportLayer::Anonymous), tail)
+        }
+        [Token::Function(f), ..] if f.eq_ignore_ascii_case("layer") => {
+            let (end, closed) = skip_block(rest, 0);
+            if !closed {
+                return Err("unclosed layer()".into());
+            }
+            let names =
+                parse_layer_names(&rest[1..end - 1]).map_err(|e| format!("layer(): {e}"))?;
+            let [path] = names.as_slice() else {
+                return Err("layer() takes one layer name".into());
+            };
+            if path.len() > MAX_LAYERS {
+                return Err(format!("layer name has more than {MAX_LAYERS} components"));
+            }
+            (
+                Some(ImportLayer::Named(
+                    path.iter().map(ToString::to_string).collect(),
+                )),
+                &rest[end..],
+            )
+        }
+        _ => (None, rest),
+    };
+    Ok((href, layer, rest))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
