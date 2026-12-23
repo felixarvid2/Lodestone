@@ -58,12 +58,12 @@ fn left_floats_sit_side_by_side_until_one_does_not_fit() {
     let (_, body) = d.html_body();
     let a = d.el(body, "div", sized_float(Float::Left, 100.0, 40.0));
     let b = d.el(body, "div", sized_float(Float::Left, 200.0, 30.0));
-    // 100 + 200 + 600 > 800: below both floats, at the bottom of the lower one.
+    // 100 + 200 + 600 > 800: below the shorter one, where it fits beside the other.
     let c = d.el(body, "div", sized_float(Float::Left, 600.0, 10.0));
     let t = d.layout();
     assert_eq!(rect(get(&t, a)), (0.0, 0.0, 100.0, 40.0));
     assert_eq!(rect(get(&t, b)), (100.0, 0.0, 200.0, 30.0));
-    assert_eq!(rect(get(&t, c)), (0.0, 40.0, 600.0, 10.0));
+    assert_eq!(rect(get(&t, c)), (100.0, 30.0, 600.0, 10.0));
 }
 
 #[test]

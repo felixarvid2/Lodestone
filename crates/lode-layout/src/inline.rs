@@ -13,6 +13,9 @@
 //!   at the end of a line are removed and do not count towards fitting.
 //! - `text-wrap: balance` and `text-wrap: pretty` (CSS Text 4 §5.5, §5.2) fill the
 //!   block in bounded trials (see [`choose_breaks`]). Stable keeps the forward greedy path.
+//! - A float among the content (CSS 2.1 §9.5.1) is laid out before the lines and placed when its
+//!   marker is met: beside the line being built when it fits there with what is before it, else
+//!   below that line with the floats after it (see [`InlineContext::meet_floats`]).
 //! - Vertical metrics use the half-leading model: every fragment contributes its
 //!   font's ascent and descent plus half the leading of its `line-height`, and so
 //!   does the block's strut.
@@ -128,8 +131,9 @@ use lode_text::{EmojiVariant, FontId, ShapedGlyph};
 
 use crate::bidi::{self, MAX_BIDI_RUNS_PER_LINE, ParaBidi};
 use crate::block::{
-    BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Floats, Flow, PendingAbs,
-    clamp_size, horizontal_edges, relative_offset, resolve_lp, resolve_margin, width_sizes,
+    BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, FloatRect, Floats, Flow, LineFloat,
+    PendingAbs, clamp_size, horizontal_edges, relative_offset, resolve_lp, resolve_margin,
+    width_sizes,
 };
 use crate::box_gen::FirstLine;
 use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
@@ -203,7 +207,7 @@ const PRETTY_STEPS: usize = 4;
 /// would otherwise sit on the stack once per nesting level.
 #[inline(never)]
 pub(crate) fn layout_inline<'b, T: TextSystem>(
-    items: &'b [InlineItem],
+    (items, floats): (&'b [InlineItem], &[LineFloat]),
     block_style: &ComputedStyle,
     first_line: Option<&FirstLine>,
     ellipsis: bool,
@@ -221,6 +225,7 @@ pub(crate) fn layout_inline<'b, T: TextSystem>(
         (x, y, width),
         cb_height,
         (atomics, escaped),
+        floats,
     )
 }
 
@@ -230,6 +235,8 @@ pub(crate) struct InlineFlow<'b> {
     pub statics: InlineStatics,
     /// The out-of-flow boxes in the atomic inlines that wait for a containing block outside.
     pub escaped: Vec<Escaped<'b>>,
+    /// Where the floats of the content are, in their order.
+    pub floats: Vec<Option<FloatRect>>,
 }
 
 /// Takes the out-of-flow boxes that nothing in the atomic inline `item` contains.
@@ -251,14 +258,16 @@ fn make_lines<'b, T: TextSystem>(
     (x, y, width): (f32, f32, f32),
     cb_height: Option<f32>,
     (atomics, mut escaped): (Vec<Option<Box<PlacedAtomic>>>, Vec<Escaped<'b>>),
+    line_floats: &[LineFloat],
 ) -> Box<InlineFlow<'b>> {
-    let (lines, statics) = layout_lines(
+    let (lines, statics, floats) = layout_lines(
         text,
         ellipsis,
         engine,
         (x, y, width),
         cb_height,
         (atomics, !escaped.is_empty()),
+        line_floats,
     );
     let mut moved = statics.atomics.clone();
     moved.sort_unstable_by_key(|m| m.item);
@@ -275,6 +284,7 @@ fn make_lines<'b, T: TextSystem>(
         lines,
         statics,
         escaped,
+        floats,
     })
 }
 
@@ -288,7 +298,8 @@ fn layout_lines<T: TextSystem>(
     cb_height: Option<f32>,
     // Whether out-of-flow boxes in the atomics wait for a containing block outside them.
     (atomics, escaped): (Vec<Option<Box<PlacedAtomic>>>, bool),
-) -> (Vec<LineBox>, InlineStatics) {
+    line_floats: &[LineFloat],
+) -> (Vec<LineBox>, InlineStatics, Vec<Option<FloatRect>>) {
     // A first-line style matters only when an item has a style of its own for the first line.
     let first_line = first_line.filter(|_| {
         items.iter().any(|i| match i {
@@ -352,6 +363,9 @@ fn layout_lines<T: TextSystem>(
             range: (x, finite(x + width)),
             line_ext: 0.0,
             floats: floats.clone(),
+            line_floats,
+            placed: vec![None; line_floats.len()],
+            waiting: Vec::new(),
             cap: None,
             abort_after: usize::MAX,
             force_break: None,
@@ -375,14 +389,18 @@ fn layout_lines<T: TextSystem>(
                 std::mem::take(&mut atomics)
             })
         else {
-            return (Vec::new(), InlineStatics::default());
+            let mut cx = make(Vec::new(), false);
+            cx.place_rest();
+            return (Vec::new(), InlineStatics::default(), cx.placed);
         };
         atomics = probed;
         styling = until;
     }
     let paragraphs = process_with_trim(items, engine.doc, styling, block_style.white_space_trim);
     if paragraphs.is_empty() {
-        return (Vec::new(), InlineStatics::default());
+        let mut cx = make(Vec::new(), false);
+        cx.place_rest();
+        return (Vec::new(), InlineStatics::default(), cx.placed);
     }
     let breaks = choose_breaks(&make, &paragraphs, &mut atomics, block_style, width);
     let mut cx = make(atomics, false);
@@ -391,9 +409,10 @@ fn layout_lines<T: TextSystem>(
     for (i, p) in paragraphs.iter().enumerate() {
         cx.layout_paragraph(p, i, starts_after_break(&paragraphs, i));
     }
+    cx.place_rest();
     let statics = take_statics(&mut cx);
     join_slices(&mut cx.lines);
-    (cx.lines, statics)
+    (cx.lines, statics, cx.placed)
 }
 
 /// Takes the static positions and containing blocks recorded in `cx` (see [`InlineStatics`]).
@@ -510,6 +529,9 @@ fn probe_first_line<'a, T: TextSystem + 'a>(
     }
     Some((std::mem::take(&mut cx.atomics), Styling::until(end)))
 }
+
+/// The floats of the formatting context, where those of the lines are, and those that wait.
+type FloatState = (Floats, Vec<Option<FloatRect>>, Vec<usize>);
 
 #[derive(Default, Copy, Clone)]
 struct BreakPlan {
@@ -1289,6 +1311,11 @@ struct InlineContext<'a, T> {
     box_budget: &'a std::cell::Cell<usize>,
     /// The floats of the block formatting context (absolute coordinates).
     floats: Floats,
+    /// The floats of the content, and where each of them is once a line has met it.
+    line_floats: &'a [LineFloat],
+    placed: Vec<Option<FloatRect>>,
+    /// Floats that do not fit on the line being built: they go below it.
+    waiting: Vec<usize>,
     /// The horizontal range `(left, right)` of the line being built: the content box minus the
     /// margin boxes of the floats beside the line (see [`Self::refresh_range`]).
     range: (f32, f32),
@@ -1394,6 +1421,125 @@ impl<T: TextSystem> InlineContext<'_, T> {
             self.y = finite(bottom);
             self.refresh_range();
         }
+    }
+
+    /// The float that `piece` is the marker of, if it is still to be placed.
+    fn float_marker(&self, piece: &Piece) -> Option<usize> {
+        if piece.edge != Edge::Open {
+            return None;
+        }
+        let abs = self.open_item(piece.item)?.abs?;
+        let i = self
+            .line_floats
+            .binary_search_by_key(&abs, |f| f.abs)
+            .ok()?;
+        (self.placed[i].is_none() && !self.waiting.contains(&i)).then_some(i)
+    }
+
+    /// Places the float `i`, met on the line being built (CSS 2.1 §9.5.1): beside the line when
+    /// it fits there with the content of width `used` before it, else below the line. The floats
+    /// after one that waits do too (rule 5). The line has no content yet when `used` is `None`.
+    #[inline(never)]
+    fn meet_float(&mut self, i: usize, used: Option<f32>) {
+        let f = &self.line_floats[i];
+        let fits = used.is_none_or(|w| {
+            w + f.width <= self.full_line_width() + FIT_EPSILON
+                && !self.floats.pushes_down(f, self.y)
+        });
+        if self.waiting.is_empty() && fits {
+            self.place_float(i);
+        } else {
+            self.waiting.push(i);
+        }
+    }
+
+    fn place_float(&mut self, i: usize) {
+        let f = &self.line_floats[i];
+        self.placed[i] = Some(self.floats.place_in_line(f, self.y, (self.x, self.width)));
+        self.refresh_range();
+    }
+
+    /// Places the floats that waited for the line before `self.y` to end.
+    fn place_waiting(&mut self) {
+        for i in std::mem::take(&mut self.waiting) {
+            self.place_float(i);
+        }
+    }
+
+    /// Places the floats that no line met.
+    #[inline(never)]
+    fn place_rest(&mut self) {
+        self.place_waiting();
+        for i in 0..self.placed.len() {
+            if self.placed[i].is_none() {
+                self.place_float(i);
+            }
+        }
+    }
+
+    /// Meets the floats in `segment`, whose pieces go on the line being built after `line` of
+    /// width `line_width`: with `before`, only those before the first text of the segment. The
+    /// white space at the end of what is before a float hangs. Whether a float was met.
+    #[inline(never)]
+    fn meet_floats(
+        &mut self,
+        segment: &[Piece],
+        line: &[Piece],
+        line_width: f32,
+        before: bool,
+    ) -> bool {
+        let empty = line.iter().all(|p| p.edge != Edge::None);
+        let hanging = |pieces: &[Piece]| -> f32 {
+            (pieces.iter().rev())
+                .take_while(|p| p.edge != Edge::None || p.hang)
+                .filter(|p| p.edge == Edge::None && !p.keep)
+                .map(|p| p.width)
+                .sum()
+        };
+        let mut width = line_width - hanging(line);
+        let (mut met, mut text) = (false, false);
+        for (at, p) in segment.iter().enumerate() {
+            if p.edge == Edge::None {
+                if before {
+                    return met;
+                }
+                if !text {
+                    (text, width) = (true, line_width);
+                }
+            } else if let Some(i) = self.float_marker(p) {
+                met = true;
+                let used = if text {
+                    width - hanging(&segment[..at])
+                } else {
+                    width
+                };
+                self.meet_float(i, (text || !empty).then_some(used));
+            }
+            width += p.width;
+        }
+        met
+    }
+
+    /// [`Self::meet_floats`] for the floats after text of `segment`, which goes to the next line
+    /// with its text when that does not fit beside `line`: the floats and what waited as they were
+    /// before them.
+    #[inline(never)]
+    fn try_floats(
+        &mut self,
+        segment: &[Piece],
+        line: &[Piece],
+        line_width: f32,
+    ) -> Option<Box<FloatState>> {
+        if line.is_empty() || !segment.iter().any(|p| self.float_marker(p).is_some()) {
+            return None;
+        }
+        let state = (
+            self.floats.clone(),
+            self.placed.clone(),
+            self.waiting.clone(),
+        );
+        self.meet_floats(segment, line, line_width, false);
+        Some(Box::new(state))
     }
 
     /// The indent of the line being built: `text-indent` on the lines it applies to
@@ -1826,6 +1972,14 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 .then(|| p.run_at(end - 1).map(|r| r.item))
                 .flatten();
             let hyphen = shy_item.map_or(0.0, |item| self.hyphen_piece(item).width);
+            if !self.line_floats.is_empty() {
+                self.meet_floats(&segment, &line, line_width, true);
+            }
+            let without = if self.line_floats.is_empty() {
+                None
+            } else {
+                self.try_floats(&segment, &line, line_width)
+            };
             // An atomic inline taller than the line so far narrows the range to the floats
             // beside its taller extent: it must fit there (CSS 2.1 §9.5), else it starts a line.
             let seg_ext = if self.floats.is_empty() {
@@ -1894,6 +2048,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 // The line breaks at the cut before this one: `text-wrap: pretty` moves that
                 // break there (`None` at the start of a paragraph).
                 self.last_break = cut.checked_sub(1).map(|c| (index, c));
+                if let Some(state) = without {
+                    (self.floats, self.placed, self.waiting) = *state;
+                    self.refresh_range();
+                }
                 if let Some(item) = pending_hyphen.take() {
                     let h = self.hyphen_piece(item);
                     insert_hyphen(&mut line, h);
@@ -1928,6 +2086,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
             // A first piece that does not fit beside the floats moves the line below them.
             if !self.floats.is_empty() && line.iter().all(|p| p.edge != Edge::None) {
                 self.move_below_floats(line_width + body + hyphen + reserve);
+            }
+            if !self.line_floats.is_empty() {
+                self.meet_floats(&segment, &line, line_width, false);
             }
             if emergency
                 && let Some(open_before) = open_before
@@ -2808,18 +2969,13 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }
     }
 
-    /// Whether `pieces` make no line: they are nothing but the edges of inline elements whose
-    /// own boxes take no space and show nothing (CSS 2.1 §9.4.2), and markers of out-of-flow
-    /// boxes.
+    /// Whether `pieces` make no line: they are nothing but the edges of inline elements that take
+    /// no space (CSS 2.1 §9.4.2), and markers of out-of-flow boxes.
     fn makes_no_line(&self, pieces: &[Piece]) -> bool {
         !pieces.is_empty()
-            && pieces.iter().all(|p| {
-                p.edge != Edge::None
-                    && match self.open_item(p.item) {
-                        Some(o) => o.abs.is_some() || !crate::box_gen::empty_inline_box(o),
-                        None => p.width == 0.0,
-                    }
-            })
+            && pieces
+                .iter()
+                .all(|p| p.edge != Edge::None && p.width == 0.0)
     }
 
     /// `text-spacing-trim`: trims the leading blank half of a fullwidth opening punctuation at
@@ -3172,6 +3328,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 Some(InlineItem::Open(_)) => {
                     if let Some(abs) = self.open_item(item).and_then(|o| o.abs)
                         && !self.probe
+                        && self
+                            .line_floats
+                            .binary_search_by_key(&abs, |f| f.abs)
+                            .is_err()
                     {
                         let containing = self.relative_owner();
                         self.statics.push(StaticPos {
@@ -3568,6 +3728,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             (b.rect.width, b.silent) = (0.0, true);
         }
         if no_line {
+            self.place_waiting();
             return carried;
         }
         self.line_first_of_para = false;
@@ -3587,6 +3748,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         self.y = finite(self.y + height);
         self.line_ext = 0.0;
         self.refresh_range();
+        self.place_waiting();
         carried
     }
 }

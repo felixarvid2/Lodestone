@@ -19,7 +19,10 @@ enum Token {
     Children(usize),
     Inline(usize),
     Text(NodeId, SharedStyle, Arc<str>, bool, bool, bool),
-    Open(NodeId, SharedStyle, u32),
+    /// With the index of the float it is the marker of.
+    Open(NodeId, SharedStyle, u32, Option<usize>),
+    /// The number of floats in the lines.
+    Floats(usize),
     Close,
     Break,
     Atomic(bool),
@@ -140,7 +143,8 @@ fn inputs(doc: &lode_dom::Document, root: &BoxNode) -> Option<(Vec<Token>, usize
     while let Some(b) = stack.pop() {
         boxes = boxes.checked_sub(1)?;
         let s = &b.style;
-        if !b.abs.is_empty()
+        // Out-of-flow boxes, but for the floats in the lines.
+        if !b.abs.iter().all(|a| crate::block::is_float(&a.node))
             || b.first_line.is_some()
             || b.inline_relative.is_some()
             || s.size_keywords.any()
@@ -194,6 +198,13 @@ fn inputs(doc: &lode_dom::Document, root: &BoxNode) -> Option<(Vec<Token>, usize
             s.clone(),
             b.paint_content(),
         ));
+        if !b.abs.is_empty() {
+            if b.abs.len() + stack.len() > boxes {
+                return None;
+            }
+            keys.push(Token::Floats(b.abs.len()));
+            stack.extend(b.abs.iter().map(|a| &a.node));
+        }
         match &b.content {
             BoxContent::Blocks(children) => {
                 if children.len() + stack.len() > boxes {
@@ -236,9 +247,9 @@ fn inputs(doc: &lode_dom::Document, root: &BoxNode) -> Option<(Vec<Token>, usize
                                 greek_uppercase(doc, *node, style),
                             )
                         }
-                        InlineItem::Open(o) if o.abs.is_none() && o.first_line.is_none() => {
+                        InlineItem::Open(o) if o.first_line.is_none() => {
                             bytes += charge(&o.style)?;
-                            Token::Open(o.node, o.style.clone(), o.alpha.to_bits())
+                            Token::Open(o.node, o.style.clone(), o.alpha.to_bits(), o.abs)
                         }
                         InlineItem::Close => Token::Close,
                         InlineItem::LineBreak => Token::Break,

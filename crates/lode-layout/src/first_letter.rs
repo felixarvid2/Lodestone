@@ -44,7 +44,7 @@ use lode_dom::{Document, NodeData, NodeId};
 
 use crate::BoxKind;
 use crate::box_gen::{
-    AbsChild, BoxContent, BoxNode, InlineItem, anonymous_block, blank_item, boxed_text_style,
+    AbsChild, BoxContent, BoxNode, InlineItem, anonymous_block, blank_run, boxed_text_style,
     has_inline_box, open_item,
 };
 
@@ -124,7 +124,7 @@ fn search(
         }
     };
     if let Some((float_box, rest)) = floated {
-        let blocks = if rest.is_empty() || rest.iter().all(|i| blank_item(i, doc)) {
+        let blocks = if blank_run(&rest, doc) {
             // Nothing is left on a line: no anonymous block. The out-of-flow boxes stay on
             // this box (their markers were in the blank items).
             vec![float_box]
