@@ -3363,6 +3363,36 @@ fn compute_element_into(
         Act::Value(Value::Flag(v)) => *v,
         Act::Initial | Act::Value(_) => false,
     };
+    s.webkit_flex = crate::WebkitFlex {
+        align: match act(cascaded, Prop::WebkitBoxAlign) {
+            Act::Inherit => parent.webkit_flex.align,
+            Act::Value(Value::AlignItems(v)) => *v,
+            Act::Initial | Act::Value(_) => Default::default(),
+        },
+        pack: match act(cascaded, Prop::WebkitBoxPack) {
+            Act::Inherit => parent.webkit_flex.pack,
+            Act::Value(Value::JustifyContent(v)) => *v,
+            Act::Initial | Act::Value(_) => Default::default(),
+        },
+        reverse: match act(cascaded, Prop::WebkitBoxDirection) {
+            Act::Inherit => parent.webkit_flex.reverse,
+            Act::Value(Value::Flag(v)) => *v,
+            Act::Initial | Act::Value(_) => false,
+        },
+        flex: match act(cascaded, Prop::WebkitBoxFlex) {
+            Act::Inherit => parent.webkit_flex.flex,
+            Act::Value(Value::Number(v)) => *v,
+            Act::Initial | Act::Value(_) => 0.0,
+        },
+    };
+    // A `-webkit-box` that clamps its lines stays a block container; any other is a flex container.
+    let webkit_flex = s.webkit_box && !(s.webkit_box_vertical && s.line_clamp.is_some());
+    if webkit_flex {
+        s.display = match s.display {
+            Display::InlineBlock => Display::InlineFlex,
+            _ => Display::Flex,
+        };
+    }
     s.word_break = match act(cascaded, Prop::WordBreak) {
         Act::Inherit => parent.word_break,
         Act::Initial => WordBreak::Normal,
@@ -3973,6 +4003,17 @@ fn compute_element_into(
         Act::Value(Value::AlignItems(v)) => *v,
         Act::Value(_) => AlignItems::Stretch,
     };
+    if webkit_flex {
+        s.flex_direction = match (s.webkit_box_vertical, s.webkit_flex.reverse) {
+            (false, false) => FlexDirection::Row,
+            (false, true) => FlexDirection::RowReverse,
+            (true, false) => FlexDirection::Column,
+            (true, true) => FlexDirection::ColumnReverse,
+        };
+        s.flex_wrap = FlexWrap::NoWrap;
+        s.justify_content = s.webkit_flex.pack;
+        s.align_items = s.webkit_flex.align;
+    }
     s.align_self = match act(cascaded, Prop::AlignSelf) {
         Act::Inherit => parent.align_self,
         Act::Initial => None,

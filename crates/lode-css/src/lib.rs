@@ -1122,6 +1122,18 @@ pub enum AlignItems {
     FlowEnd,
 }
 
+/// `-webkit-box-align`, `-webkit-box-pack`, `-webkit-box-direction: reverse` and
+/// `-webkit-box-flex`. The first three take the place of `align-items`, `justify-content` and
+/// `flex-direction` in a `-webkit-box`; the last one that of `flex-grow` and `flex-shrink` in its
+/// items.
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub struct WebkitFlex {
+    pub align: AlignItems,
+    pub pack: JustifyContent,
+    pub reverse: bool,
+    pub flex: f32,
+}
+
 /// The computed `flex-basis` (CSS Flexbox 1 §7.2.3). Intrinsic sizes resolve on the main axis.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub enum FlexBasis {
@@ -3769,8 +3781,11 @@ pub struct ComputedStyle {
     pub line_clamp_auto: bool,
     /// End marker of the last retained line, including in an in-flow descendant.
     pub block_ellipsis: TextOverflowSide,
-    /// `display: -webkit-box` (computes to `block`; not inherited).
+    /// `display: -webkit-box` or `-webkit-inline-box` (not inherited): a flex container, or a
+    /// block container when it clamps its lines.
     pub webkit_box: bool,
+    /// The other properties of the first flexbox draft (not inherited).
+    pub webkit_flex: WebkitFlex,
     /// `-webkit-box-orient: vertical` (not inherited).
     pub webkit_box_vertical: bool,
     /// Inherited. A hidden box keeps its layout but paints nothing of its own.
@@ -4473,6 +4488,7 @@ impl Default for ComputedStyle {
             line_clamp_auto: false,
             block_ellipsis: TextOverflowSide::Ellipsis,
             webkit_box: false,
+            webkit_flex: WebkitFlex::default(),
             webkit_box_vertical: false,
             visibility: Visibility::Visible,
             pointer_events: PointerEvents::Auto,
@@ -4922,8 +4938,7 @@ impl ComputedStyle {
 
     /// The number of lines this box clamps its content to, if it is a clamping block container:
     /// `line-clamp: N` on any block container, `-webkit-line-clamp: N` only with `display:
-    /// -webkit-box` and `-webkit-box-orient: vertical` (the one case browsers support; the
-    /// legacy flex-like box layout is not implemented, a `-webkit-box` lays out as a block).
+    /// -webkit-box` and `-webkit-box-orient: vertical` (the one case browsers support).
     pub fn effective_line_clamp(&self) -> Option<u32> {
         let n = self.line_clamp?;
         let block = matches!(

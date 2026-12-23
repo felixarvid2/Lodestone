@@ -3183,6 +3183,10 @@ Next, in order (the milestone each item serves in brackets):
 - A page may measure as often as it wants while it parses, up to 4 000 000 nodes in all, where 64
   measurements after changes were the limit.
 - Computed `calc()` values have the percentage first, as in browsers.
+- `display: -webkit-box` and `-webkit-inline-box` are flex containers with `-webkit-box-align`,
+  `-webkit-box-pack`, `-webkit-box-orient`, `-webkit-box-direction` and, on their items,
+  `-webkit-box-flex`. One that clamps its lines is a block container as before.
+  `-webkit-box-ordinal-group` is not supported, and an inline child is an item of its own.
 
 ### Web platform part 25
 

@@ -120,6 +120,10 @@ pub(crate) enum Prop {
     LineClamp,
     WebkitBox,
     WebkitBoxOrient,
+    WebkitBoxAlign,
+    WebkitBoxPack,
+    WebkitBoxDirection,
+    WebkitBoxFlex,
     ListStyleType,
     ListStyleImage,
     ListStylePosition,
@@ -442,6 +446,10 @@ pub(crate) const ALL_PROPS: [Prop; PROP_COUNT] = [
     Prop::LineClamp,
     Prop::WebkitBox,
     Prop::WebkitBoxOrient,
+    Prop::WebkitBoxAlign,
+    Prop::WebkitBoxPack,
+    Prop::WebkitBoxDirection,
+    Prop::WebkitBoxFlex,
     Prop::ListStyleType,
     Prop::ListStyleImage,
     Prop::ListStylePosition,
@@ -2566,6 +2574,10 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-box" => vec![Prop::TextBoxTrim, Prop::TextBoxEdge],
         "line-clamp" | "-webkit-line-clamp" => vec![Prop::LineClamp],
         "-webkit-box-orient" => vec![Prop::WebkitBoxOrient],
+        "-webkit-box-align" => vec![Prop::WebkitBoxAlign],
+        "-webkit-box-pack" => vec![Prop::WebkitBoxPack],
+        "-webkit-box-direction" => vec![Prop::WebkitBoxDirection],
+        "-webkit-box-flex" => vec![Prop::WebkitBoxFlex],
         "visibility" => vec![Prop::Visibility],
         "touch-action" => vec![Prop::TouchAction],
         "scroll-behavior" => vec![Prop::ScrollBehavior],
@@ -5303,7 +5315,7 @@ fn parse_specified(
                 (parse_display_pair(toks)?, false)
             } else {
                 let name = kw(one()?)?;
-                // `-webkit-box` is a block container here (see `ComputedStyle::effective_line_clamp`).
+                // The cascade makes a flex container of a `-webkit-box` that does not clamp lines.
                 let d = match crate::alias::keyword(&name, &["flex", "inline-flex"]) {
                     "block" | "-webkit-box" => Display::Block,
                     "grid" => Display::Grid,
@@ -5324,7 +5336,7 @@ fn parse_specified(
                     "flex" => Display::Flex,
                     "inline-flex" => Display::InlineFlex,
                     "inline" => Display::Inline,
-                    "inline-block" => Display::InlineBlock,
+                    "inline-block" | "-webkit-inline-box" => Display::InlineBlock,
                     "ruby" => Display::Ruby,
                     "ruby-base" => Display::RubyBase,
                     "ruby-text" => Display::RubyText,
@@ -5336,7 +5348,7 @@ fn parse_specified(
                     "none" => Display::None,
                     _ => return None,
                 };
-                (d, name == "-webkit-box")
+                (d, matches!(&*name, "-webkit-box" | "-webkit-inline-box"))
             };
             spec(out, Prop::Display, Value::Display(d));
             spec(out, Prop::WebkitBox, Value::Flag(webkit_box));
@@ -6552,8 +6564,6 @@ fn parse_specified(
             spec(out, Prop::LineClamp, value);
         }
         "-webkit-box-orient" => {
-            // `horizontal` and `inline-axis` are accepted but make the clamp inert: only the
-            // vertical orientation is laid out (as a block container).
             let vertical = match kw(one()?)?.as_str() {
                 "vertical" | "block-axis" => true,
                 "horizontal" | "inline-axis" => false,
@@ -6561,6 +6571,40 @@ fn parse_specified(
             };
             spec(out, Prop::WebkitBoxOrient, Value::Flag(vertical));
         }
+        "-webkit-box-align" => {
+            let a = match kw(one()?)?.as_str() {
+                "stretch" => AlignItems::Stretch,
+                "start" => AlignItems::FlexStart,
+                "end" => AlignItems::FlexEnd,
+                "center" => AlignItems::Center,
+                "baseline" => AlignItems::Baseline,
+                _ => return None,
+            };
+            spec(out, Prop::WebkitBoxAlign, Value::AlignItems(a));
+        }
+        "-webkit-box-pack" => {
+            let j = match kw(one()?)?.as_str() {
+                "start" => JustifyContent::FlexStart,
+                "end" => JustifyContent::FlexEnd,
+                "center" => JustifyContent::Center,
+                "justify" => JustifyContent::SpaceBetween,
+                _ => return None,
+            };
+            spec(out, Prop::WebkitBoxPack, Value::JustifyContent(j));
+        }
+        "-webkit-box-direction" => {
+            let reverse = match kw(one()?)?.as_str() {
+                "normal" => false,
+                "reverse" => true,
+                _ => return None,
+            };
+            spec(out, Prop::WebkitBoxDirection, Value::Flag(reverse));
+        }
+        "-webkit-box-flex" => spec(
+            out,
+            Prop::WebkitBoxFlex,
+            Value::Number(flex_factor(one()?)?),
+        ),
         "transform" => spec(
             out,
             Prop::Transform,

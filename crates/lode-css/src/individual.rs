@@ -110,7 +110,7 @@ pub(crate) fn parse_translate(toks: &[Token]) -> Option<Option<SpecTranslate>> {
     let zero = Length::Px(0.0);
     let y = match parts.get(1) {
         Some(p) => parse_lp(p, true)?,
-        None => Lp::Len(zero.clone()),
+        None => Lp::Len(zero),
     };
     let z = match parts.get(2) {
         Some(p) => match parse_lp(p, true)? {

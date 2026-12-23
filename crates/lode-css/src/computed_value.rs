@@ -1395,7 +1395,15 @@ pub static PROPERTIES: &[(&str, Serialize)] = &[
         }
         .into()
     }),
-    ("display", |s, _| display(s.display).into()),
+    ("display", |s, _| {
+        match s.display {
+            Display::Flex if s.webkit_box => "-webkit-box",
+            Display::InlineFlex if s.webkit_box => "-webkit-inline-box",
+            Display::Block if s.webkit_box => "flow-root",
+            d => display(d),
+        }
+        .into()
+    }),
     ("dominant-baseline", |s, _| {
         s.dominant_baseline.to_css().into()
     }),
@@ -2331,7 +2339,11 @@ const RENAMED: &[(&str, &str)] = &[
     ("page-break-before", "break-before"),
     ("page-break-inside", "break-inside"),
     ("word-wrap", "overflow-wrap"),
-    ("-webkit-box-orient", "-webkit-box-orient"),
+    ("-webkit-box-align", ""),
+    ("-webkit-box-direction", ""),
+    ("-webkit-box-flex", ""),
+    ("-webkit-box-orient", ""),
+    ("-webkit-box-pack", ""),
     ("-webkit-line-clamp", "line-clamp"),
     ("-webkit-mask-box-image-outset", "mask-border-outset"),
     ("-webkit-mask-box-image-repeat", "mask-border-repeat"),
@@ -2353,14 +2365,40 @@ pub fn computed_property_value(
             .find(|(n, _)| *n == name)
             .map(|(_, f)| f(style, used))
             .or_else(|| match RENAMED.iter().find(|(old, _)| *old == name) {
-                Some((_, "-webkit-box-orient")) => {
-                    let vertical = style.webkit_box_vertical;
-                    Some(if vertical { "vertical" } else { "horizontal" }.into())
-                }
+                Some((_, "")) => webkit_box_value(style, name),
                 Some((_, new)) => computed_property_value(style, new, used),
                 None => logical(style, name, used),
             })
     })
+}
+
+/// A property of the first flexbox draft.
+fn webkit_box_value(style: &ComputedStyle, name: &str) -> Option<String> {
+    let own = style.webkit_flex;
+    Some(
+        match name {
+            "-webkit-box-orient" if style.webkit_box_vertical => "vertical",
+            "-webkit-box-orient" => "horizontal",
+            "-webkit-box-direction" if own.reverse => "reverse",
+            "-webkit-box-direction" => "normal",
+            "-webkit-box-flex" => return Some(number(f64::from(own.flex))),
+            "-webkit-box-align" => match own.align {
+                crate::AlignItems::FlexStart => "start",
+                crate::AlignItems::FlexEnd => "end",
+                crate::AlignItems::Center => "center",
+                crate::AlignItems::Baseline => "baseline",
+                _ => "stretch",
+            },
+            "-webkit-box-pack" => match own.pack {
+                crate::JustifyContent::FlexEnd => "end",
+                crate::JustifyContent::Center => "center",
+                crate::JustifyContent::SpaceBetween => "justify",
+                _ => "start",
+            },
+            _ => return None,
+        }
+        .into(),
+    )
 }
 
 /// A logical property: the value of the physical one, or of both of them.
