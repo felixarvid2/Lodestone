@@ -40,6 +40,11 @@ pub const MAX_VARIATION_INSTANCES: usize = 4096;
 /// Largest `size-adjust` multiplier (`1000%` of the font size); larger values are clamped
 /// (documented in `docs/SECURITY_MODEL.md`).
 pub const MAX_SIZE_ADJUST_DESCRIPTOR: f32 = 10.0;
+/// Most `font-variation-settings` entries a web face keeps; later entries are dropped
+/// (the CSS parser rejects a descriptor with more than 32).
+pub const MAX_WEB_VARIATION_SETTINGS: usize = 32;
+/// Largest magnitude of a web face's variation setting; larger values are clamped.
+pub const MAX_WEB_VARIATION_VALUE: f32 = 1_000_000.0;
 /// First [`FontId`](crate::FontId) of the variation instances (the free gap between system ids
 /// `14..` and [`WEB_FONT_ID_BASE`]).
 pub(crate) const VARIATION_ID_BASE: u16 = 0x1000;
@@ -280,6 +285,9 @@ pub struct WebFaceDesc {
     pub slant: Option<(f32, f32)>,
     /// `font-feature-settings` of the rule.
     pub features: Vec<([u8; 4], u32)>,
+    /// `font-variation-settings` of the rule: default axis values (tag, value), finite and
+    /// clamped to ±[`MAX_WEB_VARIATION_VALUE`], at most [`MAX_WEB_VARIATION_SETTINGS`].
+    pub variations: Vec<([u8; 4], f32)>,
     /// Inclusive code point ranges the face is used for; empty means all characters.
     pub unicode_ranges: Vec<(u32, u32)>,
     /// Declaration order (the index of the `@font-face` rule): among faces that match equally,
@@ -306,6 +314,7 @@ pub(crate) struct WebFace {
     pub(crate) width: Option<(f32, f32)>,
     pub(crate) slant: Option<(f32, f32)>,
     pub(crate) features: Vec<([u8; 4], u32)>,
+    pub(crate) variations: Vec<([u8; 4], f32)>,
     ranges: Vec<(u32, u32)>,
     pub(crate) order: u32,
     pub(crate) ascent_override: Option<f32>,
@@ -368,6 +377,20 @@ impl WebFonts {
         } else {
             1.0
         };
+        let variations = desc
+            .variations
+            .into_iter()
+            .filter(|&(tag, value)| {
+                value.is_finite() && tag.iter().all(|b| (0x20..=0x7e).contains(b))
+            })
+            .take(MAX_WEB_VARIATION_SETTINGS)
+            .map(|(tag, value)| {
+                (
+                    tag,
+                    value.clamp(-MAX_WEB_VARIATION_VALUE, MAX_WEB_VARIATION_VALUE),
+                )
+            })
+            .collect();
         self.faces.push(WebFace {
             enabled: true,
             family: desc.family.to_ascii_lowercase(),
@@ -377,6 +400,7 @@ impl WebFonts {
             width: desc.width,
             slant: desc.slant,
             features: desc.features,
+            variations,
             ranges: desc.unicode_ranges,
             order: desc.order,
             ascent_override: desc.ascent_override,

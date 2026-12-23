@@ -63,7 +63,8 @@ pub use system::{MAX_FONT_FILE_BYTES, MAX_SYSTEM_FACES};
 use web::{ID_RANGES, Linked, VARIATION_ID_BASE, WEB_FONT_ID_BASE, WebFonts};
 pub use web::{
     MAX_SIZE_ADJUST_DESCRIPTOR, MAX_VARIATION_INSTANCES, MAX_WEB_FACES, MAX_WEB_FONT_BYTES,
-    MAX_WOFF_TABLES, WebFaceDesc, WebFont, WebFontError, WebStyle,
+    MAX_WEB_VARIATION_SETTINGS, MAX_WEB_VARIATION_VALUE, MAX_WOFF_TABLES, WebFaceDesc, WebFont,
+    WebFontError, WebStyle,
 };
 pub use woff2::{MAX_WOFF2_GLYPH_POINTS, MAX_WOFF2_GLYPHS, decode_woff2};
 
@@ -1854,7 +1855,11 @@ impl FontContext {
             .then(|| {
                 self.with_web(base_id, |f| {
                     (!f.features.is_empty()).then(|| {
-                        let all = f.features.iter().map(|&(tag, value)| {
+                        // The style's features come last and win; the cap counts both, and
+                        // the earliest descriptor entries are dropped first (later ones win).
+                        let room = MAX_SHAPE_FEATURES.saturating_sub(features.len());
+                        let skip = f.features.len().saturating_sub(room);
+                        let all = f.features.iter().skip(skip).map(|&(tag, value)| {
                             harfrust::Feature::new(harfrust::Tag::new(&tag), value, ..)
                         });
                         all.chain(features.iter().copied()).collect()
