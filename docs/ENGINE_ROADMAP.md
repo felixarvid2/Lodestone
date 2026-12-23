@@ -1605,7 +1605,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `inline-table` (an atomic inline in the line, CSS 2.1 §17.2.1), not a block that splits it. A
     table in a block formatting context next to floats goes below them when its minimum content
     width does not fit beside them. In `table-layout: fixed` a percentage `width` on a first-row
-    cell is the content width: the cell's padding and border add to the column. A cell whose padding and
+    cell is the content width: the cell's padding and border add to the column (not with
+    `box-sizing: border-box`). Percentage columns that do not fit beside the fixed ones shrink
+    together, and fixed columns share what is left when there is no `auto` column. A cell whose padding and
     border exceed its column (a fixed column given less than the cells need) keeps its border box at the
     column's width: the content box is 0, the borders shrink only when they alone exceed it, the padding
     takes what is left (proportionally).
@@ -2698,8 +2700,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   returned point is in the element's local coordinates). Inline elements are targets through the
   text and the background/border fragments they have on each line, so a link wrapping across lines
   or nested spans hit per line fragment (M3.8; the design's `InlineFragment` table was not needed:
-  the paint-order hit map already has per-line fragments). `pointer-events: auto | none` (inherited;
-  the other SVG keywords are invalid); `HitTestResult` also carries `text` and the nearest `<a href>`
+  the paint-order hit map already has per-line fragments). `pointer-events` (inherited; the
+  SVG keywords count as `auto`); `HitTestResult` also carries `text` and the nearest `<a href>`
   as a resolved URL (`link`). Transparent subtrees and transformed boxes without ink keep their
   hit regions. A zero-opacity layer contributes no pixels.
 - Pointer input (M3.9): **Implemented** (partial). `InputEvent::PointerMove | PointerLeave |
@@ -3167,6 +3169,25 @@ Next, in order (the milestone each item serves in brackets):
    external services and accessibility with users.
 5. The remaining phase 6 gaps: clipboard and download handling in the shell.
 6. Ferrite integration (phase 8, D14) as an opt-in engine, once approved (M6).
+
+### Web platform part 24
+
+- Inline `<svg>` is painted with the computed styles of its elements: 16 SVG properties (`fill`,
+  `stroke`, `stroke-width`, `stop-color` and so on) are real ones in the cascade, with their
+  presentation attributes below every author rule (`lode-css/src/svg.rs`). It is drawn after layout,
+  at the size of its box and the pixels of the screen, and takes gradients, symbols and masks from
+  the rest of the document. Without a size of its own it is as wide as a block (CSS 2.2 §10.3.2).
+  Not done: `<image>`, `<foreignObject>`, drawing outside the box, a gradient in a `display: none`
+  `<svg>`.
+- An absolutely placed or fixed box is painted in the stacking context of its ancestor in
+  the document, not that of its containing block (`lode-paint/src/adopt.rs`), and `clip-path`
+  clips it too.
+- `align-content` works in block containers (CSS Box Alignment 3 §5.1.1), without the `safe` and
+  `unsafe` keywords. Buttons, text fields and drop-down lists centre their content with it.
+- Automatic table columns share the width as in CSS Tables 3 §3.9.3: the minimum, percentage,
+  fixed and maximum guesses, then what is left by kind of column.
+- `:dir()` reads the nearest `dir`, `dir=auto` from the text and the direction of fields.
+- `scrollIntoView()` and Tab leave the page still for what is in a fixed box.
 
 ### Web platform part 23
 

@@ -564,6 +564,8 @@ const SELECTORS: &[&str] = &[
     ":is(.a .b, ul > li)",
     ":not(div p)",
     "a:where(nav > *)",
+    ":dir(rtl) p:dir(ltr)",
+    ":dir(",
     ":is(:is(:is(a b) c + d) e ~ f)",
     ":is(a >, > b, :hover, c d)",
     ":has(p)",
@@ -777,6 +779,22 @@ const PROPS: &[&str] = &[
     "position-anchor",
     "anchor-scope",
     "text-overflow",
+    "fill",
+    "stroke",
+    "fill-opacity",
+    "stroke-opacity",
+    "fill-rule",
+    "clip-rule",
+    "stroke-width",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "text-anchor",
+    "stop-color",
+    "stop-opacity",
+    "vector-effect",
 ];
 const VALUES: &[&str] = &[
     "balance",
@@ -795,6 +813,9 @@ const VALUES: &[&str] = &[
     "intersect",
     "exclude, subtract, add",
     "luminance, alpha, match-source",
+    "url(#a) currentColor",
+    "1, 2px 3%,1e30",
+    "non-scaling-stroke",
     "linear-gradient(#000,#000) 10px 20px / 5px no-repeat intersect",
     "99999999999",
     "3 100px",
@@ -1997,7 +2018,7 @@ pub fn relayout_doc(rng: &mut Rng, langs: &[&str], greek: bool) -> String {
 
 /// Rules for the restyle target that look at more than an element and its ancestors: `:has()`
 /// around the classes and ids its edits use, and the states of form controls.
-pub const RESTYLE_DEPENDENT_RULES: [&str; 22] = [
+pub const RESTYLE_DEPENDENT_RULES: [&str; 24] = [
     ":has(.a) { color: red }",
     "body:has(.b) .a { width: 3px }",
     ".a:has(+ .b, ~ #a) > * { margin: 1px }",
@@ -2007,6 +2028,8 @@ pub const RESTYLE_DEPENDENT_RULES: [&str; 22] = [
     ":nth-child(odd of :has(div)) { top: 5px }",
     ".b:has(:hover) div { left: 6px }",
     ":host(:has(.a)) { color: lime }",
+    ":dir(rtl) > * { color: tan } .a:dir(ltr) + div { top: 1px }",
+    ".b:has(:dir(rtl)) { left: 1px }",
     "::slotted(:has(.a)) { color: navy }",
     "input:checked + * { color: blue }",
     "form:has(:checked) div { width: 8px }",

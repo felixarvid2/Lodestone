@@ -125,6 +125,8 @@ mod shadow;
 mod sheet_base_url;
 #[path = "sibling_functions.rs"]
 mod sibling_functions;
+#[path = "svg.rs"]
+mod svg;
 #[path = "target.rs"]
 mod target;
 #[path = "template_contents.rs"]

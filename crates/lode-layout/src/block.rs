@@ -852,6 +852,7 @@ pub(crate) fn establishes_bfc(style: &ComputedStyle) -> bool {
         || scrolls(style.overflow_x)
         || scrolls(style.overflow_y)
         || style.is_multicol()
+        || style.align_content != lode_css::AlignContent::Stretch
 }
 
 /// Whether a block's block-start / block-end margin would be adjoining to its parent's if the
@@ -1198,6 +1199,44 @@ impl<'b> Flowed<'b> {
         apply_relative(&mut child_box, child_cb);
         apply_inline_relative(&mut child_box, inline_relative, child_cb);
         self.children.push(child_box);
+    }
+}
+
+/// How content that is not as tall as its box is placed in it.
+#[derive(Copy, Clone, Debug, PartialEq)]
+struct ContentAlign {
+    /// The part of the free space that is above the content.
+    fraction: f32,
+    /// Content that is taller than the box starts at its top.
+    safe: bool,
+}
+
+impl ContentAlign {
+    const START: ContentAlign = ContentAlign {
+        fraction: 0.0,
+        safe: true,
+    };
+}
+
+/// Moves everything in a box down by `dy`, also the static positions of its out-of-flow boxes.
+#[inline(never)]
+fn shift_content(st: &mut Flowed<'_>, dy: f32) {
+    for child in &mut st.children {
+        crate::translate(child, 0.0, dy);
+    }
+    crate::translate_lines(&mut st.lines, dy);
+    for a in &mut st.abs {
+        a.shift(0.0, dy);
+    }
+    for y in [
+        &mut st.baseline,
+        &mut st.first_baseline,
+        &mut st.last_baseline,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        *y = finite(*y + dy);
     }
 }
 
@@ -4220,9 +4259,61 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         } else {
             height
         };
+        let content_h = {
+            let flow = finite(cursor + pending.resolve() - content_y);
+            floats_bottom.map_or(flow, |bottom| flow.max(finite(bottom - content_y)))
+        };
+        let free = finite(non_negative(height) - content_h);
+        let align = self.content_align(b, g);
+        if free != 0.0 && align != ContentAlign::START && (free > 0.0 || !align.safe) {
+            shift_content(&mut st, finite(free * align.fraction));
+        }
         let border_y = finite(content_y - g.bt - g.pt);
         let dims = dimensions(g, border_y, non_negative(height));
         self.finish(b, dims, st, (margin_out, false))
+    }
+
+    /// Where the content of the block container `b` goes in its content box when that is taller:
+    /// `align-content` (CSS Box Alignment 3 §5.1.1), and the middle for a button, a drop-down
+    /// and the one line of a text field (HTML §15.5). Tables align their cells themselves.
+    fn content_align(&self, b: &BoxNode, g: &Geometry) -> ContentAlign {
+        use lode_css::AlignContent as A;
+        if g.is_flex || g.is_grid || g.is_table || b.replaced().is_some() {
+            return ContentAlign::START;
+        }
+        let style = self.style_of(b);
+        if style.display == Display::TableCell {
+            return ContentAlign::START;
+        }
+        let safe = |fraction| ContentAlign {
+            fraction,
+            safe: true,
+        };
+        match style.align_content {
+            A::Start | A::FlexStart | A::SpaceBetween => return ContentAlign::START,
+            A::Center | A::SpaceAround | A::SpaceEvenly => return safe(0.5),
+            A::End | A::FlexEnd => return safe(1.0),
+            A::Stretch => {}
+        }
+        let Some(e) = b.node.and_then(|n| self.doc.element(n)) else {
+            return ContentAlign::START;
+        };
+        if e.namespace != lode_dom::Namespace::Html || b.kind != crate::BoxKind::Block {
+            return ContentAlign::START;
+        }
+        match e.name.as_str() {
+            "button" => safe(0.5),
+            "input" => match lode_dom::forms::input_type(e) {
+                Some(t) if t.is_push_button() => safe(0.5),
+                Some(t) if t.is_text_field() => ContentAlign {
+                    fraction: 0.5,
+                    safe: false,
+                },
+                _ => ContentAlign::START,
+            },
+            "select" if !lode_dom::forms::select_is_list_box(e) => safe(0.5),
+            _ => ContentAlign::START,
+        }
     }
 
     /// Build the box and marker, retaining pending out-of-flow boxes for the
@@ -5090,7 +5181,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             // "semi-replaced" element) and a frame keep the equation of §10.3.7 instead:
             // their `auto` width stretches or shrinks between the offsets, and a control
             // without an intrinsic width would otherwise collapse to nothing.
-            r.image.as_ref().map(|_| {
+            (r.image.is_some() || r.svg.is_some()).then(|| {
                 crate::replaced::used_size(style, r.natural(style), Some(cbw), Some(cbh)).0
             })
         });
@@ -5143,6 +5234,21 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // and no `aspect-ratio` derives it.
         let height_kw = style.size_keywords.height.is_intrinsic();
         let mut height = vsz(&style.height).map(clamp_h);
+        // Like the width: the height of a replaced box is its own, also between two offsets
+        // (CSS 2.2 §10.6.5).
+        if height.is_none()
+            && replaced_width.is_some()
+            && let Some(r) = node.replaced()
+        {
+            let nat = r.natural(style);
+            height = Some(crate::replaced::height_for_width(
+                style,
+                nat,
+                width,
+                Some(cbw),
+                Some(cbh),
+            ));
+        }
         // An auto height that is not stretched between two offsets follows from the used width.
         if height.is_none() && !height_kw && !(top.is_some() && bottom.is_some()) {
             height =

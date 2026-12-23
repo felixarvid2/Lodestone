@@ -284,7 +284,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         style: &ComputedStyle,
         r: &crate::replaced::ReplacedContent,
     ) -> Intrinsic {
-        let (w, _) = crate::replaced::used_size(style, r.natural(style), None, None);
+        let natural = r.natural(style);
+        let auto =
+            |v: &lode_css::LengthPercentageAuto| matches!(v, lode_css::LengthPercentageAuto::Auto);
+        // It has no width of its own, and takes what there is.
+        if natural.is_some_and(|n| n.fills) && auto(&style.width) && auto(&style.height) {
+            let (w, _) = crate::replaced::used_size(style, natural, Some(0.0), None);
+            return Intrinsic::new(w, w);
+        }
+        let (w, _) = crate::replaced::used_size(style, natural, None, None);
         Intrinsic::new(w, w)
     }
 

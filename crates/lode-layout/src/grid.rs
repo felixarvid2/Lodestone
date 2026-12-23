@@ -2596,8 +2596,15 @@ fn align_axis(a: AlignItems, free: f32, start: Option<f32>, end: Option<f32>) ->
 /// the item's content measure (§6.2); `width: auto` is `stretch` or, aligned by another
 /// value, the smaller of its max-content width and the area (§6.2 with the area as the
 /// available space, as a grid item with an auto width).
+///
+/// An image and the like is not stretched by the initial `normal` (see [`own_size`]).
 fn used_width(it: &GItem, area_w: f32) -> f32 {
     let st = &it.node.style;
+    if st.justify_self != Some(AlignItems::Stretch)
+        && let Some(natural) = own_size(it.node)
+    {
+        return crate::replaced::used_size(st, natural, Some(area_w), None).0;
+    }
     let avail = non_negative(area_w - it.ph - it.margin_sum(1, 3));
     let keywords = st.size_keywords.any().then_some(it.intr);
     let sizes = width_sizes(st, Some(area_w), it.ph, Some(avail), keywords);
@@ -2616,6 +2623,20 @@ fn used_width(it: &GItem, area_w: f32) -> f32 {
     clamp_size(w, limits)
 }
 
+/// The natural size of a replaced item: with `normal` alignment it keeps the size it would have
+/// elsewhere (CSS Grid 2 §6.2). `normal` on the container is `stretch` in the computed style, so
+/// `justify-items` and `align-items: stretch` do not stretch it either; `justify-self` and
+/// `align-self` do. `None` for form controls, which are stretched like other boxes, and for an
+/// image that is not there.
+fn own_size(node: &BoxNode) -> Option<Option<crate::replaced::Natural>> {
+    let r = node.replaced()?;
+    let own = match r.control {
+        None => r.image.is_some() || r.svg.is_some() || r.canvas_size.is_some(),
+        Some(mark) => mark == crate::ControlMark::Frame,
+    };
+    own.then(|| r.natural(&node.style))
+}
+
 /// The forced content height of a stretched item in an area `area_h` tall, if it is stretched.
 /// An intrinsic block-axis keyword (`height: min-content`, `max-content`, `fit-content(...)`)
 /// makes the height its content's block size (see [`crate::block::Geometry`]'s block-axis
@@ -2623,6 +2644,7 @@ fn used_width(it: &GItem, area_w: f32) -> f32 {
 fn stretched_height(it: &GItem, area_h: f32) -> Option<f32> {
     let st = &it.node.style;
     let stretched = it.align == AlignItems::Stretch
+        && (st.align_self == Some(AlignItems::Stretch) || own_size(it.node).is_none())
         && matches!(st.height, LengthPercentageAuto::Auto)
         && !st.size_keywords.height.is_intrinsic()
         && it.margins[0].is_some()

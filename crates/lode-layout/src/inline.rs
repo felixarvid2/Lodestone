@@ -2446,7 +2446,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             border_style: s.border_style,
             opacity: o.alpha.clamp(0.0, 1.0),
             visible: s.visibility == lode_css::Visibility::Visible,
-            hittable: s.pointer_events == lode_css::PointerEvents::Auto,
+            hittable: s.pointer_events.hits(),
             outline,
         })
     }
@@ -3215,7 +3215,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 shadows: crate::fragment_shadows(style),
                 opacity: style.opacity.clamp(0.0, 1.0),
                 visible: style.visibility == lode_css::Visibility::Visible,
-                hittable: style.pointer_events == lode_css::PointerEvents::Auto,
+                hittable: style.pointer_events.hits(),
                 skew: style.synthetic_skew(),
                 emphasis: emphasis.map(Box::new),
                 selection: None,
@@ -3407,7 +3407,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     border_style: fl.style.border_style,
                     opacity: 1.0,
                     visible: fl.style.visibility == lode_css::Visibility::Visible,
-                    hittable: fl.style.pointer_events == lode_css::PointerEvents::Auto,
+                    hittable: fl.style.pointer_events.hits(),
                     outline: None,
                 },
             );
@@ -3460,7 +3460,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
 /// target area even if the element has no background or border.
 fn hit_padding(s: &ComputedStyle, width: f32) -> bool {
     let p = &s.padding;
-    s.pointer_events == lode_css::PointerEvents::Auto
+    s.pointer_events.hits()
         && s.visibility == lode_css::Visibility::Visible
         && [&p.left, &p.right, &p.top, &p.bottom]
             .iter()
