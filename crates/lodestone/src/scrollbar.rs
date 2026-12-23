@@ -9,7 +9,7 @@
 //! `direction: rtl` (RTL placement is not implemented). They are off unless
 //! [`crate::EngineConfig::show_scrollbars`] is set.
 //!
-//! **Which boxes.** The viewport gets a vertical bar when the document is taller than the
+//! **Which boxes.** The viewport gets a bar for each axis overflowing the
 //! viewport (the root element's `scrollbar-width` decides; the root's `overflow` is not
 //! consulted). A scroll container gets a bar per axis whose `overflow` is `scroll` (always) or
 //! `auto` (when that axis overflows); `hidden` and `clip` show none. `scrollbar-width: none`
@@ -534,14 +534,15 @@ impl Page {
             .document
             .document_element()
             .and_then(|r| self.styles.get(r));
-        if doc_h > vh
+        let max_x = self.max_scroll_x();
+        if (doc_h > vh || max_x > 0.)
             && let Some(style) = root_style
             && let Some(thickness) = thickness_of(style.scrollbar_width)
         {
             let at = Place {
                 owner: None,
                 port: Rect {
-                    x: 0.0,
+                    x: self.scroll_x,
                     y: scroll_y,
                     width: vw,
                     height: vh,
@@ -552,7 +553,12 @@ impl Page {
                 top: crate::scrollbar::top_gutter(style),
                 colors: colors(style.scrollbar_color),
             };
-            bars.extend(make_bar(&at, true, false, scroll_y, doc_h - vh));
+            if max_x > 0. {
+                bars.extend(make_bar(&at, false, doc_h > vh, self.scroll_x, max_x));
+            }
+            if doc_h > vh {
+                bars.extend(make_bar(&at, true, max_x > 0., scroll_y, doc_h - vh));
+            }
         }
         bars
     }
@@ -601,7 +607,7 @@ impl View {
                 let (mx, my) = b.moved();
                 let dy = sy - b.shift(sy) + my;
                 let shift = |r: Rect| Rect {
-                    x: r.x - mx,
+                    x: r.x - mx - if b.fixed { 0. } else { page.scroll_x },
                     y: r.y - dy,
                     ..r
                 };
@@ -638,7 +644,7 @@ impl View {
             // The point in the bar's coordinates: below a sticky box's shift, and where the
             // scroll layers it is in are not scrolled.
             let at = |b: &Bar| dy - b.shift(self.scroll_y) + b.moved().1;
-            let across = |b: &Bar| dx + b.moved().0;
+            let across = |b: &Bar| dx + b.moved().0 + if b.fixed { 0. } else { page.scroll_x };
             let found = page.bars.iter().rev().find(|b| {
                 if !contains(b.track, across(b), at(b)) {
                     return false;
@@ -684,6 +690,7 @@ impl View {
     fn scroll_bar_to(&mut self, hit: &BarHit, offset: f32) {
         if hit.path.is_empty() {
             match hit.owner {
+                None if !hit.vertical => self.scroll_viewport_by(offset - self.scroll_x(), 0.),
                 None => self.scroll_page_by(offset - self.scroll_y),
                 Some(n) => {
                     let Some(page) = self.page.as_mut() else {

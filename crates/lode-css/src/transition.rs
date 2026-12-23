@@ -905,13 +905,14 @@ pub(crate) const ANIMATABLE: [Prop; ANIMATABLE_COUNT] = [
     Prop::Display,
     Prop::ContentVisibility,
 ];
-// The transforms and `box-shadow` are animatable too; kept out of the array above so the array's
+// Transforms, filters and shadows are animatable too; kept out of the array above so the array's
 // length stays a simple constant to check.
-const ANIMATABLE_LISTS: [Prop; 5] = [
+const ANIMATABLE_LISTS: [Prop; 6] = [
     Prop::Transform,
     Prop::Translate,
     Prop::Rotate,
     Prop::Scale,
+    Prop::Filter,
     Prop::BoxShadow,
 ];
 
@@ -965,6 +966,7 @@ fn prop_name(p: Prop) -> &'static str {
         Prop::Display => "display",
         Prop::ContentVisibility => "content-visibility",
         Prop::Transform => "transform",
+        Prop::Filter => "filter",
         Prop::Translate => "translate",
         Prop::Rotate => "rotate",
         Prop::Scale => "scale",
@@ -994,6 +996,7 @@ pub enum AnimValue {
     Display(Display),
     ContentVisibility(crate::ContentVisibility),
     Transform(Vec<TransformFunction>),
+    Filters(Vec<crate::FilterFunction>),
     Translate(Option<crate::Translate>),
     Rotate(Option<crate::Rotate>),
     Scale(Option<[f32; 3]>),
@@ -1111,6 +1114,25 @@ pub(crate) fn read(s: &ComputedStyle, p: Prop) -> Option<AnimValue> {
         Prop::Display => V::Display(s.display),
         Prop::ContentVisibility => V::ContentVisibility(s.content_visibility),
         Prop::Transform => V::Transform(s.transform.clone()),
+        Prop::Filter => V::Filters(
+            s.filter
+                .iter()
+                .map(|f| match *f {
+                    crate::FilterFunction::DropShadow {
+                        offset_x,
+                        offset_y,
+                        blur,
+                        color: None,
+                    } => crate::FilterFunction::DropShadow {
+                        offset_x,
+                        offset_y,
+                        blur,
+                        color: Some(s.color),
+                    },
+                    other => other,
+                })
+                .collect(),
+        ),
         Prop::Translate => V::Translate(s.translate().cloned()),
         Prop::Rotate => V::Rotate(s.rotate()),
         Prop::Scale => V::Scale(s.scale()),
@@ -1340,6 +1362,7 @@ pub(crate) fn write(s: &mut ComputedStyle, p: Prop, v: &AnimValue) {
         (Prop::Display, V::Display(d)) => s.display = *d,
         (Prop::ContentVisibility, V::ContentVisibility(c)) => s.content_visibility = *c,
         (Prop::Transform, V::Transform(t)) => s.transform = t.clone(),
+        (Prop::Filter, V::Filters(fs)) => s.filter = fs.clone(),
         (Prop::Translate, V::Translate(t)) => s.set_individual(|i| i.translate = t.clone()),
         (Prop::Rotate, V::Rotate(r)) => s.set_individual(|i| i.rotate = *r),
         (Prop::Scale, V::Scale(v)) => s.set_individual(|i| i.scale = *v),
@@ -1906,6 +1929,7 @@ fn interpolate_with(
             })
         }
         (V::Size(x), V::Size(y)) => V::Size(interpolate_size(x, y, p, allow_keywords)?),
+        (V::Filters(x), V::Filters(y)) => V::Filters(interpolate_filters(x, y, p)?),
         (V::Transform(x), V::Transform(y)) => V::Transform(interpolate_transform(x, y, p)?),
         (V::Translate(None), V::Translate(None))
         | (V::Rotate(None), V::Rotate(None))
@@ -2432,6 +2456,77 @@ fn interpolate_matrix(a: [f32; 6], b: [f32; 6], p: f32) -> Option<[f32; 6]> {
         *o = lerp(a, b, p);
     }
     Some(recompose(d))
+}
+
+/// Filter Effects 1, interpolation of filter lists. Pad only missing suffixes.
+/// A change of function at the same index requires discrete interpolation.
+fn interpolate_filters(
+    a: &[crate::FilterFunction],
+    b: &[crate::FilterFunction],
+    p: f32,
+) -> Option<Vec<crate::FilterFunction>> {
+    use crate::FilterFunction::*;
+    let identity = |f| match f {
+        Brightness(_) => Brightness(1.),
+        Contrast(_) => Contrast(1.),
+        Opacity(_) => Opacity(1.),
+        Saturate(_) => Saturate(1.),
+        Blur(_) => Blur(0.),
+        HueRotate(_) => HueRotate(0.),
+        Grayscale(_) => Grayscale(0.),
+        Invert(_) => Invert(0.),
+        Sepia(_) => Sepia(0.),
+        DropShadow { .. } => DropShadow {
+            offset_x: 0.,
+            offset_y: 0.,
+            blur: 0.,
+            color: Some(Color::TRANSPARENT),
+        },
+    };
+    let mix = |a, b| fin(lerp(a, b, p));
+    let unit = |a, b| mix(a, b).clamp(0., 1.);
+    let positive = |a, b| mix(a, b).max(0.);
+    (0..a.len().max(b.len()))
+        .map(|i| {
+            let x = a.get(i).copied().unwrap_or_else(|| identity(b[i]));
+            let y = b.get(i).copied().unwrap_or_else(|| identity(a[i]));
+            Some(match (x, y) {
+                (Brightness(x), Brightness(y)) => Brightness(positive(x, y)),
+                (Contrast(x), Contrast(y)) => Contrast(positive(x, y)),
+                (Opacity(x), Opacity(y)) => Opacity(unit(x, y)),
+                (Saturate(x), Saturate(y)) => Saturate(positive(x, y)),
+                (Blur(x), Blur(y)) => Blur(positive(x, y)),
+                (HueRotate(x), HueRotate(y)) => HueRotate(mix(x, y)),
+                (Grayscale(x), Grayscale(y)) => Grayscale(unit(x, y)),
+                (Invert(x), Invert(y)) => Invert(unit(x, y)),
+                (Sepia(x), Sepia(y)) => Sepia(unit(x, y)),
+                (
+                    DropShadow {
+                        offset_x: x,
+                        offset_y: y,
+                        blur: r,
+                        color: c,
+                    },
+                    DropShadow {
+                        offset_x: u,
+                        offset_y: v,
+                        blur: s,
+                        color: d,
+                    },
+                ) => DropShadow {
+                    offset_x: mix(x, u),
+                    offset_y: mix(y, v),
+                    blur: positive(r, s),
+                    color: match (c, d) {
+                        (Some(c), Some(d)) => Some(interpolate_color(c, d, p)),
+                        (None, None) => None,
+                        _ => return None,
+                    },
+                },
+                _ => return None,
+            })
+        })
+        .collect()
 }
 
 fn interpolate_shadows(a: &[BoxShadow], b: &[BoxShadow], p: f32) -> Option<Vec<BoxShadow>> {
@@ -4542,6 +4637,55 @@ mod tests {
         let huge = AnimValue::Transform(vec![TransformFunction::Scale(f32::INFINITY, f32::NAN)]);
         write(&mut s, Prop::Transform, &huge);
         assert_eq!(s.transform, vec![TransformFunction::Scale(1e7, 0.0)]);
+    }
+
+    #[test]
+    fn filter_interpolation_pads_neutral_suffixes_and_clamps_overshoot() {
+        use crate::FilterFunction::*;
+        let a = [Brightness(0.)];
+        let b = [
+            Brightness(2.),
+            Opacity(0.),
+            Blur(4.),
+            HueRotate(-60.),
+            Saturate(3.),
+        ];
+        assert_eq!(
+            interpolate_filters(&a, &b, 0.5).unwrap(),
+            [
+                Brightness(1.),
+                Opacity(0.5),
+                Blur(2.),
+                HueRotate(-30.),
+                Saturate(2.)
+            ]
+        );
+        assert_eq!(
+            interpolate_filters(&[], &[Invert(1.), Blur(10.)], -0.5).unwrap(),
+            [Invert(0.), Blur(0.)]
+        );
+        assert!(interpolate_filters(&a, &[Sepia(1.)], 0.5).is_none());
+        let shadow = DropShadow {
+            offset_x: 4.,
+            offset_y: -2.,
+            blur: 2.,
+            color: Some(Color {
+                r: 200,
+                g: 0,
+                b: 0,
+                a: 200,
+            }),
+        };
+        let mid = interpolate_filters(&[], &[shadow], 0.5).unwrap();
+        assert!(matches!(
+            mid[0],
+            DropShadow {
+                offset_x: 2.,
+                offset_y: -1.,
+                blur: 1.,
+                color: Some(Color { a: 100, .. })
+            }
+        ));
     }
 
     #[test]

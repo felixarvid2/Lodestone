@@ -5991,7 +5991,7 @@ fn starting_pseudo(
         return None;
     }
     let mut hits = views.matching_starting(budget, Some(which));
-    cq.filter(sheets, &mut hits, vp, rem);
+    cq.filter(sheets, &mut hits, vp, rem, reg, hasher);
     if hits.is_empty() {
         return None;
     }
@@ -6444,7 +6444,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         let index = self.sibling_index;
         let info = |parent_lang| ElementInfo::new(doc, el, data, index, parent_lang);
         self.stack.enter(el, info, self.list, &mut self.budget);
-        self.cq.push(self.stack.depth(), el, &style);
+        self.cq.push(self.stack.depth(), el, &style, &vars);
         self.next_id += 1;
         self.id_path.push(self.next_id);
         self.var_path.push(vars);
@@ -6570,7 +6570,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             && matches!(data.name.as_str(), "input" | "textarea" | "select");
         // (level, specificity, sheet, rule, declaration index) -> declaration
         let mut matched = views.matching(&mut *budget, None);
-        cq.filter(sheets, &mut matched, vp, rem);
+        cq.filter(sheets, &mut matched, vp, rem, &*registry, &*hasher);
         // `attr()` reads the element's own attributes and the sibling functions read its
         // position among its siblings: neither is a sharing input, so an element whose cascade
         // uses either is computed on its own (see `ShareEntry`).
@@ -6897,7 +6897,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         // transition style that an `@starting-style` rule matches: one more cascade at most.
         let starting = if sets.has_starting && style.transition.is_some() && *starting_left > 0 {
             let mut hits = views.matching_starting(&mut *budget, None);
-            cq.filter(sheets, &mut hits, vp, rem);
+            cq.filter(sheets, &mut hits, vp, rem, &*registry, &*hasher);
             if hits.is_empty() {
                 None
             } else {
@@ -7017,7 +7017,7 @@ impl<'a, 'o> Pass<'a, 'o> {
             }
         }
         // The element is a query container for its pseudo-elements and descendants.
-        cq.push(stack.depth(), el, &style);
+        cq.push(stack.depth(), el, &style, &vars);
         // `::first-line` (CSS Pseudo-Elements 4 §2.1): only the properties that apply to it are
         // cascaded. A block container with rules starts a context; inline elements and the plain
         // blocks that continue the first line derive their first-line style from their parent's
@@ -7025,7 +7025,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         let mut own_first_line = None;
         if sets.has_first_line && is_block_container(style.display) {
             let mut matched = views.matching(&mut *budget, Some(PseudoElement::FirstLine));
-            cq.filter(sheets, &mut matched, vp, rem);
+            cq.filter(sheets, &mut matched, vp, rem, &*registry, &*hasher);
             if !matched.is_empty() {
                 let (mut pc, _, _) = cascade_declarations(
                     sheets,
@@ -7149,7 +7149,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 continue;
             }
             let mut matched = views.matching(&mut *budget, Some(which));
-            cq.filter(sheets, &mut matched, vp, rem);
+            cq.filter(sheets, &mut matched, vp, rem, &*registry, &*hasher);
             if matched.is_empty() {
                 continue;
             }
@@ -7321,7 +7321,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         // `::marker` are cascaded; it inherits from the list item.
         if style.display.is_list_item() {
             let mut matched = views.matching(&mut *budget, Some(PseudoElement::Marker));
-            cq.filter(sheets, &mut matched, vp, rem);
+            cq.filter(sheets, &mut matched, vp, rem, &*registry, &*hasher);
             if !matched.is_empty() {
                 let (mut pc, pvars, important) = cascade_declarations(
                     sheets,
@@ -7452,7 +7452,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         // first-line properties and opacity are cascaded; it inherits from the control.
         if lode_dom::forms::text_control(doc, el).is_some() {
             let mut matched = views.matching(&mut *budget, Some(PseudoElement::Placeholder));
-            cq.filter(sheets, &mut matched, vp, rem);
+            cq.filter(sheets, &mut matched, vp, rem, &*registry, &*hasher);
             if !matched.is_empty() {
                 let (mut pc, _, _) = cascade_declarations(
                     sheets,
@@ -7516,7 +7516,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 | Display::TableCaption
         ) {
             let mut matched = views.matching(&mut *budget, Some(PseudoElement::FirstLetter));
-            cq.filter(sheets, &mut matched, vp, rem);
+            cq.filter(sheets, &mut matched, vp, rem, &*registry, &*hasher);
             if !matched.is_empty() {
                 let (mut pc, _, _) = cascade_declarations(
                     sheets,
@@ -7585,7 +7585,7 @@ impl<'a, 'o> Pass<'a, 'o> {
                 break;
             }
             let mut matched = views.matching(&mut *budget, Some(PseudoElement::Highlight(i as u8)));
-            cq.filter(sheets, &mut matched, vp, rem);
+            cq.filter(sheets, &mut matched, vp, rem, &*registry, &*hasher);
             if !matched.is_empty() {
                 let (mut pc, _, _) = cascade_declarations(
                     sheets,
@@ -7658,7 +7658,7 @@ impl<'a, 'o> Pass<'a, 'o> {
         // Its colours are stored as declared; the engine inherits them down the tree.
         if sets.has_selection {
             let mut matched = views.matching(&mut *budget, Some(PseudoElement::Selection));
-            cq.filter(sheets, &mut matched, vp, rem);
+            cq.filter(sheets, &mut matched, vp, rem, &*registry, &*hasher);
             if !matched.is_empty() {
                 let (mut pc, _, _) = cascade_declarations(
                     sheets,

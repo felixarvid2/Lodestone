@@ -228,10 +228,25 @@ impl Scene {
     }
     // Return matrix and opacity in viewport device pixels, including a
     // scale-adjusted translation around the border box's transform origin.
-    pub(crate) fn placement(&self, i: usize, at: std::time::Instant, vp: Viewport) -> [f32; 7] {
+    pub(crate) fn placement(
+        &self,
+        i: usize,
+        at: std::time::Instant,
+        vp: Viewport,
+    ) -> ([f32; 7], [[f32; 4]; 6]) {
+        let mut rows = [[0.; 4]; 6];
+        for (i, r) in rows.iter_mut().enumerate() {
+            r[i % 3] = 1.;
+        }
         let mut value = [1., 0., 0., 1., 0., 0., 1.];
         if let Some((_, layer)) = self.motion.iter().find(|(n, _)| *n == i) {
-            let (alpha, functions) = layer.motion.sample(at);
+            let (mut alpha, functions, filters) = layer.motion.sample_with_filters(at);
+            for (dst, f) in rows.chunks_exact_mut(3).zip(filters) {
+                if let Some((matrix, a)) = lode_paint::filter_matrix(f) {
+                    dst.copy_from_slice(&matrix);
+                    alpha *= a;
+                }
+            }
             if let Some(m) =
                 lode_paint::transform::layer_matrix(&functions, &layer.motion.origin, layer.rect)
             {
@@ -248,13 +263,13 @@ impl Scene {
                     alpha,
                 ];
                 if value.iter().any(|n| !n.is_finite()) {
-                    return [0.; 7];
+                    return ([0.; 7], rows);
                 }
             } else {
                 value[6] = 0.;
             }
         }
-        value
+        (value, rows)
     }
 }
 impl Scene {

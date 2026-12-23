@@ -1467,6 +1467,17 @@ fn siblings_at_the_top_of_a_template_follow_each_other() {
     );
 }
 
+// Reduced from restyle seed 13497, iteration 19797. Inserting a descendant in
+// the earlier sibling changes the rank of the later one in the template fragment.
+#[test]
+fn inserting_a_descendant_changes_filtered_indices_in_template_contents() {
+    stepwise(
+        "<template><section id=a></section><i><div></div></i><aside id=b><div id=x></div></aside></template>",
+        ":nth-child(odd of :has(div)) { top: 5px }",
+        &[("x", "move to", Some("a")), ("x", "move to", Some("b"))],
+    );
+}
+
 #[test]
 fn a_change_recomputes_only_what_selectors_can_reach_from_it() {
     let mut doc = Document::new();

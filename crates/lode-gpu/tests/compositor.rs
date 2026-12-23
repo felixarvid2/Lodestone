@@ -3571,3 +3571,108 @@ fn prefetched_tiles_cannot_replace_the_backdrop_at_the_current_scroll_offset() {
         }
     }
 }
+
+#[test]
+fn filter_keyframes_preserve_intermediate_clipping_and_reuse_tiles() {
+    use std::time::{Duration, Instant};
+    let mut v = view(
+        96,
+        64,
+        1.,
+        r#"<style>body{margin:0}div{width:60px;height:40px;background:rgb(200,40,0);animation:shade 1s linear both}
+    @keyframes shade{from{filter:none}to{filter:brightness(2) invert(100%)}}</style><div></div>"#,
+    );
+    let t = Instant::now();
+    v.pump(t);
+    let s = v.paint_snapshot().unwrap();
+    let vp = Viewport {
+        width: s.width,
+        height: s.height,
+        scroll_x: 0,
+        scroll_y: 0,
+    };
+    let scene =
+        Arc::new(Scene::new(s.list, s.scale, s.scroll_dependent, (0, 0)).with_motion(s.motion));
+    assert_eq!(scene.motion_layers(), 1);
+    let mut c = compositor();
+    c.set_scene(scene.clone());
+    c.upload(scene.raster(&s.fonts, &scene.tiles_for(vp, 0), vp))
+        .unwrap();
+    let uploads = c.stats().tiles_uploaded;
+    for ms in [0, 250, 500, 750, 1000] {
+        let at = t + Duration::from_millis(ms);
+        let f = c
+            .composite_at(vp, lode_gpu::wgpu::TextureFormat::Rgba8Unorm, at)
+            .unwrap();
+        assert!(f.missing.is_empty());
+        assert_eq!(c.stats().tiles_uploaded, uploads);
+        v.pump(at);
+        assert_same(&f.frame, &cpu(&mut v), 1, "filter samples");
+        if ms == 1000 {
+            assert_eq!(&f.frame.rgba[..4], &[0, 175, 255, 255]);
+        }
+    }
+}
+
+#[test]
+fn spatial_filters_and_longer_lists_never_leave_the_document_renderer() {
+    for filter in [
+        "blur(2px)",
+        "drop-shadow(1px 2px red)",
+        "invert(1) sepia(1) contrast(2)",
+    ] {
+        let html = format!(
+            "<style>@keyframes fx{{to{{filter:{filter};opacity:0.5}}}} div{{background:red;width:80px;height:20px;animation:fx 1s linear}}</style><div></div>"
+        );
+        let mut v = view(160, 80, 1., &html);
+        v.pump(std::time::Instant::now());
+        let s = v.paint_snapshot().unwrap();
+        let scene = Scene::new(s.list, s.scale, s.scroll_dependent, (0, 0)).with_motion(s.motion);
+        assert_eq!(scene.motion_layers(), 0, "{filter}");
+    }
+}
+
+#[test]
+fn filter_transition_keeps_static_transform_and_opacity() {
+    use std::time::{Duration, Instant};
+    let mut v = view(
+        96,
+        64,
+        1.,
+        "<style>body{margin:0}div{width:24px;height:24px;background:red;transform:translateX(10px);opacity:0.5;transition:filter 1s linear;filter:invert(0)}</style><div id=a></div>",
+    );
+    let t = Instant::now();
+    v.pump(t);
+    v.mutate(|d| {
+        let node = d.element_by_id("a").unwrap();
+        assert!(d.set_attribute(node, "style", "filter:invert(100%)"));
+    });
+    v.pump(t);
+    let s = v.paint_snapshot().unwrap();
+    let vp = Viewport {
+        width: s.width,
+        height: s.height,
+        scroll_x: 0,
+        scroll_y: 0,
+    };
+    let scene =
+        Arc::new(Scene::new(s.list, s.scale, s.scroll_dependent, (0, 0)).with_motion(s.motion));
+    assert_eq!(scene.motion_layers(), 1);
+    let mut c = compositor();
+    c.set_scene(scene.clone());
+    c.upload(scene.raster(&s.fonts, &scene.tiles_for(vp, 0), vp))
+        .unwrap();
+    for dt in [0, 500, 1000] {
+        let at = t + Duration::from_millis(dt);
+        let f = c
+            .composite_at(vp, lode_gpu::wgpu::TextureFormat::Rgba8Unorm, at)
+            .unwrap();
+        v.pump(at);
+        assert_same(
+            &f.frame,
+            &cpu(&mut v),
+            1,
+            "filtered transition with opacity and transform",
+        );
+    }
+}
